@@ -228,13 +228,13 @@ See [account setup and limitations](google/README.md) for POP, SMTP, CalDAV, Car
 
 ### Reuse copied text and images
 
-Press **Super+V** or choose **✦ → Clipboard History…**. Choose **Enable Clipboard History** to remember the next things you copy or cut. You can change the same switch in **System Settings → Clipboard**.
+Press **Super+V**, choose **✦ → Clipboard History…**, or use **Edit → Paste from History…** (or the right-click menu) in a participating text field. Choose **Enable Clipboard History** to remember the next things you copy or cut. While enabled, a clipboard button also appears in the top panel (right-click it or open **System Settings → Clipboard** to adjust preferences or hide the panel icon).
 
 Type part of a phrase, choose a result with the arrow keys and press **Return**. In Editor and other participating text fields, **Paste** replaces the selection and leaves your usual clipboard alone. When you see **Copy**, press Return and then paste in the app with its usual shortcut. **Escape** goes back without changing anything.
 
 For screenshots and photos, search for **image**, a format like **PNG**, or a pixel dimension. Choose **Copy Image**, then press **Ctrl+V** in an app that accepts pictures. To keep just text, turn off **Remember Images** in **System Settings → Clipboard**.
 
-History starts off. It keeps up to 20 different text and image copies in memory. Locking the screen, signing out or turning history off empties the list. **Delete** removes one item. **Clear History** leaves the current clipboard available. Apps can mark sensitive copies as private, but unmarked passwords can appear. [What’s included and how to check it](docs/clipboard.md)
+History starts off. It keeps up to 20 different text and image copies in memory across screen locks and shell restarts without writing them to disk; signing out or turning history off empties the list (or turn on **Clear when screen locks** in **System Settings → Clipboard**). **Delete** removes one item. **Clear History** leaves the current clipboard available. Apps can mark sensitive copies as private, but unmarked passwords can appear. [What’s included and how to check it](docs/clipboard.md)
 
 ### More offline demo features
 

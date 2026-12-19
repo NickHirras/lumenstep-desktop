@@ -378,15 +378,16 @@ static NSArray *preview(NSString *s) {
     }
     return NO;
 }
-- (void)build:(char)state {
+- (void)build:(char)state clearOnLock:(BOOL)clearOnLock {
     mode=state=='T' ? '0' : state;
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMSpace4, width=w-2*inset;
     if (mode=='0' || mode=='X') {
         heading=[self label:mode=='0' ? @"Reuse what you copy" : @"History is unavailable"
             frame:NSMakeRect(inset,inset,width,LMSizeTarget) heading:YES];
         hint=[self label:mode=='0'
-            ? [NSString stringWithFormat:@"Remember up to 20 %@ in memory until you lock or log out. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
-                state=='T' ? @"text copies" : @"text and image copies"]
+            ? [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
+                state=='T' ? @"text copies" : @"text and image copies",
+                clearOnLock ? @"until you lock or log out" : @"until you log out"]
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
             frame:NSMakeRect(inset,LMSpace9,width,h-LMSpace9-LMSpace10) heading:NO];
         primary=[self button:mode=='0' ? @"Enable Clipboard History" : @"Close"
@@ -454,7 +455,7 @@ static NSArray *preview(NSString *s) {
 @end
 @implementation ClipboardApp
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    uint32_t info[3];
+    uint32_t info[4];
     if (exchange('?',0,info,sizeof(info))!=sizeof(info)) _exit(0);
     char state=info[0];
     // The shell knows the active output in logical units even when the
@@ -474,7 +475,7 @@ static NSArray *preview(NSString *s) {
     [[menu addItemWithTitle:@"Search Clipboard" action:@selector(find:) keyEquivalent:@"f"] setTarget:picker];
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Clipboard History"];
     [window center]; [window makeKeyAndOrderFront:nil];
-    [picker build:state];
+    [picker build:state clearOnLock:info[3]!=0];
 }
 @end
 

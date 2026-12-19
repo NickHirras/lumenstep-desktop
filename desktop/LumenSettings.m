@@ -131,6 +131,8 @@ static const Destination destinations[]={
     {2,@"lock",@"Lock now",@"manual"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
+    {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
+    {13,@"clipboard.lock",@"Clear when screen locks",@"lock sleep lid erase privacy"},
     {12,@"chime",@"Play a chime",@"sound alerts reminders"},
     {12,@"delivery",@"App delivery",@"panel history only quiet off"},
     {12,@"topic:promotions",@"Promotions",@"notification organizer quiet topics offers"},
@@ -2299,15 +2301,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             break;
         case 13: {
             NSDictionary *history=field(state,@"clipboard");
-            NSSwitch *toggle=[self check:@"Clipboard History" key:@"clipboard" on:number(history,@"enabled")];
-            [toggle setEnabled:number(history,@"available") || number(history,@"enabled")];
-            [self help:@"Keep up to 20 copies in memory. Press Super+V to find them."];
+            BOOL available=number(history,@"available");
+            BOOL enabled=number(history,@"enabled");
+            NSSwitch *toggle=[self check:@"Clipboard History" key:@"clipboard" on:enabled];
+            [toggle setEnabled:available || enabled];
+            [self help:@"Keep up to 20 copies in memory during this login. Press Super+V to find them."];
             NSSwitch *images=[self check:@"Remember Images" key:@"clipboard.images" on:number(history,@"images")];
-            [images setEnabled:number(history,@"available")];
+            [images setEnabled:available];
             [self help:@"Keep copied screenshots and photos. Turn off to forget images."];
-            [self help:@"Passwords and other secrets can appear if an app doesn’t mark them as private."];
-            [self help:@"Locking, logging out or turning off history clears the list. Your usual clipboard stays separate."];
-            if (!number(history,@"available")) [self help:@"Clipboard access is unavailable. Open history to try again."];
+            NSSwitch *panelToggle=[self check:@"Show in top panel" key:@"clipboard.panel"
+                on:[history objectForKey:@"panel"] ? number(history,@"panel") : YES];
+            [panelToggle setEnabled:available];
+            [self help:@"Show a clipboard button in the panel while history is enabled."];
+            NSSwitch *lockToggle=[self check:@"Clear when screen locks" key:@"clipboard.lock" on:number(history,@"clearOnLock")];
+            [lockToggle setEnabled:available];
+            [self help:@"Empty history on screen lock as well as logout. Passwords and other secrets can appear if an app doesn’t mark them as private."];
+            if (!available) [self help:@"Clipboard access is unavailable. Open history to try again."];
             if ([text(history,@"error") length]) [self help:text(history,@"error")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Open Clipboard History…" key:@"clipboard.show"]]];
             break;

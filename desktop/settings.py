@@ -654,18 +654,22 @@ class Settings:
         host.set_preference(key, mode)
 
     def publish(self, page=None):
+        history = getattr(self.desktop, "clipboard", None)
+        if history is not None:
+            history.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences
         state = power.read_power_state()
-        history = getattr(self.desktop, "clipboard", None)
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
-                    clipboard=dict(enabled=history.enabled, images=history.images, available=history.available, error=history.error) if history else {},
+                    clipboard=dict(enabled=history.enabled, images=history.images, panel=history.panel,
+                                   clearOnLock=history.clear_on_lock, available=history.available,
+                                   error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
@@ -952,6 +956,10 @@ class Settings:
                 self.desktop.clipboard.set_enabled(value)
             elif key == 'clipboard.images':
                 self.desktop.clipboard.set_images(value)
+            elif key == 'clipboard.panel':
+                self.desktop.clipboard.set_panel(value)
+            elif key == 'clipboard.lock':
+                self.desktop.clipboard.set_clear_on_lock(value)
             elif key == 'clipboard.show':
                 self.desktop.clipboard.show()
             elif key.startswith('accounts.'):

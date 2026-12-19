@@ -195,5 +195,72 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
                     outputs_mock.restore.assert_not_called()
 
 
+class ClipboardRestartAndIndicatorTests(unittest.TestCase):
+    def test_profile_flags_and_indicator_states(self) -> None:
+        import clipboard
+        import socket
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / 'out'
+            run_dir = root / 'run'
+            cfg_dir = root / 'cfg'
+            out.mkdir()
+            run_dir.mkdir()
+            cfg_dir.mkdir()
+            (cfg_dir / 'lumenstep-clipboard').write_bytes(b'on-text\nno-panel\nlock-clear\n')
+
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            sock_path = run_dir / 'lumenstep-clipboard.sock'
+            listener.bind(str(sock_path))
+            listener.listen(2)
+            self.addCleanup(listener.close)
+
+            light_palette = {'panel_fg': (28, 32, 38)}
+            dark_palette = {'panel_fg': (242, 244, 248)}
+            desktop_stub = types.SimpleNamespace(
+                settings=types.SimpleNamespace(
+                    appearance=types.SimpleNamespace(effective_palette=lambda: light_palette),
+                    publish=MagicMock(),
+                ),
+                layers=None,
+            )
+
+            with patch.dict(os.environ, {'LUMEN_RUN': str(run_dir), 'XDG_CONFIG_HOME': str(cfg_dir)}), \
+                 patch.object(clipboard.subprocess, 'Popen') as popen:
+                instance = clipboard.Clipboard(desktop_stub, root, out, '/theme', personal=True)
+                peer, _ = listener.accept()
+                self.addCleanup(peer.close)
+                popen.assert_not_called()
+                self.assertTrue(instance.enabled)
+                self.assertFalse(instance.images)
+                self.assertFalse(instance.panel)
+                self.assertTrue(instance.clear_on_lock)
+                self.assertEqual(peer.recv(16), b'1L')
+
+                instance.available = True
+                self.assertFalse(instance.indicator_visible())
+                instance.set_panel(True)
+                self.assertTrue(instance.indicator_visible())
+                self.assertEqual((cfg_dir / 'lumenstep-clipboard').read_bytes(), b'on-text\nlock-clear\n')
+                self.assertEqual(instance.indicator_label(), 'Clipboard History, empty')
+                empty_bytes = bytes(instance.image.get_data())
+
+                instance.count = 3
+                instance.refresh_indicator()
+                self.assertEqual(instance.indicator_label(), 'Clipboard History, 3 items')
+                populated_bytes = bytes(instance.image.get_data())
+                self.assertNotEqual(empty_bytes, populated_bytes)
+
+                desktop_stub.settings.appearance = types.SimpleNamespace(effective_palette=lambda: dark_palette)
+                instance.sync_appearance()
+                self.assertNotEqual(populated_bytes, bytes(instance.image.get_data()))
+
+                instance.set_images(True)
+                instance.set_clear_on_lock(False)
+                self.assertEqual((cfg_dir / 'lumenstep-clipboard').read_bytes(), b'on\n')
+                instance.disconnect_for_restart()
+
+
 if __name__ == '__main__':
     unittest.main()

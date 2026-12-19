@@ -1,24 +1,81 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Shell controls only. Clipboard bytes never enter the shell or Settings."""
+"""Shell controls and panel indicator only. Clipboard bytes never enter the shell or Settings."""
+import math
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 
-from gi.repository import Gio, GLib
+import cairo
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gio, GLib, Gtk
+
 from input_devices import write
+
+
+def _rounded_rect(ctx, x, y, w, h, r):
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2.0, 0.0)
+    ctx.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 3.0 * math.pi / 2.0)
+    ctx.close_path()
+
+
+def clipboard_icon(palette, has_items):
+    """Draw a 20x20 monochrome clipboard symbol in panel_fg, with lines when populated."""
+    side = 20
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 2 * side, 2 * side)
+    surface.set_device_scale(2, 2)
+    ctx = cairo.Context(surface)
+    fg = tuple(v / 255.0 for v in palette['panel_fg'][:3])
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_width(1.75)
+    ctx.set_source_rgb(*fg)
+    _rounded_rect(ctx, 3.5, 3.5, 13.0, 15.0, 2.0)
+    ctx.stroke()
+    ctx.save()
+    ctx.set_operator(cairo.OPERATOR_CLEAR)
+    _rounded_rect(ctx, 5.5, 0.5, 9.0, 5.2, 2.0)
+    ctx.fill()
+    ctx.restore()
+    ctx.set_source_rgb(*fg)
+    _rounded_rect(ctx, 6.5, 1.5, 7.0, 3.6, 1.6)
+    ctx.fill()
+    if has_items:
+        ctx.move_to(6.75, 9.75)
+        ctx.line_to(13.25, 9.75)
+        ctx.move_to(6.75, 13.75)
+        ctx.line_to(11.25, 13.75)
+        ctx.stroke()
+    return surface
 
 
 class Clipboard:
     def __init__(self, desktop, root, out, theme, personal):
         self.desktop = desktop
         self.trigger = out / 'show-clipboard'
+        runtime = Path(os.getenv('LUMEN_RUN') or os.environ['XDG_RUNTIME_DIR'])
+        self.socket_path = runtime / 'lumenstep-clipboard.sock'
         self.profile = Path(os.getenv('XDG_CONFIG_HOME', Path.home()/'.config')) / 'lumenstep-clipboard'
         self.personal = personal
         self.enabled = self.available = False
         self.images = True
+        self.panel = True
+        self.clear_on_lock = False
+        self.count = 0
         self.error = ''
         self.channel = None
+        self.process = None
+        self.daemon_pid = 0
+        self.watch = 0
+        self.buttons = []
+        self.image = None
+        self._icon_key = None
         self.command = [str(root/'opt/LumenClipboard.app'/name)
                         for name in ('clipboard-seat', 'LumenClipboard')]
         self.command += ['-GSBackend', 'libgnustep-wayland', '-GSTheme', theme,
@@ -27,12 +84,7 @@ class Clipboard:
         if os.getenv('LUMEN_INSTALLED'):
             self.env['GNUSTEP_CONFIG_FILE'] = str(root/'runtime.conf')
         if personal:
-            try:
-                profile = self.profile.read_bytes()
-                self.enabled = profile in (b'on\n', b'on-text\n')
-                self.images = profile in (b'on\n', b'off\n')
-            except OSError:
-                pass
+            self._load_profile()
         try:
             self.monitor = Gio.File.new_for_path(str(out)).monitor_directory(0, None)
             self.monitor.connect('changed', self.request)
@@ -40,7 +92,70 @@ class Clipboard:
             self.monitor = None  # Keep menu and Settings access.
         self.start()
 
+    def _load_profile(self):
+        try:
+            raw = self.profile.read_bytes()
+        except OSError:
+            return
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if lines and lines[0] in (b'on', b'off', b'on-text', b'off-text'):
+            self.enabled = lines[0] in (b'on', b'on-text')
+            self.images = lines[0] in (b'on', b'off')
+            flags = set(lines[1:])
+            self.panel = b'no-panel' not in flags
+            self.clear_on_lock = b'lock-clear' in flags
+
+    def _persist(self):
+        self.error = ''
+        if not self.personal:
+            return True
+        head = (b'on' if self.enabled else b'off') + (b'' if self.images else b'-text')
+        lines = [head]
+        if not self.panel:
+            lines.append(b'no-panel')
+        if self.clear_on_lock:
+            lines.append(b'lock-clear')
+        try:
+            write(self.profile, b'\n'.join(lines) + b'\n')
+            return True
+        except OSError:
+            self.error = 'Couldn’t save this setting. Check your home folder permissions.'
+            return False
+
+    def _attach_channel(self, sock, send_mode=True):
+        self.channel = sock
+        self.watch = GLib.io_add_watch(
+            sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.receive
+        )
+        if send_mode:
+            self.send(self.mode())
+
+    def _connect_existing(self):
+        if not self.socket_path.is_socket():
+            return False
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            sock.connect(str(self.socket_path))
+            creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            pid, uid, _ = struct.unpack('3i', creds)
+            if uid != os.getuid():
+                sock.close()
+                return False
+        except OSError:
+            sock.close()
+            try:
+                self.socket_path.unlink()
+            except OSError:
+                pass
+            return False
+        self.process = None
+        self.daemon_pid = pid
+        self._attach_channel(sock, send_mode=self.personal)
+        return True
+
     def start(self):
+        if self._connect_existing():
+            return
         parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
         try:
             with child:
@@ -49,65 +164,208 @@ class Clipboard:
         except OSError:
             parent.close()
             return
-        self.channel = parent
-        GLib.io_add_watch(parent.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, self.receive)
-        self.send(self.mode())
+        self.daemon_pid = self.process.pid
+        self._attach_channel(parent, send_mode=True)
+
+    def disconnect_for_restart(self):
+        """Drop the shell control channel without terminating clipboard-seat."""
+        if self.watch:
+            GLib.source_remove(self.watch)
+            self.watch = 0
+        if self.channel:
+            self.channel.close()
+            self.channel = None
+        self.available = False
+
+    def shutdown(self):
+        if self.watch:
+            GLib.source_remove(self.watch)
+            self.watch = 0
+        if self.channel:
+            try:
+                self.channel.send(b'Q', socket.MSG_DONTWAIT)
+            except OSError:
+                pass
+            self.channel.close()
+            self.channel = None
+        self.available = False
+        self.count = 0
+        if self.process is not None and self.process.poll() is None:
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
 
     def send(self, command):
         try:
             if self.channel:
                 self.channel.send(command, socket.MSG_DONTWAIT)
         except OSError:
+            if self.watch:
+                GLib.source_remove(self.watch)
+                self.watch = 0
             self.channel.close()
-            self.process.terminate()
+            if self.process is not None:
+                self.process.terminate()
             self.channel = None
             self.available = False
+            self.count = 0
+            self.refresh_indicator()
 
     def receive(self, *_):
         if not self.channel:
             return False
         try:
-            event = self.channel.recv(16)
+            event = self.channel.recv(32)
         except OSError:
             event = b''
         if not event:
             self.available = False
+            self.count = 0
+            self.watch = 0
             self.channel.close()
             self.channel = None
-            self.process.poll()
+            if self.process is not None:
+                self.process.poll()
+            self.refresh_indicator()
         elif event == b'paste':
             self.restore(self.channel, self.target)
         elif event == b'ready':
             self.available = True
+            self.refresh_indicator()
         elif event in (b'1', b'0'):
             self.set_enabled(event == b'1')
-        self.desktop.settings.publish()
+        elif event.startswith(b'state ') and not self.personal:
+            code = event[6:8]
+            if len(code) == 2:
+                self.enabled = code[:1] in (b'1', b'2')
+                self.images = code[:1] in (b'0', b'2')
+                self.clear_on_lock = code[1:2] == b'L'
+                self.refresh_indicator()
+        elif event.startswith(b'count '):
+            try:
+                self.count = max(0, int(event[6:]))
+            except ValueError:
+                pass
+            self.refresh_indicator()
+        settings = getattr(self.desktop, 'settings', None)
+        if settings is not None:
+            settings.publish()
         return bool(event)
 
     def mode(self):
+        lock = b'L' if self.clear_on_lock else b'K'
         if self.enabled:
-            return b'2' if self.images else b'1'
-        return b'0' if self.images else b'T'
+            return (b'2' if self.images else b'1') + lock
+        return (b'0' if self.images else b'T') + lock
+
+    def indicator_visible(self):
+        return bool(self.enabled and self.available and self.panel)
+
+    def indicator_label(self):
+        if not self.count:
+            return 'Clipboard History, empty'
+        return 'Clipboard History, 1 item' if self.count == 1 else f'Clipboard History, {self.count} items'
+
+    def indicator_tooltip(self):
+        return f'{self.indicator_label()} (Super+V · right-click for Settings)'
+
+    def attach(self, bar):
+        button = Gtk.Button()
+        button.set_name('clipboard-indicator')
+        button.set_no_show_all(True)
+        button.get_style_context().add_class('indicator')
+        image = Gtk.Image()
+        image.show()
+        button.add(image)
+        button.image = image
+        button.connect('clicked', lambda *_: self.show())
+
+        def on_press(_widget, event):
+            if event.button == 3:
+                self.desktop.settings.show('clipboard')
+                return True
+            return False
+
+        button.connect('button-press-event', on_press)
+        bar.pack_end(button, False, False, 0)
+        self.buttons.append(button)
+        button.connect('destroy', lambda b: self.buttons.remove(b) if b in self.buttons else None)
+        self.refresh_indicator()
+
+    def sync_appearance(self):
+        settings = getattr(self.desktop, 'settings', None)
+        appearance = getattr(settings, 'appearance', None)
+        if appearance is None:
+            return
+        palette = appearance.effective_palette()
+        key = (tuple(palette['panel_fg'][:3]), bool(self.count))
+        if key != self._icon_key:
+            self.refresh_indicator()
+
+    def refresh_indicator(self):
+        settings = getattr(self.desktop, 'settings', None)
+        appearance = getattr(settings, 'appearance', None)
+        if appearance is not None:
+            palette = appearance.effective_palette()
+            key = (tuple(palette['panel_fg'][:3]), bool(self.count))
+            if key != self._icon_key or self.image is None:
+                self._icon_key = key
+                self.image = clipboard_icon(palette, bool(self.count))
+        visible = self.indicator_visible()
+        label = self.indicator_label()
+        tooltip = self.indicator_tooltip()
+        for button in self.buttons:
+            if self.image is not None:
+                button.image.set_from_surface(self.image)
+            button.set_tooltip_text(tooltip)
+            acc = button.get_accessible()
+            acc.set_name(label)
+            acc.set_description('Open Clipboard History (Super+V)')
+            button.set_visible(visible)
+        layers = getattr(self.desktop, 'layers', None)
+        if layers and getattr(layers, 'panel', None):
+            layers.panel.redraw()
 
     def set_images(self, value):
         if value not in (0, 1):
             raise ValueError()
+        previous = self.images
         self.images = bool(value)
-        self.set_enabled(self.enabled)
+        if not self._persist():
+            self.images = previous
+        self.send((b'!' if self.error else self.mode()[:1]) + (b'L' if self.clear_on_lock else b'K'))
+        self.refresh_indicator()
+
+    def set_panel(self, value):
+        if value not in (0, 1):
+            raise ValueError()
+        previous = self.panel
+        self.panel = bool(value)
+        if not self._persist():
+            self.panel = previous
+        self.refresh_indicator()
+
+    def set_clear_on_lock(self, value):
+        if value not in (0, 1):
+            raise ValueError()
+        previous = self.clear_on_lock
+        self.clear_on_lock = bool(value)
+        if not self._persist():
+            self.clear_on_lock = previous
+        self.send((b'!' if self.error else self.mode()[:1]) + (b'L' if self.clear_on_lock else b'K'))
 
     def set_enabled(self, value):
         if value not in (0, 1) or (value and not self.available):
             raise ValueError()
-        self.error = ''
-        try:
-            if self.personal:
-                on, off = (b'on\n', b'off\n') if self.images else (b'on-text\n', b'off-text\n')
-                write(self.profile, on if value else off)
-        except OSError:
-            self.error = 'Couldn’t save this setting. Check your home folder permissions.'
-            value = False
+        previous = self.enabled
         self.enabled = bool(value)
-        self.send(b'!' if self.error else self.mode())
+        if not self._persist():
+            self.enabled = False
+        elif not self.enabled and previous:
+            self.count = 0
+        self.send((b'!' if self.error else self.mode()[:1]) + (b'L' if self.clear_on_lock else b'K'))
+        self.refresh_indicator()
 
     def request(self, monitor, file, other, event):
         if file.get_basename() == self.trigger.name:

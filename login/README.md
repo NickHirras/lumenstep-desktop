@@ -35,7 +35,7 @@ The private, unencrypted snapshot in `$XDG_STATE_HOME/lumenstep/session.json` (n
 
 ### Shell crash recovery
 
-In an installed **LumenStep** session, `login/installed-session` starts one-time session daemons (`gpbs`, `polkit-mate-authentication-agent-1`, `udiskie`) once and hands control to `login/shell_supervisor.py` to supervise `desktop/shell.py` while `login/seat.py` continues handling `seat-control` requests (`lock`, `suspend`, `brightness`, `idle`). If the shell service exits abnormally (non-zero status or signal) while the Wayland display is still alive, the supervisor logs the crash reason, waits a short backoff, and restarts `desktop/shell.py` with `LUMEN_SHELL_RESTART=1` so the panel, wallpaper, dock, global menus and tray recover without closing running applications, wiping the GNUstep pasteboard, duplicating background daemons or re-opening the login startup app.
+In an installed **LumenStep** session, `login/installed-session` starts one-time session daemons (`gpbs`, `polkit-mate-authentication-agent-1`, `udiskie`) once and hands control to `login/shell_supervisor.py` to supervise `desktop/shell.py` while `login/seat.py` continues handling `seat-control` requests (`lock`, `suspend`, `brightness`, `idle`). If the shell service exits abnormally (non-zero status or signal) while the Wayland display is still alive, the supervisor logs the crash reason, waits a short backoff, and restarts `desktop/shell.py` with `LUMEN_SHELL_RESTART=1` so the panel, wallpaper, dock, global menus and tray recover without closing running applications, wiping the GNUstep pasteboard or in-memory Clipboard History, duplicating background daemons or re-opening the login startup app.
 
 Intentional logout (**✦ → Log Out**, exit status `0`), a missing Wayland compositor socket, preview sessions, `LUMEN_SESSION_TEST` runs, or repeated failures (more than 3 restarts within 60 seconds) end the session cleanly instead of looping. Run `PYTHONPATH=login python3 -B -m unittest login/test_shell_supervisor.py` and `PYTHONPATH=desktop /usr/bin/python3 -B -m unittest desktop/test_shell_restart.py` to verify supervision and restart-safe shell behavior.
 
@@ -68,7 +68,7 @@ Press **Print Screen** to take a screenshot or make a recording. Open it again t
 
 For scripts, [lumen-capture](../docs/capture-cli.md) uses the same session and save folders. Run `lumen-capture outputs` to list displays. Add `--copy` to a capture command to place the result on the clipboard. Commands leave your interactive choices alone.
 
-Press **Super+V** to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 text, PNG and JPEG copies in memory and clears on lock or logout. Turn off **Remember Images** in **System Settings → Clipboard** to keep only text. File lists and copies marked sensitive stay out. Unmarked passwords can still appear.
+Press **Super+V** (or click the top-panel clipboard icon once enabled) to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 text, PNG and JPEG copies in memory across screen locks and shell restarts and clears on logout (or on lock when **Clear when screen locks** is enabled). Turn off **Remember Images** or **Show in top panel** in **System Settings → Clipboard** as needed. File lists and copies marked sensitive stay out. Unmarked passwords can still appear.
 
 ## Online Accounts
 

@@ -2,6 +2,7 @@
 """Exercise the real picker, shell, app and seat in desktop/clipboard-test only."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -100,6 +101,30 @@ class Clipboard(unittest.TestCase):
         result = subprocess.check_output(['wl-paste', '-n'], timeout=2)
         self.assertTrue(result == text.encode(), 'Unexpected clipboard contents')
 
+    def check_menu_shortcut(self):
+        if self.renderer == 'appkit':
+            rows = self.desktop.layers.panel.active.rows()
+            edit = next((r for r in rows if r.get('title') == 'Edit'), None)
+            self.assertIsNotNone(edit)
+            history = next((r for r in edit.get('children', ()) if r.get('title') == 'Paste from History…'), None)
+            self.assertIsNotNone(history)
+            self.assertEqual(history.get('shortcut'), 'Super+V')
+        else:
+            from gi.repository import DbusmenuGtk3, Gtk
+            client = self.desktop.global_menu.views[0].client
+            self.assertIsNotNone(client)
+            edit = next((i for i in client.get_root().get_children()
+                         if (i.property_get('label') or '').replace('_', '') == 'Edit'), None)
+            self.assertIsNotNone(edit)
+            history = next((i for i in edit.get_children()
+                            if (i.property_get('label') or '').replace('_', '') == 'Paste from History…'), None)
+            self.assertIsNotNone(history)
+            key, mods = DbusmenuGtk3.menuitem_property_get_shortcut(history)
+            self.assertEqual(Gtk.accelerator_get_label(key, mods), 'Super+V')
+            gtk_item = client.menuitem_get(history)
+            self.assertIsNotNone(gtk_item)
+            self.assertEqual(len(gtk_item.list_accel_closures()), 1)
+
     def test_session(self):
         import shell
         self.renderer = os.environ['LUMEN_SHELL_UI']
@@ -116,10 +141,13 @@ class Clipboard(unittest.TestCase):
         self.addCleanup(keyboard.terminate)
         harness.pump()
         self.copy('before consent')
+        self.assertFalse(h.indicator_visible())
         self.show()
         self.shot('enable')
         self.keys('-k', 'Return')
-        harness.wait(lambda: h.enabled and not self.selected())
+        harness.wait(lambda: h.enabled and not self.selected() and h.indicator_visible())
+        self.assertEqual(h.count, 0)
+        self.atspi('Clipboard History, empty')
         self.assertFalse(h.profile.exists())
         self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         harness.pump(.35)
@@ -155,6 +183,8 @@ class Clipboard(unittest.TestCase):
         address = 'Orchard Lane\nPortland, Oregon'
         for value in [first, 'https://example.org/gallery', '#156D82', 'Sunday brunch', address, 'Sunday brunch']:
             self.copy(value)
+        harness.wait(lambda: h.count == 5)
+        self.atspi('Clipboard History, 5 items')
         self.show()
         self.atspi('5 items')
         self.shot('copy')
@@ -165,6 +195,12 @@ class Clipboard(unittest.TestCase):
         self.desktop.open('Editor')
         harness.wait(lambda: self.selected('LumenEditor'))
         harness.pump(.6)
+        self.check_menu_shortcut()
+        self.keys('-M', 'shift', '-k', 'F10', '-m', 'shift')
+        harness.pump(.25)
+        self.shot('context-menu')
+        self.keys('-k', 'Escape')
+        harness.pump(.15)
         self.exercise_images()
         for value in [first, 'https://example.org/gallery', '#156D82', 'Sunday brunch', address]:
             self.copy(value)
@@ -227,10 +263,19 @@ class Clipboard(unittest.TestCase):
         self.atspi('1 item')
         self.keys('-k', 'Escape')
         self.click(1114, 244)
-        harness.wait(lambda: not h.enabled)
+        harness.wait(lambda: not h.enabled and not h.indicator_visible())
         self.click(1114, 244)
-        harness.wait(lambda: h.enabled)
-        self.click(825, 513)
+        harness.wait(lambda: h.enabled and h.indicator_visible())
+        # Search for the new panel preference and toggle it by keyboard, then open the picker.
+        self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl')
+        self.keys('show in top panel')
+        self.keys('-k', 'Return')
+        harness.pump(.2)
+        self.keys('-k', 'space')
+        harness.wait(lambda: not h.panel and not h.indicator_visible())
+        self.keys('-k', 'space')
+        harness.wait(lambda: h.panel and h.indicator_visible())
+        self.keys('-k', 'Tab', '-k', 'Tab', '-k', 'space')
         harness.wait(self.selected)
         self.atspi('0 items')
         self.click(894, 697)
@@ -240,6 +285,9 @@ class Clipboard(unittest.TestCase):
         self.assertEqual(h.profile.read_bytes(), b'on\n')
         h.set_images(False)
         self.assertEqual(h.profile.read_bytes(), b'on-text\n')
+        h.set_panel(False)
+        self.assertEqual(h.profile.read_bytes(), b'on-text\nno-panel\n')
+        h.set_panel(True)
         h.set_images(True)
         self.copy('unmarked private')
         private = Path(os.environ['XDG_RUNTIME_DIR'])/'clipboard-private'
@@ -267,9 +315,9 @@ class Clipboard(unittest.TestCase):
         self.clipboard_is('sample 20')
         self.keys('-k', 'Escape')
         self.image(Path('/seed/Afterglow.png').read_bytes())
-        self.copy('erase on lock')
+        self.copy('keep across lock')
         self.show()
-        self.keys('erase')
+        self.keys('keep')
         lock = Path(os.environ['XDG_RUNTIME_DIR'])/'locked'
         lock.touch()
         harness.wait(lambda: not self.selected())
@@ -281,15 +329,54 @@ class Clipboard(unittest.TestCase):
         lock.unlink()
         harness.pump()
         self.show()
+        self.atspi('2 items')
+        self.keys('during lock')
         self.atspi('0 items')
         self.keys('-k', 'Escape')
-        self.copy('forget after restart')
-        h.process.terminate()
-        h.process.wait(3)
+        # Opt-in Clear when screen locks purges on lock and persists in the profile.
+        h.set_clear_on_lock(True)
+        self.assertEqual(h.profile.read_bytes(), b'on\nlock-clear\n')
+        lock.touch()
+        harness.wait(lambda: h.count == 0)
+        lock.unlink()
+        harness.pump()
+        self.show()
+        self.atspi('0 items')
+        self.keys('-k', 'Escape')
+        h.set_clear_on_lock(False)
+        self.assertEqual(h.profile.read_bytes(), b'on\n')
+        # Abnormal shell restarts reconnect to clipboard-seat and retain RAM history.
+        self.copy('survives shell restart')
+        harness.wait(lambda: h.count == 1)
+        daemon_pid = h.daemon_pid
+        h.disconnect_for_restart()
+        self.assertFalse(h.available)
+        h.start()
+        harness.wait(lambda: h.available and h.count == 1)
+        self.assertEqual(h.daemon_pid, daemon_pid)
+        self.show()
+        self.atspi('1 item')
+        self.keys('-k', 'Escape')
+        # Terminating the seat helper itself purges history and restarts empty.
+        os.kill(h.daemon_pid, signal.SIGTERM)
         harness.wait(lambda: not h.available)
         self.show()
         self.atspi('0 items')
         self.keys('-k', 'Escape')
+        # Panel indicator opens Clipboard History on click and Settings on right-click.
+        if self.renderer == 'appkit':
+            self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',
+                                                   'button': 3, 'output': 'HEADLESS-1', 'x': 1200})
+            harness.wait(lambda: self.selected('LumenSettings'))
+            self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',
+                                                   'button': 1, 'output': 'HEADLESS-1', 'x': 1200})
+            harness.wait(self.selected)
+            self.keys('-k', 'Escape')
+        else:
+            alloc = h.buttons[0].get_allocation()
+            self.click(alloc.x + alloc.width // 2, alloc.y + alloc.height // 2)
+            harness.wait(self.selected)
+            self.keys('-k', 'Escape')
         self.desktop.settings.appearance.set_mode('dark')
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1600x1200', '--scale', '2'], check=True)
         harness.pump(.6)
@@ -304,8 +391,9 @@ class Clipboard(unittest.TestCase):
         self.keys('-k', 'Escape')
         self.assertEqual(h.profile.read_bytes(), b'on\n')
         self.assertFalse(any(b'Studio opening' in f.read_bytes() for f in Path('/out').glob('*.log')))
-        h.channel.shutdown(2)
-        self.assertEqual(h.process.wait(3), 0)
+        self.assertFalse(any(b'survives shell restart' in f.read_bytes() for f in Path('/out').glob('*.log')))
+        h.shutdown()
+        harness.wait(lambda: not h.socket_path.exists())
         if self.desktop.layers:
             self.desktop.layers.stop()
 

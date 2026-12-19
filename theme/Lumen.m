@@ -1043,11 +1043,13 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
         CGFloat left = menu ? 26 : 15, right = 26;
         if ([item state] == NSOnState) LMLabel(@"✓", 8, y+7, 17, 13, NO, color);
         NSString *key = [item keyEquivalent];
+        BOOL history = sel_isEqual([item action], @selector(lumenPasteFromHistory:));
         if ([item submenu]) LMLabel(opensLeft ? @"‹" : @"›", w-22, y+4, 17, 17, NO, color);
-        else if ([key length]) {
-            BOOL shift = ![key isEqual:[key lowercaseString]];
-            NSString *shortcut = [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
-            right = shift ? 98 : 64;
+        else if (history || [key length]) {
+            BOOL shift = !history && ![key isEqual:[key lowercaseString]];
+            NSString *shortcut = history ? @"Super+V" :
+                [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
+            right = history ? 72 : (shift ? 98 : 64);
             LMLabel(shortcut, w-right, y+8, right-6, 12, NO, selected ? p.ink : [item isEnabled] ? p.muted : p.disabledText);
         }
         LMLabel([item title], left, y+6, w-left-right, 14, NO, color);

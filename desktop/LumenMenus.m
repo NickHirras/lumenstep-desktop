@@ -33,6 +33,13 @@ static void releaseItem(gpointer data) { [(id)data release]; }
 
 // The Wayland backend maps Control to AppKit Command.
 static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
+    if (sel_isEqual([item action], @selector(lumenPasteFromHistory:))) {
+        const char *keys[] = {"Super", "v", NULL};
+        GVariant *combo = g_variant_new_strv(keys, 2);
+        dbusmenu_menuitem_property_set_variant(wire, "shortcut",
+            g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
+        return;
+    }
     NSString *key=[item keyEquivalent];
     if ([key length]!=1 || [key characterAtIndex:0]<33 || [key characterAtIndex:0]>126) return;
     NSUInteger flags=[item keyEquivalentModifierMask];

@@ -15,6 +15,7 @@
 #include <sys/inotify.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -30,18 +31,35 @@ static struct wl_seat *seat;
 static struct zwlr_data_control_manager_v1 *manager;
 static struct zwlr_data_control_device_v1 *device;
 static struct zwlr_data_control_offer_v1 *offer;
-static char *mime, *lock_path, *preview_path;
+static char *mime, *lock_path, *preview_path, *sock_path;
 static const char *image_type;
-static gboolean images, offers_image, text_only;
+static gboolean images, offers_image, text_only, clear_on_lock;
 static gboolean excluded, own_offer, enabled, locked, initial = TRUE;
 static char **picker_argv;
+static int control_fd = STDIN_FILENO, server_fd = -1;
 static int picker = -1, destination = -1;
 static pid_t picker_pid;
+static guint control_watch, server_watch, orphan_timeout;
 static guint picker_watch, target_watch, target_timeout;
+static guint reported_count = G_MAXUINT;
 static guint64 sequence, chosen, selection_id, published_id;
 static gboolean setting_requested;
 static unsigned width, height;
 static GQueue entries, pending;
+
+static int send_control(const void *buf, size_t len) {
+    if (control_fd < 0) return -1;
+    return send(control_fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)len ? 0 : -1;
+}
+
+static void notify_count(gboolean force) {
+    if (control_fd < 0) return;
+    if (!force && entries.length == reported_count) return;
+    reported_count = entries.length;
+    char msg[24];
+    int len = g_snprintf(msg, sizeof(msg), "count %u", entries.length);
+    if (len > 0) send_control(msg, (size_t)len);
+}
 
 struct entry {
     guint64 id;
@@ -86,6 +104,7 @@ static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *previ
         }
     }
     if (entries.length > LMClipboardHistoryEntries) forget(g_queue_pop_tail(&entries));
+    notify_count(FALSE);
 }
 
 // Bound concurrent reads and commit in offer order, even with slow senders.
@@ -136,6 +155,7 @@ static void complete(struct transfer *t, gboolean success) {
 static void purge(void) {
     while (pending.head) complete(pending.head->data, FALSE);
     g_queue_clear_full(&entries, forget);
+    notify_count(FALSE);
 }
 
 static gboolean expire(gpointer data) {
@@ -251,7 +271,16 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
     close(pipefd[1]);
 }
 
-static void finished(void *ctx, struct zwlr_data_control_device_v1 *dev) { _exit(1); }
+static void dismiss(void);
+static void cleanup_and_exit(int code) {
+    dismiss();
+    purge();
+    if (server_fd >= 0) close(server_fd);
+    if (sock_path) unlink(sock_path);
+    _exit(code);
+}
+
+static void finished(void *ctx, struct zwlr_data_control_device_v1 *dev) { cleanup_and_exit(1); }
 static void global(void *ctx, struct wl_registry *registry, uint32_t name,
                    const char *interface, uint32_t version) {
     if (!seat && !strcmp(interface, "wl_seat"))
@@ -263,7 +292,8 @@ static void global(void *ctx, struct wl_registry *registry, uint32_t name,
 static void removed(void *ctx, struct wl_registry *registry, uint32_t name) {}
 
 static gboolean dispatch(int fd, GIOCondition flags, gpointer data) {
-    if (wl_display_dispatch(display) < 0 || wl_display_flush(display) < 0) _exit(1);
+    if ((flags & (G_IO_ERR | G_IO_HUP)) || wl_display_dispatch(display) < 0 || wl_display_flush(display) < 0)
+        cleanup_and_exit(1);
     return G_SOURCE_CONTINUE;
 }
 
@@ -321,7 +351,7 @@ static void publish(struct entry *e) {
     }
     zwlr_data_control_source_v1_offer(source, OWN);
     zwlr_data_control_device_v1_set_selection(device, source);
-    if (wl_display_flush(display) < 0) _exit(1);
+    if (wl_display_flush(display) < 0) cleanup_and_exit(1);
 }
 
 static void drop_target(void) {
@@ -354,7 +384,7 @@ static void reaped(GPid pid, int status, gpointer data) {
         // At this point the picker cannot receive another activation. Ask
         // the shell to validate the original view before releasing any text.
         if (!chosen || !WIFEXITED(status) || WEXITSTATUS(status) ||
-            send(0, "paste", 5, MSG_DONTWAIT) < 0) drop_target();
+            send_control("paste", 5) < 0) drop_target();
     }
 }
 
@@ -374,10 +404,11 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
     }
     guint64 key = g_ascii_strtoull(cmd + 1, NULL, 10);
     if (*cmd == '?') {
-        uint32_t state[] = {!device ? 'X' : !enabled ? (text_only ? 'T' : '0') : destination >= 0 ? 'P' : 'C', width, height};
+        uint32_t state[] = {!device ? 'X' : !enabled ? (text_only ? 'T' : '0') : destination >= 0 ? 'P' : 'C',
+                            width, height, clear_on_lock ? 1 : 0};
         if (send(fd, state, sizeof(state), MSG_DONTWAIT) < 0) dismiss();
     } else if (*cmd == '1' || *cmd == '0') {
-        if (!device || send(0, cmd, 1, MSG_DONTWAIT) != 1) reply('X');
+        if (!device || send_control(cmd, 1) < 0) reply('X');
         else setting_requested = TRUE;
     } else if (!enabled) {
         reply('0');
@@ -401,6 +432,7 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
             struct entry *e = l->data;
             if (e->id <= key) { forget(e); g_queue_delete_link(&entries, l); }
         }
+        notify_count(FALSE);
         reply('K');
     } else {
         for (GList *l = entries.head; l; l = l->next) {
@@ -409,6 +441,7 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
             if (*cmd == 'D') {
                 forget(e);
                 g_queue_delete_link(&entries, l);
+                notify_count(FALSE);
             } else if (*cmd == 'C') {
                 published_id = e->id;
                 publish(e);
@@ -480,12 +513,31 @@ static void open_picker(int pid) {
 
 static void drain_seat(void) {
     // Drop offers queued before consent or while the lock was held.
-    if (device && wl_display_roundtrip(display) < 0) _exit(1);
+    if (device && wl_display_roundtrip(display) < 0) cleanup_and_exit(1);
+}
+
+static gboolean orphan_expired(gpointer unused) {
+    orphan_timeout = 0;
+    cleanup_and_exit(0);
+    return G_SOURCE_REMOVE;
+}
+
+static void drop_control(void) {
+    control_watch = 0;
+    if (control_fd >= 0) close(control_fd);
+    control_fd = -1;
+    dismiss();
+    if (server_fd < 0) cleanup_and_exit(0);
+    if (!orphan_timeout) orphan_timeout = g_timeout_add_seconds(15, orphan_expired, NULL);
 }
 
 static gboolean command(int fd, GIOCondition flags, gpointer data) {
     char cmd[32] = {0};
-    if (recv(fd, cmd, sizeof(cmd)-1, 0) <= 0) { dismiss(); _exit(0); }
+    if (recv(fd, cmd, sizeof(cmd)-1, 0) <= 0) {
+        drop_control();
+        return G_SOURCE_REMOVE;
+    }
+    if (*cmd == 'Q') cleanup_and_exit(0);
     if (*cmd == 'Y' || *cmd == 'N') {
         if (chosen && *cmd == 'Y' && !locked && !g_file_test(lock_path, G_FILE_TEST_EXISTS)) {
             for (GList *l = entries.head; l; l = l->next) {
@@ -504,6 +556,7 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
         if (!locked && !g_file_test(lock_path, G_FILE_TEST_EXISTS) &&
             sscanf(cmd+1, "%d %u %u", &pid, &width, &height) == 3) open_picker(pid);
     } else {
+        clear_on_lock = cmd[1] == 'L';
         text_only = *cmd == 'T' || *cmd == '1';
         gboolean include = *cmd == '2' && device;
         if ((*cmd == '1' && !enabled) || (include && !images)) drain_seat();
@@ -522,9 +575,13 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
                 struct entry *e = l->data;
                 if (e->image) { forget(e); g_queue_delete_link(&entries, l); }
             }
+            notify_count(FALSE);
         }
         images = include;
-        if (!enabled) { purge(); drop_target(); }
+        if (!enabled || (clear_on_lock && (locked || g_file_test(lock_path, G_FILE_TEST_EXISTS)))) {
+            purge();
+            drop_target();
+        }
         if (picker >= 0) {
             if (setting_requested) {
                 setting_requested = FALSE;
@@ -533,6 +590,31 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
         }
     }
     return G_SOURCE_CONTINUE;
+}
+
+static gboolean accept_control(int listener, GIOCondition flags, gpointer unused) {
+    int client = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (client < 0) return G_SOURCE_CONTINUE;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &size) || peer.uid != getuid()) {
+        close(client);
+        return G_SOURCE_CONTINUE;
+    }
+    if (orphan_timeout) { g_source_remove(orphan_timeout); orphan_timeout = 0; }
+    if (control_watch) { g_source_remove(control_watch); control_watch = 0; }
+    if (control_fd >= 0) close(control_fd);
+    dismiss();
+    control_fd = client;
+    control_watch = g_unix_fd_add(control_fd, READABLE, command, NULL);
+    if (device) send_control("ready", 5);
+    notify_count(TRUE);
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_terminate(gpointer unused) {
+    cleanup_and_exit(0);
+    return G_SOURCE_REMOVE;
 }
 
 static void forget_selection(void) {
@@ -547,6 +629,7 @@ static void forget_selection(void) {
             dismiss();
             g_queue_delete_link(&entries, l);
             forget(e);
+            notify_count(FALSE);
             break;
         }
     }
@@ -555,17 +638,18 @@ static void forget_selection(void) {
 static gboolean privacy(int fd, GIOCondition flags, gpointer data) {
     char buf[8192] __attribute__((aligned(__alignof__(struct inotify_event))));
     ssize_t size = read(fd, buf, sizeof(buf));
-    if (size <= 0) _exit(1);
+    if (size <= 0) cleanup_and_exit(1);
     for (char *p = buf; p < buf+size;) {
         struct inotify_event *event = (void *)p;
         p += sizeof(*event) + event->len;
-        if (event->mask & IN_IGNORED) _exit(1);
+        if (event->mask & IN_IGNORED) cleanup_and_exit(1);
         if ((event->mask & IN_CREATE) && !strcmp(event->name, "clipboard-private"))
             forget_selection();
         if (!(event->mask & IN_Q_OVERFLOW) && (!event->len || strcmp(event->name, "locked"))) continue;
         locked = TRUE;
+        while (pending.head) complete(pending.head->data, FALSE);
         dismiss();
-        purge();
+        if (clear_on_lock) purge();
         drain_seat();
         locked = g_file_test(lock_path, G_FILE_TEST_EXISTS);
     }
@@ -580,6 +664,8 @@ int main(int argc, char **argv) {
     g_free(dir);
     setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
     signal(SIGPIPE, SIG_IGN);
+    g_unix_signal_add(SIGTERM, on_terminate, NULL);
+    g_unix_signal_add(SIGINT, on_terminate, NULL);
     const char *runtime = g_getenv("LUMEN_RUN");
     if (!runtime) runtime = g_get_user_runtime_dir();
     lock_path = g_build_filename(runtime, "locked", NULL);
@@ -588,13 +674,31 @@ int main(int argc, char **argv) {
         return 1;
     locked = g_file_test(lock_path, G_FILE_TEST_EXISTS);
     g_unix_fd_add_full(G_PRIORITY_HIGH, monitor, READABLE, privacy, NULL, NULL);
-    g_unix_fd_add(0, READABLE, command, NULL);
+    sock_path = g_build_filename(runtime, "lumenstep-clipboard.sock", NULL);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (strlen(sock_path) < sizeof(addr.sun_path)) {
+        unlink(sock_path);
+        int listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (listener >= 0) {
+            memcpy(addr.sun_path, sock_path, strlen(sock_path) + 1);
+            mode_t old_mask = umask(0077);
+            int bound = bind(listener, (struct sockaddr *)&addr, sizeof(addr));
+            umask(old_mask);
+            if (!bound && !listen(listener, 2)) {
+                server_fd = listener;
+                server_watch = g_unix_fd_add(server_fd, G_IO_IN, accept_control, NULL);
+            } else {
+                close(listener);
+            }
+        }
+    }
+    control_watch = g_unix_fd_add(control_fd, READABLE, command, NULL);
     display = wl_display_connect(NULL);
-    if (!display) return 1;
+    if (!display) cleanup_and_exit(1);
     static const struct wl_registry_listener registry_events = {global, removed};
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &registry_events, NULL);
-    if (wl_display_roundtrip(display) < 0) return 1;
+    if (wl_display_roundtrip(display) < 0) cleanup_and_exit(1);
     wl_registry_destroy(registry);
     if (seat && manager) {
         static const struct zwlr_data_control_device_v1_listener events = {
@@ -604,7 +708,8 @@ int main(int argc, char **argv) {
         zwlr_data_control_device_v1_add_listener(device, &events, NULL);
         drain_seat();
         initial = FALSE;
-        send(0, "ready", 5, MSG_DONTWAIT);
+        send_control("ready", 5);
+        notify_count(TRUE);
     }
     g_unix_fd_add(wl_display_get_fd(display), READABLE, dispatch, NULL);
     g_main_loop_run(g_main_loop_new(NULL, FALSE));

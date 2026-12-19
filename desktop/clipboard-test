@@ -16,6 +16,7 @@ run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gi
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
         desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
     make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+    bash desktop/build-shell /out/LumenShell.app
     bash desktop/build-settings /out/LumenSettings.app
     bash editor/build.sh
     bash desktop/build-clipboard /out/LumenClipboard.app
@@ -27,6 +28,7 @@ run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gi
 for renderer in ${LUMEN_CLIPBOARD_RENDERERS:-gtk appkit}; do
     "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
     -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
     -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
     -v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \

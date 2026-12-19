@@ -135,6 +135,11 @@ class NativeControls:
         for key, item in d.tray.items.items():
             if item.buttons and item.buttons[0].get_visible():
                 icons.append(indicator(key, item.buttons[0]))
+        clipboard = getattr(d, 'clipboard', None)
+        if clipboard and clipboard.indicator_visible() and clipboard.image is not None:
+            icons.append(dict(key='clipboard', title=clipboard.indicator_label(),
+                              hint=clipboard.indicator_tooltip(), size=20,
+                              image=artwork(clipboard.image)))
         capture = d.capture
         if capture.indicators:
             state, caption, title = capture.indicator()
@@ -189,6 +194,11 @@ class NativeControls:
         elif key == 'capture':
             if button == 1:
                 self.desktop.capture.on_trigger()
+        elif key == 'clipboard':
+            if button == 1:
+                self.desktop.clipboard.show()
+            elif button == 3:
+                settings.show('clipboard')
         elif key == 'battery':
             if button == 1:
                 settings.power_controls.native(self.layers, message)

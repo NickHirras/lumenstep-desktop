@@ -81,9 +81,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 @end
 @implementation PanelButton
 - (void)setLabel:(NSString *)value {
-    if ([label isEqual:value]) return;
+    if ([label isEqual:value] || (!label && !value)) return;
     [label release];
     label = [value copy];
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }
 - (NSString *)accessibilityLabel { return label; }
 - (BOOL)accessibilityPerformPress {
@@ -111,7 +113,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *network, *battery, *clockButton;
+    PanelButton *bell, *star, *camera, *clipboardButton, *network, *battery, *clockButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -147,7 +149,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:star];
         [self addSubview:bell];
         camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        clipboardButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:camera];
+        [self addSubview:clipboardButton];
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -181,7 +185,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     for (NSDictionary *hit in hits) {
         NSDictionary *item = [hit objectForKey:@"item"];
         if (![[item objectForKey:@"key"] isEqual:selection]) continue;
-        NSString *text = [item objectForKey:@"title"];
+        NSString *text = [item objectForKey:@"hint"] ?: [item objectForKey:@"title"];
         if (![text isKindOfClass:[NSString class]] || ![text length]) return;
         CGFloat width = [self bounds].size.width;
         PanelHint *hint = [[PanelHint alloc] initWithText:text maxWidth:width-8];
@@ -264,7 +268,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             shellRound(NSInsetRect(clockRect, 0, 2), hover);
         shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     }
-    BOOL hasCamera = NO;
+    BOOL hasCamera = NO, hasClipboard = NO;
     BOOL hasNetwork = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
@@ -291,9 +295,10 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         NSString *key = [item objectForKey:@"key"];
         PanelButton *button = [key isEqual:@"notifications"] ? bell :
             [key isEqual:@"network"] ? network : [key isEqual:@"battery"] ? battery :
-            [key isEqual:@"capture"] ? camera : nil;
+            [key isEqual:@"capture"] ? camera : [key isEqual:@"clipboard"] ? clipboardButton : nil;
         if (button) {
             hasCamera |= button == camera;
+            hasClipboard |= button == clipboardButton;
             hasNetwork |= button == network;
             hasBattery |= button == battery;
             [button setFrame:rect];
@@ -304,8 +309,15 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             respectFlipped:YES hints:nil];
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
     }
+    BOOL visibilityChanged = ([camera isHidden] == hasCamera) ||
+        ([clipboardButton isHidden] == hasClipboard) ||
+        ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery);
     [camera setHidden:!hasCamera];
+    [clipboardButton setHidden:!hasClipboard];
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
+    if (visibilityChanged)
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
     CGFloat x = compact ? 5 : 14;
     NSArray *items = [state objectForKey:@"items"];
     for (int i=0; i<[items count]; ++i) {

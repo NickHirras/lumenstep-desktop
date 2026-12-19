@@ -251,6 +251,7 @@ class MonitorView:
             desktop.global_menu.attach(self.commands)
         desktop.settings.attach(bar)
         desktop.capture.attach(bar)
+        desktop.clipboard.attach(bar)
         desktop.tray.attach(bar)
         if not desktop.layers:
             self.panel.show_all()
@@ -568,6 +569,7 @@ class Desktop:
     def end_session(self):
         if getattr(self, 'clock_popover', None):
             self.clock_popover.hide()
+        self.clipboard.shutdown()
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
@@ -709,6 +711,7 @@ class Desktop:
                 view.buttons[name].queue_draw()
 
     def tick(self):
+        self.clipboard.sync_appearance()
         if self.layers:
             self.layers.tick()
         for view in self.views.values():
