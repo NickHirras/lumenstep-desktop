@@ -486,25 +486,62 @@ static NSString *formatFromPath(NSString *path) {
 - (NSMutableArray *)items { return items; }
 
 - (NSUInteger)reloadItems {
-    [items removeAllObjects];
+    return [self reloadItemsWithProgressTarget:nil];
+}
+
+- (NSUInteger)reloadItemsWithProgressTarget:(id)target {
+    NSMutableArray *loaded = [NSMutableArray array];
     if (kind == LCSourceKindGPhoto && gphotoCamera) {
-        for (LCDigitalCameraFile *f in [gphotoCamera availableFiles]) {
-            if (![LCPhotoItem isSupportedImagePath:[f filename]]) continue;
-            [items addObject:[LCPhotoItem itemFromGPhotoCamera:gphotoCamera file:f]];
+        if (target) {
+            [target performSelectorOnMainThread:@selector(scanProgress:)
+                withObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:0],
+                            [NSNumber numberWithUnsignedInteger:0], name ?: @"Camera", nil]
+                waitUntilDone:NO];
         }
-        return [items count];
+        NSArray *remote = [gphotoCamera availableFiles];
+        NSMutableArray *eligible = [NSMutableArray array];
+        for (LCDigitalCameraFile *f in remote) {
+            if ([LCPhotoItem isSupportedImagePath:[f filename]]) [eligible addObject:f];
+        }
+        NSUInteger total = [eligible count], idx = 0;
+        for (LCDigitalCameraFile *f in eligible) {
+            if ([[NSThread currentThread] isCancelled]) break;
+            [loaded addObject:[LCPhotoItem itemFromGPhotoCamera:gphotoCamera file:f]];
+            idx++;
+            if (target) {
+                [target performSelectorOnMainThread:@selector(scanProgress:)
+                    withObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:idx],
+                                [NSNumber numberWithUnsignedInteger:total], name ?: @"Camera", nil]
+                    waitUntilDone:NO];
+            }
+        }
+        if ([NSThread isMainThread]) {
+            [items setArray:loaded];
+        } else {
+            @synchronized (self) { [items setArray:loaded]; }
+        }
+        return [loaded count];
     }
 
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
     if (![rootPath length] || ![fm fileExistsAtPath:rootPath isDirectory:&isDir] || !isDir) {
+        [items removeAllObjects];
         return 0;
+    }
+
+    if (target) {
+        [target performSelectorOnMainThread:@selector(scanProgress:)
+            withObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:0],
+                        [NSNumber numberWithUnsignedInteger:0], name ?: @"Source", nil]
+            waitUntilDone:NO];
     }
 
     NSDirectoryEnumerator *en = [fm enumeratorAtPath:rootPath];
     NSMutableArray *paths = [NSMutableArray array];
     NSString *rel;
     while ((rel = [en nextObject]) != nil) {
+        if ([[NSThread currentThread] isCancelled]) break;
         if ([[rel lastPathComponent] hasPrefix:@"."]) continue;
         NSString *full = [rootPath stringByAppendingPathComponent:rel];
         struct stat st;
@@ -514,11 +551,33 @@ static NSString *formatFromPath(NSString *path) {
         }
     }
     [paths sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-    for (NSString *p in paths) {
-        LCPhotoItem *it = [LCPhotoItem itemFromLocalFile:p relativeTo:rootPath kind:kind];
-        if (it) [items addObject:it];
+    NSUInteger total = [paths count], idx = 0;
+    if (target && total > 0) {
+        [target performSelectorOnMainThread:@selector(scanProgress:)
+            withObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:0],
+                        [NSNumber numberWithUnsignedInteger:total], name ?: @"Source", nil]
+            waitUntilDone:NO];
     }
-    return [items count];
+    for (NSString *p in paths) {
+        if ([[NSThread currentThread] isCancelled]) break;
+        NSAutoreleasePool *inner = [NSAutoreleasePool new];
+        LCPhotoItem *it = [LCPhotoItem itemFromLocalFile:p relativeTo:rootPath kind:kind];
+        if (it) [loaded addObject:it];
+        [inner drain];
+        idx++;
+        if (target) {
+            [target performSelectorOnMainThread:@selector(scanProgress:)
+                withObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:idx],
+                            [NSNumber numberWithUnsignedInteger:total], name ?: @"Source", nil]
+                waitUntilDone:NO];
+        }
+    }
+    if ([NSThread isMainThread]) {
+        [items setArray:loaded];
+    } else {
+        @synchronized (self) { [items setArray:loaded]; }
+    }
+    return [loaded count];
 }
 @end
 
@@ -800,9 +859,9 @@ done:
         }
         [r->details insertObject:[NSString stringWithFormat:@"%@ — %@",[item filename],reason]
                          atIndex:path ? [r->details count] : 0];
-        if (target && path && !duplicate)
+        if (target && path)
             [target performSelectorOnMainThread:@selector(importProgress:)
-                                     withObject:[NSNumber numberWithUnsignedInteger:r->importedCount] waitUntilDone:NO];
+                                     withObject:[NSNumber numberWithUnsignedInteger:r->importedCount + r->skippedDuplicates] waitUntilDone:NO];
         [pool drain];
     }
     [self saveManifest];

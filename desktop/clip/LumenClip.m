@@ -4,6 +4,7 @@
 #import "LumenBar.inc"
 #import "LumenTransport.inc"
 #import "LumenProgress.inc"
+#import <GNUstepGUI/GSTheme.h>
 #import "Media.inc"
 
 typedef struct {
@@ -21,7 +22,166 @@ static NSString *clockText(int frame, double fps) {
     return [NSString stringWithFormat:@"%ld:%02ld.%03ld",ms/60000,ms/1000%60,ms%1000];
 }
 
+typedef enum {
+    ClipGlyphNone = 0,
+    ClipGlyphTrimIn,
+    ClipGlyphTrimOut,
+    ClipGlyphUndo,
+    ClipGlyphReset
+} ClipGlyph;
+
+@interface LMBarButton (ClipMotionFeedback)
+- (void)pulseFeedback;
+@end
+@implementation LMBarButton (ClipMotionFeedback)
+- (void)pulseFeedback { LMControlActivate(&motion, self); }
+@end
+
+// Tactile outlined/primary bar button supporting trim-bracket and history glyphs
+// with squircle corner morphing and center-anchored 6% press compression.
+@interface ClipButton : LMBarButton {
+    ClipGlyph clipGlyph;
+}
+- (void)setClipGlyph:(ClipGlyph)g;
+@end
+
+static void drawClipGlyph(ClipGlyph g, NSRect slot, NSColor *color, CGFloat scale, BOOL rtl) {
+    if (g == ClipGlyphNone || NSIsEmptyRect(slot)) return;
+    [NSGraphicsContext saveGraphicsState];
+    CGFloat cx = NSMidX(slot), cy = NSMidY(slot);
+    NSAffineTransform *tx = [NSAffineTransform transform];
+    [tx translateXBy:cx yBy:cy];
+    [tx scaleXBy:(rtl ? -scale : scale) yBy:scale];
+    [tx translateXBy:-8.0 yBy:-8.0];
+    [tx concat];
+
+    [color setStroke];
+    [color setFill];
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p setLineWidth:1.6];
+    [p setLineCapStyle:NSRoundLineCapStyle];
+    [p setLineJoinStyle:NSRoundLineJoinStyle];
+
+    switch (g) {
+        case ClipGlyphTrimIn:
+            [p moveToPoint:NSMakePoint(7.5, 2.5)];
+            [p lineToPoint:NSMakePoint(3.5, 2.5)];
+            [p lineToPoint:NSMakePoint(3.5, 13.5)];
+            [p lineToPoint:NSMakePoint(7.5, 13.5)];
+            [p moveToPoint:NSMakePoint(6.5, 8.0)];
+            [p lineToPoint:NSMakePoint(13.0, 8.0)];
+            [p moveToPoint:NSMakePoint(10.0, 5.2)];
+            [p lineToPoint:NSMakePoint(13.0, 8.0)];
+            [p lineToPoint:NSMakePoint(10.0, 10.8)];
+            [p stroke];
+            break;
+        case ClipGlyphTrimOut:
+            [p moveToPoint:NSMakePoint(8.5, 2.5)];
+            [p lineToPoint:NSMakePoint(12.5, 2.5)];
+            [p lineToPoint:NSMakePoint(12.5, 13.5)];
+            [p lineToPoint:NSMakePoint(8.5, 13.5)];
+            [p moveToPoint:NSMakePoint(3.0, 8.0)];
+            [p lineToPoint:NSMakePoint(9.5, 8.0)];
+            [p moveToPoint:NSMakePoint(6.5, 5.2)];
+            [p lineToPoint:NSMakePoint(9.5, 8.0)];
+            [p lineToPoint:NSMakePoint(6.5, 10.8)];
+            [p stroke];
+            break;
+        case ClipGlyphUndo:
+            [p moveToPoint:NSMakePoint(6.0, 4.0)];
+            [p lineToPoint:NSMakePoint(3.0, 7.0)];
+            [p lineToPoint:NSMakePoint(6.0, 10.0)];
+            [p moveToPoint:NSMakePoint(3.4, 7.0)];
+            [p lineToPoint:NSMakePoint(10.2, 7.0)];
+            [p appendBezierPathWithArcWithCenter:NSMakePoint(10.2, 10.0)
+                                          radius:3.0 startAngle:270 endAngle:90 clockwise:NO];
+            [p stroke];
+            break;
+        case ClipGlyphReset:
+            [p appendBezierPathWithArcWithCenter:NSMakePoint(8.0, 8.2)
+                                          radius:4.8 startAngle:45 endAngle:320 clockwise:NO];
+            [p moveToPoint:NSMakePoint(11.4, 2.4)];
+            [p lineToPoint:NSMakePoint(12.0, 5.6)];
+            [p lineToPoint:NSMakePoint(8.8, 5.2)];
+            [p stroke];
+            break;
+        default:
+            break;
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@implementation ClipButton
+- (void)setClipGlyph:(ClipGlyph)g { clipGlyph = g; [self setNeedsDisplay:YES]; }
+- (void)drawRect:(NSRect)dirtyRect {
+    if (clipGlyph == ClipGlyphNone) {
+        [super drawRect:dirtyRect];
+        return;
+    }
+    NSRect box = [self bounds];
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], marked);
+    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    BOOL fillSelected = marked && !hideSelectedBg;
+    if (primary && enabled) {
+        [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
+        [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    } else {
+        if (barOutlined && !fillSelected) {
+            [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) set]; [path fill];
+        } else if (fillSelected) {
+            [LMRawColor(palette.accentSoft) set]; [path fill];
+        }
+        if (motion.wash.value > 0.0) {
+            unsigned washHex = barDestructive ? palette.critical : palette.ink;
+            [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+        }
+        if (barOutlined && !fillSelected) {
+            unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
+                (barDestructive ? LMMixHex(palette.outline, palette.critical, 0.35) : palette.outline);
+            [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+        }
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        if (primary) path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 1, 1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(primary ? palette.ink : (barDestructive ? palette.critical : palette.accentText)) set];
+        [path setLineWidth:LMStrokeFocus]; [path stroke];
+    }
+    unsigned ink = !enabled ? palette.disabledText : primary ? palette.onAccent :
+        barDestructive ? palette.critical : marked ? palette.accentText : palette.ink;
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    NSString *title = [self title] ?: @"";
+    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, LMRawColor(ink), NSForegroundColorAttributeName, nil];
+    CGFloat glyphSide = 16.0;
+    BOOL showGlyph = NSWidth(box) >= 72.0;
+    CGFloat iconReserve = showGlyph ? glyphSide + 6.0 : 0.0;
+    NSString *s = LMFit(title, MAX(0, NSWidth(box) - iconReserve - LMSpace2), attrs);
+    NSSize size = [s sizeWithAttributes:attrs];
+    CGFloat totalW = iconReserve + size.width;
+    CGFloat startX = round(NSMidX(box) - totalW / 2.0);
+    if (showGlyph) {
+        NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box) - glyphSide / 2.0, glyphSide, glyphSide), rtl);
+        drawClipGlyph(clipGlyph, slot, LMRawColor(ink), iconScale, rtl);
+        NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve, round(NSMidY(box) - size.height / 2.0), size.width, size.height), rtl);
+        [s drawAtPoint:labelRect.origin withAttributes:attrs];
+    } else {
+        [s drawAtPoint:NSMakePoint(startX, round(NSMidY(box) - size.height / 2.0)) withAttributes:attrs];
+    }
+}
+@end
+
 typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop } Gesture;
+typedef enum { HoverNone = 0, HoverStart, HoverEnd, HoverPlayhead } TimelineHover;
+
 @class Timeline;
 @interface Clip : NSView <ClipReceiver> {
     NSString *path, *token, *saved, *savedToken;
@@ -35,15 +195,20 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
     NSImage *image;
     Timeline *timeline;
     LMTransportButton *play;
-    LMBarButton *markIn, *markOut, *undo, *reset, *copy, *save;
+    ClipButton *markIn, *markOut, *undo, *reset;
+    LMBarButton *copy, *save;
     NSTextField *clockLabel, *summary;
     LMTransferStatus *status;
     LMProgress *progress;
     ClipRequest *request;
     LMActivity *activity;
-    BOOL playing, pending, cancelling, received, failed, quitting, audio;
+    LMSpring cropGridSpring;
+    NSTimeInterval cropAnimRequested;
+    BOOL cropSpringReady;
+    BOOL playing, pending, cancelling, received, failed, quitting, audio, opening;
 }
 - (void)refresh;
+- (void)layoutClip;
 - (void)seek:(int)frame;
 - (void)stopPreview;
 - (void)cancel:(id)sender;
@@ -54,16 +219,55 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
 - (void)commit;
 - (void)dragTime:(int)frame;
 - (Selection)selection;
+- (Gesture)activeGesture;
+- (BOOL)isPlaying;
 - (NSString *)timeDescription;
 - (void)open:(NSString *)file;
 @end
 
+static NSBezierPath *handlePath(NSRect r, CGFloat outerR, CGFloat innerR, BOOL leftHandle) {
+    CGFloat tl = leftHandle ? outerR : innerR;
+    CGFloat bl = leftHandle ? outerR : innerR;
+    CGFloat tr = leftHandle ? innerR : outerR;
+    CGFloat br = leftHandle ? innerR : outerR;
+    CGFloat x0 = NSMinX(r), y0 = NSMinY(r), x1 = NSMaxX(r), y1 = NSMaxY(r);
+    CGFloat maxR = MIN(NSWidth(r), NSHeight(r)) * 0.5;
+    tl = MIN(maxR, MAX(0, tl)); tr = MIN(maxR, MAX(0, tr));
+    br = MIN(maxR, MAX(0, br)); bl = MIN(maxR, MAX(0, bl));
+
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p moveToPoint:NSMakePoint(x0 + tl, y0)];
+    [p lineToPoint:NSMakePoint(x1 - tr, y0)];
+    if (tr > 0) [p appendBezierPathWithArcWithCenter:NSMakePoint(x1 - tr, y0 + tr) radius:tr startAngle:270 endAngle:360 clockwise:NO];
+    [p lineToPoint:NSMakePoint(x1, y1 - br)];
+    if (br > 0) [p appendBezierPathWithArcWithCenter:NSMakePoint(x1 - br, y1 - br) radius:br startAngle:0 endAngle:90 clockwise:NO];
+    [p lineToPoint:NSMakePoint(x0 + bl, y1)];
+    if (bl > 0) [p appendBezierPathWithArcWithCenter:NSMakePoint(x0 + bl, y1 - bl) radius:bl startAngle:90 endAngle:180 clockwise:NO];
+    [p lineToPoint:NSMakePoint(x0, y0 + tl)];
+    if (tl > 0) [p appendBezierPathWithArcWithCenter:NSMakePoint(x0 + tl, y0 + tl) radius:tl startAngle:180 endAngle:270 clockwise:NO];
+    [p closePath];
+    return p;
+}
+
 // The handles sit outside the selected span, even for a one-frame range.
+// Hover and drag springs morph handle squircles and playhead caps analytically
+// while keeping frame boundaries coupled 1:1 to pointer input (0 ms under Reduce Motion).
 @interface Timeline : LMTransportSlider {
     CGFloat grab;
+    TimelineHover hovered;
+    NSTrackingRectTag tracking;
+    LMSpring startHover, startDrag;
+    LMSpring endHover, endDrag;
+    LMSpring headHover, headDrag;
+    NSTimeInterval animRequested;
+    BOOL springsReady;
 }
 @end
 @implementation Timeline
+- (void)dealloc {
+    if (tracking) [self removeTrackingRect:tracking];
+    [super dealloc];
+}
 - (Clip *)editor { return (Clip *)[self target]; }
 - (NSString *)accessibilityLabel { return @"Recording timeline"; }
 - (NSString *)accessibilityValue { return [[self editor] timeDescription]; }
@@ -72,45 +276,180 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
     [[self editor] cancelGesture];
     [self setNeedsDisplay:YES]; return YES;
 }
-- (CGFloat)span { return NSWidth([self bounds])-2*LMSizeTarget; }
+- (CGFloat)span { return MAX(1.0, NSWidth([self bounds]) - 2 * LMSizeTarget); }
 - (CGFloat)xAt:(double)frame {
-    return LMSizeTarget+[self span]*frame/([self maxValue]+1);
+    return LMSizeTarget + [self span] * frame / ([self maxValue] + 1);
+}
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTracking];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (tracking) [self refreshTracking];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshTracking];
+    hovered = HoverNone;
+}
+- (TimelineHover)partAtPoint:(NSPoint)pt {
+    if (![self isEnabled]) return HoverNone;
+    Selection s = [[self editor] selection];
+    if (!s.end) return HoverNone;
+    CGFloat l = [self xAt:s.start], r = [self xAt:s.end];
+    if (pt.x >= l - LMSizeTarget && pt.x <= l) return HoverStart;
+    if (pt.x >= r && pt.x <= r + LMSizeTarget) return HoverEnd;
+    CGFloat hx = [self xAt:[self doubleValue]];
+    if (fabs(pt.x - hx) <= LMSpace3) return HoverPlayhead;
+    return HoverNone;
+}
+- (void)updateHoverForEvent:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    TimelineHover next = NSPointInRect(pt, [self bounds]) ? [self partAtPoint:pt] : HoverNone;
+    if (next != hovered) {
+        hovered = next;
+        if (hovered == HoverStart || hovered == HoverEnd) [[NSCursor resizeLeftRightCursor] set];
+        else [[NSCursor arrowCursor] set];
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseEntered:(NSEvent *)event { [self updateHoverForEvent:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHoverForEvent:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hovered != HoverNone) {
+        hovered = HoverNone;
+        [[NSCursor arrowCursor] set];
+        [self setNeedsDisplay:YES];
+    }
 }
 - (void)drawRect:(NSRect)dirty {
     Selection s = [[self editor] selection];
     if (!s.end) return;
     NSRect b = [self bounds];
     LMPalette p = LMPaletteCurrent();
-    CGFloat y = NSMidY(b), left = [self xAt:s.start], right = [self xAt:s.end];
-    NSRect track = NSMakeRect(LMSizeTarget,y-LMSpace3,[self span],2*LMSpace3);
-    [LMRawColor(p.surfaceAltBg) set]; NSRectFill(track);
-    [LMRawColor(p.accentSoft) set]; NSRectFill(NSMakeRect(left,NSMinY(track),right-left,NSHeight(track)));
-    int ticks = MAX(1,floor([self span]/LMSpace3));
-    [LMRawColor(p.borderStrong) set];
-    for (int i=0; i<=ticks; i++) {
-        CGFloat h = (i%5 ? LMSpace1 : LMSpace2);
-        NSRectFill(NSMakeRect(round(LMSizeTarget+i*[self span]/ticks),y-h/2,LMStrokeRule,h));
+    BOOL enabled = [self isEnabled];
+    Gesture g = [[self editor] activeGesture];
+    BOOL instant = !springsReady || !enabled || LMReducedMotion();
+    NSTimeInterval now = LMMotionNow();
+
+    double tStartHov = (enabled && !g && hovered == HoverStart) ? 1.0 : 0.0;
+    double tEndHov   = (enabled && !g && hovered == HoverEnd) ? 1.0 : 0.0;
+    double tHeadHov  = (enabled && !g && hovered == HoverPlayhead) ? 1.0 : 0.0;
+    double tStartDrg = (enabled && g == TrimStart) ? 1.0 : 0.0;
+    double tEndDrg   = (enabled && g == TrimEnd) ? 1.0 : 0.0;
+    double tHeadDrg  = (enabled && g == Scrub) ? 1.0 : 0.0;
+
+    LMSpringTargetSpec(&startHover, tStartHov, now, LMSpringEffectsFast, instant);
+    LMSpringTargetSpec(&endHover,   tEndHov,   now, LMSpringEffectsFast, instant);
+    LMSpringTargetSpec(&headHover,  tHeadHov,  now, LMSpringEffectsFast, instant);
+    LMSpringTargetSpec(&startDrag,  tStartDrg, now, LMSpringSpatialFast, instant);
+    LMSpringTargetSpec(&endDrag,    tEndDrg,   now, LMSpringSpatialFast, instant);
+    LMSpringTargetSpec(&headDrag,   tHeadDrg,  now, LMSpringSpatialFast, instant);
+    springsReady = YES;
+
+    BOOL moving = LMSpringAdvance(&startHover, now);
+    moving |= LMSpringAdvance(&endHover, now);
+    moving |= LMSpringAdvance(&headHover, now);
+    moving |= LMSpringAdvance(&startDrag, now);
+    moving |= LMSpringAdvance(&endDrag, now);
+    moving |= LMSpringAdvance(&headDrag, now);
+
+    CGFloat y = NSMidY(b), left = round([self xAt:s.start]), right = round([self xAt:s.end]);
+    NSRect track = NSMakeRect(LMSizeTarget, y - LMSpace3, [self span], 2 * LMSpace3);
+    NSBezierPath *trackPath = [NSBezierPath bezierPathWithRoundedRect:track xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+    [LMRawColor(p.surfaceAltBg) setFill];
+    [trackPath fill];
+    [LMRawColor(p.border) setStroke];
+    [trackPath setLineWidth:LMStrokeRule];
+    [trackPath stroke];
+
+    NSRect activeSpan = NSMakeRect(left, NSMinY(track), MAX(1.0, right - left), NSHeight(track));
+    [LMRawColor(p.accentSoft) setFill];
+    NSRectFill(activeSpan);
+
+    int ticks = MAX(1, floor([self span] / LMSpace3));
+    for (int i = 0; i <= ticks; i++) {
+        CGFloat tx = round(LMSizeTarget + i * [self span] / ticks);
+        CGFloat th = (i % 5 ? LMSpace1 : LMSpace2);
+        BOOL inSpan = (tx >= left && tx <= right);
+        [(inSpan ? [LMRawColor(p.accentText) colorWithAlphaComponent:0.35] : LMRawColor(p.borderStrong)) setFill];
+        NSRectFill(NSMakeRect(tx, y - th / 2.0, LMStrokeRule, th));
     }
-    [LMRawColor(p.accentFill) set];
-    NSFrameRectWithWidth(NSMakeRect(left,NSMinY(track),right-left,NSHeight(track)),LMStrokeFocus);
-    for (int i=0; i<2; i++) {
-        CGFloat x = i ? right : left-LMSizeThumb;
-        [LMRawColor(p.accentFill) set];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y-LMSizeThumb,LMSizeThumb,LMSizeTarget)
-            xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
-        [LMRawColor(p.onAccent) set];
-        NSRectFill(NSMakeRect(x+LMSizeThumb/2-1,y-LMSpace2,LMStrokeFocus,LMSizeThumb));
+
+    // Top and bottom bracket rails joining [start, end).
+    [LMRawColor(p.accentFill) setFill];
+    NSRectFill(NSMakeRect(left, NSMinY(track), MAX(1.0, right - left), LMStrokeFocus));
+    NSRectFill(NSMakeRect(left, NSMaxY(track) - LMStrokeFocus, MAX(1.0, right - left), LMStrokeFocus));
+
+    // [start, end) trim handles with squircle morphing and 6% grip compression.
+    for (int i = 0; i < 2; i++) {
+        BOOL isEnd = (i == 1);
+        CGFloat hov = MAX(0.0, isEnd ? endHover.value : startHover.value);
+        CGFloat drg = MAX(0.0, isEnd ? endDrag.value : startDrag.value);
+        CGFloat hw = round(LMSizeThumb + 2.0 * hov + 2.0 * MIN(1.2, drg));
+        CGFloat hh = round(LMSizeTarget + 2.0 * hov + 4.0 * MIN(1.2, drg));
+        CGFloat hx = isEnd ? right : (left - hw);
+        NSRect hRect = NSMakeRect(hx, round(y - hh / 2.0), hw, hh);
+
+        CGFloat outerR = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, MIN(1.0, drg));
+        NSBezierPath *hp = handlePath(hRect, outerR, 2.0, !isEnd);
+        unsigned fillHex = LMMixHex(p.accentFill, p.accentPressed, MIN(1.0, drg));
+        [LMRawColor(enabled ? fillHex : p.disabledButtonBg) setFill];
+        [hp fill];
+        if (hov > 0.01 && drg < 0.5) {
+            [[LMRawColor(p.onAccent) colorWithAlphaComponent:0.12 * MIN(1.0, hov)] setFill];
+            [hp fill];
+        }
+
+        CGFloat gripScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * MIN(1.0, drg));
+        CGFloat gripH = round(LMSizeThumb * gripScale);
+        [LMRawColor(enabled ? p.onAccent : p.disabledText) setFill];
+        if (!isEnd) {
+            // Inclusive start: solid grip bar.
+            NSRect grip = NSMakeRect(round(NSMidX(hRect) - 1.0), round(y - gripH / 2.0), LMStrokeFocus, gripH);
+            [[NSBezierPath bezierPathWithRoundedRect:grip xRadius:1.0 yRadius:1.0] fill];
+        } else {
+            // Exclusive end: paired boundary ticks indicating half-open [start, end).
+            CGFloat gx = round(NSMidX(hRect));
+            NSRectFill(NSMakeRect(gx - 2.0, round(y - gripH / 2.0), 1.5, gripH));
+            NSRectFill(NSMakeRect(gx + 1.0, round(y - gripH / 2.0 + 2.0), 1.5, MAX(4.0, gripH - 4.0)));
+        }
     }
-    CGFloat x = round([self xAt:[self doubleValue]]);
-    [LMRawColor(p.ink) set];
-    NSRectFill(NSMakeRect(x-1,y-LMSpace4,LMStrokeFocus,LMSizeTarget));
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-LMSpace1,y+LMSpace3,LMSpace2,LMSpace2)] fill];
-    if ([[self window] firstResponder]==self && [[self window] isKeyWindow]) {
-        [LMRawColor(p.accentFocus) set];
-        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
+
+    // Playhead stem + spring-responsive squircle cap.
+    CGFloat px = round([self xAt:[self doubleValue]]);
+    CGFloat hHov = MAX(0.0, headHover.value), hDrg = MAX(0.0, headDrag.value);
+    NSRect stem = NSMakeRect(px - 1.0, round(y - LMSpace4 - 2.0 * hDrg), LMStrokeFocus, round(LMSizeTarget + 4.0 * hDrg));
+    [[LMRawColor(p.windowBg) colorWithAlphaComponent:0.75] setFill];
+    NSRectFill(NSInsetRect(stem, -1.0, 0.0));
+    [LMRawColor(p.ink) setFill];
+    NSRectFill(stem);
+
+    CGFloat capW = round(10.0 + 2.0 * hHov + 4.0 * MIN(1.2, hDrg));
+    CGFloat capH = round(10.0 + 1.0 * hHov + 2.0 * MIN(1.2, hDrg));
+    CGFloat capR = LMInterpolateRadius(capH / 2.0, 4.0, MIN(1.0, hDrg));
+    NSRect cap = NSMakeRect(round(px - capW / 2.0), round(y + LMSpace3 - 1.0), capW, capH);
+    NSBezierPath *capPath = [NSBezierPath bezierPathWithRoundedRect:cap xRadius:capR yRadius:capR];
+    [LMRawColor(hDrg > 0.2 ? p.accentFill : p.ink) setFill];
+    [capPath fill];
+    [LMRawColor(p.windowBg) setStroke];
+    [capPath setLineWidth:1.0];
+    [capPath stroke];
+
+    if ([[self window] firstResponder] == self && [[self window] isKeyWindow]) {
+        [LMRawColor(p.accentFocus) setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1)
             xRadius:LMRadiusControl yRadius:LMRadiusControl];
-        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
     }
+    if (moving) LMRequestFrame(self, &animRequested);
 }
 - (void)mouseDown:(NSEvent *)event {
     if (![self isEnabled] || ![[self window] makeFirstResponder:self]) return;
@@ -122,17 +461,33 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
     grab = kind==Scrub ? 0 : x-(kind==TrimStart ? l : r);
     [[self editor] begin:kind];
     [self mouseDragged:event];
+    [self setNeedsDisplay:YES];
 }
 - (void)mouseDragged:(NSEvent *)event {
     CGFloat x = [self convertPoint:[event locationInWindow] fromView:nil].x;
     [[self editor] dragTime:lround((x-grab-LMSizeTarget)*([self maxValue]+1)/[self span])];
 }
-- (void)mouseUp:(NSEvent *)event { [self mouseDragged:event]; [[self editor] commit]; }
+- (void)mouseUp:(NSEvent *)event {
+    [self mouseDragged:event];
+    [[self editor] commit];
+    [self updateHoverForEvent:event];
+    [self setNeedsDisplay:YES];
+}
 - (void)keyDown:(NSEvent *)event {
-    NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
-    if ([key isEqual:@" "] || [key isEqual:@"i"] || [key isEqual:@"o"] || [key isEqual:@"\033"])
+    NSString *raw = [event charactersIgnoringModifiers];
+    NSString *key = [raw lowercaseString];
+    if ([key isEqual:@" "] || [key isEqual:@"i"] || [key isEqual:@"o"] || [key isEqual:@"\033"]) {
         [[self editor] keyDown:event];
-    else [super keyDown:event];
+        return;
+    }
+    unichar ch = [raw length] ? [raw characterAtIndex:0] : 0;
+    if (ch == NSLeftArrowFunctionKey || ch == NSRightArrowFunctionKey ||
+        ch == NSUpArrowFunctionKey || ch == NSDownArrowFunctionKey ||
+        ch == NSHomeFunctionKey || ch == NSEndFunctionKey) {
+        // HIG: Step one project frame while paused. Pause before stepping.
+        if ([[self editor] isPlaying]) [[self editor] stopPreview];
+    }
+    [super keyDown:event];
 }
 @end
 
@@ -158,11 +513,19 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
 @end
 
 @implementation Clip
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [path release]; [token release]; [saved release]; [savedToken release];
+    [undoStack release]; [redoStack release]; [image release]; [request release];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self cancelGesture]; [self setNeedsDisplay:YES]; return YES; }
 - (Selection)selection { return edit; }
+- (Gesture)activeGesture { return gesture; }
+- (BOOL)isPlaying { return playing; }
 - (NSString *)timeDescription {
     return [NSString stringWithFormat:@"Frame %d at %.3g fps. Start %d, exclusive end %d, duration %@",
         position,fps,edit.start,edit.end,clockText(edit.end-edit.start,fps)];
@@ -173,30 +536,49 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
 }
 - (NSRect)picture {
     CGFloat inset = LMSpace4, top = LMHeaderClass() ? LMSizeHeader : 0;
-    NSSize area = NSMakeSize(NSWidth([self bounds])-2*inset,NSMinY([timeline frame])-top-2*inset);
-    CGFloat scale = MIN(area.width/width,area.height/height);
+    NSSize area = NSMakeSize(MAX(1, NSWidth([self bounds])-2*inset),
+                             MAX(1, NSMinY([timeline frame])-top-2*inset));
+    CGFloat scale = MIN(area.width/MAX(1,width),area.height/MAX(1,height));
     return NSMakeRect(inset+(area.width-width*scale)/2,top+inset+(area.height-height*scale)/2,
                       width*scale,height*scale);
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    [LMRawColor(p.windowBg) set]; NSRectFill([self bounds]);
+    NSRect bounds = [self bounds];
+    [LMRawColor(p.windowBg) set]; NSRectFill(bounds);
     CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
-    NSRect stage = NSMakeRect(0,top,NSWidth([self bounds]),NSMinY([timeline frame])-top);
+    if (top > 0) {
+        [LMRawColor(p.headerBg) set];
+        NSRectFill(NSMakeRect(0, 0, NSWidth(bounds), top));
+    }
+    NSRect stage = NSMakeRect(0, top, NSWidth(bounds), MAX(0, NSMinY([timeline frame]) - LMSpace1 - top));
     [LMRawColor(p.surfaceAltBg) set]; NSRectFill(stage);
+    [LMRawColor(p.border) set];
+    if (top > 0) NSRectFill(NSMakeRect(0, top - LMStrokeRule, NSWidth(bounds), LMStrokeRule));
+    NSRectFill(NSMakeRect(0, NSMaxY(stage), NSWidth(bounds), LMStrokeRule));
+
     if ([[self window] firstResponder]==self && [[self window] isKeyWindow]) {
-        [LMRawColor(p.accentFocus) set]; NSFrameRectWithWidth(stage,LMStrokeFocus);
+        [LMRawColor(p.accentFocus) set];
+        NSFrameRectWithWidth(NSInsetRect(stage, 1, 1), LMStrokeFocus);
     }
     if (!image) {
         NSString *message = failed ? [status stringValue] : @"Loading preview…";
         LMLabel(message,LMSpace4,NSMidY(stage)-LMTypeBodyHeight/2,NSWidth(stage)-2*LMSpace4,
-            LMTypeBodySize,NO,p.mutedStrong);
+            LMTypeBodySize,NO,failed ? p.critical : p.mutedStrong);
         return;
     }
+
+    NSTimeInterval now = LMMotionNow();
+    BOOL editingCrop = (gesture == DrawCrop || gesture == ResizeCrop || gesture == MoveCrop);
+    LMSpringTargetSpec(&cropGridSpring, editingCrop ? 1.0 : 0.0, now, LMSpringEffectsFast,
+                       !cropSpringReady || LMReducedMotion());
+    cropSpringReady = YES;
+    BOOL gridAnimating = LMSpringAdvance(&cropGridSpring, now);
+
     NSRect box = [self picture];
     [image drawInRect:box fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
         respectFlipped:YES hints:nil];
-    CGFloat scale = NSWidth(box)/width;
+    CGFloat scale = NSWidth(box)/MAX(1,width);
     NSRect r = NSMakeRect(NSMinX(box)+NSMinX(edit.crop)*scale,NSMinY(box)+NSMinY(edit.crop)*scale,
                           NSWidth(edit.crop)*scale,NSHeight(edit.crop)*scale);
     NSBezierPath *shade = [NSBezierPath bezierPathWithRect:box];
@@ -204,8 +586,8 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
     [[[NSColor blackColor] colorWithAlphaComponent:LMOpacityScrimDark] set]; [shade fill];
     [[NSColor blackColor] set]; NSFrameRectWithWidth(NSInsetRect(r,-1,-1),LMStrokeFocus);
     [[NSColor whiteColor] set]; NSFrameRectWithWidth(r,LMStrokeRule);
-    if (gesture==DrawCrop || gesture==ResizeCrop || gesture==MoveCrop) {
-        [[[NSColor whiteColor] colorWithAlphaComponent:LMOpacityScrimDark] set];
+    if (cropGridSpring.value > 0.01) {
+        [[[NSColor whiteColor] colorWithAlphaComponent:LMOpacityScrimDark * MIN(1.0, cropGridSpring.value)] set];
         for (int i=1; i<3; i++) {
             NSRectFillUsingOperation(NSMakeRect(NSMinX(r)+i*NSWidth(r)/3,NSMinY(r),1,NSHeight(r)),NSCompositeSourceOver);
             NSRectFillUsingOperation(NSMakeRect(NSMinX(r),NSMinY(r)+i*NSHeight(r)/3,NSWidth(r),1),NSCompositeSourceOver);
@@ -214,10 +596,14 @@ typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop }
     for (int i=0; i<=2; i++) for (int j=0; j<=2; j++) {
         if ((i==1 && j==1) || (i==1 && NSWidth(r)<LMSizeTarget) || (j==1 && NSHeight(r)<LMSizeTarget)) continue;
         CGFloat x = NSMinX(r)+i*NSWidth(r)/2, y = NSMinY(r)+j*NSHeight(r)/2;
-        NSRect knob = NSMakeRect(x-LMSpace1,y-LMSpace1,LMSpace2,LMSpace2);
-        [LMRawColor(p.accentFill) set]; NSRectFill(NSInsetRect(knob,-2,-2));
-        [[NSColor whiteColor] set]; NSRectFill(knob);
+        NSRect knob = NSMakeRect(round(x - LMSpace1), round(y - LMSpace1), LMSpace2, LMSpace2);
+        NSRect rim = NSInsetRect(knob, -2.0, -2.0);
+        [LMRawColor(p.accentFill) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:rim xRadius:4.0 yRadius:4.0] fill];
+        [[NSColor whiteColor] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:knob xRadius:2.5 yRadius:2.5] fill];
     }
+    if (gridAnimating) LMRequestFrame(self, &cropAnimRequested);
 }
 - (NSPoint)sourcePoint:(NSEvent *)event {
     NSPoint at = [self convertPoint:[event locationInWindow] fromView:nil];
@@ -242,6 +628,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     BOOL near = NSPointInRect(anchor,NSInsetRect(r,-tolerance,-tolerance));
     [self begin:near && (horizontal || vertical) ? ResizeCrop :
         NSPointInRect(anchor,r) && !NSEqualRects(r,original.crop) ? MoveCrop : DrawCrop];
+    [self setNeedsDisplay:YES];
 }
 - (void)adjustCrop:(NSPoint)delta xEdge:(int)dx yEdge:(int)dy from:(NSRect)r {
     int x=NSMinX(r), y=NSMinY(r), w=NSWidth(r), h=NSHeight(r);
@@ -274,6 +661,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     if (activity || !frames || gesture) return;
     if (playing) [self stopPreview];
     before=edit; anchorFrame=position; gesture=kind;
+    [timeline setNeedsDisplay:YES];
 }
 - (void)dragTime:(int)frame {
     if (gesture==TrimStart) edit.start=bound(frame,0,edit.end-1);
@@ -301,6 +689,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     BOOL back=[sender tag]==0;
     NSMutableArray *from=back?undoStack:redoStack, *to=back?redoStack:undoStack;
     if (![from count]) return;
+    if (back && sender != undo) [undo pulseFeedback];
     [to addObject:[NSValue value:&edit withObjCType:@encode(Selection)]];
     [[from lastObject] getValue:&edit]; [from removeLastObject];
     [status setMessage:saved && same(edit,exported) ? [@"Saved " stringByAppendingString:[saved lastPathComponent]] :
@@ -309,12 +698,15 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)reset:(id)sender {
     if (!frames || activity || gesture) return;
+    if (sender != reset) [reset pulseFeedback];
     [self begin:Scrub]; edit=original; [self commit]; [self seek:0];
 }
 - (void)mark:(id)sender {
     if (!frames || activity || gesture) return;
     BOOL first=sender==markIn || [sender tag]==1;
     if (first ? position>=edit.end : position<edit.start) return;
+    if (first && sender != markIn) [markIn pulseFeedback];
+    if (!first && sender != markOut) [markOut pulseFeedback];
     [self begin:first?TrimStart:TrimEnd];
     [self dragTime:position+(first?0:1)];
     [self commit];
@@ -380,6 +772,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)toggle:(id)sender {
     if (activity || gesture || !frames) return;
+    if (sender != play) [play pulseFeedback];
     BOOL pause=playing;
     [self stopPreview];
     if (pause) return;
@@ -391,16 +784,34 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 - (void)cancel:(id)sender {
     if (activity && !cancelling && !received) {
         cancelling=YES;
+        [progress setWorking:NO];
         [request cancel];
         [status setMessage:@"Cancelling…" error:NO]; [self refresh];
     }
 }
-- (void)showForActivity { if (activity) [progress setActive:YES]; }
+- (void)showForOpen {
+    if (opening && !image && !failed && !activity) {
+        [progress setWavy:YES];
+        [progress setCompleted:0 total:0 label:@"Opening recording"];
+        [progress setWorking:YES];
+        [progress setActive:YES];
+        [self layoutClip];
+    }
+}
+- (void)showForActivity {
+    if (activity) {
+        [progress setActive:YES];
+        [self layoutClip];
+    }
+}
 - (void)save:(id)sender {
     if (activity || !frames || gesture) return;
+    if (sender != save) [save pulseFeedback];
     [self stopPreview];
     activity=[LMActivity begin:@"Saving clip" owner:self show:@selector(show:) stop:@selector(cancel:)];
     [status setMessage:@"Saving MP4…" error:NO];
+    [progress setWavy:YES];
+    [progress setWorking:YES];
     [progress setCompleted:0 total:edit.end-edit.start label:@"Saving clip"];
     [self performSelector:@selector(showForActivity) withObject:nil afterDelay:LMTimeActivityDelay/1000.];
     [self launch:[NSArray arrayWithObjects:@"save",path,token,number(edit.start),number(edit.end),
@@ -409,9 +820,14 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)copyClip:(id)sender {
     if (activity || !saved || !same(exported,edit) || gesture) return;
+    if (sender != copy) [copy pulseFeedback];
     [self stopPreview];
     activity=[LMActivity begin:@"Copying clip" owner:self show:@selector(show:) stop:@selector(cancel:)];
     [status setMessage:@"Copying clip…" error:NO];
+    [progress setWavy:YES];
+    [progress setWorking:YES];
+    [progress setCompleted:0 total:0 label:@"Copying clip"];
+    [self performSelector:@selector(showForActivity) withObject:nil afterDelay:LMTimeActivityDelay/1000.];
     [self launch:[NSArray arrayWithObjects:@"copy",saved,savedToken,nil]];
     [self refresh];
 }
@@ -420,6 +836,9 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     NSString *error=[event objectForKey:@"error"];
     if (error) {
         failed=YES;
+        opening=NO;
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForOpen) object:nil];
+        if (!activity) { [progress setWorking:NO]; [progress setActive:NO]; }
         [status setMessage:error error:YES];
     } else if ([event objectForKey:@"frames"]) {
         width=[[event objectForKey:@"width"] intValue]&~1;
@@ -439,11 +858,17 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         if (!next) return;
         [image release]; image=next;
         position=displayed=[[event objectForKey:@"frame"] intValue];
+        if (opening) {
+            opening = NO;
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForOpen) object:nil];
+            if (!activity) { [progress setWorking:NO]; [progress setActive:NO]; [self layoutClip]; }
+        }
     } else if ([event objectForKey:@"completed"]) {
         if (cancelling) return;
         int total=edit.end-edit.start;
         int count=bound([[event objectForKey:@"completed"] intValue],0,total);
         [progress setCompleted:count total:total label:@"Saving clip"];
+        [progress setWorking:count < total];
         NSString *label=count==total ? @"Checking MP4…" :
             [NSString stringWithFormat:@"Saving MP4 · %d%%",(int)(100.*count/total)];
         [status setMessage:label error:NO];
@@ -463,16 +888,20 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     if (request!=job) return;
     [request release]; request=nil;
     if (pending) { [self showFrame]; return; }
+    opening = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForOpen) object:nil];
     if (!received && cancelling) [status setMessage:@"Cancelled" error:NO];
     else if (!received && !failed) {
         failed=YES;
         [status setMessage:@"Could not finish. Try again." error:YES];
     }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForActivity) object:nil];
+    [progress setWorking:NO];
     [progress setActive:NO];
     BOOL wasBusy=activity!=nil;
     [activity finish]; activity=nil;
     cancelling=playing=NO;
+    [self layoutClip];
     [self refresh];
     if (quitting) [NSApp terminate:nil];
     else if (wasBusy && displayed!=position) [self showFrame];
@@ -503,19 +932,39 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [summary setStringValue:frames?[NSString stringWithFormat:@"%@  ·  %.0f × %.0f",
         clockText(edit.end-edit.start,fps),NSWidth(edit.crop),NSHeight(edit.crop)]:@""];
     [summary setToolTip:audio?@"Selection duration and output size. Audio included in copy.":@"Selection duration and output size. No audio."];
+
+    [markIn setClipGlyph:ClipGlyphTrimIn];
+    [markIn setOutlined:YES];
     [markIn configure:@"Set start at this frame (I)" label:frames?
         [@"Start  " stringByAppendingString:clockText(edit.start,fps)]:@"Start" selected:NO palette:p];
+    [markOut setClipGlyph:ClipGlyphTrimOut];
+    [markOut setOutlined:YES];
     [markOut configure:@"Include this frame (O). End time is exclusive." label:frames?
         [@"End (excl.) " stringByAppendingString:clockText(edit.end,fps)]:@"End" selected:NO palette:p];
-    [markIn setEnabled:enabled && position<edit.end]; [markOut setEnabled:enabled && position>=edit.start];
+    [markIn setEnabled:enabled && position<edit.end];
+    [markOut setEnabled:enabled && position>=edit.start];
+
+    [undo setClipGlyph:ClipGlyphUndo];
+    [undo setOutlined:YES];
     [undo configure:@"Undo (Ctrl+Z)" label:@"Undo" selected:NO palette:p];
     [undo setEnabled:enabled && [undoStack count]];
+
+    [reset setClipGlyph:ClipGlyphReset];
+    [reset setOutlined:YES];
     [reset configure:@"Reset crop and trim" label:@"Reset" selected:NO palette:p];
     [reset setEnabled:enabled && !same(edit,original)];
+
+    [copy setIcon:LMIconCopy];
+    [copy setOutlined:YES];
     [copy configure:@"Copy saved clip (Ctrl+C)" label:@"Copy" selected:NO palette:p];
     [copy setEnabled:enabled && saved && same(edit,exported)];
+
+    BOOL compactSave = NSWidth([self bounds]) < LMLayoutDetailMin;
+    [save setPrimary:!activity];
+    [save setOutlined:activity != nil];
+    [save setIcon:activity ? LMIconClose : LMIconDown];
     [save configure:activity?@"Cancel operation":@"Save a new MP4 beside the original (Ctrl+S)"
-              label:activity?@"Cancel":@"Save Copy" selected:NO palette:p];
+              label:activity?@"Cancel":(compactSave?@"Save":@"Save Copy") selected:NO palette:p];
     [save setEnabled:activity?!cancelling:enabled];
     [save setAction:activity?@selector(cancel:):@selector(save:)];
     [self setNeedsDisplay:YES];
@@ -523,39 +972,72 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 - (void)layoutClip {
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), pad=LMSpace3;
     BOOL narrow=w<LMSizeFileSheet, small=w<LMLayoutDetailMin;
+    CGFloat gap = narrow ? 6.0 : LMSpace2;
     CGFloat bottom=h-pad-LMSizeControl;
-    CGFloat time=bottom-LMSizeHeader-(narrow?2*LMSizeRow:0)-(small?LMTypeBodyHeight:0);
-    CGFloat marks=narrow ? time+LMSizeHeader+(small?LMTypeBodyHeight:0) : time+LMSpace1;
-    [timeline setFrame:NSMakeRect(pad,time-LMSizeHeader,w-2*pad,LMSizeHeader)];
+    CGFloat statusBand = narrow ? (LMSizeControl + LMSpace2) : 0;
+    CGFloat time=bottom-statusBand-LMSizeHeader-(narrow?LMSizeControl+LMSpace2:0)-(small?LMTypeBodyHeight:0);
+    CGFloat marks=narrow ? time+LMSizeTouchTarget+(small?LMTypeBodyHeight:0)+LMSpace1 : time+LMSpace1;
+
+    [timeline setFrame:NSMakeRect(pad,time-LMSizeHeader-LMSpace1,w-2*pad,LMSizeHeader)];
     [play setFrame:NSMakeRect(pad,time,LMSizeTouchTarget,LMSizeTouchTarget)];
-    [clockLabel setFrame:NSMakeRect(pad+LMSizeTouchTarget+LMSpace1,time+LMSpace3,96,LMTypeBodyHeight)];
-    CGFloat x=narrow?pad:LMSizeHeader*3+pad;
-    CGFloat m=narrow?(w-2*pad)/2:168;
+    [clockLabel setFont:LMFont(LMTypeLabelSize, YES)];
+    [clockLabel setFrame:NSMakeRect(pad+LMSizeTouchTarget+LMSpace2,time+LMSpace3,94,LMTypeBodyHeight)];
+
+    CGFloat x = narrow ? pad : (pad + LMSizeTouchTarget + LMSpace2 + 98);
+    CGFloat m = narrow ? floor((w - 2*pad - gap)/2.0) : 178.0;
+    [markIn setFont:LMFont(small?LMTypeCaptionSize:LMTypeLabelSize,NO)];
     [markOut setFont:LMFont(small?LMTypeCaptionSize:LMTypeLabelSize,NO)];
     [markIn setFrame:NSMakeRect(x,marks,m,LMSizeControl)];
-    [markOut setFrame:NSMakeRect(x+m,marks,m,LMSizeControl)];
-    [summary setFrame:NSMakeRect(w-pad-200,time+LMSpace3,200,LMTypeBodyHeight)];
+    [markOut setFrame:NSMakeRect(x+m+gap,marks,narrow ? (w - 2*pad - m - gap) : (m + 10.0),LMSizeControl)];
+
     if (small) {
         [summary setFrame:NSMakeRect(pad,time+LMSizeTouchTarget,w-2*pad,LMTypeBodyHeight)];
         [summary setAlignment:NSCenterTextAlignment];
-    } else [summary setAlignment:NSRightTextAlignment];
-    CGFloat unit=MIN(LMSpace10,(w-2*pad)/5);
-    [undo setFrame:NSMakeRect(pad,bottom,unit,LMSizeControl)];
-    [reset setFrame:NSMakeRect(pad+unit,bottom,unit,LMSizeControl)];
-    [copy setFrame:NSMakeRect(w-pad-unit-100,bottom,unit,LMSizeControl)];
-    [save setFrame:NSMakeRect(w-pad-100,bottom,100,LMSizeControl)];
-    CGFloat sx=narrow?pad:pad+2*unit+LMSpace2;
-    CGFloat sw=narrow?w-2*pad:w-sx-pad-unit-100-LMSpace2;
-    CGFloat sy=narrow?bottom-LMSizeControl:bottom+LMSpace2;
-    [status setFrame:NSMakeRect(sx,sy,sw,LMTypeBodyHeight)];
-    [progress setFrame:NSMakeRect(sx,sy+LMTypeLabelHeight,sw,LMSizeProgressHeight)];
+    } else {
+        CGFloat sumLeft = narrow ? (pad + LMSizeTouchTarget + 106) : (x + 2*m + gap + 18);
+        CGFloat sumW = MAX(120.0, w - pad - sumLeft);
+        [summary setFrame:NSMakeRect(w - pad - sumW, time + LMSpace3, sumW, LMTypeBodyHeight)];
+        [summary setAlignment:NSRightTextAlignment];
+    }
+
+    if (narrow) {
+        CGFloat saveW = small ? 88.0 : 108.0;
+        CGFloat rem = MAX(120.0, w - 2*pad - saveW - 3*gap);
+        CGFloat unit = floor(rem / 3.0);
+        [undo setFrame:NSMakeRect(pad, bottom, unit, LMSizeControl)];
+        [reset setFrame:NSMakeRect(pad + unit + gap, bottom, unit, LMSizeControl)];
+        [copy setFrame:NSMakeRect(w - pad - saveW - gap - (rem - 2*unit), bottom, rem - 2*unit, LMSizeControl)];
+        [save setFrame:NSMakeRect(w - pad - saveW, bottom, saveW, LMSizeControl)];
+
+        CGFloat sy = bottom - statusBand + 2.0;
+        [status setFrame:NSMakeRect(pad, sy, w - 2*pad, 20.0)];
+        [progress setFrame:NSMakeRect(pad, sy + 20.0, w - 2*pad, LMSizeProgressHeight)];
+    } else {
+        CGFloat unit = 82.0, copyW = 86.0, saveW = 122.0;
+        [undo setFrame:NSMakeRect(pad, bottom, unit, LMSizeControl)];
+        [reset setFrame:NSMakeRect(pad + unit + gap, bottom, unit, LMSizeControl)];
+        [copy setFrame:NSMakeRect(w - pad - saveW - gap - copyW, bottom, copyW, LMSizeControl)];
+        [save setFrame:NSMakeRect(w - pad - saveW, bottom, saveW, LMSizeControl)];
+
+        CGFloat sx = pad + 2*unit + gap + LMSpace3;
+        CGFloat sw = MAX(80.0, (w - pad - saveW - gap - copyW - LMSpace3) - sx);
+        BOOL barVisible = ![progress isHidden];
+        [status setFrame:NSMakeRect(sx, barVisible ? (bottom - 2.0) : (bottom + 6.0), sw, 20.0)];
+        [progress setFrame:NSMakeRect(sx, bottom + 20.0, sw, LMSizeProgressHeight)];
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
     [self layoutClip];
+    [self refresh];
 }
-- (void)appearanceChanged:(NSNotification *)note { [self refresh]; [status setNeedsDisplay:YES]; }
+- (void)appearanceChanged:(NSNotification *)note {
+    LMAppearanceRefresh();
+    [self refresh];
+    for (NSView *v in [self subviews]) [v setNeedsDisplay:YES];
+    [self setNeedsDisplay:YES];
+}
 - (id)control:(Class)cls action:(SEL)action {
     id item=[[[cls alloc] initWithFrame:NSMakeRect(0,0,LMSizeTarget,LMSizeTarget)] autorelease];
     if (action) { [item setTarget:self]; [item setAction:action]; }
@@ -578,8 +1060,32 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     if (sel_isEqual(action,@selector(reset:))) return [reset isEnabled];
     return YES;
 }
+- (void)loadLumenTheme {
+    GSTheme *current = [GSTheme theme];
+    if (current && [NSStringFromClass([current class]) isEqualToString:@"LumenTheme"]) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"] ?: @"",
+        @"/work/build/Lumen.theme",
+        @"/theme/Lumen.theme",
+        @"/usr/lib/GNUstep/Themes/Lumen.theme",
+        [bundleParent stringByAppendingPathComponent:@"Lumen.theme"],
+        nil];
+    for (NSString *candidate in candidates) {
+        if (![candidate length] || ![fm fileExistsAtPath:candidate]) continue;
+        GSTheme *t = [GSTheme loadThemeNamed:candidate];
+        if (t && [NSStringFromClass([t class]) isEqualToString:@"LumenTheme"]) {
+            [[NSUserDefaults standardUserDefaults] registerDefaults:
+                [NSDictionary dictionaryWithObject:candidate forKey:@"GSTheme"]];
+            [GSTheme setTheme:t];
+            break;
+        }
+    }
+}
 - (void)open:(NSString *)file {
-    path=[file copy]; fps=1; displayed=-1;
+    [self loadLumenTheme];
+    path=[file copy]; fps=1; displayed=-1; opening=YES;
     undoStack=[[NSMutableArray alloc] init]; redoStack=[[NSMutableArray alloc] init];
     NSMenu *menu=LMUtilityMenu(@"Clip",@"Recording",NO);
     NSMenu *editMenu=[[[NSApp mainMenu] itemAtIndex:1] submenu];
@@ -602,21 +1108,24 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [timeline setToolTip:@"Drag the ends to trim. Left and Right step one frame. End is exclusive."];
     play=[self control:[LMTransportButton class] action:@selector(toggle:)];
     clockLabel=[self label]; summary=[self label];
-    markIn=[self control:[LMBarButton class] action:@selector(mark:)];
-    markOut=[self control:[LMBarButton class] action:@selector(mark:)];
-    undo=[self control:[LMBarButton class] action:@selector(history:)];
-    reset=[self control:[LMBarButton class] action:@selector(reset:)];
+    markIn=[self control:[ClipButton class] action:@selector(mark:)];
+    markOut=[self control:[ClipButton class] action:@selector(mark:)];
+    undo=[self control:[ClipButton class] action:@selector(history:)];
+    reset=[self control:[ClipButton class] action:@selector(reset:)];
     copy=[self control:[LMBarButton class] action:@selector(copyClip:)];
     save=[self control:[LMBarButton class] action:@selector(save:)];
     [save setPrimary:YES];
     status=[self control:[LMTransferStatus class] action:NULL];
-    progress=[self control:[LMProgress class] action:NULL]; [progress setActive:NO];
+    progress=[self control:[LMProgress class] action:NULL];
+    [progress setWavy:YES];
+    [progress setActive:NO];
     [status setMessage:@"Opening recording…" error:NO];
     [self setToolTip:@"Arrows move the crop. Shift adjusts bottom or right. Alt adjusts top or left."];
     LMUtilityWindow *window=[[ClipWindow alloc] initWithContentRect:[self bounds]
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setDelegate:self]; [window setReleasedWhenClosed:NO];
+    [window setAcceptsMouseMovedEvents:YES];
     NSString *title=[@"Edit Recording · " stringByAppendingString:[path lastPathComponent]];
     [window setTitle:title]; [window setContentView:self];
     [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
@@ -626,10 +1135,16 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     for (NSUInteger i=1; i<sizeof(order)/sizeof(*order); i++) [order[i-1] setNextKeyView:order[i]];
     [window restoreUtilityGeometry:nil];
     [self layoutClip]; [self refresh];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(appearanceChanged:)
         name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:)
+        name:@"GSThemeDidActivateNotification" object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:)
+        name:NSSystemColorsDidChangeNotification object:nil];
     [window center]; [window makeKeyAndOrderFront:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
+    [self performSelector:@selector(showForOpen) withObject:nil afterDelay:LMTimeActivityDelay/1000.];
     [self launch:[NSArray arrayWithObjects:@"open",path,nil]];
 }
 // GNUstep delivers argv[1] as an open request before launch completes.
@@ -644,6 +1159,12 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 int main(int argc, const char **argv) {
     if (argc<2 || argv[1][0]!='/') return 2;
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
+    NSMutableDictionary *defs = [NSMutableDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"];
+    if (getenv("LUMEN_DESKTOP")) {
+        [defs setObject:@"NSWindows95InterfaceStyle" forKey:@"NSInterfaceStyleDefault"];
+        [defs setObject:@"NSWindows95InterfaceStyle" forKey:@"NSMenuInterfaceStyle"];
+    }
+    [[NSUserDefaults standardUserDefaults] registerDefaults:defs];
     [NSApplication sharedApplication];
     Clip *clip=[[Clip alloc] initWithFrame:NSMakeRect(0,0,896,704)];
     [NSApp setDelegate:clip]; [NSApp run];

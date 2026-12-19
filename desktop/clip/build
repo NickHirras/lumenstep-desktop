@@ -5,5 +5,5 @@ app=${1:-/opt/LumenClip.app}
 mkdir -p "$app/Resources"
 echo '{ NSExecutable = LumenClip; NSPrincipalClass = NSApplication; ApplicationName = "Clip"; }' >"$app/Resources/Info-gnustep.plist"
 install -m644 desktop/clip/clip.py "$app/Resources/"
-gcc $(gnustep-config --objc-flags) -std=gnu11 -Ikit -o "$app/LumenClip" desktop/clip/LumenClip.m $(gnustep-config --gui-libs)
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Ikit -o "$app/LumenClip" desktop/clip/LumenClip.m $(gnustep-config --gui-libs) -lm
 rm -f "$app/LumenClip.d"

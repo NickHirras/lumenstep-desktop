@@ -106,6 +106,7 @@ typedef enum {
 - (LCDigitalCamera *)gphotoCamera;
 - (NSMutableArray *)items;
 - (NSUInteger)reloadItems;
+- (NSUInteger)reloadItemsWithProgressTarget:(id)target;
 @end
 
 @interface LCImportResult : NSObject {

@@ -124,6 +124,19 @@
 - (void)menuGridView:(id)sender  { [controller setViewMode:LCModeGrid]; }
 - (void)menuLoupeView:(id)sender { [controller setViewMode:LCModeLoupe]; }
 
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action = [item action];
+    if (sel_isEqual(action, @selector(menuGridView:))) {
+        [item setState:[controller viewMode] == LCModeGrid ? NSOnState : NSOffState];
+        return YES;
+    }
+    if (sel_isEqual(action, @selector(menuLoupeView:))) {
+        [item setState:[controller viewMode] == LCModeLoupe ? NSOnState : NSOffState];
+        return [controller focusedItem] != nil;
+    }
+    return YES;
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self loadLumenTheme];
     controller = [[LCCameraController alloc] init];
