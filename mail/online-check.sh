@@ -105,13 +105,13 @@ run_session() {
     expect_writes read 1
     shot 02-message
     shot 02-html
-    mark; click 1045 26; expect 'Reading settings: open'
+    mark; click 908 24; expect 'Reading settings: open'
     shot 02-reading
     mark; click 1185 140; expect 'Reading preference: text'
     shot 02-reading-plain
     mark; click 1215 85; expect 'Mail body: loaded'
     shot 02-plain
-    click 1045 26
+    click 908 24
     mark; click 984 140; expect 'Reading preference: HTML'
     mark; click 1215 85; expect 'Mail layout: cached'
     # Malformed markup must fall back locally, leaving the list in place.
@@ -198,10 +198,11 @@ run_session() {
 
 composer() { CW=$(timeout 10 xdotool search --sync --onlyvisible --name '^New message' | tail -1); xdotool windowfocus "$CW"; sleep .4; }
 drafts_count() { find "$LUMEN_MAIL_DATA_DIR/drafts" -name 'draft-*.json' 2>/dev/null | wc -l; }
+discard_composer() { click 446 568 "$CW"; sleep .2; xdotool key Tab space; }
 
 compose_session() {
     # ---- 10. New message: validation, duplicate click during delivery, accepted send ------------
-    mark; click 1210 26
+    mark; click 1060 24
     expect 'Mail compose: open new'
     composer
     shot 11-compose "$CW"
@@ -236,7 +237,7 @@ compose_session() {
     expect 'Mail send: failed'
     sleep .3; shot 15-compose-refused "$CW"
     [[ $(drafts_count) = 1 ]]
-    click 446 568 "$CW"; click 446 568 "$CW"   # Discard asks to confirm
+    click 446 568 "$CW"; sleep .25; shot 15b-discard-review "$CW"; xdotool key Tab space   # Discard reviews via LMReview
     sleep .6
     [[ $(drafts_count) = 0 ]]
 
@@ -247,12 +248,12 @@ compose_session() {
     mark; click 597 77; expect 'Mail compose: open reply'
     composer
     shot 16-reply "$CW"
-    click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
+    discard_composer; sleep .5
     xdotool windowfocus "$WIN"; sleep .3
     mark; click 693 77; expect 'Mail compose: open forward'
     composer
     shot 17-forward "$CW"
-    click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
+    discard_composer; sleep .5
     xdotool windowfocus "$WIN"
     [[ $(drafts_count) = 0 ]]
 }
@@ -286,7 +287,7 @@ recovery_session() {
     composer
     shot 20-draft-resumed "$CW"
     grep -q 'Half a sentence that never got sent' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
-    click 446 568 "$CW"; click 446 568 "$CW"; sleep .6
+    discard_composer; sleep .6
     [[ $(drafts_count) = 0 ]]
     xdotool windowfocus "$WIN"; sleep .3
     shot 21-drafts-empty
@@ -362,7 +363,7 @@ dark_session() {
     sleep .5; shot 31-dark
     expect 'Mail format: HTML remote=1 loaded=0'
     shot 31-dark-html
-    click 1045 26
+    click 908 24
     shot 31-dark-prefs
     mark; click 983 215; expect 'Automatic pictures: 1'
     shot 31-dark-enabled
@@ -377,16 +378,16 @@ dark_session() {
     expect 'Mail format: HTML remote=1 loaded=0 automatic=1'
     if tail -n +"$((MARK+1))" "$LOG" | grep -q 'Mail reader: showing text'; then exit 1; fi
     shot 31-dark-reopened
-    click 1045 26
+    click 908 24
     mark; click 983 215; expect 'Automatic pictures: 0'
     mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0 automatic=0'
-    click 1045 26; click 1185 140; click 1215 85
+    click 908 24; click 1185 140; click 1215 85
     quit_app
     launch
     expect 'Reading defaults: text pictures=0'
     mark; click 440 194; expect 'Mail body: loaded'
     shot 31-dark-plain
-    click 1045 26; click 984 140
+    click 908 24; click 984 140
     mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0'
     mark; click 440 354; expect 'Mail layout: text fallback'
     shot 31-dark-fallback
@@ -395,7 +396,7 @@ dark_session() {
     type_text 'maya.brooks@example.invalid'
     xdotool key Tab; type_text 'Dark mode check'
     sleep .3; shot 32-dark-compose "$CW"
-    click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
+    discard_composer; sleep .5
     quit_app
     rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
 }
@@ -427,14 +428,14 @@ link_session() {
     xdotool mousemove --window "$WIN" 740 700 click --repeat 8 5
     mark; click 740 713; expect 'Mail link: sent to browser'
     test "$(wc -l </tmp/mail-opened)" = 3
-    click 1045 26; shot link-settings
+    click 908 24; shot link-settings
     click 1215 85
     touch /tmp/browser-offline
     mark; click 740 713; expect 'Mail link: failed'
     shot link-error
     rm /tmp/browser-offline
     mark; xdotool key Return; expect 'Mail link: sent to browser'
-    click 1045 26
+    click 908 24
     mark; click 990 373; expect 'Mail links: ask'
     click 1215 85
     mark; click 740 713; expect 'Mail link: asking'

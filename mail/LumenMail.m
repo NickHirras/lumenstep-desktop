@@ -10,7 +10,8 @@
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenBar.inc"
-#import "../kit/LumenScroll.inc"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenForm.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenLifetime.inc"
@@ -30,7 +31,7 @@
 // them to the active light, dark and tinted appearance when drawing.
 // ============================================================================
 
-static const CGFloat kHeaderDesktopH = 59.0, kHeaderStandaloneH = 52.0, kBannerH = LMSizeRow;
+static const CGFloat kHeaderDesktopH = LMSizeHeader, kHeaderStandaloneH = LMSizeHeader, kBannerH = LMSizeRow;
 static const CGFloat kSidebarW = LMLayoutNavigationInitial, kMoreH = 54.0;
 static const CGFloat kToolbarH = 50.0, kFooterH = 52.0;
 
@@ -38,8 +39,7 @@ static CGFloat MailScale(void) {
     return MAX(1, MIN(2, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
 }
 static BOOL MailRTL(NSView *view) {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] ||
-        [view userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] || LMViewIsRTL(view);
 }
 #define kListHeaderH (ceil(102 + 64*(MailScale()-1)))
 #define kRowH (ceil(LMSizeMessageRow * MailScale()))
@@ -48,7 +48,7 @@ static const int kInk = 0x1e2636, kMuted = 0x5c687e, kMutedLight = 0x8692a6;
 static const int kBlue = 0x2266e3, kBlueDark = 0x1850ba, kBlueSoft = 0xe3edff, kBlueBorder = 0xa6c3fa;
 static const int kHeaderBg = 0xf4f6fb, kSidebarBg = 0xf1f4fa, kListBg = 0xf9fafd, kWhite = 0xffffff;
 static const int kHair = 0xdfe5f0, kHairStrong = 0xcad3e3, kChipBg = 0xf1f4fa;
-static const int kAmber = 0xd97706, kAmberSoft = 0xfef3c7, kGreen = 0x1a8255, kGreenSoft = 0xe3f6ed;
+static const int kGreen = 0x1a8255, kGreenSoft = 0xe3f6ed;
 static const int kRed = 0xc93549, kRedSoft = 0xfdebed;
 
 static BOOL LMTraceOn(void) { static int on = -1; if (on < 0) on = getenv("LUMEN_MAIL_TRACE") != NULL; return on; }
@@ -235,10 +235,13 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 @interface LMPill : LMBarButton {
     LMPillStyle style;
     LMGlyph glyph;
+    LMSpring starPop;
+    NSTimeInterval starPopReq;
 }
 - (id)initWithTitle:(NSString *)t style:(LMPillStyle)s glyph:(LMGlyph)g target:(id)tgt action:(SEL)act;
 - (void)setStyle:(LMPillStyle)s;
 - (void)setGlyph:(LMGlyph)g;
+- (void)triggerStarPop;
 @end
 
 @implementation LMPill
@@ -252,46 +255,154 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (void)setStyle:(LMPillStyle)s { if (s == style) return; style = s; [self setNeedsDisplay:YES]; }
 - (void)setGlyph:(LMGlyph)g { if (g == glyph) return; glyph = g; [self setNeedsDisplay:YES]; }
+- (void)triggerStarPop {
+    if (LMReducedMotion()) {
+        starPop = (LMSpring){0};
+    } else {
+        starPop.value = 1.0;
+        starPop.velocity = 6.0;
+        LMSpringTargetSpec(&starPop, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    }
+    [self setNeedsDisplay:YES];
+}
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
+    LMPalette colors = LMPaletteCurrent();
+    palette = colors;
     BOOL enabled = [self isEnabled], pressed = held || [[self cell] isHighlighted];
-    LMControlUpdate(&motion,self,enabled,hover,pressed,NO);
-    NSString *title = [self title];
-    int bg = kWhite, border = kHairStrong, fg = kInk;
-    switch (style) {
-        case LMPillPrimary: bg = pressed ? kBlueDark : kBlue; border = bg; fg = kWhite; break;
-        case LMPillActive: bg = pressed ? 0xd2e3ff : kBlueSoft; border = kBlueBorder; fg = LMIsDark() ? kInk : kBlueDark; break;
-        case LMPillAmber: bg = kAmberSoft; border = 0xf5c96e; fg = 0xb45309; break;
-        case LMPillDanger: bg = pressed ? 0xf9d3d8 : kRedSoft; border = 0xf0aab3; fg = kRed; break;
-        case LMPillGhost: bg = pressed ? 0xe4eaf5 : -1; border = -1; fg = kMuted; break;
-        default: if (pressed) bg = 0xe9eef8; break;
+    BOOL activeState = (style == LMPillActive || style == LMPillAmber);
+    LMControlUpdate(&motion, self, enabled, hover, pressed, activeState);
+    if (LMSpringAdvance(&starPop, LMMotionNow())) LMRequestFrame(self, &starPopReq);
+
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSRect face = NSInsetRect(b, 1.0, 1.0);
+    NSBezierPath *facePath = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+
+    unsigned surfaceHex = colors.controlBg;
+    unsigned borderHex = 0;
+    BOOL drawBorder = NO;
+    unsigned fgHex = colors.ink;
+
+    if (!enabled) {
+        if (style != LMPillGhost) {
+            surfaceHex = colors.disabledButtonBg;
+            [LMRawColor(surfaceHex) setFill];
+            [facePath fill];
+            borderHex = colors.disabledButtonBorder;
+            drawBorder = YES;
+        }
+        fgHex = colors.disabledText;
+    } else {
+        switch (style) {
+            case LMPillPrimary:
+                surfaceHex = colors.accentFill;
+                [LMRawColor(surfaceHex) setFill];
+                [facePath fill];
+                if (motion.wash.value > 0.001) {
+                    [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] setFill];
+                    [facePath fill];
+                }
+                fgHex = colors.onAccent;
+                break;
+            case LMPillActive:
+                surfaceHex = colors.accentSoft;
+                [LMRawColor(surfaceHex) setFill];
+                [facePath fill];
+                borderHex = colors.accentBorder;
+                drawBorder = YES;
+                fgHex = colors.accentText;
+                break;
+            case LMPillAmber:
+                surfaceHex = LMMixHex(colors.controlBg, colors.star, colors.dark ? 0.20 : 0.14);
+                [LMRawColor(surfaceHex) setFill];
+                [facePath fill];
+                borderHex = LMEnsureContrast(LMMixHex(colors.outline, colors.star, 0.55), colors.headerBg, colors.dark, 2.2);
+                drawBorder = YES;
+                fgHex = LMEnsureContrast(colors.star, surfaceHex, colors.dark, 4.5);
+                break;
+            case LMPillDanger:
+                surfaceHex = colors.controlBg;
+                [LMRawColor(surfaceHex) setFill];
+                [facePath fill];
+                borderHex = LMMixHex(colors.outline, colors.critical, 0.45);
+                drawBorder = YES;
+                fgHex = colors.critical;
+                break;
+            case LMPillGhost:
+                surfaceHex = colors.headerBg;
+                fgHex = colors.mutedStrong;
+                break;
+            default:
+                surfaceHex = colors.controlBg;
+                [LMRawColor(surfaceHex) setFill];
+                [facePath fill];
+                borderHex = colors.outline;
+                drawBorder = YES;
+                fgHex = colors.ink;
+                break;
+        }
+        if (style != LMPillPrimary && motion.wash.value > 0.001) {
+            unsigned washHex = (style == LMPillDanger) ? colors.critical : colors.ink;
+            [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] setFill];
+            [facePath fill];
+        }
     }
-    if (!enabled) { fg = 0xa5b0c2; if (style == LMPillPrimary) { bg = kHeaderBg; border = kHairStrong; fg = kMuted; } }
-    if (bg >= 0) LMFill(b, bg, 8.0);
-    if (border >= 0) {
-        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:8 yRadius:8];
-        [ring setLineWidth:1.0];
-        [LMColor(border) setStroke];
+    if (drawBorder) {
+        [LMRawColor(borderHex) setStroke];
+        [facePath setLineWidth:LMStrokeRule];
+        [facePath stroke];
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        NSBezierPath *ring = (style == LMPillPrimary)
+            ? [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1) xRadius:LMRadiusControl yRadius:LMRadiusControl]
+            : facePath;
+        unsigned ringHex = (style == LMPillPrimary) ? colors.ink : ((style == LMPillDanger) ? colors.critical : colors.accentFocus);
+        [LMRawColor(ringHex) setStroke];
+        [ring setLineWidth:LMStrokeFocus];
         [ring stroke];
     }
-    NSBezierPath *face = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1) xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    LMPalette colors = LMPaletteCurrent();
-    if (motion.wash.value) { [[LMRawColor(colors.ink) colorWithAlphaComponent:motion.wash.value] set]; [face fill]; }
-    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
-        [LMRawColor(colors.accentFocus) setStroke]; [face setLineWidth:LMStrokeFocus]; [face stroke];
-    }
-    b.origin.y += round(motion.press.value);
-    NSColor *ink = LMColor(fg);
+
+    NSColor *ink = LMRawColor(fgHex);
+    NSString *title = [self title];
     BOOL hasTitle = [title length] > 0, hasGlyph = glyph != LMGNone;
     CGFloat size = 12.5;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, style == LMPillPrimary || style == LMPillActive),
-        NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
-    title = LMFit(title, MAX(0, NSWidth(b) - (hasGlyph ? 26 : 6)), attrs);
-    CGFloat tw = hasTitle ? [title sizeWithAttributes:attrs].width : 0;
-    CGFloat contentW = (hasGlyph ? 16 : 0) + ((hasGlyph && hasTitle) ? 6 : 0) + tw;
-    CGFloat x = floor((NSWidth(b) - contentW) / 2.0);
-    if (hasGlyph) { LMDrawGlyphColor(glyph, x, NSMinY(b) + floor((NSHeight(b) - 16) / 2.0), ink, 1.5); x += 22; }
-    if (hasTitle) [title drawAtPoint:NSMakePoint(x, NSMinY(b) + floor((NSHeight(b) - [title sizeWithAttributes:attrs].height) / 2.0) - 0.5) withAttributes:attrs];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(size, style == LMPillPrimary || activeState), NSFontAttributeName,
+        ink, NSForegroundColorAttributeName, nil];
+    title = LMFit(title, MAX(0, NSWidth(face) - (hasGlyph ? 26 : 8)), attrs);
+    NSSize tsz = hasTitle ? [title sizeWithAttributes:attrs] : NSZeroSize;
+    CGFloat contentW = (hasGlyph ? 16 : 0) + ((hasGlyph && hasTitle) ? 6 : 0) + tsz.width;
+    CGFloat startX = round((NSWidth(b) - contentW) / 2.0);
+
+    CGFloat compress = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    BOOL isStarGlyph = (glyph == LMGStar || glyph == LMGStarFilled);
+    CGFloat popBoost = (isStarGlyph && !LMReducedMotion()) ? (0.22 * starPop.value) : 0.0;
+    CGFloat gScale = MAX(0.76, MIN(1.30, compress + popBoost));
+
+    if (hasGlyph) {
+        NSRect slot = NSMakeRect(startX, round((NSHeight(b) - 16.0) / 2.0), 16.0, 16.0);
+        if (isStarGlyph && enabled) {
+            CGFloat side = 16.0 * gScale;
+            NSRect starBox = NSMakeRect(NSMidX(slot) - side / 2.0, NSMidY(slot) - side / 2.0, side, side);
+            LMDrawStar(starBox, glyph == LMGStarFilled, colors, surfaceHex);
+        } else {
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            [xf translateXBy:NSMidX(slot) yBy:NSMidY(slot)];
+            [xf scaleBy:gScale];
+            [xf translateXBy:-8.0 yBy:-8.0];
+            [xf concat];
+            LMDrawGlyphColor(glyph, 0, 0, ink, 1.5);
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        startX += 22.0;
+    }
+    if (hasTitle) {
+        [title drawAtPoint:NSMakePoint(startX, round((NSHeight(b) - tsz.height) / 2.0)) withAttributes:attrs];
+    }
 }
 @end
 
@@ -318,8 +429,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
     LMListView *listView;
     LMReaderHeader *readerHeader;
     NSScrollView *headerScroll;
-    LMProgress *pulse;
-    BOOL waitingForBody;
+    LMProgress *pulse, *listProgress;
+    BOOL waitingForBody, headerStacked;
     LMBodyText *bodyText;
     LMDocumentView *documentView;
     NSOperationQueue *layouts;
@@ -370,14 +481,18 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSMutableArray *discarded;
     BOOL folderOverlay;
     LMValueMotion statusMotion;
+    LMSpring bannerNudge;
+    NSTimeInterval bannerNudgeReq;
     NSDictionary *pendingLocation;
     NSArray *notificationTarget;
 }
 - (void)startApplication;
 - (NSWindow *)window;
-- (BOOL)ownsHeaderPoint:(NSPoint)point;
 // State for views
 - (int)layoutMode;
+- (BOOL)isHeaderStacked;
+- (BOOL)canWriteCurrentSource;
+- (CGFloat)bannerNudgeOffset;
 - (LMPhase)phase;
 - (NSString *)phaseText;
 - (NSRect)sidebarRect;
@@ -473,6 +588,9 @@ static NSString *const LMDraftsSource = @"local:drafts";
     LMMailController *controller;
     NSMutableArray *items, *folders;
     CGFloat contentHeight;
+    NSUInteger pressedFolder;
+    LMSpring pressWash;
+    NSTimeInterval pressReq;
 }
 - (id)initWithController:(LMMailController *)c;
 - (void)reloadItems;
@@ -483,7 +601,9 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (id)initWithController:(LMMailController *)c {
     if (!(self = [super initWithFrame:NSMakeRect(0, 0, kSidebarW, 200)])) return nil;
     controller = c;
+    pressedFolder = NSNotFound;
     items = [NSMutableArray new]; folders = [NSMutableArray new];
+    [self setTracksHoveredRow:YES];
     return self;
 }
 - (void)dealloc { [items release]; [folders release]; [super dealloc]; }
@@ -515,7 +635,14 @@ static NSString *const LMDraftsSource = @"local:drafts";
 }
 
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
     CGFloat w = NSWidth([self bounds]);
+    if (LMSpringAdvance(&pressWash, LMMotionNow())) LMRequestFrame(self, &pressReq);
+    NSUInteger selIdx = [[rowSelection indexes] firstIndex];
+    if (selIdx < [folders count]) {
+        NSRect sr = [[[folders objectAtIndex:selIdx] objectForKey:@"rect"] rectValue];
+        if (!NSIntersectsRect(sr, dirty)) [self drawSelectionForRow:selIdx inRect:NSInsetRect(sr, 6, 2)];
+    }
     for (NSDictionary *item in items) {
         NSRect r = [[item objectForKey:@"rect"] rectValue];
         if (!NSIntersectsRect(r, dirty)) continue;
@@ -523,18 +650,25 @@ static NSString *const LMDraftsSource = @"local:drafts";
             LMLabel([[item objectForKey:@"title"] uppercaseString], 20, NSMinY(r) + 9, w - 40, 10.5, YES, kMutedLight);
             continue;
         }
+        NSUInteger idx = [[item objectForKey:@"index"] unsignedIntegerValue];
         BOOL selected = [[item objectForKey:@"selected"] boolValue];
         CGFloat mid = NSMidY(r);
-        [self drawSelectionForRow:[[item objectForKey:@"index"] unsignedIntegerValue] inRect:NSInsetRect(r,6,2)];
-        int fg = selected ? kBlueDark : kInk;
+        NSRect rowBox = NSInsetRect(r, 6, 2);
+        [self drawSelectionForRow:idx inRect:rowBox];
+        if (idx == pressedFolder && pressWash.value > 0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:pressWash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:rowBox xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
+        int fg = kInk;
         BOOL rtl = MailRTL(self);
-        LMDrawGlyph((LMGlyph)[[item objectForKey:@"glyph"] intValue],rtl ? w-32 : 16,mid-8,selected ? kBlue : kMuted,1.5);
+        LMDrawGlyphColor((LMGlyph)[[item objectForKey:@"glyph"] intValue], rtl ? w - 32 : 16, mid - 8,
+                         LMRawColor(selected ? p.accentText : p.mutedStrong), 1.5);
         NSUInteger badge = [[item objectForKey:@"badge"] unsignedIntegerValue];
         if (badge) LMLabelRight(badge > 99 ? @"99+" : [[item objectForKey:@"badge"] stringValue],
-                                 rtl ? 48 : w-16,mid-8,36,LMTypeCaptionSize,YES,kBlueDark);
-        CGFloat size = (w < 200 ? 12 : LMTypeLabelSize)*MailScale();
-        if (rtl) LMLabelRight([item objectForKey:@"title"],w-40,mid-ceil(size*.65),w-92,size,selected,fg);
-        else LMLabel([item objectForKey:@"title"],40,mid-ceil(size*.65),w-80,size,selected,fg);
+                                 rtl ? 48 : w - 16, mid - 8, 36, LMTypeCaptionSize, YES, kBlueDark);
+        CGFloat size = (w < 200 ? 12 : LMTypeLabelSize) * MailScale();
+        if (rtl) LMLabelRight([item objectForKey:@"title"], w - 40, mid - ceil(size * .65), w - 92, size, selected, fg);
+        else LMLabel([item objectForKey:@"title"], 40, mid - ceil(size * .65), w - 80, size, selected, fg);
     }
 }
 
@@ -562,9 +696,29 @@ static NSString *const LMDraftsSource = @"local:drafts";
     for (NSDictionary *item in items) {
         if ([[item objectForKey:@"header"] boolValue]) continue;
         if (NSPointInRect(p, [[item objectForKey:@"rect"] rectValue])) {
-            [controller selectSourceWithId:[item objectForKey:@"source"]];
+            pressedFolder = [[item objectForKey:@"index"] unsignedIntegerValue];
+            LMSpringTargetSpec(&pressWash, LMOpacityPressed, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+            [self setNeedsDisplay:YES];
             return;
         }
+    }
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (pressedFolder >= [folders count]) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    BOOL inside = NSPointInRect(p, [self rectForRow:pressedFolder]);
+    LMSpringTargetSpec(&pressWash, inside ? LMOpacityPressed : 0.0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (pressedFolder >= [folders count]) return;
+    NSUInteger idx = pressedFolder;
+    pressedFolder = NSNotFound;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    LMSpringTargetSpec(&pressWash, 0.0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+    [self setNeedsDisplay:YES];
+    if (NSPointInRect(p, [self rectForRow:idx])) {
+        [controller selectSourceWithId:[[folders objectAtIndex:idx] objectForKey:@"source"]];
     }
 }
 @end
@@ -575,22 +729,48 @@ static NSString *const LMDraftsSource = @"local:drafts";
 
 @interface LMListView : LMRowList {
     LMMailController *controller;
+    NSUInteger pressedRow;
+    LMSpring pressWash;
+    NSTimeInterval pressReq;
+    NSString *poppedRowId;
+    LMSpring starPop;
+    NSTimeInterval starPopReq;
 }
 - (id)initWithController:(LMMailController *)c;
 - (CGFloat)contentHeight;
 - (NSRect)rectForRow:(NSUInteger)index;
+- (void)triggerStarPopForRowId:(NSString *)rid;
 @end
 
 @implementation LMListView
 - (id)initWithController:(LMMailController *)c {
     if (!(self = [super initWithFrame:NSMakeRect(0, 0, 360, 200)])) return nil;
     controller = c;
+    pressedRow = NSNotFound;
+    [self setTracksHoveredRow:YES];
     return self;
+}
+- (void)dealloc {
+    [poppedRowId release];
+    [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (BOOL)needsPanelToBecomeKey { return NO; }
+
+- (void)triggerStarPopForRowId:(NSString *)rid {
+    [poppedRowId release];
+    poppedRowId = [rid copy];
+    if (![rid length] || LMReducedMotion()) {
+        starPop = (LMSpring){0};
+    } else {
+        starPop.value = 1.0;
+        starPop.velocity = 6.0;
+        LMSpringTargetSpec(&starPop, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    }
+    [self setNeedsDisplay:YES];
+}
 
 - (CGFloat)contentHeight {
     NSUInteger n = [[controller listRows] count];
@@ -599,38 +779,66 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (NSRect)rectForRow:(NSUInteger)index { return NSMakeRect(0, index * kRowH, NSWidth([self bounds]), kRowH); }
 
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
     NSArray *rows = [controller listRows];
     CGFloat w = NSWidth([self bounds]);
     CGFloat scale = MailScale();
     NSString *kind = [controller sourceKind];
     BOOL sentLike = [kind isEqualToString:@"sent"] || [kind isEqualToString:@"drafts"];
+    BOOL canWrite = [controller canWriteCurrentSource];
+    BOOL keyWin = [[self window] isKeyWindow];
+
+    if (LMSpringAdvance(&pressWash, LMMotionNow())) LMRequestFrame(self, &pressReq);
+    if (LMSpringAdvance(&starPop, LMMotionNow())) LMRequestFrame(self, &starPopReq);
+
     NSUInteger first = (NSUInteger)MAX(0, floor(NSMinY(dirty) / kRowH));
     NSUInteger last = MIN([rows count], (NSUInteger)ceil(NSMaxY(dirty) / kRowH) + 1);
+    NSUInteger selectedIdx = [[rowSelection indexes] firstIndex];
+    if (selectedIdx != NSNotFound && (selectedIdx < first || selectedIdx >= last) && selectedIdx < [rows count]) {
+        CGFloat sy = selectedIdx * kRowH;
+        [self drawSelectionForRow:selectedIdx inRect:NSMakeRect(5, sy + 2, w - 10, kRowH - 4)];
+    }
     for (NSUInteger i = first; i < last; i++) {
         NSDictionary *row = [rows objectAtIndex:i];
+        NSString *rid = LMailString([row objectForKey:@"id"]);
         CGFloat y = i * kRowH;
         BOOL unread = LMailBool([row objectForKey:@"unread"]), star = LMailBool([row objectForKey:@"star"]);
         BOOL draft = LMailBool([row objectForKey:@"draft"]);
-        [self drawSelectionForRow:i inRect:NSMakeRect(5,y+2,w-10,kRowH-4)];
+        BOOL rowSelected = [[rowSelection indexes] containsIndex:i];
+        NSRect card = NSMakeRect(5, y + 2, w - 10, kRowH - 4);
+        [self drawSelectionForRow:i inRect:card];
+        if (i == pressedRow && pressWash.value > 0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:pressWash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
+        unsigned rowSurface = rowSelected ? LMSelectionOnSurface(&p, p.windowBg, keyWin) : p.windowBg;
         BOOL rtl = MailRTL(self);
-        if (unread) LMFill(NSMakeRect(rtl ? w-19 : 11,y+16*scale,8,8),kBlue,4);
+        if (unread) LMFill(NSMakeRect(rtl ? w - 19 : 11, y + 16 * scale, 8, 8), kBlue, 4);
         NSString *who = LMailDisplayName(LMailString([row objectForKey:@"subtitle"]));
         if (sentLike && [who length]) who = [@"To " stringByAppendingString:who];
-        CGFloat x = 26, right = w-14;
+        CGFloat x = 26, right = w - 14;
         NSString *date = LMailString([row objectForKey:@"date"]);
-        CGFloat dateW = MIN(w*.34, LMTextWidth(date,LMTypeCaptionSize*scale,NO));
-        if (rtl) LMLabel(date,14,y+9*scale,dateW+2,LMTypeCaptionSize*scale,NO,unread ? kBlue : kMuted);
-        else LMLabelRight(date,right,y+9*scale,dateW+2,LMTypeCaptionSize*scale,NO,unread ? kBlue : kMuted);
-        if (rtl) LMLabelRight([who length] ? who : @"Unknown sender",w-x,y+7*scale,right-dateW-x-8,LMTypeLabelSize*scale,unread,kInk);
-        else LMLabel([who length] ? who : @"Unknown sender",x,y+7*scale,right-dateW-x-8,LMTypeLabelSize*scale,unread,kInk);
+        CGFloat dateW = MIN(w * .34, LMTextWidth(date, LMTypeCaptionSize * scale, NO));
+        if (rtl) LMLabel(date, 14, y + 9 * scale, dateW + 2, LMTypeCaptionSize * scale, NO, unread ? kBlue : kMuted);
+        else LMLabelRight(date, right, y + 9 * scale, dateW + 2, LMTypeCaptionSize * scale, NO, unread ? kBlue : kMuted);
+        if (rtl) LMLabelRight([who length] ? who : @"Unknown sender", w - x, y + 7 * scale, right - dateW - x - 8, LMTypeLabelSize * scale, unread, kInk);
+        else LMLabel([who length] ? who : @"Unknown sender", x, y + 7 * scale, right - dateW - x - 8, LMTypeLabelSize * scale, unread, kInk);
+
+        BOOL showStar = star || (canWrite && !LMailBool([row objectForKey:@"restricted"]) && lmHoverRow == i && keyWin);
         NSString *subject = LMailCollapse(LMailString([row objectForKey:@"title"]));
-        if (rtl) LMLabelRight([subject length] ? subject : @"(No subject)",w-x,y+27*scale,right-x-(star ? 22 : 0),13*scale,NO,kInk);
-        else LMLabel([subject length] ? subject : @"(No subject)",x,y+27*scale,right-x-(star ? 22 : 0),13*scale,NO,kInk);
-        if (star) LMDrawGlyphColor(LMGStarFilled,rtl ? 14 : right-14,y+28*scale,LMColor(kAmber),1.1);
+        if (rtl) LMLabelRight([subject length] ? subject : @"(No subject)", w - x, y + 27 * scale, right - x - (showStar ? 24 : 0), 13 * scale, NO, kInk);
+        else LMLabel([subject length] ? subject : @"(No subject)", x, y + 27 * scale, right - x - (showStar ? 24 : 0), 13 * scale, NO, kInk);
+        if (showStar) {
+            CGFloat pop = (poppedRowId && [poppedRowId isEqualToString:rid] && !LMReducedMotion()) ? (0.24 * starPop.value) : 0.0;
+            CGFloat side = 15.5 * scale * MAX(0.80, MIN(1.30, 1.0 + pop));
+            NSRect slot = NSMakeRect(rtl ? 14 : right - 16 * scale, y + 27.5 * scale, 16 * scale, 16 * scale);
+            NSRect starBox = NSMakeRect(NSMidX(slot) - side / 2.0, NSMidY(slot) - side / 2.0, side, side);
+            LMDrawStar(starBox, star, p, rowSurface);
+        }
         NSString *preview = LMailCollapse(LMailString([row objectForKey:@"preview"]));
-        if (rtl) LMLabelRight(preview,w-x,y+46*scale,right-x,LMTypeCaptionSize*scale,NO,draft ? kBlueDark : kMuted);
-        else LMLabel(preview,x,y+46*scale,right-x,LMTypeCaptionSize*scale,NO,draft ? kBlueDark : kMuted);
-        LMLine(x, y + kRowH - 0.5, w, y + kRowH - 0.5, kHair, 1.0);
+        if (rtl) LMLabelRight(preview, w - x, y + 46 * scale, right - x, LMTypeCaptionSize * scale, NO, draft ? kBlueDark : kMuted);
+        else LMLabel(preview, x, y + 46 * scale, right - x, LMTypeCaptionSize * scale, NO, draft ? kBlueDark : kMuted);
+        if (!rowSelected) LMLine(x, y + kRowH - 0.5, w, y + kRowH - 0.5, kHair, 1.0);
     }
     NSUInteger n = [rows count];
     CGFloat footY = n * kRowH;
@@ -669,12 +877,24 @@ static NSString *const LMDraftsSource = @"local:drafts";
     }
     NSDictionary *row = [rows objectAtIndex:index];
     CGFloat w = NSWidth([self bounds]), y = p.y - index * kRowH;
-    if (LMailBool([row objectForKey:@"star"]) && (MailRTL(self) ? p.x < 40 : p.x > w-40) && y > 26*MailScale() && y < 52*MailScale()) {
+    BOOL canToggleStar = LMailBool([row objectForKey:@"star"]) ||
+        ([controller canWriteCurrentSource] && !LMailBool([row objectForKey:@"restricted"]) && lmHoverRow == index);
+    if (canToggleStar && (MailRTL(self) ? p.x < 40 : p.x > w - 40) && y > 24 * MailScale() && y < 52 * MailScale()) {
         [controller toggleStarAtIndex:index];
         return;
     }
+    pressedRow = index;
+    LMSpringTargetSpec(&pressWash, LMOpacityPressed, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+    [self setNeedsDisplay:YES];
     [controller selectRowAtIndex:index];
     if ([controller layoutMode] == 2 || [event clickCount] >= 2) [controller openRowAtIndex:index];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (pressedRow != NSNotFound) {
+        pressedRow = NSNotFound;
+        LMSpringTargetSpec(&pressWash, 0.0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
 }
 @end
 
@@ -983,11 +1203,11 @@ static void LMSetDirectLinks(BOOL direct) {
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
-    [[NSColor colorWithCalibratedWhite:0 alpha:.36] set];
+    [[NSColor colorWithCalibratedWhite:0 alpha:LMIsDark() ? LMOpacityScrimDark : LMOpacityScrimLight] set];
     NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
     CGFloat x = NSMinX(card), y = NSMinY(card), w = NSWidth(card);
-    LMFill(card,kHairStrong,15);
-    LMFill(NSInsetRect(card,1,1),kWhite,14);
+    LMFill(card,kHairStrong,LMRadiusOverlay);
+    LMFill(NSInsetRect(card,1,1),kWhite,LMRadiusOverlay-1);
     LMLabel(failed ? @"Couldn’t open the link" : @"Open in your browser?",x+21,y+18,w-42,18,YES,kInk);
     LMFill(NSMakeRect(x+20,y+53,w-40,36),kHeaderBg,8);
     LMDrawGlyph(LMGExternal,x+31,y+63,kMuted,1.5);
@@ -1012,7 +1232,8 @@ static void LMSetDirectLinks(BOOL direct) {
 
 @interface LMReadingPanel : NSView {
     LMMailController *controller;
-    LMPill *html, *plain, *done, *ask, *direct;
+    LMSegments *formatSegments, *linkSegments;
+    LMPill *done;
     NSButton *pictures;
     NSRect card;
 }
@@ -1027,8 +1248,10 @@ static void LMSetDirectLinks(BOOL direct) {
 - (id)initWithController:(LMMailController *)owner {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     controller = owner;
-    html = [[[LMPill alloc] initWithTitle:@"HTML" style:LMPillActive glyph:LMGNone target:owner action:@selector(showHTML:)] autorelease];
-    plain = [[[LMPill alloc] initWithTitle:@"Plain Text" style:LMPillSecondary glyph:LMGNone target:owner action:@selector(showText:)] autorelease];
+    formatSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0, 0, 280, 34)
+        labels:[NSArray arrayWithObjects:@"HTML", @"Plain Text", nil]
+        target:self action:@selector(formatChanged:)] autorelease];
+    [formatSegments setSegmentFont:LMFont(12.5, NO)];
     done = [[[LMPill alloc] initWithTitle:@"Done" style:LMPillPrimary glyph:LMGNone target:owner action:@selector(readingSettings:)] autorelease];
     pictures = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [pictures setButtonType:NSSwitchButton];
@@ -1036,58 +1259,57 @@ static void LMSetDirectLinks(BOOL direct) {
     [pictures setFont:LMFont(13, YES)];
     [pictures setTarget:owner];
     [pictures setAction:@selector(changePictures:)];
-    ask = [[[LMPill alloc] initWithTitle:@"Ask First" style:LMPillSecondary glyph:LMGNone target:self action:@selector(changeLinks:)] autorelease];
-    direct = [[[LMPill alloc] initWithTitle:@"Open Directly" style:LMPillSecondary glyph:LMGNone target:self action:@selector(changeLinks:)] autorelease];
-    [self addSubview:ask]; [self addSubview:direct];
-    [self addSubview:html]; [self addSubview:plain];
-    [self addSubview:pictures]; [self addSubview:done];
+    linkSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0, 0, 280, 34)
+        labels:[NSArray arrayWithObjects:@"Ask First", @"Open Directly", nil]
+        target:self action:@selector(changeLinks:)] autorelease];
+    [linkSegments setSegmentFont:LMFont(12.5, NO)];
+    [self addSubview:linkSegments];
+    [self addSubview:formatSegments];
+    [self addSubview:pictures];
+    [self addSubview:done];
     return self;
 }
+- (void)formatChanged:(LMSegments *)sender {
+    if ([sender selectedIndex] == 0) [controller showHTML:sender];
+    else [controller showText:sender];
+}
 - (void)update {
-    CGFloat x = MAX(10, NSWidth([self bounds])-384), y = LMHeaderHeight()+6;
-    CGFloat width = MIN(NSWidth([self bounds])-20,370), half = floor((width-46)/2);
-    card = NSMakeRect(x,y,width,354);
-    [ask setFrame:NSMakeRect(x+19,y+300,half,34)];
-    [direct setFrame:NSMakeRect(x+27+half,y+300,half,34)];
-    [ask setStyle:LMDirectLinks() ? LMPillSecondary : LMPillActive];
-    [direct setStyle:LMDirectLinks() ? LMPillActive : LMPillSecondary];
-    [ask setGlyph:LMDirectLinks() ? LMGNone : LMGCheck];
-    [direct setGlyph:LMDirectLinks() ? LMGCheck : LMGNone];
-    [done setFrame:NSMakeRect(x+width-80,y+15,62,28)];
-    [html setFrame:NSMakeRect(x+19,y+64,half,34)];
-    [plain setFrame:NSMakeRect(x+27+half,y+64,half,34)];
-    [html setStyle:LMPreferHTML() ? LMPillActive : LMPillSecondary];
-    [plain setStyle:LMPreferHTML() ? LMPillSecondary : LMPillActive];
-    [html setGlyph:LMPreferHTML() ? LMGCheck : LMGNone];
-    [plain setGlyph:LMPreferHTML() ? LMGNone : LMGCheck];
-    [pictures setFrame:NSMakeRect(x+20,y+147,width-40,26)];
+    CGFloat x = MAX(10, NSWidth([self bounds]) - 384), y = LMHeaderHeight() + 6;
+    CGFloat width = MIN(NSWidth([self bounds]) - 20, 370);
+    card = NSMakeRect(x, y, width, 354);
+    [linkSegments setFrame:NSMakeRect(x + 19, y + 300, width - 38, 34)];
+    [linkSegments setSelectedIndex:LMDirectLinks() ? 1 : 0];
+    [done setFrame:NSMakeRect(x + width - 82, y + 14, 64, 30)];
+    [formatSegments setFrame:NSMakeRect(x + 19, y + 64, width - 38, 34)];
+    [formatSegments setSelectedIndex:LMPreferHTML() ? 0 : 1];
+    [pictures setFrame:NSMakeRect(x + 20, y + 147, width - 40, 26)];
     [pictures setEnabled:LMPreferHTML()];
     [pictures setState:LMPreferHTML() && LMAutoPictures() ? NSOnState : NSOffState];
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
-    CGFloat x=NSMinX(card), y=NSMinY(card);
-    [[NSColor colorWithCalibratedWhite:0 alpha:.13] set];
+    CGFloat x = NSMinX(card), y = NSMinY(card);
+    [[NSColor colorWithCalibratedWhite:0 alpha:LMIsDark() ? 0.24 : 0.13] set];
     NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
-    LMFill(card,kHairStrong,14);
-    LMFill(NSInsetRect(card,1,1),kWhite,13);
-    LMLabel(@"Reading Settings",x+19,y+17,250,17,YES,kInk);
+    LMFill(card, kHairStrong, LMRadiusOverlay);
+    LMFill(NSInsetRect(card, 1, 1), kWhite, LMRadiusOverlay - 1);
+    LMLabel(@"Reading Settings", x + 19, y + 17, 250, 17, YES, kInk);
     LMLabel(LMPreferHTML() ? @"Use the original layout when available." : @"Show text only, without pictures or formatting.",
-            x+20,y+108,330,12.5,NO,kMuted);
-    LMLine(x+20,y+137,NSMaxX(card)-20,y+137,kHair,1);
+            x + 20, y + 108, 330, 12.5, NO, kMuted);
+    LMLine(x + 20, y + 137, NSMaxX(card) - 20, y + 137, kHair, 1);
     LMLabel(LMPreferHTML() ? @"Applies to all senders across your accounts." : @"Plain text never loads pictures.",
-            x+21,y+179,NSWidth(card)-40,NSWidth(card)<330 ? 11 : 12.5,NO,kMuted);
-    LMLabel(@"Loading remote pictures can reveal your IP",x+21,y+197,NSWidth(card)-40,NSWidth(card)<330 ? 11 : 12.5,NO,kMuted);
-    LMLabel(@"address and when you open a message.",x+21,y+215,NSWidth(card)-40,NSWidth(card)<330 ? 11 : 12.5,NO,kMuted);
-    LMLine(x+20,y+248,NSMaxX(card)-20,y+248,kHair,1);
-    LMLabel(@"Links you click in Mail",x+20,y+265,332,13,YES,kInk);
+            x + 21, y + 179, NSWidth(card) - 40, NSWidth(card) < 330 ? 11 : 12.5, NO, kMuted);
+    LMLabel(@"Loading remote pictures can reveal your IP", x + 21, y + 197, NSWidth(card) - 40, NSWidth(card) < 330 ? 11 : 12.5, NO, kMuted);
+    LMLabel(@"address and when you open a message.", x + 21, y + 215, NSWidth(card) - 40, NSWidth(card) < 330 ? 11 : 12.5, NO, kMuted);
+    LMLine(x + 20, y + 248, NSMaxX(card) - 20, y + 248, kHair, 1);
+    LMLabel(@"Links you click in Mail", x + 20, y + 265, 332, 13, YES, kInk);
 }
-- (void)changeLinks:(id)sender {
-    LMSetDirectLinks(sender == direct);
+- (void)changeLinks:(LMSegments *)sender {
+    LMSetDirectLinks([sender selectedIndex] == 1);
     [self update];
 }
 - (void)mouseDown:(NSEvent *)event {
-    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],card))
+    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil], card))
         [controller readingSettings:nil];
 }
 @end
@@ -1105,18 +1327,24 @@ static void LMSetDirectLinks(BOOL direct) {
     return self;
 }
 - (BOOL)isFlipped { return YES; }
-- (BOOL)ownsHeaderPoint:(NSPoint)point { return [controller ownsHeaderPoint:point]; }
 
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
     NSRect b = [self bounds];
     CGFloat w = NSWidth(b), hdrH = LMHeaderHeight();
-    LMFill(NSMakeRect(0, 0, w, hdrH), kHeaderBg, 0);
+    BOOL rtl = MailRTL(self);
+    CGFloat subBarH = [controller isHeaderStacked] ? 44.0 : 0.0;
+    LMFill(NSMakeRect(0, 0, w, hdrH + subBarH), kHeaderBg, 0);
     LMLine(0, hdrH - 0.5, w, hdrH - 0.5, kHair, 1.0);
+    if (subBarH > 0) LMLine(0, hdrH + subBarH - 0.5, w, hdrH + subBarH - 0.5, kHair, 1.0);
     if (!LMHeaderClass()) {
-        NSRect icon = NSMakeRect(14, (hdrH - 26) / 2.0, 26, 26);
-        LMFill(icon, kBlue, 7);
-        LMDrawGlyph(LMGMail, NSMinX(icon) + 5, NSMinY(icon) + 5, kWhite, 1.6);
-        LMLabel(@"Mail", 48, (hdrH - 18) / 2.0, 140, 14, YES, kInk);
+        NSRect chip = LMLogicalRect(b, NSMakeRect(11, floor((hdrH - 26) / 2.0), 26, 26), rtl);
+        [[LMRawColor(p.accentText) colorWithAlphaComponent:p.dark ? 0.14 : 0.11] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:8 yRadius:8] fill];
+        LMDrawGlyphColor(LMGMail, NSMinX(chip) + 5, NSMinY(chip) + 5, LMRawColor(p.accentText), 1.6);
+        CGFloat titleW = ceil(LMTextWidth(@"Mail", LMTypeActionSize, YES)) + 2.0;
+        NSRect titleBox = LMLogicalRect(b, NSMakeRect(LMHeaderLeadingInset(), floor((hdrH - 20) / 2.0), titleW, 20), rtl);
+        LMDrawLabel(@"Mail", titleBox, LMFont(LMTypeActionSize, YES), LMRawColor(p.ink));
     }
     CGFloat topY = NSMaxY(b) - kBannerH;
     LMFill(NSMakeRect(0,topY,w,kBannerH),kHeaderBg,0);
@@ -1124,10 +1352,11 @@ static void LMSetDirectLinks(BOOL direct) {
     NSString *banner = [controller bannerText];
     if ([banner length]) {
         int kind = [controller bannerKind];
+        CGFloat dx = [controller bannerNudgeOffset];
         LMFill(NSMakeRect(0, topY, w, kBannerH), kind == 1 ? kRedSoft : (kind == 2 ? kGreenSoft : kBlueSoft), 0);
         LMLine(0, topY + kBannerH - 0.5, w, topY + kBannerH - 0.5, kind == 1 ? 0xf5c2c9 : (kind == 2 ? 0xbae6d2 : kBlueBorder), 1.0);
-        LMDrawGlyph(kind == 1 ? LMGWarning : (kind == 2 ? LMGCheck : LMGMail), 16, topY + 12, kind == 1 ? kRed : (kind == 2 ? kGreen : kBlueDark), 1.5);
-        LMLabel(banner, 42, topY + 10 + [controller statusOffset], w - 42 - ([controller hasStatusAction] ? 184 : 98), 12.5, YES, kind == 1 ? kRed : (kind == 2 ? kGreen : kBlueDark));
+        LMDrawGlyph(kind == 1 ? LMGWarning : (kind == 2 ? LMGCheck : LMGMail), 16 + dx, topY + 12, kind == 1 ? kRed : (kind == 2 ? kGreen : kBlueDark), 1.5);
+        LMLabel(banner, 42 + dx, topY + 10 + [controller statusOffset], w - 42 - ([controller hasStatusAction] ? 184 : 98), 12.5, YES, kind == 1 ? kRed : (kind == 2 ? kGreen : kBlueDark));
     }
     else LMLabel([controller sourceSubtitle],16,topY+10,w-32,LMTypeCaptionSize,NO,kMuted);
     LMPhase phase = [controller phase];
@@ -1214,6 +1443,7 @@ static void LMSetDirectLinks(BOOL direct) {
     LMChoice *fromChoice;
     NSArray *senders;
     LMPill *sendBtn, *discardBtn, *queueBtn, *attachBtn, *removeBtn, *onlineBtn;
+    LMProgress *sendProgress;
     LMChoice *fileChoice;
     NSMutableArray *files;
     NSString *authorization;
@@ -1225,6 +1455,8 @@ static void LMSetDirectLinks(BOOL direct) {
     BOOL missingSender;
     NSTimer *timer;
     NSString *status;
+    LMSpring errorNudge;
+    NSTimeInterval errorNudgeReq;
     BOOL statusError, dirty, sending, finished, confirmDiscard, wantsBodyFocus;
 }
 - (id)initWithController:(LMMailController *)c draft:(NSDictionary *)draft focusBody:(BOOL)focusBody;
@@ -1234,6 +1466,7 @@ static void LMSetDirectLinks(BOOL direct) {
 - (BOOL)isWaiting;
 - (NSString *)statusText;
 - (BOOL)statusIsError;
+- (CGFloat)errorNudgeOffset;
 - (NSString *)fromText;
 - (BOOL)showsFromChoice;
 - (void)show;
@@ -1318,11 +1551,12 @@ static void LMSetDirectLinks(BOOL direct) {
     LMLine(0, h - footer + .5, w, h - footer + .5, kHair, 1.0);
     NSArray *lines = [self statusLines];
     BOOL error = [composer statusIsError];
+    CGFloat dx = error ? [composer errorNudgeOffset] : 0.0;
     if ([lines count]) {
         CGFloat y = h - footer + 10;
-        LMDrawGlyph(error ? LMGWarning : LMGMail, 20, y - 1, error ? kRed : kMuted, 1.4);
+        LMDrawGlyph(error ? LMGWarning : LMGMail, 20 + dx, y - 1, error ? kRed : kMuted, 1.4);
         for (NSString *line in lines) {
-            LMLabel(line, 44, y, w - 64, 12.5, error, error ? kRed : kMuted);
+            LMLabel(line, 44 + dx, y, w - 64, 12.5, error, error ? kRed : kMuted);
             y += 17;
         }
     }
@@ -1337,7 +1571,8 @@ static void LMSetDirectLinks(BOOL direct) {
 @implementation LMComposeWindow
 - (void)setComposer:(LMComposer *)c { composer = c; }
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && [[event charactersIgnoringModifiers] isEqual:@"\t"] &&
+    if ([event type] == NSKeyDown && ![LMReview activeIn:self] &&
+        [[event charactersIgnoringModifiers] isEqual:@"\t"] &&
         !([event modifierFlags] & (NSShiftKeyMask|NSControlKeyMask|NSAlternateKeyMask|NSCommandKeyMask)) &&
         [composer advanceField]) return;
     [super sendEvent:event];
@@ -1345,6 +1580,7 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)attach:(id)sender { [composer attach:sender]; }
 - (void)sendOnline:(id)sender { [composer sendOnline:sender]; }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ([LMReview activeIn:self]) return [super performKeyEquivalent:event];
     NSString *chars = [event charactersIgnoringModifiers];
     if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) && [[chars lowercaseString] isEqual:@"u"]) {
         [composer attach:nil]; return YES;
@@ -1384,6 +1620,7 @@ static void LMSetDirectLinks(BOOL direct) {
     LMComposeWindow *win = [[LMComposeWindow alloc] initWithContentRect:NSMakeRect(160, 140, 680, 600) styleMask:mask
                                                                 backing:NSBackingStoreBuffered defer:NO];
     [win setComposer:self];
+    [win setAcceptsMouseMovedEvents:YES];
     [win setReleasedWhenClosed:NO];
     [win setMinSize:NSMakeSize(LMLayoutCompactMin, 420)];
     [win setDelegate:(id)self];
@@ -1448,10 +1685,16 @@ static void LMSetDirectLinks(BOOL direct) {
     fileChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     [fileChoice setToolTip:@"Attachments"];
     for (NSView *v in [NSArray arrayWithObjects:attachBtn,fileChoice,removeBtn,onlineBtn,nil]) [surface addSubview:v];
-    discardBtn = [[[LMPill alloc] initWithTitle:@"Discard" style:LMPillSecondary glyph:LMGTrash target:self action:@selector(discard:)] autorelease];
+    discardBtn = [[[LMPill alloc] initWithTitle:@"Discard" style:LMPillDanger glyph:LMGTrash target:self action:@selector(discard:)] autorelease];
     sendBtn = [[[LMPill alloc] initWithTitle:@"Send" style:LMPillPrimary glyph:LMGSent target:self action:@selector(send:)] autorelease];
     queueBtn = [[[LMPill alloc] initWithTitle:@"Outbox" style:LMPillSecondary glyph:LMGNone target:self action:@selector(queue:)] autorelease];
     [queueBtn setToolTip:@"Save in Outbox for manual sending later"];
+    sendProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [sendProgress setWavy:YES];
+    [sendProgress setThickness:LMSizeProgressTrack];
+    [sendProgress setCompleted:0 total:0 label:@"Sending message"];
+    [sendProgress setActive:NO];
+    [surface addSubview:sendProgress];
     [surface addSubview:queueBtn];
     [bodyView setNextKeyView:attachBtn];
     [attachBtn setNextKeyView:fileChoice];
@@ -1492,6 +1735,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [nc addObserver:self selector:@selector(contentChanged:) name:NSTextDidChangeNotification object:bodyView];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
     timer = [[NSTimer scheduledTimerWithTimeInterval:LMTimeCheckpoint/1000.0 target:self selector:@selector(autosave:) userInfo:nil repeats:YES] retain];
     dirty = [[draft objectForKey:@"id"] length] == 0;
     wantsBodyFocus = focusBody;
@@ -1538,21 +1782,32 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 
 - (void)restyle {
-    for (NSTextField *f in [NSArray arrayWithObjects:toField, subjectField, nil]) [f setTextColor:LMColor(kInk)];
-    [bodyView setBackgroundColor:LMSurfaceColor(kWhite)];
-    [bodyView setTextColor:LMColor(kInk)];
-    [bodyView setInsertionPointColor:LMColor(kInk)];
+    LMPalette p = LMPaletteCurrent();
+    for (NSTextField *f in [NSArray arrayWithObjects:toField, subjectField, nil]) {
+        [f setTextColor:LMRawColor(p.ink)];
+        LMSyncTextFieldEditor(f);
+    }
+    NSColor *canvas = LMSurfaceColor(kWhite);
+    [bodyView setBackgroundColor:canvas];
+    [bodyView setTextColor:LMRawColor(p.ink)];
+    [bodyView setInsertionPointColor:LMRawColor(p.ink)];
     [bodyView setFont:LMFont(14.5*MailScale(), NO)];
+    LMConfigureTextViewLinks(bodyView, p);
     NSDictionary *typing = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(14.5*MailScale(), NO), NSFontAttributeName,
-        LMColor(kInk), NSForegroundColorAttributeName, nil];
+        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
     [bodyView setTypingAttributes:typing];
     if ([[bodyView string] length])
         [[bodyView textStorage] addAttributes:typing range:NSMakeRange(0, [[bodyView string] length])];
-    [bodyScroll setBackgroundColor:LMSurfaceColor(kWhite)];
-    [[bodyScroll contentView] setBackgroundColor:LMSurfaceColor(kWhite)];
+    [bodyScroll setBackgroundColor:canvas];
+    [[bodyScroll contentView] setBackgroundColor:canvas];
 }
 
 - (void)appearanceChanged:(NSNotification *)n { [self restyle]; [surface setNeedsDisplay:YES]; }
+
+- (CGFloat)errorNudgeOffset {
+    if (LMSpringAdvance(&errorNudge, LMMotionNow())) LMRequestFrame(surface, &errorNudgeReq);
+    return LMReducedMotion() ? 0.0 : round(errorNudge.value);
+}
 
 - (void)layoutAll {
     NSRect b = [surface bounds];
@@ -1565,32 +1820,38 @@ static void LMSetDirectLinks(BOOL direct) {
     CGFloat top = 139, aw = narrow ? 36 : 100;
     BOOL showOnline = ![delivery length] || authorization;
     [attachBtn setTitle:narrow ? @"" : @"Attach"];
-    [attachBtn setFrame:NSMakeRect(14,top+5,aw,30)];
+    [attachBtn setFrame:NSMakeRect(14,top+4,aw,LMSizeControl)];
     [onlineBtn setHidden:!showOnline];
-    [onlineBtn setFrame:NSMakeRect(w-186,top+5,172,30)];
+    [onlineBtn setFrame:NSMakeRect(w-186,top+4,172,LMSizeControl)];
     BOOL wrap = narrow && [files count] && showOnline;
     CGFloat start = wrap ? 14 : 22+aw, end = w-14-(showOnline && !wrap ? 180 : 0);
-    CGFloat y = top+5+(wrap ? 36 : 0);
+    CGFloat y = top+4+(wrap ? 36 : 0);
     [fileChoice setHidden:![files count]];
-    [fileChoice setFrame:NSMakeRect(start,y,MAX(50,end-start-88),30)];
+    [fileChoice setFrame:NSMakeRect(start,y,MAX(50,end-start-88),LMSizeControl)];
     [removeBtn setHidden:![files count] || [delivery isEqual:@"unknown"]];
-    [removeBtn setFrame:NSMakeRect(end-80,y,80,30)];
+    [removeBtn setFrame:NSMakeRect(end-80,y,80,LMSizeControl)];
     top += wrap ? 76 : 40;
-    [bodyScroll setFrame:NSMakeRect(0,top,w,MAX(40,h-[surface footerHeight]-top))];
+    CGFloat footerH = [surface footerHeight];
+    [bodyScroll setFrame:NSMakeRect(0,top,w,MAX(40,h-footerH-top))];
     [bodyView setMinSize:NSMakeSize(w, 0)];
     [bodyView setFrameSize:NSMakeSize(w, NSHeight([bodyView frame]))];
     [bodyScroll setHasHorizontalScroller:NO];
     CGFloat sendWidth = MIN(150,w-180), discardWidth = w < 460 ? 42 : 112;
     CGFloat left = w-20-sendWidth;
-    [discardBtn setGlyph:w < 460 ? (confirmDiscard ? LMGCheck : LMGTrash) : LMGTrash];
-    [discardBtn setTitle:w < 460 ? @"" : confirmDiscard ? @"Confirm" : @"Discard"];
-    [discardBtn setToolTip:confirmDiscard ? @"Confirm Discard" : @"Discard Draft"];
+    [discardBtn setGlyph:LMGTrash];
+    [discardBtn setTitle:w < 460 ? @"" : @"Discard"];
+    [discardBtn setToolTip:@"Discard Draft"];
     [sendBtn setFrame:NSMakeRect(left,h-49,sendWidth,34)];
     [discardBtn setFrame:NSMakeRect(left-8-discardWidth,h-49,discardWidth,34)];
     [queueBtn setFrame:NSMakeRect(left-104-discardWidth,h-49,88,34)];
     [queueBtn setHidden:[delivery isEqual:@"unknown"] && !sending];
-    if (MailRTL(surface)) for (NSView *view in [surface subviews]) if (view != bodyScroll)
-        [view setFrame:LMLogicalRect(b,[view frame],YES)];
+    CGFloat progRight = NSMinX([queueBtn isHidden] ? [discardBtn frame] : [queueBtn frame]) - 14.0;
+    BOOL showProg = (sending || authorization != nil) && (progRight >= 94.0);
+    [sendProgress setFrame:NSMakeRect(20, h - 38, MAX(74.0, MIN(170.0, progRight - 20.0)), LMSizeProgressHeight)];
+    if (!showProg && ![sendProgress isHidden]) [sendProgress setActive:NO];
+    if (MailRTL(surface)) for (NSView *view in [surface subviews])
+        if (view != bodyScroll && ![view isKindOfClass:[LMReview class]])
+            [view setFrame:LMLogicalRect(b,[view frame],YES)];
     [surface setNeedsDisplay:YES];
 }
 
@@ -1609,10 +1870,12 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 
 - (void)setStatus:(NSString *)text error:(BOOL)error {
+    BOOL newlyErrored = error && (![text isEqual:status] || !statusError);
     if ([text isEqual:status] && error == statusError) return;
     [status release];
     status = [text copy];
     statusError = error;
+    if (newlyErrored) LMSpringImpulse(&errorNudge, 120.0, LMMotionNow(), LMReducedMotion());
     [self layoutAll];
 }
 
@@ -1672,6 +1935,7 @@ static void LMSetDirectLinks(BOOL direct) {
     LMTrace(@"Mail compose: attachments=%lu",(unsigned long)[files count]);
 }
 - (void)attach:(id)sender {
+    if (!sender) [attachBtn acknowledgePress];
     if (![self canEdit]) return;
     if (authorization) [self contentChanged:nil];
     NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -1740,6 +2004,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [authorizedRevision release]; authorizedRevision = nil;
     [authorization release]; authorization = nil;
     probing = NO;
+    [sendProgress setActive:NO];
     [queueBtn setToolTip:@"Save in Outbox for manual sending later"];
     [onlineBtn setTitle:@"Send When Online"];
     [onlineBtn setEnabled:YES];
@@ -1747,6 +2012,9 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 - (void)probe {
     probing = YES;
+    [sendProgress setCompleted:0 total:0 label:@"Checking mail server"];
+    [sendProgress setActive:YES];
+    [sendProgress setWorking:YES];
     [controller probeAccount:[self fromText] source:sourceId token:authorization];
 }
 - (void)probeReply:(NSDictionary *)reply token:(NSString *)token {
@@ -1768,6 +2036,7 @@ static void LMSetDirectLinks(BOOL direct) {
     }
 }
 - (void)sendOnline:(id)sender {
+    if (!sender) [onlineBtn acknowledgePress];
     if (![self canEdit]) return;
     if (authorization) return;
     if ([delivery length]) return;
@@ -1826,7 +2095,8 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 
 - (void)send:(id)sender {
-    if (sending || finished || authorization) return;
+    if (!sender) [sendBtn acknowledgePress];
+    if (sending || finished || authorization || [LMReview activeIn:window]) return;
     if ([delivery isEqual:@"unknown"]) { [controller checkSent:sourceId]; return; }
     if (![self filesReady]) return;
     BOOL available = NO;
@@ -1852,13 +2122,18 @@ static void LMSetDirectLinks(BOOL direct) {
     [self setEditable:NO];
     [sendBtn setTitle:@"Sending…"];
     [sendBtn setEnabled:NO];
+    [sendProgress setCompleted:0 total:0 label:@"Sending message"];
+    [sendProgress setActive:YES];
+    [sendProgress setWorking:YES];
     [self setStatus:@"Waiting for server confirmation…" error:NO];
+    [self layoutAll];
     [controller sendFromComposer:self source:sourceId values:[NSArray arrayWithObjects:address, subject, body, nil]];
 }
 
 - (void)sendAccepted:(NSString *)message {
     finished = YES;
     sending = NO;
+    [sendProgress setActive:NO];
     if (![controller forgetDraft:identifier])
         [controller showBanner:@"Sent, but the local Outbox copy couldn’t be removed." kind:1];
     else [controller showBanner:message kind:2];
@@ -1867,6 +2142,7 @@ static void LMSetDirectLinks(BOOL direct) {
 
 - (void)sendFailed:(NSString *)message unknown:(BOOL)unknown {
     sending = NO;
+    [sendProgress setActive:NO];
     [delivery release]; delivery = [(unknown ? @"unknown" : @"failed") copy];
     [reason release]; reason = [message copy];
     [self setEditable:!unknown];
@@ -1880,34 +2156,39 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 
 - (void)resetDiscard {
-    if (!confirmDiscard) return;
     confirmDiscard = NO;
-    [discardBtn setTitle:@"Discard"];
-    [discardBtn setStyle:LMPillSecondary];
-    [self layoutAll];
+}
+
+- (void)finishDiscardReview:(LMReview *)review {
+    if (![review confirmed] || sending || finished) return;
+    if (![controller discardLocal:[self draftDictionary]]) return;
+    finished = YES;
+    [window close];
 }
 
 - (void)discard:(id)sender {
-    if (sending) return;
+    if (sending || [LMReview activeIn:window]) return;
     if (authorization) [self contentChanged:nil];
     BOOL empty = ![files count] && ![[[toField stringValue] stringByAppendingString:[subjectField stringValue]] length] && ![[bodyView string] length];
-    if (!empty && !confirmDiscard) {
-        confirmDiscard = YES;
-        [discardBtn setTitle:@"Confirm"];
-        [discardBtn setStyle:LMPillDanger];
-        [self setStatus:@"Discard this draft? Choose Confirm to remove it." error:YES];
+    if (!empty) {
+        LMReview *review = [LMReview presentIn:window header:0
+            title:@"Discard this draft?"
+            explanation:@"Remove this unsent message? You can restore it with Edit → Undo Discard Draft during this session."
+            confirm:@"Discard" target:self action:@selector(finishDiscardReview:)];
+        [review setTextScale:MailScale() touch:NO rightToLeft:MailRTL(surface)];
         return;
     }
-    if (!empty && ![controller discardLocal:[self draftDictionary]]) return;
-    if (empty && ![controller forgetDraft:identifier]) return;
+    if (![controller forgetDraft:identifier]) return;
     finished = YES;
     [window close];
 }
 
 - (BOOL)lumenPrepareSessionExit {
-    return !sending && (finished || !dirty || [self saveDraftNow]);
+    return !sending && ![LMReview activeIn:window] && (finished || !dirty || [self saveDraftNow]);
 }
 - (BOOL)windowShouldClose:(id)sender {
+    LMReview *active = [LMReview activeIn:window];
+    if (active) { [active cancel:nil]; return NO; }
     if (sending) { [self setStatus:@"Waiting for delivery confirmation before closing." error:NO]; return NO; }
     return finished || [self saveDraftNow];
 }
@@ -1993,7 +2274,8 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [client invalidate]; [client release];
-    [pulse setActive:NO];
+    [pulse setWorkingDelayed:NO];
+    [listProgress setWorkingDelayed:NO];
     [layouts cancelAllOperations]; [layouts release]; [layoutJob release];
     [browserTask release];
     [documentCache release]; [documentView release]; [bodyText release];
@@ -2012,6 +2294,11 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 
 - (NSWindow *)window { return window; }
 - (int)layoutMode { return mode; }
+- (BOOL)isHeaderStacked { return headerStacked; }
+- (CGFloat)bannerNudgeOffset {
+    if (LMSpringAdvance(&bannerNudge, LMMotionNow())) LMRequestFrame(surface, &bannerNudgeReq);
+    return LMReducedMotion() ? 0.0 : round(bannerNudge.value);
+}
 - (LMPhase)phase { return phase; }
 - (NSString *)phaseText { return phaseText; }
 - (NSRect)sidebarRect { return sidebarRect; }
@@ -2038,6 +2325,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (BOOL)isBodyLoading { return bodyLoading; }
 - (NSString *)bodyError { return bodyError; }
 - (BOOL)sourceReadonly { return LMailBool([source objectForKey:@"readonly"]) || [self isDraftView]; }
+- (BOOL)canWriteCurrentSource { return client != nil && ![self sourceReadonly]; }
 
 - (NSString *)sourceTitle {
     return LMailString([source objectForKey:@"name"]);
@@ -2077,7 +2365,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
         case LMPhaseUnavailable: return @"Accounts aren’t available";
         default: break;
     }
-    if (loadingList) return [query length] ? @"Searching…" : @"Loading messages…";
+    if (!source || loadingList) return [query length] ? @"Searching…" : @"Loading messages…";
     if ([listError length]) return @"Couldn’t load messages";
     if ([query length]) return @"No results";
     if ([[self selectedSourceId] isEqual:LMOutboxSource]) return @"Outbox is empty";
@@ -2093,7 +2381,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
         case LMPhaseUnavailable: return @"Online mail works in your personal LumenStep session. Local Mail is still available.";
         default: break;
     }
-    if (loadingList) return @"";
+    if (!source || loadingList) return @"";
     if ([listError length]) return listError;
     if ([query length]) return [NSString stringWithFormat:@"Nothing in %@ matches “%@”.", [self sourceTitle], query];
     if ([[self selectedSourceId] isEqual:LMOutboxSource]) return @"Paused messages and delivery problems appear here.";
@@ -2107,13 +2395,6 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 
 - (int)attachmentStateAtIndex:(NSUInteger)index {
     return [[attachmentStates objectForKey:[self attachmentKey:index]] intValue];
-}
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    if (point.y > LMHeaderHeight()) return YES;
-    for (NSView *v in [NSArray arrayWithObjects:composeBtn, refreshBtn, readingBtn, nil])
-        if (v && ![v isHidden] && NSPointInRect(point, NSInsetRect([v frame], -4, -4))) return YES;
-    return NO;
 }
 
 // ---- Sidebar ----------------------------------------------------------------
@@ -2179,6 +2460,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     LMWindow *win = [[LMWindow alloc] initWithContentRect:NSMakeRect(100, 100, 1280, 820) styleMask:mask
                                                   backing:NSBackingStoreBuffered defer:NO];
     [win setTitle:@"Mail"];
+    [win setAcceptsMouseMovedEvents:YES];
     [win setReleasedWhenClosed:NO];
     [win setMinSize:NSMakeSize(LMLayoutCompactMin, 480)];
     [win setDelegate:(id)self];
@@ -2208,15 +2490,24 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [bodyText setEditable:NO];
     [bodyText setSelectable:YES];
     [bodyText setRichText:NO];
+    [bodyText setDelegate:(id)self];
     [bodyText setVerticallyResizable:YES];
     [bodyText setHorizontallyResizable:NO];
     [bodyText setAutoresizingMask:NSViewWidthSizable];
     [bodyText setTextContainerInset:NSMakeSize(24, 18)];
     [[bodyText textContainer] setWidthTracksTextView:YES];
     pulse = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [pulse setWavy:YES];
+    [pulse setThickness:LMSizeProgressTrack];
     [pulse setCompleted:0 total:0 label:@"Loading message"];
     [pulse setActive:NO];
     [surface addSubview:pulse];
+    listProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [listProgress setWavy:YES];
+    [listProgress setThickness:LMSizeProgressTrack];
+    [listProgress setCompleted:0 total:0 label:@"Syncing mailbox"];
+    [listProgress setActive:NO];
+    [surface addSubview:listProgress];
     bodyScroll = [self scrollViewWithDocument:bodyText];
     [[bodyScroll contentView] setCopiesOnScroll:NO];
 
@@ -2240,7 +2531,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     prevBtn = [self pill:@"" style:LMPillGhost glyph:LMGPrev action:@selector(selectPreviousMessage:)];
     nextBtn = [self pill:@"" style:LMPillGhost glyph:LMGNext action:@selector(selectNextMessage:)];
     editDraftBtn = [self pill:@"Edit Draft" style:LMPillPrimary glyph:LMGEdit action:@selector(editDraft:)];
-    discardDraftBtn = [self pill:@"Discard" style:LMPillSecondary glyph:LMGTrash action:@selector(discardDraft:)];
+    discardDraftBtn = [self pill:@"Discard" style:LMPillDanger glyph:LMGTrash action:@selector(discardDraft:)];
     localBtn = [self pill:@"Local Mail" style:LMPillSecondary glyph:LMGMail action:@selector(openLocalMail:)];
     accountsBtn = [self pill:@"Accounts" style:LMPillSecondary glyph:LMGGear action:@selector(openAccountSettings:)];
     emptyBtn = [self pill:@"" style:LMPillSecondary glyph:LMGNone action:@selector(emptyAction:)];
@@ -2256,7 +2547,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [replyBtn setToolTip:@"Reply"];
     [forwardBtn setToolTip:@"Forward"];
     [searchField setToolTip:@"Search this mailbox"];
-    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Mail" menuX:196];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Mail"];
     readingPanel = [[[LMReadingPanel alloc] initWithController:self] autorelease];
     [readingPanel setHidden:YES];
     [surface addSubview:readingPanel];
@@ -2306,7 +2597,11 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 }
 
 - (void)restyle {
-    [searchField setTextColor:LMColor(kInk)];
+    LMPalette p = LMPaletteCurrent();
+    [searchField setDrawsBackground:YES];
+    [searchField setBackgroundColor:LMRawColor(p.controlBg)];
+    [searchField setTextColor:LMRawColor(p.ink)];
+    LMSyncTextFieldEditor(searchField);
     for (NSArray *pair in [NSArray arrayWithObjects:
             [NSArray arrayWithObjects:sidebarScroll, [NSNumber numberWithInt:kSidebarBg], nil],
             [NSArray arrayWithObjects:listScroll, [NSNumber numberWithInt:kListBg], nil],
@@ -2317,6 +2612,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
         [[s contentView] setBackgroundColor:c];
     }
     [bodyText setBackgroundColor:LMSurfaceColor(kWhite)];
+    LMConfigureTextViewLinks(bodyText, p);
     [self renderBody];
 }
 
@@ -2325,12 +2621,11 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (void)windowWillClose:(NSNotification *)n {
     if ([n object] != window) return;
     waitingForBody = NO;
-    [pulse setActive:NO];
+    [pulse setWorkingDelayed:NO];
+    [listProgress setWorkingDelayed:NO];
     [layoutJob cancel];
     for (LMComposer *c in [NSArray arrayWithArray:composers]) [c saveDraftNow];
 }
-
-- (void)showProgress { if (waitingForBody && [window isVisible]) [pulse setActive:YES]; }
 
 // ---- Layout -----------------------------------------------------------------
 
@@ -2370,7 +2665,19 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     CGFloat w = NSWidth(b), h = NSHeight(b), hdrH = LMHeaderHeight();
     CGFloat scale = MailScale();
     BOOL rtl = MailRTL(surface);
-    CGFloat topY = hdrH, bodyH = MAX(160,h - topY - kBannerH);
+
+    // 48px unified LumenHeader reservation:
+    // Clear leading [8, 40) AppMenu chip + x = 48 "Mail" caption (leadLimit = 104)
+    // and trailing [w - 116, w - 8) window controls + 48 drag space (trailReserve = 164).
+    // Below 380 units, drop the header actions cleanly into a 44-unit sub-bar at y = 48.
+    CGFloat leadLimit = LMHeaderLeadingInset() + 56.0; // 104
+    CGFloat trailReserve = LMHeaderControlsInset() + LMSizeDragMin; // 164
+    CGFloat headerAvail = (w - trailReserve) - leadLimit;
+    CGFloat minToolsW = (client != nil) ? (3 * LMSizeControl + 2 * LMSpace2) : (2 * LMSizeControl + LMSpace2);
+    headerStacked = (headerAvail < minToolsW);
+    CGFloat topY = hdrH + (headerStacked ? 44.0 : 0.0);
+    CGFloat bodyH = MAX(160, h - topY - kBannerH);
+
     if (page == LMPageMessage && !selectedRow) page = LMPageMessages;
     LMColumnOptions options = { .hasNavigation=YES, .hasList=YES, .rtl=rtl,
         .page=page == LMPageMailboxes ? LMNavigation : page == LMPageMessage ? LMDetail : LMList,
@@ -2391,23 +2698,41 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (newMode != mode) LMTrace(@"Mail layout: %@", newMode == 0 ? @"wide" : (newMode == 1 ? @"medium" : @"compact"));
     mode = newMode;
     BOOL ready = phase == LMPhaseReady;
-    CGFloat btnY = floor((hdrH - 30.0) / 2.0);
-    CGFloat composeWidth = w >= 452 ? 112 : 34;
-    [composeBtn setTitle:w >= 452 ? @"Compose" : @""];
-    LMPlace(composeBtn, NSMakeRect(w - 14 - composeWidth, btnY, composeWidth, 30), YES);
-    LMPlace(refreshBtn, NSMakeRect(w - 56 - composeWidth, btnY, 34, 30), client != nil);
+
+    CGFloat btnH = LMSizeControl; // 32
+    CGFloat btnY = headerStacked ? (hdrH + floor((44.0 - btnH) / 2.0)) : floor((hdrH - btnH) / 2.0);
+    CGFloat trailEdge = headerStacked ? (w - 12.0) : (w - trailReserve);
+    CGFloat availForTools = headerStacked ? (w - 24.0) : headerAvail;
+    BOOL showComposeLabel = availForTools >= 196.0;
+    BOOL showReadingLabel = availForTools >= 260.0;
+    CGFloat composeWidth = showComposeLabel ? 112.0 : 34.0;
+    CGFloat refreshWidth = 32.0;
+    CGFloat readingWidth = showReadingLabel ? 96.0 : 34.0;
+
+    [composeBtn setTitle:showComposeLabel ? @"Compose" : @""];
     [composeBtn setEnabled:YES];
-    [readingBtn setTitle:w >= 560 ? @"Reading" : @""];
-    CGFloat readingWidth = w >= 560 ? 96 : 34;
-    LMPlace(readingBtn, NSMakeRect(w - 64 - composeWidth - readingWidth, btnY, readingWidth, 30), YES);
+    CGFloat curRight = trailEdge;
+    LMPlace(composeBtn, LMLogicalRect(b, NSMakeRect(curRight - composeWidth, btnY, composeWidth, btnH), rtl), YES);
+    curRight -= composeWidth + LMSpace2;
+
+    if (client != nil) {
+        LMPlace(refreshBtn, LMLogicalRect(b, NSMakeRect(curRight - refreshWidth, btnY, refreshWidth, btnH), rtl), YES);
+        curRight -= refreshWidth + LMSpace2;
+    } else {
+        LMPlace(refreshBtn, NSZeroRect, NO);
+    }
+
+    [readingBtn setTitle:showReadingLabel ? @"Reading" : @""];
+    LMPlace(readingBtn, LMLogicalRect(b, NSMakeRect(curRight - readingWidth, btnY, readingWidth, btnH), rtl), YES);
+
     [linkSheet setFrame:b];
     if (![linkSheet isHidden]) [linkSheet update];
     [readingPanel setFrame:b];
     if (![readingPanel isHidden]) [readingPanel update];
 
     BOOL hasBanner = [bannerText length] > 0;
-    LMPlace(bannerDismiss, NSMakeRect(w-90,h-kBannerH+5,76,26),hasBanner);
-    LMPlace(bannerBtn, NSMakeRect(w-182,h-kBannerH+5,84,26),hasBanner && bannerAction != NULL);
+    LMPlace(bannerDismiss, NSMakeRect(w-90,h-kBannerH+4,76,28),hasBanner);
+    LMPlace(bannerBtn, NSMakeRect(w-182,h-kBannerH+4,84,28),hasBanner && bannerAction != NULL);
 
     // Sidebar
     if (showSidebar) {
@@ -2421,11 +2746,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [sidebarView setFrameSize:NSMakeSize([sidebarScroll contentSize].width,NSHeight([sidebarView frame]))];
             [sidebarView reloadItems];
         }
-        CGFloat fy = NSMaxY(sidebarRect) - kFooterH + 11, half = floor((sw - 30) / 2.0);
+        CGFloat fy = NSMaxY(sidebarRect) - kFooterH + 10, half = floor((sw - 30) / 2.0);
         [localBtn setGlyph:sw < 218 ? LMGNone : LMGMail];
         [accountsBtn setGlyph:sw < 218 ? LMGNone : LMGGear];
-        LMPlace(localBtn, NSMakeRect(NSMinX(sidebarRect) + 10, fy, half, 30), YES);
-        LMPlace(accountsBtn, NSMakeRect(NSMinX(sidebarRect) + 20 + half, fy, half, 30), client != nil);
+        LMPlace(localBtn, NSMakeRect(NSMinX(sidebarRect) + 10, fy, half, LMSizeControl), YES);
+        LMPlace(accountsBtn, NSMakeRect(NSMinX(sidebarRect) + 20 + half, fy, half, LMSizeControl), client != nil);
     } else {
         LMPlace(sidebarScroll, NSZeroRect, NO);
         LMPlace(localBtn, NSZeroRect, NO);
@@ -2433,13 +2758,28 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     }
 
     // List
+    BOOL listBusy = (phase == LMPhaseLoading) || loadingList || refreshing || loadingMore;
     NSString *emptyTitle = nil;
     if (showList) {
         CGFloat lw = NSWidth(listRect), lx = NSMinX(listRect);
         BOOL back = mode != 0 && page != LMPageMailboxes;
-        LMPlace(mailboxesBtn, LMLogicalRect(listRect,NSMakeRect(lx + 8, topY + 11, 94, 30),rtl), back);
+        LMPlace(mailboxesBtn, LMLogicalRect(listRect,NSMakeRect(lx + 8, topY + 10, 94, LMSizeControl),rtl), back);
         [searchField setFont:LMFont(13*scale,NO)];
         LMPlace(searchField, NSMakeRect(lx + 14, topY + 60+44*(scale-1), lw - 29, 32+20*(scale-1)), ready);
+        if (listBusy) {
+            NSString *opLabel = [query length] ? @"Searching mailbox" : (refreshing ? @"Refreshing mailbox" : @"Loading messages");
+            [listProgress setCompleted:0 total:0 label:opLabel];
+            CGFloat py = ready ? (topY + kListHeaderH - LMSizeProgressHeight) : (topY + 8);
+            [listProgress setFrame:NSMakeRect(lx + 14, py, MAX(40, lw - 29), LMSizeProgressHeight)];
+            if (phase == LMPhaseLoading || (loadingList && ![rows count])) {
+                [listProgress setActive:YES];
+                [listProgress setWorking:YES];
+            } else {
+                [listProgress setWorkingDelayed:YES];
+            }
+        } else {
+            [listProgress setWorkingDelayed:NO];
+        }
         LMPlace(listScroll, NSMakeRect(lx, topY + kListHeaderH, lw - 1, bodyH - kListHeaderH), ready && ([rows count] > 0));
         [self reloadListView];
         emptyTitle = [self emptyActionTitle];
@@ -2449,11 +2789,12 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(12.5, NO) forKey:NSFontAttributeName];
             y += [LMWrap([self emptyListDetail], MIN(300, NSWidth(area) - 40), attrs, 3) count] * 19 + 8;
             [emptyBtn setTitle:emptyTitle];
-            LMPlace(emptyBtn, NSMakeRect(NSMidX(area) - 80, y + 6, 160, 32), YES);
+            LMPlace(emptyBtn, NSMakeRect(NSMidX(area) - 80, y + 6, 160, LMSizeControl), YES);
         } else {
             LMPlace(emptyBtn, NSZeroRect, NO);
         }
     } else {
+        [listProgress setWorkingDelayed:NO];
         LMPlace(mailboxesBtn, NSZeroRect, NO);
         LMPlace(searchField, NSZeroRect, NO);
         LMPlace(listScroll, NSZeroRect, NO);
@@ -2467,21 +2808,19 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     BOOL waiting = showMessage && (bodyLoading || (layoutJob && ![selectedRow objectForKey:@"layoutReady"]));
     if (waiting != waitingForBody) {
         waitingForBody = waiting;
-        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showProgress) object:nil];
-        if (waiting) [self performSelector:@selector(showProgress) withObject:nil afterDelay:LMTimeActivityDelay/1000.0];
-        else [pulse setActive:NO];
+        [pulse setWorkingDelayed:waiting];
     }
     if (!showMessage) {
         for (NSView *v in toolbar) LMPlace(v, NSZeroRect, NO);
         LMPlace(headerScroll, NSZeroRect, NO);
         LMPlace(bodyScroll, NSZeroRect, NO);
     } else {
-        CGFloat rx = NSMinX(readerRect), rw = NSWidth(readerRect), ty = topY + (kToolbarH - 30) / 2.0;
+        CGFloat rx = NSMinX(readerRect), rw = NSWidth(readerRect), ty = topY + (kToolbarH - LMSizeControl) / 2.0;
         BOOL titles = rw >= 600;
         CGFloat left = rx + 14, right = rx + rw - 14;
         BOOL showBack = mode == 2;
         [backBtn setTitle:[self sourceTitle]];
-        LMPlace(backBtn, NSMakeRect(left, ty, 104, 30), showBack);
+        LMPlace(backBtn, NSMakeRect(left, ty, 104, LMSizeControl), showBack);
         if (showBack) left += 112;
         for (NSView *v in toolbar) if (v != backBtn) LMPlace(v, NSZeroRect, NO);
         if (draftView) {
@@ -2490,20 +2829,20 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [editDraftBtn setEnabled:editable];
             [discardDraftBtn setEnabled:editable];
             CGFloat editWidth = MIN(140, right-left-48);
-            LMPlace(editDraftBtn, NSMakeRect(left,ty,editWidth,30), YES);
+            LMPlace(editDraftBtn, NSMakeRect(left,ty,editWidth,LMSizeControl), YES);
             [discardDraftBtn setToolTip:@"Discard Draft"];
             [discardDraftBtn setTitle:right-left >= 248 ? @"Discard" : @""];
-            LMPlace(discardDraftBtn,NSMakeRect(left+editWidth+8,ty,MIN(100,right-left-editWidth-8),30), YES);
+            LMPlace(discardDraftBtn,NSMakeRect(left+editWidth+8,ty,MIN(100,right-left-editWidth-8),LMSizeControl), YES);
         } else {
             CGFloat rw1 = titles ? 86 : 34, fw = titles ? 104 : 34;
             [replyBtn setTitle:titles ? @"Reply" : @""];
             [forwardBtn setTitle:titles ? @"Forward" : @""];
-            LMPlace(replyBtn, NSMakeRect(left, ty, rw1, 30), YES);
-            LMPlace(forwardBtn, NSMakeRect(left + rw1 + 8, ty, fw, 30), YES);
+            LMPlace(replyBtn, NSMakeRect(left, ty, rw1, LMSizeControl), YES);
+            LMPlace(forwardBtn, NSMakeRect(left + rw1 + 8, ty, fw, LMSizeControl), YES);
             left += rw1 + fw + 16;
             if (right-left >= 160) {
-                LMPlace(nextBtn, NSMakeRect(right-34,ty,34,30),YES);
-                LMPlace(prevBtn, NSMakeRect(right-70,ty,34,30),YES);
+                LMPlace(nextBtn, NSMakeRect(right-34,ty,34,LMSizeControl),YES);
+                LMPlace(prevBtn, NSMakeRect(right-70,ty,34,LMSizeControl),YES);
                 right -= 78;
             }
             BOOL starred = LMailBool([selectedRow objectForKey:@"star"]);
@@ -2516,8 +2855,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [starBtn setStyle:starred ? LMPillAmber : LMPillSecondary];
             [readBtn setTitle:titles ? (unread ? @"Mark Read" : @"Mark Unread") : @""];
             [readBtn setGlyph:unread ? LMGCheck : LMGMail];
-            if (right - sw >= left) { LMPlace(starBtn, NSMakeRect(right - sw, ty, sw, 30), YES); right -= sw + 8; }
-            if (right - rdw >= left) LMPlace(readBtn, NSMakeRect(right - rdw, ty, rdw, 30), YES);
+            if (right - sw >= left) { LMPlace(starBtn, NSMakeRect(right - sw, ty, sw, LMSizeControl), YES); right -= sw + 8; }
+            if (right - rdw >= left) LMPlace(readBtn, NSMakeRect(right - rdw, ty, rdw, LMSizeControl), YES);
             BOOL canWrite = ![self sourceReadonly] && !LMailBool([selectedRow objectForKey:@"restricted"]);
             [starBtn setEnabled:canWrite];
             [readBtn setEnabled:canWrite];
@@ -2574,7 +2913,10 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [bannerText release];
     bannerText = [text copy];
     bannerKind = kind;
-    if (text) LMValueChanged(&statusMotion,surface);
+    if (text) {
+        LMValueChanged(&statusMotion,surface);
+        if (kind == 1) LMSpringImpulse(&bannerNudge, 120.0, LMMotionNow(), LMReducedMotion());
+    }
     [bannerDismiss setToolTip:text];
     bannerAction = action;
     if (action) [bannerBtn setTitle:title];
@@ -2636,6 +2978,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)refreshMail:(id)sender {
+    if (sender != refreshBtn) [refreshBtn acknowledgePress];
     if (!client) return;
     refreshing = YES;
     manualRefresh = YES;
@@ -3105,6 +3448,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)selectNextMessage:(id)sender {
+    if (sender != nextBtn) [nextBtn acknowledgePress];
     NSUInteger n = [rows count];
     if (!n) return;
     NSUInteger i = 0;
@@ -3115,6 +3459,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)selectPreviousMessage:(id)sender {
+    if (sender != prevBtn) [prevBtn acknowledgePress];
     NSUInteger n = [rows count];
     for (NSUInteger k = 0; k < n; k++)
         if ([[[rows objectAtIndex:k] objectForKey:@"id"] isEqual:selectedId]) { if (k > 0) [self selectRowAtIndex:k - 1]; return; }
@@ -3282,6 +3627,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [self forgetBrowserTask];
 }
 
+- (BOOL)textView:(NSTextView *)tv clickedOnLink:(id)link atIndex:(NSUInteger)charIndex {
+    NSString *urlStr = [link isKindOfClass:[NSURL class]] ? [(NSURL *)link absoluteString] :
+        ([link isKindOfClass:[NSString class]] ? (NSString *)link : nil);
+    if ([urlStr length]) [self openDocumentLink:urlStr];
+    return YES;
+}
+
 - (void)renderBody {
     if (!selectedRow) [self clearLayout];
     if (LMPreferHTML() && !bodyError && !bodyLoading && ![selectedRow objectForKey:@"layoutFailed"] &&
@@ -3294,6 +3646,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (layoutJob) LMTrace(@"Mail reader: waiting for HTML");
         return;
     }
+    LMPalette p = LMPaletteCurrent();
+    LMConfigureTextViewLinks(bodyText, p);
     NSMutableAttributedString *out = [[[NSMutableAttributedString alloc] init] autorelease];
     NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
     [para setLineSpacing:3.5];
@@ -3301,11 +3655,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [quotePara setFirstLineHeadIndent:14];
     [quotePara setHeadIndent:14];
     NSDictionary *plain = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeBodySize*MailScale(), NO), NSFontAttributeName,
-        LMColor(kInk), NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
+        LMRawColor(p.ink), NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
     NSDictionary *quote = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(14*MailScale(), NO), NSFontAttributeName,
-        LMColor(kMuted), NSForegroundColorAttributeName, quotePara, NSParagraphStyleAttributeName, nil];
+        LMRawColor(p.muted), NSForegroundColorAttributeName, quotePara, NSParagraphStyleAttributeName, nil];
     NSDictionary *dim = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(13.5, NO), NSFontAttributeName,
-        LMColor(kMutedLight), NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
+        LMRawColor(p.muted), NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
     if (!selectedRow) {
         [[bodyText textStorage] setAttributedString:out];
         return;
@@ -3326,6 +3680,39 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
                 NSString *piece = [line stringByAppendingString:i + 1 < [lines count] ? @"\n" : @""];
                 [out appendAttributedString:[[[NSAttributedString alloc] initWithString:piece
                     attributes:[line hasPrefix:@">"] ? quote : plain] autorelease]];
+            }
+            // Apply contrast-checked p.accentText (>=4.5:1) link attributes to plain-text URLs.
+            NSString *full = [out string];
+            NSUInteger fullLen = [full length];
+            NSColor *linkColor = LMRawColor(p.accentText);
+            for (NSString *scheme in [NSArray arrayWithObjects:@"https://", @"http://", nil]) {
+                NSRange sr = NSMakeRange(0, fullLen);
+                while (sr.length > 0) {
+                    NSRange hit = [full rangeOfString:scheme options:NSCaseInsensitiveSearch range:sr];
+                    if (hit.location == NSNotFound) break;
+                    NSUInteger end = NSMaxRange(hit);
+                    while (end < fullLen) {
+                        unichar ch = [full characterAtIndex:end];
+                        if (ch <= 0x20 || ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == ')') break;
+                        end++;
+                    }
+                    while (end > NSMaxRange(hit)) {
+                        unichar tail = [full characterAtIndex:end - 1];
+                        if (tail == '.' || tail == ',' || tail == ';' || tail == ':') end--;
+                        else break;
+                    }
+                    if (end > NSMaxRange(hit)) {
+                        NSRange ur = NSMakeRange(hit.location, end - hit.location);
+                        NSString *urlStr = [full substringWithRange:ur];
+                        NSURL *u = [NSURL URLWithString:urlStr];
+                        if (u && [[u host] length] && ![u user] && ![u password]) {
+                            [out addAttribute:NSLinkAttributeName value:u range:ur];
+                            [out addAttribute:NSForegroundColorAttributeName value:linkColor range:ur];
+                            [out addAttribute:NSUnderlineStyleAttributeName value:[NSNumber numberWithInt:NSUnderlineStyleSingle] range:ur];
+                        }
+                    }
+                    sr = NSMakeRange(end, fullLen - end);
+                }
             }
             if (clipped) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:@"\n\n… The rest of this long message isn’t shown." attributes:dim] autorelease]];
         }
@@ -3367,8 +3754,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     BOOL oldUnread = LMailBool([row objectForKey:@"unread"]), oldStar = LMailBool([row objectForKey:@"star"]);
     if ([action isEqual:@"read"]) [self setFlag:@"unread" value:NO forRowId:rid];
     else if ([action isEqual:@"unread"]) [self setFlag:@"unread" value:YES forRowId:rid];
-    else if ([action isEqual:@"star"]) [self setFlag:@"star" value:YES forRowId:rid];
-    else if ([action isEqual:@"unstar"]) [self setFlag:@"star" value:NO forRowId:rid];
+    else if ([action isEqual:@"star"]) {
+        [self setFlag:@"star" value:YES forRowId:rid];
+        [listView triggerStarPopForRowId:rid];
+        if ([rid isEqual:selectedId]) [starBtn triggerStarPop];
+    } else if ([action isEqual:@"unstar"]) [self setFlag:@"star" value:NO forRowId:rid];
     NSString *tag = [self writeTag:[NSDictionary dictionaryWithObjectsAndKeys:@"flag", @"kind", rid, @"id", action, @"action",
         [self selectedSourceId], @"source", [NSNumber numberWithBool:oldUnread], @"unread", [NSNumber numberWithBool:oldStar], @"star", nil]];
     [client request:[NSDictionary dictionaryWithObjectsAndKeys:@"write", @"op", [self selectedSourceId], @"source", action, @"action",
@@ -3384,11 +3774,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)toggleStar:(id)sender {
+    if (sender != starBtn) [starBtn acknowledgePress];
     if (!selectedRow) return;
     [self applyFlag:LMailBool([selectedRow objectForKey:@"star"]) ? @"unstar" : @"star" toRowId:selectedId];
 }
 
 - (void)toggleRead:(id)sender {
+    if (sender != readBtn) [readBtn acknowledgePress];
     if (!selectedRow) return;
     [self applyFlag:LMailBool([selectedRow objectForKey:@"unread"]) ? @"read" : @"unread" toRowId:selectedId];
 }
@@ -3524,6 +3916,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)composeMessage:(id)sender {
+    if (sender != composeBtn) [composeBtn acknowledgePress];
     NSString *from = [self defaultSenderSourceId];
     [self openComposerWithDraft:[NSDictionary dictionaryWithObjectsAndKeys:from ?: @"", @"source", nil] focusBody:NO how:@"new"];
 }
@@ -3536,6 +3929,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)replyToMessage:(id)sender {
+    if (sender != replyBtn) [replyBtn acknowledgePress];
     if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) return;
     NSString *address = [self replyAddress];
     if (!address) { [self showBanner:@"This message has no address to reply to." kind:1]; return; }
@@ -3548,6 +3942,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)forwardMessage:(id)sender {
+    if (sender != forwardBtn) [forwardBtn acknowledgePress];
     if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) return;
     NSString *account = LMailString([source objectForKey:@"account"]);
     NSString *from = [self inboxSourceForAccount:account] ?: [self defaultSenderSourceId];
@@ -3567,6 +3962,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)editDraft:(id)sender {
+    if (sender != editDraftBtn) [editDraftBtn acknowledgePress];
     if (![self isDraftView] || !selectedId || [self selectedDraftIsSending]) return;
     for (LMComposer *c in composers) if ([[c identifier] isEqual:selectedId]) { [[c window] makeKeyAndOrderFront:nil]; return; }
     for (NSDictionary *d in localDrafts)
@@ -3656,6 +4052,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // ---- Search -----------------------------------------------------------------
 
 - (void)searchChanged:(NSNotification *)n {
+    LMSyncTextFieldEditor(searchField);
     [notificationTarget release]; notificationTarget = nil;
     [searchTimer invalidate];
     searchTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(searchFired:) userInfo:nil repeats:NO];

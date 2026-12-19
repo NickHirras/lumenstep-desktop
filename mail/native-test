@@ -62,7 +62,7 @@ wait_for_mail '^Mail format: HTML'
 sleep .5
 # With one recovered draft, a full refresh and the expiry of any old
 # startup timer must leave the same message and pointer target in place.
-echo '554 365' | python3 -IB desktop/pointer.py
+echo '554 354' | python3 -IB desktop/pointer.py
 sleep .4
 grim "$LUMEN_RUN/reader.png"
 echo refresh >"$LUMEN_RUN/library.changed"
