@@ -99,6 +99,13 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [NSGraphicsContext restoreGraphicsState];
 }
 
+@interface LMBarButton (LMCaptureFeedback)
+- (void)pulseShortcut;
+@end
+@implementation LMBarButton (LMCaptureFeedback)
+- (void)pulseShortcut { LMControlActivate(&motion, self); }
+@end
+
 @interface CaptureSegments : LMSegments
 @end
 @implementation CaptureSegments
@@ -134,7 +141,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     LMChoice *windows, *outputs;
     NSArray *windowNames, *outputNames;
     NSTextField *note, *area, *destination, *sources[3], *targetLabel, *delayLabel;
-    NSButton *primary;
+    LMBarButton *primary;
 }
 - (void)send:(NSString *)key value:(id)value;
 - (void)applyUpdates;
@@ -189,9 +196,11 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         @"idle", @"state",
         nil] retain];
 
-    [[NSNotificationCenter defaultCenter] addObserver:self
-        selector:@selector(appearanceChanged:)
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearanceChanged:)
         name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:)
+        name:GSThemeDidActivateNotification object:nil];
 
     if (hasSocket) {
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -217,6 +226,13 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 }
 
 - (void)appearanceChanged:(NSNotification *)note {
+    LMAppearanceRefresh();
+    LMPalette p = LMPaletteCurrent();
+    if ([self window]) [[self window] setBackgroundColor:LMRawColor(p.windowBg)];
+    [[self superview] setNeedsDisplay:YES];
+    [outputs setNeedsDisplay:YES];
+    [windows setNeedsDisplay:YES];
+    for (NSString *key in controls) [[controls objectForKey:key] setNeedsDisplay:YES];
     [self render];
 }
 
@@ -281,10 +297,21 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 }
 
 - (NSButton *)button:(NSString *)key title:(NSString *)title in:(NSView *)parent check:(BOOL)check {
-    NSButton *b = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    if (check) [b setButtonType:NSSwitchButton];
-    [b setTitle:title];
-    [b setFont:LMFont(LMTypeLabelSize, NO)];
+    NSButton *b;
+    if (check) {
+        b = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [b setButtonType:NSSwitchButton];
+        [b setTitle:title];
+        [b setFont:LMFont(LMTypeLabelSize, NO)];
+    } else {
+        BOOL isPrimary = [key isEqualToString:@"start"];
+        LMBarButton *bar = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [bar setPrimary:isPrimary];
+        [bar setOutlined:!isPrimary];
+        NSString *cmd = [key isEqualToString:@"chooseFolder"] ? @"Choose save folder" : title;
+        [bar configure:cmd label:title selected:NO palette:LMPaletteCurrent()];
+        b = bar;
+    }
     [b setTarget:self]; [b setAction:@selector(controlAction:)];
     [parent addSubview:b];
     [controls setObject:b forKey:key];
@@ -348,7 +375,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [self button:@"revealLast" title:@"Reveal" in:self check:NO];
     note = [self label:nil in:self];
     [self button:@"cancel" title:@"Cancel" in:self check:NO];
-    primary = [self button:@"start" title:@"Take Screenshot" in:self check:NO];
+    primary = (LMBarButton *)[self button:@"start" title:@"Take Screenshot" in:self check:NO];
     [primary setKeyEquivalent:@"\r"];
     [self resizeSubviewsWithOldSize:NSZeroSize];
     [[controls objectForKey:@"chooseFolder"] setToolTip:@"Choose save folder"];
@@ -387,7 +414,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [[controls objectForKey:@"clipboard"] setFrame:NSMakeRect(x+split,y,w-split,LMSizeControl)];
     y += compact ? LMSizeControl : h;
     [transition stop]; [transition release];
-    transition = [[LMTransition alloc] initWithMotion:LMMotionMode];
+    transition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
     [transition exchange:still with:movie frame:NSMakeRect(x,y,w,LMSizeControl+LMTypeLabelHeight)];
     [[controls objectForKey:@"sound"] setFrame:NSMakeRect(0,0,split,LMSizeControl)];
     for (int i=0; i<3; i++) {
@@ -466,6 +493,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [choice setToolTip:[choice titleOfSelectedItem]];
 }
 - (void)render {
+    LMPalette p = LMPaletteCurrent();
     BOOL rec = [text(state,@"kind") isEqual:@"recording"];
     NSInteger target = [text(state,@"mode") isEqual:@"selection"] ? 0 : [text(state,@"mode") isEqual:@"window"] ? 1 : 2;
     BOOL region = number(state,@"hasRegion");
@@ -473,7 +501,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [mode setSelectedIndex:target];
     [targetLabel setHidden:target==0];
     [targetLabel setStringValue:target==1 ? @"Window" : @"Display"];
-    [targetLabel setTextColor:LMColorInk()]; [delayLabel setTextColor:LMColorInk()];
+    [targetLabel setTextColor:LMRawColor(p.ink)]; [delayLabel setTextColor:LMRawColor(p.ink)];
     [transition setExpanded:rec animated:presented];
     [self updateChoice:windows names:field(state,@"windows") index:number(state,@"windowIndex")+1];
     [self updateChoice:outputs names:field(state,@"outputs") index:number(state,@"outputIndex")];
@@ -489,7 +517,6 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     NSButton *copy = [controls objectForKey:@"clipboard"];
     [copy setTitle:rec ? @"Copy file after recording" : @"Copy image after capture"];
     [copy setFont:LMFont(LMTypeLabelSize,NO)];
-    LMPalette p = LMPaletteCurrent();
     for (int i=0; i<6; i++) {
         NSString *key = i<3 ? [self inputKey:i] : i==3 ? @"pointer" : i==4 ? @"clipboard" : @"sound";
         NSButton *box = [controls objectForKey:key];
@@ -510,13 +537,22 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     NSString *last = text(state,@"lastSaved");
     for (NSString *key in controls)
         if ([key hasSuffix:@"Last"]) [[controls objectForKey:key] setHidden:![last length]];
-    [[controls objectForKey:@"editLast"] setTitle:[last hasSuffix:@".mp4"] ? @"Edit Recording" : @"Edit Screenshot"];
+    NSString *editTitle = [last hasSuffix:@".mp4"] ? @"Edit Recording" : @"Edit Screenshot";
+    [(LMBarButton *)[controls objectForKey:@"editLast"] configure:editTitle label:editTitle selected:NO palette:p];
     [[controls objectForKey:@"copyLast"] setEnabled:number(state,@"clipboardAvailable")];
     BOOL picking = (target==0 && !region) || (target==1 && number(state,@"windowIndex")<0);
     NSString *verb = rec ? @"Record" : @"Capture";
     [primary setEnabled:!(rec && number(state,@"checkingAudio"))];
-    [primary setTitle:picking ? [NSString stringWithFormat:@"Select & %@…",verb] :
-        rec ? @"Start Recording" : @"Take Screenshot"];
+    NSString *startTitle = picking ? [NSString stringWithFormat:@"Select & %@…",verb] :
+        rec ? @"Start Recording" : @"Take Screenshot";
+    [primary configure:startTitle label:startTitle selected:NO palette:p];
+    for (NSString *key in controls) {
+        id ctrl = [controls objectForKey:key];
+        if ([ctrl isKindOfClass:[LMBarButton class]]) {
+            LMBarButton *bar = (LMBarButton *)ctrl;
+            [bar configure:[bar command] label:[bar title] selected:NO palette:p];
+        }
+    }
     NSString *status = text(state,@"note");
     [note setTextColor:LMRawColor(number(state,@"error") ? p.critical : p.mutedStrong)];
     [note setStringValue:[status length] ? status :
@@ -557,16 +593,21 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     return ceil(x+size.width)+LMSpace4;
 }
 - (void)drawRect:(NSRect)dirty {
-    [LMColorWindowBg() set]; NSRectFill([self bounds]);
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill]; NSRectFill([self bounds]);
     CGFloat x = [self margin], w = NSWidth([self bounds])-2*x;
     NSRect row = [[controls objectForKey:@"editLast"] frame];
     CGFloat y = NSMidY([[controls objectForKey:@"chooseFolder"] frame]);
-    LMDrawIcon(LMIconFolder,NSMakeRect(x,y-LMSizeIcon/2,LMSizeIcon,LMSizeIcon),LMColorAccentText(),NO);
-    [LMColorBorder() set];
+    LMDrawIcon(LMIconFolder,NSMakeRect(x,y-LMSizeIcon/2,LMSizeIcon,LMSizeIcon),LMRawColor(p.accentText),NO);
+    [LMRawColor(p.border) setFill];
     NSRectFill(NSMakeRect(x,NSMaxY([delay frame])+[self sectionGap]/2,w,LMStrokeRule));
     NSRectFill(NSMakeRect(x,NSMinY(row)-[self sectionGap]/2,w,LMStrokeRule));
     if ([text(state,@"lastSaved") length]) {
-        LMLabel(@"Last capture",x,NSMidY(row)-LMSpace2,w-310,LMTypeCaptionSize,YES,LMPaletteCurrent().mutedStrong);
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeCaptionSize,YES), NSFontAttributeName,
+            LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
+        [LMFit(@"Last capture", w-310, attrs) drawInRect:NSMakeRect(x,NSMidY(row)-LMSpace2,w-310,LMTypeCaptionSize+6)
+            withAttributes:attrs];
     } else {
         CGFloat next = [self key:@"S" meaning:@"Screenshot" x:x center:NSMidY(row)];
         next = [self key:@"R" meaning:@"Record" x:next center:NSMidY(row)];
@@ -594,14 +635,24 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     if (c=='\r' || c=='\n' || c==NSEnterCharacter) {
         if (![event isARepeat]) {
             if (focus==windows || focus==outputs) [focus keyDown:event];
+            else if ([focus isKindOfClass:[LMBarButton class]] && ![focus isKindOfClass:[LMSegmentButton class]])
+                [(LMBarButton *)focus accessibilityPerformPress];
             else if ([focus isKindOfClass:[NSButton class]] && ![focus isKindOfClass:[LMBarButton class]])
                 [focus performClick:nil];
             else [self send:@"start" value:nil];
         }
         return YES;
     }
-    if (c>='1' && c<='3') { [self send:@"mode" value:c=='1' ? @"selection" : c=='2' ? @"window" : @"screen"]; return YES; }
-    if (c=='s' || c=='r') { [self send:@"kind" value:c=='s' ? @"screenshot" : @"recording"]; return YES; }
+    if (c>='1' && c<='3') {
+        [(LMBarButton *)[mode buttonAtIndex:c-'1'] pulseShortcut];
+        [self send:@"mode" value:c=='1' ? @"selection" : c=='2' ? @"window" : @"screen"];
+        return YES;
+    }
+    if (c=='s' || c=='r') {
+        [(LMBarButton *)[kind buttonAtIndex:c=='s' ? 0 : 1] pulseShortcut];
+        [self send:@"kind" value:c=='s' ? @"screenshot" : @"recording"];
+        return YES;
+    }
     return NO;
 }
 @end
@@ -616,6 +667,8 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         styleMask:NSTitledWindowMask | NSClosableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Screenshots & Recording"];
+    [window setAcceptsMouseMovedEvents:YES];
+    [window setBackgroundColor:LMRawColor(LMPaletteCurrent().windowBg)];
     CaptureView *view = [[[CaptureView alloc] initWithFrame:r] autorelease];
     [window setContentView:[[[LMViewport alloc] initWithSurface:view minimum:NSMakeSize(440,444) limit:0] autorelease]];
     [window restoreUtilityGeometry:nil];

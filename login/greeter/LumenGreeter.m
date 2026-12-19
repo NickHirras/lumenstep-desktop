@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../../kit/LumenChoice.h"
+#import "../../kit/LumenProgress.inc"
 #import "GreetIPC.h"
 #include <signal.h>
 
@@ -27,13 +28,17 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     NSTextField *user, *visible, *entry;
     NSSecureTextField *secret;
     NSButton *submit, *cancel, *restart, *shutdown;
+    LMProgress *progressView;
     NSString *status, *prompt, *clockText, *pendingPower;
     NSTimeInterval deadline;
-    CGFloat promptHeight;
-    BOOL caps, warning, checkingPower, shared;
+    CGFloat promptHeight, cardStartHeight;
+    LMSpring cardSpring, bannerSpring, bannerAlpha, nudgeSpring;
+    NSTimer *motionClock;
+    BOOL caps, warning, checkingPower, shared, cardPresented;
     NSTask *powerTask;
     NSArray *indicators;
 }
+- (void)arrange;
 - (void)reset:(NSString *)message;
 - (void)cancel:(id)sender;
 - (void)reply:(NSDictionary *)response;
@@ -42,15 +47,118 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 
 @implementation LoginView
 - (BOOL)isFlipped { return YES; }
-- (void)message:(NSString *)text {
-    warning=NO;
-    NSString *copy=[text copy]; [status release]; status=copy; [self setNeedsDisplay:YES];
+- (CGFloat)targetCardHeight {
+    return phase==Choose ? 396.0 : 288.0+MAX(24.0,promptHeight);
 }
-- (void)warn:(NSString *)text { [self message:text]; warning=YES; }
+- (NSRect)cardForHeight:(CGFloat)height {
+    return NSMakeRect(floor(NSMidX([self bounds]))-216,floor(NSMidY([self bounds])-height/2.0),432,height);
+}
+- (NSRect)targetCard {
+    return [self cardForHeight:[self targetCardHeight]];
+}
+- (NSRect)layoutCard {
+    CGFloat target=[self targetCardHeight];
+    if (!cardPresented || !cardSpring.end) return [self cardForHeight:target];
+    CGFloat lo=MIN(cardStartHeight,target), hi=MAX(cardStartHeight,target);
+    return [self cardForHeight:MIN(hi,MAX(lo,round(cardSpring.value)))];
+}
 - (NSRect)card {
-    CGFloat height=phase==Choose ? 396 : 288+MAX(24,promptHeight);
-    return NSMakeRect(floor(NSMidX([self bounds]))-216,floor(NSMidY([self bounds])-height/2),432,height);
+    CGFloat target=[self targetCardHeight];
+    CGFloat height=cardPresented ? MAX(260.0,round(cardSpring.value)) : target;
+    return [self cardForHeight:height];
 }
+- (void)stopMotion {
+    [motionClock invalidate];
+    motionClock=nil;
+}
+- (void)stepMotion:(NSTimer *)timer {
+    NSTimeInterval now=LMMotionNow();
+    if (LMReducedMotion()) {
+        CGFloat target=[self targetCardHeight];
+        LMSpringTargetSpatial(&cardSpring,target,now,LMSpringSpatialDefault,0.25,YES);
+        LMSpringTargetSpatial(&bannerSpring,0.0,now,LMSpringSpatialDefault,0.002,YES);
+        LMSpringTargetSpec(&bannerAlpha,[status length] ? 1.0 : 0.0,now,LMSpringEffectsFast,YES);
+        nudgeSpring=(LMSpring){0};
+        [self stopMotion];
+        [self arrange];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    BOOL cardMoving=LMSpringAdvance(&cardSpring,now);
+    BOOL bannerMoving=LMSpringAdvance(&bannerSpring,now);
+    BOOL alphaMoving=LMSpringAdvance(&bannerAlpha,now);
+    BOOL nudgeMoving=LMSpringAdvance(&nudgeSpring,now);
+    [self arrange];
+    [self setNeedsDisplay:YES];
+    if (!cardMoving && !bannerMoving && !alphaMoving && !nudgeMoving) [self stopMotion];
+}
+- (void)startMotionIfNeeded {
+    if (LMReducedMotion()) { [self stopMotion]; return; }
+    if (!(cardSpring.end || bannerSpring.end || bannerAlpha.end || nudgeSpring.end)) return;
+    if (motionClock) return;
+    motionClock=[NSTimer scheduledTimerWithTimeInterval:1.0/60.0 target:self
+        selector:@selector(stepMotion:) userInfo:nil repeats:YES];
+    [[NSRunLoop currentRunLoop] addTimer:motionClock forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:motionClock forMode:NSModalPanelRunLoopMode];
+}
+- (void)syncCardHeight:(BOOL)animated {
+    CGFloat target=[self targetCardHeight];
+    BOOL instant=!cardPresented || !animated || LMReducedMotion();
+    cardStartHeight=cardPresented ? round(cardSpring.value) : target;
+    cardPresented=YES;
+    LMSpringTargetSpatial(&cardSpring,target,LMMotionNow(),LMSpringSpatialDefault,0.25,instant);
+    [self startMotionIfNeeded];
+}
+- (void)syncProgress {
+    BOOL active=(phase!=Choose && phase!=Prompt);
+    if (active) {
+        NSString *label=phase==Creating ? @"Preparing sign-in…" : phase==Starting ? @"Opening your desktop…" :
+            phase==Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
+        [progressView setCompleted:0 total:0 label:label];
+        [progressView setWorking:YES];
+        [progressView setActive:YES];
+    } else {
+        [progressView setWorking:NO];
+        [progressView setActive:NO];
+    }
+}
+- (void)setStatusText:(NSString *)text isWarning:(BOOL)isWarn nudge:(BOOL)shouldNudge {
+    BOOL same=(!text && !status) || (text && status && [text isEqualToString:status]);
+    BOOL changed=!same || (warning!=isWarn);
+    NSString *copy=[text copy];
+    [status release];
+    status=copy;
+    warning=isWarn;
+    NSTimeInterval now=LMMotionNow();
+    BOOL reduced=LMReducedMotion();
+    if ([status length]) {
+        if (changed) {
+            bannerSpring.value=reduced ? 0.0 : 1.0;
+            bannerSpring.velocity=0.0;
+            LMSpringTargetSpatial(&bannerSpring,0.0,now,LMSpringSpatialDefault,0.002,reduced);
+            bannerAlpha.value=reduced ? 1.0 : 0.0;
+            bannerAlpha.velocity=0.0;
+            LMSpringTargetSpec(&bannerAlpha,1.0,now,LMSpringEffectsFast,reduced);
+        }
+        if (isWarn && shouldNudge) {
+            if (reduced) {
+                nudgeSpring=(LMSpring){0};
+            } else {
+                nudgeSpring.value=7.0;
+                nudgeSpring.velocity=-240.0;
+                LMSpringTargetSpatial(&nudgeSpring,0.0,now,LMSpringSpatialDefault,0.1,NO);
+            }
+        }
+        [self startMotionIfNeeded];
+    } else {
+        bannerSpring=(LMSpring){0};
+        bannerAlpha=(LMSpring){0};
+        nudgeSpring=(LMSpring){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)message:(NSString *)text { [self setStatusText:text isWarning:NO nudge:NO]; }
+- (void)warn:(NSString *)text { [self setStatusText:text isWarning:YES nudge:YES]; }
 - (void)drawRect:(NSRect)dirty {
     NSRect bounds=[self bounds];
     CGFloat w=NSWidth(bounds), h=NSHeight(bounds);
@@ -61,7 +169,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
                  fraction:1 respectFlipped:YES hints:nil];
     LMLabel(@"LumenStep",24,16,205,18,YES,0xffffff);
     LMLabel(clockText,w-80,16,70,18,YES,0xffffff);
-    NSRect card=[self card];
+    NSRect card=NSOffsetRect([self card],LMReducedMotion() ? 0 : round(nudgeSpring.value*0.45),0);
     CGFloat x=NSMinX(card)+28, y=NSMinY(card);
     for (int i=1;i<=8;i++) {
         [[LMRawColor(0x101f43) colorWithAlphaComponent:.028] setFill];
@@ -101,16 +209,27 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         NSString *progress=phase==Creating ? @"Preparing sign-in…" : phase==Starting ? @"Opening your desktop…" :
             phase==Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
         LMLabel(progress,x,y+133,376,17,YES,0x293b59);
-        LMFill(NSMakeRect(x,y+174,376,4),0xdbe9ff,2);
-        CGFloat offset=138*(1+sin([NSDate timeIntervalSinceReferenceDate]*4));
-        LMFill(NSMakeRect(x+offset,y+174,100,4),LMDefaultAccentHex,2);
     }
     if ([status length]) {
-        CGFloat top=NSMaxY(card)-116;
-        LMFill(NSMakeRect(x,top,376,40),warning ? 0xffe8e9 : 0xe4edff,8);
-        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(13,NO),NSFontAttributeName,LMRawColor(warning ? 0x8d2139 : 0x224d84),NSForegroundColorAttributeName,nil];
-        BOOL single=[status sizeWithAttributes:attrs].width<=356 && [status rangeOfString:@"\n"].location==NSNotFound;
-        [status drawInRect:NSMakeRect(x+10,top+(single ? 11 : 3),356,35) withAttributes:attrs];
+        CGFloat alpha=LMReducedMotion() ? 1.0 : MIN(1.0,MAX(0.0,bannerAlpha.value));
+        if (alpha>0.001) {
+            CGFloat slideY=LMReducedMotion() ? 0.0 : round(LMSpace2*bannerSpring.value);
+            CGFloat nudgeX=LMReducedMotion() ? 0.0 : round(nudgeSpring.value);
+            CGFloat top=NSMaxY(card)-116+slideY;
+            NSRect bannerRect=NSMakeRect(NSMinX([self card])+28+nudgeX,top,376,40);
+            NSBezierPath *bannerPath=[NSBezierPath bezierPathWithRoundedRect:bannerRect
+                xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            [[LMRawColor(warning ? 0xffe8e9 : 0xe4edff) colorWithAlphaComponent:alpha] setFill];
+            [bannerPath fill];
+            [[LMRawColor(warning ? 0xf1b5be : 0xc3d7fb) colorWithAlphaComponent:alpha] setStroke];
+            [bannerPath setLineWidth:LMStrokeRule];
+            [bannerPath stroke];
+            NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(13,NO),NSFontAttributeName,
+                [LMRawColor(warning ? 0x8d2139 : 0x224d84) colorWithAlphaComponent:alpha],NSForegroundColorAttributeName,nil];
+            BOOL single=[status sizeWithAttributes:attrs].width<=356 && [status rangeOfString:@"\n"].location==NSNotFound;
+            [status drawInRect:NSMakeRect(NSMinX(bannerRect)+10,top+(single ? 11 : 3),356,35) withAttributes:attrs];
+        }
     } else if (phase==Prompt) {
         LMLabel(@"Enter to continue   ·   Esc to go back",x,y+184+promptHeight,376,13,NO,0x536581);
     }
@@ -127,7 +246,9 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [b setTitle:title]; return b;
 }
 - (void)arrange {
-    NSRect card=[self card];
+    NSRect card=[self layoutCard];
+    NSRect visual=[self card];
+    NSRect target=[self targetCard];
     CGFloat x=NSMinX(card)+28, y=NSMinY(card), bottom=NSMaxY(card)-68;
     [accounts setFrame:NSMakeRect(x+104,y+94,272,37)];
     [user setFrame:NSMakeRect(x+104,y+141,272,37)];
@@ -137,11 +258,16 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [visible setFrame:[secret frame]];
     [submit setFrame:NSMakeRect(x+(phase==Choose ? 0 : 134),bottom,phase==Choose ? 376 : 242,44)];
     [cancel setFrame:NSMakeRect(x,bottom,122,44)];
-    CGFloat powerY=NSHeight([self bounds])-MIN(48,MAX(36,NSMinY(card)-4));
-    [restart setFrame:NSMakeRect(x+57,powerY,124,32)];
-    [shutdown setFrame:NSMakeRect(x+195,powerY,124,32)];
+    [progressView setFrame:NSMakeRect(NSMinX(visual)+28,NSMinY(visual)+170,376,LMSizeProgressHeight)];
+    CGFloat powerY=NSHeight([self bounds])-MIN(48,MAX(36,NSMinY(target)-4));
+    [restart setFrame:NSMakeRect(NSMinX(target)+28+57,powerY,124,32)];
+    [shutdown setFrame:NSMakeRect(NSMinX(target)+28+195,powerY,124,32)];
 }
-- (void)resizeSubviewsWithOldSize:(NSSize)old { [self arrange]; [self setNeedsDisplay:YES]; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [self syncCardHeight:NO];
+    [self arrange];
+    [self setNeedsDisplay:YES];
+}
 - (void)selectAccount:(id)sender {
     if ([session indexOfSelectedItem]==2) [session selectItemAtIndex:0];
     [user setStringValue:[accounts indexOfSelectedItem] ? [accounts titleOfSelectedItem] : @""];
@@ -222,11 +348,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 }
 - (void)tick:(NSTimer *)timer {
     if (powerTask && ![powerTask isRunning]) [self finishPower];
-    if (phase!=Choose && phase!=Prompt) {
-        [self readReply];
-        NSRect card=[self card];
-        [self setNeedsDisplayInRect:NSMakeRect(NSMinX(card)+28,NSMinY(card)+174,376,4)];
-    }
+    if (phase!=Choose && phase!=Prompt) [self readReply];
     NSString *now=[[NSDate date] descriptionWithCalendarFormat:@"%H:%M" timeZone:nil locale:nil];
     BOOL locked=([NSEvent modifierFlags]&NSAlphaShiftKeyMask)!=0;
     for (NSString *path in indicators) {
@@ -284,6 +406,10 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [cancel setImagePosition:NSNoImage];
     restart=[self button:@"Restart" rect:NSZeroRect action:@selector(power:)];
     shutdown=[self button:@"Shut Down" rect:NSZeroRect action:@selector(power:)];
+    progressView=[[[LMProgress alloc] initWithFrame:NSMakeRect(0,0,376,LMSizeProgressHeight)] autorelease];
+    [progressView setWavy:YES];
+    [progressView setActive:NO];
+    [self addSubview:progressView];
     [self reset:nil];
     NSMutableArray *leds=[NSMutableArray array];
     for (NSString *device in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/sys/class/leds" error:NULL])
@@ -302,8 +428,13 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [secret setHidden:YES]; [visible setHidden:YES]; [cancel setHidden:YES];
     for (NSControl *c in [NSArray arrayWithObjects:accounts,user,layout,session,restart,shutdown,nil]) [c setHidden:NO];
     [submit setHidden:NO]; [submit setEnabled:YES]; [submit setTitle:@"Continue"];
+    [self syncProgress];
+    [self syncCardHeight:YES];
     [self arrange];
-    if ([message length]) [self warn:message]; else [self message:nil];
+    if ([message length]) {
+        BOOL alreadyShown=warning && status && [message isEqualToString:status];
+        [self setStatusText:message isWarning:YES nudge:!alreadyShown];
+    } else [self message:nil];
     [[self window] makeFirstResponder:user];
 }
 - (void)focusUser { [[self window] makeFirstResponder:user]; }
@@ -311,6 +442,9 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     phase=next; pendingPower=nil;
     deadline=[NSDate timeIntervalSinceReferenceDate]+90;
     [submit setHidden:YES]; [cancel setHidden:YES];
+    [self syncProgress];
+    [self syncCardHeight:YES];
+    [self arrange];
     [self setNeedsDisplay:YES];
     [submit setEnabled:NO]; [cancel setEnabled:NO];
     if (!sendRequest(channel,request)) _exit(1);
@@ -397,6 +531,8 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     NSDictionary *attrs=[NSDictionary dictionaryWithObject:LMFont(15,YES) forKey:NSFontAttributeName];
     NSRect measured=[prompt boundingRectWithSize:NSMakeSize(376,140) options:NSStringDrawingUsesLineFragmentOrigin attributes:attrs];
     promptHeight=MIN(140,MAX(24,ceil(measured.size.height)+3));
+    [self syncProgress];
+    [self syncCardHeight:YES];
     [self arrange];
     entry=[kind isEqual:@"secret"] ? secret : visible;
     [entry setStringValue:@""]; [entry setHidden:NO];

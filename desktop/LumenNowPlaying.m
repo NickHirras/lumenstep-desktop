@@ -2,22 +2,95 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenTransport.inc"
+#import "../kit/LumenIcons.h"
 #import "../kit/LumenMenu.h"
 #include <sys/socket.h>
+
+@interface NowPlayingSurface : NSView
+@end
+@implementation NowPlayingSurface
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill([self bounds]);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(LMSpace4,53,NSWidth([self bounds])-2*LMSpace4,LMStrokeRule));
+}
+@end
+
+@interface NowPlayingArtwork : NSView {
+    NSImage *image;
+    BOOL hasOwner;
+}
+- (NSImage *)image;
+- (void)setImage:(NSImage *)next;
+- (void)setActive:(BOOL)active;
+@end
+@implementation NowPlayingArtwork
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc { [image release]; [super dealloc]; }
+- (NSImage *)image { return image; }
+- (void)setImage:(NSImage *)next {
+    if (image==next) return;
+    [next retain]; [image release]; image=next;
+    [self setNeedsDisplay:YES];
+}
+- (void)setActive:(BOOL)active {
+    if (hasOwner==active) return;
+    hasOwner=active;
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSBezierPath *clip=[NSBezierPath bezierPathWithRoundedRect:b
+        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.surfaceAltBg) setFill];
+    [clip fill];
+    if (image && [image size].width>0 && [image size].height>0) {
+        NSSize sz=[image size];
+        CGFloat scale=MIN(NSWidth(b)/sz.width,NSHeight(b)/sz.height);
+        NSRect dest=NSMakeRect(round(NSMidX(b)-sz.width*scale/2.0),
+            round(NSMidY(b)-sz.height*scale/2.0),
+            MAX(1,round(sz.width*scale)),MAX(1,round(sz.height*scale)));
+        [NSGraphicsContext saveGraphicsState];
+        [clip addClip];
+        [image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver
+            fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        CGFloat side=26.0;
+        NSRect iconBox=NSMakeRect(round(NSMidX(b)-side/2.0),round(NSMidY(b)-side/2.0),side,side);
+        LMDrawIcon(LMIconAudio,iconBox,LMRawColor(hasOwner ? p.accentText : p.muted),LMViewIsRTL(self));
+    }
+    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5)
+        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.border) setStroke];
+    [edge setLineWidth:LMStrokeRule];
+    [edge stroke];
+}
+@end
 
 @interface NowPlaying : NSObject {
     LMUtilityWindow *window;
     NSPopUpButton *players;
-    NSImageView *cover;
+    LMBarButton *output;
+    NowPlayingArtwork *cover;
     NSTextField *title, *detail, *clockLabel;
     LMTransportButton *back, *play, *next;
     LMPlaybackTime *time;
     NSButton *privacy;
     NSDictionary *state;
 }
+- (void)refreshAppearance:(NSNotification *)note;
 @end
 
 @implementation NowPlaying
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [state release];
+    [super dealloc];
+}
 - (id)add:(Class)type rect:(NSRect)r action:(SEL)action {
     id view=[[[type alloc] initWithFrame:r] autorelease];
     [[window contentView] addSubview:view];
@@ -26,9 +99,28 @@
 }
 - (NSTextField *)label:(NSRect)rect size:(CGFloat)size bold:(BOOL)bold {
     NSTextField *field=[self add:[NSTextField class] rect:rect action:NULL];
-    [field setEditable:NO]; [field setBezeled:NO]; [field setDrawsBackground:NO];
+    [field setEditable:NO]; [field setSelectable:NO]; [field setBezeled:NO]; [field setDrawsBackground:NO];
     [field setFont:LMFont(size,bold)]; [[field cell] setLineBreakMode:NSLineBreakByTruncatingTail];
     return field;
+}
+- (void)refreshAppearance:(NSNotification *)note {
+    LMAppearanceRefresh();
+    LMPalette p=LMPaletteCurrent();
+    if (window) [window setBackgroundColor:LMRawColor(p.windowBg)];
+    [title setTextColor:LMRawColor(p.ink)];
+    BOOL hasMessage=[[state objectForKey:@"message"] length]>0;
+    [detail setTextColor:LMRawColor(hasMessage ? p.warning : p.muted)];
+    [clockLabel setTextColor:LMRawColor(p.muted)];
+    if (output) [output configure:@"Choose audio output" label:@"Output…" selected:NO palette:p];
+    BOOL playing=[[state objectForKey:@"status"] isEqual:@"Playing"];
+    if (back) [back setSymbol:LMTransportPrevious name:@"Previous"];
+    if (play) [play setSymbol:playing?LMTransportPause:LMTransportPlay name:playing?@"Pause":@"Play"];
+    if (next) [next setSymbol:LMTransportNext name:@"Next"];
+    [players setNeedsDisplay:YES];
+    [cover setNeedsDisplay:YES];
+    [time setNeedsDisplay:YES];
+    [privacy setNeedsDisplay:YES];
+    [[window contentView] setNeedsDisplay:YES];
 }
 - (void)command:(NSString *)action owner:(NSString *)owner value:(NSNumber *)value {
     NSDictionary *event=[NSDictionary dictionaryWithObjectsAndKeys:action,@"action",owner?:@"",@"owner",
@@ -51,6 +143,7 @@
 }
 - (void)toggle:(id)sender { if ([play isEnabled]) [self activate:play]; }
 - (void)update:(NSDictionary *)info {
+    LMPalette p=LMPaletteCurrent();
     NSArray *list=[info objectForKey:@"players"];
     if (![list isEqual:[state objectForKey:@"players"]]) {
         [players removeAllItems];
@@ -69,19 +162,21 @@
     NSString *name=[info objectForKey:@"name"], *song=[info objectForKey:@"title"], *artist=[info objectForKey:@"artist"];
     [title setStringValue:[song length]?song:name?:@"Nothing playing"];
     [title setToolTip:[title stringValue]];
+    [title setTextColor:LMRawColor(p.ink)];
     NSString *message=[info objectForKey:@"message"];
     [detail setStringValue:[message length]?message:!owner?@"Start audio in a compatible player":
         [artist length]?[NSString stringWithFormat:@"%@  ·  %@",artist,name]:[info objectForKey:@"status"]];
     [detail setToolTip:[detail stringValue]];
+    [detail setTextColor:LMRawColor([message length]?p.warning:p.muted)];
     NSString *art=[info objectForKey:@"art"];
     if (![art isEqual:[state objectForKey:@"art"]]) {
         NSData *bytes=[art length]?[[NSData alloc] initWithBase64EncodedString:art options:0]:nil;
         [cover setImage:bytes?[[[NSImage alloc] initWithData:bytes] autorelease]:nil];
         [bytes release];
     }
-    BOOL hasArt=[cover image]!=nil;
-    [title setFrame:NSMakeRect(hasArt?96:16,197,hasArt?296:376,29)];
-    [detail setFrame:NSMakeRect(hasArt?96:16,171,hasArt?296:376,24)];
+    [cover setActive:[owner length]>0];
+    [title setFrame:NSMakeRect(96,197,296,29)];
+    [detail setFrame:NSMakeRect(96,171,296,24)];
     [back setEnabled:[[info objectForKey:@"previous"] boolValue]];
     [next setEnabled:[[info objectForKey:@"next"] boolValue]];
     [play setEnabled:[[info objectForKey:@"toggle"] boolValue]];
@@ -91,6 +186,7 @@
     [time displaySeconds:seconds duration:length identity:[track length]?[NSArray arrayWithObjects:owner,track,nil]:nil];
     [clockLabel setStringValue:length?[NSString stringWithFormat:@"%@ / %@",LMPlaybackClock(seconds),LMPlaybackClock(length)]:
         [info objectForKey:@"status"]?:@""];
+    [clockLabel setTextColor:LMRawColor(p.muted)];
     [privacy setState:[[info objectForKey:@"allowLocked"] boolValue]];
     [state release]; state=[info retain];
 }
@@ -104,18 +200,26 @@
     else if (info) [self update:info];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    window=[[LMUtilityWindow alloc] initWithContentRect:NSMakeRect(0,0,408,288+(LMHeaderClass()?LMSizeHeader:0))
+    NSRect r=NSMakeRect(0,0,408,288+(LMHeaderClass()?LMSizeHeader:0));
+    window=[[LMUtilityWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Now Playing"]; [window setLevel:NSFloatingWindowLevel];
+    [window setAcceptsMouseMovedEvents:YES];
+    [window setContentView:[[[NowPlayingSurface alloc] initWithFrame:r] autorelease]];
+    NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(refreshAppearance:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(refreshAppearance:)
+        name:GSThemeDidActivateNotification object:nil];
     NSMenu *menu=LMUtilityMenu(@"Now Playing",@"Playback",NO);
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Now Playing"];
     [[menu addItemWithTitle:@"Play or Pause" action:@selector(toggle:) keyEquivalent:@"p"] setTarget:self];
     players=[self add:[NSPopUpButton class] rect:NSMakeRect(16,241,246,32) action:@selector(activate:)];
     [players setToolTip:@"Control this player with the window and media keys"];
-    LMBarButton *output=[self add:[LMBarButton class] rect:NSMakeRect(272,241,120,32) action:@selector(activate:)];
+    output=[self add:[LMBarButton class] rect:NSMakeRect(272,241,120,32) action:@selector(activate:)];
+    [output setOutlined:YES];
     [output configure:@"Choose audio output" label:@"Output…" selected:NO palette:LMPaletteCurrent()];
-    cover=[self add:[NSImageView class] rect:NSMakeRect(16,166,64,64) action:NULL];
-    [cover setImageScaling:NSImageScaleProportionallyUpOrDown];
+    cover=[self add:[NowPlayingArtwork class] rect:NSMakeRect(16,166,64,64) action:NULL];
     title=[self label:NSZeroRect size:19 bold:YES];
     detail=[self label:NSZeroRect size:LMTypeActionSize bold:NO];
     time=[self add:[LMPlaybackTime class] rect:NSMakeRect(16,125,242,32) action:@selector(activate:)];
@@ -130,6 +234,7 @@
     privacy=[self add:[NSButton class] rect:NSMakeRect(16,12,376,34) action:@selector(activate:)];
     [privacy setButtonType:NSSwitchButton]; [privacy setTitle:@"Allow playback keys while locked"];
     [self update:[NSDictionary dictionaryWithObjectsAndKeys:[NSArray array],@"players",nil]];
+    [self refreshAppearance:nil];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:[window contentView] title:@"Now Playing" menuX:0];
     [window recalculateKeyViewLoop]; [window center]; [window makeKeyAndOrderFront:nil];
     [NSTimer scheduledTimerWithTimeInterval:.1 target:self selector:@selector(poll:) userInfo:nil repeats:YES];

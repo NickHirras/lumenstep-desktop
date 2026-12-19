@@ -19,12 +19,24 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     return n;
 }
 
+static void drawClipText(NSString *s, CGFloat x, CGFloat y, CGFloat width,
+                         CGFloat size, BOOL bold, unsigned int hex) {
+    if (![s length] || width < 1) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(size, bold), NSFontAttributeName,
+        LMRawColor(hex), NSForegroundColorAttributeName, nil];
+    [LMFit(s, width, attrs) drawInRect:NSMakeRect(x, y, width, size + 6) withAttributes:attrs];
+}
+
 @interface ClipList : LMRowList {
 @public
     NSMutableArray *keys;
     NSMutableDictionary *texts, *thumbnails, *details;
     NSUInteger current;
+    NSUInteger hoveredRow, washRow;
+    LMControlMotion hoverMotion;
 }
+- (void)updateHoverRow:(NSUInteger)row;
 @end
 
 @interface Picker : NSView <NSTextFieldDelegate> {
@@ -33,7 +45,7 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     LMBarField *search;
     NSTextField *heading, *hint, *empty, *countLabel;
     NSString *beforeSearch;
-    BOOL turningOff;
+    BOOL turningOff, hintError;
     LMBarButton *remove, *clear, *disable, *copyButton, *primary;
     char mode;
     uint64_t newest;
@@ -42,13 +54,18 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
 - (void)invoke:(id)sender;
 - (void)commit:(id)sender;
 - (BOOL)key:(NSEvent *)event;
+- (void)trackPointer:(NSEvent *)event;
+- (void)refreshAppearance:(NSNotification *)note;
 @end
 
 @interface PickerWindow : LMUtilityWindow
 @end
 @implementation PickerWindow
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type]==NSKeyDown && ![LMReview activeIn:self] &&
+    NSEventType type=[event type];
+    if (type==NSMouseMoved || type==NSMouseEntered || type==NSMouseExited)
+        [(Picker *)[self contentView] trackPointer:event];
+    if (type==NSKeyDown && ![LMReview activeIn:self] &&
         [(Picker *)[self contentView] key:event]) return;
     [super sendEvent:event];
 }
@@ -86,6 +103,24 @@ static NSArray *preview(NSString *s) {
 }
 
 @implementation ClipList
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        hoveredRow=NSNotFound;
+        washRow=NSNotFound;
+    }
+    return self;
+}
+- (void)dealloc {
+    [keys release]; [texts release]; [thumbnails release]; [details release];
+    [super dealloc];
+}
+- (void)updateHoverRow:(NSUInteger)row {
+    if (row>=[keys count]) row=NSNotFound;
+    if (row==hoveredRow) return;
+    hoveredRow=row;
+    if (row!=NSNotFound) washRow=row;
+    [self setNeedsDisplay:YES];
+}
 - (NSString *)accessibilityLabel { return @"Clipboard items"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i>=[keys count]) return nil;
@@ -120,10 +155,21 @@ static NSArray *preview(NSString *s) {
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
+    if (hoveredRow!=(NSUInteger)NSNotFound && hoveredRow>=[keys count]) hoveredRow=NSNotFound;
+    LMControlUpdate(&hoverMotion,self,YES,hoveredRow!=(NSUInteger)NSNotFound,NO,NO);
     for (NSUInteger i=0;i<[keys count];i++) {
         NSRect row=[self rectForRow:i];
         if (!NSIntersectsRect(row,dirty)) continue;
-        [self drawSelectionForRow:i inRect:NSInsetRect(row,LMSpace1,1)];
+        NSRect rowBox=NSInsetRect(row,LMSpace1,1);
+        BOOL isSelected=[[rowSelection indexes] containsIndex:i];
+        if (!isSelected && i==washRow && hoverMotion.wash.value>0.001) {
+            NSBezierPath *washPath=[NSBezierPath bezierPathWithRoundedRect:
+                NSInsetRect(rowBox,LMStrokeFocus/2.0,LMStrokeFocus/2.0)
+                xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+            [[LMRawColor(p.ink) colorWithAlphaComponent:hoverMotion.wash.value] setFill];
+            [washPath fill];
+        }
+        [self drawSelectionForRow:i inRect:rowBox];
         NSString *s=[texts objectForKey:[keys objectAtIndex:i]];
         NSString *key=[keys objectAtIndex:i];
         NSImage *image=[thumbnails objectForKey:key];
@@ -138,49 +184,121 @@ static NSArray *preview(NSString *s) {
             CGFloat scale=MIN(NSWidth(tile)/size.width,NSHeight(tile)/size.height);
             NSRect dest=NSMakeRect(round(NSMidX(tile)-size.width*scale/2),
                 round(NSMidY(tile)-size.height*scale/2),MAX(1,round(size.width*scale)),MAX(1,round(size.height*scale)));
-            LMFill(tile,p.controlBg,LMRadiusControl);
+            NSBezierPath *tilePath=[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            [LMRawColor(p.surfaceAltBg) setFill]; [tilePath fill];
             [NSGraphicsContext saveGraphicsState];
-            [[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControl yRadius:LMRadiusControl] addClip];
+            [tilePath addClip];
             [image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver
                 fraction:1 respectFlipped:YES hints:nil];
             [NSGraphicsContext restoreGraphicsState];
+            NSBezierPath *tileEdge=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(tile,0.5,0.5)
+                xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            [LMRawColor(p.border) setStroke]; [tileEdge setLineWidth:LMStrokeRule]; [tileEdge stroke];
             x=NSMaxX(tile)+LMSpace3; width=NSWidth(row)-x-LMSpace4;
         } else if ([detail isEqual:@"Color"]) {
             NSRect chip=NSMakeRect(x,y,LMSpace8,LMSpace8);
             NSBezierPath *shape=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl];
-            [LMRawColor(color) set]; [shape fill]; [LMColorBorder() set]; [shape stroke];
+            [LMRawColor(color) setFill]; [shape fill];
+            [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
             x+=LMSpace9; width-=LMSpace9;
         }
-        LMLabel([lines firstObject],x,y,width,LMTypeBodySize,NO,p.ink);
+        drawClipText([lines firstObject],x,y,width,LMTypeBodySize,NO,p.ink);
         NSString *second=[lines count]>1 ? [NSString stringWithFormat:@"%@   ·   %@",detail,[lines lastObject]] : detail;
-        LMLabel(second,x,y+LMTypeBodyHeight,width,LMTypeLabelSize,NO,p.muted);
+        drawClipText(second,x,y+LMTypeBodyHeight,width,LMTypeLabelSize,NO,p.muted);
     }
 }
 @end
 
 @implementation Picker
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(refreshAppearance:)
+            name:LMAppearanceDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(refreshAppearance:)
+            name:GSThemeDidActivateNotification object:nil];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [list release]; [beforeSearch release];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
-    [LMColorWindowBg() set]; NSRectFill([self bounds]);
-    if (scroll) LMFill([scroll frame],LMPaletteCurrent().controlBg,LMRadiusControl);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill([self bounds]);
+    if (scroll) {
+        NSRect card=NSInsetRect([scroll frame],-LMStrokeRule/2.0,-LMStrokeRule/2.0);
+        NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:card
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(p.controlBg) setFill]; [path fill];
+        [LMRawColor(p.border) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+    }
+}
+- (void)trackPointer:(NSEvent *)event {
+    if (!list || !scroll || [event type]==NSMouseExited || [LMReview activeIn:[self window]]) {
+        [list updateHoverRow:NSNotFound];
+        return;
+    }
+    NSPoint inClip=[[scroll contentView] convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(inClip,[[scroll contentView] bounds])) {
+        [list updateHoverRow:NSNotFound];
+        return;
+    }
+    NSPoint p=[list convertPoint:[event locationInWindow] fromView:nil];
+    [list updateHoverRow:p.y>=0 ? (NSUInteger)(p.y/LMSpace10) : NSNotFound];
+}
+- (void)refreshAppearance:(NSNotification *)note {
+    LMAppearanceRefresh();
+    LMPalette p=LMPaletteCurrent();
+    if ([self window]) [[self window] setBackgroundColor:LMRawColor(p.windowBg)];
+    if (heading) [heading setTextColor:LMRawColor(p.ink)];
+    if (countLabel) [countLabel setTextColor:LMRawColor(p.muted)];
+    if (hint) [hint setTextColor:LMRawColor(hintError ? p.critical : p.muted)];
+    if (empty) [empty setTextColor:LMRawColor(p.muted)];
+    if (search) {
+        [search setDrawsBackground:YES];
+        [search setTextColor:LMRawColor(p.ink)];
+        [search setBackgroundColor:LMRawColor(p.controlBg)];
+        [search setNeedsDisplay:YES];
+    }
+    LMBarButton *buttons[]={remove,clear,disable,copyButton,primary};
+    for (size_t i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++) {
+        if (buttons[i]) [buttons[i] configure:[buttons[i] title] label:[buttons[i] title] selected:NO palette:p];
+    }
+    if (scroll) {
+        [scroll setNeedsDisplay:YES];
+        [[scroll verticalScroller] setNeedsDisplay:YES];
+    }
+    [list setNeedsDisplay:YES];
+    [self setNeedsDisplay:YES];
 }
 - (NSTextField *)label:(NSString *)text frame:(NSRect)frame heading:(BOOL)title {
+    LMPalette p=LMPaletteCurrent();
     NSTextField *label=[[[NSTextField alloc] initWithFrame:frame] autorelease];
     [label setEditable:NO]; [label setSelectable:NO]; [label setBezeled:NO]; [label setDrawsBackground:NO];
     [label setFont:LMFont(title ? LMTypeHeadingSize : LMTypeLabelSize,title)];
-    [label setTextColor:title ? LMColorInk() : LMColorMuted()];
+    [label setTextColor:LMRawColor(title ? p.ink : p.muted)];
     [label setStringValue:text]; [[label cell] setWraps:YES];
     [self addSubview:label];
     return label;
 }
-- (LMBarButton *)button:(NSString *)title x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width main:(BOOL)main {
+- (LMBarButton *)button:(NSString *)title x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width
+                   main:(BOOL)main destructive:(BOOL)danger {
     LMBarButton *b=[[[LMBarButton alloc] initWithFrame:NSMakeRect(x,y,width,LMSizeRow)] autorelease];
+    [b setPrimary:main];
+    [b setOutlined:!main];
+    [b setDestructive:danger];
     [b configure:title label:title selected:NO palette:LMPaletteCurrent()];
-    [b setPrimary:main]; [b setTarget:self]; [b setAction:@selector(invoke:)];
+    [b setTarget:self]; [b setAction:@selector(invoke:)];
     [self addSubview:b];
     return b;
 }
 - (void)selected {
+    LMPalette p=LMPaletteCurrent();
     NSUInteger count=[list->keys count];
     BOOL any=count>0;
     [countLabel setStringValue:[NSString stringWithFormat:@"%lu %@",(unsigned long)count,
@@ -191,9 +309,11 @@ static NSArray *preview(NSString *s) {
     button.size.width=image ? 128 : 96;
     button.origin.x=NSWidth([self bounds])-LMSpace4-button.size.width;
     [primary setFrame:button];
-    [primary configure:title label:title selected:NO palette:LMPaletteCurrent()];
+    [primary configure:title label:title selected:NO palette:p];
     [copyButton setHidden:image];
     [primary setNextKeyView:image ? remove : (copyButton ?: remove)];
+    hintError=NO;
+    [hint setTextColor:LMRawColor(p.muted)];
     [hint setStringValue:image ? @"Copy, then paste in an app that accepts images." :
         mode=='P' ? @"Paste once without changing the clipboard." : @"Paste in the app with its usual shortcut."];
     [remove setEnabled:any]; [primary setEnabled:any]; [copyButton setEnabled:any];
@@ -266,6 +386,8 @@ static NSArray *preview(NSString *s) {
     char result=0;
     exchange(action,key,&result,1);
     if (result!='K') {
+        hintError=YES;
+        [hint setTextColor:LMRawColor(LMPaletteCurrent().critical)];
         if (result=='!') {
             if (list) { [self close]; return; }
             [hint setStringValue:@"Couldn’t save this setting. Check your home folder permissions."];
@@ -322,8 +444,9 @@ static NSArray *preview(NSString *s) {
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
             frame:NSMakeRect(inset,LMSpace9,width,h-LMSpace9-LMSpace10) heading:NO];
         primary=[self button:mode=='0' ? @"Enable Clipboard History" : @"Close"
-             x:w-inset-224 y:h-LMSpace9 width:224 main:YES];
+             x:w-inset-224 y:h-LMSpace9 width:224 main:YES destructive:NO];
         [[self window] makeFirstResponder:primary];
+        [self refreshAppearance:nil];
         return;
     }
     heading=[self label:@"Search clipboard" frame:NSMakeRect(inset,LMSpace3,width-90,LMTypeBodyHeight) heading:YES];
@@ -366,16 +489,17 @@ static NSArray *preview(NSString *s) {
         newest=MAX(newest,packet.id);
     }
     hint=[self label:@"" frame:NSMakeRect(inset,h-124,width,LMSizeTouchTarget) heading:NO];
-    remove=[self button:@"Delete" x:inset y:h-88 width:80 main:NO];
-    if (mode=='P') copyButton=[self button:@"Copy" x:w-inset-180 y:h-88 width:80 main:NO];
-    primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:w-inset-96 y:h-88 width:96 main:YES];
-    clear=[self button:@"Clear History" x:inset y:h-48 width:128 main:NO];
-    disable=[self button:@"Turn Off" x:w-inset-100 y:h-48 width:100 main:NO];
+    remove=[self button:@"Delete" x:inset y:h-88 width:80 main:NO destructive:YES];
+    if (mode=='P') copyButton=[self button:@"Copy" x:w-inset-180 y:h-88 width:80 main:NO destructive:NO];
+    primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:w-inset-96 y:h-88 width:96 main:YES destructive:NO];
+    clear=[self button:@"Clear History" x:inset y:h-48 width:128 main:NO destructive:YES];
+    disable=[self button:@"Turn Off" x:w-inset-100 y:h-48 width:100 main:NO destructive:YES];
     [search setNextKeyView:list]; [list setNextKeyView:primary];
     [primary setNextKeyView:copyButton ?: remove]; [copyButton setNextKeyView:remove];
     [remove setNextKeyView:clear]; [clear setNextKeyView:disable]; [disable setNextKeyView:search];
     [self filter:0];
     [[self window] makeFirstResponder:search];
+    [self refreshAppearance:nil];
 }
 @end
 
@@ -396,6 +520,7 @@ static NSArray *preview(NSString *s) {
     PickerWindow *window=[[PickerWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Clipboard History"];
+    [window setAcceptsMouseMovedEvents:YES];
     Picker *picker=[[Picker alloc] initWithFrame:r];
     [window setContentView:picker]; [window setDelegate:picker];
     NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"History",YES);
