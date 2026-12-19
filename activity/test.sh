@@ -101,7 +101,23 @@ shot overview
 probe tree
 grep -q 'panel Memory .* CPU, user ' tree
 grep -q 'list box Processes by CPU, descending' tree
+grep -q '^entry Find processes .*FOCUSED' tree
+wtype "pid:$dummy" -s 250
+probe tree-launch-filter
+grep -q "^list item .* PID $dummy, " tree-launch-filter
+test "$(grep -c '^list item ' tree-launch-filter)" -eq 1
+wtype -k Escape -s 300
+probe tree-after-escape
+grep -q '^list item .*SELECTED FOCUSED' tree-after-escape
 shortcut 2
+probe tree-processes-focus
+grep -q '^entry Find processes .*FOCUSED' tree-processes-focus
+shot processes-focus
+wtype "pid:$dummy" -s 250
+probe tree-processes-filter
+grep -q "^list item .* PID $dummy, " tree-processes-filter
+test "$(grep -c '^list item ' tree-processes-filter)" -eq 1
+wtype -k Escape -s 300
 # Keep a menu open through multiple live updates. No process row may
 # paint over the choices. Exercise both keyboard selection and Clear.
 click 790 274 .4
@@ -272,6 +288,8 @@ shortcut r
 probe tree-returned
 grep -q 'GPU 0 .*Suspended' tree-returned
 shortcut 1
+probe tree-overview-return
+grep -q '^entry Find processes .*FOCUSED' tree-overview-return
 shot scaled
 shortcut w
 wait "$pid"

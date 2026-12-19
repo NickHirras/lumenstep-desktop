@@ -26,7 +26,7 @@ Activity Monitor reads [GPU load](https://docs.kernel.org/gpu/amdgpu/thermal.htm
 
 ## Find and inspect a process
 
-Use **Ctrl+F** to search process names, users, command lines and PID fragments. Enter `pid:123` for an exact PID. Use **All processes**, **My processes** or **Active** to narrow the list. Active includes running tasks and processes using at least 0.05% of total CPU. Clear or press Escape in search to return to the unfiltered selection. Only matching rows can receive commands.
+**Overview** and **Processes** focus the search field automatically when opened so you can start typing right away. Use **Ctrl+F** to return to the search field from anywhere and search process names, users, command lines and PID fragments. Enter `pid:123` for an exact PID. Use **All processes**, **My processes** or **Active** to narrow the list. Active includes running tasks and processes using at least 0.05% of total CPU. Clear or press Escape in search to return to the unfiltered selection. Only matching rows can receive commands.
 
 Click a heading to sort and click again to reverse. The sort menu and **View → Sort By** include all seven fields even when there is no room for their columns. Up, Down, Home and End move through the list. **Return**, double-click or **Details** (Ctrl+I) opens the inspector. In compact windows use **Back** or Escape to return. The list tracks the process ID and kernel start time across updates and preserves the focused row's position when space permits.
 

@@ -69,6 +69,7 @@ enum { ColumnCount = 7 };
 - (void)refresh:(id)sender;
 - (void)clear:(id)sender;
 - (void)toggleDetail:(id)sender;
+- (void)focusSearch;
 - (void)mode:(id)sender;
 - (void)stepModeBy:(int)delta;
 - (BOOL)hasActiveOverlay;
@@ -540,7 +541,8 @@ enum { ColumnCount = 7 };
     [self appearance:nil];
     [window recalculateKeyViewLoop];
     [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:mode==Resources ? (NSView *)resources : (NSView *)list];
+    if (mode==Resources) [window makeFirstResponder:resources];
+    else [self focusSearch];
     [self interval:nil];
     [self refresh:nil];
 }
@@ -774,6 +776,11 @@ enum { ColumnCount = 7 };
     [self mode:tabs[next]];
     if (![tabs[mode] isHidden]) [[self window] makeFirstResponder:tabs[mode]];
 }
+- (void)focusSearch {
+    if ([search isHiddenOrHasHiddenAncestor] || [search currentEditor]) return;
+    [[self window] makeFirstResponder:search];
+    [search selectText:nil];
+}
 - (void)mode:(id)sender {
     if (review || [sender tag]==mode) return;
     mode = [sender tag];
@@ -781,8 +788,9 @@ enum { ColumnCount = 7 };
     animatingMark = YES;
     [self layout];
     if (![inspectorScroll isHidden]) [self requestDetail];
-    [[self window] makeFirstResponder:mode==Resources ? (NSView *)resources :
-        [listScroll isHidden] ? (NSView *)inspector : (NSView *)list];
+    if (mode==Resources) [[self window] makeFirstResponder:resources];
+    else if ([listScroll isHidden]) [[self window] makeFirstResponder:inspector];
+    else [self focusSearch];
 }
 - (void)scope:(id)sender {
     if (review) return;
