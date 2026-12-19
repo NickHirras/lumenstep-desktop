@@ -37,7 +37,7 @@ grep -q "Contact selected: Avery Morgan" more.log
 xdotool key ctrl+shift+z
 shot redosave
 grep "Contact selected:" more.log | tail -1 | grep "Adrian Morgan"
-click 892 128
+click 896 114
 shot deleted
 expect_count() { grep "Contacts view:" more.log | tail -1 | grep "$1 visible"; }
 expect_count 11
@@ -55,7 +55,7 @@ open_contacts
 /tmp/recovery pruned
 click 171 700
 shot trash
-click 413 277
+click 413 261
 shot restored
 expect_count 12
 xdotool key ctrl+z sleep .5
@@ -74,7 +74,7 @@ shot trash-unavailable
 rmdir "$path"
 mv "$path.saved" "$path"
 touch /tmp/contacts-refuse-save
-click 892 128
+click 896 114
 expect_count 12
 /tmp/recovery empty
 test "$(grep -c 'Fixture refused save' more.log)" = 2
@@ -88,7 +88,7 @@ xdotool key ctrl+s sleep .3
 shot localrecoverysaved
 grep -q 'Recovered contact draft, unknown 0' more.log
 grep -q 'Contact saved: Recovered Morgan' more.log
-click 892 128
+click 896 114
 expect_count 11
 xdotool key ctrl+w
 timeout 5 tail --pid="$pid" -f /dev/null
@@ -104,13 +104,13 @@ for kind in "${cases[@]}"; do
     shot "protected-$kind"
     xdotool key Escape sleep .35 key ctrl+e sleep .25 key Escape sleep .4
     xdotool windowfocus 0 sleep .35 windowfocus "$win" sleep .3
-    click 310 180
+    click 310 174
     shot after-loss
     xdotool key ctrl+w
     timeout 5 tail --pid="$pid" -f /dev/null
     wait "$pid"
     open_contacts
-    click 410 334
+    click 410 318
     timeout 5 tail --pid="$pid" -f /dev/null
     wait "$pid"
     cmp "$path" /tmp/expected

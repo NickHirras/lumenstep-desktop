@@ -62,25 +62,25 @@ python3 -Bu contacts/check-access.py --clear >"$OUT/clear.log"
 grep -q 'Contact selection cleared' "$OUT/clear.log"
 key Down
 grep -q 'Contact selected: Daniel Brooks' "$OUT/app.log"
-click 550 398
+click 550 382
 grep -q 'Contact selected: Cameron Blake' "$OUT/app.log"
 wtype -s 250 -k Down
 sleep .4
 grep 'Contact selected:' "$OUT/app.log" | tail -1 | grep 'Daniel Brooks'
-click 560 193
+click 560 172
 wtype -s 250 -d 75 maya
 sleep .6
 grep -q 'Contacts view: 1 visible' "$OUT/app.log"
-click 318 330
+click 318 302
 grep -q 'Contacts view: 2 visible' "$OUT/app.log"
-click 318 287
-click 1285 193
-click 973 321
+click 318 258
+click 1128 172
+click 973 305
 wtype -s 250 -d 75 'Alex'
-click 973 389
+click 973 373
 wtype -s 250 -d 75 'Parker'
 shot create
-click 1271 823
+click 1260 818
 grep -q 'Contact saved: Alex Parker' "$OUT/app.log"
 grep -q 'Contacts view: 13 visible' "$OUT/app.log"
 ctrl z

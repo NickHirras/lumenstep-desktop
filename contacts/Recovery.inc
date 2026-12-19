@@ -61,6 +61,14 @@
 - (void)windowDidResignKey:(NSNotification *)note {
     [self checkpoint:YES];
     if (!store) ContactLog(@"Protected recovery remained read-only on focus loss");
+    [self setNeedsDisplay:YES];
+    [sidebarView setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
+}
+- (void)windowDidBecomeKey:(NSNotification *)note {
+    [self setNeedsDisplay:YES];
+    [sidebarView setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
 }
 
 - (BOOL)stringArray:(id)items {
@@ -146,11 +154,12 @@
 }
 
 - (void)explainRecovery {
-    [LMReview presentIn:[self window] header:ToolbarHeight title:@"Editing paused"
+    LMReview *sheet = [LMReview presentIn:[self window] header:LMSizeHeader title:@"Editing paused"
         explanation:@"Contacts can’t read its recovery file. It may come from a newer version. "
         @"You can still browse and export. Your recovery file will stay untouched.\n\n"
         @"Check permissions or reopen in a compatible version.\n~/.local/state/lumenstep/contacts/recovery.plist"
         confirm:@"Close Contacts" target:self action:@selector(finishExplanation:)];
+    [self styleReview:sheet];
 }
 
 - (void)finishExplanation:(LMReview *)review {
@@ -191,7 +200,7 @@
 }
 
 - (void)restoreDraft {
-    if (editing || onlineWriting || creatingGroup) return;
+    if (editing || merging || onlineWriting || creatingGroup) return;
     NSDictionary *draft = [recovery objectForKey:@"local"] ?: [recovery objectForKey:@"online"];
     if (![draft isKindOfClass:[NSDictionary class]]) return;
     NSString *source = jsonString(draft,@"source");
@@ -277,6 +286,7 @@
 }
 
 - (void)reviewStatus:(id)sender {
+    [remedy acknowledgePress];
     if (uncertain || (!editing && [recovery objectForKey:@"deletion"])) {
         NSDictionary *entry = [recovery objectForKey:uncertain ? @"online" : @"deletion"];
         NSString *name = uncertain ? [[entry objectForKey:@"values"] componentsJoinedByString:@"\n"] :
@@ -284,10 +294,11 @@
         NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nCheck the original account independently. "
             @"Discard removes this local recovery copy only. It cannot reverse a change already received by the service.",
             jsonString(entry,@"account"),name];
-        LMReview *review = [LMReview presentIn:[self window] header:ToolbarHeight
+        LMReview *review = [LMReview presentIn:[self window] header:LMSizeHeader
             title:uncertain ? @"Save unconfirmed" : @"Deletion unconfirmed" explanation:message
             confirm:@"Discard Copy" target:self action:@selector(finishReview:)];
         [review offerSave:@"Accounts…"];
+        [self styleReview:review];
     } else if (editingOnline || [recovery objectForKey:@"online"]) {
         [self openOnlineSettings:sender];
     } else if (editing) [self commitEdits:sender];
@@ -312,6 +323,7 @@
 
 - (void)stopChecking:(NSString *)message {
     onlineWriting = NO;
+    [self syncProgressIndicator];
     [self showNotice:message isError:YES isPositive:NO];
     [self layoutControls];
     [self focusControl:[fields objectAtIndex:MIN(focusField,[fields count]-1)]];
@@ -321,6 +333,7 @@
 - (void)beginCheck {
     if (![self checkpoint:YES]) return;
     onlineWriting = YES;
+    [self syncProgressIndicator];
     [self showNotice:@"Checking the address book…"];
     [self layoutControls];
     [accountClient request:[NSDictionary dictionaryWithObject:@"sources" forKey:@"op"] tag:@"verifyBook"];
@@ -366,6 +379,7 @@
         return;
     }
     onlineWriting = NO;
+    [self syncProgressIndicator];
     verified = YES;
     [self commitEdits:nil];
     verified = NO;
@@ -405,10 +419,11 @@
     NSString *explanation = [NSString stringWithFormat:@"%@\n%@\n\nOriginal\n%@\n\nYours\n%@\n\nOn server\n%@",
         onlineRowTitle(editingRow),jsonString(activeOnlineSource,@"account"),
         [originalEdits objectAtIndex:i],[merged objectAtIndex:i],[serverValues objectAtIndex:i]];
-    LMReview *review = [LMReview presentIn:[self window] header:ToolbarHeight
+    LMReview *review = [LMReview presentIn:[self window] header:LMSizeHeader
         title:[NSString stringWithFormat:@"Review changes to %@",[self fieldName:i]]
         explanation:explanation confirm:@"Use Server" target:self action:@selector(resolveConflict:)];
     [review offerSafeDefault:@"Keep Mine"];
+    [self styleReview:review];
     ContactLog(@"Review contact field %@",[self fieldName:i]);
 }
 - (void)resolveConflict:(LMReview *)review {

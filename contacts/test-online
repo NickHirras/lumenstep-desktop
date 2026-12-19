@@ -89,7 +89,7 @@ import -window "$win" /out/01-local-with-online-sidebar.png
 #   Book 3 "Project Leads": docY=446..483 (contentY=510..547 -> winY ~553)
 
 # 2. Click "Personal" (10,000 contacts)
-click 90 442
+click 90 426
 wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)'
 wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott'
 sleep .3
@@ -103,7 +103,7 @@ sleep .35
 import -window "$win" /out/03-online-paged.png
 
 # 4. Search across 10,000 contacts for "linnea holm"
-click 317 54
+click 317 50
 xdotool type --delay 45 'linnea holm'
 wait_log /out/full-app.log 'Online contact detail loaded: Linnea Holm'
 sleep .35
@@ -112,7 +112,7 @@ import -window "$win" /out/04-online-search.png
 # Click the field's cancel button while the text editor is still active.
 # Only count log messages from this click, not the original book selection.
 line=$(wc -l </out/full-app.log)
-click 456 54
+click 457 50
 wait_log /out/full-app.log 'Online contacts view: 200 loaded \(total 10000, more 1\)' "$((line+1))"
 import -window "$win" /out/04-online-cleared.png
 
@@ -124,57 +124,53 @@ wait_log /out/full-app.log 'Online contacts view: 0 loaded \(total 0, more 0\)'
 sleep .35
 import -window "$win" /out/05-online-search-empty.png
 
-# Click "Clear search" button at card x=40..166 (winX = 486 + 100 = 586), y=266 (winY = 266 + 26 = 292)
+# Click "Clear search" button at card x=40..172 (winX = 486 + 100 = 586), y=250 (winY = 250 + 26 + 16 = 292)
 line=$(wc -l </out/full-app.log)
 click 586 292
 wait_log /out/full-app.log 'Online contacts view: 200 loaded \(total 10000, more 1\)' "$((line+1))"
 wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott' "$((line+1))"
 
 # 6. Edit Aara Abbott and preserve existing work details
-click 1040 126
+click 1038 114
 sleep .35
 import -window "$win" /out/06-online-edit-form.png
 
 # The secondary email is editable and the phone field follows it.
-click 760 389
+click 760 373
 xdotool key Home shift+End type --delay 30 'studio@northshore.example'
-click 760 459
+click 760 443
 xdotool key Home shift+End type --delay 30 '+1 (503) 555-9999'
 sleep .15
-# Click Save (bottom right of card: x = 486 + cw - 98 ~ 1018, y = 674)
-click 1018 674
+# Click Save (bottom right of card: x = 1020, y = 696)
+click 1020 696
 wait_log /out/full-app.log 'Online contact write accepted \(edit\): Changes saved'
 sleep .35
 import -window "$win" /out/07-online-edit-saved.png
 
 # 7. Create a new online contact with optional work details
-click 1038 54
+click 1034 50
 sleep .3
-# Field 0 (First name): y = 166 + 15 + 26 = 207
-click 760 180
+click 760 168
 xdotool type --delay 25 'Soren'
 # Close must preserve unsaved text in the currently focused field.
 xdotool key ctrl+w sleep .3
 kill -0 "$app_pid"
 import -window "$win" /out/08-close-with-edits.png
-# Field 1 (Last name): y = 219 + 15 + 26 = 260
-click 760 264
+click 760 238
 xdotool type --delay 25 'Lindqvist'
-# Field 2 (Email): y = 272 + 15 + 26 = 313
-click 760 328
+click 760 306
 xdotool type --delay 20 'soren@northshore.example'
-# Field 3 (Phone): y = 325 + 15 + 26 = 366
-click 760 389
+click 760 374
 xdotool type --delay 20 '+46 8 555 0101'
 sleep .2
 import -window "$win" /out/08-online-create.png
-click 600 430
+click 600 422
 xdotool type --delay 20 'North Shore Press'
-click 760 520
+click 760 510
 xdotool type --delay 20 'Designer'
 import -window "$win" /out/08-online-work.png
-click 1018 674
-click 1018 674
+click 1020 696
+click 1020 696
 import -window "$win" /out/08-online-saving.png
 wait_log /out/full-app.log 'Online contact write accepted \(create\): Contact created'
 sleep .25
@@ -184,23 +180,24 @@ touch "$LUMEN_RUN/mutate.trigger"
 wait_log /out/full-app.log 'Online accounts changed: refreshing'
 sleep .8
 
-# 9. Delete directly from the refreshed online contact card.
-click 937 126
+# 9. Delete from the refreshed online contact card via LMReview confirmation.
+click 936 114
+xdotool sleep .25 key Tab sleep .12 key space sleep .3
 wait_log /out/full-app.log 'Online contact write accepted \(delete\): Contact deleted'
 wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 9999, more 1\)'
 sleep .25
 import -window "$win" /out/08-online-deleted.png
 
-# 10. Click read-only book "Studio Directory" (winY ~484)
-click 90 484
+# 10. Click read-only book "Studio Directory" (winY ~469)
+click 90 469
 wait_log /out/full-app.log 'Online source selected: Studio Directory'
 wait_log /out/full-app.log 'Online contact detail loaded: Amara Okafor'
 sleep .35
 import -window "$win" /out/09-online-readonly.png
 
-# Verify vCard export works on online contact (Export vCard button aligned right when Edit is hidden: x=1058, y=128)
+# Verify vCard export works on online contact (Export vCard button aligned right when Edit is hidden: x=1060, y=114)
 rm -f /out/amara-okafor.vcf
-click 1058 128
+click 1060 114
 p=$(timeout 5 xdotool search --sync --onlyvisible --name '^Export Amara Okafor$' | head -1)
 xdotool windowfocus "$p" sleep .25
 xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
@@ -210,14 +207,14 @@ grep -q 'BEGIN:VCARD' /out/amara-okafor.vcf
 grep -q 'Okafor;Amara' /out/amara-okafor.vcf
 grep -q 'amara.okafor@northshore.example' /out/amara-okafor.vcf
 
-# 11. Click empty online book "Project Leads" (winY ~553)
-click 90 553
+# 11. Click empty online book "Project Leads" (winY ~538)
+click 90 538
 wait_log /out/full-app.log 'Online source selected: Project Leads'
 wait_log /out/full-app.log 'Online contacts view: 0 loaded \(total 0, more 0\)'
 sleep .35
 import -window "$win" /out/10-online-empty-book.png
 
-# Click "Online Accounts…" button in empty state (x = 486 + 174 + 76 = 736, y = 266 + 26 = 292)
+# Click "Online Accounts…" button in empty state (x = 486 + 180 + 70 = 736, y = 292)
 click 736 292
 wait_log /out/full-app.log 'Online accounts settings opened'
 grep -qx 'accounts' "$LUMEN_RUN/out/show-settings"
@@ -230,7 +227,7 @@ echo 'dark 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 close_contacts
 launch_contacts /out/dark-app.log
 wait_log /out/dark-app.log 'Online sources loaded: 3'
-click 90 442
+click 90 426
 wait_log /out/dark-app.log 'Online contact detail loaded: Aarav'
 sleep .4
 import -window "$win" /out/12-online-dark-mode.png
@@ -258,8 +255,8 @@ wait_log /out/empty-app.log 'Online sources loaded: 0'
 sleep .35
 import -window "$win" /out/11-no-accounts-empty.png
 
-# Click "Online Accounts…" button inside the empty sidebar card (docY=314+58=372 -> contentY=436 -> winY ~474)
-click 100 474
+# Click "Online Accounts…" button inside the empty sidebar card (docY=370 -> contentY=418 -> winY ~458)
+click 100 458
 wait_log /out/empty-app.log 'Online accounts settings opened'
 grep -qx 'accounts' "$LUMEN_RUN/out/show-settings"
 

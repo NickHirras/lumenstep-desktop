@@ -153,20 +153,23 @@
 
 - (void)showTrash:(id)sender {
     if (![self canBrowse]) return;
+    [trash acknowledgePress];
     [self expireTrash];
     NSArray *entries = [recovery objectForKey:@"trash"];
     if (![entries count]) {
-        [LMReview presentIn:[self window] header:ToolbarHeight title:@"Trash is empty"
+        LMReview *empty = [LMReview presentIn:[self window] header:LMSizeHeader title:@"Trash is empty"
             explanation:@"Deleted local contacts appear here." confirm:@"OK" target:self action:@selector(dismissTrash:)];
+        [self styleReview:empty];
         return;
     }
     if (sender != self || trashIndex<0 || (NSUInteger)trashIndex>=[entries count]) trashIndex = [entries count]-1;
     [trashTarget release]; trashTarget = [[entries objectAtIndex:trashIndex] retain];
     NSString *message = [NSString stringWithFormat:@"%@\nLocal address book\nDeleted %@\nExpires %@\n%ld of %lu",
         [trashTarget objectForKey:@"name"],[trashTarget objectForKey:@"date"],[self expiration:trashTarget],(long)trashIndex+1,(unsigned long)[entries count]];
-    LMReview *sheet = [LMReview presentIn:[self window] header:ToolbarHeight title:@"Trash"
+    LMReview *sheet = [LMReview presentIn:[self window] header:LMSizeHeader title:@"Trash"
         explanation:message confirm:@"Restore" target:self action:@selector(restoreFromTrash:)];
     if ([entries count]>1) [sheet offerSafeDefault:@"Next"];
+    [self styleReview:sheet];
 }
 - (void)dismissTrash:(id)sender {}
 - (void)restoreFromTrash:(LMReview *)review {
@@ -181,4 +184,88 @@
         NSDictionary *snapshot = [trashTarget objectForKey:@"snapshot"];
         [self applyHistory:snapshot expected:nil name:@"Restore Contact"];
     }
+}
+
+- (BOOL)mergeDonor:(ADPerson *)donor intoPrimary:(ADPerson *)primary combineMultiValues:(BOOL)combine {
+    if (!store || !donor || !primary || donor == primary || [donor readOnly] || [primary readOnly]) return NO;
+    NSDictionary *primaryPrior = [self localSnapshot:primary];
+    NSDictionary *donorPrior = [self localSnapshot:donor];
+    NSString *donorName = [[personName(donor) copy] autorelease];
+    if (![self preserveInTrash:donorPrior name:donorName]) return NO;
+
+    saving = YES;
+    NSString *scalarProps[] = {ADFirstNameProperty, ADLastNameProperty, ADJobTitleProperty, ADOrganizationProperty};
+    for (NSUInteger i = 0; i < sizeof(scalarProps) / sizeof(*scalarProps); i++) {
+        NSString *key = scalarProps[i];
+        if (![property(primary, key) length] && [property(donor, key) length])
+            [primary setValue:property(donor, key) forProperty:key];
+    }
+    if (isFavorite(donor) && !isFavorite(primary))
+        [primary setValue:@"YES" forProperty:FavoriteProperty];
+    if (!personPhoto(primary) && [[donor imageData] length]) {
+        [primary setImageData:[donor imageData]];
+        NSString *imgType = property(donor, ADImageTypeProperty);
+        if ([imgType length]) [primary setValue:imgType forProperty:ADImageTypeProperty];
+    }
+
+    NSString *multiProps[] = {ADEmailProperty, ADPhoneProperty};
+    NSString *defaultLabels[] = {ADEmailWorkLabel, ADPhoneMobileLabel};
+    for (NSUInteger m = 0; m < 2; m++) {
+        NSString *key = multiProps[m];
+        ADMultiValue *existing = [primary valueForProperty:key];
+        ADMultiValue *incoming = [donor valueForProperty:key];
+        if (![incoming count]) continue;
+        if (!combine && [existing count]) continue;
+        ADMutableMultiValue *out = existing ? [[existing mutableCopy] autorelease] :
+            [[[ADMutableMultiValue alloc] initWithType:ADMultiStringProperty] autorelease];
+        NSMutableSet *seen = [NSMutableSet set];
+        for (NSUInteger j = 0; j < [out count]; j++) {
+            id val = [out valueAtIndex:j];
+            if ([val isKindOfClass:[NSString class]]) [seen addObject:[val lowercaseString]];
+        }
+        for (NSUInteger j = 0; j < [incoming count]; j++) {
+            id val = [incoming valueAtIndex:j];
+            if (![val isKindOfClass:[NSString class]] || ![val length]) continue;
+            if ([seen containsObject:[val lowercaseString]]) continue;
+            [seen addObject:[val lowercaseString]];
+            [out addValue:val withLabel:[incoming labelAtIndex:j] ?: defaultLabels[m]];
+            if (!combine) break;
+        }
+        if ([out count]) [primary setValue:out forProperty:key];
+    }
+
+    NSString *primaryNote = property(primary, ADNoteProperty);
+    NSString *donorNote = property(donor, ADNoteProperty);
+    if ([donorNote length]) {
+        if (![primaryNote length]) {
+            [primary setValue:donorNote forProperty:ADNoteProperty];
+        } else if (combine && [primaryNote rangeOfString:donorNote].location == NSNotFound) {
+            [primary setValue:[NSString stringWithFormat:@"%@\n%@", primaryNote, donorNote] forProperty:ADNoteProperty];
+        }
+    }
+
+    for (ADGroup *item in [book groups]) {
+        NSArray *uids = [[item members] valueForKey:@"uniqueId"];
+        if ([uids containsObject:[donor uniqueId]] && ![uids containsObject:[primary uniqueId]])
+            [item addMember:primary];
+    }
+    [self removeLocal:donor];
+    if (![book save]) {
+        [self restoreLocal:primaryPrior to:primary];
+        ADPerson *restoredDonor = [self restoreLocal:donorPrior to:nil];
+        BOOL rolledBack = restoredDonor && [book save];
+        saving = NO;
+        if (rolledBack) [self clearTrashSnapshot:donorPrior];
+        [self reloadContacts];
+        [self showNotice:@"Couldn’t merge contacts. Try again." isError:YES isPositive:NO];
+        return NO;
+    }
+    saving = NO;
+    [history beginUndoGrouping];
+    [[history prepareWithInvocationTarget:self] applyHistory:donorPrior expected:nil name:@"Merge Contacts"];
+    [self remember:primaryPrior current:primary name:@"Merge Contacts"];
+    [history endUndoGrouping];
+    [history setActionName:@"Merge Contacts"];
+    selection = primary;
+    return YES;
 }

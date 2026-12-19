@@ -8,9 +8,9 @@ for _ in {1..40}; do [[ -e "$LUMEN_RUN/server.ready" ]] && break; sleep .1; done
 log=/out/review.log
 launch_contacts "$log"
 wait_log "$log" 'Online sources loaded: 3'
-click 90 442
+click 90 426
 wait_log "$log" 'Online contact detail loaded: Aara Abbott'
-click 325 182
+click 325 174
 xdotool key ctrl+Down sleep .15
 import -window "$win" /out/namesakes.png
 echo reverse >"$LUMEN_RUN/mutate.trigger"
@@ -25,24 +25,24 @@ wait_log "$log" 'paged: .*now 300'
 xdotool key End
 wait_log "$log" 'paged: .*now 400'
 anchor=$(grep 'List state selection' "$log" | tail -1 | cut -d/ -f3 | cut -d' ' -f1)
-click 317 54
+click 317 50
 xdotool type --delay 35 'linnea holm'
 wait_log "$log" 'Online contact detail loaded: Linnea Holm'
-click 456 54
+click 457 50
 wait_log "$log" "Restored contact $anchor at [1-9]"
-click 90 484
+click 90 469
 wait_log "$log" 'Online contact detail loaded: Amara Okafor'
-click 90 442
+click 90 426
 sleep .3
-click 317 54
+click 317 50
 xdotool type --delay 15 aara.abbott@northshore
 sleep .5
-click 336 185
+click 336 174
 wait_log "$log" "Online contacts view: 1 loaded"
-click 1040 126
-click 760 522
+click 1038 114
+click 760 510
 xdotool key Home shift+End type --delay 20 'Draft Studio'
-click 760 459
+click 760 443
 xdotool key Home shift+End type --delay 20 '503-555-0111'
 for state in offline account restricted restricted-row wrong-book; do
     echo "$state" >"$LUMEN_RUN/response"
@@ -51,7 +51,7 @@ for state in offline account restricted restricted-row wrong-book; do
     wait_log "$log" 'Save paused before dispatch' "$((start+1))"
     import -window "$win" "/out/$state.png"
     if [[ $state == offline ]]; then
-        click 1045 54
+        click 901 696
         grep -qx accounts "$LUMEN_RUN/out/show-settings"
         # Cancel the external handoff without granting any new authority.
         rm "$LUMEN_RUN/out/show-settings"
@@ -103,7 +103,7 @@ echo stale >"$LUMEN_RUN/library.contacts.changed"
 sleep 1.4
 xdotool key ctrl+s ctrl+s sleep .4
 import -window "$win" /out/unconfirmed-relaunch.png
-click 1045 54
+click 901 696
 sleep .3
 import -window "$win" /out/check-account.png
 xdotool key Escape sleep .3
