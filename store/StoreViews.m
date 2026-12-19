@@ -3,6 +3,8 @@
 #import "StorePlan.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenTransition.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
@@ -12,20 +14,31 @@
 #import <GNUstepGUI/GSTheme.h>
 
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
-static CGFloat controlHeight(CGFloat scale) { return ceil(LMTypeActionHeight * scale) + LMSpace3; }
+static CGFloat controlHeight(CGFloat scale) {
+    return MAX(LMSizeTarget, ceil(LMTypeActionHeight * scale) + LMSpace3);
+}
 static void replace(id *slot, id value) {
     [value retain];
     [*slot release];
     *slot = value;
 }
-static NSButton *button(NSView *parent, NSString *title, id target, SEL action) {
-    NSButton *b = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [b setImagePosition:NSNoImage];
-    [b setTitle:title];
+
+static LMBarButton *barButton(NSView *parent, NSString *name, NSString *label,
+                              NSInteger icon, BOOL outlined, id target, SEL action) {
+    LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [b setIcon:icon];
+    [b setOutlined:outlined];
+    [b configure:name label:label selected:NO palette:LMPaletteCurrent()];
     [b setTarget:target];
     [b setAction:action];
     [parent addSubview:b];
     return b;
+}
+
+static CGFloat barButtonWidth(NSString *label, NSInteger icon, CGFloat scale, CGFloat pad) {
+    CGFloat textW = [label length] ? ceil([LMFont(LMTypeActionSize * scale, YES) widthOfString:label]) : 0;
+    CGFloat iconW = icon >= 0 ? (LMSizeIcon + ([label length] ? LMSpace2 : 0)) : 0;
+    return MAX(LMSizeTarget, textW + iconW + 2 * pad);
 }
 
 static LMScrollView *pane(NSView *parent, NSView *document) {
@@ -38,12 +51,23 @@ static LMScrollView *pane(NSView *parent, NSView *document) {
     return s;
 }
 
-static void textLine(NSString *s, NSRect rect, CGFloat size, BOOL bold, NSColor *color) {
-    if (NSWidth(rect) <= 0) return;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, bold),
-        NSFontAttributeName, color, NSForegroundColorAttributeName, nil];
-    CGFloat y = floor(NSMidY(rect) - [s sizeWithAttributes:attrs].height / 2);
-    [LMFit(s, NSWidth(rect), attrs) drawAtPoint:NSMakePoint(NSMinX(rect), y) withAttributes:attrs];
+static void textLineAligned(NSString *s, NSRect rect, CGFloat size, BOOL bold,
+                            NSColor *color, NSTextAlignment align) {
+    if (![s length] || NSWidth(rect) <= 0 || NSHeight(rect) <= 0) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(size, bold), NSFontAttributeName,
+        color, NSForegroundColorAttributeName, nil];
+    NSString *fitted = LMFit(s, NSWidth(rect), attrs);
+    NSSize extent = [fitted sizeWithAttributes:attrs];
+    CGFloat x = NSMinX(rect);
+    if (align == NSRightTextAlignment) x = NSMaxX(rect) - extent.width;
+    else if (align == NSCenterTextAlignment) x = round(NSMidX(rect) - extent.width / 2.0);
+    CGFloat y = floor(NSMidY(rect) - extent.height / 2.0);
+    [fitted drawAtPoint:NSMakePoint(x, y) withAttributes:attrs];
+}
+
+static void textLine(NSString *s, NSRect rect, CGFloat size, BOOL bold, NSColor *color, BOOL rtl) {
+    textLineAligned(s, rect, size, bold, color, rtl ? NSRightTextAlignment : NSLeftTextAlignment);
 }
 
 // Use Debian's installed file list and let GIO interpret desktop Exec field codes.
@@ -93,18 +117,32 @@ static NSArray *launchArguments(StorePackage *pkg) {
 }
 
 // Monograms identify packages, including those without desktop entries.
-static void badge(StorePackage *pkg, NSRect r) {
+// Supports tactile 6% press compression and squircle corner morphing (12 -> 8).
+static void drawPackageBadge(StorePackage *pkg, NSRect r, CGFloat press) {
+    if (NSIsEmptyRect(r)) return;
     LMPalette p = LMPaletteCurrent();
     unsigned roles[] = {p.accentText, p.success, p.warning, p.critical};
-    NSColor *ink = LMRawColor(roles[[[pkg name] hash] % 4]);
-    [[LMRawColor(p.canvas) blendedColorWithFraction:p.dark ? LMAccentSelectionDark :
-        LMAccentSelectionLight ofColor:ink] set];
-    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusWindow yRadius:LMRadiusWindow] fill];
+    unsigned roleHex = roles[[[pkg name] hash] % 4];
+    NSColor *ink = LMRawColor(roleHex);
+    CGFloat factor = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * MAX(0.0, MIN(1.0, press)));
+    CGFloat insetX = NSWidth(r) * (1.0 - factor) * 0.5;
+    CGFloat insetY = NSHeight(r) * (1.0 - factor) * 0.5;
+    NSRect box = NSInsetRect(r, insetX, insetY);
+    CGFloat radius = LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, MAX(0.0, MIN(1.0, press)));
+    unsigned baseSurface = p.dark ? p.surfaceAltBg : p.controlBg;
+    unsigned fillHex = LMMixHex(baseSurface, roleHex, p.dark ? LMAccentSelectionDark : LMAccentSelectionLight);
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:box xRadius:radius yRadius:radius];
+    [LMRawColor(fillHex) setFill];
+    [shape fill];
+    [LMRawColor(LMMixHex(fillHex, roleHex, 0.28)) setStroke];
+    [shape setLineWidth:LMStrokeRule];
+    [shape stroke];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(round(NSHeight(r)/3), YES), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+        LMFont(round(NSHeight(box) / 3.0), YES), NSFontAttributeName,
+        ink, NSForegroundColorAttributeName, nil];
     NSSize size = [[pkg monogram] sizeWithAttributes:attrs];
-    [[pkg monogram] drawAtPoint:NSMakePoint(round(NSMidX(r)-size.width/2),
-        round(NSMidY(r)-size.height/2)) withAttributes:attrs];
+    [[pkg monogram] drawAtPoint:NSMakePoint(round(NSMidX(box) - size.width / 2.0),
+        round(NSMidY(box) - size.height / 2.0)) withAttributes:attrs];
 }
 
 static const StoreCategory categories[] = {
@@ -115,23 +153,105 @@ static const StoreCategory categories[] = {
 };
 static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 
+static LMIcon iconForCategory(StoreCategory cat) {
+    switch (cat) {
+        case StoreCategoryDiscover:     return LMIconHome;
+        case StoreCategoryInstalled:    return LMIconCheck;
+        case StoreCategoryUpdates:      return LMIconDown;
+        case StoreCategoryCreate:       return LMIconImage;
+        case StoreCategoryProductivity: return LMIconDocument;
+        case StoreCategoryDeveloper:    return LMIconColumns;
+        case StoreCategoryInternet:     return LMIconVideo;
+        case StoreCategoryGames:        return LMIconGrid;
+        case StoreCategoryScience:      return LMIconSearch;
+        case StoreCategorySystem:       return LMIconFolder;
+        case StoreCategoryRepositories: return LMIconArchive;
+        case StoreCategoryLocalDeb:     return LMIconPackage;
+    }
+    return LMIconPackage;
+}
+
+// Segmented filter (All / Installed / Available) with asymmetric traveling spring mark.
+@interface StoreSegments : LMSegments {
+    BOOL enabledState;
+}
+- (void)setEnabled:(BOOL)flag;
+- (BOOL)isEnabled;
+- (void)setSegmentFont:(NSFont *)font;
+- (BOOL)isMarkAnimating;
+@end
+
+@implementation StoreSegments
+- (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action {
+    if ((self = [super initWithFrame:frame labels:labels target:target action:action])) {
+        enabledState = YES;
+    }
+    return self;
+}
+- (void)setEnabled:(BOOL)flag {
+    enabledState = flag;
+    for (NSView *sub in [self subviews]) {
+        if ([sub isKindOfClass:[NSControl class]]) [(NSControl *)sub setEnabled:flag];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isEnabled { return enabledState; }
+- (void)setSegmentFont:(NSFont *)font {
+    for (NSView *sub in [self subviews]) {
+        if ([sub isKindOfClass:[NSControl class]]) [(NSControl *)sub setFont:font];
+    }
+    [self setSelectedIndex:[self selectedIndex]];
+}
+- (BOOL)isMarkAnimating {
+    return mark.spring.left.end != 0 || mark.spring.right.end != 0;
+}
+@end
+
 @interface StoreList : LMRowList {
 @public
     StoreAppController *controller;
     NSArray *items;
-    BOOL sidebar;
+    BOOL sidebar, pressedInside;
     CGFloat scale;
     NSUInteger installed, updates;
     LMCollectionLayout grid;
-    NSString *pressed;
+    NSString *pressed, *hoveredKey, *activeMotionKey;
+    LMControlMotion activeMotion;
+    NSTrackingRectTag hoverTracking;
 }
 - (void)display:(NSArray *)rows selected:(NSString *)key;
 - (void)fit:(NSSize)size;
 - (NSString *)selected;
 @end
+
 @implementation StoreList
-- (void)dealloc { [items release]; [pressed release]; [super dealloc]; }
+- (void)dealloc {
+    [items release];
+    [pressed release];
+    [hoveredKey release];
+    [activeMotionKey release];
+    [super dealloc];
+}
 - (NSString *)selected { return [[rowSelection selectedKeys] anyObject]; }
+
+- (void)refreshHoverTracking {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
+    NSRect vis = [self visibleRect];
+    if ([self window] && !NSIsEmptyRect(vis))
+        hoverTracking = [self addTrackingRect:vis owner:self userData:NULL assumeInside:NO];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+        replace(&hoveredKey, nil);
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshHoverTracking];
+}
 - (void)display:(NSArray *)rows selected:(NSString *)key {
     replace(&items, rows);
     NSArray *keys = sidebar ? items : [items valueForKey:@"name"];
@@ -139,24 +259,30 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         NSArray *prior = [rowSelection keys];
         key = LMCollectionNeighborKey(prior, [prior indexOfObject:key], [NSSet setWithArray:keys]);
     }
+    if (hoveredKey && ![keys containsObject:hoveredKey]) replace(&hoveredKey, nil);
+    if (activeMotionKey && ![keys containsObject:activeMotionKey]) {
+        replace(&activeMotionKey, nil);
+        activeMotion = (LMControlMotion){0};
+    }
     [self publishRows:keys selected:key];
     [self fit:[[self enclosingScrollView] contentSize]];
 }
 - (void)fit:(NSSize)size {
     CGFloat margin = sidebar ? LMSpace2 : LMPageInset(size.width);
-    CGFloat gap = sidebar ? 0 : LMSpace3;
-    NSUInteger columns = sidebar ? 1 : MAX(1, MIN(3, floor((size.width - 2*margin+gap)/(LMLayoutListInitial*scale+gap))));
-    CGFloat h = ceil((sidebar ? LMSizeRow : LMSizeMessageRow) * scale);
-    CGFloat w = floor((size.width-2*margin+gap)/columns)-gap;
+    CGFloat gap = sidebar ? 2 : LMSpace3;
+    NSUInteger columns = sidebar ? 1 : MAX(1, MIN(3, floor((size.width - 2 * margin + gap) / (LMLayoutListInitial * scale + gap))));
+    CGFloat h = ceil((sidebar ? LMSizeRow : LMSizeMessageRow + LMSpace1) * scale);
+    CGFloat w = floor((size.width - 2 * margin + gap) / columns) - gap;
     grid = (LMCollectionLayout){ NSMakePoint(margin, sidebar ? LMSpace3 : LMSpace1),
-        NSMakeSize(w+gap,h+gap), NSMakeSize(w,h), columns, [items count] };
-    CGFloat height = grid.count ? NSMaxY([self rectForRow:grid.count-1])+margin : 0;
+        NSMakeSize(w + gap, h + gap), NSMakeSize(MAX(1, w), h), columns, [items count] };
+    CGFloat height = grid.count ? NSMaxY([self rectForRow:grid.count - 1]) + margin : 0;
     [self setFrameSize:NSMakeSize(size.width, MAX(height, size.height))];
+    [self refreshHoverTracking];
     [self setNeedsDisplay:YES];
 }
 - (NSRect)rectForRow:(NSUInteger)i {
-    NSRect r = LMCollectionRect(grid,i);
-    if (sidebar) r.origin.y += (i>=3 ? LMSpace8 : 0) + (i>=10 ? LMSpace8 : 0);
+    NSRect r = LMCollectionRect(grid, i);
+    if (sidebar) r.origin.y += (i >= 3 ? LMSpace7 : 0) + (i >= 10 ? LMSpace7 : 0);
     return r;
 }
 - (NSString *)accessibilityLabel { return sidebar ? @"Store sections" : @"Packages"; }
@@ -164,10 +290,10 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     if (i >= [items count]) return nil;
     if (sidebar) {
         NSString *title = [items objectAtIndex:i];
-        return i==1 || i==2 ? F(@"%@, %lu",title,(unsigned long)(i==1 ? installed : updates)) : title;
+        return i == 1 || i == 2 ? F(@"%@, %lu", title, (unsigned long)(i == 1 ? installed : updates)) : title;
     }
     StorePackage *pkg = [items objectAtIndex:i];
-    return F(@"%@, %@, %@, %@",[pkg displayName],[pkg name],[pkg summary],
+    return F(@"%@, %@, %@, %@", [pkg displayName], [pkg name], [pkg summary],
         [pkg isUpgradable] ? @"Update available" : [pkg isInstalled] ? @"Installed" : @"Available");
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -185,80 +311,405 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 }
 - (NSUInteger)indexAt:(NSEvent *)event {
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (!sidebar) return LMCollectionIndexAtPoint(grid,pt);
-    for (NSUInteger i=0; i<grid.count; i++) if (NSPointInRect(pt,[self rectForRow:i])) return i;
+    if (!sidebar) return LMCollectionIndexAtPoint(grid, pt);
+    for (NSUInteger i = 0; i < grid.count; i++)
+        if (NSPointInRect(pt, [self rectForRow:i])) return i;
     return NSNotFound;
 }
+- (void)updateHoveredRow:(NSEvent *)event {
+    NSUInteger i = [controller canNavigate] ? [self indexAt:event] : NSNotFound;
+    NSArray *keys = [rowSelection keys];
+    NSString *next = (i != NSNotFound && i < [keys count]) ? [keys objectAtIndex:i] : nil;
+    if ((next == hoveredKey) || (next && [next isEqual:hoveredKey])) return;
+    replace(&hoveredKey, next);
+    if (hoveredKey && ![hoveredKey isEqual:activeMotionKey] && !pressed) {
+        replace(&activeMotionKey, hoveredKey);
+        activeMotion = (LMControlMotion){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    [self updateHoveredRow:event];
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredKey) {
+        replace(&hoveredKey, nil);
+        [self setNeedsDisplay:YES];
+    }
+}
 - (void)mouseDown:(NSEvent *)event {
-    NSUInteger i = [self indexAt:event];
-    replace(&pressed,nil);
-    if (i == NSNotFound) return;
-    replace(&pressed,[[rowSelection keys] objectAtIndex:i]);
+    NSUInteger i = [controller canNavigate] ? [self indexAt:event] : NSNotFound;
+    replace(&pressed, nil);
+    pressedInside = NO;
+    if (i == NSNotFound || i >= [[rowSelection keys] count]) return;
+    NSString *key = [[rowSelection keys] objectAtIndex:i];
+    replace(&pressed, key);
+    pressedInside = YES;
+    if (![key isEqual:activeMotionKey]) {
+        replace(&activeMotionKey, key);
+        activeMotion = (LMControlMotion){0};
+    }
     [[self window] makeFirstResponder:self];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!pressed) return;
+    NSUInteger i = [self indexAt:event];
+    NSArray *keys = [rowSelection keys];
+    BOOL inside = (i != NSNotFound && i < [keys count] && [pressed isEqual:[keys objectAtIndex:i]]);
+    if (inside != pressedInside) {
+        pressedInside = inside;
+        [self setNeedsDisplay:YES];
+    }
 }
 - (void)mouseUp:(NSEvent *)event {
+    if (!pressed) return;
     NSUInteger i = [self indexAt:event];
-    BOOL activate = i < grid.count && [pressed isEqual:[[rowSelection keys] objectAtIndex:i]];
-    replace(&pressed,nil);
+    NSArray *keys = [rowSelection keys];
+    NSString *targetKey = [[pressed retain] autorelease];
+    BOOL activate = i < [keys count] && pressedInside && [targetKey isEqual:[keys objectAtIndex:i]];
+    replace(&pressed, nil);
+    pressedInside = NO;
+    [self setNeedsDisplay:YES];
     if (activate) [self activateRow:i];
 }
 - (void)keyDown:(NSEvent *)e {
     NSString *s = [e charactersIgnoringModifiers];
     unichar c = [s length] ? [s characterAtIndex:0] : 0;
     if (c >= NSUpArrowFunctionKey && c <= NSRightArrowFunctionKey) {
-        NSUInteger next = LMCollectionMove(grid,[rowSelection focusIndex],c);
-        if ([self lumenAccessibilityFocusAtIndex:next] && !([e modifierFlags]&NSControlKeyMask))
+        BOOL rtl = LMViewIsRTL(self);
+        unichar navKey = c;
+        if (rtl && grid.columns > 1) {
+            if (c == NSLeftArrowFunctionKey) navKey = NSRightArrowFunctionKey;
+            else if (c == NSRightArrowFunctionKey) navKey = NSLeftArrowFunctionKey;
+        }
+        NSUInteger next = LMCollectionMove(grid, [rowSelection focusIndex], navKey);
+        if ([self lumenAccessibilityFocusAtIndex:next] && !([e modifierFlags] & NSControlKeyMask))
             [self selectRow:next];
-    } else if (c=='\t') [[self window] selectNextKeyView:self];
+    } else if (c == '\t') [[self window] selectNextKeyView:self];
     else [super keyDown:e];
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    [LMRawColor(sidebar ? p.sidebarBg : p.windowBg) set]; NSRectFill(dirty);
-    NSUInteger first = sidebar ? 0 : MAX(0,floor(NSMinY(dirty)/grid.stride.height)-1)*grid.columns;
-    for (NSUInteger i=first; i<grid.count; i++) {
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL canAct = [controller canNavigate];
+    BOOL keyWin = [[self window] isKeyWindow];
+    BOOL listFocused = keyWin && [[self window] firstResponder] == self;
+    [LMRawColor(sidebar ? p.sidebarBg : p.windowBg) setFill];
+    NSRectFill(dirty);
+
+    if (sidebar) {
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(rtl ? 0 : NSWidth([self bounds]) - LMStrokeRule,
+                              NSMinY(dirty), LMStrokeRule, NSHeight(dirty)));
+    } else if (!grid.count) {
+        BOOL busy = [controller isCatalogOrSearchBusy];
+        CGFloat inset = LMPageInset(NSWidth([self bounds]));
+        CGFloat cardW = MIN(520 * scale, MAX(220, NSWidth([self bounds]) - 2 * inset));
+        CGFloat cardH = ceil(112 * scale);
+        NSRect card = NSMakeRect(floor((NSWidth([self bounds]) - cardW) / 2.0),
+                                 LMSpace5, cardW, cardH);
+        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card
+            xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+        [LMRawColor(p.controlBg) setFill];
+        [plate fill];
+        [LMRawColor(p.border) setStroke];
+        [plate setLineWidth:LMStrokeRule];
+        [plate stroke];
+
+        CGFloat iconSide = LMSizeIcon * scale;
+        NSRect iconBox = LMLogicalRect(card,
+            NSMakeRect(NSMinX(card) + LMSpace4, round(NSMidY(card) - iconSide / 2.0), iconSide, iconSide), rtl);
+        LMDrawIcon(busy ? LMIconPackage : LMIconSearch, iconBox,
+                   LMRawColor(busy ? p.accentText : p.mutedStrong), rtl);
+
+        CGFloat textX = NSMinX(card) + LMSpace4 + iconSide + LMSpace3;
+        CGFloat textW = MAX(1, NSWidth(card) - 2 * LMSpace4 - iconSide - LMSpace3);
+        CGFloat line1H = ceil(LMTypeHeadingHeight * scale);
+        CGFloat line2H = ceil(LMTypeLabelHeight * scale);
+        CGFloat topY = round(NSMidY(card) - (line1H + LMSpace1 + line2H) / 2.0);
+        textLine([controller emptyCatalogHeading],
+                 LMLogicalRect(card, NSMakeRect(textX, topY, textW, line1H), rtl),
+                 LMTypeHeadingSize * scale, !busy,
+                 LMRawColor(busy ? p.mutedStrong : p.ink), rtl);
+        textLine([controller emptyCatalogDetail],
+                 LMLogicalRect(card, NSMakeRect(textX, topY + line1H + LMSpace1, textW, line2H), rtl),
+                 LMTypeLabelSize * scale, NO, LMRawColor(p.muted), rtl);
+        return;
+    }
+
+    NSUInteger selectedIdx = [[rowSelection indexes] firstIndex];
+    BOOL drewSelected = NO;
+    NSArray *keys = [rowSelection keys];
+    NSUInteger first = sidebar ? 0 : MAX(0, floor(NSMinY(dirty) / MAX(1, grid.stride.height)) - 1) * grid.columns;
+    for (NSUInteger i = first; i < grid.count; i++) {
         NSRect r = [self rectForRow:i];
-        if (sidebar && (i==3 || i==10))
-            textLine(i==3 ? @"Categories" : @"Sources", NSMakeRect(NSMinX(r)+LMSpace3,NSMinY(r)-LMSpace8,
-                NSWidth(r)-LMSpace4,LMSpace8),LMTypeCaptionSize*scale,YES,LMColorMuted());
-        if (NSMinY(r)>NSMaxY(dirty)+LMSpace8) break;
-        if (!NSIntersectsRect(dirty,r)) continue;
-        if (!sidebar) {
-            [LMRawColor(p.canvas) set];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusWindow yRadius:LMRadiusWindow] fill];
+        if (sidebar && (i == 3 || i == 10)) {
+            NSRect hdr = LMLogicalRect([self bounds],
+                NSMakeRect(NSMinX(r) + LMSpace3, NSMinY(r) - LMSpace7 + LMSpace1,
+                           MAX(1, NSWidth(r) - LMSpace4), LMSpace6), rtl);
+            textLine(i == 3 ? @"Categories" : @"Sources", hdr,
+                     LMTypeCaptionSize * scale, YES, LMRawColor(p.mutedStrong), rtl);
         }
-        [self drawSelectionForRow:i inRect:r];
-        NSRect inner = NSInsetRect(r,LMSpace3,0);
+        if (NSMinY(r) > NSMaxY(dirty) + LMSpace8) break;
+        if (!NSIntersectsRect(dirty, r)) continue;
+
+        NSString *rowKey = i < [keys count] ? [keys objectAtIndex:i] : nil;
+        BOOL rowSelected = selectedIdx == i;
+        BOOL rowFocused = listFocused && [rowSelection focusIndex] == i;
+        BOOL isActiveRow = rowKey && activeMotionKey && [rowKey isEqual:activeMotionKey];
+        CGFloat rowPress = 0.0, rowWash = 0.0;
+        if (isActiveRow) {
+            BOOL isHov = hoveredKey && [hoveredKey isEqual:rowKey];
+            BOOL isDown = pressed && [pressed isEqual:rowKey] && pressedInside;
+            LMControlUpdate(&activeMotion, self, canAct, isHov, isDown, rowSelected);
+            rowPress = MAX(0.0, activeMotion.press.value);
+            rowWash = activeMotion.wash.value;
+        }
+
         if (sidebar) {
-            if (i<3 || i>=10) {
-                LMIcon icons[] = {LMIconHome,LMIconCheck,LMIconUp,LMIconArchive,LMIconPackage};
-                LMDrawIcon(icons[i<3 ? i : i-7], NSMakeRect(NSMinX(inner),NSMidY(r)-LMSizeIcon/2,
-                    LMSizeIcon,LMSizeIcon),LMColorAccentText(),NO);
-                inner.origin.x += LMSizeIcon+LMSpace2; inner.size.width -= LMSizeIcon+LMSpace2;
+            [self drawSelectionForRow:i inRect:r];
+            drewSelected |= rowSelected;
+            if (rowWash > 0.001) {
+                CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, MIN(1.0, rowPress));
+                NSBezierPath *washShape = [NSBezierPath bezierPathWithRoundedRect:
+                    NSInsetRect(r, LMStrokeFocus / 2.0, LMStrokeFocus / 2.0) xRadius:rad yRadius:rad];
+                // Never stack full hover wash over an already-selected row; only give crisp press feedback.
+                CGFloat alpha = rowSelected ? MAX(0.0, rowWash - LMOpacityHover) : rowWash;
+                if (alpha > 0.001) {
+                    [[LMRawColor(p.ink) colorWithAlphaComponent:alpha] setFill];
+                    [washShape fill];
+                }
             }
-            if ((i==1 || i==2) && scale<1.5) {
-                NSString *n = F(@"%lu",(unsigned long)(i==1 ? installed : updates));
-                CGFloat w = ceil([LMFont(LMTypeCaptionSize*scale,YES) widthOfString:n])+LMSpace1;
-                textLine(n,NSMakeRect(NSMaxX(inner)-w,NSMinY(r),w,NSHeight(r)),LMTypeCaptionSize*scale,YES,LMColorAccentText());
-                inner.size.width -= w+LMSpace1;
+            NSRect inner = NSInsetRect(r, LMSpace3, 0);
+            CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * MIN(1.0, rowPress));
+            CGFloat iconSide = LMSizeIcon * iconScale;
+            NSRect iconSlot = LMLogicalRect(r, NSMakeRect(NSMinX(inner), NSMidY(r) - LMSizeIcon / 2.0,
+                LMSizeIcon, LMSizeIcon), rtl);
+            NSRect iconDraw = NSMakeRect(NSMidX(iconSlot) - iconSide / 2.0,
+                                         NSMidY(iconSlot) - iconSide / 2.0, iconSide, iconSide);
+            unsigned iconHex = rowSelected ? p.accentText : (i < 3 || i >= 10 ? p.accentFocus : p.mutedStrong);
+            LMDrawIcon(iconForCategory(categories[i]), iconDraw, LMRawColor(iconHex), rtl);
+
+            CGFloat lead = LMSizeIcon + LMSpace2;
+            CGFloat trail = 0;
+            if ((i == 1 || i == 2) && scale < 1.6) {
+                NSUInteger countVal = (i == 1 ? installed : updates);
+                NSString *n = F(@"%lu", (unsigned long)countVal);
+                CGFloat pillTextW = ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:n]);
+                BOOL highlightPill = (i == 2 && countVal > 0);
+                CGFloat pillW = pillTextW + (highlightPill ? 2 * LMSpace2 : LMSpace1);
+                CGFloat pillH = ceil(LMTypeCaptionHeight * scale) + 2;
+                NSRect pillRect = LMLogicalRect(r, NSMakeRect(NSMaxX(inner) - pillW,
+                    round(NSMidY(r) - pillH / 2.0), pillW, pillH), rtl);
+                if (highlightPill && !rowSelected) {
+                    [[NSBezierPath bezierPathWithRoundedRect:pillRect
+                        xRadius:pillH / 2.0 yRadius:pillH / 2.0] setLineWidth:LMStrokeRule];
+                    [LMRawColor(p.accentSoft) setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:pillRect
+                        xRadius:pillH / 2.0 yRadius:pillH / 2.0] fill];
+                }
+                textLineAligned(n, pillRect, LMTypeCaptionSize * scale, YES,
+                                LMRawColor(highlightPill || rowSelected ? p.accentText : p.mutedStrong),
+                                highlightPill ? NSCenterTextAlignment : (rtl ? NSLeftTextAlignment : NSRightTextAlignment));
+                trail = pillW + LMSpace2;
             }
-            textLine([items objectAtIndex:i],inner,LMTypeLabelSize*scale,i<3,LMColorInk());
+            NSRect labelRect = LMLogicalRect(r, NSMakeRect(NSMinX(inner) + lead, NSMinY(r),
+                MAX(0, NSWidth(inner) - lead - trail), NSHeight(r)), rtl);
+            textLine([items objectAtIndex:i], labelRect, LMTypeLabelSize * scale,
+                     rowSelected || i < 3, LMRawColor(p.ink), rtl);
         } else {
+            NSUInteger col = i % MAX(1, grid.columns);
+            NSRect logicalCard = LMLogicalRect([self bounds], r, rtl);
+            if (rtl && grid.columns > 1) {
+                NSRect rowBand = NSMakeRect(grid.origin.x, r.origin.y,
+                    grid.columns * grid.stride.width - (grid.stride.width - grid.cell.width), grid.cell.height);
+                logicalCard = LMLogicalRect(rowBand,
+                    NSMakeRect(grid.origin.x + col * grid.stride.width, r.origin.y, r.size.width, r.size.height), YES);
+            }
+            CGFloat cardRadius = LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, MIN(1.0, rowPress));
+            NSRect cardFace = NSInsetRect(logicalCard, 0.5, 0.5);
+            NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:cardFace
+                xRadius:cardRadius yRadius:cardRadius];
+            unsigned baseCardHex = rowSelected
+                ? LMSelectionOnSurface(&p, p.controlBg, keyWin)
+                : p.controlBg;
+            [LMRawColor(baseCardHex) setFill];
+            [cardPath fill];
+            if (rowWash > 0.001) {
+                CGFloat alpha = rowSelected ? MAX(0.0, rowWash - LMOpacityHover) : rowWash;
+                if (alpha > 0.001) {
+                    [[LMRawColor(p.ink) colorWithAlphaComponent:alpha] setFill];
+                    [cardPath fill];
+                }
+            }
+            [LMRawColor(rowSelected ? p.accentBorder : p.border) setStroke];
+            [cardPath setLineWidth:LMStrokeRule];
+            [cardPath stroke];
+            if (rowFocused) {
+                NSBezierPath *focusRing = [NSBezierPath bezierPathWithRoundedRect:
+                    NSInsetRect(logicalCard, LMStrokeFocus / 2.0, LMStrokeFocus / 2.0)
+                    xRadius:cardRadius yRadius:cardRadius];
+                [LMRawColor(p.accentFocus) setStroke];
+                [focusRing setLineWidth:LMStrokeFocus];
+                [focusRing stroke];
+            }
+            drewSelected |= rowSelected;
+
             StorePackage *pkg = [items objectAtIndex:i];
-            CGFloat side = MIN(LMSpace9*scale, NSWidth(inner)/4);
-            badge(pkg,NSMakeRect(NSMinX(inner),round(NSMidY(r)-side/2),side,side));
-            inner.origin.x += side+LMSpace3; inner.size.width -= side+LMSpace3;
-            CGFloat line = LMTypeLabelHeight*scale;
-            inner.size.height = line;
-            inner.origin.y = round(NSMidY(r)-1.5*line);
-            textLine([pkg displayName],inner,LMTypeBodySize*scale,YES,LMColorInk());
-            inner.origin.y += line;
-            textLine([pkg summary],inner,LMTypeLabelSize*scale,NO,LMColorMuted());
-            inner.origin.y += line;
-            NSString *state = [pkg isUpgradable] ? F(@"Update  %@ → %@",[pkg installedVersion],[pkg version]) :
-                [pkg isInstalled] ? F(@"Installed  %@",[pkg installedVersion]) : F(@"%@   ·   %@",[pkg categoryTitle],[pkg formattedInstalledSize]);
-            textLine(state,inner,LMTypeCaptionSize*scale,YES,[pkg isInstalled] ? LMRawColor(p.success) : LMColorAccentText());
+            NSRect inner = NSInsetRect(logicalCard, LMSpace3, 0);
+            CGFloat side = MIN(LMSpace9 * scale, NSWidth(inner) / 4.0);
+            NSRect badgeRect = LMLogicalRect(logicalCard,
+                NSMakeRect(NSMinX(inner), round(NSMidY(logicalCard) - side / 2.0), side, side), rtl);
+            drawPackageBadge(pkg, badgeRect, rowPress);
+
+            CGFloat textLead = side + LMSpace3;
+            CGFloat textW = MAX(0, NSWidth(inner) - textLead);
+            CGFloat line = LMTypeLabelHeight * scale;
+            CGFloat startY = round(NSMidY(logicalCard) - 1.5 * line);
+            textLine([pkg displayName],
+                     LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY, textW, line), rtl),
+                     LMTypeBodySize * scale, YES, LMRawColor(p.ink), rtl);
+            textLine([pkg summary],
+                     LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY + line, textW, line), rtl),
+                     LMTypeLabelSize * scale, NO, LMRawColor(p.muted), rtl);
+            NSString *state = [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
+                [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) :
+                F(@"%@   ·   %@", [pkg categoryTitle], [pkg formattedInstalledSize]);
+            unsigned stateHex = [pkg isUpgradable] ? p.accentText :
+                ([pkg isInstalled] ? p.success : p.accentText);
+            textLine(state,
+                     LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY + 2 * line, textW, line), rtl),
+                     LMTypeCaptionSize * scale, YES, LMRawColor(stateHex), rtl);
         }
+    }
+    if (sidebar && !drewSelected && selectedIdx != NSNotFound && selectedIdx < grid.count) {
+        [self drawSelectionForRow:selectedIdx inRect:[self rectForRow:selectedIdx]];
+    }
+}
+@end
+
+// Tactile screenshot thumbnail card with squircle press morphing and keyboard focus ring.
+@interface StoreShotButton : NSButton {
+    LMControlMotion motion;
+    BOOL hover, held;
+    NSTrackingRectTag tracking;
+    NSImage *shotImage;
+    NSString *caption;
+}
+- (void)configureTitle:(NSString *)title image:(NSImage *)img;
+@end
+
+@implementation StoreShotButton
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        [self setBordered:NO];
+        [self setButtonType:NSMomentaryChangeButton];
+    }
+    return self;
+}
+- (void)dealloc {
+    [shotImage release];
+    [caption release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { held = NO; [self setNeedsDisplay:YES]; return YES; }
+- (NSString *)accessibilityLabel { return caption ?: [self title]; }
+- (void)configureTitle:(NSString *)title image:(NSImage *)img {
+    replace(&caption, title);
+    replace(&shotImage, img);
+    [self setTitle:title ?: @"Screenshot"];
+    [self setToolTip:title];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)accessibilityPerformPress {
+    if (![self isEnabled] || [self isHiddenOrHasHiddenAncestor]) return NO;
+    LMControlActivate(&motion, self);
+    return [self sendAction:[self action] to:[self target]];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key isEqual:@" "]) { held = YES; [self setNeedsDisplay:YES]; }
+    else if ([key isEqual:@"\r"] || [key isEqual:@"\003"]) {
+        if (![event isARepeat]) [self accessibilityPerformPress];
+    } else [super keyDown:event];
+}
+- (void)keyUp:(NSEvent *)event {
+    if (held && [[event charactersIgnoringModifiers] isEqual:@" "]) {
+        held = NO;
+        [self accessibilityPerformPress];
+    } else [super keyUp:event];
+}
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && tracking) { [self removeTrackingRect:tracking]; tracking = 0; hover = held = NO; }
+    [super viewWillMoveToWindow:newWindow];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTracking];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshTracking];
+    hover = NO;
+}
+- (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { hover = NO; [self setNeedsDisplay:YES]; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect box = [self bounds];
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], NO);
+    CGFloat press = MAX(0.0, MIN(1.0, motion.press.value));
+    CGFloat radius = LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, press);
+    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    [LMRawColor(p.surfaceAltBg) setFill];
+    [clip fill];
+
+    if (shotImage && [shotImage size].width > 0 && [shotImage size].height > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [clip addClip];
+        NSSize imgSize = [shotImage size];
+        NSRect stage = NSInsetRect(face, LMSpace1, LMSpace1);
+        CGFloat scaleFactor = MIN(NSWidth(stage) / imgSize.width, NSHeight(stage) / imgSize.height);
+        CGFloat pressScale = 1.0 - (LMReducedMotion() ? 0.0 : 0.03 * press);
+        CGFloat dw = round(imgSize.width * scaleFactor * pressScale);
+        CGFloat dh = round(imgSize.height * scaleFactor * pressScale);
+        NSRect dest = NSMakeRect(round(NSMidX(stage) - dw / 2.0), round(NSMidY(stage) - dh / 2.0), dw, dh);
+        [shotImage drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver
+                     fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        NSRect iconBox = NSMakeRect(NSMidX(face) - LMSizeIcon / 2.0, NSMidY(face) - LMSizeIcon / 2.0,
+                                    LMSizeIcon, LMSizeIcon);
+        LMDrawIcon(LMIconImage, iconBox, LMRawColor(p.mutedStrong), LMViewIsRTL(self));
+    }
+
+    if (motion.wash.value > 0.001) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+        [clip fill];
+    }
+    [LMRawColor(p.border) setStroke];
+    [clip setLineWidth:LMStrokeRule];
+    [clip stroke];
+
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 1.0, 1.0)
+            xRadius:radius + 1.0 yRadius:radius + 1.0];
+        [LMRawColor(p.accentFocus) setStroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
     }
 }
 @end
@@ -268,113 +719,439 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 @interface StorePage : NSView {
     NSMutableDictionary *controls;
     NSMutableSet *used;
-    CGFloat x,y,width,scale;
+    NSMutableArray *wells;
+    StorePackage *heroPackage;
+    NSRect heroBadgeRect, heroPillRect, dropCardRect;
+    NSString *heroPillText, *dropCardTitle, *dropCardSubtitle;
+    unsigned heroPillBg, heroPillFg;
+    LMProgress *inlineProgress;
+    CGFloat x, y, width, scale, settleOffset, actionX, actionRowH;
+    BOOL inActions, rtl, dropCardBusy;
     NSSize viewport;
     id target;
     NSView *last;
 }
-- (void)begin:(id)owner scale:(CGFloat)value;
+- (void)begin:(id)owner scale:(CGFloat)value settle:(CGFloat)offset rtl:(BOOL)rightToLeft;
+- (void)packageHeader:(StorePackage *)pkg local:(BOOL)local;
+- (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy;
 - (void)line:(NSString *)key text:(NSString *)text;
+- (void)codeBlock:(NSString *)key text:(NSString *)text;
 - (void)section:(NSString *)text;
-- (NSButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key;
+- (void)progressBarWithLabel:(NSString *)label active:(BOOL)active;
+- (void)beginActions;
+- (void)endActions;
+- (LMBarButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key
+                   icon:(NSInteger)icon primary:(BOOL)isPrimary destructive:(BOOL)isDestructive;
 - (void)gallery:(NSArray *)shots;
 - (void)end;
 @end
+
 @implementation StorePage
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (void)dealloc { [controls release]; [used release]; [super dealloc]; }
-- (void)begin:(id)owner scale:(CGFloat)value {
-    if (!controls) { controls = [NSMutableDictionary new]; used = [NSMutableSet new]; }
+- (void)dealloc {
+    [controls release];
+    [used release];
+    [wells release];
+    [heroPackage release];
+    [heroPillText release];
+    [dropCardTitle release];
+    [dropCardSubtitle release];
+    [super dealloc];
+}
+- (void)flushActions {
+    if (inActions) {
+        if (actionX > x) y += actionRowH + LMSpace3;
+        inActions = NO;
+    }
+}
+- (void)begin:(id)owner scale:(CGFloat)value settle:(CGFloat)offset rtl:(BOOL)rightToLeft {
+    if (!controls) {
+        controls = [NSMutableDictionary new];
+        used = [NSMutableSet new];
+        wells = [NSMutableArray new];
+    }
     [used removeAllObjects];
+    [wells removeAllObjects];
+    replace(&heroPackage, nil);
+    replace(&heroPillText, nil);
+    replace(&dropCardTitle, nil);
+    replace(&dropCardSubtitle, nil);
+    heroBadgeRect = heroPillRect = dropCardRect = NSZeroRect;
+    if (inlineProgress) [inlineProgress setActive:NO];
     target = owner;
     viewport = [[self enclosingScrollView] contentSize];
     scale = value;
-    y = LMPageInset(viewport.width);
-    width = LMFormWidth(viewport.width,y);
-    x = floor((viewport.width-width)/2);
+    settleOffset = offset;
+    rtl = rightToLeft;
+    inActions = NO;
+    CGFloat pad = LMPageInset(viewport.width);
+    y = pad + settleOffset;
+    width = LMFormWidth(viewport.width, pad);
+    x = floor((viewport.width - width) / 2.0);
     last = self;
 }
-- (void)line:(NSString *)key text:(NSString *)text {
-    if (![text length]) return;
+
+- (NSTextField *)labelForKey:(NSString *)key {
     NSTextField *field = [controls objectForKey:key];
-    if (!field) {
-        field = LMFormLabel(self,@"");
+    if (!field || ![field isKindOfClass:[NSTextField class]]) {
+        field = LMFormLabel(self, @"");
         [field setSelectable:YES];
         [controls setObject:field forKey:key];
     }
     [used addObject:key];
-    BOOL section = [key hasPrefix:@"section."], title = [key isEqual:@"title"];
-    if (section) y += LMSpace3;
-    if (![[field stringValue] isEqual:text]) [field setStringValue:text];
-    [field setFont:LMFont((title ? LMTypeTitleSize : section ? LMTypeHeadingSize :
-        LMTypeLabelSize)*scale,title||section)];
-    [field setTextColor:[key isEqual:@"error"] ? LMRawColor(LMPaletteCurrent().critical) :
-        [key isEqual:@"meta"] ? LMColorMuted() : LMColorInk()];
-    y = LMPlaceLabel(field,x,y,width,LMTypeLabelHeight*scale,nil)+LMSpace2;
+    [field setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
     [field setHidden:NO];
+    return field;
 }
-- (void)section:(NSString *)text { [self line:F(@"section.%@",text) text:text]; }
-- (NSButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key {
-    NSButton *b = [controls objectForKey:key];
-    if (!b) {
-        b = button(self,title,target,action);
+
+- (void)packageHeader:(StorePackage *)pkg local:(BOOL)local {
+    [self flushActions];
+    replace(&heroPackage, pkg);
+    LMPalette p = LMPaletteCurrent();
+    CGFloat badgeSide = round(56.0 * scale);
+    CGFloat startY = y;
+    heroBadgeRect = LMLogicalRect(NSMakeRect(x, startY, width, badgeSide),
+                                  NSMakeRect(x, startY, badgeSide, badgeSide), rtl);
+    CGFloat lead = badgeSide + LMSpace4;
+    CGFloat textW = MAX(1, width - lead);
+    CGFloat textX = rtl ? x : (x + lead);
+
+    NSTextField *titleField = [self labelForKey:@"title"];
+    [titleField setFont:LMFont(LMTypeTitleSize * scale, YES)];
+    [titleField setTextColor:LMRawColor(p.ink)];
+    if (![[titleField stringValue] isEqual:[pkg displayName]]) [titleField setStringValue:[pkg displayName]];
+    CGFloat ty = LMPlaceLabel(titleField, textX, startY, textW, LMTypeTitleHeight * scale, nil) + 2;
+
+    NSString *metaText = F(@"%@  ·  %@  ·  %@  ·  %@", [pkg name], [pkg version], [pkg architecture],
+                           local ? @"Local file" : [pkg categoryTitle]);
+    NSTextField *metaField = [self labelForKey:@"meta"];
+    [metaField setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [metaField setTextColor:LMRawColor(p.muted)];
+    if (![[metaField stringValue] isEqual:metaText]) [metaField setStringValue:metaText];
+    ty = LMPlaceLabel(metaField, textX, ty, textW, LMTypeLabelHeight * scale, nil) + LMSpace2;
+
+    NSString *pill = local ? @"Local .deb package" :
+        [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
+        [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) : @"Available in APT catalog";
+    replace(&heroPillText, pill);
+    unsigned role = local ? p.warning : ([pkg isUpgradable] ? p.accentText : ([pkg isInstalled] ? p.success : p.accentText));
+    heroPillFg = role;
+    heroPillBg = LMMixHex(p.controlBg, role, p.dark ? 0.22 : 0.12);
+    CGFloat pillW = MIN(textW, ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:pill]) + 2 * LMSpace3);
+    CGFloat pillH = ceil(LMTypeCaptionHeight * scale) + LMSpace1;
+    heroPillRect = NSMakeRect(rtl ? (textX + textW - pillW) : textX, ty, pillW, pillH);
+    y = MAX(startY + badgeSide, NSMaxY(heroPillRect)) + LMSpace4;
+}
+
+- (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy {
+    [self flushActions];
+    replace(&dropCardTitle, title);
+    replace(&dropCardSubtitle, sub);
+    dropCardBusy = busy;
+    CGFloat cardH = ceil(116 * scale);
+    dropCardRect = NSMakeRect(x, y, width, cardH);
+    y += cardH + LMSpace3;
+}
+
+- (void)line:(NSString *)key text:(NSString *)text {
+    if (![text length]) return;
+    [self flushActions];
+    LMPalette p = LMPaletteCurrent();
+    NSTextField *field = [self labelForKey:key];
+    BOOL isSection = [key hasPrefix:@"section."], isTitle = [key isEqual:@"title"];
+    if (isSection) y += LMSpace4;
+    if (![[field stringValue] isEqual:text]) [field setStringValue:text];
+    [field setFont:LMFont((isTitle ? LMTypeTitleSize : isSection ? LMTypeHeadingSize :
+        LMTypeLabelSize) * scale, isTitle || isSection)];
+    unsigned fg = [key isEqual:@"error"] ? p.critical :
+        ([key isEqual:@"trust"] ? p.warning :
+        ([key isEqual:@"meta"] || [key isEqual:@"screenshots"] ? p.muted : p.ink));
+    [field setTextColor:LMRawColor(fg)];
+    y = LMPlaceLabel(field, x, y, width, (isTitle ? LMTypeTitleHeight : isSection ? LMTypeHeadingHeight : LMTypeLabelHeight) * scale, nil) + LMSpace2;
+}
+
+- (void)codeBlock:(NSString *)key text:(NSString *)text {
+    if (![text length]) return;
+    [self flushActions];
+    LMPalette p = LMPaletteCurrent();
+    NSTextField *field = [self labelForKey:key];
+    if (![[field stringValue] isEqual:text]) [field setStringValue:text];
+    NSFont *mono = [NSFont userFixedPitchFontOfSize:LMTypeCodeSize * scale] ?: LMFont(LMTypeCodeSize * scale, NO);
+    [field setFont:mono];
+    [field setTextColor:LMRawColor(p.ink)];
+    CGFloat pad = LMSpace3;
+    CGFloat startY = y;
+    CGFloat endY = LMPlaceLabel(field, x + pad, startY + pad, MAX(1, width - 2 * pad), LMTypeCodeHeight * scale, nil);
+    NSRect box = NSMakeRect(x, startY, width, (endY - startY) + pad);
+    [wells addObject:[NSValue valueWithRect:box]];
+    y = NSMaxY(box) + LMSpace3;
+}
+
+- (void)section:(NSString *)text { [self line:F(@"section.%@", text) text:text]; }
+
+- (void)progressBarWithLabel:(NSString *)label active:(BOOL)active {
+    [self flushActions];
+    if (!active) return;
+    if (!inlineProgress) {
+        inlineProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:inlineProgress];
+    }
+    [inlineProgress setFrame:NSMakeRect(x, y, MIN(width, 280 * scale), LMSizeProgressHeight)];
+    [inlineProgress setCompleted:0 total:0 label:label];
+    [inlineProgress setWorking:YES];
+    [inlineProgress setActive:YES];
+    y += LMSizeProgressHeight + LMSpace2;
+}
+
+- (void)beginActions {
+    [self flushActions];
+    inActions = YES;
+    actionX = x;
+    actionRowH = controlHeight(scale);
+}
+
+- (void)endActions {
+    [self flushActions];
+}
+
+- (LMBarButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key
+                   icon:(NSInteger)icon primary:(BOOL)isPrimary destructive:(BOOL)isDestructive {
+    LMBarButton *b = [controls objectForKey:key];
+    if (!b || ![b isKindOfClass:[LMBarButton class]]) {
+        b = barButton(self, title, title, icon, !isPrimary, target, action);
         [controls setObject:b forKey:key];
     }
     [used addObject:key];
-    [b setTitle:title]; [b setAction:action]; [b setHidden:NO];
-    [b setFont:LMFont(LMTypeActionSize*scale,YES)];
-    CGFloat w = MIN(width,ceil([[b font] widthOfString:title])+2*LMSpace4);
+    [b setTarget:target];
+    [b setAction:action];
+    [b setIcon:icon];
+    [b setPrimary:isPrimary];
+    [b setDestructive:isDestructive];
+    [b setOutlined:!isPrimary];
+    [b setFont:LMFont(LMTypeActionSize * scale, isPrimary)];
+    [b configure:title label:title selected:NO palette:LMPaletteCurrent()];
+    [b setHidden:NO];
+
     CGFloat h = controlHeight(scale);
-    [b setFrame:NSMakeRect(x,y,w,h)];
-    [last setNextKeyView:b]; last = b;
-    y += h+LMSpace2;
+    CGFloat w = MIN(width, barButtonWidth(title, icon, scale, LMSpace4));
+    if (inActions) {
+        actionRowH = h;
+        if (actionX > x && actionX + w > x + width) {
+            y += h + LMSpace2;
+            actionX = x;
+        }
+        NSRect logical = LMLogicalRect(NSMakeRect(x, y, width, h), NSMakeRect(actionX, y, w, h), rtl);
+        [b setFrame:logical];
+        actionX += w + LMSpace2;
+    } else {
+        NSRect logical = LMLogicalRect(NSMakeRect(x, y, width, h), NSMakeRect(x, y, w, h), rtl);
+        [b setFrame:logical];
+        y += h + LMSpace2;
+    }
+    [last setNextKeyView:b];
+    last = b;
     return b;
 }
+
 - (void)gallery:(NSArray *)shots {
     if (![shots count]) return;
-    NSUInteger columns = MAX(1,MIN(3,floor(width/LMLayoutNavigationMin)));
-    CGFloat w = floor((width+LMSpace2)/columns)-LMSpace2, h = round(w*0.6);
-    for (NSUInteger i=0; i<[shots count]; i++) {
+    [self flushActions];
+    NSUInteger columns = MAX(1, MIN(3, floor(width / LMLayoutNavigationMin)));
+    CGFloat w = floor((width + LMSpace2) / columns) - LMSpace2, h = round(w * 0.62);
+    for (NSUInteger i = 0; i < [shots count]; i++) {
         CGFloat start = y;
-        NSButton *b = [self action:F(@"Screenshot %lu",(unsigned long)i+1)
-            selector:@selector(showImage:) key:F(@"image.%lu",(unsigned long)i)];
-        [b setTag:i]; [b setImagePosition:NSImageOnly];
-        [b setImage:[[shots objectAtIndex:i] smallImage]];
-        [b setToolTip:[b title]];
-        [[b cell] setImageScaling:NSImageScaleProportionallyUpOrDown];
-        [b setFrame:NSMakeRect(x+(i%columns)*(w+LMSpace2),start,w,h)];
-        y = start + ((i+1)%columns && i+1<[shots count] ? 0 : h+LMSpace2);
+        NSString *key = F(@"image.%lu", (unsigned long)i);
+        NSString *title = F(@"Screenshot %lu", (unsigned long)i + 1);
+        StoreShotButton *b = [controls objectForKey:key];
+        if (!b || ![b isKindOfClass:[StoreShotButton class]]) {
+            b = [[[StoreShotButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [self addSubview:b];
+            [controls setObject:b forKey:key];
+        }
+        [used addObject:key];
+        [b setTag:i];
+        [b setTarget:target];
+        [b setAction:@selector(showImage:)];
+        [b setEnabled:YES];
+        [b setHidden:NO];
+        [b configureTitle:title image:[[shots objectAtIndex:i] smallImage]];
+        NSRect slot = NSMakeRect(x + (i % columns) * (w + LMSpace2), start, w, h);
+        [b setFrame:LMLogicalRect(NSMakeRect(x, start, width, h), slot, rtl)];
+        [last setNextKeyView:b];
+        last = b;
+        y = start + ((i + 1) % columns && i + 1 < [shots count] ? 0 : h + LMSpace3);
     }
 }
+
 - (void)end {
+    [self flushActions];
     for (NSString *key in controls) if (![used containsObject:key]) {
         NSView *v = [controls objectForKey:key];
         if ([[self window] firstResponder] == v) [[self window] makeFirstResponder:self];
         [v setHidden:YES];
     }
     [last setNextKeyView:self];
-    [self setFrameSize:NSMakeSize(viewport.width, MAX(viewport.height,y+LMSpace6))];
+    [self setFrameSize:NSMakeSize(viewport.width, MAX(viewport.height, y + LMSpace6))];
+    [self setNeedsDisplay:YES];
 }
+
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.canvas) setFill];
+    NSRectFill(dirty);
+
+    if (heroPackage && !NSIsEmptyRect(heroBadgeRect)) {
+        drawPackageBadge(heroPackage, heroBadgeRect, 0.0);
+    }
+    if ([heroPillText length] && !NSIsEmptyRect(heroPillRect)) {
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:heroPillRect
+            xRadius:NSHeight(heroPillRect) / 2.0 yRadius:NSHeight(heroPillRect) / 2.0];
+        [LMRawColor(heroPillBg) setFill];
+        [pill fill];
+        [LMRawColor(LMMixHex(heroPillBg, heroPillFg, 0.35)) setStroke];
+        [pill setLineWidth:LMStrokeRule];
+        [pill stroke];
+        textLineAligned(heroPillText, heroPillRect, LMTypeCaptionSize * scale, YES,
+                        LMRawColor(heroPillFg), NSCenterTextAlignment);
+    }
+    if (!NSIsEmptyRect(dropCardRect)) {
+        NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:dropCardRect
+            xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+        [LMRawColor(dropCardBusy ? p.accentSoft : p.controlBg) setFill];
+        [card fill];
+        [LMRawColor(dropCardBusy ? p.accentBorder : p.borderStrong) setStroke];
+        [card setLineWidth:LMStrokeRule];
+        [card stroke];
+        CGFloat iconSide = 28.0 * scale;
+        NSRect iconRect = NSMakeRect(NSMidX(dropCardRect) - iconSide / 2.0,
+                                     NSMinY(dropCardRect) + LMSpace4, iconSide, iconSide);
+        LMDrawIcon(LMIconPackage, iconRect, LMRawColor(p.accentText), rtl);
+        CGFloat line1Y = NSMaxY(iconRect) + LMSpace2;
+        textLineAligned(dropCardTitle, NSMakeRect(NSMinX(dropCardRect) + LMSpace4, line1Y,
+            MAX(1, NSWidth(dropCardRect) - 2 * LMSpace4), LMTypeActionHeight * scale),
+            LMTypeActionSize * scale, YES, LMRawColor(p.ink), NSCenterTextAlignment);
+        textLineAligned(dropCardSubtitle, NSMakeRect(NSMinX(dropCardRect) + LMSpace4,
+            line1Y + LMTypeActionHeight * scale + 2,
+            MAX(1, NSWidth(dropCardRect) - 2 * LMSpace4), LMTypeCaptionHeight * scale),
+            LMTypeCaptionSize * scale, NO, LMRawColor(p.muted), NSCenterTextAlignment);
+    }
+    for (NSValue *val in wells) {
+        NSRect box = [val rectValue];
+        if (!NSIntersectsRect(dirty, box)) continue;
+        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:box
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(p.surfaceAltBg) setFill];
+        [plate fill];
+        [LMRawColor(p.border) setStroke];
+        [plate setLineWidth:LMStrokeRule];
+        [plate stroke];
+    }
+}
+
 - (void)keyDown:(NSEvent *)event {
     NSString *s = [event charactersIgnoringModifiers];
     if ([s isEqual:@"\t"]) [[self window] selectNextKeyView:self];
-    else if ([s length] && ([s characterAtIndex:0]==NSDownArrowFunctionKey || [s characterAtIndex:0]==NSUpArrowFunctionKey)) {
-        CGFloat dy = [s characterAtIndex:0]==NSDownArrowFunctionKey ? 1 : -1;
-        [self scrollPoint:NSMakePoint(0,NSMinY([self visibleRect])+dy*LMTypeBodyHeight*scale)];
+    else if ([s length] && ([s characterAtIndex:0] == NSDownArrowFunctionKey || [s characterAtIndex:0] == NSUpArrowFunctionKey)) {
+        CGFloat dy = [s characterAtIndex:0] == NSDownArrowFunctionKey ? 1 : -1;
+        [self scrollPoint:NSMakePoint(0, NSMinY([self visibleRect]) + dy * LMTypeBodyHeight * scale)];
+    } else [super keyDown:event];
+}
+@end
+
+// Clean flipped screenshot lightbox surface without 3D grooved frames.
+@interface StoreLightboxView : NSView {
+@public
+    StoreAppController *controller;
+    NSImage *image;
+}
+- (void)setScreenshotImage:(NSImage *)img;
+@end
+
+@implementation StoreLightboxView
+- (void)dealloc { [image release]; [super dealloc]; }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)setScreenshotImage:(NSImage *)img {
+    replace(&image, img);
+    [self setNeedsDisplay:YES];
+}
+- (NSRect)stageRect {
+    NSRect b = [self bounds];
+    CGFloat top = LMSpace4;
+    return NSMakeRect(LMSpace5, top, MAX(1, NSWidth(b) - 2 * LMSpace5),
+                      MAX(1, NSHeight(b) - top - 64));
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(dirty);
+    NSRect stage = [self stageRect];
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:stage
+        xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [LMRawColor(p.controlBg) setFill];
+    [plate fill];
+    if (image && [image size].width > 0 && [image size].height > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [plate addClip];
+        NSRect inner = NSInsetRect(stage, LMSpace3, LMSpace3);
+        NSSize sz = [image size];
+        CGFloat factor = MIN(NSWidth(inner) / sz.width, NSHeight(inner) / sz.height);
+        CGFloat dw = round(sz.width * factor), dh = round(sz.height * factor);
+        NSRect dest = NSMakeRect(round(NSMidX(inner) - dw / 2.0), round(NSMidY(inner) - dh / 2.0), dw, dh);
+        [image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver
+                 fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
     }
-    else [super keyDown:event];
+    [LMRawColor(p.border) setStroke];
+    [plate setLineWidth:LMStrokeRule];
+    [plate stroke];
+}
+@end
+
+@interface StoreLightboxWindow : LMUtilityWindow {
+@public
+    StoreAppController *owner;
+}
+@end
+
+@implementation StoreLightboxWindow
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown && owner) {
+        NSString *s = [event charactersIgnoringModifiers];
+        unichar c = [s length] == 1 ? [s characterAtIndex:0] : 0;
+        if (c == 0x1b) { [self close]; return; }
+        if (c == NSLeftArrowFunctionKey) { [owner performSelector:@selector(lightboxPrev:) withObject:self]; return; }
+        if (c == NSRightArrowFunctionKey) { [owner performSelector:@selector(lightboxNext:) withObject:self]; return; }
+    }
+    [super sendEvent:event];
+}
+@end
+
+@interface StoreActivityRoot : NSView
+@end
+@implementation StoreActivityRoot
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.canvas) setFill];
+    NSRectFill(dirty);
 }
 @end
 
 @interface StoreSurfaceView : NSView {
+@public
     StoreAppController *controller;
     BOOL dragHover;
     NSString *dragHint;
+    CGFloat toolbarBottomY, toolbarStartX, toolbarWidth, footerTopY;
+    NSRect searchIconRect;
+    BOOL showSearchIcon;
 }
 @end
-@implementation StoreSurfaceView
 
+@implementation StoreSurfaceView
 - (id)initWithFrame:(NSRect)frame controller:(StoreAppController *)ctrl {
     self = [super initWithFrame:frame];
     if (!self) return nil;
@@ -383,29 +1160,67 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         NSFilenamesPboardType, NSURLPboardType, NSStringPboardType, nil]];
     return self;
 }
-
 - (void)dealloc {
     [dragHint release];
     [super dealloc];
 }
-
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"]
+        ? NSUserInterfaceLayoutDirectionRightToLeft : [super userInterfaceLayoutDirection];
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
 
 - (void)setDragHover:(BOOL)hover hint:(NSString *)hint {
     dragHover = hover;
-    replace(&dragHint,hint);
+    replace(&dragHint, hint);
     if (hover) {
         for (NSView *v in [self subviews]) if ([v isKindOfClass:[NSScrollView class]]) [v setHidden:YES];
     } else [controller layoutMainWindow];
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
-    [LMColorWindowBg() set]; NSRectFill(dirty);
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(dirty);
+
+    if (toolbarBottomY > 0 && !LMHeaderClass()) {
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(toolbarStartX, 0, toolbarWidth, toolbarBottomY));
+    }
+    if (toolbarBottomY > 0) {
+        [LMRawColor(p.border) setFill];
+        CGFloat rx = LMHeaderClass() ? 0 : toolbarStartX;
+        CGFloat rw = LMHeaderClass() ? NSWidth(b) : toolbarWidth;
+        NSRectFill(NSMakeRect(rx, toolbarBottomY - LMStrokeRule, rw, LMStrokeRule));
+    }
+    if (showSearchIcon && !NSIsEmptyRect(searchIconRect)) {
+        LMDrawIcon(LMIconSearch, searchIconRect, LMRawColor(p.mutedStrong), LMViewIsRTL(self));
+    }
+    if (footerTopY > 0 && footerTopY < NSHeight(b)) {
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(0, footerTopY, NSWidth(b), NSHeight(b) - footerTopY));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0, footerTopY, NSWidth(b), LMStrokeRule));
+    }
+
     if (dragHover) {
-        NSRect r = NSInsetRect([self bounds],LMSpace6,LMSizeHeader*2);
-        [LMColorAccentSoft() set]; NSRectFill(r);
-        textLine(dragHint,NSInsetRect(r,LMSpace4,0),LMTypeHeadingSize,YES,LMColorAccentText());
+        NSRect r = NSInsetRect(b, LMSpace6, LMSizeHeader * 1.5);
+        NSBezierPath *dropCard = [NSBezierPath bezierPathWithRoundedRect:r
+            xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+        [LMRawColor(p.accentSoft) setFill];
+        [dropCard fill];
+        [LMRawColor(p.accentBorder) setStroke];
+        [dropCard setLineWidth:LMStrokeFocus];
+        [dropCard stroke];
+        CGFloat iconSide = 36.0;
+        NSRect iconRect = NSMakeRect(NSMidX(r) - iconSide / 2.0, NSMidY(r) - iconSide - LMSpace1,
+                                     iconSide, iconSide);
+        LMDrawIcon(LMIconPackage, iconRect, LMRawColor(p.accentText), LMViewIsRTL(self));
+        textLineAligned(dragHint, NSMakeRect(NSMinX(r) + LMSpace4, NSMidY(r) + LMSpace1,
+            MAX(1, NSWidth(r) - 2 * LMSpace4), LMTypeHeadingHeight + LMSpace2),
+            LMTypeHeadingSize, YES, LMRawColor(p.accentText), NSCenterTextAlignment);
     }
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -434,7 +1249,6 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         [path hasPrefix:@"//"] || ![path hasSuffix:@".deb"]) return nil;
     return path;
 }
-
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender {
     if (![controller canNavigate]) return NSDragOperationNone;
     NSPasteboard *pb = [sender draggingPasteboard];
@@ -447,19 +1261,11 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     [self setDragHover:YES hint:[NSString stringWithFormat:@"Drop %@ to inspect", name]];
     return NSDragOperationCopy;
 }
-
 - (NSDragOperation)draggingUpdated:(id <NSDraggingInfo>)sender {
     return dragHover ? NSDragOperationCopy : NSDragOperationNone;
 }
-
-- (void)draggingExited:(id <NSDraggingInfo>)sender {
-    [self setDragHover:NO hint:nil];
-}
-
-- (BOOL)prepareForDragOperation:(id <NSDraggingInfo>)sender {
-    return YES;
-}
-
+- (void)draggingExited:(id <NSDraggingInfo>)sender { [self setDragHover:NO hint:nil]; }
+- (BOOL)prepareForDragOperation:(id <NSDraggingInfo>)sender { return YES; }
 - (BOOL)performDragOperation:(id <NSDraggingInfo>)sender {
     NSString *path = [self extractDebPathFromPasteboard:[sender draggingPasteboard]];
     [self setDragHover:NO hint:nil];
@@ -469,23 +1275,38 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     }
     return NO;
 }
-
 @end
 
 @interface StoreWindow : LMDocumentWindow
 @end
 @implementation StoreWindow
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && [[event charactersIgnoringModifiers] isEqual:@"\033"] &&
-        ![LMReview activeIn:self] && (![[self firstResponder] respondsToSelector:@selector(hasMarkedText)] || ![(NSTextView *)[self firstResponder] hasMarkedText])) {
-        [(StoreAppController *)[self delegate] navigateBack:self];
-        return;
+    if ([event type] == NSKeyDown && ![LMReview activeIn:self]) {
+        id resp = [self firstResponder];
+        BOOL composing = [resp respondsToSelector:@selector(hasMarkedText)] && [(NSTextView *)resp hasMarkedText];
+        if (!composing) {
+            NSString *chars = [event charactersIgnoringModifiers];
+            unichar ch = [chars length] == 1 ? [chars characterAtIndex:0] : 0;
+            NSUInteger flags = [event modifierFlags];
+            if (ch == 0x1b) {
+                [(StoreAppController *)[self delegate] navigateBack:self];
+                return;
+            }
+            if ((flags & NSAlternateKeyMask) && ch == NSLeftArrowFunctionKey && ![resp isKindOfClass:[NSText class]]) {
+                [(StoreAppController *)[self delegate] navigateBack:self];
+                return;
+            }
+            if (ch == NSF6FunctionKey) {
+                [(StoreAppController *)[self delegate] performSelector:@selector(cycleRegionFocus:) withObject:event];
+                return;
+            }
+        }
     }
     [super sendEvent:event];
 }
 @end
 
-@interface StoreSearch : NSTextField
+@interface StoreSearch : LMBarField
 @end
 @implementation StoreSearch
 - (NSString *)accessibilityLabel { return @"Search all packages"; }
@@ -496,6 +1317,9 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [searchTimer invalidate];
+    [pageTransition setLayoutDelegate:nil];
+    [pageTransition stop];
+    [pageTransition release];
     [window setDelegate:nil]; [activityWindow setDelegate:nil];
     [window release]; [activityWindow release]; [lightboxWindow release];
     [lumenTheme release]; [backend release];
@@ -507,6 +1331,51 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
     [super dealloc];
 }
+
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)p {
+    if (change == pageTransition) {
+        pageProgress = p;
+        if (page && ![pageScroll isHidden]) [self updatePage];
+        if (form && ![form isHidden]) {
+            NSRect f = [form frame];
+            CGFloat settle = round((1.0 - MIN(1.0, MAX(0.0, p))) * LMSpace3);
+            [[form documentView] setBoundsOrigin:NSMakePoint(0, -settle)];
+            [form setNeedsDisplay:YES];
+            (void)f;
+        }
+    }
+}
+
+- (void)triggerPageSettle {
+    if (!pageTransition) return;
+    if (![window isVisible] || LMReducedMotion()) {
+        [pageTransition seek:1.0];
+        pageProgress = 1.0;
+        return;
+    }
+    [pageTransition seek:0.0];
+    [pageTransition setExpanded:YES animated:YES];
+}
+
+- (void)cycleRegionFocus:(NSEvent *)event {
+    if (![self canNavigate]) return;
+    BOOL reverse = ([event modifierFlags] & NSShiftKeyMask) != 0;
+    NSMutableArray *regions = [NSMutableArray array];
+    if (![sidebar isHidden]) [regions addObject:navigation];
+    if (![searchField isHidden]) [regions addObject:searchField];
+    if (![form isHidden]) {
+        NSTextField *firstField = [form fieldForKey:@"id"];
+        if (firstField) [regions addObject:firstField];
+    } else if (![pageScroll isHidden]) [regions addObject:page];
+    else if (![listScroll isHidden]) [regions addObject:results];
+    if (![regions count]) return;
+    id resp = [window firstResponder];
+    if ([resp isKindOfClass:[NSText class]] && [(NSText *)resp isFieldEditor]) resp = [(NSText *)resp delegate];
+    NSUInteger idx = [regions indexOfObjectIdenticalTo:resp];
+    NSUInteger next = idx == NSNotFound ? 0 : (idx + (reverse ? [regions count] - 1 : 1)) % [regions count];
+    [window makeFirstResponder:[regions objectAtIndex:next]];
+}
+
 - (void)parseLaunchArguments {
     NSArray *args = [[NSProcessInfo processInfo] arguments];
     for (NSUInteger i = 1; i < [args count]; i++) {
@@ -553,16 +1422,16 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 }
 
 - (void)installMainMenu {
-    NSMenu *browse = LMUtilityMenu(@"Store",@"Browse",YES);
+    NSMenu *browse = LMUtilityMenu(@"Store", @"Browse", YES);
     NSMenu *edit = [[[NSApp mainMenu] itemAtIndex:1] submenu];
     [[edit addItemWithTitle:@"Find Packages" action:@selector(focusSearch:) keyEquivalent:@"f"] setTarget:self];
     [[browse addItemWithTitle:@"Back" action:@selector(navigateBack:) keyEquivalent:@"["] setTarget:self];
     [[browse addItemWithTitle:@"Open Local Package…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
     [[browse addItemWithTitle:@"Reload Catalog" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
     [browse addItem:[NSMenuItem separatorItem]];
-    for (NSUInteger i=0; i<categoryCount; i++) {
+    for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
-        NSString *eq = cat<9 ? F(@"%d",cat+1) : cat==StoreCategoryRepositories ? @"k" : cat==StoreCategoryUpdates ? @"0" : @"";
+        NSString *eq = cat < 9 ? F(@"%d", cat + 1) : cat == StoreCategoryRepositories ? @"k" : cat == StoreCategoryUpdates ? @"0" : @"";
         NSMenuItem *item = [browse addItemWithTitle:[StoreValidators titleForCategory:cat]
             action:@selector(menuCategory:) keyEquivalent:eq];
         [item setTag:cat]; [item setTarget:self];
@@ -571,14 +1440,15 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     [[[NSApp windowsMenu] addItemWithTitle:@"Store" action:@selector(reopen:) keyEquivalent:@""] setTarget:self];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if ([item action]==@selector(showActivity:) || [item action]==@selector(reopen:)) return YES;
+    if ([item action] == @selector(showActivity:) || [item action] == @selector(reopen:)) return YES;
     if (![self canNavigate]) return NO;
-    if ([item action]==@selector(refreshCatalog:)) return !loading;
-    if ([item action]==@selector(menuCategory:)) [item setState:[item tag]==activeCategory && ![searchQuery length]];
+    if ([item action] == @selector(refreshCatalog:)) return !loading;
+    if ([item action] == @selector(menuCategory:)) [item setState:[item tag] == activeCategory && ![searchQuery length]];
     return YES;
 }
 - (void)menuCategory:(NSMenuItem *)sender { [self selectCategory:[sender tag]]; }
 - (void)reopen:(id)sender { [window makeKeyAndOrderFront:nil]; }
+
 - (void)buildForm {
     form = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Add repository"
         action:@"Review Source…" resultExample:@"Check the signing key and try again." delegate:self] autorelease];
@@ -594,6 +1464,7 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     [form addField:@"key" label:@"Signing key" required:YES value:@"" help:@"Choose a .gpg or .asc file. Check its fingerprint independently."
         remedy:@"Enter an absolute path to a public key."];
     [form addAction:@"Choose Key…" target:self selector:@selector(chooseKey:)];
+    [form addAction:@"Cancel" target:self selector:@selector(navigateBack:)];
 }
 - (BOOL)form:(LMForm *)f acceptsValue:(NSString *)v forKey:(NSString *)key {
     if ([key isEqual:@"id"]) return [StoreValidators isValidRepoId:v];
@@ -603,50 +1474,64 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     return [v isAbsolutePath];
 }
 - (StoreAPTBackend *)newBackend { return [[StoreAPTBackend alloc] initWithDelegate:self]; }
+
 - (void)startApplication {
     [self parseLaunchArguments];
     [self loadLumenTheme];
     [self installMainMenu];
     backend = [self newBackend];
     searchQuery = [@"" copy];
-    NSRect frame = NSMakeRect(0,0,1100,760);
+    pageProgress = 1.0;
+    pageTransition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+    [pageTransition seek:1.0];
+    [pageTransition setLayoutDelegate:self];
+
+    NSRect frame = NSMakeRect(0, 0, 1100, 760);
     window = [[StoreWindow alloc] initWithContentRect:frame styleMask:NSTitledWindowMask |
         NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO]; [window setDelegate:self];
-    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutDetailMin)];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, LMLayoutDetailMin)];
     [window setTitle:@"Lumen Store"];
     surface = [[[StoreSurfaceView alloc] initWithFrame:frame controller:self] autorelease];
     [window setContentView:surface];
+
     navigation = [[[StoreList alloc] initWithFrame:frame] autorelease];
     navigation->controller = self; navigation->sidebar = YES;
-    sidebar = pane(surface,navigation);
+    sidebar = pane(surface, navigation);
     results = [[[StoreList alloc] initWithFrame:frame] autorelease];
     results->controller = self;
-    listScroll = pane(surface,results);
+    listScroll = pane(surface, results);
     page = [[[StorePage alloc] initWithFrame:frame] autorelease];
-    pageScroll = pane(surface,page);
+    pageScroll = pane(surface, page);
     [self buildForm];
+
     searchField = [[[StoreSearch alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:searchField];
     [searchField setDelegate:self]; [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
     [[searchField cell] setPlaceholderString:@"Search all packages"];
     [searchField setToolTip:@"Search all packages (Ctrl+F)"];
-    back = button(surface,@"Browse",self,@selector(navigateBack:));
-    clear = button(surface,@"Clear",self,@selector(clearSearch:));
-    reload = button(surface,@"Reload",self,@selector(refreshCatalog:));
-    [reload setToolTip:@"Read the local APT indexes again (Ctrl+R)"];
-    filter = [[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
-    [filter addItemsWithTitles:[NSArray arrayWithObjects:@"All",@"Installed",@"Available",nil]];
-    [filter setTarget:self]; [filter setAction:@selector(filterChanged:)];
+
+    back = barButton(surface, @"Browse", @"Browse", LMIconSidebarTrailing, YES, self, @selector(navigateBack:));
+    clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
+    reload = barButton(surface, @"Read the local APT indexes again (Ctrl+R)", @"Reload", -1, YES, self, @selector(refreshCatalog:));
+
+    filter = [[[StoreSegments alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeTarget)
+        labels:[NSArray arrayWithObjects:@"All", @"Installed", @"Available", nil]
+        target:self action:@selector(filterChanged:)] autorelease];
     [surface addSubview:filter];
-    heading = LMFormLabel(surface,@"");
-    subtitle = LMFormLabel(surface,@"");
-    status = LMFormLabel(surface,@"");
-    cancel = button(surface,@"Cancel",self,@selector(stop:));
-    activityButton = button(surface,@"Activity",self,@selector(showActivity:));
+
+    heading = LMFormLabel(surface, @"");
+    subtitle = LMFormLabel(surface, @"");
+    status = LMFormLabel(surface, @"");
+
+    cancel = barButton(surface, @"Cancel current check", @"Cancel", -1, YES, self, @selector(stop:));
+    [cancel setDestructive:YES];
+    activityButton = barButton(surface, @"Show Store Activity", @"Activity", -1, YES, self, @selector(showActivity:));
+
     progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:progress];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Store"];
+
     NSString *state = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
     if (![state isAbsolutePath]) state = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
     NSString *path = [state stringByAppendingPathComponent:@"lumenstep/store/result.plist"];
@@ -657,14 +1542,20 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         outcome = [[record objectForKey:@"issue"] copy];
         failed = needsReload = YES;
     }
+
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:GSThemeDidActivateNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(windowFocusChanged:) name:NSWindowDidBecomeKeyNotification object:window];
+    [center addObserver:self selector:@selector(windowFocusChanged:) name:NSWindowDidResignKeyNotification object:window];
+
     [self appearanceChanged:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
-        name:LMAppearanceDidChangeNotification object:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
     [(LMDocumentWindow *)window restoreUtilityGeometry:nil];
     [window center]; [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    for (NSUInteger i=0; i<categoryCount; i++) {
+    for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
         if ([startupView isEqual:[[StoreValidators titleForCategory:cat] lowercaseString]]) activeCategory = cat;
     }
@@ -674,301 +1565,555 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     if ([startupLocalDeb length]) [self inspectLocalDebPath:startupLocalDeb];
 }
 
+- (void)windowFocusChanged:(NSNotification *)note {
+    [navigation setNeedsDisplay:YES];
+    [results setNeedsDisplay:YES];
+}
+
+- (void)refreshLightboxAppearance {
+    if (!lightboxWindow) return;
+    LMPalette p = LMPaletteCurrent();
+    [lightboxCaption setFont:LMFont(LMTypeActionSize * MIN(1.25, scale), YES)];
+    [lightboxCaption setTextColor:LMRawColor(p.ink)];
+    [lightboxMeta setFont:LMFont(LMTypeCaptionSize * MIN(1.25, scale), NO)];
+    [lightboxMeta setTextColor:LMRawColor(p.muted)];
+    [lightboxPrevButton setFont:LMFont(LMTypeActionSize, NO)];
+    [lightboxNextButton setFont:LMFont(LMTypeActionSize, NO)];
+    [lightboxCloseButton setFont:LMFont(LMTypeActionSize, NO)];
+    [lightboxPrevButton configure:@"Previous screenshot" label:@"Previous" selected:NO palette:p];
+    [lightboxNextButton configure:@"Next screenshot" label:@"Next" selected:NO palette:p];
+    [lightboxCloseButton configure:@"Close screenshot" label:@"Close" selected:NO palette:p];
+    [lightboxSurface setNeedsDisplay:YES];
+}
+
 - (void)appearanceChanged:(NSNotification *)note {
-    scale = MIN(2,MAX(1,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+    LMAppearanceRefresh();
+    LMPalette p = LMPaletteCurrent();
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    scale = MIN(2, MAX(1, [ud doubleForKey:@"LumenTextScale"]));
+    touch = [ud boolForKey:@"LumenTouch"];
+    rtl = LMViewIsRTL(surface);
     results->scale = navigation->scale = scale;
-    for (NSControl *c in [NSArray arrayWithObjects:back,clear,reload,filter,cancel,activityButton,nil])
-        [c setFont:LMFont(LMTypeActionSize*scale,YES)];
-    [searchField setFont:LMFont(LMTypeLabelSize*scale,NO)];
-    [searchField setTextColor:LMColorInk()];
-    [searchField setBackgroundColor:LMColorSurfaceBg()];
-    [heading setFont:LMFont(LMTypeTitleSize*scale,YES)]; [heading setTextColor:LMColorInk()];
-    [subtitle setFont:LMFont(LMTypeLabelSize*scale,NO)]; [subtitle setTextColor:LMColorMuted()];
-    [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
-    for (LMScrollView *s in [NSArray arrayWithObjects:sidebar,listScroll,pageScroll,activityScroll,nil]) {
-        [s setScrollTextScale:scale];
-        [s setBackgroundColor:s==sidebar ? LMColorSidebarBg() :
-            s==listScroll ? LMColorWindowBg() : LMRawColor(LMPaletteCurrent().canvas)];
+
+    for (LMBarButton *b in [NSArray arrayWithObjects:back, clear, reload, cancel, activityButton, nil]) {
+        [b setFont:LMFont(LMTypeActionSize * scale, NO)];
+        [b configure:[b command] label:[b title] selected:NO palette:p];
     }
-    [form setTextScale:scale touch:NO];
-    [[LMReview activeIn:window] setTextScale:scale touch:NO rightToLeft:NO];
+    [filter setSegmentFont:LMFont(LMTypeActionSize * scale, NO)];
+    [filter setNeedsDisplay:YES];
+
+    [searchField setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [searchField setTextColor:LMRawColor(p.ink)];
+    [searchField setBackgroundColor:LMRawColor(p.controlBg)];
+    LMSyncTextFieldEditor(searchField);
+
+    [heading setFont:LMFont(LMTypeTitleSize * scale, YES)];
+    [heading setTextColor:LMRawColor(p.ink)];
+    [heading setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+    [subtitle setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [subtitle setTextColor:LMRawColor(p.muted)];
+    [subtitle setAlignment:[heading alignment]];
+    [status setFont:LMFont(LMTypeCaptionSize * scale, NO)];
+    [status setAlignment:[heading alignment]];
+
+    for (LMScrollView *s in [NSArray arrayWithObjects:sidebar, listScroll, pageScroll, activityScroll, nil]) {
+        [s setScrollTextScale:scale];
+        [s setBackgroundColor:s == sidebar ? LMRawColor(p.sidebarBg) :
+            s == listScroll ? LMRawColor(p.windowBg) : LMRawColor(p.canvas)];
+    }
+    [navigation setNeedsDisplay:YES];
+    [results setNeedsDisplay:YES];
+    [page setNeedsDisplay:YES];
+    [activityPage setNeedsDisplay:YES];
+    [form setTextScale:scale touch:touch];
+    [[LMReview activeIn:window] setTextScale:scale touch:touch rightToLeft:rtl];
+    [self refreshLightboxAppearance];
     [surface setNeedsDisplay:YES];
     [self layoutMainWindow];
 }
+
 - (BOOL)canNavigate { return ![LMReview activeIn:window] && !job; }
 - (BOOL)showPage {
     return detailPackage || (![searchQuery length] &&
-        (activeCategory==StoreCategoryRepositories || activeCategory==StoreCategoryLocalDeb));
+        (activeCategory == StoreCategoryRepositories || activeCategory == StoreCategoryLocalDeb));
 }
+- (BOOL)isCatalogOrSearchBusy {
+    return (!catalogLoaded && ![catalogError length]) || loading || searchTimer != nil;
+}
+- (NSString *)emptyCatalogHeading {
+    if (!catalogLoaded && ![catalogError length]) return @"Loading software catalog…";
+    if (loading) return @"Reloading local APT indexes…";
+    if (searchTimer != nil) return @"Searching packages…";
+    if ([catalogError length]) return @"Catalog unavailable";
+    if ([searchQuery length]) return @"No matching packages";
+    if (activeCategory == StoreCategoryUpdates) return @"All packages are up to date";
+    return @"No packages in this section";
+}
+- (NSString *)emptyCatalogDetail {
+    if ((!catalogLoaded && ![catalogError length]) || loading)
+        return @"Reading cached Debian APT metadata. Packages will appear momentarily.";
+    if (searchTimer != nil) return @"Matching names, descriptions, and sections…";
+    if ([catalogError length]) return catalogError;
+    if ([searchQuery length]) return @"Press Escape to clear search or try another filter.";
+    if (activeCategory == StoreCategoryUpdates) return @"Reload after refreshing APT indexes to check again.";
+    return @"Choose another category or adjust the status filter.";
+}
+
 - (void)layoutMainWindow {
     if (arranging || !activityButton) return;
     arranging = YES;
+    LMPalette p = LMPaletteCurrent();
+    rtl = LMViewIsRTL(surface);
     NSRect bounds = [surface bounds];
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
-    CGFloat inset = LMPageInset(w), header = LMHeaderClass() ? LMSizeHeader : 0;
+    CGFloat inset = LMPageInset(w);
+    BOOL hasDesktopHeader = LMHeaderClass() != Nil;
+    CGFloat header = hasDesktopHeader ? LMSizeHeader : 0;
     CGFloat buttonH = controlHeight(scale);
-    CGFloat foot = h-buttonH-LMSpace6;
-    NSRect work = NSMakeRect(0,header,w,foot-header);
-    LMColumnOptions options = {.hasNavigation=YES,.page=showNavigation ? LMNavigation : LMDetail,
-        .navigationMin=ceil(LMLayoutNavigationMin*scale)};
-    LMLayout layout = LMColumns(work,options);
+    CGFloat foot = h - buttonH - LMSpace6;
+
+    // Determine whether the search & navigation strip integrates into the 48-unit
+    // unified LumenHeader while respecting LMHeaderLeadingInset() (48) and the
+    // 164-unit trailing controls + drag reservation (LMHeaderControlsInset() + LMSizeDragMin).
+    CGFloat trailingHeaderReserve = LMHeaderControlsInset() + LMSizeDragMin; // 164
+    CGFloat preliminaryNavW = (w >= ceil(LMLayoutNavigationMin * scale) + LMLayoutDetailMin)
+        ? LMPreferredWidth(0, LMLayoutNavigationInitial, ceil(LMLayoutNavigationMin * scale), LMLayoutNavigationMax) : 0;
+    CGFloat integratedLead = MAX(preliminaryNavW + inset, LMHeaderLeadingInset() + 72);
+    CGFloat integratedSpan = (w - trailingHeaderReserve) - integratedLead;
+    integratedHeader = hasDesktopHeader && (buttonH <= LMSizeHeader - LMSpace2) && (integratedSpan >= 260 * scale);
+
+    CGFloat workTop = integratedHeader ? LMSizeHeader : header;
+    NSRect work = NSMakeRect(0, workTop, w, MAX(1, foot - workTop));
+    LMColumnOptions options = {
+        .hasNavigation = YES,
+        .rtl = rtl,
+        .page = showNavigation ? LMNavigation : LMDetail,
+        .navigationMin = ceil(LMLayoutNavigationMin * scale)
+    };
+    LMLayout layout = LMColumns(work, options);
     BOOL compact = NSIsEmptyRect(layout.navigation) || NSIsEmptyRect(layout.detail);
     if (!compact) showNavigation = NO;
     BOOL navOnly = NSIsEmptyRect(layout.detail);
     BOOL showPage = [self showPage], list = !showPage && !editingRepo;
-    if (NSIsEmptyRect(layout.navigation) && [window firstResponder]==navigation)
+    if (NSIsEmptyRect(layout.navigation) && [window firstResponder] == navigation)
         [window makeFirstResponder:back];
     [sidebar setHidden:NSIsEmptyRect(layout.navigation)];
     if (![sidebar isHidden]) {
         [sidebar setFrame:layout.navigation];
         [navigation fit:[sidebar contentSize]];
     }
-    CGFloat x = NSMinX(layout.detail)+inset, y = header+LMSpace3;
-    CGFloat width = NSWidth(layout.detail)-2*inset;
+
+    CGFloat detailX = NSMinX(layout.detail);
+    CGFloat detailW = NSWidth(layout.detail);
+    NSRect detailBand = NSMakeRect(detailX, 0, detailW, h);
+    surface->toolbarStartX = detailX;
+    surface->toolbarWidth = detailW;
+    CGFloat x = detailX + inset;
+    CGFloat width = MAX(1, detailW - 2 * inset);
+    CGFloat y = integratedHeader ? floor((LMSizeHeader - buttonH) / 2.0) : (header + LMSpace3);
+    if (integratedHeader) {
+        CGFloat minLead = compact ? (LMHeaderLeadingInset() + 68) : inset;
+        x = detailX + minLead;
+        width = MAX(1, detailW - minLead - trailingHeaderReserve);
+    }
+
     BOOL goBack = detailPackage || editingRepo || [searchQuery length];
     BOOL showBack = compact || goBack;
-    BOOL narrow = width < LMLayoutInspectorOverlayMin*scale;
-    [back setHidden:navOnly || !showBack]; [back setTitle:goBack ? @"Back" : @"Browse"];
-    [back setFrame:NSMakeRect(x,y,ceil(LMSpace10*scale)+LMSpace4,buttonH)];
-    CGFloat left = showBack ? NSMaxX([back frame])+LMSpace2 : x;
-    BOOL searching = [searchQuery length]>0;
+    BOOL narrow = width < LMLayoutInspectorOverlayMin * scale;
+    NSString *backLabel = goBack ? @"Back" : @"Browse";
+    [back setIcon:goBack ? LMIconBack : LMIconSidebarTrailing];
+    [back configure:goBack ? @"Back" : @"Browse sections" label:backLabel selected:NO palette:p];
+    [back setHidden:navOnly || !showBack];
+    CGFloat backW = MIN(width, barButtonWidth(backLabel, [back icon], scale, LMSpace3));
+    [back setFrame:LMLogicalRect(detailBand, NSMakeRect(x, y, backW, buttonH), rtl)];
+    CGFloat left = showBack ? (x + backW + LMSpace2) : x;
+
+    BOOL searching = [searchQuery length] > 0;
     [clear setHidden:navOnly || !searching || narrow];
     [reload setHidden:navOnly || narrow];
-    [reload setFrame:NSMakeRect(x+width-ceil(LMSpace10*scale)-LMSpace4,y,ceil(LMSpace10*scale)+LMSpace4,buttonH)];
-    [clear setFrame:NSMakeRect(NSMinX([reload frame])-LMSpace2-LMSpace10*scale,y,LMSpace10*scale,buttonH)];
-    [searchField setHidden:navOnly || editingRepo || (showPage && narrow)];
-    CGFloat right = narrow ? x+width : NSMinX([(searching ? clear : reload) frame])-LMSpace2;
-    [searchField setFrame:NSMakeRect(left,y,MAX(1,right-left),buttonH)];
-    [searchField setEnabled:[self canNavigate]];
-    [back setEnabled:[self canNavigate]];
-    [clear setEnabled:[self canNavigate]];
-    [reload setEnabled:!loading && [self canNavigate]];
-    y += buttonH+LMSpace3;
-    BOOL showFilter = list && !navOnly && (searching || activeCategory<StoreCategoryInstalled);
-    [filter setHidden:!showFilter]; [filter setEnabled:[self canNavigate]];
-    [heading setHidden:navOnly || !list]; [subtitle setHidden:navOnly || !list];
+    CGFloat reloadW = barButtonWidth(@"Reload", -1, scale, LMSpace3);
+    CGFloat clearW = barButtonWidth(@"Clear", LMIconClose, scale, LMSpace3);
+    [reload setFrame:LMLogicalRect(detailBand, NSMakeRect(x + width - reloadW, y, reloadW, buttonH), rtl)];
+    [clear setFrame:LMLogicalRect(detailBand, NSMakeRect(x + width - reloadW - LMSpace2 - clearW, y, clearW, buttonH), rtl)];
+
+    BOOL hideSearch = navOnly || editingRepo || (showPage && narrow);
+    [searchField setHidden:hideSearch];
+    CGFloat rightEdge = narrow ? (x + width) : (x + width - reloadW - LMSpace2 - (searching ? clearW + LMSpace2 : 0));
+    CGFloat iconSlot = (!hideSearch && (rightEdge - left) >= 160 * scale) ? (LMSizeIcon + LMSpace2) : 0;
+    surface->showSearchIcon = iconSlot > 0;
+    if (iconSlot > 0) {
+        surface->searchIconRect = LMLogicalRect(detailBand,
+            NSMakeRect(left, round(y + (buttonH - LMSizeIcon) / 2.0), LMSizeIcon, LMSizeIcon), rtl);
+    } else {
+        surface->searchIconRect = NSZeroRect;
+    }
+    [searchField setFrame:LMLogicalRect(detailBand,
+        NSMakeRect(left + iconSlot, y, MAX(1, rightEdge - left - iconSlot), buttonH), rtl)];
+
+    BOOL canNav = [self canNavigate];
+    [searchField setEnabled:canNav];
+    [back setEnabled:canNav];
+    [clear setEnabled:canNav];
+    [reload setEnabled:!loading && canNav];
+
+    if (integratedHeader) {
+        surface->toolbarBottomY = LMSizeHeader;
+        y = LMSizeHeader + LMSpace3;
+        x = detailX + inset;
+        width = MAX(1, detailW - 2 * inset);
+    } else {
+        y += buttonH + LMSpace3;
+        surface->toolbarBottomY = hasDesktopHeader ? LMSizeHeader : y;
+        if (!hasDesktopHeader) y += LMSpace3;
+    }
+
+    BOOL showFilter = list && !navOnly && (searching || activeCategory < StoreCategoryInstalled);
+    [filter setHidden:!showFilter];
+    [filter setEnabled:canNav];
+    [heading setHidden:navOnly || !list];
+    [subtitle setHidden:navOnly || !list];
     if (list && !navOnly) {
-        CGFloat fw = MIN(width,ceil(LMTypeCaptionSize*10*scale));
-        BOOL stack = showFilter && width-fw<LMLayoutListMin*scale;
-        CGFloat labelW = showFilter && !stack ? width-fw-LMSpace2 : width;
+        CGFloat fw = MIN(width, ceil(248 * scale));
+        BOOL stack = showFilter && (width - fw < LMLayoutListMin * scale);
+        CGFloat labelW = showFilter && !stack ? (width - fw - LMSpace2) : width;
         NSString *title = searching ? @"Search results" : [StoreValidators titleForCategory:activeCategory];
-        BOOL shortWindow = foot-y < LMSizeMessageRow*3*scale;
-        [heading setFont:LMFont((shortWindow ? LMTypeHeadingSize : LMTypeTitleSize)*scale,YES)];
-        [heading setStringValue:shortWindow ? LMFit(title,labelW-LMSpace2,
+        BOOL shortWindow = foot - y < LMSizeMessageRow * 3 * scale;
+        [heading setFont:LMFont((shortWindow ? LMTypeHeadingSize : LMTypeTitleSize) * scale, YES)];
+        [heading setStringValue:shortWindow ? LMFit(title, MAX(1, labelW - LMSpace2),
             [NSDictionary dictionaryWithObject:[heading font] forKey:NSFontAttributeName]) : title];
-        NSString *hint = !catalogLoaded ? (catalogError ?: @"Reading the local APT indexes…") :
-            searching && !results->grid.count ? @"No matches. Clear the filter or try another name." :
-            activeCategory==StoreCategoryUpdates && !results->grid.count && !searching ? @"No upgrades in the local indexes." :
-            !searching && activeCategory==StoreCategoryDiscover && ![filter indexOfSelectedItem] ?
-                @"Featured software from your APT catalog" : F(@"%lu packages in the local catalog",(unsigned long)results->grid.count);
+
+        NSString *hint = nil;
+        if (!catalogLoaded) {
+            hint = catalogError ?: @"Reading the local APT indexes…";
+        } else if (loading && !results->grid.count) {
+            hint = @"Reloading local APT indexes…";
+        } else if (searchTimer != nil && !results->grid.count) {
+            hint = @"Searching packages…";
+        } else if (searching && !results->grid.count) {
+            hint = @"No matches. Clear the filter or try another name.";
+        } else if (activeCategory == StoreCategoryUpdates && !results->grid.count && !searching) {
+            hint = @"No upgrades in the local indexes.";
+        } else if (!searching && activeCategory == StoreCategoryDiscover && ![filter selectedIndex]) {
+            hint = @"Featured software from your APT catalog";
+        } else {
+            hint = F(@"%lu packages in the local catalog", (unsigned long)results->grid.count);
+        }
         [subtitle setStringValue:hint];
         CGFloat start = y;
-        y = LMPlaceLabel(heading,x,y,labelW,(shortWindow ? LMTypeHeadingHeight : LMTypeTitleHeight)*scale,nil);
+        NSRect headingRect = LMLogicalRect(detailBand, NSMakeRect(x, y, labelW, 1), rtl);
+        y = LMPlaceLabel(heading, headingRect.origin.x, y, labelW,
+                         (shortWindow ? LMTypeHeadingHeight : LMTypeTitleHeight) * scale, nil);
         [subtitle setHidden:shortWindow && results->grid.count];
-        if (![subtitle isHidden]) y = LMPlaceLabel(subtitle,x,y,labelW,LMTypeLabelHeight*scale,nil);
+        if (![subtitle isHidden]) {
+            NSRect subRect = LMLogicalRect(detailBand, NSMakeRect(x, y, labelW, 1), rtl);
+            y = LMPlaceLabel(subtitle, subRect.origin.x, y, labelW, LMTypeLabelHeight * scale, nil);
+        }
         y += LMSpace3;
-        [filter setFrame:NSMakeRect(stack ? x : x+width-fw,stack ? y : start+LMSpace2,fw,buttonH)];
-        if (stack) y += buttonH+LMSpace2;
+        NSRect filterLocal = NSMakeRect(stack ? x : (x + width - fw), stack ? y : (start + LMSpace2), fw, buttonH);
+        [filter setFrame:LMLogicalRect(detailBand, filterLocal, rtl)];
+        if (stack) y += buttonH + LMSpace2;
     }
-    NSRect body = NSMakeRect(NSMinX(layout.detail),y,NSWidth(layout.detail),MAX(1,foot-y));
+
+    NSRect body = NSMakeRect(NSMinX(layout.detail), y, NSWidth(layout.detail), MAX(1, foot - y));
     [form setHidden:navOnly || !editingRepo];
     [listScroll setHidden:navOnly || !list];
     [pageScroll setHidden:navOnly || !showPage || editingRepo];
     if (![form isHidden]) [form setFrame:body];
     if (![listScroll isHidden]) { [listScroll setFrame:body]; [results fit:[listScroll contentSize]]; }
     if (![pageScroll isHidden]) { [pageScroll setFrame:body]; [self updatePage]; }
-    CGFloat aw = ceil([[activityButton font] widthOfString:@"Activity"])+2*LMSpace3;
-    [activityButton setFrame:NSMakeRect(w-inset-aw,foot+LMSpace3,aw,buttonH)];
-    CGFloat cx = NSMinX([activityButton frame])-LMSpace2-aw;
-    [cancel setFrame:NSMakeRect(cx,foot+LMSpace3,aw,buttonH)];
-    [status setFrame:NSMakeRect(inset,foot+LMSpace3,MAX(1,([job canStop] ? cx :
-        NSMinX([activityButton frame]))-LMSpace2-inset),buttonH)];
-    [progress setFrame:NSMakeRect(inset,foot,w-2*inset,LMSizeProgressHeight)];
+
+    surface->footerTopY = foot;
+    CGFloat aw = MAX(ceil(80 * scale), barButtonWidth(@"Activity", -1, scale, LMSpace3));
+    NSRect actLocal = NSMakeRect(w - inset - aw, foot + LMSpace3, aw, buttonH);
+    [activityButton setFrame:LMLogicalRect(bounds, actLocal, rtl)];
+    CGFloat cx = NSMinX(actLocal) - LMSpace2 - aw;
+    NSRect cancelLocal = NSMakeRect(cx, foot + LMSpace3, aw, buttonH);
+    [cancel setFrame:LMLogicalRect(bounds, cancelLocal, rtl)];
+    CGFloat statusW = MAX(1, ([job canStop] ? cx : NSMinX(actLocal)) - LMSpace2 - inset);
+    [status setFrame:LMLogicalRect(bounds, NSMakeRect(inset, foot + LMSpace3, statusW, buttonH), rtl)];
+    [progress setFrame:NSMakeRect(inset, foot + 1, MAX(1, w - 2 * inset), LMSizeProgressHeight)];
+
     if (!editingRepo && ![LMReview activeIn:window]) {
         NSView *prior = nil, *first = nil;
-        for (NSView *v in [NSArray arrayWithObjects:navigation,back,searchField,clear,reload,filter,
-            results,activityButton,cancel,nil]) {
+        NSView *filterStop = ![filter isHidden] ? [filter selectedButton] : nil;
+        NSArray *candidates = [NSArray arrayWithObjects:
+            navigation, back, searchField, clear, reload,
+            filterStop ?: (NSView *)[NSNull null],
+            results, activityButton, cancel, nil];
+        for (id item in candidates) {
+            if (item == [NSNull null]) continue;
+            NSView *v = (NSView *)item;
             if ([v isHiddenOrHasHiddenAncestor]) continue;
             if (!first) first = v;
-            [prior setNextKeyView:v]; prior = v;
+            [prior setNextKeyView:v];
+            prior = v;
         }
         [prior setNextKeyView:first];
     }
     [self updateStatus];
+    [surface setNeedsDisplay:YES];
     arranging = NO;
 }
-- (void)windowDidResize:(NSNotification *)note { [self layoutMainWindow]; }
+- (void)windowDidResize:(NSNotification *)note {
+    if ([note object] == lightboxWindow) {
+        [self layoutLightbox];
+        return;
+    }
+    if ([note object] != window) return;
+    if ([pageTransition isRunning]) {
+        [pageTransition stop];
+        pageProgress = 1.0;
+    }
+    [self layoutMainWindow];
+}
 
 - (void)updatePage {
-    [page begin:self scale:scale];
+    CGFloat settle = [pageTransition isRunning]
+        ? round((1.0 - MIN(1.0, MAX(0.0, pageProgress))) * LMSpace4) : 0.0;
+    [page begin:self scale:scale settle:settle rtl:rtl];
     BOOL enabled = [self canNavigate] && !loading && !needsReload && !catalogError;
     if (detailPackage) {
         StorePackage *pkg = detailPackage;
-        BOOL local = [[pkg localDebPath] length]>0;
-        [page line:@"title" text:[pkg displayName]];
-        [page line:@"meta" text:F(@"%@  ·  %@  ·  %@  ·  %@",[pkg name],[pkg version],[pkg architecture],
-             local ? @"Local file" : [pkg categoryTitle])];
-        if ([pkg isInstalled])
-            [page line:@"installed" text:F(@"Installed version %@",[pkg installedVersion])];
+        BOOL local = [[pkg localDebPath] length] > 0;
+        [page packageHeader:pkg local:local];
         if (local) {
             [page line:@"path" text:[pkg localDebPath]];
             [page line:@"trust" text:@"Local files can run administrator scripts. Verify the source and checksum before installing."];
-            if ([localPreview isOk])
-                [[page action:@"Review Install…" selector:@selector(change:) key:@"install-deb"] setEnabled:enabled];
-            else [page line:@"error" text:[localPreview errorMessage]];
-            [page action:@"Choose Another File…" selector:@selector(openLocal:) key:@"local"];
+            if (![localPreview isOk]) [page line:@"error" text:[localPreview errorMessage]];
+            [page beginActions];
+            if ([localPreview isOk]) {
+                [[page action:@"Review Install…" selector:@selector(change:) key:@"install-deb"
+                         icon:LMIconDown primary:YES destructive:NO] setEnabled:enabled];
+            }
+            [page action:@"Choose Another File…" selector:@selector(openLocal:) key:@"local"
+                    icon:LMIconFolder primary:NO destructive:NO];
+            [page endActions];
         } else {
-            if (launchCommand) [page action:@"Open" selector:@selector(launch:) key:@"launch"];
-            if (![pkg isInstalled] || [pkg isUpgradable])
+            BOOL canUpgradeOrInstall = ![pkg isInstalled] || [pkg isUpgradable];
+            [page beginActions];
+            if (launchCommand) {
+                [page action:@"Open" selector:@selector(launch:) key:@"launch"
+                        icon:LMIconForward primary:!canUpgradeOrInstall destructive:NO];
+            }
+            if (canUpgradeOrInstall) {
                 [[page action:[pkg isInstalled] ? @"Review Update…" : @"Review Install…"
-                    selector:@selector(change:) key:@"change"] setEnabled:enabled];
-            if ([pkg isInstalled])
-                [[page action:@"Review Removal…" selector:@selector(remove:) key:@"remove"] setEnabled:enabled];
+                     selector:@selector(change:) key:@"change"
+                         icon:[pkg isInstalled] ? LMIconUp : LMIconDown
+                      primary:YES destructive:NO] setEnabled:enabled];
+            }
+            if ([pkg isInstalled]) {
+                [[page action:@"Review Removal…" selector:@selector(remove:) key:@"remove"
+                         icon:LMIconTrash primary:NO destructive:YES] setEnabled:enabled];
+            }
+            [page endActions];
         }
         [page line:@"description" text:[pkg fullDescription]];
         if (!local) {
+            [page section:@"Debian Screenshots"];
             if ([detailScreenshots count]) {
-                [page section:@"Debian Screenshots"];
                 [page gallery:detailScreenshots];
-            } else [page line:@"screenshots" text:screenshotStatus ?: @"Looking for screenshots…"];
+            } else {
+                [page progressBarWithLabel:@"Fetching Debian screenshots"
+                                    active:screenshotsFetching && screenshotProgressVisible];
+                [page line:@"screenshots" text:screenshotStatus ?: @"Looking for screenshots…"];
+            }
         }
         [page section:@"Package details"];
-        if ([pkg installedSizeKB]>0) [page line:@"size" text:F(@"Installed size   %@",[pkg formattedInstalledSize])];
-        if ([pkg downloadSizeBytes]) [page line:@"download" text:F(@"Package download   %.1f MB",[pkg downloadSizeBytes]/1e6)];
+        if ([pkg installedSizeKB] > 0) [page line:@"size" text:F(@"Installed size   %@", [pkg formattedInstalledSize])];
+        if ([pkg downloadSizeBytes]) [page line:@"download" text:F(@"Package download   %.1f MB", [pkg downloadSizeBytes] / 1e6)];
         [page line:@"maintainer" text:[pkg maintainer]];
         [page line:@"homepage" text:[pkg homepage]];
-        if ([[pkg depends] length]) { [page section:@"Dependencies"]; [page line:@"depends" text:[pkg depends]]; }
-        if (local) {
-            [page section:@"APT simulation"]; [page line:@"apt" text:[localPreview rawOutput]];
-            [page section:@"Archive contents · first 30 entries"]; [page line:@"contents" text:[pkg debContents]];
+        if ([[pkg depends] length]) {
+            [page section:@"Dependencies"];
+            [page line:@"depends" text:[pkg depends]];
         }
-    } else if (activeCategory==StoreCategoryRepositories) {
+        if (local) {
+            [page section:@"APT simulation"];
+            [page codeBlock:@"apt" text:[localPreview rawOutput]];
+            [page section:@"Archive contents · first 30 entries"];
+            [page codeBlock:@"contents" text:[pkg debContents]];
+        }
+    } else if (activeCategory == StoreCategoryRepositories) {
         [page line:@"title" text:@"Repositories"];
         [page line:@"meta" text:@"APT reads software from these sources. Only sources added by Store can be removed here."];
-        [page action:@"Add Repository…" selector:@selector(addSource:) key:@"add"];
+        [[page action:@"Add Repository…" selector:@selector(addSource:) key:@"add"
+                 icon:LMIconPlus primary:YES destructive:NO] setEnabled:enabled || (!loading && [self canNavigate])];
         for (StoreRepository *repo in repositories) {
             NSString *rid = [repo repoId];
             NSUInteger index = [repositories indexOfObjectIdenticalTo:repo];
             NSString *name = [rid length] ? rid : [repo suites];
-            [page line:F(@"section.repo.%lu",(unsigned long)index)
-                text:F(@"%@  ·  %@",name,[repo isEnabled] ? @"Enabled" : @"Disabled")];
-            [page line:F(@"repo.%lu",(unsigned long)index) text:F(@"%@\n%@   %@\n%@\n%@",
-                [repo uris],[repo suites],[repo components],[repo filePath],
+            [page line:F(@"section.repo.%lu", (unsigned long)index)
+                  text:F(@"%@  ·  %@", name, [repo isEnabled] ? @"Enabled" : @"Disabled")];
+            [page codeBlock:F(@"repo.%lu", (unsigned long)index) text:F(@"%@\n%@   %@\n%@\n%@",
+                [repo uris], [repo suites], [repo components], [repo filePath],
                 [[repo signedBy] length] ? [repo signedBy] : @"No explicit signing key shown")];
             if ([repo isManagedByStore]) {
-                NSButton *b = [page action:@"Review Removal…" selector:@selector(removeSource:) key:F(@"remove.%@",rid)];
-                [b setTag:[repositories indexOfObjectIdenticalTo:repo]]; [b setEnabled:enabled];
+                LMBarButton *b = [page action:@"Review Removal…" selector:@selector(removeSource:)
+                                          key:F(@"remove.%@", rid) icon:LMIconTrash primary:NO destructive:YES];
+                [b setTag:[repositories indexOfObjectIdenticalTo:repo]];
+                [b setEnabled:enabled];
             }
         }
     } else {
         [page line:@"title" text:@"Inspect a Debian package"];
-        [page line:@"meta" text:inspecting ? @"Reading package metadata and simulating dependencies…" :
-            @"Drop one .deb here or choose a file. Inspection makes no changes."];
-        [[page action:@"Open Package…" selector:@selector(openLocal:) key:@"local"] setEnabled:!job];
+        [page line:@"meta" text:@"Review package metadata, contents, and simulated APT dependency changes before deciding."];
+        [page dropWellTitle:inspecting ? @"Inspecting local package…" : @"Drop a .deb file anywhere in Store"
+                   subtitle:inspecting ? @"Reading archive headers and running a read-only APT simulation…"
+                                       : @"Inspection is read-only and never installs or executes package scripts."
+                       busy:inspecting];
+        [page progressBarWithLabel:@"Inspecting local package" active:inspecting && showProgress];
+        [[page action:@"Open Package…" selector:@selector(openLocal:) key:@"local"
+                 icon:LMIconFolder primary:YES destructive:NO] setEnabled:!job];
         if (failed) [page line:@"error" text:outcome];
     }
     [page end];
 }
+
 - (void)launch:(id)sender {
     if (![self canNavigate]) return;
     NSArray *args = launchArguments(detailPackage);
     if (![args count]) return;
     @try {
         [NSTask launchedTaskWithLaunchPath:[args firstObject] arguments:
-            [args subarrayWithRange:NSMakeRange(1,[args count]-1)]];
+            [args subarrayWithRange:NSMakeRange(1, [args count] - 1)]];
     } @catch (NSException *error) {
-        replace(&outcome,@"Could not open the application. Check the installed files.");
-        replace(&diagnostic,[error reason]); failed = YES;
+        replace(&outcome, @"Could not open the application. Check the installed files.");
+        replace(&diagnostic, [error reason]);
+        failed = YES;
         [self updateStatus];
     }
 }
+
 - (void)publishResults:(NSString *)selected {
-    BOOL searching = [searchQuery length]>0;
-    NSInteger mode = [filter indexOfSelectedItem];
-    NSArray *source = !searching && activeCategory==StoreCategoryDiscover ? featuredPackages : allPackages;
+    BOOL searching = [searchQuery length] > 0;
+    NSInteger mode = [filter selectedIndex];
+    NSArray *source = !searching && activeCategory == StoreCategoryDiscover ? featuredPackages : allPackages;
     NSMutableArray *exact = [NSMutableArray array], *prefix = [NSMutableArray array], *rest = [NSMutableArray array];
     for (StorePackage *pkg in source) {
         if (!searching) {
-            if (activeCategory==StoreCategoryInstalled && ![pkg isInstalled]) continue;
-            if (activeCategory==StoreCategoryUpdates && ![pkg isUpgradable]) continue;
-            if (activeCategory>StoreCategoryDiscover && activeCategory<StoreCategoryInstalled &&
-                [pkg category]!=activeCategory) continue;
-            if (activeCategory>=StoreCategoryRepositories) break;
+            if (activeCategory == StoreCategoryInstalled && ![pkg isInstalled]) continue;
+            if (activeCategory == StoreCategoryUpdates && ![pkg isUpgradable]) continue;
+            if (activeCategory > StoreCategoryDiscover && activeCategory < StoreCategoryInstalled &&
+                [pkg category] != activeCategory) continue;
+            if (activeCategory >= StoreCategoryRepositories) break;
         }
-        if ((mode==1 && ![pkg isInstalled]) || (mode==2 && [pkg isInstalled])) continue;
+        if ((mode == 1 && ![pkg isInstalled]) || (mode == 2 && [pkg isInstalled])) continue;
         if (!searching) { [rest addObject:pkg]; continue; }
         NSString *name = [pkg name], *display = [[pkg displayName] lowercaseString];
         if ([name isEqual:searchQuery] || [display isEqual:searchQuery]) [exact addObject:pkg];
         else if ([name hasPrefix:searchQuery] || [display hasPrefix:searchQuery]) [prefix addObject:pkg];
-        else if ([name rangeOfString:searchQuery].location!=NSNotFound ||
-            [[pkg summary] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location!=NSNotFound ||
-            [[pkg section] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location!=NSNotFound) [rest addObject:pkg];
+        else if ([name rangeOfString:searchQuery].location != NSNotFound ||
+            [[pkg summary] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [[pkg section] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location != NSNotFound) [rest addObject:pkg];
     }
-    [exact addObjectsFromArray:prefix]; [exact addObjectsFromArray:rest];
+    [exact addObjectsFromArray:prefix];
+    [exact addObjectsFromArray:rest];
     [results display:exact selected:selected];
     NSMutableArray *titles = [NSMutableArray array];
-    for (NSUInteger i=0; i<categoryCount; i++) [titles addObject:[StoreValidators titleForCategory:categories[i]]];
+    for (NSUInteger i = 0; i < categoryCount; i++) [titles addObject:[StoreValidators titleForCategory:categories[i]]];
     [navigation display:titles selected:searching ? nil : [StoreValidators titleForCategory:activeCategory]];
     [self layoutMainWindow];
 }
+
+- (void)revealScreenshotProgress:(NSNumber *)genObj {
+    if (!screenshotsFetching || [genObj integerValue] != screenshotGeneration) return;
+    screenshotProgressVisible = YES;
+    if (detailPackage && ![pageScroll isHidden]) [self updatePage];
+}
+
 - (void)leaveDetail {
     screenshotGeneration++;
-    replace(&detailPackage,nil); replace(&detailScreenshots,nil); replace(&screenshotStatus,nil);
-    replace(&localPreview,nil); replace(&launchCommand,nil); [lightboxWindow close];
+    screenshotsFetching = screenshotProgressVisible = lightboxLoadingFull = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
+    if (lightboxProgress) [lightboxProgress setActive:NO];
+    replace(&detailPackage, nil);
+    replace(&detailScreenshots, nil);
+    replace(&screenshotStatus, nil);
+    replace(&localPreview, nil);
+    replace(&launchCommand, nil);
+    [lightboxWindow close];
 }
+
 - (void)selectCategory:(StoreCategory)cat {
     if (![self canNavigate]) return;
-    [self reopen:nil]; [window makeFirstResponder:nil];
-    [searchTimer invalidate]; searchTimer = nil;
+    [self reopen:nil];
+    [window makeFirstResponder:nil];
+    [searchTimer invalidate];
+    searchTimer = nil;
     [self leaveDetail];
     showNavigation = editingRepo = NO;
     activeCategory = cat;
-    replace(&searchQuery,@""); [searchField setStringValue:@""];
-    [filter selectItemAtIndex:0];
+    replace(&searchQuery, @"");
+    [searchField setStringValue:@""];
+    [filter setSelectedIndex:0];
+    if (cat >= StoreCategoryRepositories) [self triggerPageSettle];
     [self publishResults:nil];
-    [results scrollPoint:NSZeroPoint]; [page scrollPoint:NSZeroPoint];
+    [results scrollPoint:NSZeroPoint];
+    [page scrollPoint:NSZeroPoint];
     [window makeFirstResponder:[self showPage] ? (NSView *)page : results];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: view=%@ count=%lu",
-        [StoreValidators titleForCategory:cat],(unsigned long)results->grid.count);
+        [StoreValidators titleForCategory:cat], (unsigned long)results->grid.count);
 }
+
 - (void)openPackageDetail:(StorePackage *)pkg {
-    if (!pkg || ![self canNavigate] || [packagesByName objectForKey:[pkg name]]!=pkg) return;
-    [self leaveDetail]; replace(&detailPackage,pkg);
+    if (!pkg || ![self canNavigate] || [packagesByName objectForKey:[pkg name]] != pkg) return;
+    [self leaveDetail];
+    replace(&detailPackage, pkg);
     replace(&launchCommand, launchArguments(pkg));
-    [self layoutMainWindow]; [page scrollPoint:NSZeroPoint]; [window makeFirstResponder:page];
+    screenshotsFetching = YES;
+    screenshotProgressVisible = NO;
+    [self performSelector:@selector(revealScreenshotProgress:)
+               withObject:[NSNumber numberWithInteger:screenshotGeneration]
+               afterDelay:LMTimeActivityDelay / 1000.0];
+    [self triggerPageSettle];
+    [self layoutMainWindow];
+    [page scrollPoint:NSZeroPoint];
+    [window makeFirstResponder:page];
     if (![pkg detailsLoaded]) [backend loadDetailsForPackageAsync:[pkg name] generation:screenshotGeneration];
     [backend fetchScreenshotsForPackageAsync:[pkg name] generation:screenshotGeneration];
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: detail=%@ version=%@",[pkg name],[pkg version]);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: detail=%@ version=%@", [pkg name], [pkg version]);
 }
+
 - (void)navigateBack:(id)sender {
     if (![self canNavigate]) return;
     if (detailPackage || editingRepo) {
-        BOOL local = [[detailPackage localDebPath] length]>0;
-        [window makeFirstResponder:nil]; [self leaveDetail]; editingRepo = NO;
+        BOOL local = [[detailPackage localDebPath] length] > 0;
+        [window makeFirstResponder:nil];
+        [self leaveDetail];
+        editingRepo = NO;
+        if ([pageTransition isRunning]) { [pageTransition stop]; pageProgress = 1.0; }
         if (local) { [self selectCategory:StoreCategoryLocalDeb]; return; }
         [self layoutMainWindow];
         [window makeFirstResponder:[self showPage] ? (NSView *)page : results];
-    } else if ([searchQuery length] || [[searchField stringValue] length]) [self clearSearch:nil];
-    else {
+    } else if ([searchQuery length] || [[searchField stringValue] length]) {
+        [self clearSearch:nil];
+    } else {
         showNavigation = !showNavigation;
         [self layoutMainWindow];
         [window makeFirstResponder:showNavigation ? (NSView *)navigation : [self showPage] ? (NSView *)page : results];
     }
 }
+
 - (void)focusSearch:(id)sender {
     if (![self canNavigate]) return;
     [window makeFirstResponder:nil];
-    [self reopen:nil]; showNavigation = editingRepo = NO;
+    [self reopen:nil];
+    showNavigation = editingRepo = NO;
     if (detailPackage) [self leaveDetail];
-    if (activeCategory>=StoreCategoryRepositories && ![searchQuery length]) [self selectCategory:StoreCategoryDiscover];
+    if (activeCategory >= StoreCategoryRepositories && ![searchQuery length]) [self selectCategory:StoreCategoryDiscover];
     [self layoutMainWindow];
     [searchField selectText:nil];
 }
+
 - (void)controlTextDidChange:(NSNotification *)note {
-    if ([note object]!=searchField) return;
+    if ([note object] != searchField) return;
     [searchTimer invalidate];
-    searchTimer = [NSTimer scheduledTimerWithTimeInterval:LMTimeActivityDelay/1000.0
+    searchTimer = [NSTimer scheduledTimerWithTimeInterval:LMTimeActivityDelay / 1000.0
         target:self selector:@selector(searchTimer:) userInfo:nil repeats:NO];
+    if (!results->grid.count) {
+        [results setNeedsDisplay:YES];
+        [self layoutMainWindow];
+    }
 }
 - (void)searchTimer:(NSTimer *)timer { searchTimer = nil; [self applySearchNow]; }
 - (void)searchSubmitted:(id)sender {
@@ -976,54 +2121,84 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     if ([searchQuery length] && results->grid.count) [results activateRow:0];
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
-    if (control!=searchField || [editor hasMarkedText]) return NO;
-    if (sel_isEqual(command,@selector(cancelOperation:))) { [self clearSearch:nil]; return YES; }
-    if (sel_isEqual(command,@selector(moveDown:))) {
-        [self applySearchNow]; [results lumenAccessibilityFocusAtIndex:0]; [results selectRow:0]; return YES;
+    if (control != searchField || [editor hasMarkedText]) return NO;
+    if (sel_isEqual(command, @selector(cancelOperation:))) { [self clearSearch:nil]; return YES; }
+    if (sel_isEqual(command, @selector(moveDown:))) {
+        [self applySearchNow];
+        [results lumenAccessibilityFocusAtIndex:0];
+        [results selectRow:0];
+        return YES;
     }
     return NO;
 }
 - (void)clearSearch:(id)sender {
     if (![self canNavigate]) return;
+    [searchTimer invalidate];
+    searchTimer = nil;
     [window makeFirstResponder:nil];
-    [searchField setStringValue:@""]; [self applySearchNow];
+    [searchField setStringValue:@""];
+    [self applySearchNow];
     [window makeFirstResponder:[self showPage] ? (NSView *)page : results];
 }
 - (void)applySearchNow {
-    [searchTimer invalidate]; searchTimer = nil;
+    [searchTimer invalidate];
+    searchTimer = nil;
     if (![self canNavigate]) return;
     NSString *q = [[[searchField stringValue] stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-    if ([q isEqual:searchQuery]) return;
+    if ([q isEqual:searchQuery]) {
+        [results setNeedsDisplay:YES];
+        [self layoutMainWindow];
+        return;
+    }
     if (![searchQuery length]) {
         savedPosition = [results visibleRect].origin;
-        replace(&savedSelection,[results selected]); savedFilter = [filter indexOfSelectedItem];
-        [filter selectItemAtIndex:0];
+        replace(&savedSelection, [results selected]);
+        savedFilter = [filter selectedIndex];
+        [filter setSelectedIndex:0];
     }
-    if (![q length]) [filter selectItemAtIndex:savedFilter];
+    if (![q length]) [filter setSelectedIndex:savedFilter];
     [self leaveDetail];
-    replace(&searchQuery,q);
+    replace(&searchQuery, q);
     [self publishResults:[q length] ? nil : savedSelection];
     [results scrollPoint:[q length] ? NSZeroPoint : savedPosition];
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: search=<%@>",q);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: search=<%@>", q);
 }
-- (void)filterChanged:(id)sender { [self publishResults:[results selected]]; [results scrollPoint:NSZeroPoint]; }
+- (void)filterChanged:(id)sender {
+    [self publishResults:[results selected]];
+    [results scrollPoint:NSZeroPoint];
+}
+
+- (void)revealCatalogProgress {
+    if (!loading) return;
+    catalogProgressVisible = YES;
+    [self updateStatus];
+}
+
 - (void)refreshCatalog:(id)sender {
     if (loading || ![self canNavigate]) return;
     if (sender && needsReload) {
         recovering = YES;
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryLocalDeb];
     }
-    loading = YES; [self layoutMainWindow];
+    loading = YES;
+    catalogProgressVisible = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
+    [self performSelector:@selector(revealCatalogProgress) withObject:nil afterDelay:LMTimeActivityDelay / 1000.0];
+    [results setNeedsDisplay:YES];
+    [self layoutMainWindow];
     [backend loadCatalogAsync];
 }
+
 - (void)backend:(StoreAPTBackend *)b didLoadCatalog:(NSDictionary *)catalog {
     if (!loading) return;
-    loading = NO; catalogLoaded = YES;
-    replace(&catalogError,nil);
-    replace(&allPackages,[catalog objectForKey:@"packages"]);
-    replace(&packagesByName,[catalog objectForKey:@"byName"]);
-    replace(&repositories,[catalog objectForKey:@"repositories"]);
+    loading = catalogProgressVisible = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
+    catalogLoaded = YES;
+    replace(&catalogError, nil);
+    replace(&allPackages, [catalog objectForKey:@"packages"]);
+    replace(&packagesByName, [catalog objectForKey:@"byName"]);
+    replace(&repositories, [catalog objectForKey:@"repositories"]);
     navigation->installed = installedCount = [[catalog objectForKey:@"installedCount"] unsignedIntegerValue];
     navigation->updates = upgradableCount = [[catalog objectForKey:@"upgradableCount"] unsignedIntegerValue];
     NSMutableArray *featured = [NSMutableArray array];
@@ -1031,13 +2206,13 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         StorePackage *pkg = [packagesByName objectForKey:key];
         if (pkg) [featured addObject:pkg];
     }
-    if (![featured count]) [featured addObjectsFromArray:[allPackages subarrayWithRange:NSMakeRange(0,MIN(8,[allPackages count]))]];
-    replace(&featuredPackages,featured);
+    if (![featured count]) [featured addObjectsFromArray:[allPackages subarrayWithRange:NSMakeRange(0, MIN(8, [allPackages count]))]];
+    replace(&featuredPackages, featured);
     if (recovering) {
         recovering = NO;
         if ([self saveIssue:nil]) {
             needsReload = failed = NO;
-            replace(&outcome,@"Catalog reloaded. Check installed versions before requesting another review.");
+            replace(&outcome, @"Catalog reloaded. Check installed versions before requesting another review.");
         } else [self recordFailure:@"Could not update recovery state. Check free space and reload." details:nil];
     }
     if (detailPackage && ![[detailPackage localDebPath] length]) {
@@ -1050,17 +2225,21 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         (unsigned long)[allPackages count], (unsigned long)installedCount, (unsigned long)upgradableCount);
     if ([startupPackage length]) {
         StorePackage *pkg = [packagesByName objectForKey:startupPackage];
-        replace(&startupPackage,nil);
+        replace(&startupPackage, nil);
         if (!detailPackage && ![searchQuery length]) [self openPackageDetail:pkg];
     }
 }
+
 - (void)backend:(StoreAPTBackend *)b didFailCatalog:(NSString *)reason {
-    loading = recovering = NO;
-    replace(&catalogError,F(@"%@ Check APT and reload.",reason));
+    loading = recovering = catalogProgressVisible = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
+    replace(&catalogError, F(@"%@ Check APT and reload.", reason));
+    [results setNeedsDisplay:YES];
     [self layoutMainWindow];
 }
+
 - (void)backend:(StoreAPTBackend *)b didLoadDetails:(NSDictionary *)details forPackage:(NSString *)pkgName generation:(NSInteger)gen {
-    if (gen!=screenshotGeneration) return;
+    if (gen != screenshotGeneration) return;
     StorePackage *pkg = [packagesByName objectForKey:pkgName];
     if (!pkg) return;
     if ([details objectForKey:@"fullDescription"]) [pkg setFullDescription:[details objectForKey:@"fullDescription"]];
@@ -1079,6 +2258,7 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 - (void)backend:(StoreAPTBackend *)b didLoadScreenshots:(NSArray *)screenshots
      forPackage:(NSString *)pkgName generation:(NSInteger)gen status:(NSString *)message {
     if (gen != screenshotGeneration || !detailPackage || ![[detailPackage name] isEqual:pkgName]) return;
+    screenshotsFetching = screenshotProgressVisible = NO;
     [detailScreenshots release];
     detailScreenshots = [screenshots retain];
     [screenshotStatus release];
@@ -1091,12 +2271,38 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     }
 }
 
+- (void)revealLightboxProgress {
+    if (!lightboxLoadingFull || !lightboxWindow || ![lightboxWindow isVisible]) return;
+    [lightboxProgress setCompleted:0 total:0 label:@"Loading full-resolution screenshot"];
+    [lightboxProgress setWorking:YES];
+    [lightboxProgress setActive:YES];
+}
+
 - (void)backend:(StoreAPTBackend *)b didLoadFullImage:(NSImage *)image forScreenshot:(StoreScreenshot *)shot {
-    if (!image || !lightboxWindow || ![lightboxWindow isVisible]) return;
+    if (!lightboxWindow || ![lightboxWindow isVisible]) return;
     if (lightboxIndex >= 0 && lightboxIndex < (NSInteger)[detailScreenshots count] &&
         [detailScreenshots objectAtIndex:(NSUInteger)lightboxIndex] == shot) {
-        [lightboxImageView setImage:image];
+        lightboxLoadingFull = NO;
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
+        [lightboxProgress setActive:NO];
+        if (image) [lightboxSurface setScreenshotImage:image];
     }
+}
+
+- (void)layoutLightbox {
+    if (!lightboxSurface) return;
+    NSRect b = [lightboxSurface bounds];
+    CGFloat w = NSWidth(b), h = NSHeight(b);
+    CGFloat btnY = h - 48;
+    // Close stays anchored at (w-112 .. w-20, h-48 .. h-16) => (728..820, 532..564) at 840x580.
+    [lightboxPrevButton setFrame:NSMakeRect(w - 326, btnY, 106, 32)];
+    [lightboxNextButton setFrame:NSMakeRect(w - 212, btnY, 92, 32)];
+    [lightboxCloseButton setFrame:NSMakeRect(w - 112, btnY, 92, 32)];
+    CGFloat capW = MAX(120, w - 354);
+    [lightboxCaption setFrame:NSMakeRect(20, btnY - 2, capW, 18)];
+    [lightboxMeta setFrame:NSMakeRect(20, btnY + 16, capW, 16)];
+    [lightboxProgress setFrame:NSMakeRect(20, btnY - 14, MIN(220, capW), LMSizeProgressHeight)];
+    [lightboxSurface setNeedsDisplay:YES];
 }
 
 - (void)showImage:(NSButton *)sender { [self openScreenshotAtIndex:[sender tag]]; }
@@ -1107,40 +2313,64 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 
     if (!lightboxWindow) {
         NSRect wr = NSMakeRect(0, 0, 840, 580);
-        lightboxWindow = [[LMDocumentWindow alloc] initWithContentRect:wr
+        StoreLightboxWindow *lw = [[StoreLightboxWindow alloc] initWithContentRect:wr
             styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask
               backing:NSBackingStoreBuffered defer:NO];
-        [lightboxWindow setReleasedWhenClosed:NO];
-        NSView *cv = [[[NSView alloc] initWithFrame:wr] autorelease];
-        [lightboxWindow setContentView:cv];
+        lw->owner = self;
+        [lw setReleasedWhenClosed:NO];
+        [lw setMenu:nil];
+        [lw setDelegate:self];
+        [lw setContentMinSize:NSMakeSize(840, 420)];
+        lightboxWindow = lw;
 
-        lightboxImageView = [[[NSImageView alloc] initWithFrame:NSMakeRect(20, 62, 800, 498)] autorelease];
-        [lightboxImageView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-        [lightboxImageView setImageScaling:NSImageScaleProportionallyUpOrDown];
-        [lightboxImageView setImageFrameStyle:NSImageFrameGroove];
-        [cv addSubview:lightboxImageView];
+        lightboxSurface = [[[StoreLightboxView alloc] initWithFrame:wr] autorelease];
+        lightboxSurface->controller = self;
+        [lightboxWindow setContentView:lightboxSurface];
 
-        lightboxCaption = [[[NSTextField alloc] initWithFrame:NSMakeRect(20, 20, 490, 26)] autorelease];
-        [lightboxCaption setBezeled:NO]; [lightboxCaption setDrawsBackground:NO]; [lightboxCaption setEditable:NO]; [lightboxCaption setSelectable:NO];
-        [lightboxCaption setFont:LMFont(13, YES)]; [lightboxCaption setTextColor:LMColorInk()];
-        [cv addSubview:lightboxCaption];
-        [lightboxWindow setContentMinSize:NSMakeSize(840,420)];
-        [button(cv,@"Previous",self,@selector(lightboxPrev:)) setFrame:NSMakeRect(536,16,88,32)];
-        [button(cv,@"Next",self,@selector(lightboxNext:)) setFrame:NSMakeRect(632,16,88,32)];
-        [button(cv,@"Close",self,@selector(lightboxClose:)) setFrame:NSMakeRect(728,16,92,32)];
+        lightboxCaption = LMFormLabel(lightboxSurface, @"");
+        [[lightboxCaption cell] setWraps:NO];
+        lightboxMeta = LMFormLabel(lightboxSurface, @"");
+        [[lightboxMeta cell] setWraps:NO];
 
+        lightboxProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+        [lightboxProgress setActive:NO];
+        [lightboxSurface addSubview:lightboxProgress];
+
+        lightboxPrevButton = barButton(lightboxSurface, @"Previous screenshot", @"Previous",
+                                       LMIconBack, YES, self, @selector(lightboxPrev:));
+        lightboxNextButton = barButton(lightboxSurface, @"Next screenshot", @"Next",
+                                       LMIconForward, YES, self, @selector(lightboxNext:));
+        lightboxCloseButton = barButton(lightboxSurface, @"Close screenshot", @"Close",
+                                        -1, YES, self, @selector(lightboxClose:));
+        [lightboxPrevButton setNextKeyView:lightboxNextButton];
+        [lightboxNextButton setNextKeyView:lightboxCloseButton];
+        [lightboxCloseButton setNextKeyView:lightboxPrevButton];
+        [self refreshLightboxAppearance];
     }
 
+    NSUInteger count = [detailScreenshots count];
+    [lightboxPrevButton setEnabled:count > 1];
+    [lightboxNextButton setEnabled:count > 1];
     [lightboxWindow setTitle:[NSString stringWithFormat:@"%@ — Screenshot (%ld/%lu)",
-        [detailPackage displayName], (long)(index + 1), (unsigned long)[detailScreenshots count]]];
-    [lightboxImageView setImage:[shot fullImage] ?: [shot smallImage]];
-    [lightboxCaption setStringValue:[NSString stringWithFormat:@"%@  ·  Debian v%@  ·  screenshots.debian.net",
+        [detailPackage displayName], (long)(index + 1), (unsigned long)count]];
+    [lightboxSurface setScreenshotImage:[shot fullImage] ?: [shot smallImage]];
+    [lightboxCaption setStringValue:[detailPackage displayName]];
+    [lightboxMeta setStringValue:[NSString stringWithFormat:@"%@  ·  Debian v%@  ·  screenshots.debian.net",
         [detailPackage name], [shot version]]];
-    [lightboxWindow center];
+    [self layoutLightbox];
+    if (![lightboxWindow isVisible]) [lightboxWindow center];
     [lightboxWindow makeKeyAndOrderFront:nil];
 
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
     if (![shot fullImage]) {
+        lightboxLoadingFull = YES;
+        [lightboxProgress setActive:NO];
+        [self performSelector:@selector(revealLightboxProgress) withObject:nil
+                   afterDelay:LMTimeActivityDelay / 1000.0];
         [backend fetchFullScreenshotAsync:shot packageName:[detailPackage name]];
+    } else {
+        lightboxLoadingFull = NO;
+        [lightboxProgress setActive:NO];
     }
 }
 
@@ -1149,14 +2379,15 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     NSInteger next = (lightboxIndex - 1 + (NSInteger)[detailScreenshots count]) % (NSInteger)[detailScreenshots count];
     [self openScreenshotAtIndex:next];
 }
-
 - (void)lightboxNext:(id)sender {
     if (![detailScreenshots count]) return;
     NSInteger next = (lightboxIndex + 1) % (NSInteger)[detailScreenshots count];
     [self openScreenshotAtIndex:next];
 }
-
 - (void)lightboxClose:(id)sender {
+    lightboxLoadingFull = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
+    [lightboxProgress setActive:NO];
     [lightboxWindow close];
 }
 
@@ -1165,108 +2396,156 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 // One foreground plan or submitted transaction. A read can be canceled up to
 // the main-thread handoff. Never kill dpkg or assume an interrupted apply failed.
 - (void)revealProgress:(LMActivity *)activity {
-    if (activity!=job) return;
-    showProgress = YES; [self updateStatus];
+    if (activity != job) return;
+    showProgress = YES;
+    if (inspecting && ![pageScroll isHidden]) [self updatePage];
+    [self updateStatus];
 }
 - (void)beginJob:(NSString *)label canStop:(BOOL)safe {
-    NSAssert(!job,@"Concurrent Store transaction");
+    NSAssert(!job, @"Concurrent Store transaction");
     job = [LMActivity begin:label owner:self show:@selector(reopen:) stop:safe ? @selector(cancelJob:) : NULL];
-    [self performSelector:@selector(revealProgress:) withObject:job afterDelay:LMTimeActivityDelay/1000.0];
+    if (applying) showProgress = YES;
+    else [self performSelector:@selector(revealProgress:) withObject:job afterDelay:LMTimeActivityDelay / 1000.0];
     [self layoutMainWindow];
-    LMAnnounce(status,label);
+    LMAnnounce(status, label);
 }
 - (void)finishJob {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress:) object:job];
-    LMActivity *done = job; job = nil;
+    LMActivity *done = job;
+    job = nil;
     showProgress = canceling = applying = inspecting = NO;
     [done finish];
     [self layoutMainWindow];
-    if (quitPending) { quitPending = NO; [NSApp performSelector:@selector(terminate:) withObject:self afterDelay:0]; }
+    if (quitPending) {
+        quitPending = NO;
+        [NSApp performSelector:@selector(terminate:) withObject:self afterDelay:0];
+    }
 }
 - (void)cancelJob:(LMActivity *)sender {
-    if (sender!=job || applying || canceling) return;
-    canceling = YES; [self layoutMainWindow];
+    if (sender != job || applying || canceling) return;
+    canceling = YES;
+    [self layoutMainWindow];
 }
 - (void)stop:(id)sender { [job stop:sender]; }
 - (BOOL)discardCanceled {
     if (!canceling) return NO;
-    replace(&pending,nil);
-    if (!failed) replace(&outcome,@"Canceled. No changes were sent.");
+    replace(&pending, nil);
+    if (!failed) replace(&outcome, @"Canceled. No changes were sent.");
     [self finishJob];
     return YES;
 }
 - (void)recordFailure:(NSString *)message details:(NSString *)details {
     failed = YES;
-    replace(&outcome,message); replace(&diagnostic,details);
-    [self layoutMainWindow]; LMAnnounce(status,message);
+    replace(&outcome, message);
+    replace(&diagnostic, details);
+    [self layoutMainWindow];
+    LMAnnounce(status, message);
 }
+
 - (void)updateStatus {
+    LMPalette p = LMPaletteCurrent();
     NSString *summary = job ? (canceling ? @"Canceling…" : [job label]) :
         loading ? @"Reading local APT indexes…" : catalogError ?: outcome ?:
         (getenv("LUMEN_STORE_PREVIEW") ? @"Preview only · No system changes" :
-         geteuid()==0 ? @"Running as root · Changes apply here" : @"System packages · Administrator approval required");
-    [status setTextColor:!job && (failed || catalogError) ? LMRawColor(LMPaletteCurrent().critical) : LMColorMuted()];
+         geteuid() == 0 ? @"Running as root · Changes apply here" : @"System packages · Administrator approval required");
+    [status setTextColor:!job && (failed || catalogError) ? LMRawColor(p.critical) : LMRawColor(p.muted)];
     [status setToolTip:summary];
-    [status setStringValue:LMFit(summary, MAX(1,NSWidth([status frame])-LMSpace2),
+    [status setStringValue:LMFit(summary, MAX(1, NSWidth([status frame]) - LMSpace2),
         [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName])];
     [cancel setHidden:![job canStop]];
-    for (LMProgress *indicator in [NSArray arrayWithObjects:progress,activityProgress,nil]) {
-        [indicator setCompleted:0 total:0 label:summary];
-        [indicator setWorking:!canceling && !applying];
-        [indicator setActive:showProgress && [[indicator window] isVisible]];
+
+    BOOL barActive = (job && showProgress) || (loading && catalogProgressVisible);
+    NSUInteger doneUnits = (job && applying) ? 1 : 0;
+    NSUInteger totalUnits = (job && (applying || (pending != nil && !inspecting))) ? 2 : 0;
+    BOOL waveWorking = barActive && !canceling;
+    for (LMProgress *indicator in [NSArray arrayWithObjects:progress, activityProgress, nil]) {
+        [indicator setCompleted:doneUnits total:totalUnits label:summary];
+        [indicator setWorking:waveWorking];
+        [indicator setActive:barActive && [[indicator window] isVisible]];
     }
+
     if (![activityWindow isVisible]) return;
-    [activityPage begin:self scale:scale];
+    [activityPage begin:self scale:scale settle:0.0 rtl:rtl];
     [activityPage line:@"title" text:job ? @"In progress" : failed || catalogError ? @"Needs attention" : @"Store activity"];
     [activityPage line:@"meta" text:summary];
     if (job) {
         [activityPage line:@"pending" text:applying ?
-            @"1 pending · Waiting for authorization or APT. Cancel in the authorization prompt if available. Once APT starts, let it finish." :
+            @"1 of 2 confirmed · Plan verified. Waiting for authorization or APT. Cancel in the authorization prompt if available. Once APT starts, let it finish." :
             canceling ? @"1 pending · Waiting for the check to finish." : @"1 pending · Read-only check"];
-        if ([job canStop]) [activityPage action:@"Cancel" selector:@selector(stop:) key:@"stop"];
+        [activityPage beginActions];
+        if ([job canStop]) {
+            [activityPage action:@"Cancel" selector:@selector(stop:) key:@"stop"
+                            icon:LMIconClose primary:NO destructive:YES];
+        }
+        [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
+                        icon:-1 primary:NO destructive:NO];
+        [activityPage endActions];
     } else {
         if (catalogError && outcome) [activityPage line:@"issue" text:outcome];
+        [activityPage beginActions];
+        if (failed || catalogError) {
+            [[activityPage action:@"Reload Catalog" selector:@selector(recover:) key:@"recover"
+                             icon:-1 primary:YES destructive:NO] setEnabled:!loading];
+        }
+        [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
+                        icon:-1 primary:NO destructive:NO];
+        [activityPage endActions];
         if (failed || catalogError) {
             [activityPage line:@"help" text:needsReload ?
                 @"Verify Installed and Repositories. If APT was interrupted, ask your administrator to check package state. Reload before a new review." :
                 @"Check the details below. Correct the source or package and request a new review."];
-            [[activityPage action:@"Reload Catalog" selector:@selector(recover:) key:@"recover"] setEnabled:!loading];
         }
-        if ([diagnostic length]) { [activityPage section:@"Details"]; [activityPage line:@"log" text:diagnostic]; }
+        if ([diagnostic length]) {
+            [activityPage section:@"Details"];
+            [activityPage codeBlock:@"log" text:diagnostic];
+        }
     }
-    [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"];
     [activityPage end];
 }
+
 - (void)showActivity:(id)sender {
     if (!activityWindow) {
-        NSRect frame = NSMakeRect(0,0,LMLayoutSettingsWidth,LMSizeSheet);
+        NSRect frame = NSMakeRect(0, 0, LMLayoutSettingsWidth, LMSizeSheet);
         activityWindow = [[LMDocumentWindow alloc] initWithContentRect:frame styleMask:NSTitledWindowMask |
             NSClosableWindowMask | NSResizableWindowMask | NSMiniaturizableWindowMask backing:NSBackingStoreBuffered defer:NO];
-        [activityWindow setTitle:@"Store Activity"]; [activityWindow setReleasedWhenClosed:NO];
-        [activityWindow setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutNavigationMin)];
-        NSView *root = [activityWindow contentView];
+        [activityWindow setTitle:@"Store Activity"];
+        [activityWindow setReleasedWhenClosed:NO];
+        [activityWindow setContentMinSize:NSMakeSize(LMLayoutCompactMin, LMLayoutNavigationMin)];
+        StoreActivityRoot *root = [[[StoreActivityRoot alloc] initWithFrame:frame] autorelease];
+        [activityWindow setContentView:root];
         activityPage = [[[StorePage alloc] initWithFrame:frame] autorelease];
-        activityScroll = pane(root,activityPage);
-        frame.size.height -= LMSizeProgressHeight;
-        [activityScroll setFrame:frame];
+        activityScroll = pane(root, activityPage);
+        CGFloat barBand = LMSizeProgressHeight + LMSpace4;
+        NSRect scrollRect = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame) - barBand);
+        [activityScroll setFrame:scrollRect];
         [activityScroll setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-        activityProgress = [[[LMProgress alloc] initWithFrame:NSMakeRect(LMSpace6,NSHeight(frame),
-            NSWidth(frame)-2*LMSpace6,LMSizeProgressHeight)] autorelease];
+        activityProgress = [[[LMProgress alloc] initWithFrame:NSMakeRect(LMSpace6,
+            NSHeight(frame) - LMSizeProgressHeight - LMSpace2,
+            NSWidth(frame) - 2 * LMSpace6, LMSizeProgressHeight)] autorelease];
         [activityProgress setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-        [root addSubview:activityProgress]; [activityWindow setDelegate:self];
+        [root addSubview:activityProgress];
+        [activityWindow setDelegate:self];
         [activityWindow center];
     }
     [activityWindow makeKeyAndOrderFront:nil];
+    [activityWindow makeFirstResponder:activityPage];
     [self appearanceChanged:nil];
     [activityPage scrollPoint:NSZeroPoint];
 }
+
 - (BOOL)windowShouldClose:(NSWindow *)owner {
+    if (owner == lightboxWindow) {
+        lightboxLoadingFull = NO;
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
+        [lightboxProgress setActive:NO];
+        return YES;
+    }
     LMReview *review = [LMReview activeIn:owner];
     if (review) { [review cancel:self]; return NO; }
-    if (job && owner==window) {
+    if (job && owner == window) {
         if (!applying) [self stop:nil];
         [self showActivity:nil];
-    } else if (job && owner==activityWindow && ![window isVisible]) [self reopen:nil];
+    } else if (job && owner == activityWindow && ![window isVisible]) [self reopen:nil];
     return YES;
 }
 - (NSApplicationTerminateReply)requestQuit {
@@ -1285,14 +2564,16 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 }
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     if (![self canNavigate] || ![filename hasSuffix:@".deb"]) return NO;
-    [self inspectLocalDebPath:filename]; return YES;
+    [self inspectLocalDebPath:filename];
+    return YES;
 }
 - (void)openLocal:(id)sender {
     if (![self canNavigate]) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setAllowsMultipleSelection:NO]; [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setCanChooseDirectories:NO];
     [panel setTitle:@"Inspect a Debian package"];
-    if ([panel runModal]==NSOKButton) [self inspectLocalDebPath:[[panel filenames] firstObject]];
+    if ([panel runModal] == NSOKButton) [self inspectLocalDebPath:[[panel filenames] firstObject]];
 }
 - (void)inspectLocalDebPath:(NSString *)path {
     if (![self canNavigate]) return;
@@ -1306,23 +2587,30 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     if (!inspecting || [self discardCanceled]) return;
     [self finishJob];
     if (pkg) {
-        replace(&detailPackage,pkg); replace(&localPreview,preview);
-        [self layoutMainWindow]; [page scrollPoint:NSZeroPoint];
+        replace(&detailPackage, pkg);
+        replace(&localPreview, preview);
+        [self triggerPageSettle];
+        [self layoutMainWindow];
+        [page scrollPoint:NSZeroPoint];
+        [window makeFirstResponder:page];
     } else [self recordFailure:error ?: @"Cannot read the package. Choose another file." details:nil];
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: local-deb pkg=%@ ok=%d",[pkg name],[preview isOk]);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: local-deb pkg=%@ ok=%d", [pkg name], [preview isOk]);
 }
 - (void)addSource:(id)sender {
     if (![self canNavigate]) return;
     [window makeFirstResponder:nil];
-    editingRepo = YES; [self layoutMainWindow];
+    editingRepo = YES;
+    [self triggerPageSettle];
+    [self layoutMainWindow];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: repository form");
     [window makeFirstResponder:[form fieldForKey:@"id"]];
 }
 - (void)chooseKey:(id)sender {
     if (![self canNavigate]) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setAllowsMultipleSelection:NO]; [panel setCanChooseDirectories:NO];
-    if ([panel runModal]==NSOKButton) [[form fieldForKey:@"key"] setStringValue:[[panel filenames] firstObject]];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setCanChooseDirectories:NO];
+    if ([panel runModal] == NSOKButton) [[form fieldForKey:@"key"] setStringValue:[[panel filenames] firstObject]];
 }
 - (BOOL)canPlan { return [self canNavigate] && !loading && !catalogError && !needsReload && catalogLoaded; }
 - (void)submitForm:(LMForm *)sender {
@@ -1333,7 +2621,7 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         keyringPath:[form stringForKey:@"key"]];
 }
 - (void)removeSource:(NSButton *)sender {
-    if (![self canPlan] || [sender tag]<0 || [sender tag]>=(NSInteger)[repositories count]) return;
+    if (![self canPlan] || [sender tag] < 0 || [sender tag] >= (NSInteger)[repositories count]) return;
     StoreRepository *r = [repositories objectAtIndex:[sender tag]];
     if (![r isManagedByStore]) return;
     [self beginJob:@"Checking repository…" canStop:YES];
@@ -1342,13 +2630,13 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 - (void)change:(id)sender {
     if (![self canPlan] || !detailPackage) return;
     if (localPreview) { [self showReview:localPreview]; return; }
-    [self beginJob:F(@"Checking dependencies for %@…",[detailPackage name]) canStop:YES];
+    [self beginJob:F(@"Checking dependencies for %@…", [detailPackage name]) canStop:YES];
     [backend previewPackageActionAsync:[detailPackage isInstalled] ? @"upgrade-pkg" : @"install-pkg"
         packageName:[detailPackage name]];
 }
 - (void)remove:(id)sender {
     if (![self canPlan] || ![detailPackage isInstalled]) return;
-    [self beginJob:F(@"Checking removal of %@…",[detailPackage name]) canStop:YES];
+    [self beginJob:F(@"Checking removal of %@…", [detailPackage name]) canStop:YES];
     [backend previewPackageActionAsync:@"remove-pkg" packageName:[detailPackage name]];
 }
 - (void)backend:(StoreAPTBackend *)b didPreparePreview:(StoreTransactionPreview *)preview {
@@ -1357,7 +2645,8 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     if (![preview isOk]) {
         if (editingRepo) [form showResult:[preview errorMessage]];
         [self recordFailure:[preview errorMessage] details:[preview rawOutput]];
-        [self showActivity:nil]; return;
+        [self showActivity:nil];
+        return;
     }
     [self showReview:preview];
 }
@@ -1371,12 +2660,13 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
             ![[preview repoSuite] isEqual:[form stringForKey:@"suite"]] ||
             ![[preview repoComponents] isEqual:csv] ||
             ![[preview repoKeyringPath] isEqual:[form stringForKey:@"key"]]) {
-            [form showResult:@"The source changed. Review the new values."]; return;
+            [form showResult:@"The source changed. Review the new values."];
+            return;
         }
     }
-    BOOL simulation = getenv("LUMEN_STORE_PREVIEW")!=NULL;
+    BOOL simulation = getenv("LUMEN_STORE_PREVIEW") != NULL;
     NSString *scope = simulation ? @"Preview only. Nothing will be changed." :
-        geteuid()==0 ? @"Running as root. This changes the entire current system." :
+        geteuid() == 0 ? @"Running as root. This changes the entire current system." :
         @"For all users on this computer. Administrator authorization is required.";
     NSString *action = [preview action];
     NSString *verb = @"Install";
@@ -1384,36 +2674,37 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     if ([action isEqual:@"add-repo"]) {
         verb = @"Add Source";
         [body appendFormat:@"\n\nTrust this key for packages from %@ and refresh all APT sources. These packages can replace system software. Verify the fingerprint independently.\n\n%@",
-            [preview repoURI],[preview rawOutput]];
+            [preview repoURI], [preview rawOutput]];
     } else if ([action isEqual:@"remove-repo"]) {
         verb = @"Remove Source";
-        [body appendFormat:@"\n\nDelete this source and its key, then refresh APT. Installed software stays but may stop receiving updates.\n\n%@\n%@",[preview repoURI],[preview rawOutput]];
+        [body appendFormat:@"\n\nDelete this source and its key, then refresh APT. Installed software stays but may stop receiving updates.\n\n%@\n%@",
+            [preview repoURI], [preview rawOutput]];
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
         [body appendFormat:@"\n\nRemove %lu   ·   Install %lu   ·   Update %lu",
-            (unsigned long)[[preview toRemove] count],(unsigned long)[[preview toInstall] count],
+            (unsigned long)[[preview toRemove] count], (unsigned long)[[preview toInstall] count],
             (unsigned long)[[preview toUpgrade] count]];
         // Put the requested package first even in very large plans. APT
         // also emits Conf for ordinary installs. Call those out once.
-        NSString *prefix = F(@"%@ ",[preview targetName]);
-        NSArray *groups = [NSArray arrayWithObjects:[preview toRemove],[preview toInstall],[preview toUpgrade],nil];
-        NSArray *titles = [NSArray arrayWithObjects:@"Remove",@"Install",@"Update",nil];
+        NSString *prefix = F(@"%@ ", [preview targetName]);
+        NSArray *groups = [NSArray arrayWithObjects:[preview toRemove], [preview toInstall], [preview toUpgrade], nil];
+        NSArray *titles = [NSArray arrayWithObjects:@"Remove", @"Install", @"Update", nil];
         NSMutableSet *configured = [NSMutableSet set];
         NSMutableString *dependencies = [NSMutableString string];
-        for (NSUInteger i=0; i<[groups count]; i++) {
+        for (NSUInteger i = 0; i < [groups count]; i++) {
             NSMutableArray *others = [NSMutableArray array];
             for (NSString *entry in [groups objectAtIndex:i]) {
                 if (i) [configured addObject:[[entry componentsSeparatedByString:@" "] firstObject]];
-                if ([entry hasPrefix:prefix]) [body appendFormat:@"\n\n%@ %@",[titles objectAtIndex:i],entry];
+                if ([entry hasPrefix:prefix]) [body appendFormat:@"\n\n%@ %@", [titles objectAtIndex:i], entry];
                 else [others addObject:entry];
             }
             if ([others count]) [dependencies appendFormat:@"\n\nAlso %@\n%@",
-                [[titles objectAtIndex:i] lowercaseString],[others componentsJoinedByString:@"\n"]];
+                [[titles objectAtIndex:i] lowercaseString], [others componentsJoinedByString:@"\n"]];
         }
         [body appendString:@"\n\nPackage scripts can run as administrator and restart services."];
         if ([[preview targetPath] length])
-            [body appendFormat:@"\n\nUnverified local file\n%@\nSHA-256  %@",[preview targetPath],[preview digest]];
+            [body appendFormat:@"\n\nUnverified local file\n%@\nSHA-256  %@", [preview targetPath], [preview digest]];
         else [body appendString:@"\n\nAPT uses the configured repositories and their trust settings."];
         [body appendString:dependencies];
         NSMutableArray *configure = [NSMutableArray array];
@@ -1424,20 +2715,22 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
                 [configure addObject:entry];
         }
         if ([configured count]) [body appendString:@"\n\nAPT also configures the installed and updated packages."];
-        if ([configure count]) [body appendFormat:@"\n\nAlso configure\n%@",[configure componentsJoinedByString:@"\n"]];
-        for (NSString *info in [NSArray arrayWithObjects:[preview downloadSummary],[preview diskSummary],nil])
-            if ([info length]) [body appendFormat:@"\n%@",info];
+        if ([configure count]) [body appendFormat:@"\n\nAlso configure\n%@", [configure componentsJoinedByString:@"\n"]];
+        for (NSString *info in [NSArray arrayWithObjects:[preview downloadSummary], [preview diskSummary], nil])
+            if ([info length]) [body appendFormat:@"\n%@", info];
     }
-    replace(&pending,preview);
+    replace(&pending, preview);
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:[preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
-    [sheet setTextScale:scale touch:NO rightToLeft:NO];
-    if (!sheet) replace(&pending,nil);
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@",action,[preview targetName]);
+    [sheet setTextScale:scale touch:touch rightToLeft:rtl];
+    if (!sheet) replace(&pending, nil);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@", action, [preview targetName]);
 }
 - (void)reviewed:(LMReview *)review {
     if (![review confirmed] || !pending || getenv("LUMEN_STORE_PREVIEW") || ![self canPlan]) {
-        replace(&pending,nil); [self layoutMainWindow]; return;
+        replace(&pending, nil);
+        [self layoutMainWindow];
+        return;
     }
     [self beginJob:@"Rechecking the reviewed changes…" canStop:YES];
     [backend checkTransactionAsync:pending];
@@ -1447,37 +2740,42 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
         [NSDictionary dictionary]];
 }
 - (void)backend:(StoreAPTBackend *)b checked:(StoreTransactionPreview *)preview current:(BOOL)current {
-    if (pending!=preview || !job || applying || [self discardCanceled]) return;
+    if (pending != preview || !job || applying || [self discardCanceled]) return;
     [self finishJob];
-    NSString *uncertain = F(@"%@ · Outcome unknown. Verify the system before starting a new review.",[preview title]);
+    NSString *uncertain = F(@"%@ · Outcome unknown. Verify the system before starting a new review.", [preview title]);
     if (!current || ![self saveIssue:uncertain]) {
-        replace(&pending,nil);
+        replace(&pending, nil);
         needsReload = YES;
         [self recordFailure:current ? @"Could not save recovery state. Check free space and reload. Nothing was sent." :
             @"The plan or file changed. Reload and review again. Nothing was sent." details:nil];
-        [self showActivity:nil]; return;
+        [self showActivity:nil];
+        return;
     }
     applying = YES;
-    [self beginJob:F(@"%@ · Authorization or APT pending",[preview title]) canStop:NO];
+    [self beginJob:F(@"%@ · Authorization or APT pending", [preview title]) canStop:NO];
     [backend executeTransactionAsync:preview];
 }
 - (void)backend:(StoreAPTBackend *)b didFinishTransaction:(StoreTransactionPreview *)preview
          status:(int)code output:(NSString *)output {
-    if (!applying || preview!=pending) return;
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d",[preview action],code);
+    if (!applying || preview != pending) return;
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d", [preview action], code);
     NSString *message = nil;
-    if (!code) message = F(@"%@ · Completed",[preview title]);
-    else if (code==STORE_STALE) message = @"The reviewed plan changed. Reload and review again.";
-    else if (code==126 && geteuid()!=0) message = @"Authorization canceled or unavailable. Check the log, then reload.";
-    else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location!=NSNotFound)
+    if (!code) message = F(@"%@ · Completed", [preview title]);
+    else if (code == STORE_STALE) message = @"The reviewed plan changed. Reload and review again.";
+    else if (code == 126 && geteuid() != 0) message = @"Authorization canceled or unavailable. Check the log, then reload.";
+    else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound)
         message = @"Repository removed. The APT refresh failed. Check the log and refresh APT.";
-    else message = F(@"%@ · Outcome uncertain. Check the log and installed state before continuing.",[preview title]);
-    failed = needsReload = code!=0;
+    else message = F(@"%@ · Outcome uncertain. Check the log and installed state before continuing.", [preview title]);
+    failed = needsReload = code != 0;
     if (![self saveIssue:failed ? message : nil]) {
-        message = F(@"%@ Recovery status could not be saved.",message); failed = YES;
+        message = F(@"%@ Recovery status could not be saved.", message);
+        failed = YES;
     }
-    replace(&outcome,message); replace(&diagnostic,output); replace(&pending,nil);
-    [self finishJob]; LMAnnounce(status,message);
+    replace(&outcome, message);
+    replace(&diagnostic, output);
+    replace(&pending, nil);
+    [self finishJob];
+    LMAnnounce(status, message);
     if (failed) [self showActivity:nil];
     else {
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryInstalled];

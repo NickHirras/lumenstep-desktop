@@ -33,6 +33,9 @@
     [super backend:b didLoadCatalog:catalog];
     NSCAssert([[navigation lumenAccessibilityItemIDs] count]==categoryCount,@"Navigation snapshot");
     NSCAssert([[navigation lumenAccessibilityLabelAtIndex:1] hasPrefix:@"Installed"],@"Installed name");
+    NSCAssert(LMHeaderLeadingInset() == 48 && (LMHeaderControlsInset() + LMSizeDragMin) == 164, @"48-unit header reservations");
+    NSCAssert([back isOutlined] && [reload isOutlined] && [activityButton isOutlined] &&
+              [cancel isOutlined] && [cancel isDestructive], @"Expressive LMBarButton roles");
     if (activeCategory==StoreCategoryDiscover) {
         NSCAssert([results lumenAccessibilityFocusAtIndex:2],@"Third package accessible");
         NSCAssert([results selectRow:2],@"Third package selectable");
@@ -42,6 +45,38 @@
         NSCAssert([[results selected] isEqual:key],@"Compact selection");
         [window setContentSize:NSMakeSize(1100,760)];
         NSCAssert([[results selected] isEqual:key],@"Expanded selection");
+
+        // Verify live currentEditor sync across GSThemeDidActivateNotification Light <-> Dark switch.
+        [searchField selectText:nil];
+        NSText *editor = [searchField currentEditor];
+        NSCAssert(editor != nil, @"Active LMBarField editor");
+        const char *rtDir = getenv("XDG_RUNTIME_DIR");
+        if (rtDir && !strcmp(rtDir, "/tmp")) {
+            NSString *apFile = @"/tmp/lumen-appearance";
+            NSString *prevAp = [NSString stringWithContentsOfFile:apFile encoding:NSUTF8StringEncoding error:NULL];
+            [@"dark 4263EB 1\n" writeToFile:apFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            [[NSNotificationCenter defaultCenter] postNotificationName:GSThemeDidActivateNotification object:nil];
+            NSCAssert(LMIsDark() && [[editor textColor] isEqual:[searchField textColor]], @"Live dark editor sync");
+            if (prevAp) [prevAp writeToFile:apFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            else [[NSFileManager defaultManager] removeItemAtPath:apFile error:NULL];
+            [[NSNotificationCenter defaultCenter] postNotificationName:GSThemeDidActivateNotification object:nil];
+            NSCAssert(!LMIsDark() && [[editor textColor] isEqual:[searchField textColor]], @"Live light editor sync");
+        }
+        [window makeFirstResponder:results];
+
+        // Verify 0 ms instant settle with zero overshoot under LMReducedMotion().
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setBool:YES forKey:@"LumenReducedMotion"];
+        NSCAssert(LMReducedMotion(), @"Reduced motion active");
+        [self triggerPageSettle];
+        NSCAssert(![pageTransition isRunning] && pageProgress == 1.0, @"0 ms transition settle");
+        [filter setSelectedIndex:1];
+        [filter displayIfNeeded];
+        NSCAssert(![filter isMarkAnimating], @"0 ms segment mark settle");
+        [filter setSelectedIndex:0];
+        [filter displayIfNeeded];
+        NSCAssert(![filter isMarkAnimating], @"0 ms segment mark return");
+        [ud removeObjectForKey:@"LumenReducedMotion"];
     }
     NSLog(@"probe ready recovery=%d",needsReload);
 }

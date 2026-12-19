@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import "StoreAPTBackend.h"
+#import "../kit/LumenBar.h"
+#import "../kit/LumenSegments.h"
+#import "../kit/LumenTransition.h"
 #import "../kit/LumenForm.h"
 #import "../kit/LumenLifetime.h"
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenCheckpoint.h"
 
-@class StoreSurfaceView, StoreList, StorePage, GSTheme;
+@class StoreSurfaceView, StoreList, StorePage, StoreSegments, StoreLightboxView, GSTheme;
 
-@interface StoreAppController : NSObject <StoreAPTBackendDelegate, LMFormDelegate, NSTextFieldDelegate> {
+@interface StoreAppController : NSObject <StoreAPTBackendDelegate, LMFormDelegate, NSTextFieldDelegate, LMTransitionLayout> {
     NSWindow *window, *activityWindow, *lightboxWindow;
     StoreSurfaceView *surface;
     GSTheme *lumenTheme;
@@ -17,12 +20,16 @@
     LMScrollView *sidebar, *listScroll, *pageScroll, *activityScroll;
     StorePage *page, *activityPage;
     LMForm *form;
-    NSTextField *searchField, *heading, *subtitle, *status;
-    NSButton *back, *clear, *reload, *activityButton, *cancel;
-    NSPopUpButton *filter;
-    LMProgress *progress, *activityProgress;
-    CGFloat scale;
+    LMBarField *searchField;
+    NSTextField *heading, *subtitle, *status;
+    LMBarButton *back, *clear, *reload, *activityButton, *cancel;
+    StoreSegments *filter;
+    LMProgress *progress, *activityProgress, *lightboxProgress;
+    LMTransition *pageTransition;
+    CGFloat scale, pageProgress;
+    BOOL touch, rtl, integratedHeader;
     BOOL arranging, showNavigation, editingRepo, loading, catalogLoaded;
+    BOOL catalogProgressVisible, screenshotsFetching, screenshotProgressVisible, lightboxLoadingFull;
     StoreCategory activeCategory;
     NSArray *allPackages, *featuredPackages, *repositories;
     NSDictionary *packagesByName;
@@ -36,8 +43,10 @@
     NSArray *detailScreenshots;
     NSString *screenshotStatus;
     NSInteger screenshotGeneration, lightboxIndex;
+    StoreLightboxView *lightboxSurface;
     NSImageView *lightboxImageView;
-    NSTextField *lightboxCaption;
+    NSTextField *lightboxCaption, *lightboxMeta;
+    LMBarButton *lightboxPrevButton, *lightboxNextButton, *lightboxCloseButton;
     NSString *startupLocalDeb, *startupPackage, *startupView;
     StoreTransactionPreview *localPreview, *pending;
 
@@ -50,6 +59,8 @@
 }
 - (StoreAPTBackend *)newBackend;
 - (BOOL)saveIssue:(NSString *)issue;
+- (void)beginJob:(NSString *)label canStop:(BOOL)safe;
+- (void)finishJob;
 - (void)recordFailure:(NSString *)message details:(NSString *)details;
 - (void)startApplication;
 - (void)reopen:(id)sender;
@@ -57,6 +68,8 @@
 - (void)clearSearch:(id)sender;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (void)layoutMainWindow;
+- (void)layoutLightbox;
+- (void)triggerPageSettle;
 - (void)inspectLocalDebPath:(NSString *)path;
 - (void)selectCategory:(StoreCategory)cat;
 - (void)openPackageDetail:(StorePackage *)pkg;
@@ -69,5 +82,8 @@
 - (void)applySearchNow;
 - (void)showReview:(StoreTransactionPreview *)preview;
 - (BOOL)canNavigate;
+- (BOOL)isCatalogOrSearchBusy;
+- (NSString *)emptyCatalogHeading;
+- (NSString *)emptyCatalogDetail;
 - (NSApplicationTerminateReply)requestQuit;
 @end
