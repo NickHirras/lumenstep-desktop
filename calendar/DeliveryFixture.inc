@@ -18,15 +18,18 @@
     [window makeFirstResponder:nil];
     [window setTitle:@"Simulated invitation update"];
     [self setBusy:YES message:@"Event saved. Review the addresses before sending." failed:NO];
+    [editorProgress setWorkingDelayed:NO];
     saving=NO;
     readOnly=YES;
     NSView *content=[window contentView];
     for (NSView *control in [content subviews])
         if (control!=messageLabel && control!=cancelButton && control!=saveButton) [control setHidden:YES];
-    [cancelButton setTitle:@"Close"]; [cancelButton setEnabled:YES];
+    LMPalette pal=LMPaletteCurrent();
+    [cancelButton configure:@"Close" label:@"Close" selected:NO palette:pal];
+    [cancelButton setEnabled:YES];
     [cancelButton setFrame:NSMakeRect(18,366,90,30)];
     [saveButton setFrame:NSMakeRect(256,366,194,30)];
-    [saveButton setTitle:@"Send Update to 2"];
+    [saveButton configure:@"Send Update to 2" label:@"Send Update to 2" selected:NO palette:pal];
     [saveButton setAction:@selector(sendFixtureUpdate:)];
     [saveButton setKeyEquivalent:@""];
     [saveButton setEnabled:YES];

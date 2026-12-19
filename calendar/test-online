@@ -42,8 +42,12 @@ waitmore() { # file pattern count-before
     echo "Timed out waiting for another: $2" >&2; return 1
 }
 editor() { # window title: focus the editor window and return its id
-    local id
-    id=$(timeout 8 xdotool search --sync --onlyvisible --name "^$1\$" | head -1)
+    local id=""
+    for _ in $(seq 1 40); do
+        id=$(xdotool search --onlyvisible --name "^$1\$" 2>/dev/null | head -1 || true)
+        [[ -n $id ]] && break
+        sleep .2
+    done
     [[ -n $id ]] || { echo "Missing window: $1" >&2; return 1; }
     xdotool windowfocus "$id"; sleep .4; echo "$id"
 }
@@ -107,25 +111,25 @@ grep -q 'Added Local to StoreManager' run.log
 if grep -q 'Added \(Studio\|Personal\|Travel\)' run.log; then echo 'demo calendars appeared in an installed session' >&2; exit 1; fi
 
 # Visible range follows navigation: next month fetches January's grid, Today goes back.
-click 1130 31
+click 872 24
 waitlog run.log 'Calendar fetch Work 2026-12-27 to 2027-02-07'
 waitlog run.log 'Calendar month 2027-01'
 sleep .6
 shot 02-next-month
 expect_list alice@example.test/work 2026-12-27T00:00 2027-02-07T00:00
-click 1180 31
+click 930 24
 waitlog run.log 'Calendar month 2026-12, selected 2026-12-14'
 sleep .6
 test "$(count_log run.log 'Calendar fetch Work 2026-11-29 to 2027-01-03')" -ge 2
 
 # Calendars hide and show; the choice is remembered.
-click 56 400
+click 56 390
 waitlog run.log 'Calendar Work hidden'
 shot 03-work-hidden
 hidden=$(defaults read SimpleAgenda LumenCalendarHidden); [[ $hidden == *alice@example.test/work* ]]
-click 56 400
+click 56 390
 waitlog run.log 'Calendar Work visible'
-rclick 56 400
+rclick 56 390
 waitlog run.log 'Calendar Work color'
 
 hits=$(count_log run.log 'selected 2026-12-15, Customer demo')
@@ -134,9 +138,9 @@ waitmore run.log 'selected 2026-12-15, Customer demo' "$hits"
 key t
 # A failing calendar is reported with the reason and can be retried; the others keep working.
 control '{"fail": {"bob@example.test/flaky": "The calendar service is unavailable."}}'
-click 1130 31
+click 872 24
 waitlog run.log 'Calendar load failed: Studio'
-click 1180 31
+click 930 24
 waitmore run.log 'Calendar load failed: Studio' 1
 sleep .4
 shot 04-error
@@ -163,7 +167,7 @@ key 3; waitlog run.log 'Calendar view: Day'; sleep .5; shot 07-day-dense
 key 1; waitlog run.log 'Calendar view: Month'
 
 # Edit an online event from the day agenda.
-click 100 735
+click 100 729
 waitlog run.log 'selected 2026-12-14, Design sync'
 key Return
 ed=$(editor 'Edit event')
@@ -176,12 +180,12 @@ expect_write edit 'Design sync revised' 2026-12-14T09:00:00-05:00 2026-12-14T09:
 waitmore run.log 'Calendar loaded Work' "$work_before"
 xdotool windowfocus "$win"; sleep .4
 sidebar_top
-click 100 735
+click 100 729
 waitlog run.log 'selected 2026-12-14, Design sync revised'
 shot 09-edited
 
 # Create a new online event in the first writable calendar.
-click 1233 31
+click 1034 24
 ed=$(editor 'New event')
 import -window "$ed" 10-new-event.png
 # The list stays on the editor surface. Escape dismisses just the menu.
@@ -246,10 +250,10 @@ expect_write delete ''
 sleep .6
 shot 13-deleted
 xdotool windowraise "$win" windowfocus "$win" sleep .4
-click 1210 80  # Dismiss the deletion notice before targeting the grid
+click 1209 66  # Dismiss the deletion notice before targeting the grid
 
 # Restricted events and read-only calendars can be read but never changed.
-click 890 513
+click 890 507
 waitlog run.log 'selected 2026-12-17, Board review'
 key Return
 ed=$(editor 'Event details')
@@ -262,7 +266,7 @@ sleep .4
 shot 15-restricted-delete
 xdotool windowfocus "$win"; sleep .3; key Escape
 write_count 5
-click 600 470
+click 600 463
 waitlog run.log 'selected 2026-12-15, Grandma visiting'
 key Return
 ed=$(editor 'Event details')
@@ -288,7 +292,7 @@ set_appearance dark
 sleep .7
 key 2; waitlog run.log 'Calendar view: Week' ; sleep .5
 shot 19-week-dark
-click 1233 31
+click 1034 24
 ed=$(editor 'New event')
 timeout 5 import -window "$ed" 20-editor-dark.png
 type_text 'Evening walk'
@@ -328,11 +332,11 @@ waitlog run2.log 'Calendar sources error'
 sleep .4
 shot 21-sources-error
 control '{"sources": "empty"}'
-click 1210 79
+click 1209 66
 waitlog run2.log 'Calendar sources: 0'
 sleep .5
 shot 22-no-accounts
-click 60 418
+click 60 405
 waitlog run2.log 'Calendar opening account settings'
 for _ in $(seq 1 20); do [[ -e $LUMEN_RUN/out/show-settings ]] && break; sleep .1; done
 test "$(cat "$LUMEN_RUN/out/show-settings")" = accounts
@@ -356,7 +360,7 @@ fresh_home c
 defaults write SimpleAgenda LumenCalendarLastWritable local:Local
 launch run5.log
 waitlog run5.log 'Calendar loaded Studio'
-click 1233 31
+click 1034 24
 ed=$(editor 'New event')
 import -window "$ed" 25-new-local.png
 type_text 'Local errand'

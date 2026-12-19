@@ -4,9 +4,9 @@ Calendar runs Debian’s SimpleAgenda with the Lumen theme and `AgendaDemo.bundl
 
 ## Moving through a schedule
 
-- Choose **Month**, **Week** or **Day** with the toolbar or **1**, **2**, **3**. **M**, **W**, **D** also work. The selected date and event follow the change. Reduced motion places the outline at its destination immediately. The destination accepts input throughout the transition.
-- Use the arrow keys to change dates, **T** for today and **Return** to enter the selected day’s agenda. **Tab** or **F6** moves between date, agenda and filters. In a list, use Up and Down, then Return to open an event or Space to toggle a calendar. Right-click a calendar to cycle its color.
-- On wider windows Week and Day show an all-day strip and a scrollable timeline with overlapping events side by side. Open a **+N** indicator for the day. In a narrow window the agenda follows the month grid, week strip or day heading, with filters below. The status row keeps its space as notices and service errors change.
+- Choose **Month**, **Week**, **Day** or **Agenda** with the header segments or **1**, **2**, **3**, **4**. **M**, **W**, **D** also work. The selected date and event follow the change. Reduced motion places the pill and selection outline at their destination immediately. The destination accepts input throughout the transition.
+- Use the arrow keys to change dates, **T** for today, **Ctrl+I** for the trailing Event Inspector drawer and **Return** to enter the selected day’s agenda. **Tab** or **F6** moves between date, agenda and filters. In a list, use Up and Down, then Return to open an event or Space to toggle a calendar. Right-click a calendar to cycle its color.
+- On wider windows Week and Day show an all-day strip and a scrollable timeline with overlapping events side by side, while Agenda lists upcoming scheduled days chronologically. Open a **+N** indicator for the day. In a narrow window the toolbar moves below the 48-unit unified header and the agenda follows the month grid, week strip or day heading, with filters below. The status row keeps its space as notices and service errors change.
 
 ## Editing and recovery
 

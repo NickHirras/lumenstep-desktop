@@ -2,11 +2,14 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenIcons.h"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenDate.inc"
-#import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenProgress.inc"
+#import "../kit/LumenTransition.inc"
+#import "../kit/LumenForm.inc"
 #import "../kit/LumenLayout.h"
-#import "../kit/LumenScroll.inc"
 #import "../kit/LumenLifetime.inc"
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/GoogleView.h"
@@ -75,11 +78,11 @@
 - (void)viewCreateEventFrom:(int)start to:(int)end;
 @end
 
-static const int paper=0xffffff, sidebar=0xeff2f7, rule=0xe5e8ee;
+static const int paper=0xffffff, rule=0xe5e8ee;
 static const int ink=0x252934, muted=0x656b78, light=0x838996, red=0xd63e4c;
-static const CGFloat gridTop=150, timeGutter=58, hourHeight=56;
+static const CGFloat timeGutter=58, hourHeight=56;
 
-typedef enum { AgendaMonthView=0, AgendaWeekView=1, AgendaDayView=2 } AgendaViewMode;
+typedef enum { AgendaMonthView=0, AgendaWeekView=1, AgendaDayView=2, AgendaListView=3 } AgendaViewMode;
 
 // The preview build and its tests ship three demo calendars.
 static NSArray *legacyCalendarNames(void) {
@@ -518,29 +521,6 @@ static id agendaDate(NSCalendarDate *date, BOOL time) {
     return [NSClassFromString(@"Date") dateWithCalendarDate:date withTime:time];
 }
 
-enum { CalendarIcon, PlusIcon, PreviousIcon, NextIcon, BellIcon, CloseIcon };
-static void glyph(int icon, CGFloat x, CGFloat y, int color) {
-    static const int coords[][47]={
-        {3,5,17,5,17,17,3,17,3,5,-1,6,3,6,7,-1,14,3,14,7,-1,3,9,17,9,-2},
-        {10,4,10,16,-1,4,10,16,10,-2},
-        {12,5,7,10,12,15,-2},
-        {8,5,13,10,8,15,-2},
-        {10,3,10,4,-1,6,8,7,5,10,4,13,5,14,8,14,12,16,14,4,14,6,12,6,8,-1,8,16,10,17,12,16,-2},
-        {6,6,14,14,-1,14,6,6,14,-2}
-    };
-    NSBezierPath *path=[NSBezierPath bezierPath];
-    [path setLineWidth:1.5]; [path setLineJoinStyle:NSRoundLineJoinStyle]; [path setLineCapStyle:NSRoundLineCapStyle];
-    BOOL move=YES;
-    for (const int *p=coords[icon];*p!=-2;) {
-        if (*p==-1) { move=YES; p++; continue; }
-        NSPoint point=NSMakePoint(x+p[0],y+p[1]); p+=2;
-        if (move) [path moveToPoint:point]; else [path lineToPoint:point];
-        move=NO;
-    }
-    [LMColor(color) setStroke];
-    [path stroke];
-}
-
 static void miniBell(CGFloat x, CGFloat y, int color) {
     NSBezierPath *path=[NSBezierPath bezierPath];
     [path setLineWidth:1.15];
@@ -583,30 +563,199 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
     [text drawInRect:NSMakeRect(x,y,width,height) withAttributes:attrs];
 }
 
-@interface AgendaButton : NSButton {
+static void drawBellGlyph(NSRect iconBox, NSColor *strokeColor) {
+    if (NSIsEmptyRect(iconBox) || !strokeColor) return;
+    CGFloat scale=MIN(NSWidth(iconBox),NSHeight(iconBox))/LMSizeIcon;
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(10,2.8)];
+    [path lineToPoint:NSMakePoint(10,4.2)];
+    [path moveToPoint:NSMakePoint(5.8,8.5)];
+    [path curveToPoint:NSMakePoint(14.2,8.5) controlPoint1:NSMakePoint(5.8,4.0) controlPoint2:NSMakePoint(14.2,4.0)];
+    [path lineToPoint:NSMakePoint(14.2,12.2)];
+    [path lineToPoint:NSMakePoint(16.0,14.2)];
+    [path lineToPoint:NSMakePoint(4.0,14.2)];
+    [path lineToPoint:NSMakePoint(5.8,12.2)];
+    [path closePath];
+    [path moveToPoint:NSMakePoint(8.2,16.2)];
+    [path curveToPoint:NSMakePoint(11.8,16.2) controlPoint1:NSMakePoint(9.0,17.4) controlPoint2:NSMakePoint(11.0,17.4)];
+    NSAffineTransform *transform=[NSAffineTransform transform];
+    [transform translateXBy:NSMidX(iconBox) yBy:NSMidY(iconBox)];
+    [transform scaleBy:scale];
+    [transform translateXBy:-LMSizeIcon/2.0 yBy:-LMSizeIcon/2.0];
+    [path transformUsingAffineTransform:transform];
+    [path setLineWidth:LMStrokeIcon*scale];
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    [path setLineCapStyle:NSRoundLineCapStyle];
+    [NSGraphicsContext saveGraphicsState];
+    [strokeColor setStroke];
+    [path stroke];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static void drawCalendarChipGlyph(NSRect iconBox, NSColor *strokeColor) {
+    if (NSIsEmptyRect(iconBox) || !strokeColor) return;
+    CGFloat scale=MIN(NSWidth(iconBox),NSHeight(iconBox))/LMSizeIcon;
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    [path appendBezierPathWithRoundedRect:NSMakeRect(3.2,4.8,13.6,12.2) xRadius:2.4 yRadius:2.4];
+    [path moveToPoint:NSMakePoint(6.6,2.8)]; [path lineToPoint:NSMakePoint(6.6,6.4)];
+    [path moveToPoint:NSMakePoint(13.4,2.8)]; [path lineToPoint:NSMakePoint(13.4,6.4)];
+    [path moveToPoint:NSMakePoint(3.4,8.8)]; [path lineToPoint:NSMakePoint(16.6,8.8)];
+    NSAffineTransform *transform=[NSAffineTransform transform];
+    [transform translateXBy:NSMidX(iconBox) yBy:NSMidY(iconBox)];
+    [transform scaleBy:scale];
+    [transform translateXBy:-LMSizeIcon/2.0 yBy:-LMSizeIcon/2.0];
+    [path transformUsingAffineTransform:transform];
+    [path setLineWidth:1.55*scale];
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    [path setLineCapStyle:NSRoundLineCapStyle];
+    [NSGraphicsContext saveGraphicsState];
+    [strokeColor setStroke];
+    [path stroke];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@interface AgendaBarButton : LMBarButton {
 @public
-    NSInteger symbol;
+    BOOL drawsBell;
     BOOL badged;
-    BOOL activeStyle;
 }
 @end
-@implementation AgendaButton
-- (BOOL)isFlipped { return YES; }
-- (void)drawRect:(NSRect)dirty {
-    NSRect bounds=[self bounds];
-    BOOL accent=symbol==PlusIcon;
-    int border=[[self cell] isHighlighted]?0xd7dce5:activeStyle?0xd6a6ae:0xe6e9ef;
-    int fill=accent?0xffe8eb:activeStyle?0xfff1f3:0xffffff;
-    LMFill(bounds,border,7);
-    LMFill(NSInsetRect(bounds,1,1),fill,6);
-    if (symbol>=0) {
-        glyph(symbol,(NSWidth(bounds)-20)/2,(NSHeight(bounds)-20)/2,(accent||activeStyle)?red:muted);
-        if (badged) LMFill(NSMakeRect(NSWidth(bounds)-9,5,5,5),red,2.5);
-    } else {
-        NSSize sz=[[self title] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,YES) forKey:NSFontAttributeName]];
-        LMLabel([self title],MAX(6,(NSWidth(bounds)-sz.width)/2),6,NSWidth(bounds)-12,12,YES,activeStyle?red:ink);
+@implementation AgendaBarButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    if (!drawsBell && !badged) return;
+    NSRect box=[self bounds];
+    BOOL enabled=[self isEnabled];
+    CGFloat press=MAX(0,motion.press.value);
+    CGFloat iconScale=1.0-(LMReducedMotion()?0.0:LMSpringCompression*press);
+    unsigned fg=!enabled?palette.disabledText:primary?palette.onAccent:
+        barDestructive?palette.critical:marked?palette.accentText:palette.ink;
+    if (drawsBell) {
+        CGFloat side=LMSizeIcon*iconScale;
+        NSRect iconBox=NSMakeRect(NSMidX(box)-side/2.0,NSMidY(box)-side/2.0,side,side);
+        drawBellGlyph(iconBox,LMRawColor(fg));
+    }
+    if (badged && enabled) {
+        BOOL rtl=LMViewIsRTL(self);
+        CGFloat dotX=rtl?5.5:(NSWidth(box)-11.5);
+        NSRect dot=NSMakeRect(dotX,5.5,6.0,6.0);
+        [LMRawColor(marked?palette.accentSoft:palette.controlBg) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot,-1.2,-1.2)] fill];
+        [LMRawColor(palette.accentFill) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
     }
 }
+@end
+
+@interface AgendaModeSegmentButton : LMSegmentButton
+@end
+@implementation AgendaModeSegmentButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)canBecomeKeyView {
+    NSView *parent=[self superview];
+    if ([parent isKindOfClass:[LMSegments class]])
+        return [(LMSegments *)parent selectedButton]==self && [super canBecomeKeyView];
+    return [super canBecomeKeyView];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *s=[event charactersIgnoringModifiers];
+    NSInteger key=[s length]?[s characterAtIndex:0]:0;
+    BOOL rtl=LMViewIsRTL(self);
+    NSInteger delta=0;
+    if (key==NSLeftArrowFunctionKey) delta=rtl?1:-1;
+    else if (key==NSRightArrowFunctionKey) delta=rtl?-1:1;
+    else if (key==NSUpArrowFunctionKey) delta=-1;
+    else if (key==NSDownArrowFunctionKey) delta=1;
+    if (!delta) { [super keyDown:event]; return; }
+    LMSegments *group=(LMSegments *)[self superview];
+    NSInteger count=(NSInteger)[[group subviews] count];
+    if (count<=0) return;
+    NSInteger next=([self tag]+delta+count)%count;
+    [(LMSegmentButton *)[group buttonAtIndex:next] accessibilityPerformPress];
+}
+@end
+
+@interface AgendaModeSegments : LMSegments
+- (void)acknowledgeModeShortcut;
+- (void)refreshPalette;
+@end
+@implementation AgendaModeSegments
+- (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action {
+    if (!(self=[super initWithFrame:frame])) return nil;
+    receiver=target;
+    command=action;
+    for (NSString *label in labels) {
+        AgendaModeSegmentButton *button=[[AgendaModeSegmentButton alloc] initWithFrame:NSZeroRect];
+        [button setTag:[[self subviews] count]];
+        [button setTitle:label];
+        [button setFont:LMFont(LMTypeActionSize,NO)];
+        [button setTarget:self];
+        [button setAction:@selector(choose:)];
+        [self addSubview:button];
+        [button release];
+    }
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+    [self setSelectedIndex:0];
+    return self;
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    NSUInteger count=[[self subviews] count];
+    if (!count) return;
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect bounds=[self bounds];
+    CGFloat width=NSWidth(bounds)/count;
+    for (NSUInteger i=0;i<count;i++) {
+        NSRect logical=NSMakeRect(round(width*i),0,round(width*(i+1))-round(width*i),NSHeight(bounds));
+        [[self buttonAtIndex:i] setFrame:LMLogicalRect(bounds,logical,rtl)];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)refreshPalette {
+    LMPalette pal=LMPaletteCurrent();
+    for (AgendaModeSegmentButton *button in [self subviews])
+        [button configure:[button title] label:[button title] selected:[button tag]==selected palette:pal];
+    [self setNeedsDisplay:YES];
+}
+- (void)acknowledgeModeShortcut {
+    NSButton *btn=[self selectedButton];
+    if ([btn isKindOfClass:[LMBarButton class]]) [(LMBarButton *)btn acknowledgePress];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    LMPalette p=LMPaletteCurrent();
+    NSRect track=[self bounds];
+    NSBezierPath *trackPath=[NSBezierPath bezierPathWithRoundedRect:track xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.segmentedBg) setFill];
+    [trackPath fill];
+    [LMRawColor(p.border) setStroke];
+    [trackPath setLineWidth:LMStrokeRule];
+    [trackPath stroke];
+    NSRect target=NSInsetRect([[self selectedButton] frame],LMStrokeFocus,LMStrokeFocus);
+    NSRect pill=LMSegmentMarkRect(&mark,self,track,target);
+    if (NSWidth(pill)<2 || NSHeight(pill)<2) return;
+    CGFloat stretch=NSWidth(target)>0?MAX(0,(NSWidth(pill)-NSWidth(target))/NSWidth(target)):0;
+    CGFloat radius=LMInterpolateRadius(LMRadiusSelection,LMRadiusControlSelected,MIN(1.0,stretch*2.5));
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius];
+    [LMRawColor(p.controlBg) setFill];
+    [path fill];
+    [LMRawColor(p.accentBorder) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+    CGFloat cueW=MIN(LMSpace6,MAX(0,NSWidth(pill)-LMSpace3));
+    if (cueW>=LMStrokeFocus) {
+        NSRect cue=NSMakeRect(floor(NSMidX(pill)-cueW*0.5),NSMaxY(pill)-LMStrokeFocus,cueW,LMStrokeFocus);
+        [LMRawColor(p.accentText) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:cue xRadius:LMStrokeRule yRadius:LMStrokeRule] fill];
+    }
+}
+@end
+
+// Keep sync feedback click-through when integrated in the 48-unit header so
+// dragging over the indicator still moves the window cleanly.
+@interface AgendaSyncProgress : LMProgress
+@end
+@implementation AgendaSyncProgress
+- (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
 
 // ---- Online accounts ----
@@ -637,6 +786,7 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
 - (NSString *)sourcesError;
 - (BOOL)loadedSources;
 - (BOOL)loading;
+- (void)syncCountsDone:(NSUInteger *)outDone total:(NSUInteger *)outTotal;
 - (void)setRangeFrom:(NSTimeInterval)start to:(NSTimeInterval)end;
 - (void)refresh;
 - (void)syncCalendar:(NSString *)key;
@@ -681,6 +831,19 @@ static BOOL reviewCancelled(NSDictionary *reply) {
     if (sourcesLoading) return YES;
     for (AgendaCalendar *calendar in calendars) if (calendar->loading) return YES;
     return NO;
+}
+- (void)syncCountsDone:(NSUInteger *)outDone total:(NSUInteger *)outTotal {
+    if (sourcesLoading && !sourcesLoaded) {
+        if (outDone) *outDone=0;
+        if (outTotal) *outTotal=0;
+        return;
+    }
+    NSUInteger done=0, total=[calendars count];
+    for (AgendaCalendar *calendar in calendars) {
+        if (!calendar->loading && (calendar->loaded || calendar->error)) done++;
+    }
+    if (outDone) *outDone=done;
+    if (outTotal) *outTotal=sourcesLoading?0:total;
 }
 - (void)connect {
     [self reloadSources];
@@ -928,7 +1091,7 @@ static BOOL reviewCancelled(NSDictionary *reply) {
 
 typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 
-@class AgendaSurface, AgendaEventEditor;
+@class AgendaSurface, AgendaEventEditor, AgendaScheduleView, AgendaInspectorView;
 
 @interface AgendaTimelineView : NSView {
     AgendaSurface *surface;
@@ -936,16 +1099,42 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (id)initWithSurface:(AgendaSurface *)owner;
 @end
 
+@interface AgendaScheduleView : NSView {
+    AgendaSurface *surface;
+    NSTrackingRectTag hoverTracking;
+    NSInteger hoveredRow, pressedRow;
+    LMSpring hoverWash, pressWash;
+    NSTimeInterval hoverRequested;
+}
+- (id)initWithSurface:(AgendaSurface *)owner;
+- (void)reloadLayout;
+@end
+
+@interface AgendaInspectorView : NSView {
+    AgendaSurface *surface;
+}
+- (id)initWithSurface:(AgendaSurface *)owner;
+@end
+
+@interface AgendaActionBarView : NSView
+@end
+
 @interface AgendaRemindersPopover : NSView {
     AgendaSurface *surface;
     NSArray *upcoming;
+    NSTrackingRectTag hoverTracking;
+    NSInteger hoveredSpot;
+    LMSpring hoverWash;
+    NSTimeInterval hoverRequested;
 }
 - (id)initWithSurface:(AgendaSurface *)owner;
 - (void)reloadUpcoming;
 @end
 
-@interface AgendaSurface : NSView <LMAccessibleCollection> {
+@interface AgendaSurface : NSView <LMAccessibleCollection, LMTransitionLayout> {
     NSMutableArray *undoHistory, *redoHistory;
+    NSSet *reviewedTrashTokens;
+    NSDictionary *reviewedDeleteRecord;
     NSMutableDictionary *delivered, *snoozes;
     NSMutableArray *reminderQueue;
     id activeAlarm;
@@ -954,24 +1143,43 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSMutableDictionary *fixtureSchedule;
     NSTimeInterval fixtureLastPriority;
 #endif
-    NSMenuItem *trashMenu;
-    CGFloat side;
-    BOOL compact, agendaFocus, changingMode;
+    NSMenuItem *trashMenu, *inspectorMenuItem;
+    CGFloat side, toolbarBottom;
+    NSRect detailPane;
+    BOOL compact, splitToolbar, twoRowToolbar, agendaFocus;
     NSInteger filterIndex;
-    LMBarButton *modes[3];
-    LMBarMark *modeMark;
-    NSRect lastAnchor, nextAnchor;
-    LMMotion travel;
+    AgendaModeSegments *modeSegments;
+    LMBarButton *inspectorButton, *prevButton, *nextButton, *todayButton, *newEventButton;
+    AgendaBarButton *reminderButton;
+    LMBarButton *bannerSecondaryButton, *bannerPrimaryButton;
+    LMRevealView *actionDrawer;
+    AgendaActionBarView *actionBarContent;
+    LMBarButton *editActionButton, *reminderActionButton, *deleteActionButton;
+    LMTransition *actionTransition;
+    BOOL actionDrawerOpen, actionTransitionReady;
+    LMRevealView *inspectorDrawer;
+    AgendaInspectorView *inspectorContent;
+    LMBarButton *inspectorCloseButton, *inspectorEditButton, *inspectorReminderButton, *inspectorDeleteButton;
+    LMTransition *inspectorTransition;
+    BOOL inspectorVisible, inspectorOpenState, inspectorTransitionReady;
+    LMTransition *modeTransition;
+    CGFloat modeSettleOffset;
+    AgendaSyncProgress *syncProgress;
+    LMSpring haloX, haloY, haloW, haloH;
+    BOOL haloReady;
+    NSRect nextAnchor;
     NSTimeInterval requested;
     NSView *halo;
+    NSString *hoveredSidebarKey, *pressedSidebarKey;
+    LMSpring sidebarHoverWash, sidebarPressWash;
+    NSTimeInterval sidebarRequested;
     id controller, manager;
     NSCalendarDate *today, *month, *selectedDay;
     AgendaItem *selectedEvent;
     AgendaViewMode viewMode;
-    NSMutableArray *buttons;
-    AgendaButton *reminderButton;
-    NSScrollView *sidebarScroll, *timelineScroll;
+    NSScrollView *sidebarScroll, *timelineScroll, *agendaViewScroll;
     AgendaTimelineView *timelineView;
+    AgendaScheduleView *agendaScheduleView;
     AgendaRemindersPopover *remindersPopover;
     BOOL remindersOpen;
     AgendaItem *activeReminderEvent;
@@ -991,14 +1199,20 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store;
 - (void)retriggerReminder:(NSDictionary *)request;
 - (void)drawSidebarContent;
+- (void)updateSidebarHoverPoint:(NSPoint)winPt active:(BOOL)inside;
+- (void)setSidebarPressedPoint:(NSPoint)winPt down:(BOOL)down;
 - (NSRect)selectionFrame;
+- (CGFloat)contentGridTop;
 - (CGFloat)agendaRowHeight:(AgendaItem *)event;
 - (CGFloat)dayHeight;
 - (NSUInteger)eventCapacity;
 - (void)alignSelection:(BOOL)animate;
-- (void)layoutModes:(BOOL)animate;
 - (void)editSelected;
+- (void)toggleInspector:(id)sender;
+- (void)closeInspector:(id)sender;
 - (void)dismissReminderBanner;
+- (void)snoozeReminderBanner;
+- (void)deleteSelectedEvent:(id)sender;
 - (NSArray *)reminderKey:(id)alarm event:(id)event;
 - (void)presentReminder:(id)alarm event:(id)event;
 - (void)clearToast;
@@ -1026,7 +1240,9 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)connectMenu:(NSMenu *)menu;
 - (AgendaAccounts *)accounts;
 - (CGFloat)bannerHeight;
+- (CGFloat)statusY;
 - (void)layoutControls;
+- (void)layoutControlsAnimatedInspector:(BOOL)animateInspector;
 - (void)syncRange;
 - (NSCalendarDate *)firstVisibleDay;
 - (NSUInteger)weeksShown;
@@ -1307,19 +1523,345 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
 }
 @end
 
-@implementation AgendaRemindersPopover
+@implementation AgendaActionBarView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill(b);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(LMSpace3,0,MAX(0,NSWidth(b)-2*LMSpace3),LMStrokeRule));
+}
+@end
+
+@implementation AgendaInspectorView
 - (id)initWithSurface:(AgendaSurface *)owner {
-    if ((self=[super initWithFrame:NSMakeRect(0,0,292,330)])) {
+    if ((self=[super initWithFrame:NSMakeRect(0,0,LMLayoutInspector,400)])) {
         surface=owner;
     }
     return self;
 }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    BOOL rtl=LMViewIsRTL(self);
+    [LMRawColor(p.controlBg) setFill];
+    NSRectFill(b);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(rtl?w-LMStrokeRule:0,0,LMStrokeRule,h));
+    NSRectFill(NSMakeRect(LMSpace4,46,MAX(0,w-2*LMSpace4),LMStrokeRule));
+
+    AgendaItem *sel=[surface selectedEvent];
+    NSCalendarDate *day=[surface selectedDay];
+    LMDrawLabel(sel?@"Event Inspector":@"Day Summary",
+        LMLogicalRect(b,NSMakeRect(LMSpace4,14,w-72,22),rtl),
+        LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
+
+    if (!sel) {
+        if (!day) return;
+        LMDrawLabel(format(day,@"%A"),
+            LMLogicalRect(b,NSMakeRect(LMSpace4,62,w-2*LMSpace4,18),rtl),
+            LMFont(LMTypeCaptionSize,YES),LMRawColor(p.accentText));
+        LMDrawLabel(format(day,@"%B %e, %Y"),
+            LMLogicalRect(b,NSMakeRect(LMSpace4,82,w-2*LMSpace4,26),rtl),
+            LMFont(LMTypeHeadingSize,YES),LMRawColor(p.ink));
+        NSArray *events=[surface eventsOn:day];
+        NSString *countStr=[NSString stringWithFormat:@"%lu %@ scheduled",
+            (unsigned long)[events count],[events count]==1?@"event":@"events"];
+        LMDrawLabel(countStr,
+            LMLogicalRect(b,NSMakeRect(LMSpace4,114,w-2*LMSpace4,20),rtl),
+            LMFont(LMTypeLabelSize,NO),LMRawColor(p.muted));
+        LMDrawLabel(@"Select an event to inspect its details, reminder, and actions.",
+            LMLogicalRect(b,NSMakeRect(LMSpace4,146,w-2*LMSpace4,44),rtl),
+            LMFont(LMTypeCaptionSize,NO),LMRawColor(p.muted));
+        return;
+    }
+
+    CalendarPalette pal=itemPalette(sel);
+    NSRect pill=LMLogicalRect(b,NSMakeRect(LMSpace4,62,10,10),rtl);
+    LMFill(pill,pal.mark,5);
+    NSString *calMeta=[[sel accountName] length]
+        ?[NSString stringWithFormat:@"%@ · %@",[sel calendarName],[sel accountName]]
+        :[sel calendarName];
+    LMDrawLabel(calMeta,
+        LMLogicalRect(b,NSMakeRect(LMSpace4+18,58,w-2*LMSpace4-18,18),rtl),
+        LMFont(LMTypeCaptionSize,YES),LMRawColor(p.muted));
+
+    wrappedLabel([sel summary],LMSpace4,84,w-2*LMSpace4,44,LMTypeHeadingSize,ink);
+
+    CGFloat y=134;
+    LMDrawLabel(@"WHEN",LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,16),rtl),
+        LMFont(10.5,YES),LMRawColor(p.muted));
+    y+=18;
+    LMDrawLabel(format([sel start],@"%A, %B %e, %Y"),
+        LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,20),rtl),
+        LMFont(LMTypeLabelSize,YES),LMRawColor(p.ink));
+    y+=20;
+    LMDrawLabel(eventTimeRange(sel),
+        LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,18),rtl),
+        LMFont(LMTypeCaptionSize,NO),LMRawColor(p.muted));
+    y+=28;
+
+    NSString *loc=eventLocation(sel);
+    if ([loc length]) {
+        LMDrawLabel(@"LOCATION",LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,16),rtl),
+            LMFont(10.5,YES),LMRawColor(p.muted));
+        y+=18;
+        LMDrawLabel(loc,LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,20),rtl),
+            LMFont(LMTypeLabelSize,NO),LMRawColor(p.ink));
+        y+=28;
+    }
+
+    LMDrawLabel(@"REMINDER",LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,16),rtl),
+        LMFont(10.5,YES),LMRawColor(p.muted));
+    y+=18;
+    NSString *rem=[sel isOnline]?@"Managed by online account":(reminderSummary(sel)?:@"None");
+    LMDrawLabel(rem,LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,20),rtl),
+        LMFont(LMTypeLabelSize,NO),LMRawColor(p.ink));
+    y+=28;
+
+    NSString *notes=eventNotes(sel);
+    if ([notes length] && y+48<h-56) {
+        LMDrawLabel(@"NOTES",LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,16),rtl),
+            LMFont(10.5,YES),LMRawColor(p.muted));
+        y+=18;
+        wrappedLabel(notes,LMSpace4,y,w-2*LMSpace4,MAX(24,h-64-y),LMTypeCaptionSize,ink);
+    }
+
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(LMSpace4,MAX(48,h-52),MAX(0,w-2*LMSpace4),LMStrokeRule));
+}
+@end
+
+@implementation AgendaScheduleView
+- (id)initWithSurface:(AgendaSurface *)owner {
+    if ((self=[super initWithFrame:NSMakeRect(0,0,600,480)])) {
+        surface=owner;
+        hoveredRow=pressedRow=-1;
+    }
+    return self;
+}
 - (void)dealloc {
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)refreshTracking {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        hoverTracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)resetCursorRects { [super resetCursorRects]; [self refreshTracking]; }
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; if (hoverTracking) [self refreshTracking]; }
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; if (hoverTracking) [self refreshTracking]; }
+
+- (NSArray *)scheduleRows:(CGFloat *)outHeight {
+    NSMutableArray *rows=[NSMutableArray array];
+    NSCalendarDate *base=[surface selectedDay];
+    if (!base) { if (outHeight) *outHeight=120; return rows; }
+    CGFloat y=LMSpace4;
+    for (int offset=0;offset<21;offset++) {
+        NSCalendarDate *d=shift(base,0,offset);
+        NSArray *events=[surface eventsOn:d];
+        if (![events count] && offset>0) continue;
+        [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"header",@"kind",d,@"day",[NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:34],@"h",nil]];
+        y+=34;
+        if (![events count]) {
+            [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"empty",@"kind",d,@"day",[NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:44],@"h",nil]];
+            y+=52;
+            continue;
+        }
+        for (AgendaItem *ev in events) {
+            [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"event",@"kind",d,@"day",ev,@"event",[NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:52],@"h",nil]];
+            y+=56;
+        }
+        y+=8;
+    }
+    if (outHeight) *outHeight=MAX(180,y+LMSpace4);
+    return rows;
+}
+
+- (void)reloadLayout {
+    CGFloat contentH=0;
+    [self scheduleRows:&contentH];
+    NSScrollView *sv=[self enclosingScrollView];
+    CGFloat minH=sv?NSHeight([[sv contentView] bounds]):0;
+    CGFloat w=sv?NSWidth([[sv contentView] bounds]):NSWidth([self bounds]);
+    [self setFrameSize:NSMakeSize(MAX(120,w),MAX(contentH,minH))];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSInteger)rowIndexAtPoint:(NSPoint)pt rows:(NSArray *)rows {
+    for (NSUInteger i=0;i<[rows count];i++) {
+        NSDictionary *row=[rows objectAtIndex:i];
+        if (![[row objectForKey:@"kind"] isEqual:@"event"]) continue;
+        CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+        if (pt.y>=y && pt.y<y+h) return (NSInteger)i;
+    }
+    return -1;
+}
+
+- (void)updateHoverFromEvent:(NSEvent *)event {
+    NSArray *rows=[self scheduleRows:NULL];
+    NSPoint pt=[self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger found=[[self window] isKeyWindow]?[self rowIndexAtPoint:pt rows:rows]:-1;
+    if (found!=hoveredRow) {
+        hoveredRow=found;
+        LMSpringTargetSpec(&hoverWash,found>=0?LMOpacityHover:0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseEntered:(NSEvent *)event { [self updateHoverFromEvent:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHoverFromEvent:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredRow>=0) {
+        hoveredRow=-1;
+        LMSpringTargetSpec(&hoverWash,0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSArray *rows=[self scheduleRows:NULL];
+    NSPoint pt=[self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger hit=[self rowIndexAtPoint:pt rows:rows];
+    pressedRow=hit;
+    LMSpringTargetSpec(&pressWash,hit>=0?LMOpacityPressed:0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+    [self setNeedsDisplay:YES];
+    if (hit>=0 && hit<(NSInteger)[rows count]) {
+        NSDictionary *row=[rows objectAtIndex:hit];
+        [surface timelineSelectDay:[row objectForKey:@"day"] event:[row objectForKey:@"event"] clickCount:[event clickCount] minute:-1];
+        return;
+    }
+    for (NSDictionary *row in rows) {
+        CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+        if (pt.y>=y && pt.y<y+h) {
+            [surface timelineSelectDay:[row objectForKey:@"day"] event:nil clickCount:[event clickCount] minute:-1];
+            return;
+        }
+    }
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (pressedRow>=0) {
+        pressedRow=-1;
+        LMSpringTargetSpec(&pressWash,0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect bounds=[self bounds];
+    [LMRawColor(p.canvas) setFill];
+    NSRectFill(bounds);
+    NSTimeInterval now=LMMotionNow();
+    BOOL moving=LMSpringAdvance(&hoverWash,now);
+    moving |= LMSpringAdvance(&pressWash,now);
+    if (moving) LMRequestFrame(self,&hoverRequested);
+
+    CGFloat inset=LMPageInset(NSWidth(bounds));
+    CGFloat cardW=MAX(220,MIN(NSWidth(bounds)-2*inset,LMLayoutSettingsFormMax+120));
+    BOOL rtl=LMViewIsRTL(self);
+    NSArray *rows=[self scheduleRows:NULL];
+    AgendaItem *sel=[surface selectedEvent];
+    for (NSUInteger i=0;i<[rows count];i++) {
+        NSDictionary *row=[rows objectAtIndex:i];
+        NSString *kind=[row objectForKey:@"kind"];
+        NSCalendarDate *day=[row objectForKey:@"day"];
+        CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+        if ([kind isEqual:@"header"]) {
+            BOOL isToday=sameDay(day,[surface today]);
+            NSString *heading=isToday
+                ?[NSString stringWithFormat:@"%@ · Today",format(day,@"%A, %B %e")]
+                :format(day,@"%A, %B %e");
+            LMDrawLabel(heading,LMLogicalRect(bounds,NSMakeRect(inset,y+6,cardW,20),rtl),
+                LMFont(LMTypeActionSize,YES),LMRawColor(isToday?p.accentText:p.ink));
+            [LMRawColor(p.border) setFill];
+            NSRectFill(LMLogicalRect(bounds,NSMakeRect(inset,y+h-2,cardW,LMStrokeRule),rtl));
+        } else if ([kind isEqual:@"empty"]) {
+            LMDrawLabel(@"No events scheduled — double-click to add one.",
+                LMLogicalRect(bounds,NSMakeRect(inset+12,y+12,cardW-24,20),rtl),
+                LMFont(LMTypeLabelSize,NO),LMRawColor(p.muted));
+        } else {
+            AgendaItem *ev=[row objectForKey:@"event"];
+            CalendarPalette pal=itemPalette(ev);
+            BOOL chosen=[ev isEqual:sel] && sameDay(day,[surface selectedDay]);
+            NSRect card=LMLogicalRect(bounds,NSMakeRect(inset,y,cardW,h),rtl);
+            if (chosen) {
+                [LMRawColor(p.accentSoft) setFill];
+                NSBezierPath *cp=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
+                [cp fill];
+                [LMRawColor(p.accentBorder) setStroke];
+                [cp setLineWidth:LMStrokeRule];
+                [cp stroke];
+            } else {
+                CGFloat wash=((NSInteger)i==pressedRow)?pressWash.value:(((NSInteger)i==hoveredRow)?hoverWash.value:0);
+                if (wash>0.001) {
+                    [[LMRawColor(p.ink) colorWithAlphaComponent:wash] setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+                }
+            }
+            NSRect bar=LMLogicalRect(bounds,NSMakeRect(inset+10,y+10,4,h-20),rtl);
+            LMFill(bar,pal.mark,2);
+            CGFloat timeW=128;
+            LMDrawLabel(eventTimeRange(ev),
+                LMLogicalRect(bounds,NSMakeRect(inset+24,y+8,timeW,18),rtl),
+                LMFont(LMTypeCaptionSize,YES),LMRawColor(p.muted));
+            LMDrawLabel([ev calendarName],
+                LMLogicalRect(bounds,NSMakeRect(inset+24,y+27,timeW,16),rtl),
+                LMFont(11,NO),LMRawColor(p.muted));
+            CGFloat titleX=inset+24+timeW+12;
+            CGFloat titleW=MAX(60,cardW-(24+timeW+12)-36);
+            LMDrawLabel([ev summary],
+                LMLogicalRect(bounds,NSMakeRect(titleX,y+7,titleW,20),rtl),
+                LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
+            NSString *loc=eventLocation(ev);
+            NSString *rem=reminderSummary(ev);
+            NSString *meta=[loc length]?loc:@"";
+            if ([rem length]) meta=[meta length]?[NSString stringWithFormat:@"%@  ·  %@",meta,rem]:rem;
+            if (![meta length]) meta=[ev isOnline]?([ev accountName]?:@"Online calendar"):@"On this device";
+            LMDrawLabel(meta,
+                LMLogicalRect(bounds,NSMakeRect(titleX,y+27,titleW,16),rtl),
+                LMFont(LMTypeCaptionSize,NO),LMRawColor(p.muted));
+            BOOL locked=[ev isOnline] && ![ev editable];
+            if (locked) miniLock(NSMaxX(card)-22,y+10,pal.mark);
+            else if ([ev hasAlarms]) miniBell(NSMaxX(card)-22,y+10,pal.mark);
+        }
+    }
+}
+@end
+
+@implementation AgendaRemindersPopover
+- (id)initWithSurface:(AgendaSurface *)owner {
+    if ((self=[super initWithFrame:NSMakeRect(0,0,292,330)])) {
+        surface=owner;
+        hoveredSpot=-1;
+    }
+    return self;
+}
+- (void)dealloc {
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
     [upcoming release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)refreshTracking {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        hoverTracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)resetCursorRects { [super resetCursorRects]; [self refreshTracking]; }
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; if (hoverTracking) [self refreshTracking]; }
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; if (hoverTracking) [self refreshTracking]; }
 
 - (void)reloadUpcoming {
     [upcoming release];
@@ -1330,15 +1872,70 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
 static const int presetMins[]={-1, 0, 10, 15, 30, 60};
 static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min", @"30 min", @"1 hour"};
 
+- (NSInteger)spotAtPoint:(NSPoint)pt {
+    CGFloat w=NSWidth([self bounds]);
+    if (pt.x>=w-38 && pt.y<=36) return 100;
+    AgendaItem *sel=[surface selectedEvent];
+    if ([sel isOnline]) sel=nil;
+    CGFloat y=48;
+    if (sel) {
+        y+=42;
+        for (int i=0;i<6;i++) {
+            int col=i%3, row=i/3;
+            if (NSPointInRect(pt,NSMakeRect(16+col*88,y+row*32,82,25))) return i;
+        }
+        y+=72;
+        if (NSPointInRect(pt,NSMakeRect(16,y,w-32,26))) return 50;
+        y+=36;
+    } else y+=32;
+    y+=32;
+    for (NSUInteger i=0;i<[upcoming count];i++) {
+        if (NSPointInRect(pt,NSMakeRect(14,y+i*39,w-28,34))) return 200+(NSInteger)i;
+    }
+    return -1;
+}
+
+- (void)updateHover:(NSEvent *)event {
+    NSInteger next=[self spotAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (next!=hoveredSpot) {
+        hoveredSpot=next;
+        LMSpringTargetSpec(&hoverWash,next>=0?LMOpacityHover:0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseEntered:(NSEvent *)event { [self updateHover:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHover:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredSpot>=0) {
+        hoveredSpot=-1;
+        LMSpringTargetSpec(&hoverWash,0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSTimeInterval now=LMMotionNow();
+    if (LMSpringAdvance(&hoverWash,now)) LMRequestFrame(self,&hoverRequested);
     NSRect b=[self bounds];
     CGFloat w=NSWidth(b);
-    LMFill(b,0xd4dae4,11);
-    LMFill(NSInsetRect(b,1,1),paper,10);
-    LMLabel(@"Reminders on this device",16,13,236,14,YES,ink);
-    LMFill(NSMakeRect(w-34,10,22,22),0xf2f4f8,6);
-    glyph(CloseIcon,w-33,11,muted);
-    LMLine(14,40,w-14,40,rule,1);
+    NSBezierPath *outer=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5)
+        xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [LMRawColor(p.controlBg) setFill];
+    [outer fill];
+    [LMRawColor(p.border) setStroke];
+    [outer setLineWidth:LMStrokeRule];
+    [outer stroke];
+
+    LMDrawLabel(@"Reminders on this device",NSMakeRect(16,12,232,20),LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
+    NSRect closeRect=NSMakeRect(w-36,8,28,28);
+    if (hoveredSpot==100 && hoverWash.value>0.001) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:hoverWash.value] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:closeRect xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    }
+    LMDrawIcon(LMIconClose,NSInsetRect(closeRect,6,6),LMRawColor(p.muted),NO);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(14,40,w-28,LMStrokeRule));
 
     AgendaItem *sel=[surface selectedEvent];
     BOOL online=[sel isOnline];
@@ -1347,34 +1944,56 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     if (sel) {
         CalendarPalette pal=itemPalette(sel);
         LMFill(NSMakeRect(16,y+4,4,28),pal.mark,2);
-        LMLabel([sel summary],27,y,w-43,12.5,YES,ink);
+        LMDrawLabel([sel summary],NSMakeRect(27,y,w-43,18),LMFont(12.5,YES),LMRawColor(p.ink));
         NSString *rem=reminderSummary(sel);
-        LMLabel(rem?[NSString stringWithFormat:@"Alert: %@",rem]:@"No reminder set",27,y+17,w-43,10.5,NO,rem?red:muted);
+        LMDrawLabel(rem?[NSString stringWithFormat:@"Alert: %@",rem]:@"No reminder set",
+            NSMakeRect(27,y+17,w-43,16),LMFont(10.5,NO),LMRawColor(rem?p.accentText:p.muted));
         y+=42;
         NSInteger curMin=eventReminderMinutes(sel);
         for (int i=0;i<6;i++) {
             int col=i%3, row=i/3;
-            CGFloat px=16+col*88, py=y+row*32;
+            NSRect chip=NSMakeRect(16+col*88,y+row*32,82,25);
             BOOL active=(curMin==presetMins[i]);
-            LMFill(NSMakeRect(px,py,82,25),active?0xd63e4c:0xe4e8ef,6);
-            LMFill(NSMakeRect(px+1,py+1,80,23),active?0xfff0f2:0xf8f9fc,5);
-            LMLabel([NSString stringWithFormat:@"%d  %@",i+1,presetTitles[i]],px+6,py+5,72,11,active,active?red:ink);
+            NSBezierPath *cp=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+            [LMRawColor(active?p.accentSoft:p.windowBg) setFill];
+            [cp fill];
+            if (hoveredSpot==i && !active && hoverWash.value>0.001) {
+                [[LMRawColor(p.ink) colorWithAlphaComponent:hoverWash.value] setFill];
+                [cp fill];
+            }
+            [LMRawColor(active?p.accentBorder:p.border) setStroke];
+            [cp setLineWidth:LMStrokeRule];
+            [cp stroke];
+            LMDrawLabel([NSString stringWithFormat:@"%d  %@",i+1,presetTitles[i]],
+                NSMakeRect(NSMinX(chip)+6,NSMinY(chip)+5,70,16),
+                LMFont(11,active),LMRawColor(active?p.accentText:p.ink));
         }
         y+=72;
-        LMFill(NSMakeRect(16,y,w-32,26),0xe3e7ee,6);
-        LMFill(NSMakeRect(17,y+1,w-34,24),0xf8f9fc,5);
-        LMLabel(@"C   Configure custom alarms…",28,y+6,w-56,11,YES,0x2c5194);
+        NSRect customRect=NSMakeRect(16,y,w-32,26);
+        NSBezierPath *cust=[NSBezierPath bezierPathWithRoundedRect:customRect xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+        [LMRawColor(p.windowBg) setFill];
+        [cust fill];
+        if (hoveredSpot==50 && hoverWash.value>0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:hoverWash.value] setFill];
+            [cust fill];
+        }
+        [LMRawColor(p.border) setStroke];
+        [cust setLineWidth:LMStrokeRule];
+        [cust stroke];
+        LMDrawLabel(@"C   Configure custom alarms…",NSMakeRect(28,y+5,w-56,16),LMFont(11,YES),LMRawColor(p.accentText));
         y+=36;
     } else {
-        LMLabel(online?@"Reminders are not available for online events.":@"Select an event to set a reminder.",16,y+4,w-32,11.5,NO,muted);
+        LMDrawLabel(online?@"Reminders are not available for online events.":@"Select an event to set a reminder.",
+            NSMakeRect(16,y+4,w-32,18),LMFont(11.5,NO),LMRawColor(p.muted));
         y+=32;
     }
-    LMLine(14,y,w-14,y,rule,1);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(14,y,w-28,LMStrokeRule));
     y+=10;
-    LMLabel(@"Scheduled reminders",16,y,w-32,11.5,YES,muted);
+    LMDrawLabel(@"Scheduled reminders",NSMakeRect(16,y,w-32,16),LMFont(11.5,YES),LMRawColor(p.muted));
     y+=22;
     if (![upcoming count]) {
-        LMLabel(@"No reminders scheduled",16,y+4,w-32,11.5,NO,muted);
+        LMDrawLabel(@"No reminders scheduled",NSMakeRect(16,y+4,w-32,18),LMFont(11.5,NO),LMRawColor(p.muted));
         return;
     }
     for (NSUInteger i=0;i<[upcoming count];i++) {
@@ -1383,13 +2002,20 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         AgendaItem *ev=[item objectForKey:@"event"];
         NSCalendarDate *day=[item objectForKey:@"day"];
         CalendarPalette pal=itemPalette(ev);
-        LMFill(NSMakeRect(14,y,w-28,34),0xf8f9fc,6);
+        NSRect rowRect=NSMakeRect(14,y,w-28,34);
+        NSBezierPath *rp=[NSBezierPath bezierPathWithRoundedRect:rowRect xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+        [LMRawColor(p.windowBg) setFill];
+        [rp fill];
+        if (hoveredSpot==(NSInteger)(200+i) && hoverWash.value>0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:hoverWash.value] setFill];
+            [rp fill];
+        }
         LMFill(NSMakeRect(19,y+7,3,20),pal.mark,1.5);
-        LMLabel([ev summary],28,y+3,w-110,11.5,YES,ink);
+        LMDrawLabel([ev summary],NSMakeRect(28,y+3,w-110,16),LMFont(11.5,YES),LMRawColor(p.ink));
         NSString *sub=[NSString stringWithFormat:@"%@ · %@",format(day,@"%b %e"),eventTime(ev)];
-        LMLabel(sub,28,y+18,w-110,9.5,NO,muted);
+        LMDrawLabel(sub,NSMakeRect(28,y+18,w-110,14),LMFont(9.5,NO),LMRawColor(p.muted));
         NSString *rem=reminderSummary(ev)?:@"";
-        LMLabel(rem,w-82,y+10,64,10,YES,red);
+        LMDrawLabel(rem,NSMakeRect(w-82,y+10,64,14),LMFont(10,YES),LMRawColor(p.accentText));
         y+=39;
     }
 }
@@ -1437,18 +2063,44 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 }
 @end
 
-@interface AgendaSidebar : NSView
+@interface AgendaSidebar : NSView {
+    NSTrackingRectTag hoverTracking;
+}
 @end
 @implementation AgendaSidebar
+- (void)dealloc {
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (AgendaSurface *)agendaSurface {
+    return (AgendaSurface *)[[self enclosingScrollView] superview];
+}
+- (void)refreshTracking {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        hoverTracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)resetCursorRects { [super resetCursorRects]; [self refreshTracking]; }
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; if (hoverTracking) [self refreshTracking]; }
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; if (hoverTracking) [self refreshTracking]; }
+- (void)mouseEntered:(NSEvent *)event { [[self agendaSurface] updateSidebarHoverPoint:[event locationInWindow] active:YES]; }
+- (void)mouseMoved:(NSEvent *)event { [[self agendaSurface] updateSidebarHoverPoint:[event locationInWindow] active:YES]; }
+- (void)mouseExited:(NSEvent *)event { [[self agendaSurface] updateSidebarHoverPoint:NSZeroPoint active:NO]; }
 - (void)drawRect:(NSRect)dirty {
-    [(AgendaSurface *)[[self enclosingScrollView] superview] drawSidebarContent];
+    [[self agendaSurface] drawSidebarContent];
 }
 - (void)mouseDown:(NSEvent *)event {
-    [[[self enclosingScrollView] superview] mouseDown:event];
+    AgendaSurface *owner=[self agendaSurface];
+    [owner setSidebarPressedPoint:[event locationInWindow] down:YES];
+    [owner mouseDown:event];
+}
+- (void)mouseUp:(NSEvent *)event {
+    [[self agendaSurface] setSidebarPressedPoint:NSZeroPoint down:NO];
 }
 - (void)rightMouseDown:(NSEvent *)event {
-    [[[self enclosingScrollView] superview] rightMouseDown:event];
+    [[self agendaSurface] rightMouseDown:event];
 }
 @end
 
@@ -1461,7 +2113,9 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSWindow *window;
     NSTextField *titleField, *locationField, *startDayField, *endDayField, *messageLabel, *detailLabel;
     NSPopUpButton *calendarPop, *startHour, *startMinute, *startPeriod, *endHour, *endMinute, *endPeriod;
-    NSButton *allDayButton, *saveButton, *cancelButton, *deleteButton;
+    NSButton *allDayButton;
+    LMBarButton *saveButton, *cancelButton, *deleteButton;
+    LMProgress *editorProgress;
     NSMutableArray *labels, *chrome;
     NSCalendarDate *lastStart;
     NSTextField *dateTarget;
@@ -1503,7 +2157,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 - (void)drawRect:(NSRect)dirty {
     NSRect r=[(AgendaSurface *)[self superview] selectionFrame];
-    if (NSIsEmptyRect(r)) return;
+    if (NSIsEmptyRect(r) || NSWidth(r)<3 || NSHeight(r)<3) return;
     [LMRawColor(LMPaletteCurrent().accentFocus) setStroke];
     NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,1,1)
         xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
@@ -1517,53 +2171,98 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
+- (LMBarButton *)makeBarButton:(NSString *)name label:(NSString *)label icon:(NSInteger)icon
+                      outlined:(BOOL)outlined primary:(BOOL)primary destructive:(BOOL)destructive
+                           tag:(NSInteger)tag action:(SEL)action {
+    LMBarButton *btn=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    if (icon>=0) [btn setIcon:icon];
+    [btn setOutlined:outlined];
+    [btn setPrimary:primary];
+    [btn setDestructive:destructive];
+    if (primary) [btn setFont:LMFont(LMTypeActionSize,YES)];
+    [btn configure:name label:label selected:NO palette:LMPaletteCurrent()];
+    [btn setTag:tag];
+    [btn setTarget:self];
+    [btn setAction:action];
+    return btn;
+}
+
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day {
     if ((self=[super initWithFrame:frame])) {
         controller=anApp;
         manager=aManager;
         today=[day retain];
         viewMode=AgendaMonthView;
+        toolbarBottom=LMSizeHeader;
         delivered=[NSMutableDictionary new]; snoozes=[NSMutableDictionary new];
         reminderQueue=[NSMutableArray new];
         undoHistory=[NSMutableArray new]; redoHistory=[NSMutableArray new];
-        buttons=[NSMutableArray new];
         filterIndex=-1;
-        for (int i=0;i<3;i++) {
-            modes[i]=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-            [modes[i] setTarget:self]; [modes[i] setAction:@selector(changeMode:)];
-            [modes[i] setTag:i]; [self addSubview:modes[i]];
-        }
-        modeMark=[[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
-        [self addSubview:modeMark];
 
-        reminderButton=[[[AgendaButton alloc] initWithFrame:NSZeroRect] autorelease];
-        reminderButton->symbol=BellIcon;
-        [reminderButton setTitle:@"Reminders"];
-        [reminderButton setToolTip:@"Reminders"];
-        [reminderButton setBordered:NO];
+        NSArray *modeLabels=[NSArray arrayWithObjects:@"Month",@"Week",@"Day",@"Agenda",nil];
+        modeSegments=[[[AgendaModeSegments alloc] initWithFrame:NSMakeRect(0,0,264,LMSizeControl)
+            labels:modeLabels target:self action:@selector(modeSegmentChanged:)] autorelease];
+        [self addSubview:modeSegments];
+
+        syncProgress=[[[AgendaSyncProgress alloc] initWithFrame:NSMakeRect(0,0,112,LMSizeProgressHeight)] autorelease];
+        [syncProgress setWavy:YES];
+        [syncProgress setHidden:YES];
+        [self addSubview:syncProgress];
+
+        inspectorButton=[self makeBarButton:@"Event Inspector" label:@"" icon:LMIconInfo
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(toggleInspector:)];
+        [self addSubview:inspectorButton];
+
+        reminderButton=[[[AgendaBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        reminderButton->drawsBell=YES;
+        [reminderButton setOutlined:YES];
+        [reminderButton configure:@"Reminders" label:@"" selected:NO palette:LMPaletteCurrent()];
         [reminderButton setTarget:self];
         [reminderButton setAction:@selector(toggleRemindersPopover:)];
         [self addSubview:reminderButton];
 
-        NSArray *titles=[NSArray arrayWithObjects:@"Previous month",@"Next month",@"Today",@"New event",nil];
-        int icons[]={PreviousIcon,NextIcon,-1,PlusIcon};
-        for (int i=0;i<4;i++) {
-            AgendaButton *button=[[[AgendaButton alloc] initWithFrame:NSZeroRect] autorelease];
-            button->symbol=icons[i];
-            [button setTitle:[titles objectAtIndex:i]];
-            [button setToolTip:[button title]];
-            [button setBordered:NO];
-            [button setTag:i];
-            [button setTarget:self];
-            [button setAction:@selector(performAction:)];
-            [self addSubview:button]; [buttons addObject:button];
-        }
+        prevButton=[self makeBarButton:@"Previous month" label:@"" icon:LMIconBack
+            outlined:YES primary:NO destructive:NO tag:PreviousPeriod action:@selector(performAction:)];
+        nextButton=[self makeBarButton:@"Next month" label:@"" icon:LMIconForward
+            outlined:YES primary:NO destructive:NO tag:NextPeriod action:@selector(performAction:)];
+        todayButton=[self makeBarButton:@"Today" label:@"Today" icon:-1
+            outlined:YES primary:NO destructive:NO tag:GoToday action:@selector(performAction:)];
+        newEventButton=[self makeBarButton:@"New event" label:@"New Event" icon:LMIconPlus
+            outlined:NO primary:YES destructive:NO tag:NewEvent action:@selector(performAction:)];
+        [self addSubview:prevButton];
+        [self addSubview:nextButton];
+        [self addSubview:todayButton];
+        [self addSubview:newEventButton];
+
+        bannerSecondaryButton=[self makeBarButton:@"Settings" label:@"Settings" icon:-1
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(bannerSecondaryClicked:)];
+        bannerPrimaryButton=[self makeBarButton:@"Dismiss" label:@"Dismiss" icon:-1
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(bannerPrimaryClicked:)];
+        [bannerSecondaryButton setHidden:YES];
+        [bannerPrimaryButton setHidden:YES];
+        [self addSubview:bannerSecondaryButton];
+        [self addSubview:bannerPrimaryButton];
 
         sidebarScroll=[[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
         [sidebarScroll setBorderType:NSNoBorder];
         [sidebarScroll setVerticalLineScroll:32];
         [sidebarScroll setDocumentView:[[[AgendaSidebar alloc] initWithFrame:NSZeroRect] autorelease]];
         [self addSubview:sidebarScroll];
+
+        actionDrawer=[[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+        [actionDrawer setHidden:YES];
+        actionBarContent=[[[AgendaActionBarView alloc] initWithFrame:NSMakeRect(0,0,233,48)] autorelease];
+        editActionButton=[self makeBarButton:@"Edit event" label:@"Edit" icon:-1
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(openSelected:)];
+        reminderActionButton=[self makeBarButton:@"Event reminders" label:@"Reminder" icon:-1
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(toggleRemindersPopover:)];
+        deleteActionButton=[self makeBarButton:@"Delete event" label:@"Delete" icon:-1
+            outlined:YES primary:NO destructive:YES tag:0 action:@selector(deleteSelectedEvent:)];
+        [actionBarContent addSubview:editActionButton];
+        [actionBarContent addSubview:reminderActionButton];
+        [actionBarContent addSubview:deleteActionButton];
+        [actionDrawer addSubview:actionBarContent];
+        [self addSubview:actionDrawer];
 
         timelineView=[[[AgendaTimelineView alloc] initWithSurface:self] autorelease];
         timelineScroll=[[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
@@ -1572,13 +2271,44 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [timelineScroll setHasHorizontalScroller:NO];
         [timelineScroll setAutohidesScrollers:NO];
         [timelineScroll setDrawsBackground:YES];
-        [timelineScroll setBackgroundColor:LMColor(paper)];
+        [timelineScroll setBackgroundColor:LMColorSurfaceBg()];
         [timelineScroll setDocumentView:timelineView];
         [timelineScroll setHidden:YES];
         [self addSubview:timelineScroll];
 
+        agendaScheduleView=[[[AgendaScheduleView alloc] initWithSurface:self] autorelease];
+        agendaViewScroll=[[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        [agendaViewScroll setBorderType:NSNoBorder];
+        [agendaViewScroll setHasVerticalScroller:YES];
+        [agendaViewScroll setHasHorizontalScroller:NO];
+        [agendaViewScroll setAutohidesScrollers:YES];
+        [agendaViewScroll setDrawsBackground:YES];
+        [agendaViewScroll setBackgroundColor:LMColorSurfaceBg()];
+        [agendaViewScroll setDocumentView:agendaScheduleView];
+        [agendaViewScroll setHidden:YES];
+        [self addSubview:agendaViewScroll];
+
         halo=[[[AgendaHalo alloc] initWithFrame:frame] autorelease];
         [self addSubview:halo];
+
+        inspectorDrawer=[[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+        [inspectorDrawer setHidden:YES];
+        inspectorContent=[[[AgendaInspectorView alloc] initWithSurface:self] autorelease];
+        inspectorCloseButton=[self makeBarButton:@"Close Inspector" label:@"" icon:LMIconClose
+            outlined:NO primary:NO destructive:NO tag:0 action:@selector(closeInspector:)];
+        inspectorEditButton=[self makeBarButton:@"Edit event" label:@"Edit" icon:-1
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(openSelected:)];
+        inspectorReminderButton=[self makeBarButton:@"Event reminders" label:@"Reminders" icon:-1
+            outlined:YES primary:NO destructive:NO tag:0 action:@selector(toggleRemindersPopover:)];
+        inspectorDeleteButton=[self makeBarButton:@"Delete event" label:@"Delete" icon:LMIconTrash
+            outlined:YES primary:NO destructive:YES tag:0 action:@selector(deleteSelectedEvent:)];
+        [inspectorContent addSubview:inspectorCloseButton];
+        [inspectorContent addSubview:inspectorEditButton];
+        [inspectorContent addSubview:inspectorReminderButton];
+        [inspectorContent addSubview:inspectorDeleteButton];
+        [inspectorDrawer addSubview:inspectorContent];
+        [self addSubview:inspectorDrawer];
+
         [[timelineScroll contentView] setPostsBoundsChangedNotifications:YES];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(scrolled:)
             name:NSViewBoundsDidChangeNotification object:[timelineScroll contentView]];
@@ -1594,6 +2324,8 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [center addObserver:self selector:@selector(storeChanged:) name:@"SAStatusChangedForStore" object:nil];
         [center addObserver:self selector:@selector(reminderFired:) name:@"SAEventReminderWillRun" object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+        [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
         // Online calendars exist only in an installed personal session.
         if ([LMAccountClient available]) {
@@ -1606,12 +2338,39 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     return self;
 }
 
+- (void)refreshButtonPalettes {
+    LMPalette pal=LMPaletteCurrent();
+    [modeSegments refreshPalette];
+    [inspectorButton configure:@"Event Inspector" label:@"" selected:inspectorVisible palette:pal];
+    [reminderButton configure:@"Reminders" label:@"" selected:remindersOpen palette:pal];
+    [prevButton configure:[prevButton command]?:@"Previous" label:@"" selected:NO palette:pal];
+    [nextButton configure:[nextButton command]?:@"Next" label:@"" selected:NO palette:pal];
+    [todayButton configure:@"Today" label:@"Today" selected:NO palette:pal];
+    [newEventButton configure:@"New event" label:[newEventButton title] selected:NO palette:pal];
+    [bannerSecondaryButton configure:[bannerSecondaryButton command]?:@"Action" label:[bannerSecondaryButton title] selected:NO palette:pal];
+    [bannerPrimaryButton configure:[bannerPrimaryButton command]?:@"Action" label:[bannerPrimaryButton title] selected:NO palette:pal];
+    BOOL ro=selectedEvent && [selectedEvent isOnline] && ![selectedEvent editable];
+    NSString *editVerb=ro?@"View":@"Edit";
+    [editActionButton configure:editVerb label:editVerb selected:NO palette:pal];
+    [reminderActionButton configure:@"Event reminders" label:@"Reminder" selected:remindersOpen palette:pal];
+    [deleteActionButton configure:@"Delete event" label:@"Delete" selected:NO palette:pal];
+    [inspectorCloseButton configure:@"Close Inspector" label:@"" selected:NO palette:pal];
+    [inspectorEditButton configure:editVerb label:editVerb selected:NO palette:pal];
+    [inspectorReminderButton configure:@"Event reminders" label:@"Reminders" selected:remindersOpen palette:pal];
+    [inspectorDeleteButton configure:@"Delete event" label:@"Delete" selected:NO palette:pal];
+}
+
 - (void)appearanceChanged:(NSNotification *)note {
-    [self layoutModes:NO];
+    LMAppearanceRefresh();
+    [self refreshButtonPalettes];
     [halo setNeedsDisplay:YES];
     [timelineScroll setBackgroundColor:LMColorSurfaceBg()];
+    [agendaViewScroll setBackgroundColor:LMColorSurfaceBg()];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
+    [agendaScheduleView setNeedsDisplay:YES];
+    [actionBarContent setNeedsDisplay:YES];
+    [inspectorContent setNeedsDisplay:YES];
     [[sidebarScroll documentView] setNeedsDisplay:YES];
     [remindersPopover setNeedsDisplay:YES];
 }
@@ -1619,12 +2378,17 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [actionTransition stop]; [actionTransition release];
+    [inspectorTransition setLayoutDelegate:nil]; [inspectorTransition stop]; [inspectorTransition release];
+    [modeTransition setLayoutDelegate:nil]; [modeTransition stop]; [modeTransition release];
     [accounts invalidate];
     [eventEditor close];
     [eventEditor release]; [accounts release]; [toastText release];
+    [reviewedTrashTokens release]; [reviewedDeleteRecord release];
+    [hoveredSidebarKey release]; [pressedSidebarKey release];
     [reminderQueue release]; [snoozes release]; [delivered release]; [activeAlarm release];
     [undoHistory release]; [redoHistory release];
-    [buttons release]; [today release]; [month release]; [selectedDay release]; [selectedEvent release];
+    [today release]; [month release]; [selectedDay release]; [selectedEvent release];
     [activeReminderEvent release]; [activeReminderText release];
     [super dealloc];
 }
@@ -1637,6 +2401,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (id)controller { return controller; }
 - (id)manager { return manager; }
 - (AgendaAccounts *)accounts { return accounts; }
+- (CGFloat)contentGridTop { return toolbarBottom + 88; }
 
 - (NSCalendarDate *)weekStartFor:(NSCalendarDate *)day {
     return shift(day,0,-[day dayOfWeek]);
@@ -1715,12 +2480,14 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 // ---- All-day strip: one row per overlapping event, three rows at most ----
 
 - (NSArray *)allDayCells {
-    if (viewMode==AgendaMonthView) return [NSArray array];
-    CGFloat width=NSWidth([self bounds]), top=gridTop+[self bannerHeight];
+    if (viewMode!=AgendaWeekView && viewMode!=AgendaDayView) return [NSArray array];
+    CGFloat dLeft=NSMinX(detailPane), dWidth=NSWidth(detailPane);
+    if (dWidth<=timeGutter+24) return [NSArray array];
+    CGFloat top=[self contentGridTop]+[self bannerHeight];
     NSMutableArray *cells=[NSMutableArray array];
     if (viewMode==AgendaWeekView) {
         NSCalendarDate *start=[self weekStartFor:selectedDay];
-        CGFloat colWidth=(width-side-timeGutter-16)/7;
+        CGFloat colWidth=(dWidth-timeGutter-16)/7;
         NSUInteger rows=0;
         NSMutableArray *columns=[NSMutableArray array];
         for (int col=0;col<7;col++) {
@@ -1731,7 +2498,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         rows=MIN(rows,3);
         for (int col=0;col<7;col++) {
             NSArray *list=[columns objectAtIndex:col];
-            CGFloat x=side+timeGutter+col*colWidth+4;
+            CGFloat x=dLeft+timeGutter+col*colWidth+4;
             NSUInteger shown=[list count]>rows?rows-1:[list count];
             for (NSUInteger r=0;r<shown;r++)
                 [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:[list objectAtIndex:r],@"item",
@@ -1743,11 +2510,11 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         return cells;
     }
     NSArray *list=[self allDayEventsOn:selectedDay];
-    CGFloat first=side+timeGutter+6, cx=first;
+    CGFloat first=dLeft+timeGutter+6, cx=first, dRight=NSMaxX(detailPane);
     NSUInteger row=0, placed=0;
     for (AgendaItem *ev in list) {
         CGFloat pw=MIN(240,MAX(130,36+[[ev summary] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]].width));
-        if (cx+pw>width-16 && cx>first) { row++; cx=first; }
+        if (cx+pw>dRight-16 && cx>first) { row++; cx=first; }
         if (row>=3) break;
         [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:ev,@"item",
             [NSValue valueWithRect:NSMakeRect(cx,top+6+25*row,pw,22)],@"rect",selectedDay,@"day",nil]];
@@ -1766,7 +2533,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (CGFloat)allDayStripHeight {
     NSArray *cells=[self allDayCells];
     if (![cells count]) return 0;
-    CGFloat bottom=0, top=gridTop+[self bannerHeight];
+    CGFloat bottom=0, top=[self contentGridTop]+[self bannerHeight];
     for (NSDictionary *cell in cells) bottom=MAX(bottom,NSMaxY([[cell objectForKey:@"rect"] rectValue]));
     return bottom-top+6;
 }
@@ -1798,7 +2565,42 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 
 - (CGFloat)statusBannerHeight { return LMSizeRow; }
 - (CGFloat)bannerHeight { return [self statusBannerHeight]; }
-- (CGFloat)statusY { return compact?100:62; }
+- (CGFloat)statusY { return toolbarBottom; }
+
+- (void)bannerSecondaryClicked:(id)sender {
+    if (activeReminderEvent) {
+        [self snoozeReminderBanner];
+        return;
+    }
+    BOOL failed, retry;
+    [self bannerMessage:&failed retry:&retry];
+    if (retry) {
+        CalendarLog(@"Calendar opening account settings");
+        [LMAccountClient openSettings];
+    }
+}
+
+- (void)bannerPrimaryClicked:(id)sender {
+    if (activeReminderEvent) {
+        [self dismissReminderBanner];
+        return;
+    }
+    BOOL failed, retry;
+    [self bannerMessage:&failed retry:&retry];
+    if (retry) [accounts retryFailed];
+    [self clearToast];
+}
+
+- (void)updateSyncProgress {
+    if (accounts && [accounts loading]) {
+        NSUInteger done=0, total=0;
+        [accounts syncCountsDone:&done total:&total];
+        [syncProgress setCompleted:done total:total label:@"Syncing calendars"];
+        [syncProgress setWorkingDelayed:YES];
+    } else {
+        [syncProgress setWorkingDelayed:NO];
+    }
+}
 
 - (void)showToast:(NSString *)text error:(BOOL)failed {
     [toastText release]; toastText=[text copy]; toastFailed=failed;
@@ -1822,9 +2624,12 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         if (index==NSNotFound) { [selectedEvent release]; selectedEvent=nil; }
         else { [selectedEvent release]; selectedEvent=[[now objectAtIndex:index] retain]; }
     }
+    [self updateSyncProgress];
     [self layoutControls];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
+    [agendaScheduleView reloadLayout];
+    [inspectorContent setNeedsDisplay:YES];
     [[sidebarScroll documentView] setNeedsDisplay:YES];
 }
 
@@ -1832,18 +2637,21 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     if (!accounts) return;
     NSCalendarDate *first=midnight([self firstVisibleDay]);
     NSCalendarDate *end=shift(first,0,7*[self weeksShown]);
+    if (viewMode==AgendaListView && selectedDay) {
+        NSCalendarDate *agendaEnd=shift(midnight(selectedDay),0,21);
+        if ([agendaEnd compare:end]==NSOrderedDescending) end=agendaEnd;
+    }
     [accounts setRangeFrom:[first timeIntervalSince1970] to:[end timeIntervalSince1970]];
 }
 
 - (void)updateReminderBadge {
     BOOL has=(selectedEvent && [selectedEvent hasAlarms]) || [[self upcomingRemindersLimit:1] count]>0;
     reminderButton->badged=has;
-    reminderButton->activeStyle=remindersOpen;
-    [reminderButton setNeedsDisplay:YES];
+    [reminderButton configure:@"Reminders" label:@"" selected:remindersOpen palette:LMPaletteCurrent()];
 }
 
 - (CGFloat)timelineTop {
-    return gridTop+[self bannerHeight]+[self allDayStripHeight];
+    return [self contentGridTop]+[self bannerHeight]+[self allDayStripHeight];
 }
 
 // ---- Sidebar layout shared by drawing, hit testing and scrolling ----
@@ -1927,51 +2735,413 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     return endY+12+71;
 }
 
-- (void)layoutControls {
-    CGFloat width=NSWidth([self bounds]), height=NSHeight([self bounds]);
-    // Keep the header and selected-event actions pinned while scrolling.
-    LMLayout panes=LMColumns([self bounds],(LMColumnOptions){
-        .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
-        .detailMin=7*LMSizeMessageRow+timeGutter,.page=LMNavigation });
-    compact=NSIsEmptyRect(panes.detail) || height<gridTop+LMSizeRow+6*LMSizeTarget*2;
-    side=compact?width:NSWidth(panes.navigation);
-    CGFloat topBar=compact?[self statusY]+LMSizeRow:62;
-    CGFloat available=MAX(1,height-topBar-54);
-    [self layoutModes:changingMode];
-    CGFloat needed=[self agendaListTop]-62+10;
-    NSArray *events=selectedDay ? [self eventsOn:selectedDay] : [NSArray array];
-    if (![events count]) needed+=45;
-    for (AgendaItem *event in events) needed+=[self agendaRowHeight:event];
-    if (compact) {
-        CGFloat end;
-        [self calendarRows:&end];
-        needed=end-62+LMSpace3;
+- (NSString *)sidebarKeyAtDocumentPoint:(NSPoint)point {
+    point.y+=62;
+    CGFloat endY=0;
+    NSArray *rows=[self calendarRows:&endY];
+    CGFloat width=NSWidth([[sidebarScroll documentView] bounds]);
+    CGFloat dx=compact?(width-36)/7:28, dy=compact?LMSizeTarget:23;
+    if (compact && viewMode==AgendaWeekView && point.x>=8 && point.x<width-8 && point.y>=95 && point.y<147) {
+        NSInteger col=floor((point.x-8)*7/(width-16));
+        return [NSString stringWithFormat:@"wday:%@",isoDay(shift([self weekStartFor:selectedDay],0,col))];
     }
-    [sidebarScroll setFrame:NSMakeRect(0,topBar,side-1,available)];
-    [sidebarScroll setHasVerticalScroller:needed>available];
-    [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,available))];
+    if ((!compact || viewMode==AgendaMonthView) && point.x>=18 && point.x<18+7*dx &&
+        point.y>=132 && point.y<132+dy*[self weeksShown]) {
+        NSInteger day=(NSInteger)floor((point.y-132)/dy)*7+(NSInteger)floor((point.x-18)/dx);
+        return [NSString stringWithFormat:@"day:%@",isoDay(shift([self firstVisibleDay],0,day))];
+    }
+    if (point.y>=[self filtersTop] && point.y<endY) {
+        for (NSDictionary *row in rows) {
+            CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+            if (point.y<y || point.y>=y+h) continue;
+            AgendaCalendar *calendar=[row objectForKey:@"calendar"];
+            if (calendar) return [@"cal:" stringByAppendingString:calendar->key];
+            NSString *action=[row objectForKey:@"action"];
+            if ([action length] && point.y>=y+h-32 && point.x<150)
+                return [@"note:" stringByAppendingString:action];
+            break;
+        }
+    } else if (point.y>=[self agendaListTop]) {
+        CGFloat y=[self agendaListTop];
+        for (AgendaItem *ev in [self eventsOn:selectedDay]) {
+            CGFloat rh=[self agendaRowHeight:ev];
+            if (point.y<y+rh) return [@"ev:" stringByAppendingString:[ev itemKey]];
+            y+=rh;
+        }
+    }
+    return nil;
+}
+
+- (void)updateSidebarHoverPoint:(NSPoint)winPt active:(BOOL)inside {
+    NSString *next=nil;
+    if (inside && [[self window] isKeyWindow] && ![LMReview activeIn:[self window]]) {
+        NSView *doc=[sidebarScroll documentView];
+        NSPoint local=[doc convertPoint:winPt fromView:nil];
+        if (NSPointInRect([self convertPoint:winPt fromView:nil],[sidebarScroll frame]))
+            next=[self sidebarKeyAtDocumentPoint:local];
+    }
+    if (next!=hoveredSidebarKey && ![next isEqual:hoveredSidebarKey]) {
+        [hoveredSidebarKey release];
+        hoveredSidebarKey=[next copy];
+        LMSpringTargetSpec(&sidebarHoverWash,next?LMOpacityHover:0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+        [[sidebarScroll documentView] setNeedsDisplay:YES];
+    }
+}
+
+- (void)setSidebarPressedPoint:(NSPoint)winPt down:(BOOL)down {
+    NSString *next=nil;
+    if (down && ![LMReview activeIn:[self window]]) {
+        NSView *doc=[sidebarScroll documentView];
+        next=[self sidebarKeyAtDocumentPoint:[doc convertPoint:winPt fromView:nil]];
+    }
+    if (next!=pressedSidebarKey && ![next isEqual:pressedSidebarKey]) {
+        [pressedSidebarKey release];
+        pressedSidebarKey=[next copy];
+    }
+    LMSpringTargetSpec(&sidebarPressWash,next?LMOpacityPressed:0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
     [[sidebarScroll documentView] setNeedsDisplay:YES];
-    [reminderButton setFrame:NSMakeRect(width-215,compact?60:15,LMSizeTarget,LMSizeTarget)];
-    CGFloat x=width-175;
-    CGFloat widths[]={32,32,54,32};
-    for (NSUInteger i=0;i<[buttons count];i++) {
-        [[buttons objectAtIndex:i] setFrame:NSMakeRect(x,compact?60:15,widths[i],LMSizeTarget)];
-        x+=widths[i]+(i==0?3:7);
-    }
-    if (!compact && viewMode!=AgendaMonthView) {
+}
+
+- (void)retireFocusFrom:(NSView *)container {
+    NSResponder *resp=[[self window] firstResponder];
+    if ([resp isKindOfClass:[NSView class]] && [(NSView *)resp isDescendantOf:container])
+        [[self window] makeFirstResponder:self];
+}
+
+- (void)layoutDetailViews {
+    NSRect bounds=[self bounds];
+    CGFloat height=NSHeight(bounds);
+    if (!compact && (viewMode==AgendaWeekView || viewMode==AgendaDayView)) {
         CGFloat top=[self timelineTop];
-        [timelineScroll setFrame:NSMakeRect(side+1,top,MAX(100,width-side-1),MAX(100,height-top))];
+        NSRect tf=NSMakeRect(NSMinX(detailPane)+1,top+modeSettleOffset,
+            MAX(100,NSWidth(detailPane)-1),MAX(100,height-top-modeSettleOffset));
+        [timelineScroll setFrame:tf];
         [timelineView setFrameSize:NSMakeSize(NSWidth([[timelineScroll contentView] bounds]),24*hourHeight)];
         [timelineScroll setHidden:NO];
         [timelineView setNeedsDisplay:YES];
     } else {
         [timelineScroll setHidden:YES];
     }
+    if (!compact && viewMode==AgendaListView) {
+        CGFloat top=[self statusY]+[self bannerHeight];
+        NSRect af=NSMakeRect(NSMinX(detailPane)+1,top+modeSettleOffset,
+            MAX(100,NSWidth(detailPane)-1),MAX(100,height-top-modeSettleOffset));
+        [agendaViewScroll setFrame:af];
+        [agendaScheduleView reloadLayout];
+        [agendaViewScroll setHidden:NO];
+    } else {
+        [agendaViewScroll setHidden:YES];
+    }
+}
+
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    if (change==inspectorTransition) {
+        NSRect bounds=[self bounds];
+        BOOL rtl=LMViewIsRTL(self);
+        LMLayout closedPanes=LMColumns(bounds,(LMColumnOptions){
+            .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
+            .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=NO,.rtl=rtl,.page=LMNavigation });
+        LMLayout openPanes=LMColumns(bounds,(LMColumnOptions){
+            .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
+            .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=YES,.rtl=rtl,.page=LMNavigation });
+        if (openPanes.inspectorMode==LMInspectorDocked && !compact) {
+            CGFloat t=MIN(1.0,MAX(0.0,progress));
+            CGFloat x0=NSMinX(closedPanes.detail), x1=NSMinX(openPanes.detail);
+            CGFloat mx0=NSMaxX(closedPanes.detail), mx1=NSMaxX(openPanes.detail);
+            CGFloat left=round(x0+(x1-x0)*t), right=round(mx0+(mx1-mx0)*t);
+            detailPane=NSMakeRect(left,0,MAX(0,right-left),NSHeight(bounds));
+            [self layoutDetailViews];
+            [self alignSelection:NO];
+            [self setNeedsDisplay:YES];
+        }
+    } else if (change==modeTransition) {
+        CGFloat t=MIN(1.0,MAX(0.0,progress));
+        modeSettleOffset=LMReducedMotion()?0.0:round((1.0-t)*6.0);
+        [self layoutDetailViews];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)toggleInspector:(id)sender {
+    inspectorVisible=!inspectorVisible;
+    if (!inspectorVisible) {
+        [self retireFocusFrom:inspectorDrawer];
+        [inspectorDrawer setAcceptingInput:NO];
+    }
+    [inspectorMenuItem setTitle:inspectorVisible?@"Hide Event Inspector":@"Show Event Inspector"];
+    [self layoutControlsAnimatedInspector:YES];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)closeInspector:(id)sender {
+    if (!inspectorVisible) return;
+    [self toggleInspector:sender];
+}
+
+- (void)layoutControls {
+    [self layoutControlsAnimatedInspector:NO];
+}
+
+- (void)layoutControlsAnimatedInspector:(BOOL)animateInspector {
+    NSRect bounds=[self bounds];
+    CGFloat width=NSWidth(bounds), height=NSHeight(bounds);
+    if (width<64 || height<64) return;
+    BOOL rtl=LMViewIsRTL(self);
+    LMPalette pal=LMPaletteCurrent();
+
+    LMLayout closedPanes=LMColumns(bounds,(LMColumnOptions){
+        .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
+        .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=NO,.rtl=rtl,.page=LMNavigation });
+    LMLayout activePanes=LMColumns(bounds,(LMColumnOptions){
+        .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
+        .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=inspectorVisible,.rtl=rtl,.page=LMNavigation });
+    compact=NSIsEmptyRect(closedPanes.detail) || height<(LMSizeHeader+88+LMSizeRow+6*LMSizeTarget*2);
+    side=compact?width:NSWidth(closedPanes.navigation);
+
+    CGFloat leadStart=compact?(LMHeaderLeadingInset()+92):MAX(side+16,LMHeaderLeadingInset()+92);
+    CGFloat trailEnd=width-(LMHeaderControlsInset()+LMSizeDragMin);
+    BOOL wideNew=(trailEnd-leadStart)>=668;
+    CGFloat newW=wideNew?124:LMSizeTarget;
+    CGFloat segW=wideNew?296:272;
+    CGFloat clusterW=32+8+32+8+32+4+32+8+68+8+newW;
+    splitToolbar=compact || (trailEnd-leadStart < segW+12+clusterW);
+    twoRowToolbar=splitToolbar && width<560;
+    toolbarBottom=!splitToolbar?LMSizeHeader:(twoRowToolbar?LMSizeHeader+78:LMSizeHeader+44);
+
+    if (!splitToolbar) {
+        CGFloat y=floor((LMSizeHeader-LMSizeControl)/2.0);
+        [modeSegments setFrame:LMLogicalRect(bounds,NSMakeRect(leadStart,y,segW,LMSizeControl),rtl)];
+        NSString *newTitle=wideNew?@"New Event":@"";
+        if (![[newEventButton title] isEqual:newTitle])
+            [newEventButton configure:@"New event" label:newTitle selected:NO palette:pal];
+        CGFloat cursor=trailEnd;
+        cursor-=newW;
+        [newEventButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,newW,LMSizeControl),rtl)];
+        cursor-=LMSpace2+68;
+        [todayButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,68,LMSizeControl),rtl)];
+        cursor-=LMSpace2+32;
+        [nextButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [prevButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace2+32;
+        [reminderButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace2+32;
+        [inspectorButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+
+        CGFloat syncAvail=cursor-(leadStart+segW)-24;
+        if (syncAvail>=72) {
+            CGFloat pw=MIN(116,syncAvail);
+            [syncProgress setFrame:LMLogicalRect(bounds,
+                NSMakeRect(leadStart+segW+12,floor((LMSizeHeader-LMSizeProgressHeight)/2.0),pw,LMSizeProgressHeight),rtl)];
+        } else {
+            [syncProgress setFrame:LMLogicalRect(bounds,
+                NSMakeRect(width-112,toolbarBottom+floor((LMSizeRow-LMSizeProgressHeight)/2.0),96,LMSizeProgressHeight),rtl)];
+        }
+    } else if (!twoRowToolbar) {
+        CGFloat y=LMSizeHeader+6;
+        CGFloat subSegW=MIN(296,MAX(272,width-284));
+        [modeSegments setFrame:LMLogicalRect(bounds,NSMakeRect(12,y,subSegW,LMSizeControl),rtl)];
+        if (![[newEventButton title] isEqual:@""])
+            [newEventButton configure:@"New event" label:@"" selected:NO palette:pal];
+        CGFloat cursor=width-12;
+        cursor-=32;
+        [newEventButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace2+64;
+        [todayButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,64,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [nextButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [prevButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [reminderButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [inspectorButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,y,32,LMSizeControl),rtl)];
+        [syncProgress setFrame:LMLogicalRect(bounds,
+            NSMakeRect(width-108,toolbarBottom+floor((LMSizeRow-LMSizeProgressHeight)/2.0),92,LMSizeProgressHeight),rtl)];
+    } else {
+        CGFloat row1Y=LMSizeHeader+5, row2Y=LMSizeHeader+41;
+        [modeSegments setFrame:LMLogicalRect(bounds,NSMakeRect(12,row1Y,MAX(128,width-24),LMSizeControl),rtl)];
+        if (![[newEventButton title] isEqual:@""])
+            [newEventButton configure:@"New event" label:@"" selected:NO palette:pal];
+        [prevButton setFrame:LMLogicalRect(bounds,NSMakeRect(12,row2Y,32,LMSizeControl),rtl)];
+        [todayButton setFrame:LMLogicalRect(bounds,NSMakeRect(48,row2Y,68,LMSizeControl),rtl)];
+        [nextButton setFrame:LMLogicalRect(bounds,NSMakeRect(120,row2Y,32,LMSizeControl),rtl)];
+        CGFloat cursor=width-12;
+        cursor-=34;
+        [newEventButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,row2Y,34,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [reminderButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,row2Y,32,LMSizeControl),rtl)];
+        cursor-=LMSpace1+32;
+        [inspectorButton setFrame:LMLogicalRect(bounds,NSMakeRect(cursor,row2Y,32,LMSizeControl),rtl)];
+        [syncProgress setFrame:LMLogicalRect(bounds,
+            NSMakeRect(width-96,toolbarBottom+floor((LMSizeRow-LMSizeProgressHeight)/2.0),80,LMSizeProgressHeight),rtl)];
+    }
+    [modeSegments resizeSubviewsWithOldSize:NSZeroSize];
+    if ([modeSegments selectedIndex]!=(NSInteger)viewMode) [modeSegments setSelectedIndex:viewMode];
+
+    // Status / reminder banner tactile buttons
+    BOOL failed=NO, retry=NO;
+    NSString *banner=[self bannerMessage:&failed retry:&retry];
+    CGFloat sy=[self statusY];
+    if (activeReminderEvent) {
+        [bannerSecondaryButton setHidden:NO];
+        [bannerSecondaryButton configure:@"Snooze reminder 5 minutes" label:@"Snooze 5m" selected:NO palette:pal];
+        [bannerSecondaryButton setFrame:LMLogicalRect(bounds,NSMakeRect(width-190,sy+2,90,LMSizeControl),rtl)];
+        [bannerPrimaryButton setHidden:NO];
+        [bannerPrimaryButton setPrimary:YES];
+        [bannerPrimaryButton setOutlined:NO];
+        [bannerPrimaryButton configure:@"Dismiss reminder" label:@"Dismiss" selected:NO palette:pal];
+        [bannerPrimaryButton setFrame:LMLogicalRect(bounds,NSMakeRect(width-94,sy+2,80,LMSizeControl),rtl)];
+    } else if (banner) {
+        if (retry) {
+            [bannerSecondaryButton setHidden:NO];
+            [bannerSecondaryButton configure:@"Account settings" label:@"Settings" selected:NO palette:pal];
+            [bannerSecondaryButton setFrame:LMLogicalRect(bounds,NSMakeRect(width-190,sy+2,90,LMSizeControl),rtl)];
+            [bannerPrimaryButton setHidden:NO];
+            [bannerPrimaryButton setPrimary:YES];
+            [bannerPrimaryButton setOutlined:NO];
+            [bannerPrimaryButton configure:@"Retry calendar sync" label:@"Retry" selected:NO palette:pal];
+            [bannerPrimaryButton setFrame:LMLogicalRect(bounds,NSMakeRect(width-94,sy+2,80,LMSizeControl),rtl)];
+        } else {
+            [bannerSecondaryButton setHidden:YES];
+            [bannerPrimaryButton setHidden:NO];
+            [bannerPrimaryButton setPrimary:NO];
+            [bannerPrimaryButton setOutlined:YES];
+            [bannerPrimaryButton configure:@"Dismiss notice" label:@"Dismiss" selected:NO palette:pal];
+            [bannerPrimaryButton setFrame:LMLogicalRect(bounds,NSMakeRect(width-94,sy+2,80,LMSizeControl),rtl)];
+        }
+    } else {
+        [bannerSecondaryButton setHidden:YES];
+        [bannerPrimaryButton setHidden:YES];
+    }
+
+    // Sidebar + selected-event action drawer transition (LMSpringSpatialDefault)
+    CGFloat topBar=compact?([self statusY]+LMSizeRow):toolbarBottom;
+    CGFloat sideX=compact?0:(rtl?width-side:0);
+    CGFloat sideW=compact?width:(side-1);
+    CGFloat drawerH=48;
+    BOOL wantActionDrawer=(selectedEvent!=nil);
+    if (!wantActionDrawer && actionDrawerOpen) {
+        [self retireFocusFrom:actionDrawer];
+        [actionDrawer setAcceptingInput:NO];
+    }
+    if (selectedEvent) {
+        BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
+        NSString *editLabel=(online && !editable)?@"View":@"Edit";
+        [editActionButton configure:editLabel label:editLabel selected:NO palette:pal];
+        [reminderActionButton setEnabled:!online];
+        [reminderActionButton configure:@"Event reminders" label:@"Reminder" selected:remindersOpen palette:pal];
+        [deleteActionButton setEnabled:editable];
+        [deleteActionButton configure:@"Delete event" label:@"Delete" selected:NO palette:pal];
+    }
+    [actionBarContent setFrame:NSMakeRect(0,0,sideW,drawerH)];
+    CGFloat actLead=MAX(9,floor((sideW-214)/2.0));
+    if (sideW<=240) actLead=9;
+    [editActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead,8,54,LMSizeControl),rtl)];
+    [reminderActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead+60,8,84,LMSizeControl),rtl)];
+    [deleteActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead+150,8,64,LMSizeControl),rtl)];
+
+    NSRect scrollClosed=NSMakeRect(sideX,topBar,sideW,MAX(1,height-topBar));
+    NSRect scrollOpen=NSMakeRect(sideX,topBar,sideW,MAX(1,height-topBar-drawerH));
+    NSRect drawerOpenRect=NSMakeRect(sideX,MAX(topBar,height-drawerH),sideW,drawerH);
+    BOOL animateAction=(actionTransitionReady && wantActionDrawer!=actionDrawerOpen && [[self window] isVisible]);
+    if (!animateAction) {
+        [actionTransition stop];
+        [actionTransition release];
+        actionTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+        [actionTransition move:sidebarScroll from:scrollClosed to:scrollOpen];
+        [actionTransition reveal:actionDrawer frame:drawerOpenRect edge:NSMaxYEdge];
+        [actionTransition setExpanded:wantActionDrawer animated:NO];
+        actionTransitionReady=YES;
+    } else if (wantActionDrawer!=actionDrawerOpen) {
+        if (![actionTransition isRunning]) {
+            [actionTransition release];
+            actionTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+            [actionTransition move:sidebarScroll from:scrollClosed to:scrollOpen];
+            [actionTransition reveal:actionDrawer frame:drawerOpenRect edge:NSMaxYEdge];
+            [actionTransition setExpanded:actionDrawerOpen animated:NO];
+        }
+        [actionTransition setExpanded:wantActionDrawer animated:YES];
+    }
+    actionDrawerOpen=wantActionDrawer;
+
+    CGFloat availScroll=NSHeight([sidebarScroll frame]);
+    CGFloat needed=[self agendaListTop]-62+10;
+    NSArray *events=selectedDay?[self eventsOn:selectedDay]:[NSArray array];
+    if (![events count]) needed+=45;
+    for (AgendaItem *ev in events) needed+=[self agendaRowHeight:ev];
+    if (compact) {
+        CGFloat end=0;
+        [self calendarRows:&end];
+        needed=end-62+LMSpace3;
+    }
+    [sidebarScroll setHasVerticalScroller:needed>availScroll];
+    [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,availScroll))];
+    [[sidebarScroll documentView] setNeedsDisplay:YES];
+
+    // Trailing Event Inspector Drawer (LMTransition with LMSpringSpatialDefault)
+    CGFloat inspTop=toolbarBottom+[self bannerHeight];
+    CGFloat inspH=MAX(120,height-inspTop);
+    CGFloat inspW=(activePanes.inspectorMode==LMInspectorPage)?width:MIN(LMLayoutInspector,MAX(220,width-16));
+    CGFloat inspX=rtl?0:(width-inspW);
+    NSRect inspOpenRect=NSMakeRect(inspX,inspTop,inspW,inspH);
+    [inspectorContent setFrame:NSMakeRect(0,0,inspW,inspH)];
+    [inspectorCloseButton setFrame:LMLogicalRect(NSMakeRect(0,0,inspW,inspH),NSMakeRect(inspW-40,7,32,32),rtl)];
+    BOOL hasSel=(selectedEvent!=nil);
+    [inspectorEditButton setHidden:!hasSel];
+    [inspectorReminderButton setHidden:!hasSel];
+    [inspectorDeleteButton setHidden:!hasSel];
+    if (hasSel) {
+        BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
+        NSString *editLabel=(online && !editable)?@"View":@"Edit";
+        [inspectorEditButton configure:editLabel label:editLabel selected:NO palette:pal];
+        [inspectorReminderButton setEnabled:!online];
+        [inspectorDeleteButton setEnabled:editable];
+        CGFloat btnY=MAX(54,inspH-42);
+        [inspectorEditButton setFrame:LMLogicalRect(NSMakeRect(0,0,inspW,inspH),NSMakeRect(14,btnY,58,32),rtl)];
+        [inspectorReminderButton setFrame:LMLogicalRect(NSMakeRect(0,0,inspW,inspH),NSMakeRect(78,btnY,92,32),rtl)];
+        [inspectorDeleteButton setFrame:LMLogicalRect(NSMakeRect(0,0,inspW,inspH),NSMakeRect(inspW-14-88,btnY,88,32),rtl)];
+    }
+    [inspectorContent setNeedsDisplay:YES];
+    [inspectorButton configure:@"Event Inspector" label:@"" selected:inspectorVisible palette:pal];
+
+    NSRect targetDetail=compact?NSZeroRect:
+        ((inspectorVisible && activePanes.inspectorMode==LMInspectorDocked)?activePanes.detail:closedPanes.detail);
+    BOOL doAnimInsp=animateInspector && inspectorTransitionReady && [[self window] isVisible];
+    if (!doAnimInsp) {
+        [inspectorTransition setLayoutDelegate:nil];
+        [inspectorTransition stop];
+        [inspectorTransition release];
+        inspectorTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+        [inspectorTransition setLayoutDelegate:self];
+        [inspectorTransition reveal:inspectorDrawer frame:inspOpenRect edge:rtl?NSMinXEdge:NSMaxXEdge];
+        detailPane=targetDetail;
+        [inspectorTransition setExpanded:inspectorVisible animated:NO];
+        inspectorTransitionReady=YES;
+    } else if (inspectorVisible!=inspectorOpenState) {
+        if (![inspectorTransition isRunning]) {
+            [inspectorTransition setLayoutDelegate:nil];
+            [inspectorTransition release];
+            inspectorTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+            [inspectorTransition setLayoutDelegate:self];
+            [inspectorTransition reveal:inspectorDrawer frame:inspOpenRect edge:rtl?NSMinXEdge:NSMaxXEdge];
+            [inspectorTransition setExpanded:inspectorOpenState animated:NO];
+        }
+        [inspectorTransition setExpanded:inspectorVisible animated:YES];
+    }
+    if (![inspectorTransition isRunning]) detailPane=targetDetail;
+    inspectorOpenState=inspectorVisible;
+
+    [self layoutDetailViews];
+
     CGFloat popW=292, popH=MIN(360,height-76);
-    [remindersPopover setFrame:NSMakeRect(MAX(4,width-popW-12),compact?95:56,popW,MIN(popH,height-98))];
+    NSRect remFrame=[reminderButton frame];
+    CGFloat popX=MIN(MAX(8,NSMaxX(remFrame)-popW+64),MAX(8,width-popW-12));
+    CGFloat popY=NSMaxY(remFrame)+LMSpace1;
+    [remindersPopover setFrame:NSMakeRect(popX,popY,popW,MIN(popH,MAX(160,height-popY-12)))];
     [remindersPopover setHidden:!remindersOpen];
     [self updateReminderBadge];
-    [halo setFrame:[self bounds]];
+    [halo setFrame:bounds];
     [self alignSelection:NO];
     if (selectedDay) LMAccessibilityCollectionDidChange(self);
 }
@@ -1988,7 +3158,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)scrollTimelineToSensibleHour {
-    if (compact || viewMode==AgendaMonthView) return;
+    if (compact || (viewMode!=AgendaWeekView && viewMode!=AgendaDayView)) return;
     int earliest=8*60;
     NSArray *events=[self timedEventsOn:selectedDay];
     if ([events count]) {
@@ -2002,26 +3172,45 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [timelineScroll reflectScrolledClipView:[timelineScroll contentView]];
 }
 
+- (void)modeSegmentChanged:(id)sender {
+    NSInteger idx=[modeSegments selectedIndex];
+    if (idx>=0 && idx<=3) [self setViewMode:(AgendaViewMode)idx];
+    [[self window] makeFirstResponder:self];
+}
+
 - (void)setViewMode:(AgendaViewMode)mode {
     if (viewMode==mode) {
         if (compact) [[sidebarScroll documentView] scrollPoint:NSZeroPoint];
         return;
     }
-    NSRect from=[self selectionFrame];
+    // Retire focus from outgoing mode scroll views before hiding them.
+    if (mode!=AgendaWeekView && mode!=AgendaDayView) [self retireFocusFrom:timelineScroll];
+    if (mode!=AgendaListView) [self retireFocusFrom:agendaViewScroll];
     viewMode=mode;
-    NSString *prevTip=mode==AgendaMonthView?@"Previous month":mode==AgendaWeekView?@"Previous week":@"Previous day";
-    NSString *nextTip=mode==AgendaMonthView?@"Next month":mode==AgendaWeekView?@"Next week":@"Next day";
-    [[buttons objectAtIndex:0] setToolTip:prevTip];
-    [[buttons objectAtIndex:1] setToolTip:nextTip];
-    changingMode=YES;
+    if ([modeSegments selectedIndex]!=(NSInteger)mode) [modeSegments setSelectedIndex:mode];
+    NSString *prevTip=mode==AgendaMonthView?@"Previous month":mode==AgendaWeekView?@"Previous week":
+        mode==AgendaDayView?@"Previous day":@"Previous week";
+    NSString *nextTip=mode==AgendaMonthView?@"Next month":mode==AgendaWeekView?@"Next week":
+        mode==AgendaDayView?@"Next day":@"Next week";
+    [prevButton configure:prevTip label:@"" selected:NO palette:LMPaletteCurrent()];
+    [nextButton configure:nextTip label:@"" selected:NO palette:LMPaletteCurrent()];
+    [self syncRange];
     [self layoutControls];
-    changingMode=NO;
     if (compact) [[sidebarScroll documentView] scrollPoint:NSZeroPoint];
     [self scrollTimelineToSensibleHour];
-    lastAnchor=from;
+    if (viewMode==AgendaListView) [agendaScheduleView reloadLayout];
+
+    [modeTransition setLayoutDelegate:nil];
+    [modeTransition stop];
+    [modeTransition release];
+    modeTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+    [modeTransition setLayoutDelegate:self];
+    [modeTransition setExpanded:NO animated:NO];
+    [modeTransition setExpanded:YES animated:[[self window] isVisible] && !LMReducedMotion()];
+
     [self alignSelection:YES];
     [self setNeedsDisplay:YES];
-    static NSString *const names[]={@"Month",@"Week",@"Day"};
+    static NSString *const names[]={@"Month",@"Week",@"Day",@"Agenda"};
     CalendarLog(@"Calendar view: %@, selected %@",names[mode],format(selectedDay,@"%Y-%m-%d"));
 }
 
@@ -2041,7 +3230,6 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)selectDay:(NSCalendarDate *)day event:(AgendaItem *)event {
-    NSRect from=[self selectionFrame];
     NSCalendarDate *first=atDate(day,1,0,0);
     [first retain]; [month release]; month=first;
     [day retain]; [selectedDay release]; selectedDay=day;
@@ -2055,9 +3243,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self syncRange];
     [self layoutControls];
     [self revealSelectedEvent];
-    lastAnchor=from;
     [self alignSelection:YES];
     if (remindersOpen) [remindersPopover reloadUpcoming];
+    if (viewMode==AgendaListView) [agendaScheduleView reloadLayout];
+    [inspectorContent setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
     CalendarLog(@"Calendar month %@, selected %@%@",format(month,@"%Y-%m"),format(day,@"%Y-%m-%d"),
@@ -2079,10 +3268,6 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         }
         y+=rowHeight;
     }
-}
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    return !compact && NSPointInRect(point, NSMakeRect(side+20,12,190,40));
 }
 
 - (NSArray *)upcomingRemindersLimit:(NSUInteger)limit {
@@ -2271,6 +3456,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)presentEditorFor:(AgendaItem *)item day:(NSCalendarDate *)day minute:(NSInteger)minute {
+    if ([LMReview activeIn:[self window]]) return;
     if (eventEditor) { [eventEditor bringToFront]; return; }
     eventEditor=[[AgendaEventEditor alloc] initWithSurface:self item:item day:day minute:minute];
     [eventEditor show];
@@ -2308,7 +3494,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)deleteSelectedEvent:(id)sender {
-    if (!selectedEvent) return;
+    if (!selectedEvent || [LMReview activeIn:[self window]]) return;
     if ([selectedEvent isOnline]) {
         if (![selectedEvent editable]) { [self showToast:@"This event is read-only and can’t be deleted." error:YES]; return; }
         if ([accounts deletePending]) return;
@@ -2354,23 +3540,26 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self layoutControls];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
+    [agendaScheduleView reloadLayout];
+    [inspectorContent setNeedsDisplay:YES];
 }
 
 - (void)saveCalendars {
     [manager synchronise];
 }
 
-- (void)performAction:(AgendaButton *)sender {
+- (void)performAction:(NSButton *)sender {
+    if ([LMReview activeIn:[self window]]) return;
     [self closeRemindersPopover];
     switch ([sender tag]) {
         case PreviousPeriod:
             if (viewMode==AgendaMonthView) [self selectDay:shift(month,-1,0) event:nil];
-            else if (viewMode==AgendaWeekView) [self selectDay:shift(selectedDay,0,-7) event:nil];
+            else if (viewMode==AgendaWeekView || viewMode==AgendaListView) [self selectDay:shift(selectedDay,0,-7) event:nil];
             else [self selectDay:shift(selectedDay,0,-1) event:nil];
             break;
         case NextPeriod:
             if (viewMode==AgendaMonthView) [self selectDay:shift(month,1,0) event:nil];
-            else if (viewMode==AgendaWeekView) [self selectDay:shift(selectedDay,0,7) event:nil];
+            else if (viewMode==AgendaWeekView || viewMode==AgendaListView) [self selectDay:shift(selectedDay,0,7) event:nil];
             else [self selectDay:shift(selectedDay,0,1) event:nil];
             break;
         case GoToday:
@@ -2383,11 +3572,11 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     }
 }
 
-- (void)menuToday:(id)sender { [self selectDay:today event:nil]; [self scrollTimelineToSensibleHour]; }
-- (void)menuPrevDay:(id)sender { [self selectDay:shift(selectedDay,0,-1) event:nil]; }
-- (void)menuNextDay:(id)sender { [self selectDay:shift(selectedDay,0,1) event:nil]; }
-- (void)menuPrevWeek:(id)sender { [self selectDay:shift(selectedDay,0,-7) event:nil]; }
-- (void)menuNextWeek:(id)sender { [self selectDay:shift(selectedDay,0,7) event:nil]; }
+- (void)menuToday:(id)sender { [todayButton acknowledgePress]; [self selectDay:today event:nil]; [self scrollTimelineToSensibleHour]; }
+- (void)menuPrevDay:(id)sender { [prevButton acknowledgePress]; [self selectDay:shift(selectedDay,0,-1) event:nil]; }
+- (void)menuNextDay:(id)sender { [nextButton acknowledgePress]; [self selectDay:shift(selectedDay,0,1) event:nil]; }
+- (void)menuPrevWeek:(id)sender { [prevButton acknowledgePress]; [self selectDay:shift(selectedDay,0,-7) event:nil]; }
+- (void)menuNextWeek:(id)sender { [nextButton acknowledgePress]; [self selectDay:shift(selectedDay,0,7) event:nil]; }
 - (void)syncActiveCalendar {
     if (![[self window] isVisible] || [[self window] isMiniaturized] || eventEditor) return;
     AgendaCalendar *selected=[selectedEvent isOnline]?[selectedEvent calendar]:nil;
@@ -2427,7 +3616,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 - (void)editSeries:(id)sender {
     if ([[selectedEvent event] rrule]) [controller editAppointment:self];
 }
-- (void)newEvent:(id)sender { [self newEventAtMinute:-1]; }
+- (void)newEvent:(id)sender { [newEventButton acknowledgePress]; [self newEventAtMinute:-1]; }
 - (void)advancedNew:(id)sender { [controller addAppointment:self]; }
 - (void)advancedEdit:(id)sender {
     if (![selectedEvent event] || ![[[selectedEvent event] store] writable]) {
@@ -2436,6 +3625,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         [self showToast:@"Use Edit Entire Local Series to change the repeating rule." error:YES];
     } else [controller editAppointment:self];
 }
+- (void)menuViewMonth:(id)sender { [self setViewMode:AgendaMonthView]; [modeSegments acknowledgeModeShortcut]; }
+- (void)menuViewWeek:(id)sender { [self setViewMode:AgendaWeekView]; [modeSegments acknowledgeModeShortcut]; }
+- (void)menuViewDay:(id)sender { [self setViewMode:AgendaDayView]; [modeSegments acknowledgeModeShortcut]; }
+- (void)menuViewAgenda:(id)sender { [self setViewMode:AgendaListView]; [modeSegments acknowledgeModeShortcut]; }
 - (void)addCalendarMenu {
     NSMenu *main=[NSApp mainMenu];
     NSMenu *edit=[[main itemWithTitle:@"Edit"] submenu];
@@ -2446,6 +3639,14 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     NSMenuItem *view=(id)[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""];
     NSMenu *commands=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [view setSubmenu:commands];
+    [[commands addItemWithTitle:@"Month" action:@selector(menuViewMonth:) keyEquivalent:@""] setTarget:self];
+    [[commands addItemWithTitle:@"Week" action:@selector(menuViewWeek:) keyEquivalent:@""] setTarget:self];
+    [[commands addItemWithTitle:@"Day" action:@selector(menuViewDay:) keyEquivalent:@""] setTarget:self];
+    [[commands addItemWithTitle:@"Agenda" action:@selector(menuViewAgenda:) keyEquivalent:@""] setTarget:self];
+    [commands addItem:[NSMenuItem separatorItem]];
+    inspectorMenuItem=(id)[commands addItemWithTitle:@"Show Event Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
+    [inspectorMenuItem setTarget:self];
+    [commands addItem:[NSMenuItem separatorItem]];
     [[commands addItemWithTitle:@"New Local Appointment with Notes or Repeat…" action:@selector(advancedNew:) keyEquivalent:@""] setTarget:self];
     [[commands addItemWithTitle:@"Edit Local Notes and Repeat…" action:@selector(advancedEdit:) keyEquivalent:@""] setTarget:self];
     [[commands addItemWithTitle:@"Edit Entire Local Series…" action:@selector(editSeries:) keyEquivalent:@""] setTarget:self];
@@ -2458,15 +3659,38 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 #endif
 #include "AgendaNavigation.inc"
 
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    LMReview *review=[LMReview activeIn:[self window]];
+    if (review) return [review performKeyEquivalent:event];
+    NSString *chars=[event charactersIgnoringModifiers];
+    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && !([event modifierFlags] & NSAlternateKeyMask) &&
+        ([chars isEqual:@"i"] || [chars isEqual:@"I"])) {
+        [inspectorButton acknowledgePress];
+        [self toggleInspector:self];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (void)keyDown:(NSEvent *)event {
+    LMReview *review=[LMReview activeIn:[self window]];
+    if (review) { [review keyDown:event]; return; }
     NSString *text=[event charactersIgnoringModifiers];
     if (![text length]) return;
     unichar ch=[text characterAtIndex:0];
     if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && (ch=='z'||ch=='Z')) {
         [self historyBack:!([event modifierFlags]&NSShiftKeyMask)]; return;
     }
-    if (ch==NSF5FunctionKey && accounts) { [accounts retryFailed]; return; }
-    if (activeReminderEvent && (ch=='s' || ch=='S')) { [self snoozeReminderBanner]; return; }
+    if (ch==NSF5FunctionKey && accounts) {
+        [bannerPrimaryButton acknowledgePress];
+        [accounts retryFailed];
+        return;
+    }
+    if (activeReminderEvent && (ch=='s' || ch=='S')) {
+        [bannerSecondaryButton acknowledgePress];
+        [self snoozeReminderBanner];
+        return;
+    }
     if (remindersOpen) {
         if (ch==27 || ch=='r') [self closeRemindersPopover];
         else if (ch>='1' && ch<='6' && [selectedEvent event]) {
@@ -2499,28 +3723,50 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     }
     if (ch==27) {
         if (agendaFocus) { agendaFocus=NO; [self selectDay:selectedDay event:nil]; return; }
-        if (activeReminderEvent) { [self dismissReminderBanner]; return; }
-        if (toastText) { [self clearToast]; return; }
+        if (activeReminderEvent) { [bannerPrimaryButton acknowledgePress]; [self dismissReminderBanner]; return; }
+        if (toastText) { [bannerPrimaryButton acknowledgePress]; [self clearToast]; return; }
+        if (inspectorVisible) { [inspectorCloseButton acknowledgePress]; [self closeInspector:self]; return; }
     }
     NSInteger delta=0;
+    BOOL rtl=LMViewIsRTL(self);
     switch (ch) {
-        case NSLeftArrowFunctionKey: delta=-1; break;
-        case NSRightArrowFunctionKey: delta=1; break;
-        case NSUpArrowFunctionKey: delta=(viewMode==AgendaDayView)?-1:-7; break;
-        case NSDownArrowFunctionKey: delta=(viewMode==AgendaDayView)?1:7; break;
-        case '1': case 'm': case 'M': [self setViewMode:AgendaMonthView]; return;
-        case '2': case 'w': case 'W': [self setViewMode:AgendaWeekView]; return;
-        case '3': case 'd': case 'D': [self setViewMode:AgendaDayView]; return;
-        case 't': case 'T': [self selectDay:today event:nil]; [self scrollTimelineToSensibleHour]; return;
-        case 'r': case 'R': [self toggleRemindersPopover:self]; return;
+        case NSLeftArrowFunctionKey: delta=rtl?1:-1; break;
+        case NSRightArrowFunctionKey: delta=rtl?-1:1; break;
+        case NSUpArrowFunctionKey: delta=(viewMode==AgendaDayView || viewMode==AgendaListView)?-1:-7; break;
+        case NSDownArrowFunctionKey: delta=(viewMode==AgendaDayView || viewMode==AgendaListView)?1:7; break;
+        case '1': case 'm': case 'M': [self setViewMode:AgendaMonthView]; [modeSegments acknowledgeModeShortcut]; return;
+        case '2': case 'w': case 'W': [self setViewMode:AgendaWeekView]; [modeSegments acknowledgeModeShortcut]; return;
+        case '3': case 'd': case 'D': [self setViewMode:AgendaDayView]; [modeSegments acknowledgeModeShortcut]; return;
+        case '4': [self setViewMode:AgendaListView]; [modeSegments acknowledgeModeShortcut]; return;
+        case 't': case 'T':
+            [todayButton acknowledgePress];
+            [self selectDay:today event:nil];
+            [self scrollTimelineToSensibleHour];
+            return;
+        case 'r': case 'R':
+            [reminderButton acknowledgePress];
+            [self toggleRemindersPopover:self];
+            return;
         case NSDeleteCharacter:
         case NSBackspaceCharacter:
         case NSDeleteFunctionKey:
-            if (selectedEvent && ![event isARepeat]) [self deleteSelectedEvent:self];
+            if (selectedEvent && ![event isARepeat]) {
+                [deleteActionButton acknowledgePress];
+                if (([event modifierFlags] & NSShiftKeyMask) && ![selectedEvent isOnline])
+                    [self requestPermanentDeleteSelected:self];
+                else
+                    [self deleteSelectedEvent:self];
+            }
             return;
         case 'a': case 'A': [self advancedEdit:self]; return;
-        case 'e': case 'E': [self editSelected]; return;
-        case 'n': case 'N': [self presentEditorFor:nil day:selectedDay minute:-1]; return;
+        case 'e': case 'E':
+            [editActionButton acknowledgePress];
+            [self editSelected];
+            return;
+        case '+': case 'n': case 'N':
+            [newEventButton acknowledgePress];
+            [self presentEditorFor:nil day:selectedDay minute:-1];
+            return;
         case '\r':
             if (!selectedEvent && [[self eventsOn:selectedDay] count]) [self enterAgenda:0];
             else [self editSelected];
@@ -2533,66 +3779,141 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 // ---- Drawing ----
 
+- (CGFloat)sidebarWashForKey:(NSString *)key {
+    if (![key length]) return 0;
+    if (pressedSidebarKey && [pressedSidebarKey isEqual:key]) return sidebarPressWash.value;
+    if (hoveredSidebarKey && [hoveredSidebarKey isEqual:key]) return sidebarHoverWash.value;
+    return 0;
+}
+
 - (void)drawMiniCalendar {
-    LMLabel(format(month,@"%B %Y"),19,82,195,14,YES,ink);
+    LMPalette p=LMPaletteCurrent();
+    LMDrawLabel(format(month,@"%B %Y"),NSMakeRect(19,80,195,20),LMFont(14,YES),LMRawColor(p.ink));
     CGFloat dx=compact?(NSWidth([[sidebarScroll documentView] bounds])-36)/7:28;
     CGFloat dy=compact?LMSizeTarget:23;
     static NSString *const shortDays[]={@"S",@"M",@"T",@"W",@"T",@"F",@"S"};
-    for (int col=0;col<7;col++) LMLabel(shortDays[col],22+dx*col,112,22,10,YES,muted);
+    for (int col=0;col<7;col++)
+        LMDrawLabel(shortDays[col],NSMakeRect(24+dx*col,112,20,14),LMFont(10,YES),LMRawColor(p.muted));
     NSCalendarDate *first=[self firstVisibleDay];
     for (NSUInteger i=0;i<7*[self weeksShown];i++) {
         NSCalendarDate *day=shift(first,0,i);
         BOOL current=[day monthOfYear]==[month monthOfYear];
         BOOL selected=sameDay(day,selectedDay), now=sameDay(day,today);
         CGFloat x=18+(i%7)*dx, y=132+(i/7)*dy;
-        if (selected || now) LMFill(NSMakeRect(x,y,20,20),now?red:0xdce3ee,10);
+        NSRect pill=NSMakeRect(x,y,22,21);
+        NSString *key=[NSString stringWithFormat:@"day:%@",isoDay(day)];
+        CGFloat wash=[self sidebarWashForKey:key];
+        if (now) {
+            [LMRawColor(p.accentFill) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+0.5,y,21,21)] fill];
+        } else if (selected) {
+            NSBezierPath *sp=[NSBezierPath bezierPathWithRoundedRect:pill xRadius:10.5 yRadius:10.5];
+            [LMRawColor(p.accentSoft) setFill];
+            [sp fill];
+            [LMRawColor(p.accentBorder) setStroke];
+            [sp setLineWidth:LMStrokeRule];
+            [sp stroke];
+        } else if (wash>0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:wash] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:8 yRadius:8] fill];
+        }
         NSInteger n=[day dayOfMonth];
-        LMLabel([NSString stringWithFormat:@"%ld",(long)n],
-           x+(n<10?7:4),y+3,19,11,selected||now,now?paper:current?ink:light);
-        if (!now && !selected && current && [[self eventsOn:day] count])
-            LMFill(NSMakeRect(x+8.75,y+19.5,2.5,2.5),0x9eb2d4,1.25);
+        NSColor *numCol=now?LMRawColor(p.onAccent):selected?LMRawColor(p.accentText):
+            current?LMRawColor(p.ink):LMRawColor(p.disabledText);
+        LMDrawLabel([NSString stringWithFormat:@"%ld",(long)n],
+            NSMakeRect(x+(n<10?7.5:4.5),y+3,18,15),LMFont(11,selected||now),numCol);
+        if (!now && !selected && current && [[self eventsOn:day] count]) {
+            [LMRawColor(p.accentText) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+9.75,y+19.5,2.5,2.5)] fill];
+        }
     }
 }
 
 - (void)drawCalendarRows:(NSArray *)rows width:(CGFloat)width {
+    LMPalette p=LMPaletteCurrent();
     NSInteger filter=0;
     for (NSDictionary *row in rows) {
         CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
         switch ([[row objectForKey:@"kind"] intValue]) {
             case SideGroup: {
                 NSString *status=[row objectForKey:@"status"];
-                LMLabel([row objectForKey:@"text"],19,y+6,width-([status length]?100:48),10.5,YES,muted);
-                if ([status length]) LMLabel(status,width-80,y+6,64,10,NO,[status isEqual:@"Unavailable"]?red:light);
+                LMDrawLabel([row objectForKey:@"text"],NSMakeRect(19,y+5,width-([status length]?100:48),15),
+                    LMFont(10.5,YES),LMRawColor(p.muted));
+                if ([status length])
+                    LMDrawLabel(status,NSMakeRect(width-80,y+5,64,15),
+                        LMFont(10,NO),LMRawColor([status isEqual:@"Unavailable"]?p.critical:p.muted));
                 break;
             }
             case SideCalendar: {
                 AgendaCalendar *calendar=[row objectForKey:@"calendar"];
                 BOOL shown=[calendar visible];
+                NSRect rowRect=NSMakeRect(10,y,width-20,h-1);
+                CGFloat wash=[self sidebarWashForKey:[@"cal:" stringByAppendingString:calendar->key]];
+                if (wash>0.001) {
+                    [[LMRawColor(p.ink) colorWithAlphaComponent:wash] setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:rowRect xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+                }
                 if (filter++==filterIndex) {
-                    [LMRawColor(LMPaletteCurrent().accentFocus) setStroke];
-                    NSFrameRectWithWidth(NSMakeRect(8,y,width-16,h-1),LMStrokeFocus);
+                    [LMRawColor(p.accentFocus) setStroke];
+                    NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:rowRect
+                        xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+                    [ring setLineWidth:LMStrokeFocus];
+                    [ring stroke];
                 }
                 CalendarPalette palette=palettes[calendar->colorIndex%PaletteCount];
-                LMFill(NSMakeRect(19,y+5,15,15),shown?palette.mark:0xc2c9d3,4);
+                NSRect markBox=NSMakeRect(19,y+floor((h-16)/2.0),16,16);
                 if (shown) {
-                    LMLine(22,y+12,25,y+15,paper,1.4);
-                    LMLine(25,y+15,31,y+9,paper,1.4);
-                } else LMFill(NSMakeRect(20,y+6,13,13),sidebar,3);
+                    LMFill(markBox,palette.mark,4.5);
+                    NSBezierPath *chk=[NSBezierPath bezierPath];
+                    [chk setLineWidth:1.6];
+                    [chk setLineCapStyle:NSRoundLineCapStyle];
+                    [chk setLineJoinStyle:NSRoundLineJoinStyle];
+                    [chk moveToPoint:NSMakePoint(NSMinX(markBox)+3.5,NSMinY(markBox)+8.2)];
+                    [chk lineToPoint:NSMakePoint(NSMinX(markBox)+6.7,NSMinY(markBox)+11.4)];
+                    [chk lineToPoint:NSMakePoint(NSMinX(markBox)+12.5,NSMinY(markBox)+5.0)];
+                    [[NSColor whiteColor] setStroke];
+                    [chk stroke];
+                } else {
+                    NSBezierPath *unchk=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(markBox,0.5,0.5)
+                        xRadius:4.5 yRadius:4.5];
+                    [LMRawColor(p.sidebarBg) setFill];
+                    [unchk fill];
+                    [LMRawColor(p.outline) setStroke];
+                    [unchk setLineWidth:1.25];
+                    [unchk stroke];
+                }
                 BOOL marked=calendar->online && (calendar->readonly || calendar->error);
-                LMLabel(calendar->name,45,y+3,marked?144:164,13,NO,shown?ink:muted);
-                if (calendar->online && calendar->error) LMFill(NSMakeRect(width-27,y+8,7,7),red,3.5);
-                else if (calendar->online && calendar->readonly) miniLock(width-31,y+5,light);
+                LMDrawLabel(calendar->name,NSMakeRect(45,y+floor((h-18)/2.0),marked?width-82:width-62,18),
+                    LMFont(13,NO),LMRawColor(shown?p.ink:p.muted));
+                if (calendar->online && calendar->error) {
+                    [LMRawColor(p.critical) setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(width-27,y+floor((h-7)/2.0),7,7)] fill];
+                } else if (calendar->online && calendar->readonly) {
+                    miniLock(width-31,y+floor((h-13)/2.0),light);
+                }
                 break;
             }
             default: {
-                wrappedLabel([row objectForKey:@"text"],19,y+4,width-38,h-30,11.5,muted);
+                wrappedLabel([row objectForKey:@"text"],19,y+4,width-38,h-32,11.5,muted);
                 NSString *action=[row objectForKey:@"action"];
                 if ([action length]) {
                     BOOL settings=[action isEqual:SideSettings];
-                    NSRect button=NSMakeRect(19,y+h-30,settings?122:70,24);
-                    LMFill(button,0xd9dfe9,6);
-                    LMFill(NSInsetRect(button,1,1),paper,5);
-                    LMLabel(settings?@"Add account…":@"Retry",NSMinX(button)+12,NSMinY(button)+6,NSWidth(button)-18,11,YES,0x2c5194);
+                    NSRect button=NSMakeRect(19,y+h-30,settings?126:76,26);
+                    CGFloat wash=[self sidebarWashForKey:[@"note:" stringByAppendingString:action]];
+                    NSBezierPath *bp=[NSBezierPath bezierPathWithRoundedRect:button
+                        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+                    [LMRawColor(p.controlBg) setFill];
+                    [bp fill];
+                    if (wash>0.001) {
+                        [[LMRawColor(p.ink) colorWithAlphaComponent:wash] setFill];
+                        [bp fill];
+                    }
+                    [LMRawColor(p.outline) setStroke];
+                    [bp setLineWidth:LMStrokeRule];
+                    [bp stroke];
+                    LMDrawLabel(settings?@"Add account…":@"Retry",
+                        NSMakeRect(NSMinX(button)+12,NSMinY(button)+5,NSWidth(button)-20,16),
+                        LMFont(11.5,YES),LMRawColor(p.accentText));
                 }
             }
         }
@@ -2600,127 +3921,136 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)drawSidebarContent {
+    LMPalette p=LMPaletteCurrent();
+    NSTimeInterval now=LMMotionNow();
+    BOOL moving=LMSpringAdvance(&sidebarHoverWash,now);
+    moving |= LMSpringAdvance(&sidebarPressWash,now);
+    if (moving) LMRequestFrame([sidebarScroll documentView],&sidebarRequested);
+
     NSRect bounds=[[sidebarScroll documentView] bounds];
     CGFloat width=NSWidth(bounds);
-    LMFill(bounds,sidebar,0);
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill(bounds);
     NSAffineTransform *offset=[NSAffineTransform transform];
     [offset translateXBy:0 yBy:-62]; [offset concat];
     if (compact && viewMode==AgendaWeekView) {
         NSCalendarDate *first=[self weekStartFor:selectedDay];
-        LMLabel([NSString stringWithFormat:@"%@ – %@",format(first,@"%b %e"),format(shift(first,0,6),@"%b %e")],
-            16,70,width-32,LMTypeLabelSize,YES,ink);
+        LMDrawLabel([NSString stringWithFormat:@"%@ – %@",format(first,@"%b %e"),format(shift(first,0,6),@"%b %e")],
+            NSMakeRect(16,70,width-32,20),LMFont(LMTypeLabelSize,YES),LMRawColor(p.ink));
         for (NSInteger i=0;i<7;i++) {
             NSCalendarDate *date=shift(first,0,i);
             CGFloat x=8+i*(width-16)/7;
-            if (sameDay(selectedDay,date)) LMFill(NSMakeRect(x,95,(width-16)/7-2,52),0xd8e6fc,LMRadiusControl);
-            LMLabel(format(date,@"%a"),x+6,101,35,LMTypeCaptionSize,YES,muted);
-            LMLabel(format(date,@"%d"),x+9,121,30,LMTypeLabelSize,YES,ink);
+            NSRect cell=NSMakeRect(x,95,(width-16)/7-2,52);
+            CGFloat wash=[self sidebarWashForKey:[NSString stringWithFormat:@"wday:%@",isoDay(date)]];
+            if (sameDay(selectedDay,date)) {
+                NSBezierPath *sp=[NSBezierPath bezierPathWithRoundedRect:cell xRadius:LMRadiusControl yRadius:LMRadiusControl];
+                [LMRawColor(p.accentSoft) setFill];
+                [sp fill];
+                [LMRawColor(p.accentBorder) setStroke];
+                [sp setLineWidth:LMStrokeRule];
+                [sp stroke];
+            } else if (wash>0.001) {
+                [[LMRawColor(p.ink) colorWithAlphaComponent:wash] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+            }
+            LMDrawLabel(format(date,@"%a"),NSMakeRect(x+6,101,35,16),LMFont(LMTypeCaptionSize,YES),LMRawColor(p.muted));
+            LMDrawLabel(format(date,@"%d"),NSMakeRect(x+9,121,30,20),LMFont(LMTypeLabelSize,YES),
+                LMRawColor(sameDay(selectedDay,date)?p.accentText:p.ink));
         }
     } else if (!compact || viewMode==AgendaMonthView) [self drawMiniCalendar];
     CGFloat top=[self filtersTop];
-    LMLine(17,top-39,width-17,top-39,0xdfe4ec,1);
-    LMLabel(@"Calendars",19,top-22,190,12,YES,muted);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(17,top-39,MAX(0,width-34),LMStrokeRule));
+    LMDrawLabel(@"Calendars",NSMakeRect(19,top-23,190,18),LMFont(12,YES),LMRawColor(p.muted));
     CGFloat endY;
     NSArray *rows=[self calendarRows:&endY];
     [self drawCalendarRows:rows width:width];
     CGFloat divider=[self agendaListTop]-71;
-    LMLine(17,divider,width-17,divider,0xdfe4ec,1);
-    LMLabel(format(selectedDay,@"%A"),19,divider+17,186,12,YES,red);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(17,divider,MAX(0,width-34),LMStrokeRule));
+    LMDrawLabel(format(selectedDay,@"%A"),NSMakeRect(19,divider+15,width-38,16),
+        LMFont(12,YES),LMRawColor(p.accentText));
     NSString *dayLabel=[NSString stringWithFormat:@"%@ %ld",format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
-    LMLabel(dayLabel,18,divider+34,194,24,YES,ink);
+    LMDrawLabel(dayLabel,NSMakeRect(18,divider+32,width-36,30),
+        LMFont(LMTypeTitleSize,YES),LMRawColor(p.ink));
     NSArray *events=[self eventsOn:selectedDay];
     CGFloat y=divider+71;
     if (![events count]) {
         BOOL waiting=[accounts loading];
-        LMLabel(waiting?@"Loading events…":@"No events scheduled",19,y+4,192,12,NO,muted);
+        LMDrawLabel(waiting?@"Loading events…":@"No events scheduled",NSMakeRect(19,y+4,width-38,18),
+            LMFont(12,NO),LMRawColor(p.muted));
     }
     for (AgendaItem *event in events) {
         CalendarPalette colors=itemPalette(event);
         CGFloat rowHeight=[self agendaRowHeight:event];
         BOOL chosen=[event isEqual:selectedEvent];
-        if (chosen) LMFill(NSMakeRect(12,y-3,width-24,rowHeight),colors.selected,7);
-        LMFill(NSMakeRect(19,y+4,3,rowHeight-18),colors.mark,1.5);
+        NSRect rowBox=NSMakeRect(10,y-3,width-20,rowHeight-2);
+        CGFloat wash=[self sidebarWashForKey:[@"ev:" stringByAppendingString:[event itemKey]]];
+        if (chosen) {
+            LMFill(rowBox,colors.selected,LMRadiusControl);
+        } else if (wash>0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:wash] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:rowBox xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        }
+        LMFill(NSMakeRect(19,y+4,3.5,rowHeight-18),colors.mark,1.75);
         BOOL locked=[event isOnline] && ![event editable];
         BOOL hasBell=[event hasAlarms] || locked;
-        LMLabel([event summary],31,y,width-(hasBell?66:45),13,YES,ink);
+        LMDrawLabel([event summary],NSMakeRect(31,y,width-(hasBell?66:45),18),
+            LMFont(13,YES),LMRawColor(p.ink));
         if (locked) miniLock(width-31,y+3,colors.mark); else if (hasBell) miniBell(width-31,y+3,colors.mark);
         NSString *loc=eventLocation(event);
         NSString *rem=reminderCompact(event);
         NSString *detail=[loc length]?[NSString stringWithFormat:@"%@ · %@",eventTime(event),loc]:eventTime(event);
         if (rem) detail=[NSString stringWithFormat:@"%@ · %@",detail,rem];
-        LMLabel(detail,31,y+18,width-46,11,NO,muted);
+        LMDrawLabel(detail,NSMakeRect(31,y+18,width-46,15),LMFont(11,NO),LMRawColor(p.muted));
         if ([event isOnline] && chosen) {
             NSString *where=[[event accountName] length]?[NSString stringWithFormat:@"%@ · %@",[event calendarName],[event accountName]]:[event calendarName];
             if (locked) where=[where stringByAppendingString:@" · Read only"];
-            LMLabel(where,31,y+33,186,10,YES,colors.mark);
+            LMLabel(where,31,y+33,width-46,10,YES,colors.mark);
         }
         y+=rowHeight;
     }
 }
 
-- (void)drawActionButtonAt:(CGFloat)x width:(CGFloat)w y:(CGFloat)fy label:(NSString *)label color:(int)color fill:(int)fill {
-    LMFill(NSMakeRect(x,fy,w,26),fill==paper?0xd9dfe9:fill,6);
-    LMFill(NSMakeRect(x+1,fy+1,w-2,24),fill,5);
-    NSSize sz=[label sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]];
-    LMLabel(label,x+(w-sz.width)/2,fy+5,w-4,11,YES,color);
-}
-
-- (void)drawSidebar {
-    CGFloat height=NSHeight([self bounds]);
-    if (!LMHeaderClass()) {
-        LMFill(NSMakeRect(17,14,31,31),0xfce1e5,8);
-        glyph(CalendarIcon,22,19,red);
-        LMLabel(@"Calendar",58,16,145,19,YES,ink);
-    }
-    if (selectedEvent) {
-        CGFloat fy=height-44;
-        LMLine(17,fy-8,side-17,fy-8,0xdfe4ec,1);
-        BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
-        [self drawActionButtonAt:14 width:56 y:fy label:online&&!editable?@"View":@"Edit" color:ink fill:paper];
-        [self drawActionButtonAt:76 width:72 y:fy label:@"Reminder" color:online?light:ink fill:paper];
-        [self drawActionButtonAt:154 width:65 y:fy label:@"Delete" color:online&&!editable?light:red fill:paper];
-    }
-}
-
-- (void)changeMode:(NSButton *)button {
-    [self setViewMode:[button tag]];
-    [[self window] makeFirstResponder:self];
-}
-
-- (void)layoutModes:(BOOL)animate {
-    static NSString *const titles[]={@"Month",@"Week",@"Day"};
-    CGFloat w=MAX(LMSizeTarget,MIN(61,floor((NSWidth([self bounds])-224)/3)));
-    for (NSInteger i=0;i<3;i++) {
-        NSRect r=compact?NSMakeRect(3+i*w,59,w,LMSizeRow):NSMakeRect(side+22+i*61,13,61,LMSizeRow);
-        [modes[i] setFrame:r];
-        NSString *title=titles[i];
-        [modes[i] configure:title label:compact && w<54?[title substringToIndex:1]:title
-            selected:i==viewMode palette:LMPaletteCurrent()];
-    }
-    [modeMark setFrame:[self bounds]];
-    [modeMark selectRect:NSInsetRect([modes[viewMode] frame],LMSpace1,0)
-        color:LMPaletteCurrent().accentFill animated:animate];
+- (void)drawStandaloneHeaderTitle {
+    if (LMHeaderClass()) return;
+    LMPalette p=LMPaletteCurrent();
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect bounds=[self bounds];
+    BOOL active=[[self window] isKeyWindow];
+    NSRect chip=LMLogicalRect(bounds,NSMakeRect(11,11,26,26),rtl);
+    unsigned chipHex=active?p.accentText:p.ink;
+    CGFloat alpha=active?(p.dark?0.14:0.11):(p.dark?0.06:0.045);
+    [[LMRawColor(chipHex) colorWithAlphaComponent:alpha] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    drawCalendarChipGlyph(NSInsetRect(chip,4.2,4.2),
+        active?LMRawColor(p.accentText):LMRawColor(p.muted));
+    LMDrawLabel(@"Calendar",
+        LMLogicalRect(bounds,NSMakeRect(LMHeaderLeadingInset(),14,84,20),rtl),
+        LMFont(LMTypeActionSize,YES),active?LMRawColor(p.ink):LMRawColor(p.mutedStrong));
 }
 
 - (void)scrolled:(NSNotification *)note { [self alignSelection:NO]; }
 
 - (NSRect)selectionFrame {
-    if (!travel.duration) return nextAnchor;
-    if (LMMotionTick(&travel)) LMRequestFrame(halo,&requested);
-    CGFloat t=travel.value;
-    return NSMakeRect(NSMinX(lastAnchor)*(1-t)+NSMinX(nextAnchor)*t,
-        NSMinY(lastAnchor)*(1-t)+NSMinY(nextAnchor)*t,
-        NSWidth(lastAnchor)*(1-t)+NSWidth(nextAnchor)*t,
-        NSHeight(lastAnchor)*(1-t)+NSHeight(nextAnchor)*t);
+    if (!haloReady || NSIsEmptyRect(nextAnchor)) return nextAnchor;
+    NSTimeInterval now=LMMotionNow();
+    BOOL moving=LMSpringAdvance(&haloX,now);
+    moving |= LMSpringAdvance(&haloY,now);
+    moving |= LMSpringAdvance(&haloW,now);
+    moving |= LMSpringAdvance(&haloH,now);
+    if (moving) LMRequestFrame(halo,&requested);
+    return NSMakeRect(round(haloX.value),round(haloY.value),MAX(0,round(haloW.value)),MAX(0,round(haloH.value)));
 }
 
 - (NSRect)destination {
-    if (!selectedDay || compact || remindersOpen) return NSZeroRect;
-    CGFloat w=NSWidth([self bounds])-side;
-    CGFloat top=gridTop+[self bannerHeight];
+    if (!selectedDay || compact || remindersOpen || viewMode==AgendaListView) return NSZeroRect;
+    CGFloat dLeft=NSMinX(detailPane), w=NSWidth(detailPane);
+    if (w<=0) return NSZeroRect;
+    CGFloat top=[self contentGridTop]+[self bannerHeight];
     if (viewMode==AgendaMonthView) {
         NSInteger i=[selectedDay dayOfCommonEra]-[[self firstVisibleDay] dayOfCommonEra];
-        NSRect cell=NSMakeRect(side+(i%7)*w/7,top+(i/7)*[self dayHeight],w/7,[self dayHeight]);
+        NSRect cell=NSMakeRect(dLeft+(i%7)*w/7,top+(i/7)*[self dayHeight],w/7,[self dayHeight]);
         if (selectedEvent) {
             NSArray *rows=[self eventsOn:selectedDay];
             NSUInteger n=[rows indexOfObject:selectedEvent], cap=[self eventCapacity];
@@ -2747,82 +4077,90 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         free(slots);
         if (!NSIsEmptyRect(card)) return NSIntersectionRect([timelineScroll frame],[self convertRect:card fromView:timelineView]);
     }
-    return week?NSMakeRect(side+timeGutter+index*col+2,top-38,col-4,LMSizeTarget):
-        NSMakeRect(side+16,top-40,MIN(w-32,220),LMSizeTarget);
+    return week?NSMakeRect(dLeft+timeGutter+index*col+4,top-36,col-8,30):NSZeroRect;
 }
 
 - (void)alignSelection:(BOOL)animate {
-    nextAnchor=[self destination];
-    travel=(LMMotion){0};
-    LMMotionStart(&travel,1,LMMotionMode,!animate || LMReducedMotion() || NSIsEmptyRect(lastAnchor) ||
-        NSIsEmptyRect(nextAnchor) || NSEqualRects(lastAnchor,nextAnchor));
+    NSRect dest=[self destination];
+    nextAnchor=dest;
+    if (NSIsEmptyRect(dest)) {
+        haloReady=NO;
+        [halo setNeedsDisplay:YES];
+        return;
+    }
+    BOOL instant=!animate || !haloReady || LMReducedMotion() || ![[self window] isVisible];
+    NSTimeInterval now=LMMotionNow();
+    LMSpringTargetSpatial(&haloX,NSMinX(dest),now,LMSpringSpatialDefault,0.25,instant);
+    LMSpringTargetSpatial(&haloY,NSMinY(dest),now,LMSpringSpatialDefault,0.25,instant);
+    LMSpringTargetSpatial(&haloW,NSWidth(dest),now,LMSpringSpatialDefault,0.25,instant);
+    LMSpringTargetSpatial(&haloH,NSHeight(dest),now,LMSpringSpatialDefault,0.25,instant);
+    haloReady=YES;
     [halo setNeedsDisplay:YES];
 }
 
-- (void)drawSyncChip {
-    if (![[accounts calendars] count]) return;
-    CGFloat x=side+224, available=NSWidth([self bounds])-213-x-10;
-    if (available<90) return;
-    NSString *text;
-    int dot=0x3c9b81;
-    BOOL failed=NO;
-    for (AgendaCalendar *calendar in [accounts calendars]) {
-        if (calendar->error) failed=YES;
-    }
-    if ([accounts loading]) { text=@"Loading…"; dot=0x507ed1; }
-    else if (failed) { text=@"Some calendars unavailable"; dot=0xd63e4c; }
-    else return;
-    LMFill(NSMakeRect(x,29,7,7),dot,3.5);
-    LMLabel(text,x+14,25,available-14,11,NO,muted);
-}
-
 - (void)drawStatusBanner {
+    LMPalette p=LMPaletteCurrent();
+    BOOL rtl=LMViewIsRTL(self);
     BOOL failed, retry;
     NSString *text=[self bannerMessage:&failed retry:&retry];
-    CGFloat width=NSWidth([self bounds]), edge=compact?0:side;
+    NSRect bounds=[self bounds];
+    CGFloat width=NSWidth(bounds), sy=[self statusY], sh=[self statusBannerHeight];
+    CGFloat edge=compact?0:(rtl?0:side);
+    CGFloat span=compact?width:(width-side);
     if (!text) {
+        [LMRawColor(p.windowBg) setFill];
+        NSRectFill(NSMakeRect(edge,sy,span,sh));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(edge,sy+sh-LMStrokeRule,span,LMStrokeRule));
         NSArray *list=[self eventsOn:selectedDay];
         NSString *summary=selectedEvent?[NSString stringWithFormat:@"%@   ·   %@   ·   %@",eventTimeRange(selectedEvent),
             [selectedEvent summary],[selectedEvent calendarName]]:[NSString stringWithFormat:@"%@   ·   %lu %@",
             format(selectedDay,@"%A, %B %e"),(unsigned long)[list count],[list count]==1?@"event":@"events"];
-        LMLabel(summary,edge+LMSpace5,72,width-edge-2*LMSpace5,LMTypeCaptionSize,selectedEvent!=nil,muted);
+        CGFloat trailPad=(![syncProgress isHidden] && NSMinY([syncProgress frame])>=sy)?116:LMSpace5;
+        LMDrawLabel(summary,
+            LMLogicalRect(bounds,NSMakeRect((compact?0:side)+LMSpace5,sy+10,MAX(40,span-LMSpace5-trailPad),18),rtl),
+            LMFont(LMTypeCaptionSize,selectedEvent!=nil),LMRawColor(p.muted));
         return;
     }
-    LMFill(NSMakeRect(edge+1,62,width-edge-1,34),failed?0xfff1f3:0xedf7f1,0);
-    LMLine(edge+1,95.5,width,95.5,failed?0xf1cfd5:0xcde5d5,1);
-    LMFill(NSMakeRect(edge+17,75,8,8),failed?red:0x3c9b81,4);
-    LMLabel(text,edge+36,72,width-edge-(retry?240:150),12,YES,ink);
-    if (retry) {
-        LMFill(NSMakeRect(width-170,67,78,25),0xe6ccd1,6);
-        LMFill(NSMakeRect(width-169,68,76,23),paper,5);
-        LMLabel(@"Settings",width-158,73,60,11,YES,ink);
-        LMFill(NSMakeRect(width-84,67,68,25),red,6);
-        LMLabel(@"Retry",width-72,73,52,11,YES,paper);
-    } else {
-        LMFill(NSMakeRect(width-84,67,68,25),0xd9dfe9,6);
-        LMFill(NSMakeRect(width-83,68,66,23),paper,5);
-        LMLabel(@"Dismiss",width-72,73,52,11,YES,ink);
-    }
+    unsigned bannerBg=failed?LMMixHex(p.windowBg,p.critical,p.dark?0.18:0.09)
+                            :LMMixHex(p.windowBg,p.success,p.dark?0.18:0.09);
+    unsigned bannerRule=failed?LMMixHex(p.border,p.critical,0.35):LMMixHex(p.border,p.success,0.35);
+    [LMRawColor(bannerBg) setFill];
+    NSRectFill(NSMakeRect(edge,sy,span,sh));
+    [LMRawColor(bannerRule) setFill];
+    NSRectFill(NSMakeRect(edge,sy+sh-LMStrokeRule,span,LMStrokeRule));
+    NSRect dot=LMLogicalRect(bounds,NSMakeRect((compact?0:side)+17,sy+14,8,8),rtl);
+    [LMRawColor(failed?p.critical:p.success) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+    CGFloat reserve=retry?196:106;
+    LMDrawLabel(text,
+        LMLogicalRect(bounds,NSMakeRect((compact?0:side)+34,sy+9,MAX(40,span-34-reserve),18),rtl),
+        LMFont(12,YES),LMRawColor(p.ink));
 }
 
 - (void)drawReminderBanner {
     if (!activeReminderEvent) return;
-    CGFloat width=NSWidth([self bounds]), base=62, edge=compact?0:side;
-    LMFill(NSMakeRect(edge+1,base,width-edge-1,38),0xfff1f3,0);
-    LMLine(edge+1,base+37.5,width,base+37.5,0xf1cfd5,1);
-    miniBell(edge+20,base+13,red);
+    LMPalette p=LMPaletteCurrent();
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect bounds=[self bounds];
+    CGFloat width=NSWidth(bounds), sy=[self statusY], sh=[self statusBannerHeight];
+    CGFloat edge=compact?0:(rtl?0:side);
+    CGFloat span=compact?width:(width-side);
+    [LMRawColor(LMMixHex(p.windowBg,p.accent,p.dark?0.20:0.10)) setFill];
+    NSRectFill(NSMakeRect(edge,sy,span,sh));
+    [LMRawColor(p.accentBorder) setFill];
+    NSRectFill(NSMakeRect(edge,sy+sh-LMStrokeRule,span,LMStrokeRule));
+    NSRect bellBox=LMLogicalRect(bounds,NSMakeRect((compact?0:side)+14,sy+9,18,18),rtl);
+    drawBellGlyph(bellBox,LMRawColor(p.accentText));
     NSString *text=[reminderQueue count]?[NSString stringWithFormat:@"1 of %lu · %@",(unsigned long)[reminderQueue count]+1,
         [activeReminderEvent summary]]:(compact?[activeReminderEvent summary]:activeReminderText);
-    LMLabel(text,edge+38,base+11,width-edge-215,12.5,YES,ink);
-    LMFill(NSMakeRect(width-170,base+6,78,25),0xe6ccd1,6);
-    LMFill(NSMakeRect(width-169,base+7,76,23),paper,5);
-    LMLabel(@"Snooze 5m",width-160,base+12,64,11,YES,ink);
-    LMFill(NSMakeRect(width-84,base+6,68,25),red,6);
-    LMLabel(@"Dismiss",width-72,base+12,52,11,YES,paper);
+    LMDrawLabel(text,
+        LMLogicalRect(bounds,NSMakeRect((compact?0:side)+38,sy+9,MAX(40,span-228),18),rtl),
+        LMFont(12.5,YES),LMRawColor(p.ink));
 }
 
 - (CGFloat)dayHeight {
-    return (NSHeight([self bounds])-(gridTop+[self bannerHeight]))/[self weeksShown];
+    return (NSHeight([self bounds])-([self contentGridTop]+[self bannerHeight]))/[self weeksShown];
 }
 
 - (NSUInteger)eventCapacity {
@@ -2830,44 +4168,54 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)drawMonthGrid {
-    CGFloat width=NSWidth([self bounds]), yOffset=[self bannerHeight];
-    CGFloat top=gridTop+yOffset;
-    CGFloat colWidth=(width-side)/7, rowHeight=[self dayHeight];
+    LMPalette p=LMPaletteCurrent();
+    CGFloat dLeft=NSMinX(detailPane), dWidth=NSWidth(detailPane);
+    if (dWidth<=0) return;
+    CGFloat yOffset=[self bannerHeight]+modeSettleOffset;
+    CGFloat top=[self contentGridTop]+[self bannerHeight]+modeSettleOffset;
+    CGFloat colWidth=dWidth/7.0, rowHeight=[self dayHeight];
+    CGFloat headBase=[self statusY]+yOffset;
     NSString *monthName=format(month,@"%B");
-    LMLabel(monthName,side+22,76+yOffset,width-side-115,34,YES,ink);
-    CGFloat titleWidth=[monthName sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(34,YES)
+    LMDrawLabel(monthName,NSMakeRect(dLeft+22,headBase+12,MAX(40,dWidth-115),38),
+        LMFont(32,YES),LMRawColor(p.ink));
+    CGFloat titleWidth=[monthName sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(32,YES)
         forKey:NSFontAttributeName]].width;
-    LMLabel(format(month,@"%Y"),side+33+titleWidth,79+yOffset,95,30,NO,muted);
+    LMDrawLabel(format(month,@"%Y"),NSMakeRect(dLeft+32+titleWidth,headBase+15,95,34),
+        LMFont(28,NO),LMRawColor(p.muted));
     static NSString *const weekNames[]={@"Sun",@"Mon",@"Tue",@"Wed",@"Thu",@"Fri",@"Sat"};
     for (int col=0;col<7;col++) {
-        CGFloat x=side+col*colWidth;
-        LMLabel(weekNames[col],x+10,125+yOffset,colWidth-18,12,YES,col==0||col==6?light:muted);
+        CGFloat x=dLeft+col*colWidth;
+        LMDrawLabel(weekNames[col],NSMakeRect(x+10,headBase+60,colWidth-18,16),
+            LMFont(12,YES),LMRawColor((col==0||col==6)?p.muted:p.mutedStrong));
     }
 
     NSCalendarDate *first=[self firstVisibleDay];
-    LMPalette themePal=LMPaletteCurrent();
     for (NSUInteger i=0;i<7*[self weeksShown];i++) {
         NSCalendarDate *day=shift(first,0,i);
         NSUInteger col=i%7, row=i/7;
-        CGFloat x=side+col*colWidth, y=top+row*rowHeight;
+        CGFloat x=dLeft+col*colWidth, y=top+row*rowHeight;
         BOOL current=[day monthOfYear]==[month monthOfYear], selected=sameDay(day,selectedDay), now=sameDay(day,today);
         NSRect cellRect=NSMakeRect(x,y,colWidth,rowHeight);
-        if (themePal.dark && (selected || now)) {
-            unsigned int fillHex=selected
-                ? LMMixHex(themePal.controlBg, themePal.surfaceAltBg, 0.78)
-                : LMMixHex(themePal.controlBg, themePal.surfaceAltBg, 0.42);
-            [LMRawColor(fillHex) setFill];
-            NSRectFill(cellRect);
-        } else {
-            int bg=selected?0xfff6f7:!current?0xf8f9fb:(col==0||col==6)?0xfcfcfd:paper;
-            LMFill(cellRect,bg,0);
+        unsigned cellBg=p.canvas;
+        if (selected) cellBg=LMMixHex(p.canvas,p.accent,p.dark?0.14:0.06);
+        else if (!current) cellBg=p.windowBg;
+        else if (col==0 || col==6) cellBg=LMMixHex(p.canvas,p.windowBg,0.55);
+        [LMRawColor(cellBg) setFill];
+        NSRectFill(cellRect);
+
+        if (now) {
+            [LMRawColor(p.accentFill) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+8,y+7,23,23)] fill];
         }
-        if (now) LMFill(NSMakeRect(x+8,y+7,23,23),red,11.5);
-        LMLine(x,y,x+colWidth,y,rule,1);
-        LMLine(x,y,x,y+rowHeight,rule,1);
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(x,y,colWidth,LMStrokeRule));
+        NSRectFill(NSMakeRect(x,y,LMStrokeRule,rowHeight));
         NSInteger number=[day dayOfMonth];
-        LMLabel([NSString stringWithFormat:@"%ld",(long)number],
-            x+(now?(number<10?16:12):10),y+10,30,12,selected||now,now?paper:current?ink:light);
+        NSColor *numColor=now?LMRawColor(p.onAccent):selected?LMRawColor(p.accentText):
+            current?LMRawColor(p.ink):LMRawColor(p.disabledText);
+        LMDrawLabel([NSString stringWithFormat:@"%ld",(long)number],
+            NSMakeRect(x+(now?(number<10?16:12):10),y+10,30,16),
+            LMFont(12,selected||now),numColor);
 
         NSArray *events=[self eventsOn:day];
         NSUInteger capacity=[self eventCapacity];
@@ -2885,71 +4233,85 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
             if (locked) miniLock(x+colWidth-20,eventY+4,colors.mark);
             else if (hasBell) miniBell(x+colWidth-20,eventY+4,colors.mark);
         }
-        if (overflow) LMLabel([NSString stringWithFormat:eventSlots?@"+%lu more":@"%lu events",(unsigned long)([events count]-eventSlots)],
-          x+11,y+35+22*eventSlots,colWidth-17,10,YES,0x2c5194);
+        if (overflow)
+            LMDrawLabel([NSString stringWithFormat:eventSlots?@"+%lu more":@"%lu events",(unsigned long)([events count]-eventSlots)],
+                NSMakeRect(x+11,y+35+22*eventSlots,colWidth-17,14),LMFont(10,YES),LMRawColor(p.accentText));
     }
 }
 
 - (void)drawWeekOrDayHeader {
-    CGFloat width=NSWidth([self bounds]), yOffset=[self bannerHeight];
-    CGFloat top=gridTop+yOffset;
+    LMPalette p=LMPaletteCurrent();
+    CGFloat dLeft=NSMinX(detailPane), dRight=NSMaxX(detailPane), dWidth=NSWidth(detailPane);
+    if (dWidth<=0) return;
+    CGFloat headBase=[self statusY]+[self bannerHeight]+modeSettleOffset;
+    CGFloat top=[self contentGridTop]+[self bannerHeight]+modeSettleOffset;
     if (viewMode==AgendaWeekView) {
         NSCalendarDate *start=[self weekStartFor:selectedDay];
         NSCalendarDate *end=shift(start,0,6);
         NSString *range=([start monthOfYear]==[end monthOfYear])
             ?[NSString stringWithFormat:@"%@ %ld – %ld",format(start,@"%B"),(long)[start dayOfMonth],(long)[end dayOfMonth]]
             :[NSString stringWithFormat:@"%@ %ld – %@ %ld",format(start,@"%b"),(long)[start dayOfMonth],format(end,@"%b"),(long)[end dayOfMonth]];
-        LMLabel(range,side+22,72+yOffset,width-side-140,28,YES,ink);
+        LMDrawLabel(range,NSMakeRect(dLeft+22,headBase+10,MAX(40,dWidth-140),34),
+            LMFont(28,YES),LMRawColor(p.ink));
         CGFloat rw=[range sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(28,YES) forKey:NSFontAttributeName]].width;
-        LMLabel(format(end,@"%Y"),side+32+rw,75+yOffset,85,25,NO,muted);
+        LMDrawLabel(format(end,@"%Y"),NSMakeRect(dLeft+32+rw,headBase+13,85,30),
+            LMFont(25,NO),LMRawColor(p.muted));
 
-        CGFloat colWidth=(width-side-timeGutter-16)/7;
+        CGFloat colWidth=(dWidth-timeGutter-16)/7.0;
         static NSString *const weekNames[]={@"Sun",@"Mon",@"Tue",@"Wed",@"Thu",@"Fri",@"Sat"};
-        LMPalette themePal=LMPaletteCurrent();
         for (int col=0;col<7;col++) {
             NSCalendarDate *d=shift(start,0,col);
-            CGFloat x=side+timeGutter+col*colWidth;
+            CGFloat x=dLeft+timeGutter+col*colWidth;
             BOOL now=sameDay(d,today), sel=sameDay(d,selectedDay);
             if (sel && !now) {
-                if (themePal.dark) {
-                    [LMRawColor(themePal.surfaceAltBg) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x+4,114+yOffset,colWidth-8,30) xRadius:8 yRadius:8] fill];
-                } else {
-                    LMFill(NSMakeRect(x+4,114+yOffset,colWidth-8,30),0xfcebef,8);
-                }
+                [LMRawColor(p.accentSoft) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x+4,headBase+52,colWidth-8,30) xRadius:8 yRadius:8] fill];
             }
             BOOL narrow=colWidth<82;
-            LMLabel(weekNames[col],x+(narrow?2:12),121+yOffset,32,narrow?10:11.5,YES,col==0||col==6?light:muted);
-            if (now) LMFill(NSMakeRect(x+(narrow?29:46),117+yOffset,24,24),red,12);
+            LMDrawLabel(weekNames[col],NSMakeRect(x+(narrow?2:12),headBase+59,32,16),
+                LMFont(narrow?10:11.5,YES),LMRawColor((col==0||col==6)?p.muted:p.mutedStrong));
+            if (now) {
+                [LMRawColor(p.accentFill) setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+(narrow?29:46),headBase+55,24,24)] fill];
+            }
             NSInteger num=[d dayOfMonth];
-            LMLabel([NSString stringWithFormat:@"%ld",(long)num],
-                x+(now?(num<10?55:51):50)-(narrow?17:0),121+yOffset,28,12,now||sel,now?paper:ink);
+            LMDrawLabel([NSString stringWithFormat:@"%ld",(long)num],
+                NSMakeRect(x+(now?(num<10?55:51):50)-(narrow?17:0),headBase+59,28,16),
+                LMFont(12,now||sel),LMRawColor(now?p.onAccent:(sel?p.accentText:p.ink)));
         }
     } else {
         NSString *title=[NSString stringWithFormat:@"%@, %@ %ld",format(selectedDay,@"%A"),format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
-        LMLabel(title,side+22,74+yOffset,width-side-160,28,YES,ink);
+        LMDrawLabel(title,NSMakeRect(dLeft+22,headBase+12,MAX(40,dWidth-160),34),
+            LMFont(28,YES),LMRawColor(p.ink));
         CGFloat tw=[title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(28,YES) forKey:NSFontAttributeName]].width;
-        LMLabel(format(selectedDay,@"%Y"),side+32+tw,77+yOffset,85,25,NO,muted);
+        LMDrawLabel(format(selectedDay,@"%Y"),NSMakeRect(dLeft+32+tw,headBase+15,85,30),
+            LMFont(25,NO),LMRawColor(p.muted));
         NSArray *all=[self eventsOn:selectedDay];
         NSUInteger remCount=0;
         for (AgendaItem *ev in all) if ([ev hasAlarms]) remCount++;
         NSString *sub=[NSString stringWithFormat:@"%lu %@%@",
             (unsigned long)[all count],[all count]==1?@"event":@"events",
             remCount?[NSString stringWithFormat:@"  ·  %lu %@", (unsigned long)remCount, remCount==1?@"reminder":@"reminders"]:@""];
-        LMLabel(sub,side+22,118+yOffset,width-side-160,12.5,NO,muted);
+        LMDrawLabel(sub,NSMakeRect(dLeft+22,headBase+56,MAX(40,dWidth-160),18),
+            LMFont(12.5,NO),LMRawColor(p.muted));
         if (sameDay(selectedDay,today)) {
-            LMFill(NSMakeRect(width-86,116+yOffset,62,22),0xffe8eb,11);
-            LMLabel(@"Today",width-73,120+yOffset,44,11,YES,red);
+            NSRect badge=NSMakeRect(dRight-86,headBase+54,62,22);
+            [LMRawColor(p.accentSoft) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:badge xRadius:11 yRadius:11] fill];
+            LMDrawLabel(@"Today",NSMakeRect(dRight-72,headBase+57,44,16),
+                LMFont(11,YES),LMRawColor(p.accentText));
         }
     }
-    LMLine(side+1,top-.5,width,top-.5,rule,1);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(dLeft+1,top-LMStrokeRule,dWidth-1,LMStrokeRule));
 
     // All-day strip when applicable
     NSArray *cells=[self allDayCells];
     if ([cells count]) {
         CGFloat strip=[self allDayStripHeight];
-        LMFill(NSMakeRect(side+1,top,width-side-1,strip),0xfafbfd,0);
-        LMLabel(@"All day",side+8,top+10,timeGutter-12,10,YES,muted);
+        [LMRawColor(p.windowBg) setFill];
+        NSRectFill(NSMakeRect(dLeft+1,top,dWidth-1,strip));
+        LMDrawLabel(@"All day",NSMakeRect(dLeft+8,top+10,timeGutter-12,14),LMFont(10,YES),LMRawColor(p.muted));
         for (NSDictionary *cell in cells) {
             NSRect r=[[cell objectForKey:@"rect"] rectValue];
             AgendaItem *ev=[cell objectForKey:@"item"];
@@ -2966,35 +4328,60 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
             LMLabel([ev summary],NSMinX(r)+13,NSMinY(r)+3,NSWidth(r)-(locked?36:24),10.5,YES,eventLabelColor(pal));
             if (locked) miniLock(NSMaxX(r)-15,NSMinY(r)+5,pal.mark);
         }
-        LMLine(side+1,top+strip-.5,width,top+strip-.5,rule,1);
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(dLeft+1,top+strip-LMStrokeRule,dWidth-1,LMStrokeRule));
     }
 }
 
 - (void)drawRect:(NSRect)dirty {
-    CGFloat width=NSWidth([self bounds]), height=NSHeight([self bounds]);
-    LMFill([self bounds],paper,0);
-    LMFill(NSMakeRect(0,0,side,height),sidebar,0);
-    LMFill(NSMakeRect(side,0,width-side,62),0xf8f9fc,0);
-    LMLine(side+.5,0,side+.5,height,0xdce1e9,1);
-    LMLine(0,61.5,width,61.5,0xe0e4ec,1);
-    [self drawSidebar];
-    if (!compact) [self drawSyncChip];
-    [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *offset=[NSAffineTransform transform];
-    [offset translateXBy:0 yBy:[self statusY]-62];
-    [offset concat];
+    LMPalette p=LMPaletteCurrent();
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect bounds=[self bounds];
+    CGFloat width=NSWidth(bounds), height=NSHeight(bounds);
+    BOOL active=[[self window] isKeyWindow];
+
+    [LMRawColor(p.canvas) setFill];
+    NSRectFill(bounds);
+
+    // Sidebar surface below header
+    CGFloat sideX=compact?0:(rtl?width-side:0);
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill(NSMakeRect(sideX,toolbarBottom,side,MAX(0,height-toolbarBottom)));
+
+    // 48-unit unified header band (overpainted by LumenHeader when LUMEN_DESKTOP=1)
+    [LMRawColor(LMMixHex(p.headerBg,p.accent,active?LMOpacityHeaderTint:0.0)) setFill];
+    NSRectFill(NSMakeRect(0,0,width,LMSizeHeader));
+    [LMRawColor(LMMixHex(p.border,p.accent,active?LMOpacityHeaderEdge:0.0)) setFill];
+    NSRectFill(NSMakeRect(0,LMSizeHeader-LMStrokeRule,width,LMStrokeRule));
+    [self drawStandaloneHeaderTitle];
+
+    // Optional responsive sub-bar below y = 48 at compact/narrow widths
+    if (splitToolbar && toolbarBottom>LMSizeHeader) {
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(0,LMSizeHeader,width,toolbarBottom-LMSizeHeader));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0,toolbarBottom-LMStrokeRule,width,LMStrokeRule));
+    }
+
+    // Crisp 1-unit rule between sidebar and detail work area
+    if (!compact) {
+        [LMRawColor(p.border) setFill];
+        CGFloat divX=rtl?(width-side):(side-LMStrokeRule);
+        NSRectFill(NSMakeRect(divX,toolbarBottom,LMStrokeRule,MAX(0,height-toolbarBottom)));
+    }
+
     if (activeReminderEvent) [self drawReminderBanner];
     else [self drawStatusBanner];
-    [NSGraphicsContext restoreGraphicsState];
+
     if (compact) return;
     if (viewMode==AgendaMonthView) [self drawMonthGrid];
-    else [self drawWeekOrDayHeader];
+    else if (viewMode==AgendaWeekView || viewMode==AgendaDayView) [self drawWeekOrDayHeader];
 }
 
 // ---- Mouse ----
 
 - (void)cycleColorAt:(NSPoint)point {
-    if (point.x>=side || !NSPointInRect(point,[sidebarScroll frame])) return;
+    if (!NSPointInRect(point,[sidebarScroll frame])) return;
     point=[[sidebarScroll documentView] convertPoint:point fromView:self];
     point.y+=62;
     for (NSDictionary *row in [self calendarRows:NULL]) {
@@ -3006,12 +4393,15 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         CalendarLog(@"Calendar %@ color %lu",calendar->name,(unsigned long)calendar->colorIndex);
         [self setNeedsDisplay:YES];
         [timelineView setNeedsDisplay:YES];
+        [agendaScheduleView setNeedsDisplay:YES];
+        [inspectorContent setNeedsDisplay:YES];
         [[sidebarScroll documentView] setNeedsDisplay:YES];
         return;
     }
 }
 
 - (void)rightMouseDown:(NSEvent *)event {
+    if ([LMReview activeIn:[self window]]) return;
     [self cycleColorAt:[self convertPoint:[event locationInWindow] fromView:nil]];
 }
 
@@ -3022,9 +4412,12 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self layoutControls];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
+    [agendaScheduleView reloadLayout];
+    [inspectorContent setNeedsDisplay:YES];
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    if ([LMReview activeIn:[self window]]) return;
     NSPoint point=[self convertPoint:[event locationInWindow] fromView:nil];
     [[self window] makeFirstResponder:self];
     filterIndex=-1;
@@ -3033,30 +4426,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         return;
     }
 
-    if (point.x>=(compact?0:side) && point.y>=[self statusY] && point.y<[self statusY]+[self statusBannerHeight]) {
-        CGFloat width=NSWidth([self bounds]);
-        BOOL failed, retry;
-        [self bannerMessage:&failed retry:&retry];
-        if (point.x>=width-84 && point.x<=width-16) {
-            if (activeReminderEvent) [self dismissReminderBanner];
-            else { if (retry) [accounts retryFailed]; [self clearToast]; }
-        } else if (point.x>=width-170 && point.x<=width-92) {
-            if (activeReminderEvent) [self snoozeReminderBanner];
-            else if (retry) { CalendarLog(@"Calendar opening account settings"); [LMAccountClient openSettings]; }
-        }
-        return;
-    }
-
-    if (point.x<side) {
-        CGFloat height=NSHeight([self bounds]);
-        if (selectedEvent && point.y>=height-46 && point.y<=height-14) {
-            BOOL online=[selectedEvent isOnline];
-            if (point.x>=14 && point.x<70) [self editSelected];
-            else if (point.x>=76 && point.x<148) { if (!online) [self toggleRemindersPopover:self]; }
-            else if (point.x>=154 && point.x<219) [self deleteSelectedEvent:self];
-            return;
-        }
-        if (!NSPointInRect(point,[sidebarScroll frame])) return;
+    if (NSPointInRect(point,[sidebarScroll frame])) {
         point=[[sidebarScroll documentView] convertPoint:[event locationInWindow] fromView:nil];
         point.y+=62;
         CGFloat endY;
@@ -3098,22 +4468,26 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         return;
     }
 
-    CGFloat yOffset=[self bannerHeight];
-    CGFloat top=gridTop+yOffset;
+    if (compact || !NSPointInRect(point,NSMakeRect(NSMinX(detailPane),toolbarBottom,NSWidth(detailPane),NSHeight([self bounds])-toolbarBottom)))
+        return;
+
+    CGFloat dLeft=NSMinX(detailPane), dWidth=NSWidth(detailPane);
+    CGFloat top=[self contentGridTop]+[self bannerHeight];
+
+    if (viewMode==AgendaListView) return;
 
     if (viewMode!=AgendaMonthView) {
-        CGFloat width=NSWidth([self bounds]);
         // Week view column header click selects day (double-click switches to Day view)
-        if (viewMode==AgendaWeekView && point.y>=112+yOffset && point.y<top && point.x>=side+timeGutter) {
-            CGFloat colWidth=(width-side-timeGutter-16)/7;
-            NSUInteger col=MIN(6,(NSUInteger)((point.x-side-timeGutter)/colWidth));
+        if (viewMode==AgendaWeekView && point.y>=top-42 && point.y<top && point.x>=dLeft+timeGutter) {
+            CGFloat colWidth=(dWidth-timeGutter-16)/7.0;
+            NSUInteger col=MIN(6,(NSUInteger)((point.x-dLeft-timeGutter)/colWidth));
             [self selectDay:shift([self weekStartFor:selectedDay],0,(NSInteger)col) event:nil];
             if ([event clickCount]>1) [self setViewMode:AgendaDayView];
             return;
         }
         // All-day strip clicks
         CGFloat strip=[self allDayStripHeight];
-        if (strip>0 && point.y>=top && point.y<top+strip && point.x>=side+timeGutter) {
+        if (strip>0 && point.y>=top && point.y<top+strip && point.x>=dLeft+timeGutter) {
             for (NSDictionary *cell in [self allDayCells]) {
                 if (!NSPointInRect(point,[[cell objectForKey:@"rect"] rectValue])) continue;
                 AgendaItem *hit=[cell objectForKey:@"item"];
@@ -3123,8 +4497,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
                 return;
             }
             if (viewMode==AgendaWeekView) {
-                CGFloat colWidth=(width-side-timeGutter-16)/7;
-                NSUInteger col=MIN(6,(NSUInteger)((point.x-side-timeGutter)/colWidth));
+                CGFloat colWidth=(dWidth-timeGutter-16)/7.0;
+                NSUInteger col=MIN(6,(NSUInteger)((point.x-dLeft-timeGutter)/colWidth));
                 [self selectDay:shift([self weekStartFor:selectedDay],0,(NSInteger)col) event:nil];
             }
             return;
@@ -3133,8 +4507,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     }
 
     if (point.y<top) return;
-    CGFloat colWidth=(NSWidth([self bounds])-side)/7, rowHeight=[self dayHeight];
-    NSUInteger col=(point.x-side)/colWidth, row=(point.y-top)/rowHeight;
+    CGFloat colWidth=dWidth/7.0, rowHeight=[self dayHeight];
+    NSUInteger col=(point.x-dLeft)/colWidth, row=(point.y-top)/rowHeight;
     if (col>=7 || row>=[self weeksShown]) return;
     NSCalendarDate *day=shift([self firstVisibleDay],0,7*row+col);
     CGFloat within=point.y-top-row*rowHeight;
@@ -3222,6 +4596,7 @@ static void refreshSwitchButton(NSButton *btn, NSString *title) {
 }
 
 static void themeAppointmentField(NSTextField *field, NSColor *bg, NSColor *fg) {
+    if (!field) return;
     [field setDrawsBackground:YES];
     [field setBackgroundColor:bg];
     [field setTextColor:fg];
@@ -3229,9 +4604,7 @@ static void themeAppointmentField(NSTextField *field, NSColor *bg, NSColor *fg) 
     NSWindow *window=[field window];
     NSTextView *editor=[window isVisible]?(NSTextView *)[field currentEditor]:nil;
     if ([editor isKindOfClass:[NSTextView class]] && [editor window]==window) {
-        [editor setBackgroundColor:bg];
-        [editor setTextColor:fg];
-        [editor setInsertionPointColor:fg];
+        LMSyncTextFieldEditor(field);
     }
     [field setNeedsDisplay:YES];
 }
@@ -3849,6 +5222,8 @@ static void installAppointmentDialogHook(void) {
 @end
 @implementation AgendaEditorView
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    LMReview *review=[LMReview activeIn:[self window]];
+    if (review) return [review performKeyEquivalent:event];
     id responder=[[self window] firstResponder];
     if ([responder isKindOfClass:[LMChoiceMenu class]] || [responder isKindOfClass:[LMDatePicker class]]) {
         [responder keyDown:event];
@@ -3882,7 +5257,7 @@ static void installAppointmentDialogHook(void) {
 }
 
 - (NSTextField *)fieldAt:(NSRect)frame text:(NSString *)text {
-    NSTextField *field=[[[NSTextField alloc] initWithFrame:frame] autorelease];
+    LMBarField *field=[[[LMBarField alloc] initWithFrame:frame] autorelease];
     [field setStringValue:text?:@""];
     [field setFont:LMFont(13,NO)];
     [field setEditable:!readOnly];
@@ -4026,27 +5401,47 @@ static void installAppointmentDialogHook(void) {
     if ([[event event] rrule]) [messageLabel setStringValue:@"This occurrence only. The rest of the series stays unchanged."];
     if (readOnly) [messageLabel setStringValue:[event restricted]?@"This event is restricted by its owner and can’t be changed here.":@"This calendar is read only."];
 
+    editorProgress=[[[LMProgress alloc] initWithFrame:NSMakeRect(98,y+34,148,LMSizeProgressHeight)] autorelease];
+    [editorProgress setWavy:YES];
+    [editorProgress setHidden:YES];
+    [content addSubview:editorProgress];
+
+    LMPalette pal=LMPaletteCurrent();
     CGFloat by=height-46;
-    cancelButton=[[[NSButton alloc] initWithFrame:NSMakeRect(238,by,84,28)] autorelease];
-    [cancelButton setTitle:readOnly?@"Close":@"Cancel"]; [cancelButton setKeyEquivalent:@"\033"];
+    cancelButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(238,by,86,LMSizeControl)] autorelease];
+    [cancelButton setOutlined:YES];
+    NSString *cancelVerb=readOnly?@"Close":@"Cancel";
+    [cancelButton configure:cancelVerb label:cancelVerb selected:NO palette:pal];
+    [cancelButton setKeyEquivalent:@"\033"];
     [cancelButton setTarget:self]; [cancelButton setAction:@selector(cancel:)];
     [content addSubview:cancelButton];
-    saveButton=[[[NSButton alloc] initWithFrame:NSMakeRect(332,by,84,28)] autorelease];
-    [saveButton setTitle:@"Save"]; [saveButton setKeyEquivalent:@"\r"];
+
+    saveButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(332,by,88,LMSizeControl)] autorelease];
+    [saveButton setPrimary:YES];
+    [saveButton setFont:LMFont(LMTypeActionSize,YES)];
+    [saveButton configure:@"Save" label:@"Save" selected:NO palette:pal];
+    [saveButton setKeyEquivalent:@"\r"];
     [saveButton setTarget:self]; [saveButton setAction:@selector(save:)];
     [saveButton setEnabled:!readOnly];
     if (readOnly) [saveButton setHidden:YES];
     [content addSubview:saveButton];
-    if ([event isOnline] && !readOnly) {
-        deleteButton=[[[NSButton alloc] initWithFrame:NSMakeRect(16,by,84,28)] autorelease];
-        [deleteButton setTitle:@"Delete"];
+
+    if (event && !readOnly && ([event isOnline] || ![[event event] rrule])) {
+        deleteButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(16,by,96,LMSizeControl)] autorelease];
+        [deleteButton setOutlined:YES];
+        [deleteButton setDestructive:YES];
+        [deleteButton setIcon:LMIconTrash];
+        [deleteButton configure:@"Delete" label:@"Delete" selected:NO palette:pal];
         [deleteButton setTarget:self]; [deleteButton setAction:@selector(remove:)];
         [content addSubview:deleteButton];
     }
 
     [self seedControls];
     [self applyTheme];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
     return self;
 }
 
@@ -4115,6 +5510,7 @@ static void installAppointmentDialogHook(void) {
 }
 
 - (void)applyTheme {
+    LMPalette pal=LMPaletteCurrent();
     NSColor *bg=LMColorSurfaceBg(), *fg=LMColorInk(), *dim=LMColorMuted();
     [window setBackgroundColor:LMColorWindowBg()];
     for (NSTextField *label in labels) { [label setTextColor:dim]; [label setNeedsDisplay:YES]; }
@@ -4122,13 +5518,23 @@ static void installAppointmentDialogHook(void) {
     for (NSTextField *field in [NSArray arrayWithObjects:titleField,locationField,startDayField,endDayField,nil]) {
         themeAppointmentField(field,bg,fg);
     }
+    for (NSView *btn in chrome) {
+        if ([btn isKindOfClass:[LMBarButton class]])
+            [(LMBarButton *)btn configure:[(LMBarButton *)btn command]?:@"…" label:[((LMBarButton *)btn) title] selected:NO palette:pal];
+    }
+    if (cancelButton) [cancelButton configure:[cancelButton title] label:[cancelButton title] selected:NO palette:pal];
+    if (saveButton) [saveButton configure:[saveButton title] label:[saveButton title] selected:NO palette:pal];
+    if (deleteButton) [deleteButton configure:@"Delete" label:[deleteButton title] selected:NO palette:pal];
     for (NSPopUpButton *pop in [NSArray arrayWithObjects:zonePop,calendarPop,startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil])
         refreshPopUpChevron(pop);
     refreshSwitchButton(allDayButton,@"All day");
     [[window contentView] setNeedsDisplay:YES];
 }
 
-- (void)appearanceChanged:(NSNotification *)note { [self applyTheme]; }
+- (void)appearanceChanged:(NSNotification *)note {
+    LMAppearanceRefresh();
+    [self applyTheme];
+}
 
 - (void)show {
     [[LMLifetime shared] openWindow:window];
@@ -4165,8 +5571,15 @@ static void installAppointmentDialogHook(void) {
 
 // Open event editors require explicit Save or Cancel before ending the session.
 - (BOOL)lumenPrepareSessionExit { return NO; }
-- (BOOL)windowShouldClose:(id)sender { return !saving; }
-- (void)cancel:(id)sender { if (!saving) [self close]; }
+- (BOOL)windowShouldClose:(id)sender {
+    LMReview *review=[LMReview activeIn:window];
+    if (review) { [review cancel:sender]; return NO; }
+    return !saving;
+}
+- (void)cancel:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    if (!saving) [self close];
+}
 
 - (void)calendarChanged:(id)sender {}
 
@@ -4213,7 +5626,13 @@ static void installAppointmentDialogHook(void) {
     [endDayField setEditable:!busy && !readOnly];
     [allDayButton setEnabled:!busy && !readOnly];
     [messageLabel setStringValue:text?:@""];
-    [messageLabel setTextColor:failed?LMRawColor(0xd63e4c):LMColorMuted()];
+    [messageLabel setTextColor:failed?LMRawColor(LMPaletteCurrent().critical):LMColorMuted()];
+    if (busy && !readOnly) {
+        [editorProgress setCompleted:0 total:0 label:text?:@"Saving"];
+        [editorProgress setWorkingDelayed:YES];
+    } else {
+        [editorProgress setWorkingDelayed:NO];
+    }
     [self updateEnabled];
 }
 
@@ -4305,8 +5724,31 @@ static void installAppointmentDialogHook(void) {
     [[surface accounts] writeCalendar:target action:item?@"edit":@"create" item:item values:values target:self selector:@selector(writeFinished:)];
 }
 
+- (void)confirmLocalEditorDelete:(LMReview *)sheet {
+    if (![sheet confirmed] || !item || [item isOnline] || !surface) return;
+    id ev=[item event];
+    if (!source || !source->store || [source->store elementWithUID:[ev UID]]!=ev ||
+        ![eventArchive(ev) isEqual:baseLocal]) {
+        [self setBusy:NO message:@"The event changed before confirmation. Nothing was deleted." failed:YES];
+        return;
+    }
+    AgendaSurface *owner=surface;
+    [owner selectDay:midnight([item start]) event:item];
+    [self close];
+    [owner deleteSelectedEvent:self];
+}
+
 - (void)remove:(id)sender {
-    if (saving || !item || readOnly || [[surface accounts] deletePending]) return;
+    if (saving || !item || readOnly || [LMReview activeIn:window]) return;
+    if (![item isOnline]) {
+        NSString *heading=[NSString stringWithFormat:@"Move “%@” to Trash?",[item summary]?:@"Event"];
+        LMReview *sheet=[LMReview presentIn:window header:0 title:heading
+            explanation:@"You can undo this deletion or restore the event from View → Trash for 30 days."
+            confirm:@"Move to Trash" target:self action:@selector(confirmLocalEditorDelete:)];
+        [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL([window contentView])];
+        return;
+    }
+    if ([[surface accounts] deletePending]) return;
     deleting=YES;
     [self setBusy:YES message:@"Waiting for confirmation…" failed:NO];
     [[surface accounts] writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(writeFinished:)];
@@ -4339,7 +5781,32 @@ static void installAppointmentDialogHook(void) {
 }
 @end
 
-@interface AgendaDemo : NSObject
+@interface AgendaWindowGuard : NSObject {
+    id upstream;
+}
+- (id)initWithDelegate:(id)existing;
+@end
+@implementation AgendaWindowGuard
+- (id)initWithDelegate:(id)existing {
+    if ((self=[super init])) upstream=existing;
+    return self;
+}
+- (BOOL)respondsToSelector:(SEL)sel {
+    return [super respondsToSelector:sel] || (upstream && [upstream respondsToSelector:sel]);
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return upstream; }
+- (BOOL)windowShouldClose:(id)sender {
+    LMReview *review=[LMReview activeIn:sender];
+    if (review) { [review cancel:sender]; return NO; }
+    if (upstream && [upstream respondsToSelector:@selector(windowShouldClose:)])
+        return [upstream windowShouldClose:sender];
+    return YES;
+}
+@end
+
+@interface AgendaDemo : NSObject {
+    AgendaWindowGuard *windowGuard;
+}
 @end
 
 @implementation AgendaDemo
@@ -4354,9 +5821,18 @@ static void installAppointmentDialogHook(void) {
             name:NSWindowWillCloseNotification object:nil];
         [nc addObserver:self selector:@selector(appearanceDidChange:)
             name:LMAppearanceDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(appearanceDidChange:)
+            name:@"GSThemeDidActivateNotification" object:nil];
+        [nc addObserver:self selector:@selector(appearanceDidChange:)
+            name:NSSystemColorsDidChangeNotification object:nil];
         installAppointmentDialogHook();
     }
     return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [windowGuard release];
+    [super dealloc];
 }
 - (void)windowBecameKey:(NSNotification *)note {
     styleAppointmentWindow([note object],NO);
@@ -4365,6 +5841,7 @@ static void installAppointmentDialogHook(void) {
     cleanupAppointmentWindow([note object]);
 }
 - (void)appearanceDidChange:(NSNotification *)note {
+    LMAppearanceRefresh();
     for (NSWindow *w in [NSArray arrayWithArray:[NSApp windows]]) {
         if ([w isVisible]) styleAppointmentWindow(w,NO);
     }
@@ -4405,6 +5882,12 @@ static void installAppointmentDialogHook(void) {
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,360)];
     [window setContentSize:NSMakeSize(MIN(1260,NSWidth(screen)-36),MIN(790,NSHeight(screen)-105))];
     [window setResizeIncrements:NSMakeSize(1,1)];
+    [window setAcceptsMouseMovedEvents:YES];
+    if ([window delegate]!=windowGuard) {
+        [windowGuard release];
+        windowGuard=[[AgendaWindowGuard alloc] initWithDelegate:[window delegate]];
+        [window setDelegate:(id)windowGuard];
+    }
     NSView *root=[window contentView];
     for (NSView *view in [root subviews]) [view setHidden:YES];
     AgendaSurface *surface=[[[AgendaSurface alloc] initWithFrame:[root bounds] controller:controller
@@ -4425,7 +5908,7 @@ static void installAppointmentDialogHook(void) {
     [surface addCalendarMenu];
     [window setTitle:@"Calendar — SimpleAgenda"];
     [LMGoogleView install:@"calendar" title:@"Google Calendar"];
-    [LMHeaderClass() attachTo:surface title:@"Calendar" menuX:208];
+    [LMHeaderClass() attachTo:surface title:@"Calendar"];
     [[LMLifetime shared] openWindow:window];
     if (![[LMLifetime shared] handleTerminationOnMainThread])
         CalendarLog(@"Calendar could not install main-thread termination handling");

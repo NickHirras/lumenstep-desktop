@@ -53,16 +53,16 @@ unset LUMEN_CALENDAR_SERIES
 xdotool key n
 editor 'New event'
 type 'DST exercise'
-click 437 163
+click 438 165
 shot picker
 xdotool key Right Escape
 date_field '2201-02-01'
-click 375 404
+click 376 406
 grep -q 'date must be in 1900' series.log
 date_field '2026-03-08'
 click 253 163
 xdotool key Home Down Return
-click 375 404
+click 376 406
 shot gap
 grep -q 'doesn’t exist' series.log
 date_field '2026-11-01'
@@ -70,13 +70,13 @@ click 254 163
 xdotool key Home Return
 click 313 163
 xdotool key Home Down Down Down Down Down Down Return
-click 375 404
+click 376 406
 grep -q 'occurs twice' series.log
 click 239 309
 shot fold
 xdotool key End Return sleep .3
 shot chosen
-click 375 404
+click 376 406
 sleep .5
 grep -q 'Calendar local event created: DST exercise' series.log
 quit
@@ -92,7 +92,7 @@ type 'Local Sunday'
 click 111 124
 date_field '2026-03-08'
 shot all-day
-click 375 404
+click 376 406
 sleep .6
 grep -q 'Calendar local event created: Local Sunday' fold.log
 quit

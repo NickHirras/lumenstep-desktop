@@ -67,14 +67,14 @@ launch() {
 launch Calendar.log
 wtype -k F9 -s 400
 grim start.png
-click 1302 131
+click 1042 124
 grep -q 'Calendar month 2027-01' Calendar.log
-click 1350 131
-click 220 432
+click 1100 124
+click 220 422
 grep -q 'Calendar Studio hidden' Calendar.log
-click 220 432
+click 220 422
 grep -q 'Calendar Studio visible' Calendar.log
-click 615 572
+click 615 563
 grep -q 'selected 2026-12-14, Creative review' Calendar.log
 grim month.png
 python3 /work/calendar/test-accessibility.py >atspi.log
@@ -88,7 +88,7 @@ grim editor.png
 wtype -k Return
 sleep .6
 hits=$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log || true)
-click 615 572
+click 615 563
 test "$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log)" -gt "$hits"
 # The separate appointment command keeps local notes and repeat rules.
 wtype -k a -s 750

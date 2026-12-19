@@ -65,10 +65,14 @@
     [lastStart release]; lastStart=[[self resolveStart:YES] retain];
 }
 - (void)installDateControls:(NSView *)content {
+    LMPalette pal=LMPaletteCurrent();
     for (int i=0;i<2;i++) {
-        NSButton *pick=[[[NSButton alloc] initWithFrame:NSMakeRect(422,125+36*i,LMSizeControl,LMSizeControl)] autorelease];
-        [pick setTitle:@"…"]; [pick setTag:i];
-        [pick setToolTip:i?@"Choose end date":@"Choose start date"];
+        NSString *tip=i?@"Choose end date":@"Choose start date";
+        LMBarButton *pick=[[[LMBarButton alloc] initWithFrame:NSMakeRect(422,125+36*i,LMSizeControl,LMSizeControl)] autorelease];
+        [pick setOutlined:YES];
+        [pick configure:tip label:@"…" selected:NO palette:pal];
+        [pick setTag:i];
+        [pick setToolTip:tip];
         [pick setTarget:self]; [pick setAction:@selector(chooseDay:)];
         [pick setEnabled:!readOnly]; [content addSubview:pick];
         [chrome addObject:pick];

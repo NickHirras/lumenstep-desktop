@@ -65,7 +65,11 @@
     return [NSString stringWithFormat:@"%@, %@, %@",c->name,c->account?:@"On this computer",[c visible]?@"Shown":@"Hidden"];
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
-    if (!i) return NSMakeRect(compact?0:side,[self statusY],compact?side:NSWidth([self bounds])-side,LMSizeRow);
+    BOOL rtl=LMViewIsRTL(self);
+    if (!i) {
+        NSRect status=NSMakeRect(compact?0:side,[self statusY],compact?side:NSWidth([self bounds])-side,LMSizeRow);
+        return LMLogicalRect([self bounds],status,rtl && !compact);
+    }
     CGFloat y=[self agendaListTop],h=0;
     for (AgendaItem *ev in [self eventsOn:selectedDay]) {
         h=[self agendaRowHeight:ev];

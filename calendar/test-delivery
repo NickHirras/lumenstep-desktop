@@ -6,7 +6,7 @@ edit_design() {
     launch "$1.log"
     waitlog "$1.log" 'Calendar loaded Studio'
     sleep .4
-    click 100 735
+    click 100 729
     waitlog "$1.log" 'selected 2026-12-14, Design sync'
     key Return
     ed=$(editor 'Edit event')
@@ -25,7 +25,7 @@ if xdotool search --onlyvisible --name 'Simulated invitation update'; then exit 
 write_count 1
 xdotool windowfocus "$win"
 key Escape
-click 890 513
+click 890 507
 waitlog standard.log 'selected 2026-12-17, Board review'
 key Return
 ed=$(editor 'Event details')

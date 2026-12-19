@@ -11,7 +11,7 @@ if [[ "${1:-}" != "--inner" && "${1:-}" != "--xvfb" ]]; then
     if [[ -f "$root/build/Lumen.theme/Lumen" ]]; then
         theme_mount=(-v "$root/build/Lumen.theme:/work/build/Lumen.theme:ro")
     fi
-    exec podman run --rm --network=none --tz=local \
+    exec podman run --rm --init --network=none --tz=local \
         -v "$root/calendar:/src/calendar:ro" \
         -v "$root/kit:/src/kit:ro" \
         "${theme_mount[@]}" \
@@ -73,7 +73,7 @@ trap 'if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; fi' EXIT
 launch_calendar /tmp/cal-out/run.log
 
 # Select Creative review (9:30 AM, 45 min) on Dec 14
-xdotool mousemove --window "$win" 445 493 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+xdotool mousemove --window "$win" 445 485 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 grep -q 'selected 2026-12-14, Creative review' /tmp/cal-out/run.log
 
 # 1. Open Edit appointment in Light mode, verify 437x409 geometry & initial locale time
@@ -129,7 +129,7 @@ pid=''
 
 launch_calendar /tmp/cal-out/restart.log
 # Events on Dec 14 are sorted by start time: 12:30 PM Lunch, 4:00 PM Print check-in, 9:30 PM Evening review
-xdotool mousemove --window "$win" 445 537 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+xdotool mousemove --window "$win" 445 529 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 grep -q 'selected 2026-12-14, Evening review' /tmp/cal-out/restart.log
 xdotool key a sleep .5
 ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)

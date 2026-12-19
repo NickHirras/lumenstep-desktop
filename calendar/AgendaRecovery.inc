@@ -232,6 +232,116 @@ static BOOL expiredEntry(NSDictionary *entry) {
         NSMenuItem *action=(id)[menu addItemWithTitle:title action:@selector(restoreEvent:) keyEquivalent:@""];
         [action setTarget:self]; [action setRepresentedObject:[entry objectForKey:@"token"]];
     }
+    if ([entries count]) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *empty=(id)[menu addItemWithTitle:@"Empty Trash…" action:@selector(requestEmptyTrash:) keyEquivalent:@""];
+        [empty setTarget:self];
+    }
     if (![menu numberOfItems]) [menu addItemWithTitle:entries?@"Trash is empty":@"Trash unavailable — check storage" action:NULL keyEquivalent:@""];
     [trashMenu setSubmenu:menu];
+}
+
+- (void)requestEmptyTrash:(id)sender {
+    if (![self window] || [LMReview activeIn:[self window]]) return;
+    NSArray *entries=[self trashEntries];
+    if (![entries count]) {
+        [self showToast:entries?@"Trash is already empty.":@"Trash unavailable — check storage." error:!entries];
+        return;
+    }
+    NSMutableSet *tokens=[NSMutableSet set];
+    for (NSDictionary *entry in entries) {
+        NSString *tok=[entry objectForKey:@"token"];
+        if ([tok length]) [tokens addObject:tok];
+    }
+    [reviewedTrashTokens release];
+    reviewedTrashTokens=[tokens copy];
+    NSString *title=[entries count]==1
+        ? [NSString stringWithFormat:@"Permanently delete “%@” from Trash?",[[entries lastObject] objectForKey:@"title"]]
+        : [NSString stringWithFormat:@"Permanently delete %lu events from Trash?",(unsigned long)[entries count]];
+    LMReview *sheet=[LMReview presentIn:[self window] header:LMSizeHeader title:title
+        explanation:@"Events removed from Trash cannot be restored with Undo."
+        confirm:@"Empty Trash" target:self action:@selector(confirmEmptyTrash:)];
+    [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(self)];
+}
+
+- (void)confirmEmptyTrash:(LMReview *)sheet {
+    NSSet *tokens=[[reviewedTrashTokens retain] autorelease];
+    [reviewedTrashTokens release]; reviewedTrashTokens=nil;
+    if (![sheet confirmed] || ![tokens count]) return;
+    NSArray *current=[self trashEntries];
+    if (!current) {
+        [self showToast:@"Trash unavailable — check storage and try again." error:YES];
+        return;
+    }
+    NSMutableArray *remaining=[NSMutableArray array];
+    NSUInteger removed=0;
+    for (NSDictionary *entry in current) {
+        if ([tokens containsObject:[entry objectForKey:@"token"]]) removed++;
+        else [remaining addObject:entry];
+    }
+    if (!removed) return;
+    if (![self saveTrash:remaining]) {
+        [self showToast:@"Couldn’t empty Trash. Check storage and try again." error:YES];
+        return;
+    }
+    for (NSUInteger i=[undoHistory count];i>0;i--) {
+        NSString *tok=[[undoHistory objectAtIndex:i-1] objectForKey:@"token"];
+        if (tok && [tokens containsObject:tok]) [undoHistory removeObjectAtIndex:i-1];
+    }
+    for (NSUInteger i=[redoHistory count];i>0;i--) {
+        NSString *tok=[[redoHistory objectAtIndex:i-1] objectForKey:@"token"];
+        if (tok && [tokens containsObject:tok]) [redoHistory removeObjectAtIndex:i-1];
+    }
+    [self updateTrash];
+    [self showToast:removed==1?@"Deleted 1 event from Trash.":
+        [NSString stringWithFormat:@"Deleted %lu events from Trash.",(unsigned long)removed] error:NO];
+}
+
+- (void)requestPermanentDeleteSelected:(id)sender {
+    if (!selectedEvent || [selectedEvent isOnline] || ![self window] || [LMReview activeIn:[self window]]) return;
+    id ev=[selectedEvent event];
+    if ([ev rrule]) {
+        [self showToast:@"This appointment repeats. Open the occurrence to change it." error:YES];
+        return;
+    }
+    id store=[ev store];
+    NSData *snapshot=eventArchive(ev);
+    if (![store isKindOfClass:NSClassFromString(@"LocalStore")] || ![store writable] ||
+        [store elementWithUID:[ev UID]]!=ev || !snapshot) {
+        [self showToast:@"This event changed or is read only. Reopen it to check." error:YES];
+        return;
+    }
+    [reviewedDeleteRecord release];
+    reviewedDeleteRecord=[[NSDictionary alloc] initWithObjectsAndKeys:
+        [ev UID],@"uid",[store description],@"store",snapshot,@"snapshot",
+        [selectedEvent summary]?:@"Event",@"title",nil];
+    NSString *heading=[NSString stringWithFormat:@"Permanently delete “%@”?",[selectedEvent summary]?:@"Event"];
+    LMReview *sheet=[LMReview presentIn:[self window] header:LMSizeHeader title:heading
+        explanation:@"This bypasses Trash and cannot be undone."
+        confirm:@"Delete Permanently" target:self action:@selector(confirmPermanentDelete:)];
+    [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(self)];
+}
+
+- (void)confirmPermanentDelete:(LMReview *)sheet {
+    NSDictionary *record=[[reviewedDeleteRecord retain] autorelease];
+    [reviewedDeleteRecord release]; reviewedDeleteRecord=nil;
+    if (![sheet confirmed] || !record) return;
+    id store=[manager storeForName:[record objectForKey:@"store"]];
+    id live=[store elementWithUID:[record objectForKey:@"uid"]];
+    if (!live || ![eventArchive(live) isEqual:[record objectForKey:@"snapshot"]]) {
+        [self showToast:@"The event changed before confirmation. Nothing was deleted." error:YES];
+        return;
+    }
+    NSArray *siblings=[self eventsOn:selectedDay];
+    NSUInteger index=[siblings indexOfObject:[AgendaItem localEvent:live]];
+    if (![self replaceLocal:live with:nil inStore:store]) {
+        [self showToast:@"Calendar could not delete the event. Check storage and try again." error:YES];
+        return;
+    }
+    siblings=[self eventsOn:selectedDay];
+    [self selectDay:selectedDay event:[siblings count]
+        ?[siblings objectAtIndex:MIN(index==NSNotFound?0:index,[siblings count]-1)]:nil];
+    NSString *title=[record objectForKey:@"title"];
+    [self showToast:@"Event permanently deleted." error:NO];
+    CalendarLog(@"Calendar event deleted: %@",title);
 }

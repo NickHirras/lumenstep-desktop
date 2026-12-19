@@ -31,17 +31,17 @@ grep -q "Verified reminder replacement" run.log
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
 }
-click 1130 53
+click 872 46
 grep -q 'Calendar month 2027-01, selected 2027-01-01' run.log
 import -window "$win" next-month.png
-click 1180 53
+click 930 46
 grep -q 'Calendar month 2026-12, selected 2026-12-14' run.log
-click 56 355
+click 56 344
 grep -q 'Calendar Studio hidden' run.log
 import -window "$win" filtered.png
-click 56 355
+click 56 344
 grep -q 'Calendar Studio visible' run.log
-click 445 493
+click 445 485
 grep -q 'selected 2026-12-14, Creative review' run.log
 import -window "$win" selected.png
 xdotool key Return sleep .5
@@ -49,10 +49,10 @@ editor=$(timeout 6 xdotool search --sync --onlyvisible --name '^Edit event$' | h
 import -window "$editor" editor.png
 xdotool windowfocus "$editor" type --delay 45 'Creative review revised'
 xdotool key Return sleep .5
-click 446 493
+click 446 485
 grep -q 'selected 2026-12-14, Creative review revised' run.log
 import -window "$win" revised.png
-click 1233 53
+click 1034 46
 editor=$(timeout 6 xdotool search --sync --onlyvisible --name '^New event$' | head -1)
 xdotool windowfocus "$editor" type --delay 45 'Proof delivery'
 # Text undo must never revert the previously saved calendar change.
@@ -62,42 +62,53 @@ xdotool type --delay 25 'Proof delivery'
 xdotool key Return sleep .5
 grep -q 'Calendar local event created: Proof delivery in Studio' run.log
 if grep -q 'Calendar history undo Edit Event' run.log; then exit 1; fi
-click 445 515
+click 445 507
 grep -q 'selected 2026-12-14, Proof delivery' run.log
 import -window "$win" created.png
 
 # Reminders popover: set a 30m reminder on Proof delivery
-click 1061 55
+click 796 46
 sleep .2
 import -window "$win" reminders.png
-click 1094 214
+click 729 200
 sleep .25
 grep -q 'Calendar reminder: Proof delivery -> 30m before' run.log
 import -window "$win" reminders-set.png
 xdotool key Escape sleep .2
 
+# Event Inspector drawer (LMTransition)
+click 756 46
+sleep .3
+import -window "$win" inspector.png
+click 756 46
+sleep .25
+
 # Week view + navigation + Today
-click 346 55
+click 360 46
 grep -q 'Calendar view: Week, selected 2026-12-14' run.log
-sleep .2
+sleep .25
 import -window "$win" week.png
-click 1130 53
+click 872 46
 grep -q 'selected 2026-12-21' run.log
-click 1180 53
+click 930 46
 grep -q 'selected 2026-12-14' run.log
 
 # Day view + navigation + Today
-click 407 55
+click 434 46
 grep -q 'Calendar view: Day, selected 2026-12-14' run.log
-sleep .2
+sleep .25
 import -window "$win" day.png
-click 1130 53
+click 872 46
 grep -q 'selected 2026-12-15' run.log
-click 1180 53
+click 930 46
 grep -q 'selected 2026-12-14' run.log
 
-# Return to Month view
-click 285 55
+# Agenda view + Return to Month view
+click 508 46
+grep -q 'Calendar view: Agenda, selected 2026-12-14' run.log
+sleep .25
+import -window "$win" agenda.png
+click 286 46
 grep -q 'Calendar view: Month, selected 2026-12-14' run.log
 
 test "$(grep -c 'LocalStore written to .*Studio$' run.log)" -ge 4
@@ -109,14 +120,14 @@ LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >restart.log 2>&1 &
 pid=$!
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
 xdotool windowfocus "$win" sleep .35
-click 445 493
+click 445 485
 grep -q 'selected 2026-12-14, Creative review revised' restart.log
-click 445 515
+click 445 507
 grep -q 'selected 2026-12-14, Proof delivery' restart.log
 grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
 
 # Regression: close Edit appointment, toggle Light <-> Dark live, reopen, edit & save
-click 445 493
+click 445 485
 xdotool key a sleep .5
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 grep -q 'Calendar appointment opened: 9:30 AM (45 min)' restart.log
@@ -125,6 +136,7 @@ xdotool mousemove --window "$editor" 284 387 sleep .08 mousedown 1 sleep .08 mou
 wait_no_editor
 kill -0 "$pid"
 set_appearance dark;  sleep .45; kill -0 "$pid"
+import -window "$win" dark.png
 set_appearance light; sleep .45; kill -0 "$pid"
 set_appearance dark;  sleep .45; kill -0 "$pid"
 # Reopen in Dark mode, adjust duration via stepper, edit title, Save
@@ -137,8 +149,16 @@ xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
 wait_no_editor
 kill -0 "$pid"
 set_appearance light; sleep .45; kill -0 "$pid"
-click 445 493
+click 445 485
 grep -q 'selected 2026-12-14, Creative review dark' restart.log
+
+# Capture 320px compact layout and restore full size
+eval "$(xdotool getwindowgeometry --shell "$win")"
+orig_w=$WIDTH
+orig_h=$HEIGHT
+xdotool windowsize "$win" 320 560 sleep .35
+import -window "$win" compact.png
+xdotool windowsize "$win" "$orig_w" "$orig_h" sleep .35
 
 # Local removal, Undo and Redo must use the event identity, not the current row.
 xdotool windowfocus "$win" key Delete sleep .4
