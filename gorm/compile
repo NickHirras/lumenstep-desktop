@@ -3,7 +3,10 @@
 # Runs inside the build image: builds /out/tree and stages an isolated copy in /out/root.
 set -euo pipefail
 cd /out/tree
-cp /gorm/src/*.[hm] /kit/LumenKit.h /kit/LumenTokens.h GormCore/
+cp /gorm/src/*.[hm] \
+    /kit/LumenKit.h /kit/LumenTokens.h /kit/LumenMotion.h \
+    /kit/LumenBar.h /kit/LumenBar.inc /kit/LumenIcons.h /kit/LumenLayout.h \
+    GormCore/
 export GNUSTEP_MAKEFILES; GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES)
 if ! make -j"${LUMEN_JOBS:-4}" >/out/make.log 2>&1; then grep -n 'error\|Error' /out/make.log | head -40; exit 1; fi
 rm -rf /out/root

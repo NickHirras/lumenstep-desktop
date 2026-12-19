@@ -11,6 +11,14 @@
 #import <ProjectCenter/PCFileManager.h>
 #import <ProjectCenter/PCDefines.h>
 #import <LumenStep/LumenKit.h>
+#import <LumenStep/LumenIcons.h>
+#import <LumenStep/LumenLayout.h>
+#import <LumenStep/LumenMotion.h>
+#import <LumenStep/LumenBar.h>
+#import <LumenStep/LumenProgress.h>
+#import <LumenStep/LumenTransition.h>
+#import <LumenStep/LumenSelection.h>
+#import <LumenStep/LumenRowList.h>
 #import <LumenStep/LumenForm.h>
 #import <LumenStep/LumenLifetime.h>
 #import <objc/runtime.h>
@@ -31,8 +39,16 @@ BOOL LPCWriteInterface(NSString *directory, NSString *name);
 BOOL LPCCanOpenGorm(NSString *path);
 void LPCOpenExternal(NSString *path);
 void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color);
+void LPCDrawIconColor(IconName name, CGFloat x, CGFloat y, CGFloat size, NSColor *ink);
 // A small tile that identifies a file by its extension.
 void LPCDrawFileTile(NSString *file, CGFloat x, CGFloat y, CGFloat size);
+
+@interface LPCBarButton : LMBarButton {
+    NSInteger customIcon;
+}
+- (void)setCustomIcon:(NSInteger)symbol;
+- (NSInteger)customIcon;
+@end
 
 // Upstream keeps these values in instance variables without accessors.
 id LPCGet(id object, const char *name);
@@ -61,19 +77,21 @@ NSString *LPCTakeString(NSMutableData *buffer);
 + (NSArray *)symbolsInString:(NSString *)text;
 @end
 
-@class LPCWorkspace;
+@class LPCWorkspace, LPCTree, LPCStatusPill;
 
 @interface LPCNavigator : NSView {
     LPCWorkspace *workspace;
     NSScrollView *scroll;
-    NSView *list;
-    NSTextField *filter;
-    NSMutableArray *rows;
+    LPCTree *list;
+    LMBarField *filter;
+    LPCBarButton *addButton, *removeButton;
+    NSMutableArray *rows, *rowKeys;
     NSMutableSet *closed;
     NSInteger selected;
 }
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner;
 - (void)reload;
+- (void)syncActiveFile;
 - (void)applyColors;
 - (void)focusFilter;
 - (NSArray *)rows;
@@ -81,30 +99,38 @@ NSString *LPCTakeString(NSMutableData *buffer);
 
 @interface LPCTabs : NSView {
     LPCWorkspace *workspace;
+    LMBarMark *mark;
     NSInteger pressed, hover;
     NSTrackingRectTag tracking;
 }
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner;
+- (void)syncMarkAnimated:(BOOL)animated;
+- (void)applyColors;
 @end
 
 @interface LPCFindBar : NSView {
     LPCWorkspace *workspace;
-    NSTextField *query, *replacement, *count;
+    LMBarField *query, *replacement;
+    NSTextField *count;
+    LMBarButton *prevButton, *nextButton, *replaceButton, *replaceAllButton, *closeButton;
 }
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner;
 - (void)focus;
 - (void)updateCount;
+- (void)applyColors;
 - (void)findNext:(id)sender;
 - (void)findPrevious:(id)sender;
 @end
 
-@interface LPCResults : NSView {
+@interface LPCResults : LMRowList {
     LPCWorkspace *workspace;
     NSArray *issues;
+    NSMutableArray *rowKeys;
     NSInteger selected;
-    NSString *placeholder;
+    NSString *placeholder, *listLabel;
 }
-- (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner placeholder:(NSString *)text;
+- (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner
+        placeholder:(NSString *)text label:(NSString *)name;
 - (void)setIssues:(NSArray *)value;
 @end
 
@@ -114,12 +140,15 @@ typedef enum { PanelIssues, PanelBuild, PanelOutput, PanelSearch, PanelCount } P
     LPCWorkspace *workspace;
     NSScrollView *pages[PanelCount];
     LPCResults *issueList, *searchList;
-    NSTextField *query;
+    LMBarButton *tabButtons[PanelCount], *clearButton, *closeButton;
+    LMPillMark *tabMark;
+    LMBarField *query;
     PanelTab tab;
     CGFloat dragStart, dragHeight;
 }
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner;
 - (void)showTab:(PanelTab)value;
+- (void)showTab:(PanelTab)value animated:(BOOL)animated;
 - (PanelTab)tab;
 - (void)refresh;
 - (void)applyColors;
@@ -138,19 +167,24 @@ typedef enum { PanelIssues, PanelBuild, PanelOutput, PanelSearch, PanelCount } P
 
 typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebugging } Phase;
 
-@interface LPCWorkspace : NSView <LMFormDelegate> {
+@interface LPCWorkspace : NSView <LMFormDelegate, LMTransitionLayout> {
     PCProject *project;
     PCProjectWindow *owner;
     NSView *host;
     LPCNavigator *navigator;
     LPCTabs *tabs;
+    NSView *findClip, *panelClip;
     LPCFindBar *findBar;
     LPCPanel *panel;
+    LMDisclosure *findReveal, *panelReveal, *sidebarReveal;
     NSMutableArray *files;          // open editor paths, in tab order
     NSMutableArray *issues;
     NSArray *matches, *symbols;
     NSView *preview;
-    NSButton *designButton;
+    LPCBarButton *runButton, *stopButton, *buildButton, *panelButton, *infoButton;
+    LMBarButton *designButton, *searchButton;
+    LPCStatusPill *statusPill;
+    LMProgress *activityProgress;
     NSString *status, *symbolName;
     NSMutableData *outBuffer, *errorBuffer, *runOutput, *runErrors;
     NSDate *started;
@@ -160,8 +194,8 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
     NSTask *debugTask;
     BOOL panelOpen, findOpen, runAfterBuild, runAfterStop, failed, sidebarHidden;
     CGFloat panelHeight;
-    NSInteger compiled, compileTotal, pressedTool;
-    NSRect toolRects[8];
+    NSInteger compiled, compileTotal;
+    NSRect symbolsRect;
 }
 + (LPCWorkspace *)workspaceForProject:(PCProject *)project;
 + (LPCWorkspace *)current;
@@ -203,6 +237,8 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
 - (void)toggleSidebar:(id)sender;
 - (void)showFind:(id)sender;
 - (void)hideFind:(id)sender;
+- (void)openSearch:(id)sender;
+- (void)openProjectSettings:(id)sender;
 - (LPCFindBar *)findBar;
 - (LPCPanel *)panel;
 - (LPCNavigator *)navigator;
@@ -247,12 +283,14 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
 @end
 
 @interface LPCNewFile : NSView {
-    NSTextField *name, *error;
+    LMBarField *name;
+    NSTextField *error;
     NSButton *pair;
     PCProject *project;
     NSInteger type;
 }
 + (void)showForProject:(PCProject *)project;
+- (void)applyColors;
 @end
 
 // A fixed-size window for a panel that draws its own background.

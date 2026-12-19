@@ -57,7 +57,7 @@ sleep 1
 pass "Welcome copies and opens the sample"
 
 # Change the window title on line 5, then save.
-click 1000 327
+click 1000 314
 key End; key Left; key Left
 wtype " Live"
 key ctrl s
@@ -71,9 +71,9 @@ pass "the compositor receives the application menu"
 cp "$sample/AppController.m" /tmp/before.m
 key ctrl f
 wtype label
-click 860 250
+click 860 241
 wtype caption
-click 1057 250
+click 1057 241
 key ctrl s
 wait_for 5 "the replacement" grep -q captionWithFrame "$sample/AppController.m"
 grep -q 'setLabel:' "$sample/AppController.m" || fail "Replace All changed setLabel:"
@@ -83,7 +83,7 @@ key ctrl s
 wait_for 5 "the undone replacement" cmp /tmp/before.m "$sample/AppController.m"
 pass "Replace All matches case and undoes in one step"
 key ctrl Home
-click 1000 327
+click 1000 314
 
 # A broken line must fail the build and lead back to itself.
 key End; key Return
@@ -108,8 +108,8 @@ grep -q gnustep-wayland "/proc/$child/maps" || fail "the sample does not use the
 shot running 1.5
 pass "Run builds the fixed project and opens the edited application"
 # The sample window has the focus, so use the toolbar.
-click 533 138
-click 533 138
+click 532 132
+click 532 132
 wait_for 10 "the sample to stop" gone Tidewatch
 pass "Stop ends the application"
 
@@ -152,8 +152,8 @@ key ctrl+shift W
 sleep 1
 
 # Escape in the save panel must not lose work.
-click 480 184
-click 1000 327
+click 480 174
+click 1000 314
 key End
 wtype " // kept"
 key ctrl q
@@ -172,7 +172,7 @@ pass "quitting asks about unsaved files, and Escape keeps them"
 start "$sample"
 wait_for 20 "the reopened project" window "Tidewatch — ProjectCenter"
 sleep 1.5
-click 1409 138
+click 1260 132
 shot inspector 1
 key ctrl q
 wait_for 10 "ProjectCenter to quit" gone ProjectCenter
@@ -181,6 +181,11 @@ printf 'dark 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
 start "$sample"
 wait_for 20 "the dark window" window "Tidewatch — ProjectCenter"
 shot dark 2
+printf 'light 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep 1
+printf 'dark 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep 1
+pgrep -x ProjectCenter >/dev/null || fail "ProjectCenter closed during live appearance switch"
 key ctrl q
 wait_for 10 "ProjectCenter to quit" gone ProjectCenter
 wait "$pc_pid" || fail "ProjectCenter did not exit cleanly"
@@ -203,14 +208,14 @@ visual="$projects/Sunshine"
 archive="$visual/Resources/MainMenu.gorm/objects.gorm"
 before=$(sha256sum "$archive")
 controller=$(sha256sum "$visual"/AppController.{h,m})
-echo "800 461" >&3
+echo "800 455" >&3
 sleep .1
 for step in down up down up; do echo "$step" >&3; sleep .04; done
 sleep .5
 wtype -s 200 "Guest"
 key Return
 sleep .4
-echo "800 491" >&3
+echo "800 485" >&3
 sleep .1
 for step in down up down up; do echo "$step" >&3; sleep .04; done
 sleep .5

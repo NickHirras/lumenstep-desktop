@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "GormWorkspaceParts.h"
+#import "GormDocumentWindow.h"
 #import "GormViewEditor.h"
 #import "LumenTokens.h"
 #import "GormViewWindow.h"
 #import "GormAbstractDelegate.h"
 #import "GormViewWithSubviewsEditor.h"
+#import <GNUstepGUI/GSTheme.h>
 
-static const CGFloat Header=59, Left=256, Right=300;
+static const CGFloat Header=LMSizeHeader, Left=256, Right=300;
 static NSMutableArray *workspaces;
+
+@implementation GormDocumentWindow (LumenHeaderDocument)
+- (NSString *)lumenDocumentTitle {
+    GormWorkspace *w=[GormWorkspace workspaceForDocument:_document];
+    NSString *name=w && w->document ? [w->document displayName] : nil;
+    return [name length] ? name : @"Gorm";
+}
+@end
 
 @interface GormInspectorsManager (LumenWorkspace)
 - (NSArray *)modeNames;
@@ -44,6 +54,7 @@ static NSScrollView *scroller(NSView *content, NSRect frame, int hex, unsigned m
 
 @interface GormWorkspace (Private)
 - (void)buildInWindow:(NSWindow *)window pages:(NSBox *)box;
+- (void)layoutHeaderControls;
 - (void)showInspector:(GormInspectorsManager *)manager;
 - (void)layoutMenus;
 - (BOOL)holds:(NSWindow *)window;
@@ -257,16 +268,12 @@ static void restyle(NSView *view) {
     tabs=[[[GormSegments alloc] initWithFrame:NSZeroRect] autorelease];
     [tabs setTitles:[NSArray arrayWithObjects:@"Design",@"Classes",@"Images",@"Sounds",@"File",nil]];
     [tabs setTarget:self action:@selector(choosePage:)];
-    CGFloat tw=[tabs naturalWidth]+30;
-    [tabs setFrame:NSMakeRect(floor(Left+(w-Left-Right-tw)/2)+60,15,tw,30)];
-    [tabs setAutoresizingMask:NSViewMinXMargin|NSViewMaxXMargin];
     [self addSubview:tabs];
     test=[[[GormPill alloc] initWithTitle:@"Test" kind:@"play" primary:YES target:self action:@selector(testInterface:)] autorelease];
-    [test setFrameOrigin:NSMakePoint(w-NSWidth([test frame])-16,15)];
-    [test setAutoresizingMask:NSViewMinXMargin];
     [self addSubview:test];
+    [self layoutHeaderControls];
 
-    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,split+36,Left-25,LMSizeControl)] autorelease];
+    search=[[[LMBarField alloc] initWithFrame:NSMakeRect(12,split+36,Left-25,LMSizeControl)] autorelease];
     [[search cell] setPlaceholderString:@"Search controls   Ctrl+F"];
     [search setFont:LMFont(14,NO)];
     [search setToolTip:@"Search controls (Ctrl+F). Use Up and Down to choose, Return to insert."];
@@ -275,7 +282,7 @@ static void restyle(NSView *view) {
     [search setDelegate:(id)self];
     [search setAutoresizingMask:NSViewMinYMargin];
     [self addSubview:search];
-    modes=[[[GormSegments alloc] initWithFrame:NSMakeRect(w-Right+13,Header+62,Right-25,28)] autorelease];
+    modes=[[[GormSegments alloc] initWithFrame:NSMakeRect(w-Right+13,Header+62,Right-25,30)] autorelease];
     [modes setAutoresizingMask:NSViewMinXMargin];
     [modes setTarget:self action:@selector(chooseMode:)];
     [self addSubview:modes];
@@ -283,7 +290,7 @@ static void restyle(NSView *view) {
     [overlay setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     overlay->document=document;
     [self addSubview:overlay];
-    [LMHeaderClass() attachTo:self title:@"Gorm" menuX:Left-22];
+    [LMHeaderClass() attachTo:self title:@"Gorm"];
 
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(selectionChanged:) name:IBSelectionChangedNotification object:nil];
@@ -297,10 +304,36 @@ static void restyle(NSView *view) {
 #ifdef LMAppearanceDidChangeNotification
     [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
 #endif
+    [center addObserver:self selector:@selector(appearanceChanged:) name:GSThemeDidActivateNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+    [self appearanceChanged:nil];
     [library reload];
     [self reloadSoon];
 }
+- (void)layoutHeaderControls {
+    CGFloat w=NSWidth([self bounds]);
+    if (w<=0) return;
+    BOOL rtl=LMViewIsRTL(self);
+    CGFloat h=LMSizeControl;
+    CGFloat y=floor((Header-h)/2.0);
+    CGFloat testW=NSWidth([test frame]);
+    CGFloat trailingLimit=w-LMHeaderControlsInset()-LMSizeDragMin;
+    NSRect testRect=NSMakeRect(trailingLimit-testW,y,testW,h);
+    CGFloat tw=[tabs naturalWidth]+30;
+    CGFloat minTabsX=LMHeaderLeadingInset()+148;
+    CGFloat maxTabsRight=NSMinX(testRect)-LMSpace4;
+    CGFloat fitW=MIN(tw,MAX(120,maxTabsRight-minTabsX));
+    CGFloat tabsX=MIN(MAX(minTabsX,floor((w-fitW)/2.0)),MAX(minTabsX,maxTabsRight-fitW));
+    NSRect tabsRect=NSMakeRect(tabsX,y,fitW,h);
+    [tabs setFrame:LMLogicalRect([self bounds],tabsRect,rtl)];
+    [test setFrame:LMLogicalRect([self bounds],testRect,rtl)];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutHeaderControls];
+}
 - (void)appearanceChanged:(NSNotification *)note {
+    if (note) LMAppearanceRefresh();
     [navigatorScroll setBackgroundColor:LMColor(GormSide)];
     [libraryScroll setBackgroundColor:LMColor(GormSide)];
     [canvasScroll setBackgroundColor:LMColor(0xeef2f9)];
@@ -308,6 +341,7 @@ static void restyle(NSView *view) {
     [search setBackgroundColor:LMColorSurfaceBg()];
     [search setTextColor:LMColorInk()];
     restyle([inspectorScroll documentView]);
+    [self layoutHeaderControls];
     [[self window] setViewsNeedDisplay:YES];
     [self setNeedsDisplay:YES];
 }
@@ -329,21 +363,25 @@ static void restyle(NSView *view) {
     [workspaces removeObjectIdenticalTo:self];
 }
 
-- (BOOL)ownsHeaderPoint:(NSPoint)p { return NO; }
 - (void)drawRect:(NSRect)dirty {
     NSRect b=[self bounds];
     CGFloat w=NSWidth(b), h=NSHeight(b), split=NSMinY([libraryScroll frame])-76;
     LMFill(b,0xffffff,0);
     LMFill(NSMakeRect(0,Header,Left-1,h-Header),GormSide,0);
     LMFill(NSMakeRect(w-Right,Header,Right,h-Header),0xfafbfe,0);
-    LMFill(NSMakeRect(0,Header-1,w,1),GormRule,0);
-    LMFill(NSMakeRect(Left-1,0,1,h),GormRule,0);
+    LMFill(NSMakeRect(Left-1,Header,1,h-Header),GormRule,0);
     LMFill(NSMakeRect(w-Right,Header,1,h-Header),GormRule,0);
-    if (!LMHeaderClass()) LMLabel(@"Gorm",20,21,160,13,YES,GormInk);
-    NSString *name=[document displayName] ?: @"Untitled";
-    CGFloat room=NSMinX([tabs frame])-Left-34;
-    LMLabel(name,Left+18,edited?12:20,room,14,YES,GormInk);
-    if (edited) LMLabel(@"Edited",Left+18,32,room,11,NO,GormMuted);
+    if (!LMHeaderClass()) {
+        LMPalette p=LMPaletteCurrent();
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(0,0,w,Header));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0,Header-LMStrokeRule,w,LMStrokeRule));
+        NSString *name=[document displayName] ?: @"Gorm";
+        CGFloat room=MAX(0,NSMinX([tabs frame])-LMHeaderLeadingInset()-LMSpace4);
+        LMLabel(name,LMHeaderLeadingInset(),edited?8:14,room,14,YES,GormInk);
+        if (edited) LMLabel(@"Edited",LMHeaderLeadingInset(),27,room,11,NO,GormMuted);
+    }
     LMLabel(@"INTERFACE",16,Header+12,160,10,YES,0x8592a7);
     LMFill(NSMakeRect(0,split,Left-1,1),GormRule,0);
     LMLabel(@"Library",16,split+14,120,13,YES,GormInk);
@@ -372,7 +410,7 @@ static void restyle(NSView *view) {
 
 - (void)setEdited:(BOOL)flag {
     edited=flag;
-    [self setNeedsDisplayInRect:NSMakeRect(Left,0,NSMinX([tabs frame])-Left,Header-1)];
+    [self setNeedsDisplayInRect:NSMakeRect(0,0,NSWidth([self bounds]),Header)];
 }
 - (void)reloadSoon {
     if (pending || !document) return;
@@ -510,7 +548,7 @@ static void restyle(NSView *view) {
         root=m;
         if (m==main) break;
     }
-    if (root==main) [chain removeObjectIdenticalTo:main];
+    if (main && root==main) [chain removeObjectIdenticalTo:main];
     if (page) [chain removeAllObjects];
 
     [strip setMenu:main selected:item];
@@ -615,7 +653,10 @@ static void restyle(NSView *view) {
     return ![object isKindOfClass:[NSView class]] && ![object isKindOfClass:[NSCell class]] && ![object isKindOfClass:[NSTableColumn class]];
 }
 
-- (void)testInterface:(id)sender { [(id)[NSApp delegate] testInterface:sender]; }
+- (void)testInterface:(id)sender {
+    if (sender!=test) [test acknowledgePress];
+    [(id)[NSApp delegate] testInterface:sender];
+}
 // The interface under test may have no menu, so a small window always offers the way back.
 - (void)testBegan:(NSNotification *)note {
     if ([GormWorkspace activeWorkspace]!=self) return;
@@ -624,7 +665,7 @@ static void restyle(NSView *view) {
         styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
     [panel setTitle:@"Testing Interface"];
     [panel setReleasedWhenClosed:YES];
-    [stop setFrameOrigin:NSMakePoint(floor((280-NSWidth([stop frame]))/2),16)];
+    [stop setFrameOrigin:NSMakePoint(floor((280-NSWidth([stop frame]))/2),floor((62-NSHeight([stop frame]))/2))];
     [[panel contentView] addSubview:stop];
     [panel orderFront:self];
 }

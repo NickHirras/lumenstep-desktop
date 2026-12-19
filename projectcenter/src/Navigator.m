@@ -17,9 +17,9 @@ typedef enum { RowProject, RowCategory, RowFile, RowSymbol, RowSubproject } RowK
 - (void)dealloc { [title release]; [path release]; [category release]; [key release]; [symbol release]; [super dealloc]; }
 @end
 
-static const CGFloat RowHeight=26, Footer=38, Filter=45;
+static const CGFloat RowHeight=26, Footer=38, Filter=56;
 
-@interface LPCTree : NSView {
+@interface LPCTree : LMRowList {
 @public
     LPCNavigator *navigator;
     LPCWorkspace *workspace;
@@ -33,14 +33,47 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
 - (void)setRow:(LPCRow *)row open:(BOOL)open;
 - (NSMenu *)menuForRow:(NSInteger)index;
 - (void)addDroppedFiles:(NSArray *)paths;
+- (void)removeSelectedFile:(id)sender;
 @end
 
 @implementation LPCTree
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
-- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+
+- (NSString *)accessibilityLabel { return @"Project Navigator"; }
+
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSArray *items=[navigator rows];
+    if (i>=[items count]) return nil;
+    LPCRow *row=[items objectAtIndex:i];
+    if (row->kind==RowCategory && row->count)
+        return [NSString stringWithFormat:@"%@, %ld items",row->title,(long)row->count];
+    if (row->kind==RowFile) {
+        PCProjectEditor *editors=[[workspace project] projectEditor];
+        BOOL dirty=![row->key isEqual:PCLibraries] && [[editors editorForFile:row->path] isEdited];
+        return dirty ? [NSString stringWithFormat:@"%@, Modified",row->title] : row->title;
+    }
+    return row->title;
+}
+
+- (NSRect)rectForRow:(NSUInteger)i {
+    return NSMakeRect(6,i*RowHeight+1,MAX(0,NSWidth([self bounds])-12),RowHeight-2);
+}
+
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i==NSNotFound || i>=[[navigator rows] count]) {
+        [navigator select:-1];
+        return YES;
+    }
+    [navigator select:(NSInteger)i];
+    return YES;
+}
+
+- (BOOL)activateRow:(NSUInteger)i {
+    if (i>=[[navigator rows] count]) return NO;
+    [navigator select:(NSInteger)i];
+    [navigator activate:(NSInteger)i double:NO];
+    return YES;
+}
 
 - (NSInteger)rowAt:(NSEvent *)event {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
@@ -50,22 +83,30 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
 
 - (void)drawRect:(NSRect)dirty {
     CGFloat w=NSWidth([self bounds]);
-    LMFill(dirty,Side,0);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill(dirty);
     NSArray *rows=[navigator rows];
+    if (![rows count]) return;
     NSString *active=[workspace activePath];
     PCProjectEditor *editors=[[workspace project] projectEditor];
+    NSInteger sel=[navigator selected];
     NSInteger last=MIN((NSInteger)[rows count]-1,(NSInteger)floor(NSMaxY(dirty)/RowHeight));
     for (NSInteger i=MAX(0,floor(NSMinY(dirty)/RowHeight)); i<=last; i++) {
         LPCRow *row=[rows objectAtIndex:i];
         CGFloat y=i*RowHeight, x=12+row->depth*15;
+        NSRect rowRect=[self rectForRow:(NSUInteger)i];
         BOOL current=row->kind==RowFile && [row->path isEqual:active];
-        BOOL chosen=i==[navigator selected] && [[self window] firstResponder]==self;
-        if (current || chosen) LMFill(NSMakeRect(8,y+1,w-16,RowHeight-2),current?Selected:0xe2e8f1,6);
+        if (current && i!=sel) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:p.dark ? 0.08 : 0.05] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:rowRect xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
+        [self drawSelectionForRow:(NSUInteger)i inRect:rowRect];
         if (row->kind==RowProject || row->kind==RowSubproject || (row->kind==RowCategory && row->count))
             LPCDrawIcon(row->open?IconDown:IconRight,x-1,y+6,13,0x76849a);
         CGFloat right=w-16;
         if (row->kind==RowProject || row->kind==RowSubproject) {
-            LPCDrawIcon(IconBuild,x+16,y+5,16,Blue);
+            LPCDrawIconColor(IconBuild,x+16,y+5,16,LMRawColor(p.accentText));
             LMLabel(row->title,x+38,y+4,right-x-38,13,YES,Ink);
         } else if (row->kind==RowCategory) {
             NSString *count=[NSString stringWithFormat:@"%ld",(long)row->count];
@@ -76,13 +117,16 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
         } else if (row->kind==RowFile) {
             LPCDrawFileTile(row->title,x+15,y+5,16);
             if (![row->key isEqual:PCLibraries] && [[editors editorForFile:row->path] isEdited]) {
-                LMFill(NSMakeRect(right-9,y+10,7,7),0x6f86a8,3.5); right-=16;
+                [LMRawColor(p.accentText) setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(right-9,y+9.5,7,7)] fill];
+                right-=16;
             }
             int worst=3;
             for (LPCIssue *issue in [workspace issues])
                 if ([issue->path isEqual:row->path]) worst=MIN(worst,issue->level);
             if (worst<2) { LPCDrawIcon(worst?IconWarning:IconError,right-13,y+7,12,worst?Amber:Red); right-=18; }
-            LMLabel(row->title,x+38,y+4,right-x-38,13,current,current?SelectedText:Ink);
+            BOOL highlight=current || i==sel;
+            LMLabel(row->title,x+38,y+4,right-x-38,13,highlight,Ink);
         } else {
             static const int tints[]={0x8a63c8,0x3a7bd5,0x2b9188,Faint};
             static NSString *const letters[]={@"C",@"M",@"F",@"—"};
@@ -104,25 +148,27 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
 
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     NSInteger index=[self rowAt:event];
-    [navigator select:index];
+    if (index>=0) [navigator select:index];
     return [navigator menuForRow:index];
+}
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event { return [self menuForEvent:event]; }
+- (NSRect)lumenContextMenuAnchor {
+    NSInteger sel=[navigator selected];
+    return sel>=0 && sel<(NSInteger)[[navigator rows] count] ? [self rectForRow:(NSUInteger)sel] : [self visibleRect];
 }
 
 - (void)keyDown:(NSEvent *)event {
     NSArray *rows=[navigator rows];
     NSInteger index=[navigator selected];
-    unichar key=[[event characters] length] ? [[event characters] characterAtIndex:0] : 0;
+    unichar key=[[event charactersIgnoringModifiers] length] ? [[event charactersIgnoringModifiers] characterAtIndex:0] : 0;
     LPCRow *row=index>=0 && index<(NSInteger)[rows count] ? [rows objectAtIndex:index] : nil;
-    switch (key) {
-        case NSUpArrowFunctionKey: [navigator select:MAX(0,index-1)]; break;
-        case NSDownArrowFunctionKey: [navigator select:MIN((NSInteger)[rows count]-1,index+1)]; break;
-        case NSLeftArrowFunctionKey: if (row) [navigator setRow:row open:NO]; break;
-        case NSRightArrowFunctionKey: if (row) [navigator setRow:row open:YES]; break;
-        case '\r': case 3: if (row) [navigator activate:index double:NO]; break;
-        case NSDeleteFunctionKey: case 127:
-            if (row && row->kind==RowFile) [NSApp sendAction:@selector(projectRemoveFiles:) to:LPCMenuController() from:self]; break;
-        default: [super keyDown:event];
+    if (key==NSLeftArrowFunctionKey) { if (row) [navigator setRow:row open:NO]; return; }
+    if (key==NSRightArrowFunctionKey) { if (row) [navigator setRow:row open:YES]; return; }
+    if (key==NSDeleteFunctionKey || key==NSDeleteCharacter || key==NSBackspaceCharacter) {
+        if (row && row->kind==RowFile) [navigator removeSelectedFile:self];
+        return;
     }
+    [super keyDown:event];
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
@@ -142,11 +188,13 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
     if (!(self=[super initWithFrame:frame])) return nil;
     workspace=owner;
     rows=[NSMutableArray new];
+    rowKeys=[NSMutableArray new];
     closed=[[NSMutableSet alloc] initWithObjects:@"Supporting Files",@"Libraries",@"Non Project Files",nil];
     selected=-1;
-    filter=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,6,NSWidth(frame)-24,30)] autorelease];
+    filter=[[[LMBarField alloc] initWithFrame:NSMakeRect(12,12,NSWidth(frame)-24,LMSizeControl)] autorelease];
     [[filter cell] setPlaceholderString:@"Filter files"];
-    [filter setFont:LMFont(12,NO)];
+    [filter setToolTip:@"Filter files (Ctrl+P)"];
+    [filter setFont:LMFont(12.5,NO)];
     [filter setDelegate:(id)self];
     [filter setAutoresizingMask:NSViewWidthSizable];
     [self addSubview:filter];
@@ -155,20 +203,39 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
     [scroll setBorderType:NSNoBorder];
     [scroll setHasVerticalScroller:YES];
     [scroll setAutohidesScrollers:YES];
-    [scroll setBackgroundColor:LMColor(Side)];
+    [scroll setDrawsBackground:YES];
     [scroll setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     LPCTree *tree=[[[LPCTree alloc] initWithFrame:NSMakeRect(0,0,NSWidth(frame)-1,10)] autorelease];
     tree->navigator=self;
     tree->workspace=owner;
+    [tree setTracksHoveredRow:YES];
     [tree setAutoresizingMask:NSViewWidthSizable];
     [tree registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
     list=tree;
     [scroll setDocumentView:tree];
     [self addSubview:scroll];
+
+    CGFloat fy=NSHeight(frame)-Footer+floor((Footer-LMSizeControl)/2.0);
+    addButton=[[[LPCBarButton alloc] initWithFrame:NSMakeRect(8,fy,LMSizeControl,LMSizeControl)] autorelease];
+    [addButton setIcon:LMIconPlus];
+    [addButton setAutoresizingMask:NSViewMinYMargin];
+    [addButton setTarget:self];
+    [addButton setAction:@selector(addNewFile:)];
+    [self addSubview:addButton];
+
+    removeButton=[[[LPCBarButton alloc] initWithFrame:NSMakeRect(42,fy,LMSizeControl,LMSizeControl)] autorelease];
+    [removeButton setCustomIcon:IconMinus];
+    [removeButton setAutoresizingMask:NSViewMinYMargin];
+    [removeButton setTarget:self];
+    [removeButton setAction:@selector(removeSelectedFile:)];
+    [removeButton setEnabled:NO];
+    [self addSubview:removeButton];
+
+    [self applyColors];
     return self;
 }
 
-- (void)dealloc { [rows release]; [closed release]; [super dealloc]; }
+- (void)dealloc { [rows release]; [rowKeys release]; [closed release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSArray *)rows { return rows; }
@@ -234,35 +301,110 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
     }
 }
 
-- (void)applyColors { [scroll setBackgroundColor:LMColor(Side)]; }
+- (void)updateFooterButtons {
+    LPCRow *row=selected>=0 && selected<(NSInteger)[rows count] ? [rows objectAtIndex:selected] : nil;
+    BOOL removable=row && row->kind==RowFile && ![row->key isEqual:PCLibraries];
+    [removeButton setEnabled:removable];
+}
+
+- (void)applyColors {
+    LMPalette p=LMPaletteCurrent();
+    [scroll setBackgroundColor:LMRawColor(p.sidebarBg)];
+    [filter setBackgroundColor:LMColorSurfaceBg()];
+    [filter setTextColor:LMColorInk()];
+    [addButton configure:@"New File…" label:@"" selected:NO palette:p];
+    [removeButton configure:@"Remove Selected File…" label:@"" selected:NO palette:p];
+    [self updateFooterButtons];
+    [list setNeedsDisplay:YES];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSString *)uniqueKeyForRow:(LPCRow *)row seen:(NSMutableSet *)seen {
+    NSString *base=nil;
+    if (row->kind==RowProject || row->kind==RowSubproject) base=row->key ?: [@"project:" stringByAppendingString:row->title ?: @""];
+    else if (row->kind==RowCategory) base=[@"cat:" stringByAppendingString:row->category ?: row->title ?: @""];
+    else if (row->kind==RowFile) base=[@"file:" stringByAppendingString:row->category ?: row->path ?: row->title ?: @""];
+    else base=[NSString stringWithFormat:@"sym:%@:%ld:%@",[workspace activePath] ?: @"",
+        row->symbol ? (long)row->symbol->line : 0L,row->title ?: @""];
+    NSString *cand=base;
+    NSUInteger n=2;
+    while ([seen containsObject:cand]) cand=[NSString stringWithFormat:@"%@#%lu",base,(unsigned long)n++];
+    [seen addObject:cand];
+    return cand;
+}
 
 - (void)reload {
-    LPCRow *row=selected>=0 && selected<(NSInteger)[rows count] ? [[[rows objectAtIndex:selected] retain] autorelease] : nil;
+    NSString *previousKey=(selected>=0 && selected<(NSInteger)[rowKeys count])
+        ? [[[rowKeys objectAtIndex:selected] retain] autorelease] : nil;
     [rows removeAllObjects];
+    [rowKeys removeAllObjects];
     PCProject *project=[workspace project];
     if (project) [self addProject:project depth:0 prefix:@"/" matching:[filter stringValue]];
+    NSMutableSet *seen=[NSMutableSet setWithCapacity:[rows count]];
+    for (LPCRow *r in rows) [rowKeys addObject:[self uniqueKeyForRow:r seen:seen]];
     selected=-1;
-    if (row) for (NSUInteger i=0; i<[rows count]; i++) {
-        LPCRow *other=[rows objectAtIndex:i];
-        if (other->kind==row->kind && [other->title isEqual:row->title] &&
-            (other->category==row->category || [other->category isEqual:row->category])) { selected=i; break; }
+    if (previousKey) {
+        NSUInteger idx=[rowKeys indexOfObject:previousKey];
+        if (idx!=NSNotFound) selected=(NSInteger)idx;
+    }
+    if (selected<0 && [workspace activePath]) {
+        NSString *active=[workspace activePath];
+        for (NSUInteger i=0; i<[rows count]; i++) {
+            LPCRow *r=[rows objectAtIndex:i];
+            if (r->kind==RowFile && [r->path isEqual:active]) { selected=(NSInteger)i; break; }
+        }
     }
     NSSize size=[scroll contentSize];
     [list setFrameSize:NSMakeSize(size.width,MAX(size.height,[rows count]*RowHeight+6))];
+    NSString *selKey=(selected>=0 && selected<(NSInteger)[rowKeys count]) ? [rowKeys objectAtIndex:selected] : nil;
+    [list publishRows:rowKeys selected:selKey];
+    [self updateFooterButtons];
+    [list setNeedsDisplay:YES];
+}
+
+- (void)syncActiveFile {
+    NSString *active=[workspace activePath];
+    if (!active) return;
+    if ([[self window] firstResponder]==list && selected>=0 && selected<(NSInteger)[rows count]) {
+        LPCRow *cur=[rows objectAtIndex:selected];
+        if (cur->kind==RowSymbol) return;
+    }
+    for (NSUInteger i=0; i<[rows count]; i++) {
+        LPCRow *r=[rows objectAtIndex:i];
+        if (r->kind==RowFile && [r->path isEqual:active]) {
+            if (selected!=(NSInteger)i) {
+                selected=(NSInteger)i;
+                NSString *selKey=(selected>=0 && selected<(NSInteger)[rowKeys count]) ? [rowKeys objectAtIndex:selected] : nil;
+                [list publishRows:rowKeys selected:selKey];
+                [self updateFooterButtons];
+            }
+            break;
+        }
+    }
     [list setNeedsDisplay:YES];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
+    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
+    [filter setFrame:NSMakeRect(12,12,MAX(40,w-24),LMSizeControl)];
+    [scroll setFrame:NSMakeRect(0,Filter,MAX(1,w-1),MAX(1,h-Filter-Footer))];
+    CGFloat fy=h-Footer+floor((Footer-LMSizeControl)/2.0);
+    BOOL rtl=LMViewIsRTL(self);
+    [addButton setFrame:LMLogicalRect([self bounds],NSMakeRect(8,fy,LMSizeControl,LMSizeControl),rtl)];
+    [removeButton setFrame:LMLogicalRect([self bounds],NSMakeRect(42,fy,LMSizeControl,LMSizeControl),rtl)];
     NSSize size=[scroll contentSize];
     [list setFrameSize:NSMakeSize(size.width,MAX(size.height,[rows count]*RowHeight+6))];
 }
 
 - (void)select:(NSInteger)index {
-    selected=index;
-    if (index<0 || index>=(NSInteger)[rows count]) { [list setNeedsDisplay:YES]; return; }
-    LPCRow *row=[rows objectAtIndex:index];
-    [list scrollRectToVisible:NSMakeRect(0,index*RowHeight,10,RowHeight)];
+    selected=(index>=0 && index<(NSInteger)[rows count]) ? index : -1;
+    NSString *selKey=(selected>=0 && selected<(NSInteger)[rowKeys count]) ? [rowKeys objectAtIndex:selected] : nil;
+    [list publishRows:rowKeys selected:selKey];
+    [self updateFooterButtons];
+    if (selected<0) { [list setNeedsDisplay:YES]; return; }
+    LPCRow *row=[rows objectAtIndex:selected];
+    [list scrollRectToVisible:NSMakeRect(0,selected*RowHeight,10,RowHeight)];
     [list setNeedsDisplay:YES];
     // Upstream add, rename and remove commands act on the browser selection.
     if (row->kind==RowFile || row->kind==RowCategory || row->kind==RowSubproject)
@@ -337,22 +479,29 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
     return NO;
 }
 
-- (void)drawRect:(NSRect)dirty {
-    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
-    LMFill([self bounds],Side,0);
-    LMFill(NSMakeRect(w-1,0,1,h),Border,0);
-    LMFill(NSMakeRect(0,h-Footer,w-1,1),0xdfe5ed,0);
-    LPCDrawIcon(IconPlus,16,h-Footer+12,14,0x55637a);
-    LPCDrawIcon(IconMinus,48,h-Footer+12,14,0x55637a);
-    NSUInteger open=[[workspace files] count];
-    LMLabel([NSString stringWithFormat:@"%lu open",(unsigned long)open],w-66,h-Footer+11,54,11,NO,Muted);
+- (void)addNewFile:(id)sender {
+    if (sender!=addButton) [addButton acknowledgePress];
+    [NSApp sendAction:@selector(fileNew:) to:LPCMenuController() from:self];
+}
+- (void)removeSelectedFile:(id)sender {
+    if (selected<0 || selected>=(NSInteger)[rows count]) return;
+    LPCRow *row=[rows objectAtIndex:selected];
+    if (row->kind!=RowFile || [row->key isEqual:PCLibraries]) return;
+    if (sender!=removeButton) [removeButton acknowledgePress];
+    [NSApp sendAction:@selector(projectRemoveFiles:) to:LPCMenuController() from:self];
 }
 
-- (void)mouseDown:(NSEvent *)event {
-    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    if (p.y<NSHeight([self bounds])-Footer) return;
-    if (p.x<40) [NSApp sendAction:@selector(fileNew:) to:LPCMenuController() from:self];
-    else if (p.x<74 && selected>=0 && ((LPCRow *)[rows objectAtIndex:selected])->kind==RowFile)
-        [NSApp sendAction:@selector(projectRemoveFiles:) to:LPCMenuController() from:self];
+- (void)drawRect:(NSRect)dirty {
+    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill([self bounds]);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(w-1,0,1,h));
+    NSRectFill(NSMakeRect(0,h-Footer,w-1,1));
+    NSUInteger open=[[workspace files] count];
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect countRect=LMLogicalRect([self bounds],NSMakeRect(w-74,h-Footer+11,62,16),rtl);
+    LMDrawLabel([NSString stringWithFormat:@"%lu open",(unsigned long)open],countRect,LMFont(11,NO),LMRawColor(p.muted));
 }
 @end

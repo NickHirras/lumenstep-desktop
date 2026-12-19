@@ -57,6 +57,11 @@
     NSMutableArray *rows;
     NSMutableSet *closed;
     id link;
+    NSInteger hoveredRow;
+    LMSpring hoverWash, markY;
+    NSTimeInterval hoverRequested, markRequested;
+    NSTrackingRectTag hoverTracking;
+    BOOL markReady;
 }
 - (id)initWithWorkspace:(GormWorkspace *)owner;
 - (void)reload;
@@ -68,7 +73,10 @@
     GormWorkspace *workspace;
     NSMutableArray *sections;
     NSString *filter;
-    id pressed;
+    id pressed, hovered;
+    LMSpring hoverWash;
+    NSTimeInterval hoverRequested;
+    NSTrackingRectTag hoverTracking;
     NSString *dragName, *message;
     NSUInteger match;
     NSPasteboard *board;

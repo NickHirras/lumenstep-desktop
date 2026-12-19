@@ -479,12 +479,42 @@ void LPCInstallEditorHooks(void) {
 
 @implementation LPCTabs
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)value {
-    if ((self=[super initWithFrame:frame])) { workspace=value; pressed=hover=-1; }
+    if ((self=[super initWithFrame:frame])) {
+        workspace=value;
+        pressed=hover=-1;
+        mark=[[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
+        [mark setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+        [self addSubview:mark];
+    }
     return self;
+}
+- (void)dealloc {
+    if (tracking) [self removeTrackingRect:tracking];
+    [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTracking];
+    [self syncMarkAnimated:[mark isAnimating]];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (tracking) [self refreshTracking];
+    [self syncMarkAnimated:[mark isAnimating]];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshTracking];
+    hover=-1;
+}
 - (NSRect)rectForTab:(NSUInteger)index {
     NSArray *files=[workspace files];
     NSUInteger count=[files count], active=[files indexOfObject:[workspace activePath] ?: @""];
@@ -504,11 +534,38 @@ void LPCInstallEditorHooks(void) {
     for (NSUInteger i=0; i<[[workspace files] count]; i++) if (NSPointInRect(p,[self rectForTab:i])) return i;
     return -1;
 }
+- (void)updateHover:(NSEvent *)event {
+    NSInteger next=[self tabAt:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (next!=hover) { hover=next; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseEntered:(NSEvent *)event { [self updateHover:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHover:event]; }
+- (void)mouseExited:(NSEvent *)event { if (hover>=0) { hover=-1; [self setNeedsDisplay:YES]; } }
+
+- (void)syncMarkAnimated:(BOOL)animated {
+    NSArray *files=[workspace files];
+    NSUInteger active=[files indexOfObject:[workspace activePath] ?: @""];
+    if (active==NSNotFound || ![files count]) {
+        [mark setHidden:YES];
+        return;
+    }
+    [mark setHidden:NO];
+    NSRect r=[self rectForTab:active];
+    [mark selectRect:NSMakeRect(NSMinX(r),0,MAX(0,NSWidth(r)-1),NSHeight([self bounds]))
+               color:LMPaletteCurrent().accentText animated:animated];
+}
+- (void)applyColors {
+    [self syncMarkAnimated:NO];
+    [self setNeedsDisplay:YES];
+}
 
 - (void)drawRect:(NSRect)dirty {
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
-    LMFill([self bounds],0xf1f4f9,0);
-    LMFill(NSMakeRect(0,h-1,w,1),Border,0);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.surfaceAltBg) setFill];
+    NSRectFill([self bounds]);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0,h-1,w,1));
     NSArray *files=[workspace files];
     PCProjectEditor *editors=[[workspace project] projectEditor];
     for (NSUInteger i=0; i<[files count]; i++) {
@@ -517,15 +574,25 @@ void LPCInstallEditorHooks(void) {
         if (NSMinX(r)>w || NSMaxX(r)<0) continue;
         BOOL active=[path isEqual:[workspace activePath]];
         if (active) {
-            LMFill(NSMakeRect(NSMinX(r),0,NSWidth(r)-1,h),0xffffff,0);
-            LMFill(NSMakeRect(NSMinX(r),0,NSWidth(r)-1,2),Blue,0);
+            [LMRawColor(p.controlBg) setFill];
+            NSRectFill(NSMakeRect(NSMinX(r),0,NSWidth(r)-1,h));
+        } else if (hover==(NSInteger)i && [[self window] isKeyWindow]) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:LMOpacityHover] setFill];
+            NSRectFillUsingOperation(NSMakeRect(NSMinX(r),0,NSWidth(r)-1,h-1),NSCompositeSourceOver);
         }
-        LMFill(NSMakeRect(NSMaxX(r)-1,active?0:8,1,active?h:h-17),0xdde3ec,0);
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(NSMaxX(r)-1,active?0:8,1,active?h:h-16));
         LPCDrawFileTile(path,NSMinX(r)+12,11,14);
-        LMLabel([path lastPathComponent],NSMinX(r)+33,8,NSWidth(r)-60,12.5,NO,active?Ink:0x5f6c81);
-        if ([[editors editorForFile:path] isEdited] && pressed!=(NSInteger)i)
-            LMFill(NSMakeRect(NSMaxX(r)-21,14,8,8),Blue,4);
-        else LPCDrawIcon(IconClose,NSMaxX(r)-24,11,14,active?0x6b7a90:0xb2bcca);
+        LMDrawLabel([path lastPathComponent],NSMakeRect(NSMinX(r)+33,8,MAX(0,NSWidth(r)-60),20),
+            LMFont(12.5,active),LMRawColor(active ? p.ink : p.mutedStrong));
+        BOOL dirtyFile=[[editors editorForFile:path] isEdited];
+        if (dirtyFile && hover!=(NSInteger)i && pressed!=(NSInteger)i) {
+            [LMRawColor(p.accentText) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMaxX(r)-21,14,8,8)] fill];
+        } else {
+            LPCDrawIconColor(IconClose,NSMaxX(r)-24,11,14,
+                LMRawColor(active || hover==(NSInteger)i ? p.mutedStrong : p.outline));
+        }
     }
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -545,18 +612,21 @@ void LPCInstallEditorHooks(void) {
 // Find bar -----------------------------------------------------------------
 
 @implementation LPCFindBar
-- (NSTextField *)fieldAt:(CGFloat)x width:(CGFloat)width placeholder:(NSString *)text {
-    NSTextField *field=[[[NSTextField alloc] initWithFrame:NSMakeRect(x,6,width,30)] autorelease];
+- (LMBarField *)fieldAt:(CGFloat)x width:(CGFloat)width placeholder:(NSString *)text {
+    LMBarField *field=[[[LMBarField alloc] initWithFrame:NSMakeRect(x,5,width,LMSizeControl)] autorelease];
     [[field cell] setPlaceholderString:text];
-    [field setFont:LMFont(12,NO)];
+    [field setToolTip:text];
+    [field setFont:LMFont(12.5,NO)];
     [field setDelegate:(id)self];
     [self addSubview:field];
     return field;
 }
-- (NSButton *)buttonAt:(CGFloat)x width:(CGFloat)width title:(NSString *)title action:(SEL)action {
-    NSButton *button=[[[NSButton alloc] initWithFrame:NSMakeRect(x,6,width,30)] autorelease];
-    [button setTitle:title];
-    [button setFont:LMFont(12,NO)];
+- (LMBarButton *)buttonAt:(CGFloat)x width:(CGFloat)width name:(NSString *)name
+                    label:(NSString *)label outlined:(BOOL)outlined action:(SEL)action {
+    LMBarButton *button=[[[LMBarButton alloc] initWithFrame:NSMakeRect(x,5,width,LMSizeControl)] autorelease];
+    [button setFont:LMFont(12.5,NO)];
+    [button setOutlined:outlined];
+    [button configure:name label:label selected:NO palette:LMPaletteCurrent()];
     [button setTarget:self];
     [button setAction:action];
     [self addSubview:button];
@@ -566,27 +636,49 @@ void LPCInstallEditorHooks(void) {
     if (!(self=[super initWithFrame:frame])) return nil;
     workspace=value;
     query=[self fieldAt:12 width:190 placeholder:@"Find"];
-    [self buttonAt:208 width:32 title:@"‹" action:@selector(findPrevious:)];
-    [self buttonAt:244 width:32 title:@"›" action:@selector(findNext:)];
-    count=[[[NSTextField alloc] initWithFrame:NSMakeRect(284,12,82,18)] autorelease];
+    prevButton=[self buttonAt:208 width:LMSizeControl name:@"Find Previous (Ctrl+Shift+G)"
+        label:@"" outlined:YES action:@selector(findPrevious:)];
+    [prevButton setIcon:LMIconUp];
+    nextButton=[self buttonAt:244 width:LMSizeControl name:@"Find Next (Ctrl+G)"
+        label:@"" outlined:YES action:@selector(findNext:)];
+    [nextButton setIcon:LMIconDown];
+    count=[[[NSTextField alloc] initWithFrame:NSMakeRect(282,12,82,18)] autorelease];
     [count setBezeled:NO]; [count setEditable:NO]; [count setSelectable:NO]; [count setDrawsBackground:NO];
     [count setFont:LMFont(11,NO)];
-    [count setTextColor:LMColor(Muted)];
     [self addSubview:count];
     replacement=[self fieldAt:370 width:170 placeholder:@"Replace with"];
-    [self buttonAt:546 width:76 title:@"Replace" action:@selector(replace:)];
-    [self buttonAt:628 width:44 title:@"All" action:@selector(replaceAll:)];
+    replaceButton=[self buttonAt:546 width:76 name:@"Replace" label:@"Replace" outlined:YES action:@selector(replace:)];
+    replaceAllButton=[self buttonAt:628 width:48 name:@"Replace All" label:@"All" outlined:YES action:@selector(replaceAll:)];
+    closeButton=[self buttonAt:NSWidth(frame)-38 width:LMSizeControl name:@"Close Find (Esc)"
+        label:@"" outlined:NO action:@selector(closeFind:)];
+    [closeButton setIcon:LMIconClose];
+    [closeButton setAutoresizingMask:NSViewMinXMargin];
+    [self applyColors];
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (void)closeFind:(id)sender { [workspace hideFind:sender]; }
+- (void)applyColors {
+    LMPalette p=LMPaletteCurrent();
+    [query setBackgroundColor:LMColorSurfaceBg()];
+    [query setTextColor:LMColorInk()];
+    [replacement setBackgroundColor:LMColorSurfaceBg()];
+    [replacement setTextColor:LMColorInk()];
+    [count setTextColor:LMRawColor(p.muted)];
+    [prevButton configure:@"Find Previous (Ctrl+Shift+G)" label:@"" selected:NO palette:p];
+    [nextButton configure:@"Find Next (Ctrl+G)" label:@"" selected:NO palette:p];
+    [replaceButton configure:@"Replace" label:@"Replace" selected:NO palette:p];
+    [replaceAllButton configure:@"Replace All" label:@"All" selected:NO palette:p];
+    [closeButton configure:@"Close Find (Esc)" label:@"" selected:NO palette:p];
+    [self setNeedsDisplay:YES];
+}
 - (void)drawRect:(NSRect)dirty {
     CGFloat w=NSWidth([self bounds]);
-    LMFill([self bounds],Bar,0);
-    LMFill(NSMakeRect(0,NSHeight([self bounds])-1,w,1),Border,0);
-    LPCDrawIcon(IconClose,w-30,13,15,0x6b7a90);
-}
-- (void)mouseDown:(NSEvent *)event {
-    if ([self convertPoint:[event locationInWindow] fromView:nil].x>NSWidth([self bounds])-40) [workspace hideFind:self];
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill([self bounds]);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0,NSHeight([self bounds])-1,w,1));
 }
 
 - (void)focus {
@@ -637,9 +729,16 @@ void LPCInstallEditorHooks(void) {
     }
     [self updateCount];
 }
-- (void)findNext:(id)sender { [self move:YES from:NSMaxRange([[workspace textView] selectedRange])]; }
-- (void)findPrevious:(id)sender { [self move:NO from:[[workspace textView] selectedRange].location]; }
+- (void)findNext:(id)sender {
+    if (sender!=nextButton) [nextButton acknowledgePress];
+    [self move:YES from:NSMaxRange([[workspace textView] selectedRange])];
+}
+- (void)findPrevious:(id)sender {
+    if (sender!=prevButton) [prevButton acknowledgePress];
+    [self move:NO from:[[workspace textView] selectedRange].location];
+}
 - (void)replace:(id)sender {
+    if (sender!=replaceButton) [replaceButton acknowledgePress];
     NSTextView *view=[workspace textView];
     if (![view isEditable]) return;
     NSRange range=[view selectedRange];
@@ -650,6 +749,7 @@ void LPCInstallEditorHooks(void) {
     [self move:YES from:[view selectedRange].location];
 }
 - (void)replaceAll:(id)sender {
+    if (sender!=replaceAllButton) [replaceAllButton acknowledgePress];
     NSTextView *view=[workspace textView];
     NSArray *ranges=[self rangesExactly:YES];
     if (![view isEditable] || ![ranges count]) return;

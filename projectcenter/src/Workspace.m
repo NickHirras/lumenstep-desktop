@@ -1,11 +1,202 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Core.h"
 
-static const CGFloat Rail=248, Toolbar=59, TabHeight=36, JumpHeight=28, FindHeight=42, StatusHeight=26;
-enum { ToolRun, ToolStop, ToolBuild, ToolStatus, ToolSearch, ToolPanel, ToolInfo, ToolSymbols };
+static const CGFloat Rail=248, Toolbar=LMSizeHeader, TabHeight=36, JumpHeight=28, FindHeight=42, StatusHeight=26;
 
 static NSHashTable *workspaces;    // weak, emptied by -detach
 static NSString *const OpenFilesKey=@"LumenOpenFiles";
+
+@interface LPCClipView : NSView
+@end
+@implementation LPCClipView
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) [self setAutoresizesSubviews:NO];
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface LPCStatusPill : NSView {
+@public
+    LPCWorkspace *workspace;
+    LMProgress *progress;
+    LMControlMotion motion;
+    LMValueMotion settle;
+    NSTrackingRectTag tracking;
+    BOOL hover, pressed, spaceDown;
+}
+- (id)initWithWorkspace:(LPCWorkspace *)owner;
+- (void)syncProgressCompleted:(NSUInteger)done total:(NSUInteger)total
+                        label:(NSString *)verb active:(BOOL)active;
+- (void)noteOutcomeSettled;
+@end
+
+@implementation LPCStatusPill
+- (id)initWithWorkspace:(LPCWorkspace *)owner {
+    if ((self=[super initWithFrame:NSZeroRect])) {
+        workspace=owner;
+        progress=[[[LMProgress alloc] initWithFrame:NSMakeRect(0,0,96,LMSizeProgressHeight)] autorelease];
+        [progress setWavy:YES];
+        [progress setThickness:LMSizeProgressTrack];
+        [progress setActive:NO];
+        [self addSubview:progress];
+        [self setToolTip:@"Show build status and issues"];
+    }
+    return self;
+}
+- (void)dealloc {
+    if (tracking) [self removeTrackingRect:tracking];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { spaceDown=NO; [self setNeedsDisplay:YES]; return YES; }
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)layoutProgress {
+    NSRect box=[self bounds];
+    BOOL rtl=LMViewIsRTL(self);
+    CGFloat pw=MIN(120,MAX(52,floor(NSWidth(box)*0.34)));
+    NSRect pr=NSMakeRect(MAX(36,NSWidth(box)-12-pw),floor((NSHeight(box)-LMSizeProgressHeight)/2.0),pw,LMSizeProgressHeight);
+    [progress setFrame:LMLogicalRect(box,pr,rtl)];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTracking];
+    [self layoutProgress];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (tracking) [self refreshTracking];
+    [self layoutProgress];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshTracking];
+    hover=NO;
+}
+- (void)mouseEntered:(NSEvent *)e { hover=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)e { hover=NO; [self setNeedsDisplay:YES]; }
+- (void)syncProgressCompleted:(NSUInteger)done total:(NSUInteger)total
+                        label:(NSString *)verb active:(BOOL)active {
+    if (active) {
+        [progress setCompleted:done total:total label:verb];
+        [progress setWorking:YES];
+        [progress setActive:YES];
+        [self layoutProgress];
+    } else {
+        [progress setWorking:NO];
+        [progress setActive:NO];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)noteOutcomeSettled {
+    LMValueChanged(&settle,self);
+}
+- (void)activatePill {
+    LMControlActivate(&motion,self);
+    [workspace showPanelTab:[[workspace issues] count] ? PanelIssues : PanelBuild];
+}
+- (void)mouseDown:(NSEvent *)e { pressed=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseDragged:(NSEvent *)e {
+    BOOL inside=NSPointInRect([self convertPoint:[e locationInWindow] fromView:nil],[self bounds]);
+    if (pressed!=inside) { pressed=inside; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseUp:(NSEvent *)e {
+    BOOL fire=pressed && NSPointInRect([self convertPoint:[e locationInWindow] fromView:nil],[self bounds]);
+    pressed=NO;
+    [self setNeedsDisplay:YES];
+    if (fire) [workspace showPanelTab:[[workspace issues] count] ? PanelIssues : PanelBuild];
+}
+- (void)keyDown:(NSEvent *)e {
+    NSString *k=[e charactersIgnoringModifiers];
+    if ([k isEqual:@" "]) { spaceDown=YES; [self setNeedsDisplay:YES]; }
+    else if (([k isEqual:@"\r"] || [k isEqual:@"\003"]) && ![e isARepeat]) [self activatePill];
+    else [super keyDown:e];
+}
+- (void)keyUp:(NSEvent *)e {
+    if (spaceDown && [[e charactersIgnoringModifiers] isEqual:@" "]) {
+        spaceDown=NO;
+        [self setNeedsDisplay:YES];
+        [workspace showPanelTab:[[workspace issues] count] ? PanelIssues : PanelBuild];
+    } else [super keyUp:e];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect box=[self bounds];
+    LMControlUpdate(&motion,self,YES,hover,pressed || spaceDown,NO);
+    CGFloat press=MAX(0,motion.press.value);
+    CGFloat radius=LMInterpolateRadius(LMRadiusControl,LMRadiusControlPressed,press);
+    NSRect face=NSInsetRect(box,1,1);
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    [LMRawColor(p.controlBg) setFill];
+    [path fill];
+    if (motion.wash.value>0.001) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+        [path fill];
+    }
+    [LMRawColor(p.border) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+    if ([[self window] isKeyWindow] && [[self window] firstResponder]==self) {
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,1,1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(p.accentFocus) setStroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+
+    Phase ph=[workspace phase];
+    BOOL busy=(ph==PhaseBuilding || ph==PhaseCleaning);
+    NSInteger errors=[workspace errorCount], warnings=[workspace warningCount];
+    CGFloat dy=busy ? 0 : LMValueOffset(&settle,self)*0.35;
+    CGFloat cx=11, cy=round(NSMidY(box)-7)+dy;
+    NSString *msg=LPCGet(workspace,"status") ?: @"Ready";
+    BOOL hasFailed=errors>0 || ([msg rangeOfString:@"failed" options:NSCaseInsensitiveSearch].length>0) ||
+        ([msg rangeOfString:@"ended on signal" options:NSCaseInsensitiveSearch].length>0);
+    BOOL hasStarted=LPCGet(workspace,"started")!=nil;
+    if (ph==PhaseRunning || ph==PhaseDebugging) {
+        [LMRawColor(p.success) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx+2,round(NSMidY(box)-4.5)+dy,9,9)] fill];
+    } else if (busy) {
+        LPCDrawIconColor(IconBuild,cx,cy,14,LMRawColor(p.accentText));
+    } else if (hasFailed) {
+        LPCDrawIcon(IconError,cx,cy,14,Red);
+    } else if (warnings) {
+        LPCDrawIcon(IconWarning,cx,cy,14,Amber);
+    } else if (hasStarted) {
+        LPCDrawIcon(IconCheck,cx,cy,14,Green);
+    } else {
+        [LMRawColor(p.outline) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx+3,round(NSMidY(box)-4),8,8)] fill];
+    }
+
+    CGFloat edge=NSWidth(box)-12;
+    if (busy && ![progress isHidden]) {
+        edge=NSMinX([progress frame])-10;
+    } else {
+        if (warnings && !busy) {
+            NSString *wt=[NSString stringWithFormat:@"%ld",(long)warnings];
+            edge-=18; LMLabel(wt,edge,round(NSMidY(box)-8)+dy,18,12,YES,Amber);
+            edge-=16; LPCDrawIcon(IconWarning,edge,round(NSMidY(box)-6.5)+dy,13,Amber);
+            edge-=6;
+        }
+        if (errors && !busy) {
+            NSString *et=[NSString stringWithFormat:@"%ld",(long)errors];
+            edge-=18; LMLabel(et,edge,round(NSMidY(box)-8)+dy,18,12,YES,Red);
+            edge-=16; LPCDrawIcon(IconError,edge,round(NSMidY(box)-6.5)+dy,13,Red);
+            edge-=6;
+        }
+    }
+    LMDrawLabel(msg,NSMakeRect(cx+21,round(NSMidY(box)-8.5)+dy,MAX(0,edge-cx-24),18),
+        LMFont(12,NO),LMRawColor(p.ink));
+}
+@end
 
 // Files the source editor cannot show -------------------------------------
 
@@ -51,12 +242,15 @@ void LPCOpenExternal(NSString *path) {
 - (void)open:(id)sender { LPCOpenExternal(path); }
 - (void)installButton {
     if (image || ![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
-    NSButton *openButton=[[[NSButton alloc] initWithFrame:NSMakeRect(NSMidX([self bounds])-88,
+    NSString *label=LPCCanOpenGorm(path) ? @"Open in Gorm" : @"Open in Default App";
+    LMBarButton *openButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(NSMidX([self bounds])-88,
         NSMidY([self bounds])+76,176,LMSizeControl)] autorelease];
     [openButton setAutoresizingMask:NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin];
-    [openButton setTitle:LPCCanOpenGorm(path) ? @"Open in Gorm" : @"Open in Default App"];
+    [openButton setPrimary:YES];
     [openButton setFont:LMFont(LMTypeActionSize,YES)];
-    [openButton setTarget:self]; [openButton setAction:@selector(open:)];
+    [openButton configure:label label:label selected:NO palette:LMPaletteCurrent()];
+    [openButton setTarget:self];
+    [openButton setAction:@selector(open:)];
     [self addSubview:openButton];
 }
 - (void)centered:(NSString *)text y:(CGFloat)y size:(CGFloat)size bold:(BOOL)bold color:(int)color {
@@ -95,6 +289,8 @@ void LPCOpenExternal(NSString *path) {
 
 @interface LPCWorkspace (Layout)
 - (void)layout;
+- (void)applyLayout;
+- (void)updateToolbarState;
 - (void)refreshSymbols;
 - (void)saveOpenFiles;
 - (void)closeSettled:(NSString *)next;
@@ -126,7 +322,7 @@ void LPCOpenExternal(NSString *path) {
     LPCWorkspace *view=[[[self alloc] initWithFrame:[content bounds] owner:value project:item] autorelease];
     [view setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [content addSubview:view];
-    [LMHeaderClass() attachTo:view title:[item projectName] menuX:Rail-26];
+    [LMHeaderClass() attachTo:view title:[item projectName]];
     [view layout];
     [view performSelector:@selector(restoreFiles) withObject:nil afterDelay:0];
 }
@@ -139,12 +335,15 @@ void LPCOpenExternal(NSString *path) {
     issues=[NSMutableArray new];
     outBuffer=[NSMutableData new]; errorBuffer=[NSMutableData new];
     runOutput=[NSMutableData new]; runErrors=[NSMutableData new];
-    status=@"Ready";
-    pressedTool=-1;
+    status=[@"Ready" copy];
     NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
     panelOpen=[defaults boolForKey:@"LumenPanelOpen"];
     panelHeight=[defaults floatForKey:@"LumenPanelHeight"] ?: 210;
     [workspaces addObject:self];
+
+    sidebarReveal=[[LMDisclosure alloc] initWithLayoutDelegate:self];
+    findReveal=[[LMDisclosure alloc] initWithLayoutDelegate:self];
+    panelReveal=[[LMDisclosure alloc] initWithLayoutDelegate:self];
 
     host=LPCGet(owner,"customView");
     [[host retain] autorelease];
@@ -152,18 +351,77 @@ void LPCOpenExternal(NSString *path) {
     [host setAutoresizingMask:NSViewNotSizable];
     [host setHidden:NO];
     [self addSubview:host];
-    designButton=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [designButton setTitle:@"Design"];
-    [designButton setFont:LMFont(LMTypeLabelSize,NO)];
-    [designButton setToolTip:@"Open interface in Gorm (Ctrl+Shift+D)"];
+
+    runButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [runButton setCustomIcon:IconPlay];
+    [runButton setPrimary:YES];
+    [runButton setFont:LMFont(13,YES)];
+    [runButton setTarget:self];
+    [runButton setAction:@selector(run:)];
+    [self addSubview:runButton];
+
+    stopButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [stopButton setCustomIcon:IconStop];
+    [stopButton setOutlined:YES];
+    [stopButton setTarget:self];
+    [stopButton setAction:@selector(stop:)];
+    [self addSubview:stopButton];
+
+    buildButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [buildButton setCustomIcon:IconBuild];
+    [buildButton setOutlined:YES];
+    [buildButton setTarget:self];
+    [buildButton setAction:@selector(build:)];
+    [self addSubview:buildButton];
+
+    designButton=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [designButton setOutlined:YES];
+    [designButton setFont:LMFont(12.5,NO)];
     [designButton setTarget:self];
     [designButton setAction:@selector(design:)];
     [self addSubview:designButton];
+
+    statusPill=[[[LPCStatusPill alloc] initWithWorkspace:self] autorelease];
+    [self addSubview:statusPill];
+
+    searchButton=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [searchButton setIcon:LMIconSearch];
+    [searchButton setTarget:self];
+    [searchButton setAction:@selector(openSearch:)];
+    [self addSubview:searchButton];
+
+    panelButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [panelButton setCustomIcon:IconPanel];
+    [panelButton setTarget:self];
+    [panelButton setAction:@selector(togglePanel:)];
+    [self addSubview:panelButton];
+
+    infoButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [infoButton setCustomIcon:IconInfo];
+    [infoButton setTarget:self];
+    [infoButton setAction:@selector(openProjectSettings:)];
+    [self addSubview:infoButton];
+
     navigator=[[[LPCNavigator alloc] initWithFrame:NSMakeRect(0,Toolbar,Rail,400) workspace:self] autorelease];
     tabs=[[[LPCTabs alloc] initWithFrame:NSMakeRect(Rail,Toolbar,400,TabHeight) workspace:self] autorelease];
-    findBar=[[[LPCFindBar alloc] initWithFrame:NSMakeRect(Rail,0,700,FindHeight) workspace:self] autorelease];
-    panel=[[[LPCPanel alloc] initWithFrame:NSMakeRect(Rail,0,900,panelHeight) workspace:self] autorelease];
-    [self addSubview:navigator]; [self addSubview:tabs]; [self addSubview:findBar]; [self addSubview:panel];
+
+    findClip=[[[LPCClipView alloc] initWithFrame:NSMakeRect(Rail,0,700,0)] autorelease];
+    findBar=[[[LPCFindBar alloc] initWithFrame:NSMakeRect(0,0,700,FindHeight) workspace:self] autorelease];
+    [findClip addSubview:findBar];
+
+    panelClip=[[[LPCClipView alloc] initWithFrame:NSMakeRect(Rail,0,900,0)] autorelease];
+    panel=[[[LPCPanel alloc] initWithFrame:NSMakeRect(0,0,900,panelHeight) workspace:self] autorelease];
+    [panelClip addSubview:panel];
+
+    [self addSubview:navigator];
+    [self addSubview:tabs];
+    [self addSubview:findClip];
+    [self addSubview:panelClip];
+
+    [sidebarReveal setHeight:sidebarHidden ? 0 : Rail animated:NO];
+    [findReveal setHeight:0 animated:NO];
+    [panelReveal setHeight:panelOpen ? panelHeight : 0 animated:NO];
+    [self updateToolbarState];
 
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(editorOpened:) name:PCEditorDidOpenNotification object:nil];
@@ -192,6 +450,10 @@ void LPCOpenExternal(NSString *path) {
 - (void)detach {
     if (!project) return;
     [self saveOpenFiles];
+    [findReveal invalidate]; [findReveal release]; findReveal=nil;
+    [panelReveal invalidate]; [panelReveal release]; panelReveal=nil;
+    [sidebarReveal invalidate]; [sidebarReveal release]; sidebarReveal=nil;
+    [activityProgress release]; activityProgress=nil;
     [activity finish];
     activity=nil;
     [debugTask release]; debugTask=nil;
@@ -271,111 +533,162 @@ void LPCOpenExternal(NSString *path) {
     return LPCCanOpenGorm(path) && [[NSFileManager defaultManager] fileExistsAtPath:path] ? path : nil;
 }
 - (void)design:(id)sender {
+    if (sender!=designButton) [designButton acknowledgePress];
     NSString *path=[self designPath];
     if (path) LPCOpenExternal(path);
 }
+- (void)openSearch:(id)sender {
+    if (sender!=searchButton) [searchButton acknowledgePress];
+    [self showPanelTab:PanelSearch];
+    [panel focusSearch];
+}
+- (void)openProjectSettings:(id)sender {
+    if (sender!=infoButton) [infoButton acknowledgePress];
+    [LPCManager() showProjectInspector:self];
+}
+
+- (void)updateToolbarState {
+    LMPalette p=LMPaletteCurrent();
+    BOOL busy=(phase==PhaseBuilding || phase==PhaseCleaning);
+    BOOL runnable=(phase!=PhaseDebugging && [project isExecutable]);
+    [runButton setEnabled:runnable && !busy];
+    [runButton configure:@"Save, build and run (Ctrl+R)" label:@"Run" selected:NO palette:p];
+    [stopButton setEnabled:phase!=PhaseIdle];
+    [stopButton configure:@"Stop (Ctrl+.)" label:@"" selected:NO palette:p];
+    [buildButton setEnabled:!busy];
+    [buildButton configure:@"Build (Ctrl+B)" label:@"" selected:NO palette:p];
+    [designButton configure:@"Open interface in Gorm (Ctrl+Shift+D)" label:@"Design" selected:NO palette:p];
+    [searchButton configure:@"Find in project (Ctrl+Shift+F)" label:@""
+                   selected:panelOpen && [panel tab]==PanelSearch palette:p];
+    [panelButton configure:@"Show or hide the lower panel (Ctrl+J)" label:@"" selected:panelOpen palette:p];
+    [infoButton configure:@"Project settings (Ctrl+I)" label:@"" selected:NO palette:p];
+    [statusPill setNeedsDisplay:YES];
+}
+
+- (CGFloat)clampedPanelHeightForTop:(CGFloat)top totalHeight:(CGFloat)h {
+    return MAX(120,MIN(panelHeight,MAX(120,h-StatusHeight-top-120)));
+}
+
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    [self applyLayout];
+}
 
 - (void)layout {
-    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), x=sidebarHidden?0:Rail;
-    [navigator setHidden:sidebarHidden];
-    [navigator setFrame:NSMakeRect(0,Toolbar,Rail,h-Toolbar)];
+    CGFloat h=NSHeight([self bounds]);
+    BOOL any=[files count]>0;
+    CGFloat top=Toolbar+(any ? TabHeight+JumpHeight : 0);
+    BOOL canFind=findOpen && any && !preview;
+    if (!canFind && [findReveal destinationHeight]>0) [findReveal setHeight:0 animated:NO];
+    else if (canFind && ![findReveal isRunning]) [findReveal setHeight:FindHeight animated:NO];
+    if (![sidebarReveal isRunning]) [sidebarReveal setHeight:sidebarHidden ? 0 : Rail animated:NO];
+    CGFloat fullPanelH=[self clampedPanelHeightForTop:top+(canFind ? FindHeight : 0) totalHeight:h];
+    if (![panelReveal isRunning]) [panelReveal setHeight:panelOpen ? fullPanelH : 0 animated:NO];
+    [self applyLayout];
+}
+
+- (void)applyLayout {
+    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
+    if (w<=0 || h<=0) return;
+    BOOL rtl=LMViewIsRTL(self);
+    NSRect fullBounds=[self bounds];
+
+    CGFloat x=sidebarReveal ? [sidebarReveal height] : (sidebarHidden ? 0 : Rail);
+    [navigator setHidden:sidebarHidden && x<=0];
+    [navigator setFrame:LMLogicalRect(fullBounds,NSMakeRect(x-Rail,Toolbar,Rail,MAX(0,h-Toolbar)),rtl)];
+
     CGFloat top=Toolbar;
     BOOL any=[files count]>0;
     [tabs setHidden:!any];
-    if (any) { [tabs setFrame:NSMakeRect(x,top,w-x,TabHeight)]; top+=TabHeight+JumpHeight; }
-    BOOL find=findOpen && any && !preview;
-    [findBar setHidden:!find];
-    if (find) { [findBar setFrame:NSMakeRect(x,top,w-x,FindHeight)]; top+=FindHeight; }
-    CGFloat bottom=h-StatusHeight, height=MAX(120,MIN(panelHeight,bottom-top-120));
-    [panel setHidden:!panelOpen];
-    if (panelOpen) { [panel setFrame:NSMakeRect(x,bottom-height,w-x,height)]; bottom-=height; }
-    NSRect middle=NSMakeRect(x,top,w-x,MAX(0,bottom-top));
+    if (any) {
+        [tabs setFrame:LMLogicalRect(fullBounds,NSMakeRect(x,top,MAX(0,w-x),TabHeight),rtl)];
+        top+=TabHeight+JumpHeight;
+    }
+
+    CGFloat findH=findReveal ? [findReveal height] : ((findOpen && any && !preview) ? FindHeight : 0);
+    if (!any || preview) findH=0;
+    [findClip setHidden:!(findOpen && any && !preview) && findH<=0];
+    [findBar setHidden:[findClip isHidden]];
+    [findClip setFrame:LMLogicalRect(fullBounds,NSMakeRect(x,top,MAX(0,w-x),findH),rtl)];
+    [findBar setFrame:NSMakeRect(0,0,MAX(0,w-x),FindHeight)];
+    [findClip setBoundsOrigin:NSMakePoint(0,findH<FindHeight ? (FindHeight-findH) : 0)];
+    top+=findH;
+
+    CGFloat bottom=h-StatusHeight;
+    CGFloat fullPanelH=[self clampedPanelHeightForTop:top totalHeight:h];
+    CGFloat shownPanelH=panelReveal ? MIN([panelReveal height],MAX(0,bottom-top-80)) : (panelOpen ? fullPanelH : 0);
+    [panelClip setHidden:!panelOpen && shownPanelH<=0];
+    [panel setHidden:[panelClip isHidden]];
+    [panelClip setFrame:LMLogicalRect(fullBounds,NSMakeRect(x,bottom-shownPanelH,MAX(0,w-x),shownPanelH),rtl)];
+    [panel setFrame:NSMakeRect(0,0,MAX(0,w-x),fullPanelH)];
+    bottom-=shownPanelH;
+
+    NSRect middle=LMLogicalRect(fullBounds,NSMakeRect(x,top,MAX(0,w-x),MAX(0,bottom-top)),rtl);
     [host setHidden:preview!=nil || !any];
     [host setFrame:middle];
     [preview setFrame:middle];
 
-    CGFloat y=13, size=34;
-    toolRects[ToolRun]=NSMakeRect(Rail+14,y,86,size);
-    toolRects[ToolStop]=NSMakeRect(Rail+108,y,size,size);
-    toolRects[ToolBuild]=NSMakeRect(Rail+146,y,size,size);
-    toolRects[ToolInfo]=NSMakeRect(w-14-size,y,size,size);
-    toolRects[ToolPanel]=NSMakeRect(w-14-2*size-4,y,size,size);
-    toolRects[ToolSearch]=NSMakeRect(w-14-3*size-8,y,size,size);
-    CGFloat left=NSMaxX(toolRects[ToolBuild])+LMSpace4, right=NSMinX(toolRects[ToolSearch])-LMSpace4;
-    BOOL design=[self designPath] && right-left>LMLayoutListMin;
-    [designButton setHidden:!design];
-    if (design) {
-        CGFloat width=ceil([[designButton cell] cellSize].width)+2*LMSpace3;
-        [designButton setFrame:NSMakeRect(left,y,width,size)];
-        left+=width+LMSpace4;
+    // 48-unit unified LumenHeader geometry:
+    // Clear leading reservation (48 + project caption) and trailing reservation (164 = 116 controls + 48 drag).
+    CGFloat y=floor((Toolbar-LMSizeControl)/2.0);
+    CGFloat size=LMSizeControl;
+    CGFloat leadX=MAX(Rail+14,LMHeaderLeadingInset()+140);
+    NSRect runRect=NSMakeRect(leadX,y,86,size);
+    NSRect stopRect=NSMakeRect(NSMaxX(runRect)+LMSpace2,y,size,size);
+    NSRect buildRect=NSMakeRect(NSMaxX(stopRect)+LMSpace2,y,size,size);
+
+    CGFloat trailLimit=w-LMHeaderControlsInset()-LMSizeDragMin;
+    NSRect infoRect=NSMakeRect(trailLimit-size,y,size,size);
+    NSRect panelRect=NSMakeRect(NSMinX(infoRect)-4-size,y,size,size);
+    NSRect searchRect=NSMakeRect(NSMinX(panelRect)-4-size,y,size,size);
+
+    [runButton setFrame:LMLogicalRect(fullBounds,runRect,rtl)];
+    [stopButton setFrame:LMLogicalRect(fullBounds,stopRect,rtl)];
+    [buildButton setFrame:LMLogicalRect(fullBounds,buildRect,rtl)];
+    [searchButton setFrame:LMLogicalRect(fullBounds,searchRect,rtl)];
+    [panelButton setFrame:LMLogicalRect(fullBounds,panelRect,rtl)];
+    [infoButton setFrame:LMLogicalRect(fullBounds,infoRect,rtl)];
+
+    CGFloat left=NSMaxX(buildRect)+LMSpace3, right=NSMinX(searchRect)-LMSpace3;
+    BOOL showDesign=[self designPath]!=nil && (right-left)>250;
+    [designButton setHidden:!showDesign];
+    if (showDesign) {
+        CGFloat dw=ceil([@"Design" sizeWithAttributes:[NSDictionary
+            dictionaryWithObject:[designButton font] forKey:NSFontAttributeName]].width)+2*LMSpace3;
+        NSRect dRect=NSMakeRect(left,y,dw,size);
+        [designButton setFrame:LMLogicalRect(fullBounds,dRect,rtl)];
+        left+=dw+LMSpace3;
     }
-    CGFloat width=MIN(460,right-left);
-    toolRects[ToolStatus]=NSMakeRect(left+(right-left-width)/2,y,width,size);
-    toolRects[ToolSymbols]=NSMakeRect(w-330,Toolbar+TabHeight,318,JumpHeight);
-    [self removeAllToolTips];
-    static NSString *const tips[]={@"Save, build and run",@"Stop",@"Build",@"Show issues",@"Find in project",
-        @"Show or hide the lower panel",@"Project settings"};
-    for (int i=0; i<ToolSymbols; i++) [self addToolTipRect:toolRects[i] owner:tips[i] userData:NULL];
+    CGFloat statusW=MIN(430,MAX(120,right-left));
+    NSRect statusRect=NSMakeRect(left+floor((right-left-statusW)/2.0),y,statusW,size);
+    [statusPill setFrame:LMLogicalRect(fullBounds,statusRect,rtl)];
+
+    symbolsRect=LMLogicalRect(fullBounds,NSMakeRect(w-330,Toolbar+TabHeight,318,JumpHeight),rtl);
+    [self updateToolbarState];
     [self setNeedsDisplay:YES];
 }
 
-- (void)drawTool:(int)tool icon:(IconName)icon enabled:(BOOL)enabled on:(BOOL)on {
-    NSRect r=toolRects[tool];
-    if (on || pressedTool==tool) LMFill(r,Selected,8);
-    LPCDrawIcon(icon,NSMidX(r)-8.5,NSMidY(r)-8.5,17,enabled ? (on?SelectedText:0x46566e) : 0xbcc5d2);
-}
-
 - (void)drawRect:(NSRect)dirty {
-    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), x=sidebarHidden?0:Rail;
-    LMFill([self bounds],0xffffff,0);
-    LMFill(NSMakeRect(0,0,Rail,Toolbar),sidebarHidden?Bar:Side,0);
-    LMFill(NSMakeRect(Rail,0,w-Rail,Toolbar),Bar,0);
-    LMFill(NSMakeRect(x,Toolbar-1,w-x,1),Border,0);
-    if (!sidebarHidden) LMFill(NSMakeRect(Rail-1,0,1,Toolbar),Border,0);
+    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
+    CGFloat x=sidebarReveal ? [sidebarReveal height] : (sidebarHidden ? 0 : Rail);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.controlBg) setFill];
+    NSRectFill([self bounds]);
 
-    BOOL busy=phase==PhaseBuilding || phase==PhaseCleaning, runnable=phase!=PhaseDebugging && [project isExecutable];
-    NSRect r=toolRects[ToolRun];
-    LMFill(r,!runnable||busy?0xdfe5ee:pressedTool==ToolRun?0x0e5ca8:Blue,8);
-    int ink=!runnable||busy?0x97a3b4:0xffffff;
-    LPCDrawIcon(IconPlay,NSMinX(r)+16,NSMinY(r)+10,14,ink);
-    LMLabel(@"Run",NSMinX(r)+37,NSMinY(r)+8,46,13,YES,ink);
-    [self drawTool:ToolStop icon:IconStop enabled:phase!=PhaseIdle on:NO];
-    [self drawTool:ToolBuild icon:IconBuild enabled:!busy on:NO];
-    [self drawTool:ToolSearch icon:IconSearch enabled:YES on:panelOpen && [panel tab]==PanelSearch];
-    [self drawTool:ToolPanel icon:IconPanel enabled:YES on:panelOpen];
-    [self drawTool:ToolInfo icon:IconInfo enabled:YES on:NO];
-
-    r=toolRects[ToolStatus];
-    LMFill(r,0xe1e7ef,9);
-    LMFill(NSInsetRect(r,1,1),0xffffff,8);
-    NSInteger errors=[self errorCount], warnings=[self warningCount];
-    CGFloat cx=NSMinX(r)+12, cy=NSMinY(r)+10;
-    if (phase==PhaseRunning) LMFill(NSMakeRect(cx+2,cy+2,10,10),Green,5);
-    else if (busy) LPCDrawIcon(IconBuild,cx,cy,14,Blue);
-    else if (failed) LPCDrawIcon(IconError,cx,cy,14,Red);
-    else if (warnings) LPCDrawIcon(IconWarning,cx,cy,14,Amber);
-    else if (started) LPCDrawIcon(IconCheck,cx,cy,14,Green);
-    else LMFill(NSMakeRect(cx+3,cy+3,8,8),0xaab6c6,4);
-    CGFloat edge=NSMaxX(r)-12;
-    if (warnings && !busy) {
-        NSString *text=[NSString stringWithFormat:@"%ld",(long)warnings];
-        edge-=18; LMLabel(text,edge,NSMinY(r)+9,18,12,YES,Amber); edge-=17; LPCDrawIcon(IconWarning,edge,cy+1,13,Amber); edge-=8;
-    }
-    if (errors && !busy) {
-        NSString *text=[NSString stringWithFormat:@"%ld",(long)errors];
-        edge-=18; LMLabel(text,edge,NSMinY(r)+9,18,12,YES,Red); edge-=17; LPCDrawIcon(IconError,edge,cy+1,13,Red); edge-=8;
-    }
-    LMLabel(status,cx+23,NSMinY(r)+9,edge-cx-27,12,NO,Ink);
-    if (busy) {
-        CGFloat ratio=compileTotal ? MIN(1,(compiled+.3)/(compileTotal+1)) : .1;
-        LMFill(NSMakeRect(NSMinX(r)+10,NSMaxY(r)-4,NSWidth(r)-20,2),0xe3e9f1,1);
-        LMFill(NSMakeRect(NSMinX(r)+10,NSMaxY(r)-4,(NSWidth(r)-20)*ratio,2),Blue,1);
+    if (!LMHeaderClass()) {
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(0,0,w,Toolbar));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0,Toolbar-LMStrokeRule,w,LMStrokeRule));
+        LMDrawLabel([project projectName],NSMakeRect(LMHeaderLeadingInset(),14,180,20),
+            LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
     }
 
     if ([files count]) {
         CGFloat y=Toolbar+TabHeight;
-        LMFill(NSMakeRect(x,y,w-x,JumpHeight),0xffffff,0);
-        LMFill(NSMakeRect(x,y+JumpHeight-1,w-x,1),0xedf1f6,0);
+        [LMRawColor(p.controlBg) setFill];
+        NSRectFill(NSMakeRect(x,y,MAX(0,w-x),JumpHeight));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(x,y+JumpHeight-1,MAX(0,w-x),1));
         NSString *path=[self activePath], *root=[project projectPath];
         NSString *shown=[path hasPrefix:[root stringByAppendingString:@"/"]] ?
             [path substringFromIndex:[root length]+1] : [path stringByAbbreviatingWithTildeInPath];
@@ -387,12 +700,12 @@ void LPCOpenExternal(NSString *path) {
             BOOL last=i+1==[parts count];
             CGFloat width=ceil([part sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,NO)
                 forKey:NSFontAttributeName]].width)+3;
-            LMLabel(part,at,y+5,MIN(width,NSMinX(toolRects[ToolSymbols])-at),12,NO,last?Ink:Muted);
+            LMLabel(part,at,y+5,MIN(width,NSMinX(symbolsRect)-at),12,NO,last?Ink:Muted);
             at+=width+3;
             if (!last) { LPCDrawIcon(IconRight,at,y+8,11,0xaab4c2); at+=15; }
         }
         if ([symbols count] && !preview) {
-            NSRect s=toolRects[ToolSymbols];
+            NSRect s=symbolsRect;
             NSString *label=symbolName ?: @"Jump to symbol";
             CGFloat width=MIN(290,ceil([label sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,NO)
                 forKey:NSFontAttributeName]].width)+3);
@@ -405,8 +718,10 @@ void LPCOpenExternal(NSString *path) {
     }
 
     CGFloat y=h-StatusHeight;
-    LMFill(NSMakeRect(x,y,w-x,StatusHeight),Bar,0);
-    LMFill(NSMakeRect(x,y,w-x,1),Border,0);
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(NSMakeRect(x,y,MAX(0,w-x),StatusHeight));
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(x,y,MAX(0,w-x),1));
     LMLabel([[project projectPath] stringByAbbreviatingWithTildeInPath],x+16,y+5,(w-x)*.45,11,NO,Muted);
     NSTextView *view=[self textView];
     if (view) {
@@ -429,11 +744,6 @@ void LPCOpenExternal(NSString *path) {
     }
 }
 
-- (BOOL)ownsHeaderPoint:(NSPoint)p {
-    for (int i=0; i<ToolSymbols; i++) if (NSPointInRect(p,toolRects[i])) return YES;
-    return NO;
-}
-
 - (void)showSymbols:(NSEvent *)event {
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Symbols"] autorelease];
     for (NSUInteger i=0; i<[symbols count]; i++) {
@@ -450,25 +760,11 @@ void LPCOpenExternal(NSString *path) {
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    pressedTool=-1;
-    for (int i=0; i<ToolSymbols; i++) if (NSPointInRect(p,toolRects[i])) pressedTool=i;
-    if (NSPointInRect(p,toolRects[ToolSymbols]) && [symbols count] && !preview) { [self showSymbols:event]; return; }
-    [self setNeedsDisplay:YES];
-}
-- (void)mouseUp:(NSEvent *)event {
-    NSInteger tool=pressedTool;
-    pressedTool=-1;
-    [self setNeedsDisplay:YES];
-    if (tool<0 || !NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],toolRects[tool])) return;
-    switch (tool) {
-        case ToolRun: if (phase==PhaseIdle || phase==PhaseRunning) [self run:self]; break;
-        case ToolStop: [self stop:self]; break;
-        case ToolBuild: if (phase!=PhaseBuilding) [self build:self]; break;
-        case ToolStatus: [self showPanelTab:[issues count] ? PanelIssues : PanelBuild]; break;
-        case ToolSearch: [self showPanelTab:PanelSearch]; [panel focusSearch]; break;
-        case ToolPanel: [self togglePanel:self]; break;
-        case ToolInfo: [LPCManager() showProjectInspector:self]; break;
+    if (NSPointInRect(p,symbolsRect) && [symbols count] && !preview) {
+        [self showSymbols:event];
+        return;
     }
+    [super mouseDown:event];
 }
 
 // Files --------------------------------------------------------------------
@@ -509,7 +805,9 @@ void LPCOpenExternal(NSString *path) {
     }
     [self refreshSymbols];
     [self layout];
+    [tabs syncMarkAnimated:YES];
     [tabs setNeedsDisplay:YES];
+    [navigator syncActiveFile];
 }
 
 - (void)openFile:(NSString *)path category:(NSString *)category {
@@ -538,7 +836,9 @@ void LPCOpenExternal(NSString *path) {
     [self layout];
     [self refreshSymbols];
     if (findOpen) [findBar updateCount];
+    [tabs syncMarkAnimated:YES];
     [tabs setNeedsDisplay:YES];
+    [navigator syncActiveFile];
     [self saveOpenFiles];
 }
 
@@ -737,10 +1037,20 @@ void LPCOpenExternal(NSString *path) {
 
 // Panels -------------------------------------------------------------------
 
+- (void)retireFocusFromView:(NSView *)container {
+    NSResponder *focus=[[self window] firstResponder];
+    if (![focus isKindOfClass:[NSView class]]) return;
+    if ([(NSView *)focus isDescendantOf:container]) {
+        if ([self textView]) [[self window] makeFirstResponder:[self textView]];
+        else [[self window] makeFirstResponder:self];
+    }
+}
+
 - (void)setHostedView:(NSView *)view { [(NSBox *)host setContentView:view]; [self layout]; }
 - (void)setStatus:(NSString *)text {
     [status autorelease];
     status=[[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];
+    [statusPill setNeedsDisplay:YES];
     [self setNeedsDisplayInRect:NSMakeRect(0,0,NSWidth([self bounds]),Toolbar)];
 }
 - (void)rememberPanel {
@@ -748,28 +1058,52 @@ void LPCOpenExternal(NSString *path) {
     [[NSUserDefaults standardUserDefaults] setFloat:panelHeight forKey:@"LumenPanelHeight"];
 }
 - (void)showPanelTab:(PanelTab)value {
+    BOOL wasOpen=panelOpen;
     panelOpen=YES;
-    [panel showTab:value];
+    [panel showTab:value animated:wasOpen];
     [panel refresh];
-    [self layout];
+    CGFloat top=Toolbar+([files count] ? TabHeight+JumpHeight : 0)+(findOpen ? FindHeight : 0);
+    [panelReveal setHeight:[self clampedPanelHeightForTop:top totalHeight:NSHeight([self bounds])] animated:YES];
+    [self applyLayout];
     [self rememberPanel];
 }
 - (void)setPanelHeight:(CGFloat)height {
     panelHeight=MAX(120,MIN(height,NSHeight([self bounds])-320));
-    [self layout];
+    if (panelOpen) {
+        CGFloat top=Toolbar+([files count] ? TabHeight+JumpHeight : 0)+(findOpen ? FindHeight : 0);
+        [panelReveal setHeight:[self clampedPanelHeightForTop:top totalHeight:NSHeight([self bounds])] animated:NO];
+    }
+    [self applyLayout];
     [self rememberPanel];
 }
-- (void)togglePanel:(id)sender { panelOpen=!panelOpen; [panel refresh]; [self layout]; [self rememberPanel]; }
-- (void)toggleSidebar:(id)sender { sidebarHidden=!sidebarHidden; [self layout]; }
+- (void)togglePanel:(id)sender {
+    if (sender!=panelButton) [panelButton acknowledgePress];
+    panelOpen=!panelOpen;
+    if (!panelOpen) [self retireFocusFromView:panelClip];
+    [panel refresh];
+    CGFloat top=Toolbar+([files count] ? TabHeight+JumpHeight : 0)+(findOpen ? FindHeight : 0);
+    [panelReveal setHeight:panelOpen ? [self clampedPanelHeightForTop:top totalHeight:NSHeight([self bounds])] : 0 animated:YES];
+    [self applyLayout];
+    [self rememberPanel];
+}
+- (void)toggleSidebar:(id)sender {
+    sidebarHidden=!sidebarHidden;
+    if (sidebarHidden) [self retireFocusFromView:navigator];
+    [sidebarReveal setHeight:sidebarHidden ? 0 : Rail animated:YES];
+    [self applyLayout];
+}
 - (void)showFind:(id)sender {
     if (![self textView]) return;
     findOpen=YES;
-    [self layout];
+    [findReveal setHeight:FindHeight animated:YES];
+    [self applyLayout];
     [findBar focus];
 }
 - (void)hideFind:(id)sender {
     findOpen=NO;
-    [self layout];
+    [self retireFocusFromView:findClip];
+    [findReveal setHeight:0 animated:YES];
+    [self applyLayout];
     if ([self textView]) [[self window] makeFirstResponder:[self textView]];
 }
 
@@ -826,6 +1160,20 @@ void LPCOpenExternal(NSString *path) {
     [stop setEnabled:[activity canStop]];
     NSView *root=[[[NSView alloc] initWithFrame:[body frame]] autorelease];
     [root addSubview:body];
+    if (phase==PhaseBuilding || phase==PhaseCleaning) {
+        [activityProgress release];
+        activityProgress=[[LMProgress alloc] initWithFrame:NSMakeRect(LMLayoutPageInset,
+            LMLayoutPageInset+LMSpace2,
+            NSWidth([root bounds])-2*LMLayoutPageInset,LMSizeProgressHeight)];
+        [activityProgress setAutoresizingMask:NSViewWidthSizable|NSViewMaxYMargin];
+        [activityProgress setWavy:YES];
+        NSUInteger total=phase==PhaseBuilding ? (NSUInteger)MAX(0,compileTotal) : 0;
+        NSUInteger done=total ? (NSUInteger)MIN(MAX(0,compiled),compileTotal-1) : 0;
+        [activityProgress setCompleted:done total:total label:[activity label]];
+        [activityProgress setWorking:YES];
+        [activityProgress setActive:YES];
+        [root addSubview:activityProgress];
+    }
     [activityWindow setContentView:root];
     [activityWindow makeKeyAndOrderFront:nil];
     [[self window] orderOut:nil];
@@ -860,6 +1208,7 @@ void LPCOpenExternal(NSString *path) {
     return YES;
 }
 - (void)build:(id)sender {
+    if (sender && sender!=buildButton) [buildButton acknowledgePress];
     if (phase!=PhaseIdle || ![self prepare]) return;
     if (sender) runAfterBuild=NO;
     [[project projectBuilder] componentView];
@@ -877,12 +1226,14 @@ void LPCOpenExternal(NSString *path) {
     if (phase==PhaseIdle) [self completeActivity];
 }
 - (void)run:(id)sender {
+    if (sender && sender!=runButton) [runButton acknowledgePress];
     if ((phase!=PhaseIdle && phase!=PhaseRunning) || ![project isExecutable]) return;
     if (phase==PhaseRunning) { runAfterStop=YES; [self stop:nil]; return; }
     runAfterBuild=YES;
     [self build:nil];
 }
 - (void)stop:(id)sender {
+    if (sender && sender!=stopButton) [stopButton acknowledgePress];
     if (sender) runAfterStop=NO;
     [activity stop:self];
 }
@@ -941,18 +1292,39 @@ void LPCOpenExternal(NSString *path) {
     for (PCProject *child in [item loadedSubprojects]) count+=[self sourceCountIn:child];
     return count;
 }
+- (void)syncBuildProgress {
+    BOOL busy=(phase==PhaseBuilding || phase==PhaseCleaning);
+    NSString *verb=(phase==PhaseCleaning) ? @"Cleaning" : @"Building";
+    NSUInteger total=(phase==PhaseBuilding && compileTotal>0) ? (NSUInteger)compileTotal : 0;
+    NSUInteger done=total ? (NSUInteger)MIN(MAX(0,compiled),(NSInteger)total-1) : 0;
+    [statusPill syncProgressCompleted:done total:total label:verb active:busy];
+    if (activityProgress) {
+        if (busy) {
+            [activityProgress setCompleted:done total:total label:[activity label] ?: verb];
+            [activityProgress setWorking:YES];
+            [activityProgress setActive:YES];
+        } else {
+            [activityProgress setWorking:NO];
+            [activityProgress setActive:NO];
+        }
+    }
+}
+
 - (void)buildStartedCleaning:(BOOL)cleaning {
     phase=cleaning ? PhaseCleaning : PhaseBuilding;
     [self beginActivity:cleaning ? @"Cleaning" : @"Building"];
     failed=NO;
     compiled=0;
-    compileTotal=cleaning ? 0 : [self sourceCountIn:project];
+    NSInteger sources=cleaning ? 0 : [self sourceCountIn:project];
+    compileTotal=sources>0 ? sources+1 : 0;
     [issues removeAllObjects];
     [outBuffer setLength:0];
     [errorBuffer setLength:0];
     [started release];
     started=[NSDate new];
     [self setStatus:cleaning ? @"Cleaning…" : @"Building…"];
+    [self syncBuildProgress];
+    [self updateToolbarState];
     [panel refresh];
     [self setNeedsDisplay:YES];
 }
@@ -992,6 +1364,7 @@ void LPCOpenExternal(NSString *path) {
         [log scrollRangeToVisible:NSMakeRange([[log string] length],0)];
     }
     if (error) { [panel refresh]; [navigator setNeedsDisplay:YES]; }
+    [self syncBuildProgress];
     [self setNeedsDisplayInRect:NSMakeRect(0,0,NSWidth([self bounds]),Toolbar)];
 }
 
@@ -1002,6 +1375,8 @@ void LPCOpenExternal(NSString *path) {
     phase=PhaseIdle;
     runAfterBuild=NO;
     failed=!good && !stopped;
+    [self syncBuildProgress];
+    [statusPill noteOutcomeSettled];
     NSInteger errors=[self errorCount];
     if (cleaned) [self setStatus:good ? @"Removed build products" : @"Clean failed"];
     else if (good) [self setStatus:[NSString stringWithFormat:@"Build succeeded in %.1f s",time]];
@@ -1009,6 +1384,7 @@ void LPCOpenExternal(NSString *path) {
     else [self setStatus:errors ? [NSString stringWithFormat:@"Build failed with %ld error%@",(long)errors,errors==1?@"":@"s"]
         : @"Build failed"];
     if (failed) [self showPanelTab:errors ? PanelIssues : PanelBuild];
+    [self updateToolbarState];
     [panel refresh];
     [navigator reload];
     [self setNeedsDisplay:YES];
@@ -1031,6 +1407,7 @@ void LPCOpenExternal(NSString *path) {
     [runOutput setLength:0];
     [runErrors setLength:0];
     [self setStatus:[NSString stringWithFormat:@"%@ is running",[project projectName]]];
+    [self updateToolbarState];
     [self showPanelTab:PanelOutput];
 }
 - (void)runData:(NSData *)data error:(BOOL)error {
@@ -1047,6 +1424,8 @@ void LPCOpenExternal(NSString *path) {
     failed=signalled ? code!=15 : code!=0;
     [self appendOutput:[NSString stringWithFormat:@"%@.\n",text] color:failed ? Red : Muted];
     [self setStatus:text];
+    [statusPill noteOutcomeSettled];
+    [self updateToolbarState];
     [self completeActivity];
     if (runAfterStop) { runAfterStop=NO; [self performSelector:@selector(run:) withObject:self afterDelay:0]; }
 }
@@ -1059,8 +1438,11 @@ void LPCOpenExternal(NSString *path) {
         LPCRecolorText([view textStorage]);
         LPCStyleEditor(view);
     }
+    [tabs applyColors];
+    [findBar applyColors];
     [panel applyColors];
     [navigator applyColors];
+    [self updateToolbarState];
     [self setNeedsDisplay:YES];
 }
 @end

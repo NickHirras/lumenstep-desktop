@@ -20,20 +20,21 @@ static NSWindow *panel;
     if (!panel) {
         LPCNewFile *view=[[[LPCNewFile alloc] initWithFrame:NSMakeRect(0,0,640,500)] autorelease];
         panel=LPCPanelWindow(view,@"New File — ProjectCenter");
-        [LMHeaderClass() attachTo:view title:@"New File" menuX:NSWidth([view bounds])-38];
+        [LMHeaderClass() attachTo:view title:@"New File"];
     }
     LPCNewFile *view=(LPCNewFile *)[panel delegate];
     if (view->project!=target) { [view->project release]; view->project=[target retain]; }
     [view->error setStringValue:@""];
     [view->name setStringValue:@""];
-    [view setNeedsDisplay:YES];
+    [view applyColors];
     [panel makeKeyAndOrderFront:nil];
     [panel makeFirstResponder:view->name];
 }
 
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
-    name=[[[NSTextField alloc] initWithFrame:NSMakeRect(110,352,490,34)] autorelease];
+    name=[[[LMBarField alloc] initWithFrame:NSMakeRect(110,352,490,34)] autorelease];
+    [name setToolTip:@"File name"];
     [name setFont:LMFont(13,NO)];
     [self addSubview:name];
     pair=[[[NSButton alloc] initWithFrame:NSMakeRect(110,394,300,22)] autorelease];
@@ -45,30 +46,40 @@ static NSWindow *panel;
     error=[[[NSTextField alloc] initWithFrame:NSMakeRect(40,452,320,20)] autorelease];
     [error setBezeled:NO]; [error setEditable:NO]; [error setSelectable:NO]; [error setDrawsBackground:NO];
     [error setFont:LMFont(12,NO)];
-    [error setTextColor:LMColor(Red)];
     [self addSubview:error];
     NSButton *cancel=[[[NSButton alloc] initWithFrame:NSMakeRect(380,444,100,36)] autorelease];
     NSButton *create=[[[NSButton alloc] initWithFrame:NSMakeRect(490,444,110,36)] autorelease];
     [cancel setTitle:@"Cancel"]; [cancel setTarget:self]; [cancel setAction:@selector(cancel:)];
+    [cancel setKeyEquivalent:@"\033"];
     [create setTitle:@"Create"]; [create setTarget:self]; [create setAction:@selector(create:)];
     [create setKeyEquivalent:@"\r"];
     for (NSButton *button in [NSArray arrayWithObjects:cancel,create,nil]) { [button setFont:LMFont(13,NO)]; [self addSubview:button]; }
+    [self applyColors];
     return self;
+}
+- (void)applyColors {
+    LMPalette p=LMPaletteCurrent();
+    [name setBackgroundColor:LMColorSurfaceBg()];
+    [name setTextColor:LMColorInk()];
+    [error setTextColor:LMRawColor(p.critical)];
+    [self setNeedsDisplay:YES];
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSRect)card:(int)index { return NSMakeRect(40+(index%2)*285,72+(index/2)*66,275,58); }
 
 - (void)drawRect:(NSRect)dirty {
-    LMFill([self bounds],0xffffff,0);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill([self bounds]);
     for (int i=0; i<TypeCount; i++) {
         NSRect r=[self card:i];
         LPCDrawCard(r,i==type);
         LPCDrawFileTile(examples[i],NSMinX(r)+14,NSMinY(r)+15,28);
-        LMLabel(types[i],NSMinX(r)+56,NSMinY(r)+10,NSWidth(r)-64,13,YES,Ink);
-        LMLabel(details[i],NSMinX(r)+56,NSMinY(r)+31,NSWidth(r)-64,11,NO,Muted);
+        LMDrawLabel(types[i],NSMakeRect(NSMinX(r)+56,NSMinY(r)+10,NSWidth(r)-64,20),LMFont(13,YES),LMRawColor(p.ink));
+        LMDrawLabel(details[i],NSMakeRect(NSMinX(r)+56,NSMinY(r)+31,NSWidth(r)-64,18),LMFont(11,NO),LMRawColor(p.muted));
     }
-    LMLabel(@"Name",40,360,60,13,NO,Ink);
+    LMDrawLabel(@"Name",NSMakeRect(40,360,64,20),LMFont(13,NO),LMRawColor(p.ink));
 }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];

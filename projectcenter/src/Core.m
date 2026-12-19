@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Core.h"
+#import <LumenStep/LumenBar.inc>
+#import <LumenStep/LumenProgress.inc>
+#import <LumenStep/LumenTransition.inc>
+#import <LumenStep/LumenSelection.inc>
+#import <LumenStep/LumenRowList.inc>
 
 id LPCGet(id object, const char *name) {
     Ivar slot=object ? class_getInstanceVariable(object_getClass(object),name) : NULL;
@@ -58,24 +63,27 @@ static NSBezierPath *line(CGFloat scale, CGFloat x, CGFloat y, int count, const 
     NSMakeRect(x+((cx)-(r))*s,y+((cy)-(r))*s,2*(r)*s,2*(r)*s)]; [b_ setLineWidth:1.5*s]; [b_ stroke]; } while (0)
 
 // Icons are drawn on a 16 point grid in a flipped view.
-void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color) {
+void LPCDrawIconColor(IconName name, CGFloat x, CGFloat y, CGFloat size, NSColor *ink) {
     CGFloat s=size/16;
-    [LMColor(color) set];
+    [ink set];
+    #define FILL_BOX(rx,ry,rw,rh,rr) do { [ink setFill]; \
+        if ((rr)<=0) NSRectFill(NSMakeRect(rx,ry,rw,rh)); \
+        else [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(rx,ry,rw,rh) xRadius:(rr) yRadius:(rr)] fill]; } while (0)
     switch (name) {
         case IconPlay: SHAPE(4.5,2.5, 13,8, 4.5,13.5); break;
-        case IconStop: LMFill(NSMakeRect(x+3.5*s,y+3.5*s,9*s,9*s),color,2*s); break;
+        case IconStop: FILL_BOX(x+3.5*s,y+3.5*s,9*s,9*s,2*s); break;
         case IconBuild:
             SHAPE(3,2.5, 10,2.5, 13.2,5.2, 13.2,6.6, 3,6.6);
-            LMFill(NSMakeRect(x+6.1*s,y+6*s,2.8*s,8.2*s),color,1.2*s); break;
+            FILL_BOX(x+6.1*s,y+6*s,2.8*s,8.2*s,1.2*s); break;
         case IconPlus: STROKE(8,3, 8,13); STROKE(3,8, 13,8); break;
         case IconMinus: STROKE(3,8, 13,8); break;
         case IconPanel: {
             NSBezierPath *frame=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x+2*s,y+3*s,12*s,10*s)
                 xRadius:2*s yRadius:2*s];
             [frame setLineWidth:1.5*s]; [frame stroke];
-            LMFill(NSMakeRect(x+4*s,y+9*s,8*s,2.3*s),color,.8*s); break;
+            FILL_BOX(x+4*s,y+9*s,8*s,2.3*s,.8*s); break;
         }
-        case IconInfo: RING(8,8,6); STROKE(8,7.6, 8,11); LMFill(NSMakeRect(x+7.1*s,y+4.4*s,1.8*s,1.8*s),color,.9*s); break;
+        case IconInfo: RING(8,8,6); STROKE(8,7.6, 8,11); FILL_BOX(x+7.1*s,y+4.4*s,1.8*s,1.8*s,.9*s); break;
         case IconSearch: RING(7,7,4.3); STROKE(10.3,10.3, 13.5,13.5); break;
         case IconClose: STROKE(4.5,4.5, 11.5,11.5); STROKE(11.5,4.5, 4.5,11.5); break;
         case IconRight: STROKE(6.3,4, 10.3,8, 6.3,12); break;
@@ -83,7 +91,7 @@ void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color) {
         case IconPrevious: STROKE(4,9.7, 8,5.7, 12,9.7); break;
         case IconNext: STROKE(4,6.3, 8,10.3, 12,6.3); break;
         case IconError:
-            LMFill(NSMakeRect(x+1.5*s,y+1.5*s,13*s,13*s),color,6.5*s);
+            FILL_BOX(x+1.5*s,y+1.5*s,13*s,13*s,6.5*s);
             [[NSColor whiteColor] set]; STROKE(8,4.6, 8,8.6);
             LMFill(NSMakeRect(x+7.1*s,y+10.3*s,1.8*s,1.8*s),0xffffff,.9*s); break;
         case IconWarning:
@@ -91,7 +99,7 @@ void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color) {
             [[NSColor whiteColor] set]; STROKE(8,6.2, 8,9.6);
             LMFill(NSMakeRect(x+7.2*s,y+11*s,1.6*s,1.6*s),0xffffff,.8*s); break;
         case IconCheck:
-            LMFill(NSMakeRect(x+1.5*s,y+1.5*s,13*s,13*s),color,6.5*s);
+            FILL_BOX(x+1.5*s,y+1.5*s,13*s,13*s,6.5*s);
             [[NSColor whiteColor] set]; STROKE(5,8.2, 7.2,10.4, 11.2,5.9); break;
         case IconFolder:
             SHAPE(1.8,3.4, 6.2,3.4, 7.8,5, 14.2,5, 14.2,12.8, 1.8,12.8); break;
@@ -100,7 +108,85 @@ void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color) {
         case IconLibrary: STROKE(4,3, 4,13); STROKE(7.5,3, 7.5,13); STROKE(10.5,3.4, 13,12.8); break;
         case IconNote: RING(8,8,5.5); break;
     }
+    #undef FILL_BOX
 }
+
+void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color) {
+    LPCDrawIconColor(name, x, y, size, LMColor(color));
+}
+
+@implementation LPCBarButton
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) customIcon = -1;
+    return self;
+}
+- (void)setCustomIcon:(NSInteger)symbol { customIcon = symbol; [self setNeedsDisplay:YES]; }
+- (NSInteger)customIcon { return customIcon; }
+- (void)drawRect:(NSRect)dirtyRect {
+    if (customIcon < 0) { [super drawRect:dirtyRect]; return; }
+    NSRect box = [self bounds];
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], marked);
+    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
+    CGFloat press = MAX(0, motion.press.value);
+    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    BOOL fillSelected = marked && !hideSelectedBg;
+    if (primary && enabled) {
+        [LMRawColor(barDestructive ? palette.critical : palette.accentFill) setFill]; [path fill];
+        if (motion.wash.value > 0.0) {
+            [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] setFill]; [path fill];
+        }
+    } else {
+        if (barOutlined && !fillSelected) {
+            [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) setFill]; [path fill];
+        } else if (fillSelected) {
+            [LMRawColor(palette.accentSoft) setFill]; [path fill];
+        }
+        if (motion.wash.value > 0.0) {
+            unsigned washHex = barDestructive ? palette.critical : palette.ink;
+            [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] setFill]; [path fill];
+        }
+        if (barOutlined && !fillSelected) {
+            unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
+                (barDestructive ? LMMixHex(palette.outline, palette.critical, 0.35) : palette.outline);
+            [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+        }
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        NSBezierPath *ring = primary ? [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 1, 1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl] : path;
+        [LMRawColor(primary ? palette.ink : (barDestructive ? palette.critical : palette.accentText)) setStroke];
+        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+    }
+    unsigned inkHex = !enabled ? palette.disabledText : (primary ? palette.onAccent :
+        (barDestructive ? palette.critical : (marked ? palette.accentText : palette.ink)));
+    NSColor *inkColor = LMRawColor(inkHex);
+    CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    NSString *title = [self title] ?: @"";
+    if (![title length]) {
+        CGFloat baseSide = 16.0, side = baseSide * iconScale;
+        LPCDrawIconColor((IconName)customIcon, NSMidX(box) - side / 2.0, NSMidY(box) - side / 2.0, side, inkColor);
+        return;
+    }
+    NSFont *font = (primary || marked) ? LMFont([[self font] pointSize], YES) : [self font];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
+        inkColor, NSForegroundColorAttributeName, nil];
+    CGFloat baseSide = 14.0, iconReserve = baseSide + LMSpace2;
+    NSString *s = LMFit(title, MAX(0, NSWidth(box) - iconReserve - LMSpace1), attrs);
+    NSSize sz = [s sizeWithAttributes:attrs];
+    CGFloat totalW = iconReserve + sz.width;
+    CGFloat startX = round(NSMidX(box) - totalW / 2.0);
+    BOOL rtl = LMViewIsRTL(self);
+    NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box) - baseSide / 2.0, baseSide, baseSide), rtl);
+    CGFloat side = baseSide * iconScale;
+    LPCDrawIconColor((IconName)customIcon, NSMidX(slot) - side / 2.0, NSMidY(slot) - side / 2.0, side, inkColor);
+    NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve, round(NSMidY(box) - sz.height / 2.0), sz.width, sz.height), rtl);
+    [s drawAtPoint:labelRect.origin withAttributes:attrs];
+}
+@end
 
 void LPCDrawFileTile(NSString *file, CGFloat x, CGFloat y, CGFloat size) {
     static const struct { const char *extensions, *letter; int color; } kinds[]={

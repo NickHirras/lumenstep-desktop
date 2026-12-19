@@ -47,34 +47,34 @@ check "opens the named file" titled 'MainMenu.gorm — Gorm'
 before=$(md5sum "$file/objects.gorm")
 
 # Fold the window's rows so the controller is in view.
-click 136 276
+click 136 265
 
 # Change a value, add a button from the library and name it.
-double 800 384; wtype -s 200 "Sandhill Crane"; wtype -k Return; sleep .3
+double 800 377; wtype -s 200 "Sandhill Crane"; wtype -k Return; sleep .3
 # Cancel one drag over a valid target, then cross the empty status
 # label and place beside the review checkbox.
-p 165 658; p down; p 280 670; p 570 690; wtype -k Escape; p up; shot cancelled
-p 165 658; p down; p 289 664; p 530 667; p 629 720; p 735 733; shot placement
-p 592 678; shot aligned
+p 165 646; p down; p 280 663; p 570 683; wtype -k Escape; p up; shot cancelled
+p 165 646; p down; p 289 657; p 530 660; p 629 713; p 735 726; shot placement
+p 592 676; shot aligned
 p up; shot dropped
-double 590 678; wtype -s 200 "Start Over"; wtype -k Return; sleep .3
+double 590 676; wtype -s 200 "Start Over"; wtype -k Return; sleep .3
 
 # Control-drag from the button to the controller and connect.
-click 590 678
-p 590 678; wtype -M ctrl -s 2600 -m ctrl & sleep .4
-drag 590 678 200 432; sleep 2.2
-click 1415 698; shot connections
+click 590 676
+p 590 676; wtype -M ctrl -s 2600 -m ctrl & sleep .4
+drag 590 676 200 421; sleep 2.2
+click 1415 687; shot connections
 
-click 787 148; shot classes
-click 727 148
+click 746 142; shot classes
+click 682 142
 key s; sleep 2
 check "saving changes the file" test "$before" != "$(md5sum "$file/objects.gorm")"
 check "the file is complete" test -s "$file/data.classes" -a -s "$file/data.info"
 
 # Try the interface and come back.
-click 1430 148; shot test 1.5
+click 1280 142; shot test 1.5
 check "test mode shows the window" titled 'New Observation'
-click 800 503; sleep 1.5
+click 800 523; sleep 1.5
 check "test mode returns to the editor" titled 'MainMenu.gorm — Gorm'
 check "still running" kill -0 "$gorm"
 stop
@@ -104,12 +104,12 @@ cp -r "$file" /out/reopened/ || failed=1
 file=/out/reopened/MainMenu.gorm
 start "$file"
 check "reopens the saved file" titled 'MainMenu.gorm — Gorm'
-click 800 384; shot design
+click 800 377; shot design
 # The running editor follows the desktop's dark appearance.
 printf 'dark 7C3AED 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"; shot dark 4
 check "stays open through an appearance change" kill -0 "$gorm"
 # Double-click and keyboard insertion should find distinct open spaces.
-double 165 658
+double 165 646
 key f; sleep .3; wtype "Button"; sleep .3; wtype -k Down; shot search
 wtype -k Up; sleep .3; wtype -k Return; shot keyboard
 key s; sleep 1
@@ -131,10 +131,10 @@ wlr-randr --output HEADLESS-1 --scale 1.5; sleep 1
 start
 shot compact
 # Compare only the title strip of the document, away from the pointer.
-grim -g '310,178 400x24' /out/before-scroll.png || failed=1
-p 72 856; p down; p 270 704; p 670 680; p 1122 640; shot edge 1
+grim -g '310,180 400x24' /out/before-scroll.png || failed=1
+p 72 860; p down; p 270 704; p 670 680; p 1122 640; shot edge 1
 p 802 635; shot compactdrag
-grim -g '310,178 400x24' /out/after-scroll.png || failed=1
+grim -g '310,180 400x24' /out/after-scroll.png || failed=1
 check "edge scrolling reveals more of the document" test "$(md5sum </out/before-scroll.png)" != "$(md5sum </out/after-scroll.png)"
 wtype -k Escape; p up
 check "stays open after a scaled drag" kill -0 "$gorm"

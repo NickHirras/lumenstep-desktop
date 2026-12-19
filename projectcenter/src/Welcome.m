@@ -21,7 +21,9 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 @public
     NSString *detail;
     IconName icon;
-    BOOL primary;
+    BOOL primary, hover;
+    LMControlMotion motion;
+    NSTrackingRectTag tracking;
 }
 @end
 @implementation LPCStartButton
@@ -29,26 +31,55 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSString *)accessibilityLabel { return [self title]; }
 - (NSString *)accessibilityHelp { return detail; }
-- (void)dealloc { [detail release]; [super dealloc]; }
+- (void)dealloc {
+    if (tracking) [self removeTrackingRect:tracking];
+    [detail release];
+    [super dealloc];
+}
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; if (tracking) [self refreshTracking]; }
+- (void)resetCursorRects { [super resetCursorRects]; [self refreshTracking]; hover=NO; }
+- (void)mouseEntered:(NSEvent *)event { hover=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { hover=NO; [self setNeedsDisplay:YES]; }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
-    BOOL down=[[self cell] isHighlighted], focus=[[self window] firstResponder]==self;
+    BOOL down=[[self cell] isHighlighted], focus=[[self window] isKeyWindow] && [[self window] firstResponder]==self;
+    LMControlUpdate(&motion,self,[self isEnabled],hover,down,primary);
+    CGFloat press=MAX(0,motion.press.value);
+    CGFloat radius=LMInterpolateRadius(LMRadiusControl,LMRadiusControlPressed,press);
     NSRect r=[self bounds];
-    CGFloat x=LMSpace3, textX=x+LMSizeIcon+LMSpace3;
-    if (primary || down) {
-        [LMRawColor(primary ? (down ? p.accentPressed : p.accentFill) : p.accentSoft) set];
-        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    NSBezierPath *face=[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
+    if (primary) {
+        [LMRawColor(p.accentFill) setFill];
+        [face fill];
+        if (motion.wash.value>0.001) {
+            [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] setFill];
+            [face fill];
+        }
+    } else if (motion.wash.value>0.001) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+        [face fill];
     }
     if (focus) {
-        [LMRawColor(primary ? p.onAccent : p.accentText) set];
+        [LMRawColor(primary ? p.onAccent : p.accentText) setStroke];
         NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,LMStrokeFocusGap,LMStrokeFocusGap)
             xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
         [ring setLineWidth:LMStrokeFocus]; [ring stroke];
     }
-    LPCDrawIcon(icon,x,NSMidY(r)-LMSizeIcon/2,LMSizeIcon,primary ? p.onAccent : p.accentText);
+    CGFloat x=LMSpace3, textX=x+LMSizeIcon+LMSpace3;
+    CGFloat iconScale=1.0-(LMReducedMotion() ? 0.0 : LMSpringCompression*press);
+    CGFloat side=LMSizeIcon*iconScale;
+    LPCDrawIconColor(icon,x+(LMSizeIcon-side)/2.0,NSMidY(r)-side/2.0,side,
+        LMRawColor(primary ? p.onAccent : p.accentText));
     CGFloat width=NSWidth(r)-textX-LMSpace3, y=NSMidY(r)-(LMTypeActionHeight+LMTypeCaptionHeight)/2;
-    LMLabel([self title],textX,y,width,LMTypeActionSize,YES,primary ? p.onAccent : p.ink);
-    LMLabel(detail,textX,y+LMTypeActionHeight,width,LMTypeCaptionSize,NO,primary ? p.onAccent : p.mutedStrong);
+    LMDrawLabel([self title],NSMakeRect(textX,y,width,LMTypeActionHeight+2),
+        LMFont(LMTypeActionSize,YES),LMRawColor(primary ? p.onAccent : p.ink));
+    LMDrawLabel(detail,NSMakeRect(textX,y+LMTypeActionHeight,width,LMTypeCaptionHeight+2),
+        LMFont(LMTypeCaptionSize,NO),LMRawColor(primary ? p.onAccent : p.mutedStrong));
 }
 @end
 
@@ -82,7 +113,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     if (!welcome) {
         LPCWelcome *view=[[[LPCWelcome alloc] initWithFrame:NSMakeRect(0,0,840,500)] autorelease];
         welcome=LPCPanelWindow(view,@"Welcome — ProjectCenter");
-        [LMHeaderClass() attachTo:view title:@"ProjectCenter" menuX:Split-38];
+        [LMHeaderClass() attachTo:view title:@"ProjectCenter"];
     }
     [(LPCWelcome *)[welcome delegate] reload];
     [[LMLifetime shared] openWindow:welcome];
@@ -166,9 +197,10 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMLayoutPageInset;
+    CGFloat top=LMHeaderClass() ? LMSizeHeader : 0;
     [LMRawColor(p.dark ? LMPaletteDarkCanvas : LMPaletteLightCanvas) set]; NSRectFill([self bounds]);
-    [LMRawColor(p.sidebarBg) set]; NSRectFill(NSMakeRect(Split,0,w-Split,h));
-    [LMRawColor(p.border) set]; NSRectFill(NSMakeRect(Split-LMStrokeRule,0,LMStrokeRule,h));
+    [LMRawColor(p.sidebarBg) set]; NSRectFill(NSMakeRect(Split,top,w-Split,h-top));
+    [LMRawColor(p.border) set]; NSRectFill(NSMakeRect(Split-LMStrokeRule,top,LMStrokeRule,h-top));
     LMLabel(@"ProjectCenter",inset,76,Split-2*inset,LMTypeTitleSize,YES,p.ink);
     LMLabel(@"Sample projects",inset,332,Split-2*inset,LMTypeLabelSize,YES,p.mutedStrong);
     CGFloat x=Split+inset, width=w-x-inset;
@@ -201,9 +233,12 @@ static NSString *const details[]={@"Build a reading time calculator with two fie
     @"Package a library with its resources.", @"Add a plug-in to an application."};
 
 void LPCDrawCard(NSRect r, BOOL selected) {
+    LMPalette p=LMPaletteCurrent();
     CGFloat edge=selected ? 2 : 1;
-    LMFill(r,selected?Blue:Border,10);
-    LMFill(NSInsetRect(r,edge,edge),selected?0xf2f7fe:0xffffff,9);
+    [LMRawColor(selected ? p.accentFill : p.border) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
+    [LMRawColor(selected ? p.accentSoft : p.controlBg) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,edge,edge) xRadius:9 yRadius:9] fill];
 }
 
 // The starters share the project manifest. Only their controllers and
@@ -264,7 +299,7 @@ static BOOL validFolder(NSString *folder) {
     if (!creator) {
         LPCNewProject *view=[[[LPCNewProject alloc] initWithFrame:NSMakeRect(0,0,LMLayoutSettingsWidth,520)] autorelease];
         creator=LPCPanelWindow(view,@"New Project — ProjectCenter");
-        [LMHeaderClass() attachTo:view title:@"New Project" menuX:NSWidth([view bounds])-38];
+        [LMHeaderClass() attachTo:view title:@"New Project"];
     }
     LPCNewProject *view=(id)[creator delegate];
     [view->kind selectItemAtIndex:type];

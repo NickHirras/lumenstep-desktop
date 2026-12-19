@@ -60,7 +60,7 @@ int main(int argc, const char **argv) {
     expect(reset != nil, @"button added from the library");
     NSRect frame=[reset frame], neighbor=[buttonNamed(content, @"Needs identification review") frame];
     printf("Button %s, review checkbox %s\n",[NSStringFromRect(frame) UTF8String],[NSStringFromRect(neighbor) UTF8String]);
-    expect(NSHeight(frame)==32 && NSWidth(frame)==80, @"new button keeps preview dimensions");
+    expect(NSHeight(frame)==32 && NSWidth(frame)==88, @"new button keeps preview dimensions");
     expect(NSMinX(neighbor)-NSMaxX(frame)==8 && NSMidY(frame)==NSMidY(neighbor),
         @"saved button snaps to the row with an eight-point gap");
     expect([[reset target] isKindOfClass:[ObservationController class]], @"new button targets the controller");

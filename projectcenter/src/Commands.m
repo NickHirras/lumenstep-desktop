@@ -119,7 +119,7 @@
     [self add:@"Add Subproject…" to:m action:@selector(subprojectAdd:) key:@"" target:classic];
     [m addItem:[NSMenuItem separatorItem]];
     [self add:@"Build Options…" to:m action:@selector(buildOptions:) key:@"" target:self];
-    [self add:@"Project Settings…" to:m action:@selector(showInspector:) key:@"i" target:classic];
+    [self add:@"Project Settings…" to:m action:@selector(projectSettings:) key:@"i" target:self];
     [self add:@"Save Project" to:m action:@selector(projectSave:) key:@"" target:classic];
 
     m=[self submenu:@"Window" in:main];
@@ -207,10 +207,8 @@
 - (void)find:(id)sender { [[LPCWorkspace current] showFind:sender]; }
 - (void)findNext:(id)sender { [[[LPCWorkspace current] findBar] findNext:sender]; }
 - (void)findPrevious:(id)sender { [[[LPCWorkspace current] findBar] findPrevious:sender]; }
-- (void)findInProject:(id)sender {
-    [[LPCWorkspace current] showPanelTab:PanelSearch];
-    [[[LPCWorkspace current] panel] focusSearch];
-}
+- (void)findInProject:(id)sender { [[LPCWorkspace current] openSearch:sender]; }
+- (void)projectSettings:(id)sender { [[LPCWorkspace current] openProjectSettings:sender]; }
 - (void)filterFiles:(id)sender { [[[LPCWorkspace current] navigator] focusFilter]; }
 - (void)toggleSidebar:(id)sender { [[LPCWorkspace current] toggleSidebar:sender]; }
 - (void)togglePanel:(id)sender { [[LPCWorkspace current] togglePanel:sender]; }

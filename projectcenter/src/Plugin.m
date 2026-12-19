@@ -150,9 +150,15 @@ static BOOL reopen(id self, SEL cmd, NSApplication *app, BOOL visible) {
 @implementation LPCObserver
 + (void)bundleLoaded:(NSNotification *)note { LPCInstallEditorHooks(); }
 + (void)appearance:(NSNotification *)note {
+    LMAppearanceRefresh();
     for (PCProject *project in [[LPCManager() loadedProjects] allValues]) [[LPCWorkspace workspaceForProject:project] appearanceChanged];
     LPCRememberColors();
-    for (NSWindow *window in [NSApp windows]) [[window contentView] setNeedsDisplay:YES];
+    for (NSWindow *window in [NSApp windows]) {
+        if ([[window delegate] isKindOfClass:[LPCNewFile class]]) [(LPCNewFile *)[window delegate] applyColors];
+        LPCPolish([window contentView]);
+        [window setViewsNeedDisplay:YES];
+        [[window contentView] setNeedsDisplay:YES];
+    }
 }
 + (void)windowKey:(NSNotification *)note {
     NSWindow *window=[note object];
@@ -358,5 +364,9 @@ static void ended(id self, SEL cmd, NSNotification *note) {
     [center addObserver:[LPCObserver class] selector:@selector(windowKey:) name:NSWindowDidBecomeKeyNotification object:nil];
     [center addObserver:[LPCObserver class] selector:@selector(appearance:)
         name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:[LPCObserver class] selector:@selector(appearance:)
+        name:@"GSThemeDidActivateNotification" object:nil];
+    [center addObserver:[LPCObserver class] selector:@selector(appearance:)
+        name:NSSystemColorsDidChangeNotification object:nil];
 }
 @end

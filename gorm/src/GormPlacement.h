@@ -15,7 +15,7 @@ static inline NSSize GormControlSize(NSView *view) {
         size.height=MAX(size.height,LMSizeControl);
         size.width=MAX(size.width,LMSizeControl);
         if ([view isKindOfClass:[NSButton class]] && [(NSButton *)view isBordered])
-            size.width=MAX(size.width,2*LMSizeControl+2*LMSpace2);
+            size.width=MAX(size.width,2*LMSizeControl+2*LMSpace3);
     }
     return size;
 }

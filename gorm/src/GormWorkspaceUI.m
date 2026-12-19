@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "GormWorkspaceUI.h"
+#import "LumenBar.inc"
 
 NSString *GormKindForClass(NSString *name) {
     static NSDictionary *kinds;
@@ -133,21 +134,47 @@ static CGFloat labelWidth(NSString *s, CGFloat size, BOOL bold) {
 }
 
 @implementation GormSegments
-- (id)initWithFrame:(NSRect)r { if ((self=[super initWithFrame:r])) { enabled=YES; pressed=-1; } return self; }
-- (void)dealloc { [titles release]; [super dealloc]; }
+- (id)initWithFrame:(NSRect)r {
+    if ((self=[super initWithFrame:r])) {
+        enabled=YES;
+        pressed=hovered=-1;
+    }
+    return self;
+}
+- (void)dealloc {
+    if (tracking) [self removeTrackingRect:tracking];
+    [titles release];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)setTitles:(NSArray *)names { ASSIGN(titles,names); [self setNeedsDisplay:YES]; }
-- (void)setTarget:(id)receiver action:(SEL)selector { target=receiver; action=selector; }
-- (void)setSelected:(NSInteger)i { selected=i; [self setNeedsDisplay:YES]; }
-- (void)setEnabled:(BOOL)flag { enabled=flag; [self setNeedsDisplay:YES]; }
-- (NSInteger)selected { return selected; }
+- (BOOL)acceptsFirstResponder { return enabled && [titles count] > 0; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { spaceDown=NO; [self setNeedsDisplay:YES]; return YES; }
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTracking];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (tracking) [self refreshTracking];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshTracking];
+    hovered=-1;
+}
 - (CGFloat)naturalWidth {
     CGFloat w=4;
     for (NSString *s in titles) w+=labelWidth(s,11,YES)+14;
     return w;
 }
-- (NSRect)cell:(NSInteger)index {
+- (NSRect)cellAtIndex:(NSInteger)index {
     // Spare width is shared, while longer names keep the room they need.
     CGFloat spare=MAX(0,NSWidth([self bounds])-[self naturalWidth])/MAX(1,[titles count]), x=2;
     for (NSInteger i=0;i<(NSInteger)[titles count];i++) {
@@ -157,58 +184,275 @@ static CGFloat labelWidth(NSString *s, CGFloat size, BOOL bold) {
     }
     return NSZeroRect;
 }
+- (NSInteger)indexAtPoint:(NSPoint)p {
+    for (NSInteger i=0; i<(NSInteger)[titles count]; i++)
+        if (NSPointInRect(p,[self cellAtIndex:i])) return i;
+    return -1;
+}
+- (void)updateHover:(NSEvent *)e {
+    NSInteger next=enabled ? [self indexAtPoint:[self convertPoint:[e locationInWindow] fromView:nil]] : -1;
+    if (next!=hovered) { hovered=next; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseEntered:(NSEvent *)e { [self updateHover:e]; }
+- (void)mouseMoved:(NSEvent *)e { [self updateHover:e]; }
+- (void)mouseExited:(NSEvent *)e { if (hovered>=0) { hovered=-1; [self setNeedsDisplay:YES]; } }
+- (void)setTitles:(NSArray *)names {
+    BOOL countChanged=[titles count]!=[names count];
+    ASSIGN(titles,names);
+    if (countChanged) {
+        mark.previousWidth=0;
+        memset(cellMotions,0,sizeof(cellMotions));
+    }
+    if (selected>=(NSInteger)[titles count]) selected=MAX(0,(NSInteger)[titles count]-1);
+    [self setNeedsDisplay:YES];
+}
+- (void)setTarget:(id)receiver action:(SEL)selector { target=receiver; action=selector; }
+- (void)setSelected:(NSInteger)i {
+    if (selected==i) return;
+    selected=i;
+    [self setNeedsDisplay:YES];
+}
+- (void)setEnabled:(BOOL)flag {
+    if (enabled==flag) return;
+    enabled=flag;
+    if (!enabled) { pressed=hovered=-1; spaceDown=NO; }
+    [self setNeedsDisplay:YES];
+}
+- (NSInteger)selected { return selected; }
+- (void)commitIndex:(NSInteger)i {
+    if (!enabled || i<0 || i>=(NSInteger)[titles count]) return;
+    selected=i;
+    [self setNeedsDisplay:YES];
+    if (action) [NSApp sendAction:action to:target from:self];
+}
 - (void)drawRect:(NSRect)dirty {
-    LMFill([self bounds],0xe8edf6,8);
-    for (NSInteger i=0;i<(NSInteger)[titles count];i++) {
-        NSRect r=[self cell:i];
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSBezierPath *trackPath=[NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.segmentedBg) setFill];
+    [trackPath fill];
+    [LMRawColor(p.border) setStroke];
+    [trackPath setLineWidth:LMStrokeRule];
+    [trackPath stroke];
+
+    NSInteger count=MIN((NSInteger)[titles count],GormMaxSegments);
+    for (NSInteger i=0; i<count; i++) {
         BOOL on=enabled && i==selected;
-        if (on) {
-            LMFill(NSOffsetRect(r,0,1),0xd3dbe8,6);
-            LMFill(r,0xffffff,6);
+        BOOL down=enabled && (pressed==i || (spaceDown && i==selected));
+        LMControlUpdate(&cellMotions[i],self,enabled,enabled && hovered==i,down,on);
+    }
+
+    if (enabled && selected>=0 && selected<count) {
+        NSRect targetCell=[self cellAtIndex:selected];
+        NSRect pill=LMSegmentMarkRect(&mark,self,b,targetCell);
+        CGFloat stretch=NSWidth(targetCell)>0 ? MAX(0,(NSWidth(pill)-NSWidth(targetCell))/NSWidth(targetCell)) : 0;
+        CGFloat baseR=LMInterpolateRadius(LMRadiusControl,LMRadiusControlSelected,MIN(1.0,stretch*2.5));
+        CGFloat pressT=MAX(0,cellMotions[selected].press.value);
+        CGFloat pillR=LMInterpolateRadius(baseR,LMRadiusControlPressed,pressT);
+        NSBezierPath *pillPath=[NSBezierPath bezierPathWithRoundedRect:pill xRadius:pillR yRadius:pillR];
+        [LMRawColor(p.controlBg) setFill];
+        [pillPath fill];
+        [LMRawColor(p.accentBorder) setStroke];
+        [pillPath setLineWidth:LMStrokeRule];
+        [pillPath stroke];
+    } else {
+        mark.previousWidth=0;
+    }
+
+    BOOL focused=[[self window] isKeyWindow] && [[self window] firstResponder]==self;
+    NSFont *font=LMFont(11,YES);
+    for (NSInteger i=0; i<(NSInteger)[titles count]; i++) {
+        NSRect r=[self cellAtIndex:i];
+        BOOL on=enabled && i==selected;
+        if (i<GormMaxSegments && cellMotions[i].wash.value>0.001) {
+            CGFloat pressT=MAX(0,cellMotions[i].press.value);
+            CGFloat rad=LMInterpolateRadius(LMRadiusControl,LMRadiusControlPressed,pressT);
+            [[LMRawColor(p.ink) colorWithAlphaComponent:cellMotions[i].wash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:rad yRadius:rad] fill];
+        }
+        if (focused && on) {
+            NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,1,1)
+                xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+            [LMRawColor(p.accentFocus) setStroke];
+            [ring setLineWidth:LMStrokeFocus];
+            [ring stroke];
         }
         NSString *s=[titles objectAtIndex:i];
-        LMLabel(s,NSMidX(r)-labelWidth(s,11,YES)/2,NSMidY(r)-7,NSWidth(r),11,YES,
-            !enabled ? 0xa6b0c0 : on ? GormAccent : i==pressed ? GormInk : 0x5d6a80);
+        unsigned inkHex=!enabled ? p.disabledText : on ? p.accentText : p.ink;
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
+            LMRawColor(inkHex),NSForegroundColorAttributeName,nil];
+        NSSize sz=[s sizeWithAttributes:attrs];
+        [s drawAtPoint:NSMakePoint(round(NSMidX(r)-sz.width/2.0),round(NSMidY(r)-sz.height/2.0)) withAttributes:attrs];
     }
 }
 - (void)mouseDown:(NSEvent *)e {
-    NSPoint p=[self convertPoint:[e locationInWindow] fromView:nil];
-    for (NSInteger i=0;enabled && i<(NSInteger)[titles count];i++) if (NSPointInRect(p,[self cell:i])) {
-        selected=i;
+    if (!enabled) return;
+    NSInteger hit=[self indexAtPoint:[self convertPoint:[e locationInWindow] fromView:nil]];
+    if (hit<0) return;
+    pressed=hit;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDragged:(NSEvent *)e {
+    if (pressed<0) return;
+    NSInteger hit=[self indexAtPoint:[self convertPoint:[e locationInWindow] fromView:nil]];
+    if (hit!=hovered) hovered=hit;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)e {
+    if (pressed<0) return;
+    NSInteger armed=pressed;
+    pressed=-1;
+    NSInteger hit=[self indexAtPoint:[self convertPoint:[e locationInWindow] fromView:nil]];
+    [self setNeedsDisplay:YES];
+    if (hit==armed) [self commitIndex:hit];
+}
+- (void)keyDown:(NSEvent *)e {
+    if (!enabled || ![titles count]) { [super keyDown:e]; return; }
+    NSString *chars=[e charactersIgnoringModifiers];
+    unichar c=[chars length] ? [chars characterAtIndex:0] : 0;
+    NSInteger count=[titles count];
+    if (c==NSLeftArrowFunctionKey || c==NSUpArrowFunctionKey) {
+        NSInteger next=(selected-1+count)%count;
+        if (next<GormMaxSegments) LMControlActivate(&cellMotions[next],self);
+        [self commitIndex:next];
+    } else if (c==NSRightArrowFunctionKey || c==NSDownArrowFunctionKey) {
+        NSInteger next=(selected+1)%count;
+        if (next<GormMaxSegments) LMControlActivate(&cellMotions[next],self);
+        [self commitIndex:next];
+    } else if ([chars isEqual:@" "]) {
+        spaceDown=YES;
         [self setNeedsDisplay:YES];
-        [NSApp sendAction:action to:target from:self];
-        return;
-    }
+    } else if (c=='\r' || c=='\003') {
+        if (![e isARepeat]) {
+            if (selected>=0 && selected<GormMaxSegments) LMControlActivate(&cellMotions[selected],self);
+            [self commitIndex:selected];
+        }
+    } else [super keyDown:e];
+}
+- (void)keyUp:(NSEvent *)e {
+    if (spaceDown && [[e charactersIgnoringModifiers] isEqual:@" "]) {
+        spaceDown=NO;
+        [self setNeedsDisplay:YES];
+        [self commitIndex:selected];
+    } else [super keyUp:e];
 }
 @end
 
 @implementation GormPill
 - (id)initWithTitle:(NSString *)name kind:(NSString *)glyph primary:(BOOL)flag target:(id)receiver action:(SEL)selector {
-    if ((self=[super initWithFrame:NSMakeRect(0,0,labelWidth(name,12,YES)+(glyph?40:24),30)])) {
+    if ((self=[super initWithFrame:NSMakeRect(0,0,labelWidth(name,12,YES)+(glyph?42:26),LMSizeControl)])) {
         title=[name copy]; kind=[glyph copy]; primary=flag; target=receiver; action=selector;
+        [self setToolTip:name];
     }
     return self;
 }
-- (void)dealloc { [title release]; [kind release]; [super dealloc]; }
+- (void)dealloc {
+    if (tracking) [self removeTrackingRect:tracking];
+    [title release]; [kind release];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { spaceDown=NO; [self setNeedsDisplay:YES]; return YES; }
+- (NSString *)accessibilityLabel { return title; }
+- (void)acknowledgePress { LMControlActivate(&motion,self); }
+- (void)refreshTracking {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTracking];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (tracking) [self refreshTracking];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshTracking];
+    hover=NO;
+}
+- (void)mouseEntered:(NSEvent *)e { hover=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)e { hover=NO; [self setNeedsDisplay:YES]; }
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
     NSRect r=[self bounds];
-    if (primary) LMFill(r,pressed?0x1a53bd:GormAccent,8);
-    else { LMFill(r,0xd7dfec,8); LMFill(NSInsetRect(r,1,1),pressed?0xe8eef9:0xffffff,7); }
-    int ink=primary?0xffffff:0x3b4a63;
-    if (kind) GormGlyph(kind,NSMakeRect(11,8.5,13,13),ink);
-    LMLabel(title,kind?29:12,7,NSWidth(r)-(kind?34:16),12,YES,ink);
+    LMControlUpdate(&motion,self,YES,hover,pressed || spaceDown,primary);
+    CGFloat press=MAX(0,motion.press.value);
+    CGFloat radius=LMInterpolateRadius(LMRadiusControl,LMRadiusControlPressed,press);
+    NSRect face=NSInsetRect(r,1,1);
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    if (primary) {
+        [LMRawColor(p.accentFill) setFill];
+        [path fill];
+        if (motion.wash.value>0.001) {
+            [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] setFill];
+            [path fill];
+        }
+    } else {
+        [LMRawColor(p.controlBg) setFill];
+        [path fill];
+        if (motion.wash.value>0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+            [path fill];
+        }
+        [LMRawColor(p.outline) setStroke];
+        [path setLineWidth:LMStrokeRule];
+        [path stroke];
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder]==self) {
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,0.5,0.5)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(primary ? p.ink : p.accentFocus) setStroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+    int glyphHex=primary ? 0xffffff : GormInk;
+    NSColor *labelColor=LMRawColor(primary ? p.onAccent : p.ink);
+    if (kind) {
+        CGFloat scale=1.0-(LMReducedMotion() ? 0.0 : LMSpringCompression*press);
+        NSRect gBox=NSMakeRect(12,round(NSMidY(r)-6.5),13,13);
+        CGFloat inset=13.0*(1.0-scale)*0.5;
+        GormGlyph(kind,NSInsetRect(gBox,inset,inset),glyphHex);
+    }
+    NSFont *font=LMFont(12,YES);
+    NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
+        labelColor,NSForegroundColorAttributeName,nil];
+    NSSize sz=[title sizeWithAttributes:attrs];
+    CGFloat tx=kind ? 30 : round(NSMidX(r)-sz.width/2.0);
+    [title drawAtPoint:NSMakePoint(tx,round(NSMidY(r)-sz.height/2.0)) withAttributes:attrs];
 }
 - (void)mouseDown:(NSEvent *)e {
-    BOOL inside=YES;
-    while ([e type]!=NSLeftMouseUp) {
-        if (pressed!=inside) { pressed=inside; [self display]; }
-        e=[[self window] nextEventMatchingMask:NSLeftMouseUpMask|NSLeftMouseDraggedMask];
-        inside=NSPointInRect([self convertPoint:[e locationInWindow] fromView:nil],[self bounds]);
-    }
+    pressed=YES;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDragged:(NSEvent *)e {
+    BOOL inside=NSPointInRect([self convertPoint:[e locationInWindow] fromView:nil],[self bounds]);
+    if (pressed!=inside) { pressed=inside; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseUp:(NSEvent *)e {
+    BOOL fire=pressed && NSPointInRect([self convertPoint:[e locationInWindow] fromView:nil],[self bounds]);
     pressed=NO;
     [self setNeedsDisplay:YES];
-    if (inside) [NSApp sendAction:action to:target from:self];
+    if (fire && action) [NSApp sendAction:action to:target from:self];
+}
+- (void)keyDown:(NSEvent *)e {
+    NSString *key=[e charactersIgnoringModifiers];
+    if ([key isEqual:@" "]) { spaceDown=YES; [self setNeedsDisplay:YES]; }
+    else if (([key isEqual:@"\r"] || [key isEqual:@"\003"]) && ![e isARepeat]) {
+        [self acknowledgePress];
+        if (action) [NSApp sendAction:action to:target from:self];
+    } else [super keyDown:e];
+}
+- (void)keyUp:(NSEvent *)e {
+    if (spaceDown && [[e charactersIgnoringModifiers] isEqual:@" "]) {
+        spaceDown=NO;
+        [self setNeedsDisplay:YES];
+        if (action) [NSApp sendAction:action to:target from:self];
+    } else [super keyUp:e];
 }
 @end

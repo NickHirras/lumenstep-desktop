@@ -3,6 +3,9 @@
 #pragma once
 #import <AppKit/AppKit.h>
 #import "LumenKit.h"
+#import "LumenMotion.h"
+#import "LumenLayout.h"
+#import "LumenBar.h"
 
 enum { GormAccent=0x2166e5, GormInk=0x263247, GormMuted=0x738096, GormRule=0xe2e8f2,
        GormSide=0xf3f6fc, GormTint=0xe4edff };
@@ -13,12 +16,17 @@ NSString *GormKindForObject(id object);
 NSString *GormClassLabel(NSString *className);
 void GormGlyph(NSString *kind, NSRect rect, int hex);
 
+enum { GormMaxSegments = 8 };
+
 @interface GormSegments : NSView {
     NSArray *titles;
-    NSInteger selected, pressed;
+    NSInteger selected, pressed, hovered;
+    LMSegmentMark mark;
+    LMControlMotion cellMotions[GormMaxSegments];
+    NSTrackingRectTag tracking;
     id target;
     SEL action;
-    BOOL enabled;
+    BOOL enabled, spaceDown;
 }
 - (void)setTitles:(NSArray *)names;
 - (void)setTarget:(id)receiver action:(SEL)selector;
@@ -30,9 +38,12 @@ void GormGlyph(NSString *kind, NSRect rect, int hex);
 
 @interface GormPill : NSView {
     NSString *title, *kind;
-    BOOL primary, pressed;
+    BOOL primary, pressed, hover, spaceDown;
+    LMControlMotion motion;
+    NSTrackingRectTag tracking;
     id target;
     SEL action;
 }
 - (id)initWithTitle:(NSString *)name kind:(NSString *)glyph primary:(BOOL)flag target:(id)receiver action:(SEL)selector;
+- (void)acknowledgePress;
 @end
