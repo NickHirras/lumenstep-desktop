@@ -338,10 +338,385 @@ static BOOL expiredEntry(NSDictionary *entry) {
         [self showToast:@"Calendar could not delete the event. Check storage and try again." error:YES];
         return;
     }
+    [self clearDraftForKey:[[AgendaItem localEvent:live] itemKey]];
     siblings=[self eventsOn:selectedDay];
     [self selectDay:selectedDay event:[siblings count]
         ?[siblings objectAtIndex:MIN(index==NSNotFound?0:index,[siblings count]-1)]:nil];
     NSString *title=[record objectForKey:@"title"];
     [self showToast:@"Event permanently deleted." error:NO];
     CalendarLog(@"Calendar event deleted: %@",title);
+}
+
+// ---- Private appointment draft recovery (Drafts.plist via LMCheckpoint) ----
+
+static const NSUInteger draftsLimit=4*1024*1024;
+static const NSUInteger maxDraftCount=32;
+
+static BOOL validDraftString(NSDictionary *row, NSString *key, NSUInteger maxLen, BOOL required) {
+    id val=[row objectForKey:key];
+    if (!val) return !required;
+    if (![val isKindOfClass:[NSString class]]) return NO;
+    NSUInteger len=[(NSString *)val length];
+    if (required && !len) return NO;
+    return len<=maxLen;
+}
+
+static BOOL validDraftInt(NSDictionary *row, NSString *key, NSInteger low, NSInteger high) {
+    id val=[row objectForKey:key];
+    if (![val isKindOfClass:[NSNumber class]]) return NO;
+    NSInteger v=[(NSNumber *)val integerValue];
+    return v>=low && v<=high;
+}
+
+static BOOL validDraftEntry(NSDictionary *row) {
+    if (![row isKindOfClass:[NSDictionary class]]) return NO;
+    if (!validDraftString(row,@"draftKey",512,YES)) return NO;
+    if (![[row objectForKey:@"updated"] isKindOfClass:[NSDate class]]) return NO;
+    NSString *kind=[row objectForKey:@"kind"];
+    if (![kind isKindOfClass:[NSString class]]) return NO;
+    BOOL isNew=[kind isEqual:@"new"];
+    BOOL isLocal=[kind isEqual:@"local"];
+    BOOL isOccurrence=[kind isEqual:@"occurrence"];
+    BOOL isOnline=[kind isEqual:@"online"];
+    if (!isNew && !isLocal && !isOccurrence && !isOnline) return NO;
+    if (!validDraftString(row,@"title",4096,NO) || !validDraftString(row,@"location",4096,NO) ||
+        !validDraftString(row,@"notes",65536,NO) || !validDraftString(row,@"zone",256,NO) ||
+        !validDraftString(row,@"startDay",64,NO) || !validDraftString(row,@"endDay",64,NO) ||
+        !validDraftString(row,@"startFold",64,NO) || !validDraftString(row,@"endFold",64,NO) ||
+        !validDraftString(row,@"recurrence",64,NO) || !validDraftString(row,@"focusedField",64,NO)) return NO;
+    if (![[row objectForKey:@"allDay"] isKindOfClass:[NSNumber class]]) return NO;
+    if (!validDraftInt(row,@"startHour",1,12) || !validDraftInt(row,@"startMinute",0,59) ||
+        !validDraftInt(row,@"startPeriod",0,1) || !validDraftInt(row,@"endHour",1,12) ||
+        !validDraftInt(row,@"endMinute",0,59) || !validDraftInt(row,@"endPeriod",0,1) ||
+        !validDraftInt(row,@"alarmMinutes",-2,3660*1440) ||
+        !validDraftInt(row,@"selectionLocation",0,65536) || !validDraftInt(row,@"selectionLength",0,65536)) return NO;
+    if (isLocal || isOccurrence) {
+        if (!validDraftString(row,@"store",256,YES) || !validDraftString(row,@"uid",512,YES)) return NO;
+        NSString *storeName=[row objectForKey:@"store"];
+        if (![storeName isEqual:[storeName lastPathComponent]] || [storeName isEqual:@".."] || [storeName isEqual:@"."]) return NO;
+        if (isOccurrence) {
+            if (!validDraftString(row,@"occurrenceDay",64,YES) || !parseDay([row objectForKey:@"occurrenceDay"])) return NO;
+        }
+    } else if (isOnline) {
+        if (!validDraftString(row,@"calendarKey",512,YES) || !validDraftString(row,@"account",512,NO) ||
+            !validDraftString(row,@"eventId",512,YES) || !validDraftString(row,@"eventVersion",512,NO) ||
+            !validDraftString(row,@"eventDay",64,NO)) return NO;
+    } else if (isNew) {
+        if (!validDraftString(row,@"calendarKey",512,NO) || !validDraftString(row,@"seedDay",64,NO)) return NO;
+        if (!validDraftInt(row,@"seedMinute",-1,1439)) return NO;
+    }
+    return YES;
+}
+
+static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, void *context) {
+    NSDate *da=[a objectForKey:@"updated"], *db=[b objectForKey:@"updated"];
+    NSComparisonResult order=[da compare:db];
+    if (order!=NSOrderedSame) return order;
+    return [[a objectForKey:@"draftKey"] compare:[b objectForKey:@"draftKey"]];
+}
+
+- (NSDictionary *)loadDraftMap {
+    NSString *path=calendarStatePath(@"Drafts.plist");
+    struct stat info;
+    if (lstat([path fileSystemRepresentation],&info)!=0)
+        return errno==ENOENT?[NSDictionary dictionary]:nil;
+    if (!S_ISREG(info.st_mode) || info.st_size<=0 || (NSUInteger)info.st_size>draftsLimit) return nil;
+    NSData *data=[NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    id raw=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+    if (![raw isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *saved=(NSDictionary *)raw;
+    if (![saved count]) return [NSDictionary dictionary];
+    id version=[saved objectForKey:@"version"];
+    NSArray *rows=[saved objectForKey:@"drafts"];
+    if (![version isKindOfClass:[NSNumber class]] || [version integerValue]!=1 ||
+        ![rows isKindOfClass:[NSArray class]] || [rows count]>maxDraftCount) return nil;
+    NSMutableDictionary *map=[NSMutableDictionary dictionary];
+    for (id row in rows) {
+        if (!validDraftEntry(row)) return nil;
+        [map setObject:row forKey:[row objectForKey:@"draftKey"]];
+    }
+    return map;
+}
+
+- (NSDictionary *)draftPayloadForMap:(NSDictionary *)map {
+    NSMutableArray *ordered=[NSMutableArray arrayWithArray:[map allValues]];
+    [ordered sortUsingFunction:compareDraftRecords context:NULL];
+    while ([ordered count]>maxDraftCount) [ordered removeObjectAtIndex:0];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInteger:1],@"version",ordered,@"drafts",nil];
+}
+
+- (BOOL)writeDraftMap:(NSDictionary *)next synchronous:(BOOL)sync {
+#ifdef CALENDAR_TEST_FIXTURES
+    if (failDraftSave) { failDraftSave=NO; return NO; }
+#endif
+    NSString *path=calendarStatePath(@"Drafts.plist");
+    if (!draftCheckpoint) {
+        draftCheckpoint=[[LMCheckpoint alloc] initWithPath:path byteLimit:draftsLimit];
+    }
+    if (![next count]) {
+        if (sync) {
+            if (![draftCheckpoint clear]) return NO;
+            chmod([[path stringByDeletingLastPathComponent] fileSystemRepresentation],0700);
+            [savedDrafts removeAllObjects];
+            return YES;
+        }
+        [draftCheckpoint enqueue:[NSDictionary dictionary]];
+        [savedDrafts removeAllObjects];
+        return YES;
+    }
+    NSDictionary *payload=[self draftPayloadForMap:next];
+    if (sync) {
+        if (![draftCheckpoint flush:payload]) return NO;
+        chmod([[path stringByDeletingLastPathComponent] fileSystemRepresentation],0700);
+        [savedDrafts setDictionary:next];
+        return YES;
+    }
+    [draftCheckpoint enqueue:payload];
+    [savedDrafts setDictionary:next];
+    return YES;
+}
+
+- (BOOL)hasSavedDraftForKey:(NSString *)key {
+    return [key length] && [savedDrafts objectForKey:key]!=nil;
+}
+
+- (BOOL)saveDraftFromEditor:(AgendaEventEditor *)editor synchronous:(BOOL)sync {
+    if (!editor || [editor isReadOnly]) return YES;
+    NSString *key=[editor draftKey];
+    NSDictionary *record=[editor draftRecord];
+    if (![key length] || !record) return YES;
+    NSMutableDictionary *next=[[savedDrafts mutableCopy] autorelease];
+    [next setObject:record forKey:key];
+    BOOL ok=[self writeDraftMap:next synchronous:sync];
+    if (ok && sync) CalendarLog(@"Calendar draft saved: %@",key);
+    return ok;
+}
+
+- (BOOL)clearDraftForKey:(NSString *)key {
+    if (![key length]) return YES;
+    for (NSUInteger i=[pendingOnlineDrafts count];i>0;i--) {
+        if ([[[pendingOnlineDrafts objectAtIndex:i-1] objectForKey:@"draftKey"] isEqual:key])
+            [pendingOnlineDrafts removeObjectAtIndex:i-1];
+    }
+    if (![savedDrafts objectForKey:key]) return YES;
+    NSMutableDictionary *next=[[savedDrafts mutableCopy] autorelease];
+    [next removeObjectForKey:key];
+    BOOL ok=[self writeDraftMap:next synchronous:YES];
+    if (ok) CalendarLog(@"Calendar draft cleared: %@",key);
+    return ok;
+}
+
+- (BOOL)flushAllEditorDrafts {
+    NSMutableDictionary *next=[[savedDrafts mutableCopy] autorelease];
+    BOOL anyDirty=NO, changed=NO;
+    for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+        if ([ed isReadOnly]) continue;
+        NSString *key=[ed draftKey];
+        if ([ed isDirty]) {
+            NSDictionary *rec=[ed draftRecord];
+            if (rec && [key length]) {
+                [next setObject:rec forKey:key];
+                anyDirty=YES;
+                changed=YES;
+            }
+        } else if ([key length] && [next objectForKey:key]) {
+            [next removeObjectForKey:key];
+            changed=YES;
+        }
+    }
+    if (!anyDirty && !changed) return YES;
+    BOOL ok=[self writeDraftMap:next synchronous:YES];
+    if (ok && anyDirty) CalendarLog(@"Calendar draft flush: %lu active",(unsigned long)[next count]);
+    return ok;
+}
+
+- (BOOL)prepareSessionExit {
+    if ([self window] && [LMReview activeIn:[self window]]) return NO;
+    for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+        if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) return NO;
+    }
+    return [self flushAllEditorDrafts];
+}
+
+- (BOOL)validateSessionExit {
+    if ([self window] && [LMReview activeIn:[self window]]) return NO;
+    for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+        if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) return NO;
+    }
+    return YES;
+}
+
+- (void)forceDiscardRecoveryAndTerminate {
+    discardRecoveryOnQuit=YES;
+    [NSApp terminate:self];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (discardRecoveryOnQuit) return NSTerminateNow;
+    if ([self window] && [LMReview activeIn:[self window]]) return NSTerminateCancel;
+    for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+        if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) return NSTerminateCancel;
+    }
+    if (![self flushAllEditorDrafts]) {
+        for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+            if ([ed isDirty]) {
+                [ed bringToFront];
+                [ed presentCheckpointFailureTerminating:YES];
+                return NSTerminateCancel;
+            }
+        }
+    }
+    return NSTerminateNow;
+}
+
+- (void)applicationWillTerminate {
+    if (discardRecoveryOnQuit) return;
+    [self flushAllEditorDrafts];
+}
+
+- (BOOL)prepareMainWindowClose {
+    if (![eventEditors count]) return YES;
+    for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+        if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) {
+            [ed bringToFront];
+            return NO;
+        }
+    }
+    if (![self flushAllEditorDrafts]) {
+        for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+            if ([ed isDirty]) {
+                [ed bringToFront];
+                [ed presentCheckpointFailureTerminating:YES];
+                return NO;
+            }
+        }
+    }
+    closingMainWindow=YES;
+    for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
+        [ed closePreservingDraft];
+    }
+    return YES;
+}
+
+- (AgendaEventEditor *)openEditorForDraft:(NSDictionary *)entry item:(AgendaItem *)item day:(NSCalendarDate *)day minute:(NSInteger)minute {
+    NSString *key=[entry objectForKey:@"draftKey"];
+    for (AgendaEventEditor *existing in eventEditors) {
+        if ([[existing draftKey] isEqual:key]) {
+            [existing bringToFront];
+            return existing;
+        }
+    }
+    AgendaEventEditor *editor=[[[AgendaEventEditor alloc] initWithSurface:self item:item day:day minute:minute draft:entry] autorelease];
+    [eventEditors addObject:editor];
+    [editor show];
+    return editor;
+}
+
+- (BOOL)restoreDraftEntry:(NSDictionary *)entry allowOnlineDefer:(BOOL)deferOnline {
+    NSString *kind=[entry objectForKey:@"kind"];
+    NSString *key=[entry objectForKey:@"draftKey"];
+    for (AgendaEventEditor *existing in eventEditors)
+        if ([[existing draftKey] isEqual:key]) return YES;
+    if ([kind isEqual:@"local"]) {
+        id store=[manager storeForName:[entry objectForKey:@"store"]];
+        id ev=[store elementWithUID:[entry objectForKey:@"uid"]];
+        if (ev && [store writable] && ![ev rrule]) {
+            AgendaItem *item=[AgendaItem localEvent:ev];
+            [self openEditorForDraft:entry item:item day:midnight([item start]) minute:-1];
+            return YES;
+        }
+        NSCalendarDate *fallbackDay=parseDay([entry objectForKey:@"startDay"])?:today;
+        [self openEditorForDraft:entry item:nil day:fallbackDay minute:-1];
+        return YES;
+    }
+    if ([kind isEqual:@"occurrence"]) {
+        id store=[manager storeForName:[entry objectForKey:@"store"]];
+        id ev=[store elementWithUID:[entry objectForKey:@"uid"]];
+        NSCalendarDate *occDay=parseDay([entry objectForKey:@"occurrenceDay"]);
+        if (ev && [store writable] && [ev rrule] && occDay) {
+            for (AgendaItem *candidate in [self eventsOn:occDay]) {
+                if ([candidate event]==ev && [[candidate itemKey] isEqual:key]) {
+                    [self openEditorForDraft:entry item:candidate day:occDay minute:-1];
+                    return YES;
+                }
+            }
+        }
+        NSCalendarDate *fallbackDay=occDay?:(parseDay([entry objectForKey:@"startDay"])?:today);
+        [self openEditorForDraft:entry item:nil day:fallbackDay minute:-1];
+        return YES;
+    }
+    if ([kind isEqual:@"new"]) {
+        NSString *calKey=[entry objectForKey:@"calendarKey"];
+        if (deferOnline && accounts && ![accounts loadedSources] && [calKey length] && ![calKey hasPrefix:@"local:"]) {
+            [pendingOnlineDrafts addObject:entry];
+            return NO;
+        }
+        NSCalendarDate *seed=parseDay([entry objectForKey:@"seedDay"])?:today;
+        NSInteger minute=[[entry objectForKey:@"seedMinute"] integerValue];
+        [self openEditorForDraft:entry item:nil day:seed minute:minute];
+        return YES;
+    }
+    if ([kind isEqual:@"online"]) {
+        if (!accounts) return NO;
+        if (deferOnline) {
+            [pendingOnlineDrafts addObject:entry];
+            return [self restorePendingOnlineDrafts];
+        }
+        NSString *calKey=[entry objectForKey:@"calendarKey"];
+        NSString *eventId=[entry objectForKey:@"eventId"];
+        AgendaCalendar *targetCal=nil;
+        for (AgendaCalendar *cal in [accounts calendars]) {
+            if ([cal->key isEqual:calKey]) { targetCal=cal; break; }
+        }
+        if (!targetCal || !targetCal->loaded) return NO;
+        for (NSArray *dayList in [targetCal->byDay allValues]) {
+            for (AgendaItem *candidate in dayList) {
+                if ([[candidate itemKey] isEqual:key] ||
+                    [[[candidate row] objectForKey:@"id"] isEqual:eventId]) {
+                    if ([candidate editable]) {
+                        [self openEditorForDraft:entry item:candidate day:midnight([candidate start]) minute:-1];
+                        return YES;
+                    }
+                    return NO;
+                }
+            }
+        }
+        NSCalendarDate *eventDay=parseDay([entry objectForKey:@"eventDay"]);
+        if (eventDay && !restoredOnlineRangeFetch) {
+            NSTimeInterval ts=[eventDay timeIntervalSince1970];
+            if (ts<targetCal->loadedStart || ts>=targetCal->loadedEnd) {
+                restoredOnlineRangeFetch=YES;
+                [self selectDay:eventDay event:nil];
+            }
+        }
+        return NO;
+    }
+    return NO;
+}
+
+- (BOOL)restorePendingOnlineDrafts {
+    if (![pendingOnlineDrafts count] || !accounts) return NO;
+    BOOL restoredAny=NO;
+    for (NSDictionary *entry in [NSArray arrayWithArray:pendingOnlineDrafts]) {
+        NSString *kind=[entry objectForKey:@"kind"];
+        if ([kind isEqual:@"new"] && ![accounts loadedSources]) continue;
+        if ([self restoreDraftEntry:entry allowOnlineDefer:NO]) {
+            [pendingOnlineDrafts removeObjectIdenticalTo:entry];
+            restoredAny=YES;
+        }
+    }
+    return restoredAny;
+}
+
+- (void)restoreSavedDrafts {
+    NSDictionary *loaded=[self loadDraftMap];
+    if (!loaded) return;
+    [savedDrafts setDictionary:loaded];
+    if (![loaded count]) return;
+    NSMutableArray *ordered=[NSMutableArray arrayWithArray:[loaded allValues]];
+    [ordered sortUsingFunction:compareDraftRecords context:NULL];
+    for (NSDictionary *entry in ordered) {
+        [self restoreDraftEntry:entry allowOnlineDefer:YES];
+    }
 }

@@ -20,7 +20,13 @@ quit() {
     wait "$pid"
 }
 editor() {
-    ed=$(timeout 6 xdotool search --sync --onlyvisible --name "^$1$" |head -1)
+    ed=
+    for _ in $(seq 1 60); do
+        ed=$(xdotool search --onlyvisible --name "^$1$" 2>/dev/null | head -1 || true)
+        if [[ -n $ed ]]; then break; fi
+        sleep .1
+    done
+    [[ -n $ed ]] || { echo "Timed out waiting for window $1" >&2; return 1; }
     xdotool windowfocus "$ed" sleep .25
 }
 click() { xdotool mousemove --window "$ed" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .35; }

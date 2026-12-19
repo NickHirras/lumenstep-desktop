@@ -323,7 +323,34 @@ write_count 5
 set_appearance "${LUMEN_TEST_APPEARANCE:-light}"
 key 1; sleep .4
 kill -0 "$app"
-quit
+
+# Closing an edited online event window parks the draft locally with zero network writes;
+# relaunch restores the draft editor once online calendars load, and explicit Cancel discards it.
+click 600 486
+waitlog run.log 'selected 2026-12-15, Hack night'
+key Return
+ed=$(editor 'Edit event')
+type_text 'Hack night draft'
+xdotool windowfocus "$ed" key alt+w sleep .4
+if xdotool search --onlyvisible --name '^Edit event$' >/dev/null 2>&1; then
+    echo 'Online Edit event did not close silently on window close' >&2; exit 1
+fi
+write_count 5
+xdotool windowfocus "$win" key alt+q
+timeout 5 tail --pid="$app" -f /dev/null
+wait "$app"
+
+launch run-draft.log
+waitlog run-draft.log 'Calendar loaded Work'
+waitlog run-draft.log 'Calendar draft restored:'
+ed=$(editor 'Edit event')
+write_count 5
+xdotool windowfocus "$ed" key Escape sleep .4
+waitlog run-draft.log 'Calendar draft discarded:'
+write_count 5
+xdotool windowfocus "$win" key alt+q
+timeout 5 tail --pid="$app" -f /dev/null
+wait "$app"
 
 # Account service trouble: reported with a way out, never a blank calendar.
 control '{"sources": "error"}'

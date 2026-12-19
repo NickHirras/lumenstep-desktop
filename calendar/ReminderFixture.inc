@@ -1,5 +1,106 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Runs inside the actual SimpleAgenda process, before external input.
+- (void)testDraftRecovery {
+    AgendaItem *item=[[self eventsOn:today] firstObject];
+    id ev=[item event];
+    id store=[ev store];
+    NSString *origTitle=[[[ev summary] copy] autorelease];
+    NSData *origArchive=eventArchive(ev);
+    NSFileManager *files=[NSFileManager defaultManager];
+    NSString *draftPath=calendarStatePath(@"Drafts.plist");
+    [files removeItemAtPath:draftPath error:NULL];
+    [savedDrafts removeAllObjects];
+
+    // Open editor, mutate fields without saving, verify no store mutation & non-blocking session exit.
+    [self presentEditorFor:item day:today minute:-1];
+    NSAssert([eventEditors count]==1,@"draft test editor opened");
+    AgendaEventEditor *ed=[eventEditors lastObject];
+    NSTextField *title=[ed valueForKey:@"titleField"];
+    NSTextField *loc=[ed valueForKey:@"locationField"];
+    NSButton *allDay=[ed valueForKey:@"allDayButton"];
+    [title setStringValue:@"Draft title unsaved"];
+    [loc setStringValue:@"Draft room 9"];
+    [allDay setState:NSOnState];
+    [ed allDayChanged:allDay];
+    [[ed window] makeFirstResponder:loc];
+    NSAssert([ed isDirty],@"edited form must be dirty");
+    NSAssert(![store modified] && [origArchive isEqual:eventArchive(ev)] && [[ev summary] isEqual:origTitle],
+        @"editing draft must not mutate store");
+    NSAssert([ed lumenPrepareSessionExit] && [self prepareSessionExit],
+        @"open dirty event editor must not block session exit");
+    struct stat st, dirSt;
+    NSAssert(lstat([draftPath fileSystemRepresentation],&st)==0 && S_ISREG(st.st_mode) && (st.st_mode & 0777)==0600,
+        @"Drafts.plist must be private 0600 regular file");
+    NSAssert(lstat([[draftPath stringByDeletingLastPathComponent] fileSystemRepresentation],&dirSt)==0 &&
+        (dirSt.st_mode & 0777)==0700,@"LumenCalendar dir must be 0700");
+    NSDictionary *loaded=[self loadDraftMap];
+    NSDictionary *entry=[loaded objectForKey:[item itemKey]];
+    NSAssert(entry && [[entry objectForKey:@"title"] isEqual:@"Draft title unsaved"] &&
+        [[entry objectForKey:@"location"] isEqual:@"Draft room 9"] &&
+        [[entry objectForKey:@"allDay"] boolValue] &&
+        [[entry objectForKey:@"focusedField"] isEqual:@"location"],@"serialized draft fields");
+
+    // Simulate checkpoint failure: session exit returns NO, windowShouldClose presents LMReview.
+    NSAssert([files removeItemAtPath:draftPath error:NULL] &&
+        [files createDirectoryAtPath:draftPath withIntermediateDirectories:YES attributes:nil error:NULL],
+        @"blocking Drafts.plist dir");
+    NSAssert(![ed lumenPrepareSessionExit],@"checkpoint failure must hold session exit");
+    NSAssert(![(id)ed windowShouldClose:[ed window]],@"checkpoint failure must hold close");
+    NSAssert([LMReview activeIn:[ed window]]!=nil,@"checkpoint failure must present LMReview");
+    NSAssert([LMReview cancelActiveIn:[ed window]],@"cancel checkpoint failure review");
+    NSAssert([files removeItemAtPath:draftPath error:NULL],@"clear blocking dir");
+
+    // Silent close-parks-draft: windowShouldClose returns YES with zero modal, store still untouched.
+    NSAssert([(id)ed windowShouldClose:[ed window]] && ![LMReview activeIn:[ed window]],
+        @"close must silently park draft with zero modal");
+    [ed close];
+    NSAssert([eventEditors count]==0,@"editor closed");
+    NSAssert([origArchive isEqual:eventArchive(ev)] && [[ev summary] isEqual:origTitle],
+        @"closing draft must not mutate store");
+    NSAssert([[self loadDraftMap] count]==1,@"draft persisted on disk");
+
+    // Restore on launch brings draft back with dirty baseline preserved across a second close.
+    [savedDrafts removeAllObjects];
+    [self restoreSavedDrafts];
+    NSAssert([eventEditors count]==1,@"launch restore opened draft editor");
+    AgendaEventEditor *restored=[eventEditors lastObject];
+    NSDictionary *restoredRec=[restored draftRecord];
+    NSAssert([restored isDirty] && [[restoredRec objectForKey:@"title"] isEqual:@"Draft title unsaved"] &&
+        [[restoredRec objectForKey:@"location"] isEqual:@"Draft room 9"] &&
+        [[restoredRec objectForKey:@"allDay"] boolValue] &&
+        [[restoredRec objectForKey:@"focusedField"] isEqual:@"location"],@"restored draft state");
+    NSAssert([(id)restored windowShouldClose:[restored window]],@"second close keeps draft parked");
+    [restored close];
+    NSAssert([[self loadDraftMap] count]==1,@"second close preserved draft");
+
+    // Re-editing the same event resumes its parked draft; explicit Cancel discards it.
+    [self presentEditorFor:item day:today minute:-1];
+    NSAssert([eventEditors count]==1,@"re-edit opened editor");
+    AgendaEventEditor *reopened=[eventEditors lastObject];
+    NSAssert([reopened isDirty] && [[[reopened draftRecord] objectForKey:@"title"] isEqual:@"Draft title unsaved"],
+        @"re-edit resumed parked draft");
+    [(id)reopened cancel:nil];
+    NSAssert([eventEditors count]==0 && [[self loadDraftMap] count]==0,@"explicit cancel cleared draft");
+    NSAssert([origArchive isEqual:eventArchive(ev)],@"cancel left store untouched");
+
+    // Clean untouched new-event close writes no draft.
+    [self presentEditorFor:nil day:today minute:-1];
+    AgendaEventEditor *cleanEd=[eventEditors lastObject];
+    NSAssert(![cleanEd isDirty] && [(id)cleanEd windowShouldClose:[cleanEd window]],@"clean close");
+    [cleanEd close];
+    NSAssert([[self loadDraftMap] count]==0,@"clean editor leaves no draft");
+
+    // Corrupt and symlink Drafts.plist must be rejected strictly on read.
+    NSAssert([[@"not a plist" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:draftPath atomically:YES],@"corrupt write");
+    NSAssert([self loadDraftMap]==nil,@"corrupt Drafts.plist rejected");
+    NSAssert([files removeItemAtPath:draftPath error:NULL],@"remove corrupt");
+    NSAssert(symlink("/etc/hosts",[draftPath fileSystemRepresentation])==0,@"symlink setup");
+    NSAssert([self loadDraftMap]==nil,@"symlink Drafts.plist rejected");
+    NSAssert([files removeItemAtPath:draftPath error:NULL],@"cleanup symlink");
+    [savedDrafts removeAllObjects];
+    CalendarLog(@"Verified draft persistence, non-blocking session exit, checkpoint failure review, restore and explicit cancel");
+}
+
 - (void)testRecovery {
     AgendaCalendar *target=[[self localCalendars] firstObject];
     id store=target->store;
@@ -39,6 +140,7 @@
     [self clearToast]; [undoHistory removeAllObjects]; [redoHistory removeAllObjects];
     [self selectDay:today event:nil];
     CalendarLog(@"Verified retry after failed create and edit, unreadable Trash, cleanup failure and 30-day expiry");
+    [self testDraftRecovery];
 }
 
 // Deterministic stand-in for a trusted scheduler. Never exported, and

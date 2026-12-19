@@ -14,6 +14,7 @@
     [dateTarget setStringValue:isoDay([picker civilDay])];
     if (dateTarget==startDayField) [self startChanged:nil];
     else [self endChanged:nil];
+    [self markDraftDirty];
 }
 - (NSArray *)matches:(BOOL)start {
     NSTextField *field=start?startDayField:endDayField;
@@ -63,6 +64,7 @@
     [self refreshOffsets:YES preserving:nil];
     [self refreshOffsets:NO preserving:nil];
     [lastStart release]; lastStart=[[self resolveStart:YES] retain];
+    [self markDraftDirty];
 }
 - (void)installDateControls:(NSView *)content {
     LMPalette pal=LMPaletteCurrent();
