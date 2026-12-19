@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LTWorkspace.h"
+#import "../kit/LumenKit.h"
 #include <errno.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -158,15 +159,22 @@
         styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [panel setReleasedWhenClosed:NO];
     [panel setTitle:saving ? @"Save Workspace" : @"Open Workspace"];
+    LMPalette p = LMPaletteCurrent();
+    [panel setBackgroundColor:LMRawColor(p.windowBg)];
     NSView *content = [panel contentView];
     NSTextField *label = [[[NSTextField alloc] initWithFrame:NSMakeRect(18,104,426,46)] autorelease];
     [label setEditable:NO]; [label setSelectable:NO]; [label setBordered:NO]; [label setDrawsBackground:NO];
+    [label setFont:LMFont(LMTypeLabelSize, NO)];
+    [label setTextColor:LMRawColor(p.ink)];
     [label setStringValue:saving ? @"Save the current windows, tabs, panes and local folders. Opening a workspace starts fresh shells." :
         @"Open a saved layout in new windows. Remote panes start locally. Commands are never replayed."];
     [content addSubview:label];
     NSRect field = NSMakeRect(18,65,426,30);
     if (saving) {
         nameField = [[[NSTextField alloc] initWithFrame:field] autorelease];
+        [nameField setFont:LMFont(LMTypeLabelSize, NO)];
+        [nameField setTextColor:LMRawColor(p.ink)];
+        [nameField setBackgroundColor:LMRawColor(p.canvas)];
         [nameField setStringValue:@"My workspace"];
         [nameField setTarget:self]; [nameField setAction:@selector(apply:)];
         [content addSubview:nameField];

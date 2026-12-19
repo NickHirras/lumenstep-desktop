@@ -66,7 +66,7 @@ Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+cl
 | Ctrl+Shift+N | New window |
 | Ctrl+Shift+M / Ctrl+Shift+R | Running Sessions / resume last detached local session |
 | Ctrl+Shift+D / Ctrl+Shift+E | Split right / below |
-| Ctrl+Shift+P / Ctrl+Shift+X | Next pane / close pane |
+| Alt+Arrow / Ctrl+Shift+P / Ctrl+Shift+X | Focus adjacent pane / next pane / close pane |
 | Ctrl+Shift+S / Ctrl+Shift+O | Save / open workspace |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+Shift+L | Search tabs |

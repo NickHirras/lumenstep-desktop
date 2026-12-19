@@ -4,6 +4,7 @@
 #pragma once
 
 #import <AppKit/AppKit.h>
+#import "../kit/LumenMotion.h"
 
 extern NSString *const LTTerminalTitleDidChange;
 extern NSString *const LTTerminalDidExit;
@@ -77,6 +78,13 @@ extern NSString *const LTTerminalElevatedDidChange;
     NSTimeInterval copyFlashStart;
     NSTimer *copyFlashTimer;
     id copyFlashTimerTarget;
+
+    // Split-pane focus springs & disclosure resize coordination
+    BOOL gridResizeSuspended;
+    BOOL focusSpringInitialized;
+    LMSpring focusAlphaSpring;
+    LMSpring focusSpanSpring;
+    NSTimeInterval focusFrameRequested;
 }
 
 - (id)initWithFrame:(NSRect)frame;
@@ -103,5 +111,11 @@ extern NSString *const LTTerminalElevatedDidChange;
 - (void)setFontSize:(CGFloat)size;
 - (NSRange)findPosition;
 - (void)findText:(NSString *)text backwards:(BOOL)backwards;
+- (NSUInteger)scrollbackOffset;
+- (void)setScrollbackOffset:(NSUInteger)offset;
+- (void)setGridResizeSuspended:(BOOL)suspended;
+- (double)activePaneFocusAlpha;
+- (double)activePaneFocusSpan;
+- (BOOL)isFocusTransitionAnimating;
 
 @end

@@ -3,6 +3,7 @@
 #import "../kit/LumenKit.h"
 #import "LTTerminalView.h"
 #import "../kit/LumenUtility.h"
+#import "../kit/LumenTransition.h"
 
 @class LTWindowController;
 @class LTTabStripView;
@@ -40,11 +41,17 @@
 - (void)setLTController:(LTWindowController *)controller;
 @end
 
-@interface LTWindowController : NSObject {
+@interface LTWindowController : NSObject <LMTransitionLayout> {
     LTWindow *window;
     NSView *surface;
     LTTabStripView *tabStrip;
+    LMDisclosure *findDisclosure;
+    LMRevealView *findClip;
     LTFindBarView *findBar;
+    CGFloat lastFindHeight;
+    CGFloat lastTargetFind;
+    CGFloat lastLayoutScale;
+    BOOL findAnimating;
     NSButton *restart, *closeExited;
     NSView *terminalHost;
 
@@ -71,6 +78,8 @@
 - (NSUInteger)runningSessionCount;
 - (CGFloat)fontSize;
 - (BOOL)isFindVisible;
+- (CGFloat)disclosedFindHeight;
+- (BOOL)isFindTransitionRunning;
 
 - (void)showWindow;
 - (void)layoutViews;
@@ -97,6 +106,7 @@
 - (void)splitRight:(id)sender;
 - (void)splitBelow:(id)sender;
 - (void)nextPane:(id)sender;
+- (BOOL)focusPaneInDirection:(unichar)arrow;
 - (void)closePane:(id)sender;
 - (void)focusPane:(LTTerminalView *)view;
 - (NSArray *)allTerminalViews;

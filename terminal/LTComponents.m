@@ -3,3 +3,5 @@
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenTransition.inc"
+#import "../kit/LumenProgress.inc"

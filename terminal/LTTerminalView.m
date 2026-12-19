@@ -8,10 +8,15 @@
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenForm.h"
 #import "../kit/LumenScroll.h"
+#import <GNUstepGUI/GSTheme.h>
 
 @interface NSWindow (LTScrolling)
 - (void)trackTerminal:(NSView *)view at:(NSPoint)point;
 - (NSString *)paneDescription:(NSView *)view;
+@end
+
+@interface NSView (LTPaneFocusNotify)
+- (void)syncPaneFocusAnimated:(BOOL)animated;
 @end
 
 #include <ctype.h>
@@ -278,27 +283,30 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
+    LMPalette p = LMPaletteCurrent();
 
-    [lt_color_rgba(0x00, 0x00, 0x00, 0.34) setFill];
+    [[NSColor colorWithCalibratedWhite:0.0 alpha:(p.dark ? 0.40 : 0.16)] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(box, 0.0, 2.0)
-                                     xRadius:8.0
-                                     yRadius:8.0] fill];
+                                     xRadius:LMRadiusOverlay
+                                     yRadius:LMRadiusOverlay] fill];
 
-    [lt_color_rgb(0x38, 0x43, 0x59) setFill];
+    [LMRawColor(p.borderStrong) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, -1.0, -1.0)
-                                     xRadius:8.0
-                                     yRadius:8.0] fill];
+                                     xRadius:LMRadiusOverlay
+                                     yRadius:LMRadiusOverlay] fill];
 
-    [lt_color_rgb(0x1E, 0x23, 0x30) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:7.0 yRadius:7.0] fill];
+    [LMRawColor(p.controlBg) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:box
+                                     xRadius:LMRadiusOverlay - 1.0
+                                     yRadius:LMRadiusOverlay - 1.0] fill];
 
-    [lt_color_rgb(0x31, 0x3B, 0x4E) setFill];
+    [LMRawColor(p.border) setFill];
     NSRectFill(NSMakeRect(box.origin.x + 10.0, box.origin.y + 63.5, box.size.width - 20.0, 1.0));
 
     NSString *titles[3] = { @"Copy", @"Paste", @"Clear Scrollback" };
     NSString *hints[3]  = { @"Ctrl+Shift+C", @"Ctrl+Shift+V", @"Ctrl+Shift+K" };
-    NSFont *labelFont = [NSFont systemFontOfSize:12.5];
-    NSFont *hintFont = [NSFont systemFontOfSize:11.0];
+    NSFont *labelFont = LMFont(13.0, NO);
+    NSFont *hintFont = LMFont(11.5, NO);
 
     NSInteger i;
     for (i = 0; i < 3; i++) {
@@ -307,19 +315,21 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         BOOL hovered = (enabled && i == hoverIndex);
 
         if (hovered) {
-            [lt_color_rgb(0x22, 0x66, 0xE3) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:itemRect xRadius:5.0 yRadius:5.0] fill];
+            [LMRawColor(p.accentSoft) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:itemRect
+                                             xRadius:LMRadiusSelection
+                                             yRadius:LMRadiusSelection] fill];
         }
 
         NSColor *fg = hovered
-            ? lt_color_rgb(0xFF, 0xFF, 0xFF)
-            : (enabled ? lt_color_rgb(0xE6, 0xE9, 0xEF) : lt_color_rgb(0x6D, 0x77, 0x8A));
+            ? LMRawColor(p.accentText)
+            : (enabled ? LMRawColor(p.ink) : LMRawColor(p.disabledText));
         NSColor *hintFg = hovered
-            ? lt_color_rgba(0xFF, 0xFF, 0xFF, 0.85)
-            : (enabled ? lt_color_rgb(0x8B, 0x96, 0xAA) : lt_color_rgb(0x55, 0x5E, 0x70));
+            ? LMRawColor(p.accentText)
+            : (enabled ? LMRawColor(p.mutedStrong) : LMRawColor(p.disabledText));
 
         NSDictionary *labelAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            labelFont, NSFontAttributeName,
+            hovered ? LMFont(13.0, YES) : labelFont, NSFontAttributeName,
             fg, NSForegroundColorAttributeName,
             nil];
         NSDictionary *hintAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -493,6 +503,16 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
                                              cols:initCols
                                     maxScrollback:LTDefaultMaxScrollback];
         [session setDelegate:self];
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self
+               selector:@selector(_appearanceDidChange:)
+                   name:LMAppearanceDidChangeNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(_appearanceDidChange:)
+                   name:GSThemeDidActivateNotification
+                 object:nil];
 
         [self setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
     }
@@ -829,6 +849,66 @@ static BOOL persistentSessions;
 
 - (NSRange)findPosition { return findPosition; }
 
+- (NSUInteger)scrollbackOffset { return scrollOffset; }
+
+- (void)setScrollbackOffset:(NSUInteger)offset {
+    if (!session || [session isAltScreen]) {
+        scrollOffset = 0;
+        return;
+    }
+    NSUInteger sb = [session scrollbackCount];
+    scrollOffset = MIN(offset, sb);
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setGridResizeSuspended:(BOOL)suspended {
+    if (gridResizeSuspended == suspended) return;
+    gridResizeSuspended = suspended;
+    if (!gridResizeSuspended) {
+        [self _updateGridSizeForBounds:[self bounds]];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (double)activePaneFocusAlpha {
+    LMSpringAdvance(&focusAlphaSpring, LMMotionNow());
+    return lmClamp01(focusAlphaSpring.value);
+}
+
+- (double)activePaneFocusSpan {
+    LMSpringAdvance(&focusSpanSpring, LMMotionNow());
+    return MAX(0.0, focusSpanSpring.value);
+}
+
+- (BOOL)isFocusTransitionAnimating {
+    NSTimeInterval now = LMMotionNow();
+    BOOL moving = LMSpringAdvance(&focusAlphaSpring, now);
+    moving |= LMSpringAdvance(&focusSpanSpring, now);
+    return moving || focusAlphaSpring.end != 0 || focusSpanSpring.end != 0;
+}
+
+- (void)_syncFocusSpringsAnimated:(BOOL)animated {
+    BOOL split = [[self superview] isKindOfClass:[NSSplitView class]];
+    double target = (split && viewFocused && windowKey) ? 1.0 : 0.0;
+    NSTimeInterval now = LMMotionNow();
+    BOOL instant = !animated || !focusSpringInitialized || !split || LMReducedMotion();
+    LMSpringTargetSpec(&focusAlphaSpring, target, now, LMSpringEffectsFast, instant);
+    LMSpringTargetSpec(&focusSpanSpring, target, now, LMSpringSpatialFast, instant);
+    focusSpringInitialized = YES;
+    for (NSView *anc = [self superview]; anc; anc = [anc superview]) {
+        if ([anc respondsToSelector:@selector(syncPaneFocusAnimated:)]) {
+            [anc syncPaneFocusAnimated:animated];
+        }
+    }
+}
+
+- (void)_appearanceDidChange:(NSNotification *)note {
+    (void)note;
+    LMAppearanceRefresh();
+    [self setNeedsDisplay:YES];
+}
+
 - (void)findText:(NSString *)text backwards:(BOOL)backwards {
     findPosition = NSMakeRange(0, 0);
     if (!session) return;
@@ -1004,7 +1084,7 @@ static BOOL persistentSessions;
 }
 
 - (void)_updateGridSizeForBounds:(NSRect)bounds {
-    if (!session || cellWidth <= 0.0 || cellHeight <= 0.0) return;
+    if (gridResizeSuspended || !session || cellWidth <= 0.0 || cellHeight <= 0.0) return;
 
     CGFloat availW = bounds.size.width - (padX * 2.0) - scrollbarWidth;
     CGFloat availH = bounds.size.height - (padY * 2.0);
@@ -1015,11 +1095,26 @@ static BOOL persistentSessions;
 
     if (newRows != [session rows] || newCols != [session cols]) {
         int oldCols = [session cols];
+        BOOL wasScrolled = (![session isAltScreen] && scrollOffset > 0);
+        NSUInteger oldSb = [session scrollbackCount];
+        NSUInteger anchoredTopVRow = wasScrolled ? [self _topVisibleVirtualRow] : 0;
+        BOOL hadPreFindAnchor = (![session isAltScreen] && lastFindText != nil && preFindOffset > 0);
+        NSUInteger anchoredPreFindTopVRow = (hadPreFindAnchor && preFindOffset <= oldSb)
+            ? (oldSb - preFindOffset) : 0;
+
         scrollRemainder = 0;
         [session resizeToRows:newRows
                          cols:newCols
                    pixelWidth:(int)(newCols * cellWidth)
                   pixelHeight:(int)(newRows * cellHeight)];
+
+        NSUInteger newSb = [session scrollbackCount];
+        if (wasScrolled) {
+            scrollOffset = (newSb > anchoredTopVRow) ? (newSb - anchoredTopVRow) : 0;
+        }
+        if (hadPreFindAnchor) {
+            preFindOffset = (newSb > anchoredPreFindTopVRow) ? (newSb - anchoredPreFindTopVRow) : 0;
+        }
         [self _clampScrollOffset];
         // libvterm keeps virtual row identities. Remap both insertion boundaries
         // to the new stride, preserving a trailing edge on the previous row.
@@ -1090,6 +1185,7 @@ static BOOL persistentSessions;
                                                    object:win];
     }
     [self _updateGridSizeForBounds:[self bounds]];
+    [self _syncFocusSpringsAnimated:NO];
     [self setNeedsDisplay:YES];
 }
 
@@ -1101,6 +1197,7 @@ static BOOL persistentSessions;
     if (viewFocused && session) {
         [session setFocus:YES];
     }
+    [self _syncFocusSpringsAnimated:[[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
 }
@@ -1113,6 +1210,7 @@ static BOOL persistentSessions;
     if (viewFocused && session) {
         [session setFocus:NO];
     }
+    [self _syncFocusSpringsAnimated:[[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
 }
@@ -1128,6 +1226,7 @@ static BOOL persistentSessions;
     if (session) {
         [session setFocus:YES];
     }
+    [self _syncFocusSpringsAnimated:[self window] != nil && [[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
     return YES;
@@ -1139,6 +1238,7 @@ static BOOL persistentSessions;
     if (session) {
         [session setFocus:NO];
     }
+    [self _syncFocusSpringsAnimated:[self window] != nil && [[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
     return YES;
@@ -2563,9 +2663,42 @@ static BOOL persistentSessions;
         [[NSBezierPath bezierPathWithRoundedRect:thumb xRadius:2.5 yRadius:2.5] fill];
     }
 
-    if (activeFocus && [[self superview] isKindOfClass:[NSSplitView class]]) {
-        [LMRawColor(LMPaletteDarkAccentText) set];
-        NSFrameRectWithWidth(bounds, LMStrokeFocus);
+    if ([[self superview] isKindOfClass:[NSSplitView class]]) {
+        if (!focusSpringInitialized) [self _syncFocusSpringsAnimated:NO];
+        NSTimeInterval now = LMMotionNow();
+        BOOL moving = LMSpringAdvance(&focusAlphaSpring, now);
+        moving |= LMSpringAdvance(&focusSpanSpring, now);
+        if (moving) LMRequestFrame(self, &focusFrameRequested);
+
+        double alpha = lmClamp01(focusAlphaSpring.value);
+        if (alpha > 0.005) {
+            LMPalette pal = LMPaletteCurrent();
+            unsigned seed = (pal.accent == LMAccentSeed) ? LMPaletteDarkAccentText : pal.accent;
+            unsigned paneAccent = LMEnsureContrast(seed, LMPaletteDarkCanvas, YES, 4.5);
+            NSColor *accentColor = LMRawColor(paneAccent);
+
+            // Subtle top ambient wash inside padY margin (zero cell shift)
+            [[accentColor colorWithAlphaComponent:(0.09 * alpha)] setFill];
+            NSRectFillUsingOperation(NSMakeRect(0, 0, NSWidth(bounds), MIN(6.0, padY)),
+                                     NSCompositeSourceOver);
+
+            // Crisp inner focus border
+            [[accentColor colorWithAlphaComponent:(0.72 * alpha)] setStroke];
+            NSBezierPath *ringPath = [NSBezierPath bezierPathWithRect:NSInsetRect(bounds, 0.75, 0.75)];
+            [ringPath setLineWidth:1.5];
+            [ringPath stroke];
+
+            // Spatial-spring active pane accent bar along top margin
+            double spanFrac = MAX(0.0, MIN(1.0, focusSpanSpring.value));
+            CGFloat maxBarW = MAX(0.0, NSWidth(bounds) - 2.0 * padX);
+            CGFloat barW = round(maxBarW * spanFrac);
+            if (barW >= 4.0) {
+                CGFloat barX = round(NSMidX(bounds) - barW * 0.5);
+                NSRect barRect = NSMakeRect(barX, 1.0, barW, 2.5);
+                [[accentColor colorWithAlphaComponent:alpha] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:barRect xRadius:1.25 yRadius:1.25] fill];
+            }
+        }
     }
     if (copyCheck && hasSelection) {
         NSRect anchor = [self lumenContextMenuAnchor];

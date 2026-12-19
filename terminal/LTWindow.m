@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LTWindow.h"
+#import <GNUstepGUI/GSTheme.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -24,9 +25,20 @@ static BOOL ltTestLogging(void) {
 // terminal views. Only the focused leaf supplies the tab title and Find target.
 @interface LTPaneSplit : NSSplitView {
     CGFloat expandedFraction;
+    LMSpring focusBias;
+    LMSpring focusTint;
+    BOOL focusInitialized;
+    LMControlMotion dividerMotion;
+    BOOL dividerHovered;
+    BOOL dividerDragging;
+    NSTrackingRectTag dividerTracking;
+    NSTimeInterval splitFrameRequested;
 }
 - (void)fitFocusedPane:(LTTerminalView *)focus;
 - (CGFloat)splitFraction;
+- (void)syncPaneFocusAnimated:(BOOL)animated;
+- (double)focusBiasValue;
+- (BOOL)isDividerAnimating;
 @end
 
 @implementation LTPaneSplit
@@ -39,6 +51,85 @@ static BOOL ltTestLogging(void) {
     CGFloat a = [self isVertical] ? NSWidth(first) : NSHeight(first);
     CGFloat b = [self isVertical] ? NSWidth(second) : NSHeight(second);
     return a > 0 && b > 0 ? a/(a+b) : 0.5;
+}
+- (NSRect)currentDividerRect {
+    if ([[self subviews] count] != 2) return NSZeroRect;
+    NSView *first = [[self subviews] objectAtIndex:0];
+    NSView *second = [[self subviews] objectAtIndex:1];
+    if ([first isHidden] || [second isHidden]) return NSZeroRect;
+    NSRect f = [first frame];
+    return [self isVertical]
+        ? NSMakeRect(NSMaxX(f), 0, [self dividerThickness], NSHeight([self bounds]))
+        : NSMakeRect(0, NSMaxY(f), NSWidth([self bounds]), [self dividerThickness]);
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (dividerTracking) {
+        [self removeTrackingRect:dividerTracking];
+        dividerTracking = 0;
+    }
+    NSRect divRect = [self currentDividerRect];
+    if (!NSIsEmptyRect(divRect)) {
+        dividerTracking = [self addTrackingRect:divRect owner:self userData:NULL assumeInside:NO];
+    }
+    dividerHovered = NO;
+}
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    dividerHovered = YES;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    dividerHovered = NO;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    BOOL onDivider = NSPointInRect(pt, [self currentDividerRect]);
+    if (onDivider) {
+        dividerDragging = YES;
+        [self setNeedsDisplay:YES];
+    }
+    [super mouseDown:event];
+    if (dividerDragging) {
+        dividerDragging = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)syncPaneFocusAnimated:(BOOL)animated {
+    double targetBias = 0.0;
+    double targetTint = 0.0;
+    NSWindow *win = [self window];
+    NSResponder *resp = (win && [win isKeyWindow]) ? [win firstResponder] : nil;
+    if ([[self subviews] count] == 2 && [resp isKindOfClass:[NSView class]]) {
+        NSView *first = [[self subviews] objectAtIndex:0];
+        NSView *second = [[self subviews] objectAtIndex:1];
+        if ([(NSView *)resp isDescendantOf:first]) {
+            targetBias = -1.0;
+            targetTint = 1.0;
+        } else if ([(NSView *)resp isDescendantOf:second]) {
+            targetBias = 1.0;
+            targetTint = 1.0;
+        }
+    }
+    NSTimeInterval now = LMMotionNow();
+    BOOL instant = !animated || !focusInitialized || !win || ![win isVisible] || LMReducedMotion();
+    LMSpringTargetSpec(&focusBias, targetBias, now, LMSpringSpatialFast, instant);
+    LMSpringTargetSpec(&focusTint, targetTint, now, LMSpringEffectsFast, instant);
+    focusInitialized = YES;
+    [self setNeedsDisplay:YES];
+}
+- (double)focusBiasValue {
+    LMSpringAdvance(&focusBias, LMMotionNow());
+    return focusBias.value;
+}
+- (BOOL)isDividerAnimating {
+    NSTimeInterval now = LMMotionNow();
+    BOOL moving = LMSpringAdvance(&focusBias, now);
+    moving |= LMSpringAdvance(&focusTint, now);
+    return moving || focusBias.end != 0 || focusTint.end != 0 ||
+           dividerMotion.press.end != 0 || dividerMotion.wash.end != 0;
 }
 - (void)fitFocusedPane:(LTTerminalView *)focus {
     if ([[self subviews] count] != 2) return;
@@ -69,10 +160,42 @@ static BOOL ltTestLogging(void) {
             [(LTPaneSplit *)child fitFocusedPane:focus];
 }
 - (void)drawDividerInRect:(NSRect)rect {
-    [LMRawColor(LMPaletteDarkRule) set]; NSRectFill(rect);
-    NSRect grip = [self isVertical] ? NSMakeRect(NSMidX(rect)-1, NSMidY(rect)-14, 2, 28)
-                                    : NSMakeRect(NSMidX(rect)-14, NSMidY(rect)-1, 28, 2);
-    [LMRawColor(LMPaletteDarkOutline) set]; NSRectFill(grip);
+    if (!focusInitialized) [self syncPaneFocusAnimated:NO];
+    NSTimeInterval now = LMMotionNow();
+    BOOL moving = LMSpringAdvance(&focusBias, now);
+    moving |= LMSpringAdvance(&focusTint, now);
+    LMControlUpdate(&dividerMotion, self, YES, dividerHovered, dividerDragging, NO);
+    if (moving) LMRequestFrame(self, &splitFrameRequested);
+
+    LMPalette pal = LMPaletteCurrent();
+    unsigned seed = (pal.accent == LMAccentSeed) ? LMPaletteDarkAccentText : pal.accent;
+    unsigned paneAccent = LMEnsureContrast(seed, LMPaletteDarkCanvas, YES, 4.5);
+
+    double washFrac = lmClamp01(dividerMotion.wash.value / LMOpacityPressed);
+    unsigned seamBg = LMMixHex(LMPaletteDarkCanvas, LMPaletteDarkRule, 0.72 + 0.28 * washFrac);
+    [LMRawColor(seamBg) setFill];
+    NSRectFill(rect);
+
+    // Crisp 1-unit structural seam line down the center of the divider
+    [LMRawColor(LMPaletteDarkRule) setFill];
+    if ([self isVertical]) {
+        NSRectFill(NSMakeRect(floor(NSMidX(rect)), NSMinY(rect), LMStrokeRule, NSHeight(rect)));
+    } else {
+        NSRectFill(NSMakeRect(NSMinX(rect), floor(NSMidY(rect)), NSWidth(rect), LMStrokeRule));
+    }
+
+    // Tactile rounded grip capsule that leans toward and tints with the active pane
+    double press = LMReducedMotion() ? 0.0 : MAX(0.0, dividerMotion.press.value);
+    CGFloat gripLen = 28.0 + 8.0 * press;
+    CGFloat gripThick = 2.0 + 0.6 * press;
+    CGFloat shift = MAX(-1.75, MIN(1.75, 1.4 * focusBias.value));
+    NSRect grip = [self isVertical]
+        ? NSMakeRect(NSMidX(rect) - gripThick * 0.5 + shift, NSMidY(rect) - gripLen * 0.5, gripThick, gripLen)
+        : NSMakeRect(NSMidX(rect) - gripLen * 0.5, NSMidY(rect) - gripThick * 0.5 + shift, gripLen, gripThick);
+    double tintMix = lmClamp01(MAX(focusTint.value * 0.86, dividerDragging ? 1.0 : washFrac * 0.55));
+    unsigned gripHex = LMMixHex(LMPaletteDarkOutline, paneAccent, tintMix);
+    [LMRawColor(gripHex) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:grip xRadius:gripThick * 0.5 yRadius:gripThick * 0.5] fill];
 }
 @end
 
@@ -214,6 +337,10 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (id)initWithFrame:(NSRect)frame controller:(LTWindowController *)ctrl;
 @end
 
+@interface LTWindowController (LTResizeLayout)
+- (void)layoutViewsFromResize:(BOOL)resizing;
+@end
+
 @implementation LTSurfaceView
 
 - (id)initWithFrame:(NSRect)frame controller:(LTWindowController *)ctrl {
@@ -232,7 +359,8 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
-    [controller layoutViews];
+    BOOL resized = !NSEqualSizes(oldSize, [self bounds].size);
+    [controller layoutViewsFromResize:resized];
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -357,10 +485,13 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self dismissConfirmWindow];
     [self stopAllSessions];
+    [findDisclosure invalidate];
+    [findDisclosure release];
     [tabs release];
     [beforeTabSearch release];
     [tabStrip release];
     [findBar release];
+    [findClip release];
     [terminalHost release];
     [surface release];
     [window setDelegate:nil];
@@ -388,12 +519,18 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 
     tabStrip = [[LTTabStripView alloc] initWithFrame:NSZeroRect controller:self];
     [surface addSubview:tabStrip];
+    findDisclosure = [[LMDisclosure alloc] initWithLayoutDelegate:self];
+    findClip = [[LMRevealView alloc] initWithFrame:NSZeroRect];
+    [surface addSubview:findClip];
     findBar = [[LTFindBarView alloc] initWithFrame:NSZeroRect controller:self];
-    [surface addSubview:findBar];
+    [findClip addSubview:findBar];
     restart = ltTool(surface,self,@selector(restartActiveTab:),@"Restart Shell",@"Restart Shell",-1);
     closeExited = ltTool(surface,self,@selector(closePane:),@"Close Pane",@"Close",-1);
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearanceChanged:)
         name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:)
+        name:GSThemeDidActivateNotification object:nil];
 
     // Terminal host canvas
     terminalHost = [[LTTerminalHostView alloc] initWithFrame:NSMakeRect(0, 100, NSWidth(frame), 500)];
@@ -424,6 +561,8 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (NSInteger)activeIndex { return activeIndex; }
 - (CGFloat)fontSize { return fontSize; }
 - (BOOL)isFindVisible { return findVisible; }
+- (CGFloat)disclosedFindHeight { return [findDisclosure height]; }
+- (BOOL)isFindTransitionRunning { return findAnimating; }
 
 - (LTTerminalTab *)activeTab {
     if (activeIndex < 0 || (NSUInteger)activeIndex >= [tabs count]) return nil;
@@ -442,27 +581,63 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     return running;
 }
 
-- (void)appearanceChanged:(NSNotification *)note { [self layoutViews]; }
-- (void)layoutViews {
-    NSRect b = [surface bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
-    CGFloat y = LMSizeHeader, bar = ltBarHeight();
-    CGFloat minimum = 5*ltControl() + 5*LMSpace2;
-    y += LMLayoutHeaderStrip(surface,tabStrip,YES,y,bar,minimum);
-    [tabStrip refresh];
-    [findBar setHidden:!findVisible];
-    if (findVisible) {
-        CGFloat height = bar + (w < LMLayoutDetailMin*ltScale() ? ceil(LMTypeBodyHeight*ltScale()) : 0);
-        [findBar setFrame:NSMakeRect(0,y,w,height)];
-        [findBar layoutControls];
-        y += height;
+static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
+    if ([node isKindOfClass:[LTPaneSplit class]]) {
+        [(LTPaneSplit *)node syncPaneFocusAnimated:animated];
+        for (NSView *child in [node subviews]) ltSyncSplitsInTree(child, animated);
     }
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    (void)note;
+    LMAppearanceRefresh();
+    [self layoutViews];
+    for (LTTerminalTab *tab in tabs) {
+        [[tab rootView] setNeedsDisplay:YES];
+    }
+}
+
+- (CGFloat)targetFindBarHeightForWidth:(CGFloat)w {
+    if (!findVisible) return 0.0;
+    CGFloat bar = ltBarHeight();
+    return bar + (w < LMLayoutDetailMin * ltScale() ? ceil(LMTypeBodyHeight * ltScale()) : 0.0);
+}
+
+- (void)setAllPanesGridResizeSuspended:(BOOL)suspended {
+    for (LTTerminalView *view in [self allTerminalViews]) {
+        [view setGridResizeSuspended:suspended];
+    }
+}
+
+- (void)applyContentFramesTop:(CGFloat)top disclosedHeight:(CGFloat)edge targetFindHeight:(CGFloat)targetFind {
+    NSRect b = [surface bounds];
+    CGFloat w = NSWidth(b), h = NSHeight(b), bar = ltBarHeight();
+    BOOL showClip = findVisible || edge > 0.5;
+    [findClip setAcceptingInput:findVisible];
+    [findClip setHidden:!showClip];
+    [findBar setHidden:!showClip];
+    if (showClip) {
+        CGFloat naturalH = targetFind > 0 ? targetFind : (lastFindHeight > 0 ? lastFindHeight : bar);
+        [findClip setFrame:NSMakeRect(0, top, w, edge)];
+        CGFloat barH = MAX(naturalH, edge);
+        [findBar setFrame:NSMakeRect(0, MIN(0.0, edge - naturalH), w, barH)];
+        [findBar layoutControls];
+    }
+
+    CGFloat y = top + edge;
     BOOL exited = [[self activeTab] hasExited];
     [restart setHidden:!exited];
     [closeExited setHidden:!exited];
     if (exited) {
-        [restart setFrame:NSMakeRect(LMSpace2,y+LMSpace2,w/2-LMSpace3,ltControl())];
-        [closeExited setFrame:NSMakeRect(w/2+LMSpace1,y+LMSpace2,w/2-LMSpace3,ltControl())];
+        BOOL rtl = [surface userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+        LMPalette colors = LMPaletteCurrent();
+        [(LMBarButton *)restart setFont:LMFont(LMTypeActionSize * ltScale(), NO)];
+        [(LMBarButton *)closeExited setFont:LMFont(LMTypeActionSize * ltScale(), NO)];
+        [(LMBarButton *)restart setPrimary:YES];
+        [(LMBarButton *)restart configure:@"Restart Shell" label:@"Restart Shell" selected:NO palette:colors];
+        [(LMBarButton *)closeExited configure:@"Close Pane" label:@"Close" selected:NO palette:colors];
+        [restart setFrame:LMLogicalRect(b, NSMakeRect(LMSpace2, y + LMSpace2, w / 2 - LMSpace3, ltControl()), rtl)];
+        [closeExited setFrame:LMLogicalRect(b, NSMakeRect(w / 2 + LMSpace1, y + LMSpace2, w / 2 - LMSpace3, ltControl()), rtl)];
         y += bar;
     }
 
@@ -475,9 +650,78 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
         if ([root isKindOfClass:[LTPaneSplit class]])
             [(LTPaneSplit *)root fitFocusedPane:[tab terminalView]];
     }
+}
+
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    (void)progress;
+    if (!surface || !terminalHost) return;
+    NSRect b = [surface bounds];
+    CGFloat w = NSWidth(b);
+    CGFloat top = LMSizeHeader;
+    if (![tabStrip isHidden] && NSMinY([tabStrip frame]) >= LMSizeHeader) {
+        top += NSHeight([tabStrip frame]);
+    }
+    CGFloat targetFind = [self targetFindBarHeightForWidth:w];
+    CGFloat edge = [findDisclosure height];
+    BOOL settled = ![change isRunning] && fabs(edge - targetFind) < 0.5;
+    if (settled && findAnimating) {
+        findAnimating = NO;
+        [self setAllPanesGridResizeSuspended:NO];
+    }
+    [self applyContentFramesTop:top disclosedHeight:edge targetFindHeight:targetFind];
+    [surface setNeedsDisplay:YES];
+}
+
+- (void)layoutViewsFromResize:(BOOL)resizing {
+    NSRect b = [surface bounds];
+    CGFloat w = NSWidth(b), h = NSHeight(b);
+    CGFloat scale = ltScale();
+    BOOL scaleChanged = (lastLayoutScale > 0 && fabs(lastLayoutScale - scale) > 0.001);
+    lastLayoutScale = scale;
+
+    CGFloat top = LMSizeHeader, bar = ltBarHeight();
+    CGFloat minimum = 5 * ltControl() + 5 * LMSpace2;
+    top += LMLayoutHeaderStrip(surface, tabStrip, YES, top, bar, minimum);
+    [tabStrip refresh];
+
+    CGFloat targetFind = [self targetFindBarHeightForWidth:w];
+    if (targetFind > 0) lastFindHeight = targetFind;
+    BOOL targetChanged = fabs(targetFind - lastTargetFind) > 0.5;
+
+    BOOL allowMotion = !resizing && !scaleChanged && [window isVisible] && !LMReducedMotion();
+    if (allowMotion && (findAnimating || targetChanged)) {
+        if (targetChanged) {
+            lastTargetFind = targetFind;
+            // Commit settled PTY grid rows once when target changes so scrollback
+            // anchors stay locked and shells never receive a SIGWINCH resize storm.
+            [self setAllPanesGridResizeSuspended:NO];
+            CGFloat settledY = top + targetFind + ([[self activeTab] hasExited] ? bar : 0);
+            NSRect settledBounds = NSMakeRect(0, 0, w, MAX(40.0, h - settledY));
+            for (LTTerminalTab *tab in tabs) {
+                NSView *root = [tab rootView];
+                [root setFrame:settledBounds];
+                if ([root isKindOfClass:[LTPaneSplit class]])
+                    [(LTPaneSplit *)root fitFocusedPane:[tab terminalView]];
+            }
+            findAnimating = YES;
+            [self setAllPanesGridResizeSuspended:YES];
+            [findDisclosure setHeight:targetFind animated:YES];
+        }
+        [self applyContentFramesTop:top disclosedHeight:[findDisclosure height] targetFindHeight:targetFind];
+    } else {
+        lastTargetFind = targetFind;
+        findAnimating = NO;
+        [self setAllPanesGridResizeSuspended:NO];
+        [findDisclosure setHeight:targetFind animated:NO];
+        [self applyContentFramesTop:top disclosedHeight:[findDisclosure height] targetFindHeight:targetFind];
+    }
 
     [surface setNeedsDisplay:YES];
     [tabStrip setNeedsDisplay:YES];
+}
+
+- (void)layoutViews {
+    [self layoutViewsFromResize:NO];
 }
 
 - (void)syncChromeAndTitle {
@@ -701,6 +945,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     if (findVisible && ![findBar searchingTabs]) [[tab terminalView] findText:@"" backwards:NO];
     [tab setTerminalView:view];
     [self syncChromeAndTitle];
+    ltSyncSplitsInTree([tab rootView], [window isVisible]);
     if (findVisible && ![findBar searchingTabs]) [self performFindWithText:[findBar queryText] backwards:NO];
 }
 
@@ -717,6 +962,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     [[view superview] replaceSubview:view with:split];
     ltInstallPanes(split, view, fresh, 0.5);
     [window makeFirstResponder:fresh];
+    ltSyncSplitsInTree([[self activeTab] rootView], [window isVisible]);
 }
 
 - (void)splitRight:(id)sender { [self splitActivePaneVertically:YES]; }
@@ -729,6 +975,88 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     LTTerminalView *next = [panes objectAtIndex:(index + 1) % [panes count]];
     [self focusPane:next];
     [window makeFirstResponder:next];
+}
+
+- (BOOL)focusPaneInDirection:(unichar)arrow {
+    NSArray *panes = [[self activeTab] allTerminalViews];
+    if ([panes count] < 2) return NO;
+    LTTerminalView *current = [self activeTerminalView];
+    if (!current) return NO;
+
+    NSMutableArray *visible = [NSMutableArray array];
+    for (LTTerminalView *pane in panes) {
+        if (![pane isHiddenOrHasHiddenAncestor]) [visible addObject:pane];
+    }
+    if ([visible count] < 2) {
+        NSUInteger idx = [panes indexOfObjectIdenticalTo:current];
+        if (idx == NSNotFound) idx = 0;
+        BOOL forward = (arrow == NSRightArrowFunctionKey || arrow == NSDownArrowFunctionKey);
+        NSUInteger nextIdx = forward
+            ? ((idx + 1) % [panes count])
+            : ((idx + [panes count] - 1) % [panes count]);
+        LTTerminalView *next = [panes objectAtIndex:nextIdx];
+        [self focusPane:next];
+        [window makeFirstResponder:next];
+        return YES;
+    }
+
+    NSRect cur = [surface convertRect:[current bounds] fromView:current];
+    BOOL horiz = (arrow == NSLeftArrowFunctionKey || arrow == NSRightArrowFunctionKey);
+    LTTerminalView *best = nil;
+    BOOL bestOverlaps = NO;
+    CGFloat bestPrimary = 1e9;
+    CGFloat bestSecondary = 1e9;
+    CGFloat bestOrigin = 1e9;
+
+    for (LTTerminalView *candView in visible) {
+        if (candView == current) continue;
+        NSRect cand = [surface convertRect:[candView bounds] fromView:candView];
+        CGFloat primary = 0.0;
+        if (arrow == NSLeftArrowFunctionKey) {
+            if (NSMidX(cand) >= NSMinX(cur) + 1.0) continue;
+            primary = MAX(0.0, NSMinX(cur) - NSMaxX(cand));
+        } else if (arrow == NSRightArrowFunctionKey) {
+            if (NSMidX(cand) <= NSMaxX(cur) - 1.0) continue;
+            primary = MAX(0.0, NSMinX(cand) - NSMaxX(cur));
+        } else if (arrow == NSUpArrowFunctionKey) {
+            if (NSMidY(cand) >= NSMinY(cur) + 1.0) continue;
+            primary = MAX(0.0, NSMinY(cur) - NSMaxY(cand));
+        } else if (arrow == NSDownArrowFunctionKey) {
+            if (NSMidY(cand) <= NSMaxY(cur) - 1.0) continue;
+            primary = MAX(0.0, NSMinY(cand) - NSMaxY(cur));
+        } else {
+            continue;
+        }
+
+        CGFloat overlap = horiz
+            ? (MIN(NSMaxY(cur), NSMaxY(cand)) - MAX(NSMinY(cur), NSMinY(cand)))
+            : (MIN(NSMaxX(cur), NSMaxX(cand)) - MAX(NSMinX(cur), NSMinX(cand)));
+        BOOL overlaps = (overlap > 1.0);
+        CGFloat secondary = horiz
+            ? fabs(NSMidY(cand) - NSMidY(cur))
+            : fabs(NSMidX(cand) - NSMidX(cur));
+        CGFloat originTie = horiz ? NSMinY(cand) : NSMinX(cand);
+
+        BOOL better = (!best) ||
+            (overlaps && !bestOverlaps) ||
+            (overlaps == bestOverlaps && primary < bestPrimary - 0.5) ||
+            (overlaps == bestOverlaps && fabs(primary - bestPrimary) <= 0.5 && secondary < bestSecondary - 0.5) ||
+            (overlaps == bestOverlaps && fabs(primary - bestPrimary) <= 0.5 &&
+             fabs(secondary - bestSecondary) <= 0.5 && originTie < bestOrigin);
+        if (better) {
+            best = candView;
+            bestOverlaps = overlaps;
+            bestPrimary = primary;
+            bestSecondary = secondary;
+            bestOrigin = originTie;
+        }
+    }
+
+    if (best) {
+        [self focusPane:best];
+        [window makeFirstResponder:best];
+    }
+    return YES;
 }
 
 - (void)closePane:(id)sender {
@@ -799,6 +1127,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
             [window makeFirstResponder:activeView];
         }
     }
+    ltSyncSplitsInTree([[self activeTab] rootView], NO);
     if (ltTestLogging()) {
         NSLog(@"LumenTerminal: select-tab active=%ld title=<%@>",
               (long)activeIndex, [[self activeTab] title]);
@@ -923,13 +1252,29 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     }
 }
 
+- (void)clearActiveFindModeRestoringTab:(BOOL)restoreTab {
+    if ([findBar searchingTabs]) {
+        [tabStrip setFilter:nil];
+        [findBar setTabSearch:NO];
+        NSUInteger index = restoreTab ? [tabs indexOfObjectIdenticalTo:beforeTabSearch] : NSNotFound;
+        [beforeTabSearch release];
+        beforeTabSearch = nil;
+        if (index != NSNotFound) [self selectTabAtIndex:(NSInteger)index];
+    } else {
+        [[self activeTerminalView] findText:@"" backwards:NO];
+    }
+}
+
 - (void)toggleFindBar:(id)sender {
     if (findVisible && ![findBar searchingTabs]) [self hideFindBar:sender];
     else [self showFindBar:sender];
 }
 
 - (void)showFindBar:(id)sender {
-    if ([findBar searchingTabs]) [self hideFindBar:nil];
+    (void)sender;
+    if (findVisible && [findBar searchingTabs]) {
+        [self clearActiveFindModeRestoringTab:YES];
+    }
     findVisible = YES;
     [findBar setTabSearch:NO];
     [self layoutViews];
@@ -939,15 +1284,10 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 }
 
 - (void)hideFindBar:(id)sender {
+    (void)sender;
     if (!findVisible) return;
     findVisible = NO;
-    if ([findBar searchingTabs]) {
-        [tabStrip setFilter:nil];
-        [findBar setTabSearch:NO];
-        NSUInteger index = [tabs indexOfObjectIdenticalTo:beforeTabSearch];
-        [beforeTabSearch release]; beforeTabSearch = nil;
-        if (index != NSNotFound) [self selectTabAtIndex:index];
-    } else [[self activeTerminalView] findText:@"" backwards:NO];
+    [self clearActiveFindModeRestoringTab:YES];
     [self layoutViews];
     LTTerminalView *v = [self activeTerminalView];
     if (v) [window makeFirstResponder:v];
@@ -955,7 +1295,15 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 }
 
 - (void)searchTabs:(id)sender {
-    if (findVisible) [self hideFindBar:nil];
+    (void)sender;
+    if (findVisible) {
+        if ([findBar searchingTabs]) {
+            [findBar focusQueryField];
+            return;
+        }
+        [self clearActiveFindModeRestoringTab:NO];
+    }
+    [beforeTabSearch release];
     beforeTabSearch = [[self activeTab] retain];
     [findBar setTabSearch:YES];
     findVisible = YES;
@@ -1187,12 +1535,14 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
         if ([delegate respondsToSelector:@selector(terminalWindowDidChangeTabs:)]) {
             [delegate terminalWindowDidChangeTabs:self];
         }
+        ltSyncSplitsInTree([[self activeTab] rootView], YES);
         [surface setNeedsDisplay:YES];
     }
 }
 
 - (void)windowDidResignKey:(NSNotification *)note {
     if ([note object] == window) {
+        ltSyncSplitsInTree([[self activeTab] rootView], YES);
         [surface setNeedsDisplay:YES];
     }
 }
@@ -1269,6 +1619,14 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
         if (hasShift) [self findPrevious:nil];
         else [self findNext:nil];
         return YES;
+    }
+
+    // Alt+Arrow spatial split-pane navigation (only when split panes exist,
+    // preserving Alt+Arrow for single-pane shells/readline)
+    if (hasAlt && !hasCtrl && !hasShift && !findFocused && !contextMenuOpen &&
+        (ch == NSLeftArrowFunctionKey || ch == NSRightArrowFunctionKey ||
+         ch == NSUpArrowFunctionKey || ch == NSDownArrowFunctionKey)) {
+        if ([self focusPaneInDirection:ch]) return YES;
     }
 
     // Alt+1..9 direct tab switch (without Ctrl)
