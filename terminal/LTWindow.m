@@ -339,6 +339,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 
 @interface LTWindowController (LTResizeLayout)
 - (void)layoutViewsFromResize:(BOOL)resizing;
+- (void)noteWindowClosing;
 @end
 
 @implementation LTSurfaceView
@@ -413,6 +414,12 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     return hit == terminalScroll && [hit isKindOfClass:[LTTerminalView class]] && [(LTTerminalView *)hit canCoast];
 }
 - (void)resignKeyWindow { terminalScroll = nil; [super resignKeyWindow]; }
+- (void)close {
+    // Mark closing before NSWindowWillCloseNotification so owner-local LMReview
+    // callbacks cannot re-order this LMDocumentWindow back into LMLifetime.
+    [ltController noteWindowClosing];
+    [super close];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     LMReview *sheet = [LMReview activeIn:self];
     if (sheet) return [sheet performKeyEquivalent:event];
@@ -552,6 +559,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 }
 
 - (void)showWindow {
+    windowClosing = NO;
     if (![tabs count]) [self newTab:nil];
     [window center];
     [window makeKeyAndOrderFront:nil];
@@ -1612,7 +1620,7 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     NSInteger kind = confirmKind;
     [self dismissConfirmWindow];
     if (kind == 3) [delegate terminalWindowDidConfirmQuit:NO];
-    [window makeKeyAndOrderFront:nil];
+    if (!windowClosing && [window isVisible]) [window makeKeyAndOrderFront:nil];
 }
 
 - (void)finishCloseKeepingSessions:(BOOL)keep {
@@ -1665,9 +1673,16 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     return NO;
 }
 
+- (void)noteWindowClosing { windowClosing = YES; }
+
 - (void)windowWillClose:(NSNotification *)note {
     if ([note object] == window) {
+        windowClosing = YES;
+        NSInteger pendingKind = confirmKind;
         [self dismissConfirmWindow];
+        if (pendingKind == 3 && [delegate respondsToSelector:@selector(terminalWindowDidConfirmQuit:)]) {
+            [delegate terminalWindowDidConfirmQuit:NO];
+        }
         [self stopAllSessions];
         if ([delegate respondsToSelector:@selector(terminalWindowWillClose:)]) {
             [delegate terminalWindowWillClose:self];

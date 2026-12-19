@@ -96,6 +96,7 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
     // Set options before the first client opens its terminal. The outer PTY
     // must remain on the primary screen for native selection and scrollback.
     NSMutableArray *args = [NSMutableArray arrayWithObjects:@"-T", @"RGB", @"start-server",
+        @";", @"set-environment", @"-gu", @"LD_PRELOAD",
         @";", @"set", @"-s", @"terminal-overrides", @"*:smcup@:rmcup@",
         @";", @"set", @"-s", @"focus-events", @"on",
         @";", @"set", @"-g", @"status", @"off",

@@ -7,7 +7,7 @@
 @interface LMBarButton : NSButton {
     LMControlMotion motion;
     BOOL hover, marked, tab, dirty, held, primary;
-    BOOL barOutlined, barDestructive, hideSelectedBg;
+    BOOL barOutlined, barDestructive, barTonal, hideSelectedBg;
     NSInteger barIcon;
     NSTrackingRectTag tracking;
     NSString *command;
@@ -22,6 +22,8 @@
 - (BOOL)isOutlined;
 - (void)setDestructive:(BOOL)flag;
 - (BOOL)isDestructive;
+- (void)setTonal:(BOOL)flag;
+- (BOOL)isTonal;
 - (void)setDrawsSelectedBackground:(BOOL)flag;
 - (BOOL)drawsSelectedBackground;
 - (void)acknowledgePress;

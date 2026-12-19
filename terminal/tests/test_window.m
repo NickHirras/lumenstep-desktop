@@ -9,6 +9,7 @@
 #import "../../kit/LumenForm.h"
 #import "../../kit/LumenBar.h"
 #import "../../kit/LumenTabStrip.h"
+#import "../../kit/LumenLifetime.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -49,6 +50,26 @@ static int gFailed = 0;
 - (double)focusBiasValue;
 - (BOOL)isDividerAnimating;
 - (void)end:(id)sender;
+@end
+
+@interface LTQuitGuardDelegate : NSObject {
+@public
+    id controller;
+    NSInteger didConfirmQuitCount;
+    BOOL didConfirmQuitValue;
+}
+- (NSArray *)allTerminalViews;
+- (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit;
+@end
+
+@implementation LTQuitGuardDelegate
+- (NSArray *)allTerminalViews {
+    return controller ? [controller allTerminalViews] : [NSArray array];
+}
+- (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit {
+    didConfirmQuitCount++;
+    didConfirmQuitValue = shouldQuit;
+}
 @end
 
 static void pumpLoopMs(int ms) {
@@ -149,11 +170,39 @@ int main(void) {
 
     // Expressive LTTool icon tinting & 6% press compression + live theme switch
     LMBarButton *findTool = toolForCommand(tabStrip, surface, @"Find in Pane");
+    LMBarButton *splitTool = toolForCommand(tabStrip, surface, @"Split Right");
     LMBarButton *addTool = toolForCommand(tabStrip, surface, @"New Tab");
     LMBarButton *zoomTool = toolForCommand(tabStrip, surface, @"Reset Zoom");
     LMBarButton *moreTool = toolForCommand(tabStrip, surface, @"More Actions");
-    LT_ASSERT(findTool != nil && addTool != nil && zoomTool != nil && moreTool != nil,
-              "Expected Find, New Tab, Reset Zoom, and More Actions tools");
+    LT_ASSERT(findTool != nil && splitTool != nil && addTool != nil && zoomTool != nil && moreTool != nil,
+              "Expected Find, Split Right, New Tab, Reset Zoom, and More Actions tools");
+    LT_ASSERT([addTool isTonal], "New Tab button uses tonal resting chip");
+    LMTabScrollView *initialScroll = [(id)tabStrip tabScrollView];
+    CGFloat actionGap = NSMinX([addTool frame]) - NSMaxX([initialScroll frame]);
+    LT_ASSERT(fabs(actionGap - LMSpace3) <= 1.0,
+              "Non-overflowing tab strip separates tabs from New Tab by LMSpace3 (got %.1f)", (double)actionGap);
+    BOOL foundLMClose = NO;
+    for (NSView *sub in [[initialScroll documentView] subviews]) {
+        if ([sub isKindOfClass:[LMTabCloseButton class]]) {
+            foundLMClose = YES;
+            break;
+        }
+    }
+    LT_ASSERT(foundLMClose, "Tab close button uses shared LMTabCloseButton");
+    LT_ASSERT(![splitTool isHidden] && ![findTool isHidden],
+              "Split Right and Find are visible at 980px");
+    [win setContentSize:NSMakeSize(440, 440)];
+    [ctrl layoutViews];
+    LT_ASSERT([splitTool isHidden] && ![findTool isHidden],
+              "Split Right collapses below 520px while Find stays visible at 440px");
+    [win setContentSize:NSMakeSize(360, 440)];
+    [ctrl layoutViews];
+    LT_ASSERT([splitTool isHidden] && [findTool isHidden],
+              "Find collapses below 400px");
+    [win setContentSize:NSMakeSize(980, 660)];
+    [ctrl layoutViews];
+    LT_ASSERT(![splitTool isHidden] && ![findTool isHidden],
+              "Split Right and Find return at 980px");
     LT_ASSERT([zoomTool isHidden], "Reset Zoom pill is hidden at default 100%% zoom");
     [ctrl zoomIn:nil];
     LT_ASSERT(![zoomTool isHidden] && [[zoomTool title] containsString:@"%"],
@@ -362,10 +411,17 @@ int main(void) {
     // edge reveal (animated & Reduce Motion 0 ms), and All Tabs count badge.
     for (int extra = 0; extra < 10; extra++) {
         [ctrl newTab:nil];
+        if ([[ctrl tabs] count] == 4) {
+            [ctrl layoutViews];
+            LT_ASSERT(![splitTool isHidden] && ![findTool isHidden],
+                      "Split Right and Find stay stationary at 4 tabs (980px)");
+        }
     }
     LT_ASSERT([[ctrl tabs] count] == 12, "Opened 12 tabs for overflow stress test");
     [ctrl layoutViews];
     pumpLoopMs(360);
+    LT_ASSERT(![splitTool isHidden] && ![findTool isHidden],
+              "Split Right and Find stay stationary at 12 tabs in Row 2 (980px)");
     LT_ASSERT([ctrl isTabStripSeparate], "12 tabs at 980px promote strip to dedicated Row 2");
     LMTabScrollView *scroll = [(id)tabStrip tabScrollView];
     LMTabOverflowButton *allBtn = [(id)tabStrip allTabsButton];
@@ -542,6 +598,28 @@ int main(void) {
 
     [ctrl stopAllSessions];
     [ctrl release];
+
+    // Mid-review close guard: closing a window directly while a Quit LMReview
+    // sheet is active must reply NO once to the delegate and must not re-order
+    // the closing LMDocumentWindow back into LMLifetime.
+    LTQuitGuardDelegate *guardDel = [[[LTQuitGuardDelegate alloc] init] autorelease];
+    LTWindowController *guardCtrl = [[LTWindowController alloc] initWithDelegate:guardDel];
+    guardDel->controller = guardCtrl;
+    [guardCtrl showWindow];
+    NSWindow *guardWin = [guardCtrl window];
+    [guardCtrl presentQuitConfirmationWithRunningCount:1];
+    LT_ASSERT([LMReview activeIn:guardWin] != nil,
+              "Quit review sheet presented before direct window close");
+    [guardWin close];
+    LT_ASSERT(guardDel->didConfirmQuitCount == 1 && !guardDel->didConfirmQuitValue,
+              "Closing window during Quit review replies NO once (count=%ld val=%d)",
+              (long)guardDel->didConfirmQuitCount, guardDel->didConfirmQuitValue ? 1 : 0);
+    NSSet *lifetimeWins = [[LMLifetime shared] valueForKey:@"windows"];
+    LT_ASSERT(![lifetimeWins containsObject:guardWin],
+              "Closing window during Quit review is not re-registered in LMLifetime");
+    [guardCtrl stopAllSessions];
+    [guardCtrl release];
+
     [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:runtimeDir] error:NULL];
 
     printf("LTWindow expressive HIG tests complete: %d passed, %d failed\n", gPassed, gFailed);

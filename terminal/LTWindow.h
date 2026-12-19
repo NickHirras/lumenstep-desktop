@@ -66,6 +66,7 @@
     CGFloat fontSize;
     BOOL findVisible;
     BOOL closingConfirmed;
+    BOOL windowClosing;
 
     LTTerminalTab *beforeTabSearch;
     NSInteger confirmKind; // 0 = none, 1 = close tab, 2 = close window, 3 = quit app, 4 = close pane

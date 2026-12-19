@@ -103,7 +103,7 @@
     LMPalette p = LMPaletteCurrent();
 
     if (LMHeaderClass()) {
-        CGFloat minHeaderW = LMTabStripHeaderMinimum([tabs count], 72.0, 1.0, separateTabHeight > 0);
+        CGFloat minHeaderW = LMTabStripHeaderMinimum([tabs count], 80.0, 1.0, separateTabHeight > 0);
         separateTabHeight = LMLayoutHeaderStrip(self, tabStrip, vis, LMSizeHeader, 36, minHeaderW);
     } else {
         separateTabHeight = vis ? 36 : 0;

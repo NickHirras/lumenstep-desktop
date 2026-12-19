@@ -38,6 +38,25 @@ static TSWheelEvent *makeScroll(BOOL wheel, double dx, double dy, BOOL momentum)
     return ev;
 }
 
+@interface TSCloseTarget : NSObject {
+@public
+    NSInteger clicks;
+}
+- (void)handleClose:(id)sender;
+@end
+
+@implementation TSCloseTarget
+- (void)handleClose:(id)sender { (void)sender; clicks++; }
+@end
+
+@interface TSMiddleEvent : NSEvent
+@end
+
+@implementation TSMiddleEvent
+- (NSEventType)type { return NSOtherMouseDown; }
+- (NSInteger)buttonNumber { return 2; }
+@end
+
 static void pumpMs(int ms) {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];
     while ([until timeIntervalSinceNow] > 0) {
@@ -66,6 +85,12 @@ int main(void) {
     NSString *fitComposed = LMFitTabLabel(composed, 110.0, attrs);
     assert([fitComposed containsString:@"…"]);
     assert([fitComposed sizeWithAttributes:attrs].width <= 110.5);
+    NSString *fit10 = LMFitTabLabel(@"10 bash — /home/nick", 56.0, attrs);
+    NSString *fit11 = LMFitTabLabel(@"11 bash — /home/nick", 56.0, attrs);
+    assert([fit10 hasPrefix:@"10 "] && [fit11 hasPrefix:@"11 "]);
+    assert(![fit10 isEqual:fit11]);
+    assert([fit10 sizeWithAttributes:attrs].width <= 56.5);
+    assert([fit11 sizeWithAttributes:attrs].width <= 56.5);
 
     // 2. LMTabStripHeaderMinimum hysteresis & LMTabStripMeasure shrinking
     CGFloat minIntegrated = LMTabStripHeaderMinimum(4, 160, 1.0, NO);
@@ -165,15 +190,38 @@ int main(void) {
     assert(fabs([rtlScroll scrollOffset] - [rtlScroll maxScrollOffset]) < 1.0);
     assert(![rtlScroll fadeLeadingVisible] && [rtlScroll fadeTrailingVisible]);
 
-    // 4. LMTabOverflowButton compact vs overflowing badge
+    // 4. LMTabOverflowButton compact vs overflowing badge & tonal/outlined states
     LMTabOverflowButton *overflow = [[[LMTabOverflowButton alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)] autorelease];
     [overflow configureTabCount:4 overflowing:NO active:NO palette:LMPaletteCurrent() textScale:1.0];
     CGFloat compactW = [overflow preferredWidthForScale:1.0];
     assert(compactW == LMSizeTarget && ![[overflow command] containsString:@"("]);
+    assert([overflow isTonal] && ![overflow isOutlined]);
     [overflow configureTabCount:14 overflowing:YES active:NO palette:LMPaletteCurrent() textScale:1.0];
     CGFloat badgeW = [overflow preferredWidthForScale:1.0];
     assert([overflow isOverflowing] && [overflow tabCount] == 14 && badgeW > compactW);
+    assert(![overflow isTonal] && [overflow isOutlined]);
     assert([[overflow command] containsString:@"14"]);
+
+    // 5. LMBarButton tonal state and LMTabCloseButton active/scale/press/middle-click
+    LMBarButton *tonal = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)] autorelease];
+    assert(![tonal isTonal]);
+    [tonal setTonal:YES];
+    assert([tonal isTonal]);
+
+    TSCloseTarget *closeTarget = [[[TSCloseTarget alloc] init] autorelease];
+    LMTabCloseButton *closeBtn = [[[LMTabCloseButton alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)] autorelease];
+    [closeBtn setTarget:closeTarget];
+    [closeBtn setAction:@selector(handleClose:)];
+    [closeBtn setTabActive:YES];
+    assert([closeBtn isTabActive]);
+    [closeBtn setTextScale:1.5];
+    [closeBtn display];
+    [closeBtn setTabActive:NO];
+    assert(![closeBtn isTabActive]);
+    assert([closeBtn accessibilityPerformPress] && closeTarget->clicks == 1);
+    TSMiddleEvent *midEv = [[[TSMiddleEvent alloc] init] autorelease];
+    [closeBtn otherMouseDown:midEv];
+    assert(closeTarget->clicks == 2);
 
     [win close];
     [win release];

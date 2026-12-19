@@ -752,6 +752,17 @@ static inline NSString *LMFitTabLabel(NSString *s, CGFloat width, NSDictionary *
     NSUInteger len = [s length];
     CGFloat avail = width - ellW;
     CGFloat prefixBudget = avail * 0.38;
+    NSUInteger ordEnd = 0;
+    while (ordEnd < len && ordEnd < 4) {
+        unichar ch = [s characterAtIndex:ordEnd];
+        if (ch >= '0' && ch <= '9') ordEnd++;
+        else break;
+    }
+    if (ordEnd > 0 && ordEnd < len && [s characterAtIndex:ordEnd] == ' ') {
+        ordEnd++;
+        CGFloat ordW = [[s substringToIndex:ordEnd] sizeWithAttributes:attrs].width;
+        if (ordW <= avail * 0.55) prefixBudget = MAX(prefixBudget, ordW);
+    }
     NSUInteger left = 0;
     while (left < len) {
         NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);

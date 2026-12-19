@@ -114,6 +114,18 @@ static inline LMTabStripMetrics LMTabStripMeasure(CGFloat availableWidth, NSUInt
 - (BOOL)fadeTrailingVisible;
 @end
 
+// Subordinate per-tab close control that keeps a full accessible hit target
+// and middle-click close while drawing a smaller, muted glyph and circular
+// danger-tinted hover pill inside the tab capsule.
+@interface LMTabCloseButton : LMBarButton {
+    BOOL tabActive;
+    CGFloat closeScale;
+}
+- (void)setTabActive:(BOOL)active;
+- (BOOL)isTabActive;
+- (void)setTextScale:(CGFloat)scale;
+@end
+
 // Compact All Tabs button that shows a chevron when all tabs fit and morphs into
 // a count + chevron pill (e.g. "12 v") when the strip overflows.
 @interface LMTabOverflowButton : LMBarButton {

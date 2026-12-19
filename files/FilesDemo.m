@@ -495,7 +495,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName, LMRawColor(inkHex), NSForegroundColorAttributeName, nil];
     CGFloat leadPad = LMSpace3;
-    CGFloat closePad = 28.0;
+    CGFloat closePad = 32.0;
     CGFloat iconReserve = (barIcon >= 0) ? (LMSizeIcon + LMSpace2) : 0;
     CGFloat maxTextW = MAX(0, NSWidth(box) - leadPad - closePad - iconReserve);
     NSString *s = LMFitTabLabel(savedTitle ?: @"", maxTextW, attrs);
@@ -525,7 +525,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [docView addSubview:pillMark positioned:NSWindowBelow relativeTo:nil];
         plusButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [plusButton setIcon:LMIconPlus];
-        [plusButton setOutlined:YES];
+        [plusButton setTonal:YES];
         [plusButton setTarget:owner];
         [plusButton setAction:@selector(newTab:)];
         [self addSubview:plusButton];
@@ -600,8 +600,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [docView addSubview:tb];
         [tabButtons addObject:tb];
 
-        LMBarButton *cb = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [cb setIcon:LMIconClose];
+        LMTabCloseButton *cb = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
         [cb setTarget:self];
         [cb setAction:@selector(tabClosePressed:)];
         [docView addSubview:cb];
@@ -637,12 +636,12 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         allReserve = LMSizeTarget + LMSpace1;
     }
 
-    CGFloat avail = MAX(64, w - leadPad - trailPad - plusSide - LMSpace1 - allReserve);
+    CGFloat avail = MAX(64, w - leadPad - trailPad - plusSide - LMSpace3 - allReserve);
     LMTabStripMetrics m = LMTabStripMeasure(avail, count, 1.0);
     if (showAll && m.overflows) {
         [allTabsButton configureTabCount:count overflowing:YES active:NO palette:p textScale:1.0];
         allReserve = [allTabsButton preferredWidthForScale:1.0] + LMSpace1;
-        avail = MAX(64, w - leadPad - trailPad - plusSide - LMSpace1 - allReserve);
+        avail = MAX(64, w - leadPad - trailPad - plusSide - LMSpace3 - allReserve);
         m = LMTabStripMeasure(avail, count, 1.0);
     }
 
@@ -687,13 +686,15 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [cb setHidden:!showClose];
         if (showClose) {
             NSRect closeLocal = LMLogicalRect(logTab,
-                NSMakeRect(NSMaxX(logTab) - 25, round(NSMidY(logTab) - 11), 22, 22), rtl);
+                NSMakeRect(NSMaxX(logTab) - 32, round(NSMidY(logTab) - 15), 30, 30), rtl);
             [cb setFrame:closeLocal];
+            [(LMTabCloseButton *)cb setTabActive:active];
+            [(LMTabCloseButton *)cb setTextScale:1.0];
             [cb configure:[NSString stringWithFormat:@"Close %@ Tab", name] label:@"" selected:NO palette:p];
         }
     }
 
-    CGFloat afterScroll = leadPad + m.viewportWidth + LMSpace1;
+    CGFloat afterScroll = leadPad + m.viewportWidth + LMSpace3;
     [plusButton setHidden:NO];
     [plusButton configure:@"New Tab (Ctrl+T)" label:@"" selected:NO palette:p];
     NSRect plusRect = LMLogicalRect(bounds, NSMakeRect(MIN(w - trailPad - plusSide, afterScroll), round((h - plusSide) * 0.5), plusSide, plusSide), rtl);

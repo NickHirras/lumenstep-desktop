@@ -50,6 +50,8 @@
 - (BOOL)isOutlined { return barOutlined; }
 - (void)setDestructive:(BOOL)flag { barDestructive = flag; [self setNeedsDisplay:YES]; }
 - (BOOL)isDestructive { return barDestructive; }
+- (void)setTonal:(BOOL)flag { barTonal = flag; [self setNeedsDisplay:YES]; }
+- (BOOL)isTonal { return barTonal; }
 - (void)setDrawsSelectedBackground:(BOOL)flag { hideSelectedBg = !flag; [self setNeedsDisplay:YES]; }
 - (BOOL)drawsSelectedBackground { return !hideSelectedBg; }
 - (void)acknowledgePress {
@@ -131,6 +133,9 @@
             [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) set]; [path fill];
         } else if (fillSelected) {
             [LMRawColor(palette.accentSoft) set]; [path fill];
+        } else if (barTonal) {
+            CGFloat restAlpha = palette.dark ? (enabled ? 0.08 : 0.05) : (enabled ? 0.055 : 0.035);
+            [[LMRawColor(palette.ink) colorWithAlphaComponent:restAlpha] set]; [path fill];
         }
         if (motion.wash.value > 0.0) {
             unsigned washHex = barDestructive ? palette.critical : palette.ink;

@@ -50,19 +50,6 @@ static CGFloat ltBarHeight(void) { return ltControl() + 2 * LMSpace2; }
 }
 @end
 
-@interface LTTabCloseTool : LTTool
-@end
-
-@implementation LTTabCloseTool
-- (void)otherMouseDown:(NSEvent *)event {
-    if ([event buttonNumber] == 2) {
-        [self sendAction:[self action] to:[self target]];
-        return;
-    }
-    [super otherMouseDown:event];
-}
-@end
-
 static LTTool *ltMakeTool(Class cls, NSView *host, id owner, SEL action, NSString *name, NSString *text, NSInteger icon) {
     LTTool *button = [[[cls alloc] initWithFrame:NSZeroRect] autorelease];
     button->icon = icon;
@@ -94,7 +81,7 @@ typedef enum {
     LMPillMark *mark;
     LTTool *add;
     LMTabOverflowButton *allTabs;
-    LTTool *zoom, *search, *more;
+    LTTool *zoom, *split, *search, *more;
     BOOL toolsInHeader;
     BOOL separateRow;
     BOOL windowActive;
@@ -134,7 +121,7 @@ typedef enum {
 @interface LTTabButton : LMBarButton {
 @public
     LTTerminalTab *item;
-    LTTool *close;
+    LMTabCloseButton *close;
     LTTabStripView *stripOwner;
     BOOL pointerDown;
     BOOL dragging;
@@ -341,7 +328,7 @@ typedef enum {
     // Expressive status indicator: green circle (running), red rounded square
     // (elevated), open ring (exited), with active tonal halo and press physics.
     CGFloat leadSlot = 18.0;
-    CGFloat closeReserve = MAX(26.0, ltControl() - 6.0);
+    CGFloat closeReserve = MAX(LMSizeTarget, NSHeight(box)) + 2.0;
     NSRect statusSlot = LMLogicalRect(box, NSMakeRect(0, 0, leadSlot, NSHeight(box)), isRTL);
     CGFloat cx = round(NSMinX(statusSlot) + (isRTL ? leadSlot - 9.5 : 9.5));
     CGFloat cy = round(NSMidY(box) - 0.5);
@@ -419,6 +406,7 @@ typedef enum {
     [docView addSubview:mark positioned:NSWindowBelow relativeTo:nil];
 
     add = ltTool(self, ctrl, @selector(newTab:), @"New Tab", @"", LMIconPlus);
+    [add setTonal:YES];
     allTabs = [[[LMTabOverflowButton alloc] initWithFrame:NSZeroRect] autorelease];
     [allTabs setTarget:self];
     [allTabs setAction:@selector(openAllTabsMenu:)];
@@ -426,6 +414,7 @@ typedef enum {
 
     zoom = ltTool(self, ctrl, @selector(zoomReset:), @"Reset Zoom", @"", -1);
     [zoom setOutlined:YES];
+    split = ltTool(self, ctrl, @selector(splitRight:), @"Split Right", @"", LMIconColumns);
     search = ltTool(self, ctrl, @selector(toggleFindBar:), @"Find in Pane", @"", LMIconSearch);
     more = ltTool(self, self, @selector(openMoreMenu:), @"More Actions", @"", LMIconEllipsis);
     return self;
@@ -452,6 +441,11 @@ typedef enum {
 - (BOOL)isZoomed {
     return fabs([controller fontSize] - LTBaseSize()) >= 0.5;
 }
+- (BOOL)canSplitActivePaneRight {
+    if ([controller isReviewing]) return NO;
+    LTTerminalView *activeView = [controller activeTerminalView];
+    return !activeView || NSWidth([activeView frame]) >= LMLayoutCompactMin;
+}
 - (CGFloat)zoomPillWidthForScale:(CGFloat)scale {
     NSString *label = [NSString stringWithFormat:@"%.0f%%", 100.0 * [controller fontSize] / LTBaseSize()];
     NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeCaptionSize * scale, YES)
@@ -463,7 +457,8 @@ typedef enum {
     CGFloat scale = ltScale();
     CGFloat side = ltControl();
     CGFloat gap = LMSpace1;
-    CGFloat total = side + gap; // New Tab (+)
+    CGFloat leadGap = (count > 0) ? (CGFloat)LMSpace3 : 0.0;
+    CGFloat total = leadGap + side + gap; // breathing room + New Tab (+)
     if (count > 1 || filter != nil) {
         CGFloat allW = [allTabs preferredWidthForScale:scale];
         total += MAX(side, allW) + gap;
@@ -477,7 +472,8 @@ typedef enum {
     CGFloat gap = LMSpace1;
     CGFloat width = side; // More Actions (...)
     if (windowWidth >= 400.0 * scale) width += gap + side; // Find
-    if ([self isZoomed] && windowWidth >= 480.0 * scale) width += gap + [self zoomPillWidthForScale:scale];
+    if (windowWidth >= 520.0 * scale) width += gap + side; // Split Right
+    if ([self isZoomed] && windowWidth >= 580.0 * scale) width += gap + [self zoomPillWidthForScale:scale];
     return width + gap;
 }
 - (void)moveTool:(LTTool *)tool toHost:(NSView *)host {
@@ -493,11 +489,15 @@ typedef enum {
     CGFloat side = ltControl();
     CGFloat gap = LMSpace1;
     LMPalette colors = LMPaletteCurrent();
-    BOOL showZoom = [self isZoomed] && (windowWidth >= 480.0 * scale);
+    BOOL showZoom = [self isZoomed] && (windowWidth >= 580.0 * scale);
+    BOOL showSplit = (windowWidth >= 520.0 * scale);
     BOOL showSearch = (windowWidth >= 400.0 * scale);
     NSString *zoomLabel = [NSString stringWithFormat:@"%.0f%%", 100.0 * [controller fontSize] / LTBaseSize()];
     [zoom setFont:LMFont(LMTypeCaptionSize * scale, YES)];
     [zoom configure:@"Reset Zoom" label:zoomLabel selected:NO palette:colors];
+    [split setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [split setEnabled:[self canSplitActivePaneRight]];
+    [split configure:@"Split Right" label:@"" selected:NO palette:colors];
     [search setFont:LMFont(LMTypeLabelSize * scale, NO)];
     [search configure:@"Find in Pane" label:@"" selected:([controller isFindVisible] && !filter) palette:colors];
     [more setFont:LMFont(LMTypeLabelSize * scale, NO)];
@@ -505,12 +505,14 @@ typedef enum {
 
     if (!inHeader) {
         [self moveTool:zoom toHost:self];
+        [self moveTool:split toHost:self];
         [self moveTool:search toHost:self];
         [self moveTool:more toHost:self];
         return;
     }
 
     [self moveTool:zoom toHost:host];
+    [self moveTool:split toHost:host];
     [self moveTool:search toHost:host];
     [self moveTool:more toHost:host];
 
@@ -528,6 +530,13 @@ typedef enum {
     if (showSearch) {
         end -= side;
         [search setFrame:LMLogicalRect(hb, NSMakeRect(end, y, side, side), isRTL)];
+        end -= gap;
+    }
+
+    [split setHidden:!showSplit];
+    if (showSplit) {
+        end -= side;
+        [split setFrame:LMLogicalRect(hb, NSMakeRect(end, y, side, side), isRTL)];
         end -= gap;
     }
 
@@ -714,11 +723,15 @@ typedef enum {
         [tabScroll setFadeSurfaceColor:LMRawColor(hdr)];
     }
 
+    // Keep Split Right enablement in sync across pane resizes and review sheets.
+    [split setEnabled:[self canSplitActivePaneRight]];
+
     // Inline utility tools when not hosted in Row 1 (standalone X11 or ultra-narrow width)
     CGFloat rightEdge = NSWidth(b) - padTrail;
     if (!toolsInHeader) {
         CGFloat winW = NSWidth(b);
-        BOOL showZoom = [self isZoomed] && (winW >= 480.0 * scale);
+        BOOL showZoom = [self isZoomed] && (winW >= 580.0 * scale);
+        BOOL showSplit = (winW >= 520.0 * scale);
         BOOL showSearch = (winW >= 400.0 * scale);
         NSString *zoomLabel = [NSString stringWithFormat:@"%.0f%%", 100.0 * [controller fontSize] / LTBaseSize()];
 
@@ -735,6 +748,15 @@ typedef enum {
             [search setFrame:LMLogicalRect(b, NSMakeRect(rightEdge, tabY, side, side), rtl)];
             [search setFont:LMFont(LMTypeLabelSize * scale, NO)];
             [search configure:@"Find in Pane" label:@"" selected:([controller isFindVisible] && !filter) palette:colors];
+            rightEdge -= gap;
+        }
+
+        [split setHidden:!showSplit];
+        if (showSplit) {
+            rightEdge -= side;
+            [split setFrame:LMLogicalRect(b, NSMakeRect(rightEdge, tabY, side, side), rtl)];
+            [split setFont:LMFont(LMTypeLabelSize * scale, NO)];
+            [split configure:@"Split Right" label:@"" selected:NO palette:colors];
             rightEdge -= gap;
         }
 
@@ -757,7 +779,8 @@ typedef enum {
     NSInteger active = (activeIdx == NSNotFound) ? -1 : (NSInteger)activeIdx;
 
     BOOL showAll = (totalTabs > 1) || (filter != nil);
-    CGFloat fixedTail = side + (count > 0 ? gap : 0.0);
+    CGFloat stripActionGap = (count > 0 ? (CGFloat)LMSpace3 : 0.0);
+    CGFloat fixedTail = side + stripActionGap;
     CGFloat allReserve = 0.0;
     if (showAll) {
         [allTabs configureTabCount:totalTabs overflowing:NO active:(filter != nil) palette:colors textScale:scale];
@@ -783,7 +806,7 @@ typedef enum {
     [docView setFrameSize:NSMakeSize(docW, barH)];
     NSRect docBounds = [docView bounds];
 
-    CGFloat afterScroll = padLead + m.viewportWidth + (count > 0 ? gap : 0.0);
+    CGFloat afterScroll = padLead + m.viewportWidth + stripActionGap;
     [add setHidden:NO];
     [add setFont:LMFont(LMTypeLabelSize * scale, NO)];
     [add configure:@"New Tab" label:@"" selected:NO palette:colors];
@@ -833,7 +856,10 @@ typedef enum {
             [button setAction:@selector(open:)];
             [button setTabDirty:NO];
             [docView addSubview:button];
-            button->close = ltMakeTool([LTTabCloseTool class], docView, self, @selector(closeTab:), @"Close Tab", @"", LMIconClose);
+            button->close = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [button->close setTarget:self];
+            [button->close setAction:@selector(closeTab:)];
+            [docView addSubview:button->close];
             [buttons setObject:button forKey:key];
             addedTab = YES;
         }
@@ -841,9 +867,11 @@ typedef enum {
         [button->close setHidden:NO];
         CGFloat x = (CGFloat)i * stride;
         NSRect slotRect = LMLogicalRect(docBounds, NSMakeRect(x, tabY, tabWidth, side), rtl);
-        NSRect closeRect = LMLogicalRect(docBounds, NSMakeRect(x + MAX(0.0, tabWidth - side), tabY, side, side), rtl);
+        NSRect closeRect = LMLogicalRect(docBounds, NSMakeRect(x + MAX(0.0, tabWidth - side - 2.0), tabY, side, side), rtl);
         [button setFrame:slotRect];
         [button->close setFrame:closeRect];
+        [button->close setTabActive:(i == active)];
+        [button->close setTextScale:scale];
         [button setFont:LMFont(LMTypeLabelSize * scale, NO)];
         NSString *name = [NSString stringWithFormat:@"%@, %@, tab %ld of %ld", [item displayTitle],
             [item hasExited] ? @"exited" : [item isElevated] ? @"elevated" : @"running", (long)i + 1, (long)count];

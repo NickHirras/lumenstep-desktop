@@ -434,6 +434,82 @@
 }
 @end
 
+@implementation LMTabCloseButton
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        closeScale = 1.0;
+        [self setIcon:LMIconClose];
+    }
+    return self;
+}
+- (void)setTabActive:(BOOL)active {
+    if (tabActive == active) return;
+    tabActive = active;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isTabActive { return tabActive; }
+- (void)setTextScale:(CGFloat)scale {
+    CGFloat clamped = MAX(1.0, MIN(2.0, scale > 0 ? scale : 1.0));
+    if (fabs(closeScale - clamped) < 0.001) return;
+    closeScale = clamped;
+    [self setNeedsDisplay:YES];
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    if ([event buttonNumber] == 2 && [self isEnabled]) {
+        [self sendAction:[self action] to:[self target]];
+        return;
+    }
+    [super otherMouseDown:event];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect box = [self bounds];
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], NO);
+    CGFloat s = closeScale > 0 ? closeScale : 1.0;
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat badgeSide = MIN(MIN(NSWidth(box), NSHeight(box)) - 2.0, round(20.0 * s));
+    if (badgeSide < 8.0) return;
+    NSRect badge = NSMakeRect(round(NSMidX(box) - badgeSide * 0.5),
+                              round(NSMidY(box) - badgeSide * 0.5),
+                              badgeSide, badgeSide);
+    CGFloat hoverT = enabled ? MAX(0.0, MIN(1.0, motion.wash.value / MAX(0.01, LMOpacityHover))) : 0.0;
+    if (motion.wash.value > 0.005 && enabled) {
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:badge
+                                                             xRadius:badgeSide * 0.5
+                                                             yRadius:badgeSide * 0.5];
+        [[LMRawColor(palette.critical) colorWithAlphaComponent:MIN(0.24, motion.wash.value * 1.45)] setFill];
+        [pill fill];
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:badge
+                                                             xRadius:badgeSide * 0.5
+                                                             yRadius:badgeSide * 0.5];
+        [LMRawColor(palette.accentText) setStroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+    NSColor *glyphColor;
+    if (!enabled) {
+        glyphColor = LMRawColor(palette.disabledText);
+    } else if (hoverT > 0.02) {
+        glyphColor = [LMRawColor(LMMixHex(tabActive ? palette.accentText : palette.ink,
+                                          palette.critical, hoverT))
+                      colorWithAlphaComponent:0.85 + 0.15 * hoverT];
+    } else if (tabActive) {
+        glyphColor = [LMRawColor(palette.accentText) colorWithAlphaComponent:0.80];
+    } else {
+        glyphColor = [LMRawColor(palette.mutedStrong) colorWithAlphaComponent:0.68];
+    }
+    CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    CGFloat glyphSide = round(13.5 * s) * iconScale;
+    NSRect iconBox = NSMakeRect(NSMidX(badge) - glyphSide * 0.5,
+                                NSMidY(badge) - glyphSide * 0.5,
+                                glyphSide, glyphSide);
+    LMDrawIcon(LMIconClose, iconBox, glyphColor, LMViewIsRTL(self));
+}
+@end
+
 @implementation LMTabOverflowButton
 - (NSUInteger)tabCount { return tabCount; }
 - (BOOL)isOverflowing { return overflowing; }
@@ -457,6 +533,7 @@
     overflowing = isOverflowing;
     textScale = MAX(1.0, MIN(2.0, scale > 0 ? scale : 1.0));
     [self setOutlined:overflowing];
+    [self setTonal:!overflowing];
     [self setIcon:overflowing ? -1 : LMIconChevronDown];
     NSString *name = overflowing
         ? [NSString stringWithFormat:@"All Tabs (%lu)", (unsigned long)count]
