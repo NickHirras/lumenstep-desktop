@@ -22,7 +22,7 @@ STYLE = b"""
 #library button {min-height:32px; padding:0 10px; border-radius:8px;}
 #library flowbox, #library scrolledwindow, #library viewport {background:transparent;}
 #library flowboxchild {padding:4px; border-radius:8px;}
-#dock button.drop-slot {background:rgba(92,138,210,.19);}
+#dock button.drop-slot {background:rgba(92,138,210,.19); border-radius:13px;}
 """
 
 
@@ -127,24 +127,46 @@ def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip
     return windows_by_key, transient_order, meta_by_key
 
 
+def _pill_capsule(ctx, x, y, w, h, rx):
+    r = min(rx, w / 2, h / 2)
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    ctx.close_path()
+
+
 def draw_status(ctx, width, height, count, active, ink, accent):
     if not count:
         return
     line = 24 if active else 16
-    ctx.set_source_rgb(*(c/255 for c in (accent if active else ink)))
-    ctx.rectangle((width-line)/2, height-4, line, 2)
+    pill_h = 2.5
+    rx = 1.25
+    ctx.set_source_rgb(*(c / 255 for c in (accent if active else ink)))
+    _pill_capsule(ctx, (width - line) / 2, height - 4.0, line, pill_h, rx)
     ctx.fill()
     if count > 1:
         text = str(count) if count <= 99 else '99+'
         ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        ctx.set_font_size(11)
+        ctx.set_font_size(10 if count > 99 else 11)
         x, y, w, h, *_ = ctx.text_extents(text)
-        cx, cy = width-11, 10
-        ctx.set_source_rgb(*(c/255 for c in ink))
-        ctx.arc(cx, cy, max(9, w/2+2), 0, math.tau)
+        badge_h = 18.0
+        badge_w = max(badge_h, math.ceil(w) + 10.0)
+        bx = width - badge_w - 3.0
+        by = 2.0
+        dark_ink = sum(ink) < 384
+        halo_c = 1.0 if dark_ink else 0.08
+        ctx.set_source_rgba(halo_c, halo_c, halo_c, 0.86)
+        _pill_capsule(ctx, bx - 1.25, by - 1.25, badge_w + 2.5, badge_h + 2.5, (badge_h + 2.5) / 2)
         ctx.fill()
-        ctx.set_source_rgb(*([1 if sum(ink)<384 else 0]*3))
-        ctx.move_to(cx-w/2-x, cy-h/2-y)
+        ctx.set_source_rgb(*(c / 255 for c in ink))
+        _pill_capsule(ctx, bx, by, badge_w, badge_h, badge_h / 2)
+        ctx.fill()
+        fg = 1.0 if dark_ink else 0.06
+        ctx.set_source_rgb(fg, fg, fg)
+        cx, cy = bx + badge_w / 2, by + badge_h / 2
+        ctx.move_to(cx - w / 2 - x, cy - h / 2 - y)
         ctx.show_text(text)
 
 

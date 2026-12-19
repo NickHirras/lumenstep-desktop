@@ -9,6 +9,7 @@ import time
 import cairo
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
+import appearance
 from notifications import Store, UNKNOWN, POLICY, TOKENS
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
 
@@ -70,9 +71,14 @@ def cue_image(desktop, entry, hints, width):
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width * 2, SIZE['control'] * 2)
     surface.set_device_scale(2, 2)
     ctx = cairo.Context(surface)
-    rounded_rect(ctx, 0, 2, width, SIZE['control']-4, TOKENS['radius']['control'])
-    ctx.set_source_rgba(*rgb(palette, 'accent'), .32)
-    ctx.fill()
+    pill_h = SIZE['control'] - 4
+    pill_r = min(16, pill_h / 2)
+    rounded_rect(ctx, 0.5, 2.5, width - 1, pill_h - 1, pill_r)
+    ctx.set_source_rgba(*rgb(palette, 'accent'), .34)
+    ctx.fill_preserve()
+    ctx.set_line_width(1.0)
+    ctx.set_source_rgba(*rgb(palette, 'panel_fg'), .22)
+    ctx.stroke()
     # Never put untrusted app names, subjects, icon paths or body text on the panel.
     source = entry.name if entry.source != UNKNOWN else 'Application'
     action = 'Needs attention' if entry.attention else (
@@ -496,25 +502,43 @@ class History:
     def style(self):
         palette = self.store.desktop.settings.appearance.effective_palette()
         p = {k: '#%02x%02x%02x' % v for k, v in palette.items() if isinstance(v, tuple) and len(v) == 3}
+        dark = palette.get('scheme') == 'dark'
+        count_bg_rgb = appearance._mix_rgb(palette['card_bg'], palette['fg_secondary'], 0.20 if dark else 0.14)
+        count_fg_rgb = appearance.ensure_contrast(palette['fg_secondary'], count_bg_rgb, 4.5)
+        count_bd_rgb = appearance._mix_rgb(count_bg_rgb, count_fg_rgb, 0.24)
+        unseen_bg_rgb = appearance._mix_rgb(palette['card_bg'], palette['accent_outline'], 0.26 if dark else 0.16)
+        unseen_fg_rgb = appearance.ensure_contrast(palette['accent'], unseen_bg_rgb, 4.5)
+        unseen_bd_rgb = appearance._mix_rgb(unseen_bg_rgb, unseen_fg_rgb, 0.32)
+        count_bg = '#' + appearance.rgb_to_hex(count_bg_rgb).lower()
+        count_fg = '#' + appearance.rgb_to_hex(count_fg_rgb).lower()
+        count_bd = '#' + appearance.rgb_to_hex(count_bd_rgb).lower()
+        unseen_bg = '#' + appearance.rgb_to_hex(unseen_bg_rgb).lower()
+        unseen_fg = '#' + appearance.rgb_to_hex(unseen_fg_rgb).lower()
+        unseen_bd = '#' + appearance.rgb_to_hex(unseen_bd_rgb).lower()
         self.css.load_from_data(f"""
           #history {{ background: transparent; }}
           #history-card {{ background: {p['window_bg']}; color: {p['fg_primary']};
-            border: 1px solid {p['card_border']}; border-radius: 12px; padding: 12px; }}
+            border: 1px solid {p['card_border']}; border-radius: 16px; padding: 12px; }}
           #history label, #history image {{ color: {p['fg_primary']}; font-size: 14px; }}
           #history label.heading {{ font-weight: 600; font-size: 18px; }}
           #history label.section {{ font-weight: 600; margin-top: 4px; }}
           #history label.muted {{ font-size: 12px; color: {p['fg_secondary']}; }}
-          #history .notice {{ border-radius: 12px; padding: 6px; background: {p['card_bg']}; }}
-          #history .notice.stacked {{ margin: 0 0 5px; box-shadow: 0 5px 0 -1px {p['card_border']}; }}
-          #history .notice image.plate {{ background: rgba(255,255,255,.88); border-radius: 9px; padding: 4px; }}
+          #history .notice {{ border-radius: 16px; border: 1px solid {p['card_border']};
+            padding: 6px; background: {p['card_bg']}; }}
+          #history .notice.stacked {{ margin: 0 0 6px;
+            box-shadow: 0 3px 0 -1px {p['card_bg']}, 0 4px 0 0 {p['card_border']}; }}
+          #history .notice image.plate {{ background: rgba(255,255,255,.90);
+            border: 1px solid {p['card_border']}; border-radius: 9px; padding: 4px; }}
           #history .notice label.app {{ font-weight: 600; }}
-          #history .notice label.count {{ border-radius: 10px; padding: 1px 7px; font-size: 12px;
-            font-weight: 600; background: {p['btn_bg']}; color: {p['fg_secondary']}; }}
-          #history .notice label.unseen, #history button.pending {{
-            background: {p['accent']}; color: {p['accent_fg']}; }}
+          #history .notice label.count {{ border-radius: 99px; padding: 1px 8px; font-size: 12px;
+            font-weight: 600; background: {count_bg}; color: {count_fg};
+            border: 1px solid {count_bd}; }}
+          #history .notice label.unseen {{ background: {unseen_bg}; color: {unseen_fg};
+            border: 1px solid {unseen_bd}; }}
+          #history button.pending {{ background: {p['accent']}; color: {p['accent_fg']}; }}
           #history button.pending image {{ color: {p['accent_fg']}; }}
           #history .notice label.preview {{ font-size: 13px; color: {p['fg_secondary']}; }}
-          #history .notice button.summary {{ padding: 5px 6px; }}
+          #history .notice button.summary {{ padding: 5px 6px; border-radius: 12px; }}
           #history .notice separator {{ background: {p['card_border']}; min-height: 1px; }}
           #history .notice button:hover, #history button.pending:hover {{ background: {p['btn_hover']}; }}
           #history button.pending:hover image {{ color: {p['fg_primary']}; }}
@@ -525,9 +549,21 @@ class History:
           #history button.small label {{ font-size: 13px; color: {p['accent_text_on_card']}; }}
           #history .detail {{ padding: 3px 6px; }}
           #history button, #history entry {{ background: {p['btn_bg']}; color: {p['fg_primary']};
-            min-height: 32px; min-width: 24px; padding: 0 6px; box-shadow: none; border: none; }}
+            min-height: 32px; min-width: 24px; padding: 0 8px; border-radius: 12px;
+            box-shadow: none; border: 1px solid transparent;
+            transition: background-color 80ms ease-out, border-radius 80ms ease-out; }}
+          #history entry {{ background: {p['input_bg']}; border-color: {p['input_border']}; }}
           #history .notice button {{ background: transparent; }}
+          #history .notice button.action {{ background: {p['btn_bg']}; }}
+          #history .notice button.action:hover {{ background: {p['btn_hover']}; }}
           #history button:hover {{ background: {p['btn_hover']}; }}
+          #history button:active,
+          #history .notice button:active,
+          #history .notice button.summary:active,
+          #history .notice button.action:active,
+          #history .notice .times button:active,
+          #history button.small:active,
+          #history button.pending:active {{ border-radius: 8px; }}
           #history button:disabled label {{ color: {p['fg_disabled']}; }}
           #history :focus {{ outline: 2px solid {p['accent_outline']}; outline-offset: -2px; }}
           #history .notice button.action label {{ color: {p['accent_text_on_card']}; font-weight: 600; }}

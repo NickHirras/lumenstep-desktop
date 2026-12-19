@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
+#import "../kit/LumenMotion.h"
+#import "../kit/LumenIcons.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -276,25 +278,51 @@ static void shellRound(NSRect r, NSColor *fill) {
 @interface DockTip : NSView {
     NSString *title;
     CGFloat center;
+    BOOL dark;
 }
 - (id)initWithTitle:(NSString *)text center:(CGFloat)x width:(CGFloat)width;
+- (id)initWithTitle:(NSString *)text center:(CGFloat)x width:(CGFloat)width dark:(BOOL)isDark;
 @end
 @implementation DockTip
-- (id)initWithTitle:(NSString *)text center:(CGFloat)x width:(CGFloat)width {
-    self = [super initWithFrame:NSMakeRect(0,0,width,32)];
+- (id)initWithTitle:(NSString *)text center:(CGFloat)x width:(CGFloat)width dark:(BOOL)isDark {
+    self = [super initWithFrame:NSMakeRect(0,0,width,40)];
     title = [text copy];
     center = x;
+    dark = isDark;
     return self;
 }
+- (id)initWithTitle:(NSString *)text center:(CGFloat)x width:(CGFloat)width {
+    return [self initWithTitle:text center:x width:width dark:LMIsDark()];
+}
 - (void)drawRect:(NSRect)rect {
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(13, YES) forKey:NSFontAttributeName];
+    NSRectFillUsingOperation(rect, NSCompositeClear);
+    LMAppearance app = LMAppearanceCurrent();
+    app.dark = dark;
+    LMPalette p = LMPaletteForAppearance(app);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(13, YES), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
     CGFloat available = self.bounds.size.width;
-    NSString *label = LMFit(title, MIN(280, available-24), attrs);
-    CGFloat width = ceil([label sizeWithAttributes:attrs].width)+24;
-    NSRect box = NSMakeRect(MAX(0, MIN(available-width, round(center-width/2))), 0, width, 32);
-    [[LMRawColor(0x101c36) colorWithAlphaComponent:.95] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:10 yRadius:10] fill];
-    centered(label, box, 13);
+    NSString *label = LMFit(title, MIN(280, MAX(24, available - 36)), attrs);
+    CGFloat width = ceil([label sizeWithAttributes:attrs].width) + 24;
+    CGFloat left = MAX(6, MIN(available - width - 6, round(center - width / 2)));
+    NSRect box = NSMakeRect(left + 0.5, 6.5, MAX(12, width - 1.0), 29.0);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:box xRadius:10 yRadius:10];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:dark ? 0.34 : 0.18]];
+    [shadow setShadowOffset:NSMakeSize(0, -2)];
+    [shadow setShadowBlurRadius:6];
+    [shadow set];
+    [[LMRawColor(p.controlBg) colorWithAlphaComponent:0.96] setFill];
+    [pill fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [LMRawColor(p.border) setStroke];
+    [pill setLineWidth:1.0];
+    [pill stroke];
+    NSSize measured = [label sizeWithAttributes:attrs];
+    [label drawAtPoint:NSMakePoint(round(NSMidX(box) - measured.width / 2),
+                                   round(NSMidY(box) - measured.height / 2))
+        withAttributes:attrs];
 }
 - (void)dealloc {
     [title release];
@@ -448,12 +476,16 @@ static double animationTime(void) {
         [launcher receive:message];
     } else if ([kind isEqual:@"panelDismiss"]) {
         [panel close];
+        [controls close:@"dismiss"];
+        [power close:@"dismiss"];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
     } else if ([kind isEqual:@"powerControls"]) {
+        if (number(message, @"present")) [controls close:@"dismiss"];
         if (!power) power = [PowerControls new];
         [power receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
+        if (![message objectForKey:@"peak"]) [power close:@"dismiss"];
         [controls receive:message];
     } else if ([kind hasPrefix:@"dialog"]) {
         [dialogs receive:message];

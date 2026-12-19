@@ -730,6 +730,16 @@ def build_shell_css(
         if p['accent_outline'] != p['accent']
         else '1px solid transparent'
     )
+    if p['scheme'] == 'light':
+        dock_edge = _css_rgba(_mix_rgb(p['card_border'], p['fg_secondary'], 0.22), 0.72)
+        dock_top_highlight = 'rgba(255, 255, 255, 0.62)'
+        dock_btn_highlight = 'rgba(255, 255, 255, 0.36)'
+        dock_active = 'rgba(20, 40, 70, 0.16)'
+    else:
+        dock_edge = c['dock_border']
+        dock_top_highlight = 'rgba(255, 255, 255, 0.12)'
+        dock_btn_highlight = 'rgba(255, 255, 255, 0.10)'
+        dock_active = 'rgba(255, 255, 255, 0.24)'
 
     return f"""
 /* LumenStep live appearance theme ({p['scheme']} · #{p['accent_hex']} · tinted={int(p['tinted'])}) */
@@ -791,19 +801,30 @@ def build_shell_css(
 /* Dock */
 #dock {{
     background: {c['dock_bg']};
-    border: 1px solid {c['dock_border']};
+    border: 1px solid {dock_edge};
+    box-shadow: inset 0 1px 0 {dock_top_highlight};
     border-radius: 16px;
     padding: 3px;
     color: {c['fg']};
 }}
+#dock button {{
+    padding: 0;
+    border: none;
+    border-radius: 13px;
+    transition: background-color 90ms ease-out, border-radius 90ms ease-out, box-shadow 90ms ease-out;
+}}
 #dock button:hover {{
     background: {c['dock_hover']};
+    border-radius: 13px;
+    box-shadow: inset 0 1px 0 {dock_btn_highlight};
 }}
 #dock button:focus {{
     box-shadow: inset 0 0 0 2px {c['accent_outline']};
 }}
 #dock button:active {{
-    background: {c['dock_hover']};
+    background: {dock_active};
+    border-radius: 9px;
+    box-shadow: none;
 }}
 #dock .dock-sep {{
     background: alpha({c['fg']},0.24);
@@ -914,15 +935,19 @@ popover separator {{
 popover button {{
     background: {c['btn_bg']};
     color: {c['btn_fg']};
-    border: 0;
-    border-radius: 7px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     box-shadow: none;
     text-shadow: none;
-    transition: none;
+    transition: background-color 80ms ease-out, border-radius 80ms ease-out;
     padding: 6px 12px;
 }}
 popover button:hover {{
     background: {c['btn_hover']};
+}}
+popover button:active {{
+    background: {c['btn_hover']};
+    border-radius: 5px;
 }}
 popover button:disabled {{
     background: {c['disabled_bg']};
@@ -943,6 +968,9 @@ popover button.media-mute {{
     font-size: {subtle_size}px;
     border: 1px solid transparent;
 }}
+popover button.media-mute:active {{
+    border-radius: 12px;
+}}
 popover button.media-mute label,
 popover button.media-mute image {{
     color: {c['btn_fg']};
@@ -957,6 +985,19 @@ popover button.media-mute.muted label,
 popover button.media-mute.muted image {{
     color: {c['error_fg']};
 }}
+popover button.media-test-btn {{
+    background: {c['btn_bg']};
+    color: {c['btn_fg']};
+    border: 1px solid {c['banner_border']};
+    border-radius: 8px;
+    font-weight: 600;
+}}
+popover button.media-test-btn:hover {{
+    background: {c['btn_hover']};
+}}
+popover button.media-test-btn:active {{
+    border-radius: 5px;
+}}
 popover button.media-settings-btn,
 popover button.media-selector {{
     background: transparent;
@@ -969,6 +1010,44 @@ popover button.media-selector {{
 popover button.media-settings-btn:hover,
 popover button.media-selector:hover {{
     background: {c['btn_bg']};
+}}
+popover button.media-selector:active {{
+    border-radius: 5px;
+}}
+popover button.media-now-playing-btn {{
+    background: {c['btn_bg']};
+    color: {c['btn_fg']};
+    border: 1px solid {c['banner_border']};
+    border-radius: 99px;
+    padding: 6px 12px;
+}}
+popover button.media-now-playing-btn label,
+popover button.media-now-playing-btn image {{
+    color: {c['btn_fg']};
+}}
+popover button.media-now-playing-btn:hover {{
+    background: {c['btn_hover']};
+}}
+popover button.media-now-playing-btn:active {{
+    border-radius: 10px;
+}}
+popover button.media-footer-outlined {{
+    background: {c['card_bg']};
+    color: {c['fg']};
+    border: 1px solid {c['input_border']};
+    border-radius: 99px;
+    padding: 6px 12px;
+}}
+popover button.media-footer-outlined label,
+popover button.media-footer-outlined image {{
+    color: {c['fg']};
+}}
+popover button.media-footer-outlined:hover {{
+    background: {c['strip_hover']};
+    border-color: {c['accent_outline']};
+}}
+popover button.media-footer-outlined:active {{
+    border-radius: 10px;
 }}
 popover button.media-selector label,
 popover button.media-selector image {{
@@ -1000,11 +1079,14 @@ popover .media-device-list {{
 popover button.media-device-row {{
     background: transparent;
     color: {c['fg']};
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 5px 8px;
 }}
 popover button.media-device-row:hover {{
     background: {c['sidebar_hover']};
+}}
+popover button.media-device-row:active {{
+    border-radius: 5px;
 }}
 popover button.media-device-row label,
 popover button.media-device-row image {{
@@ -1266,6 +1348,34 @@ popover switch image {{
     color: {c['warning_fg']};
     font-family: {css_family};
     font-size: {note_size}px;
+}}
+#preferences button.power-btn {{
+    background: {c['card_bg']};
+    color: {c['fg']};
+    border: 1px solid {c['input_border']};
+    border-radius: 8px;
+    padding: 6px 14px;
+    transition: background-color 80ms ease-out, border-radius 80ms ease-out;
+}}
+#preferences button.power-btn label,
+#preferences button.power-btn image {{
+    color: {c['fg']};
+}}
+#preferences button.power-btn:hover {{
+    background: {c['strip_hover']};
+    border-color: {c['accent_outline']};
+}}
+#preferences button.power-btn:active {{
+    border-radius: 5px;
+}}
+#preferences button.power-btn:disabled {{
+    background: {c['disabled_bg']};
+    color: {c['disabled_fg']};
+    border-color: {c['card_border']};
+}}
+#preferences button.power-btn:disabled label,
+#preferences button.power-btn:disabled image {{
+    color: {c['disabled_fg']};
 }}
 
 /* Displays page */

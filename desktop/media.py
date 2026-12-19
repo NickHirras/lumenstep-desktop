@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -592,6 +593,7 @@ class MediaPopover:
 
         self.test_row = Gtk.Box(spacing=8)
         self.test_button = Gtk.Button(label='Test microphone')
+        self.test_button.get_style_context().add_class('media-test-btn')
         self.test_button.connect('clicked', lambda *_: on_test and on_test())
         self.test_button.set_tooltip_text('Measure peaks for up to 9 seconds. Nothing is saved or played.')
         self.test_row.pack_start(self.test_button, False, False, 0)
@@ -618,12 +620,18 @@ class MediaPopover:
 
         # Settings footer
         self.settings_button = Gtk.Button(label='Sound settings…')
+        self.settings_button.set_image(_symbolic_icon('preferences-system'))
+        self.settings_button.set_always_show_image(True)
         self.settings_button.get_style_context().add_class('media-settings-btn')
+        self.settings_button.get_style_context().add_class('media-footer-outlined')
         self.settings_button.connect('clicked', self._settings)
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         if on_playing:
             playing = Gtk.Button(label='Now Playing')
+            playing.set_image(_symbolic_icon('audio-x-generic'))
+            playing.set_always_show_image(True)
             playing.get_style_context().add_class('media-settings-btn')
+            playing.get_style_context().add_class('media-now-playing-btn')
             playing.connect('clicked', lambda *_: (self.popdown(), on_playing()))
             footer.pack_start(playing, True, True, 0)
             self.settings_button.set_label('Settings…')
@@ -802,13 +810,22 @@ class MediaPopover:
     def _draw_signal(self, widget, context):
         from notifications import TOKENS
         count = TOKENS['media']['levelTicks']
-        width = widget.get_allocated_width()/count
+        width = widget.get_allocated_width() / count
+        h = max(4, widget.get_allocated_height())
+        cell_w = max(1.5, int(width) - 2)
+        r = min(2.0, cell_w / 2.0, h / 2.0)
         color = widget.get_style_context().get_color(Gtk.StateFlags.NORMAL)
         for i in range(count):
-            held = i < self.peak*count <= i+1
-            alpha = 1 if held else .8 if i < widget.get_value()*count else .15
+            held = i < self.peak * count <= i + 1
+            alpha = 1 if held else .82 if i < widget.get_value() * count else .15
             context.set_source_rgba(color.red, color.green, color.blue, alpha)
-            context.rectangle(round(i*width), 0, int(width)-2, widget.get_allocated_height())
+            x = round(i * width)
+            context.new_sub_path()
+            context.arc(x + cell_w - r, r, r, -math.pi / 2, 0)
+            context.arc(x + cell_w - r, h - r, r, 0, math.pi / 2)
+            context.arc(x + r, h - r, r, math.pi / 2, math.pi)
+            context.arc(x + r, r, r, math.pi, 3 * math.pi / 2)
+            context.close_path()
             context.fill()
         return True
 

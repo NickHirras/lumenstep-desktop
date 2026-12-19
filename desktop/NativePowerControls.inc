@@ -17,12 +17,52 @@
     NSTextField *source, *summary, *label;
     LMTransportSlider *slider;
     LMBarField *exact;
-    NSButton *settings;
-    NSRect card;
+    LMBarButton *settings;
+    NSRect card, batteryBar;
+    int batteryPercent;
+    BOOL hasBatteryPercent, batteryCharging;
 }
 - (id)initWithPowerOwner:(PowerControls *)controls;
 - (void)update:(NSDictionary *)message;
 @end
+
+static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCharging) {
+    NSString *summary = [state objectForKey:@"summary"] ?: @"";
+    NSString *source = [state objectForKey:@"source"] ?: @"";
+    BOOL notCharging = [summary rangeOfString:@"Not charging" options:NSCaseInsensitiveSearch].location != NSNotFound;
+    BOOL charging = (!notCharging && [summary rangeOfString:@"Charging" options:NSCaseInsensitiveSearch].location != NSNotFound)
+        || [summary rangeOfString:@"Full" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || ([source rangeOfString:@"Plugged in" options:NSCaseInsensitiveSearch].location != NSNotFound && !notCharging &&
+            [summary rangeOfString:@"Discharging" options:NSCaseInsensitiveSearch].location == NSNotFound);
+    if (outCharging) *outCharging = charging;
+
+    id explicitPct = [state objectForKey:@"percentage"] ?: [state objectForKey:@"capacity"];
+    if (explicitPct && explicitPct != [NSNull null]) {
+        int val = [explicitPct intValue];
+        if (val >= 0 && val <= 100) {
+            if (outPercent) *outPercent = val;
+            return YES;
+        }
+    }
+    NSRange pctRange = [summary rangeOfString:@"%"];
+    if (pctRange.location == NSNotFound || pctRange.location == 0) return NO;
+    NSUInteger end = pctRange.location;
+    NSUInteger start = end;
+    while (start > 0) {
+        unichar c = [summary characterAtIndex:start - 1];
+        if (c >= '0' && c <= '9') start--;
+        else break;
+    }
+    if (start == end) return NO;
+    if (start > 0) {
+        unichar prev = [summary characterAtIndex:start - 1];
+        if (prev != ' ' && prev != '\t' && prev != '(' && prev != ':') return NO;
+    }
+    int parsed = [[summary substringWithRange:NSMakeRange(start, end - start)] intValue];
+    if (parsed < 0 || parsed > 100) return NO;
+    if (outPercent) *outPercent = parsed;
+    return YES;
+}
 
 @implementation PowerControls
 - (void)close:(NSString *)action {
@@ -53,6 +93,7 @@
     window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-menu"
         layer:Overlay anchors:AllEdges zone:-1 bottom:0];
     [window setKeyboardActive:YES];
+    [window makeKeyWindow];
     [window setAcceptsMouseMovedEvents:YES];
     [window makeFirstResponder:[window initialFirstResponder]];
     [view release];
@@ -79,8 +120,9 @@
     [slider setMinValue:1]; [slider setMaxValue:100]; [slider setContinuous:NO];
     exact = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     [exact setAlignment:NSCenterTextAlignment];
-    settings = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [settings setTitle:@"Power Settings…"];
+    settings = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [settings configure:@"Power Settings…" label:@"Power Settings…" selected:NO palette:LMPaletteCurrent()];
+    [settings setOutlined:YES];
     for (NSControl *control in [NSArray arrayWithObjects:slider,exact,settings,nil]) {
         [self addSubview:control]; [control setTarget:self];
         [control setAction:@selector(activate:)];
@@ -97,11 +139,13 @@
         if (![scanner scanInt:&value] || ![scanner isAtEnd] || value < 1 || value > 100) {
             [label setStringValue:@"Enter 1 to 100 (%)"];
             [exact selectText:self];
+            LMSyncTextFieldEditor(exact);
             return;
         }
     }
     [label setStringValue:@"Display brightness (%)"];
     [slider setIntValue:value]; [exact setIntValue:value];
+    LMSyncTextFieldEditor(exact);
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"powerControls",@"kind",@"brightness",@"action",
         [state objectForKey:@"device"],@"device",[state objectForKey:@"serial"],@"serial",
         [NSNumber numberWithInt:value],@"value",nil]);
@@ -110,13 +154,20 @@
     CGFloat w = MIN(LMSizePopover, NSWidth([self bounds])-2*LMSpace2);
     if (w <= 0) return;
     CGFloat x = MAX(LMSpace2, MIN(number(state,@"x")-w/2,NSWidth([self bounds])-w-LMSpace2));
-    CGFloat y = LMSizePanel+LMSpace1;
+    CGFloat y = LMSizePanel+LMSpace2;
     CGFloat left = x+LMSpace4, inner = w-2*LMSpace4;
     CGFloat top = y+LMSpace3;
     [source setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
     top += LMTypeLabelHeight;
     [summary setFrame:NSMakeRect(left,top,inner,LMTypeHeadingHeight)];
-    top += LMTypeHeadingHeight+LMSpace4;
+    if (hasBatteryPercent) {
+        top += LMTypeHeadingHeight+LMSpace2;
+        batteryBar = NSMakeRect(left, top, inner, LMSpace2);
+        top += LMSpace2+LMSpace4;
+    } else {
+        batteryBar = NSZeroRect;
+        top += LMTypeHeadingHeight+LMSpace4;
+    }
     [label setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
     top += LMTypeLabelHeight+LMSpace1;
     if (number(state,@"editable")) {
@@ -124,8 +175,8 @@
         [exact setFrame:NSMakeRect(left+inner-LMSpace10,top,LMSpace10,LMSizeControl)];
         top += LMSizeControl+LMSpace2;
     }
-    [settings setFrame:NSMakeRect(left,top,inner,LMSizeControl)];
-    card = NSMakeRect(x,y,w,top+LMSizeControl+LMSpace3-y);
+    [settings setFrame:NSMakeRect(left-LMStrokeFocus,top,inner+2*LMStrokeFocus,LMSizeRow)];
+    card = NSMakeRect(x,y,w,top+LMSizeRow+LMSpace3-y);
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)size { [self place]; }
 - (void)update:(NSDictionary *)message {
@@ -133,10 +184,16 @@
     BOOL changed = ![[state objectForKey:@"device"] isEqual:[message objectForKey:@"device"]]
         || editable != number(state,@"editable");
     [state release]; state = [message retain];
-    [source setStringValue:[state objectForKey:@"source"]]; [source setTextColor:LMColorMuted()];
-    [summary setStringValue:[state objectForKey:@"summary"]]; [summary setTextColor:LMColorInk()];
+    LMPalette pal = LMPaletteCurrent();
+    hasBatteryPercent = parseBatteryGauge(state, &batteryPercent, &batteryCharging);
+    [source setStringValue:[state objectForKey:@"source"] ?: @""]; [source setTextColor:LMColorMuted()];
+    [summary setStringValue:[state objectForKey:@"summary"] ?: @""]; [summary setTextColor:LMColorInk()];
     [summary setFont:LMFont([[summary stringValue] length]>27 ? LMTypeLabelSize : LMTypeHeadingSize,YES)];
     [label setTextColor:LMColorInk()];
+    [exact setTextColor:LMColorInk()];
+    [exact setBackgroundColor:LMColorSurfaceBg()];
+    [settings configure:@"Power Settings…" label:@"Power Settings…" selected:NO palette:pal];
+    [settings setOutlined:YES];
     int value = number(state,@"brightness");
     [label setStringValue:editable ? @"Display brightness (%)" : value ?
         [NSString stringWithFormat:@"Display brightness · %d%%",value] : @"Display brightness unavailable"];
@@ -145,6 +202,7 @@
     [slider setIntValue:value];
     if (changed) [[self window] makeFirstResponder:editable ? (NSView *)slider : settings];
     if (![exact currentEditor]) [exact setIntValue:value];
+    LMSyncTextFieldEditor(exact);
     [self place];
     [self setNeedsDisplay:YES];
 }
@@ -166,7 +224,10 @@
     unichar key = [chars characterAtIndex:0];
     if (key == 27) { [owner close:@"dismiss"]; return YES; }
     if ([[self window] firstResponder] == settings && (key == 13 || key == NSEnterCharacter)) {
-        if (![event isARepeat]) [self activate:settings];
+        if (![event isARepeat]) {
+            [settings acknowledgePress];
+            [self activate:settings];
+        }
         return YES;
     }
     if (key == '\t' || key == NSBackTabCharacter) {
@@ -174,8 +235,10 @@
         int index = first == slider ? 0 : first == settings ? 2 : 1;
         index = (index+(([event modifierFlags] & NSShiftKeyMask) || key == NSBackTabCharacter ? 2 : 1))%3;
         if (!number(state,@"editable")) index = 2;
-        if (index == 1) [exact selectText:self];
-        else [[self window] makeFirstResponder:index ? (NSView *)settings : slider];
+        if (index == 1) {
+            [exact selectText:self];
+            LMSyncTextFieldEditor(exact);
+        } else [[self window] makeFirstResponder:index ? (NSView *)settings : slider];
         [self setNeedsDisplay:YES];
         return YES;
     }
@@ -183,11 +246,36 @@
 }
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty,NSCompositeClear);
-    [LMColorBorder() setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay] fill];
-    [LMColorWindowBg() setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(card,LMStrokeRule,LMStrokeRule)
-        xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay] fill];
+    if (NSIsEmptyRect(card)) return;
+    LMPalette pal = LMPaletteCurrent();
+    [settings configure:@"Power Settings…" label:@"Power Settings…" selected:NO palette:pal];
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card
+                                                         xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:.22]];
+    [shadow setShadowOffset:NSMakeSize(0,-3)];
+    [shadow setShadowBlurRadius:LMSpace3];
+    [shadow set];
+    [LMColorSurfaceBg() setFill];
+    [body fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [LMColorBorder() setStroke];
+    [body stroke];
+    if (hasBatteryPercent && !NSIsEmptyRect(batteryBar)) {
+        CGFloat r = NSHeight(batteryBar) * 0.5;
+        [LMRawColor(pal.track) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:batteryBar xRadius:r yRadius:r] fill];
+        if (batteryPercent > 0) {
+            CGFloat fillW = MIN(NSWidth(batteryBar),
+                                MAX(NSHeight(batteryBar), round(NSWidth(batteryBar) * (batteryPercent / 100.0))));
+            unsigned fillHex = batteryPercent <= 10 ? pal.critical :
+                (batteryPercent <= 20 ? pal.warning : (batteryCharging ? pal.success : pal.accentFill));
+            NSRect fillRect = NSMakeRect(NSMinX(batteryBar), NSMinY(batteryBar), fillW, NSHeight(batteryBar));
+            [LMRawColor(fillHex) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:fillRect xRadius:r yRadius:r] fill];
+        }
+    }
     [LMColorBorder() setFill];
     NSRectFill(NSMakeRect(NSMinX([label frame]),NSMinY([label frame])-LMSpace2,NSWidth([label frame]),LMStrokeRule));
 }

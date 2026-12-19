@@ -60,7 +60,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     return self;
 }
 - (void)drawRect:(NSRect)dirty {
-    shellRound([self bounds],[LMRawColor(0x132043) colorWithAlphaComponent:.97]);
+    NSRect box = NSInsetRect([self bounds], 0.5, 0.5);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:box xRadius:8 yRadius:8];
+    [[LMRawColor(0x132043) colorWithAlphaComponent:.97] setFill];
+    [pill fill];
+    [[[NSColor whiteColor] colorWithAlphaComponent:.20] setStroke];
+    [pill setLineWidth:1.0];
+    [pill stroke];
     shellText(title, NSInsetRect([self bounds],10,0), shellFont(13,NO,[NSColor whiteColor]));
 }
 - (void)dealloc { [title release]; [super dealloc]; }
@@ -373,8 +379,19 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         y = MAX(36,MIN(y,size.height-h-3));
         CGFloat height = MIN(h,size.height-y-3);
         NSRect box = NSMakeRect(x,y,w,height);
-        shellRound(box,[self color:@"menu_border"]);
-        shellRound(NSInsetRect(box,1,1),[self color:@"menu_bg"]);
+        NSBezierPath *menuPlate = [NSBezierPath bezierPathWithRoundedRect:box xRadius:9 yRadius:9];
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+        [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:0.20]];
+        [shadow setShadowOffset:NSMakeSize(0, -3)];
+        [shadow setShadowBlurRadius:10];
+        [shadow set];
+        [[self color:@"menu_bg"] setFill];
+        [menuPlate fill];
+        [NSGraphicsContext restoreGraphicsState];
+        [[self color:@"menu_border"] setStroke];
+        [menuPlate setLineWidth:1.0];
+        [menuPlate stroke];
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSInsetRect(box,4,4));
         int offset = [[offsets objectAtIndex:d-1] intValue];

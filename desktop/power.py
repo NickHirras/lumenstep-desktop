@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Power settings page and panel battery indicator for the LumenStep shell."""
+import math
 import os
 from pathlib import Path
 import socket
+import cairo
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib, Gdk
@@ -18,6 +20,13 @@ _STYLE_DATA = b"""
 #bar button.indicator > box > image,
 #bar button.indicator > widget > box > image {color:white;}
 #preferences .power-warning {color:#9a3412; font:13px Inter;}
+#preferences button.power-btn {
+    border-radius: 8px;
+    border: 1px solid rgba(100,115,139,.45);
+    padding: 6px 14px;
+    transition: background-color 80ms ease-out, border-radius 80ms ease-out;
+}
+#preferences button.power-btn:active {border-radius: 5px;}
 """
 
 
@@ -72,6 +81,7 @@ def _row(box, name, control):
 
 def _button(text, action):
     widget = Gtk.Button(label=text)
+    widget.get_style_context().add_class('power-btn')
     widget.connect('clicked', lambda *_: action())
     return widget
 
@@ -340,8 +350,15 @@ class PowerPane:
         battery_box = Gtk.Box(spacing=8)
         self.battery_icon = _icon('ac-adapter-symbolic')
         self.battery_label = _label('Checking…', 'note')
+        self.battery_bar = Gtk.DrawingArea()
+        self.battery_bar.set_size_request(88, 8)
+        self.battery_bar.set_valign(Gtk.Align.CENTER)
+        self.battery_bar.set_no_show_all(True)
+        self.battery_bar.set_visible(False)
+        self.battery_bar.connect('draw', self._draw_battery_bar)
         battery_box.pack_start(self.battery_icon, False, False, 0)
         battery_box.pack_start(self.battery_label, False, False, 0)
+        battery_box.pack_start(self.battery_bar, False, False, 2)
         _row(box, 'Battery', battery_box)
 
         self.brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
@@ -390,6 +407,43 @@ class PowerPane:
             return self._runtime_override
         env_runtime = os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
         return Path(env_runtime) if env_runtime else None
+
+    def _draw_battery_bar(self, area, ctx):
+        battery = self.data.get('battery') or {}
+        cap = battery.get('capacity')
+        if not battery.get('present') or cap is None:
+            return False
+        w = max(8, area.get_allocated_width())
+        h = max(6, area.get_allocated_height())
+        r = h / 2.0
+        fg = area.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        dark = (0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue) > 0.5
+
+        def capsule(width):
+            cr = min(r, width / 2.0)
+            ctx.new_sub_path()
+            ctx.arc(width - cr, r, cr, -math.pi / 2, math.pi / 2)
+            ctx.arc(cr, r, cr, math.pi / 2, 3 * math.pi / 2)
+            ctx.close_path()
+
+        ctx.set_source_rgba(*( (0.19, 0.22, 0.29, 1.0) if dark else (0.86, 0.89, 0.94, 1.0) ))
+        capsule(w)
+        ctx.fill()
+        if cap > 0:
+            status = battery.get('status') or ''
+            charging = status in ('Charging', 'Full')
+            if cap <= 10:
+                fill = (1.0, 0.61, 0.66) if dark else (0.67, 0.13, 0.22)
+            elif cap <= 20:
+                fill = (1.0, 0.80, 0.50) if dark else (0.85, 0.47, 0.02)
+            elif charging:
+                fill = (0.45, 0.87, 0.68) if dark else (0.07, 0.41, 0.27)
+            else:
+                fill = (0.26, 0.39, 0.92) if dark else (0.09, 0.40, 0.85)
+            ctx.set_source_rgb(*fill)
+            capsule(min(w, max(h, round(w * (cap / 100.0)))))
+            ctx.fill()
+        return True
 
     def _format_brightness(self, _scale, value):
         if not self.data.get('backlight'):
@@ -482,6 +536,10 @@ class PowerPane:
             else:
                 self.battery_icon.set_from_icon_name('ac-adapter-symbolic', Gtk.IconSize.MENU)
             self.battery_label.set_text(format_battery(battery))
+            has_gauge = bool(battery.get('present') and battery.get('capacity') is not None)
+            self.battery_bar.set_visible(has_gauge)
+            if has_gauge:
+                self.battery_bar.queue_draw()
             self._update_indicator(battery)
 
             has_backlight = backlight is not None

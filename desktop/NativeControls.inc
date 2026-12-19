@@ -348,6 +348,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     BOOL over, held;
     LMControlMotion motion;
 }
+- (CGFloat)controlRadius;
+- (CGFloat)iconCompressionScale;
 @end
 @implementation MediaButton
 - (BOOL)isFlipped { return YES; }
@@ -356,35 +358,107 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)accessibilityPerformPress {
     if (![self isEnabled]) return NO;
+    LMControlActivate(&motion, self);
     return [self sendAction:[self action] to:[self target]];
+}
+- (CGFloat)controlRadius {
+    return LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed,
+                               MIN(1.25, MAX(0.0, motion.press.value)));
+}
+- (CGFloat)iconCompressionScale {
+    CGFloat press = LMReducedMotion() ? 0.0 : MAX(0.0, motion.press.value);
+    return 1.0 - LMSpringCompression * press;
 }
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
     BOOL enabled = [self isEnabled];
+    LMPalette p = LMPaletteCurrent();
     LMControlUpdate(&motion,self,enabled,over,held,[self state]==NSOnState);
+    NSInteger tag = [self tag];
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat scale = [self iconCompressionScale];
+    BOOL focused = [[self window] firstResponder] == self;
+    if (tag == 9 || tag == 7) {
+        NSRect pill = NSInsetRect(b, 1, 2);
+        CGFloat pillR = LMInterpolateRadius(NSHeight(pill) * 0.5, LMRadiusControl, MIN(1.25, press));
+        NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:pillR yRadius:pillR];
+        BOOL tonal = (tag == 9);
+        [(enabled ? (tonal ? LMColorAccentSoft() : LMRawColor(p.controlBg))
+                  : LMRawColor(p.disabledButtonBg)) setFill];
+        [pillPath fill];
+        if (motion.wash.value > 0.0) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+            [pillPath fill];
+        }
+        [LMRawColor(!enabled ? p.disabledButtonBorder : (tonal ? p.accentBorder : p.outline)) setStroke];
+        [pillPath setLineWidth:LMStrokeRule];
+        [pillPath stroke];
+        if (focused) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1)
+                                                                 xRadius:pillR yRadius:pillR];
+            [LMColorAccentText() setStroke];
+            [ring setLineWidth:LMStrokeFocus];
+            [ring stroke];
+        }
+        NSColor *fg = !enabled ? LMRawColor(p.disabledText) : (tonal ? LMColorAccentText() : LMColorInk());
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeActionSize, YES), NSFontAttributeName, fg, NSForegroundColorAttributeName, nil];
+        CGFloat iconSide = 18.0;
+        CGFloat gap = LMSpace2;
+        NSString *fit = LMFit([self title] ?: @"", MAX(0.0, NSWidth(pill) - iconSide - gap - LMSpace3), attrs);
+        NSSize textSize = [fit sizeWithAttributes:attrs];
+        CGFloat totalW = iconSide + gap + textSize.width;
+        CGFloat startX = round(NSMidX(pill) - totalW * 0.5);
+        if (tonal) {
+            CGFloat side = iconSide * scale;
+            NSRect iconBox = NSMakeRect(startX + (iconSide - side) * 0.5,
+                                        NSMidY(pill) - side * 0.5, side, side);
+            LMDrawIcon(LMIconAudio, iconBox, fg, LMViewIsRTL(self));
+        } else {
+            [fg set];
+            mediaSymbol(3, NSMakePoint(startX + iconSide * 0.5, NSMidY(pill)), NO, 0.85 * scale);
+        }
+        [fit drawAtPoint:NSMakePoint(startX + iconSide + gap, round(NSMidY(pill) - textSize.height * 0.5))
+          withAttributes:attrs];
+        return;
+    }
+    CGFloat radius = [self controlRadius];
     NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
-        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        xRadius:radius yRadius:radius];
+    if (tag == 8) {
+        [(enabled ? LMColorAccentSoft() : LMRawColor(p.disabledButtonBg)) setFill];
+        [body fill];
+        if (motion.wash.value > 0.0) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+            [body fill];
+        }
+        [LMRawColor(enabled ? p.accentBorder : p.disabledButtonBorder) setStroke];
+        [body setLineWidth:LMStrokeRule];
+        [body stroke];
+        if (focused) {
+            [LMColorAccentText() setStroke];
+            [body setLineWidth:LMStrokeFocus];
+            [body stroke];
+        }
+        mediaText([self title], NSInsetRect(b,LMSpace3,0), LMTypeActionSize,YES,
+                  enabled ? LMColorAccentText() : LMColorMuted());
+        return;
+    }
     if (motion.wash.value) {
         [[LMColorAccentText() colorWithAlphaComponent:motion.wash.value] set]; [body fill];
     }
-    if ([[self window] firstResponder] == self) {
+    if (focused) {
         [LMColorAccentText() set]; [body setLineWidth:LMStrokeFocus]; [body stroke];
     }
-    if ([self tag] == 0 || [self tag] == 3) {
+    if (tag == 0 || tag == 3) {
         BOOL muted = [self state] == NSOnState;
-        NSColor *ink = !enabled ? LMColorMuted() : muted ? LMRawColor(LMPaletteCurrent().critical) : LMColorAccentText();
+        NSColor *ink = !enabled ? LMColorMuted() : muted ? LMRawColor(p.critical) : LMColorAccentText();
+        NSRect chip = NSInsetRect(b, 4, 4);
+        CGFloat chipR = LMInterpolateRadius(NSWidth(chip) * 0.5, LMRadiusControlSelected, MIN(1.25, press));
         [[ink colorWithAlphaComponent:LMOpacityPressed] set];
-        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(b,4,4)] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:chipR yRadius:chipR] fill];
         [ink set];
-        mediaSymbol([self tag]/3,NSMakePoint(NSMidX(b),NSMidY(b)),muted,1-motion.press.value*LMSpringCompression);
-    } else if ([self tag] == 8 || [self tag] == 9) {
-        mediaText([self title], NSInsetRect(b,LMSpace3,0), LMTypeActionSize,YES,
-                  enabled ? LMColorAccentText() : LMColorMuted());
-    } else if ([self tag] == 7) {
-        [LMColorAccentText() set];
-        mediaSymbol(3,NSMakePoint(LMSpace5,NSMidY(b)),NO,1);
-        mediaText([self title],NSMakeRect(LMSpace8,0,NSWidth(b)-LMSpace8,NSHeight(b)),
-                  LMTypeActionSize,YES,LMColorAccentText());
+        mediaSymbol((int)tag/3,NSMakePoint(NSMidX(b),NSMidY(b)),muted,scale);
     }
 }
 @end
@@ -400,9 +474,10 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     // Route headings own the disclosure, separate from the adjacent mute.
     NSRect b = [self bounds];
     [super drawRect:dirty];
+    CGFloat scale = [self iconCompressionScale];
     CGFloat x = LMSpace2;
     if ([self tag] == 6) {
-        [LMColorMuted() set]; mediaSymbol(2,NSMakePoint(LMSpace6,NSMidY(b)),NO,1);
+        [LMColorMuted() set]; mediaSymbol(2,NSMakePoint(LMSpace6,NSMidY(b)),NO,scale);
         x += LMSizeHeader+LMSpace2;
     }
     CGFloat w = NSWidth(b)-x-LMSpace7;
@@ -411,9 +486,11 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
               [self isEnabled] ? LMColorInk() : LMColorMuted());
     if ([self isEnabled]) {
         [LMColorAccentText() set];
-        CGFloat y = NSMidY(b), d = 3-6*motion.thumb.value;
-        mediaStroke(NSMakePoint(NSWidth(b)-22,y-d), NSMakePoint(NSWidth(b)-16,y+d));
-        mediaStroke(NSMakePoint(NSWidth(b)-16,y+d), NSMakePoint(NSWidth(b)-10,y-d));
+        CGFloat cx = NSWidth(b) - 16.0, y = NSMidY(b);
+        CGFloat d = (3.0 - 6.0 * motion.thumb.value) * scale;
+        CGFloat hw = 6.0 * scale;
+        mediaStroke(NSMakePoint(cx - hw, y - d), NSMakePoint(cx, y + d));
+        mediaStroke(NSMakePoint(cx, y + d), NSMakePoint(cx + hw, y - d));
     }
 }
 @end
@@ -428,13 +505,23 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
     BOOL chosen = [self accessibilitySelected];
+    LMControlUpdate(&motion,self,[self isEnabled],over,held,[self state]==NSOnState);
     if (chosen) {
+        CGFloat radius = [self controlRadius];
+        CGFloat scale = [self iconCompressionScale];
         [LMColorAccentSoft() set];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
-            xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+            xRadius:radius yRadius:radius] fill];
+        [NSGraphicsContext saveGraphicsState];
+        NSAffineTransform *tx = [NSAffineTransform transform];
+        [tx translateXBy:18.0 yBy:17.5];
+        [tx scaleBy:scale];
+        [tx translateXBy:-18.0 yBy:-17.5];
+        [tx concat];
         [LMColorAccentText() set];
         mediaStroke(NSMakePoint(12,18),NSMakePoint(16,22));
         mediaStroke(NSMakePoint(16,22),NSMakePoint(24,13));
+        [NSGraphicsContext restoreGraphicsState];
     }
     [super drawRect:dirty];
     NSColor *ink = ![self isEnabled] ? LMColorMuted() : chosen ? LMColorAccentText() : LMColorInk();
@@ -571,7 +658,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
             y += LMSizeHeader;
         }
         moving |= LMSpringAdvance(&reveal[i], LMMotionNow());
-        CGFloat h = round(reveal[i].value);
+        CGFloat h = MAX(0.0, round(reveal[i].value));
         if (i == picker || (picker < 0 && [list tag] == i)) {
             [list setFrame:NSMakeRect(x,y,w,h)];
             BOOL overflow = [[list subviews] count]>[self capacity];
@@ -587,8 +674,9 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         lines[i] = y;
         y += gap;
     }
-    [rows[9] setFrame:NSMakeRect(x,y,w/2,LMSizeRow)];
-    [rows[7] setFrame:NSMakeRect(x+w/2,y,w/2,LMSizeRow)];
+    CGFloat footW = floor((w - LMSpace2) / 2.0);
+    [rows[9] setFrame:NSMakeRect(x,y,footW,LMSizeRow)];
+    [rows[7] setFrame:NSMakeRect(x+w-footW,y,footW,LMSizeRow)];
     NSRect oldCard = card;
     CGFloat top = LMSizePanel+LMSpace2;
     card = NSMakeRect(left,top,width,y+LMSizeRow+gap-top);
@@ -604,7 +692,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     if (picker>=0) {
         int limit = [self capacity];
         first = MIN(first,MAX(0,(int)[[self devices] count]-limit));
-        LMSpringTarget(&reveal[picker],MIN(limit,(int)[[self devices] count])*LMSizeRow,LMMotionNow(),YES);
+        LMSpringTargetSpatial(&reveal[picker],MIN(limit,(int)[[self devices] count])*LMSizeRow,
+                              LMMotionNow(),LMSpringSpatialDefault,0.25,YES);
         [self arrange];
     }
 }
@@ -666,8 +755,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         first = MAX(0,(int)[focus tag]-8-[self capacity]);
     }
     for (int i=0; i<3; i++)
-        LMSpringTarget(&reveal[i], i==index ? MIN([self capacity],count)*LMSizeRow : 0,
-                       LMMotionNow(), LMReducedMotion());
+        LMSpringTargetSpatial(&reveal[i], i==index ? MIN([self capacity],count)*LMSizeRow : 0,
+                              LMMotionNow(), LMSpringSpatialDefault, 0.25, LMReducedMotion());
     [self arrange];
     if (focus) [[self window] makeFirstResponder:focus];
 }
@@ -828,7 +917,10 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
             }
         } else if (level) [target keyDown:event];
         else if ((c=='\r' || c=='\n' || c==' ') && [target isKindOfClass:[MediaButton class]] &&
-                 ![event isARepeat]) [self activate:target];
+                 ![event isARepeat]) {
+            LMControlActivate(&((MediaButton *)target)->motion, target);
+            [self activate:target];
+        }
     }
 }
 - (void)dealloc { [frame invalidate]; [sections release]; [super dealloc]; }

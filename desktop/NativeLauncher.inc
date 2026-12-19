@@ -15,8 +15,12 @@
     NSMutableString *query;
     NSMutableArray *icons;
     int selected, start, group, sequence;
-    BOOL context;
+    int hoverRow, pressedRow, tilePressIndex;
+    BOOL context, hoverPin, pressedPin, hoverCategory, pressedCategory;
     int pendingAction;
+    LMControlMotion pinMotion, categoryMotion;
+    LMSpring tilePress;
+    NSTimeInterval frameRequest;
 }
 - (id)initForLauncher:(NativeLauncher *)launcher menu:(BOOL)menu;
 - (void)update:(NSDictionary *)message;
@@ -30,6 +34,9 @@
     owner = launcher;
     query = [NSMutableString new];
     icons = [NSMutableArray new];
+    hoverRow = pressedRow = tilePressIndex = -1;
+    tilePress.spec = LMSpringSpatialFast;
+    tilePress.quantum = 0.004;
     return self;
 }
 - (BOOL)isFlipped { return YES; }
@@ -54,8 +61,8 @@
     CGFloat x = round(NSMidX(bounds)-w/2);
     CGFloat y = round(NSMidY(bounds)-h/2);
     if (context) {
-        x = MIN(NSWidth(bounds)-w-10, MAX(10, x+number(state, @"offset")));
-        y = MAX(6, NSHeight(bounds)-number(state, @"bottom")-h);
+        x = MIN(NSWidth(bounds)-w-16, MAX(16, x+number(state, @"offset")));
+        y = MAX(14, NSHeight(bounds)-number(state, @"bottom")-h);
     }
     return NSMakeRect(x,y,w,h);
 }
@@ -70,6 +77,18 @@
     NSRect card = [self card];
     if (![self visibleCount]) return NSMakeRect(NSMidX(card)-80,NSMidY(card)+6,160,36);
     return NSMakeRect(NSMaxX(card)-166,NSMaxY(card)-46,150,32);
+}
+- (NSRect)categoryRect {
+    NSRect card = [self card];
+    NSRect field = NSMakeRect(NSMinX(card)+16, NSMinY(card)+16, NSWidth(card)-32, 42);
+    return NSMakeRect(NSMaxX(field)-142, NSMinY(field)+5, 137, 32);
+}
+- (void)setPressedTile:(int)index {
+    pressedRow = index;
+    if (index >= 0) tilePressIndex = index;
+    LMSpringTargetSpatial(&tilePress, index >= 0 ? 1.0 : 0.0, LMMotionNow(),
+                          LMSpringSpatialFast, 0.004, LMReducedMotion());
+    [self setNeedsDisplay:YES];
 }
 - (void)resetSearch {
     [query setString:@""];
@@ -123,7 +142,10 @@
             selected = index-start;
         }
     }
-    selected = MAX(0, MIN([self visibleCount]-1, selected));
+    int vis = [self visibleCount];
+    selected = MAX(0, MIN(vis-1, selected));
+    if (hoverRow >= vis) hoverRow = -1;
+    if (pressedRow >= vis) pressedRow = -1;
     [icons removeAllObjects];
     if (!context) {
         for (NSDictionary *row in [state objectForKey:@"rows"]) {
@@ -186,12 +208,17 @@
                 sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherMove", @"kind",
                     [item objectForKey:@"key"], @"key", [NSNumber numberWithInt:direction], @"direction", nil]);
             }
-        } else [self category:direction];
+        } else {
+            LMControlActivate(&categoryMotion, self);
+            [self category:direction];
+        }
     }
     else if (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)
         [self move:key == NSLeftArrowFunctionKey ? -1 : 1];
-    else if (ctrl && [[s lowercaseString] isEqual:@"p"]) [self activate:YES];
-    else {
+    else if (ctrl && [[s lowercaseString] isEqual:@"p"]) {
+        LMControlActivate(&pinMotion, self);
+        [self activate:YES];
+    } else {
         if (key == NSDeleteCharacter || key == NSBackspaceCharacter) {
             if (![query length]) return;
             [query deleteCharactersInRange:[query rangeOfComposedCharacterSequenceAtIndex:[query length]-1]];
@@ -207,14 +234,35 @@
 - (void)scrollWheel:(NSEvent *)event {
     if ([event deltaY]) [self move:[event deltaY] < 0 ? [self columns] : -[self columns]];
 }
-- (void)mouseMoved:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (int i=0; i<[self visibleCount]; i++) {
-        if (NSPointInRect(p, [self row:i]) && selected != i) {
-            selected = i;
-            [self setNeedsDisplay:YES];
+- (void)updateHoverAtPoint:(NSPoint)p {
+    BOOL nextPin = !context && NSPointInRect(p, [self pinRect]);
+    BOOL nextCat = !context && [[state objectForKey:@"groups"] count] > 1 && NSPointInRect(p, [self categoryRect]);
+    int nextRow = -1;
+    for (int i = 0; i < [self visibleCount]; i++) {
+        if (NSPointInRect(p, [self row:i])) {
+            nextRow = i;
             break;
         }
+    }
+    if (context && nextRow >= 0 && selected != nextRow) {
+        selected = nextRow;
+        LMAccessibilityCollectionDidChange(self);
+    }
+    if (nextRow != hoverRow || nextPin != hoverPin || nextCat != hoverCategory) {
+        hoverRow = nextRow;
+        hoverPin = nextPin;
+        hoverCategory = nextCat;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseMoved:(NSEvent *)event {
+    [self updateHoverAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoverRow != -1 || hoverPin || hoverCategory) {
+        hoverRow = -1;
+        hoverPin = hoverCategory = NO;
+        [self setNeedsDisplay:YES];
     }
 }
 - (void)rightMouseDown:(NSEvent *)event { [self dismiss]; }
@@ -222,81 +270,190 @@
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSRect card = [self card];
     if (!NSPointInRect(p, card)) { [self dismiss]; return; }
+    [self updateHoverAtPoint:p];
+    pressedPin = pressedCategory = NO;
     if (!context && NSPointInRect(p, [self pinRect])) {
-        if ([self visibleCount]) [self activate:YES]; else [self resetSearch];
+        pressedPin = YES;
+        [self setPressedTile:-1];
         return;
     }
-    if (!context && p.y < NSMinY(card)+68 && p.x > NSMaxX(card)-160) {
-        [self category:1];
+    if (!context && (NSPointInRect(p, [self categoryRect]) ||
+                     (p.y < NSMinY(card)+68 && p.x > NSMaxX(card)-160))) {
+        pressedCategory = YES;
+        [self setPressedTile:-1];
         return;
     }
     for (int i=0; i<[self visibleCount]; i++) {
-        NSRect row = [self row:i];
-        if (NSPointInRect(p, row)) {
+        if (NSPointInRect(p, [self row:i])) {
             selected = i;
-            [self activate:NO];
+            LMAccessibilityCollectionDidChange(self);
+            [self setPressedTile:i];
             return;
         }
+    }
+    [self setPressedTile:-1];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    [self updateHoverAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+}
+- (void)mouseUp:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect card = [self card];
+    BOOL wasPin = pressedPin, wasCat = pressedCategory;
+    int wasRow = pressedRow;
+    pressedPin = pressedCategory = NO;
+    [self setPressedTile:-1];
+    [self updateHoverAtPoint:p];
+    if (wasPin && !context && NSPointInRect(p, [self pinRect])) {
+        if ([self visibleCount]) [self activate:YES];
+        else [self resetSearch];
+        return;
+    }
+    if (wasCat && !context && (NSPointInRect(p, [self categoryRect]) ||
+                               (NSPointInRect(p, card) && p.y < NSMinY(card)+68 && p.x > NSMaxX(card)-160))) {
+        [self category:1];
+        return;
+    }
+    if (wasRow >= 0 && wasRow < [self visibleCount] && NSPointInRect(p, [self row:wasRow])) {
+        selected = wasRow;
+        [self activate:NO];
     }
 }
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty, NSCompositeClear);
     if (!state) return;
+    LMPalette pal = LMPaletteCurrent();
     NSColor *ink = LMColorInk();
     NSColor *muted = LMColorMuted();
     NSColor *accent = LMColorAccentText();
     NSRect card = [self card];
     if (!context) {
-        [[LMRawColor(0x09132b) colorWithAlphaComponent:.36] setFill];
+        [[LMRawColor(0x09132b) colorWithAlphaComponent:pal.dark ? .46 : .34] setFill];
         NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
     }
-    CGFloat radius = LMRadiusOverlay;
+    CGFloat radius = context ? LMRadiusOverlay : LMRadiusDock;
     NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
-    [LMColorWindowBg() setFill];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:pal.dark ? 0.42 : 0.22]];
+    [shadow setShadowOffset:NSMakeSize(0, -4)];
+    [shadow setShadowBlurRadius:16];
+    [shadow set];
+    [(context ? LMColorSurfaceBg() : LMColorWindowBg()) setFill];
     [plate fill];
+    [NSGraphicsContext restoreGraphicsState];
     [LMColorBorder() setStroke];
+    [plate setLineWidth:LMStrokeRule];
     [plate stroke];
     if (!context) {
         NSRect field = NSMakeRect(NSMinX(card)+16,NSMinY(card)+16,NSWidth(card)-32,42);
-        shellRound(field, LMColorSurfaceBg());
+        NSBezierPath *fieldPath = [NSBezierPath bezierPathWithRoundedRect:field
+                                                                  xRadius:LMRadiusControlSelected
+                                                                  yRadius:LMRadiusControlSelected];
+        [LMColorSurfaceBg() setFill];
+        [fieldPath fill];
+        [LMRawColor([query length] ? pal.accentBorder : pal.outline) setStroke];
+        [fieldPath setLineWidth:LMStrokeRule];
+        [fieldPath stroke];
+        NSRect searchIcon = NSMakeRect(NSMinX(field)+13, round(NSMidY(field)-9), 18, 18);
+        LMDrawIcon(LMIconSearch, searchIcon, [query length] ? accent : muted, LMViewIsRTL(self));
         shellText([query length] ? [query stringByAppendingString:@"│"] : @"Search apps",
-                  NSMakeRect(NSMinX(field)+13,NSMinY(field),NSWidth(field)-166,42),
-                  shellFont(17, NO, [query length] ? ink : muted));
+                  NSMakeRect(NSMinX(field)+39,NSMinY(field),NSWidth(field)-188,42),
+                  shellFont(16, NO, [query length] ? ink : muted));
+
+        BOOL hasCats = [[state objectForKey:@"groups"] count] > 1;
+        NSRect catBox = [self categoryRect];
+        LMControlUpdate(&categoryMotion, self, hasCats, hoverCategory, pressedCategory, NO);
+        CGFloat catPress = (pressedCategory && LMReducedMotion())
+            ? 1.0 : MIN(1.25, MAX(0.0, categoryMotion.press.value));
+        CGFloat catR = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, catPress);
+        if (categoryMotion.wash.value > 0.0 || (pressedCategory && hasCats)) {
+            CGFloat wash = pressedCategory && LMReducedMotion() ? LMOpacityPressed : categoryMotion.wash.value;
+            [[ink colorWithAlphaComponent:wash] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:catBox xRadius:catR yRadius:catR] fill];
+        }
         NSString *category = [[state objectForKey:@"groups"] objectAtIndex:group];
-        shellText([category stringByAppendingString:[[state objectForKey:@"groups"] count]>1 ? @"  ›" : @""],
-                  NSMakeRect(NSMaxX(field)-134,NSMinY(field),125,42),shellFont(13,YES,accent));
+        NSString *catLabel = [category stringByAppendingString:hasCats ? @"  ›" : @""];
+        NSDictionary *catFont = shellFont(13, YES, accent);
+        CGFloat catW = ceil([catLabel sizeWithAttributes:catFont].width);
+        shellText(catLabel,
+                  NSMakeRect(MAX(NSMinX(catBox)+8, NSMaxX(catBox)-catW-10),
+                             NSMinY(catBox), NSWidth(catBox)-12, NSHeight(catBox)),
+                  catFont);
+
         NSRect button = [self pinRect];
         NSString *label = @"Show all apps";
+        BOOL pinFixed = NO;
         if ([self visibleCount]) {
             NSDictionary *row = [self item:selected];
-            label = number(row, @"fixed") ? @"On Dock" :
+            pinFixed = number(row, @"fixed") != 0;
+            label = pinFixed ? @"On Dock" :
                 number(row, @"pinned") ? @"Remove from Dock" : @"Pin to Dock";
         } else {
             shellText(@"No matching apps", NSMakeRect(NSMidX(card)-70,NSMidY(card)-35,160,32),shellFont(16,NO,muted));
         }
-        shellRound(button, LMColorAccentSoft());
-        NSDictionary *font = shellFont(13,YES,accent);
-        button.origin.x += round((NSWidth(button)-[label sizeWithAttributes:font].width)/2);
-        shellText(label,button,font);
+        LMControlUpdate(&pinMotion, self, !pinFixed, hoverPin, pressedPin && !pinFixed, NO);
+        CGFloat pinPress = (!pinFixed && pressedPin && LMReducedMotion())
+            ? 1.0 : MIN(1.25, MAX(0.0, pinMotion.press.value));
+        CGFloat pinR = LMInterpolateRadius(NSHeight(button) * 0.5, LMRadiusControl, pinPress);
+        NSBezierPath *pinPath = [NSBezierPath bezierPathWithRoundedRect:button xRadius:pinR yRadius:pinR];
+        [(pinFixed ? LMRawColor(pal.disabledButtonBg) : LMColorAccentSoft()) setFill];
+        [pinPath fill];
+        CGFloat pinWash = (!pinFixed && pressedPin && LMReducedMotion()) ? LMOpacityPressed : pinMotion.wash.value;
+        if (pinWash > 0.0) {
+            [[ink colorWithAlphaComponent:pinWash] setFill];
+            [pinPath fill];
+        }
+        [LMRawColor(pinFixed ? pal.disabledButtonBorder : pal.accentBorder) setStroke];
+        [pinPath setLineWidth:LMStrokeRule];
+        [pinPath stroke];
+        NSDictionary *font = shellFont(13, YES, pinFixed ? LMRawColor(pal.disabledText) : accent);
+        NSRect pinText = button;
+        pinText.origin.x += round((NSWidth(button)-[label sizeWithAttributes:font].width)/2);
+        shellText(label, pinText, font);
         NSString *hint = NSWidth(card) > 520 ? @"Arrows  Select     Enter  Open     Ctrl+P  Pin     Esc  Close" : @"Enter  Open";
         shellText(hint,NSMakeRect(NSMinX(card)+16,NSMaxY(card)-46,NSWidth(card)-190,32),shellFont(12,NO,muted));
     }
+    if (LMSpringAdvance(&tilePress, LMMotionNow())) LMRequestFrame(self, &frameRequest);
     for (int i=0; i<[self visibleCount]; i++) {
         NSRect r = [self row:i];
-        if (selected == i) {
-            shellRound(r, LMColorAccentSoft());
-            if (!context) {
-                NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,1,1) xRadius:8 yRadius:8];
-                [ring setLineWidth:2];
-                [accent setStroke];
-                [ring stroke];
-            }
+        BOOL isSelected = (selected == i);
+        BOOL isHovered = (hoverRow == i);
+        BOOL isPressed = (pressedRow == i);
+        CGFloat rowPress = (isPressed && LMReducedMotion())
+            ? 1.0 : (tilePressIndex == i ? MAX(0.0, tilePress.value) : 0.0);
+        CGFloat baseR = context ? LMRadiusControl : LMRadiusControlSelected;
+        CGFloat activeR = context ? LMRadiusControlPressed : LMRadiusControl;
+        CGFloat tileR = LMInterpolateRadius(baseR, activeR, MIN(1.25, rowPress));
+        NSBezierPath *tilePath = [NSBezierPath bezierPathWithRoundedRect:r xRadius:tileR yRadius:tileR];
+        if (isSelected) {
+            [LMColorAccentSoft() setFill];
+            [tilePath fill];
+        } else if (isHovered) {
+            [[ink colorWithAlphaComponent:LMOpacityHover] setFill];
+            [tilePath fill];
+        }
+        if (isPressed || rowPress > 0.01) {
+            [[ink colorWithAlphaComponent:LMOpacityPressed * MIN(1.0, isPressed ? 1.0 : rowPress)] setFill];
+            [tilePath fill];
+        }
+        if (isSelected && !context) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,1,1)
+                                                                 xRadius:tileR yRadius:tileR];
+            [ring setLineWidth:LMStrokeFocus];
+            [accent setStroke];
+            [ring stroke];
         }
         NSString *title = [[self item:i] objectForKey:@"title"];
         if (context) {
-            shellText(title,NSInsetRect(r,10,0),shellFont(14,NO,ink));
+            shellText(title,NSInsetRect(r,10,0),shellFont(14,isSelected,isSelected ? accent : ink));
         } else {
-            [(NSImage *)[icons objectAtIndex:i] drawInRect:NSMakeRect(round(NSMidX(r))-22,NSMinY(r)+14,44,44)
+            CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * rowPress);
+            CGFloat side = 44.0 * iconScale;
+            NSRect iconBox = NSMakeRect(round(NSMidX(r) - side * 0.5),
+                                        NSMinY(r) + 14.0 + (44.0 - side) * 0.5,
+                                        side, side);
+            [(NSImage *)[icons objectAtIndex:i] drawInRect:iconBox
                 fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
             NSDictionary *font = shellFont(14,NO,ink);
             NSString *name = LMFit(title,NSWidth(r)-8,font);

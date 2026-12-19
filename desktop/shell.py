@@ -99,11 +99,15 @@ window {background: transparent;}
 #bar #logo > label {font-weight: bold; font-size: 15px;}
 #bar button, #dock button {border: none; box-shadow: none; background: transparent;
    padding: 0 10px; min-height: 0; min-width: 0; border-radius: 7px; text-shadow:none;}
-#bar button:hover, #dock button:hover {background: rgba(255,255,255,.19);}
-#dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
-   border-radius: 23px; padding: 4px 8px;}
-#dock button {padding: 0; border-radius: 12px;}
-#dock .dock-sep {background: rgba(255,255,255,.34); min-width: 1px; margin: 0 5px;}
+#bar button:hover {background: rgba(255,255,255,.19);}
+#dock {background: rgba(225,237,255,.96); border: 1px solid rgba(185,198,220,.72);
+   box-shadow: inset 0 1px 0 rgba(255,255,255,.58); border-radius: 16px; padding: 3px;}
+#dock button {padding: 0; border-radius: 13px;
+   transition: background-color 90ms ease-out, border-radius 90ms ease-out, box-shadow 90ms ease-out;}
+#dock button:hover {background: rgba(20,40,70,.09); border-radius: 13px;
+   box-shadow: inset 0 1px 0 rgba(255,255,255,.32);}
+#dock button:active {background: rgba(20,40,70,.16); border-radius: 9px; box-shadow: none;}
+#dock .dock-sep {background: rgba(25,34,55,.24); min-width: 2px; margin: 0 5px;}
 #bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
 #bar menubar > menuitem {padding:0 10px; min-width:0; border-radius:6px;}
 #bar menubar > menuitem > check, #bar menubar > menuitem > radio {min-width:0; min-height:0; margin:0; padding:0; border:none;}

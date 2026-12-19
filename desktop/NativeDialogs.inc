@@ -96,9 +96,9 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     NSMutableArray *icons;
     NSRect plate, strip;
     int tileWidth, tileHeight, step, selected, iconSize;
-    CGFloat scroll, goal, position, startScroll, startPosition;
+    CGFloat scroll, goal, position;
+    LMSpring ringSpring, scrollSpring;
     NSTimer *timer;
-    double started;
 }
 @end
 
@@ -112,14 +112,19 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     [super viewWillMoveToWindow:window];
 }
 - (void)animate:(NSTimer *)source {
-    // Ease the ring and the strip together over 100 ms. Retarget from the
-    // last drawn position when Tab repeats or the direction changes.
-    double elapsed = animationTime() - started;
-    double left = MAX(0, 1 - elapsed / .100);
-    double weight = left * left * left;
-    position = selected + (startPosition - selected) * weight;
-    scroll = goal + (startScroll - goal) * weight;
-    if (left == 0) [self stopAnimation];
+    // Drive selection ring and strip scroll with analytical spatialFast spring,
+    // preserving instantaneous position and velocity across rapid Tab reversals.
+    NSTimeInterval now = LMMotionNow();
+    BOOL moving = LMSpringAdvance(&ringSpring, now);
+    moving |= LMSpringAdvance(&scrollSpring, now);
+    position = ringSpring.value;
+    CGFloat maxScroll = MAX(0.0, (CGFloat)[tiles count] * step - (step - tileWidth) - NSWidth(strip));
+    scroll = MIN(maxScroll, MAX(0.0, scrollSpring.value));
+    if (!moving) {
+        position = selected;
+        scroll = goal;
+        [self stopAnimation];
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)update:(NSDictionary *)message {
@@ -149,18 +154,21 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     CGFloat previousGoal = goal;
     selected = number(state,@"selected");
     goal = number(state,@"scroll");
+    NSTimeInterval now = LMMotionNow();
+    BOOL canAnimate = number(state,@"animate") && !LMReducedMotion();
     // Wrap directly from end to end instead of sweeping through unrelated apps.
-    if (initial || !number(state,@"animate") || abs(selected - previous) > 1) {
+    if (initial || !canAnimate || abs(selected - previous) > 1) {
         [self stopAnimation];
+        LMSpringTargetSpatial(&ringSpring, selected, now, LMSpringSpatialFast, 0.003, YES);
+        LMSpringTargetSpatial(&scrollSpring, goal, now, LMSpringSpatialFast, 0.2, YES);
         position = selected;
         scroll = goal;
     } else if (selected != previous || goal != previousGoal) {
-        startPosition = position;
-        startScroll = scroll;
-        // Paint the first step with the new title, before the first timer tick.
-        started = animationTime() - 1.0/60;
-        if (!timer) timer = [NSTimer scheduledTimerWithTimeInterval:1.0/60 target:self
-            selector:@selector(animate:) userInfo:nil repeats:YES];
+        LMSpringTargetSpatial(&ringSpring, selected, now, LMSpringSpatialFast, 0.003, NO);
+        LMSpringTargetSpatial(&scrollSpring, goal, now, LMSpringSpatialFast, 0.2, NO);
+        if (!timer && (ringSpring.end || scrollSpring.end))
+            timer = [NSTimer scheduledTimerWithTimeInterval:1.0/60 target:self
+                selector:@selector(animate:) userInfo:nil repeats:YES];
         [self animate:timer];
     }
 }
@@ -240,6 +248,7 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     [self label:sub box:text color:hung ? LMRawColor(0xe34555) : muted size:12 bold:NO];
 }
 - (void)dealloc {
+    [self stopAnimation];
     [tiles release];
     [icons release];
     [super dealloc];
@@ -250,6 +259,7 @@ enum { DialogCancel, DialogAccept };
 
 @interface PromptView : ShellDialog {
     NSRect card, buttons[2];
+    LMControlMotion buttonMotion[2];
     NSString *title, *body, *secondary, *primary;
     NSImage *icon;
     BOOL logout;
@@ -326,15 +336,33 @@ enum { DialogCancel, DialogAccept };
 }
 - (void)button:(int)i title:(NSString *)text {
     NSRect box = buttons[i];
+    BOOL isHover = (hover == i);
+    BOOL isPressed = (pressed == i);
+    LMControlUpdate(&buttonMotion[i], self, YES, isHover, isPressed, NO);
+    CGFloat press = (isPressed && LMReducedMotion())
+        ? 1.0 : MIN(1.25, MAX(0.0, buttonMotion[i].press.value));
+    CGFloat radius = LMInterpolateRadius(10.0, 7.0, press);
     BOOL active = i == DialogAccept;
     NSColor *color = !active ? [ink colorWithAlphaComponent:.09] :
         (logout ? accent : LMRawColor(0xc82f42));
-    dialogBox(box,10,color);
-    if (hover == i || pressed == i)
-        dialogBox(box,10,[ink colorWithAlphaComponent:pressed == i ? .18 : .08]);
+    NSBezierPath *face = dialogBox(box, radius, color);
+    if (!active) {
+        [[ink colorWithAlphaComponent:.16] setStroke];
+        [face setLineWidth:1.0];
+        [face stroke];
+    }
+    CGFloat wash = buttonMotion[i].wash.value;
+    if (isPressed && LMReducedMotion()) wash = LMOpacityPressed;
+    else if (isHover && LMReducedMotion()) wash = LMOpacityHover;
+    if (wash > 0.002)
+        dialogBox(box, radius, [(active ? [NSColor blackColor] : ink) colorWithAlphaComponent:wash]);
     if (logout && focus == i) {
         [accent setStroke];
-        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,-3,-3) xRadius:12 yRadius:12] stroke];
+        CGFloat ringR = LMInterpolateRadius(12.0, 9.0, press);
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,-3,-3)
+                                                             xRadius:ringR yRadius:ringR];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
     }
     [self label:text box:box color:active ? [NSColor whiteColor] : ink size:13 bold:YES];
 }
