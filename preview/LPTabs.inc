@@ -2,37 +2,50 @@
 // Each inactive tab retains its own document, history, draft writer and view.
 // Only the selected tab lends its writer and lock to the controller.
 - (CGFloat)additionalBarHeight {
-    return tabRowHeight +
-        (finding && NSWidth([surface bounds])<1010 ? LMSizeHeader : 0);
+    return tabRowHeight + (findBarView ? [findBarView currentHeight] : 0);
 }
 
 - (void)layoutTabs {
     tabRowHeight = LMLayoutHeaderStrip(surface,tabStrip,[tabs count]>1,kHeaderH,LMSpace8,4*LMSizeTarget);
     if ([tabs count]<2) return;
-    CGFloat w = [tabStrip contentSize].width;
-    CGFloat width = MIN(w,MIN(264,MAX(176,floor(w/[tabs count]))));
+    BOOL rtl = ([surface userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft) ||
+        [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"];
+    BOOL separate = (tabRowHeight > 0);
+    CGFloat lead = separate ? LMSpace2 : 0;
+    CGFloat w = MAX(1, [tabStrip contentSize].width - lead * 2);
+    CGFloat width = MIN(w,MIN(264,MAX(164,floor(w/[tabs count]))));
     NSView *bar = [tabStrip documentView];
-    [bar setFrameSize:NSMakeSize(MAX(w,width*[tabs count]),LMSizePanel+LMSpace1)];
-    CGFloat x=0;
+    CGFloat totalW = MAX([tabStrip contentSize].width, lead * 2 + width * [tabs count]);
+    [bar setFrameSize:NSMakeSize(totalW,LMSizePanel+LMSpace1)];
+    NSRect barBounds = [bar bounds];
+    CGFloat x = lead;
     NSRect selected = NSZeroRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSUInteger idx = 0, total = [tabs count];
     for (LPPreviewTab *tab in tabs) {
         BOOL on = tab==activeTab;
+        BOOL dirty = [tab->doc isDirty];
         NSString *title = [tab->doc fileName];
-        [tab->button configure:[tab->doc filePath] label:title selected:on palette:LMPaletteCurrent()];
-        [tab->button setTabDirty:[tab->doc isDirty]];
-        [tab->button setFrame:NSMakeRect(x,4,width-LMSizeTarget,LMSizeTarget)];
-        [tab->closeButton configure:[@"Close " stringByAppendingString:title] label:@"×" selected:NO palette:LMPaletteCurrent()];
-        [tab->closeButton setFrame:NSMakeRect(x+width-LMSizeTarget,4,LMSizeTarget,LMSizeTarget)];
-        if (on) selected = NSMakeRect(x,0,width,LMSizePanel+LMSpace1);
-        x+=width;
+        [tab->button setTabDirty:dirty];
+        [tab->button configure:[tab->doc filePath] label:title selected:on palette:pal];
+        [tab->button setToolTip:[NSString stringWithFormat:@"%@, %lu of %lu%@",
+            title, (unsigned long)(idx + 1), (unsigned long)total, dirty ? @", Modified" : @""]];
+        NSRect btnRect = LMLogicalRect(barBounds, NSMakeRect(x,4,width-LMSizeTarget,LMSizeTarget), rtl);
+        NSRect closeRect = LMLogicalRect(barBounds, NSMakeRect(x+width-LMSizeTarget,4,LMSizeTarget,LMSizeTarget), rtl);
+        [tab->button setFrame:btnRect];
+        [tab->closeButton configure:[@"Close " stringByAppendingString:title] label:@"×" selected:NO palette:pal];
+        [tab->closeButton setFrame:closeRect];
+        if (on) selected = LMLogicalRect(barBounds, NSMakeRect(x,0,width,LMSizePanel+LMSpace1), rtl);
+        x += width;
+        idx++;
     }
     if (!tabMark) {
         tabMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
         [bar addSubview:tabMark];
     }
-    BOOL animate = NSEqualRects([bar bounds],[tabMark frame]);
-    [tabMark setFrame:[bar bounds]];
-    [tabMark selectRect:selected color:LMPaletteCurrent().accentText animated:animate];
+    BOOL animate = !resizingWindow && NSEqualRects(barBounds,[tabMark frame]);
+    [tabMark setFrame:barBounds];
+    [tabMark selectRect:selected color:pal.accentText animated:animate];
     [bar scrollRectToVisible:selected];
 }
 
@@ -56,6 +69,8 @@
 
 - (void)activateTab:(LPPreviewTab *)tab {
     if (!tab || tab==activeTab || operation) return;
+    [self cancelPDFSearch];
+    [self cancelPageWarmup];
     [self storeTab];
     activeTab = tab;
     [document release];
@@ -70,6 +85,7 @@
     zoomFloor = tab->floor;
     currentPage = tab->page;
     [searchQuery release]; searchQuery = [@"" copy];
+    [mutableSearchMatches removeAllObjects];
     [searchMatches release]; searchMatches = [NSArray new];
     currentMatchIndex = -1;
     [searchField setStringValue:@""];
@@ -88,12 +104,15 @@
     }
     if (!LMHeaderClass()) [window setTitle:[NSString stringWithFormat:@"%@ — Preview",[document fileName]]];
     [thumbnailView setShowOutline:tab->outline];
+    [sideModeSegments setSelectedIndex:tab->outline ? 1 : 0];
     [inspectorView syncControlsFromDocument];
     [inspectorView scrollPoint:NSZeroPoint];
+    [self syncSubbarDisclosuresAnimated:NO];
     [self layoutMainWindow];
     [self scrollToPage:tab->page];
     if (!fitting) [canvasView scrollPoint:tab->origin];
     [window makeFirstResponder:canvasView];
+    [self startPageWarmup];
 }
 
 - (void)chooseTab:(id)sender {

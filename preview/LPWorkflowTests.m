@@ -3,6 +3,19 @@
 #import "LPViews.h"
 #include <assert.h>
 
+@interface NSButton (LPTestAccessibility)
+- (BOOL)accessibilityPerformPress;
+@end
+
+static NSSearchField *findSearchField(NSView *root) {
+    if ([root isKindOfClass:[NSSearchField class]]) return (NSSearchField *)root;
+    for (NSView *sub in [root subviews]) {
+        NSSearchField *found = findSearchField(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
 static void waitForIdle(void) {
     NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:20];
     while ([[[LMLifetime shared] activities] count] && [limit timeIntervalSinceNow]>0)
@@ -85,9 +98,175 @@ int main(void) {
     [saved release];
     [owner undoAction:nil];
     assert(![[owner document] isDirty]);
+
+    // --- Expressive Motion, Sub-Bar Disclosures, Marks & Search Progress Checks ---
+    BOOL reduced = LMReducedMotion();
+
+    // 1. Markup sub-bar spring disclosure + mid-flight velocity-preserving reversal + viewport anchor
+    assert(![owner markupBarVisible] && [owner revealedMarkupBarHeight] == 0);
+    [owner zoomFitWidth:nil];
+    [canvas scrollPoint:NSMakePoint(0, 120)];
+    NSPoint anchoredScroll = [canvas visibleRect].origin;
+
+    [owner toggleMarkupBar:nil];
+    assert([owner markupBarVisible]);
+    if (reduced) {
+        assert([owner revealedMarkupBarHeight] == 48);
+        assert(fabs([owner markupDisclosureVelocity]) < 1e-6);
+    } else {
+        NSDate *midLimit = [NSDate dateWithTimeIntervalSinceNow:0.3];
+        while ([owner revealedMarkupBarHeight] < 12 && [midLimit timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
+        }
+        CGFloat midH = [owner revealedMarkupBarHeight];
+        double velBeforeReverse = [owner markupDisclosureVelocity];
+        assert(midH > 0 && midH < 48);
+        assert(velBeforeReverse > 0);
+
+        // Reverse mid-flight: position and velocity must be retained without snapping
+        [owner toggleMarkupBar:nil];
+        assert(![owner markupBarVisible]);
+        CGFloat revH = [owner revealedMarkupBarHeight];
+        assert(revH >= midH && revH < 48);
+        assert(fabs([owner markupDisclosureVelocity]) > 1.0);
+
+        NSDate *settleLimit = [NSDate dateWithTimeIntervalSinceNow:1.0];
+        while ([owner revealedMarkupBarHeight] > 0 && [settleLimit timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert([owner revealedMarkupBarHeight] == 0);
+
+        // Re-open Markup fully and let it settle
+        [owner toggleMarkupBar:nil];
+        settleLimit = [NSDate dateWithTimeIntervalSinceNow:1.0];
+        while (([owner revealedMarkupBarHeight] != 48 || fabs([owner markupDisclosureVelocity]) > 1.0) &&
+               [settleLimit timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert([owner revealedMarkupBarHeight] == 48);
+    }
+    // Viewport scroll offset stays cleanly anchored across sub-bar disclosures
+    assert(fabs([canvas visibleRect].origin.y - anchoredScroll.y) < 1.0);
+
+    // 2. Traveling asymmetric tool selection mark (Select -> Pen -> Highlight reversal)
+    assert([owner activeTool] == LPToolSelect);
+    NSRect selectMark = [owner currentToolSelectionRect];
+    assert(NSWidth(selectMark) >= 32);
+    [owner setActiveTool:LPToolFreehand];
+    assert([owner activeTool] == LPToolFreehand); // Frame 0 command state update
+    if (reduced) {
+        NSRect penMark = [owner currentToolSelectionRect];
+        assert(NSMinX(penMark) > NSMaxX(selectMark));
+    } else {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+        NSRect stretchedMark = [owner currentToolSelectionRect];
+        // Advancing edge leads trailing edge, stretching the pill across intermediate tools
+        assert(NSWidth(stretchedMark) > NSWidth(selectMark) + 20.0);
+        // Mid-flight reversal to Highlight preserves continuity
+        [owner setActiveTool:LPToolHighlight];
+        assert([owner activeTool] == LPToolHighlight);
+        NSRect reversedMark = [owner currentToolSelectionRect];
+        assert(fabs(NSMaxX(reversedMark) - NSMaxX(stretchedMark)) < 40.0);
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+        NSRect settledHighlight = [owner currentToolSelectionRect];
+        assert(NSMinX(settledHighlight) > NSMinX(selectMark) && NSWidth(settledHighlight) < NSWidth(stretchedMark));
+    }
+
+    // 3. Direct Markup -> Crop sub-bar exchange
+    [owner toggleCropMode:nil];
+    assert([owner cropBarVisible] && ![owner markupBarVisible]);
+    if (reduced) {
+        assert([owner revealedMarkupBarHeight] == 0 && [owner revealedCropBarHeight] == 48);
+    } else {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+        assert([owner revealedCropBarHeight] > 0);
+        NSDate *cropLimit = [NSDate dateWithTimeIntervalSinceNow:1.0];
+        while (([owner revealedCropBarHeight] != 48 || [owner revealedMarkupBarHeight] != 0) &&
+               [cropLimit timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert([owner revealedMarkupBarHeight] == 0 && [owner revealedCropBarHeight] == 48);
+    }
+    [owner cancelCropAction:nil];
+    if (reduced) {
+        assert([owner revealedCropBarHeight] == 0);
+    } else {
+        NSDate *closeCropLimit = [NSDate dateWithTimeIntervalSinceNow:1.0];
+        while ([owner revealedCropBarHeight] > 0 && [closeCropLimit timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert([owner revealedCropBarHeight] == 0);
+    }
+
+    // 4. Sidebar LMSegments mode switcher (Pages <-> Outline)
+    LMSegments *sideSegs = [owner sidebarModeSegments];
+    assert(sideSegs != nil && [sideSegs selectedIndex] == 0);
+    [[sideSegs buttonAtIndex:1] accessibilityPerformPress];
+    assert([sideSegs selectedIndex] == 1);
+    [[sideSegs buttonAtIndex:0] accessibilityPerformPress];
+    assert([sideSegs selectedIndex] == 0);
+
+    // 4b. Inline Find sub-bar spring disclosure at compact/medium width (<1030)
+    NSWindow *win = [canvas window];
+    NSSize origWinSize = [[win contentView] bounds].size;
+    [win setContentSize:NSMakeSize(780, 720)];
+    assert([owner revealedFindBarHeight] == 0);
+    [owner focusSearch:nil];
+    if (reduced) {
+        assert([owner revealedFindBarHeight] == 48);
+    } else {
+        NSDate *findLimit = [NSDate dateWithTimeIntervalSinceNow:1.0];
+        BOOL sawIntermediate = NO;
+        while ([owner revealedFindBarHeight] != 48 && [findLimit timeIntervalSinceNow] > 0) {
+            CGFloat fh = [owner revealedFindBarHeight];
+            if (fh > 0 && fh < 48) sawIntermediate = YES;
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
+        }
+        assert(sawIntermediate && [owner revealedFindBarHeight] == 48);
+    }
+    [win setContentSize:origWinSize];
+
+    // 5. Incremental multi-page PDF search indexing & LMProgress (zero premature "No matches" flash)
+    [owner setSearchPagesPerSlice:1];
+    [owner focusSearch:nil];
+    NSSearchField *sf = findSearchField([win contentView]);
+    assert(sf != nil);
+    [sf setStringValue:@"Calibration"];
+    [owner searchSubmitted:sf];
+    assert([owner isSearchingPDF]);
+    // Page 0 had 0 matches for "Calibration", MUST NOT flash "No matches" while pages 1-2 are in flight!
+    assert(![[owner bannerText] isEqual:@"No matches in this PDF"]);
+    assert(![[owner progressIndicator] isHidden]);
+    assert([[owner progressIndicator] displayedFraction] <= (1.0 / 3.0) + 0.01);
+    NSDate *searchLimit = [NSDate dateWithTimeIntervalSinceNow:2.0];
+    while ([owner isSearchingPDF] && [searchLimit timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert(![owner isSearchingPDF]);
+    assert([[owner searchMatches] count] >= 1);
+    assert([[owner progressIndicator] isHidden]);
+
+    // Search for a truly absent term: must only announce "No matches" after all 3 pages finish
+    [sf setStringValue:@"AbsentToken98765"];
+    [owner searchSubmitted:sf];
+    assert([owner isSearchingPDF]);
+    assert(![[owner bannerText] isEqual:@"No matches in this PDF"]);
+    searchLimit = [NSDate dateWithTimeIntervalSinceNow:2.0];
+    while ([owner isSearchingPDF] && [searchLimit timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert(![owner isSearchingPDF]);
+    assert([[owner bannerText] isEqual:@"No matches in this PDF"]);
+    assert([[owner progressIndicator] isHidden]);
+    [owner setSearchPagesPerSlice:0];
+    [owner setStatusBanner:nil isError:NO];
+
+    // 6. Live appearance refresh notification safety
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:nil];
+
     [owner closeTab:nil];
     assert([owner document]==doc);
-    fprintf(stderr,"Preview workflow checks passed\n");
+    fprintf(stderr,"Preview workflow checks passed (reducedMotion=%d)\n", (int)reduced);
     [owner release];
     [pool drain];
     return 0;

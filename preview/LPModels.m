@@ -1606,31 +1606,39 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
 // --- PDF Text & Search ---
 
-- (NSArray *)searchText:(NSString *)query {
+- (NSArray *)searchText:(NSString *)query onPage:(NSUInteger)pageIndex {
     NSMutableArray *results = [NSMutableArray array];
-    if (kind != LPDocumentKindPDF || !popplerDoc || ![query length]) return results;
+    if (kind != LPDocumentKindPDF || !popplerDoc || ![query length] || pageIndex >= pageCount) return results;
 
     const char *q = [query UTF8String];
     PopplerDocument *pdoc = (PopplerDocument *)popplerDoc;
+    PopplerPage *page = poppler_document_get_page(pdoc, (int)pageIndex);
+    if (!page) return results;
+    double pw = 0, ph = 0;
+    poppler_page_get_size(page, &pw, &ph);
+    GList *matches = poppler_page_find_text_with_options(page, q, POPPLER_FIND_DEFAULT);
+    for (GList *l = matches; l != NULL; l = l->next) {
+        PopplerRectangle *pr = (PopplerRectangle *)l->data;
+        if (!pr) continue;
+        LPSearchMatch *m = [[[LPSearchMatch alloc] init] autorelease];
+        m->pageIndex = pageIndex;
+        // Poppler find_text returns bottom-left PDF user coordinates
+        m->rect = NSMakeRect(pr->x1, ph - pr->y2,
+                             MAX(2.0, pr->x2 - pr->x1),
+                             MAX(2.0, pr->y2 - pr->y1));
+        [results addObject:m];
+    }
+    g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
+    g_object_unref(page);
+    return results;
+}
+
+- (NSArray *)searchText:(NSString *)query {
+    NSMutableArray *results = [NSMutableArray array];
+    if (kind != LPDocumentKindPDF || !popplerDoc || ![query length]) return results;
     for (NSUInteger i = 0; i < pageCount; i++) {
-        PopplerPage *page = poppler_document_get_page(pdoc, (int)i);
-        if (!page) continue;
-        double pw = 0, ph = 0;
-        poppler_page_get_size(page, &pw, &ph);
-        GList *matches = poppler_page_find_text_with_options(page, q, POPPLER_FIND_DEFAULT);
-        for (GList *l = matches; l != NULL; l = l->next) {
-            PopplerRectangle *pr = (PopplerRectangle *)l->data;
-            if (!pr) continue;
-            LPSearchMatch *m = [[[LPSearchMatch alloc] init] autorelease];
-            m->pageIndex = i;
-            // Poppler find_text returns bottom-left PDF user coordinates
-            m->rect = NSMakeRect(pr->x1, ph - pr->y2,
-                                 MAX(2.0, pr->x2 - pr->x1),
-                                 MAX(2.0, pr->y2 - pr->y1));
-            [results addObject:m];
-        }
-        g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
-        g_object_unref(page);
+        NSArray *pageMatches = [self searchText:query onPage:i];
+        if ([pageMatches count]) [results addObjectsFromArray:pageMatches];
     }
     return results;
 }
@@ -1730,6 +1738,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
             }
         }
         g_object_unref(page);
+        if (exportProgressFn && pageCount > 1) {
+            exportProgressFn(i + 1, pageCount, exportProgressCtx);
+        }
     }
 
     gchar *dstUri = g_filename_to_uri([tmpPath fileSystemRepresentation], NULL, &gerr);
@@ -1821,6 +1832,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         }
         cairo_restore(cr);
         cairo_show_page(cr);
+        if (exportProgressFn && pageCount > 1) {
+            exportProgressFn(i + 1, pageCount, exportProgressCtx);
+        }
     }
 
     if (imgSurf) cairo_surface_destroy(imgSurf);
@@ -1965,8 +1979,17 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
 - (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page
        operation:(NSOperation *)operation expected:(NSString *)version error:(NSError **)error {
+    return [self writeCopy:path format:format page:page operation:operation expected:version
+                  progress:NULL context:NULL error:error];
+}
+
+- (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page
+       operation:(NSOperation *)operation expected:(NSString *)version
+        progress:(LPExportProgressFn)progressFn context:(void *)progressCtx error:(NSError **)error {
     if (!imageOwner || exportOperation || [operation isCancelled]) return NO;
     exportOperation = [operation retain];
+    exportProgressFn = progressFn;
+    exportProgressCtx = progressCtx;
     if ([version isEqual:sourceVersion] || [path isEqual:filePath] ||
         ![sourceVersion isEqual:LPFileVersion(filePath)]) {
         if (error) *error = LPMakeError(430, @"Check the source and choose a separate destination.");
@@ -1987,6 +2010,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     close(fd);
     BOOL ok = NO;
     @try {
+        if (exportProgressFn && format == LPExportFormatPDF && pageCount > 1) {
+            exportProgressFn(0, pageCount, exportProgressCtx);
+        }
         ok = [self exportToPath:stage format:format currentPage:page quality:.92 error:error];
         if (ok && (![version isEqual:LPFileVersion(path)] || ![sourceVersion isEqual:LPFileVersion(filePath)])) {
             if (error) *error = LPMakeError(433, @"A file changed during export. Choose another name.");

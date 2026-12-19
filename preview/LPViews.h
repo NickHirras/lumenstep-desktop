@@ -5,8 +5,11 @@
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenMotion.h"
 #import "LPModels.h"
 #import "../kit/LumenBar.h"
+#import "../kit/LumenSegments.h"
+#import "../kit/LumenTransition.h"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenLifetime.h"
@@ -17,6 +20,8 @@
 @class LPDocumentCanvasView;
 @class LPThumbnailListView;
 @class LPInspectorView;
+@class LPToolSelectionMark;
+@class LPSubbarRevealView;
 
 typedef enum {
     LPGlyphNone = 0,
@@ -59,12 +64,48 @@ typedef enum {
     LPButtonKind kind;
     LPGlyph glyph;
     BOOL activeState;
-    int swatchHex; // >0 draws a color swatch dot
+    BOOL drawsSelectedBackground;
+    int swatchHex; // >=0 draws a color swatch dot
+    NSArray *peerGroup; // unretained sibling buttons for arrow-key navigation
 }
 - (void)setButtonKind:(LPButtonKind)k;
 - (void)setGlyph:(LPGlyph)g;
 - (void)setActiveState:(BOOL)active;
+- (void)setDrawsSelectedBackground:(BOOL)flag;
 - (void)setSwatchHex:(int)hex;
+- (void)setPeerGroup:(NSArray *)peers;
+- (void)acknowledge;
+- (double)pressProgress;
+- (double)washProgress;
+@end
+
+@interface LPToolSelectionMark : NSView {
+    LMMarkSpring spring;
+    NSTimeInterval requested;
+    NSRect destination;
+    BOOL initialized;
+}
+- (void)selectRect:(NSRect)rect animated:(BOOL)animated;
+- (NSRect)displayedRect;
+- (NSRect)destinationRect;
+- (BOOL)isAnimating;
+@end
+
+@interface LPSubbarRevealView : LMRevealView {
+    LMSpring heightSpring;
+    CGFloat fullHeight;
+    BOOL isCropBar;
+    BOOL initialized;
+    LPWindowController *controller; // unretained
+}
+- (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl crop:(BOOL)crop;
+- (void)setTargetOpen:(BOOL)open fullHeight:(CGFloat)targetH animated:(BOOL)animated now:(NSTimeInterval)now;
+- (BOOL)advanceAt:(NSTimeInterval)now;
+- (void)snapToTarget;
+- (CGFloat)currentHeight;
+- (CGFloat)targetHeight;
+- (double)currentVelocity;
+- (BOOL)isAnimating;
 @end
 
 @interface LPSurfaceView : NSView {
@@ -80,6 +121,12 @@ typedef enum {
     NSUInteger focusRow;
     LPWindowController *controller; // unretained
     BOOL showOutline;
+    LMSpring markY, markH;
+    NSTimeInterval markRequested;
+    BOOL markInitialized;
+    NSInteger hoverRow, pressedRow;
+    LMControlMotion rowMotion;
+    NSTrackingRectTag listTracking;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl;
 - (void)setShowOutline:(BOOL)outline;
@@ -133,12 +180,12 @@ typedef enum {
     LPPillButton *flipHBtn;
     LPPillButton *flipVBtn;
     LPPillButton *resetAdjBtn;
-    LPPillButton *tabInfoBtn;
-    LPPillButton *tabSecondBtn;
+    LMSegments *tabSegments;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl;
 - (void)setActiveTab:(NSInteger)tab;
 - (NSInteger)activeTab;
+- (LMSegments *)tabSegments;
 - (void)syncControlsFromDocument;
 - (void)layoutControls;
 @end
@@ -166,7 +213,14 @@ typedef enum {
     LPPillButton *exportBtn, *copyImageBtn;
     LPPillButton *openBtn;
 
+    // Sub-bar spring disclosure containers
+    LPSubbarRevealView *findBarView;
+    LPSubbarRevealView *markupBarView;
+    LPSubbarRevealView *cropBarView;
+    NSTimer *disclosureTimer;
+
     // Markup sub-bar controls
+    LPToolSelectionMark *toolSelectionMark;
     NSMutableArray *toolButtons;
     NSMutableArray *swatchButtons;
     LPPillButton *strokeBtn;
@@ -187,8 +241,7 @@ typedef enum {
     LPPillButton *bannerDismissBtn;
 
     // Panes
-    LPPillButton *sideThumbsBtn;
-    LPPillButton *sideOutlineBtn;
+    LMSegments *sideModeSegments;
     NSScrollView *sidebarScroll;
     LPThumbnailListView *thumbnailView;
 
@@ -208,6 +261,7 @@ typedef enum {
     NSUInteger currentPage;
     CGFloat zoomScale;
     BOOL fitting, fitToWidth, layingOut, finding, sideRequested;
+    BOOL resizingWindow, loadingDocument;
     CGFloat zoomFloor;
     BOOL sidebarOverlay;
     LPPillButton *moreBtn, *backBtn;
@@ -216,6 +270,8 @@ typedef enum {
     LMProgress *progress;
     LMActivity *activity;
     NSOperation *operation;
+    NSUInteger exportCompletedPages, exportTotalPages;
+    BOOL exportProgressVisible;
     LMCheckpoint *checkpoint;
     NSUInteger queuedRevision;
     int draftLock;
@@ -231,10 +287,22 @@ typedef enum {
     int activeColorHex;
     CGFloat activeStrokeWidth;
 
-    // Search state
+    // Search & page indexing state
     NSString *searchQuery;
+    NSMutableArray *mutableSearchMatches;
     NSArray *searchMatches;
     NSInteger currentMatchIndex;
+    NSUInteger searchGeneration;
+    NSUInteger searchScannedPage;
+    NSUInteger searchPagesPerSlice;
+    NSTimeInterval searchStartedAt;
+    BOOL searchingPDF;
+    NSTimer *searchTimer;
+
+    NSUInteger warmupPage;
+    NSUInteger warmupGeneration;
+    NSTimeInterval warmupStartedAt;
+    NSTimer *warmupTimer;
 
     // Status banner
     NSString *bannerText;
@@ -270,10 +338,21 @@ typedef enum {
 - (NSInteger)currentMatchIndex;
 - (NSString *)bannerText;
 - (BOOL)bannerIsError;
+- (BOOL)isLoadingDocument;
+- (BOOL)isSearchingPDF;
 - (LPDocumentCanvasView *)canvasView;
+- (LMSegments *)sidebarModeSegments;
+- (LMProgress *)progressIndicator;
+- (CGFloat)revealedFindBarHeight;
+- (CGFloat)revealedMarkupBarHeight;
+- (CGFloat)revealedCropBarHeight;
+- (double)markupDisclosureVelocity;
+- (NSRect)currentToolSelectionRect;
+- (void)setSearchPagesPerSlice:(NSUInteger)pages;
 
 // Layout & updates
 - (void)layoutMainWindow;
+- (void)handleWindowResize;
 - (void)refreshDocumentViews;
 - (void)updateToolbarStates;
 - (void)setStatusBanner:(NSString *)text isError:(BOOL)isError;

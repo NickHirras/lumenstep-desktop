@@ -6,7 +6,7 @@ set -euo pipefail
 
 OUT="${LUMEN_PREVIEW_OUT:-/work/build/preview}"
 mkdir -p "$OUT"
-rm -f "$OUT"/*.log "$OUT"/native-*.png "$OUT"/saved-*.pdf "$OUT"/img-export.* "$OUT"/pdf-page0.png "$OUT"/passed "$OUT"/wayland-passed "$OUT"/ready
+rm -f "$OUT"/*.log "$OUT"/native-*.png "$OUT"/expressive-*.png "$OUT"/saved-*.pdf "$OUT"/img-export.* "$OUT"/pdf-page0.png "$OUT"/passed "$OUT"/wayland-passed "$OUT"/ready
 
 echo "=== [1/4] Generating realistic multi-page PDF and PNG fixtures ==="
 FIX="/tmp/preview-fixtures"
@@ -237,17 +237,48 @@ LUMEN_JOBS=2 LUMEN_PREVIEW_BUILD_TESTS=1 bash /work/preview/build.sh
 echo "=== [3/4] Running Engine Unit/Integration Tests + Export Verification ==="
 /work/build/preview/lp-tests "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" "$OUT"
 
-# Independently verify exported files with poppler-utils and ImageMagick identify
-pdfinfo "$OUT/saved-native.pdf" | grep -q 'Pages:.*3'
-pdftotext "$OUT/saved-native.pdf" - | grep -q 'LumenStep Native Document Preview'
-pdfinfo "$OUT/saved-cropped-rotated.pdf" | grep -q 'Pages:.*3'
-pdftotext "$OUT/saved-cropped-rotated.pdf" - | grep -q 'LumenStep'
-pdfinfo "$OUT/img-export.pdf" | grep -q 'Pages:.*1'
+# Independently verify exported files with poppler-utils (or libpoppler-glib via ctypes) and ImageMagick identify
+if command -v pdfinfo >/dev/null && command -v pdftotext >/dev/null; then
+    pdfinfo "$OUT/saved-native.pdf" | grep -q 'Pages:.*3'
+    pdftotext "$OUT/saved-native.pdf" - | grep -q 'LumenStep Native Document Preview'
+    pdfinfo "$OUT/saved-cropped-rotated.pdf" | grep -q 'Pages:.*3'
+    pdftotext "$OUT/saved-cropped-rotated.pdf" - | grep -q 'LumenStep'
+    pdfinfo "$OUT/img-export.pdf" | grep -q 'Pages:.*1'
+else
+    python3 - "$OUT" <<'VERIFYPDF'
+import ctypes, pathlib, sys
+out = pathlib.Path(sys.argv[1])
+lib = ctypes.CDLL("libpoppler-glib.so.8")
+lib.poppler_document_new_from_file.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p]
+lib.poppler_document_new_from_file.restype = ctypes.c_void_p
+lib.poppler_document_get_n_pages.argtypes = [ctypes.c_void_p]
+lib.poppler_document_get_n_pages.restype = ctypes.c_int
+lib.poppler_document_get_page.argtypes = [ctypes.c_void_p, ctypes.c_int]
+lib.poppler_document_get_page.restype = ctypes.c_void_p
+lib.poppler_page_get_text.argtypes = [ctypes.c_void_p]
+lib.poppler_page_get_text.restype = ctypes.c_char_p
+
+def check_pdf(name, expected_pages, needle=None):
+    uri = (out / name).resolve().as_uri().encode("utf-8")
+    doc = lib.poppler_document_new_from_file(uri, None, None)
+    assert doc, f"Failed to open {name}"
+    pages = lib.poppler_document_get_n_pages(doc)
+    assert pages == expected_pages, f"{name}: expected {expected_pages} pages, got {pages}"
+    if needle:
+        page = lib.poppler_document_get_page(doc, 0)
+        txt = (lib.poppler_page_get_text(page) or b"").decode("utf-8", "replace")
+        assert needle in txt, f"{name}: missing {needle!r} in page 0 text"
+
+check_pdf("saved-native.pdf", 3, "LumenStep Native Document Preview")
+check_pdf("saved-cropped-rotated.pdf", 3, "LumenStep")
+check_pdf("img-export.pdf", 1)
+VERIFYPDF
+fi
 identify "$OUT/img-export.png" | grep -q 'PNG 320x480'
 identify "$OUT/img-export.jpg" | grep -q 'JPEG 320x480'
 identify "$OUT/img-export.tiff" | grep -q 'TIFF 320x480'
 identify "$OUT/pdf-page0.png" | grep -q 'PNG 800x600'
-echo "Verified exported PDF/PNG/JPEG/TIFF via pdfinfo, pdftotext, and identify."
+echo "Verified exported PDF/PNG/JPEG/TIFF via Poppler and identify."
 
 echo "=== [4/4] Running Native Wayland GUI Verification & Screenshots ==="
 # Run headless native Wayland labwc session with ZERO XWayland (DISPLAY unset)
@@ -529,19 +560,50 @@ for scale in 1.5 2 1; do
 done
 kill -KILL "$APP_PID"
 wait "$APP_PID" || true
+sleep 0.4
+
+# Test C: Expressive Multi-Tab PDF + Markup Bar + Thumbnails/Outline Sidebar (Light & Dark captures)
+echo 'light 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+XDG_STATE_HOME="$XDG_RUNTIME_DIR/state-clean" \
+    bash /work/preview/start -GSBackend libgnustep-wayland \
+    "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" -Markup YES \
+    >"$OUT/wayland-expressive.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/wayland-expressive.log"
+# Activate tab 1 (LumenFieldManual.pdf) so multi-tab header, Markup bar, and Thumbnails sidebar are all visible
+wtype -M ctrl -k Tab -m ctrl
+sleep 0.5
+# Select Highlight tool in Markup bar to showcase expressive selection pill
+click 310 206
+point 1590 990
+sleep 0.45
+grim "$OUT/expressive-light-multitab-markup.png"
+
+# Switch sidebar to Outline via LMSegments and switch live to Dark mode
+click 319 253
+sleep 0.35
+echo 'dark 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+point 1590 990
+sleep 0.75
+grim "$OUT/expressive-dark-multitab-outline.png"
+echo 'light 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+wlrctl toplevel close app_id:LumenPreview
+wait "$APP_PID"
 
 if [[ -n ${reader:-} ]]; then
     kill -0 "$reader"
     grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
     grep -q "Changing locus of focus .*to .list item: 'Navigation, Page 2'" "$OUT/focus.log"
 fi
+XDG_STATE_HOME="$XDG_RUNTIME_DIR/probe-motion" \
+    "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >"$OUT/workflows-motion.log" 2>&1
 LUMEN_REDUCED_MOTION=1 XDG_STATE_HOME="$XDG_RUNTIME_DIR/probe" \
     "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >"$OUT/workflows.log" 2>&1
 exec 3>&- || true
 kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
 
 # Verify zero Objective-C exceptions or unrecognized selectors
-if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log"; then
+if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-expressive.log" "$OUT/workflows-motion.log" "$OUT/workflows.log"; then
     echo "FAIL: Runtime exception detected in Wayland logs" >&2
     exit 1
 fi

@@ -71,6 +71,7 @@ if [[ "${LUMEN_PREVIEW_BUILD_TESTS:-0}" == "1" ]]; then
     chmod 755 build/preview/lp-tests
     gcc $objc_flags $pkg_cflags -o build/preview/lp-workflows preview/LPWorkflowTests.m \
         "$objdir/LPModels.o" "$objdir/LPViews.o" $gui_libs $pkg_libs
+    rm -f build/preview/lp-workflows.d
     echo "Built build/preview/lp-tests and lp-workflows"
 fi
 

@@ -140,13 +140,53 @@
 - (void)stopActivity:(id)sender {
     [operation cancel];
     [bannerDismissBtn setEnabled:NO];
+    [progress setWorking:NO];
     [self setStatusBanner:@"Canceling export…" isError:NO];
+}
+- (NSString *)exportProgressLabel {
+    if (copyingImage) return @"Copying image";
+    if (exportTotalPages > 1) return saving ? @"Saving PDF" : @"Exporting PDF";
+    return saving ? @"Saving a copy" : @"Exporting a copy";
 }
 - (void)showProgress {
     if (!operation) return;
-    [progress setCompleted:0 total:0 label:copyingImage ? @"Copying image" : @"Exporting a copy"];
+    exportProgressVisible = YES;
+    [progress setCompleted:exportCompletedPages total:exportTotalPages label:[self exportProgressLabel]];
     [progress setActive:YES];
-    [progress setWorking:YES];
+    [progress setWorking:![operation isCancelled]];
+}
+- (void)exportProgressUpdated:(NSDictionary *)info {
+    if (!operation || [info objectForKey:@"operation"] != operation || [operation isCancelled]) return;
+    exportCompletedPages = [[info objectForKey:@"completed"] unsignedIntegerValue];
+    exportTotalPages = [[info objectForKey:@"total"] unsignedIntegerValue];
+    if (exportProgressVisible) {
+        [progress setCompleted:exportCompletedPages total:exportTotalPages label:[self exportProgressLabel]];
+        [progress setWorking:YES];
+        [progress setActive:YES];
+        if (exportTotalPages > 1) {
+            NSString *msg = [NSString stringWithFormat:@"%@ · %lu of %lu pages…",
+                [self exportProgressLabel],
+                (unsigned long)exportCompletedPages,
+                (unsigned long)exportTotalPages];
+            [bannerText release];
+            bannerText = [msg copy];
+            bannerIsError = NO;
+            [surface setNeedsDisplay:YES];
+        }
+    }
+}
+
+static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, void *ctx) {
+    NSDictionary *bag = (NSDictionary *)ctx;
+    if (!bag) return;
+    LPWindowController *ctrl = [bag objectForKey:@"controller"];
+    NSOperation *op = [bag objectForKey:@"operation"];
+    if (!ctrl || !op || [op isCancelled]) return;
+    NSDictionary *info = [NSDictionary dictionaryWithObjectsAndKeys:
+        op, @"operation",
+        [NSNumber numberWithUnsignedInteger:completed], @"completed",
+        [NSNumber numberWithUnsignedInteger:total], @"total", nil];
+    [ctrl performSelectorOnMainThread:@selector(exportProgressUpdated:) withObject:info waitUntilDone:NO];
 }
 
 - (void)exportFinished:(NSDictionary *)result {
@@ -154,10 +194,12 @@
     BOOL canceled = [operation isCancelled];
     [operation release];
     operation = nil;
+    exportCompletedPages = 0;
+    exportTotalPages = 0;
+    exportProgressVisible = NO;
     [activity finish];
     activity = nil;
-    [progress setWorking:NO];
-    [progress setActive:NO];
+    [self refreshProgressIndicator];
     [bannerDismissBtn setEnabled:YES];
     [bannerDismissBtn setTitle:@"Dismiss"];
     [exportBtn setEnabled:YES];
@@ -199,9 +241,11 @@
     if (temporary)
         dest = [[NSString stringWithUTF8String:folder] stringByAppendingPathComponent:@"Edited.png"];
     @try {
+        NSDictionary *progressBag = [NSDictionary dictionaryWithObjectsAndKeys:
+            self, @"controller", [job objectForKey:@"operation"], @"operation", nil];
         ok = (!copy || temporary) && [[job objectForKey:@"snapshot"] writeCopy:dest format:[[job objectForKey:@"format"] integerValue]
             page:[[job objectForKey:@"page"] unsignedIntegerValue] operation:[job objectForKey:@"operation"]
-            expected:[job objectForKey:@"expected"] error:&error];
+            expected:[job objectForKey:@"expected"] progress:LPExportProgressTrampoline context:progressBag error:&error];
         if (ok && copy) {
             // Publish a complete PNG, never the source or the draft. wl-copy
             // takes the bytes before returning, so no named file needs to stay.
@@ -255,6 +299,9 @@
     copyingImage = copy;
     [copyImageBtn setEnabled:NO];
     saving = save;
+    exportCompletedPages = 0;
+    exportTotalPages = (!copy && format == LPExportFormatPDF && [document pageCount] > 1) ? [document pageCount] : 0;
+    exportProgressVisible = NO;
     operation = [NSOperation new];
     activity = [LMActivity begin:copy ? @"Copying image" : @"Exporting a copy" owner:self show:@selector(showActivity:) stop:@selector(stopActivity:)];
     [exportBtn setEnabled:NO];

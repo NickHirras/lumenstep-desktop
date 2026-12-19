@@ -31,6 +31,8 @@ typedef enum {
     LPExportFormatTIFF = 3
 } LPExportFormat;
 
+typedef void (*LPExportProgressFn)(NSUInteger completed, NSUInteger total, void *context);
+
 typedef struct {
     float brightness;  // -1.0 .. +1.0
     float contrast;    // -1.0 .. +1.0
@@ -152,6 +154,8 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
     NSString *pdfPassword;
     LPDocument *imageOwner;
     NSOperation *exportOperation;
+    LPExportProgressFn exportProgressFn;
+    void *exportProgressCtx;
 }
 
 + (NSArray *)supportedFileExtensions;
@@ -238,9 +242,13 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 - (LPDocument *)exportSnapshot;
 - (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page
        operation:(NSOperation *)operation expected:(NSString *)version error:(NSError **)error;
+- (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page
+       operation:(NSOperation *)operation expected:(NSString *)version
+        progress:(LPExportProgressFn)progressFn context:(void *)progressCtx error:(NSError **)error;
 
 // PDF Text & Search
 - (NSArray *)searchText:(NSString *)query; // NSArray of LPSearchMatch
+- (NSArray *)searchText:(NSString *)query onPage:(NSUInteger)pageIndex;
 - (NSString *)textForPage:(NSUInteger)pageIndex;
 
 // Safe atomic Save As / Export
