@@ -83,6 +83,12 @@ for run in 1 2; do
     close_app
 done
 LUMEN_READER_DATA_DIR=/tmp/stopping launch reader-stop -SubscribeURL http://127.0.0.1:18766/slow
+shot loading-light
+echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .45
+shot loading-dark
+echo 'light 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .25
 close_app
 export LUMEN_READER_OFFLINE=1
 launch reader-demo
@@ -103,9 +109,21 @@ sleep .3
 wtype "bad" -k Return
 shot subscribe
 wtype -k Escape
+wtype -k t
+sleep .35
+wtype -k Right
+shot typography-light
+wtype -k Left -s 150 -k Escape
+sleep .2
 echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep 1
 shot dark
+wtype -k t
+sleep .35
+wtype -k Right -s 180 -k Right -s 180 -k Right
+shot typography-dark
+wtype -k Left -s 120 -k Left -s 120 -k Left -s 120 -k Escape
+sleep .25
 for factor in 1.25 1.5; do
     wlr-randr --output HEADLESS-1 --scale "$factor"
     sleep .7

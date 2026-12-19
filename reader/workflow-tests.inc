@@ -11,12 +11,20 @@
 - (void)choose:(id)item;
 - (void)searchChanged:(id)note;
 - (void)setBanner:(NSString *)text isError:(BOOL)error;
+- (void)cancelForm:(id)sender;
+- (NSString *)emptyListMessage;
 @end
 @interface LRReaderController (Tests)
 - (void)exercise:(NSString *)base;
 @end
 
 @implementation LRReaderController (Tests)
+- (void)drainLayout {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.8];
+    while ([self isAnimatingLayout] && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+    check(![self isAnimatingLayout], @"Spring layout transition settled cleanly");
+}
 - (void)drainRefresh {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
     while ([fetcher isBusy] && [deadline timeIntervalSinceNow]>0)
@@ -54,14 +62,72 @@
     check(y>300 && NSEqualRects(frame,[articleScroll frame]) && y==NSMinY([articleTextView visibleRect]),
         @"Feedback and dismissal preserve the article viewport");
     [self toggleReadingMode:nil];
+    check([self isAnimatingLayout] && [window firstResponder]==articleTextView,
+        @"Focus transition updates responder on frame 0 while spring begins");
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+    double midProgress = [self readingTransitionProgress];
+    check(midProgress > 0.02 && midProgress < 0.99, @"Focus spring advances smoothly mid-flight");
+    [self toggleReadingMode:nil];
+    check([self isAnimatingLayout] && [window firstResponder]==(id)list,
+        @"Mid-flight Focus reversal preserves spring momentum and updates responder immediately");
+    [self toggleReadingMode:nil];
+    [self drainLayout];
+    check(fabs([self readingTransitionProgress] - 1.0) < 0.002, @"Focus transition settles to 1.0");
     [self increaseFontSize:nil];
     [self toggleSerifFont:nil];
     [self setThemeSepia:nil];
     [window setContentSize:NSMakeSize(320,460)];
     [window setContentSize:NSMakeSize(980,460)];
     [self toggleSerifFont:nil]; [self resetFontSize:nil]; [self toggleReadingMode:nil];
+    [self drainLayout];
     check(fabs(NSMinY([articleTextView visibleRect])-y)<2 && [articleTextView selectedRange].location==442,
         @"Focus, narrow reflow and type round trip keep the selection and anchor");
+
+    // Typography (Aa) popover & traveling spring theme selection mark
+    [self setThemeAuto:nil];
+    [self showType:nil];
+    check([self isTypePopoverOpen] && [self isAnimatingLayout], @"Typography popover springs open anchored to Aa");
+    [self drainLayout];
+    [surface display];
+    [self setThemeSepia:nil];
+    [surface display];
+    check([self isTypeThemeMarkAnimating], @"Typography theme selection mark springs toward Sepia");
+    [self setThemeDark:nil];
+    [surface display];
+    check([self isTypeThemeMarkAnimating], @"Typography theme selection mark reverses smoothly toward Night");
+    [self setThemeAuto:nil];
+    [self dismissTypePopover:NO];
+    check(![self isTypePopoverOpen], @"Typography popover dismisses cleanly");
+
+    // Reduce Motion 0ms immediate settle checks (live NSUserDefaults toggle)
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:YES forKey:@"LumenReducedMotion"];
+    [self toggleReadingMode:nil];
+    check(![self isAnimatingLayout] && [self readingTransitionProgress] == 1.0,
+        @"Reduce Motion settles Focus transition in 0 ms with zero overshoot");
+    [self toggleReadingMode:nil];
+    check(![self isAnimatingLayout] && [self readingTransitionProgress] == 0.0 &&
+        fabs(NSMinY([articleTextView visibleRect])-y)<2,
+        @"Reduce Motion returns from Focus in 0 ms preserving reading anchor");
+    [self showSubscribePanel:nil];
+    check(form != nil && ![self isAnimatingLayout] && [self formTransitionProgress] == 1.0,
+        @"Reduce Motion settles Subscribe form entrance in 0 ms");
+    [self cancelForm:nil];
+    check(!form && ![self isAnimatingLayout] && [self formTransitionProgress] == 0.0,
+        @"Reduce Motion settles Subscribe form dismissal in 0 ms");
+    [self showType:nil];
+    check([self isTypePopoverOpen] && ![self isAnimatingLayout],
+        @"Reduce Motion opens Typography popover in 0 ms");
+    [surface display];
+    [self setThemeSepia:nil];
+    [surface display];
+    check(![self isTypeThemeMarkAnimating],
+        @"Reduce Motion settles Typography theme mark in 0 ms");
+    [self setThemeAuto:nil];
+    [self dismissTypePopover:YES];
+    check(![self isTypePopoverOpen] && ![self isAnimatingLayout],
+        @"Reduce Motion dismisses Typography popover in 0 ms");
+    [ud removeObjectForKey:@"LumenReducedMotion"];
     LRFeed *other = [[store feeds] lastObject];
     LRArticle *duplicate = [[[LRArticle alloc] initWithId:[first articleId] feedId:[other feedId]
         title:@"Shorebirds at dusk" link:nil author:@"Test Press" summary:@"Herons" contentHTML:nil publishedAt:[NSDate date]] autorelease];
@@ -112,10 +178,22 @@
     [form submit:nil]; [self drainRefresh];
     LRFeed *retry = [store feedWithId:selectedFeedId];
     check(!form && [[retry lastError] length] && ![statusAction isHidden],@"503 offers recovery beside stable content");
-    [self retry:nil]; [self drainRefresh];
+    [self retry:nil]; [self drainRefresh]; [self drainLayout];
     check([[retry title] isEqual:@"Wetlands"] && [[retry folderName] isEqual:@"Field notes"] &&
         ![retry lastError] && [[retry articles] count]==2,@"Retry keeps custom title and folder");
+    [self showFeedSettingsPanel:nil];
+    check(form != nil, @"Feed Settings form opens for selected subscription");
+    [window makeFirstResponder:nil];
+    [[form fieldForKey:@"title"] setStringValue:@"Wetlands Dispatch"];
+    [form submit:nil]; [self drainLayout];
+    check(!form && [[retry title] isEqual:@"Wetlands Dispatch"], @"Feed Settings saves updated custom title");
+    [retry setTitle:@"Wetlands"];
     [self subscribeToURL:[base stringByAppendingString:@"/slow"] title:@"Reeds" folder:nil];
+    check([self isScopeFetching] &&
+        [[self emptyListMessage] rangeOfString:@"Loading Reeds"].location != NSNotFound &&
+        [[articleTextView string] rangeOfString:@"Loading Reeds"].location != NSNotFound &&
+        [[articleTextView string] rangeOfString:@"No articles"].location == NSNotFound,
+        @"In-flight feed shows calm loading state rather than premature empty message");
     [self choose:retry];
     LRArticle *selected = [self selectedArticle];
     [self drainRefresh];

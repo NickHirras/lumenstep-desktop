@@ -13,36 +13,58 @@
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenRowList.h"
 
-@class LRRows;
+typedef enum {
+    LRGlyphNone = 0,
+    LRGlyphPrev,
+    LRGlyphNext,
+    LRGlyphStar,
+    LRGlyphText
+} LRButtonGlyph;
+
+@interface LRBarButton : LMBarButton {
+    LRButtonGlyph glyph;
+    LMSpring starPop;
+    NSTimeInterval popRequested;
+}
+- (void)setGlyph:(LRButtonGlyph)g;
+- (void)acknowledgePress;
+- (void)pulseStar;
+@end
+
+@class LRRows, LRTypePopover, LMRevealView, LMTransition;
 @interface LRReaderController : NSObject <LRFeedFetcherDelegate, LMFormDelegate> {
     LRStore *store;
     LRFeedFetcher *fetcher;
     LMUtilityWindow *window;
     NSView *surface;
+    LMRevealView *navPane, *listPane, *formHost;
     LMScrollView *sidebarScroll, *listScroll, *articleScroll;
     LRRows *sidebar, *list;
     NSTextView *articleTextView;
     LMBarField *searchField;
-    LMBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back;
-    LMBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *copyLink;
-    LMBarButton *importButton, *exportButton, *statusAction;
+    LRBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back;
+    LRBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *copyLink;
+    LRBarButton *importButton, *exportButton, *statusAction;
     LMBarMark *filterMark;
     NSTextField *status;
-    LMForm *form;
+    LMForm *form, *departingForm;
+    LRTypePopover *typePopover;
+    LMTransition *readingTransition, *formTransition;
     LMProgress *progress;
     LMActivity *activity;
-    LMLayout layout;
+    LMLayout layout, openLayout;
     LMPane page;
     LMTextAnchor anchor;
     NSMutableDictionary *positions, *visits;
     NSUndoManager *history;
-    NSString *selectedFeedId, *folder, *selectedArticleId, *searchQuery;
+    NSString *selectedFeedId, *folder, *selectedArticleId, *searchQuery, *editingFeedId;
     NSArray *renderedSource;
     NSString *renderedKey, *bannerText, *pendingLink;
     NSArray *visibleArticles;
     LRArticleFilter activeFilter;
     LRReaderTheme readerTheme;
-    CGFloat readerFontSize, scale, barHeight, target;
+    CGFloat readerFontSize, scale, barHeight, target, lastFilterStripWidth;
+    double readingProgress, formProgress;
     BOOL readingMode, readerUseSerif, rtl, touch, bannerIsError, saveFailed;
     BOOL canceling, quitting, layingOut, animatingFilter;
     NSUInteger started, completed;
@@ -69,6 +91,7 @@
 - (void)refreshAllFeeds:(id)sender;
 - (void)refreshSelectedFeed:(id)sender;
 - (void)showSubscribePanel:(id)sender;
+- (void)showFeedSettingsPanel:(id)sender;
 - (void)unsubscribeSelectedFeed:(id)sender;
 - (void)importOPMLAction:(id)sender;
 - (void)exportOPMLAction:(id)sender;
@@ -97,6 +120,17 @@
 - (void)openSelectedLink:(id)sender;
 - (void)showAboutPanel:(id)sender;
 - (void)dismissBanner:(id)sender;
+- (void)showType:(id)sender;
+- (void)dismissTypePopover:(BOOL)animated;
+- (BOOL)isTypePopoverOpen;
+- (BOOL)isTypeThemeMarkAnimating;
+- (BOOL)isScopeFetching;
+- (BOOL)isAnimatingLayout;
+- (double)readingTransitionProgress;
+- (double)formTransitionProgress;
+- (LRReaderTheme)readerTheme;
+- (CGFloat)readerFontSize;
+- (BOOL)readerUseSerif;
 
 // Programmatic helpers (used by CLI flags & tests)
 - (BOOL)importOPMLFromPath:(NSString *)path;

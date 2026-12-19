@@ -17,8 +17,12 @@
     if ([store libraryUnreadable]) message = @"Library unreadable. Original preserved. Check Library.plist and reopen.";
     else if (saveFailed) { message = @"Changes not saved. Check available space and permissions."; action = @"Retry"; }
     else if (busy) {
-        message = canceling ? @"Canceling refresh…" : [NSString stringWithFormat:@"Refreshing feeds   ·   %lu of %lu updated",
-            (unsigned long)completed,(unsigned long)started];
+        if (canceling) message = @"Canceling refresh…";
+        else if (started <= 1 && completed == 0 && selectedFeedId)
+            message = [NSString stringWithFormat:@"Refreshing %@…", [self scopeTitle]];
+        else
+            message = [NSString stringWithFormat:@"Refreshing feeds   ·   %lu of %lu updated",
+                (unsigned long)completed,(unsigned long)started];
         action = canceling ? nil : @"Cancel"; selector = @selector(cancelRefresh:);
     } else if (failure) {
         message = [NSString stringWithFormat:@"%@   ·   %@",[failure title],[failure lastError]];
@@ -49,7 +53,8 @@
     }
     [progress setActive:busy && !form];
     if (busy) {
-        [progress setCompleted:completed total:started label:@"Refreshing feeds"];
+        NSUInteger denom = (started <= 1 && completed == 0) ? 0 : started;
+        [progress setCompleted:denom ? completed : 0 total:denom label:@"Refreshing feeds"];
         [progress setWorking:!canceling];
     }
     [refresh setEnabled:!busy];
@@ -71,9 +76,13 @@
     started++;
     [feed setFetching:YES];
     [fetcher fetchFeed:feed];
-    [sidebar setNeedsDisplay:YES]; [self updateStatus];
+    [sidebar setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
+    if (![visibleArticles count]) [self render];
+    [self updateStatus];
 }
 - (void)refreshAllFeeds:(id)sender {
+    [refresh acknowledgePress];
     for (LRFeed *feed in [store feeds]) [self startFetchForFeed:feed];
     if (![fetcher isBusy]) [self setBanner:[fetcher isOfflineMode] ? @"Offline · Showing downloaded articles" :
         @"Subscribe to an RSS or Atom feed to get updates" isError:NO];
@@ -87,6 +96,8 @@
     if (![fetcher isBusy]) return;
     canceling = YES;
     [fetcher cancelAll];
+    [list setNeedsDisplay:YES];
+    if (![visibleArticles count]) [self render];
     [self updateStatus];
 }
 - (void)retry:(id)sender {
@@ -117,13 +128,17 @@
         [self setBanner:canceling ? @"Refresh canceled" :
             [NSString stringWithFormat:@"%lu of %lu feeds updated",(unsigned long)completed,(unsigned long)started] isError:NO];
         canceling = NO;
+        if (![visibleArticles count]) [self render];
         if (quitting) [NSApp replyToApplicationShouldTerminate:YES];
     }
-    [sidebar setNeedsDisplay:YES]; [self updateStatus];
+    [sidebar setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
+    [self updateStatus];
 }
 - (BOOL)windowShouldClose:(id)sender {
     LMReview *review = [LMReview activeIn:window];
     if (review) { [review cancel:nil]; return NO; }
+    if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
     if (form) { [self cancelForm:nil]; return NO; }
     if (saveFailed && ![self saveLibrary]) return NO;
     [[NSUserDefaults standardUserDefaults] setObject:[window utilityGeometry] forKey:@"ReaderWindow"];
@@ -137,34 +152,112 @@
     return quitting ? NSTerminateLater : NSTerminateNow;
 }
 
+- (void)presentForm:(LMForm *)nextForm firstResponder:(NSView *)focusView {
+    [self dismissTypePopover:NO];
+    [departingForm removeFromSuperview];
+    [departingForm release];
+    departingForm = nil;
+    [form removeFromSuperview];
+    form = nextForm;
+    [formHost addSubview:form];
+    [form setTextScale:scale touch:touch];
+    [formHost setHidden:NO];
+    [formHost setAcceptingInput:YES];
+    [formTransition setExpanded:YES animated:[window isVisible]];
+    [self layoutAll];
+    [window makeFirstResponder:focusView];
+}
+
 - (void)showSubscribePanel:(id)sender {
     if (form || [store libraryUnreadable]) return;
-    form = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Subscribe to a feed" action:@"Subscribe"
+    [subscribe acknowledgePress];
+    [editingFeedId release];
+    editingFeedId = nil;
+    LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Subscribe to a feed" action:@"Subscribe"
         resultExample:@"Enter an HTTP or HTTPS feed address." delegate:self] autorelease];
-    [surface addSubview:form];
-    NSTextField *url = [form addField:@"url" label:@"Feed address" required:YES value:@""
+    NSTextField *url = [nextForm addField:@"url" label:@"Feed address" required:YES value:@""
         help:@"RSS or Atom, for example https://example.org/feed.xml" remedy:@"Enter an HTTP or HTTPS feed address."];
-    [form addField:@"title" label:@"Custom title" required:NO value:@"" help:@"Leave blank to use the feed title." remedy:@"Check the value and try again."];
-    [form addField:@"folder" label:@"Folder" required:NO value:folder ?: [[store feedWithId:selectedFeedId] folderName] ?: @"Subscriptions"
+    [nextForm addField:@"title" label:@"Custom title" required:NO value:@"" help:@"Leave blank to use the feed title." remedy:@"Check the value and try again."];
+    [nextForm addField:@"folder" label:@"Folder" required:NO value:folder ?: [[store feedWithId:selectedFeedId] folderName] ?: @"Subscriptions"
         help:@"Enter an existing or new folder name." remedy:@"Check the value and try again."];
-    [form addAction:@"Cancel" target:self selector:@selector(cancelForm:)];
-    [form setTextScale:scale touch:touch];
-    [self layoutAll]; [window makeFirstResponder:url];
+    [nextForm addAction:@"Cancel" target:self selector:@selector(cancelForm:)];
+    [self presentForm:nextForm firstResponder:url];
 }
+
+- (void)showFeedSettingsPanel:(id)sender {
+    LRFeed *feed = [store feedWithId:selectedFeedId];
+    if (!feed || form || [store libraryUnreadable]) return;
+    [editingFeedId release];
+    editingFeedId = [selectedFeedId copy];
+    LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Feed settings" action:@"Save"
+        resultExample:@"Enter an HTTP or HTTPS feed address." delegate:self] autorelease];
+    [nextForm addField:@"url" label:@"Feed address" required:YES value:[feed feedURL] ?: @""
+        help:@"RSS or Atom address for this subscription." remedy:@"Enter an HTTP or HTTPS feed address."];
+    NSTextField *titleField = [nextForm addField:@"title" label:@"Custom title" required:NO
+        value:[feed hasCustomTitle] ? ([feed title] ?: @"") : @""
+        help:@"Leave blank to use the publisher's feed title." remedy:@"Check the value and try again."];
+    [nextForm addField:@"folder" label:@"Folder" required:NO value:[feed folderName] ?: @"Subscriptions"
+        help:@"Enter an existing or new folder name." remedy:@"Check the value and try again."];
+    [nextForm addAction:@"Cancel" target:self selector:@selector(cancelForm:)];
+    [self presentForm:nextForm firstResponder:titleField];
+}
+
 - (BOOL)form:(LMForm *)sender acceptsValue:(NSString *)value forKey:(NSString *)key {
     return ![key isEqual:@"url"] || [LRStore isSafeWebURL:value];
 }
 - (void)cancelForm:(id)sender {
     [window makeFirstResponder:nil];
-    [[form retain] autorelease]; [form removeFromSuperview]; form = nil;
+    [departingForm removeFromSuperview];
+    [departingForm release];
+    departingForm = nil;
+    LMForm *closing = form;
+    form = nil;
+    [editingFeedId release];
+    editingFeedId = nil;
+    [formHost setAcceptingInput:NO];
+    if (!LMReducedMotion() && [window isVisible] && formProgress > 0.001) {
+        departingForm = [closing retain];
+        [formTransition setExpanded:NO animated:YES];
+    } else {
+        [closing removeFromSuperview];
+        [formTransition seek:0.0];
+        [formHost setHidden:YES];
+    }
     [self layoutAll];
-    [window makeFirstResponder:page==LMDetail ? (NSView *)articleTextView : page==LMNavigation ? sidebar : list];
+    [window makeFirstResponder:page==LMDetail ? (NSView *)articleTextView : page==LMNavigation ? (NSView *)sidebar : (NSView *)list];
 }
 - (void)submitForm:(LMForm *)sender {
     NSString *url = [sender stringForKey:@"url"];
     if (![LRStore isSafeWebURL:url]) return;
     NSString *title = [sender stringForKey:@"title"], *name = [sender stringForKey:@"folder"];
+    NSString *editId = editingFeedId ? [[editingFeedId retain] autorelease] : nil;
     [self cancelForm:nil];
+    if (editId) {
+        LRFeed *feed = [store feedWithId:editId];
+        if (!feed) return;
+        BOOL urlChanged = ![[feed feedURL] isEqual:url];
+        if (urlChanged) {
+            [fetcher cancelFeed:feed];
+            [feed setFeedURL:url];
+            [feed setEtag:nil];
+            [feed setLastModified:nil];
+            [feed setLastError:nil];
+        }
+        NSString *trimmedTitle = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([trimmedTitle length]) {
+            [feed setTitle:trimmedTitle];
+            [feed setCustomTitle:YES];
+        } else {
+            [feed setCustomTitle:NO];
+        }
+        NSString *trimmedFolder = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        [feed setFolderName:[trimmedFolder length] ? trimmedFolder : @"Subscriptions"];
+        [self saveLibrary];
+        [self reload];
+        if (urlChanged) [self startFetchForFeed:feed];
+        else [self setBanner:@"Saved feed settings" isError:NO];
+        return;
+    }
     [self subscribeToURL:url title:title folder:name];
 }
 - (BOOL)subscribeToURL:(NSString *)url title:(NSString *)title folder:(NSString *)name {

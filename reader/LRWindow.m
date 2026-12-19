@@ -2,15 +2,18 @@
 #import "LRWindow.h"
 #import "LRHTMLRenderer.h"
 #import "LROPMLCodec.h"
+#import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenTransition.inc"
+#import "../kit/LumenSegments.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenIcons.h"
 
-@interface LRReaderController (Private)
+@interface LRReaderController (Private) <LMTransitionLayout>
 - (void)layoutAll;
 - (void)appearanceChanged:(NSNotification *)note;
 - (BOOL)textView:(NSTextView *)text clickedOnLink:(id)link atIndex:(NSUInteger)index;
@@ -25,6 +28,12 @@
 - (void)startFetchForFeed:(LRFeed *)feed;
 - (void)cancelForm:(id)sender;
 - (void)setBanner:(NSString *)text isError:(BOOL)error;
+- (NSString *)emptyListMessage;
+- (CGFloat)barHeight;
+- (CGFloat)textScale;
+- (CGFloat)controlTarget;
+- (BOOL)isRightToLeft;
+- (LRBarButton *)typeButton;
 @end
 
 @interface LRReaderWindow : LMUtilityWindow
@@ -52,15 +61,516 @@
 - (void)drawRect:(NSRect)dirty { [(LRReaderController *)[[self window] delegate] drawSurface]; }
 @end
 
-static void label(NSString *s, NSRect box, CGFloat size, BOOL bold, unsigned color, BOOL rtl) {
-    if (NSIsEmptyRect(box)) return;
+static void labelAligned(NSString *s, NSRect box, CGFloat size, BOOL bold, unsigned color, NSTextAlignment align) {
+    if (![s length] || NSIsEmptyRect(box)) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,bold), NSFontAttributeName,
-        LMRawColor(color), NSForegroundColorAttributeName,nil];
+        LMRawColor(color), NSForegroundColorAttributeName, nil];
     NSString *fit = LMFit(s, NSWidth(box), attrs);
     NSSize extent = [fit sizeWithAttributes:attrs];
-    [fit drawAtPoint:NSMakePoint(rtl ? NSMaxX(box)-extent.width : NSMinX(box),
-        round(NSMidY(box)-extent.height/2)) withAttributes:attrs];
+    CGFloat x = NSMinX(box);
+    if (align == NSRightTextAlignment) x = NSMaxX(box) - extent.width;
+    else if (align == NSCenterTextAlignment) x = round(NSMidX(box) - extent.width / 2.0);
+    [fit drawAtPoint:NSMakePoint(x, round(NSMidY(box) - extent.height / 2.0)) withAttributes:attrs];
 }
+
+static void label(NSString *s, NSRect box, CGFloat size, BOOL bold, unsigned color, BOOL rtl) {
+    labelAligned(s, box, size, bold, color, rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+}
+
+static void lrDrawStar(NSRect rect, BOOL filled, LMPalette palette, unsigned surfaceHex, unsigned strokeHex) {
+    if (NSIsEmptyRect(rect)) return;
+    CGFloat side = MIN(NSWidth(rect), NSHeight(rect));
+    CGFloat u = side / (CGFloat)LMSizeIcon;
+    CGFloat cx = NSMidX(rect), cy = NSMidY(rect) + 0.35 * u;
+    CGFloat outerR = 7.4 * u, innerR = 3.2 * u;
+    NSBezierPath *star = [NSBezierPath bezierPath];
+    for (int k = 0; k < 10; k++) {
+        double angle = -M_PI / 2.0 + k * (M_PI / 5.0);
+        CGFloat r = (k % 2 == 0) ? outerR : innerR;
+        NSPoint pt = NSMakePoint(cx + r * cos(angle), cy + r * sin(angle));
+        if (k == 0) [star moveToPoint:pt];
+        else [star lineToPoint:pt];
+    }
+    [star closePath];
+    [star setLineJoinStyle:NSRoundLineJoinStyle];
+    [star setLineCapStyle:NSRoundLineCapStyle];
+    if (filled) {
+        [LMRawColor(palette.star) setFill];
+        [star fill];
+        unsigned rim = LMEnsureContrast(palette.star, surfaceHex, palette.dark, 2.4);
+        [LMRawColor(rim) setStroke];
+        [star setLineWidth:MAX(1.0, 1.15 * u)];
+        [star stroke];
+    } else {
+        [LMRawColor(strokeHex) setStroke];
+        [star setLineWidth:LMStrokeIcon * u];
+        [star stroke];
+    }
+}
+
+@implementation LRBarButton
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return [[self superview] userInterfaceLayoutDirection];
+}
+- (void)setGlyph:(LRButtonGlyph)g {
+    glyph = g;
+    [self setNeedsDisplay:YES];
+}
+- (void)acknowledgePress {
+    LMControlActivate(&motion, self);
+}
+- (void)pulseStar {
+    if (LMReducedMotion()) {
+        starPop = (LMSpring){0};
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    starPop.value = 1.0;
+    starPop.velocity = 0;
+    LMSpringTargetSpec(&starPop, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    if (glyph == LRGlyphNone) {
+        [super drawRect:dirtyRect];
+        return;
+    }
+    NSRect box = [self bounds];
+    NSTimeInterval now = LMMotionNow();
+    LMControlUpdate(&motion, self, [self isEnabled], hover, held || [[self cell] isHighlighted], marked);
+    if (LMSpringAdvance(&starPop, now)) LMRequestFrame(self, &popRequested);
+    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
+    CGFloat press = MAX(0, motion.press.value);
+    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    if (primary && [self isEnabled]) {
+        [LMRawColor(palette.accentFill) set]; [path fill];
+        [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    } else if (marked || motion.wash.value) {
+        if (marked) { [LMRawColor(palette.accentSoft) set]; [path fill]; }
+        [[LMRawColor(palette.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        [LMRawColor(primary ? palette.ink : palette.accentText) set];
+        [path setLineWidth:LMStrokeFocus];
+        [path stroke];
+    }
+    unsigned ink = ![self isEnabled] ? palette.disabledText : primary ? palette.onAccent :
+        marked ? palette.accentText : palette.ink;
+    CGFloat factor = 1.0 - LMSpringCompression * press;
+    if (glyph == LRGlyphStar) factor += 0.16 * starPop.value;
+    factor = MAX(0.75, MIN(1.24, factor));
+    BOOL mirror = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *xf = [NSAffineTransform transform];
+    [xf translateXBy:NSMidX(box) yBy:NSMidY(box)];
+    [xf scaleBy:factor];
+    [xf translateXBy:-NSMidX(box) yBy:-NSMidY(box)];
+    [xf concat];
+
+    CGFloat iconSide = MIN(LMSizeIcon * MAX(1.0, [[self font] pointSize] / LMTypeHeadingSize),
+                           MIN(NSWidth(face), NSHeight(face)) - LMSpace1);
+    NSRect iconRect = NSMakeRect(NSMidX(box) - iconSide / 2.0, NSMidY(box) - iconSide / 2.0, iconSide, iconSide);
+    if (glyph == LRGlyphPrev) {
+        LMDrawIcon(LMIconBack, iconRect, LMRawColor(ink), mirror);
+    } else if (glyph == LRGlyphNext) {
+        LMDrawIcon(LMIconForward, iconRect, LMRawColor(ink), mirror);
+    } else if (glyph == LRGlyphStar) {
+        unsigned surf = marked ? palette.accentSoft : palette.headerBg;
+        lrDrawStar(iconRect, marked && [self isEnabled], palette, surf, ink);
+    } else {
+        NSFont *font = LMFont([[self font] pointSize], YES);
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
+            LMRawColor(ink), NSForegroundColorAttributeName, nil];
+        NSString *s = [self title];
+        NSSize size = [s sizeWithAttributes:attrs];
+        [s drawAtPoint:NSMakePoint(round(NSMidX(box) - size.width / 2.0),
+                                   round(NSMidY(box) - size.height / 2.0)) withAttributes:attrs];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+// Clipping pane container keeping controls at full open width during Focus
+// and Form spring transitions so text never squishes or re-truncates mid-flight.
+@interface LRPaneView : LMRevealView {
+@public
+    LRReaderController *owner;
+    NSInteger kind; // 0 = navigation, 1 = list, 2 = form
+    CGFloat openWidth;
+}
+- (id)initWithOwner:(LRReaderController *)controller kind:(NSInteger)paneKind;
+@end
+
+@implementation LRPaneView
+- (id)initWithOwner:(LRReaderController *)controller kind:(NSInteger)paneKind {
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        owner = controller;
+        kind = paneKind;
+        [self setAcceptingInput:YES];
+    }
+    return self;
+}
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] ?
+        NSUserInterfaceLayoutDirectionRightToLeft : [super userInterfaceLayoutDirection];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    CGFloat fullW = openWidth > 0 ? openWidth : NSWidth(b);
+    BOOL mirror = [owner isRightToLeft];
+    if (kind == 0) {
+        [LMRawColor(p.sidebarBg) set];
+        NSRectFill(dirty);
+        label(@"Library", LMLogicalRect(NSMakeRect(0, 0, fullW, [owner barHeight]),
+              NSMakeRect(LMSpace4, 0, MAX(0, fullW - LMSpace7), [owner barHeight]), mirror),
+              LMTypeHeadingSize * [owner textScale], YES, p.ink, mirror);
+        [LMRawColor(p.border) set];
+        NSRectFill(NSMakeRect(mirror ? 0 : fullW - 1, 0, 1, NSHeight(b)));
+    } else if (kind == 1) {
+        [LMRawColor(p.windowBg) set];
+        NSRectFill(dirty);
+        [LMRawColor(p.border) set];
+        NSRectFill(NSMakeRect(mirror ? 0 : fullW - 1, 0, 1, NSHeight(b)));
+    } else {
+        [LMRawColor(p.dark ? LMPaletteDarkCanvas : LMPaletteLightCanvas) set];
+        NSRectFill(dirty);
+        [LMRawColor(p.border) set];
+        NSRectFill(NSMakeRect(0, NSMaxY(b) - 1, NSWidth(b), 1));
+    }
+}
+@end
+
+// Segmented theme selector for Auto / Paper / Sepia / Night with a traveling
+// spring selection mark (LMSegmentMarkRect) and 6% swatch press compression.
+@interface LRThemeSegments : LMSegments
+- (BOOL)isMarkAnimating;
+@end
+
+@implementation LRThemeSegments
+- (BOOL)isMarkAnimating {
+    return mark.spring.left.end != 0 || mark.spring.right.end != 0;
+}
+- (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {
+    if (NSIsEmptyRect(rect)) return;
+    NSRect swatch = NSInsetRect(rect, 0.75, 0.75);
+    NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:swatch];
+    if (index == 0) {
+        // Auto: split light paper / dark slate disc
+        [NSGraphicsContext saveGraphicsState];
+        [circle addClip];
+        [LMRawColor(0xffffff) setFill];
+        NSRectFill(NSMakeRect(NSMinX(swatch), NSMinY(swatch), NSWidth(swatch) / 2.0, NSHeight(swatch)));
+        [LMRawColor(0x191f2c) setFill];
+        NSRectFill(NSMakeRect(NSMidX(swatch), NSMinY(swatch), NSWidth(swatch) / 2.0 + 1, NSHeight(swatch)));
+        [NSGraphicsContext restoreGraphicsState];
+        [color setStroke];
+        [circle setLineWidth:1.25];
+        [circle stroke];
+    } else if (index == 1) {
+        // Paper Light
+        [LMRawColor(0xffffff) setFill];
+        [circle fill];
+        [LMRawColor(0x8a99b2) setStroke];
+        [circle setLineWidth:1.25];
+        [circle stroke];
+    } else if (index == 2) {
+        // Warm Sepia
+        [LMRawColor(0xfbf6ea) setFill];
+        [circle fill];
+        [LMRawColor(0x9c4a1a) setStroke];
+        [circle setLineWidth:1.35];
+        [circle stroke];
+    } else {
+        // Slate Night
+        [LMRawColor(0x191f2c) setFill];
+        [circle fill];
+        [LMRawColor(0x7ab0ff) setStroke];
+        [circle setLineWidth:1.35];
+        [circle stroke];
+    }
+}
+@end
+
+@interface LRPopoverCard : LMRevealView {
+@public
+    LRReaderController *owner;
+}
+@end
+
+@implementation LRPopoverCard
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return [owner isRightToLeft] ? NSUserInterfaceLayoutDirectionRightToLeft : [super userInterfaceLayoutDirection];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect box = NSInsetRect([self bounds], 0.5, 0.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [LMRawColor(p.controlBg) setFill];
+    [path fill];
+    [LMRawColor(p.borderStrong) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+
+    CGFloat s = [owner textScale];
+    CGFloat pad = LMSpace3;
+    CGFloat rowH = [owner controlTarget];
+    NSString *sizeLabel = [NSString stringWithFormat:@"%d pt", (int)lround([owner readerFontSize])];
+    NSRect readout = NSMakeRect(pad + rowH + LMSpace1, pad,
+                                MAX(48 * s, 72 * s), rowH);
+    readout = LMLogicalRect([self bounds], readout, [owner isRightToLeft]);
+    labelAligned(sizeLabel, readout, LMTypeActionSize * s, YES, p.ink, NSCenterTextAlignment);
+}
+@end
+
+// In-window Wayland Typography ("Aa") Popover anchored to the Aa button.
+@interface LRTypePopover : NSView <LMTransitionLayout> {
+    LRReaderController *owner;
+    LRPopoverCard *card;
+    LRBarButton *smallerButton, *largerButton, *resetButton;
+    LMSegments *fontSegments;
+    LRThemeSegments *themeSegments;
+    LMTransition *motion;
+    NSRect openCardFrame;
+    CGFloat progress;
+    BOOL flippedAbove, dismissing;
+}
+- (id)initWithOwner:(LRReaderController *)controller;
+- (void)presentAnimated:(BOOL)animated;
+- (void)dismissAnimated:(BOOL)animated restoreFocus:(BOOL)restore;
+- (void)syncWithController;
+- (void)layoutPopover;
+- (void)applyCardTransform;
+- (BOOL)isDismissing;
+- (BOOL)isAnimating;
+- (BOOL)isThemeMarkAnimating;
+@end
+
+@implementation LRTypePopover
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilityPopoverRole; }
+- (NSString *)accessibilityLabel { return @"Typography"; }
+- (BOOL)isDismissing { return dismissing; }
+- (BOOL)isAnimating { return [motion isRunning]; }
+- (BOOL)isThemeMarkAnimating { return [themeSegments isMarkAnimating]; }
+
+- (id)initWithOwner:(LRReaderController *)controller {
+    NSView *root = [[controller window] contentView];
+    if ((self = [super initWithFrame:[root bounds]])) {
+        owner = controller;
+        [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+        card = [[[LRPopoverCard alloc] initWithFrame:NSZeroRect] autorelease];
+        card->owner = controller;
+        [card setAcceptingInput:YES];
+        [self addSubview:card];
+
+        smallerButton = [[[LRBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [smallerButton setGlyph:LRGlyphText];
+        [smallerButton configure:@"Smaller Text" label:@"A−" selected:NO palette:LMPaletteCurrent()];
+        [smallerButton setTarget:owner];
+        [smallerButton setAction:@selector(decreaseFontSize:)];
+        [card addSubview:smallerButton];
+
+        largerButton = [[[LRBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [largerButton setGlyph:LRGlyphText];
+        [largerButton configure:@"Larger Text" label:@"A+" selected:NO palette:LMPaletteCurrent()];
+        [largerButton setTarget:owner];
+        [largerButton setAction:@selector(increaseFontSize:)];
+        [card addSubview:largerButton];
+
+        resetButton = [[[LRBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [resetButton configure:@"Reset Text Size" label:@"Reset" selected:NO palette:LMPaletteCurrent()];
+        [resetButton setTarget:owner];
+        [resetButton setAction:@selector(resetFontSize:)];
+        [card addSubview:resetButton];
+
+        fontSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0, 0, 200, 32)
+            labels:[NSArray arrayWithObjects:@"Sans", @"Serif", nil]
+            target:self action:@selector(fontChosen:)] autorelease];
+        [card addSubview:fontSegments];
+
+        themeSegments = [[[LRThemeSegments alloc] initWithFrame:NSMakeRect(0, 0, 260, 48)
+            labels:[NSArray arrayWithObjects:@"Auto", @"Paper", @"Sepia", @"Night", nil]
+            target:self action:@selector(themeChosen:)] autorelease];
+        [themeSegments setSymbolSize:14 aboveTitle:YES];
+        [card addSubview:themeSegments];
+
+        motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+        [motion seek:0];
+        [motion setLayoutDelegate:self];
+        [self syncWithController];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [motion setLayoutDelegate:nil];
+    [motion stop];
+    [motion release];
+    [super dealloc];
+}
+
+- (void)fontChosen:(LMSegments *)sender {
+    if (([sender selectedIndex] == 1) != [owner readerUseSerif])
+        [owner toggleSerifFont:sender];
+}
+
+- (void)themeChosen:(LMSegments *)sender {
+    NSInteger idx = [sender selectedIndex];
+    if (idx == LRThemeAuto) [owner setThemeAuto:sender];
+    else if (idx == LRThemeLight) [owner setThemeLight:sender];
+    else if (idx == LRThemeSepia) [owner setThemeSepia:sender];
+    else if (idx == LRThemeDark) [owner setThemeDark:sender];
+}
+
+- (void)syncWithController {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat s = [owner textScale];
+    CGFloat sz = [owner readerFontSize];
+    [smallerButton setFont:LMFont(LMTypeActionSize * s, YES)];
+    [largerButton setFont:LMFont(LMTypeHeadingSize * s, YES)];
+    [resetButton setFont:LMFont(LMTypeActionSize * s, NO)];
+    [smallerButton configure:@"Smaller Text" label:@"A−" selected:NO palette:p];
+    [largerButton configure:@"Larger Text" label:@"A+" selected:NO palette:p];
+    [resetButton configure:@"Reset Text Size" label:@"Reset" selected:NO palette:p];
+    [smallerButton setEnabled:sz > 12.0];
+    [largerButton setEnabled:sz < 32.0];
+    [resetButton setEnabled:fabs(sz - LMTypeBodySize) > 0.1];
+    for (NSInteger i = 0; i < 2; i++)
+        [[fontSegments buttonAtIndex:i] setFont:LMFont(LMTypeActionSize * s, NO)];
+    for (NSInteger i = 0; i < 4; i++)
+        [[themeSegments buttonAtIndex:i] setFont:LMFont(LMTypeCaptionSize * s, NO)];
+    [fontSegments setSelectedIndex:[owner readerUseSerif] ? 1 : 0];
+    [themeSegments setSelectedIndex:[owner readerTheme]];
+    [self layoutPopover];
+    [smallerButton setNextKeyView:largerButton];
+    [largerButton setNextKeyView:resetButton];
+    [resetButton setNextKeyView:[fontSegments selectedButton]];
+    [[fontSegments selectedButton] setNextKeyView:[themeSegments selectedButton]];
+    [[themeSegments selectedButton] setNextKeyView:smallerButton];
+    [card setNeedsDisplay:YES];
+}
+
+- (void)layoutPopover {
+    NSView *root = [self superview];
+    if (!root) return;
+    if (!NSEqualRects([self frame], [root bounds])) [self setFrame:[root bounds]];
+    NSRect bounds = [self bounds];
+    LRBarButton *anchorView = [owner typeButton];
+    NSRect anchor = anchorView ? [self convertRect:[anchorView bounds] fromView:anchorView]
+                               : NSMakeRect(NSMidX(bounds) - 24, LMSizeHeader, 48, LMSizeTarget);
+    CGFloat s = [owner textScale];
+    CGFloat rowH = [owner controlTarget];
+    CGFloat themeH = MAX(rowH + LMSpace4, ceil(48 * s));
+    CGFloat pad = LMSpace3;
+    CGFloat popW = MIN(ceil(LMSizePopover * s), MAX(212, NSWidth(bounds) - 2 * LMSpace2));
+    CGFloat popH = 2 * pad + 2 * rowH + themeH + 2 * LMSpace2;
+    BOOL mirror = [owner isRightToLeft];
+
+    CGFloat x = mirror ? NSMaxX(anchor) - popW : NSMinX(anchor);
+    x = MAX(LMSpace2, MIN(x, NSWidth(bounds) - popW - LMSpace2));
+    CGFloat belowY = NSMaxY(anchor) + LMSpace1;
+    CGFloat aboveY = NSMinY(anchor) - LMSpace1 - popH;
+    flippedAbove = (belowY + popH > NSHeight(bounds) - LMSpace2) && (aboveY >= LMSizeHeader + LMSpace1);
+    CGFloat y = flippedAbove ? aboveY : belowY;
+    y = MAX(LMSizeHeader + LMSpace1, MIN(y, MAX(LMSizeHeader + LMSpace1, NSHeight(bounds) - popH - LMSpace2)));
+    openCardFrame = NSMakeRect(round(x), round(y), round(popW), round(popH));
+
+    CGFloat innerW = popW - 2 * pad;
+    NSRect localFull = NSMakeRect(0, 0, popW, popH);
+    CGFloat readoutW = MAX(48 * s, 72 * s);
+    [smallerButton setFrame:LMLogicalRect(localFull, NSMakeRect(pad, pad, rowH, rowH), mirror)];
+    [largerButton setFrame:LMLogicalRect(localFull, NSMakeRect(pad + rowH + LMSpace1 + readoutW + LMSpace1, pad, rowH, rowH), mirror)];
+    CGFloat resetX = pad + 2 * rowH + readoutW + 3 * LMSpace1;
+    CGFloat resetW = MAX(rowH, popW - pad - resetX);
+    [resetButton setFrame:LMLogicalRect(localFull, NSMakeRect(resetX, pad, resetW, rowH), mirror)];
+    [fontSegments setFrame:NSMakeRect(pad, pad + rowH + LMSpace2, innerW, rowH)];
+    [themeSegments setSymbolSize:(innerW >= 224 ? 14 : 0) aboveTitle:YES];
+    [themeSegments setFrame:NSMakeRect(pad, pad + 2 * rowH + 2 * LMSpace2, innerW, themeH)];
+
+    [self applyCardTransform];
+}
+
+- (void)applyCardTransform {
+    double t = MIN(1.0, MAX(0.0, progress));
+    CGFloat fullH = NSHeight(openCardFrame);
+    CGFloat clipH = !dismissing && t < 0.02 ? MAX(1.0, round(fullH * t)) : round(fullH * t);
+    CGFloat y = flippedAbove ? NSMaxY(openCardFrame) - clipH : NSMinY(openCardFrame);
+    NSRect r = NSMakeRect(NSMinX(openCardFrame), y, NSWidth(openCardFrame), clipH);
+    [card setHidden:clipH <= 0];
+    if (clipH > 0) {
+        [card setFrame:r];
+        CGFloat offset = flippedAbove ? (fullH - clipH) : round((1.0 - progress) * LMSpace2);
+        [card setBoundsOrigin:NSMakePoint(0, flippedAbove ? offset : -round((1.0 - progress) * LMSpace2))];
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)p {
+    progress = p;
+    [self applyCardTransform];
+    if (dismissing && ![motion isRunning] && p <= 0.001) {
+        [[self retain] autorelease];
+        [self removeFromSuperview];
+        [owner layoutAll];
+    }
+}
+
+- (void)presentAnimated:(BOOL)animated {
+    dismissing = NO;
+    [card setAcceptingInput:YES];
+    [self layoutPopover];
+    [motion setExpanded:YES animated:animated && !LMReducedMotion()];
+    [[self window] makeFirstResponder:[themeSegments selectedButton]];
+}
+
+- (void)dismissAnimated:(BOOL)animated restoreFocus:(BOOL)restore {
+    if (dismissing) return;
+    dismissing = YES;
+    [card setAcceptingInput:NO];
+    if (restore && [owner typeButton] && ![[owner typeButton] isHidden])
+        [[self window] makeFirstResponder:[owner typeButton]];
+    if (!animated || LMReducedMotion() || ![[self window] isVisible]) {
+        [motion seek:0];
+        [[self retain] autorelease];
+        [self removeFromSuperview];
+        return;
+    }
+    [motion setExpanded:NO animated:YES];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    if ([card isHidden]) return;
+    NSRect r = [card frame];
+    if (NSHeight(r) < 4) return;
+    BOOL dark = LMIsDark();
+    // Crisp Temporary-plane elevation shadow (no scrim dim on non-blocking popovers).
+    for (int i = 3; i >= 1; i--) {
+        NSRect sh = NSOffsetRect(NSInsetRect(r, -i * 2.0, -i * 1.5), 0, i * 2.5);
+        CGFloat alpha = (dark ? 0.14 : 0.055) * (4 - i) / 3.0 * MIN(1.0, MAX(0.0, progress));
+        [[NSColor colorWithCalibratedWhite:0 alpha:alpha] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:sh xRadius:LMRadiusOverlay + i * 2 yRadius:LMRadiusOverlay + i * 2] fill];
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p, [card frame])) [owner dismissTypePopover:YES];
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p, [card frame])) [owner dismissTypePopover:YES];
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p, [card frame])) [owner dismissTypePopover:YES];
+}
+@end
 
 static NSString *lrRelativeTimeString(NSDate *date) {
     if (!date) return @"";
@@ -88,14 +598,21 @@ static NSString *lrFullDateString(NSDate *date) {
 @interface LRRows : LMRowList {
     LRReaderController *owner;
     NSArray *items;
-    BOOL navigation, rtl;
+    BOOL navigation, rtl, starInside;
     CGFloat scale, step, target;
-    NSString *pressedStar;
+    NSString *pressedStar, *activeStarKey, *hoveredStarKey, *poppedStarKey;
+    LMControlMotion starMotion;
+    LMSpring starPop;
+    NSTimeInterval starPopRequested;
+    NSTrackingRectTag hoverTracking;
 }
 - (id)initWithOwner:(LRReaderController *)controller navigation:(BOOL)nav;
 - (void)publish:(NSArray *)values selected:(NSString *)key;
 - (void)resize:(CGFloat)factor rtl:(BOOL)mirror target:(CGFloat)minimum;
 - (void)revealSelection;
+- (void)pulseStarForKey:(NSString *)key;
+- (NSRect)star:(NSRect)row;
+- (NSUInteger)indexAt:(NSPoint)point;
 @end
 
 @implementation LRRows
@@ -107,8 +624,64 @@ static NSString *lrFullDateString(NSDate *date) {
     }
     return self;
 }
-- (void)dealloc { [items release]; [pressedStar release]; [super dealloc]; }
+- (void)dealloc {
+    [items release];
+    [pressedStar release];
+    [activeStarKey release];
+    [hoveredStarKey release];
+    [poppedStarKey release];
+    [super dealloc];
+}
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return rtl ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
+}
 - (NSString *)accessibilityLabel { return navigation ? @"Subscriptions" : @"Articles"; }
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
+}
+- (void)updateHoveredStar:(NSEvent *)event {
+    if (navigation) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSUInteger i = [self indexAt:p];
+    NSString *next = (i != NSNotFound && NSPointInRect(p, [self star:[self rectForRow:i]]))
+        ? [[items objectAtIndex:i] rowKey] : nil;
+    if ((next == hoveredStarKey) || (next && [next isEqual:hoveredStarKey])) return;
+    [hoveredStarKey release];
+    hoveredStarKey = [next copy];
+    if (hoveredStarKey && ![hoveredStarKey isEqual:activeStarKey] && !pressedStar) {
+        [activeStarKey release];
+        activeStarKey = [hoveredStarKey copy];
+        starMotion = (LMControlMotion){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    [self updateHoveredStar:event];
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHoveredStar:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredStarKey) {
+        [hoveredStarKey release];
+        hoveredStarKey = nil;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)pulseStarForKey:(NSString *)key {
+    if (![key length]) return;
+    [poppedStarKey release];
+    poppedStarKey = [key copy];
+    if (LMReducedMotion()) {
+        starPop = (LMSpring){0};
+    } else {
+        starPop.value = 1.0;
+        starPop.velocity = 0;
+        LMSpringTargetSpec(&starPop, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    }
+    [self setNeedsDisplay:YES];
+}
 - (NSRect)rectForRow:(NSUInteger)i {
     return NSMakeRect(LMSpace2,LMSpace2+i*step,NSWidth([self bounds])-2*LMSpace2,step);
 }
@@ -198,10 +771,18 @@ static NSString *lrFullDateString(NSDate *date) {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSUInteger i = [self indexAt:p];
     [pressedStar release]; pressedStar = nil;
+    starInside = NO;
     if (i == NSNotFound) return;
     [[self window] makeFirstResponder:self];
     if (!navigation && NSPointInRect(p,[self star:[self rectForRow:i]])) {
         pressedStar = [[[items objectAtIndex:i] rowKey] copy];
+        if (![pressedStar isEqual:activeStarKey]) {
+            [activeStarKey release];
+            activeStarKey = [pressedStar copy];
+            starMotion = (LMControlMotion){0};
+        }
+        starInside = YES;
+        [self setNeedsDisplay:YES];
         return;
     }
     [rowSelection focusIndex:i];
@@ -209,28 +790,99 @@ static NSString *lrFullDateString(NSDate *date) {
         [self activateRow:i];
     else [self selectRow:i];
 }
+- (void)mouseDragged:(NSEvent *)event {
+    if (!pressedStar) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSUInteger i = [self indexAt:p];
+    BOOL inside = (i != NSNotFound && NSPointInRect(p, [self star:[self rectForRow:i]]) &&
+                   [pressedStar isEqual:[[items objectAtIndex:i] rowKey]]);
+    if (inside != starInside) {
+        starInside = inside;
+        [self setNeedsDisplay:YES];
+    }
+}
 - (void)mouseUp:(NSEvent *)event {
     if (!pressedStar) return;
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSUInteger i = [self indexAt:p];
-    if (i != NSNotFound && NSPointInRect(p,[self star:[self rectForRow:i]]) &&
-        [pressedStar isEqual:[[items objectAtIndex:i] rowKey]])
-        [owner toggleFavoriteForArticle:[items objectAtIndex:i]];
+    NSString *key = [[pressedStar retain] autorelease];
     [pressedStar release]; pressedStar = nil;
+    starInside = NO;
+    [self setNeedsDisplay:YES];
+    if (i != NSNotFound && NSPointInRect(p,[self star:[self rectForRow:i]]) &&
+        [key isEqual:[[items objectAtIndex:i] rowKey]]) {
+        LRArticle *article = [items objectAtIndex:i];
+        BOOL willStar = ![article isFavorite];
+        [owner toggleFavoriteForArticle:article];
+        if (willStar) [self pulseStarForKey:key];
+    }
+}
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSUInteger i = [self indexAt:p];
+    if (i == NSNotFound || i >= [items count]) return nil;
+    [rowSelection focusIndex:i];
+    [self selectRow:i];
+    if (navigation) {
+        id item = [items objectAtIndex:i];
+        if (![item isKindOfClass:[LRFeed class]]) return nil;
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Feed"] autorelease];
+        [[menu addItemWithTitle:@"Refresh Feed" action:@selector(refreshSelectedFeed:) keyEquivalent:@""] setTarget:owner];
+        [[menu addItemWithTitle:@"Feed Settings…" action:@selector(showFeedSettingsPanel:) keyEquivalent:@""] setTarget:owner];
+        [menu addItem:[NSMenuItem separatorItem]];
+        [[menu addItemWithTitle:@"Unsubscribe" action:@selector(unsubscribeSelectedFeed:) keyEquivalent:@""] setTarget:owner];
+        return menu;
+    }
+    LRArticle *a = [items objectAtIndex:i];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Article"] autorelease];
+    [[menu addItemWithTitle:[a isRead] ? @"Mark Unread" : @"Mark Read"
+                     action:@selector(toggleSelectedRead:) keyEquivalent:@""] setTarget:owner];
+    [[menu addItemWithTitle:[a isFavorite] ? @"Remove Favorite" : @"Add to Favorites"
+                     action:@selector(toggleSelectedFavorite:) keyEquivalent:@""] setTarget:owner];
+    if ([LRStore isSafeWebURL:[a link]]) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        [[menu addItemWithTitle:@"Copy Article Link" action:@selector(copySelectedLink:) keyEquivalent:@""] setTarget:owner];
+        [[menu addItemWithTitle:@"Open Article Link" action:@selector(openSelectedLink:) keyEquivalent:@""] setTarget:owner];
+    }
+    return menu;
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event { return [self lumenContextMenuForEvent:event]; }
+- (NSRect)lumenContextMenuAnchor {
+    NSUInteger i = [rowSelection focusIndex];
+    return i < [items count] ? [self rectForRow:i] : [self visibleRect];
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
+    [LMRawColor(navigation ? p.sidebarBg : p.windowBg) set];
+    NSRectFill(dirty);
+    if (LMSpringAdvance(&starPop, LMMotionNow())) LMRequestFrame(self, &starPopRequested);
     CGFloat caption = LMTypeCaptionSize*scale, body = LMTypeLabelSize*scale;
     if (![items count] && !navigation) {
-        label([[owner searchQuery] length] ? @"No matching articles" : @"No articles here",
-            NSInsetRect([self rectForRow:0],LMSpace2,0),body,YES,p.mutedStrong,rtl);
+        BOOL loading = [owner isScopeFetching];
+        label([owner emptyListMessage],
+            NSInsetRect([self rectForRow:0],LMSpace2,0),body,!loading,p.mutedStrong,rtl);
     }
-    for (NSUInteger i = floor(MAX(0,NSMinY(dirty)-LMSpace2)/step); i < [items count]; i++) {
+    NSUInteger firstRow = floor(MAX(0,NSMinY(dirty)-LMSpace2)/step);
+    NSUInteger selectedIdx = [[rowSelection indexes] firstIndex];
+    if (selectedIdx != NSNotFound && selectedIdx < firstRow && selectedIdx < [items count]) {
+        // Keep the traveling selection mark advancing smoothly even if the
+        // destination row scrolled above a partial dirty rect.
+        [self drawSelectionForRow:selectedIdx inRect:[self rectForRow:selectedIdx]];
+    }
+    for (NSUInteger i = firstRow; i < [items count]; i++) {
         NSRect row = [self rectForRow:i];
-        if (NSMinY(row) > NSMaxY(dirty)) break;
+        if (NSMinY(row) > NSMaxY(dirty)) {
+            if (selectedIdx != NSNotFound && selectedIdx >= i && selectedIdx < [items count])
+                [self drawSelectionForRow:selectedIdx inRect:[self rectForRow:selectedIdx]];
+            break;
+        }
         [self drawSelectionForRow:i inRect:row];
         id item = [items objectAtIndex:i];
         CGFloat x = NSMinX(row)+LMSpace2, y = NSMinY(row), w = NSWidth(row)-LMSpace4;
+        BOOL rowSelected = [[rowSelection indexes] containsIndex:i];
+        unsigned rowSurface = rowSelected
+            ? LMSelectionOnSurface(&p, navigation ? p.sidebarBg : p.windowBg, [[self window] isKeyWindow])
+            : (navigation ? p.sidebarBg : p.windowBg);
         if (navigation) {
             BOOL feed = [item isKindOfClass:[LRFeed class]];
             BOOL group = [item isKindOfClass:[NSString class]];
@@ -242,32 +894,56 @@ static NSString *lrFullDateString(NSDate *date) {
             if (feed) {
                 [LMRawColor(LMAccentForWhiteText([item accentHex])) set];
                 [[NSBezierPath bezierPathWithRoundedRect:symbol xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
-                label([item monogram],NSInsetRect(symbol,1,0),10,YES,LMPaletteLightCanvas,NO);
+                labelAligned([item monogram],symbol,10,YES,LMPaletteLightCanvas,NSCenterTextAlignment);
             } else if (!group && [item intValue] == LRFilterFavorites)
-                label(@"★",symbol,LMTypeHeadingSize,YES,p.warning,NO);
+                lrDrawStar(symbol, YES, p, rowSurface, p.warning);
             else LMDrawIcon(group ? LMIconFolder : [item intValue] ? LMIconDocument : LMIconList,
-                            symbol,LMRawColor(group ? p.mutedStrong : p.accentText),rtl);
+                            symbol,LMRawColor(group ? p.mutedStrong : p.accentFocus),rtl);
             label(title,LMLogicalRect(row,NSMakeRect(x+gap,y,w-gap-countWidth,step),rtl),
-                  group ? caption : body,group,group ? p.mutedStrong : p.ink,rtl);
+                  group ? caption : body,group || rowSelected,group ? p.mutedStrong : p.ink,rtl);
             BOOL failed = feed && [[item lastError] length];
             NSString *amount = failed ? @"!" : feed && [item isFetching] ? @"…" : n > 99 ? @"99+" :
                 n ? [NSString stringWithFormat:@"%lu",(unsigned long)n] : @"";
             label(amount,LMLogicalRect(row,NSMakeRect(x+w-countWidth,y,countWidth,step),rtl),
-                  caption,YES,failed ? p.critical : p.accentText,!rtl);
+                  caption,YES,failed ? p.critical : p.accentFocus,!rtl);
         } else {
             LRArticle *a = item;
+            NSString *rKey = [a rowKey];
             CGFloat line = ceil(LMTypeCaptionHeight*scale);
             y += LMSpace2;
             if (![a isRead]) {
                 [LMRawColor(p.accentFill) set];
-                [[NSBezierPath bezierPathWithOvalInRect:LMLogicalRect(row,NSMakeRect(x,y+line/2-4,8,8),rtl)] fill];
+                [[NSBezierPath bezierPathWithOvalInRect:LMLogicalRect(row,NSMakeRect(x,y+line/2-3.5,7,7),rtl)] fill];
             }
             NSString *meta = [NSString stringWithFormat:@"%@  ·  %@",[[[owner store] feedWithId:[a feedId]] title],
                               lrRelativeTimeString([a publishedAt])];
             label(meta,LMLogicalRect(row,NSMakeRect(x+LMSpace3,y,w-target-LMSpace2,line),rtl),
-                  caption,![a isRead],p.accentText,rtl);
-            label([a isFavorite] ? @"★" : @"☆",NSInsetRect([self star:row],(target-LMSizeIcon)/2,0),
-                  LMTypeHeadingSize,NO,[a isFavorite] ? p.warning : p.mutedStrong,rtl);
+                  caption,![a isRead],p.accentFocus,rtl);
+
+            NSRect starHit = [self star:row];
+            BOOL isActiveStar = activeStarKey && [activeStarKey isEqual:rKey];
+            CGFloat starPress = 0, starWash = 0;
+            if (isActiveStar) {
+                BOOL hovered = hoveredStarKey && [hoveredStarKey isEqual:rKey];
+                BOOL down = pressedStar && [pressedStar isEqual:rKey] && starInside;
+                LMControlUpdate(&starMotion, self, YES, hovered, down, [a isFavorite]);
+                starPress = MAX(0, starMotion.press.value);
+                starWash = starMotion.wash.value;
+            }
+            if (starWash > 0.001) {
+                NSRect pill = NSInsetRect(starHit, LMStrokeFocus, LMStrokeFocus);
+                CGFloat rad = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, starPress);
+                [[LMRawColor(p.ink) colorWithAlphaComponent:starWash] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:rad yRadius:rad] fill];
+            }
+            CGFloat starScale = 1.0 - LMSpringCompression * starPress;
+            if (poppedStarKey && [poppedStarKey isEqual:rKey]) starScale += 0.16 * starPop.value;
+            starScale = MAX(0.75, MIN(1.24, starScale));
+            CGFloat starSide = LMSizeIcon * starScale;
+            NSRect starGlyph = NSMakeRect(NSMidX(starHit) - starSide / 2.0,
+                                          NSMidY(starHit) - starSide / 2.0, starSide, starSide);
+            lrDrawStar(starGlyph, [a isFavorite], p, rowSurface, p.mutedStrong);
+
             y += line;
             label([a title],LMLogicalRect(row,NSMakeRect(x,y,w-target+LMSpace2,step-2*line-LMSpace4),rtl),
                   body,![a isRead],p.ink,rtl);
@@ -287,6 +963,26 @@ static NSString *lrFullDateString(NSDate *date) {
 - (NSWindow *)window { return window; }
 - (NSArray *)visibleArticles { return visibleArticles; }
 - (NSString *)searchQuery { return searchQuery; }
+- (CGFloat)barHeight { return barHeight; }
+- (CGFloat)textScale { return scale; }
+- (CGFloat)controlTarget { return target; }
+- (BOOL)isRightToLeft { return rtl; }
+- (LRBarButton *)typeButton { return type; }
+- (LRReaderTheme)readerTheme { return readerTheme; }
+- (CGFloat)readerFontSize { return readerFontSize; }
+- (BOOL)readerUseSerif { return readerUseSerif; }
+- (BOOL)isAnimatingLayout {
+    return [readingTransition isRunning] || [formTransition isRunning] ||
+        (typePopover != nil && [typePopover superview] != nil && [typePopover isAnimating]);
+}
+- (double)readingTransitionProgress { return readingProgress; }
+- (double)formTransitionProgress { return formProgress; }
+- (BOOL)isTypePopoverOpen {
+    return typePopover != nil && [typePopover superview] != nil && ![typePopover isDismissing];
+}
+- (BOOL)isTypeThemeMarkAnimating {
+    return [self isTypePopoverOpen] && [typePopover isThemeMarkAnimating];
+}
 - (NSUInteger)index {
     return selectedArticleId ? [[list lumenAccessibilityItemIDs] indexOfObject:selectedArticleId] : NSNotFound;
 }
@@ -297,27 +993,39 @@ static NSString *lrFullDateString(NSDate *date) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [self dismissTypePopover:NO];
+    [readingTransition setLayoutDelegate:nil];
+    [readingTransition stop];
+    [readingTransition release];
+    [formTransition setLayoutDelegate:nil];
+    [formTransition stop];
+    [formTransition release];
+    [departingForm release];
     [articleTextView setDelegate:nil];
     [window setDelegate:nil];
     [window release]; [store release]; [fetcher release]; [history release];
     [selectedFeedId release]; [folder release]; [selectedArticleId release]; [searchQuery release];
+    [editingFeedId release];
     [visibleArticles release]; [renderedKey release]; [renderedSource release];
     [positions release]; [visits release]; [bannerText release]; [pendingLink release];
     [super dealloc];
 }
-- (LMBarButton *)button:(NSString *)title action:(SEL)action {
-    LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+- (LRBarButton *)buttonIn:(NSView *)host title:(NSString *)title action:(SEL)action {
+    LRBarButton *b = [[[LRBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [b configure:title label:title selected:NO palette:LMPaletteCurrent()];
     [b setTarget:self]; [b setAction:action];
-    [surface addSubview:b];
+    [host addSubview:b];
     return b;
 }
-- (LMScrollView *)scroll:(NSView *)document {
+- (LRBarButton *)button:(NSString *)title action:(SEL)action {
+    return [self buttonIn:surface title:title action:action];
+}
+- (LMScrollView *)scrollIn:(NSView *)host document:(NSView *)document {
     LMScrollView *scroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,300,400)] autorelease];
     [scroll setBorderType:NSNoBorder];
     [scroll setHasVerticalScroller:YES];
     [scroll setDocumentView:document];
-    [surface addSubview:scroll];
+    [host addSubview:scroll];
     return scroll;
 }
 - (void)startApplication {
@@ -355,15 +1063,21 @@ static NSString *lrFullDateString(NSDate *date) {
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [window setContentView:surface];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Reader"];
+    navPane = [[[LRPaneView alloc] initWithOwner:self kind:0] autorelease];
+    [surface addSubview:navPane];
+    listPane = [[[LRPaneView alloc] initWithOwner:self kind:1] autorelease];
+    [surface addSubview:listPane];
+
     sidebar = [[[LRRows alloc] initWithOwner:self navigation:YES] autorelease];
     list = [[[LRRows alloc] initWithOwner:self navigation:NO] autorelease];
-    sidebarScroll = [self scroll:sidebar]; listScroll = [self scroll:list];
+    sidebarScroll = [self scrollIn:navPane document:sidebar];
+    listScroll = [self scrollIn:listPane document:list];
     articleTextView = [[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,400,400)] autorelease];
     [articleTextView setEditable:NO]; [articleTextView setSelectable:YES];
     [articleTextView setDelegate:(id)self];
     [articleTextView setHorizontallyResizable:NO]; [articleTextView setVerticallyResizable:YES];
     [[articleTextView textContainer] setWidthTracksTextView:YES];
-    articleScroll = [self scroll:articleTextView];
+    articleScroll = [self scrollIn:surface document:articleTextView];
 
     subscribe = [self button:@"Subscribe…" action:@selector(showSubscribePanel:)];
     refresh = [self button:@"Refresh" action:@selector(refreshAllFeeds:)];
@@ -372,21 +1086,25 @@ static NSString *lrFullDateString(NSDate *date) {
     more = [self button:@"More" action:@selector(showMore:)];
     folders = [self button:@"Folders" action:@selector(showFolders:)];
     back = [self button:@"Articles" action:@selector(showList:)];
-    importButton = [self button:@"Import…" action:@selector(importOPMLAction:)];
-    exportButton = [self button:@"Export…" action:@selector(exportOPMLAction:)];
-    filters[0] = [self button:@"All" action:@selector(filterAllAction:)];
-    filters[1] = [self button:@"Unread" action:@selector(filterUnreadAction:)];
-    filters[2] = [self button:@"Favorites" action:@selector(filterFavoritesAction:)];
+    importButton = [self buttonIn:navPane title:@"Import…" action:@selector(importOPMLAction:)];
+    exportButton = [self buttonIn:navPane title:@"Export…" action:@selector(exportOPMLAction:)];
+    filters[0] = [self buttonIn:listPane title:@"All" action:@selector(filterAllAction:)];
+    filters[1] = [self buttonIn:listPane title:@"Unread" action:@selector(filterUnreadAction:)];
+    filters[2] = [self buttonIn:listPane title:@"Favorites" action:@selector(filterFavoritesAction:)];
     filterMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
-    [surface addSubview:filterMark];
+    [listPane addSubview:filterMark];
     searchField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
     [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
-    [surface addSubview:searchField];
+    [listPane addSubview:searchField];
     prev = [self button:@"Previous Article" action:@selector(selectPreviousArticle:)];
+    [prev setGlyph:LRGlyphPrev];
     next = [self button:@"Next Article" action:@selector(selectNextArticle:)];
+    [next setGlyph:LRGlyphNext];
     read = [self button:@"Mark Read" action:@selector(toggleSelectedRead:)];
     favorite = [self button:@"Favorite" action:@selector(toggleSelectedFavorite:)];
+    [favorite setGlyph:LRGlyphStar];
     type = [self button:@"Text" action:@selector(showType:)];
+    [type setGlyph:LRGlyphText];
     copyLink = [self button:@"Copy Link" action:@selector(copySelectedLink:)];
     open = [self button:@"Open" action:@selector(openSelectedLink:)];
     status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
@@ -397,9 +1115,26 @@ static NSString *lrFullDateString(NSDate *date) {
     statusAction = [self button:@"Retry" action:@selector(retry:)];
     progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:progress];
+
+    formHost = [[[LRPaneView alloc] initWithOwner:self kind:2] autorelease];
+    [formHost setHidden:YES];
+    [formHost setAcceptingInput:NO];
+    [surface addSubview:formHost];
+
+    readingProgress = readingMode ? 1.0 : 0.0;
+    readingTransition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+    [readingTransition seek:readingProgress];
+    [readingTransition setLayoutDelegate:(id<LMTransitionLayout>)self];
+
+    formProgress = 0.0;
+    formTransition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+    [formTransition seek:0.0];
+    [formTransition setLayoutDelegate:(id<LMTransitionLayout>)self];
+
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(searchChanged:) name:NSControlTextDidChangeNotification object:searchField];
     [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:GSThemeDidActivateNotification object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
     [self appearanceChanged:nil];
     [self reload];
@@ -442,10 +1177,22 @@ static NSString *lrFullDateString(NSDate *date) {
     for (LMScrollView *v in [NSArray arrayWithObjects:sidebarScroll,listScroll,articleScroll,nil]) {
         [v setScrollTextScale:scale]; [[v documentView] setNeedsDisplay:YES];
     }
+    [navPane setNeedsDisplay:YES];
+    [listPane setNeedsDisplay:YES];
+    [formHost setNeedsDisplay:YES];
+    if ([self isTypePopoverOpen]) [typePopover syncWithController];
     [self restyleReader];
 }
 - (void)windowDidResize:(NSNotification *)note {
     if (!list) return;
+    if ([readingTransition isRunning]) {
+        [readingTransition stop];
+        readingProgress = readingMode ? 1.0 : 0.0;
+    }
+    if ([formTransition isRunning]) {
+        [formTransition stop];
+        formProgress = form ? 1.0 : 0.0;
+    }
     if ([window firstResponder] == articleTextView) page = LMDetail;
     if ([window firstResponder] == list || [searchField currentEditor]) page = LMList;
     if ([window firstResponder] == sidebar) page = LMNavigation;

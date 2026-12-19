@@ -1,4 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+- (BOOL)isScopeFetching {
+    if (selectedFeedId) return [[store feedWithId:selectedFeedId] isFetching];
+    if (folder) {
+        for (LRFeed *f in [store feedsInFolder:folder]) if ([f isFetching]) return YES;
+        return NO;
+    }
+    if ([fetcher isBusy]) return YES;
+    for (LRFeed *f in [store feeds]) if ([f isFetching]) return YES;
+    return NO;
+}
+- (NSString *)emptyListMessage {
+    if ([self isScopeFetching]) {
+        if (canceling) return @"Stopping refresh…";
+        if ([searchQuery length]) return @"Searching incoming articles…";
+        if (selectedFeedId)
+            return [NSString stringWithFormat:@"Loading %@…", [[store feedWithId:selectedFeedId] title] ?: @"feed"];
+        if (folder) return [NSString stringWithFormat:@"Updating %@…", folder];
+        return @"Updating subscriptions…";
+    }
+    if (selectedFeedId && [[[store feedWithId:selectedFeedId] lastError] length])
+        return @"Couldn’t load feed";
+    if ([searchQuery length]) return @"No matching articles · Esc to clear";
+    if (![store totalArticleCount] && ![[store feeds] count]) return @"No subscriptions yet";
+    if (activeFilter == LRFilterUnread) return @"All caught up";
+    if (activeFilter == LRFilterFavorites) return @"No starred articles";
+    return @"No articles here";
+}
 - (void)rememberPosition {
     if (!renderedKey) return;
     LMTextCapture(articleTextView,&anchor);
@@ -7,28 +34,60 @@
 }
 - (void)render {
     LRArticle *a = [self selectedArticle];
-    LRFeed *feed = [store feedWithId:[a feedId]];
+    LRFeed *feed = [store feedWithId:a ? [a feedId] : selectedFeedId];
     NSString *source = [[a contentHTML] length] ? [a contentHTML] : [a summary] ?: @"";
-    NSString *byline = [NSString stringWithFormat:@"%@%@%@   ·   %@   ·   %ld min read",
-        [feed title] ?: @"", [[a author] length] ? @"   /   " : @"",[a author] ?: @"",
-        lrFullDateString([a publishedAt]),(long)[a readingMinutes]];
-    NSArray *revision = [NSArray arrayWithObjects:source,[a title] ?: @"",byline,nil];
-    if ([revision isEqual:renderedSource] && [renderedKey isEqual:selectedArticleId]) return;
+    NSString *headline = [a title];
+    NSString *byline = nil;
+    if (a) {
+        byline = [NSString stringWithFormat:@"%@%@%@   ·   %@   ·   %ld min read",
+            [feed title] ?: @"", [[a author] length] ? @"   /   " : @"",[a author] ?: @"",
+            lrFullDateString([a publishedAt]),(long)[a readingMinutes]];
+    } else if ([self isScopeFetching]) {
+        headline = canceling ? @"Stopping refresh…" :
+            (selectedFeedId || folder ? [NSString stringWithFormat:@"Loading %@…", [self scopeTitle]]
+                                      : @"Updating subscriptions…");
+        byline = @"Articles will appear here as soon as the feed responds.";
+    } else if (selectedFeedId && [[feed lastError] length]) {
+        headline = [feed title] ?: @"Couldn’t load feed";
+        byline = [NSString stringWithFormat:@"%@   ·   Use Retry below to try again.", [feed lastError]];
+    } else if ([searchQuery length]) {
+        headline = @"No matching articles";
+        byline = @"Press Escape to clear search or try another scope.";
+    } else if (![store totalArticleCount] && ![[store feeds] count]) {
+        headline = @"Welcome to Reader";
+        byline = @"Subscribe to a feed or import an OPML file.";
+    } else if (activeFilter == LRFilterUnread) {
+        headline = @"All caught up";
+        byline = @"No unread articles in this view.";
+    } else if (activeFilter == LRFilterFavorites) {
+        headline = @"No starred articles";
+        byline = @"Star an article to keep it here.";
+    } else {
+        headline = @"No articles";
+        byline = [store totalArticleCount] ? @"Try another feed or filter." : @"Subscribe to a feed or import an OPML file.";
+    }
+    NSArray *revision = [NSArray arrayWithObjects:source, headline ?: @"", byline ?: @"", nil];
+    if ([revision isEqual:renderedSource] && ((renderedKey == selectedArticleId) || [renderedKey isEqual:selectedArticleId])) return;
     [self rememberPosition];
     [renderedKey release]; renderedKey = [selectedArticleId copy];
     [renderedSource release]; renderedSource = [revision copy];
     LRReaderPalette palette = [LRHTMLRenderer paletteForTheme:readerTheme];
     NSColor *paper = LMRawColor(palette.paper);
     [articleTextView setBackgroundColor:paper]; [articleScroll setBackgroundColor:paper];
+    if ([articleTextView respondsToSelector:@selector(setLinkTextAttributes:)]) {
+        [articleTextView setLinkTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
+            LMRawColor(palette.link), NSForegroundColorAttributeName,
+            [NSNumber numberWithInt:NSUnderlineStyleSingle], NSUnderlineStyleAttributeName,
+            [NSCursor pointingHandCursor], NSCursorAttributeName, nil]];
+    }
     NSMutableAttributedString *text = [[[NSMutableAttributedString alloc] init] autorelease];
-    NSString *headline = [a title] ?: ([searchQuery length] ? @"No matching articles" : @"No articles");
+    BOOL calmLoading = !a && [self isScopeFetching];
     [text appendAttributedString:[[[NSAttributedString alloc] initWithString:[headline stringByAppendingString:@"\n"]
         attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(readerFontSize*scale+LMSpace2,YES),NSFontAttributeName,
-            LMRawColor(palette.ink),NSForegroundColorAttributeName,nil]] autorelease]];
-    if (!a) byline = [store totalArticleCount] ? @"Try another feed or filter." : @"Subscribe to a feed or import an OPML file.";
+            LMRawColor(calmLoading ? palette.muted : palette.ink),NSForegroundColorAttributeName,nil]] autorelease]];
     [text appendAttributedString:[[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"\n%@\n\n",byline]
         attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*scale,YES),NSFontAttributeName,
-            LMRawColor(palette.link),NSForegroundColorAttributeName,nil]] autorelease]];
+            LMRawColor(calmLoading ? palette.muted : palette.link),NSForegroundColorAttributeName,nil]] autorelease]];
     if (a) [text appendAttributedString:[LRHTMLRenderer attributedStringFromHTML:source
         fontSize:readerFontSize*scale useSerif:readerUseSerif theme:readerTheme]];
     [[articleTextView textStorage] setAttributedString:text];
@@ -98,6 +157,7 @@
     [self restoreVisit];
 }
 - (void)setFilter:(LRArticleFilter)filter {
+    [filters[filter] acknowledgePress];
     [self saveVisit]; activeFilter = filter; animatingFilter = YES;
     if ([searchQuery length]) [self reload]; else [self restoreVisit];
     animatingFilter = NO;
@@ -117,8 +177,18 @@
     [list revealSelection];
     [self render]; [self layoutAll];
 }
-- (void)selectPreviousArticle:(id)sender { if ([self index] > 0) [self selectArticleAtIndex:[self index]-1]; }
-- (void)selectNextArticle:(id)sender { if ([self selectedArticle]) [self selectArticleAtIndex:[self index]+1]; }
+- (void)selectPreviousArticle:(id)sender {
+    if ([self index] > 0) {
+        [prev acknowledgePress];
+        [self selectArticleAtIndex:[self index]-1];
+    }
+}
+- (void)selectNextArticle:(id)sender {
+    if ([self selectedArticle] && [self index] + 1 < [visibleArticles count]) {
+        [next acknowledgePress];
+        [self selectArticleAtIndex:[self index]+1];
+    }
+}
 - (void)applyFlags:(NSDictionary *)values favorite:(BOOL)star {
     NSMutableDictionary *before = [NSMutableDictionary dictionary];
     for (LRFeed *feed in [store feeds]) for (LRArticle *a in [feed articles]) {
@@ -133,12 +203,25 @@
     [self saveLibrary]; [self reload];
 }
 - (void)toggleFavoriteForArticle:(LRArticle *)a {
-    if (a) [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:![a isFavorite]] forKey:[a rowKey]] favorite:YES];
+    if (!a) return;
+    BOOL willStar = ![a isFavorite];
+    [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:willStar] forKey:[a rowKey]] favorite:YES];
+    if (willStar && [[self selectedArticle] isEqual:a]) [favorite pulseStar];
 }
-- (void)toggleSelectedFavorite:(id)sender { [self toggleFavoriteForArticle:[self selectedArticle]]; }
+- (void)toggleSelectedFavorite:(id)sender {
+    LRArticle *a = [self selectedArticle];
+    if (!a) return;
+    BOOL willStar = ![a isFavorite];
+    [favorite acknowledgePress];
+    if (willStar) [list pulseStarForKey:[a rowKey]];
+    [self toggleFavoriteForArticle:a];
+}
 - (void)toggleSelectedRead:(id)sender {
     LRArticle *a = [self selectedArticle];
-    if (a) [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:![a isRead]] forKey:[a rowKey]] favorite:NO];
+    if (a) {
+        [read acknowledgePress];
+        [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:![a isRead]] forKey:[a rowKey]] favorite:NO];
+    }
 }
 - (void)markAllReadAction:(id)sender {
     NSMutableDictionary *changes = [NSMutableDictionary dictionary];
@@ -148,19 +231,38 @@
 }
 - (void)undo:(id)sender { [history undo]; }
 - (void)redo:(id)sender { [history redo]; }
+- (void)setReadingModeEnabled:(BOOL)enabled targetPage:(LMPane)dest animated:(BOOL)animated {
+    BOOL changed = (readingMode != enabled);
+    readingMode = enabled;
+    page = dest;
+    [[NSUserDefaults standardUserDefaults] setBool:readingMode forKey:@"ReadingMode"];
+    if (changed) {
+        [readingTransition setExpanded:readingMode animated:animated && [window isVisible]];
+    } else {
+        [self layoutAll];
+    }
+}
 - (void)showFolders:(id)sender {
-    page = LMNavigation; readingMode = NO; [self layoutAll]; [window makeFirstResponder:sidebar]; [sidebar revealSelection];
+    [self setReadingModeEnabled:NO targetPage:LMNavigation animated:sender != nil];
+    [window makeFirstResponder:sidebar]; [sidebar revealSelection];
 }
 - (void)showList:(id)sender {
-    page = LMList; readingMode = NO; [self layoutAll]; [window makeFirstResponder:list]; [list revealSelection];
+    [self setReadingModeEnabled:NO targetPage:LMList animated:sender != nil];
+    [window makeFirstResponder:list]; [list revealSelection];
 }
 - (void)showDetail:(id)sender {
     if (![self selectedArticle]) return;
     page = LMDetail; [self layoutAll]; [window makeFirstResponder:articleTextView];
 }
 - (void)toggleReadingMode:(id)sender {
-    if (readingMode) [self showList:nil];
-    else if ([self selectedArticle]) { readingMode = YES; [self showDetail:nil]; }
+    [focus acknowledgePress];
+    if (readingMode) {
+        [self setReadingModeEnabled:NO targetPage:LMList animated:YES];
+        [window makeFirstResponder:list]; [list revealSelection];
+    } else if ([self selectedArticle]) {
+        [self setReadingModeEnabled:YES targetPage:LMDetail animated:YES];
+        [window makeFirstResponder:articleTextView];
+    }
 }
 - (void)focusSearchField:(id)sender {
     [self showList:nil]; [window makeFirstResponder:searchField]; [searchField selectText:nil];
@@ -185,6 +287,7 @@
     [ud setInteger:readerTheme forKey:@"ReaderPalette"];
     [ud setBool:readerUseSerif forKey:@"Serif"];
     [self restyleReader];
+    if ([self isTypePopoverOpen]) [typePopover syncWithController];
 }
 - (void)increaseFontSize:(id)sender { readerFontSize = MIN(32,readerFontSize+1); [self styleChanged]; }
 - (void)decreaseFontSize:(id)sender { readerFontSize = MAX(12,readerFontSize-1); [self styleChanged]; }
@@ -221,7 +324,9 @@
     if (sel_isEqual(action,@selector(refreshSelectedFeed:))) return selectedFeedId && ![fetcher isBusy];
     if (sel_isEqual(action,@selector(refreshAllFeeds:))) return ![fetcher isBusy];
     if (sel_isEqual(action,@selector(cancelRefresh:))) return [fetcher isBusy] && !canceling;
-    if (sel_isEqual(action,@selector(unsubscribeSelectedFeed:))) return selectedFeedId != nil;
+    if (sel_isEqual(action,@selector(unsubscribeSelectedFeed:)) ||
+        sel_isEqual(action,@selector(showFeedSettingsPanel:)))
+        return selectedFeedId != nil && ![store libraryUnreadable];
     if (sel_isEqual(action,@selector(restoreSubscription:))) return [[store removedFeeds] count]>0;
     if (sel_isEqual(action,@selector(undo:))) return ![searchField currentEditor] && [history canUndo];
     if (sel_isEqual(action,@selector(redo:))) return ![searchField currentEditor] && [history canRedo];
@@ -240,18 +345,31 @@
     }
     [sender showMenu:menu];
 }
-- (void)showType:(LMBarButton *)sender {
-    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Reading"] autorelease];
-    NSArray *labels = [NSArray arrayWithObjects:@"Larger Text",@"Smaller Text",@"Reset Text Size",
-        readerUseSerif ? @"Use Sans" : @"Use Serif",@"System",@"Light",@"Sepia",@"Dark",nil];
-    SEL actions[] = {@selector(increaseFontSize:),@selector(decreaseFontSize:),@selector(resetFontSize:),
-        @selector(toggleSerifFont:),@selector(setThemeAuto:),@selector(setThemeLight:),@selector(setThemeSepia:),@selector(setThemeDark:)};
-    for (int i=0;i<8;i++) {
-        if (i==4) [menu addItem:[NSMenuItem separatorItem]];
-        id item = [menu addItemWithTitle:[labels objectAtIndex:i] action:actions[i] keyEquivalent:@""];
-        [item setTarget:self]; [item setState:i==4+readerTheme];
+- (void)dismissTypePopover:(BOOL)animated {
+    if (!typePopover) return;
+    LRTypePopover *pop = [[typePopover retain] autorelease];
+    typePopover = nil;
+    [pop dismissAnimated:animated restoreFocus:NO];
+    [self layoutAll];
+}
+- (void)showType:(id)sender {
+    [type acknowledgePress];
+    if ([self isTypePopoverOpen]) {
+        LRTypePopover *pop = [[typePopover retain] autorelease];
+        typePopover = nil;
+        [pop dismissAnimated:YES restoreFocus:YES];
+        [self layoutAll];
+        return;
     }
-    [sender showMenu:menu];
+    if (typePopover) {
+        [typePopover removeFromSuperview];
+        [typePopover release];
+        typePopover = nil;
+    }
+    typePopover = [[LRTypePopover alloc] initWithOwner:self];
+    [surface addSubview:typePopover];
+    [typePopover presentAnimated:[window isVisible]];
+    [self layoutAll];
 }
 - (BOOL)moveToLink:(BOOL)reverse {
     NSRange selected = [articleTextView selectedRange];
@@ -279,8 +397,13 @@
     BOOL command = (flags & (NSCommandKeyMask|NSControlKeyMask)) != 0;
     id responder = [window firstResponder];
     if ([key isEqual:@"\033"]) {
-        if (form) [self cancelForm:nil];
-        else if (readingMode || responder==articleTextView || [listScroll isHidden]) [self showList:nil];
+        if ([self isTypePopoverOpen]) {
+            LRTypePopover *pop = [[typePopover retain] autorelease];
+            typePopover = nil;
+            [pop dismissAnimated:YES restoreFocus:YES];
+            [self layoutAll];
+        } else if (form) [self cancelForm:nil];
+        else if (readingMode || responder==articleTextView || [listScroll isHiddenOrHasHiddenAncestor]) [self showList:self];
         else if ([searchField currentEditor] || [searchQuery length]) [self clearSearch:nil];
         else return NO;
         return YES;
@@ -289,6 +412,8 @@
     if (command && [key isEqual:@"w"]) { [window performClose:self]; return YES; }
     if (command && [key isEqual:@"q"]) { [NSApp terminate:self]; return YES; }
     if (form) return NO;
+    if ([self isTypePopoverOpen] && !command && [key length] == 1 && [key characterAtIndex:0] != NSF6FunctionKey)
+        return NO;
     if (command && [key isEqual:@"f"]) { [self focusSearchField:nil]; return YES; }
     if ([key length] != 1) return NO;
     unichar c = [key characterAtIndex:0];
@@ -318,6 +443,7 @@
         case 'u': action = @selector(toggleSelectedRead:); break;
         case 'd': action = @selector(toggleSelectedFavorite:); break;
         case 'o': action = @selector(openSelectedLink:); break;
+        case 't': if (shift) action = @selector(showType:); break;
         case 'l': if (shift) action = @selector(copySelectedLink:); break;
         case 'a': if (shift) action = @selector(markAllReadAction:); break;
         case 'i': action = @selector(importOPMLAction:); break;
@@ -339,6 +465,7 @@
         case 'f': action = @selector(toggleSelectedFavorite:); break;
         case 'm': action = @selector(toggleSelectedRead:); break;
         case 'r': action = @selector(toggleReadingMode:); break;
+        case 't': action = @selector(showType:); break;
     }
     if (!action) return NO;
     if ([self available:action] && (![event isARepeat] || c=='j' || c=='k')) [self performSelector:action withObject:nil];

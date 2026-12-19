@@ -72,6 +72,8 @@
       keyEquivalent:@"r" modifierMask:cmd];
     [self addItemTo:appMenu title:@"Refresh Selected Feed" action:@selector(refreshSelectedFeed:) target:controller
       keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Feed Settings…" action:@selector(showFeedSettingsPanel:) target:controller
+      keyEquivalent:@"" modifierMask:0];
     [self addItemTo:appMenu title:@"Unsubscribe Selected Feed" action:@selector(unsubscribeSelectedFeed:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
@@ -140,6 +142,8 @@
     [self addItemTo:viewMenu title:@"Show Favorites Only" action:@selector(filterFavoritesAction:) target:controller
       keyEquivalent:@"3" modifierMask:cmd];
     [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Typography…" action:@selector(showType:) target:controller
+      keyEquivalent:@"T" modifierMask:cmdShift];
     [self addItemTo:viewMenu title:@"Larger Text" action:@selector(increaseFontSize:) target:controller
       keyEquivalent:@"+" modifierMask:cmd];
     [self addItemTo:viewMenu title:@"Smaller Text" action:@selector(decreaseFontSize:) target:controller
