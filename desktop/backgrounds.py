@@ -12,7 +12,7 @@ gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GdkPixbuf, GLib
 from art import wallpaper
 
-BUILTINS = ('Dusk', 'Dawn')
+BUILTINS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
 BATCH = 8
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tiff', '.tif', '.svg', '.jxl', '.avif'}
 ERRORS = (GLib.Error, OSError, ValueError, OverflowError, cairo.Error)
@@ -20,7 +20,7 @@ ERRORS = (GLib.Error, OSError, ValueError, OverflowError, cairo.Error)
 
 def render(name, width, height):
     if name in BUILTINS:
-        return wallpaper(width, height, name == 'Dawn')
+        return wallpaper(width, height, name)
     if not Path(name).is_file():
         raise ValueError()
     info, w, h = GdkPixbuf.Pixbuf.get_file_info(name)

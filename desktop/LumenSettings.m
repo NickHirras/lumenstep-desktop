@@ -17,6 +17,9 @@ static id field(NSDictionary *d, NSString *key) {
 static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValue]; }
 static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
+static NSString *wallpaperName(NSString *value) {
+    return [value hasPrefix:@"/"] ? [value lastPathComponent] : (value ?: @"");
+}
 
 // Display order is independent of the page IDs used by settings.py and shell shortcuts.
 typedef enum { Hardware, Personalization, System, Accounts } SettingsGroup;
@@ -112,7 +115,7 @@ static const Destination destinations[]={
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
     {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
     {5,@"terminalSize",@"Terminal size",@"font text"},
-    {7,@"browse",@"Wallpaper",@"pictures backgrounds gallery browse"},
+    {7,@"browse",@"Wallpaper",@"pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
@@ -555,7 +558,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (NSString *)accessibilityLabel { return @"Wallpapers"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSArray *item=[tiles objectForKey:[NSNumber numberWithUnsignedInteger:i]];
-    return item ? [[item firstObject] lastPathComponent] : [NSString stringWithFormat:@"Wallpaper %lu, loading",(unsigned long)i+1];
+    if (!item) return [NSString stringWithFormat:@"Wallpaper %lu, loading",(unsigned long)i+1];
+    NSString *name=[item firstObject];
+    return [NSString stringWithFormat:@"%@%@",wallpaperName(name),[name isEqual:[owner wallpaper]] ? @", selected" : @""];
 }
 - (NSRect)rectForRow:(NSUInteger)i { return i<total && columns ? [self tile:i] : NSZeroRect; }
 - (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
@@ -600,26 +605,42 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSString *name=[item firstObject];
         BOOL selected=[name isEqual:[owner wallpaper]];
         BOOL hovered=!selected && hoveredTile==i;
+        BOOL focused=cursor==i && [[self window] firstResponder]==self;
         LMPalette pal=LMPaletteCurrent();
         CGFloat tileR=selected ? LMRadiusControlSelected : LMRadiusControl;
-        CGFloat imgR=MAX(4,tileR-3);
-        [LMRawColor(selected ? pal.accentFill : hovered ? LMMixHex(pal.controlBg,pal.ink,LMOpacityHover) : pal.controlBg) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:tileR yRadius:tileR] fill];
-        NSRect r=NSMakeRect(cell.origin.x+3,cell.origin.y+3,cell.size.width-6,cell.size.height-32);
+        CGFloat imgR=MAX(LMRadiusGroupInner,tileR-4);
+        NSRect cardBox=NSInsetRect(cell,1,1);
+        NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:cardBox xRadius:tileR yRadius:tileR];
+        [LMRawColor(selected ? pal.accentSoft : hovered ? LMMixHex(pal.controlBg,pal.ink,LMOpacityHover) : pal.controlBg) setFill];
+        [card fill];
+        [LMRawColor(selected ? pal.accentFill : hovered ? pal.borderStrong : pal.border) setStroke];
+        [card setLineWidth:selected ? LMStrokeFocus : LMStrokeRule];
+        [card stroke];
+        NSRect r=NSMakeRect(cell.origin.x+4,cell.origin.y+4,cell.size.width-8,cell.size.height-32);
+        NSBezierPath *imgPath=[NSBezierPath bezierPathWithRoundedRect:r xRadius:imgR yRadius:imgR];
         if ([item count]>1) {
             [NSGraphicsContext saveGraphicsState];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:imgR yRadius:imgR] addClip];
+            [imgPath addClip];
             [(NSImage *)[item objectAtIndex:1] drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver
                 fraction:1 respectFlipped:YES hints:nil];
             [NSGraphicsContext restoreGraphicsState];
         } else {
             [LMRawColor(pal.surfaceAltBg) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:imgR yRadius:imgR] fill];
+            [imgPath fill];
         }
-        if (cursor==i && [[self window] firstResponder]==self)
-            LMCollectionDrawSelection(NSInsetRect(cell,4,4),NO,YES,LMPaletteCurrent());
-        LMLabel(item ? ([item count]>1 ? [name lastPathComponent] : @"Unavailable") : @"Loading…",
-                cell.origin.x+9,NSMaxY(cell)-25,cell.size.width-18,12,selected,selected ? LMPaletteCurrent().onAccent : LMPaletteCurrent().ink);
+        [[LMRawColor(selected ? pal.accentBorder : pal.border) colorWithAlphaComponent:0.45] setStroke];
+        [imgPath setLineWidth:LMStrokeRule];
+        [imgPath stroke];
+        if (focused) {
+            [LMRawColor(selected ? pal.ink : pal.accentFocus) setStroke];
+            NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cardBox,3,3)
+                xRadius:MAX(LMRadiusGroupInner,tileR-2) yRadius:MAX(LMRadiusGroupInner,tileR-2)];
+            [ring setLineWidth:LMStrokeFocus];
+            [ring stroke];
+        }
+        NSString *caption=item ? ([item count]>1 ? wallpaperName(name) : @"Unavailable") : @"Loading…";
+        LMDrawLabel(caption,NSMakeRect(cell.origin.x+9,NSMaxY(cell)-24,cell.size.width-18,LMTypeCaptionHeight),
+                    LMFont(LMTypeCaptionSize,selected),LMRawColor(selected ? pal.accentText : pal.ink));
     }
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -2195,7 +2216,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [clear setAction:@selector(clearSearch:)];
         [self buttons:[NSArray arrayWithObject:clear]];
     } else {
-        [self help:browsing ? [[self wallpaper] lastPathComponent] : item->hint];
+        [self help:browsing ? wallpaperName([self wallpaper]) : item->hint];
         [self buildPage];
     }
     if (inForm && ![order containsObject:focus]) [[self window] makeFirstResponder:nil];
@@ -2246,7 +2267,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         case 7:
             if (browsing) { [self backgrounds]; break; }
             [form addRow:@"Wallpaper" controls:[NSArray arrayWithObject:[self button:@"Browse…" key:@"browse"]]];
-            [self help:[[self wallpaper] lastPathComponent]];
+            [self help:wallpaperName([self wallpaper])];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
