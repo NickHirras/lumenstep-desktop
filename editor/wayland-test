@@ -208,6 +208,10 @@ wtype -k Left -s 100 -M ctrl -k f -m ctrl -s 120 'the' -s 450
 grim -g '320,189 960x670' find.png
 wtype -k Escape -s 150 -M ctrl -k n -m ctrl 'Morning observations' -s 300
 grim -g '320,189 960x670' tabs.png
+echo "10 10" >&3
+wtype -M ctrl -k Tab -m ctrl -s 400 -M ctrl -k h -m ctrl -s 450
+grim -g '320,189 960x670' light-expressive.png
+wtype -k Escape -s 350 -M ctrl -k Tab -m ctrl -s 350
 wtype -M ctrl -k a -k x -m ctrl -s 300
 timeout 3 wl-paste -n </dev/null | grep -Fxq 'Morning observations'
 wtype -M ctrl -k z -m ctrl -s 300
@@ -226,6 +230,10 @@ grim -g '320,189 960x670' source.png
 grep -q 'sourceView = <\*BY>' "$state/Session.plist" || sleep 1
 grep -q 'sourceView = <\*BY>' "$state/Session.plist"
 click 1140 258
+echo "10 10" >&3
+wtype -M ctrl -k h -m ctrl -s 120 'the' -s 450
+grim -g '320,189 960x670' dark-expressive.png
+wtype -k Escape -s 200
 wtype -k F10 -s 450 -M ctrl -k h -m ctrl -s 120 'the' -s 400
 grim -g '100,100 320x560' compact.png
 click 330 254

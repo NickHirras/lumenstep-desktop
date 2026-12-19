@@ -3,6 +3,90 @@
 #import "../kit/LumenVersions.inc"
 #import "../kit/LumenComparison.inc"
 
+@interface LEComparisonVeil : NSView {
+  @public
+    LMSpring fade;
+    NSTimeInterval requested;
+}
+- (void)beginReveal:(BOOL)animated;
+@end
+
+@implementation LEComparisonVeil
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)beginReveal:(BOOL)animated {
+    if (!animated || LMReducedMotion()) {
+        fade = (LMSpring){.value = 0.0, .destination = 0.0, .spec = LMSpringEffectsDefault};
+        [self setHidden:YES];
+        return;
+    }
+    NSTimeInterval now = LMMotionNow();
+    fade = (LMSpring){.value = 0.48, .destination = 0.48, .spec = LMSpringEffectsDefault};
+    LMSpringTargetSpec(&fade, 0.0, now, LMSpringEffectsDefault, NO);
+    [self setHidden:NO];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    BOOL moving = LMSpringAdvance(&fade, LMMotionNow());
+    CGFloat alpha = MIN(1.0, MAX(0.0, fade.value));
+    if (alpha <= 0.005) {
+        [self setHidden:YES];
+        return;
+    }
+    [[LMRawColor(LMPaletteCurrent().windowBg) colorWithAlphaComponent:alpha] setFill];
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+    if (moving) LMRequestFrame(self, &requested);
+    else [self setHidden:YES];
+}
+@end
+
+@interface LEComparisonView : LMComparison {
+  @public
+    LEComparisonVeil *veil;
+    LMValueMotion statusMotion;
+}
+- (void)beginEntrance:(BOOL)animated;
+@end
+
+@implementation LEComparisonView
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return [Preferences boolForKey:@"LumenRightToLeft"]
+        ? NSUserInterfaceLayoutDirectionRightToLeft
+        : [super userInterfaceLayoutDirection];
+}
+- (LMBarButton *)button:(NSString *)name {
+    LEBarButton *button = [[[LEBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [button configure:name label:name selected:NO palette:LMPaletteCurrent()];
+    if ([name isEqual:@"Restore This Version"]) [button setPrimary:YES];
+    [button setTarget:self];
+    [button setAction:@selector(activate:)];
+    [self addSubview:button];
+    return button;
+}
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        veil = [[[LEComparisonVeil alloc] initWithFrame:[self bounds]] autorelease];
+        [veil setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+        [veil setHidden:YES];
+        [self addSubview:veil];
+    }
+    return self;
+}
+- (void)beginEntrance:(BOOL)animated {
+    [veil setFrame:[self bounds]];
+    [veil beginReveal:animated];
+}
+- (void)setStatus:(NSString *)message {
+    LMValueChanged(&statusMotion, self);
+    [super setStatus:message];
+}
+- (void)drawRect:(NSRect)dirty {
+    [super drawRect:dirty];
+    // Advance status value motion so accessibility/visual status updates settle calmly.
+    (void)LMValueOffset(&statusMotion, self);
+}
+@end
+
 static NSString *Contents(LEBuffer *buffer) {
     return [buffer substringWithRange:NSMakeRange(0,[buffer length])];
 }
@@ -89,6 +173,9 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     comparedRevision = tab->doc->editRevision;
     revision++;
     if (!comparison) {
+        [self clearSearchActivity];
+        [toolbarReveal settle];
+        [reveal settle];
         returnFocus = [window firstResponder];
         for (NSTextField *field in List(query,replacement,jump))
             if ([field currentEditor] == returnFocus) returnFocus = field;
@@ -97,12 +184,14 @@ static NSDictionary *Payload(LEBuffer *buffer) {
         NSRect frame = [surface bounds];
         frame.origin.y = top;
         frame.size.height -= top;
-        comparison = [[LMComparison alloc] initWithFrame:frame];
+        LEComparisonView *view = [[LEComparisonView alloc] initWithFrame:frame];
+        comparison = view;
         [comparison setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
         [surface addSubview:comparison];
         [window makeFirstResponder:nil];
         LMLayoutHeaderStrip(surface,strip,NO,0,0,0);
-        for (NSView *view in List(toolbar,scroll,findClip,gutter,overview,status)) [view setHidden:YES];
+        for (NSView *item in List(toolbarClip,toolbar,scroll,findClip,gutter,overview,status)) [item setHidden:YES];
+        [view beginEntrance:[window isVisible]];
     }
     [comparison configureTitle:[tab title] current:Contents(tab->doc->buffer) versions:entries target:self];
     [comparison focusSelection];
@@ -115,9 +204,14 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     comparison = nil;
     [reviewed release];
     reviewed = nil;
-    for (NSView *view in List(scroll,gutter,status)) [view setHidden:NO];
+    for (NSView *view in List(scroll,status)) [view setHidden:NO];
+    suppressMotion = YES;
     [self refresh];
-    if (!returnFocus || ![window makeFirstResponder:returnFocus]) [window makeFirstResponder:text];
+    suppressMotion = NO;
+    if (!returnFocus || ([returnFocus isKindOfClass:[NSView class]] && [(NSView *)returnFocus isHiddenOrHasHiddenAncestor])
+        || ![window makeFirstResponder:returnFocus]) {
+        [window makeFirstResponder:text];
+    }
     [returnFocus release];
     returnFocus = nil;
     [self scheduleSave:tab];

@@ -10,7 +10,7 @@
     NSString *pattern, *substitution, *problem, *value, *label;
     NSRange selection, result, page;
     NSMutableData *matches;
-    NSUInteger options, revision;
+    NSUInteger options, revision, generation;
     BOOL all, advance, previous, countOnly, initial;
 }
 @end
@@ -18,6 +18,12 @@
 @interface LEEditor (Matches)
 - (void)checkMatchPage;
 @end
+
+static BOOL LEIsTransientSearchNotice(NSString *s) {
+    if (!s) return NO;
+    if ([s isEqual:@"No results"] || [s isEqual:@"Enter text to find"]) return YES;
+    return ![s hasPrefix:@"Replaced"] && [s rangeOfString:@" of "].location == NSNotFound;
+}
 
 @implementation LESearch
 - (void)dealloc
@@ -37,9 +43,11 @@
 {
     if (!countOnly) owner->busy = NO;
     if (owner->closing || owner->comparison) return;
+    BOOL latest = (generation == owner->searchGeneration);
+    if (latest) [owner clearSearchActivity];
     [owner->find setNeedsDisplay:YES];
-    if (owner->closingTabs || owner->quitting || revision != owner->revision || options != owner->flags ||
-        ![pattern isEqual:[owner->query stringValue]]) return;
+    if (!latest || owner->closingTabs || owner->quitting || revision != owner->revision ||
+        options != owner->flags || ![pattern isEqual:[owner->query stringValue]]) return;
     // Highlights depend on the text and page, not on where the caret is now.
     if (matches && !problem && owner->showFind && !owner->jumping) {
         [owner->matches release];
@@ -127,11 +135,26 @@
         [text setNeedsDisplay:YES];
     }
     [self cancelCounts];
-    if (!showFind || jumping) return;
-    [self message:nil];
+    if (!showFind || jumping) {
+        [self clearSearchActivity];
+        return;
+    }
+    searchGeneration++;
+    NSString *q = [query stringValue];
+    if (![q length]) {
+        [self clearSearchActivity];
+        [self message:nil];
+        return;
+    }
+    if (LEIsTransientSearchNotice(notice)) [self message:nil];
+    searchPending = YES;
+    if (!showSearchProgress && window) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealSearchProgress) object:nil];
+        [self performSelector:@selector(revealSearchProgress) withObject:nil
+                   afterDelay:LMTimeActivityDelay / 1000.0];
+    }
     // Recount after edits without moving the insertion point.
-    if ([[query stringValue] length])
-        [self performSelector:@selector(search:) withObject:sender == text ? @"Count" : @"Initial" afterDelay:0.18];
+    [self performSelector:@selector(search:) withObject:sender == text ? @"Count" : @"Initial" afterDelay:0.18];
 }
 
 - (void)search:(NSString *)name
@@ -141,6 +164,7 @@
     if ((!countOnly && busy) || !tab) return;
     [self cancelCounts];
     if (![[query stringValue] length]) {
+        [self clearSearchActivity];
         [self message:@"Enter text to find"];
         [window makeFirstResponder:query];
         return;
@@ -148,6 +172,7 @@
     LESearch *job = [LESearch new];
     job->countOnly = countOnly;
     job->initial = initial;
+    job->generation = ++searchGeneration;
     job->owner = [self retain];
     job->snapshot = [tab->doc->buffer mutableCopy];
     job->selection = tab->selection;
@@ -162,7 +187,13 @@
     if (job->all || [name isEqual:@"Replace"])
         job->substitution = [[replacement stringValue] copy];
     if (!countOnly) busy = YES;
-    [self message:nil];
+    searchPending = YES;
+    if (LEIsTransientSearchNotice(notice)) [self message:nil];
+    if (!showSearchProgress && window) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealSearchProgress) object:nil];
+        [self performSelector:@selector(revealSearchProgress) withObject:nil
+                   afterDelay:LMTimeActivityDelay / 1000.0];
+    }
     [queue addOperation:job];
     [job release];
 }

@@ -19,6 +19,62 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [parent addSubview:v];
     return v;
 }
+
+@implementation LESpringDisclosure
+- (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate {
+    if ((self = [super init])) owner = delegate;
+    return self;
+}
+- (void)stopClock {
+    [clock invalidate];
+    clock = nil;
+}
+- (void)invalidate {
+    [self stopClock];
+    owner = nil;
+}
+- (void)dealloc {
+    [self invalidate];
+    [super dealloc];
+}
+- (CGFloat)height { return MAX(0, round(spring.value)); }
+- (CGFloat)destinationHeight { return targetHeight; }
+- (double)velocity { return spring.velocity; }
+- (BOOL)isRunning { return clock != nil; }
+- (void)settle {
+    [self stopClock];
+    spring = (LMSpring){.value = targetHeight, .destination = targetHeight,
+        .spec = LMSpringSpatialDefault, .quantum = 0.25};
+}
+- (void)advance:(NSTimer *)sender {
+    NSTimeInterval now = LMMotionNow();
+    if (LMReducedMotion()) {
+        [self settle];
+    } else {
+        if (!LMSpringAdvance(&spring, now)) [self stopClock];
+    }
+    [owner transition:nil layoutAtProgress:1.0];
+}
+- (void)setHeight:(CGFloat)destination animated:(BOOL)animated {
+    destination = MAX(0, destination);
+    BOOL instant = !presented || !animated || LMReducedMotion();
+    presented = YES;
+    targetHeight = destination;
+    NSTimeInterval now = LMMotionNow();
+    LMSpringTargetSpatial(&spring, destination, now, LMSpringSpatialDefault, 0.25, instant);
+    if (!spring.end) {
+        [self stopClock];
+        return;
+    }
+    if (!clock) {
+        clock = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 target:self
+            selector:@selector(advance:) userInfo:nil repeats:YES];
+        [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSEventTrackingRunLoopMode];
+        [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSModalPanelRunLoopMode];
+    }
+}
+@end
+
 @interface LEEditor (Matches)
 - (void)checkMatchPage;
 @end
@@ -71,50 +127,102 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [strip arrange];
     [status arrange];
 }
-- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
-    if (!tab || comparison) return;
-    CGFloat edge = [reveal height];
-    NSRect clip = [findClip frame];
-    clip.size.height = edge;
-    [findClip setFrame:clip];
-    [findClip setHidden:edge == 0 && !showFind];
+- (CGFloat)barStartY {
+    CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
+    BOOL multiple = [tabs count] > 1;
+    CGFloat extra = LMLayoutHeaderStrip(surface,strip,multiple,top,LMSpace8,LETabMinimum+LETabTools);
+    if (multiple && extra == 0 && LMHeaderClass() && ![strip isHidden]) {
+        NSRect f = [strip frame];
+        [strip setFrame:NSMakeRect(NSMinX(f), 0, NSWidth(f), LMSizeHeader)];
+    }
+    return top + extra;
+}
+- (void)applyDisclosuresFromTop:(CGFloat)top width:(CGFloat)w height:(CGFloat)h
+                           left:(CGFloat)left rtl:(BOOL)rtl {
+    BOOL shows = [self showsMarkdownControls];
+    CGFloat mdEdge = [toolbarReveal height];
+    [toolbarClip setHidden:!shows && mdEdge == 0];
+    [toolbar setHidden:[toolbarClip isHidden]];
+    [toolbarClip setFrame:NSMakeRect(0, top, w, mdEdge)];
+    [toolbar setFrame:NSMakeRect(0, 0, w, MAX(LMSizeTouchTarget, mdEdge))];
+    [toolbarClip setBoundsOrigin:NSMakePoint(0, mdEdge < LMSizeTouchTarget ? (LMSizeTouchTarget - mdEdge) : 0)];
+    top += mdEdge;
+
+    CGFloat findRows = (showFind ? (replacing && !jumping) : (lastReplacing && !lastJumping)) ? 2 : 1;
+    CGFloat naturalFind = LMSizeTouchTarget * findRows;
+    CGFloat findEdge = [reveal height];
+    [findClip setHidden:!showFind && findEdge == 0];
     [find setHidden:[findClip isHidden]];
-    CGFloat bottom = NSMinY([status frame]);
-    for (NSView *view in List(scroll,gutter,overview)) {
-        NSRect frame = [view frame];
-        frame.origin.y = NSMaxY(clip);
-        frame.size.height = MAX(1,bottom-frame.origin.y);
-        [view setFrame:frame];
+    [findClip setFrame:NSMakeRect(0, top, w, findEdge)];
+    [find setFrame:NSMakeRect(0, 0, w, MAX(naturalFind, findEdge))];
+    [findClip setBoundsOrigin:NSMakePoint(0, findEdge < LMSizeTouchTarget ? (LMSizeTouchTarget - findEdge) : 0)];
+    top += findEdge;
+
+    [status setFrame:NSMakeRect(0, h - LMSizeRow, w, LMSizeRow)];
+    BOOL large = tab && [tab->doc->buffer length] > PageSize;
+    CGFloat right = large ? [NSScroller scrollerWidth] : 0;
+    [overview setHidden:!large];
+    [scroll setHasVerticalScroller:!large];
+    CGFloat workHeight = MAX(1, h - top - LMSizeRow);
+    NSRect fullBounds = [surface bounds];
+    [overview setFrame:LMLogicalRect(fullBounds, NSMakeRect(w - right, top, [NSScroller scrollerWidth], workHeight), rtl)];
+    [gutter setHidden:left <= 0];
+    [gutter setFrame:LMLogicalRect(fullBounds, NSMakeRect(0, top, left, workHeight), rtl)];
+    [scroll setFrame:LMLogicalRect(fullBounds, NSMakeRect(left, top, MAX(1, w - left - right), workHeight), rtl)];
+    [toolbar setNeedsDisplay:YES];
+    [find setNeedsDisplay:YES];
+    [gutter setNeedsDisplay:YES];
+}
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    if (!scroll || !tab || comparison) return;
+    CGFloat w = NSWidth([surface bounds]), h = NSHeight([surface bounds]);
+    CGFloat left = tab && tab->numbers && !markdown
+        ? MAX(LMSpace9, LMSpace5 + 10 * [F(@"%lu", (unsigned long)[tab->doc->buffer lineCount]) length]) : 0;
+    [self applyDisclosuresFromTop:[self barStartY] width:w height:h left:left rtl:[surface isRTL]];
+}
+- (void)retireCollapsingFocus:(BOOL)shows {
+    NSResponder *focus = [window firstResponder];
+    if (![focus isKindOfClass:[NSView class]]) return;
+    NSView *focusedView = (NSView *)focus;
+    if (!shows && toolbar && [focusedView isDescendantOf:toolbar]) {
+        [window makeFirstResponder:showFind ? (NSResponder *)(jumping ? jump : query) : (NSResponder *)text];
+        return;
+    }
+    BOOL inFind = (find && [focusedView isDescendantOf:find]) ||
+        [query currentEditor] == focus || [replacement currentEditor] == focus || [jump currentEditor] == focus;
+    if (!showFind && inFind) {
+        [window makeFirstResponder:text];
+        return;
+    }
+    if (showFind && (!replacing || jumping)) {
+        BOOL onRow2 = (focus == replacement || [replacement currentEditor] == focus);
+        if (!onRow2 && [focus isKindOfClass:[LMBarButton class]]) {
+            NSString *cmd = [(LMBarButton *)focus command];
+            onRow2 = [cmd isEqual:@"Replace"] || [cmd isEqual:@"Replace All"];
+        }
+        if (onRow2) [window makeFirstResponder:jumping ? jump : query];
     }
 }
 - (void)layout {
     if (!scroll || comparison) return;
     CGFloat w = NSWidth([surface bounds]), h = NSHeight([surface bounds]);
+    BOOL rtl = [surface isRTL];
     CGFloat left = tab && tab->numbers && !markdown
         ? MAX(LMSpace9, LMSpace5 + 10 * [F(@"%lu", (unsigned long)[tab->doc->buffer lineCount]) length]) : 0;
-    CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
-    BOOL multiple = [tabs count] > 1;
-    top += LMLayoutHeaderStrip(surface,strip,multiple,top,LMSpace8,LETabMinimum+LETabTools);
-    [toolbar setHidden:![self showsMarkdownControls]];
-    [toolbar setFrame:NSMakeRect(0,top,w,[toolbar isHidden] ? 0 : LMSizeTouchTarget)];
-    top += NSHeight([toolbar frame]);
-    [findClip setAcceptingInput:showFind];
-    [find setHidden:!showFind && ![reveal height]];
+    CGFloat top = [self barStartY];
+    BOOL shows = [self showsMarkdownControls];
+    if (showFind) {
+        lastReplacing = replacing;
+        lastJumping = jumping;
+    }
+    [self retireCollapsingFocus:shows];
+    BOOL canAnimate = [window isVisible] && !inResize && !suppressMotion && !LMReducedMotion();
+    [toolbarClip setAcceptingInput:shows];
+    [toolbarReveal setHeight:shows ? LMSizeTouchTarget : 0 animated:canAnimate];
     CGFloat findHeight = !showFind ? 0 : LMSizeTouchTarget * (replacing && !jumping ? 2 : 1);
-    [reveal setHeight:findHeight animated:[window isVisible] && !loading];
-    [findClip setHidden:!showFind && ![reveal height]];
-    [findClip setFrame:NSMakeRect(0,top,w,[reveal height])];
-    [find setFrame:NSMakeRect(0,0,w,MAX(findHeight,[reveal height]))];
-    top += [reveal height];
-    [status setFrame:NSMakeRect(0,h-LMSizeRow,w,LMSizeRow)];
-    BOOL large = tab && [tab->doc->buffer length] > PageSize;
-    CGFloat right = large ? [NSScroller scrollerWidth] : 0;
-    [overview setHidden:!large];
-    [scroll setHasVerticalScroller:!large];
-    CGFloat height = MAX(1,h-top-LMSizeRow);
-    [overview setFrame:NSMakeRect(w-right,top,[NSScroller scrollerWidth],height)];
-    [gutter setFrame:NSMakeRect(0,top,left,height)];
-    [scroll setFrame:NSMakeRect(left,top,w-left-right,height)];
+    [findClip setAcceptingInput:showFind];
+    [reveal setHeight:findHeight animated:canAnimate];
+    [self applyDisclosuresFromTop:top width:w height:h left:left rtl:rtl];
     if (tab) {
         NSSize size = [scroll contentSize];
         CGFloat inset = LMSpace3;
@@ -128,7 +236,6 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
         [text setTextContainerInset:NSMakeSize(inset,markdown ? LMSpace6 : LMSpace4)];
         if (tab->wrap) [[text textContainer] setContainerSize:NSMakeSize(MAX(1,size.width-2*inset),10000000)];
     }
-    [gutter setNeedsDisplay:YES];
     [find arrange];
     [toolbar arrange];
     [self updateChrome];
@@ -143,6 +250,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     tabs = [NSMutableArray new];
     flags = LEWrap;
     queue = [NSOperationQueue new];
+    [queue setMaxConcurrentOperationCount:1];
     window = [[LEWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 670)
                                          styleMask:NSTitledWindowMask | NSClosableWindowMask |
                                                    NSMiniaturizableWindowMask | NSResizableWindowMask
@@ -157,11 +265,18 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     strip = panel(self, surface);
     status = panel(self, surface);
     gutter = panel(self, surface);
-    reveal = [[LMDisclosure alloc] initWithLayoutDelegate:self];
+    toolbarReveal = [[LESpringDisclosure alloc] initWithLayoutDelegate:self];
+    toolbarClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:toolbarClip];
+    toolbar = panel(self, toolbarClip);
+    reveal = [[LESpringDisclosure alloc] initWithLayoutDelegate:self];
     findClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:findClip];
     find = panel(self, findClip);
-    toolbar = panel(self, surface);
+    searchProgress = [[[LMProgress alloc] initWithFrame:NSMakeRect(0, 0, 120, LMSizeProgressHeight)] autorelease];
+    [searchProgress setWavy:YES];
+    [searchProgress setActive:NO];
+    [find addSubview:searchProgress];
     query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     replacement = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     jump = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
@@ -207,27 +322,59 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutCompactMin)];
     [window center];
     [[scroll contentView] setPostsBoundsChangedNotifications:YES];
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(scrolled:)
-                                                 name:NSViewBoundsDidChangeNotification
-                                               object:[scroll contentView]];
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(theme:)
-                                                 name:LMAppearanceDidChangeNotification
-                                               object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(scrolled:)
+               name:NSViewBoundsDidChangeNotification object:[scroll contentView]];
+    [nc addObserver:self selector:@selector(theme:)
+               name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(theme:)
+               name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(theme:)
+               name:NSSystemColorsDidChangeNotification object:nil];
 }
 - (void)go:(id)sender {
+    [find acknowledge:@"Go"];
     [self command:@"Go"];
 }
 - (void)next:(id)sender {
-    [self search:([[NSApp currentEvent] modifierFlags] & NSShiftKeyMask) ? @"Previous" : @"Next"];
+    BOOL backwards = ([[NSApp currentEvent] modifierFlags] & NSShiftKeyMask) != 0;
+    [find acknowledge:backwards ? @"Previous" : @"Next"];
+    [self search:backwards ? @"Previous" : @"Next"];
 }
 - (void)replace:(id)sender {
+    [find acknowledge:@"Replace"];
     [self search:@"Replace"];
 }
+- (void)refreshPalette {
+    LMAppearance a = LMAppearanceRefresh();
+    NSString *theme = [Preferences stringForKey:@"LumenApplicationAppearance"];
+    if ([theme isEqual:@"Dark"] || [theme isEqual:@"Light"]) a.dark = [theme isEqual:@"Dark"];
+    palette = LMPaletteForAppearance(a);
+}
 - (void)theme:(id)sender {
-    if (comparison) [comparison refreshAppearance];
-    else if (tab && !loading) [self refresh];
+    [self refreshPalette];
+    if (comparison) {
+        [comparison refreshAppearance];
+        [surface setNeedsDisplay:YES];
+    } else if (tab && !loading) {
+        [self refresh];
+    }
+}
+- (void)clearSearchActivity {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealSearchProgress) object:nil];
+    searchPending = NO;
+    if (showSearchProgress || (searchProgress && ![searchProgress isHidden])) {
+        showSearchProgress = NO;
+        [searchProgress setActive:NO];
+        [find arrange];
+        [status arrange];
+    }
+}
+- (void)revealSearchProgress {
+    if (!showFind || jumping || (!searchPending && !busy)) return;
+    showSearchProgress = YES;
+    [find arrange];
+    [status arrange];
 }
 - (void)message:(NSString *)value {
     [notice release];
@@ -358,10 +505,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [status arrange];
 }
 - (void)style {
-    LMAppearance a = LMAppearanceRefresh();
-    NSString *theme = [Preferences stringForKey:@"LumenApplicationAppearance"];
-    if ([theme isEqual:@"Dark"] || [theme isEqual:@"Light"]) a.dark = [theme isEqual:@"Dark"];
-    palette = LMPaletteForAppearance(a);
+    [self refreshPalette];
     [mode release];
     mode = [(tab->language ?: LEDetect(tab->doc->path, tab->doc->buffer)) copy];
     [markdown release];

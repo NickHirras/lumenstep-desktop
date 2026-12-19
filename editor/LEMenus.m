@@ -166,9 +166,9 @@ static NSArray *findOptions(void) {
 }
 - (BOOL)validateMenuItem:(id)item {
     if (self == root && front && front != self) return [front validateMenuItem:item];
-    if (comparison) return NO;
-    if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window];
     if ([LMReview activeIn:window]) return NO;
+    if (comparison && ![[[item menu] title] isEqual:@"Appearance"]) return NO;
+    if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window];
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
     if ([key isEqual:@"Undo"]) return [tab->doc->history canUndo];
@@ -207,8 +207,8 @@ static NSArray *findOptions(void) {
 }
 - (void)action:(id)item {
     if (self == root && front && front != self) { [front action:item]; return; }
-    if (comparison) return;
     if ([LMReview activeIn:window]) return;
+    if (comparison && ![[[item menu] title] isEqual:@"Appearance"]) return;
     NSString *group = [[item menu] title], *key = [item title];
     if ([group isEqual:@"Open with Encoding"]) {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -264,7 +264,14 @@ static NSArray *findOptions(void) {
 - (void)command:(NSString *)key {
 #define Is(s) [key isEqual:@s]
     if ([LMReview activeIn:window]) return;
-    if (comparison) { if (Is("Close Tab")) [self endHistory]; return; }
+    if (comparison) {
+        if (Is("Close Tab")) [self endHistory];
+        else if (Is("System") || Is("Light") || Is("Dark")) {
+            [Preferences setObject:key forKey:@"LumenApplicationAppearance"];
+            [self theme:nil];
+        }
+        return;
+    }
     if (Is("Version History")) { [self showHistory]; return; }
     if (Is("New Window")) { [self openWindowFor:nil beside:NO]; return; }
     if (Is("Move Tab to New Window") || Is("Open Beside")) {
@@ -339,8 +346,10 @@ static NSArray *findOptions(void) {
     if (Is("Go to Line…")) {
         revision++;
         showFind = jumping = YES;
+        lastJumping = YES;
         [self updateMatchCount:nil];
         [self layout];
+        [status acknowledge:@"Go to Line…"];
         [jump setIntegerValue:[tab->doc->buffer lineAt:tab->selection.location] + 1];
         [jump selectText:nil];
         return;
@@ -359,15 +368,24 @@ static NSArray *findOptions(void) {
     }
     if (Is("Toggle Replace")) {
         replacing = !replacing;
+        lastReplacing = replacing;
         [self layout];
         [(replacing ? replacement : query) selectText:nil];
         return;
     }
     if (Is("Find…") || Is("Replace…") || Is("Hide Find")) {
         revision++;
-        jumping = NO;
-        showFind = !Is("Hide Find");
-        replacing = Is("Replace…");
+        if (Is("Hide Find")) {
+            showFind = NO;
+            jumping = NO;
+            replacing = NO;
+        } else {
+            jumping = NO;
+            showFind = YES;
+            replacing = Is("Replace…");
+            lastJumping = NO;
+            lastReplacing = replacing;
+        }
         [self updateMatchCount:nil];
         [self layout];
         [self message:nil];
@@ -375,6 +393,7 @@ static NSArray *findOptions(void) {
         return;
     }
     if (Is("Next") || Is("Previous") || Is("Replace") || Is("Replace All")) {
+        [find acknowledge:key];
         [self search:key];
         return;
     }
@@ -421,6 +440,7 @@ static NSArray *findOptions(void) {
         return;
     }
     if ([LELineCommands() containsObject:key] || [LEMarkdownCommands() containsObject:key]) {
+        [toolbar acknowledge:key];
         NSRange range = tab->selection;
         if (markdown && !range.length && !detached) range = [self documentRange:[text selectedRange]];
         NSString *value;

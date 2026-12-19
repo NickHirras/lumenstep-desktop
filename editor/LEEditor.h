@@ -12,8 +12,58 @@
 #import "../kit/LumenVersions.h"
 #import "../kit/LumenComparison.h"
 #import "../kit/LumenTransition.h"
+#import "../kit/LumenProgress.h"
 enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
+typedef enum {
+    LEIconNone = 0,
+    LEIconClose,
+    LEIconPlus,
+    LEIconChevronDown,
+    LEIconUp,
+    LEIconDown,
+    LEIconDisclosure,
+    LEIconEllipsis
+} LEButtonIcon;
 @class LEEditor;
+@interface LEBarButton : LMBarButton {
+  @public
+    LEButtonIcon icon;
+    LEBarButton *segmentPeer;
+    BOOL modeSegment, trailingChevron, compactIcon;
+}
+- (void)acknowledge;
+- (CGFloat)currentPress;
+- (CGFloat)currentWash;
+@end
+@interface LEBarMark : LMBarMark {
+  @public
+    BOOL tabStyle;
+    CGFloat trackWidth;
+}
+- (BOOL)isAnimating;
+- (CGFloat)leftEdge;
+- (CGFloat)rightEdge;
+- (double)leftVelocity;
+- (double)rightVelocity;
+@end
+// Analytical pixel-space spring disclosure that retains instantaneous
+// position and velocity across mid-flight height changes (0 <-> 44 <-> 88).
+@interface LESpringDisclosure : NSObject {
+    id<LMTransitionLayout> owner;
+    LMSpring spring;
+    NSTimer *clock;
+    CGFloat targetHeight;
+    BOOL presented;
+}
+- (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate;
+- (void)setHeight:(CGFloat)destination animated:(BOOL)animated;
+- (CGFloat)height;
+- (CGFloat)destinationHeight;
+- (double)velocity;
+- (BOOL)isRunning;
+- (void)settle;
+- (void)invalidate;
+@end
 @interface LEWindow : LMDocumentWindow
 @end
 @interface LEPanel : NSView {
@@ -21,13 +71,18 @@ enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
     LEEditor *owner;
     NSMutableDictionary *buttons;
     NSMutableArray *order;
-    LMBarMark *mark;
-    NSRect caption, active;
+    LEBarMark *mark;
+    LMSegmentMark segmentMark;
+    NSRect caption, active, segmentTrack, segmentTarget;
+    CGFloat lastWidth;
+    BOOL markPresented;
     NSString *info;
     NSUInteger activeIndex;
 }
+- (BOOL)isRTL;
 - (BOOL)cancelTabDrag;
 - (void)arrange;
+- (void)acknowledge:(NSString *)key;
 - (void)invoke:(LMBarButton *)button;
 @end
 @interface LEText : NSTextView {
@@ -49,8 +104,9 @@ enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
     NSResponder *returnFocus;
     NSArray *reviewed;
     NSUInteger comparedRevision;
-    LMDisclosure *reveal;
-    LMRevealView *findClip;
+    LESpringDisclosure *reveal, *toolbarReveal;
+    LMRevealView *findClip, *toolbarClip;
+    LMProgress *searchProgress;
     LESession *session;
     NSMutableArray *tabs;
     LETab *tab;
@@ -62,12 +118,13 @@ enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
     LEText *text;
     NSTextField *query, *replacement, *jump;
     LMPalette palette;
-    BOOL replacing, closing;
+    BOOL replacing, closing, lastReplacing, lastJumping;
+    BOOL inResize, suppressMotion, searchPending, showSearchProgress;
     NSDictionary *closingRevisions;
     NSArray *closingTabs;
     NSString *recoveryError, *historyError;
     BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
-    NSUInteger pageLength, flags, revision, firstTab;
+    NSUInteger pageLength, flags, revision, firstTab, searchGeneration;
     NSString *notice, *mode, *pageText;
     NSMenu *recent;
     NSOperationQueue *queue, *writer;
@@ -93,7 +150,9 @@ enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
 - (void)focusLost;
 - (void)showSelection;
 - (void)refresh;
+- (void)theme:(id)sender;
 - (void)message:(NSString *)value;
+- (void)clearSearchActivity;
 - (void)build;
 - (void)modified;
 - (BOOL)autocorrectBefore:(NSUInteger)offset inserted:(NSString *)insert;

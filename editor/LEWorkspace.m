@@ -63,6 +63,8 @@
 - (void)retireWindow {
     [[self retain] autorelease];
     closing = YES;
+    [self clearSearchActivity];
+    [toolbarReveal invalidate];
     [reveal invalidate];
     revision++;
     [queue cancelAllOperations];
@@ -81,6 +83,7 @@
     [window autorelease];
     window = nil;
     [queue release]; queue = nil;
+    [toolbarReveal release]; toolbarReveal = nil;
     [reveal release]; reveal = nil;
     [tabs release]; tabs = nil;
     [windowID release]; windowID = nil;

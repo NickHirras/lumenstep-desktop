@@ -12,8 +12,11 @@
     BOOL reverse = ([event modifierFlags] & NSShiftKeyMask) || ch == 25;
     id focus = [window firstResponder];
     NSMutableArray *regions = [NSMutableArray arrayWithObject:List(text)];
-    for (LEPanel *bar in List(status,strip,toolbar,find))
+    for (LEPanel *bar in List(status,strip,toolbar,find)) {
+        if (bar == toolbar && ![self showsMarkdownControls]) continue;
+        if (bar == find && !showFind) continue;
         if (![bar isHiddenOrHasHiddenAncestor] && [bar->order count]) [regions addObject:bar->order];
+    }
     for (NSArray *items in regions) {
         for (id control in items) {
             if (control != focus && (![control isKindOfClass:[NSTextField class]] || [control currentEditor] != focus)) continue;
