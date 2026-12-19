@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercise real window registration during the worker's cache refresh.
 #import "FontViews.h"
+#import <GNUstepGUI/GSTheme.h>
 #include <assert.h>
 
 @interface ReopenProbe : LFFontsController
@@ -9,6 +10,11 @@
 @implementation ReopenProbe
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [super applicationDidFinishLaunching:note];
+    assert(modeSegments && [modeSegments selectedIndex] == LFViewSpecimen);
+    assert([collection isOutlined] && [style isOutlined] && [refresh isOutlined]);
+    assert([remove isOutlined] && [remove isDestructive]);
+    assert([install icon] == 13 || [install icon] == -1);
+    assert(progress && progressVisible && ![progress isHidden]);
     [self performSelector:@selector(closeDuringRefresh) withObject:nil afterDelay:.2];
 }
 - (void)closeDuringRefresh {
@@ -30,6 +36,17 @@
         return;
     }
     assert([window isVisible] && [[LMLifetime shared] hasWorkOrWindows]);
+    assert([progress isHidden] && !progressVisible);
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && rt[0] == '/') {
+        NSString *appFile = [[NSString stringWithUTF8String:rt] stringByAppendingPathComponent:@"lumen-appearance"];
+        [@"dark 4263eb 0\n" writeToFile:appFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [[NSNotificationCenter defaultCenter] postNotificationName:GSThemeDidActivateNotification object:nil];
+        assert(LMPaletteCurrent().dark);
+        [@"light 4263eb 0\n" writeToFile:appFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [[NSNotificationCenter defaultCenter] postNotificationName:GSThemeDidActivateNotification object:nil];
+        assert(!LMPaletteCurrent().dark);
+    }
     puts("Reopened during cache refresh");
     fflush(stdout);
     [window performClose:self];

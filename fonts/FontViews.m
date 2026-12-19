@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "FontViews.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenProgress.inc"
 #import "../kit/LumenValue.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenUtility.inc"
@@ -8,6 +10,7 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenClipboard.h"
+#import <GNUstepGUI/GSTheme.h>
 
 static NSString *const collections[] = {@"All Fonts", @"Favorites", @"User Installed",
     @"Sans-Serif", @"Serif", @"Monospace", @"Display"};
@@ -20,6 +23,38 @@ static NSString *const samples[] = {
     @"const char *msg = \"LumenStep 0.32 -> Wayland [OK] != 0\";"
 };
 
+static void lfDrawStar(NSRect slot, BOOL filled, LMPalette palette, unsigned surfaceHex,
+                       unsigned strokeHex, CGFloat scaleFactor) {
+    if (NSIsEmptyRect(slot)) return;
+    CGFloat side = MIN(NSWidth(slot), NSHeight(slot)) * scaleFactor;
+    CGFloat u = side / 20.0;
+    CGFloat cx = NSMidX(slot), cy = NSMidY(slot);
+    CGFloat outer = 7.4 * u, inner = 3.25 * u;
+    NSBezierPath *star = [NSBezierPath bezierPath];
+    for (int k = 0; k < 10; k++) {
+        double angle = -M_PI / 2.0 + k * (M_PI / 5.0);
+        CGFloat r = (k % 2 == 0) ? outer : inner;
+        NSPoint pt = NSMakePoint(cx + r * cos(angle), cy + r * sin(angle));
+        if (k == 0) [star moveToPoint:pt];
+        else [star lineToPoint:pt];
+    }
+    [star closePath];
+    [star setLineJoinStyle:NSRoundLineJoinStyle];
+    [star setLineCapStyle:NSRoundLineCapStyle];
+    if (filled) {
+        [LMRawColor(palette.star) setFill];
+        [star fill];
+        unsigned rim = LMEnsureContrast(palette.star, surfaceHex, palette.dark, 2.4);
+        [LMRawColor(rim) setStroke];
+        [star setLineWidth:MAX(1.0, 1.15 * u)];
+        [star stroke];
+    } else {
+        [LMRawColor(strokeHex) setStroke];
+        [star setLineWidth:LMStrokeIcon * u];
+        [star stroke];
+    }
+}
+
 @interface LFFontsController (Navigation)
 - (BOOL)handleKey:(NSEvent *)event;
 - (void)chooseFamily:(NSUInteger)i open:(BOOL)open;
@@ -30,10 +65,14 @@ static NSString *const samples[] = {
 - (void)sizeChanged:(id)sender;
 - (void)filter;
 - (void)begin:(id)source;
+- (void)revealProgress;
 - (void)message:(NSString *)text error:(BOOL)error;
 - (void)showList:(id)sender;
 - (void)selectMode:(id)sender;
+- (void)segmentModeChanged:(LMSegments *)sender;
+- (void)switchToMode:(LFPreviewMode)nextMode animated:(BOOL)animated focusSegments:(BOOL)focusSeg;
 - (void)updateStage;
+- (void)syncStageMotion;
 @end
 
 @interface LFWindow : LMUtilityWindow
@@ -63,10 +102,28 @@ static NSString *const samples[] = {
 }
 @end
 
+@interface LFStageView : LFPage {
+@public
+    LFFontsController *owner;
+    NSMutableArray *baseOffsets;
+}
+@end
+@implementation LFStageView
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) baseOffsets = [NSMutableArray new];
+    return self;
+}
+- (void)dealloc { [baseOffsets release]; [super dealloc]; }
+- (void)drawRect:(NSRect)dirty {
+    [super drawRect:dirty];
+    [owner syncStageMotion];
+}
+@end
+
 @interface LFSurface : LFPage {
 @public
-    NSRect sidebar, toolbar;
-    BOOL dragging;
+    NSRect sidebar, toolbar, footerRect;
+    BOOL dragging, splitVisible;
 }
 @end
 @implementation LFSurface
@@ -75,8 +132,16 @@ static NSString *const samples[] = {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.sidebarBg) set]; NSRectFill(sidebar);
     [LMRawColor(p.windowBg) set]; NSRectFill(toolbar);
+    [LMRawColor(p.windowBg) set]; NSRectFill(footerRect);
     [LMRawColor(p.border) set];
     NSRectFill(NSMakeRect(0,NSMaxY(toolbar)-1,NSWidth(toolbar),1));
+    if (!NSIsEmptyRect(footerRect))
+        NSRectFill(NSMakeRect(0,NSMinY(footerRect),NSWidth(footerRect),1));
+    if (splitVisible && !NSIsEmptyRect(sidebar)) {
+        BOOL rtl = LMViewIsRTL(self);
+        CGFloat seamX = rtl ? NSMinX(sidebar) : NSMaxX(sidebar) - 1;
+        NSRectFill(NSMakeRect(seamX, NSMinY(sidebar), 1, NSHeight(sidebar)));
+    }
     if (dragging) { [LMColorAccentText() set]; NSFrameRectWithWidth([self bounds],LMStrokeFocus); }
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
@@ -109,10 +174,28 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     NSArray *items;
     LFFontCatalog *catalog;
     CGFloat step, scale, target;
-    BOOL compact, rtl;
+    BOOL compact, rtl, hoveredStar, starInside;
+    NSUInteger hoveredRow, activeRow;
+    NSString *pressedStarKey, *poppedStarKey;
+    LMControlMotion rowMotion, starMotion;
+    LMSpring starPop;
+    NSTimeInterval starPopRequested;
+    NSTrackingRectTag hoverTracking;
 }
+- (void)pulseStarForFamily:(NSString *)familyName;
 @end
 @implementation LFFamilies
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        hoveredRow = activeRow = NSNotFound;
+    }
+    return self;
+}
+- (void)dealloc {
+    [pressedStarKey release];
+    [poppedStarKey release];
+    [super dealloc];
+}
 - (NSString *)accessibilityLabel { return @"Font families"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return nil;
@@ -126,31 +209,113 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
 - (NSRect)star:(NSRect)r {
     return LMLogicalRect(r,NSMakeRect(NSMaxX(r)-target-LMSpace1,NSMidY(r)-target/2,target,target),rtl);
 }
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
+}
+- (void)updateHover:(NSEvent *)event {
+    if (!step) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = floor(p.y / step);
+    NSUInteger nextRow = (idx >= 0 && (NSUInteger)idx < [items count] &&
+        NSPointInRect(p, [self rectForRow:(NSUInteger)idx])) ? (NSUInteger)idx : NSNotFound;
+    BOOL nextStar = (nextRow != NSNotFound) && NSPointInRect(p, [self star:[self rectForRow:nextRow]]);
+    if (nextRow == hoveredRow && nextStar == hoveredStar) return;
+    hoveredRow = nextRow;
+    hoveredStar = nextStar;
+    if (hoveredRow != NSNotFound && hoveredRow != activeRow && !pressedStarKey) {
+        activeRow = hoveredRow;
+        rowMotion = (LMControlMotion){0};
+        starMotion = (LMControlMotion){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    [self updateHover:event];
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHover:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredRow != NSNotFound || hoveredStar) {
+        hoveredRow = NSNotFound;
+        hoveredStar = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)pulseStarForFamily:(NSString *)familyName {
+    if (![familyName length]) return;
+    [poppedStarKey release];
+    poppedStarKey = [familyName copy];
+    if (LMReducedMotion()) {
+        starPop = (LMSpring){0};
+    } else {
+        starPop.value = 1.0;
+        starPop.velocity = 0;
+        LMSpringTargetSpec(&starPop, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    }
+    [self setNeedsDisplay:YES];
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     [LMColorSidebarBg() set]; NSRectFill(dirty);
     if (!step) return;
+    NSTimeInterval now = LMMotionNow();
+    if (LMSpringAdvance(&starPop, now)) LMRequestFrame(self, &starPopRequested);
+    BOOL rowHoverActive = (hoveredRow != NSNotFound && hoveredRow == activeRow && !hoveredStar && !pressedStarKey);
+    LMControlUpdate(&rowMotion, self, YES, rowHoverActive, NO, NO);
+    BOOL starHoverActive = (hoveredRow != NSNotFound && hoveredRow == activeRow && hoveredStar);
+    BOOL starPressActive = (pressedStarKey != nil && starInside);
+    LMControlUpdate(&starMotion, self, YES, starHoverActive, starPressActive, NO);
+
     for (NSUInteger i=MAX(0,floor(NSMinY(dirty)/step)); i<[items count] && i*step<NSMaxY(dirty); i++) {
         LFTypefaceFamily *item = [items objectAtIndex:i];
-        BOOL fav = [catalog isFavoriteFamily:[item name]];
+        NSString *famName = [item name];
+        BOOL fav = [catalog isFavoriteFamily:famName];
+        BOOL selected = [[rowSelection indexes] containsIndex:i];
         NSRect r = [self rectForRow:i];
+        if (!selected && i == activeRow && rowMotion.wash.value > 0.001) {
+            CGFloat press = MAX(0, rowMotion.press.value);
+            CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, press);
+            [[LMRawColor(p.ink) colorWithAlphaComponent:rowMotion.wash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:rad yRadius:rad] fill];
+        }
         [self drawSelectionForRow:i inRect:r];
         CGFloat lead = LMSpace3;
         if (NSWidth(r) >= 250*scale) {
             NSRect monogram = NSMakeRect(NSMinX(r)+LMSpace1,NSMinY(r),LMSpace9*scale,NSHeight(r));
-            label(@"Aa",[[item defaultFace] appKitFontOfSize:LMTypeTitleSize*scale],p.ink,
+            CGFloat monoScale = (i == activeRow && !LMReducedMotion())
+                ? (1.0 - LMSpringCompression * MAX(0, rowMotion.press.value)) : 1.0;
+            label(@"Aa",[[item defaultFace] appKitFontOfSize:LMTypeTitleSize*scale*monoScale],p.ink,
                 LMLogicalRect(r,monogram,rtl),YES,rtl);
             lead += LMSpace9*scale;
         }
         NSRect text = NSMakeRect(NSMinX(r)+lead,NSMidY(r)-LMTypeLabelHeight*scale,
             NSWidth(r)-lead-target-LMSpace2,LMTypeLabelHeight*scale);
-        label([item name],LMFont(LMTypeLabelSize*scale,YES),p.ink,LMLogicalRect(r,text,rtl),NO,rtl);
+        label(famName,LMFont(LMTypeLabelSize*scale,YES),p.ink,LMLogicalRect(r,text,rtl),NO,rtl);
         NSUInteger count = [[item faces] count];
         NSString *detail = [NSString stringWithFormat:@"%lu %@  ·  %@",(unsigned long)count,
             count==1 ? @"face" : @"faces",[item classificationLabel]];
         text.origin.y = NSMidY(r);
         label(detail,LMFont(LMTypeCaptionSize*scale,NO),p.mutedStrong,LMLogicalRect(r,text,rtl),NO,rtl);
-        label(fav ? @"★" : @"☆",LMFont(LMTypeHeadingSize,NO),fav ? p.accentText : p.mutedStrong,[self star:r],YES,NO);
+
+        NSRect starBox = [self star:r];
+        BOOL activeStarRow = (pressedStarKey && [pressedStarKey isEqual:famName]) ||
+                             (!pressedStarKey && i == activeRow);
+        if (activeStarRow && starMotion.wash.value > 0.001) {
+            NSRect pill = NSInsetRect(starBox, 2, 2);
+            CGFloat sRad = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, MAX(0, starMotion.press.value));
+            [[LMRawColor(p.ink) colorWithAlphaComponent:starMotion.wash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:sRad yRadius:sRad] fill];
+        }
+        CGFloat starScale = 1.0;
+        if (!LMReducedMotion()) {
+            if (activeStarRow) starScale -= LMSpringCompression * MAX(0, starMotion.press.value);
+            if (poppedStarKey && [poppedStarKey isEqual:famName]) starScale += 0.16 * starPop.value;
+        }
+        starScale = MAX(0.76, MIN(1.24, starScale));
+        unsigned surf = selected ? LMSelectionOnSurface(&p, p.sidebarBg, [[self window] isKeyWindow]) : p.sidebarBg;
+        lfDrawStar(starBox, fav, p, surf, p.mutedStrong, starScale * 0.62);
     }
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -163,12 +328,56 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
 }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSUInteger i = floor(p.y/step);
-    if (i >= [items count]) return;
+    [pressedStarKey release]; pressedStarKey = nil;
+    starInside = NO;
+    if (!step) return;
+    NSInteger idx = floor(p.y / step);
+    if (idx < 0 || (NSUInteger)idx >= [items count]) return;
+    NSUInteger i = (NSUInteger)idx;
     NSRect r = [self rectForRow:i];
-    if (NSPointInRect(p,[self star:r])) { [owner toggle:[items objectAtIndex:i]]; return; }
+    activeRow = i;
+    if (NSPointInRect(p,[self star:r])) {
+        pressedStarKey = [[[items objectAtIndex:i] name] copy];
+        starInside = YES;
+        starMotion = (LMControlMotion){0};
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    LMControlActivate(&rowMotion, self);
     [self lumenAccessibilityFocusAtIndex:i];
     [owner chooseFamily:i open:compact || [event clickCount]>1];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!pressedStarKey || !step) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = floor(p.y / step);
+    BOOL inside = NO;
+    if (idx >= 0 && (NSUInteger)idx < [items count]) {
+        NSUInteger i = (NSUInteger)idx;
+        inside = NSPointInRect(p, [self star:[self rectForRow:i]]) &&
+                 [pressedStarKey isEqual:[[items objectAtIndex:i] name]];
+    }
+    if (inside != starInside) {
+        starInside = inside;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!pressedStarKey) return;
+    NSString *key = [[pressedStarKey retain] autorelease];
+    [pressedStarKey release]; pressedStarKey = nil;
+    BOOL commit = starInside;
+    starInside = NO;
+    [self setNeedsDisplay:YES];
+    if (!commit) return;
+    for (LFTypefaceFamily *item in items) {
+        if ([[item name] isEqual:key]) {
+            BOOL willFav = ![catalog isFavoriteFamily:key];
+            [owner toggle:item];
+            if (willFav) [self pulseStarForFamily:key];
+            break;
+        }
+    }
 }
 @end
 
@@ -178,10 +387,19 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     LFTypefaceFace *face;
     LMCollectionLayout layout;
     unichar current;
+    NSUInteger hoveredCell, activeCell;
+    LMControlMotion cellMotion;
+    NSTrackingRectTag hoverTracking;
 }
 - (void)rebuild;
 @end
 @implementation LFGrid
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        hoveredCell = activeCell = NSNotFound;
+    }
+    return self;
+}
 - (void)rebuild {
     NSMutableArray *keys = [NSMutableArray array];
     for (unichar c=33;c<=255;c++)
@@ -200,19 +418,58 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     unichar c = [key characterAtIndex:0];
     return [NSString stringWithFormat:@"%@ U+%04X%@",key,c,[face covers:c] ? @"" : @", missing"];
 }
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
+}
+- (void)updateHoveredCell:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSUInteger next = LMCollectionIndexAtPoint(layout, p);
+    if (next >= layout.count) next = NSNotFound;
+    if (next == hoveredCell) return;
+    hoveredCell = next;
+    if (hoveredCell != NSNotFound && hoveredCell != activeCell) {
+        activeCell = hoveredCell;
+        cellMotion = (LMControlMotion){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    [self updateHoveredCell:event];
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHoveredCell:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredCell != NSNotFound) {
+        hoveredCell = NSNotFound;
+        [self setNeedsDisplay:YES];
+    }
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.canvas) set]; NSRectFill(dirty);
+    LMControlUpdate(&cellMotion, self, YES, hoveredCell != NSNotFound && hoveredCell == activeCell, NO, NO);
     NSFont *font = [face appKitFontOfSize:LMTypeTitleSize];
     for (NSUInteger i=0;i<layout.count;i++) {
         NSRect r = [self rectForRow:i];
         if (!NSIntersectsRect(r,dirty)) continue;
         [LMRawColor(p.border) set]; NSFrameRect(r);
+        BOOL selected = [[rowSelection indexes] containsIndex:i];
+        if (!selected && i == activeCell && cellMotion.wash.value > 0.001) {
+            NSRect washBox = NSInsetRect(r, 2, 2);
+            [[LMRawColor(p.ink) colorWithAlphaComponent:cellMotion.wash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:washBox xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
         [self drawSelectionForRow:i inRect:r];
         NSString *key = [[rowSelection keys] objectAtIndex:i];
         BOOL present = [face covers:[key characterAtIndex:0]];
-        label(present ? key : @"×",present ? font : LMFont(LMTypeLabelSize,NO),
-            present ? p.ink : p.mutedStrong,r,YES,NO);
+        CGFloat pressScale = (i == activeCell && !LMReducedMotion())
+            ? (1.0 - LMSpringCompression * MAX(0, cellMotion.press.value)) : 1.0;
+        NSFont *glyphFont = present
+            ? (fabs(pressScale - 1.0) > 0.002 ? [face appKitFontOfSize:LMTypeTitleSize * pressScale] : font)
+            : LMFont(LMTypeLabelSize * pressScale, NO);
+        label(present ? key : @"×", glyphFont, present ? p.ink : p.mutedStrong, r, YES, NO);
     }
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -226,6 +483,10 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
 }
 - (void)mouseDown:(NSEvent *)event {
     NSUInteger i = LMCollectionIndexAtPoint(layout,[self convertPoint:[event locationInWindow] fromView:nil]);
+    if (i < layout.count) {
+        activeCell = i;
+        LMControlActivate(&cellMotion, self);
+    }
     if ([self lumenAccessibilityFocusAtIndex:i]) [self selectRow:i];
 }
 - (void)keyDown:(NSEvent *)event {
@@ -257,8 +518,9 @@ static NSTextField *caption(NSView *parent) {
 
 @implementation LFFontsController
 - (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [pendingFile release];
+    [pendingFile release]; [activeTask release];
     [metadata cancelAllOperations]; [metadata release]; [pendingInfo release];
     [window release]; [catalog release]; [results release]; [faces release]; [lines release];
     [focusOrder release]; [preferredFamily release]; [preferredPath release]; [retryDirectory release];
@@ -293,6 +555,8 @@ static NSTextField *caption(NSView *parent) {
     if (sel_isEqual(action,@selector(copy:))) return face && ([item tag]!=2 ||
         (mode==LFViewRepertoire && [face covers:grid->current]));
     if (sel_isEqual(action,@selector(favorite:))) return family && !job;
+    if (sel_isEqual(action,@selector(selectMode:))) [item setState:[item tag]==mode];
+    if (sel_isEqual(action,@selector(scope:))) [item setState:[item tag]==scope];
     return YES;
 }
 - (LMBarButton *)button:(NSString *)name in:(NSView *)parent action:(SEL)action {
@@ -327,6 +591,7 @@ static NSTextField *caption(NSView *parent) {
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Fonts"]; [window setReleasedWhenClosed:NO];
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,360)];
+    [window setAcceptsMouseMovedEvents:YES];
     [window restoreUtilityGeometry:[ud dictionaryForKey:@"FontsWindow"]];
     [window setDelegate:(id)self];
     surface = [[[LFSurface alloc] initWithFrame:[[window contentView] bounds]] autorelease];
@@ -337,32 +602,54 @@ static NSTextField *caption(NSView *parent) {
     rows = [[[LFFamilies alloc] initWithFrame:NSZeroRect] autorelease];
     rows->owner = self;
     familyScroll = [self scroll:rows];
-    stage = [[[LFPage alloc] initWithFrame:NSZeroRect] autorelease];
+    stage = [[[LFStageView alloc] initWithFrame:NSZeroRect] autorelease];
+    stage->owner = self;
     stageScroll = [self scroll:stage];
     grid = [[[LFGrid alloc] initWithFrame:NSZeroRect] autorelease];
     grid->owner = self; [stage addSubview:grid]; [grid rebuild];
     metadata = [NSOperationQueue new]; [metadata setMaxConcurrentOperationCount:1];
     lines = [NSMutableArray new];
+
+    // Add toolbar controls AFTER stageScroll so AT-SPI walks LFGrid ("Glyphs")
+    // directly after LFFamilies ("Font families") before modeSegments.
     collection = [self button:@"Collections" in:surface action:@selector(popup:)];
+    [collection setOutlined:YES];
     install = [self button:@"Install…" in:surface action:@selector(openInstallPanel:)];
     [install setPrimary:YES];
+    [install setIcon:LMIconPlus];
     refresh = [self button:@"Refresh" in:surface action:@selector(refresh:)];
+    [refresh setOutlined:YES];
     back = [self button:@"Families" in:surface action:@selector(showList:)];
-    for (int i=0;i<4;i++) {
-        modes[i] = [self button:views[i] in:surface action:@selector(selectMode:)];
-        [modes[i] setTag:i];
-    }
+    [back setOutlined:YES];
+    [back setIcon:LMIconBack];
+    modeSegments = [[[LMSegments alloc] initWithFrame:NSZeroRect
+        labels:[NSArray arrayWithObjects:views[0], views[1], views[2], views[3], nil]
+        target:self action:@selector(segmentModeChanged:)] autorelease];
+    [surface addSubview:modeSegments];
     modeMenu = [self button:@"View" in:surface action:@selector(popup:)];
-    mark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease]; [surface addSubview:mark];
+    [modeMenu setOutlined:YES];
+    progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [progress setWavy:YES];
+    [progress setActive:NO];
+    [surface addSubview:progress];
     search = [self field:@"Find fonts" in:surface];
     summary = caption(surface); status = caption(surface); empty = caption(surface);
     title = caption(stage);
     style = [self button:@"Style" in:stage action:@selector(popup:)];
+    [style setOutlined:YES];
     favorite = [self button:@"Favorite" in:stage action:@selector(favorite:)];
+    [favorite setOutlined:YES];
     remove = [self button:@"Move to Trash" in:stage action:@selector(trash:)];
+    [remove setOutlined:YES];
+    [remove setDestructive:YES];
+    [remove setIcon:LMIconTrash];
     copyName = [self button:@"Copy name" in:stage action:@selector(copy:)];
+    [copyName setOutlined:YES];
+    [copyName setIcon:LMIconCopy];
     copyGlyph = [self button:@"Copy" in:stage action:@selector(copy:)]; [copyGlyph setTag:2];
+    [copyGlyph setOutlined:YES];
     preset = [self button:@"Presets" in:stage action:@selector(popup:)];
+    [preset setOutlined:YES];
     sample = [self field:@"Specimen text" in:stage];
     [sample setStringValue:[ud stringForKey:@"SampleText"] ?: samples[0]];
     slider = [[[LMValueSlider alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
@@ -377,10 +664,12 @@ static NSTextField *caption(NSView *parent) {
     if ([initial isEqual:@"waterfall"]) mode = LFViewWaterfall;
     if ([initial isEqual:@"repertoire"] || [initial isEqual:@"glyphs"]) mode = LFViewRepertoire;
     if ([initial isEqual:@"metadata"] || [initial isEqual:@"info"]) mode = LFViewMetadata;
+    [modeSegments setSelectedIndex:mode];
     preferredFamily = [([ud stringForKey:@"SelectFamily"] ?: @"Inter") copy];
     page = initial || [ud stringForKey:@"SelectFamily"] ? LMDetail : LMList;
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
-        name:LMAppearanceDidChangeNotification object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearance:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearance:) name:GSThemeDidActivateNotification object:nil];
     [self appearance:nil]; [window center]; [self showWindow:nil];
     // Only an explicit launch argument may start a write, never a saved default.
     NSArray *arguments = [[NSProcessInfo processInfo] arguments];
@@ -401,6 +690,8 @@ static NSTextField *caption(NSView *parent) {
     return quitting ? NSTerminateLater : NSTerminateNow;
 }
 - (void)appearance:(id)note {
+    LMAppearanceRefresh();
+    LMPalette pal = LMPaletteCurrent();
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     scale = MAX(1,MIN(2,[ud doubleForKey:@"LumenTextScale"]));
     target = MAX([ud boolForKey:@"LumenTouch"] ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeLabelHeight*scale)+LMSpace3);
@@ -409,18 +700,33 @@ static NSTextField *caption(NSView *parent) {
         for (id v in [parent subviews]) {
             if ([v isKindOfClass:[LMBarButton class]]) {
                 [v setFont:LMFont(LMTypeLabelSize*scale,NO)];
-                [v configure:[v command] label:[v title] selected:NO palette:LMPaletteCurrent()];
+                [v configure:[v command] label:[v title] selected:[v accessibilitySelected] palette:pal];
             } else if ([v isKindOfClass:[NSTextField class]]) {
                 [v setFont:LMFont(([v isEditable] ? LMTypeLabelSize : LMTypeCaptionSize)*scale,NO)];
                 [v setTextColor:LMColorInk()]; [v setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
-                if ([v isEditable]) [v setBackgroundColor:LMColorSurfaceBg()];
+                if ([v isEditable]) {
+                    [v setBackgroundColor:LMColorSurfaceBg()];
+                    LMSyncTextFieldEditor(v);
+                }
             }
         }
-    [status setTextColor:LMRawColor(failed ? LMPaletteCurrent().critical : LMPaletteCurrent().mutedStrong)];
+    for (int i = 0; i < 4; i++)
+        [[modeSegments buttonAtIndex:i] setFont:LMFont(LMTypeLabelSize*scale,NO)];
+    [modeSegments setSelectedIndex:mode];
+    [modeSegments setNeedsDisplay:YES];
+    [status setTextColor:LMRawColor(failed ? pal.critical : pal.mutedStrong)];
+    [summary setTextColor:LMRawColor(pal.mutedStrong)];
+    [empty setTextColor:LMRawColor(pal.mutedStrong)];
+    [unit setTextColor:LMRawColor(pal.mutedStrong)];
     [title setFont:LMFont(LMTypeTitleSize*scale,YES)];
     [familyScroll setBackgroundColor:LMColorSidebarBg()];
-    [stageScroll setBackgroundColor:LMRawColor(LMPaletteCurrent().canvas)];
+    [stageScroll setBackgroundColor:LMRawColor(pal.canvas)];
     [familyScroll setScrollTextScale:scale]; [stageScroll setScrollTextScale:scale];
+    [rows setNeedsDisplay:YES];
+    [grid setNeedsDisplay:YES];
+    [stage setNeedsDisplay:YES];
+    [progress setNeedsDisplay:YES];
+    [surface setNeedsDisplay:YES];
     [self layout];
 }
 - (void)windowDidResize:(id)note { if (status && scale) [self layout]; }
@@ -463,6 +769,15 @@ static NSTextField *caption(NSView *parent) {
     [self performSelectorOnMainThread:@selector(finished:) withObject:reply waitUntilDone:YES];
     [pool drain];
 }
+- (void)revealProgress {
+    if (!job) return;
+    progressVisible = YES;
+    [progress setCompleted:0 total:0 label:activeTask ?: @"Working"];
+    [progress setWavy:YES];
+    [progress setActive:YES];
+    [progress setWorking:[refresh isEnabled]];
+    [self layout];
+}
 - (void)begin:(id)source {
     if (job || (source && retryDirectory)) return;
     NSMutableDictionary *request = [NSMutableDictionary dictionary];
@@ -470,13 +785,30 @@ static NSTextField *caption(NSView *parent) {
     if (source) [request setObject:source forKey:@"source"];
     else if (retryDirectory) [request setObject:retryDirectory forKey:@"retry"];
     NSString *task = source ? ([source isKindOfClass:[NSString class]] ? @"Installing font…" : @"Moving file to Trash…") : @"Reading fonts…";
+    [activeTask release]; activeTask = [task copy];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress) object:nil];
+    progressVisible = NO;
+    [progress setWorking:NO];
+    [progress setActive:NO];
     worker = [[[LFFontCatalog alloc] init] autorelease];
     [request setObject:worker forKey:@"worker"];
     job = [LMActivity begin:task owner:self show:@selector(showWindow:) stop:@selector(stop:)];
+    if (source || retryDirectory) {
+        [self revealProgress];
+    } else {
+        [self performSelector:@selector(revealProgress) withObject:nil
+            afterDelay:LMTimeActivityDelay / 1000.0
+            inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]];
+    }
     [self message:task error:NO]; [self layout];
     [NSThread detachNewThreadSelector:@selector(work:) toTarget:self withObject:request];
 }
 - (void)finished:(NSDictionary *)reply {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress) object:nil];
+    progressVisible = NO;
+    [progress setWorking:NO];
+    [progress setActive:NO];
+    [activeTask release]; activeTask = nil;
     BOOL initial = !catalog;
     NSString *path = [reply objectForKey:@"path"], *problem = [reply objectForKey:@"error"];
     if ([reply objectForKey:@"catalog"]) {
@@ -509,6 +841,7 @@ static NSTextField *caption(NSView *parent) {
 - (void)stop:(id)sender {
     [worker cancel];
     [refresh setEnabled:NO];
+    [progress setWorking:NO];
     [self message:@"Stopping…" error:NO];
 }
 - (void)refresh:(id)sender {
@@ -555,9 +888,11 @@ static NSTextField *caption(NSView *parent) {
 - (void)chooseFamily:(NSUInteger)i open:(BOOL)open {
     if (i>=[results count]) return;
     LFTypefaceFamily *item = [results objectAtIndex:i];
+    BOOL changed = item != family;
     [preferredFamily release]; preferredFamily = [[item name] copy];
-    if (item!=family) { [preferredPath release]; preferredPath = nil; }
+    if (changed) { [preferredPath release]; preferredPath = nil; }
     if (open) page = LMDetail;
+    if (changed && mode != LFViewRepertoire) LMValueChanged(&stageArrival, stage);
     [self filter];
     if (open) {
         [stage scrollPoint:NSZeroPoint];
@@ -571,9 +906,11 @@ static NSTextField *caption(NSView *parent) {
 - (void)toggle:(LFTypefaceFamily *)item {
     if (!item || job) return;
     BOOL old = [catalog isFavoriteFamily:[item name]];
-    if ([catalog toggleFavoriteFamily:[item name]]==old) {
+    BOOL nowFav = [catalog toggleFavoriteFamily:[item name]];
+    if (nowFav==old) {
         [self message:@"Couldn’t save favorites. Check permissions." error:YES]; return;
     }
+    if (nowFav) [rows pulseStarForFamily:[item name]];
     if (scope==LFCollectionFavorites && item==family && [results count]>1) {
         NSUInteger i = [results indexOfObject:item];
         [preferredFamily release];
@@ -592,13 +929,18 @@ static NSTextField *caption(NSView *parent) {
 - (void)chooseStyle:(id)sender {
     LFTypefaceFace *choice = [sender representedObject];
     if (![faces containsObject:choice]) return;
+    BOOL changed = choice != face;
     [preferredPath release]; preferredPath = [[choice filePath] copy]; preferredIndex = [choice faceIndex];
     [preferredFamily release]; preferredFamily = [[choice family] copy];
-    face = choice; [self updateStage];
+    face = choice;
+    if (changed && mode != LFViewRepertoire) LMValueChanged(&stageArrival, stage);
+    [self updateStage];
 }
 - (void)choosePreset:(id)sender {
     [window makeFirstResponder:sample]; [sample setStringValue:samples[[sender tag]]];
-    [[sample currentEditor] setString:[sample stringValue]]; [self updateStage];
+    [[sample currentEditor] setString:[sample stringValue]];
+    LMValueChanged(&stageArrival, stage);
+    [self updateStage];
 }
 - (void)popup:(LMBarButton *)sender {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:[sender command]] autorelease];
@@ -627,20 +969,40 @@ static NSTextField *caption(NSView *parent) {
     if (family) [rows scrollRectToVisible:[rows rectForRow:[results indexOfObject:family]]];
 }
 - (void)find:(id)sender { [self showList:nil]; [search selectText:nil]; }
-- (void)selectMode:(id)sender {
-    if (!face) { [self find:nil]; return; }
+- (void)switchToMode:(LFPreviewMode)nextMode animated:(BOOL)animated focusSegments:(BOOL)focusSeg {
+    if (!face) {
+        [modeSegments setSelectedIndex:mode];
+        [self find:nil];
+        return;
+    }
     if (mode==LFViewRepertoire && !job && !failed && !(compact && page==LMList))
         [status setStringValue:[NSString stringWithFormat:@"%lu faces",(unsigned long)[catalog totalFaceCount]]];
-    animate = mode!=[sender tag]; mode = [sender tag]; page=LMDetail;
-    [self layout]; [stage scrollPoint:NSZeroPoint];
+    BOOL changed = mode != nextMode;
+    mode = nextMode;
+    page = LMDetail;
+    [modeSegments setSelectedIndex:mode];
+    if (changed && animated && mode != LFViewRepertoire) LMValueChanged(&stageArrival, stage);
+    else if (!animated) stageArrival = (LMValueMotion){0};
+    [self layout];
+    [stage scrollPoint:NSZeroPoint];
     if (mode==LFViewRepertoire && face) {
         [window makeFirstResponder:grid];
         [grid scrollRectToVisible:[grid rectForRow:[grid lumenAccessibilityFocusIndex]]];
+    } else if (focusSeg) {
+        [window makeFirstResponder:[modeSegments isHidden] ? (NSView *)modeMenu : (NSView *)[modeSegments selectedButton]];
     }
-    else [window makeFirstResponder:[mark isHidden] ? modeMenu : modes[mode]];
+}
+- (void)segmentModeChanged:(LMSegments *)sender {
+    [self switchToMode:(LFPreviewMode)[sender selectedIndex] animated:YES focusSegments:YES];
+}
+- (void)selectMode:(id)sender {
+    [self switchToMode:(LFPreviewMode)[sender tag] animated:YES focusSegments:YES];
 }
 - (void)zoom:(id)sender {
-    [slider setIntValue:[sender tag] ? [slider intValue]+[sender tag] : 32]; [self sizeChanged:slider];
+    int oldVal = [slider intValue];
+    [slider setIntValue:[sender tag] ? oldVal + (int)[sender tag] : 32];
+    if ([slider intValue] != oldVal) LMValueChanged(&stageArrival, stage);
+    [self sizeChanged:slider];
 }
 - (void)sizeChanged:(id)sender {
     if (sender==size) {
@@ -649,7 +1011,12 @@ static NSTextField *caption(NSView *parent) {
         if (![scanner scanInt:&value] || ![scanner isAtEnd] || value<12 || value>68) {
             [self message:@"Enter a whole size from 12 to 68 pt." error:YES]; [size selectText:nil]; return;
         }
+        int prev = [slider intValue];
         [slider setIntValue:value];
+        if (value != prev) LMValueChanged(&stageArrival, stage);
+    } else {
+        // Direct slider manipulation tracks input 1:1 without spring lag.
+        if ([[NSApp currentEvent] type] == NSLeftMouseDragged) stageArrival = (LMValueMotion){0};
     }
     if ([[status stringValue] hasPrefix:@"Enter a whole"]) [self message:@"" error:NO];
     [slider setIntValue:lround([slider doubleValue])];
@@ -657,7 +1024,10 @@ static NSTextField *caption(NSView *parent) {
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object]==search) [self filter];
-    if ([note object]==sample) [self updateStage];
+    if ([note object]==sample) {
+        stageArrival = (LMValueMotion){0};
+        [self updateStage];
+    }
 }
 - (BOOL)handleKey:(NSEvent *)event {
     NSString *key = [event charactersIgnoringModifiers];
@@ -674,9 +1044,14 @@ static NSTextField *caption(NSView *parent) {
         if (c=='i') { if (![event isARepeat]) [self openInstallPanel:nil]; return YES; }
         if (c=='f') { [self find:nil]; return YES; }
         if (c=='d') { if (![event isARepeat]) [self favorite:nil]; return YES; }
-        if (c>='1' && c<='4') { [self selectMode:modes[c-'1']]; return YES; }
+        if (c>='1' && c<='4') {
+            [self switchToMode:(LFPreviewMode)(c-'1') animated:YES focusSegments:YES];
+            return YES;
+        }
         if (c=='=' || c=='+' || c=='-' || c=='0') {
-            [slider setIntValue:c=='0' ? 32 : [slider intValue]+(c=='-' ? -4 : 4)];
+            int oldVal = [slider intValue];
+            [slider setIntValue:c=='0' ? 32 : oldVal+(c=='-' ? -4 : 4)];
+            if ([slider intValue] != oldVal) LMValueChanged(&stageArrival, stage);
             [self sizeChanged:slider]; return YES;
         }
         if (c=='c' && focus==grid && [copyGlyph isEnabled]) { [self copy:copyGlyph]; return YES; }
@@ -719,8 +1094,11 @@ static NSTextField *caption(NSView *parent) {
     if (focus==slider) return [(LMValueSlider *)slider adjustForKey:c];
     if ([focus isKindOfClass:[NSText class]]) return NO;
     if (focus==rows && c==' ') { if (![event isARepeat]) [self favorite:nil]; return YES; }
-    if ((focus==modeMenu || (focus==modes[mode])) && (c==NSLeftArrowFunctionKey || c==NSRightArrowFunctionKey)) {
-        [self selectMode:modes[(mode+((c==NSLeftArrowFunctionKey)^rtl ? 3 : 1))%4]]; return YES;
+    if ((focus==modeMenu || focus==[modeSegments selectedButton]) &&
+        (c==NSLeftArrowFunctionKey || c==NSRightArrowFunctionKey)) {
+        LFPreviewMode next = (LFPreviewMode)((mode + (((c==NSLeftArrowFunctionKey)^rtl) ? 3 : 1)) % 4);
+        [self switchToMode:next animated:YES focusSegments:YES];
+        return YES;
     }
     if (c==NSPageUpFunctionKey || c==NSPageDownFunctionKey) {
         NSView *document = focus==rows ? (NSView *)rows : stage;
@@ -738,6 +1116,7 @@ static NSTextField *caption(NSView *parent) {
     CGFloat bar = target+2*LMSpace2, top = header+bar;
     LFSurface *root = (LFSurface *)surface;
     root->toolbar = NSMakeRect(0,header,NSWidth(b),bar);
+    root->footerRect = NSMakeRect(0,NSHeight(b)-bar,NSWidth(b),bar);
     LMColumnOptions options = {.hasList=YES,.page=page,.listMin=LMLayoutListMin*scale,
         .detailMin=LMLayoutDetailMin*scale,.rtl=rtl};
     LMLayout panes = LMColumns(NSMakeRect(0,top,NSWidth(b),NSHeight(b)-top-bar),options);
@@ -745,14 +1124,16 @@ static NSTextField *caption(NSView *parent) {
     root->sidebar = left;
     BOOL list = !NSIsEmptyRect(left), detail = !NSIsEmptyRect(right);
     compact = !list || !detail;
+    root->splitVisible = list && detail;
     CGFloat y = header+LMSpace2, x = NSMinX(left)+LMSpace2, w = NSWidth(left)-LMSpace4;
-    CGFloat installW = MIN(w*.44,ceil(92*scale));
-    put(collection,list ? NSMakeRect(x,y,w-installW-LMSpace2,target) : NSZeroRect);
+    CGFloat installW = MIN(w*.46,ceil(106*scale));
+    [install setIcon:installW >= 96*scale ? LMIconPlus : -1];
+    put(collection,list ? LMLogicalRect(left,NSMakeRect(x,y,w-installW-LMSpace2,target),rtl) : NSZeroRect);
     [collection configure:[NSString stringWithFormat:@"Collection, %@",collections[scope]] label:[collections[scope] stringByAppendingString:@"  ▾"] selected:NO palette:p];
-    put(install,list ? NSMakeRect(x+w-installW,y,installW,target) : NSZeroRect);
+    put(install,list ? LMLogicalRect(left,NSMakeRect(x+w-installW,y,installW,target),rtl) : NSZeroRect);
     [install setEnabled:!job && !retryDirectory];
     put(search,list ? NSMakeRect(x,top+LMSpace2,w,target) : NSZeroRect);
-    put(familyScroll,list ? NSMakeRect(NSMinX(left),top+bar,NSWidth(left),NSHeight(left)-bar) : NSZeroRect);
+    put(familyScroll,list ? NSMakeRect(NSMinX(left),top+bar,NSWidth(left)-(root->splitVisible && !rtl ? 1 : 0),NSHeight(left)-bar) : NSZeroRect);
     rows->step = ceil(LMTypeLabelHeight*2*scale)+LMSpace4;
     rows->target = target; rows->scale = scale; rows->compact = compact; rows->rtl = rtl;
     NSSize viewport = [familyScroll contentSize];
@@ -771,30 +1152,34 @@ static NSTextField *caption(NSView *parent) {
     put(refresh,NSMakeRect(end-refreshW,footer,refreshW,target));
     [refresh configure:job ? @"Stop" : @"Refresh" label:job ? @"Stop" : @"Refresh" selected:NO palette:p];
     [refresh setEnabled:!job || [job canStop]];
-    CGFloat statusW = end-start-refreshW-LMSpace2;
+    CGFloat availW = MAX(0, end-start-refreshW-LMSpace2);
+    BOOL showProg = progressVisible && job != nil && availW >= 180*scale;
+    CGFloat progW = showProg ? MIN(136*scale, floor(availW*0.36)) : 0;
+    put(progress, showProg ? NSMakeRect(end-refreshW-LMSpace2-progW,
+        footer+floor((target-LMSizeProgressHeight)/2.0), progW, LMSizeProgressHeight) : NSZeroRect);
+    CGFloat statusW = showProg ? MAX(0, availW-progW-LMSpace2) : availW;
     put(status,NSMakeRect(start,footer+MAX(0,(target-LMTypeCaptionHeight*scale)/2),statusW,target));
+    if ([status toolTip]) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName];
+        [status setStringValue:LMFit([status toolTip],MAX(0,statusW-LMSpace2),attrs)];
+    }
     x = NSMinX(right)+LMSpace2; w = NSWidth(right)-LMSpace4;
-    CGFloat backW = MIN(w*.32,100*scale);
-    [back configure:@"Back to families" label:backW<90*scale ? @"Back" : @"Families" selected:NO palette:p];
+    CGFloat backW = MIN(w*.32,108*scale);
+    [back setIcon:backW >= 78*scale ? LMIconBack : -1];
+    [back configure:@"Back to families" label:backW<94*scale ? @"Back" : @"Families" selected:NO palette:p];
     put(back,compact && detail ? NSMakeRect(x,y,backW,target) : NSZeroRect);
-    if (compact) { x+=backW; w-=backW; }
+    if (compact) { x+=backW+LMSpace1; w=MAX(0,w-backW-LMSpace1); }
     BOOL tabs = detail && w>=368*scale;
     put(modeMenu,detail && !tabs ? NSMakeRect(x,y,w,target) : NSZeroRect);
     [modeMenu configure:@"Choose view" label:[views[mode] stringByAppendingString:@"  ▾"] selected:NO palette:p];
-    NSRect tabsRect = NSMakeRect(x,y,MIN(460*scale,w),target+LMSpace2);
-    put(mark,tabs ? tabsRect : NSZeroRect);
-    for (int i=0;i<4;i++) {
-        NSRect slot = LMGridCell(NSMakeRect(x,y,NSWidth(tabsRect),target),4,1,rtl ? 3-i : i,0);
-        put(modes[i],tabs ? slot : NSZeroRect);
-        [modes[i] configure:views[i] label:views[i] selected:i==mode palette:p];
-        if (tabs && i==mode) [mark selectRect:NSOffsetRect(slot,-x,-y+LMSpace2) color:p.accentText animated:animate];
-    }
-    animate = NO;
+    put(modeSegments,tabs ? NSMakeRect(x,y,MIN(460*scale,w),target) : NSZeroRect);
+    if (tabs && [modeSegments selectedIndex] != mode) [modeSegments setSelectedIndex:mode];
     put(stageScroll,detail && face ? right : NSZeroRect);
     if (face) [self updateStage];
     [surface setNeedsDisplay:YES];
     NSMutableArray *order = [NSMutableArray array];
-    for (NSView *v in [NSArray arrayWithObjects:collection,install,search,rows,back,tabs ? modes[mode] : modeMenu,
+    NSView *modeStop = tabs ? (NSView *)[modeSegments selectedButton] : (NSView *)modeMenu;
+    for (NSView *v in [NSArray arrayWithObjects:collection,install,search,rows,back,modeStop,
          style,favorite,copyName,remove,sample,preset,slider,size,grid,copyGlyph,refresh,nil]) {
         if (![v isHiddenOrHasHiddenAncestor] && (![v isKindOfClass:[NSControl class]] || [(NSControl *)v isEnabled]))
             [order addObject:v];
@@ -805,26 +1190,65 @@ static NSTextField *caption(NSView *parent) {
         [window makeFirstResponder:list ? (id)rows : (id)back];
 }
 
-// Measured lines are real accessibility children. The preview uses the
-// selected face at its actual point size, independent of interface scale.
-- (CGFloat)line:(NSString *)text font:(NSFont *)font color:(unsigned)ink at:(NSRect)box wrap:(BOOL)wrap {
-    NSTextField *v = caption(stage);
-    [lines addObject:v]; [v setFont:font]; [v setTextColor:LMRawColor(ink)];
+- (void)syncStageMotion {
+    CGFloat offset = LMValueOffset(&stageArrival, stage);
+    NSUInteger count = MIN([lines count], [stage->baseOffsets count]);
+    for (NSUInteger i = 0; i < count; i++) {
+        NSTextField *v = [lines objectAtIndex:i];
+        CGFloat baseY = [[stage->baseOffsets objectAtIndex:i] doubleValue];
+        NSRect f = [v frame];
+        if (fabs(f.origin.y - (baseY + offset)) > 0.25) {
+            f.origin.y = baseY + offset;
+            [v setFrame:f];
+        }
+    }
+}
+
+// Measured lines are real accessibility children. Reuse pooled NSTextFields so
+// continuous LMValueSlider drags never allocate or churn views per frame.
+- (CGFloat)line:(NSString *)text font:(NSFont *)font color:(unsigned)ink
+             at:(NSRect)box wrap:(BOOL)wrap slot:(NSUInteger *)slot {
+    NSUInteger idx = *slot;
+    NSTextField *v = nil;
+    if (idx < [lines count]) {
+        v = [lines objectAtIndex:idx];
+    } else {
+        v = caption(stage);
+        [lines addObject:v];
+    }
+    (*slot)++;
+    [v setFont:font]; [v setTextColor:LMRawColor(ink)];
     [v setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
-    [v setStringValue:text ?: @"—"];
+    [[v cell] setWraps:wrap];
+    [[v cell] setLineBreakMode:wrap ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail];
+    NSString *display = text ?: @"—";
     if (!wrap) {
-        [v setStringValue:LMFit([v stringValue],MAX(1,NSWidth(box)-LMSpace2),
-            [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName])];
+        display = LMFit(display,MAX(1,NSWidth(box)-LMSpace2),
+            [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]);
     }
-    if (wrap) {
-        [[v cell] setWraps:YES]; [[v cell] setLineBreakMode:NSLineBreakByWordWrapping];
-    }
+    [v setStringValue:display];
     NSDictionary *attributes = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
-    CGFloat height = ceil([[v stringValue] boundingRectWithSize:NSMakeSize(NSWidth(box)-LMSpace3,100000)
+    CGFloat height = ceil([display boundingRectWithSize:NSMakeSize(NSWidth(box)-LMSpace3,100000)
         options:wrap ? NSStringDrawingUsesLineFragmentOrigin : 0 attributes:attributes].size.height)+LMSpace1;
     box.size.height = MAX(height,NSHeight(box));
+    CGFloat baseY = box.origin.y;
+    if (idx < [stage->baseOffsets count])
+        [stage->baseOffsets replaceObjectAtIndex:idx withObject:[NSNumber numberWithDouble:baseY]];
+    else
+        [stage->baseOffsets addObject:[NSNumber numberWithDouble:baseY]];
+    CGFloat offset = stageArrival.travel.end ? round(LMSpace2 * stageArrival.travel.value) : 0;
+    box.origin.y = baseY + offset;
     [v setFrame:box];
-    return NSMaxY(box);
+    return baseY + NSHeight(box);
+}
+- (void)trimLinesFrom:(NSUInteger)used {
+    while ([lines count] > used) {
+        [[lines lastObject] removeFromSuperview];
+        [lines removeLastObject];
+    }
+    while ([stage->baseOffsets count] > used) {
+        [stage->baseOffsets removeLastObject];
+    }
 }
 - (void)inspectGlyph {
     unichar c = grid->current;
@@ -854,11 +1278,15 @@ static NSTextField *caption(NSView *parent) {
     CGFloat inset = LMPageInset(viewport.width), x = inset, y = inset, w = MAX(1,viewport.width-2*inset);
     CGFloat gap = LMSpace2, h = LMTypeTitleHeight*scale;
     BOOL tight = w<490*scale, user = [face isUserInstalled];
-    [lines makeObjectsPerformSelector:@selector(removeFromSuperview)]; [lines removeAllObjects];
+    NSUInteger usedLines = 0;
     [title setStringValue:[family name]]; [title setToolTip:[face fullName]];
     put(title,NSMakeRect(x,y,w,h));
     y+=h+gap;
     BOOL tiny = w<240*scale;
+    CGFloat actions = MIN(w,244*scale);
+    NSRect group = NSMakeRect(tight ? x : x+w-actions, tight ? y+target+gap : y, tight ? w : actions, target);
+    NSRect copySlot = LMGridCell(group,2,1,1,gap);
+    [copyName setIcon:NSWidth(copySlot) >= 98*scale ? LMIconCopy : -1];
     [copyName configure:@"Copy font name" label:tiny ? @"Copy" : @"Copy name" selected:NO palette:p];
     BOOL saved = [catalog isFavoriteFamily:[family name]];
     [favorite configure:saved ? @"Remove from Favorites" : @"Add to Favorites"
@@ -867,18 +1295,18 @@ static NSTextField *caption(NSView *parent) {
     [remove setToolTip:[NSString stringWithFormat:@"Move %@ and all its faces to Trash",[[face filePath] lastPathComponent]]];
     NSString *choice = [NSString stringWithFormat:@"%@%@  ▾",[face style],user ? @" · User" : @""];
     [style configure:[NSString stringWithFormat:@"Style, %@%@",[face style],user ? @" · User" : @""] label:choice selected:NO palette:p];
-    CGFloat actions = MIN(w,220*scale);
     put(style,NSMakeRect(x,y,tight ? w : w-actions-gap,target));
     if (tight) y+=target+gap;
-    NSRect group = NSMakeRect(tight ? x : x+w-actions,y,tight ? w : actions,target);
-    put(favorite,LMGridCell(group,2,1,0,gap)); put(copyName,LMGridCell(group,2,1,1,gap));
+    put(favorite,LMGridCell(group,2,1,0,gap)); put(copyName,copySlot);
     y+=target+gap;
-    put(remove,user ? NSMakeRect(x,y,MIN(w,156*scale),target) : NSZeroRect);
+    CGFloat removeW = MIN(w,172*scale);
+    [remove setIcon:removeW >= 152*scale ? LMIconTrash : -1];
+    put(remove,user ? NSMakeRect(x,y,removeW,target) : NSZeroRect);
     if (user) {
-        CGFloat lead = MIN(w,156*scale)+gap;
+        CGFloat lead = removeW+gap;
         if (w-lead<150*scale) { lead=0; y+=target; }
         y=[self line:[NSString stringWithFormat:@"%@  ·  Entire file",[[face filePath] lastPathComponent]]
-            font:LMFont(LMTypeCaptionSize*scale,NO) color:p.mutedStrong at:NSMakeRect(x+lead,y,w-lead,target) wrap:YES]+gap;
+            font:LMFont(LMTypeCaptionSize*scale,NO) color:p.mutedStrong at:NSMakeRect(x+lead,y,w-lead,target) wrap:YES slot:&usedLines]+gap;
     }
     BOOL specimen = mode==LFViewSpecimen, editable = specimen || mode==LFViewWaterfall, repertoire = mode==LFViewRepertoire;
     CGFloat presetW = MIN(w*.44,100*scale);
@@ -900,26 +1328,26 @@ static NSTextField *caption(NSView *parent) {
     NSString *text = [[sample stringValue] length] ? [sample stringValue] : samples[0];
     if (editable) {
         if (specimen) {
-            y = [self line:text font:[face appKitFontOfSize:[slider intValue]] color:p.ink at:NSMakeRect(x,y,w,0) wrap:YES]+LMSpace5;
+            y = [self line:text font:[face appKitFontOfSize:[slider intValue]] color:p.ink at:NSMakeRect(x,y,w,0) wrap:YES slot:&usedLines]+LMSpace5;
             CGFloat offset = w >= 560 ? 164 : 0;
             if (offset) {
                 [self line:@"Ag" font:[face appKitFontOfSize:96] color:p.accentText
-                    at:NSMakeRect(x,y,offset,0) wrap:NO];
+                    at:NSMakeRect(x,y,offset,0) wrap:NO slot:&usedLines];
             }
-            y = [self line:@"Character set" font:small color:p.accentText at:NSMakeRect(x+offset,y,w-offset,0) wrap:NO]+gap;
+            y = [self line:@"Character set" font:small color:p.accentText at:NSMakeRect(x+offset,y,w-offset,0) wrap:NO slot:&usedLines]+gap;
             for (NSString *s in [NSArray arrayWithObjects:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
                 @"abcdefghijklmnopqrstuvwxyz",@"0123456789    ! ? @ # $ % & * ( ) — – … « »",nil])
-                y = [self line:s font:[face appKitFontOfSize:20] color:p.ink at:NSMakeRect(x+offset,y,w-offset,0) wrap:YES];
+                y = [self line:s font:[face appKitFontOfSize:20] color:p.ink at:NSMakeRect(x+offset,y,w-offset,0) wrap:YES slot:&usedLines];
             y+=LMSpace4;
-            y = [self line:@"Optical scale" font:small color:p.accentText at:NSMakeRect(x,y,w,0) wrap:NO]+gap;
+            y = [self line:@"Optical scale" font:small color:p.accentText at:NSMakeRect(x,y,w,0) wrap:NO slot:&usedLines]+gap;
         }
         int points[] = {24,16,12,11,13,16,20,26,34,44,56};
         for (int i=specimen ? 0 : 3;i<(specimen ? 3 : 11);i++) {
             CGFloat lead = 58*scale, lineH = MAX(LMTypeLabelHeight*scale,ceil(points[i]*1.35));
             [self line:[NSString stringWithFormat:@"%d pt",points[i]] font:small color:p.mutedStrong
-                at:NSMakeRect(x,y+MAX(0,(lineH-LMTypeLabelHeight*scale)/2),lead,0) wrap:NO];
+                at:NSMakeRect(x,y+MAX(0,(lineH-LMTypeLabelHeight*scale)/2),lead,0) wrap:NO slot:&usedLines];
             y = [self line:text font:[face appKitFontOfSize:points[i]] color:p.ink
-                at:NSMakeRect(x+lead,y,w-lead,lineH) wrap:NO]+gap;
+                at:NSMakeRect(x+lead,y,w-lead,lineH) wrap:NO slot:&usedLines]+gap;
         }
     } else if (repertoire) {
         [self inspectGlyph]; y+=LMTypeDisplayHeight+LMSpace4;
@@ -930,6 +1358,7 @@ static NSTextField *caption(NSView *parent) {
         put(grid,NSMakeRect(x,y,w,height)); [grid setNeedsDisplay:YES]; y+=height;
     } else {
         if (![face metadataLoaded]) {
+            [self trimLinesFrom:usedLines];
             if (pendingInfo!=face) {
                 [metadata cancelAllOperations]; [pendingInfo release]; pendingInfo=[face retain];
                 [metadata addOperation:[[[NSInvocationOperation alloc] initWithTarget:self
@@ -949,11 +1378,12 @@ static NSTextField *caption(NSView *parent) {
             NSString *value = [values objectAtIndex:i];
             CGFloat lead = tight ? 0 : 145*scale;
             CGFloat end = [self line:[names objectAtIndex:i] font:small color:p.accentText
-                at:NSMakeRect(x,y,tight ? w : lead,0) wrap:NO];
+                at:NSMakeRect(x,y,tight ? w : lead,0) wrap:NO slot:&usedLines];
             y = [self line:[value length] ? value : @"—" font:LMFont(LMTypeLabelSize*scale,NO) color:p.ink
-                at:NSMakeRect(x+lead,tight ? end : y,w-lead,0) wrap:YES]+gap;
+                at:NSMakeRect(x+lead,tight ? end : y,w-lead,0) wrap:YES slot:&usedLines]+gap;
         }
     }
+    [self trimLinesFrom:usedLines];
     [stage setFrameSize:NSMakeSize(viewport.width,MAX(viewport.height,y+inset))];
     [stage setNeedsDisplay:YES];
 }

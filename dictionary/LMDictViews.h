@@ -6,7 +6,7 @@
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenLayout.h"
 
-@class LMUtilityWindow, LMBarButton, LMBarField, LMBarMark, LMChoice, LMTransferStatus, LMDictList;
+@class LMUtilityWindow, LMBarField, LMPillMark, LMChoice, LMProgress, LMTransferStatus, LMDictList, LMDictBarButton;
 typedef enum { Search, History, Favorites, Links } LMDictTab;
 
 @interface LMDictController : NSObject {
@@ -14,9 +14,10 @@ typedef enum { Search, History, Favorites, Links } LMDictTab;
     NSView *surface;
     LMBarField *field;
     LMChoice *scope, *sections;
-    LMBarButton *back, *forward, *browse, *random, *star, *copyButton, *clear, *smaller, *larger, *actual;
-    LMBarButton *tabs[4];
-    LMBarMark *mark;
+    LMDictBarButton *back, *forward, *browse, *random, *star, *copyButton, *clear, *smaller, *larger, *actual;
+    LMDictBarButton *tabs[4];
+    LMPillMark *mark;
+    LMProgress *progress;
     LMTransferStatus *status;
     LMScrollView *sidebar, *reader;
     LMDictList *list;
@@ -32,6 +33,7 @@ typedef enum { Search, History, Favorites, Links } LMDictTab;
     LMDictTab tab, previousTab;
     LMPane page;
     BOOL submitted, closing, compact, discard, editingQuery;
+    BOOL animatingTab, progressVisible, progressScheduled, resizingSurface;
 }
 - (void)showWindow;
 - (void)finish;

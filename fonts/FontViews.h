@@ -3,23 +3,28 @@
 #import "FontCatalog.h"
 #import "../kit/LumenBar.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenMotion.h"
+#import "../kit/LumenProgress.h"
 #import "../kit/LumenRowList.h"
 #import "../kit/LumenScroll.h"
+#import "../kit/LumenSegments.h"
 #import "../kit/LumenUtility.h"
 #import "../kit/LumenLifetime.h"
 
 typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata } LFPreviewMode;
-@class LFGrid, LFFamilies;
+@class LFGrid, LFFamilies, LFStageView;
 
 @interface LFFontsController : NSObject {
     LMUtilityWindow *window;
-    NSView *surface, *stage;
+    NSView *surface;
+    LFStageView *stage;
     LMScrollView *familyScroll, *stageScroll;
     LFFamilies *rows;
     LFGrid *grid;
-    LMBarButton *collection, *install, *back, *modes[4], *modeMenu, *style, *favorite, *remove;
+    LMSegments *modeSegments;
+    LMBarButton *collection, *install, *back, *modeMenu, *style, *favorite, *remove;
     LMBarButton *preset, *copyName, *refresh, *copyGlyph;
-    LMBarMark *mark;
+    LMProgress *progress;
     LMBarField *search, *sample, *size;
     NSSlider *slider;
     NSTextField *title, *status, *summary, *inspect, *glyph, *unit, *empty;
@@ -32,9 +37,10 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
     LFPreviewMode mode;
     LMPane page;
     CGFloat scale, target;
-    BOOL rtl, compact, animate, quitting, failed;
-    NSString *preferredFamily, *preferredPath, *retryDirectory, *pendingFile;
+    BOOL rtl, compact, quitting, failed, progressVisible;
+    NSString *preferredFamily, *preferredPath, *retryDirectory, *pendingFile, *activeTask;
     NSInteger preferredIndex;
+    LMValueMotion stageArrival;
     LMActivity *job;
     LFFontCatalog *worker;
     NSOperationQueue *metadata;

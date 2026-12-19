@@ -139,7 +139,9 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
     CGFloat x = NSMinX(box)+diameter+LMSpace6, h = LMTypeBodyHeight*scale;
     for (int i=0; i<4; i++) {
         NSRect line = NSMakeRect(x,c.y+(i-2)*h,NSMaxX(box)-x,h);
-        LAFill(NSMakeRect(x-LMSpace3,NSMidY(line)-LMStrokeFocus,LMSpace2,LMSizeProgressTrack),colors[i]);
+        NSRect swatch = NSMakeRect(x-LMSpace3,NSMidY(line)-LMStrokeFocus,LMSpace2,LMSizeProgressTrack);
+        [LMRawColor(colors[i]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:swatch xRadius:LMSizeProgressTrack*0.5 yRadius:LMSizeProgressTrack*0.5] fill];
         pair(names[i],[sample historyCount] ? LAPercent(values[i]) : @"—",line,scale,p.ink);
     }
 }
@@ -307,9 +309,17 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
         pair([NSString stringWithFormat:@"CPU %lu",(unsigned long)i],
             [sample historyCount] ? LAPercent(value) : @"—",cell,scale,p.ink);
         NSRect bar = NSMakeRect(NSMinX(cell),NSMaxY(cell),NSWidth(cell),LMSizeProgressTrack);
-        LAFill(bar,p.track);
-        bar.size.width *= value/100;
-        LAFill(bar,p.accentText);
+        CGFloat rad = LMSizeProgressTrack * 0.5;
+        [LMRawColor(p.track) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:rad yRadius:rad] fill];
+        double clamped = isfinite(value) ? MIN(100.0, MAX(0.0, value)) : 0.0;
+        if (clamped > 0.0) {
+            NSRect fillBar = bar;
+            fillBar.size.width = MAX(LMSizeProgressTrack, NSWidth(bar) * (clamped / 100.0));
+            fillBar.size.width = MIN(NSWidth(bar), fillBar.size.width);
+            [LMRawColor(p.accentText) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:fillBar xRadius:rad yRadius:rad] fill];
+        }
     }
     y = NSMaxY(area)+LMSpace4;
     cols = w >= 4*ring+3*pad ? 4 : stacked ? 1 : 2;

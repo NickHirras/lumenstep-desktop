@@ -4,9 +4,11 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenIcons.h"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
+#import <GNUstepGUI/GSTheme.h>
 #include <signal.h>
 
 enum { Overview, Processes, Resources };
@@ -16,7 +18,15 @@ static NSString *columns[] = {@"CPU",@"Memory",@"PID",@"Process",@"User",@"Threa
 enum { ColumnCount = 7 };
 
 @interface LAWindow : LMUtilityWindow @end
-@class LAProcessList;
+@class LAMonitor, LAProcessList;
+
+@interface LABarButton : LMBarButton {
+    BOOL tabGroupButton;
+}
+- (void)acknowledgePress;
+- (void)setTabGroupButton:(BOOL)flag;
+@end
+
 @interface LAMonitor : NSView <NSWindowDelegate,NSTextFieldDelegate> {
     LAProcSampler *sample;
     LAProcessDetail *detail;
@@ -27,15 +37,15 @@ enum { ColumnCount = 7 };
     BOOL sampling, paused, closed, unavailable, manualPending, restartSeries;
     LAProcessReview *review;
     NSString *receipt;
-    CGFloat scale, target, header;
-    BOOL touch, rtl, showDetail, page, animatingMark;
+    CGFloat scale, target, header, topRuleY, footerRuleY;
+    BOOL touch, rtl, showDetail, page, animatingMark, resizingMonitor;
     int mode;
     LASortColumn sort;
     LAProcessScope scope;
     BOOL ascending;
-    LMBarButton *tabs[3], *modeMenu, *pause, *refresh, *scopeMenu, *sortMenu, *inspect, *clear;
-    LMBarButton *titles[ColumnCount], *copyInfo, *quit, *force;
-    LMBarMark *mark;
+    LABarButton *tabs[3], *modeMenu, *pause, *refresh, *scopeMenu, *sortMenu, *inspect, *clear;
+    LABarButton *titles[ColumnCount], *copyInfo, *quit, *force;
+    LMPillMark *mark;
     NSView *popup; // Non-owning, cleared on removal.
     LMBarField *search;
     LMScrollView *listScroll, *resourcesScroll, *inspectorScroll;
@@ -60,6 +70,28 @@ enum { ColumnCount = 7 };
 - (void)refresh:(id)sender;
 - (void)clear:(id)sender;
 - (void)toggleDetail:(id)sender;
+- (void)mode:(id)sender;
+- (void)stepModeBy:(int)delta;
+- (BOOL)hasActiveOverlay;
+- (BOOL)isRightToLeft;
+@end
+
+@implementation LABarButton
+- (void)acknowledgePress { LMControlActivate(&motion, self); }
+- (void)setTabGroupButton:(BOOL)flag { tabGroupButton = flag; }
+- (void)keyDown:(NSEvent *)event {
+    if (tabGroupButton) {
+        NSString *s = [event charactersIgnoringModifiers];
+        unichar c = [s length] ? [s characterAtIndex:0] : 0;
+        if (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) {
+            LAMonitor *mon = (LAMonitor *)[self superview];
+            int step = ((c == NSRightArrowFunctionKey) ^ [mon isRightToLeft]) ? 1 : -1;
+            [mon stepModeBy:step];
+            return;
+        }
+    }
+    [super keyDown:event];
+}
 @end
 
 // Hold the model and viewport of the unfiltered collection separately from
@@ -74,17 +106,23 @@ enum { ColumnCount = 7 };
     NSRect cells[ColumnCount];
     NSString *sortLabel;
     BOOL filtered, twoLines;
+    NSUInteger hoveredRow, activeRow;
+    LMControlMotion rowMotion;
+    NSTrackingRectTag hoverTracking;
 }
 - (id)initWithOwner:(LAMonitor *)monitor;
 - (LAProcessEntry *)selected;
 - (void)replace:(NSArray *)results filtered:(BOOL)narrowed reset:(BOOL)reset;
-- (void)layout:(LMBarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
-         sort:(LASortColumn)column ascending:(BOOL)asc rtl:(BOOL)rtl;
+- (void)layout:(LABarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
+          sort:(LASortColumn)column ascending:(BOOL)asc rtl:(BOOL)rtl;
 @end
 
 @implementation LAProcessList
 - (id)initWithOwner:(LAMonitor *)monitor {
-    if ((self = [super initWithFrame:NSZeroRect])) owner = monitor;
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        owner = monitor;
+        hoveredRow = activeRow = NSNotFound;
+    }
     return self;
 }
 - (void)dealloc {
@@ -101,6 +139,36 @@ enum { ColumnCount = 7 };
 }
 - (NSRect)rectForRow:(NSUInteger)i {
     return NSMakeRect(0,rowHeight*i,NSWidth([self bounds]),rowHeight);
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
+}
+- (void)updateHoveredRow:(NSEvent *)event {
+    if (!rowHeight || [owner hasActiveOverlay]) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = floor(p.y / rowHeight);
+    NSUInteger next = (idx >= 0 && (NSUInteger)idx < [rows count] &&
+        NSPointInRect(p, [self rectForRow:(NSUInteger)idx])) ? (NSUInteger)idx : NSNotFound;
+    if (next == hoveredRow) return;
+    hoveredRow = next;
+    if (hoveredRow != NSNotFound && hoveredRow != activeRow) {
+        activeRow = hoveredRow;
+        rowMotion = (LMControlMotion){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    [self updateHoveredRow:event];
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredRow != NSNotFound && ![owner hasActiveOverlay]) {
+        hoveredRow = NSNotFound;
+        [self setNeedsDisplay:YES];
+    }
 }
 - (LAProcessEntry *)selected {
     NSUInteger index = [[rowSelection indexes] firstIndex];
@@ -121,9 +189,13 @@ enum { ColumnCount = 7 };
     return YES;
 }
 - (void)mouseDown:(NSEvent *)event {
+    if (!rowHeight || [owner hasActiveOverlay]) return;
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSUInteger i = floor(point.y/rowHeight);
-    if (i >= [rows count]) return;
+    NSInteger idx = floor(point.y/rowHeight);
+    if (idx < 0 || (NSUInteger)idx >= [rows count]) return;
+    NSUInteger i = (NSUInteger)idx;
+    activeRow = i;
+    LMControlActivate(&rowMotion, self);
     [[self window] makeFirstResponder:self];
     if ([event clickCount]==2) [self activateRow:i];
     else [self selectRow:i];
@@ -154,6 +226,7 @@ enum { ColumnCount = 7 };
     }
     filtered = narrowed;
     [results retain]; [rows release]; rows = results;
+    if (hoveredRow >= [rows count]) hoveredRow = NSNotFound;
     NSArray *keys = [rows valueForKey:@"identity"];
     if (reset) {
         anchor = nil;
@@ -172,7 +245,7 @@ enum { ColumnCount = 7 };
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
 }
-- (void)layout:(LMBarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
+- (void)layout:(LABarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
           sort:(LASortColumn)column ascending:(BOOL)asc rtl:(BOOL)rtl {
     scale = size;
     CGFloat old = rowHeight;
@@ -220,6 +293,9 @@ enum { ColumnCount = 7 };
     LMPalette p = LMPaletteCurrent();
     LAFill(dirty,p.canvas);
     if (!rowHeight) return;
+    if (![owner hasActiveOverlay]) {
+        LMControlUpdate(&rowMotion, self, YES, hoveredRow != NSNotFound && hoveredRow == activeRow, NO, NO);
+    }
     if (![rows count] && filtered) {
         LAText(@"No matches · Clear filters",NSMakeRect(0,LMSpace4,NSWidth([self bounds]),rowHeight),
             LMTypeLabelSize*scale,YES,p.muted,NSCenterTextAlignment);
@@ -227,7 +303,14 @@ enum { ColumnCount = 7 };
     for (NSUInteger i=floor(MAX(0,NSMinY(dirty))/rowHeight);i<[rows count] && i*rowHeight<NSMaxY(dirty);i++) {
         LAProcessEntry *e = [rows objectAtIndex:i];
         NSRect row = [self rectForRow:i];
-        [self drawSelectionForRow:i inRect:NSInsetRect(row,LMSpace1,0)];
+        NSRect selRect = NSInsetRect(row,LMSpace1,0);
+        BOOL selected = [[rowSelection indexes] containsIndex:i];
+        if (!selected && i == activeRow && rowMotion.wash.value > 0.001 && ![owner hasActiveOverlay]) {
+            CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, MAX(0, rowMotion.press.value));
+            [[LMRawColor(p.ink) colorWithAlphaComponent:rowMotion.wash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:selRect xRadius:rad yRadius:rad] fill];
+        }
+        [self drawSelectionForRow:i inRect:selRect];
         NSString *values[] = {LAPercent([e cpuPercent]),LABytes([e rssBytes]),
             [NSString stringWithFormat:@"%d",[e pid]],[e name],[e user],
             [NSString stringWithFormat:@"%ld",(long)[e threads]],[e formattedCPUTime]};
@@ -256,9 +339,14 @@ enum { ColumnCount = 7 };
                     field.size.width -= state;
                 }
             } else {
-                if (k==LASortByCPU && [e cpuPercent]>0)
-                    LAFill(NSMakeRect(NSMinX(field)+LMSpace2,NSMaxY(field)-LMSpace1,
-                        (NSWidth(field)-2*LMSpace2)*[e cpuPercent]/100,LMStrokeFocus),p.accentText);
+                if (k==LASortByCPU && [e cpuPercent]>0) {
+                    double frac = MIN(1.0, MAX(0.0, [e cpuPercent] / 100.0));
+                    CGFloat maxW = MAX(0, NSWidth(field) - 2*LMSpace2);
+                    CGFloat barW = MIN(maxW, MAX(LMStrokeFocus, maxW * frac));
+                    NSRect cpuBar = NSMakeRect(NSMinX(field)+LMSpace2, NSMaxY(field)-LMSpace1, barW, LMStrokeFocus);
+                    [LMRawColor(p.accentText) setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:cpuBar xRadius:LMStrokeFocus*0.5 yRadius:LMStrokeFocus*0.5] fill];
+                }
                 field = NSInsetRect(field,LMSpace2,0);
             }
             if (twoLines) {
@@ -275,14 +363,19 @@ enum { ColumnCount = 7 };
 
 @implementation LAMonitor
 - (BOOL)isFlipped { return YES; }
+- (BOOL)hasActiveOverlay { return popup != nil || review != nil; }
+- (BOOL)isRightToLeft { return rtl; }
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return rtl ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
+}
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [sample release]; [detail release]; [detailKey release];
     [worker release]; [review release]; [receipt release]; [message release];
     [super dealloc];
 }
-- (LMBarButton *)button:(NSString *)label action:(SEL)action tag:(NSInteger)tag {
-    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+- (LABarButton *)button:(NSString *)label action:(SEL)action tag:(NSInteger)tag {
+    LABarButton *button = [[[LABarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [button setTarget:self]; [button setAction:action]; [button setTag:tag];
     [button setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [button configure:label label:label selected:NO palette:LMPaletteCurrent()];
@@ -311,6 +404,11 @@ enum { ColumnCount = 7 };
 }
 - (void)menu:(LMBarButton *)sender {
     if (review) return;
+    if (![mark isHidden] && [mark isAnimating]) {
+        NSRect selectedTab = [tabs[mode] frame];
+        [mark selectRect:NSMakeRect(NSMinX(selectedTab), 0, NSWidth(selectedTab), NSHeight([mark bounds]))
+                 palette:LMPaletteCurrent() animated:NO];
+    }
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:[sender command]] autorelease];
     [self choices:menu action:sender==modeMenu ? @selector(mode:) : sender==sortMenu ? @selector(sort:) : @selector(scope:)];
     [menu update];
@@ -370,7 +468,7 @@ enum { ColumnCount = 7 };
     scale = MAX(1,MIN(2,[defaults doubleForKey:@"LumenTextScale"]));
     touch = [defaults boolForKey:@"LumenTouch"];
     rtl = [defaults boolForKey:@"LumenRightToLeft"] ||
-        [self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
+        [super userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
     interval = [defaults doubleForKey:@"Interval"];
     if (!(interval>=.25 && interval<=10)) interval = 1;
     target = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeLabelHeight*scale)+LMSpace3);
@@ -384,12 +482,19 @@ enum { ColumnCount = 7 };
     [window setAcceptsMouseMovedEvents:YES];
     header = LMHeaderClass() ? LMSizeHeader : 0;
     [LMHeaderClass() attachTo:self title:@"Activity Monitor"];
-    for (int i=0;i<3;i++) tabs[i] = [self button:modes[i] action:@selector(mode:) tag:i];
-    mark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
+    mark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
     [self addSubview:mark];
+    for (int i=0;i<3;i++) {
+        tabs[i] = [self button:modes[i] action:@selector(mode:) tag:i];
+        [tabs[i] setDrawsSelectedBackground:NO];
+        [tabs[i] setTabGroupButton:YES];
+    }
     modeMenu = [self button:@"View" action:@selector(menu:) tag:0];
+    [modeMenu setOutlined:YES];
     pause = [self button:@"Pause" action:@selector(pause:) tag:0];
+    [pause setOutlined:YES];
     refresh = [self button:@"Refresh" action:@selector(refresh:) tag:0];
+    [refresh setOutlined:YES];
     overview = [[[LAStats alloc] initWithFrame:NSZeroRect] autorelease];
     [self addSubview:overview];
     search = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,target)] autorelease];
@@ -400,9 +505,13 @@ enum { ColumnCount = 7 };
     [[search cell] setScrollable:YES];
     [self addSubview:search];
     clear = [self button:@"Clear" action:@selector(clear:) tag:0];
+    [clear setOutlined:YES];
     scopeMenu = [self button:@"Filter" action:@selector(menu:) tag:0];
+    [scopeMenu setOutlined:YES];
     sortMenu = [self button:@"Sort" action:@selector(menu:) tag:0];
+    [sortMenu setOutlined:YES];
     inspect = [self button:@"Details" action:@selector(toggleDetail:) tag:0];
+    [inspect setOutlined:YES];
     for (int i=0;i<ColumnCount;i++) titles[i] = [self button:columns[i] action:@selector(sort:) tag:i];
     list = [[[LAProcessList alloc] initWithOwner:self] autorelease];
     listScroll = [self scroll:list];
@@ -413,15 +522,21 @@ enum { ColumnCount = 7 };
     [resources update:nil scale:scale expanded:YES];
     resourcesScroll = [self scroll:resources];
     copyInfo = [self button:@"Copy Info" action:@selector(copyInfo:) tag:0];
+    [copyInfo setOutlined:YES];
     quit = [self button:@"Quit…" action:@selector(signal:) tag:SIGTERM];
+    [quit setOutlined:YES];
+    [quit setDestructive:YES];
     force = [self button:@"Force Quit…" action:@selector(signal:) tag:SIGKILL];
+    [force setOutlined:YES];
+    [force setDestructive:YES];
     status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [status setEditable:NO]; [status setBezeled:NO]; [status setBordered:NO];
     [[status cell] setWraps:NO];
     [status setDrawsBackground:NO]; [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
     [self addSubview:status];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
-        name:LMAppearanceDidChangeNotification object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearance:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearance:) name:GSThemeDidActivateNotification object:nil];
     [window setAutorecalculatesKeyViewLoop:YES];
     [window setContentMinSize:NSMakeSize(ceil(LMLayoutCompactMin*scale),header+target*9+LMSpace10)];
     [self appearance:nil];
@@ -432,19 +547,37 @@ enum { ColumnCount = 7 };
     [self refresh:nil];
 }
 - (void)appearance:(NSNotification *)note {
+    LMAppearanceRefresh();
     LMPalette p = LMPaletteCurrent();
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    scale = MAX(1,MIN(2,[defaults doubleForKey:@"LumenTextScale"]));
+    touch = [defaults boolForKey:@"LumenTouch"];
+    rtl = [defaults boolForKey:@"LumenRightToLeft"] ||
+        [super userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
+    target = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeLabelHeight*scale)+LMSpace3);
+    [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [search setTextColor:LMRawColor(p.ink)];
     [search setBackgroundColor:LMRawColor(p.canvas)];
+    LMSyncTextFieldEditor(search);
+    [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
     for (NSView *view in [self subviews]) {
         if ([view isKindOfClass:[LMBarButton class]]) {
             LMBarButton *button = (LMBarButton *)view;
-            [button configure:[button command] label:[button title] selected:NO palette:p];
+            [button setFont:LMFont(LMTypeLabelSize*scale,NO)];
+            [button configure:[button command] label:[button title] selected:[button accessibilitySelected] palette:p];
         }
         [view setNeedsDisplay:YES];
     }
+    [listScroll setScrollTextScale:scale];
+    [inspectorScroll setScrollTextScale:scale];
+    [resourcesScroll setScrollTextScale:scale];
     [listScroll setBackgroundColor:LMRawColor(p.canvas)];
     [inspectorScroll setBackgroundColor:LMRawColor(p.windowBg)];
     [resourcesScroll setBackgroundColor:LMRawColor(p.canvas)];
+    [overview update:sample scale:scale expanded:NO];
+    [resources update:sample scale:scale expanded:YES];
+    [inspector update:[list selected] detail:detail scale:scale];
+    [list setNeedsDisplay:YES];
     [self layout];
 }
 - (void)status {
@@ -476,7 +609,9 @@ enum { ColumnCount = 7 };
     [super resizeSubviewsWithOldSize:oldSize];
     if (!status) return;
     NSResponder *focus = [[self window] firstResponder];
+    resizingMonitor = YES;
     [self layout];
+    resizingMonitor = NO;
     if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isHiddenOrHasHiddenAncestor] && !review)
         [[self window] makeFirstResponder:mode==Resources ? (NSView *)resources :
             [listScroll isHidden] ? (NSView *)inspector : (NSView *)list];
@@ -484,6 +619,18 @@ enum { ColumnCount = 7 };
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     LAFill(dirty,p.windowBg);
+    if (mark && ![mark isHidden]) {
+        NSRect group = NSUnionRect(NSUnionRect([tabs[0] frame], [tabs[1] frame]), [tabs[2] frame]);
+        if (!NSIsEmptyRect(group)) {
+            NSRect track = NSInsetRect(group, -2, -1);
+            [LMRawColor(p.segmentedBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:track xRadius:LMRadiusControlSelected yRadius:LMRadiusControlSelected] fill];
+        }
+    }
+    if (topRuleY > 0)
+        LAFill(NSMakeRect(0, topRuleY - LMStrokeRule, NSWidth([self bounds]), LMStrokeRule), p.border);
+    if (footerRuleY > 0)
+        LAFill(NSMakeRect(0, footerRuleY, NSWidth([self bounds]), LMStrokeRule), p.border);
     if (!NSIsEmptyRect(pane)) {
         CGFloat x = rtl ? NSMaxX(pane) : NSMinX(pane);
         LAFill(NSMakeRect(x,NSMinY(pane),LMStrokeRule,NSHeight(pane)),p.border);
@@ -515,7 +662,11 @@ enum { ColumnCount = 7 };
         [self place:tabs[i] x:inset+i*(tab+gap) y:y width:tab];
     }
     [mark setFrame:NSMakeRect(0,y,w,target)];
-    [mark selectRect:NSMakeRect(NSMinX([tabs[mode] frame]),0,tab,target) color:p.accentText animated:animatingMark];
+    if (!compact) {
+        BOOL animatePill = (animatingMark || [mark isAnimating]) && !resizingMonitor;
+        NSRect activeTab = [tabs[mode] frame];
+        [mark selectRect:NSMakeRect(NSMinX(activeTab),0,NSWidth(activeTab),target) palette:p animated:animatePill];
+    }
     animatingMark = NO;
     [pause configure:paused ? @"Resume updates (Ctrl+P)" : @"Pause updates (Ctrl+P)"
         label:paused ? @"Resume" : @"Pause" selected:paused palette:p];
@@ -523,7 +674,9 @@ enum { ColumnCount = 7 };
     [self place:pause x:w-inset-2*action-gap y:y width:action];
     [self place:refresh x:w-inset-action y:y width:action];
     y += target+gap;
+    topRuleY = y;
     CGFloat bottom = h-MAX(target,LMTypeCaptionHeight*scale+LMSpace3);
+    footerRuleY = bottom;
     [status setFrame:NSMakeRect(inset,bottom+gap,w-2*inset,h-bottom-gap)];
     BOOL stats = mode==Resources;
     [resourcesScroll setHidden:!stats];
@@ -563,6 +716,7 @@ enum { ColumnCount = 7 };
     BOOL listVisible = !stats && (dock || !page);
     LMUtilityLayout split = LMUtilitySplitForSize(area,min,showDetail,detailVisible ? 1 : 0,min,scale,rtl);
     pane = detailVisible ? (dock ? split.pane : area) : NSZeroRect;
+    [inspect setIcon:(!dock && page && action >= 76*scale) ? LMIconBack : -1];
     [inspect configure:@"Toggle process details (Ctrl+I)" label:!dock && page ? @"Back" : @"Details"
         selected:detailVisible palette:p];
     [listScroll setHidden:!listVisible];
@@ -573,7 +727,7 @@ enum { ColumnCount = 7 };
         [list layout:titles scale:scale target:target sort:sort ascending:ascending rtl:rtl];
     } else for (int i=0;i<ColumnCount;i++) [titles[i] setHidden:YES];
     [inspectorScroll setHidden:!detailVisible];
-    LMBarButton *actions[] = {copyInfo,quit,force};
+    LABarButton *actions[] = {copyInfo,quit,force};
     for (int i=0;i<3;i++) [actions[i] setHidden:!detailVisible];
     if (detailVisible) {
         NSRect body = NSInsetRect(pane,LMStrokeRule,0);
@@ -616,9 +770,16 @@ enum { ColumnCount = 7 };
     [self layout];
     if (!detail && entry) [self requestDetail];
 }
+- (void)stepModeBy:(int)delta {
+    if (review) return;
+    int next = (mode + delta + 3) % 3;
+    [self mode:tabs[next]];
+    if (![tabs[mode] isHidden]) [[self window] makeFirstResponder:tabs[mode]];
+}
 - (void)mode:(id)sender {
     if (review || [sender tag]==mode) return;
     mode = [sender tag];
+    if (sender != tabs[mode] && ![tabs[mode] isHidden]) [tabs[mode] acknowledgePress];
     animatingMark = YES;
     [self layout];
     if (![inspectorScroll isHidden]) [self requestDetail];
@@ -647,6 +808,7 @@ enum { ColumnCount = 7 };
 }
 - (void)toggleDetail:(id)sender {
     if (review || mode==Resources) return;
+    if (sender != inspect && ![inspect isHidden]) [inspect acknowledgePress];
     if ([inspectorScroll isHidden]) [self openDetail];
     else {
         showDetail = page = NO;
@@ -664,6 +826,7 @@ enum { ColumnCount = 7 };
 }
 - (void)clear:(id)sender {
     if (review) return;
+    if (sender != clear && ![clear isHidden]) [clear acknowledgePress];
     if (mode==Resources) [self mode:tabs[Processes]];
     [[self window] makeFirstResponder:list];
     [search setStringValue:@""];
@@ -697,6 +860,7 @@ enum { ColumnCount = 7 };
 - (void)copyInfo:(id)sender {
     LAProcessEntry *entry = [list selected];
     if (review || !entry || mode==Resources) return;
+    if (sender != copyInfo && ![copyInfo isHidden]) [copyInfo acknowledgePress];
     NSString *text = [NSString stringWithFormat:@"%@ (PID %d, PPID %d, User %@, State %@, CPU %@, RSS %@, Threads %ld) · %@",
         [entry name],[entry pid],[entry ppid],[entry user],[entry stateLabel],LAPercent([entry cpuPercent]),
         LABytes([entry rssBytes]),(long)[entry threads],[entry commandLine]];
@@ -708,6 +872,8 @@ enum { ColumnCount = 7 };
 }
 - (void)requestSignal:(int)number {
     if (review || mode==Resources) return;
+    LABarButton *btn = (number == SIGKILL) ? force : quit;
+    if (btn && ![btn isHidden] && [btn isEnabled]) [btn acknowledgePress];
     LAProcessEntry *entry = [list selected];
     NSString *error = nil;
     review = [[LAProcessReview alloc] initWithEntry:entry signal:number error:&error];
@@ -764,6 +930,7 @@ enum { ColumnCount = 7 };
 }
 - (void)pause:(id)sender {
     if (review) return;
+    if (sender != pause && ![pause isHidden]) [pause acknowledgePress];
     paused = !paused;
     manualPending = NO;
     if (!paused) restartSeries = YES;
@@ -805,6 +972,7 @@ enum { ColumnCount = 7 };
 - (void)refresh:(id)sender {
     if (closed || review || popup) return;
     if (sender) {
+        if (sender != refresh && ![refresh isHidden]) [refresh acknowledgePress];
         manualPending = YES;
         [self feedback:nil error:NO];
     }

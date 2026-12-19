@@ -7,6 +7,18 @@
 #include <stdio.h>
 #include <string.h>
 
+@interface MockLinkView : NSObject {
+    NSDictionary *linkAttrs;
+}
+- (void)setLinkTextAttributes:(NSDictionary *)attrs;
+- (NSDictionary *)linkTextAttributes;
+@end
+@implementation MockLinkView
+- (void)dealloc { [linkAttrs release]; [super dealloc]; }
+- (void)setLinkTextAttributes:(NSDictionary *)attrs { [attrs retain]; [linkAttrs release]; linkAttrs = attrs; }
+- (NSDictionary *)linkTextAttributes { return linkAttrs; }
+@end
+
 static int gPass = 0;
 static int gFail = 0;
 
@@ -205,6 +217,20 @@ int main(void) {
     [blocked toggleFavorite:@"algorithm"];
     check([blocked saveFailed] && [blocked isFavorite:@"algorithm"], "failed save keeps in-memory changes");
     [[NSFileManager defaultManager] removeItemAtPath:tmpState error:NULL];
+
+    // 4. Dark & Light link contrast verification (LMConfigureTextViewLinks / no #0000ff)
+    LMPalette darkPal = LMPaletteForAppearance((LMAppearance){.dark = YES, .tinted = NO, .accent = LMDefaultAccentHex});
+    LMPalette lightPal = LMPaletteForAppearance((LMAppearance){.dark = NO, .tinted = NO, .accent = LMDefaultAccentHex});
+    check(darkPal.accentText != 0x0000ff && LMContrastRatio(darkPal.accentText, darkPal.controlBg) >= 4.5,
+          "Dark mode cross-reference link color meets >= 4.5:1 contrast and never uses #0000ff");
+    check(LMContrastRatio(lightPal.accentText, lightPal.controlBg) >= 4.5,
+          "Light mode cross-reference link color meets >= 4.5:1 contrast");
+    MockLinkView *linkProbe = [[[MockLinkView alloc] init] autorelease];
+    LMConfigureTextViewLinks((NSTextView *)linkProbe, darkPal);
+    NSColor *linkFg = [[linkProbe linkTextAttributes] objectForKey:NSForegroundColorAttributeName];
+    check([LMHexFromColor(linkFg) caseInsensitiveCompare:@"#0000FF"] != NSOrderedSame,
+          "LMConfigureTextViewLinks overrides default #0000ff link styling on NSTextView");
+
     [pool drain];
 
     printf("Dictionary unit tests: %d passed, %d failed\n", gPass, gFail);

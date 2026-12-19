@@ -3,11 +3,13 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenIcons.h"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenClipboard.h"
+#import <GNUstepGUI/GSTheme.h>
 
 static NSString *const titles[] = {@"Search", @"History", @"Favorites", @"Links"};
 
@@ -20,8 +22,16 @@ static NSString *headword(id item) {
     return [item isKindOfClass:[LMDictSearchHit class]] ? [item headword] : item;
 }
 
+@interface LMDictBarButton : LMBarButton
+- (void)acknowledgePress;
+@end
+@implementation LMDictBarButton
+- (void)acknowledgePress { LMControlActivate(&motion, self); }
+@end
+
 @interface LMDictController (Internal)
 - (void)layout;
+- (void)layoutFooter;
 - (void)remember;
 - (void)appearance:(id)note;
 - (void)open:(NSString *)target;
@@ -30,6 +40,8 @@ static NSString *headword(id item) {
 - (void)zoomTo:(CGFloat)value at:(NSPoint)point;
 - (BOOL)handleKey:(NSEvent *)event;
 - (void)update;
+- (void)syncLoadingProgress:(BOOL)immediate;
+- (void)revealProgress;
 @end
 
 @interface LMDictWindow : LMUtilityWindow
@@ -42,29 +54,59 @@ static NSString *headword(id item) {
             if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) [self performClose:nil];
             return YES;
         }
-        if ([[self delegate] handleKey:event]) return YES;
+        if ([(LMDictController *)[self delegate] handleKey:event]) return YES;
     }
     return [super performKeyEquivalent:event];
 }
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && [[self delegate] handleKey:event]) return;
+    if ([event type] == NSKeyDown && [(LMDictController *)[self delegate] handleKey:event]) return;
     [super sendEvent:event];
 }
 @end
 
-@interface LMDictSurface : NSView
+@interface LMDictSurface : NSView {
+@public
+    NSRect sidebarBox, tabTrack;
+    CGFloat stripRuleY;
+    BOOL splitVisible;
+}
 @end
 @implementation LMDictSurface
 - (BOOL)isFlipped { return YES; }
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] ?
+        NSUserInterfaceLayoutDirectionRightToLeft : [super userInterfaceLayoutDirection];
+}
 - (void)resizeSubviewsWithOldSize:(NSSize)size {
     [super resizeSubviewsWithOldSize:size];
-    [[[self window] delegate] layout];
+    LMDictController *ctrl = (LMDictController *)[[self window] delegate];
+    if (ctrl) [ctrl performSelector:@selector(surfaceDidResize)];
 }
 - (void)drawRect:(NSRect)dirty {
-    [LMColorSurfaceBg() setFill];
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    [LMRawColor(p.controlBg) setFill];
     NSRectFill(dirty);
-    [LMColorBorder() setFill];
-    NSRectFill(NSMakeRect(0,NSHeight([self bounds])-LMSizeControl,NSWidth([self bounds]),LMStrokeRule));
+    if (!NSIsEmptyRect(sidebarBox)) {
+        [LMRawColor(p.sidebarBg) setFill];
+        NSRectFill(sidebarBox);
+    }
+    if (!NSIsEmptyRect(tabTrack)) {
+        [LMRawColor(p.segmentedBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:tabTrack xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    }
+    NSRect footer = NSMakeRect(0, NSHeight(b) - LMSizeControl, NSWidth(b), LMSizeControl);
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(footer);
+    [LMRawColor(p.border) setFill];
+    if (stripRuleY > 0)
+        NSRectFill(NSMakeRect(0, stripRuleY - LMStrokeRule, NSWidth(b), LMStrokeRule));
+    if (splitVisible && !NSIsEmptyRect(sidebarBox)) {
+        BOOL rtl = LMViewIsRTL(self);
+        CGFloat seamX = rtl ? NSMinX(sidebarBox) : NSMaxX(sidebarBox) - LMStrokeRule;
+        NSRectFill(NSMakeRect(seamX, NSMinY(sidebarBox), LMStrokeRule, NSHeight(sidebarBox)));
+    }
+    NSRectFill(NSMakeRect(0, NSHeight(b) - LMSizeControl, NSWidth(b), LMStrokeRule));
 }
 @end
 
@@ -95,22 +137,40 @@ static NSString *headword(id item) {
 
 @interface LMDictList : LMRowList {
     NSArray *items;
+    NSString *emptyHint;
     CGFloat rowHeight, scale;
+    NSUInteger hoveredRow, activeRow;
+    LMControlMotion rowMotion;
+    NSTrackingRectTag hoverTracking;
 }
-- (void)show:(NSArray *)rows name:(NSString *)name selected:(NSString *)selected;
+- (void)show:(NSArray *)rows name:(NSString *)name selected:(NSString *)selected emptyHint:(NSString *)hint;
+- (void)setEmptyHint:(NSString *)hint;
 - (void)fit:(CGFloat)factor;
 @end
 
 @implementation LMDictList
-- (void)dealloc { [items release]; [super dealloc]; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        hoveredRow = activeRow = NSNotFound;
+    }
+    return self;
+}
+- (void)dealloc { [items release]; [emptyHint release]; [super dealloc]; }
+- (void)setEmptyHint:(NSString *)hint {
+    if (emptyHint == hint || [emptyHint isEqual:hint]) return;
+    [emptyHint release];
+    emptyHint = [hint copy];
+    if (![items count]) [self setNeedsDisplay:YES];
+}
 - (void)fit:(CGFloat)factor {
     scale = factor;
     rowHeight = ceil(LMSizeRow*scale);
     NSSize size = [[self enclosingScrollView] contentSize];
     [self setFrameSize:NSMakeSize(size.width,MAX(size.height,rowHeight*[items count]))];
 }
-- (void)show:(NSArray *)rows name:(NSString *)name selected:(NSString *)selected {
+- (void)show:(NSArray *)rows name:(NSString *)name selected:(NSString *)selected emptyHint:(NSString *)hint {
     [items release]; items = [rows copy];
+    [emptyHint release]; emptyHint = [hint copy];
     [self setToolTip:name];
     NSMutableArray *keys = [NSMutableArray array];
     NSString *key = nil;
@@ -120,8 +180,39 @@ static NSString *headword(id item) {
         [keys addObject:identifier];
         if (selected && [label caseInsensitiveCompare:selected] == NSOrderedSame) key = identifier;
     }
+    if (hoveredRow >= [items count]) hoveredRow = NSNotFound;
     [self fit:scale];
     [self publishRows:keys selected:key];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
+}
+- (void)updateHoveredRow:(NSEvent *)event {
+    if (!rowHeight) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = floor(p.y / rowHeight);
+    NSUInteger next = (idx >= 0 && (NSUInteger)idx < [items count] &&
+        NSPointInRect(p, [self rectForRow:(NSUInteger)idx])) ? (NSUInteger)idx : NSNotFound;
+    if (next == hoveredRow) return;
+    hoveredRow = next;
+    if (hoveredRow != NSNotFound && hoveredRow != activeRow) {
+        activeRow = hoveredRow;
+        rowMotion = (LMControlMotion){0};
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    [self updateHoveredRow:event];
+}
+- (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredRow != NSNotFound) {
+        hoveredRow = NSNotFound;
+        [self setNeedsDisplay:YES];
+    }
 }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     id item = [items objectAtIndex:i];
@@ -140,34 +231,59 @@ static NSString *headword(id item) {
     return YES;
 }
 - (void)mouseDown:(NSEvent *)event {
+    if (!rowHeight) return;
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSUInteger i = floor(p.y/rowHeight);
-    if (i < [items count]) [self lumenAccessibilityActivateAtIndex:i];
+    NSInteger idx = floor(p.y / rowHeight);
+    if (idx >= 0 && (NSUInteger)idx < [items count]) {
+        NSUInteger i = (NSUInteger)idx;
+        activeRow = i;
+        LMControlActivate(&rowMotion, self);
+        [self lumenAccessibilityActivateAtIndex:i];
+    }
 }
 - (void)drawRect:(NSRect)dirty {
     [LMColorSidebarBg() setFill]; NSRectFill(dirty);
     if (!rowHeight) return;
     LMPalette p = LMPaletteCurrent();
+    LMControlUpdate(&rowMotion, self, YES, hoveredRow != NSNotFound && hoveredRow == activeRow, NO, NO);
+    if (![items count] && [emptyHint length]) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeLabelSize*scale, NO), NSFontAttributeName,
+            LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
+        NSString *fit = LMFit(emptyHint, MAX(0, NSWidth([self bounds]) - 2*LMSpace4), attrs);
+        [fit drawAtPoint:NSMakePoint(LMSpace4, LMSpace4) withAttributes:attrs];
+        return;
+    }
+    BOOL rtl = LMViewIsRTL(self);
     for (NSUInteger i = floor(MAX(0,NSMinY(dirty))/rowHeight); i < [items count] && i*rowHeight < NSMaxY(dirty); i++) {
         NSRect r = [self rectForRow:i];
-        [self drawSelectionForRow:i inRect:NSInsetRect(r,LMSpace2,LMStrokeRule)];
-        id item = [items objectAtIndex:i];
+        NSRect selBox = NSInsetRect(r, LMSpace2, LMStrokeRule);
         BOOL selected = [[rowSelection indexes] containsIndex:i];
-        CGFloat end = NSMaxX(r)-LMSpace4;
+        if (!selected && i == activeRow && rowMotion.wash.value > 0.001) {
+            CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, MAX(0, rowMotion.press.value));
+            [[LMRawColor(p.ink) colorWithAlphaComponent:rowMotion.wash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:selBox xRadius:rad yRadius:rad] fill];
+        }
+        [self drawSelectionForRow:i inRect:selBox];
+        id item = [items objectAtIndex:i];
+        CGFloat availEnd = NSMaxX(r) - LMSpace4;
         if ([item isKindOfClass:[LMDictSearchHit class]]) {
             NSString *badge = [[item badges] componentsJoinedByString:@" · "];
             NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*scale,YES),
                 NSFontAttributeName, LMRawColor(p.mutedStrong),NSForegroundColorAttributeName,nil];
             badge = LMFit(badge,NSWidth(r)/2-LMSpace4,attrs);
             NSSize sz = [badge sizeWithAttributes:attrs];
-            end -= sz.width;
-            [badge drawAtPoint:NSMakePoint(end,round(NSMidY(r)-sz.height/2)) withAttributes:attrs];
-            end -= LMSpace2;
+            availEnd -= sz.width;
+            NSRect badgeRect = LMLogicalRect(r, NSMakeRect(availEnd, round(NSMidY(r)-sz.height/2), sz.width, sz.height), rtl);
+            [badge drawAtPoint:badgeRect.origin withAttributes:attrs];
+            availEnd -= LMSpace2;
         }
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize*scale,selected),
             NSFontAttributeName,selected ? LMColorAccentText() : LMColorInk(),NSForegroundColorAttributeName,nil];
-        NSString *label = LMFit(headword(item),end-LMSpace4,attrs);
-        [label drawAtPoint:NSMakePoint(LMSpace4,round(NSMidY(r)-[label sizeWithAttributes:attrs].height/2)) withAttributes:attrs];
+        NSString *label = LMFit(headword(item), MAX(0, availEnd-LMSpace4), attrs);
+        NSSize lsz = [label sizeWithAttributes:attrs];
+        NSRect labelRect = LMLogicalRect(r, NSMakeRect(LMSpace4, round(NSMidY(r)-lsz.height/2), lsz.width, lsz.height), rtl);
+        [label drawAtPoint:labelRect.origin withAttributes:attrs];
     }
 }
 @end
@@ -175,6 +291,7 @@ static NSString *headword(id item) {
 @implementation LMDictController
 - (LMDictStore *)store { return store; }
 - (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [window release]; [worker release]; [request release]; [store release]; [history release];
     [word release]; [query release]; [source release]; [hits release]; [links release];
@@ -182,8 +299,8 @@ static NSString *headword(id item) {
     [super dealloc];
 }
 
-- (LMBarButton *)button:(NSString *)name action:(SEL)action {
-    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+- (LMDictBarButton *)button:(NSString *)name action:(SEL)action {
+    LMDictBarButton *button = [[[LMDictBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [button configure:name label:name selected:NO palette:LMPaletteCurrent()];
     [button setTarget:self]; [button setAction:action];
     [surface addSubview:button];
@@ -217,17 +334,29 @@ static NSString *headword(id item) {
     [window setAcceptsMouseMovedEvents:YES];
     surface = [[[LMDictSurface alloc] initWithFrame:[[window contentView] bounds]] autorelease];
     [window setContentView:surface];
-    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Dictionary" menuX:0];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Dictionary"];
 
     back = [self button:@"Back" action:@selector(goBack:)];
+    [back setOutlined:YES];
+    [back setIcon:LMIconBack];
     forward = [self button:@"Forward" action:@selector(goForward:)];
+    [forward setOutlined:YES];
+    [forward setIcon:LMIconForward];
     browse = [self button:@"Browse" action:@selector(changePane:)];
+    [browse setOutlined:YES];
     random = [self button:@"Random" action:@selector(openRandomWord:)];
+    [random setOutlined:YES];
     star = [self button:@"Favorite" action:@selector(toggleFavoriteCurrent:)];
+    [star setOutlined:YES];
     copyButton = [self button:@"Copy Definition" action:@selector(copyDefinition:)];
+    [copyButton setOutlined:YES];
     smaller = [self button:@"Smaller Text" action:@selector(zoomOut:)];
+    [smaller setOutlined:YES];
     actual = [self button:@"Actual Size" action:@selector(zoomReset:)];
+    [actual setOutlined:YES];
     larger = [self button:@"Larger Text" action:@selector(zoomIn:)];
+    [larger setOutlined:YES];
+    [larger setIcon:LMIconPlus];
     field = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,LMSizeControl)] autorelease];
     [[field cell] setPlaceholderString:@"Look up a word"];
     [[field cell] setScrollable:YES];
@@ -236,16 +365,19 @@ static NSString *headword(id item) {
     [field setTarget:self]; [field setAction:@selector(submit:)];
     [surface addSubview:field];
     clear = [self button:@"Clear Search" action:@selector(clear:)];
+    [clear setOutlined:YES];
+    [clear setIcon:LMIconClose];
     scope = [self choice:@"Dictionary source" action:@selector(filter:)];
     [scope addItemWithTitle:@"All Dictionaries"];
     sections = [self choice:@"Browse words" action:@selector(section:)];
+    mark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:mark];
     for (int i=0;i<4;i++) {
         [sections addItemWithTitle:titles[i]];
         tabs[i] = [self button:titles[i] action:@selector(section:)];
         [tabs[i] setTag:i];
+        [tabs[i] setDrawsSelectedBackground:NO];
     }
-    mark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
-    [surface addSubview:mark];
     list = [[[LMDictList alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,LMSizeRow)] autorelease];
     sidebar = [self pane:list];
     text = [[[LMDictText alloc] initWithFrame:NSMakeRect(0,0,LMLayoutDetailMin,LMLayoutListMin)] autorelease];
@@ -257,66 +389,161 @@ static NSString *headword(id item) {
     [text setEditable:NO]; [text setSelectable:YES]; [text setRichText:YES];
     [text setDelegate:(id)self];
     reader = [self pane:text];
+    progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [progress setWavy:YES];
+    [progress setActive:NO];
+    [surface addSubview:progress];
     status = [[[LMTransferStatus alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:status];
     [window setDelegate:(id)self];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
-        name:LMAppearanceDidChangeNotification object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearance:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearance:) name:GSThemeDidActivateNotification object:nil];
     [self appearance:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:field];
+    [self syncLoadingProgress:NO];
     worker = [NSOperationQueue new];
     [worker setMaxConcurrentOperationCount:1];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(load:) object:nil] autorelease]];
 }
 
+- (void)surfaceDidResize {
+    resizingSurface = YES;
+    [self layout];
+    resizingSurface = NO;
+}
+
+- (void)layoutFooter {
+    if (!surface || !status) return;
+    NSRect bounds = [surface bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    BOOL rtl = LMViewIsRTL(surface);
+    BOOL busy = (!store || request != nil) && !closing;
+    BOOL showProg = progressVisible && busy && w >= 420*scale;
+    CGFloat progW = showProg ? MIN(132*scale, floor((w - 2*LMSpace4) * 0.34)) : 0;
+    place(progress, showProg ? LMLogicalRect(bounds, NSMakeRect(w - LMSpace4 - progW,
+        h - LMSizeControl + floor((LMSizeControl - LMSizeProgressHeight)/2.0),
+        progW, LMSizeProgressHeight), rtl) : NSZeroRect);
+    CGFloat statusW = showProg ? MAX(1, w - 2*LMSpace4 - progW - LMSpace3) : MAX(1, w - 2*LMSpace4);
+    [status setFrame:LMLogicalRect(bounds, NSMakeRect(LMSpace4, h - LMSizeControl + LMSpace2,
+        statusW, LMTypeLabelHeight), rtl)];
+}
+
+- (void)revealProgress {
+    progressScheduled = NO;
+    BOOL busy = (!store || request != nil) && !closing;
+    if (!busy) return;
+    progressVisible = YES;
+    [progress setCompleted:0 total:0 label:!store ? @"Opening offline dictionaries" : @"Looking up definitions"];
+    [progress setWavy:YES];
+    [progress setActive:YES];
+    [progress setWorking:YES];
+    if (!store && !word && ![[text string] length]) {
+        LMPalette p = LMPaletteCurrent();
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeBodySize*scale*zoom, NO), NSFontAttributeName,
+            LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
+        NSAttributedString *calm = [[[NSAttributedString alloc] initWithString:@"Opening offline dictionaries…\n"
+            attributes:attrs] autorelease];
+        [[text textStorage] setAttributedString:calm];
+    }
+    [self layoutFooter];
+}
+
+- (void)syncLoadingProgress:(BOOL)immediate {
+    BOOL busy = (!store || request != nil) && !closing;
+    if (!busy) {
+        if (progressScheduled) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress) object:nil];
+            progressScheduled = NO;
+        }
+        if (progressVisible) {
+            progressVisible = NO;
+            [progress setWorking:NO];
+            [progress setActive:NO];
+            [self layoutFooter];
+        }
+        return;
+    }
+    if (progressVisible) {
+        [progress setCompleted:0 total:0 label:!store ? @"Opening offline dictionaries" : @"Looking up definitions"];
+        [progress setWorking:YES];
+        [self layoutFooter];
+        return;
+    }
+    if (immediate) {
+        if (progressScheduled) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress) object:nil];
+            progressScheduled = NO;
+        }
+        [self revealProgress];
+    } else if (!progressScheduled) {
+        progressScheduled = YES;
+        [self performSelector:@selector(revealProgress) withObject:nil
+            afterDelay:LMTimeActivityDelay / 1000.0
+            inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]];
+    }
+}
+
 - (void)layout {
     if (!text) return;
     LMTextCapture(text,&anchor);
+    LMPalette p = LMPaletteCurrent();
     NSRect bounds = [surface bounds];
+    BOOL rtl = LMViewIsRTL(surface);
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
     CGFloat target = MAX(LMSizeControl,ceil(LMTypeActionHeight*scale)+LMSpace3);
     CGFloat gap = LMSpace2;
     BOOL strip = w < 800*scale;
     CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
-    CGFloat y = strip ? top+gap : gap;
+    CGFloat y = strip ? top+gap : floor((LMSizeHeader-target)/2.0);
+    if (!top) y = gap;
     if (strip || !top) top = y+target+gap;
     NSRect work = NSMakeRect(0,top,w,h-top-LMSizeControl);
     LMColumnOptions options = {.hasList=YES,.page=page,.listWidth=LMLayoutListInitial*scale,
-        .listMin=LMLayoutListMin*scale,.detailMin=LMLayoutDetailMin*scale};
+        .listMin=LMLayoutListMin*scale,.detailMin=LMLayoutDetailMin*scale,.rtl=rtl};
     LMLayout layout = LMColumns(work,options);
     NSRect left = layout.list, right = layout.detail;
     compact = NSIsEmptyRect(left) || NSIsEmptyRect(right);
-    CGFloat x = strip ? gap : LMLayoutNavigationInitial;
-    CGFloat end = w-(strip || !top ? gap : LMHeaderControlsInset()+gap);
-    place(browse,compact ? NSMakeRect(x,y,MIN(104*scale,w/3),target) : NSZeroRect);
-    if (compact) x = NSMaxX([browse frame])+gap;
-    place(back,NSMakeRect(x,y,target,target)); x += target+gap;
-    place(forward,NSMakeRect(x,y,target,target)); x += target+gap;
-    CGFloat action = ceil(80*scale);
+    LMDictSurface *root = (LMDictSurface *)surface;
+    root->sidebarBox = left;
+    root->stripRuleY = strip ? top : 0;
+    root->splitVisible = !compact;
+
+    // Honor 48-unit LumenHeader reservations: LMHeaderLeadingInset() (48) on
+    // the leading edge and LMHeaderControlsInset() + LMSizeDragMin (164) on
+    // the trailing edge when controls share the unified header row.
+    CGFloat x = strip || !top ? gap : MAX(LMHeaderLeadingInset(), LMLayoutNavigationInitial);
+    CGFloat end = w - (strip || !top ? gap : LMHeaderControlsInset() + LMSizeDragMin);
+    place(browse,compact ? LMLogicalRect(bounds,NSMakeRect(x,y,MIN(104*scale,w/3),target),rtl) : NSZeroRect);
+    if (compact) x += MIN(104*scale,w/3)+gap;
+    place(back,LMLogicalRect(bounds,NSMakeRect(x,y,target,target),rtl)); x += target+gap;
+    place(forward,LMLogicalRect(bounds,NSMakeRect(x,y,target,target),rtl)); x += target+gap;
+    CGFloat action = ceil(84*scale);
     BOOL shortLabels = end-x < 2*action+gap;
     CGFloat saveWidth = shortLabels ? target : action;
     end -= saveWidth;
-    place(star,NSMakeRect(end,y,saveWidth,target));
+    place(star,LMLogicalRect(bounds,NSMakeRect(end,y,saveWidth,target),rtl));
     end -= gap;
-    place(copyButton,end-x >= action ? NSMakeRect(end-action,y,action,target) : NSZeroRect);
+    place(copyButton,end-x >= action ? LMLogicalRect(bounds,NSMakeRect(end-action,y,action,target),rtl) : NSZeroRect);
     if (![copyButton isHidden]) end -= action+gap;
-    place(random,end-x >= action ? NSMakeRect(end-action,y,action,target) : NSZeroRect);
+    place(random,end-x >= action ? LMLogicalRect(bounds,NSMakeRect(end-action,y,action,target),rtl) : NSZeroRect);
     if (![random isHidden]) end -= action+gap;
     CGFloat group = 2*target+ceil(60*scale);
     BOOL showZoom = end-x >= group+2*gap;
     x += gap;
-    place(smaller,showZoom ? NSMakeRect(x,y,target,target) : NSZeroRect);
-    place(actual,showZoom ? NSMakeRect(x+target,y,group-2*target,target) : NSZeroRect);
-    place(larger,showZoom ? NSMakeRect(x+group-target,y,target,target) : NSZeroRect);
+    place(smaller,showZoom ? LMLogicalRect(bounds,NSMakeRect(x,y,target,target),rtl) : NSZeroRect);
+    place(actual,showZoom ? LMLogicalRect(bounds,NSMakeRect(x+target,y,group-2*target,target),rtl) : NSZeroRect);
+    place(larger,showZoom ? LMLogicalRect(bounds,NSMakeRect(x+group-target,y,target,target),rtl) : NSZeroRect);
 
     BOOL hidden = NSIsEmptyRect(left);
     x = NSMinX(left)+LMSpace3;
     y = top+LMSpace3;
     CGFloat width = NSWidth(left)-2*LMSpace3;
-    place(field,hidden ? NSZeroRect : NSMakeRect(x,y,width-target-gap,target));
-    place(clear,hidden ? NSZeroRect : NSMakeRect(x+width-target,y,target,target));
+    place(field,hidden ? NSZeroRect : LMLogicalRect(left,NSMakeRect(x,y,width-target-gap,target),rtl));
+    place(clear,hidden ? NSZeroRect : LMLogicalRect(left,NSMakeRect(x+width-target,y,target,target),rtl));
     y += target+gap;
     place(scope,hidden ? NSZeroRect : NSMakeRect(x,y,width,target));
     y += target+gap;
@@ -328,15 +555,25 @@ static NSString *headword(id item) {
     }
     BOOL collapse = width < total;
     place(sections,!hidden && collapse ? NSMakeRect(x,y,width,target) : NSZeroRect);
+    CGFloat tx = x;
     for (int i=0;i<4;i++) {
-        CGFloat length = widths[i]+floor((width-total)/4);
-        place(tabs[i],hidden || collapse ? NSZeroRect : NSMakeRect(x,y,length,target));
-        x += length;
+        int slotIdx = rtl ? 3-i : i;
+        CGFloat length = widths[slotIdx]+floor((width-total)/4);
+        if (i == 3) length = MAX(0, (x + width) - tx);
+        place(tabs[slotIdx],hidden || collapse ? NSZeroRect : NSMakeRect(tx,y,length,target));
+        tx += length;
     }
+    root->tabTrack = (hidden || collapse) ? NSZeroRect : NSMakeRect(x, y, width, target);
     place(mark,hidden || collapse ? NSZeroRect : bounds);
-    [mark selectRect:[tabs[tab] frame] color:LMPaletteCurrent().accentText animated:NO];
+    if (!hidden && !collapse) {
+        BOOL animatePill = (animatingTab || [mark isAnimating]) && !resizingSurface;
+        [mark selectRect:[tabs[tab] frame] palette:p animated:animatePill];
+    }
+    animatingTab = NO;
     y += target+gap;
-    place(sidebar,hidden ? NSZeroRect : NSMakeRect(NSMinX(left),y,NSWidth(left)-LMStrokeRule,MAX(1,NSMaxY(work)-y)));
+    CGFloat sideW = NSWidth(left) - (!compact ? LMStrokeRule : 0);
+    CGFloat sideX = NSMinX(left) + (!compact && rtl ? LMStrokeRule : 0);
+    place(sidebar,hidden ? NSZeroRect : NSMakeRect(sideX,y,MAX(1,sideW),MAX(1,NSMaxY(work)-y)));
     if (!hidden) [list fit:scale];
     place(reader,right);
     if (!NSIsEmptyRect(right)) {
@@ -350,9 +587,17 @@ static NSString *headword(id item) {
         [text sizeToFit];
         LMTextRestore(text,&anchor);
     }
-    [status setFrame:NSMakeRect(LMSpace4,h-LMSizeControl+LMSpace2,w-2*LMSpace4,LMTypeLabelHeight)];
+    [self layoutFooter];
     [surface setNeedsDisplay:YES];
     [self update];
+}
+- (NSString *)currentEmptyHint {
+    if (!store) return @"Opening offline dictionaries…";
+    if (tab == Search && request) return @"Searching…";
+    if (tab == Search) return @"No definitions found";
+    if (tab == History) return @"No recent lookups";
+    if (tab == Favorites) return @"No saved favorites";
+    return @"No cross-references";
 }
 - (void)update {
     LMPalette p = LMPaletteCurrent();
@@ -362,21 +607,24 @@ static NSString *headword(id item) {
     [star setEnabled:[definitions count]>0]; [copyButton setEnabled:[definitions count]>0];
     [random setEnabled:[store totalEntryCount]>0];
     [smaller setEnabled:zoom>.5]; [larger setEnabled:zoom<4];
-    [back configure:@"Back" label:@"←" selected:NO palette:p];
-    [forward configure:@"Forward" label:@"→" selected:NO palette:p];
+    [back configure:@"Back" label:@"" selected:NO palette:p];
+    [forward configure:@"Forward" label:@"" selected:NO palette:p];
     NSString *destination = [sidebar isHidden] ? @"Browse" : @"Read";
+    [browse setIcon:[sidebar isHidden] && NSWidth([browse frame]) >= 88*scale ? LMIconBack : -1];
     [browse configure:destination label:destination selected:NO palette:p];
     [random configure:@"Random Word" label:@"Random" selected:NO palette:p];
+    [copyButton setIcon:NSWidth([copyButton frame]) >= 84*scale ? LMIconCopy : -1];
     [copyButton configure:@"Copy Definition" label:@"Copy" selected:NO palette:p];
     NSString *save = favorite ? @"★ Saved" : @"☆ Save";
     if (NSWidth([star frame]) < 70*scale) save = favorite ? @"★" : @"☆";
     [star configure:favorite ? @"Remove from Favorites" : @"Save to Favorites" label:save selected:favorite palette:p];
-    [clear configure:@"Clear Search" label:@"×" selected:NO palette:p];
+    [clear configure:@"Clear Search" label:@"" selected:NO palette:p];
     [smaller configure:@"Smaller Text" label:@"−" selected:NO palette:p];
-    [larger configure:@"Larger Text" label:@"+" selected:NO palette:p];
+    [larger configure:@"Larger Text" label:@"" selected:NO palette:p];
     [actual configure:@"Actual Size" label:[NSString stringWithFormat:@"%.0f%%",zoom*100] selected:NO palette:p];
     [sections selectItemAtIndex:tab];
     for (int i=0;i<4;i++) [tabs[i] configure:titles[i] label:titles[i] selected:i==tab palette:p];
+    [list setEmptyHint:[self currentEmptyHint]];
     NSString *line = message;
     BOOL error = line != nil;
     if ([history saveFailed]) { line = @"Couldn’t save history and favorites. Retry with Ctrl+S."; error = YES; }
@@ -399,6 +647,8 @@ static NSString *headword(id item) {
 }
 - (void)render {
     if (!word) return;
+    LMPalette p = LMPaletteCurrent();
+    LMConfigureTextViewLinks(text, p);
     NSRange selected = [text selectedRange];
     NSAttributedString *body = [LMDictFormatter formatDefinitions:definitions forWord:word
         baseFontSize:LMTypeBodySize*scale*zoom usingFallbackOnly:[store usingFallbackOnly]];
@@ -417,34 +667,39 @@ static NSString *headword(id item) {
     LMTextRestore(text,&anchor);
 }
 - (void)appearance:(id)note {
+    LMAppearanceRefresh();
+    LMPalette p = LMPaletteCurrent();
     LMTextCapture(text,&anchor);
     scale = MIN(2,MAX(1,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
     [sidebar setScrollTextScale:scale]; [reader setScrollTextScale:scale];
     [sidebar setBackgroundColor:LMColorSidebarBg()];
     [reader setBackgroundColor:LMColorSurfaceBg()];
     [text setBackgroundColor:LMColorSurfaceBg()];
-    [text setLinkTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-        LMColorAccentText(),NSForegroundColorAttributeName,
-        [NSNumber numberWithInt:NSUnderlineStyleSingle],NSUnderlineStyleAttributeName,
-        [NSCursor pointingHandCursor],NSCursorAttributeName,nil]];
+    LMConfigureTextViewLinks(text, p);
     [text setSelectedTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
         LMColorAccentSoft(),NSBackgroundColorAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
-    [field setTextColor:LMColorInk()]; [field setBackgroundColor:LMColorSurfaceBg()];
-    [[field currentEditor] setTextColor:LMColorInk()];
+    [field setTextColor:LMColorInk()];
+    [field setBackgroundColor:LMColorSurfaceBg()];
+    LMSyncTextFieldEditor(field);
     for (id v in [surface subviews]) if ([v isKindOfClass:[NSControl class]])
         [v setFont:LMFont(LMTypeLabelSize*scale,NO)];
-    [list setNeedsDisplay:YES]; [status setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
+    [progress setNeedsDisplay:YES];
+    [status setNeedsDisplay:YES];
+    [mark setNeedsDisplay:YES];
+    [surface setNeedsDisplay:YES];
     [self render];
     [self layout];
 }
 - (void)publish {
     NSArray *rows = tab == Search ? hits : tab == History ? [history recentWords] : tab == Favorites ? [history favorites] : links;
-    [list show:rows ?: [NSArray array] name:titles[tab] selected:word];
+    [list show:rows ?: [NSArray array] name:titles[tab] selected:word emptyHint:[self currentEmptyHint]];
     [list scrollPoint:NSMakePoint(0,scroll[tab])];
     [self update];
 }
 - (void)selectTab:(LMDictTab)index {
-    if (index != tab) {
+    BOOL changed = index != tab;
+    if (changed) {
         [message release]; message = nil;
         submitted = NO;
         scroll[tab] = NSMinY([list visibleRect]);
@@ -452,14 +707,17 @@ static NSString *headword(id item) {
         [sidebar resetScroll];
     }
     page = LMList;
+    animatingTab = changed;
     if ([sidebar isHidden]) [self layout];
-    [mark selectRect:[tabs[tab] frame] color:LMPaletteCurrent().accentText animated:YES];
+    else if (![mark isHidden]) [mark selectRect:[tabs[tab] frame] palette:LMPaletteCurrent() animated:changed || [mark isAnimating]];
+    animatingTab = NO;
     [self publish];
 }
 - (void)section:(id)sender {
     [self selectTab:sender == sections ? [sections indexOfSelectedItem] : [sender tag]];
 }
 - (void)changePane:(id)sender {
+    [browse acknowledgePress];
     page = [sidebar isHidden] ? LMList : LMDetail;
     [self layout];
     [window makeFirstResponder:page == LMList ? (NSView *)list : text];
@@ -498,12 +756,14 @@ static NSString *headword(id item) {
     [request release];
     request = [[NSDictionary alloc] initWithObjectsAndKeys:query,@"query",source,@"source",nil];
     [hits release]; hits = nil;
+    [self syncLoadingProgress:submitted];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(find:) object:request] autorelease]];
     if (tab == Search) [self publish];
 }
 - (void)found:(NSArray *)reply {
     if (closing || request != [reply firstObject]) return;
     [request release]; request = nil;
+    [self syncLoadingProgress:NO];
     hits = [[reply lastObject] retain];
     if (tab == Search) [self publish];
     if (submitted && tab == Search && [hits count]) [self open:headword([hits firstObject])];
@@ -535,6 +795,7 @@ static NSString *headword(id item) {
     [self selectTab:[query length] ? Search : previousTab];
 }
 - (void)clear:(id)sender {
+    [clear acknowledgePress];
     submitted = NO;
     [message release]; message = nil;
     [self setQuery:@""];
@@ -546,6 +807,7 @@ static NSString *headword(id item) {
     previousTab = Search;
     [self selectTab:Search];
     submitted = request || !store;
+    if (submitted) [self syncLoadingProgress:YES];
     if (!submitted && [hits count]) [self open:headword([hits firstObject])];
 }
 - (void)remember {
@@ -579,13 +841,15 @@ static NSString *headword(id item) {
     review = [LMReview presentIn:window header:LMSizeHeader title:@"Close without saving?"
         explanation:@"Dictionary couldn’t save history and favorites. Cancel to keep your changes and retry with Ctrl+S."
         confirm:@"Close Without Saving" target:self action:@selector(closeDecision:)];
-    [review setTextScale:scale touch:NO rightToLeft:NO];
+    [review setTextScale:scale touch:NO rightToLeft:LMViewIsRTL(surface)];
     return NO;
 }
 - (BOOL)windowShouldClose:(id)sender { return [self prepareToQuit]; }
 - (void)finish {
     if (closing) return;
     closing = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    progressScheduled = progressVisible = NO;
     [worker cancelAllOperations];
 }
 - (void)windowWillClose:(id)note { [self finish]; }
@@ -641,6 +905,7 @@ static NSString *headword(id item) {
 - (void)loaded:(LMDictStore *)loaded {
     if (closing) return;
     store = [loaded retain];
+    [self syncLoadingProgress:NO];
     [[scope itemAtIndex:0] setRepresentedObject:@"all"];
     for (LMDictDatabase *db in [store databases]) {
         NSString *name = [db displayName];
@@ -682,17 +947,20 @@ static NSString *headword(id item) {
 - (void)selectFilterMenuItem:(id)sender { [self setFilter:[sender representedObject]]; }
 
 - (void)goBack:(id)sender {
+    if ([history canGoBack] && sender != back) [back acknowledgePress];
     submitted = NO;
     [self remember];
     if ([history goBack]) [self restore:[history visit]];
 }
 - (void)goForward:(id)sender {
+    if ([history canGoForward] && sender != forward) [forward acknowledgePress];
     submitted = NO;
     [self remember];
     if ([history goForward]) [self restore:[history visit]];
 }
 - (void)openRandomWord:(id)sender {
     if (![store totalEntryCount]) return;
+    if (sender != random) [random acknowledgePress];
     NSString *target = [store randomWordFromDictId:source];
     [self open:target];
     [self setQuery:target]; [self selectTab:Search];
@@ -705,6 +973,7 @@ static NSString *headword(id item) {
 }
 - (void)toggleFavoriteCurrent:(id)sender {
     if (![definitions count]) return;
+    if (sender != star) [star acknowledgePress];
     if (![sidebar isHidden]) scroll[tab] = NSMinY([list visibleRect]);
     [history toggleFavorite:word];
     [self publish];
@@ -714,7 +983,7 @@ static NSString *headword(id item) {
     LMReview *review = [LMReview presentIn:window header:LMSizeHeader title:@"Clear Dictionary history?"
         explanation:@"This permanently removes recent lookups, Back and Forward history and the saved reading position. Favorites stay saved."
         confirm:@"Clear History" target:self action:@selector(clearDecision:)];
-    [review setTextScale:scale touch:NO rightToLeft:NO];
+    [review setTextScale:scale touch:NO rightToLeft:LMViewIsRTL(surface)];
 }
 - (void)clearDecision:(LMReview *)review {
     if (![review confirmed]) return;
@@ -728,20 +997,29 @@ static NSString *headword(id item) {
         LMCopyPlainText([[text string] substringWithRange:[text selectedRange]],text,NSZeroRect);
         return;
     }
-    if ([definitions count]) LMCopyPlainText([LMDictFormatter plainTextForDefinitions:definitions word:word],
-        copyButton,[copyButton bounds]);
+    if ([definitions count]) {
+        if (sender != copyButton) [copyButton acknowledgePress];
+        LMCopyPlainText([LMDictFormatter plainTextForDefinitions:definitions word:word],
+            copyButton,[copyButton bounds]);
+    }
 }
 - (void)copyHeadword:(id)sender {
-    if ([definitions count]) LMCopyPlainText(word,copyButton,[copyButton bounds]);
+    if ([definitions count]) {
+        [copyButton acknowledgePress];
+        LMCopyPlainText(word,copyButton,[copyButton bounds]);
+    }
 }
 - (void)zoomTo:(CGFloat)steps at:(NSPoint)point {
     CGFloat next = MIN(4,MAX(.5,steps ? LMZoomBySteps(zoom,steps) : 1));
     if (zoom == next || !word) return;
     if ([reader isHidden]) [self changePane:self];
-    anchor = LMTextAnchorAtPoint(text,point);
+    LMTextAnchor zoomAnchor = LMTextAnchorAtPoint(text,point);
+    anchor = zoomAnchor;
     zoom = next;
     [self render];
     [self layout];
+    anchor = zoomAnchor;
+    LMTextRestore(text, &anchor);
 }
 - (NSPoint)zoomPoint {
     NSRect r = [text visibleRect];
@@ -758,9 +1036,18 @@ static NSString *headword(id item) {
     }
     return NSMakePoint(NSMidX(r),NSMidY(r));
 }
-- (void)zoomIn:(id)sender { [self zoomTo:1 at:[self zoomPoint]]; }
-- (void)zoomOut:(id)sender { [self zoomTo:-1 at:[self zoomPoint]]; }
-- (void)zoomReset:(id)sender { [self zoomTo:0 at:[self zoomPoint]]; }
+- (void)zoomIn:(id)sender {
+    if (sender != larger) [larger acknowledgePress];
+    [self zoomTo:1 at:[self zoomPoint]];
+}
+- (void)zoomOut:(id)sender {
+    if (sender != smaller) [smaller acknowledgePress];
+    [self zoomTo:-1 at:[self zoomPoint]];
+}
+- (void)zoomReset:(id)sender {
+    if (sender != actual) [actual acknowledgePress];
+    [self zoomTo:0 at:[self zoomPoint]];
+}
 - (void)focusSearch:(id)sender {
     if (!editingQuery) [self remember];
     editingQuery = YES;
@@ -774,10 +1061,16 @@ static NSString *headword(id item) {
 - (BOOL)handleKey:(NSEvent *)event {
     LMReview *review = [LMReview activeIn:window];
     if (review) return [review performKeyEquivalent:event];
-    if ([event modifierFlags] & NSAlternateKeyMask) return NO;
     NSString *s = [event charactersIgnoringModifiers];
     if (![s length] || ![window firstResponder] || [[window firstResponder] isKindOfClass:[LMChoiceMenu class]]) return NO;
     unichar c = [s characterAtIndex:0];
+    if ([event modifierFlags] & NSAlternateKeyMask) {
+        if (![field currentEditor]) {
+            if (c == NSLeftArrowFunctionKey && [history canGoBack]) { [self goBack:self]; return YES; }
+            if (c == NSRightArrowFunctionKey && [history canGoForward]) { [self goForward:self]; return YES; }
+        }
+        return NO;
+    }
     if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
         if ([[s lowercaseString] isEqual:@"c"]) {
             if ([event modifierFlags] & NSShiftKeyMask) [self copyHeadword:self];
@@ -829,9 +1122,11 @@ static NSString *headword(id item) {
         }
         return YES;
     }
+    BOOL rtl = LMViewIsRTL(surface);
     for (int i=0;i<4;i++) if ([window firstResponder] == tabs[i] &&
         (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey)) {
-        [self selectTab:(i+(c == NSRightArrowFunctionKey ? 1 : 3))%4];
+        int step = ((c == NSRightArrowFunctionKey) ^ rtl) ? 1 : 3;
+        [self selectTab:(i + step) % 4];
         [window makeFirstResponder:tabs[tab]];
         return YES;
     }
