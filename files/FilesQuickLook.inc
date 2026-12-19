@@ -898,7 +898,9 @@ static double lumenMonotonicSeconds(void)
 - (void)appearanceChanged:(NSNotification *)note
 {
     (void)note;
+    LMAppearanceRefresh();
     if (textMode) [self applyTextAppearance];
+    [mediaView setNeedsDisplay:YES];
     [chrome setNeedsDisplay:YES];
 }
 
@@ -941,10 +943,10 @@ static double lumenMonotonicSeconds(void)
     [mediaView setHidden:YES];
     [chrome addSubview:mediaView];
 
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(appearanceChanged:)
-                                                 name:LMAppearanceDidChangeNotification
-                                               object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     return self;
 }

@@ -12,10 +12,10 @@ sleep 1
 cd /tmp/Studio
 mkdir -p Android/Sdk Documents
 echo sample > Android/Sdk/example
-click 320 330
-click 320 296
+click 320 317
+click 320 283
 grep -Fq 'Files: Studio, 10 items' /out/Files.log
-click 530 432
+click 530 465
 wtype -M ctrl -k d -m ctrl
 sleep .4
 grep -Fq 'FilesPin: pinned Documents (count=5)' /out/Files.log
@@ -26,9 +26,9 @@ check_names() {
     local image=$1 mode=$2 box
     # The filled folder pocket must remain visible even with a black
     # accent in dark mode or a white accent in light mode.
-    convert "$image" -crop 12x4+468+306 -colorspace gray -format '%[fx:mean]' info: |
+    convert "$image" -crop 12x4+468+339 -colorspace gray -format '%[fx:mean]' info: |
         awk -v mode="$mode" '{exit !(mode == "dark" ? $1 > .30 : $1 < .70)}'
-    for box in 52x18+291+286 65x18+497+294; do
+    for box in 52x18+289+273 65x18+498+327; do
         convert "$image" -crop "$box" -colorspace gray -threshold 50% -format '%[fx:mean]' info: |
             awk -v mode="$mode" '{exit !(mode == "dark" ? $1 > .05 && $1 < .5 : $1 < .95 && $1 > .5)}'
     done
@@ -37,53 +37,53 @@ for mode in light dark; do
     if [[ $mode == light ]]; then accent=FFFFFF; else accent=000000; fi
     echo "$mode $accent 1" >"$XDG_RUNTIME_DIR/lumen-appearance"
     sleep .5
-    click 530 302
-    point 384 296
+    click 530 336
+    point 384 283
     grim "/out/$mode.png"
     check_names "/out/$mode.png" "$mode"
-    click 1230 214
+    click 1240 255
     grim "/out/$mode-search.png"
     check_names "/out/$mode-search.png" "$mode"
     wtype -k Escape
     sleep .3
 done
-echo 'light 1766D8 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
+echo 'light 4263EB 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .5
 
 # A mixed selection cannot transfer the file or bookmark just the folder.
-click 530 302
+click 530 336
 wtype -M ctrl -k End -k space -m ctrl
 sleep .35
-drag 530 302 320 431 mixed
+drag 530 336 320 419 mixed
 if grep -q 'FilesPin: pinned Android' /out/Files.log; then exit 1; fi
 
 # Drag onto Documents itself, then re-drop the same folder at the end.
 # Both drops are shortcut-only, with exactly one Android.
-click 530 302
-drag 530 302 320 431 add
+click 530 336
+drag 530 336 320 419 add
 grep -Fq 'FilesPin: pinned Android (count=6)' /out/Files.log
 grim /out/added.png
-click 320 431
+click 320 419
 grep -Fq 'Files: Android, 1 items' /out/Files.log
-click 320 296
-drag 530 302 320 489 reorder
-click 320 467
+click 320 283
+drag 530 336 320 487 reorder
+click 320 453
 grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Android, 1 items'
 # Keyboard and pointer reorder operate on the same identity. Esc cancels.
 wtype -M ctrl -M shift -k Up -m shift -m ctrl
 sleep .35
 grep -Fq 'FilesFavorite: moved Android to 5' /out/Files.log
-point 320 431
+point 320 419
 echo down >&3
-point 320 296
+point 320 283
 wtype -k Escape
 sleep .25
 echo up >&3
 sleep .4
-drag 320 431 320 489 shortcut
+drag 320 419 320 487 shortcut
 grep -Fq 'FilesFavorite: moved Android to 6' /out/Files.log
-click 320 296
-drag 530 689 320 431 rejected
+click 320 283
+drag 530 723 320 419 rejected
 test -f 'Project Brief.md'
 test ! -e 'Documents/Project Brief.md'
 test ! -e Documents/Android
@@ -91,7 +91,7 @@ grep -qx sample Android/Sdk/example
 if grep -Eq 'Files(Activity|Drop):|exception|unrecognized selector' /out/Files.log; then exit 1; fi
 
 # A content row still accepts the same folder. Its file URI ends in "/".
-drag 530 302 530 432 move
+drag 530 336 530 465 move
 grep -Fq 'FilesDrop: move Android -> Documents' /out/Files.log
 grep -qx sample Documents/Android/Sdk/example
 test ! -e Android
@@ -101,25 +101,25 @@ sleep .8
 grep -qx sample Android/Sdk/example
 test ! -e Documents/Android
 # A multi-folder offer adds both in order while retaining an existing pin.
-click 530 302
+click 530 336
 wtype -M shift -k Down -m shift
 sleep .3
-drag 530 302 320 263 group
-click 320 296
+drag 530 336 320 264 group
+click 320 283
 grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Android, 1 items'
-click 320 330
+click 320 317
 grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Archive, 1 items'
 grep -qx sample Android/Sdk/example
-click 320 364   # Studio is now third
+click 320 351   # Studio is now third
 
 # Hold the pointer still over a content row. Ctrl must change the visible
 # action immediately in both directions, even without a motion event.
-point 530 302
+point 530 336
 echo down >&3
 sleep .15
-point 549 302
-point 570 302
-point 530 432
+point 549 336
+point 570 336
+point 530 465
 sleep .4
 grim /out/stationary-move.png
 wtype -M ctrl -s 1350 -m ctrl &

@@ -97,7 +97,7 @@
             [item->target lastPathComponent]) copy];
         NSString *message = [NSString stringWithFormat:@"Incoming\n%@\n\nAlready here\n%@\n\nKeep Both uses “%@”. Skip leaves this item in place. Cancel stops the remaining items.",
             describeFile(item->source),describeFile(item->target),[job->alternative lastPathComponent]];
-        LMReview *sheet = [LMReview presentIn:[self window] header:[self toolbarHeight] title:@"That name is already in use"
+        LMReview *sheet = [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:@"That name is already in use"
             explanation:message confirm:@"Skip" target:self action:@selector(resolveCollision:)];
         if (sheet) {
             job->awaitingChoice = YES;
@@ -243,7 +243,7 @@
         : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)[nodes count]];
     NSString *message = [NSString stringWithFormat:@"Files and empty folders cannot be recovered. Nonempty folders will be left in place.\n\n%@",
         [[nodes valueForKey:@"path"] componentsJoinedByString:@"\n"]];
-    [LMReview presentIn:[self window] header:[self toolbarHeight] title:title explanation:message
+    [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:message
         confirm:@"Delete Permanently" target:self action:@selector(deleteReviewed:)];
 }
 - (void)deleteSelectedPermanently:(id)sender { [self reviewDeletion:[self selectedNodes]]; }

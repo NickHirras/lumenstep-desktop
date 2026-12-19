@@ -92,11 +92,11 @@ sleep .5
 expect_active GWorkspace
 
 # 2a. Inspector rich preview (RTF text snippet) + toggle hide/show
-click 530 503   # Field Notes.rtf (row 5)
+click 530 551   # Field Notes.rtf (row 5)
 sleep .3
 point 1599 999
 grim /out/verify-inspector-rtf.png
-click 1032 199  # Toolbar Inspector toggle -> hide
+click 1127 255  # Toolbar Inspector toggle -> hide
 sleep .3
 grep -Fq 'FilesInspector: hidden' /out/Files.log
 point 1599 999
@@ -106,33 +106,33 @@ sleep .3
 grep -Fq 'FilesInspector: shown' /out/Files.log
 
 # 2b. Tabs (new tab via toolbar +, navigate, Ctrl+T 3rd tab, deep folder, switch, close)
-click 998 199   # Toolbar + (New Tab)
+click 1055 255  # Toolbar + (New Tab)
 sleep .3
 grep -Fq 'FilesTab: opened tab 2/2' /out/Files.log
-click 320 347   # Sidebar: Assets
+click 320 351   # Sidebar: Assets
 sleep .3
 grep -Fq 'Files: Assets, 2 items' /out/Files.log
 wtype -M ctrl -k t -m ctrl  # 3rd tab via Ctrl+T
 sleep .3
 grep -Fq 'FilesTab: opened tab 3/3' /out/Files.log
-click 320 310   # Sidebar: Projects
+click 320 317   # Sidebar: Projects
 sleep .3
-dblclick 530 320  # Double-click Fieldwork (row 0 with 32px tab bar)
+dblclick 530 336  # Double-click Fieldwork (row 0; integrated header tabs keep content stationary)
 sleep .3
 grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
 point 1599 999
 grim /out/verify-tabs-breadcrumbs.png
 
 # Breadcrumb navigation: click Projects in footer, then root folder icon
-click 565 797
+click 565 812
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
-click 461 797
+click 462 812
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio, 8 items'
 
 # Switch tabs & close back to 1 tab
-click 547 247   # Tab 1 (Studio)
+click 389 207   # Tab 1 (Studio) in integrated 48px header
 sleep .3
 grep -Fq 'FilesTab: switched to tab 1/3' /out/Files.log
 wtype -M ctrl -k w -m ctrl
@@ -141,19 +141,19 @@ grep -Fq 'FilesTab: closed tab, remaining 2' /out/Files.log
 wtype -M ctrl -k w -m ctrl
 sleep .25
 grep -Fq 'FilesTab: closed tab, remaining 1' /out/Files.log
-click 320 279   # Ensure Studio root
+click 320 283   # Ensure Studio root
 
 # 2c. Column view (Miller columns) + Icon/Grid view + List view
-click 1069 199  # Toolbar Columns button
+click 986 255   # Toolbar Columns segment
 sleep .3
 grep -Fq 'FilesView: columns' /out/Files.log
-click 545 380   # Col 0 row 3 = Projects
+click 545 429   # Col 0 row 3 = Projects
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
-click 761 278   # Col 1 row 0 = Fieldwork
+click 761 327   # Col 1 row 0 = Fieldwork
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
-click 977 278   # Col 2 row 0 = Brief.md
+click 977 327   # Col 2 row 0 = Brief.md
 sleep .3
 point 1599 999
 grim /out/verify-columns.png
@@ -164,7 +164,7 @@ sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
 
 # Switch to Icon/Grid view and back to List view via shortcuts
-click 320 279   # Studio
+click 320 283   # Studio
 wtype -M ctrl -k 2 -m ctrl
 sleep .3
 grep -Fq 'FilesView: grid' /out/Files.log
@@ -172,7 +172,7 @@ point 1599 999
 grim /out/verify-icons.png
 # In the five-column grid, Down moves from Archive to Field Notes, even
 # while previewing. Up in the text preview must return to the same folder.
-click 508 286
+click 508 353
 wtype -k space
 sleep .5
 wlrctl toplevel list state:active | grep -q '^GWorkspace: Archive'
@@ -189,7 +189,7 @@ sleep .3
 grep -Fq 'FilesView: list' /out/Files.log
 
 # 2d. Quick Look via Space: Image -> Right arrow -> RTF -> Space closes -> Folder -> Esc -> .deb -> Esc
-click 530 460   # Row 4: Afterglow.png
+click 530 508   # Row 4: Afterglow.png
 sleep .25
 wtype -k space
 sleep .5
@@ -206,7 +206,7 @@ sleep .45
 grep -Fq 'FilesQuickLook: close' /out/Files.log
 expect_active GWorkspace
 
-click 530 417   # Row 3: Projects folder
+click 530 465   # Row 3: Projects folder
 sleep .25
 wtype -k space
 sleep .5
@@ -217,9 +217,9 @@ wtype -k Escape
 sleep .45
 expect_active GWorkspace
 
-click 320 347   # Assets
+click 320 351   # Assets
 sleep .3
-click 530 331   # Row 1: Fieldwork.deb
+click 530 379   # Row 1: Fieldwork.deb
 sleep .25
 wtype -k space
 sleep .5
@@ -231,42 +231,42 @@ sleep .45
 expect_active GWorkspace
 
 # 2e. Search: This Folder (1 match) -> Subfolders (2 matches) -> inline Clear button
-click 320 279   # Studio
+click 320 283   # Studio
 sleep .25
-click 1223 199  # Search field
+click 1240 255  # Search field
 wtype -s 200 -d 70 'afterglow'
 sleep .35
 grep -F 'query <afterglow>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio, 1 items, query <afterglow>'
-click 762 199   # Scope pill -> Subfolders
+click 873 255   # Scope segment -> Subfolders
 sleep .35
 grep -F 'query <afterglow>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio, 2 items, query <afterglow>'
 point 1599 999
 grim /out/verify-search-recursive.png
-click 1326 199  # Inline x clear button
+click 1327 255  # Inline x clear button
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio, 8 items, query <>'
 
 # 2f. Custom Pinned Favorites in Sidebar
-click 320 310   # Projects
+click 320 317   # Projects
 sleep .25
-click 530 288   # Select Fieldwork folder (row 0)
+click 530 336   # Select Fieldwork folder (row 0)
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Pin to Favorites
 sleep .35
 grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
-click 320 279   # Studio
+click 320 283   # Studio
 sleep .25
 point 1599 999
 grim /out/verify-pinned-sidebar.png
-click 320 421   # Click Pinned Fieldwork in sidebar
+click 320 419   # Click Pinned Fieldwork in sidebar
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 wtype -M ctrl -M shift -k Up -m shift -m ctrl
 sleep .35
 grep -Fq 'FilesFavorite: moved Fieldwork to 4' /out/Files.log
-drag 320 386 320 434 verify-favorite-drag
+drag 320 385 320 434 verify-favorite-drag
 grep -Fq 'FilesFavorite: moved Fieldwork to 5' /out/Files.log
-rclick 320 421
+rclick 320 419
 grim /out/verify-favorite-menu.png
 wtype -k Escape
 sleep .25
@@ -279,12 +279,12 @@ grep -Fq 'FilesPin: unpinned Fieldwork (count=4)' /out/Files.log
 #   (ii) Drag file onto folder row in list (Launch Checklist.txt -> Archive)
 #   (iii) Drag folder into Favorites (Fieldwork -> Favorites)
 #   (iv) External drag from Gallery into Files (FieldNotes.rtf -> Studio)
-click 320 279   # Studio (8 items)
+click 320 283   # Studio (8 items)
 sleep .3
-drag 530 604 320 397 verify-drag-sidebar-hover
+drag 530 637 320 385 verify-drag-sidebar-hover
 test -f '/tmp/Studio/Project Brief.md'
 test ! -e '/tmp/Studio/Notes/Project Brief.md'
-drag 530 604 530 389 verify-drag-notes-hover  # Project Brief.md -> Notes in the list
+drag 530 637 530 422 verify-drag-notes-hover  # Project Brief.md -> Notes in the list
 sleep .35
 grep -Fq 'FilesDrop: move Project Brief.md -> Notes' /out/Files.log
 test -f '/tmp/Studio/Notes/Project Brief.md'
@@ -292,22 +292,22 @@ test ! -f '/tmp/Studio/Project Brief.md'
 point 1599 999
 grim /out/verify-drag-moved.png
 
-drag 530 546 530 288  # Row 6 Launch Checklist.txt -> Row 0 Archive folder
+drag 530 594 530 336  # Row 6 Launch Checklist.txt -> Row 0 Archive folder
 sleep .35
 grep -Fq 'FilesDrop: move Launch Checklist.txt -> Archive' /out/Files.log
 test -f '/tmp/Studio/Archive/Launch Checklist.txt'
 test ! -f '/tmp/Studio/Launch Checklist.txt'
 
-click 320 310   # Projects
+click 320 317   # Projects
 sleep .25
-drag 530 288 320 413  # Fieldwork folder -> Favorites insertion area
+drag 530 336 320 413  # Fieldwork folder -> Favorites insertion area
 sleep .35
 grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
 
-click 320 279   # Studio
+click 320 283   # Studio
 sleep .25
 # Position Files on the right and Gallery on the left so Files's list pane is exposed beside Gallery
-drag 827 198 1047 198
+drag 765 207 985 207
 sleep .3
 native_launch Gallery
 click 345 578   # Drag & drop page in Gallery
@@ -338,9 +338,9 @@ if command -v ffmpeg >/dev/null 2>&1; then
     wlrctl toplevel focus app_id:GWorkspace
     expect_active GWorkspace
     sleep .25
-    click 540 347   # Assets in sidebar (shifted +220px right from earlier window drag)
+    click 540 351   # Assets in sidebar (shifted +220px right from earlier window drag)
     sleep .4
-    click 750 331   # Row 1: Demo Clip.mp4
+    click 750 379   # Row 1: Demo Clip.mp4
     sleep .4
     wtype -k space
     sleep .8
@@ -365,11 +365,11 @@ fi
 wlrctl toplevel focus app_id:GWorkspace
 expect_active GWorkspace
 sleep .25
-click 540 279   # Studio (shifted +220px right from earlier window drag)
+click 540 283   # Studio (shifted +220px right from earlier window drag)
 sleep .3
 
-# Click folder title in toolbar to enter path edit mode, capture screenshot, then Esc
-click 810 199
+# Click folder location button in toolbar to enter path edit mode, capture screenshot, then Esc
+click 830 255
 sleep .35
 grep -Fq 'FilesPath: edit /tmp/Studio' /out/Files.log
 point 1599 999
@@ -392,7 +392,7 @@ grep -Fq 'FilesPath: navigated /tmp/Studio/Projects' /out/Files.log
 wtype -M ctrl -M shift -k c -m shift -m ctrl
 sleep .3
 grep -Fq 'FilesCopyPath: /tmp/Studio/Projects' /out/Files.log
-click 540 279   # Studio
+click 540 283   # Studio
 sleep .3
 wtype -M ctrl -k l -m ctrl
 sleep .3
@@ -423,7 +423,7 @@ sleep .35
 grep -Fq 'FilesPath: revealed /tmp/Studio/Assets/Afterglow.png' /out/Files.log
 
 # New Folder (Ctrl+Shift+N) + Inline Rename -> Sketches
-click 540 279   # Studio
+click 540 283   # Studio
 sleep .3
 wtype -M ctrl -M shift -k n -m shift -m ctrl
 sleep .4
@@ -438,9 +438,9 @@ grep -Fq 'FilesRename: Untitled Folder -> Sketches' /out/Files.log
 test -d '/tmp/Studio/Sketches'
 
 # Copy Afterglow.png from Assets into Sketches, paste twice, Duplicate, then Cut+Paste to Archive
-click 540 347   # Assets
+click 540 351   # Assets
 sleep .3
-click 750 288   # Row 0: Afterglow.png
+click 750 336   # Row 0: Afterglow.png
 sleep .25
 wtype -M ctrl -k c -m ctrl
 sleep .25
@@ -478,7 +478,7 @@ test -f '/tmp/Studio/Sketches/Study.png'
 wtype -M ctrl -k x -m ctrl
 sleep .25
 grep -Fq 'FilesClipboard: cut 1 (Study.png)' /out/Files.log
-click 540 504   # Archive (Locations section)
+click 540 497   # Archive (Locations section with 5 favorites)
 sleep .3
 wtype -M ctrl -k v -m ctrl
 sleep .35
@@ -516,22 +516,22 @@ sleep .35
 grep -Fq 'FilesHidden: 0' /out/Files.log
 grep -F 'Files: Sketches,' /out/Files.log | tail -1 | grep -Fq '0 items'
 
-# Right-click context menu on a file in Studio (Row 5: Afterglow.png at y=503)
-click 540 279   # Studio
+# Right-click context menu on a file in Studio (Row 5: Afterglow.png at y=551)
+click 540 283   # Studio
 sleep .3
-rclick 750 503  # Right-click Afterglow.png
+rclick 750 551  # Right-click Afterglow.png
 sleep .35
 grep -Fq 'FilesContextMenu: open' /out/Files.log
-point 800 540   # Hover over an item in the menu
+point 800 580   # Hover over an item in the menu
 sleep .2
 grim /out/verify-context-menu.png
 wtype -k Escape
 sleep .3
 
 # 2j. Up-navigation UX: Backspace go up and select the exited folder so Return re-enters it
-click 540 310   # Projects (shifted +220px right)
+click 540 317   # Projects (shifted +220px right)
 sleep .3
-dblclick 750 288  # Enter Fieldwork
+dblclick 750 336  # Enter Fieldwork
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 wtype -k BackSpace  # Backspace -> Projects with Fieldwork selected
@@ -556,7 +556,7 @@ sleep .25
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio,'
 
 # Search field still consumes Backspace normally instead of navigating up
-click 540 310   # Projects
+click 540 317   # Projects
 sleep .25
 wtype -M ctrl -k f -m ctrl
 sleep .25

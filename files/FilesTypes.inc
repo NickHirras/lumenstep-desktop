@@ -77,7 +77,7 @@ typedef enum {
     DropTargetPinFavorite = 2
 } FilesDropTargetKind;
 
-static void stroke(NSBezierPath *path, int color, CGFloat width)
+static inline void stroke(NSBezierPath *path, int color, CGFloat width)
 {
     [path setLineWidth:width];
     [path setLineCapStyle:NSRoundLineCapStyle];
@@ -86,7 +86,7 @@ static void stroke(NSBezierPath *path, int color, CGFloat width)
     [path stroke];
 }
 
-static void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
+static inline void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
 {
     // Existing call sites pass the origin of the 16-unit live area.
     CGFloat inset = (LMSizeIcon - 16) / 2.0;

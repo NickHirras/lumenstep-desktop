@@ -21,7 +21,6 @@ run_native() {
     -v "$PWD/desktop:/desktop:ro"
     -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
-    -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
     -v "$PWD/files:/work/files:ro"
     -v "$PWD/build/files/FilesDemo.bundle:/opt/FilesDemo.bundle:ro"
     -v "$PWD/$out:/out"
@@ -29,6 +28,9 @@ run_native() {
     -e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1
   )
+  if [[ -d $PWD/build/Gallery.app ]]; then
+    args+=(-v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro")
+  fi
   if [[ -n $script ]]; then
     args+=(-v "$PWD/$script:/desktop/test:ro")
   fi
@@ -43,24 +45,39 @@ run_native() {
   '
 }
 
-echo "==> Checking Files sidebar and folder drops"
-run_native files/verify-native.sh build/files/sidebar -e LUMEN_SIDEBAR_TEST=1
-if [[ ${1:-} == sidebar ]]; then exit 0; fi
+target=${1:-all}
 
-echo "==> Running native Files + feature verification"
-run_native files/verify-native.sh build/files/native-verify
+if [[ $target == all || $target == sidebar ]]; then
+  echo "==> Checking Files sidebar and folder drops"
+  run_native files/verify-native.sh build/files/sidebar -e LUMEN_SIDEBAR_TEST=1
+fi
 
-echo "==> Running clipboard, collision, retry, Undo and Open Beside verification"
-run_native files/verify-workflow.sh build/files/workflow
+if [[ $target == all || $target == native ]]; then
+  echo "==> Running native Files + feature verification"
+  run_native files/verify-native.sh build/files/native-verify
+fi
 
-echo "==> Running LUMEN_PERSONAL persistence verification"
-run_native files/verify-persist.sh build/files/persist-verify -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile
+if [[ $target == all || $target == workflow ]]; then
+  echo "==> Running clipboard, collision, retry, Undo and Open Beside verification"
+  run_native files/verify-workflow.sh build/files/workflow
+fi
 
-echo "==> Running Favorites migration and restoration checks"
-run_native files/verify-persist.sh build/files/favorites -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_FAVORITES_TEST=1
+if [[ $target == all || $target == persist ]]; then
+  echo "==> Running LUMEN_PERSONAL persistence verification"
+  run_native files/verify-persist.sh build/files/persist-verify -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile
+fi
 
-echo "==> Running list column customization checks"
-run_native files/verify-persist.sh build/files/columns -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_COLUMNS_TEST=1
+if [[ $target == all || $target == favorites ]]; then
+  echo "==> Running Favorites migration and restoration checks"
+  run_native files/verify-persist.sh build/files/favorites -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_FAVORITES_TEST=1
+fi
 
-echo "==> Running exact desktop/drag-test"
-run_native "" build/files/drag-out -e LUMEN_DRAG_TEST=1
+if [[ $target == all || $target == columns ]]; then
+  echo "==> Running list column customization checks"
+  run_native files/verify-persist.sh build/files/columns -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_COLUMNS_TEST=1
+fi
+
+if [[ $target == all || $target == drag ]]; then
+  echo "==> Running exact desktop/drag-test"
+  run_native "" build/files/drag-out -e LUMEN_DRAG_TEST=1
+fi

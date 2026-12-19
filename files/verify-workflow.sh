@@ -14,7 +14,7 @@ for _ in {1..100}; do
     sleep .1
 done
 sleep 1.35
-echo "530 290" >&3; sleep .2; echo down >&3; sleep .06; echo up >&3; sleep .5
+echo "530 336" >&3; sleep .2; echo down >&3; sleep .06; echo up >&3; sleep .5
 cd /tmp/Studio
 mkdir -p Source Destination
 for f in A B C D E; do printf '%s\n' "$f" >"Source/$f.txt"; done
@@ -33,7 +33,7 @@ ctrl 2
 grim /out/grid.png
 # Right-click C while E has focus. Dismissing and reopening at the keyboard
 # must keep the whole A/C/E selection as the target.
-echo "754 292" >&3
+echo "754 353" >&3
 sleep .2
 echo rdown >&3; sleep .08; echo rup >&3; sleep .4
 grep -Fq 'FilesContextMenu: open' /out/Files.log

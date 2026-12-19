@@ -45,10 +45,10 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     prefs() { defaults read org.gnustep.GWorkspace LumenFilesListColumns; }
     native_launch
     sleep 1
-    point 819 252
+    point 819 295
     echo rdown >&3; sleep .07; echo rup >&3; sleep .4
     grim /out/header.png
-    click 893 463 # Include Time
+    click 893 506 # Include Time
     prefs | grep -Fq 'time = 1'
     for n in 3 4 5 6; do
         wtype -M ctrl -M shift -k l -m shift -m ctrl
@@ -66,15 +66,15 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     grim /out/inspector-motion.png
     sleep .4
     grim /out/details.png
-    click 1050 253 # Permissions
+    click 1050 295 # Permissions
     defaults read org.gnustep.GWorkspace LumenFilesSortKey | grep -q ' 4'
     # Resize Kind by dragging its trailing edge.
-    point 755 252
+    point 755 295
     echo down >&3; sleep .1
-    point 767 252
+    point 767 295
     echo up >&3; sleep .35
     prefs | grep -q 'kind = 124'
-    click 407 204
+    click 1331 207
     sleep 1
     native_launch
     sleep .8
@@ -110,7 +110,7 @@ expected = [sys.argv[1] + suffix for suffix in sys.argv[2:]]
 assert paths == expected, (paths, expected)' "$docs" "$@"
     }
     restore_defaults() {
-        point 317 254
+        point 317 250
         echo rdown >&3; sleep .07; echo rup >&3
         sleep .4
         grim /out/restore.png
@@ -119,21 +119,22 @@ assert paths == expected, (paths, expected)' "$docs" "$@"
     }
     native_launch
     sleep 1
-    click 320 421
+    click 320 419
     grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
-    click 320 455
+    click 320 453
     grep -Fq 'Files: Fieldwork, 2 items' /out/Files.log
     point 1599 999
     grim /out/migrated.png
     custom=(/Projects/Fieldwork /Archive/Fieldwork /Offline)
     check_favorites '' /Projects /Assets /Notes "${custom[@]}"
-    click 320 489
+    click 320 487
     sleep 3.4
     grim /out/unavailable.png
     grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 2 items'
     check_favorites '' /Projects /Assets /Notes "${custom[@]}"
-    click 320 310
-    wtype -M ctrl -k d -m ctrl
+    click 320 317
+    sleep .25
+    wtype -s 40 -M ctrl -k d -m ctrl
     sleep .4
     check_favorites '' /Assets /Notes "${custom[@]}"
     grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects,'
@@ -141,7 +142,7 @@ assert paths == expected, (paths, expected)' "$docs" "$@"
     restore_defaults
     restore_defaults
     check_favorites '' /Assets /Notes "${custom[@]}" /Projects
-    click 407 204
+    click 1331 207
     sleep 1
     defaults write "$domain" LumenFilesFavorites '()'
     native_launch
@@ -164,25 +165,25 @@ for _ in {1..60}; do
     sleep .15
 done
 sleep .5
-click 320 310   # Projects
+click 320 317   # Projects
 sleep .25
-click 530 288   # Select Fieldwork
+click 530 336   # Select Fieldwork
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Pin Fieldwork
 sleep .3
 grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
-click 998 199   # New Tab (2/2)
+click 1055 255  # New Tab (2/2)
 sleep .3
-click 320 347   # Assets in tab 2
+click 320 351   # Assets in tab 2
 sleep .3
-click 1069 199  # Columns view in tab 2
+click 986 255   # Columns view in tab 2
 sleep .3
-click 1032 199  # Hide Inspector
+click 1127 255  # Hide Inspector
 sleep .3
 grep -Fq 'FilesInspector: hidden' /out/Files.log
 grep -Fq 'FilesView: columns' /out/Files.log
 # Close GWorkspace
-click 407 204
+click 1331 207
 sleep .8
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 
@@ -213,7 +214,7 @@ grep -rq 'LumenFilesTabs' "$HOME/GNUstep/Defaults"
 grep -rq 'Fieldwork' "$HOME/GNUstep/Defaults"
 
 # Click Fieldwork at the end of Favorites to confirm it is live after restart
-click 320 421
+click 320 419
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 
@@ -245,13 +246,13 @@ assert m, f"Restore Previous Tabs not checked after toggle: {s}"
 ' "$layout_after"
 
 # Prepare 2 tabs (Tab 1: Projects, Tab 2: Assets) and close
-click 320 310   # Projects in Tab 1
+click 320 317   # Projects in Tab 1
 sleep .3
-click 998 199   # New Tab (2/2)
+click 1055 255  # New Tab (2/2)
 sleep .3
-click 320 347   # Assets in Tab 2
+click 320 351   # Assets in Tab 2
 sleep .3
-click 407 204   # Close GWorkspace
+click 1331 207  # Close GWorkspace
 sleep .8
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 
@@ -266,12 +267,12 @@ point 1599 999
 grim /out/verify-persist-restored.png
 
 grep -Fq 'FilesState: tabs=2 active=2 view=columns inspector=hidden restoreTabs=on' /out/Files.log
-# Click Tab 1 (Projects) in restored tab bar to verify both tabs persisted
-click 547 247
+# Click Tab 1 (Projects) in restored integrated header tab bar to verify both tabs persisted
+click 389 207
 sleep .35
 grep -Fq 'FilesTab: switched to tab 1/2 (Projects)' /out/Files.log
 # Click pinned Fieldwork in sidebar to confirm pinned favorites remain live
-click 320 421
+click 320 419
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 

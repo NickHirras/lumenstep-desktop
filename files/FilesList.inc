@@ -119,6 +119,7 @@
 
 - (void)chooseColumns:(id)sender
 {
+    if (sender != columnButton) [columnButton acknowledgePress];
     if ([self activeTab]->viewMode != ViewList) [self switchViewMode:ViewList];
     [self layoutList];
     [columnButton showMenu:[self listMenuFor:[listKeys() objectAtIndex:[self activeTab]->sortKey]]];
@@ -126,7 +127,7 @@
 
 - (NSString *)listKeyAt:(CGFloat)x
 {
-    x -= [self navigationWidth];
+    x -= [self contentStartX];
     if (x < [listColumns pinnedWidth]) return @"name";
     for (NSString *key in [listColumns visibleKeys])
         if (x < [listColumns originForKey:key]+[listColumns columnWidth:key]) return key;
@@ -135,7 +136,8 @@
 
 - (void)drawListFields:(FSNode *)node at:(CGFloat)y keys:(NSArray *)order
 {
-    CGFloat x = [self navigationWidth], pin = [listColumns pinnedWidth];
+    LMPalette p = LMPaletteCurrent();
+    CGFloat x = [self contentStartX], pin = [listColumns pinnedWidth];
     NSString *sorted = [listKeys() objectAtIndex:[self activeTab]->sortKey];
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(NSMakeRect(x+pin,y,MAX(0,[self bodyWidth]-pin-LMSizeTarget),LMSizeTarget));
@@ -145,11 +147,14 @@
         if (MIN(left+width,x+[self bodyWidth]-LMSizeTarget)-MAX(left,x+pin) <= LMSizeTarget) continue;
         if (node) {
             NSString *value = listValue(node,[listKeys() indexOfObject:key],showTime);
-            LMLabel(value,left+9,y+12,width-16,12,NO,Muted);
+            LMDrawLabel(value, NSMakeRect(left+9, y+12, width-16, 18),
+                        LMFont(LMTypeCaptionSize, NO), LMRawColor(p.mutedStrong));
         } else {
             BOOL active = [key isEqual:sorted];
-            LMLine(left,y+10,left,y+24,Border,1);
-            LMLabel(listTitle(key),left+9,y+10,width-(active ? 26 : 14),11,YES,active ? Ink : Muted);
+            [LMRawColor(p.border) setFill];
+            NSRectFill(NSMakeRect(left, y+10, LMStrokeRule, 14));
+            LMDrawLabel(listTitle(key), NSMakeRect(left+9, y+10, width-(active ? 26 : 14), 17),
+                        LMFont(11, YES), LMRawColor(active ? p.ink : p.mutedStrong));
             if (active) [self drawSortIndicatorAtX:left+width-14 y:y+13 ascending:[self activeTab]->sortAscending];
         }
     }

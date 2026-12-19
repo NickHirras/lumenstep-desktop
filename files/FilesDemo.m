@@ -6,7 +6,7 @@
 #import <objc/runtime.h>
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenAccessibleCollection.h"
-#import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
 #import "../kit/LumenTableColumns.inc"
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenBeside.inc"
@@ -34,6 +34,189 @@
 - (NSUInteger)lumenDraggingModifierFlags;
 @end
 
+static inline NSInteger segmentIndexForViewMode(FilesViewMode mode)
+{
+    return mode == ViewGrid ? 0 : (mode == ViewList ? 1 : 2);
+}
+
+static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
+{
+    return idx == 0 ? ViewGrid : (idx == 1 ? ViewList : ViewColumns);
+}
+
+@class FilesDemo;
+
+@interface FilesMotionBox : NSObject {
+@public
+    LMControlMotion motion;
+}
+@end
+@implementation FilesMotionBox
+@end
+
+@interface FilesStarBarButton : LMBarButton {
+@public
+    BOOL starFilled;
+}
+@end
+
+@implementation FilesStarBarButton
+- (void)drawRect:(NSRect)dirtyRect
+{
+    NSRect box = [self bounds];
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], marked);
+    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    BOOL fillSelected = marked && !hideSelectedBg;
+    if (barOutlined && !fillSelected) {
+        [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) setFill];
+        [path fill];
+    } else if (fillSelected) {
+        [LMRawColor(palette.accentSoft) setFill];
+        [path fill];
+    }
+    if (motion.wash.value > 0.0) {
+        [[LMRawColor(palette.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+        [path fill];
+    }
+    if (barOutlined && !fillSelected) {
+        [LMRawColor(enabled ? palette.outline : palette.disabledButtonBorder) setStroke];
+        [path setLineWidth:LMStrokeRule];
+        [path stroke];
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        [LMRawColor(palette.accentText) setStroke];
+        [path setLineWidth:LMStrokeFocus];
+        [path stroke];
+    }
+    unsigned inkHex = !enabled ? palette.disabledText : (marked ? palette.accentText : palette.ink);
+    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, LMRawColor(inkHex), NSForegroundColorAttributeName, nil];
+    CGFloat starBase = 15.0;
+    CGFloat iconReserve = starBase + LMSpace2;
+    NSString *s = LMFit([self title] ?: @"", MAX(0, NSWidth(box) - iconReserve - LMSpace2), attrs);
+    NSSize size = [s sizeWithAttributes:attrs];
+    CGFloat totalW = iconReserve + size.width;
+    CGFloat startX = round(NSMidX(box) - totalW * 0.5);
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat starScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box) - starBase * 0.5, starBase, starBase), rtl);
+    CGFloat inset = starBase * (1.0 - starScale) * 0.5;
+    unsigned bgHex = fillSelected ? palette.accentSoft : palette.controlBg;
+    LMDrawStar(NSInsetRect(slot, inset, inset), starFilled, palette, bgHex);
+    NSRect labelRect = LMLogicalRect(box,
+        NSMakeRect(startX + iconReserve, round(NSMidY(box) - size.height * 0.5), size.width, size.height), rtl);
+    [s drawAtPoint:labelRect.origin withAttributes:attrs];
+}
+@end
+
+@interface FilesLocationButton : LMBarButton {
+@public
+    FilesDemo *filesOwner;
+}
+@end
+
+@interface FilesViewSegments : LMSegments
+@end
+
+@implementation FilesViewSegments
+- (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color
+{
+    LMIcon icon = (index == 0) ? LMIconGrid : (index == 1 ? LMIconList : LMIconColumns);
+    LMDrawIcon(icon, rect, color, LMViewIsRTL(self));
+}
+@end
+
+@interface FilesFieldBox : NSView {
+@public
+    LMPalette palette;
+    BOOL focused;
+    BOOL hasError;
+    LMIcon leadIcon;
+    NSTextField *ownedField;
+}
+- (void)layoutField:(NSTextField *)field actionButton:(NSButton *)btn showAction:(BOOL)showAction rtl:(BOOL)rtl;
+@end
+
+@implementation FilesFieldBox
+- (BOOL)isFlipped { return YES; }
+- (void)mouseDown:(NSEvent *)event
+{
+    (void)event;
+    if (ownedField && [ownedField window]) {
+        [[ownedField window] makeFirstResponder:ownedField];
+    }
+}
+- (void)layoutField:(NSTextField *)field actionButton:(NSButton *)btn showAction:(BOOL)showAction rtl:(BOOL)rtl
+{
+    NSRect b = [self bounds];
+    CGFloat w = NSWidth(b), h = NSHeight(b);
+    CGFloat lead = 30.0;
+    CGFloat trail = showAction ? 30.0 : 10.0;
+    [btn setHidden:!showAction];
+    if (showAction) {
+        NSRect btnRect = LMLogicalRect(b, NSMakeRect(w - 28, round((h - 24) * 0.5), 24, 24), rtl);
+        if (!NSEqualRects([btn frame], btnRect)) [btn setFrame:btnRect];
+    }
+    CGFloat fh = 20.0;
+    NSRect fr = LMLogicalRect(b, NSMakeRect(lead, round((h - fh) * 0.5), MAX(32, w - lead - trail), fh), rtl);
+    NSTextAlignment wantAlign = rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+    if ([field alignment] != wantAlign && ![field currentEditor]) {
+        [field setAlignment:wantAlign];
+    }
+    if (!NSEqualRects([field frame], fr)) {
+        [field setFrame:fr];
+    }
+}
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    NSRect b = [self bounds];
+    if (NSIsEmptyRect(b)) return;
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat inset = (focused || hasError) ? 1.0 : 0.5;
+    NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, inset, inset)
+                                                        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(palette.controlBg) setFill];
+    [box fill];
+    unsigned borderHex = hasError ? palette.critical : (focused ? palette.accentFocus : palette.outline);
+    [LMRawColor(borderHex) setStroke];
+    [box setLineWidth:(focused || hasError) ? LMStrokeFocus : LMStrokeRule];
+    [box stroke];
+
+    NSRect iconRect = LMLogicalRect(b, NSMakeRect(8, round(NSMidY(b) - 8), 16, 16), rtl);
+    unsigned iconHex = hasError ? palette.critical : (focused ? palette.accentText : palette.mutedStrong);
+    LMDrawIcon(leadIcon, iconRect, LMRawColor(iconHex), rtl);
+}
+@end
+
+@interface FilesTabButton : LMBarButton {
+@public
+    FilesDemo *filesOwner;
+    NSUInteger tabIndex;
+    BOOL reservesCloseSlot;
+}
+@end
+
+@interface FilesTabStrip : NSView {
+@public
+    FilesDemo *filesOwner;
+    LMPillMark *pillMark;
+    NSMutableArray *tabButtons;
+    NSMutableArray *closeButtons;
+    LMBarButton *plusButton;
+}
+- (id)initWithOwner:(FilesDemo *)owner;
+- (void)syncTabs:(NSArray *)tabs activeIndex:(NSUInteger)activeIdx palette:(LMPalette)p rtl:(BOOL)rtl animated:(BOOL)animated;
+- (NSRect)tabRectAtIndex:(NSUInteger)idx inView:(NSView *)targetView;
+@end
+
 @interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout>
 {
     id viewer;
@@ -50,11 +233,11 @@
     NSString *resizingColumn;
     CGFloat resizeX, resizeWidth;
     LMTransition *inspectorMotion;
-    LMSegmentMark viewMark;
     CGFloat inspectorProgress;
     BOOL showTabBar;
     BOOL showHidden;
     BOOL restoreTabs;
+    CGFloat separateTabHeight;
 
     NSArray *items;
     FSNode *selection;
@@ -62,6 +245,7 @@
     NSInteger pendingStep;
     NSString *failedPath;
     BOOL secondary;
+    BOOL loadingDirectory;
     NSTimer *driveTimer;
     NSImage *thumbnail;
     NSString *textSnippet;
@@ -73,37 +257,73 @@
     BOOL mediaThumbnailIsVideo;
     NSString *mediaArtist;
     LumenQuickLookWindow *previewWindow;
-    NSTextField *searchField;
+
+    FilesTabStrip *tabStrip;
+    LMBarButton *backButton, *forwardButton, *upButton;
+    FilesLocationButton *locationButton;
+    LMBarButton *copyLocationButton;
+    FilesViewSegments *viewSegments;
+    LMSegments *scopeSegments;
+    LMBarButton *newTabButton, *activityButton, *inspectorButton;
+    LMBarButton *restoreTrashButton, *emptyTrashButton;
+    LMBarButton *locationsButton, *modeButton;
+
+    FilesFieldBox *searchContainer;
+    LMBarField *searchField;
+    LMBarButton *clearSearchButton;
     BOOL suppressSearchNotify;
 
-    NSTextField *pathField;
+    FilesFieldBox *pathContainer;
+    LMBarField *pathField;
+    LMBarButton *pathCopyButton, *pathGoButton, *pathCancelButton;
     BOOL pathEditing;
     BOOL pathEditError;
     BOOL committingPathEdit;
     BOOL suppressNextPathCommit;
-    BOOL titleHovered;
-    NSTrackingRectTag titleTrackTag;
+    LMSpring pathErrorSpring;
+    NSTimeInterval pathErrorRequested;
 
-    NSTextField *inlineEditField;
+    LMBarField *inlineEditField;
     NSString *renamingPath;
     NSRect renamingRect;
     BOOL renameError;
     BOOL committingRename;
     BOOL suppressNextRenameCommit;
+    LMSpring renameErrorSpring;
+    NSTimeInterval renameErrorRequested;
+
+    LMRevealView *inspectorControlsClip;
+    LMBarButton *inspectorQuickLookButton;
+    FilesStarBarButton *inspectorFavoriteButton;
+    LMBarButton *inspectorDeleteButton;
+
+    LMProgress *directoryProgress;
+    LMProgress *transferProgress;
+    LMBarButton *footerCancelButton;
+
+    NSMutableDictionary *sidebarRowMotions;
+    NSString *hoveredSidebarKey;
+    NSString *pressedSidebarKey;
+    LMSpring sidebarMarkY;
+    NSTimeInterval sidebarMarkRequested;
+    CGFloat sidebarMarkOffset;
+    CGFloat sidebarMarkX;
+    BOOL sidebarMarkReady;
+
+    NSMutableDictionary *itemRowMotions;
+    NSString *hoveredItemKey;
+    NSTrackingRectTag surfaceHoverTrack;
 
     NSArray *reviewedDeletion;
     NSString *renameStamp;
     NSString *contextTargetPath;
 
-    LMBarButton *locationsButton, *modeButton;
-    LMBarMark *tabMark;
     BOOL compactInspector;
     CGFloat previousWidth;
     BOOL pendingCollapse;
     BOOL dragArmed;
     NSPoint dragStart;
     NSString *dragCandidatePath;
-
 
     FilesDropTargetKind dropTargetKind;
     NSString *dropTargetPath;
@@ -129,6 +349,9 @@
 - (NSRect)itemRect:(NSUInteger)i;
 - (LMCollectionLayout)collectionLayout;
 - (void)openNewTabAtPath:(NSString *)path;
+- (void)selectTabAtIndex:(NSUInteger)index;
+- (void)closeTabAtIndex:(NSUInteger)index;
+- (void)newTab:(id)sender;
 - (void)installCommands;
 - (void)select:(FSNode *)node;
 - (void)scrollSelectionIntoView:(NSUInteger)index;
@@ -153,55 +376,299 @@
 - (void)commitRename:(id)sender;
 - (void)createNewFolder:(id)sender;
 - (void)copyPath:(id)sender;
+- (void)copyCurrentFolderPath:(id)sender;
 - (void)cut:(id)sender;
 - (void)copy:(id)sender;
 - (void)paste:(id)sender;
 - (void)duplicateSelected:(id)sender;
 - (void)trashSelected:(id)sender;
+- (void)restoreSelectedFromTrash:(id)sender;
+- (void)emptyTrash:(id)sender;
 - (void)deleteSelectedPermanently:(id)sender;
 - (void)toggleHiddenFiles:(id)sender;
 - (void)toggleRestoreTabs:(id)sender;
 - (void)selectAll:(id)sender;
-- (void)updateTitleTrackingRect;
 
-- (NSRect)pathBarRectForWidth:(CGFloat)width;
-- (void)completePathInput;
-- (void)copyPathString:(NSString *)text label:(NSString *)label;
 - (BOOL)hasClipboardFiles;
 - (void)revealFocus;
 - (BOOL)isPathCut:(NSString *)path;
 - (void)layoutControls;
+- (void)rebuildKeyViewLoop;
+- (CGFloat)headerHeight;
+- (CGFloat)navigationWidth;
+- (CGFloat)workTop;
+- (CGFloat)actionBarHeight;
+- (CGFloat)toolbarHeight;
+- (CGFloat)reviewHeaderHeight;
 - (CGFloat)contentTop;
+- (CGFloat)contentStartX;
 - (CGFloat)bodyWidth;
+- (CGFloat)inspectorWidth;
+- (NSRect)sidebarRect;
+- (BOOL)pointInSidebar:(NSPoint)p;
+- (NSString *)sidebarRowKeyAt:(NSPoint)p outPath:(NSString **)outPath;
+- (NSString *)pinnableFolderPath;
+- (NSArray *)nodesForColumnPath:(NSString *)dirPath atIndex:(NSUInteger)colIdx;
+- (CGFloat)columnOffsetForPath:(NSString *)dirPath;
+- (void)completePathInput;
+- (void)copyPathString:(NSString *)text label:(NSString *)label;
+- (FilesMotionBox *)motionBoxForSidebarKey:(NSString *)key create:(BOOL)create;
+- (FilesMotionBox *)motionBoxForItemKey:(NSString *)key create:(BOOL)create;
 - (void)chooseColumns:(id)sender;
 - (void)loadList:(NSDictionary *)saved;
 - (void)loadFavorites;
 - (void)showActivity:(id)sender;
+- (void)cancelTransfer:(id)sender;
 - (void)favoritesChanged:(NSNotification *)note;
 - (void)drawDropOutline:(NSRect)rect radius:(CGFloat)radius;
 - (NSArray *)locationNames;
 - (NSString *)favoriteName:(NSString *)path;
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
+- (NSMenu *)locationContextMenu;
+- (NSMenu *)tabContextMenuForIndex:(NSUInteger)idx;
 - (void)openBesidePath:(NSString *)path;
 - (NSRect)tabRectAtIndex:(NSUInteger)idx width:(CGFloat)width;
 - (void)quickLookClose;
 - (void)transfer:(NSArray *)paths to:(NSString *)folder move:(BOOL)move origin:(NSString *)origin;
 @end
 
-static void fileSelection(NSRect rect, BOOL selected, BOOL focused, LMPalette palette)
+@implementation FilesLocationButton
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event
 {
-    LMCollectionDrawSelection(rect,selected,focused,palette);
+    (void)event;
+    return [filesOwner locationContextMenu];
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event
+{
+    (void)event;
+    return [filesOwner locationContextMenu];
+}
+@end
+
+@implementation FilesTabButton
+- (void)otherMouseDown:(NSEvent *)event
+{
+    if ([event buttonNumber] == 2 && filesOwner) {
+        [filesOwner closeTabAtIndex:tabIndex];
+        return;
+    }
+    [super otherMouseDown:event];
+}
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event
+{
+    (void)event;
+    return [filesOwner tabContextMenuForIndex:tabIndex];
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event
+{
+    (void)event;
+    return [filesOwner tabContextMenuForIndex:tabIndex];
+}
+- (void)drawRect:(NSRect)dirtyRect
+{
+    if (!reservesCloseSlot) {
+        [super drawRect:dirtyRect];
+        return;
+    }
+    NSString *savedTitle = [[[self title] retain] autorelease];
+    NSInteger savedIcon = barIcon;
+    barIcon = -1;
+    [super setTitle:@""];
+    [super drawRect:dirtyRect];
+    barIcon = savedIcon;
+    [super setTitle:savedTitle];
+
+    NSRect box = [self bounds];
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    unsigned inkHex = ![self isEnabled] ? palette.disabledText : (marked ? palette.accentText : palette.ink);
+    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, LMRawColor(inkHex), NSForegroundColorAttributeName, nil];
+    CGFloat leadPad = LMSpace3;
+    CGFloat closePad = 28.0;
+    CGFloat iconReserve = (barIcon >= 0) ? (LMSizeIcon + LMSpace2) : 0;
+    CGFloat maxTextW = MAX(0, NSWidth(box) - leadPad - closePad - iconReserve);
+    NSString *s = LMFit(savedTitle ?: @"", maxTextW, attrs);
+    NSSize size = [s sizeWithAttributes:attrs];
+    if (barIcon >= 0) {
+        NSRect slot = LMLogicalRect(box, NSMakeRect(leadPad, NSMidY(box) - LMSizeIcon * 0.5, LMSizeIcon, LMSizeIcon), rtl);
+        CGFloat inset = LMSizeIcon * (1.0 - iconScale) * 0.5;
+        LMDrawIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(inkHex), rtl);
+    }
+    NSRect labelRect = LMLogicalRect(box,
+        NSMakeRect(leadPad + iconReserve, round(NSMidY(box) - size.height * 0.5), size.width, size.height), rtl);
+    [s drawAtPoint:labelRect.origin withAttributes:attrs];
+}
+@end
+
+@implementation FilesTabStrip
+- (id)initWithOwner:(FilesDemo *)owner
+{
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        filesOwner = owner;
+        tabButtons = [NSMutableArray new];
+        closeButtons = [NSMutableArray new];
+        pillMark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:pillMark];
+        plusButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [plusButton setIcon:LMIconPlus];
+        [plusButton setOutlined:YES];
+        [plusButton setTarget:owner];
+        [plusButton setAction:@selector(newTab:)];
+        [self addSubview:plusButton];
+    }
+    return self;
+}
+- (void)dealloc
+{
+    [tabButtons release];
+    [closeButtons release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point
+{
+    return LMHeaderStripHit(self, [super hitTest:point]);
+}
+- (void)tabPressed:(FilesTabButton *)sender
+{
+    [filesOwner selectTabAtIndex:sender->tabIndex];
+}
+- (void)tabClosePressed:(LMBarButton *)sender
+{
+    [filesOwner closeTabAtIndex:(NSUInteger)[sender tag]];
+}
+- (void)syncTabs:(NSArray *)tabList activeIndex:(NSUInteger)activeIdx palette:(LMPalette)p rtl:(BOOL)rtl animated:(BOOL)animated
+{
+    NSUInteger count = [tabList count];
+    while ([tabButtons count] < count) {
+        FilesTabButton *tb = [[[FilesTabButton alloc] initWithFrame:NSZeroRect] autorelease];
+        tb->filesOwner = filesOwner;
+        [tb setIcon:LMIconFolder];
+        [tb setDrawsSelectedBackground:NO];
+        [tb setTarget:self];
+        [tb setAction:@selector(tabPressed:)];
+        [self addSubview:tb];
+        [tabButtons addObject:tb];
+
+        LMBarButton *cb = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [cb setIcon:LMIconClose];
+        [cb setTarget:self];
+        [cb setAction:@selector(tabClosePressed:)];
+        [self addSubview:cb];
+        [closeButtons addObject:cb];
+    }
+    while ([tabButtons count] > count) {
+        [[tabButtons lastObject] removeFromSuperview];
+        [tabButtons removeLastObject];
+        [[closeButtons lastObject] removeFromSuperview];
+        [closeButtons removeLastObject];
+    }
+
+    NSRect bounds = [self bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    [pillMark setFrame:bounds];
+    if (!count || w < 40) return;
+
+    BOOL standaloneRow = !LMHeaderClass() || NSMinY([self frame]) >= LMSizeHeader;
+    CGFloat leadPad = standaloneRow ? ([filesOwner navigationWidth] + 8) : 4;
+    if (leadPad + 80 > w) leadPad = 8;
+    CGFloat plusSide = 28;
+    CGFloat avail = MAX(64, w - leadPad - plusSide - 12);
+    CGFloat tabW = MIN(184, MAX(88, floor((avail - (MAX(1, count) - 1) * 4) / (CGFloat)count)));
+    NSInteger maxVis = MAX(1, (NSInteger)floor((avail + 4) / (tabW + 4)));
+    NSInteger start = MAX(0, (NSInteger)activeIdx + 1 - maxVis);
+    CGFloat ty = round((h - 30) * 0.5);
+
+    CGFloat cursor = leadPad;
+    NSRect activeRect = NSZeroRect;
+    for (NSUInteger i = 0; i < count; i++) {
+        FilesTabButton *tb = [tabButtons objectAtIndex:i];
+        LMBarButton *cb = [closeButtons objectAtIndex:i];
+        tb->tabIndex = i;
+        [cb setTag:(NSInteger)i];
+        if ((NSInteger)i < start || cursor + tabW > w - plusSide - 6) {
+            [tb setHidden:YES];
+            [cb setHidden:YES];
+            continue;
+        }
+        FilesTab *tab = [tabList objectAtIndex:i];
+        NSString *name = displayPathName(tab->currentPath) ?: @"Files";
+        BOOL active = (i == activeIdx);
+        NSRect logTab = LMLogicalRect(bounds, NSMakeRect(cursor, ty, tabW, 30), rtl);
+        [tb setHidden:NO];
+        [tb setFrame:logTab];
+        [tb configure:[NSString stringWithFormat:@"%@ (Tab %lu of %lu)", name, (unsigned long)(i + 1), (unsigned long)count]
+                label:name selected:active palette:p];
+        if (active) activeRect = logTab;
+
+        BOOL showClose = (count > 1) && (tabW >= 96);
+        tb->reservesCloseSlot = showClose;
+        [cb setHidden:!showClose];
+        if (showClose) {
+            NSRect closeLocal = LMLogicalRect(logTab,
+                NSMakeRect(NSMaxX(logTab) - 25, round(NSMidY(logTab) - 11), 22, 22), rtl);
+            [cb setFrame:closeLocal];
+            [cb configure:[NSString stringWithFormat:@"Close %@ Tab", name] label:@"" selected:NO palette:p];
+        }
+        cursor += tabW + 4;
+    }
+
+    [plusButton setHidden:NO];
+    [plusButton configure:@"New Tab (Ctrl+T)" label:@"" selected:NO palette:p];
+    NSRect plusRect = LMLogicalRect(bounds, NSMakeRect(MIN(w - plusSide - 4, cursor + 2), round((h - plusSide) * 0.5), plusSide, plusSide), rtl);
+    [plusButton setFrame:plusRect];
+
+    if (!NSIsEmptyRect(activeRect)) {
+        [pillMark setHidden:NO];
+        [pillMark selectRect:activeRect palette:p animated:animated];
+    } else {
+        [pillMark setHidden:YES];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (NSRect)tabRectAtIndex:(NSUInteger)idx inView:(NSView *)targetView
+{
+    if ([self isHidden] || idx >= [tabButtons count]) return NSZeroRect;
+    FilesTabButton *tb = [tabButtons objectAtIndex:idx];
+    if ([tb isHidden]) return NSZeroRect;
+    return [self convertRect:[tb frame] toView:targetView];
+}
+- (void)drawRect:(NSRect)dirty
+{
+    BOOL standaloneRow = !LMHeaderClass() || NSMinY([self frame]) >= LMSizeHeader;
+    if (!standaloneRow) return;
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(dirty);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0, NSHeight([self bounds]) - LMStrokeRule, NSWidth([self bounds]), LMStrokeRule));
+}
+@end
+
+static void fileSelection(NSRect rect, BOOL selected, BOOL focused, BOOL rtl, LMPalette palette)
+{
+    LMCollectionDrawSelection(rect, selected, focused, palette);
     if (selected) {
         [LMRawColor(palette.accentFocus) setFill];
-        NSRectFill(NSMakeRect(NSMinX(rect)+LMStrokeFocusGap,NSMidY(rect)-LMSpace2,LMStrokeFocus,LMSpace4));
+        CGFloat x = rtl ? (NSMaxX(rect) - LMStrokeFocusGap - LMStrokeFocus) : (NSMinX(rect) + LMStrokeFocusGap);
+        NSRect bar = NSMakeRect(x, NSMidY(rect) - LMSpace2, LMStrokeFocus, LMSpace4);
+        [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:LMStrokeFocus * 0.5 yRadius:LMStrokeFocus * 0.5] fill];
     }
 }
 
-static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size, BOOL bold, int color)
+static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size, BOOL bold, NSColor *color)
 {
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(size,bold) forKey:NSFontAttributeName];
-    CGFloat width = MIN(NSWidth(tile)-16,ceil([label sizeWithAttributes:attrs].width));
-    LMLabel(label,floor(NSMidX(tile)-width/2),NSMinY(tile)+offset,width,size,bold,color);
+    if (![label length] || NSWidth(tile) <= 16) return;
+    NSFont *font = LMFont(size, bold);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, color, NSForegroundColorAttributeName, nil];
+    NSString *fitted = LMFit(label, NSWidth(tile) - 14, attrs);
+    CGFloat width = MIN(NSWidth(tile) - 14, ceil([fitted sizeWithAttributes:attrs].width));
+    [fitted drawInRect:NSMakeRect(floor(NSMidX(tile) - width * 0.5), NSMinY(tile) + offset, width + 2, size + 6)
+        withAttributes:attrs];
 }
 
 @implementation FilesDemo
@@ -211,6 +678,30 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return [super becomeFirstResponder]; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return [super resignFirstResponder]; }
+
+- (FilesMotionBox *)motionBoxForSidebarKey:(NSString *)key create:(BOOL)create
+{
+    if (![key length]) return nil;
+    FilesMotionBox *box = [sidebarRowMotions objectForKey:key];
+    if (!box && create) {
+        if ([sidebarRowMotions count] > 64) [sidebarRowMotions removeAllObjects];
+        box = [[[FilesMotionBox alloc] init] autorelease];
+        [sidebarRowMotions setObject:box forKey:key];
+    }
+    return box;
+}
+
+- (FilesMotionBox *)motionBoxForItemKey:(NSString *)key create:(BOOL)create
+{
+    if (![key length]) return nil;
+    FilesMotionBox *box = [itemRowMotions objectForKey:key];
+    if (!box && create) {
+        if ([itemRowMotions count] > 96) [itemRowMotions removeAllObjects];
+        box = [[[FilesMotionBox alloc] init] autorelease];
+        [itemRowMotions setObject:box forKey:key];
+    }
+    return box;
+}
 
 - (FilesTab *)activeTab
 {
@@ -233,14 +724,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (CGFloat)tabBarHeight
 {
-    return ([tabs count] > 1 || showTabBar) ? TabBarHeight : 0;
+    return separateTabHeight;
 }
 
 #import "FilesWindows.inc"
 
 - (CGFloat)contentTop
 {
-    return [self toolbarHeight] + [self tabBarHeight];
+    return [self toolbarHeight];
 }
 
 - (CGFloat)inspectorWidth
@@ -274,7 +765,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     if (secondary || ![self shouldPersist]) return;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    [defaults setObject:favoritePaths forKey:@"LumenFilesFavorites"];
+    [defaults setObject:[NSArray arrayWithArray:favoritePaths] forKey:@"LumenFilesFavorites"];
     [defaults setBool:inspectorVisible forKey:@"LumenFilesInspectorVisible"];
     [defaults setBool:showTabBar forKey:@"LumenFilesShowTabBar"];
     [defaults setBool:showHidden forKey:@"LumenFilesShowHidden"];
@@ -474,6 +965,70 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self setNeedsDisplay:YES];
 }
 
+- (void)activityUpdated:(NSNotification *)note
+{
+    (void)note;
+    FilesActivity *job = [FilesActivity shared];
+    NSUInteger total = [job->batch count];
+    NSUInteger done = 0, failed = 0, skipped = 0, unknown = 0;
+    for (FilesTransfer *item in job->batch) {
+        if (item == job->running) continue;
+        if (item->complete) done++;
+        else if (item->uncertain) unknown++;
+        else if (item->skipped) skipped++;
+        else if (item->reason) failed++;
+    }
+    NSUInteger left = total >= (done + failed + skipped + unknown) ? (total - done - failed - skipped - unknown) : 0;
+    [transferProgress setWavy:YES];
+    [transferProgress setCompleted:done total:total label:job->origin ?: @"File transfer"];
+    if (job->registration && left > 0) {
+        BOOL activelyWorking = (job->running != nil) && !job->stopping && !job->awaitingChoice;
+        if ([transferProgress isHidden] && done == 0 && activelyWorking) {
+            [transferProgress setWorkingDelayed:YES];
+        } else {
+            [transferProgress setActive:YES];
+            [transferProgress setWorking:activelyWorking];
+        }
+    } else {
+        [transferProgress setWorkingDelayed:NO];
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)viewSegmentChanged:(LMSegments *)sender
+{
+    [self switchViewMode:viewModeForSegmentIndex([sender selectedIndex])];
+}
+
+- (void)scopeSegmentChanged:(LMSegments *)sender
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab) return;
+    tab->searchRecursive = ([sender selectedIndex] == 1);
+    tab->scrollOffset = 0;
+    [self refresh];
+}
+
+- (void)cancelPathEdit:(id)sender
+{
+    (void)sender;
+    [self endPathEditAndFocusSelf:YES];
+}
+
+- (void)copyTypedOrCurrentPath:(id)sender
+{
+    (void)sender;
+    NSString *val = [[pathField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    [self copyPathString:([val length] ? val : [self currentPath]) label:@"Copied path"];
+}
+
+- (void)copyCurrentFolderPath:(id)sender
+{
+    if (sender != copyLocationButton) [copyLocationButton acknowledgePress];
+    [self copyPathString:[self currentPath] label:@"Copied folder path"];
+}
+
 - (id)initWithFrame:(NSRect)frame viewer:(id)controller
 {
     self = [super initWithFrame:frame];
@@ -485,6 +1040,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     showHidden = NO;
     restoreTabs = NO;
     favoritePaths = [NSMutableArray new];
+    sidebarRowMotions = [NSMutableDictionary new];
+    itemRowMotions = [NSMutableDictionary new];
     if (!secondary) [self loadFavorites];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(favoritesChanged:)
         name:@"FilesFavoritesChanged" object:nil];
@@ -502,78 +1059,198 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self loadList:[self shouldPersist] ? [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LumenFilesListColumns"] : nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(columnsChanged:)
         name:@"FilesListChanged" object:nil];
-    inspectorMotion = [[LMTransition alloc] initWithMotion:LMMotionValue];
+    inspectorMotion = [[LMTransition alloc] initWithMotion:LMMotionReorder];
     [inspectorMotion setLayoutDelegate:self];
-    columnButton = [self barButton:@selector(chooseColumns:)];
-    locationsButton = [self barButton:@selector(locations:)];
-    modeButton = [self barButton:@selector(chooseMode:)];
-    tabMark = [[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
-    [self addSubview:tabMark];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(seatFocus:) name:@"LumenKeyboardFocus" object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(ownerClosing:) name:NSWindowWillCloseNotification object:nil];
 
-    searchField = [[LMBarField alloc] initWithFrame:NSMakeRect(NSWidth(frame) - 172, 22, 132, 21)];
+    LMPalette p = LMPaletteCurrent();
+
+    tabStrip = [[[FilesTabStrip alloc] initWithOwner:self] autorelease];
+    [self addSubview:tabStrip];
+
+    locationsButton = [self barButton:@selector(locations:) icon:LMIconFolder outlined:YES];
+    modeButton = [self barButton:@selector(chooseMode:) icon:LMIconList outlined:YES];
+    backButton = [self barButton:@selector(goBack:) icon:LMIconBack outlined:YES];
+    forwardButton = [self barButton:@selector(goForward:) icon:LMIconForward outlined:YES];
+    upButton = [self barButton:@selector(goUp:) icon:LMIconUp outlined:YES];
+
+    locationButton = [[[FilesLocationButton alloc] initWithFrame:NSZeroRect] autorelease];
+    locationButton->filesOwner = self;
+    [locationButton setIcon:LMIconFolder];
+    [locationButton setOutlined:YES];
+    [locationButton setFont:LMFont(13.5, YES)];
+    [locationButton setTarget:self];
+    [locationButton setAction:@selector(beginPathEdit:)];
+    [self addSubview:locationButton];
+
+    copyLocationButton = [self barButton:@selector(copyCurrentFolderPath:) icon:LMIconCopy outlined:YES];
+
+    scopeSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0, 0, 168, LMSizeControl)
+                                                labels:[NSArray arrayWithObjects:@"This Folder", @"Subfolders", nil]
+                                                target:self
+                                                action:@selector(scopeSegmentChanged:)] autorelease];
+    [scopeSegments setSegmentFont:LMFont(11.5, NO)];
+    [self addSubview:scopeSegments];
+
+    viewSegments = [[[FilesViewSegments alloc] initWithFrame:NSMakeRect(0, 0, 270, LMSizeControl)
+                                                      labels:[NSArray arrayWithObjects:@"Icons", @"List", @"Columns", nil]
+                                                      target:self
+                                                      action:@selector(viewSegmentChanged:)] autorelease];
+    [viewSegments setSegmentFont:LMFont(LMTypeCaptionSize, NO)];
+    [viewSegments setSymbolSize:15 aboveTitle:NO];
+    [viewSegments setSelectedIndex:segmentIndexForViewMode([self activeTab] ? [self activeTab]->viewMode : ViewList)];
+    [self addSubview:viewSegments];
+
+    newTabButton = [self barButton:@selector(newTab:) icon:LMIconPlus outlined:YES];
+    activityButton = [self barButton:@selector(showActivity:) icon:LMIconInfo outlined:YES];
+    inspectorButton = [self barButton:@selector(toggleInspector:) icon:LMIconSidebarTrailing outlined:YES];
+
+    restoreTrashButton = [self barButton:@selector(restoreSelectedFromTrash:) icon:LMIconUndo outlined:NO];
+    [restoreTrashButton setPrimary:YES];
+    [restoreTrashButton setFont:LMFont(LMTypeCaptionSize, YES)];
+    emptyTrashButton = [self barButton:@selector(emptyTrash:) icon:LMIconTrash outlined:YES];
+    [emptyTrashButton setDestructive:YES];
+    [emptyTrashButton setFont:LMFont(LMTypeCaptionSize, NO)];
+
+    columnButton = [self barButton:@selector(chooseColumns:) icon:LMIconEllipsis outlined:NO];
+
+    searchContainer = [[[FilesFieldBox alloc] initWithFrame:NSMakeRect(0, 0, 192, LMSizeControl)] autorelease];
+    searchContainer->leadIcon = LMIconSearch;
+    searchContainer->palette = p;
+    [self addSubview:searchContainer];
+
+    searchField = [[LMBarField alloc] initWithFrame:NSMakeRect(30, 6, 130, 20)];
     [searchField setBezeled:NO];
     [searchField setBordered:NO];
     [searchField setDrawsBackground:NO];
-    [searchField setFont:LMFont(12, NO)];
-    [searchField setTextColor:LMColor(Ink)];
+    [searchField setFont:LMFont(12.5, NO)];
+    [searchField setTextColor:LMRawColor(p.ink)];
+    [searchField setBackgroundColor:LMRawColor(p.controlBg)];
     [[searchField cell] setFocusRingType:NSFocusRingTypeNone];
+    [[searchField cell] setWraps:NO];
+    [[searchField cell] setScrollable:YES];
+    [[searchField cell] setPlaceholderString:@"Search"];
     [searchField setToolTip:@"Search this folder (Ctrl+F) or include subfolders (Ctrl+Shift+F)"];
     [searchField setTarget:self];
     [searchField setAction:@selector(finishSearch:)];
     [searchField setDelegate:self];
-    [self addSubview:searchField];
+    searchContainer->ownedField = searchField;
+    [searchContainer addSubview:searchField];
 
-    pathField = [[LMBarField alloc] initWithFrame:NSMakeRect([self navigationWidth] + 152, 22, 240, 21)];
+    clearSearchButton = [[[LMBarButton alloc] initWithFrame:NSMakeRect(160, 4, 24, 24)] autorelease];
+    [clearSearchButton setIcon:LMIconClose];
+    [clearSearchButton setTarget:self];
+    [clearSearchButton setAction:@selector(clearSearch:)];
+    [searchContainer addSubview:clearSearchButton];
+
+    pathContainer = [[[FilesFieldBox alloc] initWithFrame:NSMakeRect(0, 0, 320, LMSizeControl)] autorelease];
+    pathContainer->leadIcon = LMIconFolder;
+    pathContainer->palette = p;
+    [pathContainer setHidden:YES];
+    [self addSubview:pathContainer];
+
+    pathField = [[LMBarField alloc] initWithFrame:NSMakeRect(30, 6, 250, 20)];
     [pathField setBezeled:NO];
     [pathField setBordered:NO];
     [pathField setDrawsBackground:NO];
     [pathField setFont:LMFont(12.5, NO)];
-    [pathField setTextColor:LMColor(Ink)];
+    [pathField setTextColor:LMRawColor(p.ink)];
+    [pathField setBackgroundColor:LMRawColor(p.controlBg)];
     [[pathField cell] setFocusRingType:NSFocusRingTypeNone];
     [[pathField cell] setWraps:NO];
     [[pathField cell] setScrollable:YES];
+    [pathField setToolTip:@"Location path"];
     [pathField setTarget:self];
     [pathField setAction:@selector(commitPathEdit:)];
     [pathField setDelegate:self];
-    [pathField setHidden:YES];
-    [self addSubview:pathField];
+    pathContainer->ownedField = pathField;
+    [pathContainer addSubview:pathField];
 
-    inlineEditField = [[LMBarField alloc] initWithFrame:NSMakeRect([self navigationWidth] + 60, 100, 180, 22)];
+    pathCopyButton = [[[LMBarButton alloc] initWithFrame:NSMakeRect(284, 4, 24, 24)] autorelease];
+    [pathCopyButton setIcon:LMIconCopy];
+    [pathCopyButton setTarget:self];
+    [pathCopyButton setAction:@selector(copyTypedOrCurrentPath:)];
+    [pathContainer addSubview:pathCopyButton];
+
+    pathGoButton = [self barButton:@selector(commitPathEdit:) icon:-1 outlined:NO];
+    [pathGoButton setPrimary:YES];
+    [pathGoButton setHidden:YES];
+    pathCancelButton = [self barButton:@selector(cancelPathEdit:) icon:LMIconClose outlined:YES];
+    [pathCancelButton setHidden:YES];
+
+    inlineEditField = [[LMBarField alloc] initWithFrame:NSMakeRect(252, 100, 180, 22)];
     [inlineEditField setBezeled:NO];
     [inlineEditField setBordered:NO];
     [inlineEditField setDrawsBackground:NO];
     [inlineEditField setFont:LMFont(13, NO)];
-    [inlineEditField setTextColor:LMColor(Ink)];
+    [inlineEditField setTextColor:LMRawColor(p.ink)];
+    [inlineEditField setBackgroundColor:LMRawColor(p.controlBg)];
     [[inlineEditField cell] setFocusRingType:NSFocusRingTypeNone];
     [[inlineEditField cell] setWraps:NO];
     [[inlineEditField cell] setScrollable:YES];
+    [inlineEditField setToolTip:@"New item name"];
     [inlineEditField setTarget:self];
     [inlineEditField setAction:@selector(commitRename:)];
     [inlineEditField setDelegate:self];
     [inlineEditField setHidden:YES];
     [self addSubview:inlineEditField];
 
+    inspectorControlsClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    [self addSubview:inspectorControlsClip];
+
+    inspectorQuickLookButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorQuickLookButton setIcon:LMIconSearch];
+    [inspectorQuickLookButton setOutlined:YES];
+    [inspectorQuickLookButton setFont:LMFont(12.5, NO)];
+    [inspectorQuickLookButton setTarget:self];
+    [inspectorQuickLookButton setAction:@selector(toggleQuickLook:)];
+    [inspectorControlsClip addSubview:inspectorQuickLookButton];
+
+    inspectorFavoriteButton = [[[FilesStarBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorFavoriteButton setOutlined:YES];
+    [inspectorFavoriteButton setFont:LMFont(12.5, NO)];
+    [inspectorFavoriteButton setTarget:self];
+    [inspectorFavoriteButton setAction:@selector(togglePinFavorite:)];
+    [inspectorControlsClip addSubview:inspectorFavoriteButton];
+
+    inspectorDeleteButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorDeleteButton setIcon:LMIconTrash];
+    [inspectorDeleteButton setOutlined:YES];
+    [inspectorDeleteButton setDestructive:YES];
+    [inspectorDeleteButton setFont:LMFont(12.5, NO)];
+    [inspectorDeleteButton setTarget:self];
+    [inspectorDeleteButton setAction:@selector(deleteSelectedPermanently:)];
+    [inspectorControlsClip addSubview:inspectorDeleteButton];
+
+    directoryProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [directoryProgress setWavy:YES];
+    [directoryProgress setActive:NO];
+    [self addSubview:directoryProgress];
+
+    transferProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [transferProgress setWavy:YES];
+    [transferProgress setActive:NO];
+    [self addSubview:transferProgress];
+
+    footerCancelButton = [self barButton:@selector(cancelTransfer:) icon:-1 outlined:YES];
+    [footerCancelButton setFont:LMFont(11.5, NO)];
+    [footerCancelButton setHidden:YES];
+
     [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
 
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(contentsChanged:)
-        name:NSControlTextDidChangeNotification object:searchField];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pathTextChanged:)
-        name:NSControlTextDidChangeNotification object:pathField];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(renameTextChanged:)
-        name:NSControlTextDidChangeNotification object:inlineEditField];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(filesChanged:)
-        name:@"FilesMutationFinished" object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(filesChanged:)
-        name:@"GWFileWatcherFileDidChangeNotification" object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
-        name:LMAppearanceDidChangeNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
-        name:@"GSThemeDidActivateNotification" object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
-        name:NSSystemColorsDidChangeNotification object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(seatFocus:) name:@"LumenKeyboardFocus" object:nil];
+    [nc addObserver:self selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:nil];
+    [nc addObserver:self selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:nil];
+    [nc addObserver:self selector:@selector(ownerClosing:) name:NSWindowWillCloseNotification object:nil];
+    [nc addObserver:self selector:@selector(contentsChanged:) name:NSControlTextDidChangeNotification object:searchField];
+    [nc addObserver:self selector:@selector(pathTextChanged:) name:NSControlTextDidChangeNotification object:pathField];
+    [nc addObserver:self selector:@selector(renameTextChanged:) name:NSControlTextDidChangeNotification object:inlineEditField];
+    [nc addObserver:self selector:@selector(filesChanged:) name:@"FilesMutationFinished" object:nil];
+    [nc addObserver:self selector:@selector(filesChanged:) name:@"GWFileWatcherFileDidChangeNotification" object:nil];
+    [nc addObserver:self selector:@selector(activityUpdated:) name:FilesActivityDidUpdateNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     [inspectorMotion setExpanded:NSWidth([self bounds]) >= 875 && inspectorVisible animated:NO];
     FSNode *startNode = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
@@ -599,11 +1276,16 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [listColumns release];
     [directoryReads release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    if (titleTrackTag) [self removeTrackingRect:titleTrackTag];
+    if (surfaceHoverTrack) [self removeTrackingRect:surfaceHoverTrack];
     [statusTimer invalidate];
     [statusMessage release];
     [tabs release];
     [favoritePaths release]; [dragFavorite release];
+    [sidebarRowMotions release];
+    [hoveredSidebarKey release];
+    [pressedSidebarKey release];
+    [itemRowMotions release];
+    [hoveredItemKey release];
     [selection release];
     [collection release];
     [failedPath release];
@@ -622,6 +1304,96 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [pathField release];
     [inlineEditField release];
     [super dealloc];
+}
+
+- (void)refreshSurfaceHoverTracking
+{
+    if (surfaceHoverTrack) {
+        [self removeTrackingRect:surfaceHoverTrack];
+        surfaceHoverTrack = 0;
+    }
+    if ([self window] && !NSIsEmptyRect([self bounds])) {
+        [[self window] setAcceptsMouseMovedEvents:YES];
+        surfaceHoverTrack = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    }
+}
+
+- (void)viewDidMoveToWindow
+{
+    [super viewDidMoveToWindow];
+    [self refreshSurfaceHoverTracking];
+    [self layoutControls];
+}
+
+- (void)resetCursorRects
+{
+    [super resetCursorRects];
+    [self refreshSurfaceHoverTracking];
+}
+
+- (NSString *)hoveredCollectionKeyAtPoint:(NSPoint)p
+{
+    CGFloat h = NSHeight([self bounds]);
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
+    if (p.x < startX || p.x >= startX + bw || p.y < top || p.y >= h - Footer) return nil;
+    FilesTab *tab = [self activeTab];
+    FilesViewMode vm = tab ? tab->viewMode : ViewList;
+    if (vm == ViewColumns) {
+        CGFloat colW = [self columnWidth];
+        CGFloat scrollX = tab ? tab->columnScrollX : 0;
+        NSArray *colPaths = [self columnPaths];
+        NSInteger colIdx = (NSInteger)floor((p.x - startX + scrollX) / colW);
+        if (colIdx < 0 || colIdx >= (NSInteger)[colPaths count] || p.y < top + 32) return nil;
+        NSString *dirPath = [colPaths objectAtIndex:(NSUInteger)colIdx];
+        NSArray *colNodes = [self nodesForColumnPath:dirPath atIndex:(NSUInteger)colIdx];
+        CGFloat colOff = [self columnOffsetForPath:dirPath];
+        NSInteger rowIdx = (NSInteger)floor((p.y - (top + 32) + colOff) / 34.0);
+        if (rowIdx < 0 || rowIdx >= (NSInteger)[colNodes count]) return nil;
+        FSNode *n = [colNodes objectAtIndex:(NSUInteger)rowIdx];
+        return [[n path] stringByResolvingSymlinksInPath];
+    }
+    if (p.y < top + (vm == ViewGrid ? 1 : 34)) return nil;
+    NSUInteger idx = LMCollectionIndexAtPoint([self collectionLayout], p);
+    if (idx == NSNotFound || idx >= [items count]) return nil;
+    return [[[items objectAtIndex:idx] path] stringByResolvingSymlinksInPath];
+}
+
+- (void)updateHoverFromEvent:(NSEvent *)event
+{
+    if (![[self window] isKeyWindow] || [LMReview activeIn:[self window]]) {
+        if (hoveredSidebarKey || hoveredItemKey) {
+            [hoveredSidebarKey release]; hoveredSidebarKey = nil;
+            [hoveredItemKey release]; hoveredItemKey = nil;
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSString *nextSide = [self sidebarRowKeyAt:p outPath:NULL];
+    NSString *nextItem = nextSide ? nil : [self hoveredCollectionKeyAtPoint:p];
+    BOOL sideChanged = (nextSide != hoveredSidebarKey) && !(nextSide && [nextSide isEqual:hoveredSidebarKey]);
+    BOOL itemChanged = (nextItem != hoveredItemKey) && !(nextItem && [nextItem isEqual:hoveredItemKey]);
+    if (sideChanged) {
+        [hoveredSidebarKey release];
+        hoveredSidebarKey = [nextSide copy];
+    }
+    if (itemChanged) {
+        [hoveredItemKey release];
+        hoveredItemKey = [nextItem copy];
+    }
+    if (sideChanged || itemChanged) [self setNeedsDisplay:YES];
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self updateHoverFromEvent:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHoverFromEvent:event]; }
+- (void)mouseExited:(NSEvent *)event
+{
+    (void)event;
+    if (hoveredSidebarKey || hoveredItemKey) {
+        [hoveredSidebarKey release]; hoveredSidebarKey = nil;
+        [hoveredItemKey release]; hoveredItemKey = nil;
+        [self setNeedsDisplay:YES];
+    }
 }
 
 - (NSArray *)rawSubnodesOfPath:(NSString *)dirPath
@@ -679,6 +1451,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     BOOL wasDrive=driveRoot([self currentPath]) != nil;
     if (updateDriveRoots()) {
         remoteNavigation++;
+        loadingDirectory = NO;
+        [directoryProgress setWorkingDelayed:NO];
         if (wasDrive && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
         [self setNeedsDisplay:YES];
     }
@@ -730,7 +1504,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (tab && tab->viewMode != ViewColumns) tab->scrollOffset = MIN(tab->scrollOffset,[self scrollLimit]);
     [collection publish:[items valueForKey:@"path"]];
     [self syncSelection];
-    [self updateTitleTrackingRect];
     [self layoutControls];
 
     if (getenv("LUMEN_FILES_TEST")) {
@@ -742,24 +1515,43 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)appearanceChanged:(NSNotification *)note
 {
-    NSColor *ink = LMColor(Ink);
-    [searchField setTextColor:ink];
-    [pathField setTextColor:ink];
-    [inlineEditField setTextColor:ink];
+    (void)note;
+    LMAppearanceRefresh();
+    LMPalette p = LMPaletteCurrent();
+    NSColor *ink = LMRawColor(p.ink);
+    NSColor *fieldBg = LMRawColor(p.controlBg);
+    for (LMBarField *field in [NSArray arrayWithObjects:searchField, pathField, inlineEditField, nil]) {
+        [field setTextColor:ink];
+        [field setBackgroundColor:fieldBg];
+        LMSyncTextFieldEditor(field);
+    }
+    searchContainer->palette = p;
+    pathContainer->palette = p;
+    [viewSegments setSelectedIndex:[viewSegments selectedIndex]];
+    [scopeSegments setSelectedIndex:[scopeSegments selectedIndex]];
     [self layoutControls];
+    for (NSView *sub in [self subviews]) [sub setNeedsDisplay:YES];
+    for (NSView *sub in [searchContainer subviews]) [sub setNeedsDisplay:YES];
+    for (NSView *sub in [pathContainer subviews]) [sub setNeedsDisplay:YES];
+    for (NSView *sub in [inspectorControlsClip subviews]) [sub setNeedsDisplay:YES];
+    for (NSView *sub in [tabStrip subviews]) [sub setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 
 - (void)pathTextChanged:(NSNotification *)note
 {
+    (void)note;
     if (pathEditError) {
         pathEditError = NO;
+        pathContainer->hasError = NO;
+        [pathContainer setNeedsDisplay:YES];
         [self setNeedsDisplay:YES];
     }
 }
 
 - (void)renameTextChanged:(NSNotification *)note
 {
+    (void)note;
     if (renameError) {
         renameError = NO;
         [self setNeedsDisplay:YES];
@@ -768,6 +1560,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)contentsChanged:(NSNotification *)note
 {
+    (void)note;
     if (suppressSearchNotify) return;
     FilesTab *tab = [self activeTab];
     if (![tab->searchQuery length] && [[searchField stringValue] length]) {
@@ -784,20 +1577,17 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)filesChanged:(NSNotification *)note
 {
+    (void)note;
     [self refresh];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old
 {
     [super resizeSubviewsWithOldSize:old];
+    [self refreshSurfaceHoverTracking];
     CGFloat w = NSWidth([self bounds]);
     if (w >= 875) compactInspector = NO;
     [inspectorMotion setExpanded:w >= 875 ? inspectorVisible : compactInspector animated:NO];
-    [searchField setFrameOrigin:NSMakePoint(w - 172, 22)];
-    if (pathEditing) {
-        NSRect pr = [self pathBarRectForWidth:w];
-        [pathField setFrame:NSMakeRect(NSMinX(pr) + 32, NSMinY(pr)+7, MAX(60, NSWidth(pr) - 64), 21)];
-    }
     if (renamingPath) {
         [self endRenameAndFocusSelf:NO];
     }
@@ -808,15 +1598,35 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self favoritesChanged:nil];
         [self revealFocus];
     }
-    [self updateTitleTrackingRect];
 }
 
-- (void)controlTextDidBeginEditing:(NSNotification *)note { [self setNeedsDisplay:YES]; }
+- (void)controlTextDidBeginEditing:(NSNotification *)note
+{
+    id obj = [note object];
+    if ([obj isKindOfClass:[NSTextField class]]) {
+        LMPalette p = LMPaletteCurrent();
+        [(NSTextField *)obj setTextColor:LMRawColor(p.ink)];
+        [(NSTextField *)obj setBackgroundColor:LMRawColor(p.controlBg)];
+        LMSyncTextFieldEditor((NSTextField *)obj);
+    }
+    if (obj == searchField) {
+        searchContainer->focused = YES;
+        [searchContainer setNeedsDisplay:YES];
+    } else if (obj == pathField) {
+        pathContainer->focused = YES;
+        [pathContainer setNeedsDisplay:YES];
+    }
+    [self setNeedsDisplay:YES];
+}
 
 - (void)controlTextDidEndEditing:(NSNotification *)note
 {
     id obj = [note object];
     int movement = [[[note userInfo] objectForKey:@"NSTextMovement"] intValue];
+    if (obj == searchField) {
+        searchContainer->focused = NO;
+        [searchContainer setNeedsDisplay:YES];
+    }
     if (obj == pathField && pathEditing) {
         if (movement == NSTabTextMovement) {
             suppressNextPathCommit = YES;
@@ -848,11 +1658,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)finishSearch:(id)sender
 {
+    (void)sender;
     [[self window] makeFirstResponder:self];
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command
 {
+    (void)textView;
     if (control == searchField && sel_isEqual(command, @selector(cancelOperation:))) {
         [self clearSearch:self];
         return YES;
@@ -876,6 +1688,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)clearSearch:(id)sender
 {
+    if (sender != clearSearchButton) [clearSearchButton acknowledgePress];
     FilesTab *tab = [self activeTab];
     if (tab) {
         tab->searchRecursive = NO;
@@ -884,6 +1697,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     suppressSearchNotify = YES;
     [[self window] makeFirstResponder:self];
     [searchField setStringValue:@""];
+    searchContainer->focused = NO;
     suppressSearchNotify = NO;
     if (tab && tab->beforeSearch) [self restoreVisit:tab->beforeSearch];
     else [self refresh];
@@ -988,6 +1802,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [viewer unselectAllReps];
     }
     [self updateQuickLookIfVisible];
+    [self layoutControls];
     [self collectionChanged];
 }
 
@@ -1009,6 +1824,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)selectAll:(id)sender
 {
+    (void)sender;
     if (![items count]) return;
     [collection setIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,[items count])]];
     [self syncSelection];
@@ -1046,10 +1862,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)directoryReady:(NSArray *)job
 {
     if (remoteNavigation != [[job objectAtIndex:2] unsignedIntegerValue]) return;
+    loadingDirectory = NO;
+    [directoryProgress setWorkingDelayed:NO];
     NSString *path = [job objectAtIndex:0];
     if (!driveRoot(path) || ![[job lastObject] boolValue]) {
         [failedPath release]; failedPath = [path copy];
         [self showStatus:@"Could not open Drive. Check connection and retry in Go."];
+        [self setNeedsDisplay:YES];
         return;
     }
     [self showStatus:nil];
@@ -1063,12 +1882,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (failedPath) [self showStatus:nil];
     [failedPath release]; failedPath = nil;
     remoteNavigation++;
+    loadingDirectory = NO;
+    [directoryProgress setWorkingDelayed:NO];
     [directoryReads cancelAllOperations];
     if (driveRoot(path)) {
         if (!directoryReads) {
             directoryReads = [NSOperationQueue new];
             [directoryReads setMaxConcurrentOperationCount:2];
         }
+        loadingDirectory = YES;
+        [directoryProgress setWavy:YES];
+        [directoryProgress setCompleted:0 total:0 label:@"Opening Drive"];
+        [directoryProgress setWorkingDelayed:YES];
         [self showStatus:@"Opening Drive…"];
         NSArray *job = [NSArray arrayWithObjects:path,[NSNumber numberWithBool:record],
             [NSNumber numberWithUnsignedInteger:remoteNavigation],nil];
@@ -1126,6 +1951,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)enterDirectory:(NSString *)path record:(BOOL)record
 {
     if (![path length]) return;
+    loadingDirectory = NO;
+    [directoryProgress setWorkingDelayed:NO];
     [self endPathEditAndFocusSelf:NO];
     [self endRenameAndFocusSelf:NO];
     NSString *real = [[[path stringByResolvingSymlinksInPath] copy] autorelease];
@@ -1154,6 +1981,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if (!record) tab->historyIndex += pendingStep;
     }
     [[viewer nodeView] showContentsOfNode:node];
+    if ([[self window] firstResponder] != self && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]]) {
+        [[self window] makeFirstResponder:self];
+    }
     [self restoreVisit:record ? nil : [tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]]];
     [self persistState];
 }
@@ -1175,6 +2005,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (index >= [tabs count] || index == activeTabIndex) return;
     [self rememberVisit];
     remoteNavigation++;
+    loadingDirectory = NO;
+    [directoryProgress setWorkingDelayed:NO];
     activeTabIndex = index;
     FilesTab *tab = [self activeTab];
     FSNode *node = [NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath];
@@ -1184,6 +2016,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         node = [NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath];
     }
     [[viewer nodeView] showContentsOfNode:node];
+    if ([[self window] firstResponder] != self && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]]) {
+        [[self window] makeFirstResponder:self];
+    }
     [self restoreVisit:[tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]]];
     [self persistState];
     if (getenv("LUMEN_FILES_TEST")) {
@@ -1191,6 +2026,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
               (unsigned long)(activeTabIndex + 1), (unsigned long)[tabs count],
               displayPathName(tab->currentPath));
     }
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
@@ -1211,6 +2047,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSUInteger insertIdx = MIN([tabs count], activeTabIndex + 1);
     [self rememberVisit];
     remoteNavigation++;
+    loadingDirectory = NO;
+    [directoryProgress setWorkingDelayed:NO];
     [tabs insertObject:created atIndex:insertIdx];
     activeTabIndex = insertIdx;
     [[viewer nodeView] showContentsOfNode:[NSClassFromString(@"FSNode") nodeWithPath:real]];
@@ -1220,6 +2058,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSLog(@"FilesTab: opened tab %lu/%lu (%@)",
               (unsigned long)(activeTabIndex + 1), (unsigned long)[tabs count], [real lastPathComponent]);
     }
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
@@ -1228,6 +2067,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([tabs count] <= 1 || index >= [tabs count]) return;
     [self rememberVisit];
     remoteNavigation++;
+    loadingDirectory = NO;
+    [directoryProgress setWorkingDelayed:NO];
     [tabs removeObjectAtIndex:index];
     if (activeTabIndex >= [tabs count]) activeTabIndex = [tabs count] - 1;
     else if (index < activeTabIndex) activeTabIndex--;
@@ -1239,11 +2080,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSLog(@"FilesTab: closed tab, remaining %lu (%@)",
               (unsigned long)[tabs count], displayPathName(tab->currentPath));
     }
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
 - (void)newTab:(id)sender
 {
+    if (sender != newTabButton && sender != tabStrip->plusButton) [newTabButton acknowledgePress];
     NSString *target = (selection && [selection isDirectory]) ? [selection path] : [self currentPath];
     [self openNewTabAtPath:target];
 }
@@ -1259,18 +2102,22 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)nextTab:(id)sender
 {
+    (void)sender;
     if ([tabs count] > 1) [self selectTabAtIndex:(activeTabIndex + 1) % [tabs count]];
 }
 
 - (void)previousTab:(id)sender
 {
+    (void)sender;
     if ([tabs count] > 1) [self selectTabAtIndex:(activeTabIndex + [tabs count] - 1) % [tabs count]];
 }
 
 - (void)toggleTabBar:(id)sender
 {
+    (void)sender;
     showTabBar = !showTabBar;
     [self persistState];
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
@@ -1301,6 +2148,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [previewWindow center];
         [previewWindow makeKeyAndOrderFront:self];
     }
+    [self layoutControls];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesQuickLook: open %@", [target name]);
     }
@@ -1312,6 +2160,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [previewWindow close];
         [[self window] makeKeyAndOrderFront:self];
         [[self window] makeFirstResponder:self];
+        [self layoutControls];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesQuickLook: close");
     }
 }
@@ -1366,6 +2215,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)toggleQuickLook:(id)sender
 {
+    if (sender != inspectorQuickLookButton) [inspectorQuickLookButton acknowledgePress];
     if (previewWindow && [previewWindow isVisible]) {
         [self quickLookClose];
         return;
@@ -1491,6 +2341,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     NSMutableArray *result = [NSMutableArray array];
     CGFloat y = height - Footer;
+    BOOL rtl = LMViewIsRTL(self);
+    NSRect footerBand = LMLogicalRect([self bounds],
+        NSMakeRect([self navigationWidth], y, MAX(0, width - [self navigationWidth]), Footer), rtl);
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
     NSString *remote = driveRoot(cur);
     NSString *root = remote ?: navigationRoot();
@@ -1508,12 +2361,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
     }
 
-    CGFloat maxX = width - 185;
+    CGFloat trailReserve = [FilesActivity shared]->registration ? 340 : 190;
+    CGFloat maxX = NSMaxX(footerBand) - trailReserve;
     NSDictionary *fontAttrs = [NSDictionary dictionaryWithObject:LMFont(11, YES) forKey:NSFontAttributeName];
 
     // Measure total width; if overflow, elide middle segments while keeping root + tail.
     NSArray *displayParts = allParts;
-    CGFloat total = [self navigationWidth] + 40;
+    CGFloat startLead = NSMinX(footerBand) + 40;
+    CGFloat total = startLead;
     for (NSUInteger i = 0; i < [allParts count]; i++) {
         NSString *name = [[allParts objectAtIndex:i] objectForKey:@"name"];
         total += [name sizeWithAttributes:fontAttrs].width + 12;
@@ -1524,7 +2379,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [elided addObject:[allParts objectAtIndex:0]];
         [elided addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"…", @"name", @"", @"path",
             [NSNumber numberWithBool:YES], @"ellipsis", nil]];
-        CGFloat used = [self navigationWidth] + 40
+        CGFloat used = startLead
             + [[[allParts objectAtIndex:0] objectForKey:@"name"] sizeWithAttributes:fontAttrs].width + 12 + 21
             + [@"…" sizeWithAttributes:fontAttrs].width + 12 + 21;
         NSMutableArray *tail = [NSMutableArray array];
@@ -1540,17 +2395,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         displayParts = elided;
     }
 
-    CGFloat x = [self navigationWidth] + 40;
+    CGFloat x = startLead;
     for (NSUInteger i = 0; i < [displayParts count]; i++) {
         NSDictionary *entry = [displayParts objectAtIndex:i];
         NSString *part = [entry objectForKey:@"name"];
         CGFloat textW = [part sizeWithAttributes:fontAttrs].width + 5;
-        NSRect rect = NSMakeRect(x - 4, y + 4, textW + 8, Footer - 8);
+        NSRect logRect = LMLogicalRect(footerBand, NSMakeRect(x - 4, y + 4, textW + 8, Footer - 8), rtl);
+        NSRect logText = LMLogicalRect(footerBand, NSMakeRect(x, y + 7, textW, 18), rtl);
         [result addObject:[NSDictionary dictionaryWithObjectsAndKeys:
             part, @"name",
             [entry objectForKey:@"path"], @"path",
-            [NSValue valueWithRect:rect], @"rect",
-            [NSNumber numberWithDouble:x], @"textX",
+            [NSValue valueWithRect:logRect], @"rect",
+            [NSNumber numberWithDouble:NSMinX(logText)], @"textX",
             [NSNumber numberWithDouble:textW], @"textW",
             [NSNumber numberWithBool:[[entry objectForKey:@"ellipsis"] boolValue]], @"ellipsis",
             [NSNumber numberWithBool:(i + 1 == [displayParts count])], @"isLast",
@@ -1559,94 +2415,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if (i + 1 < [displayParts count]) x += 21;
     }
     return result;
-}
-
-// --- Toolbar / Tab / Inspector Geometry Helpers ---
-
-- (NSRect)searchScopeRect
-{
-    CGFloat w = NSWidth([self bounds]);
-    NSString *title = displayPathName([self currentPath]) ?: @"";
-    CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
-    if (w < 865 || driveRoot([self currentPath])) return NSZeroRect;
-    // Keep the scope control clear of New Tab even at minimum width.
-    CGFloat x = MIN([self navigationWidth] + 128 + titleW + 14, w - 538);
-    return NSMakeRect(x, 18, 158, 27);
-}
-
-- (NSRect)titleHitRectForWidth:(CGFloat)width
-{
-    NSString *query = [searchField stringValue] ?: @"";
-    CGFloat x = [self navigationWidth] + 16;
-    CGFloat titleMaxW = ([query length] && !NSIsEmptyRect([self searchScopeRect])) ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
-    if (titleMaxW < 48) return NSZeroRect;
-    NSString *title = displayPathName([self currentPath]) ?: @"";
-    CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
-    CGFloat pillW = MIN(titleMaxW + 16, MAX(48, ceil(titleW) + 18));
-    return NSMakeRect(x + 104, 15, pillW, 33);
-}
-
-- (NSRect)titleCopyButtonRectForWidth:(CGFloat)width
-{
-    NSRect tr = [self titleHitRectForWidth:width];
-    if (NSIsEmptyRect(tr)) return NSZeroRect;
-    NSString *query = [searchField stringValue] ?: @"";
-    CGFloat rightLimit = ([query length] && !NSIsEmptyRect([self searchScopeRect])) ? NSMinX([self searchScopeRect]) - 6 : (width - 379);
-    CGFloat bx = NSMaxX(tr) + 4;
-    if (bx + 26 > rightLimit) return NSZeroRect;
-    return NSMakeRect(bx, 19, 26, 25);
-}
-
-- (NSRect)pathBarRectForWidth:(CGFloat)width
-{
-    if ([self compactBar]) return NSMakeRect([self navigationWidth]+8,63,width-[self navigationWidth]-16,LMSizeTarget);
-    CGFloat left = [self navigationWidth] + 120;
-    CGFloat right = width - 383;
-    return NSMakeRect(left, 15, MAX(52, right - left), 33);
-}
-
-- (NSRect)pathBarCopyRectForWidth:(CGFloat)width
-{
-    NSRect pr = [self pathBarRectForWidth:width];
-    return NSMakeRect(NSMaxX(pr) - 30, NSMinY(pr)+3, 26, 27);
-}
-
-- (void)updateTitleTrackingRect
-{
-    if (titleTrackTag) {
-        [self removeTrackingRect:titleTrackTag];
-        titleTrackTag = 0;
-    }
-    if (![self window]) return;
-    CGFloat w = NSWidth([self bounds]);
-    NSRect tr = [self titleHitRectForWidth:w];
-    NSRect cr = [self titleCopyButtonRectForWidth:w];
-    NSRect track = NSIsEmptyRect(cr) ? tr : NSUnionRect(tr, cr);
-    if (!NSIsEmptyRect(track)) {
-        titleTrackTag = [self addTrackingRect:track owner:self userData:NULL assumeInside:NO];
-    }
-}
-
-- (void)viewDidMoveToWindow
-{
-    [super viewDidMoveToWindow];
-    [self updateTitleTrackingRect];
-}
-
-- (void)mouseEntered:(NSEvent *)event
-{
-    if ([event trackingNumber] == titleTrackTag) {
-        titleHovered = YES;
-        [self setNeedsDisplay:YES];
-    }
-}
-
-- (void)mouseExited:(NSEvent *)event
-{
-    if ([event trackingNumber] == titleTrackTag) {
-        titleHovered = NO;
-        [self setNeedsDisplay:YES];
-    }
 }
 
 - (BOOL)isPathCut:(NSString *)path
@@ -1658,34 +2426,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (NSRect)tabRectAtIndex:(NSUInteger)idx width:(CGFloat)width
 {
-    NSUInteger count = [tabs count];
-    if (!count) return NSZeroRect;
-    CGFloat avail = width - [self navigationWidth] - 34;
-    CGFloat tabW = MIN(220, MAX(84, floor(avail / (CGFloat)count)));
-    NSInteger start = MAX(0,(NSInteger)activeTabIndex+1-MAX(1,(NSInteger)floor(avail/tabW)));
-    CGFloat x = [self navigationWidth] + ((NSInteger)idx - start) * tabW;
-    if (x < [self navigationWidth] || x+tabW > width-34) return NSZeroRect;
-    return NSMakeRect(x, [self toolbarHeight], tabW, TabBarHeight);
-}
-
-- (NSRect)tabPlusRectForWidth:(CGFloat)width
-{
-    return NSMakeRect(width - 34, [self toolbarHeight], 34, TabBarHeight);
-}
-
-- (NSRect)inspectorQuickLookRect:(CGFloat)width height:(CGFloat)height
-{
-    CGFloat x = width - Preview + 17;
-    BOOL hasSecondary = ([self pinnableFolderPath] != nil);
-    CGFloat maxY = height - Footer - (hasSecondary ? 74 : 40);
-    CGFloat y = MIN(maxY, [self contentTop] + 445);
-    return NSMakeRect(x, y, Preview - 34, 28);
-}
-
-- (NSRect)inspectorSecondaryActionRect:(CGFloat)width height:(CGFloat)height
-{
-    NSRect ql = [self inspectorQuickLookRect:width height:height];
-    return NSMakeRect(NSMinX(ql), NSMinY(ql) + 34, NSWidth(ql), 28);
+    (void)width;
+    return [tabStrip tabRectAtIndex:idx inView:self];
 }
 
 // --- Drawing ---
@@ -1693,7 +2435,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)drawDropOutline:(NSRect)rect radius:(CGFloat)radius
 {
     if (NSIsEmptyRect(rect)) return;
-    [[LMColor(Blue) colorWithAlphaComponent:0.14] setFill];
+    LMPalette p = LMPaletteCurrent();
+    [[LMRawColor(p.accentFill) colorWithAlphaComponent:0.15] setFill];
     NSBezierPath *fillPath = (radius > 0)
         ? [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius]
         : [NSBezierPath bezierPathWithRect:rect];
@@ -1701,134 +2444,28 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSBezierPath *strokePath = (radius > 0)
         ? [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 1, 1) xRadius:radius yRadius:radius]
         : [NSBezierPath bezierPathWithRect:NSInsetRect(rect, 1, 1)];
-    stroke(strokePath, Blue, 1.8);
+    [LMRawColor(p.accentFocus) setStroke];
+    [strokePath setLineWidth:1.8];
+    [strokePath stroke];
 }
 
-- (void)drawToolbar:(CGFloat)width
+- (void)drawActionBar:(CGFloat)width
 {
-    FilesTab *tab = [self activeTab];
-    FilesViewMode vm = tab ? tab->viewMode : ViewList;
-    NSString *query = [searchField stringValue] ?: @"";
-
-    LMFill(NSMakeRect([self navigationWidth], 0, width - [self navigationWidth], [self toolbarHeight]), 0xf9fbfd, 0);
-    LMFill(NSMakeRect([self navigationWidth], [self toolbarHeight] - 1, width - [self navigationWidth], 1), Border, 0);
-    if ([self compactBar]) { [self drawCompactBar:width]; return; }
-
-    CGFloat x = [self navigationWidth] + 16;
-    glyph(Back, x + 6, 23, (tab && tab->historyIndex > 0) ? Ink : 0xaab5c4);
-    glyph(Forward, x + 37, 23, (tab && tab->historyIndex + 1 < (NSInteger)[tab->history count]) ? Ink : 0xaab5c4);
-    glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: navigationRoot())] ? 0xaab5c4 : Ink);
-    LMLine(x + 96, 19, x + 96, 43, Border, 1);
-
-    if (pathEditing) {
-        NSRect pr = [self pathBarRectForWidth:width];
-        LMFill(pr, 0xffffff, 8);
-        NSColor *strokeCol = pathEditError ? LMRawColor(LMPaletteCurrent().critical) : LMColor(Blue);
-        [strokeCol setStroke];
-        NSBezierPath *pOutline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pr, 0.5, 0.5) xRadius:8 yRadius:8];
-        [pOutline setLineWidth:1.5];
-        [pOutline stroke];
-        glyph(Folder, NSMinX(pr) + 10, 23, pathEditError ? 0xdc2626 : Blue);
-        NSRect copyR = [self pathBarCopyRectForWidth:width];
-        glyph(Copy, NSMinX(copyR) + 5, 23, Muted);
-    } else {
-        CGFloat titleMaxW = ([query length] && !NSIsEmptyRect([self searchScopeRect])) ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
-        NSRect tr = [self titleHitRectForWidth:width];
-        if (titleHovered && !NSIsEmptyRect(tr)) {
-            LMFill(tr, 0xeaf0f7, 7);
-            NSRect copyR = [self titleCopyButtonRectForWidth:width];
-            if (!NSIsEmptyRect(copyR)) {
-                LMFill(copyR, 0xeaf0f7, 6);
-                glyph(Copy, NSMinX(copyR) + 5, NSMinY(copyR) + 4.5, Muted);
-            }
-        }
-        BOOL shortDriveTitle = titleMaxW < 126 && [[self currentPath] isEqual:driveRoot([self currentPath])];
-        if (titleMaxW >= 48) LMLabel(shortDriveTitle ? @"Drive" : displayPathName([self currentPath]),
-            x + 112, shortDriveTitle ? 21 : 17, titleMaxW, shortDriveTitle ? 15 : 21, YES, Ink);
-
-        // Search scope segmented pill (visible only while searching)
-        if ([query length] > 0 && !NSIsEmptyRect([self searchScopeRect])) {
-            NSRect sr = [self searchScopeRect];
-            LMFill(sr, 0xeaf0f7, 7);
-            BOOL rec = tab && tab->searchRecursive;
-            NSRect activePill = rec
-                ? NSMakeRect(NSMinX(sr) + 79, NSMinY(sr) + 2, 77, NSHeight(sr) - 4)
-                : NSMakeRect(NSMinX(sr) + 2, NSMinY(sr) + 2, 77, NSHeight(sr) - 4);
-            LMFill(activePill, 0xffffff, 5);
-            LMLabel(@"This Folder", NSMinX(sr) + 9, NSMinY(sr) + 6, 66, 11, !rec, !rec ? Blue : Muted);
-            LMLabel(@"Subfolders", NSMinX(sr) + 87, NSMinY(sr) + 6, 66, 11, rec, rec ? Blue : Muted);
-        }
-    }
-
-    // New Tab (+) button at [w-371, w-342]
-    LMFill(NSMakeRect(width - 371, 15, 29, 33), 0xeaf0f7, 8);
-    glyph(Plus, width - 364.5, 23, Ink);
-
-    // Inspector toggle button at [w-337, w-308]
-    LMFill(NSMakeRect(width - 337, 15, 29, 33), [self inspectorWidth] ? 0xdceafd : 0xeaf0f7, 8);
-    glyph(SidebarRight, width - 330.5, 23, [self inspectorWidth] ? Blue : Muted);
-
-    // 3-way View Switcher: Columns [w-301..w-271], List [w-271..w-241], Grid [w-241..w-212]
-    NSRect track = NSMakeRect(width-301,15,89,33);
-    LMFill(track,0xeaf0f7,8);
-    CGFloat pillX = (vm == ViewColumns) ? (width - 299) : (vm == ViewGrid ? (width - 241) : (width - 269));
-    LMFill(LMSegmentMarkRect(&viewMark,self,track,NSMakeRect(pillX,17,27,29)),0xffffff,6);
-    glyph(Columns, width - 293, 23, vm == ViewColumns ? Blue : Muted);
-    glyph(List, width - 263, 23, vm == ViewList ? Blue : Muted);
-    glyph(Grid, width - 235, 23, vm == ViewGrid ? Blue : Muted);
-
-    // Search input pill [w-198..w-16]
-    LMFill(NSMakeRect(width - 198, 15, 182, 33), 0xffffff, 8);
-    BOOL focused = [searchField currentEditor] != nil;
-    [LMColor(focused ? Blue : Border) setStroke];
-    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(width - 197.5, 15.5, 181, 32) xRadius:8 yRadius:8];
-    [outline setLineWidth:focused ? 1.5 : 1];
-    [outline stroke];
-    glyph(Search, width - 188, 23, focused ? Blue : Muted);
-    if ([query length] > 0) {
-        glyph(Close, width - 37, 23.5, Muted);
-    } else if (![searchField currentEditor]) {
-        LMLabel(@"Search this folder", width - 169, 24, 144, 12, NO, Muted);
-    }
-}
-
-- (void)drawTabBar:(CGFloat)width
-{
-    CGFloat tbh = [self tabBarHeight];
-    if (tbh <= 0) return;
-
-    LMFill(NSMakeRect([self navigationWidth], [self toolbarHeight], width - [self navigationWidth], tbh), 0xf1f4f9, 0);
-    LMFill(NSMakeRect([self navigationWidth], [self toolbarHeight] + tbh - 1, width - [self navigationWidth], 1), Border, 0);
-
-    for (NSUInteger i = 0; i < [tabs count]; i++) {
-        FilesTab *tab = [tabs objectAtIndex:i];
-        NSRect r = [self tabRectAtIndex:i width:width];
-        if (NSIsEmptyRect(r)) continue;
-        BOOL active = (i == activeTabIndex);
-        if (active) {
-            LMFill(NSMakeRect(NSMinX(r), NSMinY(r), NSWidth(r), NSHeight(r)), 0xffffff, 0);
-
-        }
-        if (dropTargetKind == DropTargetFolder && NSIntersectsRect(r, dropTargetRect)) {
-            [self drawDropOutline:NSInsetRect(r, 2, 2) radius:5];
-        }
-        LMLine(NSMaxX(r) - 0.5, NSMinY(r) + 5, NSMaxX(r) - 0.5, NSMaxY(r) - 5, Border, 1);
-        glyph(Folder, NSMinX(r) + 10, NSMinY(r) + 8, active ? Blue : 0x55718d);
-        CGFloat labelW = NSWidth(r) - ([tabs count] > 1 ? 54 : 36);
-        LMLabel(displayPathName(tab->currentPath), NSMinX(r) + 31, NSMinY(r) + 8, MAX(20, labelW), 12, active, active ? Ink : Muted);
-        if ([tabs count] > 1) {
-            glyph(Close, NSMaxX(r) - 22, NSMinY(r) + 8, Muted);
-        }
-    }
-
-    NSRect plusR = [self tabPlusRectForWidth:width];
-    glyph(Plus, NSMinX(plusR) + 9, NSMinY(plusR) + 8, Muted);
+    (void)width;
+    LMPalette p = LMPaletteCurrent();
+    NSRect band = [self actionBarBand];
+    if (NSIsEmptyRect(band)) return;
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(band);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(NSMinX(band), NSMaxY(band) - LMStrokeRule, NSWidth(band), LMStrokeRule));
 }
 
 #import "FilesCollection.inc"
 
 - (void)drawSortIndicatorAtX:(CGFloat)x y:(CGFloat)y ascending:(BOOL)asc
 {
+    LMPalette pal = LMPaletteCurrent();
     NSBezierPath *p = [NSBezierPath bezierPath];
     if (asc) {
         [p moveToPoint:NSMakePoint(x, y + 6)];
@@ -1839,15 +2476,23 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [p lineToPoint:NSMakePoint(x + 3.5, y + 6)];
         [p lineToPoint:NSMakePoint(x + 7, y + 2)];
     }
-    stroke(p, Blue, 1.3);
+    [p setLineWidth:1.5];
+    [p setLineCapStyle:NSRoundLineCapStyle];
+    [p setLineJoinStyle:NSRoundLineJoinStyle];
+    [LMRawColor(pal.accentText) setStroke];
+    [p stroke];
 }
 
 #import "FilesList.inc"
 
 - (void)drawColumnView:(CGFloat)height
 {
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL keyWin = [[self window] isKeyWindow];
+    BOOL canHover = keyWin && ![LMReview activeIn:[self window]];
     FilesTab *tab = [self activeTab];
-    CGFloat bw = [self bodyWidth];
+    CGFloat bw = [self bodyWidth], startX = [self contentStartX];
     CGFloat top = [self contentTop];
     CGFloat bodyH = height - top - Footer;
     CGFloat colW = [self columnWidth];
@@ -1856,29 +2501,30 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSString *curReal = [[self currentPath] stringByResolvingSymlinksInPath];
 
     [NSGraphicsContext saveGraphicsState];
-    NSRectClip(NSMakeRect([self navigationWidth], top, bw, bodyH));
+    NSRectClip(NSMakeRect(startX, top, bw, bodyH));
 
     for (NSUInteger c = 0; c < [colPaths count]; c++) {
         NSString *dirPath = [colPaths objectAtIndex:c];
-        CGFloat colX = [self navigationWidth] + c * colW - scrollX;
-        if (colX + colW < [self navigationWidth] || colX > [self navigationWidth] + bw) continue;
+        CGFloat colX = startX + c * colW - scrollX;
+        if (colX + colW < startX || colX > startX + bw) continue;
 
         NSRect colRect = NSMakeRect(colX, top, colW, bodyH);
-        LMFill(colRect, 0xffffff, 0);
-        // Column header strip
-        LMFill(NSMakeRect(colX, top, colW, 28), 0xf9fbfd, 0);
-        LMLine(colX, top + 28, colX + colW, top + 28, Border, 1);
+        [LMRawColor(p.canvas) setFill];
+        NSRectFill(colRect);
+        [LMRawColor(p.windowBg) setFill];
+        NSRectFill(NSMakeRect(colX, top, colW, 28));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(colX, top + 28, colW, LMStrokeRule));
 
         NSArray *colNodes = [self nodesForColumnPath:dirPath atIndex:c];
         NSString *headerName = (tab && [tab->searchQuery length] > 0 && c == 0)
             ? [NSString stringWithFormat:@"Search: %@", tab->searchQuery]
-            : [dirPath lastPathComponent];
+            : displayPathName(dirPath);
         NSString *cntStr = [NSString stringWithFormat:@"%lu", (unsigned long)[colNodes count]];
-        CGFloat cntW = [cntStr sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(10, NO) forKey:NSFontAttributeName]].width + 4;
-        LMLabel(headerName, colX + 12, top + 7, colW - 28 - cntW, 11, YES, Muted);
-        LMLabel(cntStr, colX + colW - 10 - cntW, top + 8, cntW, 10, NO, 0x8d99ab);
+        CGFloat cntW = ceil([cntStr sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(10.5, NO) forKey:NSFontAttributeName]].width) + 6;
+        LMDrawLabel(headerName, NSMakeRect(colX + 12, top + 6, colW - 26 - cntW, 17), LMFont(11, YES), LMRawColor(p.mutedStrong));
+        LMDrawLabel(cntStr, NSMakeRect(colX + colW - 10 - cntW, top + 7, cntW, 16), LMFont(10.5, NO), LMRawColor(p.muted));
 
-        // Drop highlight for column body
         if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:dirPath] &&
             NSEqualRects(dropTargetRect, NSMakeRect(colX + 2, top + 30, colW - 4, bodyH - 32))) {
             [self drawDropOutline:dropTargetRect radius:6];
@@ -1892,9 +2538,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSRectClip(NSMakeRect(colX, top + 29, colW - 1, bodyH - 29));
 
         if (![colNodes count]) {
-            BOOL searching = c == 0 && tab && [tab->searchQuery length];
-            LMLabel(searching ? @"No matching items" : @"Empty folder", colX + 14, rowYStart + 10, colW - 28, 12, YES, Muted);
-            if (searching) LMLabel(@"Esc clears the search", colX + 14, rowYStart + 32, colW - 28, 12, NO, Muted);
+            BOOL isLoadingThis = loadingDirectory && [dirPath isEqual:curReal];
+            BOOL searching = !isLoadingThis && c == 0 && tab && [tab->searchQuery length];
+            NSString *emptyTitle = isLoadingThis ? @"Opening folder…" : (searching ? @"No matching items" : @"Empty folder");
+            LMDrawLabel(emptyTitle, NSMakeRect(colX + 14, rowYStart + 10, colW - 28, 18),
+                        LMFont(12, YES), LMRawColor(p.mutedStrong));
+            if (searching) {
+                LMDrawLabel(@"Esc clears the search", NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18),
+                            LMFont(12, NO), LMRawColor(p.muted));
+            }
         }
         for (NSUInteger i = 0; i < [colNodes count]; i++) {
             FSNode *node = [colNodes objectAtIndex:i];
@@ -1907,14 +2559,27 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             BOOL isCut = [self isPathCut:nodeReal];
             BOOL isHidden = [[node name] hasPrefix:@"."];
             BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
+            BOOL isHovered = canHover && hoveredItemKey && [hoveredItemKey isEqual:nodeReal];
+
+            FilesMotionBox *mBox = [self motionBoxForItemKey:nodeReal create:isHovered];
+            CGFloat rowWash = 0.0;
+            if (mBox) {
+                LMControlUpdate(&mBox->motion, self, YES, isHovered, NO, isCurrentHighlight);
+                rowWash = mBox->motion.wash.value;
+            }
 
             if (isCurrentHighlight) {
-                fileSelection(rowR, YES, NO, LMPaletteCurrent());
+                fileSelection(rowR, YES, NO, rtl, p);
             } else if (isAncestor) {
-                LMFill(rowR, 0xeaf1fa, 6);
+                [LMRawColor(p.surfaceAltBg) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rowR xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+            }
+            if (!isCurrentHighlight && rowWash > 0.001) {
+                [[LMRawColor(p.ink) colorWithAlphaComponent:rowWash] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rowR xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
             }
             if ([[self window] firstResponder] == self && [[collection focusedKey] isEqual:nodeReal])
-                LMCollectionDrawSelection(rowR,NO,YES,LMPaletteCurrent());
+                LMCollectionDrawSelection(rowR, NO, YES, p);
             if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:nodeReal] && NSIntersectsRect(rowR, dropTargetRect)) {
                 [self drawDropOutline:rowR radius:6];
             }
@@ -1922,17 +2587,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
             if (!isRenaming) {
                 CGFloat textMaxW = NSWidth(rowR) - ([node isDirectory] ? 52 : 36);
-                int color = !isCurrentHighlight && (isCut || isHidden) ? Muted : Ink;
-                LMLabel(displayNodeName(node),NSMinX(rowR)+32,NSMinY(rowR)+7,textMaxW,12,isCurrentHighlight || isAncestor,color);
+                unsigned textHex = !isCurrentHighlight && (isCut || isHidden) ? p.mutedStrong : p.ink;
+                LMDrawLabel(displayNodeName(node), NSMakeRect(NSMinX(rowR) + 32, NSMinY(rowR) + 7, textMaxW, 18),
+                            LMFont(12, isCurrentHighlight || isAncestor), LMRawColor(textHex));
             }
             if ([node isDirectory]) {
-                glyph(Chevron, NSMaxX(rowR) - 18, NSMinY(rowR) + 7.5, isCurrentHighlight ? Blue : Muted);
+                LMDrawIcon(LMIconChevron, NSMakeRect(NSMaxX(rowR) - 20, NSMinY(rowR) + 5.5, 20, 20),
+                           LMRawColor(isCurrentHighlight ? p.accentText : p.mutedStrong), rtl);
             }
         }
         [NSGraphicsContext restoreGraphicsState];
 
-        // Column separator line
-        LMLine(colX + colW - 0.5, top, colX + colW - 0.5, height - Footer, Border, 1);
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(colX + colW - LMStrokeRule, top, LMStrokeRule, bodyH));
     }
 
     [NSGraphicsContext restoreGraphicsState];
@@ -1947,7 +2614,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
 
-    CGFloat w = [self bodyWidth];
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL keyWin = [[self window] isKeyWindow];
+    BOOL canHover = keyWin && ![LMReview activeIn:[self window]];
+    CGFloat w = [self bodyWidth], startX = [self contentStartX];
     CGFloat contentTop = [self contentTop];
     BOOL gridView = (vm == ViewGrid);
     NSArray *order = nil;
@@ -1955,19 +2626,23 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self layoutList];
         order = [listColumns visibleKeys];
         BOOL sorted = tab->sortKey == SortByName;
-        LMLabel(@"Name", [self navigationWidth]+24,contentTop+10,[listColumns pinnedWidth]-32,11,YES,sorted ? Ink : Muted);
-        if (sorted) [self drawSortIndicatorAtX:[self navigationWidth]+62 y:contentTop+13 ascending:tab->sortAscending];
+        LMDrawLabel(@"Name", NSMakeRect(startX + 24, contentTop + 10, [listColumns pinnedWidth] - 32, 17),
+                    LMFont(11, YES), LMRawColor(sorted ? p.ink : p.mutedStrong));
+        if (sorted) [self drawSortIndicatorAtX:startX + 62 y:contentTop + 13 ascending:tab->sortAscending];
         [self drawListFields:nil at:contentTop keys:order];
         if ([listColumns limit] > 0) {
-            CGFloat area = w-[listColumns pinnedWidth]-LMSizeTarget, total = area+[listColumns limit];
-            CGFloat x = [self navigationWidth]+[listColumns pinnedWidth]+area*[listColumns offset]/total;
-            LMFill(NSMakeRect(x,contentTop+30,area*area/total,2),Blue,1);
+            CGFloat area = w - [listColumns pinnedWidth] - LMSizeTarget, total = area + [listColumns limit];
+            CGFloat x = startX + [listColumns pinnedWidth] + area * [listColumns offset] / total;
+            [LMRawColor(p.accentFill) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, contentTop + 30, area * area / total, 2)
+                                             xRadius:1 yRadius:1] fill];
         }
-        LMLine([self navigationWidth] + 14, contentTop + 32, [self navigationWidth] + w - 14, contentTop + 32, Border, 1);
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(startX + 14, contentTop + 32, MAX(0, w - 28), LMStrokeRule));
     }
 
     CGFloat top = contentTop + (gridView ? 1 : 34);
-    NSRect paneRect = NSMakeRect([self navigationWidth], top, w, height - top - Footer);
+    NSRect paneRect = NSMakeRect(startX, top, w, height - top - Footer);
 
     if (![self needsToDrawRect:paneRect]) return;
     [NSGraphicsContext saveGraphicsState];
@@ -1978,20 +2653,28 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 
     if (![items count]) {
-        BOOL searching = [searchField.stringValue length] > 0;
-        CGFloat left = [self navigationWidth] + 26, y = top + 34;
-        LMFill(NSMakeRect(left, y, 40, 40), 0xdceafd, 12);
-        glyph(searching ? Search : Folder, left + 12, y + 12, Blue);
-        LMLabel(searching ? @"No matching items" : @"This folder is empty",
-                left + 54, y - 2, w - 100, 16, YES, Ink);
-        NSString *hint = !searching ? @"Drag files here to add them to this folder." :
-            ((driveRoot([self currentPath]) || (tab && tab->searchRecursive)) ? @"Try a shorter search, or press Esc to clear." :
-                                          @"Try Subfolders, or press Esc to clear.");
-        LMLabel(hint, left + 54, y + 23, w - 100, 13, NO, Muted);
+        BOOL searching = !loadingDirectory && [[searchField stringValue] length] > 0;
+        CGFloat left = startX + 26, y = top + 34;
+        [LMRawColor(p.accentSoft) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
+        LMDrawIcon(searching ? LMIconSearch : LMIconFolder, NSMakeRect(left + 10, y + 10, 20, 20),
+                   LMRawColor(p.accentText), rtl);
+        NSString *emptyHeading = loadingDirectory ? @"Opening folder…"
+                               : (searching ? @"No matching items" : @"This folder is empty");
+        NSString *hint = loadingDirectory ? @"Reading folder contents without interrupting navigation."
+                       : !searching ? @"Drag files here to add them to this folder."
+                       : ((driveRoot([self currentPath]) || (tab && tab->searchRecursive))
+                            ? @"Try a shorter search, or press Esc to clear."
+                            : @"Try Subfolders, or press Esc to clear.");
+        LMDrawLabel(emptyHeading, NSMakeRect(left + 54, y - 2, MAX(80, w - 100), 22),
+                    LMFont(16, YES), LMRawColor(p.ink));
+        LMDrawLabel(hint, NSMakeRect(left + 54, y + 23, MAX(80, w - 100), 20),
+                    LMFont(13, NO), LMRawColor(p.mutedStrong));
     }
 
     BOOL showRelFolder = tab && tab->searchRecursive && [tab->searchQuery length] > 0;
     NSString *curReal = [[self currentPath] stringByResolvingSymlinksInPath];
+    unsigned stripeHex = LMMixHex(p.canvas, p.surfaceAltBg, p.dark ? 0.34 : 0.50);
 
     // Limit layout work to the viewport, including partially visible rows.
     NSUInteger across = gridView ? [self columns] : 1;
@@ -2009,21 +2692,40 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         BOOL isCut = [self isPathCut:nodeReal];
         BOOL isHidden = [[node name] hasPrefix:@"."];
         BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
-        if (!active && !gridView && i % 2 == 1) LMFill(r, 0xf7f9fc, LMRadiusSelection);
-        fileSelection(r,active,[[self window] firstResponder] == self &&
-            [[collection focusedKey] isEqual:nodeReal], LMPaletteCurrent());
+        BOOL isHovered = canHover && hoveredItemKey && [hoveredItemKey isEqual:nodeReal];
+
+        FilesMotionBox *mBox = [self motionBoxForItemKey:nodeReal create:isHovered];
+        CGFloat rowWash = 0.0;
+        if (mBox) {
+            LMControlUpdate(&mBox->motion, self, YES, isHovered, NO, active);
+            rowWash = mBox->motion.wash.value;
+        }
+
+        if (!active && !gridView && i % 2 == 1) {
+            [LMRawColor(stripeHex) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
+        fileSelection(r, active, [[self window] firstResponder] == self &&
+            [[collection focusedKey] isEqual:nodeReal], rtl, p);
+        if (!active && rowWash > 0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:rowWash] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
         if (dropTargetKind == DropTargetFolder && [node isDirectory] &&
             [dropTargetPath isEqual:nodeReal] &&
             NSIntersectsRect(r, dropTargetRect)) {
             [self drawDropOutline:r radius:7];
         }
-        int labelColor = !active && (isCut || isHidden) ? Muted : Ink;
+        unsigned rowBg = active ? LMSelectionOnSurface(&p, p.canvas, keyWin) : p.canvas;
+        unsigned labelHex = LMEnsureContrast(!active && (isCut || isHidden) ? p.mutedStrong : p.ink,
+                                             rowBg, p.dark, 4.5);
+        unsigned subHex = LMEnsureContrast(p.mutedStrong, rowBg, p.dark, 4.5);
         if (gridView) {
             nodeIcon(node, NSMidX(r) - 28, NSMinY(r) + 11, 56);
-            if (!isRenaming) tileLabel(displayNodeName(node),r,77,12,active,labelColor);
-            tileLabel(isCut ? @"Pending move" : kind(node),r,94,10,NO,Muted);
+            if (!isRenaming) tileLabel(displayNodeName(node), r, 77, 12, active, LMRawColor(labelHex));
+            tileLabel(isCut ? @"Pending move" : kind(node), r, 94, 10.5, NO, LMRawColor(subHex));
         } else {
-            nodeIcon(node, [self navigationWidth] + 23, NSMinY(r) + 7, 27);
+            nodeIcon(node, startX + 23, NSMinY(r) + 7, 27);
             if (!isRenaming) {
                 NSString *label = displayNodeName(node);
                 if (showRelFolder) {
@@ -2033,9 +2735,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                         label = [NSString stringWithFormat:@"%@  —  %@", [node name], rel];
                     }
                 }
-                CGFloat room = [listColumns pinnedWidth]-69;
-                if (isCut) LMLabel(@"Pending move", [self navigationWidth]+61, NSMinY(r)+22, room, 11, NO, Muted);
-                LMLabel(label,[self navigationWidth]+61,NSMinY(r)+(isCut ? 2 : 11),room,13,active,labelColor);
+                CGFloat room = [listColumns pinnedWidth] - 69;
+                if (isCut) {
+                    LMDrawLabel(@"Pending move", NSMakeRect(startX + 61, NSMinY(r) + 22, room, 16),
+                                LMFont(11, NO), LMRawColor(subHex));
+                }
+                LMDrawLabel(label, NSMakeRect(startX + 61, NSMinY(r) + (isCut ? 3 : 11), room, 20),
+                            LMFont(13, active), LMRawColor(labelHex));
             }
             [self drawListFields:node at:NSMinY(r) keys:order];
         }
@@ -2045,24 +2751,44 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)drawInspector:(CGFloat)width height:(CGFloat)height
 {
-    if (![self inspectorWidth]) return;
+    CGFloat iw = [self inspectorWidth];
+    if (iw <= 0) return;
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
     CGFloat top = [self contentTop];
-    CGFloat x = width - Preview, inset = 17;
-    LMFill(NSMakeRect(x, top, Preview, height - top - Footer), 0xf8fafd, 0);
-    LMFill(NSMakeRect(x, top, 1, height - top - Footer), Border, 0);
-    LMLabel(@"Preview", x + inset, top + 13, Preview - 34, 11, YES, Muted);
+    CGFloat paneH = MAX(0, height - top - Footer);
+    NSRect visFrame = LMLogicalRect([self bounds], NSMakeRect(width - iw, top, iw, paneH), rtl);
 
-    // Keep all metadata above the fixed actions, including when tabs are open.
-    NSRect qlRect = [self inspectorQuickLookRect:width height:height];
-    CGFloat available = NSMinY(qlRect) - top;
-    CGFloat cardHeight = MIN(188, available - 257);
-    NSRect card = NSMakeRect(x + inset, top + 39, Preview - 2 * inset, MAX(0,cardHeight));
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(visFrame);
+
+    CGFloat x = rtl ? (NSMinX(visFrame) - (Preview - iw)) : NSMinX(visFrame);
+    CGFloat inset = 17;
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(NSMakeRect(x, top, Preview, paneH));
+    CGFloat divX = rtl ? (x + Preview - LMStrokeRule) : x;
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(divX, top, LMStrokeRule, paneH));
+
+    LMDrawLabel(@"Preview", NSMakeRect(x + inset, top + 13, Preview - 34, 16), LMFont(11, YES), LMRawColor(p.mutedStrong));
+
+    CGFloat buttonTop = ![inspectorQuickLookButton isHidden]
+        ? (top + NSMinY([inspectorQuickLookButton frame]))
+        : (height - Footer - 16);
+    CGFloat available = buttonTop - top;
+    CGFloat cardHeight = MIN(184, available - 250);
+    NSRect card = NSMakeRect(x + inset, top + 38, Preview - 2 * inset, MAX(0, cardHeight));
     NSArray *selList = [self selectedNodes];
     if ([selList count] > 1) {
         if (cardHeight >= 64) {
-            LMFill(card, 0xeaf0f8, 10);
-            LMFill(NSMakeRect(NSMidX(card) - 26, NSMidY(card) - 26, 52, 52), 0xdceafd, 12);
-            glyph(Copy, NSMidX(card) - 8, NSMidY(card) - 8, Blue);
+            [LMRawColor(p.surfaceAltBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:card xRadius:10 yRadius:10] fill];
+            [LMRawColor(p.border) setStroke];
+            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(card, 0.5, 0.5) xRadius:10 yRadius:10] stroke];
+            NSRect badge = NSMakeRect(NSMidX(card) - 26, NSMidY(card) - 26, 52, 52);
+            [LMRawColor(p.accentSoft) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:badge xRadius:12 yRadius:12] fill];
+            LMDrawIcon(LMIconCopy, NSMakeRect(NSMidX(card) - 10, NSMidY(card) - 10, 20, 20), LMRawColor(p.accentText), rtl);
         }
         CGFloat y = cardHeight >= 64 ? NSMaxY(card) + 14 : top + 34;
         NSUInteger folderCount = 0, fileCount = 0;
@@ -2074,26 +2800,31 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 totalBytes += [n fileSize];
             }
         }
-        LMLabel([NSString stringWithFormat:@"%lu items selected", (unsigned long)[selList count]],
-                x + inset, y, Preview - 2 * inset, 16, YES, Ink);
+        LMDrawLabel([NSString stringWithFormat:@"%lu items selected", (unsigned long)[selList count]],
+                    NSMakeRect(x + inset, y, Preview - 2 * inset, 22), LMFont(16, YES), LMRawColor(p.ink));
         NSString *summary = [NSString stringWithFormat:@"%lu %@, %lu %@",
             (unsigned long)folderCount, folderCount == 1 ? @"folder" : @"folders",
             (unsigned long)fileCount, fileCount == 1 ? @"file" : @"files"];
-        LMLabel(summary, x + inset, y + 24, Preview - 2 * inset, 12, NO, Muted);
-        LMLine(x + inset, y + 48, width - inset, y + 48, Border, 1);
-        LMLabel(@"Selection", x + inset, y + 59, Preview - 2 * inset, 12, YES, Ink);
+        LMDrawLabel(summary, NSMakeRect(x + inset, y + 24, Preview - 2 * inset, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(x + inset, y + 48, Preview - 2 * inset, LMStrokeRule));
+        LMDrawLabel(@"Selection", NSMakeRect(x + inset, y + 59, Preview - 2 * inset, 18), LMFont(12, YES), LMRawColor(p.ink));
         CGFloat rowY = y + 84;
-        LMLabel(@"Files size", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel(fileCount ? formatByteSize(totalBytes) : @"—", x + 100, rowY, Preview - 114, 12, NO, Ink);
+        LMDrawLabel(@"Files size", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel(fileCount ? formatByteSize(totalBytes) : @"—", NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
-        LMLabel(@"Where", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel(relativeDisplayPath([self currentPath]), x + 100, rowY, Preview - 114, 12, NO, Ink);
+        LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel(relativeDisplayPath([self currentPath]), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        [NSGraphicsContext restoreGraphicsState];
         return;
     }
 
     FSNode *inspected = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
     if (cardHeight >= 64) {
-        LMFill(card, 0xeaf0f8, 10);
+        [LMRawColor(p.surfaceAltBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:card xRadius:10 yRadius:10] fill];
+        [LMRawColor(p.border) setStroke];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(card, 0.5, 0.5) xRadius:10 yRadius:10] stroke];
 
         if (selection && thumbnail) {
             NSSize imageSize = [thumbnail size];
@@ -2102,7 +2833,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 NSRect dest = NSMakeRect(NSMidX(card) - imageSize.width * scale / 2,
                                          NSMidY(card) - imageSize.height * scale / 2,
                                          imageSize.width * scale, imageSize.height * scale);
-                LMFill(NSOffsetRect(NSInsetRect(dest, -3, -3), 0, 1), 0xffffff, 4);
+                [LMRawColor(p.controlBg) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(dest, -3, -3) xRadius:4 yRadius:4] fill];
                 [NSGraphicsContext saveGraphicsState];
                 if (imageSize.width <= 320 && imageSize.height <= 320) {
                     [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
@@ -2120,11 +2852,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             }
         } else if (selection && [textSnippet length] > 0) {
             NSRect page = NSInsetRect(card, 12, 10);
-            LMFill(page, 0xffffff, 6);
-            [[LMColor(Border) colorWithAlphaComponent:1] setStroke];
+            [LMRawColor(p.canvas) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:page xRadius:6 yRadius:6] fill];
+            [LMRawColor(p.border) setStroke];
             [[NSBezierPath bezierPathWithRoundedRect:page xRadius:6 yRadius:6] stroke];
             NSDictionary *snipAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFont(10.5, NO), NSFontAttributeName, LMColor(Ink), NSForegroundColorAttributeName, nil];
+                LMFont(10.5, NO), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
             [NSGraphicsContext saveGraphicsState];
             NSRectClip(NSInsetRect(page, 10, 8));
             [textSnippet drawInRect:NSInsetRect(page, 10, 8) withAttributes:snipAttrs];
@@ -2132,107 +2865,103 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         } else if (inspected) {
             nodeIcon(inspected, NSMidX(card) - 30, NSMidY(card) - 30, 60);
         } else {
-            glyph(Document, NSMidX(card) - 8, NSMidY(card) - 8, 0x8b9ab0);
+            LMDrawIcon(LMIconDocument, NSMakeRect(NSMidX(card) - 10, NSMidY(card) - 10, 20, 20), LMRawColor(p.mutedStrong), rtl);
         }
     }
     CGFloat y = cardHeight >= 64 ? NSMaxY(card) + 14 : top + 34;
     if (!inspected) {
-        LMLabel(@"Select an item to preview", x + inset, y, Preview - 2 * inset, 13, NO, Muted);
+        LMDrawLabel(@"Select an item to preview", NSMakeRect(x + inset, y, Preview - 2 * inset, 20), LMFont(13, NO), LMRawColor(p.mutedStrong));
+        [NSGraphicsContext restoreGraphicsState];
         return;
     }
 
     BOOL atDrive = [[inspected path] isEqual:driveRoot([inspected path])];
     NSString *label = displayNodeName(inspected);
     BOOL showAccount = atDrive && [label hasPrefix:@"Google Drive · "];
-    LMLabel(showAccount ? @"Google Drive" : label, x + inset, y, Preview - 2 * inset, 16, YES, Ink);
-    LMLabel(showAccount ? [label substringFromIndex:[@"Google Drive · " length]] : kind(inspected),
-            x + inset, y + 24, Preview - 2 * inset, 12, NO, Muted);
-    LMLine(x + inset, y + 48, width - inset, y + 48, Border, 1);
-    LMLabel(@"Information", x + inset, y + 59, Preview - 2 * inset, 12, YES, Ink);
+    LMDrawLabel(showAccount ? @"Google Drive" : label,
+                NSMakeRect(x + inset, y, Preview - 2 * inset, 22), LMFont(16, YES), LMRawColor(p.ink));
+    LMDrawLabel(showAccount ? [label substringFromIndex:[@"Google Drive · " length]] : kind(inspected),
+                NSMakeRect(x + inset, y + 24, Preview - 2 * inset, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(x + inset, y + 48, Preview - 2 * inset, LMStrokeRule));
+    LMDrawLabel(@"Information", NSMakeRect(x + inset, y + 59, Preview - 2 * inset, 18), LMFont(12, YES), LMRawColor(p.ink));
 
     CGFloat rowY = y + 84;
-    LMLabel(@"Modified", x + inset, rowY, 78, 12, NO, Muted);
-    LMLabel(modifiedDate(inspected,!showTime,showTime), x + 100, rowY, Preview - 114, 12, NO, Ink);
+    LMDrawLabel(@"Modified", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+    LMDrawLabel(modifiedDate(inspected, !showTime, showTime), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
 
-    LMLabel(@"Size", x + inset, rowY, 78, 12, NO, Muted);
+    LMDrawLabel(@"Size", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
     NSString *sizeStr = [inspected isDirectory] && driveRoot([inspected path])
         ? (selection ? @"On Drive" : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]])
         : [inspected isDirectory]
         ? [NSString stringWithFormat:@"%lu items", (unsigned long)[[self sortedSubnodesOfPath:[inspected path]] count]]
         : ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—");
-    LMLabel(sizeStr, x + 100, rowY, Preview - 114, 12, NO, Ink);
+    LMDrawLabel(sizeStr, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
 
-    LMLabel(@"Where", x + inset, rowY, 78, 12, NO, Muted);
+    LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
     NSString *wherePath = [[inspected path] isEqual:driveRoot([inspected path])]
         ? @"Google Drive" : [[inspected path] isEqual:documentsRoot()]
         ? [documentsRoot() lastPathComponent]
         : relativeDisplayPath([[inspected path] stringByDeletingLastPathComponent]);
-    LMLabel(wherePath, x + 100, rowY, Preview - 114, 12, NO, Ink);
+    LMDrawLabel(wherePath, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
 
-    if (selection && mediaDuration > 0.0) {
-        LMLabel(@"Duration", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel(formatMediaDuration(mediaDuration), x + 100, rowY, Preview - 114, 12, NO, Ink);
+    if (selection && mediaDuration > 0.0 && rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Duration", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel(formatMediaDuration(mediaDuration), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
     }
-    if (selection && mediaWidth > 0 && mediaHeight > 0 && rowY + 18 < NSMinY(qlRect)) {
-        LMLabel(@"Dimensions", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel([NSString stringWithFormat:@"%d × %d px", mediaWidth, mediaHeight], x + 100, rowY, Preview - 114, 12, NO, Ink);
+    if (selection && mediaWidth > 0 && mediaHeight > 0 && rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Dimensions", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel([NSString stringWithFormat:@"%d × %d px", mediaWidth, mediaHeight], NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
-    } else if (selection && [mediaArtist length] > 0 && rowY + 18 < NSMinY(qlRect)) {
-        LMLabel(@"Artist", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel(mediaArtist, x + 100, rowY, Preview - 114, 12, NO, Ink);
+    } else if (selection && [mediaArtist length] > 0 && rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Artist", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel(mediaArtist, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
-    } else if (selection && thumbnail && !mediaThumbnailIsVideo && isImageExtension(extension(selection))) {
+    } else if (selection && thumbnail && !mediaThumbnailIsVideo && isImageExtension(extension(selection)) && rowY + 18 < buttonTop) {
         NSSize sz = [thumbnail size];
-        LMLabel(@"Dimensions", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel([NSString stringWithFormat:@"%.0f × %.0f px", sz.width, sz.height], x + 100, rowY, Preview - 114, 12, NO, Ink);
+        LMDrawLabel(@"Dimensions", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel([NSString stringWithFormat:@"%.0f × %.0f px", sz.width, sz.height], NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
-    } else if (selection && textLineCount > 0) {
-        LMLabel(@"Lines", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel([NSString stringWithFormat:@"%lu %@", (unsigned long)textLineCount, textLineCount == 1 ? @"line" : @"lines"],
-                x + 100, rowY, Preview - 114, 12, NO, Ink);
+    } else if (selection && textLineCount > 0 && rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Lines", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel([NSString stringWithFormat:@"%lu %@", (unsigned long)textLineCount, textLineCount == 1 ? @"line" : @"lines"],
+                    NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
     }
 
-    if (rowY + 18 < NSMinY(qlRect)) {
-        LMLabel(@"Access", x + inset, rowY, 78, 12, NO, Muted);
-        LMLabel(formatPermissions(inspected), x + 100, rowY, Preview - 114, 12, NO, Ink);
+    if (rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Access", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        LMDrawLabel(formatPermissions(inspected), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     }
 
-    // Action buttons (only if space permits above footer)
-    if (NSMaxY(qlRect) <= height - Footer - 8) {
-        LMFill(qlRect, 0xeaf0f7, 7);
-        NSString *qlTitle = @"Quick Look (Space)";
-        CGFloat qlW = [qlTitle sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width + 4;
-        LMLabel(qlTitle, NSMidX(qlRect) - qlW / 2, NSMinY(qlRect) + 6.5, qlW, 12, YES, Blue);
-    }
-
-    NSString *pinTarget = [self pinnableFolderPath];
-    NSRect secRect = [self inspectorSecondaryActionRect:width height:height];
-    if ((!selection || [selection isDirectory]) && pinTarget && NSMaxY(secRect) <= height - Footer - 6) {
-        BOOL pinned = [favoritePaths containsObject:pinTarget];
-        LMFill(secRect, pinned ? 0xf2f4f8 : 0xdceafd, 7);
-        NSString *pinTitle = pinned ? @"Remove from Favorites" : @"Add to Favorites";
-        CGFloat pw = [pinTitle sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width + 4;
-        LMLabel(pinTitle, NSMidX(secRect) - pw / 2, NSMinY(secRect) + 6.5, pw, 12, YES, pinned ? Muted : 0x175da4);
-    }
+    [NSGraphicsContext restoreGraphicsState];
 }
 
 - (void)drawFooter:(CGFloat)width height:(CGFloat)height
 {
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
     CGFloat y = height - Footer;
-    LMFill(NSMakeRect([self navigationWidth], y, width - [self navigationWidth], Footer), 0xf8fafd, 0);
-    LMLine([self navigationWidth], y, width, y, Border, 1);
+    NSRect footerBand = LMLogicalRect([self bounds],
+        NSMakeRect([self navigationWidth], y, MAX(0, width - [self navigationWidth]), Footer), rtl);
+    if (NSIsEmptyRect(footerBand)) return;
 
-    NSRect rootIconRect = NSMakeRect([self navigationWidth] + 13, y + 4, 24, Footer - 8);
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(footerBand);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(NSMinX(footerBand), y, NSWidth(footerBand), LMStrokeRule));
+
+    NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 13, y + 4, 24, Footer - 8), rtl);
     if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:(driveRoot([self currentPath]) ?: navigationRoot())] &&
         NSIntersectsRect(rootIconRect, dropTargetRect)) {
         [self drawDropOutline:rootIconRect radius:5];
     }
-    glyph(Folder, [self navigationWidth] + 17, y + 8, Blue);
+    LMDrawIcon(LMIconFolder, NSMakeRect(NSMidX(rootIconRect) - 8, NSMidY(rootIconRect) - 8, 16, 16),
+               LMRawColor(p.accentText), rtl);
 
     NSArray *segs = [self breadcrumbSegmentsForWidth:width height:height];
     for (NSDictionary *seg in segs) {
@@ -2248,23 +2977,36 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSIntersectsRect(rect, dropTargetRect)) {
             [self drawDropOutline:rect radius:5];
         }
-        LMLabel(part, textX, y + 7, textW, 11, !isEllipsis, isLast ? Ink : Muted);
+        LMDrawLabel(part, NSMakeRect(textX, y + 7, textW + 2, 18),
+                    LMFont(11, !isEllipsis), LMRawColor(isLast ? p.ink : p.mutedStrong));
         if (!isLast) {
-            glyph(Chevron, textX + textW + 7, y + 8, Muted);
+            CGFloat chevX = rtl ? (NSMinX(rect) - 18) : (textX + textW + 5);
+            LMDrawIcon(LMIconChevron, NSMakeRect(chevX, y + 8, 16, 16), LMRawColor(p.mutedStrong), rtl);
         }
     }
 
+    FilesActivity *job = [FilesActivity shared];
+    BOOL hasLiveJob = (job->registration != nil);
     NSString *rightText = nil;
-    int rightColor = Muted;
+    unsigned rightHex = p.mutedStrong;
     NSString *hint = dropHint;
     if (reordering && insertion != NSNotFound)
         hint = [NSString stringWithFormat:@"Reorder %@ in Favorites", [self favoriteName:dragFavorite]];
-    if (hint || [statusMessage length]) {
-        rightText = hint ?: statusMessage;
-        rightColor = Blue;
+    if (hint) {
+        rightText = hint;
+        rightHex = p.ink;
+    } else if (hasLiveJob) {
+        rightText = job->stopping ? @"Canceling…" : (job->origin ?: @"Transferring…");
+        rightHex = p.accentText;
+    } else if ([statusMessage length]) {
+        rightText = statusMessage;
+        rightHex = p.accentText;
     } else if (failedPath) {
         rightText = @"Folder unavailable · Go → Retry Opening Folder";
-        rightColor = Blue;
+        rightHex = p.critical;
+    } else if (loadingDirectory) {
+        rightText = @"Opening folder…";
+        rightHex = p.mutedStrong;
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
         NSUInteger selCount = [[collection selectedKeys] count] ? [[collection selectedKeys] count] : (selection ? 1 : 0);
@@ -2275,52 +3017,64 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             rightText = [rightText stringByAppendingFormat:@"  ·  %lu selected", (unsigned long)selCount];
         }
     }
-    CGFloat rightW = [rightText sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, hint || [statusMessage length] > 0) forKey:NSFontAttributeName]].width + 6;
-    rightW = MIN(rightW,width-[self navigationWidth]-54);
-    LMFill(NSMakeRect(width-20-rightW,y+1,rightW+20,Footer-1),0xf8fafd,0);
-    LMLabel(rightText,width-15-rightW,y+7,rightW,11,hint || [statusMessage length] > 0,hint ? Ink : rightColor);
+
+    BOOL boldStatus = (hint != nil) || hasLiveJob || ([statusMessage length] > 0);
+    CGFloat rightW = ceil([rightText sizeWithAttributes:
+        [NSDictionary dictionaryWithObject:LMFont(11, boldStatus) forKey:NSFontAttributeName]].width) + 6;
+    CGFloat trailControlsW = hasLiveJob
+        ? (NSWidth([footerCancelButton frame]) + (![transferProgress isHidden] ? NSWidth([transferProgress frame]) + 12 : 4) + 18)
+        : 15;
+    rightW = MIN(rightW, MAX(24, NSWidth(footerBand) - trailControlsW - 54));
+    NSRect bgMask = LMLogicalRect(footerBand,
+        NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW - 8, y + 1, rightW + 12, Footer - 1), rtl);
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(bgMask);
+    NSRect textBox = LMLogicalRect(footerBand,
+        NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW, y + 7, rightW, 18), rtl);
+    LMDrawLabel(rightText, textBox, LMFont(11, boldStatus), LMRawColor(rightHex));
 }
 
 - (void)drawRect:(NSRect)dirty
 {
+    NSTimeInterval now = LMMotionNow();
+    if (LMSpringAdvance(&pathErrorSpring, now)) {
+        [self layoutControls];
+        LMRequestFrame(self, &pathErrorRequested);
+    }
+    BOOL renameShaking = LMSpringAdvance(&renameErrorSpring, now);
+    if (renameShaking) LMRequestFrame(self, &renameErrorRequested);
+
+    LMPalette p = LMPaletteCurrent();
     NSRect bounds = [self bounds];
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
-    LMFill(bounds, 0xffffff, 0);
+    [LMRawColor(p.canvas) setFill];
+    NSRectFill(dirty);
+
     // Avoid entering an empty pane clip on partial redraws (e.g. the
     // search caret). Older Cairo backends lose it on a nested gsave.
-    CGFloat nav = [self navigationWidth], top = [self contentTop];
-    if (nav && [self needsToDrawRect:NSMakeRect(0,0,nav,h)]) [self drawSidebar:h];
-    [self drawToolbar:w];
-    [self drawTabBar:w];
-    if ([self needsToDrawRect:NSMakeRect(nav,top,[self bodyWidth],h-top-Footer)]) [self drawItems:h];
-    [self drawInspector:w+Preview-[self inspectorWidth] height:h];
+    NSRect sb = [self sidebarRect];
+    if (!NSIsEmptyRect(sb) && [self needsToDrawRect:sb]) [self drawSidebar:h];
+    [self drawActionBar:w];
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
+    if ([self needsToDrawRect:NSMakeRect(startX, top, bw, MAX(0, h - top - Footer))]) [self drawItems:h];
+    [self drawInspector:w height:h];
     [self drawFooter:w height:h];
+
     if (renamingPath && !NSIsEmptyRect(renamingRect)) {
-        LMFill(renamingRect, 0xffffff, 5);
-        NSColor *rStroke = renameError ? LMRawColor(LMPaletteCurrent().critical) : LMColor(Blue);
+        CGFloat dx = LMReducedMotion() ? 0 : round(renameErrorSpring.value);
+        NSRect box = NSOffsetRect(renamingRect, dx, 0);
+        [inlineEditField setFrame:NSMakeRect(NSMinX(box) + 5, NSMinY(box) + 3, MAX(40, NSWidth(box) - 10), NSHeight(box) - 5)];
+        [LMRawColor(p.controlBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:5 yRadius:5] fill];
+        NSColor *rStroke = LMRawColor(renameError ? p.critical : p.accentFocus);
         [rStroke setStroke];
-        NSBezierPath *rPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(renamingRect, 0.5, 0.5) xRadius:5 yRadius:5];
-        [rPath setLineWidth:1.5];
+        NSBezierPath *rPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.75, 0.75) xRadius:5 yRadius:5];
+        [rPath setLineWidth:LMStrokeFocus];
         [rPath stroke];
     }
 }
 
-// --- Header Hit Testing & Mouse Handling ---
-
-- (BOOL)ownsHeaderPoint:(NSPoint)p
-{
-    if (p.y < 12 || p.y > 51) return NO;
-    CGFloat w = NSWidth([self bounds]);
-    if ([self compactBar]) return p.x >= LMLayoutNavigationMin;
-    if ((p.x >= [self navigationWidth] && p.x < [self navigationWidth] + 113) || p.x >= w - 371) return YES;
-    if (pathEditing) {
-        return NSPointInRect(p, [self pathBarRectForWidth:w]);
-    }
-    if (NSPointInRect(p, [self titleHitRectForWidth:w])) return YES;
-    if (titleHovered && NSPointInRect(p, [self titleCopyButtonRectForWidth:w])) return YES;
-    if ([[searchField stringValue] length] > 0 && NSPointInRect(p, [self searchScopeRect])) return YES;
-    return NO;
-}
+// --- Mouse Handling ---
 
 - (void)armDragForPath:(NSString *)path atPoint:(NSPoint)p
 {
@@ -2334,12 +3088,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)handleColumnMouseDown:(NSEvent *)event atPoint:(NSPoint)p
 {
     FilesTab *tab = [self activeTab];
-    CGFloat top = [self contentTop];
+    CGFloat top = [self contentTop], startX = [self contentStartX];
     CGFloat colW = [self columnWidth];
     CGFloat scrollX = tab ? tab->columnScrollX : 0;
     NSArray *colPaths = [self columnPaths];
 
-    NSInteger colIdx = (NSInteger)floor((p.x - [self navigationWidth] + scrollX) / colW);
+    NSInteger colIdx = (NSInteger)floor((p.x - startX + scrollX) / colW);
     if (colIdx < 0 || colIdx >= (NSInteger)[colPaths count]) return;
     NSString *dirPath = [colPaths objectAtIndex:(NSUInteger)colIdx];
     if (p.y < top + 29) {
@@ -2398,6 +3152,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)mouseUp:(NSEvent *)event
 {
+    if (pressedSidebarKey) {
+        [pressedSidebarKey release];
+        pressedSidebarKey = nil;
+        [self setNeedsDisplay:YES];
+    }
     if (resizingColumn) {
         resizingColumn = nil;
         [self saveList];
@@ -2426,112 +3185,46 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     pendingCollapse = NO;
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
-    CGFloat top = [self contentTop];
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
     FilesTab *tab = [self activeTab];
     dragArmed = NO;
     [dragCandidatePath release]; dragCandidatePath = nil;
-
-    if (pathEditing && p.y < [self toolbarHeight] && NSPointInRect(p, [self pathBarRectForWidth:w])) {
-        if (NSPointInRect(p, [self pathBarCopyRectForWidth:w])) {
-            NSString *val = [[pathField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            [self copyPathString:([val length] ? val : [self currentPath]) label:@"Copied path"];
-            return;
-        }
-        [[self window] makeFirstResponder:pathField];
-        return;
-    }
 
     if (pathEditing) [self endPathEditAndFocusSelf:NO];
     if (renamingPath) [self endRenameAndFocusSelf:NO];
     [[self window] makeFirstResponder:self];
 
-    if ([self compactBar] && p.y < [self toolbarHeight] && p.x >= [self navigationWidth]) {
-        if (p.y >= 59) {
-            if (p.x >= w-34) [self clearSearch:self];
-            else [[self window] makeFirstResponder:searchField];
-        } else if (p.x >= 288) [self beginPathEdit:self];
-        else if (p.x >= 256) [self goUp:self];
-        else if (p.x >= 224) [self step:1];
-        else if (p.x >= 192) [self step:-1];
-        return;
-    }
-    if (p.x < [self navigationWidth]) {
-        NSString *path = [self sidebarPathAt:p];
+    // 1. Sidebar clicks
+    if ([self pointInSidebar:p]) {
+        NSString *path = nil;
+        NSString *rowKey = [self sidebarRowKeyAt:p outPath:&path];
         if (!path) return;
-        if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) [self openNewTabAtPath:path];
-        else if ([self favoriteSlotAt:p] != NSNotFound) {
+        [pressedSidebarKey release];
+        pressedSidebarKey = [rowKey copy];
+        [self setNeedsDisplay:YES];
+        if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) {
+            [pressedSidebarKey release]; pressedSidebarKey = nil;
+            [self openNewTabAtPath:path];
+        } else if ([rowKey hasPrefix:@"fav:"] && [self favoriteSlotAt:p] != NSNotFound) {
             [dragFavorite release]; dragFavorite = [path copy];
             dragStart = p;
             reordering = NO;
-        } else [self navigate:path record:YES];
-        return;
-    }
-
-    // 2. Toolbar clicks
-    if (p.y < [self toolbarHeight] && p.y >= 12 && p.y <= 51) {
-        if (p.x < [self navigationWidth] + 47) { [self step:-1]; return; }
-        if (p.x < [self navigationWidth] + 79) { [self step:1]; return; }
-        if (p.x < [self navigationWidth] + 113) { [self goUp:self]; return; }
-        if (titleHovered && NSPointInRect(p, [self titleCopyButtonRectForWidth:w])) {
-            [self copyPathString:[self currentPath] label:@"Copied folder path"];
-            return;
-        }
-        if (NSPointInRect(p, [self titleHitRectForWidth:w])) {
-            [self beginPathEdit:self];
-            return;
-        }
-        if ([[searchField stringValue] length] > 0 && NSPointInRect(p, [self searchScopeRect])) {
-            NSRect sr = [self searchScopeRect];
-            if (tab) {
-                tab->searchRecursive = (p.x >= NSMinX(sr) + NSWidth(sr) / 2.0);
-                tab->scrollOffset = 0;
-            }
-            [self refresh];
-            return;
-        }
-        if (p.x >= w - 371 && p.x < w - 342) { [self newTab:self]; return; }
-        if (p.x >= w - 337 && p.x < w - 308) { [self toggleInspector:self]; return; }
-        if (p.x >= w - 301 && p.x < w - 212) {
-            FilesViewMode nextMode = ViewList;
-            if (p.x < w - 271) nextMode = ViewColumns;
-            else if (p.x >= w - 241) nextMode = ViewGrid;
-            [self switchViewMode:nextMode];
-            return;
-        }
-        if (p.x >= w - 40 && p.x <= w - 16 && [[searchField stringValue] length] > 0) {
-            [self clearSearch:self];
-            return;
-        }
-        if (p.x >= w - 198) {
-            [[self window] makeFirstResponder:searchField];
-            return;
+        } else {
+            [self navigate:path record:YES];
         }
         return;
     }
 
-    // 3. Tab bar clicks
-    if ([self tabBarHeight] > 0 && p.y >= [self toolbarHeight] && p.y < top) {
-        if (NSPointInRect(p, [self tabPlusRectForWidth:w])) {
-            [self openNewTabAtPath:[self currentPath]];
-            return;
-        }
-        for (NSUInteger i = 0; i < [tabs count]; i++) {
-            NSRect r = [self tabRectAtIndex:i width:w];
-            if (NSPointInRect(p, r)) {
-                if ([tabs count] > 1 && p.x >= NSMaxX(r) - 26) {
-                    [self closeTabAtIndex:i];
-                } else {
-                    [self selectTabAtIndex:i];
-                }
-                return;
-            }
-        }
-        return;
-    }
+    // 2. Action bar background click
+    if (p.y < top) return;
 
-    // 4. Footer breadcrumb clicks
+    // 3. Footer breadcrumb clicks
     if (p.y >= h - Footer) {
-        if (p.x >= [self navigationWidth] + 12 && p.x < [self navigationWidth] + 38) {
+        BOOL rtl = LMViewIsRTL(self);
+        NSRect footerBand = LMLogicalRect([self bounds],
+            NSMakeRect([self navigationWidth], h - Footer, MAX(0, w - [self navigationWidth]), Footer), rtl);
+        NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 12, h - Footer + 2, 26, Footer - 4), rtl);
+        if (NSPointInRect(p, rootIconRect)) {
             [self navigate:documentsRoot() record:YES];
             return;
         }
@@ -2549,42 +3242,29 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
 
-    // 5. Inspector clicks
-    if ([self inspectorWidth] && p.x >= w - [self inspectorWidth]) {
-        if ([inspectorMotion isRunning]) {
-            if (!(NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector)) return;
-            w += Preview-[self inspectorWidth];
-        }
-        if ([[collection selectedKeys] count] <= 1) {
-            NSRect qlRect = [self inspectorQuickLookRect:w height:h];
-            if (NSPointInRect(p, qlRect)) {
-                [self toggleQuickLook:self];
-                return;
-            }
-            NSString *pinTarget = [self pinnableFolderPath];
-            if ((!selection || [selection isDirectory]) && pinTarget && NSPointInRect(p, [self inspectorSecondaryActionRect:w height:h])) {
-                [self togglePinFavorite:self];
-                return;
-            }
-            if ([event clickCount] > 1) [self openSelected:self];
+    // 4. Inspector background double-click
+    NSRect inspRect = LMLogicalRect([self bounds], NSMakeRect(w - [self inspectorWidth], top, [self inspectorWidth], h - top - Footer), LMViewIsRTL(self));
+    if ([self inspectorWidth] > 0 && NSPointInRect(p, inspRect)) {
+        if ([[collection selectedKeys] count] <= 1 && [event clickCount] > 1) {
+            [self openSelected:self];
         }
         return;
     }
 
-    // 6. Main content area clicks
+    // 5. Main content area clicks
+    if (p.x < startX || p.x >= startX + bw) return;
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
     if (vm == ViewColumns) {
         [self handleColumnMouseDown:event atPoint:p];
         return;
     }
 
-    // List header click -> sort
+    // List header click -> sort or column divider resize
     if (vm == ViewList && p.y >= top && p.y < top + 34) {
         [self layoutList];
         for (NSString *key in [listColumns visibleKeys]) {
-            CGFloat edge = [listColumns originForKey:key]+[listColumns columnWidth:key];
-            if (edge >= [listColumns pinnedWidth] && fabs(p.x-[self navigationWidth]-edge) <= LMSizeDividerHit/2) {
-                // Keep the preceding columns still while the divider tracks the pointer.
+            CGFloat edge = [listColumns originForKey:key] + [listColumns columnWidth:key];
+            if (edge >= [listColumns pinnedWidth] && fabs(p.x - startX - edge) <= LMSizeDividerHit / 2) {
                 if (![key isEqual:@"name"]) [listColumns setWidth:[listColumns pinnedWidth] forKey:@"name"];
                 resizingColumn = key;
                 resizeWidth = [listColumns columnWidth:key];
@@ -2601,26 +3281,26 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSUInteger mods = [event modifierFlags];
         BOOL toggleMod = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
         BOOL extendMod = (mods & NSShiftKeyMask) != 0;
-        NSUInteger i = LMCollectionIndexAtPoint([self collectionLayout],p);
+        NSUInteger i = LMCollectionIndexAtPoint([self collectionLayout], p);
         if (i != NSNotFound) {
-                FSNode *node = [[[items objectAtIndex:i] retain] autorelease];
-                NSString *nodePath = [[[node path] copy] autorelease];
-                if (toggleMod || extendMod) {
-                    [self selectNodeAtIndex:i extend:extendMod toggle:toggleMod];
-                    return;
-                }
-                if ([event clickCount] > 1) {
-                    [self select:node];
-                    [self openSelected:self];
-                    return;
-                }
-                // Keep multi-selection intact if beginning a drag on an already-selected item.
-                if (![self isNodeSelected:node] || [[collection selectedKeys] count] <= 1) {
-                    [self select:node];
-                }
-                pendingCollapse = [[collection selectedKeys] count] > 1;
-                [self armDragForPath:nodePath atPoint:p];
+            FSNode *node = [[[items objectAtIndex:i] retain] autorelease];
+            NSString *nodePath = [[[node path] copy] autorelease];
+            if (toggleMod || extendMod) {
+                [self selectNodeAtIndex:i extend:extendMod toggle:toggleMod];
                 return;
+            }
+            if ([event clickCount] > 1) {
+                [self select:node];
+                [self openSelected:self];
+                return;
+            }
+            // Keep multi-selection intact if beginning a drag on an already-selected item.
+            if (![self isNodeSelected:node] || [[collection selectedKeys] count] <= 1) {
+                [self select:node];
+            }
+            pendingCollapse = [[collection selectedKeys] count] > 1;
+            [self armDragForPath:nodePath atPoint:p];
+            return;
         }
         [self select:nil];
     }
@@ -2641,6 +3321,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)addContextItemTo:(NSMenu *)list title:(NSString *)title shortcut:(NSString *)shortcut
                   action:(SEL)action enabled:(BOOL)enabled checked:(BOOL)checked destructive:(BOOL)destructive
 {
+    (void)destructive;
     NSString *key = [shortcut hasPrefix:@"Ctrl+"] ? [[shortcut componentsSeparatedByString:@"+"] lastObject] : @"";
     if ([shortcut rangeOfString:@"Shift"].location == NSNotFound) key = [key lowercaseString];
     NSMenuItem *item = (id)[list addItemWithTitle:title action:@selector(runContextCommand:) keyEquivalent:key];
@@ -2653,6 +3334,30 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)addContextSeparatorTo:(NSMenu *)list { [list addItem:[NSMenuItem separatorItem]]; }
 
+- (NSMenu *)locationContextMenu
+{
+    NSMenu *entries = [[[NSMenu alloc] initWithTitle:@"Location"] autorelease];
+    [entries setAutoenablesItems:NO];
+    [contextTargetPath release];
+    contextTargetPath = [[self currentPath] copy];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
+    [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
+    [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+    return entries;
+}
+
+- (NSMenu *)tabContextMenuForIndex:(NSUInteger)idx
+{
+    if (idx >= [tabs count]) return nil;
+    NSMenu *entries = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
+    [entries setAutoenablesItems:NO];
+    [contextTargetPath release];
+    contextTargetPath = [((FilesTab *)[tabs objectAtIndex:idx])->currentPath copy];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
+    [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openContextBeside:) enabled:YES checked:NO destructive:NO];
+    return entries;
+}
+
 - (NSMenu *)menuForEvent:(NSEvent *)event { return [self lumenContextMenuForEvent:event]; }
 - (NSRect)lumenContextMenuAnchor
 {
@@ -2663,12 +3368,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     BOOL keyboard = [event type] == NSKeyDown;
     if (keyboard) [self revealFocus];
-    NSRect focusRect = [self lumenContextMenuAnchor];
+    NSRect focusRect = [self lumenAccessibilityFrameAtIndex:[collection focusIndex]];
     NSPoint p = keyboard ? NSMakePoint(NSMidX(focusRect),NSMidY(focusRect)) :
         [self convertPoint:[event locationInWindow] fromView:nil];
-    if (keyboard && NSIsEmptyRect(focusRect)) p = NSMakePoint([self navigationWidth]+1,[self contentTop]+32);
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
+    if (keyboard && NSIsEmptyRect(focusRect)) p = NSMakePoint(startX + 1, top + 36);
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
-    CGFloat top = [self contentTop];
     FilesTab *tab = [self activeTab];
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
 
@@ -2679,15 +3384,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [contextTargetPath release];
     contextTargetPath = nil;
 
-    if (!keyboard && vm == ViewList && p.x >= [self navigationWidth] &&
-        p.x < [self navigationWidth]+[self bodyWidth] && p.y >= top && p.y < top+34) {
+    if (!keyboard && vm == ViewList && p.x >= startX && p.x < startX + bw && p.y >= top && p.y < top + 34) {
         [self layoutList];
         return [self listMenuFor:[self listKeyAt:p.x] ?: @"name"];
     }
     NSMenu *entries = [[[NSMenu alloc] initWithTitle:@"Files"] autorelease];
     [entries setAutoenablesItems:NO];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
-    if (p.x < [self navigationWidth]) {
+    if ([self pointInSidebar:p]) {
         NSString *path = [self sidebarPathAt:p];
         if (path) {
             contextTargetPath = [path copy];
@@ -2706,16 +3410,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self addContextItemTo:entries title:@"Restore Default Favorites" shortcut:@"" action:@selector(restoreFavorites:) enabled:YES checked:NO destructive:NO];
         return entries;
     }
-    if (p.y >= [self toolbarHeight] && p.y < top) {
-        for (NSUInteger i = 0; i < [tabs count]; i++) {
-            if (!NSPointInRect(p,[self tabRectAtIndex:i width:w])) continue;
-            contextTargetPath = [((FilesTab *)[tabs objectAtIndex:i])->currentPath copy];
-            [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openContextBeside:) enabled:YES checked:NO destructive:NO];
-            return entries;
-        }
-    }
     // Footer breadcrumb context menu
-    if (p.y >= h - Footer && p.x >= [self navigationWidth]) {
+    if (p.y >= h - Footer && ![self pointInSidebar:p]) {
         NSString *segPath = nil;
         for (NSDictionary *seg in [self breadcrumbSegmentsForWidth:w height:h]) {
             if ([[seg objectForKey:@"ellipsis"] boolValue]) continue;
@@ -2732,23 +3428,20 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return entries;
     }
 
-    // Toolbar title context menu
-    if (p.y < [self toolbarHeight] && p.x >= [self navigationWidth] + 113 && p.x < w - 371) {
-        contextTargetPath = [[self currentPath] copy];
-        [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
-        [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
-        return entries;
+    // Action bar context menu
+    if (p.y >= [self workTop] && p.y < top) {
+        return [self locationContextMenu];
     }
 
     // Main content area hit test
-    if (p.x < [self navigationWidth] || p.x >= w - [self inspectorWidth] || p.y < top || p.y >= h - Footer) return nil;
+    if (p.x < startX || p.x >= startX + bw || p.y < top || p.y >= h - Footer) return nil;
 
     FSNode *hitNode = nil;
     if (vm == ViewColumns) {
         CGFloat colW = [self columnWidth];
         CGFloat scrollX = tab ? tab->columnScrollX : 0;
         NSArray *colPaths = [self columnPaths];
-        NSInteger colIdx = (NSInteger)floor((p.x - [self navigationWidth] + scrollX) / colW);
+        NSInteger colIdx = (NSInteger)floor((p.x - startX + scrollX) / colW);
         if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
             NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
             if (p.y >= top + 32) {
@@ -2768,7 +3461,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             }
         }
     } else if (p.y >= top + (vm == ViewGrid ? 1 : 34)) {
-        NSUInteger i = LMCollectionIndexAtPoint([self collectionLayout],p);
+        NSUInteger i = LMCollectionIndexAtPoint([self collectionLayout], p);
         if (i != NSNotFound) hitNode = [items objectAtIndex:i];
     }
 
@@ -2855,26 +3548,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)otherMouseDown:(NSEvent *)event
 {
-    // Middle-click: close tab or open folder/sidebar/breadcrumb in new tab
+    // Middle-click: open folder/sidebar/breadcrumb in new tab
     if ([event buttonNumber] != 2) { [super otherMouseDown:event]; return; }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
-    CGFloat top = [self contentTop];
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
 
-    if ([self tabBarHeight] > 0 && p.y >= [self toolbarHeight] && p.y < top && p.x >= [self navigationWidth]) {
-        for (NSUInteger i = 0; i < [tabs count]; i++) {
-            if (NSPointInRect(p, [self tabRectAtIndex:i width:w])) {
-                [self closeTabAtIndex:i];
-                return;
-            }
-        }
-    }
-    if (p.x < [self navigationWidth]) {
+    if ([self pointInSidebar:p]) {
         NSString *path = [self sidebarPathAt:p];
         if (path) [self openNewTabAtPath:path];
         return;
     }
-    if (p.y >= h - Footer && p.x >= [self navigationWidth]) {
+    if (p.y >= h - Footer) {
         for (NSDictionary *seg in [self breadcrumbSegmentsForWidth:w height:h]) {
             if (![[seg objectForKey:@"ellipsis"] boolValue] && NSPointInRect(p, [[seg objectForKey:@"rect"] rectValue])) {
                 [self openNewTabAtPath:[seg objectForKey:@"path"]];
@@ -2883,7 +3568,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
     }
     FilesTab *tab = [self activeTab];
-    if (tab && tab->viewMode != ViewColumns && p.x >= [self navigationWidth] && p.x < w - [self inspectorWidth] &&
+    if (tab && tab->viewMode != ViewColumns && p.x >= startX && p.x < startX + bw &&
         p.y >= top && p.y < h - Footer) {
         for (NSUInteger i = 0; i < [items count]; i++) {
             if (NSPointInRect(p, [self itemRect:i])) {
@@ -2899,6 +3584,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)local
 {
+    (void)local;
     return NSDragOperationCopy;
 }
 
@@ -2924,6 +3610,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (dragFavorite) {
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         if (hypot(p.x-dragStart.x,p.y-dragStart.y) < LMDragThreshold && !reordering) return;
+        if (pressedSidebarKey) { [pressedSidebarKey release]; pressedSidebarKey = nil; }
         reordering = YES;
         insertion = [self favoriteSlotAt:p];
         [self setNeedsDisplay:YES];
@@ -2966,6 +3653,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)draggedImage:(NSImage *)img endedAt:(NSPoint)point operation:(NSDragOperation)op
 {
+    (void)img; (void)point; (void)op;
     [activeDragPaths release]; activeDragPaths = nil;
     [dragRevisions release]; dragRevisions = nil;
     [self clearDrop];
@@ -3008,11 +3696,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self clearDrop];
     if (![paths count] || !NSPointInRect(p,[self bounds])) return;
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
-    CGFloat top = [self contentTop];
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
 
     // Favorites owns the whole section, including row centers and gaps.
     // Only a separate Locations row can be a sidebar transfer destination.
-    if (p.x < [self navigationWidth]) {
+    if ([self pointInSidebar:p]) {
         insertion = [self favoriteSlotAt:p];
         if (insertion != NSNotFound) {
             NSArray *folders = [self favoriteFolders:paths];
@@ -3042,11 +3730,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
 
-    // 2. Tab bar targets
-    if ([self tabBarHeight] > 0 && p.y >= [self toolbarHeight] && p.y < top) {
+    // 2. Tab strip targets (integrated in 48px header or separate strip row)
+    if ([self tabsVisible] && ![tabStrip isHidden]) {
         for (NSUInteger i = 0; i < [tabs count]; i++) {
             NSRect r = [self tabRectAtIndex:i width:w];
-            if (NSPointInRect(p, r)) {
+            if (!NSIsEmptyRect(r) && NSPointInRect(p, r)) {
                 FilesTab *t = [tabs objectAtIndex:i];
                 NSString *dest = [t->currentPath stringByResolvingSymlinksInPath];
                 if ([self canDropPaths:paths intoDirectory:dest]) {
@@ -3057,17 +3745,20 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 return;
             }
         }
-        return;
     }
 
     // 3. Footer breadcrumb targets
     if (p.y >= h - Footer) {
-        if (p.x >= [self navigationWidth] + 12 && p.x < [self navigationWidth] + 38) {
+        BOOL rtl = LMViewIsRTL(self);
+        NSRect footerBand = LMLogicalRect([self bounds],
+            NSMakeRect([self navigationWidth], h - Footer, MAX(0, w - [self navigationWidth]), Footer), rtl);
+        NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 12, h - Footer + 4, 26, Footer - 8), rtl);
+        if (NSPointInRect(p, rootIconRect)) {
             NSString *dest = driveRoot([self currentPath]) ?: navigationRoot();
             if ([self canDropPaths:paths intoDirectory:dest]) {
                 dropTargetKind = DropTargetFolder;
                 dropTargetPath = [dest copy];
-                dropTargetRect = NSMakeRect([self navigationWidth] + 13, h - Footer + 4, 24, Footer - 8);
+                dropTargetRect = rootIconRect;
             }
             return;
         }
@@ -3088,17 +3779,17 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 
     // 4. Content area targets
-    if (p.y >= top && p.y < h - Footer && p.x < w - [self inspectorWidth]) {
+    if (p.y >= top && p.y < h - Footer && p.x >= startX && p.x < startX + bw) {
         FilesTab *tab = [self activeTab];
         FilesViewMode vm = tab ? tab->viewMode : ViewList;
         if (vm == ViewColumns) {
             CGFloat colW = [self columnWidth];
             CGFloat scrollX = tab ? tab->columnScrollX : 0;
             NSArray *colPaths = [self columnPaths];
-            NSInteger colIdx = (NSInteger)floor((p.x - [self navigationWidth] + scrollX) / colW);
+            NSInteger colIdx = (NSInteger)floor((p.x - startX + scrollX) / colW);
             if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
                 NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
-                CGFloat colX = [self navigationWidth] + colIdx * colW - scrollX;
+                CGFloat colX = startX + colIdx * colW - scrollX;
                 CGFloat colOff = [self columnOffsetForPath:colDir];
                 NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
                 NSInteger rowIdx = (NSInteger)floor((p.y - (top + 32) + colOff) / 34.0);
@@ -3147,7 +3838,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if ([self canDropPaths:paths intoDirectory:curDir]) {
             dropTargetKind = DropTargetFolder;
             dropTargetPath = [curDir copy];
-            dropTargetRect = NSInsetRect(NSMakeRect([self navigationWidth], itemTop, [self bodyWidth], h - itemTop - Footer), 6, 6);
+            dropTargetRect = NSInsetRect(NSMakeRect(startX, itemTop, bw, h - itemTop - Footer), 6, 6);
         }
     }
 }
@@ -3195,6 +3886,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender
 {
+    (void)sender;
     [self clearDrop];
     [self setNeedsDisplay:YES];
 }
@@ -3228,14 +3920,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)scrollWheel:(NSEvent *)event
 {
     NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (location.x < [self navigationWidth]) {
-        sidebarOffset = MAX(0,sidebarOffset-[event deltaY]*24);
+    if ([self pointInSidebar:location]) {
+        sidebarOffset = MAX(0, sidebarOffset - [event deltaY] * 24);
         [self favoritesChanged:nil];
         return;
     }
     FilesTab *tab = [self activeTab];
     if (!tab) return;
-    CGFloat top = [self contentTop];
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
 
     if (tab->viewMode == ViewList && (([event modifierFlags] & NSShiftKeyMask) || fabs([event deltaX]) > fabs([event deltaY]))) {
         [self layoutList];
@@ -3256,14 +3948,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         NSArray *colPaths = [self columnPaths];
         CGFloat colW = [self columnWidth];
-        CGFloat bw = [self bodyWidth];
         BOOL horiz = (([event modifierFlags] & NSShiftKeyMask) != 0) || (fabs([event deltaX]) > fabs([event deltaY]));
         if (horiz) {
             CGFloat delta = (fabs([event deltaX]) > 0.01) ? [event deltaX] : [event deltaY];
             CGFloat maxX = MAX(0, [colPaths count] * colW - bw);
             tab->columnScrollX = MAX(0, MIN(maxX, tab->columnScrollX - delta * 28));
-        } else if (p.x >= [self navigationWidth] && p.x < [self navigationWidth] + bw) {
-            NSInteger colIdx = (NSInteger)floor((p.x - [self navigationWidth] + tab->columnScrollX) / colW);
+        } else if (p.x >= startX && p.x < startX + bw) {
+            NSInteger colIdx = (NSInteger)floor((p.x - startX + tab->columnScrollX) / colW);
             if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
                 NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
                 NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
@@ -3310,22 +4001,28 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)setLayout:(id)sender
 {
     NSInteger tag = [sender tag];
-    if (tag == 2) [self switchViewMode:ViewColumns];
-    else if (tag == 1) [self switchViewMode:ViewGrid];
-    else [self switchViewMode:ViewList];
+    FilesViewMode next = (tag == 2) ? ViewColumns : (tag == 1 ? ViewGrid : ViewList);
+    [self switchViewMode:next];
+    [(LMBarButton *)[viewSegments selectedButton] acknowledgePress];
 }
 
 - (void)toggleInspector:(id)sender
 {
+    if (sender != inspectorButton) [inspectorButton acknowledgePress];
     BOOL wide = NSWidth([self bounds]) >= 875;
     if (wide) inspectorVisible = !inspectorVisible;
     else compactInspector = !compactInspector;
-    [inspectorMotion setExpanded:wide ? inspectorVisible : compactInspector animated:YES];
-    if (!wide) return;
+    [inspectorMotion setExpanded:wide ? inspectorVisible : compactInspector animated:!LMReducedMotion()];
+    if (!wide) {
+        [self layoutControls];
+        [self setNeedsDisplay:YES];
+        return;
+    }
     [self persistState];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesInspector: %@", inspectorVisible ? @"shown" : @"hidden");
     }
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
@@ -3357,26 +4054,41 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)searchFolder:(id)sender
 {
+    (void)sender;
     FilesTab *tab = [self activeTab];
     if (tab) tab->searchRecursive = NO;
     [[self window] makeFirstResponder:searchField];
+    [self layoutControls];
+    [searchContainer setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 
 - (void)searchSubfolders:(id)sender
 {
+    (void)sender;
     FilesTab *tab = [self activeTab];
     if (tab) tab->searchRecursive = YES;
     [[self window] makeFirstResponder:searchField];
+    [self layoutControls];
+    [searchContainer setNeedsDisplay:YES];
     if ([[searchField stringValue] length] > 0) [self refresh];
     else [self setNeedsDisplay:YES];
 }
 
-- (void)retryNavigation:(id)sender { if (failedPath) [self navigate:failedPath record:pendingStep == 0]; }
-- (void)goBack:(id)sender { [self step:-1]; }
-- (void)goForward:(id)sender { [self step:1]; }
+- (void)retryNavigation:(id)sender { (void)sender; if (failedPath) [self navigate:failedPath record:pendingStep == 0]; }
+- (void)goBack:(id)sender
+{
+    if (sender != backButton) [backButton acknowledgePress];
+    [self step:-1];
+}
+- (void)goForward:(id)sender
+{
+    if (sender != forwardButton) [forwardButton acknowledgePress];
+    [self step:1];
+}
 - (void)goUp:(id)sender
 {
+    if (sender != upButton) [upButton acknowledgePress];
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
     NSString *root = driveRoot(cur) ?: navigationRoot();
     if (![cur length] || [cur isEqual:root]) return;
@@ -3394,25 +4106,25 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
     }
 }
-- (void)goHome:(id)sender { [self navigate:documentsRoot() record:YES]; }
+- (void)goHome:(id)sender { (void)sender; [self navigate:documentsRoot() record:YES]; }
 
 // --- Editable Path Bar & Copy Path ---
 
 - (void)beginPathEdit:(id)sender
 {
+    if (sender != locationButton) [locationButton acknowledgePress];
     [self endRenameAndFocusSelf:NO];
     pathEditing = YES;
     pathEditError = NO;
     suppressNextPathCommit = NO;
-    titleHovered = NO;
-    CGFloat w = NSWidth([self bounds]);
-    NSRect pr = [self pathBarRectForWidth:w];
-    [pathField setFrame:NSMakeRect(NSMinX(pr) + 32, NSMinY(pr)+7, MAX(60, NSWidth(pr) - 64), 21)];
-    [pathField setTextColor:LMColor(Ink)];
+    pathErrorSpring = (LMSpring){0};
+    LMPalette p = LMPaletteCurrent();
+    [pathField setTextColor:LMRawColor(p.ink)];
+    [pathField setBackgroundColor:LMRawColor(p.controlBg)];
     [pathField setStringValue:[self currentPath] ?: @""];
     [self layoutControls];
-    [pathField setHidden:NO];
     [[self window] makeFirstResponder:pathField];
+    LMSyncTextFieldEditor(pathField);
     NSText *ed = [pathField currentEditor];
     if (ed) [ed setSelectedRange:NSMakeRange(0, [[pathField stringValue] length])];
     if (getenv("LUMEN_FILES_TEST")) {
@@ -3426,8 +4138,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (!pathEditing) return;
     suppressNextPathCommit = NO;
     [[self window] makeFirstResponder:pathField];
+    LMSyncTextFieldEditor(pathField);
     NSText *ed = [pathField currentEditor];
     if (ed) [ed setSelectedRange:NSMakeRange([[pathField stringValue] length], 0)];
+    [pathContainer setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 
@@ -3435,16 +4149,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     if (!pathEditing) return;
     pathEditing = NO;
-    [self layoutControls];
     pathEditError = NO;
-    [pathField setHidden:YES];
+    pathErrorSpring = (LMSpring){0};
+    pathContainer->hasError = NO;
+    pathContainer->focused = NO;
+    [self layoutControls];
     if (focusSelf) [[self window] makeFirstResponder:self];
-    [self updateTitleTrackingRect];
     [self setNeedsDisplay:YES];
 }
 
 - (void)commitPathEdit:(id)sender
 {
+    if (sender != pathGoButton && sender != pathField) [pathGoButton acknowledgePress];
     if (suppressNextPathCommit) {
         suppressNextPathCommit = NO;
         return;
@@ -3460,8 +4176,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
     if (!isInsideRoot(target)) {
         pathEditError = YES;
+        pathContainer->hasError = YES;
         committingPathEdit = NO;
+        LMSpringImpulse(&pathErrorSpring, 140.0, LMMotionNow(), LMReducedMotion());
         [self showStatus:@"Path is outside workspace"];
+        [self layoutControls];
+        [pathContainer setNeedsDisplay:YES];
         [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
         return;
     }
@@ -3469,9 +4189,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:target isDirectory:&isDir]) {
         pathEditError = YES;
+        pathContainer->hasError = YES;
         committingPathEdit = NO;
+        LMSpringImpulse(&pathErrorSpring, 140.0, LMMotionNow(), LMReducedMotion());
         [self showStatus:@"Folder not found"];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: invalid %@", raw);
+        [self layoutControls];
+        [pathContainer setNeedsDisplay:YES];
         [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
         return;
     }
@@ -3597,6 +4321,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)copyPath:(id)sender
 {
+    if (sender != copyLocationButton) [copyLocationButton acknowledgePress];
     NSArray *sel = [self selectedNodes];
     if ([sel count] > 1) {
         NSMutableArray *lines = [NSMutableArray arrayWithCapacity:[sel count]];
@@ -3613,12 +4338,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)copyContextPath:(id)sender
 {
+    (void)sender;
     NSString *target = contextTargetPath ?: [self currentPath];
     [self copyPathString:target label:@"Copied path"];
 }
 
 - (void)openContextPathInNewTab:(id)sender
 {
+    (void)sender;
     if (contextTargetPath) [self openNewTabAtPath:contextTargetPath];
 }
 
@@ -3629,7 +4356,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     FilesTab *tab = [self activeTab];
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
     NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
-    CGFloat top = [self contentTop];
+    CGFloat top = [self contentTop], startX = [self contentStartX];
 
     if (vm == ViewColumns) {
         CGFloat colW = [self columnWidth];
@@ -3641,7 +4368,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSArray *colNodes = [self nodesForColumnPath:parentReal atIndex:colIdx];
             for (NSUInteger i = 0; i < [colNodes count]; i++) {
                 if ([[[[colNodes objectAtIndex:i] path] stringByResolvingSymlinksInPath] isEqual:nodeReal]) {
-                    CGFloat colX = [self navigationWidth] + colIdx * colW - scrollX;
+                    CGFloat colX = startX + colIdx * colW - scrollX;
                     CGFloat colOff = [self columnOffsetForPath:parentReal];
                     CGFloat y = top + 32 + i * 34 - colOff;
                     return NSMakeRect(colX + 34, y + 3, MAX(80, colW - 50), 25);
@@ -3664,12 +4391,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return NSMakeRect(NSMinX(r) + 4, NSMinY(r) + 73, MAX(80, NSWidth(r) - 8), 24);
     }
     [self layoutList];
-    CGFloat kindX = [self navigationWidth] + [listColumns pinnedWidth];
-    return NSMakeRect([self navigationWidth] + 57, NSMinY(r) + 8, MAX(48, kindX - [self navigationWidth] - 69), 25);
+    CGFloat kindX = startX + [listColumns pinnedWidth];
+    return NSMakeRect(startX + 57, NSMinY(r) + 8, MAX(48, kindX - startX - 69), 25);
 }
 
 - (void)beginRenameSelected:(id)sender
 {
+    (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     NSArray *sel = [self selectedNodes];
     if ([sel count] != 1) return;
@@ -3689,18 +4417,22 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     renamingPath = [[[node path] stringByResolvingSymlinksInPath] copy];
     renamingRect = box;
     renameError = NO;
+    renameErrorSpring = (LMSpring){0};
     suppressNextRenameCommit = NO;
 
+    LMPalette p = LMPaletteCurrent();
     FilesTab *tab = [self activeTab];
     CGFloat fontSize = (tab && tab->viewMode != ViewList) ? 12.0 : 13.0;
     [inlineEditField setFont:LMFont(fontSize, NO)];
-    [inlineEditField setTextColor:LMColor(Ink)];
+    [inlineEditField setTextColor:LMRawColor(p.ink)];
+    [inlineEditField setBackgroundColor:LMRawColor(p.controlBg)];
     [inlineEditField setFrame:NSMakeRect(NSMinX(box) + 5, NSMinY(box) + 3, MAX(40, NSWidth(box) - 10), NSHeight(box) - 5)];
     NSString *name = [node name];
     [inlineEditField setStringValue:name];
     [renameStamp release]; renameStamp = [fileStamp(renamingPath,NO) copy];
     [inlineEditField setHidden:NO];
     [[self window] makeFirstResponder:inlineEditField];
+    LMSyncTextFieldEditor(inlineEditField);
 
     NSText *ed = [inlineEditField currentEditor];
     if (ed) {
@@ -3722,6 +4454,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (!renamingPath) return;
     suppressNextRenameCommit = NO;
     [[self window] makeFirstResponder:inlineEditField];
+    LMSyncTextFieldEditor(inlineEditField);
     [self setNeedsDisplay:YES];
 }
 
@@ -3732,13 +4465,16 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     renamingPath = nil;
     renamingRect = NSZeroRect;
     renameError = NO;
+    renameErrorSpring = (LMSpring){0};
     [inlineEditField setHidden:YES];
     if (focusSelf) [[self window] makeFirstResponder:self];
+    [self rebuildKeyViewLoop];
     [self setNeedsDisplay:YES];
 }
 
 - (void)commitRename:(id)sender
 {
+    (void)sender;
     if (suppressNextRenameCommit) {
         suppressNextRenameCommit = NO;
         return;
@@ -3758,6 +4494,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([newName isEqual:@"."] || [newName isEqual:@".."] || [newName rangeOfString:@"/"].location != NSNotFound) {
         renameError = YES;
         committingRename = NO;
+        LMSpringImpulse(&renameErrorSpring, 120.0, LMMotionNow(), LMReducedMotion());
         [self showStatus:@"Invalid name"];
         [self performSelector:@selector(refocusInlineEditField) withObject:nil afterDelay:0.0];
         return;
@@ -3769,6 +4506,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([fm fileExistsAtPath:newPath]) {
         renameError = YES;
         committingRename = NO;
+        LMSpringImpulse(&renameErrorSpring, 120.0, LMMotionNow(), LMReducedMotion());
         [self showStatus:[NSString stringWithFormat:@"\"%@\" already exists", newName]];
         [self performSelector:@selector(refocusInlineEditField) withObject:nil afterDelay:0.0];
         return;
@@ -3810,6 +4548,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)createNewFolder:(id)sender
 {
+    (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
     NSString *dir = [[self currentPath] stringByResolvingSymlinksInPath];
@@ -3921,11 +4660,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)copy:(id)sender
 {
+    (void)sender;
     [self stageClipboardWithCut:NO];
 }
 
 - (void)cut:(id)sender
 {
+    (void)sender;
     [self stageClipboardWithCut:YES];
 }
 
@@ -3949,16 +4690,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)paste:(id)sender
 {
+    (void)sender;
     [self pasteIntoDirectory:[self currentPath]];
 }
 
 - (void)pasteIntoContextDir:(id)sender
 {
+    (void)sender;
     if (contextTargetPath) [self pasteIntoDirectory:contextTargetPath];
 }
 
 - (void)duplicateSelected:(id)sender
 {
+    (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     [self transfer:[[self selectedNodes] valueForKey:@"path"] to:nil move:NO origin:@"Duplicate"];
 }
@@ -3967,6 +4711,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)toggleHiddenFiles:(id)sender
 {
+    (void)sender;
     showHidden = !showHidden;
     [self persistState];
     [self refresh];
@@ -3978,6 +4723,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)toggleRestoreTabs:(id)sender
 {
+    (void)sender;
     if (secondary || ![self shouldPersist]) return;
     restoreTabs = !restoreTabs;
     [self persistState];
@@ -4002,8 +4748,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             FilesOperation op = ((FilesTransfer *)[batch firstObject])->originalOperation;
             NSString *verb = op == FilesCopy ? @"Copy" : op == FilesMove ? @"Move"
                 : op == FilesTrash ? @"Trash" : @"Restore";
-            for (FilesTransfer *item in batch)
-                if (item->originalOperation != op) { verb = @"Transfer"; break; }
+            for (FilesTransfer *tItem in batch)
+                if (tItem->originalOperation != op) { verb = @"Transfer"; break; }
             title = [title stringByAppendingFormat:@" %@ %lu %@",verb,
                 (unsigned long)[batch count],[batch count] == 1 ? @"Item" : @"Items"];
         }
@@ -4071,7 +4817,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [item setTitle:(NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector) ? @"Hide Inspector" : @"Show Inspector"];
     }
     if (sel_isEqual(action, @selector(toggleTabBar:))) {
-        [item setTitle:([self tabBarHeight] > 0) ? @"Hide Tab Bar" : @"Show Tab Bar"];
+        [item setTitle:[self tabsVisible] ? @"Hide Tab Bar" : @"Show Tab Bar"];
         return [tabs count] <= 1;
     }
     if (sel_isEqual(action, @selector(toggleHiddenFiles:))) {
@@ -4171,6 +4917,28 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 // --- Keyboard Handling ---
 
+- (BOOL)cycleFocusRegionBackward:(BOOL)backward
+{
+    NSView *toolbarTarget = ![locationButton isHidden] ? (NSView *)locationButton
+                          : (![locationsButton isHidden] ? (NSView *)locationsButton : (NSView *)searchField);
+    NSMutableArray *regions = [NSMutableArray array];
+    if (toolbarTarget) [regions addObject:toolbarTarget];
+    [regions addObject:self];
+    if (![inspectorQuickLookButton isHiddenOrHasHiddenAncestor]) {
+        [regions addObject:inspectorQuickLookButton];
+    }
+    if ([regions count] < 2) return NO;
+    id fr = [[self window] firstResponder];
+    NSUInteger cur = 1; // default collection
+    if (fr == self) cur = [regions indexOfObjectIdenticalTo:self];
+    else if ([fr isKindOfClass:[NSView class]] && [(NSView *)fr isDescendantOf:inspectorControlsClip])
+        cur = [regions count] - 1;
+    else cur = 0;
+    NSUInteger count = [regions count];
+    NSUInteger next = (cur + count + (backward ? -1 : 1)) % count;
+    return [[self window] makeFirstResponder:[regions objectAtIndex:next]];
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event
 {
     NSUInteger mods = [event modifierFlags];
@@ -4183,6 +4951,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     LMReview *review = [LMReview activeIn:[self window]];
     if (review) return [review performKeyEquivalent:event];
+    if ([chars length] == 1 && [chars characterAtIndex:0] == NSF6FunctionKey) {
+        return [self cycleFocusRegionBackward:shifted];
+    }
     if ([chars isEqual:@"\033"]) {
         if ([pathField currentEditor]) { [self endPathEditAndFocusSelf:YES]; return YES; }
         if ([inlineEditField currentEditor]) { [self endRenameAndFocusSelf:YES]; return YES; }
@@ -4196,7 +4967,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [NSApp terminate:self];
             return YES;
         }
-        if ([lower isEqual:@"l"]) { if (shifted) [self chooseColumns:self]; else [self beginPathEdit:self]; return YES; }
+        if ([lower isEqual:@"l"]) {
+            if (shifted) [self chooseColumns:self];
+            else [self beginPathEdit:self];
+            return YES;
+        }
 
         if (editingText) {
             NSTextView *ed = (NSTextView *)firstResp;
@@ -4214,7 +4989,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             return YES;
         }
         if ([lower isEqual:@"z"]) { if (![event isARepeat]) [self applyHistory:shifted]; return YES; }
-        if (shifted && [lower isEqual:@"a"]) { [self showActivity:self]; return YES; }
+        if (shifted && [lower isEqual:@"a"]) {
+            [activityButton acknowledgePress];
+            [self showActivity:self];
+            return YES;
+        }
         if (shifted && [lower isEqual:@"r"]) { [self retryFailed:self]; return YES; }
         if ((mods & NSAlternateKeyMask) && [lower isEqual:@"n"]) { [self openBeside:self]; return YES; }
         if ([lower isEqual:@"x"]) { [self cut:self]; return YES; }
@@ -4235,11 +5014,23 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             else [self searchFolder:self];
             return YES;
         }
-        if ([lower isEqual:@"1"]) { [self switchViewMode:ViewList]; return YES; }
-        if ([lower isEqual:@"2"]) { [self switchViewMode:ViewGrid]; return YES; }
-        if ([lower isEqual:@"3"]) { [self switchViewMode:ViewColumns]; return YES; }
-        if ([lower isEqual:@"["]) { [self step:-1]; return YES; }
-        if ([lower isEqual:@"]"]) { [self step:1]; return YES; }
+        if ([lower isEqual:@"1"]) {
+            [self switchViewMode:ViewList];
+            [(LMBarButton *)[viewSegments selectedButton] acknowledgePress];
+            return YES;
+        }
+        if ([lower isEqual:@"2"]) {
+            [self switchViewMode:ViewGrid];
+            [(LMBarButton *)[viewSegments selectedButton] acknowledgePress];
+            return YES;
+        }
+        if ([lower isEqual:@"3"]) {
+            [self switchViewMode:ViewColumns];
+            [(LMBarButton *)[viewSegments selectedButton] acknowledgePress];
+            return YES;
+        }
+        if ([lower isEqual:@"["]) { [backButton acknowledgePress]; [self step:-1]; return YES; }
+        if ([lower isEqual:@"]"]) { [forwardButton acknowledgePress]; [self step:1]; return YES; }
         if ([lower isEqual:@"y"]) { [self toggleQuickLook:self]; return YES; }
         if ([self moveFocusForKey:[chars characterAtIndex:0] modifiers:mods]) return YES;
         if ([chars characterAtIndex:0] == NSTabCharacter) {
@@ -4282,6 +5073,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSUInteger mods = [event modifierFlags];
     BOOL shifted = (mods & NSShiftKeyMask) != 0;
 
+    if (c == NSF6FunctionKey) {
+        [self cycleFocusRegionBackward:shifted];
+        return;
+    }
     if ([self moveFocusForKey:c modifiers:mods]) return;
     if (c == NSMenuFunctionKey || (c == NSF10FunctionKey && shifted)) {
         NSMenu *menu = [self lumenContextMenuForEvent:event];
@@ -4320,9 +5115,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     if (c == NSLeftArrowFunctionKey) {
         if (vm == ViewColumns) {
+            [upButton acknowledgePress];
             [self goUp:self];
             return;
         }
+        [backButton acknowledgePress];
         [self step:-1];
         return;
     }
@@ -4338,11 +5135,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             }
             return;
         }
+        [forwardButton acknowledgePress];
         [self step:1];
         return;
     }
 
     if (c == NSDeleteCharacter || c == NSBackspaceCharacter) {
+        [upButton acknowledgePress];
         [self goUp:self];
         return;
     }
@@ -4367,10 +5166,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 @end
 
-static id noDesktop(id self, SEL command) { return nil; }
-static void skip(id self, SEL command) {}
+static id noDesktop(id self, SEL command) { (void)self; (void)command; return nil; }
+static void skip(id self, SEL command) { (void)self; (void)command; }
 static void resizeViewer(id self, SEL command, NSNotification *note)
 {
+    (void)self; (void)command;
     NSView *content = [[note object] contentView];
     // The shared viewport keeps the stock viewer inside its document.
     if ([content isKindOfClass:[NSScrollView class]])
@@ -4382,10 +5182,15 @@ static void resizeViewer(id self, SEL command, NSNotification *note)
         }
     }
 }
-static BOOL quitAfterLastWindow(id self, SEL command, NSApplication *app) { return ![[LMLifetime shared] hasWorkOrWindows]; }
+static BOOL quitAfterLastWindow(id self, SEL command, NSApplication *app)
+{
+    (void)self; (void)command; (void)app;
+    return ![[LMLifetime shared] hasWorkOrWindows];
+}
 
 static void installMenu(id self, SEL command)
 {
+    (void)self; (void)command;
     // The desktop installs the full menu after creating the viewer.
     if (getenv("LUMEN_DESKTOP")) return;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
@@ -4395,6 +5200,7 @@ static void installMenu(id self, SEL command)
 
 static void showStudio(id manager, SEL command)
 {
+    (void)command;
     FSNode *root = [NSClassFromString(@"FSNode") nodeWithPath:navigationRoot()];
     id viewer = [manager viewerForNode:root showType:3 showSelection:NO forceNew:NO withKey:nil];
     NSWindow *win = [viewer win];
@@ -4409,12 +5215,14 @@ static void showStudio(id manager, SEL command)
     [[LMLifetime shared] openWindow:win];
     [win setResizeIncrements:NSMakeSize(1, 1)];
     [win setContentSize:NSMakeSize(1110, 645)];
+    [win setAcceptsMouseMovedEvents:YES];
     [win setTitle:getenv("LUMEN_DESKTOP") ? @"Files" : @"GWorkspace"];
     FilesDemo *view = [[[FilesDemo alloc] initWithFrame:[content bounds] viewer:viewer] autorelease];
     [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [content addSubview:view];
     if (LMHeaderClass()) [view installCommands];
-    [LMHeaderClass() attachTo:view title:@"Files" menuX:166];
+    [LMHeaderClass() attachTo:view title:@"Files"];
+    [view layoutControls];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];
     [win center];

@@ -18,24 +18,24 @@ test "$(xdotool search --onlyvisible --name '^GWorkspace$' | wc -l)" -eq 1
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .12 mousedown 1 sleep .15 mouseup 1 sleep .35
 }
-click 69 121
+click 69 108
 grep -Fq 'Files: Projects, 1 items, query <>' run.log
-xdotool mousemove --window "$win" 292 143 click --repeat 2 --delay 70 1 sleep .22
+xdotool mousemove --window "$win" 292 128 click --repeat 2 --delay 70 1 sleep .22
 grep -Fq 'Files: Fieldwork, 1 items, query <>' run.log
-click 221 53
+click 220 46
 grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Projects,'
-click 252 53
+click 256 46
 grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Fieldwork,'
-click 284 53
+click 292 46
 grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Projects,'
-click 67 89
-click 884 53
+click 67 74
+click 561 46
 click 768 144
 import -window "$win" grid.png
 test "$(compare -metric AE main.png grid.png null: 2>&1 || test "$?" = 1)" -gt 10000
 
-click 856 53
-click 989 53
+click 651 46
+click 995 46
 # Keep the editor visible through resize and clear the live query with Escape.
 read -r width height < <(xdotool getwindowgeometry --shell "$win" |
     awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{print w, $2}')
@@ -47,12 +47,12 @@ grep -Fq 'Files: Studio, 0 items, query <nofileshere>' run.log
 xdotool key Escape sleep .3
 grep -F 'items, query' run.log | tail -1 | grep -Fq '8 items, query <>'
 xdotool windowsize "$win" "$width" "$height" sleep .4
-click 989 53
+click 995 46
 xdotool type --delay 55 'afterglow'
 xdotool key Return sleep .4
 grep -Fq 'Files: Studio, 1 items, query <afterglow>' run.log
 import -window "$win" search.png
-xdotool mousemove --window "$win" 288 143 click --repeat 2 --delay 70 1 sleep .3
+xdotool mousemove --window "$win" 288 128 click --repeat 2 --delay 70 1 sleep .3
 preview=$(timeout 5 xdotool search --sync --onlyvisible --name '^Afterglow.png$' | head -1)
 test "$preview" != "$win"
 import -window "$preview" preview.png
@@ -79,13 +79,13 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -f lavfi -i "sine=frequency=330:sample_rate=44100:duration=3" \
         -c:a pcm_s16le "/tmp/Studio/Assets/Chime.wav"
 
-    # Navigate to Assets in sidebar (3rd item: y = 51 + 2*34 + 17 = 136 -> click 69 154)
-    click 69 154
+    # Navigate to Assets in sidebar (3rd item -> click 69 142)
+    click 69 142
     grep -Fq 'Files: Assets, 4 items, query <>' run.log
 
     # Assets sorted alphabetically: Afterglow.png (row 0), Chime.wav (row 1), Sample Clip.mp4 (row 2), Soundtrack.mp3 (row 3)
-    # Select Sample Clip.mp4 (row 2 -> y = 143 + 2*38 = 219) and let Inspector probe poster frame + duration
-    click 292 219
+    # Select Sample Clip.mp4 (row 2 -> y = 128 + 2*43 = 214) and let Inspector probe poster frame + duration
+    click 292 214
     sleep 1.0
     import -window "$win" inspector-video.png
 
@@ -111,7 +111,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
     test "$(compare -metric AE video-frame1.png video-frame2.png null: 2>&1 || test "$?" = 1)" -gt 2000
     grep -Fq 'FilesMedia: open Sample Clip.mp4 (video)' run.log
 
-    # Pause (p), mute (m), and scrub via clicking the floating HUD scrubber
+    # Pause (p), mute (m), and scrub via keyboard
     xdotool windowfocus "$vwin" key p sleep .35
     grep -Fq 'FilesMedia: pause Sample Clip.mp4' run.log
     import -window "$vwin" video-paused.png
@@ -156,9 +156,9 @@ fi
 xdotool windowfocus "$win" key Escape sleep .25
 cp /demo/markdown-sample.md "/tmp/Studio/Notes/A Sample.md"
 cp /demo/markdown-sample.md "/tmp/Studio/Notes/B Source.txt"
-click 69 188
+click 69 176
 grep -Fq 'Files: Notes, 4 items, query <>' run.log
-click 292 143
+click 292 128
 xdotool windowfocus "$win" key space
 mwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^A Sample.md$' | head -1)
 sleep .5
@@ -183,6 +183,17 @@ import -window "$twin" markdown-source.png
 test "$(compare -metric AE markdown-tall.png markdown-source.png null: 2>&1 || test "$?" = 1)" -gt 10000
 xdotool windowfocus "$twin" key space sleep .3
 
+# Full-size Dark Mode switch with active Search field editor (verifies LMSyncTextFieldEditor live sync)
+click 67 74
+click 995 46
+echo 'dark 3465D8 0' >"$XDG_RUNTIME_DIR/next"
+mv "$XDG_RUNTIME_DIR/next" "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep 1
+import -window "$win" dark.png
+xdotool key Escape sleep .25
+rm "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep 1
+
 # Reflow an existing selection and change appearance at minimum width.
 xdotool windowfocus "$win" windowsize "$win" 320 480 key ctrl+2 sleep .45
 import -window "$win" compact-grid.png
@@ -192,7 +203,7 @@ xdotool key ctrl+1 sleep 1
 import -window "$win" compact-dark.png
 # The compact toolbar uses separate AppKit children. Verify they received
 # the live dark palette as well as the custom-painted collection.
-for region in 80x26+10+88 64x26+101+88; do
+for region in 80x26+11+33 80x26+228+33; do
     convert compact-dark.png -crop "$region" -colorspace Gray -format '%[fx:maxima]' info: |
         awk '{exit !($1 > 0.65)}'
 done

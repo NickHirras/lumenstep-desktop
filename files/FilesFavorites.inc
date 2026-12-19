@@ -43,7 +43,7 @@
     }
     if ([self shouldPersist]) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        [defaults setObject:favoritePaths forKey:@"LumenFilesFavorites"];
+        [defaults setObject:[NSArray arrayWithArray:favoritePaths] forKey:@"LumenFilesFavorites"];
         [defaults synchronize];
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesFavoritesChanged" object:nil];
@@ -133,10 +133,12 @@
 
 - (void)togglePinFavorite:(id)sender
 {
+    if (sender != inspectorFavoriteButton) [inspectorFavoriteButton acknowledgePress];
     NSString *path = [self pinnableFolderPath];
     if (!path) return;
     if ([favoritePaths containsObject:path]) [self unpinFolderPath:path];
     else [self pinFolderPath:path];
+    [self layoutControls];
 }
 
 - (void)moveFavorite:(NSString *)path to:(NSInteger)index
@@ -163,97 +165,241 @@
 - (void)raiseCurrentFavorite:(id)sender { [self shiftFavorite:[self currentPath] by:-1]; }
 - (void)lowerCurrentFavorite:(id)sender { [self shiftFavorite:[self currentPath] by:1]; }
 
-- (CGFloat)favoriteTop { return (LMHeaderClass() ? 97 : 51) - sidebarOffset; }
-- (CGFloat)locationsTop { return [self favoriteTop] + MAX(1,[favoritePaths count])*34 + 50; }
+- (NSRect)sidebarRect
+{
+    CGFloat nav = [self navigationWidth];
+    if (nav <= 0) return NSZeroRect;
+    CGFloat top = [self workTop];
+    return LMLogicalRect([self bounds], NSMakeRect(0, top, nav, MAX(0, NSHeight([self bounds]) - top)), LMViewIsRTL(self));
+}
+- (BOOL)pointInSidebar:(NSPoint)p
+{
+    return NSPointInRect(p, [self sidebarRect]);
+}
+- (CGFloat)favoriteTop { return [self workTop] + 36 - sidebarOffset; }
+- (CGFloat)locationsTop { return [self favoriteTop] + MAX(1,[favoritePaths count])*34 + 44; }
 - (NSRect)sideRow:(NSUInteger)i favorite:(BOOL)favorite
 {
+    NSRect sb = [self sidebarRect];
+    if (NSIsEmptyRect(sb)) return NSZeroRect;
     CGFloat top = favorite ? [self favoriteTop] : [self locationsTop];
-    return NSMakeRect(11,top+i*34,[self navigationWidth]-23,LMSizeTarget);
+    BOOL rtl = LMViewIsRTL(self);
+    return NSMakeRect(NSMinX(sb) + (rtl ? 11 : 10), top + i * 34, NSWidth(sb) - 21, LMSizeTarget);
 }
 - (NSUInteger)favoriteSlotAt:(NSPoint)p
 {
-    if (!NSPointInRect(p,[self bounds]) || p.x >= [self navigationWidth] ||
-        p.y < (LMHeaderClass() ? 59 : 0) || p.y >= [self locationsTop]-28) return NSNotFound;
-    NSUInteger slot = MAX(0,round((p.y-[self favoriteTop])/34));
-    return MIN([favoritePaths count],slot);
+    if (![self pointInSidebar:p] || p.y >= [self locationsTop] - 26) return NSNotFound;
+    NSInteger raw = (NSInteger)llround((p.y - [self favoriteTop]) / 34.0);
+    NSUInteger slot = (NSUInteger)MAX(0, raw);
+    return MIN([favoritePaths count], slot);
+}
+
+- (NSString *)sidebarRowKeyAt:(NSPoint)p outPath:(NSString **)outPath
+{
+    if (outPath) *outPath = nil;
+    if (![self pointInSidebar:p]) return nil;
+    for (NSUInteger i = 0; i < [favoritePaths count]; i++) {
+        if (NSPointInRect(p, [self sideRow:i favorite:YES])) {
+            NSString *path = [favoritePaths objectAtIndex:i];
+            if (outPath) *outPath = path;
+            return [@"fav:" stringByAppendingString:path];
+        }
+    }
+    NSArray *places = [self locationNames];
+    for (NSUInteger i = 0; i < [places count]; i++) {
+        if (NSPointInRect(p, [self sideRow:i favorite:NO])) {
+            NSString *name = [places objectAtIndex:i];
+            if (outPath) *outPath = favoritePath(name);
+            return [@"loc:" stringByAppendingString:name];
+        }
+    }
+    return nil;
 }
 
 - (NSString *)sidebarPathAt:(NSPoint)p
 {
-    if (p.x >= [self navigationWidth] || p.y < (LMHeaderClass() ? 59 : 0)) return nil;
-    for (NSUInteger i = 0; i < [favoritePaths count]; i++)
-        if (NSPointInRect(p,[self sideRow:i favorite:YES])) return [favoritePaths objectAtIndex:i];
-    NSArray *places = [self locationNames];
-    for (NSUInteger i = 0; i < [places count]; i++)
-        if (NSPointInRect(p,[self sideRow:i favorite:NO])) return favoritePath([places objectAtIndex:i]);
-    return nil;
+    NSString *path = nil;
+    [self sidebarRowKeyAt:p outPath:&path];
+    return path;
 }
 
 - (void)favoritesChanged:(NSNotification *)note
 {
     CGFloat limit = [self locationsTop] + sidebarOffset + [[self locationNames] count]*34 + 12 - NSHeight([self bounds]);
     sidebarOffset = MIN(sidebarOffset,MAX(0,limit));
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
 - (void)drawSidebar:(CGFloat)height
 {
-    CGFloat width = [self navigationWidth];
+    NSRect sb = [self sidebarRect];
+    if (NSIsEmptyRect(sb)) return;
+    CGFloat sx = NSMinX(sb), width = NSWidth(sb);
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL keyWin = [[self window] isKeyWindow];
+    BOOL canHover = keyWin && ![LMReview activeIn:[self window]];
     LMPalette palette = LMPaletteCurrent();
     [LMRawColor(palette.sidebarBg) setFill];
-    NSRectFill(NSMakeRect(0,0,width,height));
-    palette.accentSoft = LMSelectionOnSurface(&palette,palette.sidebarBg,YES);
+    NSRectFill(sb);
+    palette.accentSoft = LMSelectionOnSurface(&palette, palette.sidebarBg, keyWin);
     BOOL inserting = (reordering && insertion != NSNotFound) || dropTargetKind == DropTargetPinFavorite;
-    LMFill(NSMakeRect(width-1,0,1,height),Border,0);
-    NSRect rows = NSMakeRect(0,LMHeaderClass() ? 59 : 0,width,height);
-    if (![self needsToDrawRect:rows]) return;
+
+    CGFloat ruleX = rtl ? NSMinX(sb) : (NSMaxX(sb) - LMStrokeRule);
+    [LMRawColor(palette.border) setFill];
+    NSRectFill(NSMakeRect(ruleX, NSMinY(sb), LMStrokeRule, NSHeight(sb)));
+
+    if (![self needsToDrawRect:sb]) return;
     [NSGraphicsContext saveGraphicsState];
-    NSRectClip(rows);
+    NSRectClip(sb);
+
+    unsigned headingColor = LMEnsureContrast(inserting ? palette.ink : palette.mutedStrong, palette.sidebarBg, palette.dark, 4.5);
+    unsigned mutedOnSidebar = LMEnsureContrast(palette.mutedStrong, palette.sidebarBg, palette.dark, 4.5);
+
     NSString *heading = reordering && inserting ? @"Reorder Favorites" : (favoriteDropHeading ?: @"Favorites");
     if (dropTargetKind == DropTargetPinFavorite) {
         NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName];
         if ([dropHint sizeWithAttributes:attrs].width <= width-32) heading = dropHint;
     }
-    LMLabel(heading,20,[self favoriteTop]-24,width-32,11,YES,inserting ? Ink : Muted);
-    LMLabel(@"Locations",20,[self locationsTop]-24,140,11,YES,Muted);
-    if (![favoritePaths count]) LMLabel(@"Drag a folder here",20,[self favoriteTop]+6,width-32,12,NO,Muted);
+    NSRect favHdr = LMLogicalRect(sb, NSMakeRect(sx + 20, [self favoriteTop] - 22, width - 32, 16), rtl);
+    NSRect locHdr = LMLogicalRect(sb, NSMakeRect(sx + 20, [self locationsTop] - 22, width - 32, 16), rtl);
+    LMDrawLabel(heading, favHdr, LMFont(11, YES), LMRawColor(headingColor));
+    LMDrawLabel(@"Locations", locHdr, LMFont(11, YES), LMRawColor(mutedOnSidebar));
+    if (![favoritePaths count]) {
+        NSRect emptyRect = LMLogicalRect(sb, NSMakeRect(sx + 20, [self favoriteTop] + 6, width - 32, 18), rtl);
+        LMDrawLabel(@"Drag a folder here", emptyRect, LMFont(LMTypeCaptionSize, NO), LMRawColor(mutedOnSidebar));
+    }
+
     NSArray *places = [self locationNames];
     NSCountedSet *names = [[[NSCountedSet alloc] init] autorelease];
     for (NSString *path in favoritePaths) [names addObject:[self favoriteName:path]];
     NSUInteger count = [favoritePaths count];
+    NSRect selectedPill = NSZeroRect;
+    BOOL drewActive = NO;
+
     for (NSUInteger i = 0; i < count + [places count]; i++) {
         BOOL favorite = i < count;
-        NSRect pill = [self sideRow:favorite ? i : i-count favorite:favorite];
+        NSRect pill = [self sideRow:favorite ? i : i - count favorite:favorite];
         CGFloat y = NSMinY(pill);
-        if (y > height || y+32 < 0) continue;
-        NSString *name = favorite ? nil : [places objectAtIndex:i-count];
+        if (y > height || y + LMSizeTarget < NSMinY(sb)) continue;
+        NSString *name = favorite ? nil : [places objectAtIndex:i - count];
         NSString *path = favorite ? [favoritePaths objectAtIndex:i] : favoritePath(name);
+        NSString *rowKey = favorite ? [@"fav:" stringByAppendingString:path]
+                                    : [@"loc:" stringByAppendingString:name];
         if (favorite) name = [self favoriteName:path];
         BOOL remote = !favorite && [driveRoots objectForKey:name] != nil;
         BOOL active = remote ? [driveRoot([self currentPath]) isEqual:path] : [[self currentPath] isEqual:path];
-        fileSelection(pill,active,favorite && [dragFavorite isEqual:path] && reordering,palette);
-        if (!favorite && dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:path]) [self drawDropOutline:pill radius:7];
-        Glyph icon = [path isEqual:documentsRoot()] ? Home :
-            [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? Image :
-            [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? Document :
-            [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? Archive : Folder;
-        glyph(icon,21,y+7,active ? Blue : 0x55718d);
+        if (active && !drewActive) {
+            selectedPill = pill;
+            drewActive = YES;
+        } else if (active && drewActive) {
+            // Avoid highlighting both a Favorite and a Location simultaneously for the same path.
+            active = NO;
+        }
+
+        BOOL isHovered = canHover && hoveredSidebarKey && [hoveredSidebarKey isEqual:rowKey] && !reordering;
+        BOOL isPressed = canHover && pressedSidebarKey && [pressedSidebarKey isEqual:rowKey] && !reordering;
+        FilesMotionBox *mBox = [self motionBoxForSidebarKey:rowKey create:(isHovered || isPressed)];
+        CGFloat rowWash = 0.0, rowPress = 0.0;
+        if (mBox) {
+            LMControlUpdate(&mBox->motion, self, YES, isHovered, isPressed, active);
+            rowWash = mBox->motion.wash.value;
+            rowPress = MAX(0.0, MIN(1.0, mBox->motion.press.value));
+        }
+
+        if (active || (favorite && [dragFavorite isEqual:path] && reordering)) {
+            LMCollectionDrawSelection(pill, active, favorite && [dragFavorite isEqual:path] && reordering, palette);
+        }
+        if (rowWash > 0.001) {
+            CGFloat rad = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlPressed, rowPress);
+            CGFloat alpha = active ? MAX(0.0, rowWash - LMOpacityHover) : rowWash;
+            if (alpha > 0.001) {
+                [[LMRawColor(palette.ink) colorWithAlphaComponent:alpha] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:rad yRadius:rad] fill];
+            }
+        }
+        if (!favorite && dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:path]) {
+            [self drawDropOutline:pill radius:7];
+        }
+
+        LMIcon icon = [path isEqual:documentsRoot()] ? LMIconHome :
+            [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? LMIconImage :
+            [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? LMIconDocument :
+            [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? LMIconArchive :
+            [name isEqual:@"Trash"] ? LMIconTrash : LMIconFolder;
+
+        CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * rowPress);
+        CGFloat iconSide = 18.0 * iconScale;
+        NSRect iconSlot = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + 9, NSMidY(pill) - 9, 18, 18), rtl);
+        NSRect iconDraw = NSMakeRect(NSMidX(iconSlot) - iconSide * 0.5, NSMidY(iconSlot) - iconSide * 0.5, iconSide, iconSide);
+        unsigned rowBg = active ? palette.accentSoft : palette.sidebarBg;
+        unsigned iconHex = active
+            ? LMEnsureContrast(palette.accentText, rowBg, palette.dark, 3.2)
+            : LMEnsureContrast(palette.mutedStrong, rowBg, palette.dark, 3.2);
+        LMDrawIcon(icon, iconDraw, LMRawColor(iconHex), rtl);
+
+        unsigned rowInk = LMEnsureContrast(palette.ink, rowBg, palette.dark, 4.5);
+        unsigned rowSub = LMEnsureContrast(active ? palette.ink : palette.mutedStrong, rowBg, palette.dark, 4.5);
+
+        CGFloat starReserve = (favorite && (active || isHovered)) ? 18.0 : 0.0;
+        if (starReserve > 0) {
+            NSRect starRect = LMLogicalRect(pill, NSMakeRect(NSMaxX(pill) - 20, NSMidY(pill) - 6, 12, 12), rtl);
+            LMDrawStar(starRect, YES, palette, rowBg);
+        }
+
+        CGFloat textLead = 34.0;
+        CGFloat textW = MAX(16, NSWidth(pill) - textLead - 8 - starReserve);
         if (favorite && ([failedPath isEqual:path] || [names countForObject:name] > 1)) {
             NSString *parent = [path stringByDeletingLastPathComponent];
-            LMLabel(name,47,y,width-60,12,YES,Ink);
-            LMLabel([failedPath isEqual:path] ? @"Unavailable" : [self favoriteName:parent],47,y+15,width-60,11,NO,active ? Ink : Muted);
+            NSRect r1 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 1, textW, 15), rtl);
+            NSRect r2 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 15, textW, 15), rtl);
+            LMDrawLabel(name, r1, LMFont(12, YES), LMRawColor(rowInk));
+            LMDrawLabel([failedPath isEqual:path] ? @"Unavailable" : [self favoriteName:parent],
+                        r2, LMFont(11, NO), LMRawColor(rowSub));
         } else if (remote && [name hasPrefix:@"Google Drive · "]) {
-            LMLabel(@"Google Drive",47,y,width-56,12,YES,Ink);
-            LMLabel([name substringFromIndex:[@"Google Drive · " length]],47,y+15,width-56,10,NO,active ? Ink : Muted);
+            NSRect r1 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 1, textW, 15), rtl);
+            NSRect r2 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 15, textW, 14), rtl);
+            LMDrawLabel(@"Google Drive", r1, LMFont(12, YES), LMRawColor(rowInk));
+            LMDrawLabel([name substringFromIndex:[@"Google Drive · " length]],
+                        r2, LMFont(10.5, NO), LMRawColor(rowSub));
         } else {
-            LMLabel(name,47,y+6,width-64,13,active,Ink);
+            NSRect r1 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 6, textW, 20), rtl);
+            LMDrawLabel(name, r1, LMFont(13, active), LMRawColor(rowInk));
         }
     }
+
+    // Traveling leading accent bar across active sidebar rows (LMSpringSpatialDefault).
+    if (drewActive && !NSIsEmptyRect(selectedPill)) {
+        NSTimeInterval now = LMMotionNow();
+        BOOL snap = !sidebarMarkReady || fabs(sidebarMarkOffset - sidebarOffset) > 0.5 ||
+            fabs(sidebarMarkX - NSMinX(selectedPill)) > 0.5 || !keyWin || LMReducedMotion();
+        sidebarMarkReady = YES;
+        sidebarMarkOffset = sidebarOffset;
+        sidebarMarkX = NSMinX(selectedPill);
+        LMSpringTargetSpatial(&sidebarMarkY, NSMinY(selectedPill), now, LMSpringSpatialDefault, 0.25, snap);
+        BOOL moving = LMSpringAdvance(&sidebarMarkY, now);
+        if (keyWin) {
+            CGFloat barH = LMSpace4;
+            CGFloat barInset = floor((NSHeight(selectedPill) - barH) * 0.5);
+            CGFloat barX = rtl ? (NSMaxX(selectedPill) - LMStrokeFocusGap - LMStrokeFocus)
+                               : (NSMinX(selectedPill) + LMStrokeFocusGap);
+            NSRect bar = NSMakeRect(barX, round(sidebarMarkY.value) + barInset, LMStrokeFocus, barH);
+            unsigned barHex = LMEnsureContrast(palette.accentFocus, palette.accentSoft, palette.dark, 3.0);
+            [LMRawColor(barHex) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:LMStrokeFocus * 0.5 yRadius:LMStrokeFocus * 0.5] fill];
+        }
+        if (moving) LMRequestFrame(self, &sidebarMarkRequested);
+    } else {
+        sidebarMarkReady = NO;
+    }
+
     if (inserting) {
-        CGFloat lineY = [self favoriteTop]+34*insertion-LMStrokeFocus;
-        [LMRawColor(palette.accentFocus) setFill];
-        NSRectFill(NSMakeRect(LMSpace3,lineY,width-2*LMSpace3,LMStrokeFocus));
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(LMSpace3-3,lineY-2,6,6)] fill];
+        CGFloat lineY = [self favoriteTop] + 34 * insertion - LMStrokeFocus;
+        unsigned insHex = LMEnsureContrast(palette.accentFocus, palette.sidebarBg, palette.dark, 3.0);
+        [LMRawColor(insHex) setFill];
+        NSRectFill(NSMakeRect(sx + LMSpace3, lineY, width - 2 * LMSpace3, LMStrokeFocus));
+        CGFloat dotX = rtl ? (sx + width - LMSpace3 - 3) : (sx + LMSpace3 - 3);
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dotX, lineY - 2, 6, 6)] fill];
     }
     [NSGraphicsContext restoreGraphicsState];
 }
