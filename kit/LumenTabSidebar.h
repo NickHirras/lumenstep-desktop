@@ -36,6 +36,9 @@
     NSRect area;
     BOOL pinned, expanded, inside, focused, rtl;
     NSTrackingRectTag tracking;
+    NSInteger lmTabLastKey;
+    CGFloat lmTabLastY;
+    BOOL lmTabLastSearch, lmTabInTransition;
 }
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate;
 - (void)setIDs:(NSArray *)ids titles:(NSArray *)names selected:(NSInteger)key;

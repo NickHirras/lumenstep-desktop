@@ -54,3 +54,11 @@
 - (void)selectRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated;
 - (BOOL)isAnimating;
 @end
+
+// Vertical traveling tonal squircle pill + monochrome underline cue for vertical tabs.
+@interface LMVerticalPillMark : LMBarMark {
+    LMPalette lmMarkPalette;
+}
+- (void)selectVerticalRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated;
+- (void)syncHorizontalSpan:(NSRect)rect palette:(LMPalette)colors;
+@end

@@ -23,7 +23,7 @@
 
 static void icons(void) {
     NSRect square = NSMakeRect(12, 7, LMSizeIcon, LMSizeIcon);
-    for (LMIcon icon = LMIconBack; icon <= LMIconRedo; icon++) {
+    for (LMIcon icon = LMIconBack; icon <= LMIconInfo; icon++) {
         NSBezierPath *path = LMIconPath(icon, square, NO);
         assert([path elementCount] && NSContainsRect(square, NSInsetRect([path bounds],
             -LMStrokeIcon/2, -LMStrokeIcon/2)));
@@ -964,6 +964,14 @@ static void testDocumentViews(void) {
     assert(![pill isAnimating]);
     [pill selectRect:NSMakeRect(96, 2, 84, 32) palette:LMPaletteCurrent() animated:YES];
     assert([pill hitTest:NSMakePoint(110, 12)] == nil);
+
+    LMVerticalPillMark *vpill = [[[LMVerticalPillMark alloc] initWithFrame:NSMakeRect(0, 0, 200, 300)] autorelease];
+    [vpill selectVerticalRect:NSMakeRect(8, 12, 184, 32) palette:LMPaletteCurrent() animated:NO];
+    assert(![vpill isAnimating]);
+    [vpill syncHorizontalSpan:NSMakeRect(8, 12, 120, 32) palette:LMPaletteCurrent()];
+    assert(![vpill isAnimating]);
+    [vpill selectVerticalRect:NSMakeRect(8, 92, 120, 32) palette:LMPaletteCurrent() animated:YES];
+    assert([vpill hitTest:NSMakePoint(40, 100)] == nil);
 
     LMRTLProbeView *rtlRoot = [[[LMRTLProbeView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)] autorelease];
     NSView *rtlChild = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 40, 40)] autorelease];

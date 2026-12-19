@@ -17,8 +17,21 @@
     }
     return self;
 }
+- (void)lmCancelDelayTimer
+{
+    [lmDelayTimer invalidate];
+    [lmDelayTimer release];
+    lmDelayTimer = nil;
+}
+- (void)lmFireDelayedWorking:(NSTimer *)timer
+{
+    [self lmCancelDelayTimer];
+    [self setActive:YES];
+    [self setWorking:YES];
+}
 - (void)dealloc
 {
+    [self lmCancelDelayTimer];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [operationLabel release];
     [super dealloc];
@@ -46,10 +59,12 @@
         if ([self window]) [center removeObserver:self name:name object:[self window]];
         if (window) [center addObserver:self selector:@selector(refreshTrack:) name:name object:window];
     }
+    if (!window) [self lmCancelDelayTimer];
     [super viewWillMoveToWindow:window];
 }
 - (void)setActive:(BOOL)active
 {
+    [self lmCancelDelayTimer];
     if (!active) {
         NSTimeInterval now = LMMotionNow();
         LMSpringTargetSpec(&edge,edge.destination,now,LMSpringEffectsFast,YES);
@@ -70,10 +85,29 @@
 }
 - (void)setWorking:(BOOL)flag
 {
+    [self lmCancelDelayTimer];
     if (working == flag) return;
     working = flag;
     if (!flag) LMSpringTargetSpec(&edge,edge.destination,LMMotionNow(),LMSpringEffectsFast,YES);
     [self setNeedsDisplay:YES];
+}
+- (void)setWorkingDelayed:(BOOL)flag
+{
+    if (!flag) {
+        [self lmCancelDelayTimer];
+        [self setWorking:NO];
+        [self setActive:NO];
+        return;
+    }
+    if (working && ![self isHidden]) return;
+    if (lmDelayTimer) return;
+    lmDelayTimer = [[NSTimer scheduledTimerWithTimeInterval:LMTimeActivityDelay / 1000.0
+                                                     target:self
+                                                   selector:@selector(lmFireDelayedWorking:)
+                                                   userInfo:nil
+                                                    repeats:NO] retain];
+    [[NSRunLoop currentRunLoop] addTimer:lmDelayTimer forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:lmDelayTimer forMode:NSModalPanelRunLoopMode];
 }
 - (void)setCompleted:(NSUInteger)completed total:(NSUInteger)total label:(NSString *)label
 {

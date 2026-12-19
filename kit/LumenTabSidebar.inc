@@ -32,7 +32,7 @@
 }
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
-    if ([[self title] length]) return;
+    if ([[self title] length] || barIcon >= 0) return;
     NSRect box = [self bounds];
     if (resultTitle) {
         CGFloat width = NSWidth(box)-2*LMSpace2;
@@ -80,18 +80,28 @@
 - (LMBarButton *)buttonIn:(NSView *)parent action:(SEL)selector {
     LMBarButton *b = [[[LMTabItem alloc] initWithFrame:NSZeroRect] autorelease];
     [b setTarget:self]; [b setAction:selector];
+    if (sel_isEqual(selector, @selector(choose:))) [b setDrawsSelectedBackground:NO];
+    if (sel_isEqual(selector, @selector(close:))) [b setIcon:LMIconClose];
     [parent addSubview:b];
     return b;
 }
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate {
     if ((self = [super initWithFrame:NSZeroRect])) {
         owner = delegate;
+        lmTabLastKey = NSNotFound;
+        lmTabLastY = -1.0;
         motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
         [motion setLayoutDelegate:self];
         buttons = [NSMutableDictionary new]; closers = [NSMutableDictionary new];
         create = [self buttonIn:self action:@selector(create:)];
+        [create setIcon:LMIconPlus];
+        [create setOutlined:YES];
         pin = [self buttonIn:self action:@selector(togglePin:)];
+        [pin setIcon:LMIconPin];
+        [pin setOutlined:YES];
         find = [self buttonIn:self action:@selector(searchTabs:)];
+        [find setIcon:LMIconSearch];
+        [find setOutlined:YES];
         query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
         [query setToolTip:@"Search Tabs"]; [[query cell] setPlaceholderString:@"Search Tabs"];
         [[query cell] setScrollable:YES]; [query setDelegate:self];
@@ -105,8 +115,8 @@
         [pane setHasVerticalScroller:YES]; [pane setAutohidesScrollers:YES];
         list = [[[LMTabList alloc] initWithFrame:NSZeroRect] autorelease];
         [pane setDocumentView:list]; [self addSubview:pane];
-        mark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
-        [list addSubview:mark];
+        mark = [[[LMVerticalPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+        [list addSubview:mark positioned:NSWindowBelow relativeTo:nil];
     }
     return self;
 }
@@ -148,20 +158,27 @@
     BOOL wide = w >= LMLayoutNavigationMin;
     LMPalette p = LMPaletteCurrent();
     [query setHidden:!searching]; [summary setHidden:!searching]; [create setHidden:searching];
+    [query setTextColor:LMColorInk()]; [query setBackgroundColor:LMColorSurfaceBg()];
+    LMSyncTextFieldEditor(query);
     if (searching) {
         [query setFrame:NSMakeRect(inset,inset,w-2*inset,size)];
-        [query setTextColor:LMColorInk()]; [query setBackgroundColor:LMColorSurfaceBg()];
         [summary setFrame:NSMakeRect(inset,LMSizeHeader,w-2*inset,LMTypeLabelHeight)];
         [summary setTextColor:LMColorMuted()];
     }
     [find setFrame:NSMakeRect(inset,h-LMSizeHeader-inset-size,w-2*inset,size)];
     NSString *searchAction = searching ? @"End Search" : @"Search Tabs";
-    [find configure:searchAction label:wide ? searchAction : @"" selected:NO palette:p];
+    [find setIcon:searching ? LMIconClose : LMIconSearch];
+    [find setOutlined:wide];
+    [find configure:searchAction label:wide ? searchAction : @"" selected:searching palette:p];
     [create setFrame:NSMakeRect(inset,inset,w-2*inset,size)];
-    [create configure:@"New Tab" label:wide ? @"+   New Tab" : @"+" selected:NO palette:p];
+    [create setIcon:LMIconPlus];
+    [create setOutlined:wide];
+    [create configure:@"New Tab" label:wide ? @"New Tab" : @"" selected:NO palette:p];
     [pin setFrame:NSMakeRect(inset,h-inset-size,w-2*inset,size)];
     NSString *action = pinned ? @"Collapse Tabs" : @"Pin Tabs Open";
-    [pin configure:action label:wide ? action : (pinned != rtl ? @"«" : @"»") selected:pinned palette:p];
+    [pin setIcon:LMIconPin];
+    [pin setOutlined:wide];
+    [pin configure:action label:wide ? action : @"" selected:pinned palette:p];
     CGFloat top = LMSizeHeader + (searching ? LMTypeLabelHeight : 0);
     [pane setFrame:NSMakeRect(0,top,w,MAX(0,h-top-2*LMSizeHeader))];
     BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
@@ -171,7 +188,10 @@
     CGFloat width = [pane contentSize].width;
     [list setFrameSize:NSMakeSize(width,height)];
     [mark setFrame:[list bounds]];
-    [mark setHidden:searching && !candidate];
+    BOOL modeChanged = (searching != lmTabLastSearch);
+    lmTabLastSearch = searching;
+    NSInteger activeKey = NSNotFound;
+    NSRect activeMain = NSZeroRect;
     NSUInteger visible = 0;
     for (NSUInteger i=0; i<[keys count]; ++i) {
         NSNumber *key = [keys objectAtIndex:i];
@@ -202,9 +222,32 @@
         [b configure:name label:label selected:active palette:p];
         if (wide && !searching) {
             [x setFrame:NSMakeRect(rtl ? gap : NSMaxX(row)-size,y,size,LMSizeRow)];
-            [x configure:[@"Close " stringByAppendingString:name] label:@"×" selected:NO palette:p];
+            [x setIcon:LMIconClose];
+            [x configure:[@"Close " stringByAppendingString:name] label:@"" selected:NO palette:p];
         }
-        if (active) [mark selectRect:main color:p.accentText animated:NO];
+        if (active) {
+            activeKey = [key integerValue];
+            activeMain = main;
+        }
+    }
+    LMVerticalPillMark *pillMark = (LMVerticalPillMark *)mark;
+    if (NSIsEmptyRect(activeMain)) {
+        [mark setHidden:YES];
+        lmTabLastKey = NSNotFound;
+        lmTabLastY = -1.0;
+    } else {
+        [mark setHidden:NO];
+        BOOL keyChanged = (lmTabLastKey != NSNotFound && activeKey != lmTabLastKey);
+        BOOL slotMoved = (!lmTabInTransition && !modeChanged && lmTabLastY >= 0 &&
+                          fabs(NSMinY(activeMain) - lmTabLastY) > 0.5);
+        if (lmTabInTransition && !keyChanged && !modeChanged) {
+            [pillMark syncHorizontalSpan:activeMain palette:p];
+        } else {
+            BOOL shouldAnimate = !modeChanged && (keyChanged || slotMoved) && !LMReducedMotion();
+            [pillMark selectVerticalRect:activeMain palette:p animated:shouldAnimate];
+        }
+        lmTabLastKey = activeKey;
+        lmTabLastY = NSMinY(activeMain);
     }
     [self setNeedsDisplay:YES];
 }
@@ -236,7 +279,8 @@
 }
 - (void)transition:(LMTransition *)sender layoutAtProgress:(CGFloat)progress {
     NSRect frame = area;
-    frame.size.width = round(LMSizeHeader + (LMLayoutNavigationInitial-LMSizeHeader)*progress);
+    CGFloat rawW = round(LMSizeHeader + (LMLayoutNavigationInitial-LMSizeHeader)*progress);
+    frame.size.width = MAX(LMSizeHeader, rawW);
     if (rtl) frame.origin.x = NSMaxX(area)-NSWidth(frame);
     if (!NSEqualRects(frame,[self frame])) {
         if (tracking) [self removeTrackingRect:tracking];
@@ -245,7 +289,9 @@
         [self setFrame:frame];
         tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:inside];
     }
+    lmTabInTransition = YES;
     [self arrange];
+    lmTabInTransition = NO;
 }
 - (NSRect)layoutIn:(NSRect)bounds minimumPage:(CGFloat)minimum {
     BOOL resized = NSHeight(area) != NSHeight(bounds);

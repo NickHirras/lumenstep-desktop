@@ -240,3 +240,60 @@
     }
 }
 @end
+
+@implementation LMVerticalPillMark
+- (void)selectVerticalRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated {
+    BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
+    destination = rect;
+    lmMarkPalette = colors;
+    ink = colors.accentText;
+    LMMarkEdges(&spring, NSMinY(rect), NSMaxY(rect), LMMotionNow(), snap);
+    [self setNeedsDisplay:YES];
+}
+- (void)syncHorizontalSpan:(NSRect)rect palette:(LMPalette)colors {
+    if (NSIsEmptyRect(destination)) {
+        [self selectVerticalRect:rect palette:colors animated:NO];
+        return;
+    }
+    destination.origin.x = rect.origin.x;
+    destination.size.width = rect.size.width;
+    destination.size.height = rect.size.height;
+    lmMarkPalette = colors;
+    ink = colors.accentText;
+    if (![self isAnimating]) {
+        destination.origin.y = rect.origin.y;
+        spring.left.value = spring.left.destination = NSMinY(rect);
+        spring.right.value = spring.right.destination = NSMaxY(rect);
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)selectRect:(NSRect)rect color:(unsigned)color animated:(BOOL)animated {
+    [self selectVerticalRect:rect palette:LMPaletteCurrent() animated:animated];
+}
+- (void)drawRect:(NSRect)dirty {
+    if (NSIsEmptyRect(destination)) return;
+    if (LMMarkAdvance(&spring, LMMotionNow())) LMRequestFrame(self, &requested);
+    CGFloat top = MAX(0, round(spring.left.value));
+    CGFloat bottom = MIN(NSHeight([self bounds]), round(spring.right.value));
+    NSRect span = NSMakeRect(NSMinX(destination), top, NSWidth(destination), MAX(0, bottom - top));
+    NSRect pill = NSInsetRect(span, LMStrokeFocus, LMStrokeFocus);
+    if (NSWidth(pill) < 2 || NSHeight(pill) < 2) return;
+    CGFloat destH = MAX(1, NSHeight(destination));
+    CGFloat stretch = MAX(0, (NSHeight(span) - destH) / destH);
+    CGFloat radius = LMInterpolateRadius(LMRadiusControlSelected, LMRadiusKey, MIN(1.0, stretch * 1.4));
+    radius = MIN(radius, MIN(NSWidth(pill), NSHeight(pill)) * 0.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius];
+    [LMRawColor(lmMarkPalette.accentSoft) setFill];
+    [path fill];
+    [LMRawColor(lmMarkPalette.accentBorder) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+    CGFloat cueW = MIN(LMSpace6, MAX(0, NSWidth(pill) - LMSpace3));
+    if (cueW >= LMStrokeFocus) {
+        NSRect cue = NSMakeRect(floor(NSMidX(pill) - cueW * 0.5), NSMaxY(pill) - LMStrokeFocus,
+                                cueW, LMStrokeFocus);
+        [LMRawColor(lmMarkPalette.accentText) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:cue xRadius:LMStrokeRule yRadius:LMStrokeRule] fill];
+    }
+}
+@end

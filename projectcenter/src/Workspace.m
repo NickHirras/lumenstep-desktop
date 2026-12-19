@@ -353,7 +353,7 @@ void LPCOpenExternal(NSString *path) {
     [self addSubview:host];
 
     runButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [runButton setCustomIcon:IconPlay];
+    [runButton setIcon:LMIconPlay];
     [runButton setPrimary:YES];
     [runButton setFont:LMFont(13,YES)];
     [runButton setTarget:self];
@@ -361,7 +361,7 @@ void LPCOpenExternal(NSString *path) {
     [self addSubview:runButton];
 
     stopButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [stopButton setCustomIcon:IconStop];
+    [stopButton setIcon:LMIconStop];
     [stopButton setOutlined:YES];
     [stopButton setTarget:self];
     [stopButton setAction:@selector(stop:)];
@@ -397,7 +397,7 @@ void LPCOpenExternal(NSString *path) {
     [self addSubview:panelButton];
 
     infoButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [infoButton setCustomIcon:IconInfo];
+    [infoButton setIcon:LMIconInfo];
     [infoButton setTarget:self];
     [infoButton setAction:@selector(openProjectSettings:)];
     [self addSubview:infoButton];

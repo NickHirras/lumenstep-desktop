@@ -13,10 +13,12 @@
     NSTimeInterval requested;
     BOOL working, wavy;
     CGFloat trackThickness;
+    NSTimer *lmDelayTimer;
 }
 - (void)setCompleted:(NSUInteger)completed total:(NSUInteger)total label:(NSString *)label;
 - (void)setActive:(BOOL)active;   // Hide and stop at the end of a job.
 - (void)setWorking:(BOOL)working; // Unknown effort within the next unit.
+- (void)setWorkingDelayed:(BOOL)working; // Reveal and animate only after LMTimeActivityDelay (300 ms).
 // The frame reserves the full envelope including wave amplitude.
 - (void)setThickness:(CGFloat)points;
 - (void)setWavy:(BOOL)wavy;
