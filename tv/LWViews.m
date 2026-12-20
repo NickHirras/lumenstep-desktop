@@ -45,13 +45,15 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 #include "LWMediaSession.inc"
 #include "LWGuideView.inc"
 
-@class LWRootView;
-
 @interface LWFlippedView : NSView
 @end
 @implementation LWFlippedView
 - (BOOL)isFlipped { return YES; }
 @end
+
+#include "LWDirectoryView.inc"
+
+@class LWRootView;
 @class LWNavListView;
 @class LWChannelListView;
 @class LWVideoStageView;
@@ -104,6 +106,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMBarField *searchField;
     LMLoadingIndicator *refreshSpinner;
     LMBarButton *refreshBtn;
+    LMBarButton *directoryBtn;
     LMBarButton *addSourceBtn;
     LMBarButton *recordBtn;
 
@@ -113,6 +116,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LWChannelListView *channelList;
 
     NSView *liveDetailHost;
+    LWStarterCatalogView *starterView;
     LWVideoStageView *videoStage;
     LWTransportBarView *transportBar;
     LWEPGScheduleCardView *epgCard;
@@ -122,6 +126,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LWTransportBarView *miniTransportBar;
 
     LWSourceSheetView *sourceSheet;
+    LWDirectorySheetView *directorySheet;
     LWToastView *toastView;
 
     NSRect divider1Rect;
@@ -244,6 +249,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMLabeledField *epgField;
     LMBarButton *epgBrowseBtn;
     NSTextField *errorLabel;
+    LMBarButton *directorySwitchBtn;
     LMBarButton *cancelBtn;
     LMBarButton *submitBtn;
     NSResponder *previousResponder;
@@ -306,6 +312,21 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
             }
             if ((k == '\r' || k == '\003') && ![[self firstResponder] isKindOfClass:[NSButton class]]) {
                 [root->sourceSheet submitAction:self];
+                return;
+            }
+            [super sendEvent:event];
+            return;
+        }
+
+        if (root && root->directorySheet && ![root->directorySheet isHidden]) {
+            if (k == 27) {
+                [c dismissDirectorySheet:self];
+                return;
+            }
+            if ((k == '\r' || k == '\003') &&
+                ![[self firstResponder] isKindOfClass:[NSButton class]] &&
+                [self firstResponder] != root->directorySheet->listView) {
+                [c dismissDirectorySheet:self];
                 return;
             }
             [super sendEvent:event];
@@ -769,13 +790,27 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSRectFill(dirty);
 
     if (![channels count]) {
-        NSString *msg = [controller->searchQuery length]
-            ? @"No channels match search · Esc to clear"
-            : ([[controller->library sources] count]
-                ? @"No channels in this category"
-                : @"Add an M3U playlist source to begin watching");
-        LMDrawLabel(msg, NSInsetRect([self visibleRect], LMSpace4, LMSpace4),
-            LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
+        if ([controller->searchQuery length] || [[controller->library sources] count]) {
+            NSString *msg = [controller->searchQuery length]
+                ? @"No channels match search · Esc to clear"
+                : @"No channels in this category";
+            LMDrawLabel(msg, NSInsetRect([self visibleRect], LMSpace4, LMSpace4),
+                LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
+        } else {
+            NSRect emptyR = NSInsetRect([self visibleRect], LMSpace4, LMSpace4);
+            LMDrawLabel(@"No sources added yet",
+                NSMakeRect(NSMinX(emptyR), NSMinY(emptyR), NSWidth(emptyR), 22.0),
+                LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
+            NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
+            [para setLineBreakMode:NSLineBreakByWordWrapping];
+            NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+                LMRawColor(p.mutedStrong), NSForegroundColorAttributeName,
+                para, NSParagraphStyleAttributeName, nil];
+            [@"Choose a starter pack on the right or press Ctrl+N."
+                drawInRect:NSMakeRect(NSMinX(emptyR), NSMinY(emptyR) + 26.0, MAX(40.0, NSWidth(emptyR)), 60.0)
+                withAttributes:subAttrs];
+        }
         return;
     }
 
@@ -1894,6 +1929,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         errorLabel = [self makeCaptionLabel:@""];
         [errorLabel setFont:LMFont(LMTypeCaptionSize, NO)];
 
+        directorySwitchBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [directorySwitchBtn setOutlined:YES];
+        [directorySwitchBtn setTarget:ctrl];
+        [directorySwitchBtn setAction:@selector(showDirectorySheet:)];
+        [panel addSubview:directorySwitchBtn];
+
         cancelBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [cancelBtn setOutlined:YES];
         [cancelBtn setTarget:self];
@@ -1910,7 +1951,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [m3uField setNextKeyView:m3uBrowseBtn];
         [m3uBrowseBtn setNextKeyView:epgField];
         [epgField setNextKeyView:epgBrowseBtn];
-        [epgBrowseBtn setNextKeyView:cancelBtn];
+        [epgBrowseBtn setNextKeyView:directorySwitchBtn];
+        [directorySwitchBtn setNextKeyView:cancelBtn];
         [cancelBtn setNextKeyView:submitBtn];
         [submitBtn setNextKeyView:nameField];
 
@@ -1939,6 +1981,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
     [m3uBrowseBtn configure:@"Browse for M3U file" label:@"Browse…" selected:NO palette:p];
     [epgBrowseBtn configure:@"Browse for XMLTV guide" label:@"Browse…" selected:NO palette:p];
+    [directorySwitchBtn configure:@"Browse public channel directory" label:@"Public Directory…" selected:NO palette:p];
     [cancelBtn configure:@"Cancel" label:@"Cancel" selected:NO palette:p];
     [submitBtn configure:@"Add Playlist" label:@"Add Playlist" selected:NO palette:p];
     [self setNeedsDisplay:YES];
@@ -2027,12 +2070,13 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)layoutSubviews {
     NSRect b = [self bounds];
     CGFloat pw = MIN(480.0, MAX(280.0, NSWidth(b) - 32.0));
-    CGFloat ph = 332.0;
+    CGFloat pad = 20.0;
+    CGFloat fw = pw - 2.0 * pad;
+    BOOL stackedButtons = (fw < 148.0 + 88.0 + 116.0 + 16.0);
+    CGFloat ph = stackedButtons ? 370.0 : 332.0;
     CGFloat px = round((NSWidth(b) - pw) * 0.5);
     [panel setFrame:NSMakeRect(px, 0.0, pw, ph)];
 
-    CGFloat pad = 20.0;
-    CGFloat fw = pw - 2.0 * pad;
     CGFloat y = 18.0;
 
     [headingLabel setFrame:NSMakeRect(pad, y, fw, 24.0)]; y += 34.0;
@@ -2040,17 +2084,24 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [nameField setFrame:NSMakeRect(pad, y, fw, 32.0)]; y += 42.0;
 
     [m3uLabel setFrame:NSMakeRect(pad, y, fw, 18.0)]; y += 22.0;
-    [m3uField setFrame:NSMakeRect(pad, y, fw - 92.0, 32.0)];
+    [m3uField setFrame:NSMakeRect(pad, y, MAX(40.0, fw - 92.0), 32.0)];
     [m3uBrowseBtn setFrame:NSMakeRect(pad + fw - 84.0, y, 84.0, 32.0)]; y += 42.0;
 
     [epgLabel setFrame:NSMakeRect(pad, y, fw, 18.0)]; y += 22.0;
-    [epgField setFrame:NSMakeRect(pad, y, fw - 92.0, 32.0)];
+    [epgField setFrame:NSMakeRect(pad, y, MAX(40.0, fw - 92.0), 32.0)];
     [epgBrowseBtn setFrame:NSMakeRect(pad + fw - 84.0, y, 84.0, 32.0)]; y += 40.0;
 
     [errorLabel setFrame:NSMakeRect(pad, y, fw, 20.0)]; y += 28.0;
 
-    [submitBtn setFrame:NSMakeRect(pw - pad - 116.0, y, 116.0, 32.0)];
-    [cancelBtn setFrame:NSMakeRect(pw - pad - 116.0 - 88.0 - 8.0, y, 88.0, 32.0)];
+    if (!stackedButtons) {
+        [directorySwitchBtn setFrame:NSMakeRect(pad, y, 148.0, 32.0)];
+        [submitBtn setFrame:NSMakeRect(pw - pad - 116.0, y, 116.0, 32.0)];
+        [cancelBtn setFrame:NSMakeRect(pw - pad - 116.0 - 88.0 - 8.0, y, 88.0, 32.0)];
+    } else {
+        [directorySwitchBtn setFrame:NSMakeRect(pad, y, MIN(148.0, fw), 32.0)];
+        [submitBtn setFrame:NSMakeRect(pw - pad - 116.0, y + 38.0, 116.0, 32.0)];
+        [cancelBtn setFrame:NSMakeRect(pw - pad - 116.0 - 88.0 - 8.0, y + 38.0, 88.0, 32.0)];
+    }
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -2503,6 +2554,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->refreshBtn setAction:@selector(refreshButtonClicked:)];
     [root addSubview:root->refreshBtn];
 
+    root->directoryBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [root->directoryBtn setOutlined:YES];
+    [root->directoryBtn setTarget:self];
+    [root->directoryBtn setAction:@selector(showDirectorySheet:)];
+    [root addSubview:root->directoryBtn];
+
     root->addSourceBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [root->addSourceBtn setIcon:LMIconPlus];
     [root->addSourceBtn setOutlined:YES];
@@ -2539,6 +2596,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     root->liveDetailHost = [[[LWFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
     [root addSubview:root->liveDetailHost];
 
+    root->starterView = [[[LWStarterCatalogView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
+    [root->starterView setHidden:YES];
+    [root->liveDetailHost addSubview:root->starterView];
+
     root->videoStage = [[[LWVideoStageView alloc] initWithFrame:NSZeroRect] autorelease];
     [root->videoStage setController:self];
     [root->liveDetailHost addSubview:root->videoStage];
@@ -2562,10 +2623,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->miniTransportBar setHidden:YES];
     [root addSubview:root->miniTransportBar];
 
-    // Source Sheet & Toast
+    // Source Sheet, Directory Sheet & Toast
     root->sourceSheet = [[[LWSourceSheetView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
     [root->sourceSheet setHidden:YES];
     [root addSubview:root->sourceSheet];
+
+    root->directorySheet = [[[LWDirectorySheetView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
+    [root->directorySheet setHidden:YES];
+    [root addSubview:root->directorySheet];
 
     root->toastView = [[[LWToastView alloc] initWithFrame:NSZeroRect] autorelease];
     [root->toastView setHidden:YES];
@@ -2647,6 +2712,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     LMSyncTextFieldEditor(root->searchField);
 
     [root->refreshBtn configure:@"Refresh guide and channels" label:@"" selected:NO palette:p];
+    BOOL showDirLabel = (NSWidth([root bounds]) >= 900.0);
+    [root->directoryBtn setIcon:showDirLabel ? -1 : LMIconGrid];
+    [root->directoryBtn configure:@"Browse public channel directory (Ctrl+Shift+D)"
+                            label:showDirLabel ? @"Directory…" : @""
+                         selected:NO
+                          palette:p];
     [root->addSourceBtn configure:@"Add playlist source" label:@"Add Source…" selected:NO palette:p];
 
     BOOL isRec = [recorder isRecording];
@@ -2666,7 +2737,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->guideView refreshTheme];
     [root->recordingsView refreshTheme];
     [root->miniTransportBar refreshState];
+    [root->starterView refreshTheme];
     [root->sourceSheet syncTheme];
+    [root->directorySheet syncTheme];
     [root->toastView setNeedsDisplay:YES];
     if (activityWindow) [(LWActivityView *)[activityWindow contentView] refresh];
     [root setNeedsDisplay:YES];
@@ -2694,7 +2767,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     NSArray *tbControls = [NSArray arrayWithObjects:
         root->sidebarBtn, root->backBtn, root->modeSegments, root->searchField,
-        root->refreshSpinner, root->refreshBtn, root->addSourceBtn, root->recordBtn, nil];
+        root->refreshSpinner, root->refreshBtn, root->directoryBtn, root->addSourceBtn, root->recordBtn, nil];
     for (NSView *v in tbControls) {
         [v setHidden:hideToolbar];
     }
@@ -2711,6 +2784,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [root->modeSegments setFrame:NSMakeRect(x + backReserve, y1, segW, 32.0)];
 
         BOOL isRec = [recorder isRecording];
+        [root->directoryBtn setIcon:(w < 900.0) ? LMIconGrid : -1];
+        [root->directoryBtn setTitle:(w < 900.0) ? @"" : @"Directory…"];
+        CGFloat dirW = (w < 900.0) ? 32.0 : 96.0;
         [root->addSourceBtn setTitle:(w < 820.0) ? @"" : @"Add Source…"];
         CGFloat addW = (w < 820.0) ? 32.0 : 138.0;
         CGFloat recW = isRec ? 106.0 : ((w < 460.0) ? 68.0 : 84.0);
@@ -2721,6 +2797,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [root->recordBtn setFrame:NSMakeRect(rx, y1 + 40.0, recW, 32.0)];
             rx -= (LMSpace1 + addW);
             [root->addSourceBtn setFrame:NSMakeRect(rx, y1 + 40.0, addW, 32.0)];
+            rx -= (LMSpace1 + dirW);
+            [root->directoryBtn setFrame:NSMakeRect(rx, y1 + 40.0, dirW, 32.0)];
             rx -= (LMSpace1 + 32.0);
             [root->refreshBtn setFrame:NSMakeRect(rx, y1 + 40.0, 32.0, 32.0)];
             rx -= (LMSpace1 + LMSizeLoading);
@@ -2732,6 +2810,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [root->recordBtn setFrame:NSMakeRect(rx, y1, recW, 32.0)];
             rx -= (LMSpace1 + addW);
             [root->addSourceBtn setFrame:NSMakeRect(rx, y1, addW, 32.0)];
+            rx -= (LMSpace1 + dirW);
+            [root->directoryBtn setFrame:NSMakeRect(rx, y1, dirW, 32.0)];
             rx -= (LMSpace1 + 32.0);
             [root->refreshBtn setFrame:NSMakeRect(rx, y1, 32.0, 32.0)];
             rx -= (LMSpace1 + LMSizeLoading);
@@ -2761,6 +2841,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [root->liveDetailHost setFrame:workRect];
 
         CGFloat tbH = root->theatreHoverVisible ? 48.0 : 0.0;
+        [root->starterView setHidden:YES];
+        [root->videoStage setHidden:NO];
         [root->videoStage setFrame:NSMakeRect(0.0, 0.0, NSWidth(workRect), MAX(0.0, NSHeight(workRect) - tbH))];
         [root->transportBar setHidden:!root->theatreHoverVisible];
         if (root->theatreHoverVisible) {
@@ -2835,16 +2917,29 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
                 [root->liveDetailHost setFrame:cols.detail];
                 CGFloat dw = NSWidth(cols.detail);
                 CGFloat dh = NSHeight(cols.detail);
-                CGFloat transH = 48.0;
-                CGFloat epgH = MIN(232.0, MAX(120.0, round(dh * 0.34)));
-                if (dh < 340.0) epgH = MAX(92.0, dh - 140.0 - transH);
-                CGFloat stageH = MAX(100.0, dh - transH - epgH);
+                BOOL showStarter = ([[library sources] count] == 0 &&
+                                    [self playingRecording] == nil &&
+                                    [engine state] == LWPlayerStopped &&
+                                    ![engine isConnecting]);
+                [root->starterView setHidden:!showStarter];
+                if (showStarter) {
+                    [root->starterView setFrame:NSMakeRect(0.0, 0.0, dw, dh)];
+                    [root->videoStage setHidden:YES];
+                    [root->transportBar setHidden:YES];
+                    [root->epgCard setHidden:YES];
+                } else {
+                    CGFloat transH = 48.0;
+                    CGFloat epgH = MIN(232.0, MAX(120.0, round(dh * 0.34)));
+                    if (dh < 340.0) epgH = MAX(92.0, dh - 140.0 - transH);
+                    CGFloat stageH = MAX(100.0, dh - transH - epgH);
 
-                [root->videoStage setFrame:NSMakeRect(0.0, 0.0, dw, stageH)];
-                [root->transportBar setHidden:NO];
-                [root->transportBar setFrame:NSMakeRect(0.0, stageH, dw, transH)];
-                [root->epgCard setHidden:NO];
-                [root->epgCard setFrame:NSMakeRect(0.0, stageH + transH, dw, MAX(0.0, dh - stageH - transH))];
+                    [root->videoStage setHidden:NO];
+                    [root->videoStage setFrame:NSMakeRect(0.0, 0.0, dw, stageH)];
+                    [root->transportBar setHidden:NO];
+                    [root->transportBar setFrame:NSMakeRect(0.0, stageH, dw, transH)];
+                    [root->epgCard setHidden:NO];
+                    [root->epgCard setFrame:NSMakeRect(0.0, stageH + transH, dw, MAX(0.0, dh - stageH - transH))];
+                }
             } else if (workingMode == LWModeGuide) {
                 [root->guideView setFrame:detMain];
             } else {
@@ -2859,6 +2954,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     if (root->sourceSheet && ![root->sourceSheet isHidden]) {
         [root->sourceSheet setFrame:NSMakeRect(0.0, headerH, w, MAX(0.0, h - headerH))];
+    }
+
+    if (root->directorySheet && ![root->directorySheet isHidden]) {
+        [root->directorySheet setFrame:NSMakeRect(0.0, headerH, w, MAX(0.0, h - headerH))];
     }
 
     if (root->toastView && ![root->toastView isHidden]) {
@@ -2914,7 +3013,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->navList rebuildRows];
     [self reloadChannelList];
     [root->recordingsView reloadData];
+    [root->starterView refreshState];
+    [root->directorySheet refreshState];
     [self updateHeaderTitle];
+    [self layoutViews];
 }
 
 - (void)updateHeaderTitle {
@@ -3384,6 +3486,15 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [self updateHeaderTitle];
         [self updateTransportAndEPG];
         [self updateLifetimeActivities];
+        if (root && root->starterView) {
+            BOOL showStarter = ([[library sources] count] == 0 &&
+                                [self playingRecording] == nil &&
+                                [engine state] == LWPlayerStopped &&
+                                ![engine isConnecting]);
+            if ([root->starterView isHidden] == showStarter) {
+                [self layoutViews];
+            }
+        }
     } else if (recChanged) {
         LWRecording *activeRec = [recorder activeRecording];
         if (activeRec) [library addOrUpdateRecording:activeRec];
@@ -3490,6 +3601,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         LWRootView *root = [self rootView];
         if (root && root->sourceSheet && ![root->sourceSheet isHidden]) {
             [self dismissSourceSheet:nil];
+            return NO;
+        }
+        if (root && root->directorySheet && ![root->directorySheet isHidden]) {
+            [self dismissDirectorySheet:nil];
             return NO;
         }
         [self flushCheckpointSilently];
@@ -3699,6 +3814,91 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->sourceSheet->previousResponder release];
     root->sourceSheet->previousResponder = nil;
     [self layoutViews];
+}
+
+- (void)showDirectorySheet:(id)sender {
+    (void)sender;
+    [self buildMainWindowIfNeeded];
+    LWRootView *root = [self rootView];
+    if (!root) return;
+    NSResponder *savedPrev = nil;
+    if (root->sourceSheet && ![root->sourceSheet isHidden]) {
+        savedPrev = [root->sourceSheet->previousResponder retain];
+        [self dismissSourceSheet:nil];
+    } else {
+        savedPrev = [[mainWindow firstResponder] retain];
+    }
+    [root->directorySheet->previousResponder release];
+    root->directorySheet->previousResponder = savedPrev;
+    [root->directorySheet refreshState];
+    [root->directorySheet setHidden:NO];
+    [self layoutViews];
+    [root->directorySheet focusList];
+}
+
+- (void)dismissDirectorySheet:(id)sender {
+    (void)sender;
+    LWRootView *root = [self rootView];
+    if (!root || [root->directorySheet isHidden]) return;
+    [root->directorySheet setHidden:YES];
+    NSResponder *prev = root->directorySheet->previousResponder;
+    if (prev && [prev acceptsFirstResponder]) {
+        [mainWindow makeFirstResponder:prev];
+    } else {
+        [mainWindow makeFirstResponder:root->channelList];
+    }
+    [root->directorySheet->previousResponder release];
+    root->directorySheet->previousResponder = nil;
+    [self layoutViews];
+}
+
+- (void)installRecommendedStarterBundle:(id)sender {
+    (void)sender;
+    NSArray *entries = [LWPublicCatalog recommendedStarterEntries];
+    NSMutableArray *added = [NSMutableArray array];
+    for (LWCatalogEntry *entry in entries) {
+        if (![library sourceForId:[entry entryId]]) {
+            LWSource *src = [entry toSource];
+            if (src) {
+                [library addOrUpdateSource:src];
+                [added addObject:src];
+            }
+        }
+    }
+    if (![added count]) {
+        [self showToast:@"Starter channel packs are already added"];
+        return;
+    }
+    [self refreshSources:nil];
+    [self reloadAllData];
+    [self checkpointSoon];
+    [self showToast:[NSString stringWithFormat:@"Added %lu starter channel %@",
+        (unsigned long)[added count], [added count] == 1 ? @"pack" : @"packs"]];
+}
+
+- (void)toggleCatalogEntry:(LWCatalogEntry *)entry {
+    if (!entry) return;
+    NSString *eid = [entry entryId];
+    LWSource *existing = [library sourceForId:eid];
+    if (existing) {
+        [fetcher cancelSourceId:eid];
+        [library removeSourceId:eid];
+        LWRootView *root = [self rootView];
+        if (![fetcher isFetching] && root) {
+            [root->refreshSpinner setWorkingDelayed:NO];
+        }
+        [self reloadAllData];
+        [self checkpointSoon];
+        [self showToast:[NSString stringWithFormat:@"Removed %@", [entry name] ?: @"channel pack"]];
+    } else {
+        LWSource *src = [entry toSource];
+        if (!src) return;
+        [library addOrUpdateSource:src];
+        [self refreshSingleSource:src];
+        [self reloadAllData];
+        [self checkpointSoon];
+        [self showToast:[NSString stringWithFormat:@"Loading %@…", [entry name] ?: @"channel pack"]];
+    }
 }
 
 - (void)openPlaylistOrStreamPanel:(id)sender {

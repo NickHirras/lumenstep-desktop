@@ -190,6 +190,52 @@ int main(int argc, const char *argv[]) {
            && [[[[directHLS channels] objectAtIndex:0] streamURI] isEqualToString:@"http://127.0.0.1:18923/streams/public/index.m3u8"],
            "Detected direct single-HLS .m3u8 media playlist as 1 playable channel");
 
+    // Multi-URL x-tvg-url (> 3 comma-separated country URLs) should be ignored
+    NSString *multiTvgM3U =
+        @"#EXTM3U x-tvg-url=\"http://a/1.xml, http://a/2.xml, http://a/3.xml, http://a/4.xml\"\n"
+        @"#EXTINF:-1,Test\n"
+        @"http://a/s.m3u8\n";
+    LWM3UParseResult *multiTvgRes = [LWM3UParser parseData:[multiTvgM3U dataUsingEncoding:NSUTF8StringEncoding]
+                                                  sourceId:@"src-multi-tvg"
+                                                  basePath:nil
+                                                   baseURL:nil];
+    EXPECT([[multiTvgRes channels] count] == 1 && [[multiTvgRes embeddedEPGURL] length] == 0,
+           "Ignored multi-URL x-tvg-url header (> 3 comma-separated URLs)");
+
+    // ------------------------------------------------------------------
+    // 1b. LWPublicCatalog & LWCatalogEntry tests
+    // ------------------------------------------------------------------
+    unsetenv("LUMEN_TV_CATALOG_BASE_URL");
+    EXPECT([[LWPublicCatalog allEntries] count] == 13,
+           "LWPublicCatalog contains 13 entries (got %lu)",
+           (unsigned long)[[LWPublicCatalog allEntries] count]);
+    EXPECT([[LWPublicCatalog regionalEntries] count] == 4
+           && [[LWPublicCatalog topicEntries] count] == 9,
+           "LWPublicCatalog has 4 regional and 9 topic entries (got %lu / %lu)",
+           (unsigned long)[[LWPublicCatalog regionalEntries] count],
+           (unsigned long)[[LWPublicCatalog topicEntries] count]);
+    EXPECT([[LWPublicCatalog recommendedStarterEntries] count] == 3,
+           "LWPublicCatalog has 3 recommended starter entries (got %lu)",
+           (unsigned long)[[LWPublicCatalog recommendedStarterEntries] count]);
+
+    LWCatalogEntry *usEntry = [LWPublicCatalog entryForId:@"catalog-freetv-us"];
+    LWSource *usSource = [usEntry toSource];
+    EXPECT(usEntry != nil
+           && [usEntry hasProgramGuide] == YES
+           && usSource != nil
+           && [usSource ignoreEmbeddedEPG] == YES
+           && [[usSource effectiveEPGLocation] length] > 0,
+           "catalog-freetv-us has program guide, ignoreEmbeddedEPG=YES, and non-empty effectiveEPGLocation");
+
+    LWCatalogEntry *globalEntry = [LWPublicCatalog entryForId:@"catalog-freetv-global"];
+    LWSource *globalSource = [globalEntry toSource];
+    EXPECT(globalEntry != nil
+           && [globalEntry hasProgramGuide] == NO
+           && globalSource != nil
+           && [globalSource ignoreEmbeddedEPG] == YES
+           && [globalSource effectiveEPGLocation] == nil,
+           "catalog-freetv-global has no program guide, ignoreEmbeddedEPG=YES, and nil effectiveEPGLocation");
+
     // +exportM3UForChannels: round-trip
     NSString *exportedM3U = [LWM3UParser exportM3UForChannels:channels];
     EXPECT([exportedM3U length] > 0 && [exportedM3U hasPrefix:@"#EXTM3U"], "Exported M3U playlist");
@@ -285,6 +331,24 @@ int main(int argc, const char *argv[]) {
         EXPECT(fdel->done && fdel->errorMessage == nil && fdel->m3uData != nil && fdel->epgData != nil,
                "Async LWSourceFetcher loaded M3U (%lu B) and .xml.gz EPG (%lu B) over loopback HTTP",
                (unsigned long)[fdel->m3uData length], (unsigned long)[fdel->epgData length]);
+
+        setenv("LUMEN_TV_CATALOG_BASE_URL", [httpBase UTF8String], 1);
+        LWCatalogEntry *usOverride = [LWPublicCatalog entryForId:@"catalog-freetv-us"];
+        LWSource *usOverrideSrc = [usOverride toSource];
+        EXPECT(usOverride != nil && usOverrideSrc != nil,
+               "Loaded catalog-freetv-us override entry for loopback HTTP");
+        [fdel reset];
+        [fetcher fetchSource:usOverrideSrc];
+        fDeadline = [[NSDate date] timeIntervalSince1970] + 6.0;
+        while (!fdel->done && [[NSDate date] timeIntervalSince1970] < fDeadline) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        }
+        EXPECT(fdel->done && fdel->errorMessage == nil
+               && fdel->m3uData != nil && [fdel->m3uData length] > 0
+               && fdel->epgData != nil && [fdel->epgData length] > 0,
+               "Fetched catalog-freetv-us M3U (%lu B) and EPG (%lu B) over loopback HTTP",
+               (unsigned long)[fdel->m3uData length], (unsigned long)[fdel->epgData length]);
+        unsetenv("LUMEN_TV_CATALOG_BASE_URL");
     }
 
     // ------------------------------------------------------------------

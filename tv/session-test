@@ -5,6 +5,7 @@ trap 'echo "Watch walkthrough failed at line $LINENO" >&2' ERR
 
 export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
 export LUMEN_TV_SEED_M3U=/tmp/lumen-tv-demo/channels.m3u
+export LUMEN_TV_CATALOG_BASE_URL=http://127.0.0.1:18923
 export LUMEN_TV_AUDIO_SINK=null
 export LUMEN_TV_FAST_RECORD=1
 export LUMEN_TV_ALLOW_LOCALHOST=1
@@ -45,8 +46,24 @@ key() { wtype -k "$1"; sleep .25; }
 ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .3; }
 shot() { sleep .3; grim "$OUT/watch-$1.png"; }
 
-mkdir -p "$LUMEN_TV_DATA_DIR"
+rm -rf /tmp/WatchEmptyState /tmp/WatchEmptyRec "$LUMEN_TV_DATA_DIR" /tmp/lumen-tv-recordings
+mkdir -p /tmp/WatchEmptyState /tmp/WatchEmptyRec "$LUMEN_TV_DATA_DIR" /tmp/lumen-tv-recordings
 : >"$OUT/tv-main.log"
+
+# Verify empty-state 1-click starter catalog renders cleanly on Wayland
+LUMEN_PERSONAL=1 \
+    LUMEN_TV_OFFLINE=1 \
+    LUMEN_TV_SEED_M3U="" \
+    LUMEN_TV_STATE_DIR=/tmp/WatchEmptyState \
+    LUMEN_TV_RECORDINGS_DIR=/tmp/WatchEmptyRec \
+    launch
+sleep .4
+shot empty-starter
+ctrl q
+wait "$pid" || true
+
+# Seeded walkthrough into fresh state directory
+export LUMEN_TV_STATE_DIR="$LUMEN_TV_DATA_DIR"
 launch
 
 # Verify MPRIS2 bus identity
@@ -81,6 +98,13 @@ ctrl 2
 sleep .4
 shot guide
 
+# Public Channel Directory sheet
+wtype -s 80 -M ctrl -M shift -k d -m shift -m ctrl
+sleep .4
+shot directory
+key Escape
+sleep .3
+
 # Add Source sheet
 ctrl n
 sleep .4
@@ -93,6 +117,7 @@ ctrl 1
 sleep .4
 ctrl d
 sleep 1.5
+compgen -G '/tmp/lumen-tv-recordings/*.ts' >/dev/null
 ctrl 3
 sleep .4
 shot recordings
@@ -110,4 +135,4 @@ if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/tv-main.log"; then
     exit 1
 fi
 
-echo "Watch passed on Wayland with Lumen.theme, global menu, MPRIS2, live playback, EPG guide, source sheet, DVR recordings and dark mode" > "$OUT/passed"
+echo "Watch passed on Wayland with Lumen.theme, global menu, empty-state starter catalog, Public Channel Directory, MPRIS2, live playback, EPG guide, source sheet, DVR recordings and dark mode" > "$OUT/passed"

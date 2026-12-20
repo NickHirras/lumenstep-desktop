@@ -63,6 +63,8 @@
       keyEquivalent:@"" modifierMask:0];
     [self addItemTo:watchMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
       keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:watchMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+      keyEquivalent:@"" modifierMask:0];
     [watchMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:watchMenu title:@"Quit Watch" action:@selector(terminate:) target:NSApp
       keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
@@ -74,8 +76,10 @@
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
     [self addItemTo:fileMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
       keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
+    [self addItemTo:fileMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+      keyEquivalent:@"D" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:fileMenu title:@"Export Channel List as M3U…" action:@selector(exportPlaylistPanel:) target:controller
-      keyEquivalent:@"s" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+      keyEquivalent:@"S" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:fileMenu title:@"Refresh Guide & Channels" action:@selector(refreshSources:) target:controller
       keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
     [fileMenu addItem:[NSMenuItem separatorItem]];
@@ -88,7 +92,7 @@
     [self addItemTo:editMenu title:@"Undo" action:@selector(undoAction:) target:controller
       keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
     [self addItemTo:editMenu title:@"Redo" action:@selector(redoAction:) target:controller
-      keyEquivalent:@"z" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+      keyEquivalent:@"Z" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [editMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:editMenu title:@"Copy Stream Address" action:@selector(copyStreamAddress:) target:controller
       keyEquivalent:@"c" modifierMask:NSCommandKeyMask];
@@ -112,7 +116,7 @@
     [self addItemTo:viewMenu title:@"Theatre Mode" action:@selector(toggleTheatreMode:) target:controller
       keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"Full Screen" action:@selector(toggleFullScreen:) target:controller
-      keyEquivalent:@"f" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+      keyEquivalent:@"F" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
 
     // Playback
     NSMenu *playMenu = [[[NSMenu alloc] initWithTitle:@"Playback"] autorelease];
@@ -148,6 +152,9 @@
     // Channels
     NSMenu *channelsMenu = [[[NSMenu alloc] initWithTitle:@"Channels"] autorelease];
     [[mainMenu addItemWithTitle:@"Channels" action:NULL keyEquivalent:@""] setSubmenu:channelsMenu];
+    [self addItemTo:channelsMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [channelsMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
       keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
     [self addItemTo:channelsMenu title:@"Move Favorite Up" action:@selector(moveFavoriteUp:) target:controller
@@ -163,7 +170,7 @@
     [self addItemTo:winMenu title:@"Minimize" action:@selector(performMiniaturize:) target:nil
       keyEquivalent:@"" modifierMask:0];
     [self addItemTo:winMenu title:@"Activity" action:@selector(showActivityWindow:) target:controller
-      keyEquivalent:@"a" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+      keyEquivalent:@"A" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:winMenu title:@"Watch" action:@selector(raisePlayer:) target:controller
       keyEquivalent:@"" modifierMask:0];
 

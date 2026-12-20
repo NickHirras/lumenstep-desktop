@@ -9,6 +9,7 @@ Watch uses the unified 48-unit header (`LMBar`), `LMRowList` channel and recordi
 ## Channels, Guide and Recordings
 
 * **Ctrl+1** opens Live channels, **Ctrl+2** opens the multi-channel XMLTV Program Guide grid and **Ctrl+3** opens DVR Recordings.
+* **Ctrl+Shift+D** (or **Directory…**) opens the **Public Channel Directory** featuring curated regional Free-TV lineups with XMLTV guides and 9 `iptv-org` topic packs. When Watch starts with no configured sources, the **Get started with Watch** empty-state catalog offers 1-click **Add Starter Set** (*Free-TV USA + Guide*, *Science & Space*, and *World & Live News*) or individual regional and topic packs.
 * **Ctrl+N** opens the Add Source sheet for an M3U/M3U8 playlist and optional XMLTV EPG file or URL. **Ctrl+O** opens a local playlist or stream directly. **Ctrl+R** refreshes active sources and **Ctrl+.** cancels an in-flight refresh.
 * **Ctrl+F** filters channels, programs or recordings by title, group or channel number. Escape clears the active search or closes the source sheet.
 * Arrow keys select channels and Return tunes the selected stream. **Space** or **Ctrl+P** toggles play/pause. Use the channel transport controls or **Next**/**Previous** to switch channels, and adjust volume, mute or aspect ratio (`Fit`, `Fill`, `16:9`, `4:3`) from the stage bar or menus.
@@ -29,7 +30,7 @@ Watch uses the unified 48-unit header (`LMBar`), `LMRowList` channel and recordi
 
 * **M3U / M3U8**: Supports `#EXTM3U` `url-tvg` / `x-tvg-url`, `#EXTINF` (`tvg-id`, `tvg-name`, `tvg-chno`, `tvg-logo`, `group-title`, `catchup-days`, `radio`), `#EXTGRP`, `#EXTVLCOPT` (`http-user-agent`, `http-referrer`), relative stream paths, direct single-HLS `.m3u8` detection and clean M3U export.
 * **XMLTV**: Parses plain `.xml` and gzipped `.xml.gz` XMLTV guides with timezone-aware timestamps (`+0000`, `+0100`, `-0500`) and XXE/entity expansion disabled.
-* **Offline Demo & Security**: Non-personal sessions seed synthetic demo fixtures (`tv/seed_fixtures.py`) into `/tmp/lumen-tv-demo` with `LUMEN_TV_AUDIO_SINK=null`. In offline mode (`offlineOnly`), `LWSourceFetcher` refuses outbound HTTP/HTTPS URLs; local loopback testing requires explicit `LUMEN_TV_ALLOW_LOCALHOST=1`. Private playlists, sources and history stay in the user's checkpoint directory without credential logging.
+* **Offline Demo & Security**: Watch makes zero unsolicited network calls prior to selection—neither the **Get started with Watch** empty-state catalog nor the **Public Channel Directory** fetches playlists or guides until you click **Add Starter Set** or add a pack. Non-personal sessions seed synthetic demo fixtures (`tv/seed_fixtures.py`) into `/tmp/lumen-tv-demo` with `LUMEN_TV_AUDIO_SINK=null`. In offline mode (`offlineOnly`), `LWSourceFetcher` refuses outbound HTTP/HTTPS URLs; local loopback testing requires explicit `LUMEN_TV_ALLOW_LOCALHOST=1`. Private playlists, sources and history stay in the user's checkpoint directory without credential logging.
 
 ## Build and Verify
 
@@ -41,4 +42,4 @@ bash tv/run build
 ./lumen watch-test
 ```
 
-The test suite (`tv/test.sh`) seeds synthetic multi-channel M3U, XMLTV (`.xml` and `.xml.gz`), HLS and multi-track audio/subtitle streams, serves them over loopback HTTP (`127.0.0.1:18923`) inside `--network=none`, runs `tv/tests_tv.m` (`lumen-tv-tests`), and drives `LumenWatch` on headless `labwc-native` (`tv/session-test`) verifying `libgnustep-wayland`, `Lumen.theme`, `DBusMenu`, MPRIS2, live playback, Program Guide, Add Source sheet, DVR recording and dark appearance. Outputs and screenshots are saved under `build/tv/`.
+The test suite (`tv/test.sh`) seeds synthetic multi-channel M3U, XMLTV (`.xml` and `.xml.gz`), HLS and multi-track audio/subtitle streams, serves them over loopback HTTP (`127.0.0.1:18923`) inside `--network=none`, runs `tv/tests_tv.m` (`lumen-tv-tests`), and drives `LumenWatch` on headless `labwc-native` (`tv/session-test`) verifying `libgnustep-wayland`, `Lumen.theme`, `DBusMenu`, the empty-state starter catalog, **Public Channel Directory** (`Ctrl+Shift+D`), MPRIS2, live playback, Program Guide, Add Source sheet, DVR recording and dark appearance. Outputs and screenshots are saved under `build/tv/`.

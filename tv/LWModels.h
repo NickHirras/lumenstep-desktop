@@ -21,6 +21,7 @@ typedef enum {
     NSUInteger channelCount;
     NSUInteger programCount;
     BOOL enabled;
+    BOOL ignoreEmbeddedEPG;
 }
 + (LWSource *)sourceWithId:(NSString *)ident
                       name:(NSString *)title
@@ -50,6 +51,46 @@ typedef enum {
 - (void)setProgramCount:(NSUInteger)value;
 - (BOOL)isEnabled;
 - (void)setEnabled:(BOOL)value;
+- (BOOL)ignoreEmbeddedEPG;
+- (void)setIgnoreEmbeddedEPG:(BOOL)value;
+@end
+
+@interface LWCatalogEntry : NSObject {
+    NSString *entryId;
+    NSString *name;
+    NSString *category;
+    NSString *summary;
+    NSString *m3uURL;
+    NSString *epgURL;
+    BOOL starterRecommended;
+    BOOL ignoreEmbeddedEPG;
+}
++ (LWCatalogEntry *)entryWithId:(NSString *)ident
+                           name:(NSString *)title
+                       category:(NSString *)cat
+                        summary:(NSString *)desc
+                         m3uURL:(NSString *)m3u
+                         epgURL:(NSString *)epg
+             starterRecommended:(BOOL)recommended
+              ignoreEmbeddedEPG:(BOOL)ignoreEmbedded;
+- (NSString *)entryId;
+- (NSString *)name;
+- (NSString *)category;
+- (NSString *)summary;
+- (NSString *)m3uURL;
+- (NSString *)epgURL;
+- (BOOL)hasProgramGuide;
+- (BOOL)isStarterRecommended;
+- (BOOL)ignoreEmbeddedEPG;
+- (LWSource *)toSource;
+@end
+
+@interface LWPublicCatalog : NSObject
++ (NSArray *)allEntries;
++ (NSArray *)regionalEntries;
++ (NSArray *)topicEntries;
++ (NSArray *)recommendedStarterEntries;
++ (LWCatalogEntry *)entryForId:(NSString *)entryId;
 @end
 
 @interface LWChannel : NSObject {

@@ -278,6 +278,8 @@ static NSString *LWDecodePercent(NSString *s) {
     if ([pc respondsToSelector:@selector(unsignedIntegerValue)]) [src setProgramCount:[pc unsignedIntegerValue]];
     id en = [plist objectForKey:@"enabled"];
     [src setEnabled:(en && [en respondsToSelector:@selector(boolValue)]) ? [en boolValue] : YES];
+    id ie = [plist objectForKey:@"ignoreEmbeddedEPG"];
+    [src setIgnoreEmbeddedEPG:(ie && [ie respondsToSelector:@selector(boolValue)]) ? [ie boolValue] : NO];
     return src;
 }
 
@@ -293,6 +295,7 @@ static NSString *LWDecodePercent(NSString *s) {
     [d setObject:[NSNumber numberWithUnsignedInteger:channelCount] forKey:@"channelCount"];
     [d setObject:[NSNumber numberWithUnsignedInteger:programCount] forKey:@"programCount"];
     [d setObject:[NSNumber numberWithBool:enabled] forKey:@"enabled"];
+    [d setObject:[NSNumber numberWithBool:ignoreEmbeddedEPG] forKey:@"ignoreEmbeddedEPG"];
     return d;
 }
 
@@ -309,6 +312,7 @@ static NSString *LWDecodePercent(NSString *s) {
 
 - (NSString *)effectiveEPGLocation {
     if ([LWTrimString(epgLocation) length] > 0) return epgLocation;
+    if (ignoreEmbeddedEPG) return nil;
     if ([LWTrimString(autoEPGLocation) length] > 0) return autoEPGLocation;
     return nil;
 }
@@ -323,6 +327,289 @@ static NSString *LWDecodePercent(NSString *s) {
 - (void)setProgramCount:(NSUInteger)value { programCount = value; }
 - (BOOL)isEnabled { return enabled; }
 - (void)setEnabled:(BOOL)value { enabled = value; }
+- (BOOL)ignoreEmbeddedEPG { return ignoreEmbeddedEPG; }
+- (void)setIgnoreEmbeddedEPG:(BOOL)value { ignoreEmbeddedEPG = value; }
+
+@end
+
+// ============================================================================
+// LWCatalogEntry & LWPublicCatalog
+// ============================================================================
+
+@implementation LWCatalogEntry
+
+- (void)dealloc {
+    [entryId release];
+    [name release];
+    [category release];
+    [summary release];
+    [m3uURL release];
+    [epgURL release];
+    [super dealloc];
+}
+
++ (LWCatalogEntry *)entryWithId:(NSString *)ident
+                           name:(NSString *)title
+                       category:(NSString *)cat
+                        summary:(NSString *)desc
+                         m3uURL:(NSString *)m3u
+                         epgURL:(NSString *)epg
+             starterRecommended:(BOOL)recommended
+              ignoreEmbeddedEPG:(BOOL)ignoreEmbedded {
+    LWCatalogEntry *entry = [[[LWCatalogEntry alloc] init] autorelease];
+    entry->entryId = [ident copy];
+    entry->name = [title copy];
+    entry->category = [cat copy];
+    entry->summary = [desc copy];
+    entry->m3uURL = [m3u copy];
+    entry->epgURL = [epg copy];
+    entry->starterRecommended = recommended;
+    entry->ignoreEmbeddedEPG = ignoreEmbedded;
+    return entry;
+}
+
+- (NSString *)entryId { return entryId; }
+- (NSString *)name { return name; }
+- (NSString *)category { return category; }
+- (NSString *)summary { return summary; }
+- (NSString *)m3uURL { return m3uURL; }
+- (NSString *)epgURL { return epgURL; }
+- (BOOL)hasProgramGuide { return [epgURL length] > 0; }
+- (BOOL)isStarterRecommended { return starterRecommended; }
+- (BOOL)ignoreEmbeddedEPG { return ignoreEmbeddedEPG; }
+
+- (LWSource *)toSource {
+    LWSource *src = [LWSource sourceWithId:entryId
+                                      name:name
+                               m3uLocation:m3uURL
+                               epgLocation:epgURL];
+    [src setEnabled:YES];
+    [src setIgnoreEmbeddedEPG:ignoreEmbeddedEPG];
+    return src;
+}
+
+@end
+
+typedef struct {
+    const char *entryId;
+    const char *name;
+    const char *category;
+    const char *summary;
+    const char *m3uURL;
+    const char *epgURL;
+    BOOL starterRecommended;
+    BOOL ignoreEmbeddedEPG;
+} LWCatalogEntrySpec;
+
+@implementation LWPublicCatalog
+
++ (NSArray *)allEntries {
+    static const LWCatalogEntrySpec specs[] = {
+        {
+            "catalog-freetv-us",
+            "Free-TV USA",
+            "Regional Lineups",
+            "Curated US free-to-air & public channels with XMLTV schedule",
+            "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_usa.m3u8",
+            "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
+            YES,
+            YES
+        },
+        {
+            "catalog-freetv-ca",
+            "Free-TV Canada",
+            "Regional Lineups",
+            "Canadian English & French free-to-air broadcasts with XMLTV schedule",
+            "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_canada.m3u8",
+            "https://epgshare01.online/epgshare01/epg_ripper_CA2.xml.gz",
+            NO,
+            YES
+        },
+        {
+            "catalog-freetv-uk",
+            "Free-TV United Kingdom",
+            "Regional Lineups",
+            "UK free-to-air channels with live XMLTV program guide",
+            "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_uk.m3u8",
+            "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
+            NO,
+            YES
+        },
+        {
+            "catalog-freetv-global",
+            "Free-TV Global",
+            "Regional Lineups",
+            "1,600+ quality-checked free-to-air channels organized by country",
+            "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
+            NULL,
+            NO,
+            YES
+        },
+        {
+            "catalog-iptvorg-science",
+            "Science & Space",
+            "Topic Channels",
+            "Observatories, space agencies & science programming",
+            "https://iptv-org.github.io/iptv/categories/science.m3u",
+            NULL,
+            YES,
+            NO
+        },
+        {
+            "catalog-iptvorg-news",
+            "World & Live News",
+            "Topic Channels",
+            "24-hour international & regional public news broadcasts",
+            "https://iptv-org.github.io/iptv/categories/news.m3u",
+            NULL,
+            YES,
+            NO
+        },
+        {
+            "catalog-iptvorg-documentary",
+            "Documentaries",
+            "Topic Channels",
+            "History, nature, engineering & long-form documentary channels",
+            "https://iptv-org.github.io/iptv/categories/documentary.m3u",
+            NULL,
+            NO,
+            NO
+        },
+        {
+            "catalog-iptvorg-weather",
+            "Weather & Radar",
+            "Topic Channels",
+            "Live meteorology, marine & regional weather networks",
+            "https://iptv-org.github.io/iptv/categories/weather.m3u",
+            NULL,
+            NO,
+            NO
+        },
+        {
+            "catalog-iptvorg-movies",
+            "Movies & Cinema",
+            "Topic Channels",
+            "Free-to-air film, indie & genre cinema streams",
+            "https://iptv-org.github.io/iptv/categories/movies.m3u",
+            NULL,
+            NO,
+            NO
+        },
+        {
+            "catalog-iptvorg-music",
+            "Music Television",
+            "Topic Channels",
+            "Live concerts, classical, jazz & music video channels",
+            "https://iptv-org.github.io/iptv/categories/music.m3u",
+            NULL,
+            NO,
+            NO
+        },
+        {
+            "catalog-iptvorg-classic",
+            "Classic TV",
+            "Topic Channels",
+            "Archival television, retro sitcoms & classic series",
+            "https://iptv-org.github.io/iptv/categories/classic.m3u",
+            NULL,
+            NO,
+            NO
+        },
+        {
+            "catalog-iptvorg-sports",
+            "Sports",
+            "Topic Channels",
+            "Public motorsports, collegiate & international sports feeds",
+            "https://iptv-org.github.io/iptv/categories/sports.m3u",
+            NULL,
+            NO,
+            NO
+        },
+        {
+            "catalog-iptvorg-education",
+            "Education & Culture",
+            "Topic Channels",
+            "University lectures, language learning & cultural channels",
+            "https://iptv-org.github.io/iptv/categories/education.m3u",
+            NULL,
+            NO,
+            NO
+        }
+    };
+
+    NSString *overrideStr = nil;
+    const char *overrideBase = getenv("LUMEN_TV_CATALOG_BASE_URL");
+    if (overrideBase && overrideBase[0] != '\0') {
+        NSString *trimmed = LWTrimString([NSString stringWithUTF8String:overrideBase]);
+        while ([trimmed hasSuffix:@"/"]) {
+            trimmed = [trimmed substringToIndex:[trimmed length] - 1];
+        }
+        if ([trimmed length] > 0) {
+            overrideStr = trimmed;
+        }
+    }
+
+    NSUInteger count = sizeof(specs) / sizeof(specs[0]);
+    NSMutableArray *entries = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i = 0; i < count; i++) {
+        NSString *m3u = overrideStr
+            ? [overrideStr stringByAppendingString:@"/channels.m3u"]
+            : [NSString stringWithUTF8String:specs[i].m3uURL];
+        NSString *epg = nil;
+        if (specs[i].epgURL != NULL) {
+            epg = overrideStr
+                ? [overrideStr stringByAppendingString:@"/guide.xml.gz"]
+                : [NSString stringWithUTF8String:specs[i].epgURL];
+        }
+        [entries addObject:[LWCatalogEntry entryWithId:[NSString stringWithUTF8String:specs[i].entryId]
+                                                  name:[NSString stringWithUTF8String:specs[i].name]
+                                              category:[NSString stringWithUTF8String:specs[i].category]
+                                               summary:[NSString stringWithUTF8String:specs[i].summary]
+                                                m3uURL:m3u
+                                                epgURL:epg
+                                    starterRecommended:specs[i].starterRecommended
+                                     ignoreEmbeddedEPG:specs[i].ignoreEmbeddedEPG]];
+    }
+    return entries;
+}
+
++ (NSArray *)entriesInCategory:(NSString *)categoryName {
+    NSMutableArray *out = [NSMutableArray array];
+    for (LWCatalogEntry *entry in [self allEntries]) {
+        if ([[entry category] isEqualToString:categoryName]) {
+            [out addObject:entry];
+        }
+    }
+    return out;
+}
+
++ (NSArray *)regionalEntries {
+    return [self entriesInCategory:@"Regional Lineups"];
+}
+
++ (NSArray *)topicEntries {
+    return [self entriesInCategory:@"Topic Channels"];
+}
+
++ (NSArray *)recommendedStarterEntries {
+    NSMutableArray *out = [NSMutableArray array];
+    for (LWCatalogEntry *entry in [self allEntries]) {
+        if ([entry isStarterRecommended]) {
+            [out addObject:entry];
+        }
+    }
+    return out;
+}
+
++ (LWCatalogEntry *)entryForId:(NSString *)entryId {
+    if (![entryId length]) return nil;
+    for (LWCatalogEntry *entry in [self allEntries]) {
+        if ([[entry entryId] isEqualToString:entryId]) {
+            return entry;
+        }
+    }
+    return nil;
+}
 
 @end
 
@@ -868,9 +1155,15 @@ static NSString *LWSanitizeM3UAttrValue(NSString *val) {
                     if (![epgRaw length]) epgRaw = [hdrAttrs objectForKey:@"x-tvg-url"];
                     if ([epgRaw length]) {
                         NSArray *parts = [epgRaw componentsSeparatedByString:@","];
+                        NSMutableArray *candidates = [NSMutableArray array];
                         for (NSString *p in parts) {
                             NSString *candidate = LWTrimString(p);
                             if ([candidate length]) {
+                                [candidates addObject:candidate];
+                            }
+                        }
+                        if ([candidates count] > 0 && [candidates count] <= 3) {
+                            for (NSString *candidate in candidates) {
                                 NSString *resolvedEPG = LWResolveLocation(candidate, basePath, baseURL);
                                 if ([resolvedEPG length]) {
                                     [result setEmbeddedEPGURL:resolvedEPG];
@@ -1550,6 +1843,7 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     NSString *m3uLocation;
     NSString *epgLocation;
     NSString *autoEPGLocation;
+    BOOL ignoreEmbeddedEPG;
     BOOL offlineOnly;
     BOOL canceled;
     NSTask *activeTask;
@@ -1821,6 +2115,7 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     job->m3uLocation = [[source m3uLocation] copy];
     job->epgLocation = [[source epgLocation] copy];
     job->autoEPGLocation = [[source autoEPGLocation] copy];
+    job->ignoreEmbeddedEPG = [source ignoreEmbeddedEPG];
     job->offlineOnly = offlineOnly;
 
     [activeTasks setObject:job forKey:sid];
@@ -1844,7 +2139,7 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
 
         // Determine EPG location: explicit epgLocation > embedded url-tvg > autoEPGLocation
         NSString *epgLoc = LWTrimString(job->epgLocation);
-        if (![epgLoc length]) {
+        if (![epgLoc length] && !job->ignoreEmbeddedEPG) {
             NSString *bPath = LWIsHTTPURL(resolvedM3U) ? nil : resolvedM3U;
             NSString *bURL = LWIsHTTPURL(resolvedM3U) ? resolvedM3U : nil;
             LWM3UParseResult *preview = [LWM3UParser parseData:m3uData
@@ -1853,7 +2148,7 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
                                                         baseURL:bURL];
             epgLoc = LWTrimString([preview embeddedEPGURL]);
         }
-        if (![epgLoc length]) {
+        if (![epgLoc length] && !job->ignoreEmbeddedEPG) {
             epgLoc = LWTrimString(job->autoEPGLocation);
         }
 

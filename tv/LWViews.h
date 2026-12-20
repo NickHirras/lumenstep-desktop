@@ -86,6 +86,10 @@ typedef enum {
 
 // Menu & Toolbar Actions
 - (void)showAddSourceSheet:(id)sender;
+- (void)showDirectorySheet:(id)sender;
+- (void)dismissDirectorySheet:(id)sender;
+- (void)installRecommendedStarterBundle:(id)sender;
+- (void)toggleCatalogEntry:(LWCatalogEntry *)entry;
 - (void)openPlaylistOrStreamPanel:(id)sender;
 - (void)exportPlaylistPanel:(id)sender;
 - (void)refreshSources:(id)sender;
