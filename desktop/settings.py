@@ -15,6 +15,7 @@ import wifi
 import status_controls
 import input_devices
 import user_profile
+import system_info
 from online_accounts import OnlineAccounts
 from preferences import RESTORE, SIZES
 from session_restore import CHECKPOINT_SECONDS
@@ -31,7 +32,8 @@ IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
-             desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13)
+             desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
+             about=14)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -47,7 +49,7 @@ def setting_page(key):
     prefix = key.partition('.')[0]
     if prefix in ('sink', 'source', 'webcam'):
         return PAGES['sound']
-    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard'):
+    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about'):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
@@ -152,6 +154,9 @@ class Settings:
                                      lambda: self.publish() if self.channel else None)
         self.profile = {}
         self.profile_busy = False
+        self.system_info = {}
+        self.system_info_busy = False
+        self.revealed_serial = ''
         self.gallery = {}
         self.networks = self.saved = []
         self.network_busy = False
@@ -565,6 +570,8 @@ class Settings:
         self.popover.popdown()
         if page == PAGES['accounts']:
             self.online.refresh()
+        if page == PAGES['about']:
+            self.refresh_system_info()
         if self.channel and self.process.poll() is None:
             self.publish(page)
             subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
@@ -575,6 +582,7 @@ class Settings:
         self.undo, self.redo = [], []
         self.last = None
         self.gallery = {}
+        self.revealed_serial = ''
         self.networks = self.saved = []
         self.defaults = self.desktop.preferences.defaults()
         self.monospace = {'JetBrainsMonoNFM-Regular': 'JetBrains Mono Nerd Font'}
@@ -610,6 +618,7 @@ class Settings:
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
         self.publish(page)
         self.user_action('read', '')
+        self.refresh_system_info()
         self.refresh()
 
     def listen(self, channel):
@@ -628,6 +637,7 @@ class Settings:
         channel.close()
         if self.channel is channel:
             self.channel = self.last = None
+            self.revealed_serial = ''
             self.displays._on_window_closing()
             self.displays.reset()
             self.process.poll()
@@ -653,6 +663,87 @@ class Settings:
             raise ValueError()
         host.set_preference(key, mode)
 
+    def _about_displays(self):
+        outputs = getattr(getattr(self, 'displays', None), 'live_outputs', None) or []
+        items = []
+        for out in outputs:
+            if not getattr(out, 'enabled', False):
+                continue
+            title = out.display_title()
+            mode = out.active_mode()
+            if mode is not None:
+                items.append(f'{title} · {mode.label()}')
+            else:
+                items.append(title)
+        return items
+
+    def refresh_system_info(self):
+        if getattr(self, 'system_info_busy', False):
+            return
+        pool = getattr(getattr(self, 'desktop', None), 'wall_pool', None) or getattr(self, 'pool', None)
+        if pool is None:
+            return
+        self.system_info_busy = True
+        can_reveal = bool(SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
+                          and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
+        shell_ui = 'appkit' if getattr(self.desktop, 'layers', None) else 'gtk'
+        xwayland = bool(os.getenv('DISPLAY'))
+        displays = self._about_displays()
+        revealed = getattr(self, 'revealed_serial', '')
+
+        def probe():
+            return system_info.read_system_info(
+                personal=PERSONAL,
+                can_reveal_serial=can_reveal,
+                revealed_serial=revealed,
+                displays=displays,
+                shell_ui=shell_ui,
+                xwayland=xwayland,
+            )
+
+        def finish(task):
+            self.system_info_busy = False
+            if not task.exception():
+                self.system_info = task.result()
+            if self.channel:
+                self.publish()
+
+        pool.submit(probe).add_done_callback(lambda task: GLib.idle_add(finish, task))
+
+    def reveal_serial(self):
+        if getattr(self, 'system_info_busy', False):
+            return
+        if not (SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
+                and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ):
+            self.note_page = PAGES['about']
+            self.note = 'Hardware serial lookup is available only in an installed session.'
+            self.publish()
+            return
+        pool = getattr(getattr(self, 'desktop', None), 'wall_pool', None) or getattr(self, 'pool', None)
+        if pool is None:
+            return
+        self.system_info_busy = True
+        self.note_page = PAGES['about']
+        self.note = 'Waiting for administrator authorization…'
+        self.publish()
+
+        def finish(task):
+            self.system_info_busy = False
+            exc = task.exception()
+            if exc is not None:
+                self.note_page = PAGES['about']
+                self.note = str(exc) if isinstance(exc, ValueError) else 'Could not read the hardware serial number.'
+                if self.channel:
+                    self.publish()
+                return
+            self.revealed_serial = task.result()
+            self.note_page = PAGES['about']
+            self.note = ''
+            self.refresh_system_info()
+
+        pool.submit(system_info.reveal_hardware_serial).add_done_callback(
+            lambda task: GLib.idle_add(finish, task))
+
     def publish(self, page=None):
         history = getattr(self.desktop, "clipboard", None)
         if history is not None:
@@ -661,7 +752,14 @@ class Settings:
             return
         prefs = self.desktop.preferences
         state = power.read_power_state()
+        about_data = dict(getattr(self, 'system_info', {}) or {})
+        live_displays = self._about_displays()
+        if about_data and live_displays and about_data.get('displays') != live_displays:
+            about_data['displays'] = live_displays
+            about_data['copyText'] = system_info.format_copy_text(about_data)
+        about_data['busy'] = bool(getattr(self, 'system_info_busy', False))
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
+                    about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
@@ -933,6 +1031,10 @@ class Settings:
                 self.note_page = setting_page(key)
             if key.startswith('user.'):
                 return self.user_action(key[5:], value)
+            if key == 'about.refresh':
+                return self.refresh_system_info()
+            if key == 'about.serial':
+                return self.reveal_serial()
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):

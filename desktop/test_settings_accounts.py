@@ -125,12 +125,27 @@ class SettingsAccountsTest(unittest.TestCase):
     def test_pages_open_by_name_and_refresh_accounts(self):
         self.assertEqual(settings.PAGES['accounts'], 9)
         self.assertEqual(settings.PAGES['users'], 11)
+        self.assertEqual(settings.PAGES['about'], 14)
+        self.assertEqual(settings.setting_page('about.refresh'), 14)
+        self.assertEqual(settings.setting_page('about.serial'), 14)
         stub = self.stub()
+        stub.refresh_system_info = MagicMock()
         with patch.object(settings.subprocess, 'Popen'):
             stub.show('Accounts')
+            stub.show('About')
             stub.show('unknown')
-        self.assertEqual([c.args for c in stub.publish.call_args_list], [(9,), (0,)])
+        self.assertEqual([c.args for c in stub.publish.call_args_list], [(9,), (14,), (0,)])
         stub.online.refresh.assert_called_once_with()
+        stub.refresh_system_info.assert_called_once_with()
+
+    def test_about_dispatch_routes_refresh_and_serial(self):
+        stub = self.stub()
+        stub.refresh_system_info = MagicMock()
+        stub.reveal_serial = MagicMock()
+        stub.dispatch(stub.channel, ['about.refresh', ''])
+        stub.refresh_system_info.assert_called_once_with()
+        stub.dispatch(stub.channel, ['about.serial', ''])
+        stub.reveal_serial.assert_called_once_with()
 
     def test_show_settings_request_names_a_page(self):
         with tempfile.TemporaryDirectory() as folder:

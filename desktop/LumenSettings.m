@@ -7,8 +7,12 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenClipboard.h"
 #include <sys/socket.h>
 #include <errno.h>
+#include <fcntl.h>
+
+static int settingsSocketFd = 0;
 
 static NSArray *words(NSString *s) { return [s componentsSeparatedByString:@"|"]; }
 static id field(NSDictionary *d, NSString *key) {
@@ -55,6 +59,8 @@ static const SettingsPage settingsPages[] = {
      @"battery suspend brightness lid sleep backlight energy"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
      @"security password idle automatic delay timeout lock after now never"},
+    {14, System, @"About", @"Hardware, firmware, storage and system details",
+     @"about this computer mac pc device specs specifications hardware system cpu processor gpu graphics ram memory storage disk ssd nvme bios uefi efi firmware secure boot tpm serial model sku motherboard board manufacturer brand lenovo thinkpad dell hp framework apple kernel os debian lumenstep uptime hostname copy"},
 
     {9, Accounts, @"Online Accounts", @"Connect accounts and choose which apps can use them",
      @"google gmail contacts calendar drive disconnect imap pop email webdav caldav carddav files sign in sync add remove incoming outgoing server protocol"},
@@ -150,7 +156,10 @@ static const Destination destinations[]={
     {11,@"user.photo",@"Choose picture",@"avatar profile photo"},
     {11,@"name",@"Full name",@"profile"},
     {11,@"email",@"Email address",@"profile"},
-    {11,@"user.password",@"Change password",@"local login"}
+    {11,@"user.password",@"Change password",@"local login"},
+    {14,@"about.copy",@"Copy System Info",@"about specs hardware cpu gpu ram memory storage bios uefi efi firmware model motherboard kernel os"},
+    {14,@"about.refresh",@"Refresh System Info",@"about uptime storage hardware"},
+    {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"}
 };
 
 enum { PageCount=sizeof(settingsPages)/sizeof(*settingsPages), MatchCount=sizeof(destinations)/sizeof(*destinations) };
@@ -249,6 +258,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path appendBezierPathWithRoundedRect:NSMakeRect(1,4,18,12) xRadius:2 yRadius:2];
             for (int i=4;i<18;i+=4) drawCategoryLine(i,8,i,8.5,ink,1.6);
             drawCategoryLine(6,12,14,12,ink,1.6); break;
+        case 14:
+            [path appendBezierPathWithOvalInRect:NSMakeRect(2,2,16,16)];
+            drawCategoryFill(NSMakeRect(9,5.5,2,2),ink,1);
+            drawCategoryLine(10,10,10,14.5,ink,1.8); break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
 }
@@ -420,6 +433,480 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)configure:(NSDictionary *)screens owner:(SettingsView *)view;
 @end
 
+// Brand-aware hero banner and visual storage gauge for System Settings -> About.
+static unsigned int aboutBrandHex(NSDictionary *brand, const LMPalette *p) {
+    NSString *brandId=text(brand,@"id");
+    NSString *accent=text(brand,@"accent");
+    if ([brandId isEqual:@"apple"]) return p->dark ? 0xA1A1A6u : 0x6E6E73u;
+    if ([accent length]==6) return (unsigned int)strtol([accent UTF8String],NULL,16);
+    return p->accentFill;
+}
+
+static CGFloat aboutTextHeight(NSString *s, NSFont *font, CGFloat width) {
+    if (![s length] || width<1) return 0;
+    return ceil([s boundingRectWithSize:NSMakeSize(width,CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]].size.height);
+}
+
+static void aboutDrawWrapped(NSString *s, NSRect rect, NSFont *font, NSColor *color, NSTextAlignment align) {
+    if (![s length] || NSWidth(rect)<1 || NSHeight(rect)<1) return;
+    NSMutableParagraphStyle *para=[[[NSMutableParagraphStyle alloc] init] autorelease];
+    [para setAlignment:align];
+    [para setLineBreakMode:NSLineBreakByWordWrapping];
+    NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName,
+        color, NSForegroundColorAttributeName,
+        para, NSParagraphStyleAttributeName, nil];
+    [s drawInRect:rect withAttributes:attrs];
+}
+
+// Draw a 56x56 logical vector brand emblem scaled cleanly into `rect`.
+static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned int brandHex, const LMPalette *p, NSRect rect) {
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *xf=[NSAffineTransform transform];
+    [xf translateXBy:NSMinX(rect) yBy:NSMinY(rect)];
+    [xf scaleBy:NSWidth(rect)/56.0];
+    [xf concat];
+
+    BOOL isThinkPad=[brandId isEqual:@"lenovo-thinkpad"];
+    BOOL isApple=[brandId isEqual:@"apple"];
+    unsigned int plateBg=isThinkPad ? (p->dark ? 0x13161Cu : 0x1B1F27u) :
+        isApple ? (p->dark ? 0xE6EAF0u : 0x262930u) :
+        LMAccentForWhiteText(brandHex);
+    unsigned int fgHex=isApple ? (p->dark ? 0x1B1E24u : 0xFFFFFFu) : 0xFFFFFFu;
+    NSColor *fg=LMRawColor(fgHex);
+    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0,0,56,56) xRadius:13 yRadius:13];
+    [LMRawColor(plateBg) setFill];
+    [plate fill];
+    if (isThinkPad) {
+        [[LMRawColor(0xE2231Au) colorWithAlphaComponent:0.55] setStroke];
+        [plate setLineWidth:1.25];
+        [plate stroke];
+    } else if (isApple) {
+        [[LMRawColor(p->dark ? 0xFFFFFFu : 0x3D4350u) colorWithAlphaComponent:0.45] setStroke];
+        [plate setLineWidth:1.0];
+        [plate stroke];
+    }
+
+    if (isThinkPad) {
+        // Minimalist matte-carbon ThinkPad emblem with textured red TrackPoint dome & lid LED dot.
+        NSBezierPath *frame=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(12,11,32,26) xRadius:6 yRadius:6];
+        [[fg colorWithAlphaComponent:0.32] setStroke];
+        [frame setLineWidth:1.5];
+        [frame stroke];
+        // Subtle glowing crimson lid dot in top-right corner.
+        [LMRawColor(0xFF3B30u) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(42,8.5,4.2,4.2)] fill];
+        // Textured TrackPoint dome.
+        NSBezierPath *dome=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(19,15,18,18)];
+        [LMRawColor(0xE2231Au) setFill];
+        [dome fill];
+        [LMRawColor(0xA6140Eu) setStroke];
+        [dome setLineWidth:1.1];
+        [dome stroke];
+        [[fg colorWithAlphaComponent:0.78] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(27.0,23.0,2.0,2.0)] fill];
+        for (int i=0;i<6;i++) {
+            double a=i*M_PI/3.0;
+            CGFloat dx=28.0+4.3*cos(a), dy=24.0+4.3*sin(a);
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dx-0.95,dy-0.95,1.9,1.9)] fill];
+        }
+        // Signature ThinkPad crimson accent bar below.
+        [LMRawColor(0xE2231Au) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(13,43.5,30,3.2) xRadius:1.6 yRadius:1.6] fill];
+    } else if ([brandId isEqual:@"lenovo"]) {
+        NSMutableParagraphStyle *para=[[[NSMutableParagraphStyle alloc] init] autorelease];
+        [para setAlignment:NSCenterTextAlignment];
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(12.5,YES), NSFontAttributeName, fg, NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
+        [@"Lenovo" drawInRect:NSMakeRect(2,19,52,18) withAttributes:attrs];
+        [[fg colorWithAlphaComponent:0.55] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(12,38,32,2.2) xRadius:1.1 yRadius:1.1] fill];
+    } else if ([brandId isEqual:@"dell"]) {
+        // Circular Dell medallion with geometric DELL and iconic tilted E.
+        [fg setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(6.5,6.5,43,43)];
+        [ring setLineWidth:2.1];
+        [ring stroke];
+        NSBezierPath *d=[NSBezierPath bezierPath];
+        [d setLineWidth:2.2]; [d setLineCapStyle:NSRoundLineCapStyle]; [d setLineJoinStyle:NSRoundLineJoinStyle];
+        // D
+        [d moveToPoint:NSMakePoint(12.5,22)]; [d lineToPoint:NSMakePoint(12.5,34)];
+        [d lineToPoint:NSMakePoint(16.2,34)];
+        [d curveToPoint:NSMakePoint(16.2,22) controlPoint1:NSMakePoint(20.5,34) controlPoint2:NSMakePoint(20.5,22)];
+        [d closePath];
+        // L
+        [d moveToPoint:NSMakePoint(32.5,22)]; [d lineToPoint:NSMakePoint(32.5,34)]; [d lineToPoint:NSMakePoint(37.2,34)];
+        // L
+        [d moveToPoint:NSMakePoint(39.2,22)]; [d lineToPoint:NSMakePoint(39.2,34)]; [d lineToPoint:NSMakePoint(43.8,34)];
+        [d stroke];
+        // Signature tilted E
+        [NSGraphicsContext saveGraphicsState];
+        NSAffineTransform *tilt=[NSAffineTransform transform];
+        [tilt translateXBy:25.8 yBy:28.0];
+        [tilt rotateByDegrees:-28.0];
+        [tilt concat];
+        NSBezierPath *e=[NSBezierPath bezierPath];
+        [e setLineWidth:2.2]; [e setLineCapStyle:NSRoundLineCapStyle]; [e setLineJoinStyle:NSRoundLineJoinStyle];
+        [e moveToPoint:NSMakePoint(3.0,-5.2)]; [e lineToPoint:NSMakePoint(-2.8,-5.2)];
+        [e lineToPoint:NSMakePoint(-2.8,5.2)]; [e lineToPoint:NSMakePoint(3.0,5.2)];
+        [e moveToPoint:NSMakePoint(-2.8,0.0)]; [e lineToPoint:NSMakePoint(2.2,0.0)];
+        [e stroke];
+        [NSGraphicsContext restoreGraphicsState];
+    } else if ([brandId isEqual:@"hp"]) {
+        // Circular HP medallion with sleek slanted geometric 'hp' strokes.
+        [fg setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7,7,42,42)];
+        [ring setLineWidth:2.1];
+        [ring stroke];
+        NSBezierPath *hp=[NSBezierPath bezierPath];
+        [hp setLineWidth:3.0]; [hp setLineCapStyle:NSRoundLineCapStyle]; [hp setLineJoinStyle:NSRoundLineJoinStyle];
+        // h stem & arch
+        [hp moveToPoint:NSMakePoint(22.5,12.5)]; [hp lineToPoint:NSMakePoint(15.5,35.5)];
+        [hp moveToPoint:NSMakePoint(18.6,25.0)]; [hp lineToPoint:NSMakePoint(25.8,25.0)]; [hp lineToPoint:NSMakePoint(22.6,35.5)];
+        // p stem & loop
+        [hp moveToPoint:NSMakePoint(31.2,25.0)]; [hp lineToPoint:NSMakePoint(25.4,44.0)];
+        [hp moveToPoint:NSMakePoint(31.2,25.0)]; [hp lineToPoint:NSMakePoint(38.6,25.0)];
+        [hp lineToPoint:NSMakePoint(35.6,35.0)]; [hp lineToPoint:NSMakePoint(28.2,35.0)];
+        [hp stroke];
+    } else if ([brandId isEqual:@"framework"]) {
+        // Iconic Framework 8-tooth modular cog/gear mark.
+        NSBezierPath *gear=[NSBezierPath bezierPath];
+        const int teeth=8;
+        const double rOut=18.2, rIn=13.2, halfTooth=0.20, halfRoot=0.14;
+        for (int i=0;i<teeth;i++) {
+            double base=i*(2.0*M_PI/teeth);
+            double angles[4]={ base-halfTooth, base+halfTooth,
+                base+(M_PI/teeth)-halfRoot, base+(M_PI/teeth)+halfRoot };
+            double radii[4]={ rOut, rOut, rIn, rIn };
+            for (int k=0;k<4;k++) {
+                NSPoint pt=NSMakePoint(28.0+radii[k]*cos(angles[k]),28.0+radii[k]*sin(angles[k]));
+                if (i==0 && k==0) [gear moveToPoint:pt];
+                else [gear lineToPoint:pt];
+            }
+        }
+        [gear closePath];
+        [fg setFill];
+        [gear fill];
+        [LMRawColor(plateBg) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(20.5,20.5,15,15)] fill];
+        [fg setStroke];
+        NSBezierPath *inner=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(23.5,23.5,9,9)];
+        [inner setLineWidth:1.6];
+        [inner stroke];
+    } else if (isApple) {
+        // Minimalist bitten-apple silhouette with leaf.
+        [fg setFill];
+        NSBezierPath *body=[NSBezierPath bezierPath];
+        [body moveToPoint:NSMakePoint(28.0,21.5)];
+        [body curveToPoint:NSMakePoint(16.2,27.5) controlPoint1:NSMakePoint(23.2,18.2) controlPoint2:NSMakePoint(16.5,20.6)];
+        [body curveToPoint:NSMakePoint(22.4,43.2) controlPoint1:NSMakePoint(15.9,34.8) controlPoint2:NSMakePoint(19.2,43.2)];
+        [body curveToPoint:NSMakePoint(28.0,41.6) controlPoint1:NSMakePoint(24.8,43.2) controlPoint2:NSMakePoint(26.1,41.6)];
+        [body curveToPoint:NSMakePoint(33.6,43.2) controlPoint1:NSMakePoint(29.9,41.6) controlPoint2:NSMakePoint(31.2,43.2)];
+        [body curveToPoint:NSMakePoint(39.8,27.5) controlPoint1:NSMakePoint(36.8,43.2) controlPoint2:NSMakePoint(40.1,34.8)];
+        [body curveToPoint:NSMakePoint(28.0,21.5) controlPoint1:NSMakePoint(39.5,20.6) controlPoint2:NSMakePoint(32.8,18.2)];
+        [body closePath];
+        [body fill];
+        // Clean bite cutout
+        [LMRawColor(plateBg) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(34.5,23.6,12.2,12.2)] fill];
+        // Leaf
+        [fg setFill];
+        NSBezierPath *leaf=[NSBezierPath bezierPath];
+        [leaf moveToPoint:NSMakePoint(28.2,18.8)];
+        [leaf curveToPoint:NSMakePoint(34.4,11.2) controlPoint1:NSMakePoint(27.8,14.2) controlPoint2:NSMakePoint(31.2,11.0)];
+        [leaf curveToPoint:NSMakePoint(28.2,18.8) controlPoint1:NSMakePoint(34.8,15.6) controlPoint2:NSMakePoint(31.8,19.0)];
+        [leaf closePath];
+        [leaf fill];
+    } else if ([brandId isEqual:@"microsoft"]) {
+        [fg setFill];
+        NSRectFill(NSMakeRect(15,15,11.5,11.5));
+        NSRectFill(NSMakeRect(29.5,15,11.5,11.5));
+        NSRectFill(NSMakeRect(15,29.5,11.5,11.5));
+        NSRectFill(NSMakeRect(29.5,29.5,11.5,11.5));
+    } else if ([brandId isEqual:@"system76"] || [brandId isEqual:@"acer"]) {
+        NSString *word=[brandId isEqual:@"system76"] ? @"76" : @"acer";
+        NSMutableParagraphStyle *para=[[[NSMutableParagraphStyle alloc] init] autorelease];
+        [para setAlignment:NSCenterTextAlignment];
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont([brandId isEqual:@"system76"] ? 21.0 : 15.0,YES), NSFontAttributeName,
+            fg, NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
+        [word drawInRect:NSMakeRect(2,[brandId isEqual:@"system76"] ? 15 : 18,52,24) withAttributes:attrs];
+    } else if ([brandId isEqual:@"asus"]) {
+        [fg setStroke];
+        NSBezierPath *a=[NSBezierPath bezierPath];
+        [a setLineWidth:3.0]; [a setLineCapStyle:NSRoundLineCapStyle]; [a setLineJoinStyle:NSRoundLineJoinStyle];
+        [a moveToPoint:NSMakePoint(14,39)]; [a lineToPoint:NSMakePoint(28,15)]; [a lineToPoint:NSMakePoint(42,39)];
+        [a moveToPoint:NSMakePoint(20,31)]; [a lineToPoint:NSMakePoint(36,31)];
+        [a stroke];
+    } else if ([brandId isEqual:@"vm"]) {
+        // Isometric cube emblem for virtual machines.
+        [fg setStroke];
+        NSBezierPath *cube=[NSBezierPath bezierPath];
+        [cube setLineWidth:2.1]; [cube setLineCapStyle:NSRoundLineCapStyle]; [cube setLineJoinStyle:NSRoundLineJoinStyle];
+        [cube moveToPoint:NSMakePoint(28,12)]; [cube lineToPoint:NSMakePoint(42,20)];
+        [cube lineToPoint:NSMakePoint(42,36)]; [cube lineToPoint:NSMakePoint(28,44)];
+        [cube lineToPoint:NSMakePoint(14,36)]; [cube lineToPoint:NSMakePoint(14,20)];
+        [cube closePath];
+        [cube moveToPoint:NSMakePoint(14,20)]; [cube lineToPoint:NSMakePoint(28,28)]; [cube lineToPoint:NSMakePoint(42,20)];
+        [cube moveToPoint:NSMakePoint(28,28)]; [cube lineToPoint:NSMakePoint(28,44)];
+        [cube stroke];
+    } else {
+        // LumenStep chassis-aware hardware icon with 4-point Lumen star.
+        [fg setStroke];
+        NSBezierPath *dev=[NSBezierPath bezierPath];
+        [dev setLineWidth:2.2]; [dev setLineCapStyle:NSRoundLineCapStyle]; [dev setLineJoinStyle:NSRoundLineJoinStyle];
+        if ([chassisKind isEqual:@"laptop"]) {
+            [dev appendBezierPathWithRoundedRect:NSMakeRect(13,14,30,21) xRadius:3 yRadius:3];
+            [dev moveToPoint:NSMakePoint(8,39)]; [dev lineToPoint:NSMakePoint(48,39)];
+        } else {
+            [dev appendBezierPathWithRoundedRect:NSMakeRect(12,13,32,22) xRadius:3.5 yRadius:3.5];
+            [dev moveToPoint:NSMakePoint(28,35)]; [dev lineToPoint:NSMakePoint(28,42)];
+            [dev moveToPoint:NSMakePoint(19,42)]; [dev lineToPoint:NSMakePoint(37,42)];
+        }
+        [dev stroke];
+        // 4-point LumenStep star centered on screen.
+        NSBezierPath *star=[NSBezierPath bezierPath];
+        CGFloat cx=28, cy=[chassisKind isEqual:@"laptop"] ? 24.5 : 24.0;
+        [star moveToPoint:NSMakePoint(cx,cy-6.2)];
+        [star curveToPoint:NSMakePoint(cx+6.2,cy) controlPoint1:NSMakePoint(cx+0.8,cy-1.4) controlPoint2:NSMakePoint(cx+1.4,cy-0.8)];
+        [star curveToPoint:NSMakePoint(cx,cy+6.2) controlPoint1:NSMakePoint(cx+1.4,cy+0.8) controlPoint2:NSMakePoint(cx+0.8,cy+1.4)];
+        [star curveToPoint:NSMakePoint(cx-6.2,cy) controlPoint1:NSMakePoint(cx-0.8,cy+1.4) controlPoint2:NSMakePoint(cx-1.4,cy+0.8)];
+        [star curveToPoint:NSMakePoint(cx,cy-6.2) controlPoint1:NSMakePoint(cx-1.4,cy-0.8) controlPoint2:NSMakePoint(cx-0.8,cy-1.4)];
+        [star closePath];
+        [fg setFill];
+        [star fill];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@interface SystemAboutHero : NSView {
+    NSDictionary *info;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSDictionary *)about scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
+@implementation SystemAboutHero
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc { [info release]; [super dealloc]; }
+- (void)configure:(NSDictionary *)about scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [info release]; info=[about retain];
+    textScale=MAX(1.0,s);
+    rtl=rightToLeft;
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    NSString *model=text(info,@"model");
+    NSString *sub=text(info,@"heroSubtitle");
+    NSString *specs=text(info,@"heroSpecs");
+    return [NSString stringWithFormat:@"%@. %@. %@",model,sub,specs];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    BOOL narrow=width<420;
+    CGFloat pad=narrow ? LMSpace4 : LMSpace5;
+    CGFloat side=narrow ? 44.0 : round(54.0+4.0*MIN(sc,1.4));
+    CGFloat badgeH=ceil(LMTypeCaptionHeight*sc)+4;
+    NSFont *titleFont=LMFont(round((narrow ? 19.0 : 22.0)*sc),YES);
+    NSFont *subFont=LMFont(LMTypeLabelSize*sc,NO);
+    NSFont *specFont=LMFont(LMTypeCaptionSize*sc,YES);
+    NSFont *osFont=LMFont(LMTypeCaptionSize*sc,NO);
+    NSString *model=text(info,@"model");
+    NSString *sub=text(info,@"heroSubtitle");
+    NSString *specs=text(info,@"heroSpecs");
+    NSString *osLine=text(info,@"heroOs");
+    if (narrow) {
+        CGFloat topW=MAX(60,width-pad*2-side-LMSpace3-4);
+        CGFloat fullW=MAX(80,width-pad*2-4);
+        CGFloat topTextH=badgeH+LMSpace1+aboutTextHeight(model,titleFont,topW);
+        CGFloat y=pad+MAX(side,topTextH);
+        if ([sub length]) y+=LMSpace2+aboutTextHeight(sub,subFont,fullW);
+        if ([specs length]) y+=LMSpace2+aboutTextHeight(specs,specFont,fullW);
+        if ([osLine length]) y+=LMSpace1+aboutTextHeight(osLine,osFont,fullW);
+        return ceil(y+pad);
+    }
+    CGFloat textW=MAX(120,width-pad*2-side-LMSpace4-6);
+    CGFloat y=pad+badgeH+LMSpace1+aboutTextHeight(model,titleFont,textW);
+    if ([sub length]) y+=LMSpace1+aboutTextHeight(sub,subFont,textW);
+    if ([specs length]) y+=LMSpace2+aboutTextHeight(specs,specFont,textW);
+    if ([osLine length]) y+=LMSpace1+aboutTextHeight(osLine,osFont,textW);
+    return ceil(MAX(pad*2+side,y+pad));
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSDictionary *brand=field(info,@"brand");
+    NSString *brandId=text(brand,@"id");
+    NSString *badge=text(brand,@"badge");
+    unsigned int brandHex=aboutBrandHex(brand,&p);
+    unsigned int cardBg=LMMixHex(p.controlBg,brandHex,p.dark ? 0.13 : 0.06);
+    unsigned int cardBorder=LMMixHex(p.border,brandHex,p.dark ? 0.42 : 0.28);
+    unsigned int stripeHex=p.dark ? LMMixHex(brandHex,0xffffffu,0.12) : brandHex;
+    unsigned int badgeBg=LMMixHex(cardBg,brandHex,p.dark ? 0.28 : 0.14);
+    unsigned int badgeInk=LMEnsureContrast(brandHex,badgeBg,p.dark,4.5);
+
+    NSRect card=NSInsetRect(b,1,1);
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [LMRawColor(cardBg) setFill];
+    [path fill];
+
+    // Leading brand accent stripe clipped cleanly to the card radius.
+    [NSGraphicsContext saveGraphicsState];
+    [path addClip];
+    NSRect stripe=LMLogicalRect(card,NSMakeRect(NSMinX(card),NSMinY(card),4,NSHeight(card)),rtl);
+    [LMRawColor(stripeHex) setFill];
+    NSRectFill(stripe);
+    [NSGraphicsContext restoreGraphicsState];
+
+    [LMRawColor(cardBorder) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+
+    CGFloat w=NSWidth(b);
+    BOOL narrow=w<420;
+    CGFloat pad=narrow ? LMSpace4 : LMSpace5;
+    CGFloat lead=pad+4;
+    CGFloat side=narrow ? 44.0 : round(54.0+4.0*MIN(textScale,1.4));
+    NSRect emblem=LMLogicalRect(b,NSMakeRect(lead,pad,side,side),rtl);
+    drawBrandEmblem(brandId,text(info,@"chassisKind"),brandHex,&p,emblem);
+
+    NSTextAlignment align=rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+    NSFont *badgeFont=LMFont(round(11.0*textScale),YES);
+    NSFont *titleFont=LMFont(round((narrow ? 19.0 : 22.0)*textScale),YES);
+    NSFont *subFont=LMFont(LMTypeLabelSize*textScale,NO);
+    NSFont *specFont=LMFont(LMTypeCaptionSize*textScale,YES);
+    NSFont *osFont=LMFont(LMTypeCaptionSize*textScale,NO);
+
+    CGFloat tx=lead+side+(narrow ? LMSpace3 : LMSpace4);
+    CGFloat tw=MAX(60,w-tx-pad);
+    CGFloat y=pad;
+    if ([badge length]) {
+        CGFloat bw=MIN(tw,ceil([badgeFont widthOfString:badge])+LMSpace4);
+        CGFloat bh=ceil(LMTypeCaptionHeight*textScale)+4;
+        CGFloat textH=ceil([badgeFont defaultLineHeightForFont]);
+        NSRect pill=LMLogicalRect(b,NSMakeRect(tx,y,bw,bh),rtl);
+        [LMRawColor(badgeBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:bh/2 yRadius:bh/2] fill];
+        aboutDrawWrapped(badge,NSMakeRect(NSMinX(pill)+LMSpace2,NSMinY(pill)+floor((bh-textH)/2),
+            MAX(1,NSWidth(pill)-LMSpace4),textH+1),
+            badgeFont,LMRawColor(badgeInk),NSCenterTextAlignment);
+        y+=bh+LMSpace1;
+    }
+    NSString *model=text(info,@"model");
+    CGFloat mh=aboutTextHeight(model,titleFont,tw);
+    aboutDrawWrapped(model,LMLogicalRect(b,NSMakeRect(tx,y,tw,mh+2),rtl),titleFont,LMRawColor(p.ink),align);
+    y+=mh;
+
+    CGFloat bodyX=narrow ? lead : tx;
+    CGFloat bodyW=narrow ? MAX(80,w-lead-pad) : tw;
+    if (narrow) y=MAX(y,pad+side)+LMSpace1;
+
+    NSString *sub=text(info,@"heroSubtitle");
+    if ([sub length]) {
+        y+=LMSpace1;
+        CGFloat sh=aboutTextHeight(sub,subFont,bodyW);
+        aboutDrawWrapped(sub,LMLogicalRect(b,NSMakeRect(bodyX,y,bodyW,sh+2),rtl),subFont,LMRawColor(p.muted),align);
+        y+=sh;
+    }
+    NSString *specs=text(info,@"heroSpecs");
+    if ([specs length]) {
+        y+=LMSpace2;
+        CGFloat kh=aboutTextHeight(specs,specFont,bodyW);
+        aboutDrawWrapped(specs,LMLogicalRect(b,NSMakeRect(bodyX,y,bodyW,kh+2),rtl),specFont,LMRawColor(p.ink),align);
+        y+=kh;
+    }
+    NSString *osLine=text(info,@"heroOs");
+    if ([osLine length]) {
+        y+=LMSpace1;
+        CGFloat oh=aboutTextHeight(osLine,osFont,bodyW);
+        aboutDrawWrapped(osLine,LMLogicalRect(b,NSMakeRect(bodyX,y,bodyW,oh+2),rtl),osFont,LMRawColor(p.muted),align);
+    }
+}
+@end
+
+@interface SystemStorageBar : NSView {
+    NSString *summary;
+    int percent;
+    NSDictionary *brand;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
+@implementation SystemStorageBar
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc { [summary release]; [brand release]; [super dealloc]; }
+- (void)configure:(NSDictionary *)storage brand:(NSDictionary *)brandInfo scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [summary release]; summary=[text(storage,@"summary") copy];
+    percent=MAX(0,MIN(100,number(storage,@"percent")));
+    [brand release]; brand=[brandInfo retain];
+    textScale=MAX(1.0,s);
+    rtl=rightToLeft;
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    return [NSString stringWithFormat:@"Root volume storage: %@, %d percent used",summary ?: @"",percent];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    CGFloat headH=ceil(LMTypeLabelHeight*sc);
+    CGFloat subH=aboutTextHeight(summary,LMFont(LMTypeCaptionSize*sc,NO),MAX(60,width-LMSpace6));
+    return ceil(LMSpace3+headH+LMSpace2+8+LMSpace2+subH+LMSpace3);
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSRect box=NSInsetRect(b,1,1);
+    NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill];
+    [card fill];
+    [LMRawColor(p.border) setStroke];
+    [card setLineWidth:LMStrokeRule];
+    [card stroke];
+
+    CGFloat pad=LMSpace3;
+    CGFloat innerW=MAX(40,NSWidth(b)-pad*2);
+    NSFont *titleFont=LMFont(LMTypeLabelSize*textScale,YES);
+    NSFont *pctFont=LMFont(LMTypeCaptionSize*textScale,YES);
+    NSFont *capFont=LMFont(LMTypeCaptionSize*textScale,NO);
+    CGFloat headH=ceil(LMTypeLabelHeight*textScale);
+    NSString *pctStr=[NSString stringWithFormat:@"%d%% used",percent];
+    CGFloat pctW=ceil([pctFont widthOfString:pctStr])+LMSpace2;
+    aboutDrawWrapped(@"Root Volume (/)",LMLogicalRect(b,NSMakeRect(pad,pad,MAX(20,innerW-pctW),headH+2),rtl),
+        titleFont,LMRawColor(p.ink),rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    aboutDrawWrapped(pctStr,LMLogicalRect(b,NSMakeRect(pad+innerW-pctW,pad+1,pctW,headH),rtl),
+        pctFont,LMRawColor(p.muted),rtl ? NSLeftTextAlignment : NSRightTextAlignment);
+
+    CGFloat barY=pad+headH+LMSpace2;
+    NSRect track=NSMakeRect(pad,barY,innerW,8);
+    NSBezierPath *trackPath=[NSBezierPath bezierPathWithRoundedRect:track xRadius:4 yRadius:4];
+    [LMRawColor(p.track) setFill];
+    [trackPath fill];
+
+    unsigned int fillHex=percent>=95 ? p.critical : percent>=85 ? p.warning : aboutBrandHex(brand,&p);
+    CGFloat fillW=percent>0 ? MAX(8,round(innerW*(percent/100.0))) : 0;
+    if (fillW>0) {
+        [NSGraphicsContext saveGraphicsState];
+        [trackPath addClip];
+        NSRect filled=LMLogicalRect(track,NSMakeRect(NSMinX(track),NSMinY(track),MIN(innerW,fillW),NSHeight(track)),rtl);
+        [LMRawColor(fillHex) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:filled xRadius:4 yRadius:4] fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+
+    CGFloat subY=barY+8+LMSpace2;
+    CGFloat subH=aboutTextHeight(summary,capFont,innerW);
+    aboutDrawWrapped(summary,NSMakeRect(pad,subY,innerW,subH+2),capFont,LMRawColor(p.muted),
+        rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+}
+@end
+
 @class DisplaySheet;
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
@@ -435,7 +922,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSButton *back;
     NSMutableDictionary *controls, *nextControls;
     NSMutableArray *order;
-    NSString *appearanceError, *accountID;
+    NSString *appearanceError, *accountID, *aboutNote;
     NSColorPanel *accentPanel;
     BOOL syncingAccent;
     NSArray *decision;
@@ -455,6 +942,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSScrollView *galleryScroll;
     WallpaperGrid *grid;
     DisplayArrangement *arrangement;
+    SystemAboutHero *aboutHero;
+    SystemStorageBar *aboutStorageBar;
+    LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
     DisplaySheet *sheet;
 
 }
@@ -1162,9 +1652,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         }
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
-            (page==11 && number(field(state,@"profile"),@"busy"));
+            (page==11 && number(field(state,@"profile"),@"busy")) ||
+            (page==14 && number(field(state,@"about"),@"busy"));
         if (pageBusy) {
-            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==9 ? @"Updating accounts" : @"Saving profile"];
+            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==9 ? @"Updating accounts" :
+                page==14 ? @"Loading system information" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
             [busyIndicator setWorkingDelayed:NO];
@@ -1195,7 +1687,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         }
         [content setFrame:NSMakeRect(x,top,w,MAX(1,h-top-footer))];
         for (int pass=0;pass<2;pass++) {
-            [form fitWidth:[content contentSize].width minimumHeight:[content contentSize].height scale:scale rtl:rtl];
+            CGFloat cw=[content contentSize].width;
+            CGFloat fw=LMFormWidth(cw,LMPageInset(cw));
+            if (aboutHeroRow) aboutHeroRow->height=[aboutHero preferredHeightForWidth:fw scale:scale];
+            if (aboutStorageRow) aboutStorageRow->height=[aboutStorageBar preferredHeightForWidth:fw scale:scale];
+            [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
         if ([galleryScroll superview]) {
@@ -1228,6 +1724,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     grid=[WallpaperGrid new];
     [galleryScroll setDocumentView:grid];
     arrangement=[DisplayArrangement new];
+    aboutHero=[SystemAboutHero new];
+    aboutStorageBar=[SystemStorageBar new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -1250,9 +1748,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [search setDelegate:self];
     [search setToolTip:@"Search settings (Ctrl+F). Use ↑ and ↓ to browse results."];
     pending=[NSMutableData new];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(received:)
-        name:NSFileHandleReadCompletionNotification object:[NSFileHandle fileHandleWithStandardInput]];
-    [[NSFileHandle fileHandleWithStandardInput] readInBackgroundAndNotify];
+    [NSThread detachNewThreadSelector:@selector(readSocket) toTarget:self withObject:nil];
     // The service reconciles accounts itself. The page only reloads what it shows.
     [NSTimer scheduledTimerWithTimeInterval:6 target:self selector:@selector(pollAccounts:) userInfo:nil repeats:YES];
     return self;
@@ -1475,11 +1971,21 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [self showAccent:LMColorFromHex([custom currentValue]) onButton:[controls objectForKey:@"picker"]];
     }
 }
-- (void)received:(NSNotification *)note {
-    NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
+- (void)readSocket {
+    char buf[16384];
+    for (;;) {
+        ssize_t n=read(settingsSocketFd,buf,sizeof(buf));
+        if (n<0 && errno==EINTR) continue;
+        NSAutoreleasePool *pool=[NSAutoreleasePool new];
+        NSData *chunk=n>0 ? [NSData dataWithBytes:buf length:(NSUInteger)n] : [NSData data];
+        [self performSelectorOnMainThread:@selector(receivedData:) withObject:chunk waitUntilDone:NO];
+        [pool drain];
+        if (n<=0) return;
+    }
+}
+- (void)receivedData:(NSData *)data {
     if (![data length]) { [NSApp terminate:nil]; return; }
     [pending appendData:data];
-    [[note object] readInBackgroundAndNotify];
     if (!waitingForMenu) [self applyUpdates];
 }
 - (void)applyUpdates {
@@ -1546,7 +2052,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [data appendBytes:"\n" length:1];
     NSUInteger offset=0;
     while (offset<[data length]) {
-        ssize_t n=send(0,(const char *)[data bytes]+offset,[data length]-offset,MSG_NOSIGNAL);
+        ssize_t n=send(settingsSocketFd,(const char *)[data bytes]+offset,[data length]-offset,MSG_NOSIGNAL);
         if (n<0 && errno==EINTR) continue;
         if (n<=0) { [NSApp terminate:nil]; return; }
         offset+=n;
@@ -1649,7 +2155,18 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         }
         return;
     }
-    if ([key hasPrefix:@"accounts."]) { [self accountAction:key sender:sender]; return; }
+    if ([key isEqual:@"accounts.cancel"] || [key hasPrefix:@"accounts."]) { [self accountAction:key sender:sender]; return; }
+    if ([key isEqual:@"about.copy"]) {
+        NSString *report=text(field(state,@"about"),@"copyText");
+        BOOL copied=[report length] && LMCopyPlainText(report,sender,[sender bounds]);
+        aboutNote=copied ? @"System information copied to the clipboard." : @"Could not copy system information.";
+        [self render]; return;
+    }
+    if ([key isEqual:@"about.refresh"] || [key isEqual:@"about.serial"]) {
+        aboutNote=nil;
+        [self send:key value:nil];
+        return;
+    }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
     if ([key isEqual:@"browse"]) {
         browsing=detail=YES; [self send:@"gallery.open" value:@""];
@@ -2209,6 +2726,95 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     r->sample=YES; r->height=MAX(LMSizeControl,size*2); r->gap=LMSpace6; r->separated=YES;
     [label setFont:[NSFont fontWithName:face size:size] ?: LMFont(size,NO)];
 }
+- (void)aboutPage {
+    NSDictionary *info=field(state,@"about");
+    if (![info count] || ![text(info,@"model") length]) {
+        [self help:number(info,@"busy") ? @"Reading hardware and system information…" : @"System information is unavailable."];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Refresh" key:@"about.refresh"]]];
+        return;
+    }
+    [aboutHero configure:info scale:scale rtl:rtl];
+    aboutHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:aboutHero]];
+    aboutHeroRow->gap=LMSpace4;
+
+    NSButton *copyBtn=[self button:@"Copy System Info" key:@"about.copy"];
+    [copyBtn setEnabled:[text(info,@"copyText") length]>0];
+    [copyBtn setToolTip:@"Copy a plain-text hardware and software summary to the clipboard"];
+    NSButton *refreshBtn=[self button:@"Refresh" key:@"about.refresh"];
+    [refreshBtn setEnabled:!number(info,@"busy")];
+    [self buttons:[NSArray arrayWithObjects:copyBtn,refreshBtn,nil]];
+
+    [self heading:@"Hardware"];
+    if ([text(info,@"cpu") length]) [self row:@"Processor" detail:text(info,@"cpu")];
+    if ([text(info,@"architecture") length]) [self row:@"Architecture" detail:text(info,@"architecture")];
+    NSArray *gpus=field(info,@"gpus");
+    if ([gpus count]==1) {
+        [self row:@"Graphics" detail:[gpus objectAtIndex:0]];
+    } else {
+        for (NSUInteger i=0;i<[gpus count];i++)
+            [self row:[NSString stringWithFormat:@"Graphics %lu",(unsigned long)(i+1)] detail:[gpus objectAtIndex:i]];
+    }
+    if ([text(info,@"memory") length]) [self row:@"Memory" detail:text(info,@"memory")];
+    NSArray *displays=field(info,@"displays");
+    if ([displays count]==1) {
+        [self row:@"Display" detail:[displays objectAtIndex:0]];
+    } else {
+        for (NSUInteger i=0;i<[displays count];i++)
+            [self row:[NSString stringWithFormat:@"Display %lu",(unsigned long)(i+1)] detail:[displays objectAtIndex:i]];
+    }
+    if ([text(info,@"battery") length]) [self row:@"Battery" detail:text(info,@"battery")];
+
+    NSDictionary *storage=field(info,@"storage");
+    NSArray *disks=field(info,@"disks");
+    if ([storage count] || [disks count]) {
+        [self heading:@"Storage"];
+        if ([text(storage,@"summary") length]) {
+            [aboutStorageBar configure:storage brand:field(info,@"brand") scale:scale rtl:rtl];
+            aboutStorageRow=[form addRow:nil controls:[NSArray arrayWithObject:aboutStorageBar]];
+            aboutStorageRow->gap=LMSpace4;
+        }
+        if ([disks count]==1) {
+            [self row:@"Drive" detail:[disks objectAtIndex:0]];
+        } else {
+            for (NSUInteger i=0;i<[disks count];i++)
+                [self row:[NSString stringWithFormat:@"Drive %lu",(unsigned long)(i+1)] detail:[disks objectAtIndex:i]];
+        }
+    }
+
+    [self heading:@"Device & Firmware"];
+    if ([text(info,@"vendor") length]) [self row:@"Manufacturer" detail:text(info,@"vendor")];
+    if ([text(info,@"model") length]) [self row:@"Model" detail:text(info,@"model")];
+    if ([text(info,@"modelNumber") length]) [self row:@"Model number" detail:text(info,@"modelNumber")];
+    if ([text(info,@"sku") length]) [self row:@"SKU" detail:text(info,@"sku")];
+    if ([text(info,@"motherboard") length]) [self row:@"Motherboard" detail:text(info,@"motherboard")];
+    if ([text(info,@"chassis") length]) [self row:@"Chassis" detail:text(info,@"chassis")];
+    if ([text(info,@"serial") length]) {
+        [self row:@"Serial number" detail:text(info,@"serial")];
+    } else if (number(info,@"canRevealSerial")) {
+        NSButton *reveal=[self button:@"Reveal…" key:@"about.serial"];
+        [reveal setEnabled:!number(info,@"busy")];
+        [reveal setToolTip:@"Authenticate as administrator to view the hardware serial number"];
+        [form addRow:@"Serial number" controls:[NSArray arrayWithObject:reveal]]->gap=LMSpace4;
+    } else if (number(info,@"serialProtected")) {
+        [self row:@"Serial number" detail:@"Protected"];
+    }
+    if ([text(info,@"bios") length]) [self row:@"BIOS / UEFI" detail:text(info,@"bios")];
+    if ([text(info,@"firmwareMode") length]) [self row:@"Firmware mode" detail:text(info,@"firmwareMode")];
+    if ([text(info,@"firmwareDate") length]) [self row:@"Firmware date" detail:text(info,@"firmwareDate")];
+    if ([text(info,@"ecFirmware") length]) [self row:@"EC firmware" detail:text(info,@"ecFirmware")];
+    if ([text(info,@"manufactureDate") length]) [self row:@"Manufacture date" detail:text(info,@"manufactureDate")];
+    if ([text(info,@"panelDate") length]) [self row:@"Built-in display date" detail:text(info,@"panelDate")];
+    if ([text(info,@"tpm") length]) [self row:@"Security chip" detail:text(info,@"tpm")];
+
+    [self heading:@"Software"];
+    if ([text(info,@"desktop") length]) [self row:@"Desktop" detail:text(info,@"desktop")];
+    if ([text(info,@"os") length]) [self row:@"Operating system" detail:text(info,@"os")];
+    if ([text(info,@"kernel") length]) [self row:@"Kernel" detail:text(info,@"kernel")];
+    if ([text(info,@"windowing") length]) [self row:@"Windowing system" detail:text(info,@"windowing")];
+    if ([text(info,@"renderer") length]) [self row:@"Shell renderer" detail:text(info,@"renderer")];
+    if ([text(info,@"hostname") length]) [self row:@"Hostname" detail:text(info,@"hostname")];
+    if ([text(info,@"uptime") length]) [self row:@"Uptime" detail:text(info,@"uptime")];
+}
 - (void)render {
     if (!state) return;
     scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
@@ -2221,6 +2827,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=7 || !visibleCount) browsing=NO;
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
+    if (page!=14 || !visibleCount) aboutNote=nil;
+    aboutHeroRow=nil; aboutStorageRow=nil;
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     id focus=[[self window] firstResponder];
     if ([focus isKindOfClass:[NSText class]]) focus=[focus delegate];
@@ -2262,6 +2870,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
     if (changed) [form scrollPoint:NSZeroPoint];
     if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
+    if (visibleCount && page==14 && lastPage!=14 && !number(field(state,@"about"),@"busy")) [self send:@"about.refresh" value:nil];
     lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)buildPage {
@@ -2348,6 +2957,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [self buttons:[NSArray arrayWithObject:[self button:@"Open Clipboard History…" key:@"clipboard.show"]]];
             break;
         }
+        case 14: [self aboutPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -2408,6 +3018,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (NSString *)message {
     if (!visibleCount) return @"";
     if (page==4 && appearanceError) return appearanceError;
+    if (page==14 && [aboutNote length]) return aboutNote;
     if (page==9) {
         NSDictionary *online=field(state,@"online");
         if ([formError length]) return formError;
@@ -2447,6 +3058,15 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @end
 
 int main(void) {
+    int dupFd=dup(0);
+    if (dupFd>=0) {
+        fcntl(dupFd,F_SETFD,FD_CLOEXEC);
+        settingsSocketFd=dupFd;
+        int devNull=open("/dev/null",O_RDONLY);
+        if (devNull>=0) { dup2(devNull,0); close(devNull); }
+    } else {
+        fcntl(0,F_SETFD,FD_CLOEXEC);
+    }
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     [NSApplication sharedApplication];
     SettingsApp *delegate=[SettingsApp new];

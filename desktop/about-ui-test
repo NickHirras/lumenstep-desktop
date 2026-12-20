@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Verify the native System Settings -> About page across recognized brands, light/dark and compact layouts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+./lumen build
+out=build/about-ui
+rm -rf "$out" && mkdir -p "$out"
+podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/theme/Lumen.theme:ro" -v "$PWD/$out:/out" \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    cd /tmp
+    cp -r /source/desktop /source/kit . && mkdir -p /out/LumenSettings.app
+    bash desktop/build-settings /out/LumenSettings.app
+    export GNUSTEP_USER_ROOT=/tmp/gs
+    defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
+    MAGICK_THREAD_LIMIT=2 timeout 120 xvfb-run -a -s "-screen 0 1440x1100x24" python3 -B desktop/about-ui-test.py /out/LumenSettings.app /theme/Lumen.theme /out'
+ls -l "$out"/*.png
