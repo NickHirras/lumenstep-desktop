@@ -160,6 +160,17 @@ class TestLocalInstallHelper(unittest.TestCase):
             self.assertIn(f"lumenstep-developer_{ver}_all.deb", [p.name for p in debs_extra])
             self.assertEqual(skipped_extra, ["lumenstep-xwayland"])
 
+    def test_select_local_debs_maps_renamed_gorm_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_dir = Path(tmp)
+            ver = "0.7.1-1+local.20261220.030000"
+            (pkg_dir / f"lumenstep-interface-builder_{ver}_amd64.deb").write_bytes(b"")
+            available = discover_local_debs(pkg_dir)
+            local_ver, debs, skipped = select_local_debs({"lumenstep-gorm": "0.7.1-1"}, available)
+            self.assertEqual(local_ver, ver)
+            self.assertEqual([p.name for p in debs], [f"lumenstep-interface-builder_{ver}_amd64.deb"])
+            self.assertEqual(skipped, [])
+
     def test_select_local_debs_errors_on_missing_or_duplicates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg_dir = Path(tmp)

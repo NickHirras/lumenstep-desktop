@@ -32,8 +32,8 @@ case $mode in
   switcher-test) exec bash desktop/run native-switcher-test ;;
   unresponsive-test) exec bash desktop/run native-unresponsive-test ;;
   media-keys-test) exec bash desktop/run native-media-keys-test ;;
-  gorm-test) exec bash desktop/run native-gorm-test ;;
-  gorm) export LUMEN_OPEN=Gorm; exec bash desktop/run native ;;
+  gorm-test|interface-builder-test) exec bash desktop/run native-interface-builder-test ;;
+  gorm|interface-builder) export LUMEN_OPEN="Interface Builder"; exec bash desktop/run native ;;
   projectcenter) export LUMEN_OPEN=ProjectCenter; exec bash desktop/run native ;;
   listen-test) exec bash music/run test ;;
   watch-test|tv-test) exec bash tv/run test ;;
@@ -83,9 +83,6 @@ case $mode in
   wayland-test) ./lumen build; exec bash wayland/run ;;
   contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test)
     ./lumen build
-    if [[ $mode == calendar* || $mode == suite-test ]]; then
-      podman build -q -f Containerfile.apps -t localhost/lumen-apps .
-    fi
     if [[ $mode == suite-test ]]; then
       # Isolate displays and output, and wait for every job even if one fails.
       declare -A jobs
@@ -118,7 +115,7 @@ case $mode in
     podman run --rm --network=none -v "$PWD/mail:/work/mail:ro" -v "$PWD/kit:/work/kit:ro" \
       -v "$PWD/build/mail:/work/build/mail" "$image" bash mail/build.sh
     opts=(--rm --init --network=none -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
-      -v "$PWD/build/mail/MailDemo.bundle:/opt/MailDemo.bundle:ro"
+      -v "$PWD/build/mail/LumenMail.app:/opt/LumenMail.app:ro"
       -v "$PWD/mail:/demo:ro" -v "$PWD/build/mail/seed:/seed:ro")
     if [[ $mode == mail-test ]]; then
       mkdir -p build/mail/results
@@ -177,6 +174,6 @@ case $mode in
   test|kit-test) python3 kit/tokens.py --check; set -- make "$1" ;;
   build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|browser|browser-test|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|browser|browser-test|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

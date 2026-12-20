@@ -47,7 +47,7 @@ check_qt_menu() {
 native_launch() {
     # Seven pins between All Apps and Settings, in 56-pixel slots centered on the 1600-pixel headless output.
     local x=632 app
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail LumenEditor Gallery LumenStore; do
+    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
         x=$((x+56))
     done
@@ -75,7 +75,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         exit 0
     fi
     source /desktop/native-apps-test
-    wlrctl toplevel minimize app_id:GNUMail
+    wlrctl toplevel minimize app_id:LumenMail
     sleep .5
     native_launch Gallery
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
@@ -274,7 +274,7 @@ grim /out/dark-mode.png
 grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 click 70 17
 click 100 158
-launch 660 GWorkspace
+launch 660 LumenFiles
 xdotool search --onlyvisible --name '^Files$' windowmove %@ 65 140
 point 1599 999
 sleep .35
@@ -324,12 +324,12 @@ click "$((X+24))" "$bar"
 grim /out/window-menu.png
 # Minimize from the menu, restore, then exercise Minimize directly.
 click "$((X+52))" "$((Y+45))"
-if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
-launch 660 GWorkspace
+if wlrctl toplevel list state:active | grep -q "^LumenFiles:"; then exit 1; fi
+launch 660 LumenFiles
 geometry '^Files$'
 click "$((X+WIDTH-100))" "$bar"
-if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
-launch 660 GWorkspace
+if wlrctl toplevel list state:active | grep -q "^LumenFiles:"; then exit 1; fi
+launch 660 LumenFiles
 # Drag a blank part of the toolbar through XWayland and labwc.
 geometry '^Files$'
 oldX=$X
@@ -362,10 +362,10 @@ capture_header() {
     test "$(header_marks "/out/$2.png" "$X" "$bar" "$WIDTH")" = 1
     test "$(header_marks "/out/$2.png" "$X" "$((Y-18))" "$WIDTH")" != 1
 }
-launch 716 SimpleAgenda
+launch 716 LumenCalendar
 sleep .6
 capture_header '^Calendar' calendar
-launch 772 AddressManager
+launch 772 LumenContacts
 capture_header '^Contacts$' contacts
 xdotool key F10; sleep .4
 grim /out/commands.png
@@ -373,7 +373,7 @@ geometry '^Contacts$'
 test "$(header_marks /out/commands.png "$X" "$((bar+21))" "$WIDTH")" = 1
 xdotool key F10; sleep .4
 capture_header '^Contacts$' collapsed
-launch 828 GNUMail
+launch 828 LumenMail
 capture_header '^Local - Inbox$' mail
 launch 884 LumenEditor
 grim /out/editor.png
@@ -382,18 +382,18 @@ launch 940 Gallery
 grim /out/gallery.png
 registered
 wlrctl toplevel list | tee /out/windows.log
-grep -q 'GNUMail: Local - Inbox' /out/windows.log
+grep -q 'LumenMail: Local - Inbox' /out/windows.log
 grep -q '10 rows, 0 selected' /out/Mail.log
 grep -q '12 visible' /out/Contacts.log
-for id in Gallery GWorkspace SimpleAgenda AddressManager LumenEditor GNUMail; do
+for id in Gallery LumenFiles LumenCalendar LumenContacts LumenEditor LumenMail; do
     grep -q "^$id:" /out/windows.log
 done
-launch 660 GWorkspace
+launch 660 LumenFiles
 registered
 wtype -k Super_L -s 650
 grim /out/apps.png
 wtype -k Escape -s 450
-for name in GNUMail LumenEditor SimpleAgenda Gallery; do
+for name in LumenMail LumenEditor LumenCalendar Gallery; do
     wlrctl toplevel minimize "app_id:$name"
 done
 xdotool search --onlyvisible --name '^Contacts$' windowmove %@ 445 85
@@ -403,7 +403,7 @@ sleep .4
 grim /out/desktop.png
 geometry '^Contacts$'
 test "$(header_marks /out/desktop.png "$X" "$bar" "$WIDTH")" = 1
-expect_active GWorkspace
+expect_active LumenFiles
 wlrctl toplevel maximize state:active
 sleep 1.5
 grim /out/max.png
@@ -422,7 +422,7 @@ sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1600
 click "$((X+WIDTH-24))" "$bar"
-if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
+if wlrctl toplevel list | grep -q '^LumenFiles:'; then exit 1; fi
 # Switch from a native Qt surface back to an existing XWayland document.
 env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad "/tmp/Studio/Launch Checklist.txt" >/out/mixed-qt.log 2>&1 &
 qt_pid=$!
@@ -434,8 +434,8 @@ click 235 55
 wlrctl toplevel list state:active | grep -q '^featherpad: Untitled'
 wlrctl toplevel close state:active
 wait "$qt_pid"
-wlrctl toplevel focus app_id:AddressManager
-expect_active AddressManager
+wlrctl toplevel focus app_id:LumenContacts
+expect_active LumenContacts
 grep -aq '^x11' "$XDG_RUNTIME_DIR/lumen-active"
 for app in featherpad mousepad; do
     GDK_BACKEND=x11 GTK_MODULES=appmenu-gtk-module QT_QPA_PLATFORM=xcb "$app" "/tmp/Studio/Launch Checklist.txt" >"/out/$app.log" 2>&1 &

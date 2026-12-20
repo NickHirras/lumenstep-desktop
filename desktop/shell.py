@@ -38,10 +38,10 @@ OUT = Path(os.getenv('LUMEN_OUT', '/out'))
 DOCUMENTS = Path(os.getenv('LUMEN_DOCUMENTS', Path.home() / 'Documents'))
 THEME = str(ROOT / 'work/build/Lumen.theme')
 APPS = {
-    'Files': ('GWorkspace', ['bash', 'files/start']),
-    'Calendar': ('SimpleAgenda', ['bash', 'calendar/start']),
-    'Contacts': ('AddressManager', ['bash', 'contacts/start']),
-    'Mail': ('LumenMail' if INSTALLED or 'LUMEN_VIDEO' in os.environ else 'GNUMail', ['bash', 'mail/start']),
+    'Files': ('LumenFiles', ['bash', 'files/start']),
+    'Calendar': ('LumenCalendar', ['bash', 'calendar/start']),
+    'Contacts': ('LumenContacts', ['bash', 'contacts/start']),
+    'Mail': ('LumenMail', ['bash', 'mail/start']),
     'Editor': ('LumenEditor', ['bash', 'editor/start']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
@@ -61,6 +61,8 @@ def application_package(title):
         return 'music'
     if title == 'Watch':
         return 'tv'
+    if title == 'Interface Builder':
+        return 'interface-builder'
     return title.split()[0].lower()
 
 
@@ -80,8 +82,8 @@ for title in MENU_APPS:
     NATIVE_APPS[title] = ('Lumen' + base, command)
 NATIVE_APPS["ProjectCenter"] = ("ProjectCenter", ["bash", "projectcenter/start"])
 MENU_APPS.append("ProjectCenter")
-NATIVE_APPS["Gorm"] = ("Gorm", ["bash", "gorm/start"])
-MENU_APPS.append("Gorm")
+NATIVE_APPS["Interface Builder"] = ("InterfaceBuilder", ["bash", "gorm/start"])
+MENU_APPS.append("Interface Builder")
 if 'LUMEN_LOGIN' in os.environ:
     if INSTALLED:
         NATIVE_APPS['Browser'] = ('LumenBrowser', ['bash', 'browser/start'])

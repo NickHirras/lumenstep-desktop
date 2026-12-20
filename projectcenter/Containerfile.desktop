@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-projectcenter-build
+COPY projectcenter/compile /projectcenter/compile
+RUN mkdir /out && cp -a /src /out/tree && bash /projectcenter/compile

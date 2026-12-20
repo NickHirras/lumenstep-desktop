@@ -19,17 +19,15 @@ if [[ "${1:-}" != "--inner" && "${1:-}" != "--xvfb" ]]; then
 fi
 
 if [[ "${1:-}" == "--inner" ]]; then
-    mkdir -p /tmp/AgendaDemo.bundle/Resources /tmp/cal-rt /tmp/cal-out "$HOME/GNUstep/Library"
-    printf '%s\n' '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' \
-        > /tmp/AgendaDemo.bundle/Resources/Info-gnustep.plist
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -MF /dev/null -shared \
-        -o /tmp/AgendaDemo.bundle/AgendaDemo /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
+    mkdir -p /tmp/LumenCalendar.app/Resources /tmp/cal-rt /tmp/cal-out "$HOME/GNUstep/Library/LumenCalendar/Stores"
+    chmod 700 "$HOME/GNUstep/Library/LumenCalendar" "$HOME/GNUstep/Library/LumenCalendar/Stores"
+    printf '%s\n' '{ NSExecutable = LumenCalendar; NSPrincipalClass = NSApplication; ApplicationName = "Calendar"; }' \
+        > /tmp/LumenCalendar.app/Resources/Info-gnustep.plist
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -Wno-unused-function -I/src/calendar -I/src/kit -MF /dev/null \
+        -o /tmp/LumenCalendar.app/LumenCalendar /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
 
     export XDG_RUNTIME_DIR=/tmp/cal-rt
     printf 'light 4263eb 0\n' > "$XDG_RUNTIME_DIR/lumen-appearance"
-    for name in Studio Personal Travel; do
-        defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
-    done
     xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /src/calendar/test-appointment --xvfb
     exit $?
 fi
@@ -57,10 +55,9 @@ wait_no_editor() {
 
 launch_calendar() {
     local log="$1"
-    LUMEN_CALENDAR_TEST_DATE=1 SimpleAgenda -GSTheme "$theme_path" -GSSuppressAppIcon YES \
+    LUMEN_CALENDAR_TEST_DATE=1 /tmp/LumenCalendar.app/LumenCalendar -GSTheme "$theme_path" -GSSuppressAppIcon YES \
         -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
         -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
-        -GSAppKitUserBundles '("/tmp/AgendaDemo.bundle")' \
         -stores '(Studio,Personal,Travel)' -defaultStore Studio >"$log" 2>&1 &
     pid=$!
     win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)

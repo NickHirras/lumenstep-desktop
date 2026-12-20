@@ -25,10 +25,10 @@ CONTAINER
         bash calculator/build.sh
         bash editor/build.sh
         bash files/compile
-        cp -r build/files/FilesDemo.bundle /opt/
+        cp -r build/files/LumenFiles.app /opt/
         mkdir -p /work/build
         cp -r build/Lumen.theme /work/build/
-        chmod -R a+rX /opt/FilesDemo.bundle /work/build/Lumen.theme
+        chmod -R a+rX /opt/LumenFiles.app /work/build/Lumen.theme
         gcc $(gnustep-config --objc-flags) -std=gnu11 -o build/SecureFixture desktop/accessibility-test.m $(gnustep-config --gui-libs)
         chmod -R a+rX . /opt/LumenAccessibility.bundle
         runtime=$(mktemp -d)

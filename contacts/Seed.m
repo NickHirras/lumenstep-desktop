@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Foundation/Foundation.h>
-#import <Addresses/Addresses.h>
+#import "LMAddresses.h"
+#import "LMAddresses.inc"
 
 typedef struct {
     NSString *first, *last, *job, *company, *email;

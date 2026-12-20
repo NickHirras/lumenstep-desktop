@@ -1,43 +1,43 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-# Local mailboxes remain accessible in GNUMail. The preview and the
-# optional developer snapshot also use that offline reader.
+root=$(cd "$(dirname "$0")/.." && pwd)
+app=/opt/LumenMail.app/LumenMail
+if [[ ! -x $app ]]; then app=$root/build/mail/LumenMail.app/LumenMail; fi
+if [[ ! -x $app ]]; then app=/work/build/mail/LumenMail.app/LumenMail; fi
+
+local_req=
+if [[ -n ${LUMEN_MAIL_LEGACY:-} || -n ${LUMEN_MAIL_LOCAL_DIR:-} ]]; then local_req=1; fi
+for arg in "$@"; do
+    if [[ $arg == --local-mail || $arg == -LOCALMAILDIR ]]; then local_req=1; fi
+done
+
+backend=()
+if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
+common_flags=("${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle)
+
 if [[ -n ${LUMEN_INSTALLED:-} && -n ${LUMEN_PERSONAL:-} &&
-      -z ${LUMEN_GOOGLE:-} && -z ${LUMEN_MAIL_LEGACY:-} ]]; then
+      -z ${LUMEN_GOOGLE:-} && -z $local_req ]]; then
     export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.mail}"
     if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
         if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
     fi
     export LUMEN_MAIL_START="$(realpath "$0")"
-    backend=()
-    if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
-    exec /opt/MailDemo.bundle/LumenMail "${backend[@]}" -GSTheme /work/build/Lumen.theme \
-        -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle "$@"
+    exec "$app" "${common_flags[@]}" "$@"
 fi
-mail=/tmp/Mailboxes
-account=Studio
-identity='NAME="Alex Morgan";EMAILADDR="alex@example.invalid";'
-if [[ -n ${LUMEN_PERSONAL:-} ]]; then
-    mail=$HOME/Mailboxes
-    account=Local
-    identity='NAME="Local";EMAILADDR="local@example.invalid";'
-    mkdir -p "$mail"
-    for box in Inbox Drafts Sent Trash Archive Projects Receipts; do
-        if [[ ! -e $mail/$box ]]; then touch "$mail/$box"; fi
-    done
-elif [[ ! -d $mail ]]; then
-    cp -r "${LUMEN_MAIL_SEED:-/seed}" "$mail"
+
+mail=${LUMEN_MAIL_LOCAL_DIR:-/tmp/Mailboxes}
+if [[ -z ${LUMEN_MAIL_LOCAL_DIR:-} ]]; then
+    if [[ -n ${LUMEN_PERSONAL:-} ]]; then
+        mail=$HOME/Mailboxes
+        mkdir -p "$mail"
+        for box in Inbox Drafts Sent Trash Archive Projects Receipts; do
+            if [[ ! -e $mail/$box ]]; then touch "$mail/$box"; fi
+        done
+    elif [[ ! -d $mail ]]; then
+        seed=${LUMEN_MAIL_SEED:-/seed}
+        if [[ ! -d $seed && -d /mail-seed ]]; then seed=/mail-seed; fi
+        cp -r "$seed" "$mail"
+    fi
 fi
-backend=()
-if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
-exec GNUMail "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
-  -NSInterfaceStyleDefault NSWindows95InterfaceStyle -LOCALMAILDIR "$mail" \
-  -ACCOUNTS "{${account}={ENABLED=YES;SEND={TRANSPORT_METHOD=1;MAILER_PATH=\"/bin/false\";};PERSONAL={$identity};MAILBOXES={INBOXFOLDERNAME=\"local://$mail/Inbox\";SENTFOLDERNAME=\"local://$mail/Sent\";DRAFTSFOLDERNAME=\"local://$mail/Drafts\";TRASHFOLDERNAME=\"local://$mail/Trash\";};};}" \
-  -FOLDERS_TO_OPEN "(\"local://$mail/Inbox\")" -SHOWNHEADERS '(From,To,Date,Subject)' \
-  -GSAppKitUserBundles '("/opt/MailDemo.bundle")' -SORTINGORDER Date -SORTINGSTATE 1 \
-  -SHOWNTABLECOLUMNS '(Subject)' -MailWindowColumnWidth '{From=215; Subject=475; Date=170; Size=70;}' \
-  -PreferredViewStyle 0 -DrawerPosition 0 -OPEN_MAILBOXMANAGER_ON_STARTUP NO \
-  -MAILHEADERCELL_COLOR "0.93 0.95 0.99" -MAILBOXMANAGER_OUTLINE_COLOR '0.93 0.95 0.98' -MAILWINDOW_TABLE_COLOR '1 1 1' \
-  -MESSAGE_LIST_FONT_NAME 'Inter' -MESSAGE_LIST_FONT_SIZE 14 \
-  -MESSAGE_FONT_NAME 'Inter' -MESSAGE_FONT_SIZE 15 -PLAIN_TEXT_MESSAGE_FONT_SIZE 15
+exec "$app" "${common_flags[@]}" -LOCALMAILDIR "$mail" "$@"

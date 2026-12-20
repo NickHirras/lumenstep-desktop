@@ -355,17 +355,15 @@ class LibraryTests(unittest.TestCase):
         self.backend.request.return_value = {"status": "Saved"}
         req = dict(service="contacts", source=book.info["source"], op="write", action="create",
                    values=["Maya", "Reed", "", "", "Studio", "Designer"])
-        with patch.object(hub, "CONTACTS_HOST", sys.executable):
-            # The host alone is insufficient without the installed bundle.
-            self.assertIn("cancelled", self.socket_request(**req, contactSave=True)["error"])
-            with patch.object(hub, "CONTACTS_BUNDLE", sys.executable):
-                self.assertIn("cancelled", self.socket_request(**req)["error"])
-                self.assertEqual(self.socket_request(**req, contactSave=True)["status"], "Saved")
-                req.update(id="1", version="revision", action="edit", contactSave=True)
-                self.assertEqual(self.socket_request(**req)["status"], "Saved")
-                req.update(action="delete")
-                del req["values"]
-                self.assertIn("cancelled", self.socket_request(**req)["error"])
+        self.assertIn("cancelled", self.socket_request(**req, contactSave=True)["error"])
+        with patch.object(hub, "CONTACTS_EXECUTABLE", sys.executable):
+            self.assertIn("cancelled", self.socket_request(**req)["error"])
+            self.assertEqual(self.socket_request(**req, contactSave=True)["status"], "Saved")
+            req.update(id="1", version="revision", action="edit", contactSave=True)
+            self.assertEqual(self.socket_request(**req)["status"], "Saved")
+            req.update(action="delete")
+            del req["values"]
+            self.assertIn("cancelled", self.socket_request(**req)["error"])
         self.assertEqual(review.call_count, 3)
         self.assertEqual(self.backend.request.call_count, 2)
         self.assertEqual(verify.call_count, 7)
@@ -378,17 +376,15 @@ class LibraryTests(unittest.TestCase):
         self.backend.request.return_value = {"status": "Saved"}
         req = dict(service="calendar", source=book.info["source"], op="write", action="create",
                    values=["Design", "2026-12-10", "2026-12-11", "Studio"])
-        with patch.object(hub, "CALENDAR_HOST", sys.executable):
-            # The host alone is insufficient without the installed bundle.
-            self.assertIn("cancelled", self.socket_request(**req, calendarSave=True)["error"])
-            with patch.object(hub, "CALENDAR_BUNDLE", sys.executable):
-                self.assertIn("cancelled", self.socket_request(**req)["error"])
-                self.assertEqual(self.socket_request(**req, calendarSave=True)["status"], "Saved")
-                req.update(id="1", version="revision", action="edit", calendarSave=True)
-                self.assertEqual(self.socket_request(**req)["status"], "Saved")
-                req.update(action="delete")
-                del req["values"]
-                self.assertIn("cancelled", self.socket_request(**req)["error"])
+        self.assertIn("cancelled", self.socket_request(**req, calendarSave=True)["error"])
+        with patch.object(hub, "CALENDAR_EXECUTABLE", sys.executable):
+            self.assertIn("cancelled", self.socket_request(**req)["error"])
+            self.assertEqual(self.socket_request(**req, calendarSave=True)["status"], "Saved")
+            req.update(id="1", version="revision", action="edit", calendarSave=True)
+            self.assertEqual(self.socket_request(**req)["status"], "Saved")
+            req.update(action="delete")
+            del req["values"]
+            self.assertIn("cancelled", self.socket_request(**req)["error"])
         self.assertEqual(review.call_count, 3)
         self.assertEqual(self.backend.request.call_count, 2)
         self.assertEqual(verify.call_count, 7)

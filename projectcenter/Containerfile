@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Adds Debian's ProjectCenter and its LumenStep interface to the desktop image.
+# Stages private ProjectCenter 0.7.0 and builds ProjectCenterLumen.bundle on the desktop image.
+FROM localhost/lumen-projectcenter-build AS build
+COPY projectcenter/compile /projectcenter/compile
+RUN mkdir /out && cp -a /src /out/tree && bash /projectcenter/compile
+
 FROM localhost/lumen-desktop:latest
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    projectcenter.app=0.7.0-2+b2 make && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/root/usr/local/ /usr/local/
+RUN ldconfig
 COPY kit /src/kit
 RUN bash /src/kit/install-headers /usr/include/LumenStep
 COPY gorm/sample/Fieldnotes/Resources/MainMenu.gorm/data.info /src/gorm/sample/Fieldnotes/Resources/MainMenu.gorm/data.info

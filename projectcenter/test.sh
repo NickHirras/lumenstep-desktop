@@ -47,8 +47,9 @@ pid=$(pgrep -x ProjectCenter)
 for part in gnustep-wayland Lumen.theme/Lumen ProjectCenterLumen.bundle/ProjectCenterLumen; do
     grep -q "$part" "/proc/$pid/maps" || fail "$part is not loaded"
 done
-[[ $(dpkg-query -S "$(readlink -f "/proc/$pid/exe")") == projectcenter.app:* ]] || fail "not the Debian binary"
-pass "Debian ProjectCenter runs on the native Wayland backend with the Lumen theme"
+exe=$(readlink -f "/proc/$pid/exe")
+[[ $exe == /usr/local/lib/GNUstep/Applications/ProjectCenter.app/ProjectCenter ]] || fail "unexpected ProjectCenter binary: $exe"
+pass "Private ProjectCenter runs on the native Wayland backend with the Lumen theme"
 
 click 580 665
 wait_for 10 "the sample window" window "Tidewatch — ProjectCenter"
@@ -202,7 +203,7 @@ key ctrl a
 wtype Sunshine
 shot visual-creator .4 "480,258 640x520"
 key Return
-wait_for 15 "the interface in Gorm" window "MainMenu.gorm — Gorm"
+wait_for 15 "the interface in Interface Builder" window "MainMenu.gorm — Interface Builder"
 sleep 1
 visual="$projects/Sunshine"
 archive="$visual/Resources/MainMenu.gorm/objects.gorm"
@@ -224,15 +225,15 @@ key Return
 key ctrl s
 sleep 1
 shot visual-saved .6 "0,0 1600x1000"
-[[ $controller == "$(sha256sum "$visual"/AppController.{h,m})" ]] || fail "Gorm changed the controller"
-[[ $before != "$(sha256sum "$archive")" ]] || fail "Gorm did not save the edit"
-wlrctl toplevel minimize app_id:Gorm
+[[ $controller == "$(sha256sum "$visual"/AppController.{h,m})" ]] || fail "Interface Builder changed the controller"
+[[ $before != "$(sha256sum "$archive")" ]] || fail "Interface Builder did not save the edit"
+wlrctl toplevel minimize app_id:InterfaceBuilder
 sleep .6
 shot visual-editor
 key ctrl+shift D
 sleep .6
-[[ $(pgrep -xc Gorm) == 1 ]] || fail "Design opened a second copy of the same interface"
-wlrctl toplevel minimize app_id:Gorm
+[[ $(pgrep -fc '/InterfaceBuilder\.app/InterfaceBuilder') == 1 ]] || fail "Design opened a second copy of the same interface"
+wlrctl toplevel minimize app_id:InterfaceBuilder
 sleep .6
 key ctrl r
 wait_for 30 "the visual application" window "Sunshine: Sunshine"
@@ -245,9 +246,9 @@ gcc $(gnustep-config --objc-flags) -std=gnu11 -I"$visual" -o /tmp/check-interfac
 timeout 10 /tmp/check-interface "$visual/Sunshine.app/Resources/MainMenu.gorm" \
     -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
     || fail "the built interface lost its edited value or connections"
-pass "Gorm preserves source and connections and the new label becomes the accessible name"
+pass "Interface Builder preserves source and connections and the new label becomes the accessible name"
 key ctrl+shift W
-pkill -x Gorm
+pkill -f '/InterfaceBuilder\.app/InterfaceBuilder'
 wait_for 10 "the visual application to stop" gone Sunshine
 key ctrl q
 wait_for 10 "ProjectCenter to quit" gone ProjectCenter

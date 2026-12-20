@@ -29,12 +29,12 @@ check() { # description, command...
 titled() { wlrctl toplevel list | grep -qF "$1"; }
 start() {
     bash /stage/start "$@" >>/out/gorm.log 2>&1 & gorm=$!
-    for _ in {1..60}; do titled '— Gorm' && break; sleep .25; done
+    for _ in {1..60}; do titled '— Interface Builder' && break; sleep .25; done
     sleep 2
 }
 stop() { kill "$gorm" 2>/dev/null; wait "$gorm" 2>/dev/null; sleep .5; }
 finish() {
-    [[ -z $failed ]] && echo "Gorm edits, saves, reopens and runs interfaces" >/out/passed
+    [[ -z $failed ]] && echo "Interface Builder edits, saves, reopens and runs interfaces" >/out/passed
     kill "$PPID"
 }
 failed=
@@ -43,7 +43,7 @@ trap finish EXIT
 # An interface opened by name.
 start "$file"
 wtype -k Shift_L; sleep .5 # the first virtual key of a session can be lost
-check "opens the named file" titled 'MainMenu.gorm — Gorm'
+check "opens the named file" titled 'MainMenu.gorm — Interface Builder'
 before=$(md5sum "$file/objects.gorm")
 
 # Fold the window's rows so the controller is in view.
@@ -75,7 +75,7 @@ check "the file is complete" test -s "$file/data.classes" -a -s "$file/data.info
 click 1280 142; shot test 1.5
 check "test mode shows the window" titled 'New Observation'
 click 800 523; sleep 1.5
-check "test mode returns to the editor" titled 'MainMenu.gorm — Gorm'
+check "test mode returns to the editor" titled 'MainMenu.gorm — Interface Builder'
 check "still running" kill -0 "$gorm"
 stop
 
@@ -103,7 +103,7 @@ mkdir /out/reopened
 cp -r "$file" /out/reopened/ || failed=1
 file=/out/reopened/MainMenu.gorm
 start "$file"
-check "reopens the saved file" titled 'MainMenu.gorm — Gorm'
+check "reopens the saved file" titled 'MainMenu.gorm — Interface Builder'
 click 800 377; shot design
 # The running editor follows the desktop's dark appearance.
 printf 'dark 7C3AED 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"; shot dark 4

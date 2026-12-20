@@ -51,9 +51,31 @@ if (( ${#open_items[@]} > 0 )); then
     export LUMEN_CONTACTS_OPEN
 fi
 
-if [[ -z ${LUMEN_PERSONAL:-} ]]; then /opt/contacts-seed; fi
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+if [[ -z ${LUMEN_PERSONAL:-} ]]; then
+    if [[ -x /opt/contacts-seed ]]; then
+        /opt/contacts-seed
+    elif [[ -x "$repo_root/build/contacts/seed" ]]; then
+        "$repo_root/build/contacts/seed"
+    fi
+fi
+
+bin=/opt/LumenContacts.app/LumenContacts
+if [[ ! -x "$bin" ]]; then
+    bin="$repo_root/build/contacts/LumenContacts.app/LumenContacts"
+fi
+
+theme=/theme/Lumen.theme
+if [[ ! -d "$theme" && -d /work/build/Lumen.theme ]]; then
+    theme=/work/build/Lumen.theme
+elif [[ ! -d "$theme" && -d "$repo_root/build/Lumen.theme" ]]; then
+    theme="$repo_root/build/Lumen.theme"
+fi
+
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
-exec AddressManager "${backend[@]}" -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+exec "$bin" "${backend[@]}" -GSTheme "$theme" -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
-    -GSAppKitUserBundles '("/opt/ContactsDemo.bundle")' ${gs_args[@]+"${gs_args[@]}"}
+    ${gs_args[@]+"${gs_args[@]}"}

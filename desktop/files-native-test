@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-native_launch GWorkspace
+native_launch LumenFiles
 # The stock viewer briefly maps before the unified layout is ready.
 for _ in {1..60}; do
     if grep -Fq 'Files: Studio, 8 items' /out/Files.log && grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then break; fi
     sleep .15
 done
 sleep .6
-expect_active GWorkspace
+expect_active LumenFiles
 grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
 point 1599 999
 grim /out/native-files.png
@@ -16,7 +16,7 @@ echo down >&3; sleep .08
 point 1240 207
 point 1331 207
 echo up >&3; sleep .3
-expect_active GWorkspace
+expect_active LumenFiles
 click 320 317
 grep -Fq 'Files: Projects, 1 items' /out/Files.log
 # The compositor must pass these chords to Files instead of moving its window.
@@ -34,7 +34,7 @@ click 320 283
 click 530 551
 wtype -k space
 sleep .6
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Field Notes.rtf'
 grim /out/native-rtf.png
 wlrctl toplevel close state:active
 sleep .7
@@ -55,8 +55,8 @@ wtype -k Escape
 sleep .4
 click 1255 207
 sleep .6
-if wlrctl toplevel list state:active | grep -q '^GWorkspace:'; then exit 1; fi
-native_launch GWorkspace
+if wlrctl toplevel list state:active | grep -q '^LumenFiles:'; then exit 1; fi
+native_launch LumenFiles
 click 1331 207
 sleep .7
-if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
+if wlrctl toplevel list | grep -q '^LumenFiles:'; then exit 1; fi

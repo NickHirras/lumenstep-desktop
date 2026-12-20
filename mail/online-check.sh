@@ -4,7 +4,7 @@
 # Xvfb with xdotool. Uses only synthetic data, a private HOME and a private bus.
 set -euo pipefail
 OUT=/out
-APP=/work/build/mail/MailDemo.bundle/LumenMail
+APP=/work/build/mail/LumenMail.app/LumenMail
 export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run LUMEN_RUN=/tmp/run LUMEN_INSTALLED=1 LUMEN_PERSONAL=1
 export LUMEN_MAIL_TRACE=1 LUMEN_MAIL_DATA_DIR=/tmp/maildata
 rm -rf "$HOME" "$LUMEN_MAIL_DATA_DIR" "$XDG_RUNTIME_DIR" "$OUT"/*.png "$OUT"/*.log "$OUT"/*.jsonl
@@ -477,7 +477,7 @@ PY
 }
 
 launcher_session() {
-    # The installed personal launcher starts LumenMail; LUMEN_MAIL_LEGACY keeps GNUMail on local mailboxes.
+    # The installed personal launcher starts online LumenMail; LUMEN_MAIL_LEGACY opens local mailboxes in LumenMail.
     : >"$LOG"
     bash /work/mail/start >>"$LOG" 2>&1 &
     app_pid=$!
@@ -490,11 +490,10 @@ launcher_session() {
     : >"$LOG"
     LUMEN_MAIL_LEGACY=1 bash /work/mail/start >>"$LOG" 2>&1 &
     app_pid=$!
-    # Transient startup windows can vanish during a single XQueryTree walk.
-    timeout 25 bash -c 'until xdotool search --onlyvisible --name "^Local - Inbox$" >/dev/null 2>&1; do sleep .2; done'
-    ! grep -q 'Mail started' "$LOG"
-    pkill -f GNUMail || true
-    sleep .5
+    MARK=0; expect 'Mail started'
+    timeout 15 xdotool search --sync --onlyvisible --name '^Local - Inbox$' >/dev/null
+    grep -q 'Demo: 0 rows, 0 selected' "$LOG"
+    quit_app
 }
 
 outbox_session() {

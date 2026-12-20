@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
-#import <FSNode.h>
+#import "LMFSNode.h"
+#import "LMFSNode.inc"
 #import "FilesTypes.inc"
 #include <assert.h>
 

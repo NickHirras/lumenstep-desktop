@@ -30,8 +30,7 @@ python3 -B test_mailbox_service.py
 python3 -B /src/mail/test_mail_pictures.py
 python3 -B /src/mail/test_mail_layout.py
 python3 -B test_release.py
-framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
-gcc $(gnustep-config --objc-flags) -Wno-unused-function -std=gnu11 -I "$framework/Versions/1/Headers" -o /tmp/drive-test /src/files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
+gcc $(gnustep-config --objc-flags) -Wno-unused-function -std=gnu11 -I /src/files -I /src/kit -o /tmp/drive-test /src/files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
 /tmp/drive-test
 timeout 60 dbus-run-session -- python3 -B test_eds.py -v
 echo "{\"op\":\"list\"}" | LUMEN_PERSONAL=1 timeout 30 dbus-run-session -- python3 -B -E -s /usr/lib/lumenstep/google/hub.py control | grep -F "\"accounts\": []"

@@ -13,7 +13,9 @@ case $mode in
 esac
 mkdir -p "$out"
 [[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+podman image exists localhost/lumen-dev || { echo "Build localhost/lumen-dev first with: ./lumen build" >&2; exit 1; }
 podman image exists "$base" || { echo "Build $base first with: bash desktop/run native-test" >&2; exit 1; }
+podman build -q -t localhost/lumen-projectcenter-build -f projectcenter/Containerfile.build projectcenter >/dev/null
 podman build -q -t "$image" -f projectcenter/Containerfile .
 if [[ $mode == build ]]; then exit 0; fi
 

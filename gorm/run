@@ -23,7 +23,10 @@ build() {
     podman build -q -t "$image" -f gorm/Containerfile.run "$out" >/dev/null
     echo "Built $image; the files to install are in build/gorm/root."
 }
-if [[ $mode == build ]] || ! podman image exists "$image"; then build; fi
+if [[ $mode == build ]] || ! podman image exists "$image" || \
+   ! podman run --rm "$image" test -x /usr/local/lib/GNUstep/Applications/InterfaceBuilder.app/InterfaceBuilder; then
+    build
+fi
 if [[ $mode == build ]]; then exit 0; fi
 [[ -x build/Lumen.theme/Lumen ]] || ./lumen build
 

@@ -6,14 +6,14 @@ export XDG_RUNTIME_DIR=$(mktemp -d)
 bash /demo/start >run.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
-win=$(timeout 18 xdotool search --sync --onlyvisible --name '^GWorkspace$' | head -1)
+win=$(timeout 18 xdotool search --sync --onlyvisible --name '^Files$' | head -1)
 xdotool windowfocus "$win" sleep .5
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
-grep -q 'FilesDemo.bundle/FilesDemo' "/proc/$pid/maps"
+grep -q 'LumenFiles.app/LumenFiles' "/proc/$pid/maps"
 import -window "$win" main.png
 # Startup stays within the sample workspace and presents one visible window.
 grep -Fq 'Files: Studio, 8 items, query <>' run.log
-test "$(xdotool search --onlyvisible --name '^GWorkspace$' | wc -l)" -eq 1
+test "$(xdotool search --onlyvisible --name '^Files$' | wc -l)" -eq 1
 
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .12 mousedown 1 sleep .15 mouseup 1 sleep .35

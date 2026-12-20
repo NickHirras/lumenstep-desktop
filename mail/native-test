@@ -14,9 +14,9 @@ if [[ $0 != /tmp/test/mail/native-test ]]; then
         bash mail/build.sh
         mkdir -p /usr/lib/lumenstep
         ln -s /opt /usr/lib/lumenstep/opt
-        cp -r build/mail/MailDemo.bundle /opt/
+        cp -r build/mail/LumenMail.app /opt/
         cp -r /src/build/Lumen.theme /work/build/
-        chmod -R a+rX /opt/MailDemo.bundle /work/build/Lumen.theme /opt/LumenAccessibility.bundle .
+        chmod -R a+rX /opt/LumenMail.app /work/build/Lumen.theme /opt/LumenAccessibility.bundle .
         runtime=$(mktemp -d)
         chown lumen "$runtime"
         runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \

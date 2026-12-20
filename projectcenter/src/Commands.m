@@ -109,7 +109,7 @@
 
     m=[self submenu:@"Project" in:main];
     [self add:@"Run" to:m action:@selector(run:) key:@"r" target:self];
-    [self add:@"Design in Gorm" to:m action:@selector(design:) key:@"D" target:self];
+    [self add:@"Design in Interface Builder" to:m action:@selector(design:) key:@"D" target:self];
     [self add:@"Build" to:m action:@selector(build:) key:@"b" target:self];
     [self add:@"Stop" to:m action:@selector(stop:) key:@"." target:self];
     [self add:@"Clean" to:m action:@selector(clean:) key:@"K" target:self];

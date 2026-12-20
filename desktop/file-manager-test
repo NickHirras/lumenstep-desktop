@@ -105,15 +105,15 @@ done
 # 2. Launch Files on ~/Downloads, then launch Editor IN FRONT OF Files (reproducing the screencast).
 LUMEN_FILES_TEST=1 lumen-files "$HOME/Downloads" >"$LUMEN_OUT/files-test.log" 2>&1 &
 for _ in {1..60}; do
-    if wlrctl toplevel find app_id:GWorkspace &&
+    if wlrctl toplevel find app_id:LumenFiles &&
        gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
            --method org.freedesktop.DBus.NameHasOwner org.lumenstep.files | grep -q true; then
         break
     fi
     sleep 0.15
 done
-wlrctl toplevel find app_id:GWorkspace
-test "$(pgrep -c -x GWorkspace)" -eq 1
+wlrctl toplevel find app_id:LumenFiles
+test "$(pgrep -c -x LumenFiles)" -eq 1
 
 lumen-editor "$HOME/Documents/notes.md" >"$LUMEN_OUT/editor-test.log" 2>&1 &
 for _ in {1..60}; do
@@ -127,15 +127,15 @@ grim /tmp/captures/01-before-xdg-open.png
 # 3. Run xdg-open on ~/Videos/LumenStep-Promo while Editor is active in front of Files.
 xdg-open "$HOME/Videos/LumenStep-Promo"
 for _ in {1..40}; do
-    if wlrctl toplevel find state:active app_id:GWorkspace &&
+    if wlrctl toplevel find state:active app_id:LumenFiles &&
        grep -q "FilesOpen:.*LumenStep-Promo.*tabs=2 active=2" "$LUMEN_OUT/files-test.log"; then
         break
     fi
     sleep 0.15
 done
-wlrctl toplevel find state:active app_id:GWorkspace
+wlrctl toplevel find state:active app_id:LumenFiles
 grep -q "FilesOpen:.*LumenStep-Promo.*tabs=2 active=2" "$LUMEN_OUT/files-test.log"
-test "$(pgrep -c -x GWorkspace)" -eq 1
+test "$(pgrep -c -x LumenFiles)" -eq 1
 sleep 0.3
 grim /tmp/captures/02-after-xdg-open-folder.png
 
@@ -151,14 +151,14 @@ gdbus call --session --dest org.freedesktop.FileManager1 \
     "['file://$HOME/Videos/LumenStep-Promo/README.md']" "''" >/dev/null
 
 for _ in {1..40}; do
-    if wlrctl toplevel find state:active app_id:GWorkspace &&
+    if wlrctl toplevel find state:active app_id:LumenFiles &&
        grep -q "FilesOpen: action=properties path=$HOME/Videos/LumenStep-Promo/README.md.*inspector=1" "$LUMEN_OUT/files-test.log"; then
         break
     fi
     sleep 0.15
 done
-wlrctl toplevel find state:active app_id:GWorkspace
-test "$(pgrep -c -x GWorkspace)" -eq 1
+wlrctl toplevel find state:active app_id:LumenFiles
+test "$(pgrep -c -x LumenFiles)" -eq 1
 sleep 0.3
 grim /tmp/captures/03-after-filemanager1-properties.png
 

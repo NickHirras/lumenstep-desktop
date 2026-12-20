@@ -1,4 +1,4 @@
-# GWorkspace (Lumen Files)
+# Files (LumenFiles)
 
 Run `./lumen desktop-native` and click **Files** to use the native Wayland backend (`libgnustep-wayland`), or `./lumen personal` for persistent `~/Documents` browsing.
 
@@ -8,7 +8,7 @@ Files uses the unified 48-unit header (`[26×26 App Chip]`, trailing **Minimize 
 
 Set `LUMEN_FILES_IMAGE` and `LUMEN_DESKTOP_IMAGE` to reuse private Files and desktop test images. The isolated transfer test uses two disposable filesystems to check cross-volume cleanup and changed revisions.
 
-Run `./files/run live` from an X11 or XWayland session. Run `./files/run test` to exercise the viewer under Xvfb and capture `build/files/main.png`, `grid.png`, `search.png`, and `preview.png`. Run `bash files/run-verify sidebar` for the focused [sidebar walkthrough](../docs/hig/files-sidebar.md) with disposable folders in both appearances. Run `bash files/run-verify` to compile the bundle and verify native Wayland interactions, `desktop/files-native-test`, `desktop/drag-test`, and `LUMEN_PERSONAL` persistence inside `localhost/lumen-desktop`.
+Run `./files/run live` from an X11 or XWayland session. Run `./files/run test` to exercise the viewer under Xvfb and capture `build/files/main.png`, `grid.png`, `search.png`, and `preview.png`. Run `bash files/run-verify sidebar` for the focused [sidebar walkthrough](../docs/hig/files-sidebar.md) with disposable folders in both appearances. Run `bash files/run-verify` to compile the app and verify native Wayland interactions, `desktop/files-native-test`, `desktop/drag-test`, and `LUMEN_PERSONAL` persistence inside `localhost/lumen-desktop`.
 
 Run `bash desktop/accessibility-test` for live AT-SPI checks of Files rows, focus, metadata, selection and activation.
 
@@ -16,11 +16,11 @@ The Inspector shows your effective read and write access. In the sample Studio, 
 
 ## Features
 
-Debian's GWorkspace runs with the Lumen theme and the `FilesDemo.bundle` AppKit plugin. The main list, grid and active column use LumenKit's stable selection model. At narrow widths the Locations and View menus take over from the sidebar and toolbar. The Inspector can open over the content and Escape dismisses it.
+Files is a standalone GNUstep AppKit + LumenKit application (`LumenFiles.app/LumenFiles`) with the Lumen theme and `LMFSNode` filesystem model. The main list, grid and active column use LumenKit's stable selection model. At narrow widths the Locations and View menus take over from the sidebar and toolbar. The Inspector can open over the content and Escape dismisses it.
 
 - **Favorites** start with Home, Documents, Pictures and Downloads in a login, or the sample workspace, Projects, Assets and Notes in the preview. Every shortcut is editable. Select a folder or navigate into it and use `Ctrl+D`, the File menu or the Inspector. Drag folders anywhere in **Favorites**, including onto an existing shortcut. The line shows where the shortcuts will go. Existing shortcuts change position. Files and mixed selections are rejected there. Nothing is copied or moved on disk.
 - **Reordering and removal** work through a secondary click on a shortcut. Drag a shortcut between rows, or open the favorite and use `Ctrl+Shift+Up/Down` to reorder it. Removing a shortcut leaves its folder and the open view untouched. **File → Restore Default Favorites** appends missing defaults and preserves custom shortcuts and their order. Locations lists system destinations and mounts separately.
-- **Saved favorites** use `LumenFilesFavorites` in the GWorkspace defaults. A missing key starts with defaults and imports unique old `LumenFilesPinnedFavorites` paths. An empty array stays empty. An offline shortcut stays in the list, and same-named folders show their parent.
+- **Saved favorites** use `LumenFilesFavorites` in the `LumenFiles` defaults (migrated automatically on first launch from `GWorkspace.plist` if present). A missing key starts with defaults and imports unique old `LumenFilesPinnedFavorites` paths. An empty array stays empty. An offline shortcut stays in the list, and same-named folders show their parent.
 - **Navigation** uses `Alt+Left/Right` or `Ctrl+[/]` for Back and Forward, and `Alt+Up` or Backspace for the enclosing folder. Within a session a visit remembers selection, sort, layout, search and scroll position. Use **Window → Open Beside** (`Ctrl+Alt+N`) on a folder or file to browse independently alongside the current window. A file is revealed in its enclosing folder. If the compositor cannot place a peer, Files opens a tab.
 - **Keyboard selection** uses arrows, Home, End and Shift for ranges. Move focus alone with Ctrl+arrows and toggle the focused item with Ctrl+Space. Secondary click or Shift+F10 on a selected item targets the whole group.
 - **Tabs**: Multi-tab browsing (`LMTabScrollView`, `LMTabItemButton`, `LMTabCloseButton`, `LMTabOverflowButton` and `LMPillMark`) with independent folder path, back/forward history, selection, search query, view mode, and sort state per tab. Auto-hides when a single tab is open (preserving the default geometry), integrates into the 48-unit header while tabs fit comfortably, promotes to a full-width row below the header when tabs outgrow it, and scrolls horizontally with edge fades and an **All Tabs** count pill on overflow. Drag tabs to reorder them (with edge auto-scroll) or drag vertically away from the strip to detach a tab into a new window; open via the `+` button, `Ctrl+T`, **File → New Tab**, or **View → Show Tab Bar**; close tabs with `×`, middle-click, or `Ctrl+W`; cycle tabs with `Ctrl+Tab` / `Ctrl+Shift+Tab`.

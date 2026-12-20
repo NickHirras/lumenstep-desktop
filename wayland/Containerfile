@@ -1,34 +1,49 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
-RUN echo 'deb-src http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/source.list && \
-    apt-get update -qq && apt-get install -y --no-install-recommends \
-      libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev weston && rm -rf /var/lib/apt/lists/*
-RUN apt-get update -qq && cd /tmp && apt-get source gnustep-back=0.32.0-3 && rm -rf /var/lib/apt/lists/*
-COPY desktop/protocols/appmenu.xml /tmp/
-RUN cd /tmp/gnustep-back-0.32.0/Source/wayland && \
-    wayland-scanner client-header /tmp/appmenu.xml appmenu-client.h && \
-    wayland-scanner private-code /tmp/appmenu.xml appmenu-code.c
-RUN apt-get update -qq && apt-get install -y --no-install-recommends wayland-protocols && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+      curl ca-certificates patch xz-utils wayland-protocols \
+      libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev weston && \
+    rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /tmp/gnustep-back-0.32.0 && cd /tmp && \
+    pool=https://deb.debian.org/debian/pool/main/g/gnustep-back && \
+    curl -fsSLO "$pool/gnustep-back_0.32.0.orig.tar.gz" && \
+    curl -fsSLO "$pool/gnustep-back_0.32.0-3.debian.tar.xz" && \
+    printf '%s\n' \
+      'ce171095012ac5d845f6e1285a5c71e011fd00aa5981ea1d5a5183706478218d  gnustep-back_0.32.0.orig.tar.gz' \
+      '2066ff3db42da619ef81e9229e991189fcbd8316b3a6ef17e8e1cd6d4a8aa618  gnustep-back_0.32.0-3.debian.tar.xz' \
+      | sha256sum -c - && \
+    tar xzf gnustep-back_0.32.0.orig.tar.gz -C /tmp/gnustep-back-0.32.0 --strip-components=1 && \
+    tar xJf gnustep-back_0.32.0-3.debian.tar.xz -C /tmp/gnustep-back-0.32.0 && \
+    rm -f /tmp/gnustep-back_0.32.0* && \
+    cd /tmp/gnustep-back-0.32.0 && \
+    while read -r p; do [ -n "$p" ] && patch -p1 <"debian/patches/$p"; done <debian/patches/series
+COPY desktop/protocols/appmenu.xml desktop/protocols/beside.xml /tmp/
 COPY wayland/wlr-data-control-unstable-v1.xml /tmp/
+COPY wayland/src/ /tmp/gnustep-back-0.32.0/
+COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc \
+     wayland/DesktopLayers.inc wayland/Activation.inc wayland/Beside.inc \
+     /tmp/gnustep-back-0.32.0/Source/wayland/
+COPY wayland/clip.patch /tmp/
 RUN cd /tmp/gnustep-back-0.32.0 && \
+    patch -p1 </tmp/clip.patch && \
+    wayland-scanner client-header /tmp/appmenu.xml Source/wayland/appmenu-client.h && \
+    wayland-scanner private-code /tmp/appmenu.xml Source/wayland/appmenu-code.c && \
+    wayland-scanner client-header /tmp/beside.xml Source/wayland/beside-client.h && \
+    wayland-scanner private-code /tmp/beside.xml Source/wayland/beside-code.c && \
     xml=/usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml && \
     wayland-scanner client-header "$xml" Source/wayland/decoration-client.h && \
     wayland-scanner private-code "$xml" Source/wayland/decoration-code.c && \
-    wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
-    wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c
-COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc wayland/DesktopLayers.inc wayland/Activation.inc /tmp/gnustep-back-0.32.0/Source/wayland/
-COPY desktop/protocols/beside.xml wayland/Beside.inc /tmp/gnustep-back-0.32.0/Source/wayland/
-RUN cd /tmp/gnustep-back-0.32.0/Source/wayland && \
     act=/usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml && \
-    wayland-scanner client-header "$act" activation-client.h && \
-    wayland-scanner private-code "$act" activation-code.c && \
-    wayland-scanner client-header beside.xml beside-client.h && \
-    wayland-scanner private-code beside.xml beside-code.c
-COPY wayland/beside.patch wayland/backend.patch wayland/repeat.patch wayland/scroll.patch wayland/minimum.patch wayland/resize.patch wayland/layers.patch wayland/layer-scale.patch wayland/clip.patch wayland/activation.patch /tmp/
-RUN cd /tmp/gnustep-back-0.32.0 && patch -p1 < /tmp/backend.patch && patch -p1 < /tmp/repeat.patch && patch -p1 < /tmp/scroll.patch && patch -p1 </tmp/minimum.patch && patch -p1 </tmp/resize.patch && patch -p1 </tmp/layers.patch && patch -p1 </tmp/layer-scale.patch && patch -p1 </tmp/beside.patch && patch -p1 </tmp/clip.patch && patch -p1 </tmp/activation.patch && \
+    wayland-scanner client-header "$act" Source/wayland/activation-client.h && \
+    wayland-scanner private-code "$act" Source/wayland/activation-code.c && \
+    layer=Source/wayland/protocols/wlr-layer-shell-unstable-v1.xml && \
+    wayland-scanner client-header "$layer" Headers/wayland/wlr-layer-shell-client-protocol.h && \
+    wayland-scanner private-code "$layer" Source/wayland/wlr-layer-shell-protocol.c && \
+    wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
+    wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c && \
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
     ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
-    make -j8 && make install
+    make -j6 && make install
 COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
 RUN cd /tmp/gnustep-back-0.32.0/Tools && \
     sed -i 's/@"XPbOwner"/@"WaylandPbOwner"/' gpbs.m && \

@@ -138,7 +138,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     CGFloat x=LMLayoutPageInset, width=Split-2*x;
     actions=[NSMutableArray new];
     if (hasGorm) {
-        LPCStartButton *visual=[self button:@"New visual app…" detail:@"Design a working window in Gorm"
+        LPCStartButton *visual=[self button:@"New visual app…" detail:@"Design a working window in Interface Builder"
             icon:IconPlus frame:NSMakeRect(x,136,width,56) action:@selector(newVisual:)];
         visual->primary=YES;
         [actions addObject:visual];
@@ -149,7 +149,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
         icon:IconFolder frame:NSMakeRect(x,260,width,56) action:@selector(openProject:)]];
     [actions addObject:[self button:@"Tidewatch" detail:@"Build and run a tide chart"
         icon:IconPlay frame:NSMakeRect(x,364,width,56) action:@selector(openSample:)]];
-    if (hasGorm) [actions addObject:[self button:@"Fieldnotes" detail:@"Edit a data entry form in Gorm"
+    if (hasGorm) [actions addObject:[self button:@"Fieldnotes" detail:@"Edit a data entry form in Interface Builder"
         icon:IconNote frame:NSMakeRect(x,424,width,56) action:@selector(openFieldnotes:)]];
     return self;
 }
@@ -163,8 +163,19 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 }
 - (void)openSample:(id)sender { [LPCWelcome openSample]; }
 - (void)openFieldnotes:(id)sender {
-    [LPCWelcome openSampleFrom:(getenv("LUMEN_INSTALLED") ?
-        @"/usr/lib/lumenstep/work/gorm/sample/Fieldnotes" : @"/work/gorm/sample/Fieldnotes")];
+    NSFileManager *fm=[NSFileManager defaultManager];
+    NSArray *candidates=getenv("LUMEN_INSTALLED")
+        ? [NSArray arrayWithObjects:
+            @"/usr/lib/lumenstep/work/interface-builder/sample/Fieldnotes",
+            @"/usr/lib/lumenstep/work/gorm/sample/Fieldnotes",
+            nil]
+        : [NSArray arrayWithObjects:
+            @"/work/interface-builder/sample/Fieldnotes",
+            @"/work/gorm/sample/Fieldnotes",
+            nil];
+    for (NSString *path in candidates)
+        if ([fm fileExistsAtPath:path]) { [LPCWelcome openSampleFrom:path]; return; }
+    [LPCWelcome openSampleFrom:[candidates lastObject]];
 }
 - (void)openRecent:(NSButton *)sender { [LPCWelcome openProjectAt:[recents objectAtIndex:[sender tag]]]; }
 - (void)reload {
@@ -209,7 +220,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     if (!hasGorm) return;
     LMLabel(@"Your first visual app",x,202,width,LMTypeHeadingSize,YES,p.ink);
     NSString *steps[]={@"Create a visual app and give it a name.",
-        @"Drag controls from the library in Gorm.", @"Save, then return here and press Ctrl+R."};
+        @"Drag controls from the library in Interface Builder.", @"Save, then return here and press Ctrl+R."};
     for (int i=0; i<3; i++) {
         CGFloat y=248+i*48;
         LMLabel([NSString stringWithFormat:@"%d",i+1],x,y,LMSizeIcon,LMTypeActionSize,YES,p.accentText);
@@ -222,10 +233,10 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 
 static NSString *const types[]={@"LumenKit Application", @"Visual Application", @"Reader Application", @"Application",
     @"Tool", @"Library", @"Framework", @"Bundle"};
-static NSString *const titles[]={@"LumenKit form", @"Visual app with Gorm", @"Collection with reader", @"GNUstep application",
+static NSString *const titles[]={@"LumenKit form", @"Visual app with Interface Builder", @"Collection with reader", @"GNUstep application",
     @"Command-line tool", @"Library", @"Framework", @"Bundle"};
 static NSString *const details[]={@"Build a reading time calculator with two fields and a shared form.",
-    @"Design a window in Gorm. The Greet button already calls AppController.",
+    @"Design a window in Interface Builder. The Greet button already calls AppController.",
     @"Browse a field guide with a list and a reader that adapt to the window.",
     @"Start from the standard GNUstep application template.",
     @"Run a program in the terminal.", @"Share code through public headers.",
@@ -350,7 +361,7 @@ static BOOL validFolder(NSString *folder) {
     NSInteger index=[kind indexOfSelectedItem];
     NSString *help=details[index];
     if (index==1 && !LPCCanOpenGorm(@"MainMenu.gorm"))
-        help=@"You can run the app now. Install lumenstep-gorm to edit its window.";
+        help=@"You can run the app now. Install lumenstep-interface-builder to edit its window.";
     [form setLeadingControl:kind help:help];
 }
 - (id)initWithFrame:(NSRect)frame {

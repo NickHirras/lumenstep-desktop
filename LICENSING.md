@@ -4,9 +4,9 @@ The [project license](LICENSE) grants **GPL-2.0-or-later** for the original desk
 
 The [Reader](reader/LICENSING.md) uses GPL-3.0-or-later and includes Grr’s entity table. The [Dictionary scanner](dictionary/NSScanner+Base64Encoding.m) retains GPL-2.0-only terms. See the upstream notices for [Dictionary](dictionary/UPSTREAM-COPYRIGHT), [Calculator](calculator/UPSTREAM-COPYRIGHT), [Music](music/UPSTREAM-COPYRIGHT) and [Camera](camera/UPSTREAM-COPYRIGHT).
 
-The [ProjectCenter interface](projectcenter/README.md#license) is GPL-2.0-or-later. It runs inside Debian’s GPL-3.0-or-later ProjectCenter. The combined application uses GPLv3.
+The [ProjectCenter integration](projectcenter/README.md#license) builds ProjectCenter 0.7.0 privately from checksum-verified Debian source and loads `ProjectCenterLumen.bundle` (GPL-2.0-or-later). Upstream ProjectCenter is GPL-3.0-or-later, so the combined application uses GPL-3.0-or-later.
 
-The [Gorm integration](gorm/README.md#license) builds Gorm 1.5.0 from verified source with a patch. The combined program uses GPL-3.0-or-later. Its InterfaceBuilder library retains LGPL-2.1-or-later terms. The package includes the upstream copyright notice.
+The [Interface Builder integration](gorm/README.md#license) builds Gorm 1.5.0 privately from verified source with a patch and LumenStep workspace UI (`lumenstep-interface-builder`). The combined program uses GPL-3.0-or-later. Its InterfaceBuilder library retains LGPL-2.1-or-later terms. Both developer packages include their upstream copyright notices.
 
 The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1-or-later. The application UI uses GPL-2.0-or-later and links Debian’s libvterm.
 
@@ -14,17 +14,16 @@ The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1
 
 ## What we build
 
-The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, build Editor from the included Objective-C sources, and build a patched GNUstep Wayland backend and pasteboard server for the native session.
+The repository contains a shell, theme, first-party AppKit applications, build scripts, patches and sample data. We use Debian's packaged GNUstep core libraries (`gnustep-base`, `gnustep-gui`), build our own native applications (`LumenFiles`, `LumenCalendar`, `LumenContacts`, `LumenMail`, `LumenEditor`, `LumenTerminal`, `LumenStore`, and utilities) directly from Objective-C sources, build private copies of ProjectCenter 0.7.0 and Interface Builder (Gorm 1.5.0), and compile an owned GNUstep Wayland backend (`wayland/src/`) and pasteboard server for the native session.
 
 The table lists the principal licenses recorded in the installed Debian packages. Individual files, tools, images and fonts can have different terms. Check the complete copyright files for the versions actually distributed.
 
 | Component | Principal terms | Integration |
 | --- | --- | --- |
-| [GNUstep GUI](https://sources.debian.org/src/gnustep-gui/0.32.0-3/debian/copyright/) and [Back](https://sources.debian.org/src/gnustep-back/0.32.0-3/debian/copyright/) | LGPL-2.1-or-later for the libraries | AppKit, theme, [Wayland backend patch](wayland/backend.patch) |
+| [GNUstep GUI](https://sources.debian.org/src/gnustep-gui/0.32.0-3/debian/copyright/) and [Back](https://sources.debian.org/src/gnustep-back/0.32.0-3/debian/copyright/) | LGPL-2.1-or-later for the libraries | AppKit, theme, [owned Wayland backend sources](wayland/src) |
 | [GNUstep gpbs](https://sources.debian.org/src/gnustep-back/0.32.0-3/Tools/gpbs.m/) and [Wayland pasteboard owner](wayland/WaylandPasteboard.m) | [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt) | Separate native pasteboard process |
 | [wlroots data-control XML](wayland/wlr-data-control-unstable-v1.xml) | Permissive license included in the XML | Client bindings generated at build time |
-| [Addresses](https://sources.debian.org/src/gnustep-addresses/0.5.0-2/debian/copyright/) | LGPL-2.1-or-later | Contacts integration |
-| [GWorkspace](https://sources.debian.org/src/gworkspace/1.1.0-2/debian/copyright/), [SimpleAgenda](https://sources.debian.org/src/agenda.app/0.47-2/debian/copyright/) and [GNUMail](https://sources.debian.org/src/gnumail/1.4.0-3/debian/copyright/) | GPL-2.0-or-later for the apps | In-process plug-ins that access application objects |
+| [ProjectCenter 0.7.0](https://sources.debian.org/src/projectcenter.app/0.7.0-3/debian/copyright/) and [Gorm 1.5.0](https://sources.debian.org/src/gorm.app/1.5.0-1/debian/copyright/) | GPL-3.0-or-later (with LGPL-2.1-or-later libraries) | Privately built developer tools (`lumenstep-projectcenter`, `lumenstep-interface-builder`) |
 | [KDE AppMenu protocol](desktop/protocols/appmenu.xml) | MIT, David Edmundson | Server bindings generated at build time |
 | [labwc](https://sources.debian.org/src/labwc/0.8.3-1/debian/copyright/) | GPL-2.0-only for the main compositor | Separate process, controlled over Wayland |
 | libdisplay-info.so.2 | Debian libdisplay-info2 copyright and license notices | Sid compositor packages carry a private copy and ship the Debian notices in `/usr/share/doc/lumenstep-compositor/libdisplay-info.copyright` |

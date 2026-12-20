@@ -34,7 +34,7 @@ pid=$!
 trap 'kill -KILL "$pid" 2>/dev/null || true; rm -rf "$rt_dir"' EXIT
 win=$(find_win '^Calendar')
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
-grep -q 'AgendaDemo.bundle/AgendaDemo' "/proc/$pid/maps"
+grep -q 'LumenCalendar.app/LumenCalendar' "/proc/$pid/maps"
 for _ in $(seq 1 50); do
     if grep -q "Verified reminder replacement" run.log; then break; fi
     sleep .1
@@ -126,7 +126,7 @@ import -window "$win" agenda.png
 click 286 46
 grep -q 'Calendar view: Month, selected 2026-12-14' run.log
 
-test "$(grep -c 'LocalStore written to .*Studio$' run.log)" -ge 4
+test "$(grep -c 'LocalStore written to .*Studio\.ics$' run.log)" -ge 4
 kill -KILL "$pid"
 wait "$pid" 2>/dev/null || true
 
@@ -139,7 +139,7 @@ click 445 485
 grep -q 'selected 2026-12-14, Creative review revised' restart.log
 click 445 507
 grep -q 'selected 2026-12-14, Proof delivery' restart.log
-grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
+grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"
 
 # Regression: close Edit appointment, toggle Light <-> Dark live, reopen, edit & save
 click 445 485
@@ -197,7 +197,7 @@ if xdotool search --onlyvisible --name '^Edit event$' >/dev/null 2>&1; then
     echo 'Edit event did not close silently on window close' >&2; exit 1
 fi
 test -s "$HOME/GNUstep/Library/LumenCalendar/Drafts.plist"
-if grep -qa 'Creative review parked' "$HOME/GNUstep/Library/SimpleAgenda/Studio"; then
+if grep -qa 'Creative review parked' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"; then
     echo 'Unsaved draft mutated Studio store before Save' >&2; exit 1
 fi
 xdotool windowfocus "$win" key alt+q
@@ -214,7 +214,7 @@ if xdotool search --onlyvisible --name '^Edit event$' >/dev/null 2>&1; then
     echo 'Restored Edit event did not close on explicit Cancel' >&2; exit 1
 fi
 grep -q 'Calendar draft discarded:' draft-restore.log
-if grep -qa 'Creative review parked' "$HOME/GNUstep/Library/SimpleAgenda/Studio"; then
+if grep -qa 'Creative review parked' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"; then
     echo 'Cancelled draft mutated Studio store' >&2; exit 1
 fi
 
@@ -225,7 +225,7 @@ xdotool windowfocus "$editor" type --delay 35 'Draft across quit'
 xdotool windowfocus "$win" key alt+q
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
-if grep -qa 'Draft across quit' "$HOME/GNUstep/Library/SimpleAgenda/Studio"; then
+if grep -qa 'Draft across quit' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"; then
     echo 'Unsaved New event draft mutated Studio store on quit' >&2; exit 1
 fi
 
@@ -240,7 +240,7 @@ grep -q 'Calendar draft cleared:' draft-save.log
 xdotool windowfocus "$win" key alt+q
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
-grep -qa 'Draft across quit' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
+grep -qa 'Draft across quit' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"
 
 if grep -Ei 'exception|unrecognized selector|segmentation' run.log restart.log draft-restore.log draft-save.log; then exit 1; fi
-echo 'Verified SimpleAgenda and Lumen: Month/Week/Day views, Today navigation, calendar filtering, event selection/editing/creation, reminders, live Light/Dark appointment editor regression, draft recovery across close/quit/relaunch, and persistence across restart.'
+echo 'Verified LumenCalendar and Lumen: Month/Week/Day views, Today navigation, calendar filtering, event selection/editing/creation, reminders, live Light/Dark appointment editor regression, draft recovery across close/quit/relaunch, and persistence across restart.'

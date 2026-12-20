@@ -66,7 +66,7 @@ grep -Fq '2 complete, 1 failed' /out/Files.log
 grep -qx changed Destination/E.txt
 test ! -e 'Destination/E copy.txt'
 grep -qx E Source/E.txt
-wlrctl toplevel focus app_id:GWorkspace title:Files
+wlrctl toplevel focus app_id:LumenFiles title:Files
 sleep .4
 key -M ctrl -M shift -k r -m shift -m ctrl
 sleep .5

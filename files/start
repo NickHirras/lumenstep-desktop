@@ -106,10 +106,19 @@ touch -t 202612131530 "$root/Launch Checklist.txt"
 touch -t 202612121830 "$root/Project Brief.md"
 
 fi
+script_dir=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(cd "$script_dir/.." && pwd)
+bin=/opt/LumenFiles.app/LumenFiles
+if [[ ! -x $bin && -x "$repo_root/opt/LumenFiles.app/LumenFiles" ]]; then
+    bin="$repo_root/opt/LumenFiles.app/LumenFiles"
+elif [[ ! -x $bin && -x "$repo_root/build/files/LumenFiles.app/LumenFiles" ]]; then
+    bin="$repo_root/build/files/LumenFiles.app/LumenFiles"
+fi
+theme=/work/build/Lumen.theme
+if [[ ! -d $theme && -d "$repo_root/build/Lumen.theme" ]]; then
+    theme="$repo_root/build/Lumen.theme"
+fi
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
-exec GWorkspace "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
-    -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
-    -GSAppKitUserBundles '("/opt/FilesDemo.bundle")' -no_desktop YES -hidedock YES -xbundle NO \
-    -uses_recycler NO -usefiend NO -tshelf NO -uses_inspector NO -NoWarnOnQuit YES \
-    -GSMetadataIndexingEnabled NO -GSFileBrowserHideDotFiles YES
+exec "$bin" "${backend[@]}" -GSTheme "$theme" -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle

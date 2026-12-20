@@ -11,11 +11,11 @@ image=${LUMEN_CONTACTS_IMAGE:-localhost/lumen-contacts}
 if [[ -z ${LUMEN_CONTACTS_IMAGE:-} ]]; then
     podman build -q -f contacts/Containerfile -t "$image" contacts
 fi
-mkdir -p build/contacts/ContactsDemo.bundle/Resources
-bundle=build/contacts/ContactsDemo.bundle/ContactsDemo
+mkdir -p build/contacts/LumenContacts.app/Resources
+app=build/contacts/LumenContacts.app/LumenContacts
 seed=build/contacts/seed
-for source in contacts/Containerfile contacts/build contacts/ContactsDemo.m contacts/Seed.m contacts/*.inc kit/*.h kit/*.inc; do
-    if [[ ! -f $bundle || ! -x $seed || $source -nt $bundle || $source -nt $seed ]]; then
+for source in contacts/Containerfile contacts/build contacts/ContactsDemo.m contacts/Seed.m contacts/LMAddresses.h contacts/*.inc kit/*.h kit/*.inc; do
+    if [[ ! -f $app || ! -x $seed || $source -nt $app || $source -nt $seed ]]; then
         podman run --rm --network=none -v "$PWD/contacts:/work/contacts:ro" \
             -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/contacts:/work/build/contacts" "$image" bash contacts/build
         break
@@ -23,7 +23,7 @@ for source in contacts/Containerfile contacts/build contacts/ContactsDemo.m cont
 done
 opts=(--rm --init --network=none
     -v "$PWD/build/Lumen.theme:/theme/Lumen.theme:ro"
-    -v "$PWD/build/contacts/ContactsDemo.bundle:/opt/ContactsDemo.bundle:ro"
+    -v "$PWD/build/contacts/LumenContacts.app:/opt/LumenContacts.app:ro"
     -v "$PWD/build/contacts/seed:/opt/contacts-seed:ro"
     -v "$PWD/contacts:/demo:ro")
 if [[ $mode == test ]]; then

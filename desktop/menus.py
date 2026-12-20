@@ -229,7 +229,7 @@ class MenuView:
             self.bar.append(item)
             item.show()
         if 'LUMEN_SESSION_TEST' in os.environ:
-            print('Menu items', name, [item.get_label() for item in items])
+            print('Menu items', name, [child.get_label() for child in self.bar.get_children()])
         return False
 
     def append_windows(self, menu):

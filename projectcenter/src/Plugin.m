@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Loads into the Debian ProjectCenter 0.7 binary and connects the LumenStep
+// Loads into the private ProjectCenter 0.7 binary and connects the LumenStep
 // interface to the upstream project, editor, build and launch controllers.
 #import "Core.h"
 #import <LumenStep/LumenLifetime.inc>

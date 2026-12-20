@@ -213,8 +213,10 @@ class Menu:
 
 
 def is_application_menu(name, title):
-    return title in (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail',
-                     'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info', 'App')
+    return title in (name, 'Lumen '+name, 'LumenContacts', 'LumenCalendar', 'LumenFiles',
+                     'LumenMail', 'InterfaceBuilder', 'Interface Builder',
+                     'AddressManager', 'SimpleAgenda', 'GNUMail',
+                     'GWorkspace', 'Gallery', 'Lumen Store', 'Info', 'App')
 
 
 def panel_items(system, name, rows):

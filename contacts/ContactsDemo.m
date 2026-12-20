@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Alternate window presentation for Debian AddressManager 0.5.
+// Standalone LumenContacts application.
 #import <AppKit/AppKit.h>
-#import <Addresses/Addresses.h>
 #import <GNUstepGUI/GSTheme.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#import "LMAddresses.h"
+#import "LMAddresses.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenPeople.h"
 #import "../kit/LumenLayout.h"
@@ -19,6 +21,7 @@
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenCheckpoint.inc"
+#import "../kit/LumenLifetime.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -33,12 +36,6 @@ enum {
 };
 
 static NSString *const FavoriteProperty = @"LumenFavorite";
-
-@interface NSObject (AddressManagerController)
-- (void)selectGroup:(ADGroup *)group;
-- (void)selectPerson:(ADPerson *)person;
-- (void)doExportPerson:(id)sender;
-@end
 
 // ---- Local AddressBook helpers ----
 
@@ -730,7 +727,6 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 @interface ContactsSurface : NSView <LMAccountObserver, NSWindowDelegate, LMTransitionLayout>
 {
     ADAddressBook *book;
-    id controller;
     ADGroup *group;
     BOOL favoritesOnly;
     ADPerson *selection;
@@ -840,7 +836,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     NSRect loadMoreRowRect;
     BOOL hasLoadMoreRow;
 }
-- (void)installWithController:(id)value;
+- (void)install;
 - (BOOL)canBrowse;
 - (CGFloat)textScale;
 - (BOOL)isTouchInput;
@@ -895,7 +891,9 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)reloadContacts;
 - (void)listClick:(NSPoint)point;
 - (void)cancelNewGroup;
-- (void)connectMenu:(NSMenu *)menu;
+- (void)focusSearch:(id)sender;
+- (BOOL)canCloseNow:(BOOL)showFailureSheet;
+- (BOOL)lumenPrepareSessionExit;
 - (void)loadMoreOnlineContacts;
 - (NSUInteger)firstVisibleRowForY:(CGFloat)minY;
 - (void)clearSearch:(id)sender;
@@ -1006,10 +1004,11 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         return YES;
     }
     if (ctrl && key=='f' && [self canBrowse]) {
-        [self showPage:LMList];
-        [[self window] makeFirstResponder:search];
-        [search selectText:self];
-        LMSyncTextFieldEditor(search);
+        [self focusSearch:nil];
+        return YES;
+    }
+    if (ctrl && key=='m' && [self canBrowse]) {
+        if (![event isARepeat]) { [mergeButton acknowledgePress]; [self beginMerge:nil]; }
         return YES;
     }
     if (key==NSTabCharacter || key==NSBackTabCharacter) {
@@ -1138,7 +1137,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [super dealloc];
 }
 
-- (void)installWithController:(id)value {
+- (void)install {
     page = LMList;
     workTop = LMSizeHeader;
     detailTransitionProgress = 1.0;
@@ -1151,7 +1150,6 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     copyButtons = [NSMutableArray new];
     keyOrder = [NSMutableArray new];
     history = [NSUndoManager new];
-    controller = value;
     book = [ADAddressBook sharedAddressBook];
     rowPositions = [NSMutableArray new];
     rowInitials = [NSMutableArray new];
@@ -2072,7 +2070,6 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [selectedID release];
 
     [self rebuildRowPositions];
-    [controller selectPerson:selection];
     [[[self window] contentView] setNeedsDisplay:YES];
     [[self window] setTitle:@"Contacts"];
     [self layoutControls];
@@ -2290,7 +2287,6 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [notice release];
     notice = nil;
     noticeIsError = NO; noticeIsPositive = NO;
-    [controller selectPerson:selection];
     [list scrollRectToVisible:NSMakeRect(0,[[rowPositions objectAtIndex:index] doubleValue]-20,1,70)];
     [self layoutControls];
     [card scrollPoint:NSZeroPoint];
@@ -2548,7 +2544,6 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     searchActive = NO; restoreCount = 0;
     favoritesOnly = favs;
     group = targetGroup;
-    [controller selectGroup:group];
     [[search currentEditor] setString:@""];
     [search setStringValue:@""];
     [search setShowsClearButton:NO];
@@ -3047,19 +3042,25 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     return !saving && !onlineWriting && ![LMReview activeIn:[self window]]
         && ([self checkpoint:YES] || ![self hasDirtyDraft]);
 }
-- (BOOL)windowShouldClose:(id)sender {
-    if (discardRecovery) { [NSApp terminate:sender]; return NO; }
-    if ([LMReview cancelActiveIn:[self window]]) return NO;
+- (BOOL)canCloseNow:(BOOL)showFailureSheet {
+    if (discardRecovery) return YES;
+    if ([LMReview activeIn:[self window]]) return NO;
     if (saving || onlineWriting) return NO;
     if (![self checkpoint:YES] && [self hasDirtyDraft]) {
-        LMReview *sheet = [LMReview presentCheckpointFailureIn:[self window] header:LMSizeHeader
-            explanation:@"Contacts couldn’t save your latest draft edits. Cancel to keep working, or close without saving."
-            target:self action:@selector(discardFailedCheckpoint:)];
-        [self styleReview:sheet];
+        if (showFailureSheet) {
+            LMReview *sheet = [LMReview presentCheckpointFailureIn:[self window] header:LMSizeHeader
+                explanation:@"Contacts couldn’t save your latest draft edits. Cancel to keep working, or close without saving."
+                target:self action:@selector(discardFailedCheckpoint:)];
+            [self styleReview:sheet];
+        }
         return NO;
     }
-    [NSApp terminate:sender];
-    return NO;
+    return YES;
+}
+- (BOOL)windowShouldClose:(id)sender {
+    if (discardRecovery) return YES;
+    if ([LMReview cancelActiveIn:[self window]]) return NO;
+    return [self canCloseNow:YES];
 }
 
 - (void)showEditForm {
@@ -3700,6 +3701,14 @@ static NSString *contactsReadVCardFile(NSString *path) {
     return YES;
 }
 
+- (void)focusSearch:(id)sender {
+    if (![self canBrowse]) return;
+    [self showPage:LMList];
+    [[self window] makeFirstResponder:search];
+    [search selectText:self];
+    LMSyncTextFieldEditor(search);
+}
+
 - (BOOL)validateMenuItem:(id<NSMenuItem>)item {
     SEL action = [item action];
     if ([LMReview activeIn:[self window]]) return NO;
@@ -3710,9 +3719,14 @@ static NSString *contactsReadVCardFile(NSString *path) {
         return undo ? [manager canUndo] : [manager canRedo];
     }
     if (sel_isEqual(action,@selector(commitEdits:))) return (editing || merging) && [done isEnabled];
+    if (sel_isEqual(action,@selector(openOnlineSettings:))) return onlineAvailable;
     if (![self canBrowse]) return NO;
+    if (sel_isEqual(action,@selector(focusSearch:))) return YES;
     if (sel_isEqual(action,@selector(beginNew:))) return [add isEnabled];
-    if (!store) return sel_isEqual(action,@selector(exportContact:));
+    if (sel_isEqual(action,@selector(exportContact:)))
+        return [self isOnlineMode] ? [self currentOnlineContact] != nil : selection != nil;
+    if (!store) return NO;
+    if (sel_isEqual(action,@selector(beginNewGroup:)) || sel_isEqual(action,@selector(showTrash:))) return YES;
     if (sel_isEqual(action,@selector(importVCard:))) return !activeOnlineSource;
     if (sel_isEqual(action,@selector(beginMerge:)))
         return !activeOnlineSource && selection && ![selection readOnly] && [[book people] count] >= 2;
@@ -3720,99 +3734,194 @@ static NSString *contactsReadVCardFile(NSString *path) {
         return activeOnlineSource ? [self onlineContactCanEdit:[self currentOnlineContact]] : selection && ![selection readOnly];
     return YES;
 }
+@end
 
-- (void)connectMenu:(NSMenu *)menu {
-    if ([[menu title] isEqual:@"Edit"]) {
-        [[menu insertItemWithTitle:@"Undo" action:@selector(undoContact:) keyEquivalent:@"" atIndex:0] setTarget:self];
-        [[menu insertItemWithTitle:@"Redo" action:@selector(redoContact:) keyEquivalent:@"" atIndex:1] setTarget:self];
+@interface LumenContactsAppDelegate : NSObject {
+    NSWindow *window;
+    ContactsSurface *surface;
+    GSTheme *lumenTheme;
+}
+@end
+
+@implementation LumenContactsAppDelegate
+- (void)dealloc {
+    [surface release];
+    [window release];
+    [lumenTheme release];
+    [super dealloc];
+}
+
+- (void)loadLumenTheme {
+    if ([NSStringFromClass([[GSTheme theme] class]) isEqual:@"LumenTheme"]) {
+        lumenTheme = [[GSTheme theme] retain];
+        return;
     }
-    if ([[menu title] isEqual:@"Person"]) {
-        [[menu addItemWithTitle:@"Save Contact" action:@selector(commitEdits:) keyEquivalent:@"s"] setTarget:self];
-        [[menu addItemWithTitle:@"Merge Contact…" action:@selector(beginMerge:) keyEquivalent:@"m"] setTarget:self];
-    }
-    if (menu == [NSApp mainMenu]) {
-        NSMenu *view = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
-        [menu setSubmenu:view forItem:[menu addItemWithTitle:@"View" action:NULL keyEquivalent:@""]];
-        [[view addItemWithTitle:@"Trash" action:@selector(showTrash:) keyEquivalent:@""] setTarget:self];
-    }
-    for (NSMenuItem *item in [menu itemArray]) {
-        if ([item hasSubmenu]) [self connectMenu:[item submenu]];
-        SEL action = [item action];
-        if (!action) continue;
-        if (sel_isEqual(action,@selector(terminate:))) {
-            [item setTarget:[self window]];
-            [item setAction:@selector(performClose:)];
-        } else if (sel_isEqual(action,@selector(doEditPerson:)) ||
-            sel_isEqual(action,@selector(doTogglePersonEditable:))) {
-            [item setTarget:self];
-            [item setAction:@selector(beginEdit:)];
-        } else if (sel_isEqual(action,@selector(doCreatePerson:))) {
-            [item setTarget:self];
-            [item setAction:@selector(beginNew:)];
-        } else if (sel_isEqual(action,@selector(doDeletePerson:))) {
-            [item setTarget:self];
-            [item setAction:@selector(deleteSelectedContact:)];
-        } else if (sel_isEqual(action,@selector(doExportPerson:))) {
-            [item setTarget:self];
-            [item setAction:@selector(exportContact:)];
-        } else if (sel_isEqual(action,@selector(doImportPerson:))) {
-            [item setTarget:self];
-            [item setAction:@selector(importVCard:)];
-        } else if (sel_isEqual(action,@selector(doCreateGroup:))) {
-            [item setTarget:self];
-            [item setAction:@selector(beginNewGroup:)];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *exeDir = [[[NSBundle mainBundle] executablePath] stringByDeletingLastPathComponent];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"] ?: @"",
+        @"/theme/Lumen.theme",
+        @"/work/build/Lumen.theme",
+        [exeDir stringByAppendingPathComponent:@"../../Lumen.theme"],
+        nil];
+    for (NSString *path in candidates) {
+        if (![path length] || ![fm fileExistsAtPath:path]) continue;
+        GSTheme *t = [GSTheme loadThemeNamed:path];
+        if (t && [NSStringFromClass([t class]) isEqual:@"LumenTheme"]) {
+            lumenTheme = [t retain];
+            [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObject:path forKey:@"GSTheme"]];
+            [GSTheme setTheme:lumenTheme];
+            break;
         }
     }
 }
-@end
 
-@interface ContactsDemo : NSObject
-@end
+- (NSMenuItem *)menuItem:(NSString *)title in:(NSMenu *)menu action:(SEL)action target:(id)target key:(NSString *)key mask:(NSUInteger)mask {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key ?: @""];
+    [item setTarget:target];
+    if ([key length]) [item setKeyEquivalentModifierMask:mask];
+    return item;
+}
 
-@implementation ContactsDemo
-- (id)init {
-    if ((self = [super init]))
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(started:)
-                             name:NSApplicationDidFinishLaunchingNotification object:nil];
-    return self;
+- (void)installMainMenu {
+    NSMenu *main = [[[NSMenu alloc] initWithTitle:@"Contacts"] autorelease];
+    NSUInteger cmd = NSCommandKeyMask, cmdShift = NSCommandKeyMask | NSShiftKeyMask;
+    NSMenu *app = [[[NSMenu alloc] initWithTitle:@"Contacts"] autorelease];
+    [[main addItemWithTitle:@"Contacts" action:NULL keyEquivalent:@""] setSubmenu:app];
+    [self menuItem:@"Online Accounts…" in:app action:@selector(openOnlineSettings:) target:surface key:@"" mask:0];
+    [app addItem:[NSMenuItem separatorItem]];
+    [self menuItem:@"Quit Contacts" in:app action:@selector(terminate:) target:NSApp key:@"q" mask:cmd];
+
+    NSMenu *file = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
+    [[main addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:file];
+    [self menuItem:@"Import vCard…" in:file action:@selector(importVCard:) target:surface key:@"" mask:0];
+    [self menuItem:@"Export vCard…" in:file action:@selector(exportContact:) target:surface key:@"" mask:0];
+    [file addItem:[NSMenuItem separatorItem]];
+    [self menuItem:@"Close" in:file action:@selector(performClose:) target:nil key:@"w" mask:cmd];
+
+    NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
+    [[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
+    [self menuItem:@"Undo" in:editMenu action:@selector(undoContact:) target:surface key:@"z" mask:cmd];
+    [self menuItem:@"Redo" in:editMenu action:@selector(redoContact:) target:surface key:@"Z" mask:cmdShift];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [self menuItem:@"Cut" in:editMenu action:@selector(cut:) target:nil key:@"x" mask:cmd];
+    [self menuItem:@"Copy" in:editMenu action:@selector(copy:) target:nil key:@"c" mask:cmd];
+    [self menuItem:@"Paste" in:editMenu action:@selector(paste:) target:nil key:@"v" mask:cmd];
+    [self menuItem:@"Select All" in:editMenu action:@selector(selectAll:) target:nil key:@"a" mask:cmd];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [self menuItem:@"Find" in:editMenu action:@selector(focusSearch:) target:surface key:@"f" mask:cmd];
+
+    NSMenu *view = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    [[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:view];
+    [self menuItem:@"Trash" in:view action:@selector(showTrash:) target:surface key:@"" mask:0];
+
+    NSMenu *person = [[[NSMenu alloc] initWithTitle:@"Person"] autorelease];
+    [[main addItemWithTitle:@"Person" action:NULL keyEquivalent:@""] setSubmenu:person];
+    [self menuItem:@"New Contact" in:person action:@selector(beginNew:) target:surface key:@"n" mask:cmd];
+    [self menuItem:@"New List" in:person action:@selector(beginNewGroup:) target:surface key:@"" mask:0];
+    [self menuItem:@"Edit Contact" in:person action:@selector(beginEdit:) target:surface key:@"e" mask:cmd];
+    [self menuItem:@"Save Contact" in:person action:@selector(commitEdits:) target:surface key:@"s" mask:cmd];
+    [self menuItem:@"Merge Contact…" in:person action:@selector(beginMerge:) target:surface key:@"m" mask:cmd];
+    [person addItem:[NSMenuItem separatorItem]];
+    [self menuItem:@"Delete Contact" in:person action:@selector(deleteSelectedContact:) target:surface key:@"" mask:0];
+
+    NSMenu *win = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+    [[main addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:win];
+    [self menuItem:@"Minimize" in:win action:@selector(performMiniaturize:) target:nil key:@"" mask:0];
+    [self menuItem:@"Close Window" in:win action:@selector(performClose:) target:nil key:@"" mask:0];
+
+    [NSApp setWindowsMenu:win];
+    [NSApp setMainMenu:main];
+    [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Contacts"];
 }
-- (void)started:(NSNotification *)notification {
-    [self performSelector:@selector(install) withObject:nil afterDelay:.15];
-}
-- (void)install {
-    id controller = [NSApp delegate];
-    NSBrowser *browser = [controller valueForKey:@"groupsBrowser"];
-    NSWindow *host = [browser window];
-    if (!host) return;
-    NSRect screen = [[host screen] visibleFrame];
-    [host orderOut:nil];
-    // AddressManager's nib omits NSClosableWindowMask. GNUstep fixes the
-    // style at construction, so leave its browser in the hidden host window.
-    CGFloat width = MIN(1116, NSWidth(screen)-36), height = MIN(704, NSHeight(screen)-74);
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,width,height)
-        styleMask:[host styleMask] | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
-    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,360)];
-    [window center];
-    ContactsSurface *surface = [[[ContactsSurface alloc] initWithFrame:[[window contentView] bounds]] autorelease];
-    [window setDelegate:surface];
-    [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-    [window setContentView:surface];
-    [surface installWithController:controller];
-    [surface connectMenu:[NSApp mainMenu]];
-    [surface showPage:LMList];
-    [surface startRecovery];
-    [LMGoogleView install:@"contacts" title:@"Google Contacts"];
-    [LMHeaderClass() attachTo:surface title:@"Contacts"];
-    [window makeKeyAndOrderFront:nil];
+
+- (void)openInitialURLs {
+    NSMutableArray *items = [NSMutableArray array];
     const char *openEnv = getenv("LUMEN_CONTACTS_OPEN");
     if (openEnv && openEnv[0]) {
         NSString *raw = [NSString stringWithUTF8String:openEnv];
         unsetenv("LUMEN_CONTACTS_OPEN");
-        NSMutableArray *items = [NSMutableArray array];
-        for (NSString *line in [raw componentsSeparatedByString:@"\n"])
+        for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
             if ([line length]) [items addObject:line];
-        if ([items count]) [surface lumenOpenURLs:items action:nil options:nil];
+        }
     }
+    NSArray *args = [[NSProcessInfo processInfo] arguments];
+    BOOL endOpts = NO;
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if (!endOpts) {
+            if ([arg isEqualToString:@"--"]) { endOpts = YES; continue; }
+            if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) {
+                if (i + 1 < [args count] && ![[args objectAtIndex:i + 1] hasPrefix:@"-"]) i++;
+                continue;
+            }
+            if ([arg hasPrefix:@"-"]) continue;
+        }
+        if ([arg length]) [items addObject:arg];
+    }
+    if ([items count]) [surface lumenOpenURLs:items action:nil options:nil];
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    return [surface lumenOpenURLs:urls action:action options:options];
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    return [surface lumenActivateWithOptions:options];
+}
+
+- (BOOL)lumenPrepareSessionExit {
+    return [surface lumenPrepareSessionExit];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [[LMLifetime shared] handleTerminationOnMainThread];
+    [self loadLumenTheme];
+    NSScreen *screen = [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
+    NSRect screenFrame = screen ? [screen visibleFrame] : NSMakeRect(0, 0, 1280, 800);
+    CGFloat width = MIN(1116, NSWidth(screenFrame) - 36);
+    CGFloat height = MIN(704, NSHeight(screenFrame) - 74);
+    window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, 360)];
+    [window setTitle:@"Contacts"];
+    [window center];
+
+    surface = [[ContactsSurface alloc] initWithFrame:[[window contentView] bounds]];
+    [window setDelegate:surface];
+    [surface setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [window setContentView:surface];
+    [surface install];
+    [self installMainMenu];
+    [surface showPage:LMList];
+    [surface startRecovery];
+    [LMGoogleView install:@"contacts" title:@"Google Contacts"];
+    [LMHeaderClass() attachTo:surface title:@"Contacts"];
+    [[LMLifetime shared] openWindow:window];
+    [window makeKeyAndOrderFront:nil];
+    [self openInitialURLs];
     ContactLog(@"Contacts demo ready");
 }
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
+    return YES;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [surface canCloseNow:YES] ? NSTerminateNow : NSTerminateCancel;
+}
 @end
+
+int main(int argc, const char *argv[]) {
+    signal(SIGPIPE, SIG_IGN);
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
+    [NSApplication sharedApplication];
+    LumenContactsAppDelegate *delegate = [[LumenContactsAppDelegate alloc] init];
+    [NSApp setDelegate:delegate];
+    [NSApp run];
+    [delegate release];
+    [pool drain];
+    return 0;
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Runs inside the actual SimpleAgenda process, before external input.
+// Runs inside the LumenCalendar process, before external input.
 - (void)testDraftRecovery {
     AgendaItem *item=[[self eventsOn:today] firstObject];
     id ev=[item event];
@@ -147,11 +147,11 @@
 // never used for notification delivery in a regular build.
 static NSArray *fixtureOccurrence(id event) {
     return [NSArray arrayWithObjects:[[event store] description],[event UID],
-        isoMoment([[event startDate] calendarDate]),nil];
+        isoMoment([[(LMCalEvent *)event startDate] calendarDate]),nil];
 }
 
 static NSTimeInterval fixtureDue(id event) {
-    return [[[event startDate] calendarDate] timeIntervalSince1970]+[[[event alarms] firstObject] relativeTrigger];
+    return [[[(LMCalEvent *)event startDate] calendarDate] timeIntervalSince1970]+[[[event alarms] firstObject] relativeTrigger];
 }
 
 - (void)fixtureReplaceAlarm:(id)original with:(id)replacement {
@@ -176,7 +176,7 @@ static NSTimeInterval fixtureDue(id event) {
     id old=[[event alarms] firstObject], second=[[other alarms] firstObject];
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     NSString *notification=@"SAEventReminderWillRun";
-    NSAssert([old isKindOfClass:NSClassFromString(@"Alarm")] && second,@"fixture requires SimpleAgenda alarms");
+    NSAssert([old isKindOfClass:[LMCalAlarm class]] && second,@"fixture requires LMCalAlarm alarms");
     [center postNotificationName:notification object:old];
     NSAssert([activeReminderEvent event]==event,@"expected linked event");
     [center postNotificationName:notification object:second];

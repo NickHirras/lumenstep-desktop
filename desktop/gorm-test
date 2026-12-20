@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Exercise a real ProjectCenter → Gorm → Fieldnotes round trip.
+# Exercise a real ProjectCenter → Interface Builder → Fieldnotes round trip.
 echo ProjectCenter >/out/.launch
 mv /out/.launch /out/launch
 expect_active ProjectCenter
@@ -10,11 +10,11 @@ file="$HOME/Documents/Projects/Fieldnotes/Resources/MainMenu.gorm/objects.gorm"
 test -s "$file"
 click 280 497 # Interfaces
 grim /out/fieldnotes.png
-click 635 121 # Design (Open MainMenu.gorm in Gorm)
-expect_active Gorm
+click 635 121 # Design (Open MainMenu.gorm in Interface Builder)
+expect_active InterfaceBuilder
 sleep 1
 grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
-wlrctl toplevel list | grep 'Gorm: MainMenu.gorm'
+wlrctl toplevel list | grep 'InterfaceBuilder: MainMenu.gorm'
 wtype -k Shift_L
 click 136 238
 grim /out/gorm-design.png
@@ -26,13 +26,13 @@ grim /out/editing.png
 wtype -s 200 "Sandhill Crane"
 wtype -k Return
 sleep .4
-menu_heading 307 153
+menu_heading 232 223
 grim /out/gorm-menu.png
 click 265 176 # Document → Save
 sleep 2
 grim /out/gorm-saved.png
 test "$before" != "$(sha256sum "$file")"
-wlrctl toplevel minimize app_id:Gorm
+wlrctl toplevel minimize app_id:InterfaceBuilder
 expect_active ProjectCenter
 sleep .5
 click 464 121 # Run
@@ -45,5 +45,5 @@ grim /out/fieldnotes-running.png
 wlrctl toplevel list | grep '^Fieldnotes:'
 click 963 666 # Save Observation
 grep -q "Sandhill Crane" "$HOME/Documents/Observations.csv"
-echo 'Verified ProjectCenter opens Gorm, saves an edit and builds Fieldnotes' >/out/passed
+echo 'Verified ProjectCenter opens Interface Builder, saves an edit and builds Fieldnotes' >/out/passed
 exit 0

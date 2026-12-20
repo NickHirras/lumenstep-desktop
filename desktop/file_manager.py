@@ -232,7 +232,7 @@ class FileManagerBridge:
         proc = getattr(self.desktop, 'apps', {}).get('Files')
         if proc is not None and proc.poll() is None:
             return True
-        return bool(self.desktop._running_windows('GWorkspace'))
+        return bool(self.desktop._running_windows('LumenFiles') or self.desktop._running_windows('GWorkspace'))
 
     def dispatch_files(self, uris, *, action=None, startup_id='', retries=15):
         if 'Files' not in self.programs:

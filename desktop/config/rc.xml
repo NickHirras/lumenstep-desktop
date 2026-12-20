@@ -59,7 +59,7 @@
     <windowRule identifier="LumenBrowser" title="Browser">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="Gorm" title="* — Gorm">
+    <windowRule identifier="InterfaceBuilder" title="* — Interface Builder">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenClip" title="Edit Recording*">
@@ -123,28 +123,22 @@
     <windowRule identifier="LumenStore" title="Lumen Store">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="GWorkspace" title="Files">
+    <windowRule identifier="LumenFiles" title="Files">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="GWorkspace" title="Studio">
+    <windowRule identifier="LumenFiles" title="Studio">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="AddressManager" title="Addresses">
+    <windowRule identifier="LumenContacts" title="Contacts">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="SimpleAgenda" title="SimpleAgenda">
+    <windowRule identifier="LumenCalendar" title="Calendar">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenMail" title="Mail">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="GNUMail" title="Local - Inbox">
-      <action name="SetDecorations" decorations="border"/>
-    </windowRule>
-    <windowRule identifier="AddressManager" title="Contacts">
-      <action name="SetDecorations" decorations="border"/>
-    </windowRule>
-    <windowRule identifier="SimpleAgenda" title="Calendar — SimpleAgenda">
+    <windowRule identifier="LumenMail" title="Local - *">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="ProjectCenter" title="* — ProjectCenter">

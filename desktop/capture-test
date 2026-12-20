@@ -212,8 +212,8 @@ sleep .7
 grim /out/capture-edit-movie.png
 wtype -M ctrl -k w -m ctrl
 sleep .5
-native_launch GWorkspace
-expect_active GWorkspace
+native_launch LumenFiles
+expect_active LumenFiles
 sleep 0.6
 wtype -M ctrl -k v -m ctrl
 pasted="/tmp/Studio/${movie##*/}"
@@ -236,7 +236,7 @@ grim /out/capture-edit-image.png
 wtype -M ctrl -k w -m ctrl
 sleep .6
 capture_action reveal
-expect_active GWorkspace
+expect_active LumenFiles
 sleep .6
 grep -Fq "${image##*/}" /out/Files.log
 grim /out/capture-revealed-image.png

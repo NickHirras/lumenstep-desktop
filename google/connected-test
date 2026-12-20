@@ -104,8 +104,8 @@ for app in calendar contacts files mail; do
     dir="$XDG_RUNTIME_DIR/$app"
     mkdir -p "$dir/out"
     case $app in
-        calendar) LUMEN_RUN="$dir" python3 -IB /tmp/calendar.py.fixture & ident=SimpleAgenda ;;
-        contacts) LUMEN_RUN="$dir" python3 -IB /tmp/contacts.py.fixture full & ident=AddressManager ;;
+        calendar) LUMEN_RUN="$dir" python3 -IB /tmp/calendar.py.fixture & ident=LumenCalendar ;;
+        contacts) LUMEN_RUN="$dir" python3 -IB /tmp/contacts.py.fixture full & ident=LumenContacts ;;
         mail)
             python3 -IB /tmp/fake-library.py "$dir/library.sock" &
             ident=LumenMail
@@ -115,7 +115,7 @@ for app in calendar contacts files mail; do
             echo 'Field notes' > /tmp/work/'Field notes.txt'
             echo 'URL=https://docs.google.com/document/d/example' > /tmp/work/'Design review.url'
             echo '{"Google Drive · alex@studio.example":{"provider":"rclone","path":"/tmp/work"},"Google Drive · sam@home.example":{"provider":"rclone","path":"/tmp/home"}}' > "$dir/drives.json"
-            ident=GWorkspace ;;
+            ident=LumenFiles ;;
     esac
     sleep .4
     LUMEN_RUN="$dir" "lumen-$app" >"$XDG_RUNTIME_DIR/$app.log" 2>&1 &

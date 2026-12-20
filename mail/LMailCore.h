@@ -53,3 +53,26 @@ NSDictionary *LMParsedMailtoURL(NSString *rawURL);
 - (BOOL)saveDraft:(NSDictionary *)draft;
 - (BOOL)removeDraftWithIdentifier:(NSString *)identifier;
 @end
+
+// Local mbox directory reader with sidecar Seen/Flagged persistence.
+@interface LMailMboxStore : NSObject {
+    NSString *directory;
+    NSString *accountName;
+    NSMutableDictionary *flagsByFolder;
+    NSMutableDictionary *folderCache;
+    NSMutableDictionary *attachmentCache;
+}
++ (NSArray *)standardFolderNames;
++ (BOOL)prepareDirectory:(NSString *)dir seedDirectory:(NSString *)seedDir;
+- (id)initWithDirectory:(NSString *)path accountName:(NSString *)account;
+- (NSString *)directory;
+- (NSString *)accountName;
+- (void)reload;
+- (NSArray *)sources;
+- (NSDictionary *)listFolder:(NSString *)folderName query:(NSString *)query
+                      offset:(NSUInteger)offset limit:(NSUInteger)limit;
+- (NSDictionary *)messageWithSource:(NSString *)sourceId id:(NSString *)msgId format:(NSString *)format;
+- (BOOL)setFlag:(NSString *)action forSource:(NSString *)sourceId id:(NSString *)msgId;
+- (NSData *)attachmentDataForSource:(NSString *)sourceId id:(NSString *)msgId
+                               part:(NSString *)partId name:(NSString **)outName;
+@end

@@ -51,30 +51,32 @@ if (( ${#open_items[@]} > 0 )); then
     export LUMEN_CALENDAR_OPEN
 fi
 
-mkdir -p "$HOME"/GNUstep/Library
-if [[ -n ${LUMEN_PERSONAL:-} ]]; then
-    # An installed session lists only calendars that already hold the user's events or tasks (SimpleAgenda
-    # archives them as binary plists naming the Event or Task class). A fresh one gets a single empty Local
-    # calendar, never the preview's demo names. Empty store files are left alone, only not listed.
-    stores=()
-    for file in "$HOME"/GNUstep/Library/SimpleAgenda/*; do
-        name=${file##*/}
-        if [[ -f $file && $name =~ ^[A-Za-z0-9_-]+$ ]] && grep -qaE 'Event|Task|^BEGIN:V(EVENT|TODO)' "$file"; then stores+=("$name"); fi
-    done
-    if (( ${#stores[@]} == 0 )); then stores=(Local); fi
-else
-    stores=(Studio Personal Travel)
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+mkdir -p "$HOME/GNUstep/Library/LumenCalendar/Stores"
+chmod 700 "$HOME/GNUstep/Library/LumenCalendar" "$HOME/GNUstep/Library/LumenCalendar/Stores"
+
+store_args=()
+if [[ -z ${LUMEN_PERSONAL:-} ]]; then
+    store_args=(-stores '(Studio,Personal,Travel)' -defaultStore Studio)
 fi
-for name in "${stores[@]}"; do
-    if ! defaults read SimpleAgenda "$name" > /dev/null 2>&1; then
-        defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
-    fi
-done
-list=$(IFS=,; echo "${stores[*]}")
+
+bin=/opt/LumenCalendar.app/LumenCalendar
+if [[ ! -x "$bin" ]]; then
+    bin="$repo_root/build/calendar/LumenCalendar.app/LumenCalendar"
+fi
+
+theme=/work/build/Lumen.theme
+if [[ ! -d "$theme" && -d /theme/Lumen.theme ]]; then
+    theme=/theme/Lumen.theme
+elif [[ ! -d "$theme" && -d "$repo_root/build/Lumen.theme" ]]; then
+    theme="$repo_root/build/Lumen.theme"
+fi
+
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
-exec SimpleAgenda "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+exec "$bin" "${backend[@]}" -GSTheme "$theme" -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
     -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
-    -GSAppKitUserBundles '("/opt/AgendaDemo.bundle")' \
-    -stores "($list)" -defaultStore "${stores[0]}" ${gs_args[@]+"${gs_args[@]}"}
+    ${store_args[@]+"${store_args[@]}"} ${gs_args[@]+"${gs_args[@]}"}

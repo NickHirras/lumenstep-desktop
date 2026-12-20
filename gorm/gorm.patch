@@ -18,7 +18,7 @@
    if (NSInterfaceStyleForKey(@"NSMenuInterfaceStyle", nil) ==
        NSWindows95InterfaceStyle)
      {
-@@ -61,10 +65,24 @@
+@@ -61,10 +65,34 @@
  }
  
  
@@ -33,6 +33,16 @@
  - (void) applicationDidFinishLaunching: (NSNotification *)n
  {
    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
++  NSMenu *menu = [NSApp mainMenu];
++
++  if (menu != nil)
++    {
++      NSMenuItem *info = [menu itemWithTitle: @"Info"];
++      NSMenuItem *quit = [menu itemWithTitle: @"Quit"];
++      [menu setTitle: @"Interface Builder"];
++      [[[info submenu] itemWithTitle: @"Info Panel..."] setTitle: @"About Interface Builder"];
++      [quit setTitle: @"Quit Interface Builder"];
++    }
  
 +  // Inspector and library are part of each document window.
 +  if ([GormWorkspace isEnabled])
@@ -43,7 +53,7 @@
    if ( [defaults boolForKey: @"ShowInspectors"] )
      {
        [[[self inspectorsManager] panel] makeKeyAndOrderFront: self];
-@@ -460,23 +478,15 @@
+@@ -460,23 +488,15 @@
    [(id<IBSelectionOwners,IBEditors>)_selectionOwner deleteSelection];
  }
  
@@ -186,6 +196,24 @@
  		    }
  		}
  	    }
+@@ -548,7 +555,7 @@
+ 		{
+ 		  NSMenu	*testMenu;
+ 
+-		  testMenu = [[NSMenu alloc] initWithTitle: _(@"Test Menu (Gorm)")];
++		  testMenu = [[NSMenu alloc] initWithTitle: _(@"Test Menu (Interface Builder)")];
+ 		  [testMenu addItemWithTitle: _(@"Quit Test")
+ 			    action: endSelector
+ 			    keyEquivalent: @"q"];
+@@ -557,7 +564,7 @@
+ 	      else
+ 		{
+ 		  NSMenu *testMenu = [NSApp mainMenu];
+-		  NSString  *newTitle = [[testMenu title] stringByAppendingString: @" (Gorm)"];
++		  NSString  *newTitle = [[testMenu title] stringByAppendingString: @" (Interface Builder)"];
+ 		  NSArray *items = findAll(testMenu);
+ 		  NSEnumerator *en = [items objectEnumerator];
+ 		  id item;
 --- a/GormCore/GormClassManager.m
 +++ b/GormCore/GormClassManager.m
 @@ -1908,7 +1908,7 @@

@@ -26,20 +26,15 @@ if [[ $0 != /desktop/test ]]; then
 fi
 
 exec 3> >(python3 /desktop/pointer.py)
-for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
+for app in LumenCalendar LumenContacts LumenCamera LumenActivity; do
     case $app in
-        SimpleAgenda) button=688; x=180; crop=190x310+111+180;;
-        AddressManager) button=744; x=808; crop=360x310+640+180;;
+        LumenCalendar) title=Calendar; x=180; crop=190x310+111+180;;
+        LumenContacts) title=Contacts; x=808; crop=360x310+640+180;;
         LumenCamera) title=Camera; x=931; crop=225x260+791+190;;
         LumenActivity) title='Activity Monitor'; x=240; crop=175x140+120+285;;
     esac
-    if [[ $app == Lumen* ]]; then
-        echo "$title" >/out/.launch
-        mv /out/.launch /out/launch
-    else
-        echo "$button 945" >&3; sleep .15
-        echo down >&3; sleep .1; echo up >&3
-    fi
+    echo "$title" >/out/.launch
+    mv /out/.launch /out/launch
     for i in {1..80}; do
         if wlrctl toplevel list state:active | grep -q "^$app:"; then break; fi
         sleep .12
@@ -56,7 +51,7 @@ for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
     echo "$x 431" >&3; sleep .25
     grim "/out/$app.png"
     wheel=scroll-down
-    if [[ $app == SimpleAgenda ]]; then wheel=scroll-up; fi
+    if [[ $app == LumenCalendar ]]; then wheel=scroll-up; fi
     for i in {1..26}; do echo "$wheel" >&3; sleep .03; done
     sleep .3
     grim "/out/$app-scrolled.png"

@@ -1,7 +1,7 @@
 # ProjectCenter for LumenStep
 
-GNUstep ProjectCenter 0.7.0 with a LumenStep interface. The application is the
-unmodified Debian package. `ProjectCenterLumen.bundle` loads into it through
+GNUstep ProjectCenter 0.7.0 built from checksum-verified source with a LumenStep
+interface. `ProjectCenterLumen.bundle` loads into it through
 GNUstep's `GSAppKitUserBundles` setting and replaces the parts that you see.
 ProjectCenter uses the unified 48-unit `LumenHeader`, vector-icon `LMBarButton`
 controls (`LMIconPlay`, `LMIconStop`, `LMIconInfo`), hover/selection springs,
@@ -19,7 +19,7 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Editor | Scrollable horizontal file tabs (`LMTabScrollView` + **All Tabs** overflow pill), line numbers, issue markers, find and replace, symbol menu, comment toggle |
 | Toolbar | Run, Stop, Build, status with issue counts, search, lower panel, project settings |
 | Lower panel | Issues, build log, program output, project search. Choose a row to open its line |
-| New Project | LumenKit form, collection with reader, visual app with Gorm, GNUstep application, tool, library, framework or bundle |
+| New Project | LumenKit form, collection with reader, visual app with Interface Builder, GNUstep application, tool, library, framework or bundle |
 
 | Shortcut | Action | Shortcut | Action |
 | --- | --- | --- | --- |
@@ -32,18 +32,18 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Ctrl+S, Ctrl+Shift+S | Save, save all | Ctrl+1 to Ctrl+4 | Lower panel tabs |
 | Ctrl+[ and Ctrl+] | Previous and next tab | Ctrl+I | Project settings |
 | Ctrl+W | Close the current tab or window | Ctrl+Shift+W | Close the current window |
-| Ctrl+Q | Quit ProjectCenter | Ctrl+Shift+D | Design in Gorm |
+| Ctrl+Q | Quit ProjectCenter | Ctrl+Shift+D | Design in Interface Builder |
 
 ## Create an app
 
-Choose **New visual app…** on the welcome screen or in the File menu. Name the project and choose **Create**. Gorm opens the new project's own window. The name field and output label already connect to the [controller](template/Visual/AppController.m).
+Choose **New visual app…** on the welcome screen or in the File menu. Name the project and choose **Create**. Interface Builder opens the new project's own window. The name field and output label already connect to the [controller](template/Visual/AppController.m).
 
-1. Double-click Name in Gorm, type Guest and press Return. Repeat with Sam and change it to Robin. The field’s accessible name follows the visible label through its `fieldLabel` outlet. Drag a control from the Library and use [Gorm’s guides](../gorm/README.md#place-a-control) to align it. Or press Ctrl+F, type a control name and press Return to insert it into free space. Control-drag from a button to the controller to connect an action.
-2. Press **Ctrl+S** in Gorm. Switch to ProjectCenter and press **Ctrl+R**. Click **Greet** and check for “Hello, Robin!”
-3. Choose **Project → Design in Gorm**, click **Design** or press **Ctrl+Shift+D**. The selected interface takes precedence over the project's main interface. Save in Gorm before running again. ProjectCenter builds the version on disk.
-4. For a larger example, choose **Fieldnotes** on the welcome screen. Open **Interfaces → MainMenu.gorm** and choose **Open in Gorm**.
+1. Double-click Name in Interface Builder, type Guest and press Return. Repeat with Sam and change it to Robin. The field’s accessible name follows the visible label through its `fieldLabel` outlet. Drag a control from the Library and use [Interface Builder’s guides](../gorm/README.md#place-a-control) to align it. Or press Ctrl+F, type a control name and press Return to insert it into free space. Control-drag from a button to the controller to connect an action.
+2. Press **Ctrl+S** in Interface Builder. Switch to ProjectCenter and press **Ctrl+R**. Click **Greet** and check for “Hello, Robin!”
+3. Choose **Project → Design in Interface Builder**, click **Design** or press **Ctrl+Shift+D**. The selected interface takes precedence over the project's main interface. Save in Interface Builder before running again. ProjectCenter builds the version on disk.
+4. For a larger example, choose **Fieldnotes** on the welcome screen. Open **Interfaces → MainMenu.gorm** and choose **Open in Interface Builder**.
 
-Prefer code for the layout? **New project… → LumenKit form** builds a reading time calculator. Its [controller](template/Application/AppController.m) declares labels, help, validation and the calculation. Read the [LumenKit guide](../kit/README.md) for setup, layout and adoption in existing apps. Only archived controls are editable in Gorm.
+Prefer code for the layout? **New project… → LumenKit form** builds a reading time calculator. Its [controller](template/Application/AppController.m) declares labels, help, validation and the calculation. Read the [LumenKit guide](../kit/README.md) for setup, layout and adoption in existing apps. Only archived controls are editable in Interface Builder.
 
 **New project… → Collection with reader** builds a local shorebird guide. Choose Sanderling with two Down presses. Press Return or Ctrl+R in the guide to read it. Narrow the window, change appearance, then choose Back to Shorebirds or press Escape. The [controller](template/Reader/AppController.m) declares the articles and connects the menu to [LMReader](../kit/LumenReader.h). LumenKit handles the list, selection, compact navigation and reading width.
 
@@ -51,7 +51,7 @@ Prefer code for the layout? **New project… → LumenKit form** builds a readin
 `~/Documents/Projects` and opens it. Tidewatch is a small LumenKit application
 that plots a day of tide levels. It also builds with `make` alone.
 
-Install [Gorm](../gorm/README.md) for visual editing. The form, reader and Tidewatch need only ProjectCenter and the developer headers.
+Install [Interface Builder](../gorm/README.md) for visual editing. The form, reader and Tidewatch need only ProjectCenter and the developer headers.
 
 ## Closing a project
 
@@ -78,7 +78,7 @@ The test uses a virtual pointer and keyboard on a headless native Wayland
 session. It edits the sample, breaks it, follows the compiler error back to its
 line, fixes it, and runs the edited application. It also creates a project with
 a new class, builds and runs it, and checks that Escape in the save panel keeps
-unsaved work. It edits the label and value in Gorm, checks that the controller source is unchanged, then verifies the accessible name and a single Greet dispatch in the built resource. It also creates the collection starter, closes all three starters by keyboard and checks ProjectCenter exit status. A delayed sample build exercises Cancel, reopening, automatic exit and Stop and Quit. Logs and images go to `build/projectcenter/`.
+unsaved work. It edits the label and value in Interface Builder, checks that the controller source is unchanged, then verifies the accessible name and a single Greet dispatch in the built resource. It also creates the collection starter, closes all three starters by keyboard and checks ProjectCenter exit status. A delayed sample build exercises Cancel, reopening, automatic exit and Stop and Quit. Logs and images go to `build/projectcenter/`.
 
 ## Install
 
@@ -86,14 +86,13 @@ Follow the [Debian installation guide](../login/README.md) and install the optio
 
 ### Manual integration for other desktop builders
 
-1. Install `projectcenter.app` (0.7.0), `make`, `gobjc`, `gnustep-make` and
-   `libgnustep-gui-dev`. `gdb` and `gorm.app` are optional.
+1. Build and stage ProjectCenter 0.7.0 from `projectcenter/Containerfile.build` and `projectcenter/compile` (with `make`, `gobjc`, `gnustep-make`, and `libgnustep-gui-dev`). `gdb` and Interface Builder are optional.
 2. In the build image run `bash kit/install-headers /usr/include/LumenStep`.
    The plug-in and all three templates use the public include directory.
 3. Run `OUT=/opt projectcenter/build.sh`. It writes
    `/opt/ProjectCenterLumen.bundle`, with the sample and all three project templates inside.
-4. Start with `projectcenter/start [project folder]`. `LUMEN_THEME` and
-   `LUMEN_PROJECTCENTER_BUNDLE` override the theme and bundle paths.
+4. Start with `projectcenter/start [project folder]`. `LUMEN_THEME`,
+   `LUMEN_PROJECTCENTER`, and `LUMEN_PROJECTCENTER_BUNDLE` override the theme, binary, and bundle paths.
 5. Add this rule to the labwc configuration. Without it, windows get a second title bar.
 
    ```xml
@@ -121,8 +120,8 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 - Issue markers stay on their line number until the next build.
 - Word completion is off, because its popup window does not appear on Wayland.
 - Project settings, preferences, build options and the debugger keep the
-  upstream layout with the LumenStep theme. Debugging needs `gdb`, and Gorm
-  files open with `lumenstep-gorm` in the desktop session.
+  upstream layout with the LumenStep theme. Debugging needs `gdb`, and `.gorm`
+  files open with `lumenstep-interface-builder` in the desktop session.
 
 ## Files
 
@@ -139,4 +138,4 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 
 The plug-in, scripts, sample and template are GPL-2.0-or-later. ProjectCenter is
 GPL-3.0-or-later, so the plug-in and ProjectCenter together are under GPL version 3.
-Debian provides the ProjectCenter source (`apt-get source projectcenter.app`).
+Debian provides the ProjectCenter source (`projectcenter.app` 0.7.0-3) and its copyright file is installed in `/usr/local/share/doc/lumen-projectcenter`.

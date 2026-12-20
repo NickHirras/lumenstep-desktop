@@ -988,17 +988,6 @@ tile_drop(struct view *v)
 	return true;
 }
 
-static bool
-legacy_header_view(struct view *v)
-{
-	const char *id = view_get_string_prop(v, "app_id");
-	if (!id) return false;
-	return !strcmp(id, "GWorkspace") || !strcmp(id, "SimpleAgenda")
-		|| !strcmp(id, "AddressManager") || !strcmp(id, "LumenMail")
-		|| !strcmp(id, "GNUMail") || !strcmp(id, "Gorm")
-		|| !strcmp(id, "ProjectCenter");
-}
-
 bool
 tile_pointer(struct server *s, struct view *v, bool maximize, int button)
 {
@@ -1018,18 +1007,11 @@ tile_pointer(struct server *s, struct view *v, bool maximize, int button)
 	}
 	if (button < 0) return false;
 	if (v && view_get_ssd_mode(v) == LAB_SSD_MODE_BORDER) {
-		if (legacy_header_view(v)) {
-			int local = tile_rtl ? v->current.x + v->current.width - x : x-v->current.x;
-			maximize = local >= LMSizeHeaderInset+LMSizeTarget && local < LMSizeHeaderInset+2*LMSizeTarget
-				&& y >= v->current.y + (LMSizeHeader-LMSizeTarget)/2
-				&& y < v->current.y + 59 - (LMSizeHeader-LMSizeTarget)/2;
-		} else {
-			int trail = tile_rtl ? x-v->current.x : v->current.x + v->current.width - x;
-			maximize = trail >= LMSizeHeaderInset+LMSizeTarget+LMSpace3
-				&& trail < LMSizeHeaderInset+2*LMSizeTarget+LMSpace3
-				&& y >= v->current.y + (v->maximized == VIEW_AXIS_BOTH ? 0 : (LMSizeHeader-LMSizeTarget)/2)
-				&& y < v->current.y + (LMSizeHeader+LMSizeTarget)/2;
-		}
+		int trail = tile_rtl ? x-v->current.x : v->current.x + v->current.width - x;
+		maximize = trail >= LMSizeHeaderInset+LMSizeTarget+LMSpace3
+			&& trail < LMSizeHeaderInset+2*LMSizeTarget+LMSpace3
+			&& y >= v->current.y + (v->maximized == VIEW_AXIS_BOTH ? 0 : (LMSizeHeader-LMSizeTarget)/2)
+			&& y < v->current.y + (LMSizeHeader+LMSizeTarget)/2;
 	}
 	if (!maximize || !v || suppressed != v->lumen_id) suppressed = 0;
 	if (ui.mode) {

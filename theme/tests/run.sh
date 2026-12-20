@@ -34,11 +34,10 @@ echo "[2/5] Verifying API/compilation compatibility with existing LumenKit consu
 # Compile-check real apps against updated kit/LumenKit.h (keeping .d files out of repo root)
 (
     cd "$OUT/compat"
-    gcc $FLAGS -MF /dev/null -fsyntax-only /work/calendar/AgendaDemo.m
-    gcc $FLAGS -MF /dev/null -fsyntax-only /work/contacts/ContactsDemo.m
-    FSNODE_FW=$(find /usr/lib -type d -name FSNode.framework -print -quit)
-    gcc $FLAGS $(pkg-config --cflags gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c) -MF /dev/null -I "$FSNODE_FW/Versions/1/Headers" -fsyntax-only /work/files/FilesDemo.m
-    gcc $FLAGS -MF /dev/null -fsyntax-only /work/mail/MailDemo.m
+    gcc $FLAGS -MF /dev/null -I /work/calendar -I /work/kit -fsyntax-only /work/calendar/AgendaDemo.m
+    gcc $FLAGS -MF /dev/null -I /work/contacts -I /work/kit -fsyntax-only /work/contacts/ContactsDemo.m
+    gcc $FLAGS $(pkg-config --cflags gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c) -MF /dev/null -I /work/files -I /work/kit -fsyntax-only /work/files/FilesDemo.m
+    gcc $FLAGS $(pkg-config --cflags poppler-glib cairo) -MF /dev/null -I /work/mail -I /work/kit -fsyntax-only /work/mail/LumenMail.m
     gcc $FLAGS -MF /dev/null -fsyntax-only /work/store/StoreViews.m
 )
 echo "    All LumenKit consumers compiled cleanly!"

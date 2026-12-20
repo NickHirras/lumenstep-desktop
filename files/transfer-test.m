@@ -3,7 +3,8 @@
 #define _GNU_SOURCE
 #import "../kit/LumenKit.h"
 #import "../kit/LumenSelection.h"
-#import <FSNode.h>
+#import "LMFSNode.h"
+#import "LMFSNode.inc"
 #import "FilesTypes.inc"
 #import "FilesTransfer.inc"
 #include <assert.h>

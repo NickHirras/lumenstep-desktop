@@ -11,9 +11,9 @@ if [[ $0 != /work/contacts/native-test ]]; then
         cp -r /source/build/Lumen.theme /work/build/
         bash desktop/build-accessibility
         bash contacts/build
-        cp -r build/contacts/ContactsDemo.bundle /opt
+        cp -r build/contacts/LumenContacts.app /opt
         cp build/contacts/seed /opt/contacts-seed
-        chmod -R a+rX /work/contacts /work/desktop /opt/{ContactsDemo.bundle,LumenAccessibility.bundle} /work/build/Lumen.theme
+        chmod -R a+rX /work/contacts /work/desktop /opt/{LumenContacts.app,LumenAccessibility.bundle} /work/build/Lumen.theme
         runtime=$(mktemp -d)
         chown lumen "$runtime"
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"360\" height=\"560\"/></keybind>" desktop/config/rc.xml

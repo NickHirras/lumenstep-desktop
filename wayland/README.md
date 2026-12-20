@@ -1,14 +1,15 @@
-# GNUstep Wayland Backend Patches
+# LumenStep Wayland Backend (`libgnustep-wayland`)
 
-The `wayland/` directory builds LumenStep's patched GNUstep Back 0.32.0 Wayland backend (`libgnustep-wayland`), enabling native Wayland windows, KDE AppMenu global menus, clipboard sharing, scroll physics, and drag-and-drop without XWayland.
+The `wayland/` directory maintains LumenStep's owned Wayland/Cairo backend sources (`wayland/src/`) compiled against checksum-verified GNUstep Back 0.32.0 and Debian's `libgnustep-gui` ABI. It installs privately under `/usr/lib/lumenstep/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle` alongside `/usr/lib/lumenstep/opt/lumen/gpbs`, enabling native Wayland windows, KDE AppMenu global menus, layer-shell surfaces, clipboard sharing, scroll physics, and drag-and-drop without XWayland.
 
 ![Controls Gallery running directly on Weston with native Wayland](../docs/screenshots/wayland.png)
 
 ## Components
 
-- **`backend.patch`:** Native Wayland window lifecycle, independent keyboard focus, XKB key & Caps Lock (`XKB_MOD_NAME_CAPS`) mapping, compositor SSD/CSD decoration negotiation, KDE AppMenu export, and layer-shell integration for `LumenShell` and `LumenGreeter`.
-- **`scroll.patch`:** Binds `wl_seat` v8 where available, converts `axis_value120` / `axis_discrete` / surface deltas into single-frame AppKit scroll events, and supports HIG touchpad flick decay with immediate cancellation and Reduce Motion respect.
-- **`WaylandPasteboard.m`:** Pasteboard bridge inside the session's `gpbs` process for UTF-8 text clipboard sync.
+- **`wayland/src/`:** Owned Wayland server and Cairo SHM surface sources (`WaylandServer*.[hm]`, `WaylandCairoShmSurface.[hm]`) implementing native window lifecycle, independent keyboard focus, XKB key & Caps Lock (`XKB_MOD_NAME_CAPS`) mapping, key repeat, `xdg-decoration` SSD/CSD negotiation, `xdg-activation-v1`, Open Beside (`lumen-beside`), KDE AppMenu export, `wlr-layer-shell-unstable-v1` integration with integer buffer scaling for `LumenShell` and `LumenGreeter`, and `wl_seat` v8 normalized wheel/touchpad scroll events with HIG flick decay and Reduce Motion support.
+- **`WaylandDrag.inc`, `DesktopLayers.inc`, `Activation.inc`, `Beside.inc`:** Modular Wayland protocol extensions included by `WaylandServer.m`.
+- **`clip.patch`:** Minimal Cairo `CairoGState.m` clip adjustment applied during the backend build.
+- **`WaylandPasteboard.m`:** Pasteboard bridge compiled into LumenStep's private `gpbs` process for UTF-8 text clipboard sync via `wlr-data-control-unstable-v1`.
 
 ## Testing
 

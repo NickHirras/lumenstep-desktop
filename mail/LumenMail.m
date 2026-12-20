@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// LumenMail: the installed personal Mail app. A native AppKit client for the
-// account library (kit/AccountClient.h) with mailboxes, a paged message
-// list, search, a reading pane, received attachments, compose with draft
-// recovery and single-click sending. It never reads mail files or credentials.
+// LumenMail: native AppKit mail client for the account library
+// (kit/AccountClient.h) and local mbox mailboxes (LMailMboxStore). Supports
+// paged lists, search, HTML/plain reading, attachments, compose with draft
+// recovery and single-click sending.
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
@@ -17,6 +17,7 @@
 #import "../kit/LumenLifetime.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/AccountClient.h"
+#import "../kit/GoogleView.h"
 #import "LMailCore.h"
 #import "LMDocumentView.h"
 #import "LMLayoutJob.h"
@@ -420,6 +421,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
 
 @interface LMMailController : NSObject {
     LMAccountClient *client;
+    LMailMboxStore *localStore;
+    BOOL demoLoggedInitial;
     LMailDraftStore *drafts;
     NSMutableArray *composers;
 
@@ -502,6 +505,9 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (NSRect)listRect;
 - (NSRect)readerRect;
 - (BOOL)showsSidebar;
+- (BOOL)showsSidebarFooter;
+- (BOOL)isLocalMode;
+- (NSString *)localAccountName;
 - (BOOL)showsList;
 - (BOOL)showsReader;
 - (NSString *)bannerText;
@@ -1369,7 +1375,9 @@ static void LMSetDirectLinks(BOOL direct) {
         NSRect r = [controller sidebarRect];
         LMFill(r, kSidebarBg, 0);
         LMLine(NSMaxX(r) - 0.5, NSMinY(r), NSMaxX(r) - 0.5, NSMaxY(r), kHair, 1.0);
-        LMLine(NSMinX(r), NSMaxY(r) - kFooterH + 0.5, NSMaxX(r), NSMaxY(r) - kFooterH + 0.5, kHair, 1.0);
+        if ([controller showsSidebarFooter]) {
+            LMLine(NSMinX(r), NSMaxY(r) - kFooterH + 0.5, NSMaxX(r), NSMaxY(r) - kFooterH + 0.5, kHair, 1.0);
+        }
     }
     if ([controller showsList]) {
         NSRect r = [controller listRect];
@@ -1728,8 +1736,13 @@ static void LMSetDirectLinks(BOOL direct) {
     if (![senders count] || missingSender) {
         [sendBtn setEnabled:NO];
         [status release];
-        status = [@"No account can send mail right now." copy];
-        statusError = YES;
+        if ([controller isLocalMode]) {
+            status = [@"Local mailboxes don’t send online mail. Drafts save automatically." copy];
+            statusError = NO;
+        } else {
+            status = [@"No account can send mail right now." copy];
+            statusError = YES;
+        }
     }
     if ([delivery isEqual:@"unknown"]) {
         [self setEditable:NO];
@@ -1847,7 +1860,12 @@ static void LMSetDirectLinks(BOOL direct) {
     [[bodyScroll contentView] setBackgroundColor:canvas];
 }
 
-- (void)appearanceChanged:(NSNotification *)n { [self restyle]; [surface setNeedsDisplay:YES]; }
+- (void)appearanceChanged:(NSNotification *)n {
+    [window setBackgroundColor:LMRawColor(LMPaletteCurrent().windowBg)];
+    [self restyle];
+    for (NSView *sub in [surface subviews]) [sub setNeedsDisplay:YES];
+    [surface setNeedsDisplay:YES];
+}
 
 - (CGFloat)errorNudgeOffset {
     if (LMSpringAdvance(&errorNudge, LMMotionNow())) LMRequestFrame(surface, &errorNudgeReq);
@@ -1914,7 +1932,9 @@ static void LMSetDirectLinks(BOOL direct) {
 - (NSString *)fromText {
     if (missingSender && [originalSender length]) return originalSender;
     for (NSDictionary *s in senders) if ([[s objectForKey:@"source"] isEqual:sourceId]) return [s objectForKey:@"account"];
-    return [originalSender length] ? originalSender : @"No sending account";
+    if ([originalSender length]) return originalSender;
+    if ([controller isLocalMode]) return [controller localAccountName];
+    return @"No sending account";
 }
 
 - (void)setStatus:(NSString *)text error:(BOOL)error {
@@ -2343,6 +2363,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushPendingMailto) object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [client invalidate]; [client release];
+    [localStore release];
     [pulse setWorkingDelayed:NO];
     [listProgress setWorkingDelayed:NO];
     [layouts cancelAllOperations]; [layouts release]; [layoutJob release];
@@ -2374,6 +2395,9 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (NSRect)listRect { return listRect; }
 - (NSRect)readerRect { return readerRect; }
 - (BOOL)showsSidebar { return showSidebar; }
+- (BOOL)showsSidebarFooter { return localStore == nil; }
+- (BOOL)isLocalMode { return localStore != nil; }
+- (NSString *)localAccountName { return [localStore accountName] ?: @"Local"; }
 - (BOOL)showsList { return showList; }
 - (BOOL)showsReader { return showReader; }
 - (NSString *)bannerText { return bannerText; }
@@ -2394,7 +2418,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (BOOL)isBodyLoading { return bodyLoading; }
 - (NSString *)bodyError { return bodyError; }
 - (BOOL)sourceReadonly { return LMailBool([source objectForKey:@"readonly"]) || [self isDraftView]; }
-- (BOOL)canWriteCurrentSource { return client != nil && ![self sourceReadonly]; }
+- (BOOL)canWriteCurrentSource { return (client != nil || localStore != nil) && ![self sourceReadonly]; }
 
 - (NSString *)sourceTitle {
     return LMailString([source objectForKey:@"name"]);
@@ -2524,6 +2548,89 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     return s;
 }
 
+static NSString *LMResolveLocalMailDirectory(BOOL *isLocalMode, NSString **accountName) {
+    NSArray *args = [[NSProcessInfo processInfo] arguments];
+    BOOL explicitLocal = NO;
+    NSString *explicitDir = nil;
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if ([arg isEqualToString:@"--local-mail"]) {
+            explicitLocal = YES;
+        } else if ([arg isEqualToString:@"-LOCALMAILDIR"] && i + 1 < [args count]) {
+            explicitLocal = YES;
+            explicitDir = [args objectAtIndex:++i];
+        }
+    }
+    NSString *defaultsDir = [[NSUserDefaults standardUserDefaults] stringForKey:@"LOCALMAILDIR"];
+    if ([defaultsDir length]) {
+        explicitLocal = YES;
+        if (![explicitDir length]) explicitDir = defaultsDir;
+    }
+    const char *envLocal = getenv("LUMEN_MAIL_LOCAL_DIR");
+    if (envLocal && envLocal[0]) {
+        explicitLocal = YES;
+        if (![explicitDir length]) explicitDir = [NSString stringWithUTF8String:envLocal];
+    }
+    const char *legacy = getenv("LUMEN_MAIL_LEGACY");
+    if (legacy && legacy[0] && strcmp(legacy, "0") != 0) explicitLocal = YES;
+
+    const char *persEnv = getenv("LUMEN_PERSONAL");
+    BOOL personal = (persEnv != NULL && persEnv[0] != '\0');
+    if (!explicitLocal && personal) {
+        *isLocalMode = NO;
+        if (accountName) *accountName = nil;
+        return nil;
+    }
+    *isLocalMode = YES;
+    if (accountName) *accountName = personal ? @"Local" : @"Studio";
+    if ([explicitDir length]) return explicitDir;
+    if (personal) return [LMailHome() stringByAppendingPathComponent:@"Mailboxes"];
+    return @"/tmp/Mailboxes";
+}
+
+static NSString *LMResolveSeedDirectory(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    const char *envSeed = getenv("LUMEN_MAIL_SEED");
+    if (envSeed && envSeed[0]) {
+        NSString *p = [NSString stringWithUTF8String:envSeed];
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    for (NSString *cand in [NSArray arrayWithObjects:@"/seed", @"/mail-seed", nil]) {
+        if ([fm fileExistsAtPath:cand]) return cand;
+    }
+    return nil;
+}
+
+- (void)updateWindowTitle {
+    if (localStore) {
+        NSString *folder = [self sourceTitle];
+        [window setTitle:[NSString stringWithFormat:@"Local - %@", [folder length] ? folder : @"Inbox"]];
+    } else {
+        [window setTitle:@"Mail"];
+    }
+}
+
+- (void)loadLocalFolder {
+    if (!localStore || !source || [self isDraftView]) return;
+    NSDictionary *reply = [localStore listFolder:[self sourceTitle] query:query offset:0 limit:1000];
+    NSArray *list = [reply objectForKey:@"rows"];
+    [rows setArray:list ?: [NSArray array]];
+    total = LMailNumber([reply objectForKey:@"total"]);
+    hasMore = LMailBool([reply objectForKey:@"more"]);
+    loadingList = NO;
+    refreshing = NO;
+    [listStatus release]; listStatus = nil;
+    [listError release]; listError = nil;
+    [self updateWindowTitle];
+    if (!demoLoggedInitial) {
+        demoLoggedInitial = YES;
+        NSLog(@"Demo: %lu rows, %d selected", (unsigned long)[rows count], selectedId ? 1 : 0);
+    } else {
+        NSLog(@"Mail view: %@, %lu visible", [self sourceTitle], (unsigned long)[rows count]);
+    }
+    LMTrace(@"Mail view: %@ rows=%lu more=%d total=%lld", [self sourceTitle], (unsigned long)[rows count], hasMore, total);
+}
+
 - (void)startApplication {
     NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
     LMWindow *win = [[LMWindow alloc] initWithContentRect:NSMakeRect(100, 100, 1280, 820) styleMask:mask
@@ -2629,7 +2736,24 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [nc addObserver:self selector:@selector(listScrolled:) name:NSViewBoundsDidChangeNotification object:[listScroll contentView]];
     [nc addObserver:self selector:@selector(searchChanged:) name:NSControlTextDidChangeNotification object:searchField];
 
-    if ([LMAccountClient available]) {
+    BOOL wantsLocal = NO;
+    NSString *localAccount = nil;
+    NSString *localDir = LMResolveLocalMailDirectory(&wantsLocal, &localAccount);
+    if (wantsLocal && [localDir length]) {
+        BOOL personal = getenv("LUMEN_PERSONAL") != NULL && getenv("LUMEN_PERSONAL")[0] != '\0';
+        [LMailMboxStore prepareDirectory:localDir seedDirectory:(personal ? nil : LMResolveSeedDirectory())];
+        localStore = [[LMailMboxStore alloc] initWithDirectory:localDir accountName:localAccount];
+        phase = LMPhaseReady;
+        sources = [[localStore sources] retain];
+        NSDictionary *inbox = [self sourceWithId:@"mbox:Inbox"] ?: [sources firstObject];
+        if (inbox) {
+            source = [inbox retain];
+            [self loadLocalFolder];
+        } else {
+            [self updateWindowTitle];
+        }
+        initialSourcesDone = YES;
+    } else if ([LMAccountClient available]) {
         client = [[LMAccountClient alloc] initWithService:@"mail" target:self];
         phase = LMPhaseLoading;
     } else {
@@ -2649,7 +2773,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     }
     NSUInteger pending = [localDrafts count];
     LMTrace(@"Reading defaults: %@ pictures=%d", LMPreferHTML() ? @"HTML" : @"text", LMAutoPictures());
-    LMTrace(@"Mail started: available=%d drafts=%lu", client != nil, (unsigned long)pending);
+    LMTrace(@"Mail started: available=%d drafts=%lu", (client != nil || localStore != nil), (unsigned long)pending);
 }
 
 - (void)appearanceChanged:(NSNotification *)n {
@@ -2741,7 +2865,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     CGFloat leadLimit = LMHeaderLeadingInset() + 56.0; // 104
     CGFloat trailReserve = LMHeaderControlsInset() + LMSizeDragMin; // 164
     CGFloat headerAvail = (w - trailReserve) - leadLimit;
-    CGFloat minToolsW = (client != nil) ? (3 * LMSizeControl + 2 * LMSpace2) : (2 * LMSizeControl + LMSpace2);
+    CGFloat minToolsW = (client != nil || localStore != nil) ? (3 * LMSizeControl + 2 * LMSpace2) : (2 * LMSizeControl + LMSpace2);
     headerStacked = (headerAvail < minToolsW);
     CGFloat topY = hdrH + (headerStacked ? 44.0 : 0.0);
     CGFloat bodyH = MAX(160, h - topY - kBannerH);
@@ -2783,7 +2907,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     LMPlace(composeBtn, LMLogicalRect(b, NSMakeRect(curRight - composeWidth, btnY, composeWidth, btnH), rtl), YES);
     curRight -= composeWidth + LMSpace2;
 
-    if (client != nil) {
+    if (client != nil || localStore != nil) {
         LMPlace(refreshBtn, LMLogicalRect(b, NSMakeRect(curRight - refreshWidth, btnY, refreshWidth, btnH), rtl), YES);
         curRight -= refreshWidth + LMSpace2;
     } else {
@@ -2805,7 +2929,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     // Sidebar
     if (showSidebar) {
         CGFloat sw = NSWidth(sidebarRect);
-        LMPlace(sidebarScroll, NSMakeRect(NSMinX(sidebarRect), topY, sw - 1, bodyH - kFooterH), YES);
+        BOOL footer = [self showsSidebarFooter];
+        LMPlace(sidebarScroll, NSMakeRect(NSMinX(sidebarRect), topY, sw - 1, bodyH - (footer ? kFooterH : 0)), YES);
         NSRect clip = [[sidebarScroll contentView] bounds];
         [sidebarView setFrame:NSMakeRect(0, 0, NSWidth(clip), MAX(NSHeight(clip), 200))];
         [sidebarView reloadItems];
@@ -2817,7 +2942,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         CGFloat fy = NSMaxY(sidebarRect) - kFooterH + 10, half = floor((sw - 30) / 2.0);
         [localBtn setGlyph:sw < 218 ? LMGNone : LMGMail];
         [accountsBtn setGlyph:sw < 218 ? LMGNone : LMGGear];
-        LMPlace(localBtn, NSMakeRect(NSMinX(sidebarRect) + 10, fy, half, LMSizeControl), YES);
+        LMPlace(localBtn, NSMakeRect(NSMinX(sidebarRect) + 10, fy, half, LMSizeControl), footer);
         LMPlace(accountsBtn, NSMakeRect(NSMinX(sidebarRect) + 20 + half, fy, half, LMSizeControl), client != nil);
     } else {
         LMPlace(sidebarScroll, NSZeroRect, NO);
@@ -3048,6 +3173,15 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (void)refreshMail:(id)sender {
     if (sender != refreshBtn) [refreshBtn acknowledgePress];
+    if (localStore) {
+        [documentCache removeAllObjects];
+        [localStore reload];
+        [sources release];
+        sources = [[localStore sources] retain];
+        if (![self isDraftView]) [self loadLocalFolder];
+        [self layoutAll];
+        return;
+    }
     if (!client) return;
     refreshing = YES;
     manualRefresh = YES;
@@ -3329,6 +3463,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         : [self sourceWithId:sid];
     if (!match) return;
     if ([sid isEqual:[self selectedSourceId]]) {
+        if (localStore && [query length]) { [self clearSearch:nil]; return; }
         if (mode != 0) [self showMessages:nil];
         return;
     }
@@ -3352,17 +3487,18 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     for (id key in [attachmentStates allKeysForObject:[NSNumber numberWithInt:2]]) [attachmentStates removeObjectForKey:key];
     refreshing = NO;
     page = LMPageMessages;
-    if (!local) {
+    if (!local && !localStore) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setObject:sid forKey:@"LumenMailLastSource"];
         [defaults synchronize];
     }
-    if (local) { loadingList = NO; [self reloadDraftRows]; }
+    if (local) { loadingList = NO; [self reloadDraftRows]; [self updateWindowTitle]; }
+    else if (localStore) { [self loadLocalFolder]; }
     else [self requestListLimit:MAX(50,MIN(200,[[pendingLocation objectForKey:@"count"] integerValue]))];
     [[listScroll contentView] scrollToPoint:NSZeroPoint];
     [self renderBody];
     [self layoutAll];
-    if (local) [self restoreLocation];
+    if (local || localStore) [self restoreLocation];
     [window makeFirstResponder:listView];
 }
 
@@ -3474,6 +3610,12 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)requestBodyFor:(NSString *)rid {
+    if (localStore && ![self isDraftView]) {
+        NSDictionary *reply = [localStore messageWithSource:[self selectedSourceId] id:rid
+                                                      format:LMPreferHTML() ? @"html" : @"text"];
+        [self handleBody:reply];
+        return;
+    }
     // Separate cache entries for the selected MIME alternative and layout protocol.
     [client request:[NSDictionary dictionaryWithObjectsAndKeys:@"get", @"op", [self selectedSourceId], @"source", rid, @"id",
         LMPreferHTML() ? @"html" : @"text", @"format", @"2", @"layout", nil] tag:@"get"];
@@ -3549,6 +3691,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [readingBtn setStyle:visible ? LMPillActive : LMPillSecondary];
     [window makeFirstResponder:listView];
     LMTrace(@"Reading settings: %@", visible ? @"open" : @"closed");
+    if (localStore) NSLog(@"Reading settings: %@", visible ? @"open" : @"closed");
     if (visible) {
         previousHTML = LMPreferHTML();
         previousPictures = LMAutoPictures();
@@ -3820,7 +3963,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 - (void)applyFlag:(NSString *)action toRowId:(NSString *)rid {
     NSMutableDictionary *row = [self rowWithId:rid];
     if (!row && [rid isEqual:selectedId]) row = selectedRow;
-    if (!row || [self isDraftView] || !client) return;
+    if (!row || [self isDraftView] || (!client && !localStore)) return;
     if ([self sourceReadonly] || LMailBool([row objectForKey:@"restricted"])) {
         [self showBanner:@"This message can’t be changed because the mailbox is read-only." kind:1];
         return;
@@ -3833,6 +3976,15 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [listView triggerStarPopForRowId:rid];
         if ([rid isEqual:selectedId]) [starBtn triggerStarPop];
     } else if ([action isEqual:@"unstar"]) [self setFlag:@"star" value:NO forRowId:rid];
+    if (localStore) {
+        [localStore setFlag:action forSource:[self selectedSourceId] id:rid];
+        if ([action isEqual:@"star"] || [action isEqual:@"unstar"]) {
+            NSLog(@"Flagged: %d", [action isEqual:@"star"] ? 1 : 0);
+        }
+        [self layoutAll];
+        [listView setNeedsDisplay:YES];
+        return;
+    }
     NSString *tag = [self writeTag:[NSDictionary dictionaryWithObjectsAndKeys:@"flag", @"kind", rid, @"id", action, @"action",
         [self selectedSourceId], @"source", [NSNumber numberWithBool:oldUnread], @"unread", [NSNumber numberWithBool:oldStar], @"star", nil]];
     [client request:[NSDictionary dictionaryWithObjectsAndKeys:@"write", @"op", [self selectedSourceId], @"source", action, @"action",
@@ -3916,14 +4068,42 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     for (NSUInteger i=0; i<count; i++) [self openAttachmentAtIndex:i];
 }
 
+- (void)saveDecodedAttachment:(NSData *)data name:(NSString *)name key:(NSArray *)key error:(NSString *)err {
+    NSString *saved = nil;
+    if (data) {
+        NSString *dir = [LMailHome() stringByAppendingPathComponent:@"Downloads"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+        saved = [LMailSaveAttachment(dir, name, data) lastPathComponent];
+    }
+    if (saved) {
+        [attachmentStates setObject:[NSNumber numberWithInt:2] forKey:key];
+        LMTrace(@"Mail attachment: saved %@ bytes=%lu", saved, (unsigned long)[data length]);
+        [self showBanner:[NSString stringWithFormat:@"Saved “%@” to Downloads.", saved] kind:2];
+    } else {
+        [attachmentStates removeObjectForKey:key];
+        LMTrace(@"Mail attachment: failed");
+        [self showBanner:err ?: @"The attachment couldn’t be saved." kind:1];
+    }
+    [readerHeader setNeedsDisplay:YES];
+}
+
 - (void)openAttachmentAtIndex:(NSUInteger)index {
     NSArray *atts = [selectedRow objectForKey:@"attachments"];
-    if (![atts isKindOfClass:[NSArray class]] || index >= [atts count] || !client) return;
+    if (![atts isKindOfClass:[NSArray class]] || index >= [atts count] || (!client && !localStore)) return;
     NSDictionary *att = [atts objectAtIndex:index];
     NSArray *key = [self attachmentKey:index];
     if ([[attachmentStates objectForKey:key] intValue] == 1) return;
     if (LMailNumber([att objectForKey:@"size"]) > 100000000) {
         [self showBanner:@"That attachment is too large to open here." kind:1];
+        return;
+    }
+    if (localStore) {
+        NSString *attName = LMailString([att objectForKey:@"name"]);
+        NSData *data = [localStore attachmentDataForSource:[self selectedSourceId]
+                                                        id:selectedId
+                                                      part:LMailString([att objectForKey:@"id"])
+                                                      name:&attName];
+        [self saveDecodedAttachment:data name:attName key:key error:nil];
         return;
     }
     [attachmentStates setObject:[NSNumber numberWithInt:1] forKey:key];
@@ -3939,28 +4119,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSArray *key = [ctx objectForKey:@"key"];
     NSString *err = LMErrorText(reply);
     NSData *data = err ? nil : LMailDecodeBase64([reply objectForKey:@"data"]);
-    NSString *saved = nil;
-    if (data) {
-        NSString *dir = [LMailHome() stringByAppendingPathComponent:@"Downloads"];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-        saved = [LMailSaveAttachment(dir, [ctx objectForKey:@"name"], data) lastPathComponent];
-    }
-    if (saved) {
-        [attachmentStates setObject:[NSNumber numberWithInt:2] forKey:key];
-        LMTrace(@"Mail attachment: saved %@ bytes=%lu", saved, (unsigned long)[data length]);
-        [self showBanner:[NSString stringWithFormat:@"Saved “%@” to Downloads.", saved] kind:2];
-    } else {
-        [attachmentStates removeObjectForKey:key];
-        LMTrace(@"Mail attachment: failed");
-        [self showBanner:err ?: @"The attachment couldn’t be saved." kind:1];
-    }
-    [readerHeader setNeedsDisplay:YES];
+    [self saveDecodedAttachment:data name:[ctx objectForKey:@"name"] key:key error:err];
 }
 
 // ---- Compose ----------------------------------------------------------------
 
 - (NSArray *)senderSources {
+    if (localStore) return [NSArray array];
     NSMutableArray *list = [NSMutableArray array];
     for (NSDictionary *s in sources)
         if ([LMailString([s objectForKey:@"kind"]) isEqual:@"inbox"] && !LMailBool([s objectForKey:@"readonly"]))
@@ -4186,6 +4351,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [rows removeAllObjects]; total = 0; hasMore = NO;
     [self selectRowAtIndex:NSNotFound];
     if ([self isDraftView]) { [self reloadDraftRows]; [self layoutAll]; [self restoreLocation]; return; }
+    if (localStore) {
+        [self loadLocalFolder];
+        LMTrace(@"Mail search: %@", [query length] ? @"set" : @"cleared");
+        [self layoutAll];
+        [self restoreLocation];
+        return;
+    }
     refreshing = NO;
     [self requestListLimit:MAX(50,MIN(200,[[pendingLocation objectForKey:@"count"] integerValue]))];
     LMTrace(@"Mail search: %@", [query length] ? @"set" : @"cleared");
@@ -4232,6 +4404,22 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [task setEnvironment:environment];
         [task setLaunchPath:@"/bin/bash"];
         [task setArguments:[NSArray arrayWithObject:[start stringByStandardizingPath]]];
+        NS_DURING [task launch]; LMTrace(@"Mail local: launched"); return; NS_HANDLER NS_ENDHANDLER
+    }
+    NSString *localDir = [LMailHome() stringByAppendingPathComponent:@"Mailboxes"];
+    if ([LMailMboxStore prepareDirectory:localDir seedDirectory:nil] && [fm isExecutableFileAtPath:exe]) {
+        NSTask *task = [[[NSTask alloc] init] autorelease];
+        NSMutableDictionary *environment = [NSMutableDictionary dictionaryWithDictionary:[[NSProcessInfo processInfo] environment]];
+        [environment setObject:@"1" forKey:@"LUMEN_MAIL_LEGACY"];
+        [environment setObject:localDir forKey:@"LUMEN_MAIL_LOCAL_DIR"];
+        [environment removeObjectForKey:@"LUMEN_APP_ID"];
+        [task setEnvironment:environment];
+        [task setLaunchPath:exe];
+        NSMutableArray *launchArgs = [NSMutableArray arrayWithObject:@"--local-mail"];
+        NSString *theme = [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"];
+        if ([theme length]) { [launchArgs addObject:@"-GSTheme"]; [launchArgs addObject:theme]; }
+        if (getenv("LUMEN_NATIVE")) { [launchArgs addObject:@"-GSBackend"]; [launchArgs addObject:@"libgnustep-wayland"]; }
+        [task setArguments:launchArgs];
         NS_DURING [task launch]; LMTrace(@"Mail local: launched"); return; NS_HANDLER NS_ENDHANDLER
     }
     LMTrace(@"Mail local: unavailable");
@@ -4316,7 +4504,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (sel_isEqual(a,@selector(selectNextMessage:))) return ready && ([nextBtn isEnabled] || hasMore);
     if (sel_isEqual(a,@selector(selectPreviousMessage:))) return ready && [prevBtn isEnabled];
     if (sel_isEqual(a,@selector(focusSearch:))) return ready;
-    if (sel_isEqual(a,@selector(refreshMail:))) return client != nil;
+    if (sel_isEqual(a,@selector(refreshMail:))) return client != nil || localStore != nil;
     return YES;
 }
 @end
@@ -4391,10 +4579,9 @@ static void LMQuitSignal(int sig) {
 - (void)installMainMenu {
     NSMenu *main = [[[NSMenu alloc] initWithTitle:@"Mail"] autorelease];
     NSUInteger cmd = NSCommandKeyMask, cmdShift = NSCommandKeyMask | NSShiftKeyMask;
-    // Match GNUstep's application name so it reuses the first submenu.
-    NSString *name = [[NSProcessInfo processInfo] processName];
-    NSMenu *app = [[[NSMenu alloc] initWithTitle:name] autorelease];
-    [[main addItemWithTitle:name action:NULL keyEquivalent:@""] setSubmenu:app];
+    // Match ApplicationName ("Mail") in Info-gnustep.plist so AppKit reuses the first submenu.
+    NSMenu *app = [[[NSMenu alloc] initWithTitle:@"Mail"] autorelease];
+    [[main addItemWithTitle:@"Mail" action:NULL keyEquivalent:@""] setSubmenu:app];
     [self item:@"Reading Settings…" in:app action:@selector(readingSettings:) target:controller key:@"," mask:cmd];
     [self item:@"Accounts…" in:app action:@selector(openAccountSettings:) target:controller key:@"" mask:0];
     [app addItem:[NSMenuItem separatorItem]];
@@ -4453,7 +4640,8 @@ static void LMQuitSignal(int sig) {
         NSString *arg = [args objectAtIndex:i];
         if (!endOpts) {
             if ([arg isEqualToString:@"--"]) { endOpts = YES; continue; }
-            if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) {
+            if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"] ||
+                [arg isEqualToString:@"-LOCALMAILDIR"]) {
                 if (i + 1 < [args count] && ![[args objectAtIndex:i + 1] hasPrefix:@"-"]) i++;
                 continue;
             }
@@ -4479,6 +4667,7 @@ static void LMQuitSignal(int sig) {
     [self loadLumenTheme];
     controller = [[LMMailController alloc] init];
     [self installMainMenu];
+    [LMGoogleView install:@"mail" title:@"Gmail Inbox"];
     [controller startApplication];
     [self openInitialMailtoArguments];
     quitPipe = [[NSPipe pipe] retain];

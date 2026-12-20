@@ -48,6 +48,9 @@ CONTROL
     if [[ $name = editor ]]; then
         printf 'Conflicts: lumenstep-textedit\nReplaces: lumenstep-textedit\n' >>"$dest/DEBIAN/control"
     fi
+    if [[ $name = interface-builder ]]; then
+        printf 'Conflicts: lumenstep-gorm\nReplaces: lumenstep-gorm\nProvides: lumenstep-gorm\n' >>"$dest/DEBIAN/control"
+    fi
     if [[ $name = sddm-theme ]]; then
         sed -i '/^Architecture:/a Provides: sddm-theme' "$dest/DEBIAN/control"
     fi
@@ -193,10 +196,10 @@ for app in calendar contacts files mail store; do
     begin "$app"
     mkdir -p "$root/opt"
     case $app in
-        calendar) cp -r /opt/AgendaDemo.bundle "$root/opt/" ;;
-        contacts) cp -r /opt/{ContactsDemo.bundle,contacts-seed} "$root/opt/" ;;
-        files) cp -r /opt/FilesDemo.bundle "$root/opt/" ;;
-        mail) cp -r /mail-seed "$root/"; cp -r /opt/MailDemo.bundle "$root/opt/" ;;
+        calendar) cp -r /opt/LumenCalendar.app "$root/opt/" ;;
+        contacts) cp -r /opt/{LumenContacts.app,contacts-seed} "$root/opt/" ;;
+        files) cp -r /opt/LumenFiles.app "$root/opt/" ;;
+        mail) cp -r /mail-seed "$root/"; cp -r /opt/LumenMail.app "$root/opt/" ;;
         store) cp -r /opt/LumenStore.app "$root/opt/"
             install -Dm755 /work/build/store/lumen-store-helper "$dest/usr/libexec/lumen-store-helper"
             install -Dm644 store/org.lumenstep.store.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.store.policy" ;;
@@ -253,19 +256,26 @@ begin desktop all
 finish 'LumenStep complete desktop and applications' session accounts calendar contacts files mail store controls "${extra[@]}"
 
 begin projectcenter
-mkdir -p "$root/opt"
+mkdir -p "$root/opt" "$root/local/lib/GNUstep/Applications" "$root/local/lib/GNUstep/Frameworks"
 cp -r /opt/ProjectCenterLumen.bundle "$root/opt/"
+cp -a /usr/local/lib/libProjectCenter.so* "$root/local/lib/"
+cp -a /usr/local/lib/GNUstep/Applications/ProjectCenter.app "$root/local/lib/GNUstep/Applications/"
+cp -a /usr/local/lib/GNUstep/Frameworks/ProjectCenter.framework "$root/local/lib/GNUstep/Frameworks/"
 install -Dm755 projectcenter/start "$root/work/projectcenter/start"
-cp /usr/share/doc/projectcenter.app/copyright "$doc/projectcenter.copyright"
+cp /usr/local/share/doc/lumen-projectcenter/copyright "$doc/projectcenter.copyright"
 finish 'ProjectCenter IDE and LumenKit application template' kit-dev
 
-begin gorm
-mkdir -p "$root/local/lib/GNUstep" "$root/work/gorm"
+begin interface-builder
+mkdir -p "$root/local/lib/GNUstep/Applications" "$root/local/lib/GNUstep/Frameworks" "$root/work/interface-builder"
 cp -a /usr/local/lib/lib{GormCore,GormObjCHeaderParser,InterfaceBuilder}.so* "$root/local/lib/"
-cp -a /usr/local/lib/GNUstep/{Applications,Frameworks} "$root/local/lib/GNUstep/"
-cp -r gorm/{start,sample} "$root/work/gorm/"
-cp /usr/local/share/doc/lumen-gorm/copyright "$doc/gorm.copyright"
-finish "Gorm visual interface builder and Fieldnotes sample" runtime
+cp -a /usr/local/lib/GNUstep/Applications/{InterfaceBuilder.app,Gorm.app} "$root/local/lib/GNUstep/Applications/"
+for fw in /usr/local/lib/GNUstep/Frameworks/*.framework; do
+    [[ ${fw##*/} == ProjectCenter.framework ]] || cp -a "$fw" "$root/local/lib/GNUstep/Frameworks/"
+done
+cp -r gorm/{start,sample} "$root/work/interface-builder/"
+ln -s interface-builder "$root/work/gorm"
+cp /usr/local/share/doc/lumen-interface-builder/copyright "$doc/interface-builder.copyright"
+finish "Interface Builder visual designer and Fieldnotes sample" runtime
 
 begin developer all
-finish 'LumenStep developer tools' session projectcenter gorm terminal
+finish 'LumenStep developer tools' session projectcenter interface-builder terminal

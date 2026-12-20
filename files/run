@@ -17,8 +17,8 @@ fi
 if [[ ! -f build/Lumen.theme/Lumen ]]; then ./lumen build; fi
 mkdir -p build/files
 python3 pikopixel/afterglow.py build/files/Afterglow.png
-binary=build/files/FilesDemo.bundle/FilesDemo
-for source in files/FilesDemo.m files/*.inc files/compile kit/*.h kit/*.inc; do
+binary=build/files/LumenFiles.app/LumenFiles
+for source in files/FilesDemo.m files/*.h files/*.inc files/compile kit/*.h kit/*.inc; do
     if [[ ! -f "$binary" || $source -nt "$binary" ]]; then
         podman run --rm --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" \
             -v "$PWD/build/files:/work/build/files" "$image" bash files/compile
@@ -26,17 +26,19 @@ for source in files/FilesDemo.m files/*.inc files/compile kit/*.h kit/*.inc; do
     fi
 done
 opts=(--rm --init --network=none -e HOME=/tmp -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
-      -v "$PWD/build/files/FilesDemo.bundle:/opt/FilesDemo.bundle:ro"
+      -v "$PWD/build/files/LumenFiles.app:/opt/LumenFiles.app:ro"
       -v "$PWD/files:/demo:ro" -v "$PWD/build/files/Afterglow.png:/seed/Afterglow.png:ro"
       -v "$PWD/files/FieldNotes.rtf:/seed/FieldNotes.rtf:ro")
 if [[ $mode == test ]]; then
     podman run --rm --init --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" "$image" bash -ec '
-        framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
-        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -I "$framework/Versions/1/Headers" \
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
+            -o /tmp/drive-test files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
+        LUMEN_RUN=$(mktemp -d) LUMEN_INSTALLED=1 /tmp/drive-test
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
             -o /tmp/transfer-test files/transfer-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
         HOME=/tmp LUMEN_INSTALLED=1 /tmp/transfer-test
-        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -o /tmp/markdown-test files/markdown-test.m \
-            $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
+            -o /tmp/markdown-test files/markdown-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
         HOME=/tmp xvfb-run -a /tmp/markdown-test files/markdown-sample.md'
     exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -v "$PWD/build/files:/out" "$image" \
         xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh

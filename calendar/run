@@ -8,28 +8,23 @@ case "$mode" in
     live|test) ;;
     *) echo 'Usage: calendar/run [live|test]' >&2; exit 2 ;;
 esac
-image=${LUMEN_CALENDAR_IMAGE:-localhost/lumen-apps}
+image=${LUMEN_CALENDAR_IMAGE:-localhost/lumen-dev}
 if ! podman image exists "$image"; then
-    ./lumen build
-    podman build -q -f Containerfile.apps -t "$image" .
-elif [[ ! -f build/Lumen.theme/Lumen ]]; then
+    podman build -q -t "$image" .
+fi
+if [[ ! -f build/Lumen.theme/Lumen ]]; then
     ./lumen build
 fi
 
 out=${LUMEN_CALENDAR_OUT:-$PWD/build/calendar}
-mkdir -p "$out/AgendaDemo.bundle/Resources"
-printf '%s\n' '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' > "$out/AgendaDemo.bundle/Resources/Info-gnustep.plist"
+mkdir -p "$out/LumenCalendar.app"
 fixture_flags=
 if [[ $mode == test ]]; then fixture_flags=-DCALENDAR_TEST_FIXTURES; fi
-podman run --rm --network=none -e "FIXTURE_FLAGS=$fixture_flags" -v "$PWD/calendar:/src/calendar:ro" -v "$PWD/kit:/src/kit:ro" \
-    -v "$out/AgendaDemo.bundle:/bundle" "$image" bash -ec \
-    'binary=$(mktemp /bundle/.AgendaDemo.XXXXXX)
-     trap "rm -f -- $binary" EXIT
-     gcc $(gnustep-config --objc-flags) $FIXTURE_FLAGS -std=gnu11 -MF /dev/null -shared -o "$binary" /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
-     chmod 755 "$binary"
-     mv -f "$binary" /bundle/AgendaDemo'
+podman run --rm --network=none -e "LUMEN_CALENDAR_CFLAGS=$fixture_flags" -e LUMEN_CALENDAR_OUT=/out \
+    -v "$PWD/calendar:/work/calendar:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$out:/out" "$image" bash /work/calendar/build.sh
 
-args=(--rm --init --network=none --tz=local -v "$out/AgendaDemo.bundle:/opt/AgendaDemo.bundle:ro"
+args=(--rm --init --network=none --tz=local -v "$out/LumenCalendar.app:/opt/LumenCalendar.app:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/calendar:/demo:ro")
 if [[ $mode == test ]]; then
     mkdir -p "$out/dates"

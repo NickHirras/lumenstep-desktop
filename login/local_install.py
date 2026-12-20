@@ -26,6 +26,10 @@ RISK_PACKAGES = frozenset({
     "lumenstep-compositor",
     "lumenstep-greeter",
 })
+PACKAGE_RENAMES = {
+    "lumenstep-gorm": "lumenstep-interface-builder",
+    "lumenstep-textedit": "lumenstep-editor",
+}
 DEB_NAME_RE = re.compile(r"^(lumenstep-[a-z0-9-]+)_([^_]+)_([^_]+)\.deb$")
 
 
@@ -138,7 +142,8 @@ def discover_local_debs(packages_dir: Path) -> dict[str, tuple[str, Path]]:
 
 
 def normalize_package_name(name: str) -> str:
-    return name if name.startswith("lumenstep-") else f"lumenstep-{name}"
+    pkg = name if name.startswith("lumenstep-") else f"lumenstep-{name}"
+    return PACKAGE_RENAMES.get(pkg, pkg)
 
 
 def format_apt_path(path: Path, cwd: Path | None = None) -> str:
@@ -155,7 +160,13 @@ def select_local_debs(
     available: dict[str, tuple[str, Path]],
     extra: list[str] | None = None,
 ) -> tuple[str, list[Path], list[str]]:
-    targets = [pkg for pkg in installed if pkg != ARCHIVE_PACKAGE]
+    targets = []
+    for pkg in installed:
+        if pkg == ARCHIVE_PACKAGE:
+            continue
+        mapped = PACKAGE_RENAMES.get(pkg, pkg) if pkg not in available else pkg
+        if mapped not in targets:
+            targets.append(mapped)
     for raw in extra or []:
         pkg = normalize_package_name(raw)
         if pkg == ARCHIVE_PACKAGE:

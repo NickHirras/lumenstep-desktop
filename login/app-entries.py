@@ -26,14 +26,14 @@ APPS = {
     'chess': ('Chess', 'Game;BoardGame', 'board game', ''),
     'terminal': ('Terminal', 'System;TerminalEmulator', 'shell;command line', ''),
     'projectcenter': ('ProjectCenter', 'Development;IDE', 'code;projects', ''),
-    'gorm': ('Gorm', 'Development;GUIDesigner', 'interface builder', ''),
+    'interface-builder': ('Interface Builder', 'Development;GUIDesigner', 'interface builder;gorm;ui;layout', ''),
 }
 
 WM_CLASSES = {
     'browser': 'LumenBrowser',
-    'files': 'GWorkspace',
-    'calendar': 'SimpleAgenda',
-    'contacts': 'AddressManager',
+    'files': 'LumenFiles',
+    'calendar': 'LumenCalendar',
+    'contacts': 'LumenContacts',
     'mail': 'LumenMail',
     'store': 'LumenStore',
     'editor': 'LumenEditor',
@@ -50,7 +50,7 @@ WM_CLASSES = {
     'chess': 'LumenChess',
     'terminal': 'LumenTerminal',
     'projectcenter': 'ProjectCenter',
-    'gorm': 'Gorm',
+    'interface-builder': 'InterfaceBuilder',
 }
 
 EXEC_FIELD_CODES = {
@@ -133,6 +133,8 @@ export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{pac
         (commands / 'lumen-listen').symlink_to(executable)
     if package == 'tv':
         (commands / 'lumen-watch').symlink_to(executable)
+    elif package == 'interface-builder':
+        (commands / 'lumen-gorm').symlink_to(executable)
     icon = f'org.lumenstep.{package}'
     image = dest / 'usr/share/icons/hicolor/scalable/apps' / (icon + '.svg')
     image.parent.mkdir(parents=True, exist_ok=True)

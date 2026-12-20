@@ -58,7 +58,7 @@ Choose between a **loading indicator** and a **progress indicator** by expected 
 
 When dragging a new control from the Library, preview its actual frame, dimensions, aligned edges or centers and spacing. A warning names an overlap and leaves placement under the designer’s control. Shift suppresses snapping. Escape abandons the drag. Preserve the frames of existing objects. Provide a keyboard path through Library search, selection and insertion. If no space is free, keep the design unchanged and explain how to place the control.
 
-**Acceptance.** In [Gorm](../../gorm/README.md#place-a-control), drag a button next to a sibling. Verify the 8-unit gap in the saved archive. Try an overlapping drop and cancel. Insert a different control with Ctrl+F and Return, connect an action and run the saved app. Verify the original controls still respond.
+**Acceptance.** In [Interface Builder](../../gorm/README.md#place-a-control), drag a button next to a sibling. Verify the 8-unit gap in the saved archive. Try an overlapping drop and cancel. Insert a different control with Ctrl+F and Return, connect an action and run the saved app. Verify the original controls still respond.
 
 ## Forms and records
 

@@ -19,37 +19,37 @@ grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 xdotool windowfocus "$win" sleep .35
 import -window "$win" inbox.png
 import -window "$win" -crop 540x300+580+200 +repage first-body.png
-xdotool mousemove --window "$win" 380 242 sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .5
+xdotool mousemove --window "$win" 384 258 sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .5
 import -window "$win" -crop 540x300+580+200 +repage second-body.png
 diff=$(compare -metric AE first-body.png second-body.png null: 2>&1 || test "$?" = 1)
 test "$diff" -gt 1000
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45
 }
-click 796 45
+click 1142 73
 import -window "$win" flagged.png
-click 796 45
-click 431 45
+click 1142 73
+click 383 124
 xdotool type --delay 70 'palette'
 xdotool key Return sleep .4
 grep -q 'Flagged: 1' run.log
 grep -q 'Flagged: 0' run.log
 grep -q 'Mail view: Inbox, 1 visible' run.log
 import -window "$win" search.png
-click 85 342
+click 112 286
 test "$(xdotool getwindowname "$win")" = "Local - Projects"
 import -window "$win" projects.png
-click 75 124
+click 112 106
 test "$(xdotool getwindowname "$win")" = "Local - Inbox"
 sleep .35
 grep -q 'Mail view: Inbox, 10 visible' run.log
 import -window "$win" returned.png
-click 124 45
-prefs=$(timeout 5 xdotool search --sync --onlyvisible --name '^Preferences Panel$' | head -1)
+click 908 24
+grep -q 'Reading settings: open' run.log
 sleep .35
-import -window "$prefs" preferences.png
-xdotool windowfocus "$win" windowraise "$win" sleep .2
-click 269 45
+import -window "$win" preferences.png
+click 908 24
+click 1060 24
 compose=$(timeout 5 xdotool search --sync --onlyvisible --name '^New message' | head -1)
 sleep .35
 import -window "$compose" compose.png
@@ -60,4 +60,4 @@ import -window "$compose" compose-dark.png
 xdotool windowfocus "$win" windowraise "$win" sleep .3
 import -window "$win" inbox-dark.png
 if grep -Ei 'exception|unrecognized selector' run.log; then exit 1; fi
-echo 'Verified Lumen, 10 messages, reading pane updates, flagging, search, folders, Preferences and Compose.'
+echo 'Verified Lumen, 10 messages, reading pane updates, flagging, search, folders, Reading Settings and Compose.'

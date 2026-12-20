@@ -199,7 +199,7 @@
 }
 
 - (void)startRecovery {
-    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state/lumenstep/contacts/recovery.plist"];
+    NSString *path = [LMAdHomeDirectory() stringByAppendingPathComponent:@".local/state/lumenstep/contacts/recovery.plist"];
     struct stat info;
     BOOL exists = lstat([path fileSystemRepresentation],&info)==0;
     BOOL missing = !exists && errno == ENOENT;

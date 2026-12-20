@@ -3,7 +3,7 @@
 test "${LUMEN_SESSION_TEST:-}" = 1
 test -z "${LUMEN_PERSONAL:-}${LUMEN_INSTALLED:-}"
 trap 'echo "Files sidebar failed on line $LINENO" >&2; grim /out/failure.png' ERR
-native_launch GWorkspace
+native_launch LumenFiles
 for _ in {1..80}; do
     if grep -qs 'Files: Studio, 8 items' /out/Files.log; then break; fi
     sleep .1

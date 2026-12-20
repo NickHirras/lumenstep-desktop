@@ -2,6 +2,7 @@
 // Headless checks for LMailCore. Uses only synthetic text and a temporary directory.
 #import "LMailCore.h"
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int failures;
@@ -134,6 +135,86 @@ int main(void) {
     [store saveDraft:[NSDictionary dictionaryWithObjectsAndKeys:identifier, @"id", @"", @"to", @"", @"subject", @"  ", @"body", nil]];
     CHECK([[store allDrafts] count] == 0);
     [store release];
+
+    NSString *mboxDir = [dir stringByAppendingPathComponent:@"Mailboxes"];
+    CHECK([LMailMboxStore prepareDirectory:mboxDir seedDirectory:nil]);
+    for (NSString *box in [LMailMboxStore standardFolderNames]) {
+        CHECK([[NSFileManager defaultManager] fileExistsAtPath:[mboxDir stringByAppendingPathComponent:box]]);
+    }
+    NSString *sampleMbox =
+        @"From ella@example.invalid Thu Oct 15 07:03:00 2026\n"
+        "From: =?UTF-8?Q?Ella_Caf=C3=A9?= <ella@example.invalid>\n"
+        "To: Alex <alex@example.invalid>\n"
+        "Subject: Older message\n"
+        "Date: Thu, 15 Oct 2026 07:03:00 +0000\n"
+        "Message-ID: <m-old@example.invalid>\n"
+        "Status: RO\n"
+        "X-Status: F\n"
+        "\n"
+        "First body line.\n"
+        "\n"
+        "From ada@example.invalid Thu Oct 15 14:05:00 2026\n"
+        "From: Ada Moore <ada@example.invalid>\n"
+        "To: Alex <alex@example.invalid>\n"
+        "Subject: =?UTF-8?B?QSBwYWxldHRlIGZvciBBZnRlcmdsb3c=?=\n"
+        "Date: Thu, 15 Oct 2026 14:05:00 +0000\n"
+        "Message-ID: <m-new@example.invalid>\n"
+        "MIME-Version: 1.0\n"
+        "Content-Type: multipart/mixed; boundary=\"B123\"\n"
+        "\n"
+        "--B123\n"
+        "Content-Type: text/plain; charset=utf-8\n"
+        "Content-Transfer-Encoding: quoted-printable\n"
+        "\n"
+        "Apricot shade=20and=0Aindigo hills.\n"
+        "--B123\n"
+        "Content-Type: text/plain; name=\"notes.txt\"\n"
+        "Content-Disposition: attachment; filename=\"notes.txt\"\n"
+        "Content-Transfer-Encoding: base64\n"
+        "\n"
+        "SGVsbG8gd29ybGQ=\n"
+        "--B123--\n";
+    CHECK([sampleMbox writeToFile:[mboxDir stringByAppendingPathComponent:@"Inbox"]
+                       atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+
+    LMailMboxStore *mbox = [[LMailMboxStore alloc] initWithDirectory:mboxDir accountName:@"Local"];
+    CHECK([[mbox sources] count] == 7);
+    NSDictionary *listed = [mbox listFolder:@"Inbox" query:nil offset:0 limit:50];
+    NSArray *mrows = [listed objectForKey:@"rows"];
+    CHECK([mrows count] == 2);
+    NSDictionary *firstMsg = [mrows objectAtIndex:0];
+    NSDictionary *secondMsg = [mrows objectAtIndex:1];
+    CHECK([[firstMsg objectForKey:@"title"] isEqual:@"A palette for Afterglow"]);
+    CHECK(LMailBool([firstMsg objectForKey:@"unread"]) == YES);
+    CHECK(LMailBool([firstMsg objectForKey:@"star"]) == NO);
+    CHECK([[firstMsg objectForKey:@"detail"] rangeOfString:@"Apricot shade and\nindigo hills."].location != NSNotFound);
+    CHECK([[firstMsg objectForKey:@"attachments"] count] == 1);
+    CHECK([[secondMsg objectForKey:@"subtitle"] hasPrefix:@"Ella Café"]);
+    CHECK(LMailBool([secondMsg objectForKey:@"unread"]) == NO);
+    CHECK(LMailBool([secondMsg objectForKey:@"star"]) == YES);
+
+    NSDictionary *filtered = [mbox listFolder:@"Inbox" query:@"palette" offset:0 limit:50];
+    CHECK([[filtered objectForKey:@"rows"] count] == 1);
+    NSString *attName = nil;
+    NSData *attData = [mbox attachmentDataForSource:@"mbox:Inbox" id:[firstMsg objectForKey:@"id"] part:@"p0" name:&attName];
+    CHECK([attName isEqual:@"notes.txt"]);
+    CHECK([[[[NSString alloc] initWithData:attData encoding:NSUTF8StringEncoding] autorelease] isEqual:@"Hello world"]);
+
+    CHECK([mbox setFlag:@"star" forSource:@"mbox:Inbox" id:[firstMsg objectForKey:@"id"]]);
+    CHECK([mbox setFlag:@"read" forSource:@"mbox:Inbox" id:[firstMsg objectForKey:@"id"]]);
+    [mbox release];
+
+    LMailMboxStore *reloaded = [[LMailMboxStore alloc] initWithDirectory:mboxDir accountName:@"Local"];
+    NSArray *rrows = [[reloaded listFolder:@"Inbox" query:nil offset:0 limit:50] objectForKey:@"rows"];
+    CHECK(LMailBool([[rrows objectAtIndex:0] objectForKey:@"star"]) == YES);
+    CHECK(LMailBool([[rrows objectAtIndex:0] objectForKey:@"unread"]) == NO);
+    chmod([mboxDir fileSystemRepresentation], 0555);
+    CHECK([reloaded setFlag:@"unstar" forSource:@"mbox:Inbox" id:[[rrows objectAtIndex:0] objectForKey:@"id"]]);
+    NSArray *roRows = [[reloaded listFolder:@"Inbox" query:nil offset:0 limit:50] objectForKey:@"rows"];
+    CHECK(LMailBool([[roRows objectAtIndex:0] objectForKey:@"star"]) == NO);
+    chmod([mboxDir fileSystemRepresentation], 0755);
+    [reloaded release];
+
     [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
 
     if (failures) fprintf(stderr, "%d check(s) failed\n", failures);

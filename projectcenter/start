@@ -3,6 +3,7 @@
 # Start ProjectCenter with its LumenStep interface. Arguments can name projects.
 set -euo pipefail
 umask 022
+export LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export GNUSTEP_STRING_ENCODING=NSUTF8StringEncoding
 mkdir -p "$HOME/Documents/Projects"
 backend=()
@@ -10,7 +11,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
 files=()
 for path; do files+=("$(realpath -- "$path")"); done
 cd "$HOME/Documents/Projects"
-exec ProjectCenter "${backend[@]}" -GSTheme "${LUMEN_THEME:-/work/build/Lumen.theme}" -GSSuppressAppIcon YES \
+exec "${LUMEN_PROJECTCENTER:-/usr/local/lib/GNUstep/Applications/ProjectCenter.app/ProjectCenter}" "${backend[@]}" -GSTheme "${LUMEN_THEME:-/work/build/Lumen.theme}" -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
     -GSAppKitUserBundles "(\"${LUMEN_PROJECTCENTER_BUNDLE:-/opt/ProjectCenterLumen.bundle}\")" \
     ${files[0]+-GSFilePath "${files[0]}"}

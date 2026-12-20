@@ -1,9 +1,9 @@
-# Gorm for LumenStep
+# Interface Builder for LumenStep
 
-This is GNUstep's own interface builder, Gorm 1.5.0, with a LumenStep workspace.
+This is LumenStep's visual interface designer, built on GNUstep's Gorm 1.5.0 with a LumenStep workspace.
 
-Gorm uses the unified 48-unit `LumenHeader`, `GormSegments` with asymmetric `LMSegmentMark` spring travel (`Design · Classes · Images · Sounds · File`), tactile `GormPill` `LMControlMotion` controls, and live Light/Dark `LMBarField` synchronization.
-It reads and writes the same `.gorm` files as stock Gorm. The document, archive,
+Interface Builder uses the unified 48-unit `LumenHeader`, `GormSegments` with asymmetric `LMSegmentMark` spring travel (`Design · Classes · Images · Sounds · File`), tactile `GormPill` `LMControlMotion` controls, and live Light/Dark `LMBarField` synchronization.
+It reads and writes standard GNUstep `.gorm` archives (`InterfaceBuilder.app`, with a compatibility symlink from `Gorm.app`). The document, archive,
 connection and inspector code is upstream's; the window around it is new.
 
 ![Editing an interface](screenshots/design.png)
@@ -13,7 +13,7 @@ the middle, the inspector on the right. The main menu is edited above the canvas
 
 ## Use
 
-Choose **All Apps → Gorm** or run `./lumen gorm` for a blank interface. Install [the optional developer packages](../login/README.md) to use Gorm in a Debian login session. LumenStep keeps Gorm and its libraries private to the desktop.
+Choose **All Apps → Interface Builder** or run `./lumen gorm` for a blank interface. Install [the optional developer packages](../login/README.md) to use Interface Builder in a Debian login session. LumenStep keeps Interface Builder and its libraries private to the desktop.
 
 ```sh
 gorm/run build                    # build the image and build/gorm/root
@@ -33,7 +33,7 @@ LUMEN_NATIVE=1 gorm/start /path/to/MainMenu.gorm
 ```
 
 Without a file, `start` opens a new application document. `LUMEN_THEME` and
-`LUMEN_GORM` override the theme and executable paths.
+`LUMEN_INTERFACE_BUILDER` (or `LUMEN_GORM`) override the theme and executable paths.
 
 | To do this | Do this |
 | --- | --- |
@@ -65,11 +65,11 @@ resize behavior. These are ordinary AppKit frames in the archive.
 
 ## ProjectCenter projects
 
-Choose **New visual app…** in [ProjectCenter](../projectcenter/README.md#create-an-app) to start with an editable window and a working Greet button. The controller owns the greeting. The archived LMLabeledField connects to its visible label through the fieldLabel outlet. Double-click Name and change it to Guest to update the accessible name. Edit the field, save in Gorm and press **Ctrl+R** in ProjectCenter. **Ctrl+Shift+D** returns to the designer. The [LumenKit guide](../kit/README.md) describes how to combine archived views and code.
+Choose **New visual app…** in [ProjectCenter](../projectcenter/README.md#create-an-app) to start with an editable window and a working Greet button. The controller owns the greeting. The archived LMLabeledField connects to its visible label through the fieldLabel outlet. Double-click Name and change it to Guest to update the accessible name. Edit the field, save in Interface Builder and press **Ctrl+R** in ProjectCenter. **Ctrl+Shift+D** returns to the designer. The [LumenKit guide](../kit/README.md) describes how to combine archived views and code.
 
 `sample/Fieldnotes` is a small application whose window, menu and connections
 all come from `Resources/MainMenu.gorm`. It has a `GNUmakefile` and a
-ProjectCenter project. Choose **Fieldnotes** on the ProjectCenter welcome screen. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save changes before running the project. Fieldnotes writes observations to `~/Documents/Observations.csv` inside the session. The `./lumen gorm-test` command tests this workflow in a disposable desktop.
+ProjectCenter project. Choose **Fieldnotes** on the ProjectCenter welcome screen. Select **Interfaces → MainMenu.gorm** and click **Open in Interface Builder**. Save changes before running the project. Fieldnotes writes observations to `~/Documents/Observations.csv` inside the session. The `./lumen gorm-test` command tests this workflow in a disposable desktop.
 
 ### Try the complete edit
 
@@ -90,9 +90,9 @@ Look in `build/gorm/test/shots/` for the preview, saved design and running app.
 | `Containerfile` | Toolchain and the checksum-verified Debian source for 1.5.0-1 |
 | `gorm.patch` | Changes to upstream files |
 | `src/` | Workspace, canvas, navigator, library and in-app dragging |
-| `compile` | Uses the [generated HIG header](../kit/LumenTokens.h) at build time and stages Gorm inside the toolchain image |
+| `compile` | Uses the [generated HIG header](../kit/LumenTokens.h) at build time and stages `InterfaceBuilder.app` inside the toolchain image |
 | `tests/edit` | Drives the editor with a pointer and keyboard |
-| `tests/check.m` | Loads the saved file in a program without Gorm and clicks its buttons |
+| `tests/check.m` | Loads the saved file in a program without Interface Builder and clicks its buttons |
 
 The patch also fixes upstream problems:
 
@@ -104,7 +104,7 @@ The patch also fixes upstream problems:
 
 ## Limits
 
-- Gorm has no undo. Saving keeps no backup of the previous version.
+- Interface Builder has no undo. Saving keeps no backup of the previous version.
 - If you click the main window while an alert is open, the alert can end up behind it.
 - A control cannot be dropped on top of a scroll view.
 - Text typed into a text view is not stored in a `.gorm` file. Set it in code.
@@ -118,4 +118,4 @@ Gorm and GormCore are GPL-3.0-or-later, with some files under LGPL terms. The
 InterfaceBuilder library is LGPL-2.1-or-later. The patch keeps the terms of the
 files it changes. New files here are GPL-2.0-or-later; the built program as a whole
 is GPL-3.0-or-later. Debian's copyright file is installed in
-`/usr/local/share/doc/lumen-gorm`.
+`/usr/local/share/doc/lumen-interface-builder` (with a compatibility symlink at `/usr/local/share/doc/lumen-gorm`).

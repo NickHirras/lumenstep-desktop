@@ -40,8 +40,11 @@ SHOW_DELAY_MS = 55
 
 # Friendly display names and icon keys for built-in LumenStep and bundled apps.
 BUILTIN_APPS: dict[str, tuple[str, str]] = {
+    'LumenFiles': ('Files', 'Files'),
     'GWorkspace': ('Files', 'Files'),
+    'LumenCalendar': ('Calendar', 'Calendar'),
     'SimpleAgenda': ('Calendar', 'Calendar'),
+    'LumenContacts': ('Contacts', 'Contacts'),
     'AddressManager': ('Contacts', 'Contacts'),
     'GNUMail': ('Mail', 'Mail'),
     'LumenMail': ('Mail', 'Mail'),
@@ -62,7 +65,8 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     'LumenEditor': ('Editor', 'editor'),
     'LumenTerminal': ('Terminal', 'terminal'),
     'ProjectCenter': ('ProjectCenter', 'projectcenter'),
-    'Gorm': ('Gorm', 'gorm'),
+    'InterfaceBuilder': ('Interface Builder', 'interface-builder'),
+    'Gorm': ('Interface Builder', 'interface-builder'),
     'LumenSettings': ('System Settings', 'settings'),
     'LumenCapture': ('Screenshot & Recording', 'capture'),
     'featherpad': ('FeatherPad', 'featherpad'),
@@ -72,8 +76,11 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
 
 # Explicit mapping from compositor app_id to installed LumenStep desktop file ID.
 APP_ID_TO_DESKTOP: dict[str, str] = {
+    'LumenFiles': 'org.lumenstep.files.desktop',
     'GWorkspace': 'org.lumenstep.files.desktop',
+    'LumenCalendar': 'org.lumenstep.calendar.desktop',
     'SimpleAgenda': 'org.lumenstep.calendar.desktop',
+    'LumenContacts': 'org.lumenstep.contacts.desktop',
     'AddressManager': 'org.lumenstep.contacts.desktop',
     'GNUMail': 'org.lumenstep.mail.desktop',
     'LumenMail': 'org.lumenstep.mail.desktop',
@@ -93,7 +100,8 @@ APP_ID_TO_DESKTOP: dict[str, str] = {
     'LumenChess': 'org.lumenstep.chess.desktop',
     'LumenTerminal': 'org.lumenstep.terminal.desktop',
     'ProjectCenter': 'org.lumenstep.projectcenter.desktop',
-    'Gorm': 'org.lumenstep.gorm.desktop',
+    'InterfaceBuilder': 'org.lumenstep.interface-builder.desktop',
+    'Gorm': 'org.lumenstep.interface-builder.desktop',
     'LumenSettings': 'org.lumenstep.settings.desktop',
 }
 
@@ -171,6 +179,7 @@ VECTOR_SVGS: dict[str, tuple[str, str, str]] = {
     'editor': ('31c8c1', '2452b7', 'M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6'),
     'terminal': ('536985', '131c32', 'M8 10l6 6-6 6m8 0h8'),
     'projectcenter': ('679aff', '4542bc', 'M11 11l-5 5 5 5m10-10 5 5-5 5M18 8l-4 16'),
+    'interface-builder': ('e882c7', '693db1', 'M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3'),
     'gorm': ('e882c7', '693db1', 'M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3'),
     'settings': ('7b8ba6', '3c475e', 'M16 12a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M16 6v3 M16 23v3 M6 16h3 M23 16h3 M9 9l2 2 M21 21l2 2 M23 9l-2 2 M11 21l-2 2'),
     'accounts': ('64b5ff', '2a59d6', 'M16 14a4 4 0 1 0 0-8 4 4 0 1 0 0 8z M8 24c0-4.2 3.6-7 8-7s8 2.8 8 7'),
@@ -441,12 +450,12 @@ BUILTIN_SSD_APP_IDS: frozenset[str] = frozenset({
     'lumenchess', 'org.lumenstep.chess',
     'lumencamera', 'lumencapture', 'lumenclip', 'org.lumenstep.camera',
     'gallery', 'lumencontrols', 'org.lumenstep.controls',
-    'gworkspace', 'org.lumenstep.files',
-    'simpleagenda', 'org.lumenstep.calendar',
-    'addressmanager', 'org.lumenstep.contacts',
+    'lumenfiles', 'gworkspace', 'org.lumenstep.files',
+    'lumencalendar', 'simpleagenda', 'org.lumenstep.calendar',
+    'lumencontacts', 'addressmanager', 'org.lumenstep.contacts',
     'gnumail', 'lumenmail', 'org.lumenstep.mail',
     'projectcenter', 'org.lumenstep.projectcenter',
-    'gorm', 'org.lumenstep.gorm',
+    'interfacebuilder', 'org.lumenstep.interface-builder', 'gorm', 'org.lumenstep.gorm',
 })
 
 

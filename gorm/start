@@ -7,4 +7,4 @@ args=(-GSTheme "${LUMEN_THEME:-/work/build/Lumen.theme}" -GSSuppressAppIcon YES
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle)
 if [[ -n ${LUMEN_NATIVE:-} ]]; then args+=(-GSBackend libgnustep-wayland); fi
 if [[ $# -gt 0 ]]; then args+=(-GSFilePath "$(realpath -- "$1")"); fi
-exec "${LUMEN_GORM:-/usr/local/lib/GNUstep/Applications/Gorm.app/Gorm}" "${args[@]}"
+exec "${LUMEN_INTERFACE_BUILDER:-${LUMEN_GORM:-/usr/local/lib/GNUstep/Applications/InterfaceBuilder.app/InterfaceBuilder}}" "${args[@]}"

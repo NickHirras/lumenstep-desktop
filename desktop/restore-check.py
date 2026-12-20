@@ -61,7 +61,7 @@ if phase == 'crash':
         desktop.open(name)
         wait(1)
     windows = snapshot()
-    for app, flags in [('GWorkspace', '1 0'), ('LumenEditor', '0 1')]:
+    for app, flags in [('LumenFiles', '1 0'), ('LumenEditor', '0 1')]:
         win = windows[app]
         desktop.switcher.send_command(f"restore_view {win['id']} " + ' '.join(map(str, win['placement'])) + ' ' + flags)
     wait(.8)
@@ -78,7 +78,7 @@ if phase == 'crash':
     for app, win in back.items():
         assert win['placement'] == original[app]['placement'], (back, original)
         assert 'return_placement' not in win
-    assert back['GWorkspace']['maximized'] and back['LumenEditor']['minimized']
+    assert back['LumenFiles']['maximized'] and back['LumenEditor']['minimized']
     subprocess.run(['grim', '/out/reconnected.png'], check=True)
     away = display('--off', '--output', 'HEADLESS-1', '--pos', '0,0')
     desktop.switcher.focus_view(away['LumenTerminal']['id'])
@@ -88,7 +88,7 @@ if phase == 'crash':
     assert 'return_placement' not in moved['LumenTerminal'], moved
     back = display('--on', '--custom-mode', '1280x800', '--pos', '1600,0')
     assert back['LumenTerminal']['placement'] == moved['LumenTerminal']['placement'], back
-    assert back['GWorkspace']['placement'][0] == target, back
+    assert back['LumenFiles']['placement'][0] == target, back
     display('--off')
     wait(3)
     # Periodic checkpoints must survive a crash without any logout handshake.
@@ -105,13 +105,13 @@ elif phase == 'recover':
     capture('recovery')
     wait(6)
     away = snapshot()
-    assert set(away) == {'LumenEditor', 'LumenTerminal', 'GWorkspace'}, away
+    assert set(away) == {'LumenEditor', 'LumenTerminal', 'LumenFiles'}, away
     local = away['LumenTerminal']['placement'][0]
     back = display('--on', '--custom-mode', '1440x900', '--pos', '1600,0')
     assert back['LumenTerminal']['placement'][0] == local, back
-    for app in ('GWorkspace', 'LumenEditor'):
+    for app in ('LumenFiles', 'LumenEditor'):
         assert back[app]['placement'][0] == away[app]['return_placement'][0] != local, back
-    assert back['GWorkspace']['maximized'] and back['LumenEditor']['minimized']
+    assert back['LumenFiles']['maximized'] and back['LumenEditor']['minimized']
     subprocess.run(['grim', '/out/recovered.png'], check=True)
     desktop.workspace.checkpoint()
     wait(3, STATE.exists)
@@ -173,10 +173,10 @@ elif phase == 'save':
         if aid == 'LumenTerminal':
             continue
         desktop.switcher.send_command(f"restore_view {win['id']} " + ' '.join(map(str, box)) +
-                                      (' 1 0' if aid == 'GWorkspace' else ' 0 1'))
+                                      (' 1 0' if aid == 'LumenFiles' else ' 0 1'))
     wait(.8)
     before = snapshot()
-    assert before['LumenTerminal']['placement'][0] != before['GWorkspace']['placement'][0]
+    assert before['LumenTerminal']['placement'][0] != before['LumenFiles']['placement'][0]
 
     # Both renderers default to Cancel and return focus without a snapshot.
     for key in ('Return', 'Escape'):
@@ -211,12 +211,12 @@ else:
         wait(6)
         windows = snapshot()
         print(list(windows))
-        assert set(windows) == {'LumenEditor', 'LumenTerminal', 'GWorkspace'}
-        assert windows['GWorkspace']['maximized']
+        assert set(windows) == {'LumenEditor', 'LumenTerminal', 'LumenFiles'}
+        assert windows['LumenFiles']['maximized']
         assert windows['LumenEditor']['minimized']
         saved = json.loads(Path('/out/state.json').read_text())
         layout = next(w['placement'] for w in saved['windows'] if w['app'] == 'Files')
-        actual = windows['GWorkspace']['placement']
+        actual = windows['LumenFiles']['placement']
         assert actual[0] == layout[0]
         for i in range(3, 7):
             axis = 1 if i % 2 else 2
@@ -232,10 +232,10 @@ else:
             assert 0 <= x < width and 0 <= y < height
         assert windows['LumenTerminal']['focused'], windows
         capture('workspace' if phase == 'restore' else 'workspace-small')
-        desktop.switcher.focus_view(windows['GWorkspace']['id'])
+        desktop.switcher.focus_view(windows['LumenFiles']['id'])
         wait(.4)
         capture('restored' if phase == 'restore' else 'resized')
-        history = app_layout('Files', windows['GWorkspace']['pid'])
+        history = app_layout('Files', windows['LumenFiles']['pid'])
         assert history == saved['files'], history
     desktop.switcher.shutdown()
 if os.getenv('LUMEN_SHELL_UI') == 'appkit':

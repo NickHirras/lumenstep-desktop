@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Native Wayland verification suite for Files (GWorkspace):
+# Native Wayland verification suite for Files (LumenFiles):
 # 1. Runs exact upstream /desktop/files-native-test unchanged.
 # 2. Exercises all 8 requested features + captures screenshots to /out.
 set -euo pipefail
@@ -62,7 +62,7 @@ launch() {
 }
 native_launch() {
     local x=608 app
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail LumenEditor Gallery LumenStore; do
+    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
         x=$((x+64))
     done
@@ -83,13 +83,13 @@ if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 echo "[PASS] Part 1: exact /desktop/files-native-test"
 
 # --- Part 2: Extended feature verification ---
-native_launch GWorkspace
+native_launch LumenFiles
 for _ in {1..60}; do
     if grep -Fq 'Files: Studio, 8 items' /out/Files.log; then break; fi
     sleep .15
 done
 sleep .5
-expect_active GWorkspace
+expect_active LumenFiles
 
 # 2a. Inspector rich preview (RTF text snippet) + toggle hide/show
 click 530 551   # Field Notes.rtf (row 5)
@@ -175,13 +175,13 @@ grim /out/verify-icons.png
 click 508 353
 wtype -k space
 sleep .5
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Archive'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Archive'
 wtype -k Down
 sleep .45
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Field Notes.rtf'
 wtype -k Up
 sleep .45
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Archive'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Archive'
 wtype -k Escape
 sleep .4
 wtype -M ctrl -k 1 -m ctrl
@@ -193,29 +193,29 @@ click 530 508   # Row 4: Afterglow.png
 sleep .25
 wtype -k space
 sleep .5
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Afterglow.png'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Afterglow.png'
 point 1599 999
 grim /out/verify-quicklook-image.png
 wtype -k Right
 sleep .45
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Field Notes.rtf'
 point 1599 999
 grim /out/verify-quicklook-rtf.png
 wtype -k space
 sleep .45
 grep -Fq 'FilesQuickLook: close' /out/Files.log
-expect_active GWorkspace
+expect_active LumenFiles
 
 click 530 465   # Row 3: Projects folder
 sleep .25
 wtype -k space
 sleep .5
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Projects'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Projects'
 point 1599 999
 grim /out/verify-quicklook-folder.png
 wtype -k Escape
 sleep .45
-expect_active GWorkspace
+expect_active LumenFiles
 
 click 320 351   # Assets
 sleep .3
@@ -223,12 +223,12 @@ click 530 379   # Row 1: Fieldwork.deb
 sleep .25
 wtype -k space
 sleep .5
-wlrctl toplevel list state:active | grep -q '^GWorkspace: Fieldwork.deb'
+wlrctl toplevel list state:active | grep -q '^LumenFiles: Fieldwork.deb'
 point 1599 999
 grim /out/verify-quicklook-package.png
 wtype -k Escape
 sleep .45
-expect_active GWorkspace
+expect_active LumenFiles
 
 # 2e. Search: This Folder (1 match) -> Subfolders (2 matches) -> inline Clear button
 click 320 283   # Studio
@@ -335,8 +335,8 @@ if command -v ffmpeg >/dev/null 2>&1; then
         -metadata title="Harbour Signal" -metadata artist="Lumen Ensemble" -metadata album="Night Studies" \
         -disposition:v:0 attached_pic \
         "/tmp/Studio/Assets/Harbour.mp3"
-    wlrctl toplevel focus app_id:GWorkspace
-    expect_active GWorkspace
+    wlrctl toplevel focus app_id:LumenFiles
+    expect_active LumenFiles
     sleep .25
     click 540 351   # Assets in sidebar (shifted +220px right from earlier window drag)
     sleep .4
@@ -344,7 +344,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
     sleep .4
     wtype -k space
     sleep .8
-    wlrctl toplevel list state:active | grep -q '^GWorkspace: Demo Clip.mp4'
+    wlrctl toplevel list state:active | grep -q '^LumenFiles: Demo Clip.mp4'
     point 1599 999
     grim /out/verify-quicklook-video.png
     wtype -k p
@@ -353,17 +353,17 @@ if command -v ffmpeg >/dev/null 2>&1; then
     sleep .5
     wtype -k Right
     sleep .7
-    wlrctl toplevel list state:active | grep -q '^GWorkspace: Harbour.mp3'
+    wlrctl toplevel list state:active | grep -q '^LumenFiles: Harbour.mp3'
     point 1599 999
     grim /out/verify-quicklook-audio.png
     wtype -k Escape
     sleep .4
-    expect_active GWorkspace
+    expect_active LumenFiles
 fi
 
 # 2i. Editable Path Bar, Copy Path, Multi-Select, File Ops, Hidden Files & Context Menu
-wlrctl toplevel focus app_id:GWorkspace
-expect_active GWorkspace
+wlrctl toplevel focus app_id:LumenFiles
+expect_active LumenFiles
 sleep .25
 click 540 283   # Studio (shifted +220px right from earlier window drag)
 sleep .3
@@ -571,10 +571,10 @@ sleep .25
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 
 # 2k. Cold-start CLI & LUMEN_FILES_OPEN: folder, file --select, --properties, and workspace boundary rejection
-stop_gworkspace() {
+stop_lumenfiles() {
     local comm pid alive
     for comm in /proc/[0-9]*/comm; do
-        [[ -r $comm && $(<"$comm") == GWorkspace ]] || continue
+        [[ -r $comm && $(<"$comm") == LumenFiles ]] || continue
         pid=${comm#/proc/}
         pid=${pid%/comm}
         kill -TERM "$pid" 2>/dev/null || true
@@ -582,7 +582,7 @@ stop_gworkspace() {
     for _ in {1..40}; do
         alive=0
         for comm in /proc/[0-9]*/comm; do
-            if [[ -r $comm && $(<"$comm") == GWorkspace ]]; then alive=1; break; fi
+            if [[ -r $comm && $(<"$comm") == LumenFiles ]]; then alive=1; break; fi
         done
         ((alive == 0)) && break
         sleep .1
@@ -603,7 +603,7 @@ run_cold_open() {
     done
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    stop_gworkspace
+    stop_lumenfiles
     if [[ $ok -ne 1 ]]; then
         echo "Cold open did not log expected pattern: $pattern" >&2
         cat "$log" >&2 || true
@@ -612,7 +612,7 @@ run_cold_open() {
     if grep -Ei 'exception|unrecognized selector' "$log"; then exit 1; fi
 }
 
-stop_gworkspace
+stop_lumenfiles
 
 # Folder open (2 folders -> tab 1 replaces default startup tab, tab 2 opens new tab)
 run_cold_open /out/FilesOpen-folders.log \

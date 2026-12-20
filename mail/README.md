@@ -1,10 +1,10 @@
 # Mail
 
-[The launcher](start) opens LumenMail in a personal LumenStep login. [LumenMail.m](LumenMail.m) contains the reader, composer and mailbox views. [LMailCore.m](LMailCore.m) handles addresses and local drafts. The app talks to the [account service](../google/README.md) through [AccountClient](../kit/AccountClient.h).
+[The launcher](start) opens LumenMail for connected accounts in a personal LumenStep login and for local mbox mailboxes in preview or local-mail mode. [LumenMail.m](LumenMail.m) contains the reader, composer and mailbox views. [LMailCore.m](LMailCore.m) handles addresses, local drafts and mbox parsing with sidecar flag persistence. The app talks to the [account service](../google/README.md) through [AccountClient](../kit/AccountClient.h).
 
 ![LumenMail displaying a message with attachments and the global menu](../docs/screenshots/tour/mail.webp)
 
-Both `LumenMail` and the offline `MailDemo` (`GNUMail`) use the unified 48-unit header, `LMControlMotion` action pills, `LMSegments` Reading Settings popover, `LMDrawStar` pop animation, dark-mode-safe `LMConfigureTextViewLinks`, delayed `LMLoadingIndicator` body/send feedback and wavy `LMProgress` mailbox sync seams, and owner-bound `LMReview` confirmations.
+`LumenMail` uses the unified 48-unit header, `LMControlMotion` action pills, `LMSegments` Reading Settings popover, `LMDrawStar` pop animation, dark-mode-safe `LMConfigureTextViewLinks`, delayed `LMLoadingIndicator` body/send feedback and wavy `LMProgress` mailbox sync seams, and owner-bound `LMReview` confirmations.
 
 Click **Mail** beside the system star for **Reading Settings…**, **Accounts…** and **Quit Mail**. Use **File** for New Message, Get New Mail and Open Local Mail.
 
@@ -34,7 +34,7 @@ Mail records the pending attempt before asking the account service to send. A de
 
 Existing private draft JSON files remain readable. New entries store the body caret, delivery state and any failure reason. Mail refuses an oversized checkpoint above 8 MiB instead of truncating it. A failed save blocks Send and Close until the draft can be preserved or explicitly discarded.
 
-**Local Mail** opens existing local mailboxes in GNUMail. The offline preview also uses GNUMail with fictional messages. [MailDemo.m](MailDemo.m) is the plug-in for those windows.
+**Local Mail** opens local mbox mailboxes in `LumenMail` (`--local-mail`, `-LOCALMAILDIR <dir>`, or `LUMEN_MAIL_LOCAL_DIR`). The offline preview also runs `LumenMail` natively against seeded fictional mbox files.
 
 ## Testing
 

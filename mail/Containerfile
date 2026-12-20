@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
-RUN apt-get update && apt-get install -y --no-install-recommends gnumail.app libpantomime-dev libpoppler-glib-dev libcairo2-dev pkg-config && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libpoppler-glib-dev libcairo2-dev pkg-config && rm -rf /var/lib/apt/lists/*

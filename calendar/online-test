@@ -14,7 +14,7 @@ podman run --pull=never --rm --init --network=none -e LUMEN_TEST_APPEARANCE --tz
     -v "$out:/out" "$image" bash -ec '
     flags=
     if [[ $LUMEN_ONLINE_ONLY == delivery ]]; then flags=-DCALENDAR_DELIVERY_FIXTURE; fi
-    gcc $(gnustep-config --objc-flags) $flags -std=gnu11 -Werror -shared -o /opt/AgendaDemo.bundle/AgendaDemo /demo/AgendaDemo.m $(gnustep-config --gui-libs)
+    LUMEN_CALENDAR_OUT=/opt LUMEN_CALENDAR_CFLAGS="$flags" bash /demo/build.sh
     gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/LumenReview /google/LumenReview.m $(gnustep-config --gui-libs)
     export LUMEN_TEST_REVIEW=1
     xvfb-run -a -s "-noreset -screen 0 1440x960x24" bash /demo/test-online'

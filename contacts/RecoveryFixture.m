@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Run only between launches of the disposable AddressManager fixture.
+// Run only between launches of the disposable LumenContacts fixture.
 #import <Foundation/Foundation.h>
+#include <stdlib.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state/lumenstep/contacts/recovery.plist"];
+    const char *envHome = getenv("HOME");
+    NSString *home = (envHome && envHome[0] == '/')
+        ? [[NSFileManager defaultManager] stringWithFileSystemRepresentation:envHome length:strlen(envHome)]
+        : NSHomeDirectory();
+    NSString *path = [home stringByAppendingPathComponent:@".local/state/lumenstep/contacts/recovery.plist"];
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (argc!=2 || ![data length]) return 1;
     NSMutableDictionary *state = [NSPropertyListSerialization propertyListWithData:data

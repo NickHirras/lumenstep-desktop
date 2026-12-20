@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <sys/stat.h>
 
-// LocalStore already archives Event with NSKeyedArchiver. Keep the complete
-// model, including recurrence, notes and alarms, outside SimpleAgenda's store
-// discovery directory. Never archive service objects or restore through a hub.
+// LocalStore archives LMCalEvent with NSKeyedArchiver. Keep the complete
+// model, including recurrence, notes and alarms, in private recovery storage.
+// Never archive service objects or restore through a hub.
 static NSString *calendarStatePath(NSString *name) {
     NSString *base=[NSHomeDirectory() stringByAppendingPathComponent:@"GNUstep/Library/LumenCalendar"];
     return [base stringByAppendingPathComponent:name];
@@ -18,7 +18,7 @@ static NSData *eventArchive(id event) {
 static id unarchiveEvent(NSData *data) {
     @try {
         id event=[NSKeyedUnarchiver unarchiveObjectWithData:data];
-        if ([event isKindOfClass:NSClassFromString(@"Event")]) return event;
+        if ([event isKindOfClass:[LMCalEvent class]]) return event;
     } @catch (NSException *exception) {}
     return nil;
 }
@@ -27,7 +27,7 @@ static id unarchiveEvent(NSData *data) {
 // been written. History, selection and manual alarm scheduling commit last.
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store {
     NSString *uid=[live UID]?:[candidate UID];
-    if (![store isKindOfClass:NSClassFromString(@"LocalStore")] || ![store writable] || ![uid length] ||
+    if (![store isKindOfClass:[LMLocalStore class]] || ![store writable] || ![uid length] ||
         [store elementWithUID:uid]!=live || (candidate && ![[candidate UID] isEqual:uid])) return NO;
     [[live retain] autorelease];
     if (live) [store remove:live];
@@ -58,7 +58,7 @@ static id unarchiveEvent(NSData *data) {
 #ifdef CALENDAR_TEST_FIXTURES
     if (fixtureSchedule) [self fixtureReplaceAlarm:live with:candidate];
 #endif
-    id scheduler=[NSClassFromString(@"AlarmManager") globalManager];
+    id scheduler=[[LMAlarmManager class] globalManager];
     if (scheduler && ![scheduler alarmsEnabled]) {
         [scheduler removeAlarmsforUID:uid];
         if (candidate && [candidate hasAlarms]) [scheduler setAlarmsForElement:candidate];
@@ -114,7 +114,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
     NSArray *old=[self trashEntries];
     NSData *archive=eventArchive(event);
     id store=[event store];
-    if (![store isKindOfClass:NSClassFromString(@"LocalStore")] || ![store writable] ||
+    if (![store isKindOfClass:[LMLocalStore class]] || ![store writable] ||
         [store elementWithUID:[event UID]]!=event || !old || !archive || !unarchiveEvent(archive)) {
         [self showToast:@"Can’t keep a restorable copy. The event was left in place." error:YES];
         return NO;
@@ -142,13 +142,10 @@ static BOOL expiredEntry(NSDictionary *entry) {
     // Trash may need to be reopened, but never recreate a missing file.
     if (!store && reverse && [change objectForKey:@"token"] && [storeName length] &&
         [storeName isEqual:[storeName lastPathComponent]]) {
-        NSDictionary *config=[[NSUserDefaults standardUserDefaults] dictionaryForKey:storeName];
-        NSString *path=[[NSHomeDirectory() stringByAppendingPathComponent:@"GNUstep/Library/SimpleAgenda"]
-            stringByAppendingPathComponent:storeName];
+        NSString *path=[calendarStatePath(@"Stores")
+            stringByAppendingPathComponent:[storeName stringByAppendingPathExtension:@"ics"]];
         struct stat info;
-        if ([[config objectForKey:@"storeClass"] isEqual:@"LocalStore"] &&
-            [[config objectForKey:@"storeFilename"] isEqual:storeName] &&
-            lstat([path fileSystemRepresentation],&info)==0 && S_ISREG(info.st_mode) &&
+        if (lstat([path fileSystemRepresentation],&info)==0 && S_ISREG(info.st_mode) &&
             [[NSFileManager defaultManager] isReadableFileAtPath:path]) {
             [manager addStoreNamed:storeName];
             store=[manager storeForName:storeName];
@@ -157,7 +154,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
     NSData *expected=[change objectForKey:reverse?@"after":@"before"];
     NSData *replacement=[change objectForKey:reverse?@"before":@"after"];
     id live=[store elementWithUID:uid];
-    if (![store isKindOfClass:NSClassFromString(@"LocalStore")] || ![store writable] ||
+    if (![store isKindOfClass:[LMLocalStore class]] || ![store writable] ||
         ([expected length]?![eventArchive(live) isEqual:expected]:live!=nil)) {
         [self showToast:@"The calendar or event changed. The current version was kept." error:YES]; return NO;
     }
@@ -202,10 +199,20 @@ static BOOL expiredEntry(NSDictionary *entry) {
     }
 }
 - (void)undoEvent:(id)sender {
-    if (![[[NSApp keyWindow] firstResponder] isKindOfClass:[NSTextView class]]) [self historyBack:YES];
+    id fr=[[NSApp keyWindow] firstResponder];
+    if ([fr isKindOfClass:[NSTextView class]]) {
+        if ([fr respondsToSelector:@selector(undo:)]) [fr performSelector:@selector(undo:) withObject:sender];
+        return;
+    }
+    [self historyBack:YES];
 }
 - (void)redoEvent:(id)sender {
-    if (![[[NSApp keyWindow] firstResponder] isKindOfClass:[NSTextView class]]) [self historyBack:NO];
+    id fr=[[NSApp keyWindow] firstResponder];
+    if ([fr isKindOfClass:[NSTextView class]]) {
+        if ([fr respondsToSelector:@selector(redo:)]) [fr performSelector:@selector(redo:) withObject:sender];
+        return;
+    }
+    [self historyBack:NO];
 }
 - (void)restoreEvent:(NSMenuItem *)sender {
     NSString *token=[sender representedObject];
@@ -306,7 +313,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
     }
     id store=[ev store];
     NSData *snapshot=eventArchive(ev);
-    if (![store isKindOfClass:NSClassFromString(@"LocalStore")] || ![store writable] ||
+    if (![store isKindOfClass:[LMLocalStore class]] || ![store writable] ||
         [store elementWithUID:[ev UID]]!=ev || !snapshot) {
         [self showToast:@"This event changed or is read only. Reopen it to check." error:YES];
         return;
@@ -595,6 +602,9 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
     closingMainWindow=YES;
     for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
         [ed closePreservingDraft];
+    }
+    for (id ed in [NSArray arrayWithArray:appointmentEditors]) {
+        [ed close];
     }
     return YES;
 }

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Toolchain plus pristine, checksum-verified ProjectCenter 0.7.0 sources in /src.
+FROM localhost/lumen-dev:latest
+RUN apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates patch xz-utils && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /src && cd /tmp && \
+    pool=https://deb.debian.org/debian/pool/main/p/projectcenter.app && \
+    curl -fsSLO $pool/projectcenter.app_0.7.0.orig.tar.gz && \
+    curl -fsSLO $pool/projectcenter.app_0.7.0-3.debian.tar.xz && \
+    printf '%s\n' \
+      '39f673c8c353f85c257191cc8d0c280ef49a2daa7f7150284cbe1608db792587  projectcenter.app_0.7.0.orig.tar.gz' \
+      '26ac4ebe68948428ffef84bb197cebaee05b345752e0ea512486690b67b80f87  projectcenter.app_0.7.0-3.debian.tar.xz' | sha256sum -c - && \
+    tar xzf projectcenter.app_0.7.0.orig.tar.gz -C /src --strip-components=1 && \
+    tar xJf projectcenter.app_0.7.0-3.debian.tar.xz -C /src && \
+    cd /src && \
+    if [ -f debian/patches/series ]; then \
+        while IFS= read -r p; do \
+            p=${p%%#*}; p=${p## }; p=${p%% }; \
+            [ -n "$p" ] && patch -p1 <"debian/patches/$p"; \
+        done <debian/patches/series; \
+    fi && \
+    rm /tmp/projectcenter.app_*

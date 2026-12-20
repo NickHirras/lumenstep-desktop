@@ -16,7 +16,7 @@ native_app() {
     grep -q 'libgnustep-wayland-032.bundle' "/proc/$pid/maps"
     grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 }
-native_app SimpleAgenda Calendar 'Calendar month 2026-12'
+native_app LumenCalendar Calendar 'Calendar month 2026-12'
 click 1041 134
 grep -q 'Calendar month 2027-01' /out/Calendar.log
 click 1099 134
@@ -30,7 +30,7 @@ point 1599 999
 grim /out/native-calendar.png
 wtype -s 250 -k Return
 sleep .8
-wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit event'
+wlrctl toplevel list state:active | grep -q '^LumenCalendar: Edit event'
 wtype -s 250 -d 40 'Creative review revised'
 sleep .5
 grim /out/native-appointment.png
@@ -42,7 +42,7 @@ test "$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log
 wlrctl toplevel minimize state:active
 sleep .4
 
-native_app AddressManager Contacts 'Contacts demo ready'
+native_app LumenContacts Contacts 'Contacts demo ready'
 point 1599 999
 grim /out/native-contacts.png
 click 550 365
@@ -68,27 +68,27 @@ grep -q 'Contacts view: 13 visible' /out/Contacts.log
 wlrctl toplevel minimize state:active
 sleep .4
 
-native_app GNUMail Mail 'Demo: 10 rows'
+native_app LumenMail Mail 'Demo: 10 rows'
 point 1599 999
 grim /out/native-mail.png
-click 531 275
-click 950 107
-click 950 107
+click 544 348
+click 1302 163
+click 1302 163
 grep -q 'Flagged: 1' /out/Mail.log
 grep -q 'Flagged: 0' /out/Mail.log
-click 586 107
+click 543 214
 wtype -s 250 -d 70 'palette' -k Return
 sleep .6
 grep -q 'Mail view: Inbox, 1 visible' /out/Mail.log
-click 235 404
+click 272 376
 sleep .6
-wlrctl toplevel list state:active | grep -q '^GNUMail: Local - Projects'
-click 228 186
+wlrctl toplevel list state:active | grep -q '^LumenMail: Local - Projects'
+click 272 196
 sleep .6
 grep -q 'Mail view: Inbox, 10 visible' /out/Mail.log
-click 423 107
+click 1220 114
 sleep .8
-wlrctl toplevel list state:active | grep -q '^GNUMail: New message'
+wlrctl toplevel list state:active | grep -q '^LumenMail: New message'
 wtype -s 250 -d 35 'maya@example.invalid' -k Tab 'North Shore photos' -k Tab 'The proofs are ready for review.'
 sleep .4
 point 1599 999
@@ -96,4 +96,6 @@ grim /out/native-compose.png
 wtype -M ctrl -k a -k c -m ctrl
 sleep .5
 timeout 3 wl-paste -n </dev/null | grep -q 'The proofs are ready for review.'
+wlrctl toplevel close state:active
+sleep .4
 if grep -Ei 'exception|unrecognized selector' /out/{Calendar,Contacts,Mail}.log; then exit 1; fi

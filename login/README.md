@@ -164,7 +164,7 @@ Use `apt -s install` with the file list below to inspect the plan. Add `--no-ins
 | Debian 13 | `./lumen packages trixie` | `build/packages/` | `./lumen session-test trixie` |
 | Sid | `./lumen packages sid` | `build/packages-sid/` | `./lumen session-test sid` |
 
-Both commands accept `both` and default to Trixie. Keep the archives separate. The two builds use the same amd64 binaries compiled on Trixie. Sid packages carry a `+sid1` version suffix and [suite-specific dependencies](dependencies.sid). They include a private copy of libdisplay-info.so.2 for the patched wlroots 0.18 compositor. The Sid ProjectCenter integration targets Debian’s 0.7.0-3 package. Recheck the VM tests when Sid changes. Never add a Trixie APT source to Sid to satisfy LumenStep dependencies.
+Both commands accept `both` and default to Trixie. Keep the archives separate. The two builds use the same amd64 binaries compiled on Trixie. Sid packages carry a `+sid1` version suffix and [suite-specific dependencies](dependencies.sid). They include a private copy of libdisplay-info.so.2 for the patched wlroots 0.18 compositor. ProjectCenter and Interface Builder ship as private builds under `/usr/lib/lumenstep/local/lib`, with no dependency on Debian's `projectcenter.app` or `gorm.app` packages. Recheck the VM tests when Sid changes. Never add a Trixie APT source to Sid to satisfy LumenStep dependencies.
 
 Each build also writes a portable package bundle named `build/lumenstep-<suite>-<version>-amd64.tar.gz`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the target suite’s Debian repositories.
 
@@ -199,7 +199,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
-sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
+sudo apt install ./lumenstep-{developer,projectcenter,interface-builder,kit-dev}_*.deb
 ```
 
 Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore fictional data. The packages leave the default session unchanged. Log out before removing the desktop. Run `sudo apt purge '?name(^lumenstep-)'` to remove all LumenStep packages, including the optional repository configuration. Review the proposed changes first.
@@ -212,7 +212,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
-| `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | GWorkspace, SimpleAgenda, AddressManager and native LumenMail with GNUMail for local mailboxes |
+| `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
 | `lumenstep-browser` | Optional native CEF browser in local builds only |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |
@@ -221,9 +221,9 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |
-| `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
-| `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample, form and visual app templates |
-| `lumenstep-gorm` | Gorm 1.5.0 visual interface builder and Fieldnotes sample |
+| `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Interface Builder, build tools and headers |
+| `lumenstep-projectcenter` | Private ProjectCenter 0.7.0 build with LumenStep interface, sample, form and visual app templates |
+| `lumenstep-interface-builder` | Interface Builder visual `.gorm` designer (based on Gorm 1.5.0, replacing `lumenstep-gorm`) and Fieldnotes sample |
 | `lumenstep-kit-dev` | Optional [LumenKit development headers](../kit/README.md) for appearance, forms, layout and tokens |
 | `lumenstep-archive` | Optional APT source and dedicated public key |
 

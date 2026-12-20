@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-FROM localhost/lumen-apps:latest AS apps
+FROM localhost/lumen-dev:latest AS apps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     dpkg-dev patch fonts-liberation2 labwc libx11-dev wtype xwayland grim wlr-randr wlrctl wmctrl dbus-daemon \
     python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 \
-    adwaita-icon-theme fonts-dejavu-core gworkspace.app addressmanager.app \
-    libaddresses-dev gnumail.app libpantomime-dev && rm -rf /var/lib/apt/lists/*
+    adwaita-icon-theme fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-xlib librsvg2-common appmenu-gtk3-module gir1.2-dbusmenu-gtk3-0.4 \
     featherpad mousepad libdbusmenu-glib-dev libglib2.0-dev libmd4c-dev pkg-config \
@@ -16,12 +15,10 @@ COPY contacts contacts
 COPY calendar calendar
 COPY files files
 COPY pikopixel/afterglow.py /tmp/afterglow.py
-RUN mkdir -p build/contacts/ContactsDemo.bundle/Resources /seed /mail-seed /theme /opt/AgendaDemo.bundle/Resources && \
-    bash contacts/build && bash files/compile && \
-    cp -r build/contacts/ContactsDemo.bundle build/files/FilesDemo.bundle /opt/ && \
+RUN mkdir -p build/contacts build/files build/calendar /seed /mail-seed /theme && \
+    bash contacts/build && bash files/compile && bash calendar/build.sh && \
+    cp -r build/contacts/LumenContacts.app build/files/LumenFiles.app build/calendar/LumenCalendar.app /opt/ && \
     cp build/contacts/seed /opt/contacts-seed && \
-    echo '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' >/opt/AgendaDemo.bundle/Resources/Info-gnustep.plist && \
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/AgendaDemo.bundle/AgendaDemo calendar/AgendaDemo.m $(gnustep-config --gui-libs) && \
     python3 /tmp/afterglow.py /seed/Afterglow.png && cp files/FieldNotes.rtf /seed/ && \
     ln -s /work/build/Lumen.theme /theme/Lumen.theme
 FROM docker.io/library/debian:trixie-slim AS toolchain
@@ -46,7 +43,7 @@ RUN cd types/seat && \
 COPY desktop/appmenu.h types/seat/
 COPY desktop/appmenu.patch desktop/keyboard-enter.patch /tmp/
 RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
-    ninja -C out -j 8 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
+    ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 FROM toolchain AS native
 WORKDIR /native
 COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
@@ -63,9 +60,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev lib
     wayland-scanner server-header src/beside.xml src/beside-server.h && \
     wayland-scanner private-code src/beside.xml src/beside-code.c && patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && patch -p1 < /tmp/window-spring.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
-    ninja -C out -j 8 && \
+    ninja -C out -j 6 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
-    ninja -C compat -j 8
+    ninja -C compat -j 6
 FROM toolchain AS screencopy
 WORKDIR /sc
 COPY desktop/lumen-screencopy.c /sc/
@@ -120,13 +117,16 @@ COPY dictionary dictionary
 COPY chess chess
 RUN set -e; for app in preview reader music tv camera fonts activity calculator dictionary chess; do \
     bash "$app/build.sh"; cp -r "build/$app/"*.app /opt/; done
-RUN apt-get update && apt-get install -y --no-install-recommends projectcenter.app=0.7.0-2+b2 make gobjc gnustep-make libgnustep-gui-dev
+RUN apt-get update && apt-get install -y --no-install-recommends make gobjc gnustep-make libgnustep-gui-dev && rm -rf /var/lib/apt/lists/*
 RUN bash kit/install-headers /usr/include/LumenStep
+COPY --from=localhost/lumen-projectcenter-stage:latest /out/root/usr/local/ /usr/local/
+COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
+RUN ldconfig
 COPY gorm/sample /work/gorm/sample
 COPY projectcenter /work/projectcenter
 RUN OUT=/opt bash projectcenter/build.sh
-COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
 COPY gorm/start /work/gorm/start
+RUN ln -sfn /work/gorm /work/interface-builder
 RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev tmux openssh-client libnotify-bin libaspell-dev aspell-en
 COPY terminal/install-font /tmp/install-font
 RUN bash /tmp/install-font
@@ -162,8 +162,8 @@ RUN chmod 755 /usr/lib/lumenstep/show-notifications /usr/lib/lumenstep/show-acti
 # Keep the final package index for the offline Store and its .deb drop test.
 RUN apt-get update && apt-get install -y --no-install-recommends weasyprint python3-html5lib python3-tinycss2 bubblewrap
 COPY mail mail
-RUN bash mail/build.sh && cp -r build/mail/MailDemo.bundle /opt/ && python3 mail/seed.py /mail-seed && \
-    chmod -R a+rX /work/mail /opt/MailDemo.bundle /mail-seed
+RUN bash mail/build.sh && cp -r build/mail/LumenMail.app /opt/ && python3 mail/seed.py /mail-seed && \
+    chmod -R a+rX /work/mail /opt/LumenMail.app /mail-seed
 
 COPY desktop/LumenShell.m desktop/Native*.inc desktop/build-shell desktop/LumenNowPlaying.m desktop/build-now-playing desktop/
 COPY login/show-apps /usr/lib/lumenstep/show-apps

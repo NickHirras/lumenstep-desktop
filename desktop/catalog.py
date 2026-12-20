@@ -12,9 +12,13 @@ from gi.repository import Gio, GLib
 
 # Only handle Debian entries we tested. Local overrides keep their own Exec.
 STOCK = {
-    'AddressManager': 'contacts', 'GNUMail': 'mail', 'LumenMail': 'mail', 'GWorkspace': 'files',
-    'Gorm': 'gorm', 'Preview': 'preview', 'ProjectCenter': 'projectcenter',
-    'SimpleAgenda': 'calendar', 'SystemPreferences': 'settings',
+    'AddressManager': 'contacts', 'LumenContacts': 'contacts',
+    'GNUMail': 'mail', 'LumenMail': 'mail',
+    'GWorkspace': 'files', 'LumenFiles': 'files',
+    'Gorm': 'interface-builder', 'InterfaceBuilder': 'interface-builder',
+    'Preview': 'preview', 'ProjectCenter': 'projectcenter',
+    'SimpleAgenda': 'calendar', 'LumenCalendar': 'calendar',
+    'SystemPreferences': 'settings',
 }
 
 
@@ -74,7 +78,7 @@ class Catalog:
             self.terms = {key: f'{name} {ident} {key}'.casefold() for key, (name, ident) in fixtures.items()}
             self.groups = {}
             for key, (name, _) in fixtures.items():
-                category = ('Development' if name in ('ProjectCenter', 'Gorm', 'Terminal', 'Controls')
+                category = ('Development' if name in ('ProjectCenter', 'Interface Builder', 'Gorm', 'Terminal', 'Controls')
                             else 'Office' if name in ('Editor', 'Calendar', 'Contacts', 'Mail', 'Reader')
                             else 'Utilities')
                 self.groups.setdefault(category, set()).add(key)
@@ -132,7 +136,10 @@ class Pins:
             data = json.loads(self.path.read_text())
             if isinstance(data, list) and all(isinstance(k, str) for k in data):
                 # Preserve the user's position when upgrading an existing dock.
-                aliases = {'org.lumenstep.textedit.desktop': 'org.lumenstep.editor.desktop'}
+                aliases = {
+                    'org.lumenstep.textedit.desktop': 'org.lumenstep.editor.desktop',
+                    'org.lumenstep.gorm.desktop': 'org.lumenstep.interface-builder.desktop',
+                }
                 self.order = list(dict.fromkeys(aliases.get(key, key) for key in data))
         except (OSError, ValueError):
             pass

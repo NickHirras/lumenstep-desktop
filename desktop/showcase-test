@@ -11,13 +11,7 @@ capture() {
     grim ${2:+-g "$2"} "/out/showcase/$1.png"
 }
 while read -r title; do
-    case "$title" in
-        Files) id=GWorkspace ;;
-        Calendar) id=SimpleAgenda ;;
-        Contacts) id=AddressManager ;;
-        Mail) id=GNUMail ;;
-        *) id=Lumen${title%% *} ;;
-    esac
+    id=Lumen${title%% *}
     echo "$title" >/out/.launch
     mv /out/.launch /out/launch
     expect_active "$id"

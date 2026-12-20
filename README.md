@@ -174,22 +174,22 @@ Open **All Apps → Terminal** for your normal login shell and home directory. N
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
-Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **New visual app…** for a window you can edit in Gorm. Choose **New project… → LumenKit form** for a working reading time calculator in Objective-C. Choose **Collection with reader** to browse a shorebird guide and try compact navigation. Choose **Tidewatch** to build the sample chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
+Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **New visual app…** for a window you can edit in Interface Builder. Choose **New project… → LumenKit form** for a working reading time calculator in Objective-C. Choose **Collection with reader** to browse a shorebird guide and try compact navigation. Choose **Tidewatch** to build the sample chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
 
 [![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
 
-**Design a window with [Gorm](gorm/README.md)**. For a new visual app, edit the name field in Gorm, save with **Ctrl+S**, then return to ProjectCenter and press **Ctrl+R**. Click **Greet** to try the connected action. Use **Design** or **Ctrl+Shift+D** to return to Gorm. For a larger example, choose **Fieldnotes** on the welcome screen. Select **Interfaces → MainMenu.gorm**, then **Open in Gorm**. Double-click the species field to edit it, press Return, and choose **Document → Save** in the panel. Switch back to ProjectCenter and click **Run**. The Fieldnotes app opens with your change.
+**Design a window with [Interface Builder](gorm/README.md)**. For a new visual app, edit the name field in Interface Builder, save with **Ctrl+S**, then return to ProjectCenter and press **Ctrl+R**. Click **Greet** to try the connected action. Use **Design** or **Ctrl+Shift+D** to return to Interface Builder. For a larger example, choose **Fieldnotes** on the welcome screen. Select **Interfaces → MainMenu.gorm**, then **Open in Interface Builder**. Double-click the species field to edit it, press Return, and choose **Document → Save** in the panel. Switch back to ProjectCenter and click **Run**. The Fieldnotes app opens with your change.
 
-| Gorm · Edit and save the interface | Fieldnotes · Run the edited app |
+| Interface Builder · Edit and save the interface | Fieldnotes · Run the edited app |
 | --- | --- |
-| [![Fieldnotes open in Gorm with the desktop Document menu](docs/screenshots/gorm.png)](docs/screenshots/gorm.png) | [![The edited Fieldnotes app running from ProjectCenter](docs/screenshots/fieldnotes.png)](docs/screenshots/fieldnotes.png) |
+| [![Fieldnotes open in Interface Builder with the desktop Document menu](docs/screenshots/gorm.png)](docs/screenshots/gorm.png) | [![The edited Fieldnotes app running from ProjectCenter](docs/screenshots/fieldnotes.png)](docs/screenshots/fieldnotes.png) |
 
-Use `./lumen gorm` for a blank document or `./lumen gorm-test` to test the workflow above. Gorm has no undo or automatic backup, so keep important interfaces under version control.
+Use `./lumen interface-builder` for a blank document or `./lumen interface-builder-test` to test the workflow above (`./lumen gorm` and `./lumen gorm-test` remain aliases). Interface Builder has no undo or automatic backup, so keep important `.gorm` interfaces under version control.
 
 For a Debian desktop already installed from the same build, add the optional developer tools from the directory containing the packages.
 
 ```bash
-sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
+sudo apt install ./lumenstep-{developer,projectcenter,interface-builder,kit-dev}_*.deb
 ```
 
 Sign back in to refresh Applications. The [ProjectCenter guide](projectcenter/README.md) covers shortcuts, building a new app, compiler errors and limitations.
@@ -202,15 +202,15 @@ The session opens **Editor** with a Markdown field journal. Use **Ctrl+N** to op
 
 Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
 
-[![GWorkspace Files on native Wayland with Afterglow selected in Studio](docs/screenshots/native-files.png)](docs/screenshots/native-files.png)
+[![LumenFiles on native Wayland with Afterglow selected in Studio](docs/screenshots/native-files.png)](docs/screenshots/native-files.png)
 
-The offline preview of **Calendar**, **Contacts** and **Mail** uses SimpleAgenda, AddressManager and GNUMail with the native GNUstep backend. Their menus follow the focused window, including the appointment and message editors.
+The offline preview of **Calendar**, **Contacts** and **Mail** runs standalone first-party `LumenCalendar`, `LumenContacts` and `LumenMail` executables with the native GNUstep Wayland backend. Their menus follow the focused window, including the appointment and message editors.
 
 | Calendar | Contacts |
 | --- | --- |
 | [![Calendar showing the Creative review appointment in December](docs/screenshots/native-calendar.png)](docs/screenshots/native-calendar.png) | [![Contacts with Avery Morgan selected in the sample address book](docs/screenshots/native-contacts.png)](docs/screenshots/native-contacts.png) |
 | **Mail** | **Compose** |
-| [![Mail with a sample inbox and reading pane](docs/screenshots/native-mail.png)](docs/screenshots/native-mail.png) | [![An unsent message in GNUMail’s Compose window](docs/screenshots/native-compose.png)](docs/screenshots/native-compose.png) |
+| [![Mail with a sample inbox and reading pane](docs/screenshots/native-mail.png)](docs/screenshots/native-mail.png) | [![An unsent message in LumenMail’s Compose window](docs/screenshots/native-compose.png)](docs/screenshots/native-compose.png) |
 
 Select an event and press Return to [edit an appointment](docs/screenshots/native-appointment.png). In Contacts, search for Maya or add a person. In Mail, search for “palette” or compose a draft. Mail uses fictional local folders with sending disabled. The desktop session discards changes when it closes.
 
@@ -308,17 +308,17 @@ Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. T
 
 ## Desktop applications
 
-The Lumen theme styles GNUstep controls. [LumenKit](kit/LumenKit.h) supplies shared drawing helpers, and app-specific plug-ins connect the new layouts to existing models and actions. Demos run without network access. They share the host X display for interactive use, so only run code you trust.
+The Lumen theme styles GNUstep controls, and [LumenKit](kit/LumenKit.h) supplies shared drawing, layout and lifetime components for standalone first-party applications. Demos run without network access. They share the host X display for interactive use, so only run code you trust.
 
 | Command | Application | Individual test |
 | --- | --- | --- |
-| `./lumen contacts` | AddressManager with a three-column contact book | `./lumen contacts-test` |
-| `./lumen calendar` | SimpleAgenda with a month grid and calendar sidebar | `./lumen calendar-test` |
-| `./lumen files` | GWorkspace with a file browser for sample folders | `./lumen files-test` |
+| `./lumen contacts` | Standalone `LumenContacts` three-column address book with vCard support | `./lumen contacts-test` |
+| `./lumen calendar` | Standalone `LumenCalendar` with RFC 5545 `.ics` stores, month/week/day/agenda views and reminders | `./lumen calendar-test` |
+| `./lumen files` | Standalone `LumenFiles` file browser with tabs, Miller columns, Quick Look and an inspector | `./lumen files-test` |
 
 - **Contacts** starts with twelve fictional contacts. Select a group, type a name, or use Edit and New contact. Changes last until the container exits.
 - **Calendar** starts in the current month. Choose a date to see its agenda, toggle calendars in the sidebar, use + to add an appointment, or select an event and press Return to edit it. Live data stays in `build/calendar/profile`. Tests use an independent profile and a fixed date.
-- **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. The demo has no access to your host home directory.
+- **Files** browses a private Studio folder, switches between list, grid and columns, and searches the current folder or subfolders. Double-click or press Space to preview a file. The demo has no access to your host home directory.
 
 Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
 
@@ -330,7 +330,7 @@ Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum install
 
 ## GNUstep Wayland backend
 
-The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process. The [scroll patch](wayland/scroll.patch) binds `wl_seat` version 8 where available and turns each pointer frame into one AppKit scroll event: a wheel counts `axis_value120`, then `axis_discrete`, then 15 axis units per detent, once, and a touchpad keeps its fractional deltas. Events keep the source, unrounded detents or surface units and per-axis stop for controls that ask. Windows that opt in with `lumenAcceptsScrollMomentum` also receive the HIG flick decay, cancelled by any new scroll, press, key, focus change or leave, and disabled when the `LumenReducedMotion` default or `LUMEN_REDUCED_MOTION` is enabled. Other windows, `GSMouseScrollMultiplier` and Ctrl+scroll behave as before.
+The [owned Wayland backend sources](wayland/src) build against checksum-verified GNUstep Back 0.32.0. The backend handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process. Normalized wheel and touchpad scrolling in [WaylandServer+Cursor.m](wayland/src/Source/wayland/WaylandServer+Cursor.m) binds `wl_seat` version 8 where available and turns each pointer frame into one AppKit scroll event: a wheel counts `axis_value120`, then `axis_discrete`, then 15 axis units per detent, once, and a touchpad keeps its fractional deltas. Events keep the source, unrounded detents or surface units and per-axis stop for controls that ask. Windows that opt in with `lumenAcceptsScrollMomentum` also receive the HIG flick decay, cancelled by any new scroll, press, key, focus change or leave, and disabled when the `LumenReducedMotion` default or `LUMEN_REDUCED_MOTION` is enabled. Other windows, `GSMouseScrollMultiplier` and Ctrl+scroll behave as before.
 
 Use `./lumen desktop-test` for the LumenStep integration test. The independent `./lumen wayland-test` first replays wheel, touchpad, flick and cancellation frames through the compiled backend, then runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. It also sends real wheel clicks through Weston to a probe window. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
@@ -360,15 +360,11 @@ The disposable demo uses the cached Debian catalog. Personal sessions can fetch 
 
 In the installed desktop, **Store changes the real Debian system** after confirmation and administrator authentication. Only use packages and repositories you trust. Open **Firmware** (**Ctrl+U**) for optional device firmware updates via Debian’s `fwupd` (LVFS) service, with guided one-click `fwupd` installation when absent and explicit device/version/power/reboot review before applying updates. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
 
-## GNUMail with Lumen
+## Offline Mail demo
 
-Run `./lumen mail` to open Debian’s GNUMail 1.4.0 with ten fictional messages. The container runs offline with a temporary profile. No credentials are needed, and mailbox and preference changes disappear when you quit.
+Run `./lumen mail` to open standalone `LumenMail` offline with ten fictional messages in local mbox folders (`Inbox`, `Drafts`, `Sent`, `Trash`, `Archive`, `Projects` and `Receipts`). No credentials or legacy `gnumail.app` packages are needed, and mailbox and preference changes disappear when you quit.
 
-The Apple Mail-inspired inbox is specific to the GNUMail demo. The MailDemo plug-in rearranges the original table and text view into three columns and adds custom line icons, a sidebar, conversation previews and sender initials. It routes actions to GNUMail 1.4.0 and leaves the packaged binary unchanged. Compose and Preferences retain their original layouts. Compose uses a dummy transport (/bin/false), so sending always fails.
-
-The sidebar matches the seeded local folders. Previews assume small UTF-8 plain text messages, and the plug-in relies on GNUMail 1.4 internals. Use this with the disposable demo profile only.
-
-Run `./lumen mail-test` to check selection, flagging, search, folder navigation, Preferences and Compose under Xvfb. Screenshots are saved in `build/mail/results/`.
+Run `./lumen mail-test` to check selection, reading pane updates, starring, search, folder navigation, Reading Settings and Compose in light and dark mode under Xvfb. Screenshots are saved in `build/mail/results/`.
 
 ## PikoPixel with Lumen
 

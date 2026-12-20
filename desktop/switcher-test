@@ -14,11 +14,11 @@ test "$mode" = "600"
 
 # 2. Launch several native Wayland apps to populate the switcher strip.
 native_launch LumenEditor
-native_launch GWorkspace
-native_launch SimpleAgenda
-native_launch AddressManager
-native_launch GNUMail
-expect_active GNUMail
+native_launch LumenFiles
+native_launch LumenCalendar
+native_launch LumenContacts
+native_launch LumenMail
+expect_active LumenMail
 sleep 0.5
 
 # Check the AppKit ring itself while Alt is still held. A correct title and
@@ -46,47 +46,47 @@ with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
         assert actual is not None and abs(actual - center) < 3, (actual, center)
     assert keys.wait(timeout=2) == 0
 PY
-    expect_active GNUMail
+    expect_active LumenMail
     # A panel popup borrows keyboard focus. Alt+Tab must release its grab
     # even if the user never clicks outside or presses Escape.
     click 32 18
     test ! -s "$XDG_RUNTIME_DIR/lumen-active"
 fi
 
-# 3. Hold Alt+Tab (1 step -> AddressManager), capture Light mode desktop screenshot.
+# 3. Hold Alt+Tab (1 step -> LumenContacts), capture Light mode desktop screenshot.
 wtype -M alt -k Tab -s 900 -m alt &
 wpid=$!
 sleep 0.45
 grim /out/switcher-light.png
 wait "$wpid"
-expect_active AddressManager
+expect_active LumenContacts
 if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-    grep -aq AddressManager "$XDG_RUNTIME_DIR/lumen-active"
+    grep -aq LumenContacts "$XDG_RUNTIME_DIR/lumen-active"
 fi
 
-# 4. Hold Alt+Tab + Tab (2 steps -> SimpleAgenda) and verify focus commits on release.
+# 4. Hold Alt+Tab + Tab (2 steps -> LumenCalendar) and verify focus commits on release.
 wtype -M alt -k Tab -s 220 -k Tab -s 350 -m alt
-expect_active SimpleAgenda
+expect_active LumenCalendar
 
-# 5. Hold Alt+Tab + Escape -> must cancel and keep SimpleAgenda active.
+# 5. Hold Alt+Tab + Escape -> must cancel and keep LumenCalendar active.
 if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
     click 32 18
     test ! -s "$XDG_RUNTIME_DIR/lumen-active"
 fi
 wtype -M alt -k Tab -s 250 -k Escape -s 150 -m alt
 sleep 0.25
-expect_active SimpleAgenda
+expect_active LumenCalendar
 if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-    grep -aq SimpleAgenda "$XDG_RUNTIME_DIR/lumen-active"
+    grep -aq LumenCalendar "$XDG_RUNTIME_DIR/lumen-active"
 fi
 
-# 6. Hold Alt+Tab + M -> minimizes highlighted window (AddressManager), capture badge!
+# 6. Hold Alt+Tab + M -> minimizes highlighted window (LumenContacts), capture badge!
 wtype -M alt -k Tab -s 250 -k m -s 750 -k Escape -m alt &
 wpid=$!
 sleep 0.65
 grim /out/switcher-minimized.png
 wait "$wpid"
-expect_active SimpleAgenda
+expect_active LumenCalendar
 
 # 7. Switch to Dark mode via the LumenStep menu and capture Dark switcher.
 click 32 18
@@ -105,13 +105,13 @@ click 908 468
 wait "$wpid" || true
 sleep 0.35
 
-# Verify switcher actually switched focus to the clicked window (no longer SimpleAgenda).
+# Verify switcher actually switched focus to the clicked window (no longer LumenCalendar).
 active_after_click=$(wlrctl toplevel list state:active | head -1)
 echo "Active window after clicking tile: $active_after_click"
 test -n "$active_after_click"
-test "${active_after_click%%:*}" != "SimpleAgenda"
+test "${active_after_click%%:*}" != "LumenCalendar"
 
-# 8. Test closing a window directly from Alt+Tab with Q (closes GNUMail or highlighted window).
+# 8. Test closing a window directly from Alt+Tab with Q (closes LumenMail or highlighted window).
 before_count=$(wlrctl toplevel list | wc -l)
 wtype -M alt -k Tab -s 250 -k q -s 450 -k Escape -m alt
 sleep 0.4

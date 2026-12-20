@@ -40,9 +40,9 @@ def activate(app, label):
     raise AssertionError((label, active.read_bytes() if active.exists() else None))
 
 
-for folder, app, title in [("calendar", "SimpleAgenda", "Google Calendar"),
-                           ("contacts", "AddressManager", "Google Contacts"),
-                           ("mail", "GNUMail", "Gmail Inbox and Sent")]:
+for folder, app, title in [("calendar", "LumenCalendar", "Google Calendar"),
+                           ("contacts", "LumenContacts", "Google Contacts"),
+                           ("mail", "LumenMail", "Gmail Inbox and Sent")]:
     process = subprocess.Popen(["bash", folder + "/start"])
     activate(app, title)
     for _ in range(50):

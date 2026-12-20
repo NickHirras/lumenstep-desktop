@@ -66,7 +66,7 @@ wlrctl toplevel minimize app_id:LumenEditor
 sleep .4
 # Bring the receiving gallery forward, then move Files left to expose its target.
 native_launch Gallery
-native_launch GWorkspace
+native_launch LumenFiles
 sleep 1.4
 drag 827 198 605 198
 drag 310 550 1190 451 native-file-drag
@@ -83,7 +83,7 @@ point 1190 451
 point 1193 451
 sleep .3
 echo up >&3; sleep .45
-wlrctl toplevel list | grep -q '^GWorkspace:'
+wlrctl toplevel list | grep -q '^LumenFiles:'
 test "$(grep -Fc 'Drop received /tmp/Studio/Field Notes.rtf' /out/Controls.log)" -ge 2
 
 wlrctl toplevel minimize app_id:Gallery
@@ -97,7 +97,7 @@ done
 grep -Eq 'catalog-loaded total=[0-9]{5,}' /out/Store.log
 point 1599 999
 grim /out/native-store.png
-native_launch GWorkspace
+native_launch LumenFiles
 click 90 350
 grep -Fq 'Files: Assets, 2 items' /out/Files.log
 drag 338 379 1280 486 native-package-drag

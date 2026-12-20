@@ -147,6 +147,57 @@ class ClockCalendarTests(unittest.TestCase):
             self.assertEqual(empty['events'], [])
             self.assertEqual(empty['emptyText'], 'No events scheduled')
 
+    def test_reads_lumencalendar_ics_stores_and_hidden_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            ics_dir = home / 'GNUstep' / 'Library' / 'LumenCalendar' / 'Stores'
+            defaults_dir = home / 'GNUstep' / 'Defaults'
+            ics_dir.mkdir(parents=True)
+            defaults_dir.mkdir(parents=True)
+
+            (ics_dir / 'Studio.ics').write_text(
+                'BEGIN:VCALENDAR\r\n'
+                'VERSION:2.0\r\n'
+                'BEGIN:VEVENT\r\n'
+                'UID:ics-1\r\n'
+                'SUMMARY:Creative review\r\n'
+                'DTSTART:20261214T093000\r\n'
+                'DURATION:PT45M\r\n'
+                'BEGIN:VALARM\r\n'
+                'ACTION:DISPLAY\r\n'
+                'TRIGGER:-PT30M\r\n'
+                'END:VALARM\r\n'
+                'END:VEVENT\r\n'
+                'BEGIN:VEVENT\r\n'
+                'UID:ics-allday\r\n'
+                'SUMMARY:Exhibition opening\r\n'
+                'DTSTART;VALUE=DATE:20261214\r\n'
+                'END:VEVENT\r\n'
+                'END:VCALENDAR\r\n',
+                encoding='utf-8',
+            )
+            (ics_dir / 'Hidden.ics').write_text(
+                'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:h1\r\nSUMMARY:Secret\r\nDTSTART:20261214T120000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+                encoding='utf-8',
+            )
+            (defaults_dir / 'LumenCalendar.plist').write_bytes(
+                plistlib.dumps({'LumenCalendarHidden': ['local:Hidden']})
+            )
+
+            events = clock_calendar.read_local_events_in_range(date(2026, 12, 1), date(2026, 12, 31), home=home)
+            self.assertEqual([e['title'] for e in events], ['Creative review', 'Exhibition opening'])
+            st = clock_calendar.build_state(
+                today=date(2026, 12, 14),
+                selected_day=date(2026, 12, 14),
+                year=2026,
+                month=12,
+                events=events,
+            )
+            self.assertEqual(st['events'][0]['title'], 'Exhibition opening')
+            self.assertEqual(st['events'][0]['time'], 'All day')
+            self.assertEqual(st['events'][1]['title'], 'Creative review')
+            self.assertEqual(st['events'][1]['time'], '9:30 \u2013 10:15 AM')
+
 
 if __name__ == '__main__':
     unittest.main()

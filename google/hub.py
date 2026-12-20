@@ -23,11 +23,9 @@ from library_eds import Book
 from model import ACTIONS, FORMS
 from profiles import ROOT, Notice, accounts, control, password, private, save, settings
 
-CONTACTS_HOST = "/usr/bin/AddressManager"
-CONTACTS_BUNDLE = "/usr/lib/lumenstep/opt/ContactsDemo.bundle/ContactsDemo"
-CALENDAR_HOST = "/usr/bin/SimpleAgenda"
-CALENDAR_BUNDLE = "/usr/lib/lumenstep/opt/AgendaDemo.bundle/AgendaDemo"
-MAIL_EXECUTABLE = "/usr/lib/lumenstep/opt/MailDemo.bundle/LumenMail"
+CONTACTS_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenContacts.app/LumenContacts"
+CALENDAR_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenCalendar.app/LumenCalendar"
+MAIL_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenMail.app/LumenMail"
 
 
 def installed_peer(connection, executable, bundle=None):
@@ -280,10 +278,10 @@ class Library:
             confirmed = req.pop("composerSend", False) is True and installed_peer(connection, MAIL_EXECUTABLE)
         elif source.service == "contacts" and req["action"] in ("create", "edit"):
             confirmed = req.pop("contactSave", False) is True and installed_peer(
-                connection, CONTACTS_HOST, CONTACTS_BUNDLE)
+                connection, CONTACTS_EXECUTABLE)
         elif source.service == "calendar" and req["action"] in ("create", "edit"):
             confirmed = req.pop("calendarSave", False) is True and installed_peer(
-                connection, CALENDAR_HOST, CALENDAR_BUNDLE)
+                connection, CALENDAR_EXECUTABLE)
         if "extraEmails" in req and (source.service != "contacts" or req["action"] != "edit" or not confirmed):
             raise Notice("Edit additional email addresses in Contacts.")
         if "files" in req and not (confirmed and source.service == "mail" and req["action"] == "send"):

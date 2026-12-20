@@ -202,16 +202,43 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
 // Files the source editor cannot show -------------------------------------
 
 static NSString *gormLauncher(void) {
-    return getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/start-installed" : @"/work/gorm/start";
+    NSFileManager *fm=[NSFileManager defaultManager];
+    NSArray *scripts=getenv("LUMEN_INSTALLED")
+        ? [NSArray arrayWithObjects:
+            @"/usr/lib/lumenstep/work/interface-builder/start-installed",
+            @"/usr/lib/lumenstep/work/gorm/start-installed",
+            @"/usr/bin/lumen-interface-builder",
+            @"/usr/bin/lumen-gorm",
+            nil]
+        : [NSArray arrayWithObjects:
+            @"/work/interface-builder/start",
+            @"/work/gorm/start",
+            @"/usr/lib/lumenstep/work/interface-builder/start-installed",
+            @"/usr/lib/lumenstep/work/gorm/start-installed",
+            @"/usr/bin/lumen-interface-builder",
+            @"/usr/bin/lumen-gorm",
+            nil];
+    for (NSString *path in scripts)
+        if ([fm isReadableFileAtPath:path]) return path;
+    NSArray *binaries=[NSArray arrayWithObjects:
+        @"/usr/local/lib/GNUstep/Applications/InterfaceBuilder.app/InterfaceBuilder",
+        @"/usr/lib/lumenstep/local/lib/GNUstep/Applications/InterfaceBuilder.app/InterfaceBuilder",
+        nil];
+    for (NSString *path in binaries)
+        if ([fm isExecutableFileAtPath:path]) return path;
+    return nil;
 }
 
 BOOL LPCCanOpenGorm(NSString *path) {
-    return [[[path pathExtension] lowercaseString] isEqual:@"gorm"] &&
-        [[NSFileManager defaultManager] isReadableFileAtPath:gormLauncher()];
+    return [[[path pathExtension] lowercaseString] isEqual:@"gorm"] && gormLauncher()!=nil;
 }
 
 void LPCOpenExternal(NSString *path) {
-    if (!LPCCanOpenGorm(path)) { [[NSWorkspace sharedWorkspace] openFile:path]; return; }
+    NSString *launcher=gormLauncher();
+    if (![[[path pathExtension] lowercaseString] isEqual:@"gorm"] || !launcher) {
+        [[NSWorkspace sharedWorkspace] openFile:path];
+        return;
+    }
     // Repeated Design commands must not create competing writers for one archive.
     static NSMutableDictionary *designers;
     if (!designers) designers=[NSMutableDictionary new];
@@ -219,14 +246,17 @@ void LPCOpenExternal(NSString *path) {
         if (![[designers objectForKey:file] isRunning]) [designers removeObjectForKey:file];
     NSString *file=[path stringByResolvingSymlinksInPath];
     if ([designers objectForKey:file]) {
-        NSString *title=[NSString stringWithFormat:@"title:%@ — Gorm",[file lastPathComponent]];
+        NSString *title=[NSString stringWithFormat:@"title:%@ — Interface Builder",[file lastPathComponent]];
         if ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/wlrctl"])
             [NSTask launchedTaskWithLaunchPath:@"/usr/bin/wlrctl" arguments:
-                [NSArray arrayWithObjects:@"toplevel",@"focus",@"app_id:Gorm",title,nil]];
+                [NSArray arrayWithObjects:@"toplevel",@"focus",@"app_id:InterfaceBuilder",title,nil]];
         return;
     }
-    NSTask *task=[NSTask launchedTaskWithLaunchPath:@"/bin/bash"
-        arguments:[NSArray arrayWithObjects:gormLauncher(),path,nil]];
+    NSString *launchPath=[[launcher lastPathComponent] hasPrefix:@"start"] ? @"/bin/bash" : launcher;
+    NSArray *args=[launchPath isEqual:@"/bin/bash"]
+        ? [NSArray arrayWithObjects:launcher,path,nil]
+        : [NSArray arrayWithObject:path];
+    NSTask *task=[NSTask launchedTaskWithLaunchPath:launchPath arguments:args];
     [designers setObject:task forKey:file];
 }
 
@@ -243,9 +273,11 @@ void LPCOpenExternal(NSString *path) {
 - (void)open:(id)sender { LPCOpenExternal(path); }
 - (void)installButton {
     if (image || ![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
-    NSString *label=LPCCanOpenGorm(path) ? @"Open in Gorm" : @"Open in Default App";
-    LMBarButton *openButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(NSMidX([self bounds])-88,
-        NSMidY([self bounds])+76,176,LMSizeControl)] autorelease];
+    NSString *label=LPCCanOpenGorm(path) ? @"Open in Interface Builder" : @"Open in Default App";
+    CGFloat bw=MAX(176,ceil([label sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(LMTypeActionSize,YES)
+        forKey:NSFontAttributeName]].width)+2*LMSpace4);
+    LMBarButton *openButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(NSMidX([self bounds])-bw/2,
+        NSMidY([self bounds])+76,bw,LMSizeControl)] autorelease];
     [openButton setAutoresizingMask:NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin];
     [openButton setPrimary:YES];
     [openButton setFont:LMFont(LMTypeActionSize,YES)];
@@ -277,9 +309,9 @@ void LPCOpenExternal(NSString *path) {
     LPCDrawFileTile(path,x-28,y-84,56);
     [self centered:[path lastPathComponent] y:y-10 size:16 bold:YES color:Ink];
     if (info && LPCCanOpenGorm(path)) {
-        [self centered:@"Drag controls onto the window in Gorm. Control-drag to connect an action."
+        [self centered:@"Drag controls onto the window in Interface Builder. Control-drag to connect an action."
             y:y+20 size:LMTypeLabelSize bold:NO color:Muted];
-        [self centered:@"Save in Gorm, then press Ctrl+R here to run the app."
+        [self centered:@"Save in Interface Builder, then press Ctrl+R here to run the app."
             y:y+44 size:LMTypeLabelSize bold:NO color:Muted];
     } else {
         [self centered:info ? [NSString stringWithFormat:@"%llu bytes. ProjectCenter edits this type in another app.",
@@ -558,7 +590,7 @@ void LPCOpenExternal(NSString *path) {
     [stopButton configure:@"Stop (Ctrl+.)" label:@"" selected:NO palette:p];
     [buildButton setEnabled:!busy];
     [buildButton configure:@"Build (Ctrl+B)" label:@"" selected:NO palette:p];
-    [designButton configure:@"Open interface in Gorm (Ctrl+Shift+D)" label:@"Design" selected:NO palette:p];
+    [designButton configure:@"Open interface in Interface Builder (Ctrl+Shift+D)" label:@"Design" selected:NO palette:p];
     [searchButton configure:@"Find in project (Ctrl+Shift+F)" label:@""
                    selected:panelOpen && [panel tab]==PanelSearch palette:p];
     [panelButton configure:@"Show or hide the lower panel (Ctrl+J)" label:@"" selected:panelOpen palette:p];

@@ -56,11 +56,11 @@ if grep -q lumen.profile=fresh /proc/cmdline; then
     sleep .5
     guest wtype -d 70 files -s 300 -k Return
     sleep 2
-    guest wlrctl toplevel list | grep '^GWorkspace:'
+    guest wlrctl toplevel list | grep '^LumenFiles:'
     test ! -e /home/tester/LumenStep
     pgrep -af '^/usr/libexec/polkit-mate-authentication-agent-1'
     check_path() {
-        grep -A1 '<key>path</key>' /home/tester/GNUstep/Defaults/*GWorkspace.plist | grep -F "<string>$1</string>"
+        grep -A1 '<key>path</key>' /home/tester/GNUstep/Defaults/*LumenFiles.plist | grep -F "<string>$1</string>"
     }
     guest grim - >/dev/virtio-ports/org.lumenstep.capture
     click 320 463  # File System
@@ -275,7 +275,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     fi
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=632
-    for app in GWorkspace SimpleAgenda AddressManager LumenMail LumenEditor Gallery LumenStore; do
+    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor Gallery LumenStore; do
         { echo "$x 960"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
         # Some GNUstep apps remap their first window when attaching the header.
         sleep .8
@@ -285,7 +285,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
             sleep .15
         done
         guest wlrctl toplevel list | tee /tmp/windows | grep -E "$pattern" || { cat /tmp/windows; exit 1; }
-        if [[ $app == AddressManager ]]; then
+        if [[ $app == LumenContacts ]]; then
             sleep 1
             grep 'Contacts view: 0 visible' "$runtime/out/Contacts.log"
             click 1128 177

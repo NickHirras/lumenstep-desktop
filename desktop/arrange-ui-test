@@ -65,8 +65,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     grep -Fxq "Desktop & Dock" /out/settings-page
     wtype -M ctrl -k w -m ctrl
     sleep .4
-    native_launch GWorkspace
-    point 301 204
+    native_launch LumenFiles
+    point 1287 207
     echo rdown >&3
     sleep .1
     echo rup >&3
@@ -74,15 +74,15 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     wtype -k Escape
     sleep .3
     # The hover surface must not steal Maximize or Restore.
-    point 301 204
+    point 1287 207
     shot hover-start
-    click 301 204
+    click 1287 207
     shot maximize
-    click 56 66
+    click 1532 60
     shot restore
     native_launch LumenEditor
 else
-    launch 660 GWorkspace
+    launch 660 LumenFiles
     launch 884 LumenEditor
 fi
 shot start
@@ -99,7 +99,7 @@ shot offer
 expect_active LumenEditor
 wtype -k Tab -s 180 -k Return
 shot pair
-expect_active GWorkspace
+expect_active LumenFiles
 if [[ -z ${LUMEN_NATIVE:-} ]]; then
     # No normal keys have gone to either app. A held key on enter would
     # repeat in Editor or Files without its compositor-bound release.
@@ -115,7 +115,7 @@ shot divider
 wtype -k Return
 window_menu 7
 shot undo
-point 876 62
+point 1532 62
 shot hover
 wtype -k Escape
 point 670 62
@@ -133,7 +133,7 @@ sleep .8
 shot members
 wait "$job"
 shot back
-expect_active GWorkspace
+expect_active LumenFiles
 if [[ -n ${reader:-} ]]; then
     kill -0 "$reader"
     grep -q "Changing locus of focus .*to .button: 'Side by side, left'" /out/orca-debug
@@ -141,7 +141,7 @@ if [[ -n ${reader:-} ]]; then
 fi
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     echo Calendar >/out/launch
-    expect_active SimpleAgenda
+    expect_active LumenCalendar
     sleep .6
     shot calendar-start
     wlr-randr --output HEADLESS-1 --scale 1.5
@@ -154,7 +154,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
         grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
         # Free both halves before placing Qt. The previous pair owns them.
-        wlrctl toplevel close app_id:GWorkspace
+        wlrctl toplevel close app_id:LumenFiles
         wlrctl toplevel close app_id:LumenEditor
         sleep .6
         env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/FieldNotes.md >/out/featherpad.log 2>&1 &
@@ -175,7 +175,7 @@ def windows(name):
     return {w['app_id']:w for w in json.loads(Path('/out',name+'.json').read_text())}
 def split(name):
     w = windows(name)
-    a, b = w['LumenEditor'], w['GWorkspace']
+    a, b = w['LumenEditor'], w['LumenFiles']
     assert a['x'] == 0 and a['width'] == b['x'] and b['x']+b['width'] == 1600, w
     assert a['y'] == b['y'] and a['height'] == b['height']
     return a['width']
@@ -183,10 +183,10 @@ assert split('pair') == 800
 assert split('resize') > 800
 assert split('divider') == split('resize')-8
 assert split('undo') == split('cancel') == split('resize')
-assert windows('pair')['GWorkspace']['active'] and not windows('pair')['LumenEditor']['active']
+assert windows('pair')['LumenFiles']['active'] and not windows('pair')['LumenEditor']['active']
 if os.getenv('LUMEN_NATIVE'):
-    assert windows('maximize')['GWorkspace']['width'] == 1600
-    assert windows('restore')['GWorkspace']['width'] == windows('start')['GWorkspace']['width']
+    assert windows('maximize')['LumenFiles']['width'] == 1600
+    assert windows('restore')['LumenFiles']['width'] == windows('start')['LumenFiles']['width']
     if not os.getenv('LUMEN_SHELL_UI'):
         assert windows('qt')['featherpad']['width'] == 800
     pixels = Image.open('/out/pair.png').convert('RGB')
@@ -200,7 +200,7 @@ if os.getenv('LUMEN_NATIVE'):
     def sample(name):
         return Image.open('/out/'+name+'.png').convert('RGB').getpixel((240,218))
     assert sample('wallpaper') != sample('desktop-menu')
-    original, small, restored = [windows('calendar-'+n)['SimpleAgenda'] for n in ('start','shrink','restore')]
+    original, small, restored = [windows('calendar-'+n)['LumenCalendar'] for n in ('start','shrink','restore')]
     assert small['x']+small['width'] <= 1067 and small['y']+small['height'] <= 667, small
     assert all(original[k] == restored[k] for k in ('x','y','width','height'))
 PY

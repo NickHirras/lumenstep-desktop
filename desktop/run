@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-native}
 case $mode in
-    build|native|native-showcase-test|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-terminal-test|native-capture-test|native-switcher-test|native-unresponsive-test|native-media-keys-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    build|native|native-showcase-test|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-interface-builder-test|native-terminal-test|native-capture-test|native-switcher-test|native-unresponsive-test|native-media-keys-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
     *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
 esac
 out=build/desktop
@@ -15,10 +15,11 @@ if [[ $mode == native-video-test ]]; then
 fi
 mkdir -p "$out"
 ./lumen build
-podman build -q -t localhost/lumen-apps -f Containerfile.apps .
 podman build -q -t localhost/lumen-wayland -f wayland/Containerfile .
 podman build -q -t localhost/lumen-gorm-build -f gorm/Containerfile gorm
 podman build -q -t localhost/lumen-gorm-stage -f gorm/Containerfile.desktop .
+podman build -q -t localhost/lumen-projectcenter-build -f projectcenter/Containerfile.build projectcenter
+podman build -q -t localhost/lumen-projectcenter-stage -f projectcenter/Containerfile.desktop .
 podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
 if [[ $mode == build ]]; then exit 0; fi
 if [[ $mode == session-* ]]; then
@@ -55,7 +56,7 @@ fi
 if [[ $mode == native-switcher-test ]]; then opts+=(-e LUMEN_SWITCHER_TEST=1); fi
 if [[ $mode == native-unresponsive-test ]]; then opts+=(-e LUMEN_UNRESPONSIVE_TEST=1 -e LUMEN_PING_TIMEOUT_MS=700); fi
 if [[ $mode == native-media-keys-test ]]; then opts+=(-e LUMEN_MEDIA_KEYS_TEST=1 -e LUMEN_MEDIA_KEYS_POWER=1 -e LUMEN_POWER_SYSFS=/tmp/fake-sysfs -e LUMEN_MEDIA_KEYS_STATE=/out/media-keys-state.json); fi
-if [[ $mode == native-gorm-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_GORM_TEST=1); fi
+if [[ $mode == native-gorm-test || $mode == native-interface-builder-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_GORM_TEST=1); fi
 if [[ $mode == native-showcase-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_SHOWCASE=1); fi
 if [[ $mode == native-apps-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1); fi
 if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi

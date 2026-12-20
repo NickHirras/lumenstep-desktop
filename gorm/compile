@@ -13,5 +13,20 @@ rm -rf /out/root
 make install DESTDIR=/out/root >/out/install.log 2>&1 || { tail -20 /out/install.log; exit 1; }
 rm -rf /out/root/usr/local/include
 [[ -n ${GORM_DEBUG:-} ]] || find /out/root -type f \( -name '*.so.*' -o -perm -100 \) -exec strip --strip-unneeded {} + 2>/dev/null || true
-mkdir -p /out/root/usr/local/share/doc/lumen-gorm
-cp debian/copyright /out/root/usr/local/share/doc/lumen-gorm/
+
+apps=/out/root/usr/local/lib/GNUstep/Applications
+mv "$apps/Gorm.app" "$apps/InterfaceBuilder.app"
+mv "$apps/InterfaceBuilder.app/Gorm" "$apps/InterfaceBuilder.app/InterfaceBuilder"
+ln -s InterfaceBuilder "$apps/InterfaceBuilder.app/Gorm"
+ln -s InterfaceBuilder.app "$apps/Gorm.app"
+ln -sf ../lib/GNUstep/Applications/InterfaceBuilder.app/InterfaceBuilder /out/root/usr/local/bin/InterfaceBuilder
+
+plist="$apps/InterfaceBuilder.app/Resources/Info-gnustep.plist"
+sed -i -e 's/NSExecutable = Gorm;/NSExecutable = InterfaceBuilder;/' \
+    -e 's/ApplicationName = Gorm;/ApplicationName = "Interface Builder";\n    NSApplicationName = "Interface Builder";/' \
+    -e 's/ApplicationDescription = "\[GNUstep | Graphical\] Object Relationship Modeller";/ApplicationDescription = "Interface Builder for LumenStep (GNUstep Gorm 1.5.0)";/' \
+    "$plist"
+
+mkdir -p /out/root/usr/local/share/doc/lumen-interface-builder
+cp debian/copyright /out/root/usr/local/share/doc/lumen-interface-builder/
+ln -s lumen-interface-builder /out/root/usr/local/share/doc/lumen-gorm

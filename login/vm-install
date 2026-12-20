@@ -45,9 +45,11 @@ if [[ $profile = desktop ]]; then
     test -r /usr/include/LumenStep/LumenKit.h
     test -r /usr/include/LumenStep/LumenForm.inc
     local_lib=/usr/lib/lumenstep/local/lib
-    LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/Gorm.app/Gorm" >/tmp/gorm-linked
-    if grep "not found" /tmp/gorm-linked; then exit 1; fi
-    command -v ProjectCenter
+    LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/InterfaceBuilder.app/InterfaceBuilder" >/tmp/ib-linked
+    if grep "not found" /tmp/ib-linked; then exit 1; fi
+    LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/ProjectCenter.app/ProjectCenter" >/tmp/pc-linked
+    if grep "not found" /tmp/pc-linked; then exit 1; fi
+    command -v lumen-projectcenter lumen-interface-builder lumen-gorm
     command -v xdg-user-dirs-update xdg-open
     lib=/usr/lib/lumenstep/opt/lumen
     LD_LIBRARY_PATH="$lib" ldd "$lib/labwc-native" >/tmp/compositor-linked
@@ -60,7 +62,7 @@ if [[ $profile = desktop ]]; then
 fi
 dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
 if [[ $profile = desktop ]]; then
-    for app in calendar contacts files mail store controls editor preview reader music camera fonts activity calculator dictionary chess developer projectcenter gorm kit-dev; do
+    for app in calendar contacts files mail store controls editor preview reader music camera fonts activity calculator dictionary chess developer projectcenter interface-builder kit-dev; do
         grep -qx "lumenstep-$app" /tmp/installed
     done
     for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do

@@ -147,21 +147,22 @@ def _parse_ical_date(raw: str | None) -> tuple[datetime | None, bool]:
 
 
 def _read_hidden_calendars(home: Path) -> set[str]:
-    defaults_path = home / 'GNUstep' / 'Defaults' / 'SimpleAgenda.plist'
-    try:
-        if not defaults_path.is_file() or defaults_path.is_symlink():
-            return set()
-        if defaults_path.stat().st_size > _MAX_STORE_BYTES:
-            return set()
-        data = plistlib.loads(defaults_path.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException):
-        return set()
-    if not isinstance(data, dict):
-        return set()
-    hidden = data.get('LumenCalendarHidden')
-    if not isinstance(hidden, list):
-        return set()
-    return {item for item in hidden if isinstance(item, str)}
+    for name in ('LumenCalendar.plist', 'SimpleAgenda.plist'):
+        defaults_path = home / 'GNUstep' / 'Defaults' / name
+        try:
+            if not defaults_path.is_file() or defaults_path.is_symlink():
+                continue
+            if defaults_path.stat().st_size > _MAX_STORE_BYTES:
+                continue
+            data = plistlib.loads(defaults_path.read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        if not isinstance(data, dict):
+            continue
+        hidden = data.get('LumenCalendarHidden')
+        if isinstance(hidden, list):
+            return {item for item in hidden if isinstance(item, str)}
+    return set()
 
 
 def _parse_rrule(raw) -> dict | None:
@@ -380,17 +381,181 @@ def _parse_store_file(path: Path, color: str, range_start: date, range_end: date
     return events
 
 
+def _unescape_ical_text(raw: str) -> str:
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == '\\' and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in ('n', 'N'):
+                out.append('\n')
+            elif nxt in ('\\', ';', ','):
+                out.append(nxt)
+            else:
+                out.append(nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _parse_ics_duration_minutes(raw: str) -> int:
+    s = raw.strip().upper()
+    if not s.startswith('P'):
+        return 0
+    s = s[1:]
+    days = hours = minutes = seconds = weeks = 0
+    in_time = False
+    num = ''
+    for ch in s:
+        if ch == 'T':
+            in_time = True
+            continue
+        if ch.isdigit():
+            num += ch
+            continue
+        val = int(num) if num else 0
+        num = ''
+        if ch == 'W':
+            weeks = val
+        elif ch == 'D':
+            days = val
+        elif in_time and ch == 'H':
+            hours = val
+        elif in_time and ch == 'M':
+            minutes = val
+        elif in_time and ch == 'S':
+            seconds = val
+    return weeks * 7 * 1440 + days * 1440 + hours * 60 + minutes + (seconds // 60)
+
+
+def _parse_ics_file(path: Path, cal_name: str, color: str, range_start: date, range_end: date) -> list[dict]:
+    try:
+        if not path.is_file() or path.is_symlink():
+            return []
+        size = path.stat().st_size
+        if size <= 0 or size > _MAX_STORE_BYTES:
+            return []
+        text = path.read_bytes().decode('utf-8', 'replace')
+    except OSError:
+        return []
+    unfolded: list[str] = []
+    for raw_line in text.splitlines():
+        if raw_line.startswith((' ', '\t')) and unfolded:
+            unfolded[-1] += raw_line[1:]
+        else:
+            unfolded.append(raw_line)
+    raw_events = []
+    shadowed = set()
+    depth = 0
+    in_event = False
+    fields: dict[str, tuple[str, str]] = {}
+    for line in unfolded:
+        upper = line.strip().upper()
+        if upper == 'BEGIN:VEVENT':
+            in_event = True
+            depth = 1
+            fields = {}
+            continue
+        if not in_event:
+            continue
+        if upper.startswith('BEGIN:'):
+            depth += 1
+            continue
+        if upper == 'END:VEVENT':
+            in_event = False
+            depth = 0
+            dtstart_params, dtstart_val = fields.get('DTSTART', ('', ''))
+            start_dt, date_only = _parse_ical_date(dtstart_val)
+            if start_dt is None:
+                continue
+            all_day = date_only or ('VALUE=DATE' in dtstart_params.upper() and 'DATE-TIME' not in dtstart_params.upper())
+            duration_minutes = 0
+            if 'DURATION' in fields:
+                duration_minutes = _parse_ics_duration_minutes(fields['DURATION'][1])
+            elif 'DTEND' in fields:
+                end_dt, _ = _parse_ical_date(fields['DTEND'][1])
+                if end_dt is not None and end_dt > start_dt:
+                    duration_minutes = int((end_dt - start_dt).total_seconds() // 60)
+            if all_day and duration_minutes <= 0:
+                duration_minutes = 1440
+            title = _unescape_ical_text(fields.get('SUMMARY', ('', ''))[1]).strip() or '(No title)'
+            uid = _unescape_ical_text(fields.get('UID', ('', ''))[1]).strip()
+            location = _unescape_ical_text(fields.get('LOCATION', ('', ''))[1]).strip()
+            rule = _parse_rrule(fields['RRULE'][1]) if 'RRULE' in fields else None
+            exc_match = _OCCURRENCE_UID_RE.match(uid)
+            if exc_match:
+                shadowed.add((exc_match.group(2), exc_match.group(1)))
+            raw_events.append((uid, title, start_dt, duration_minutes, all_day, location, rule))
+            continue
+        if upper.startswith('END:'):
+            depth = max(1, depth - 1)
+            continue
+        if depth != 1 or ':' not in line:
+            continue
+        prop, val = line.split(':', 1)
+        if ';' in prop:
+            key, params = prop.split(';', 1)
+        else:
+            key, params = prop, ''
+        fields[key.strip().upper()] = (params, val)
+
+    events = []
+    for uid, title, start_dt, duration_minutes, all_day, location, rule in raw_events:
+        if rule is not None:
+            occurrences = _expand_recurrence(start_dt, rule, range_start - timedelta(days=2), range_end)
+        else:
+            occurrences = [start_dt]
+        for occ in occurrences:
+            if uid and (uid, occ.date().isoformat()) in shadowed:
+                continue
+            first, last = _event_span_days(occ, duration_minutes, all_day)
+            if last < range_start or first > range_end:
+                continue
+            events.append({
+                'title': title,
+                'location': location,
+                'allDay': all_day,
+                'start': occ,
+                'durationMinutes': duration_minutes,
+                'firstDate': first,
+                'lastDate': last,
+                'color': color,
+                'calendar': cal_name,
+            })
+    return events
+
+
 def read_local_events_in_range(
     range_start: date,
     range_end: date,
     home: str | Path | None = None,
 ) -> list[dict]:
-    """Read local SimpleAgenda events strictly read-only without mutating any store."""
+    """Read local LumenCalendar (.ics) or legacy SimpleAgenda events strictly read-only."""
     base = Path(home) if home is not None else Path.home()
+    ics_dir = base / 'GNUstep' / 'Library' / 'LumenCalendar' / 'Stores'
+    hidden = _read_hidden_calendars(base)
+    if ics_dir.is_dir():
+        try:
+            ics_entries = [p for p in sorted(ics_dir.iterdir(), key=lambda p: p.name)
+                           if not p.name.startswith('.') and p.suffix.lower() == '.ics']
+        except OSError:
+            ics_entries = []
+        if ics_entries:
+            events = []
+            for idx, entry in enumerate(ics_entries):
+                cal_name = entry.stem
+                if f'local:{cal_name}' in hidden:
+                    continue
+                events.extend(_parse_ics_file(entry, cal_name, _store_color(cal_name, idx), range_start, range_end))
+            return events
+
     store_dir = base / 'GNUstep' / 'Library' / 'SimpleAgenda'
     if not store_dir.is_dir():
         return []
-    hidden = _read_hidden_calendars(base)
     try:
         entries = sorted(store_dir.iterdir(), key=lambda p: p.name)
     except OSError:

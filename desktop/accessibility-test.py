@@ -138,7 +138,7 @@ assert Atspi.Action.do_action(button, 0)
 field = wait_for(lambda: next((o for o in tree(editor) if o.get_role() == Role.ENTRY and has(o, State.FOCUSED)), None))
 assert not has(document, State.FOCUSED)
 assert field.get_name() == 'Find in document'
-toggle = wait_for(lambda: find(editor, name='Toggle Replace'))
+toggle = wait_for(lambda: find(editor, name='Toggle Replace') or find(editor, name='Show Replace (Ctrl+H)'))
 assert Atspi.Action.do_action(toggle, 0)
 replacement = wait_for(lambda: find(editor, name='Replace with'))
 wait_for(lambda: has(replacement, State.FOCUSED))
@@ -290,7 +290,7 @@ files = subprocess.Popen(['bash', 'files/start'])
 
 def files_list():
     for app in children(desktop):
-        if app.get_name() not in ('GWorkspace', 'Files'):
+        if app.get_name() not in ('LumenFiles', 'GWorkspace', 'Files'):
             continue
         return next((node for node in tree(app) if node.get_role() == Role.LIST_BOX
                      and node.get_name().startswith('Studio, 8 items')), None)

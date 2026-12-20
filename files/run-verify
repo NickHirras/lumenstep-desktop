@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Recompile FilesDemo.bundle and run native Wayland + persistence + drag verification
+# Recompile LumenFiles.app and run native Wayland + persistence + drag verification
 # against localhost/lumen-desktop without mutating shared container tags or host files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,7 +22,7 @@ run_native() {
     -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
     -v "$PWD/files:/work/files:ro"
-    -v "$PWD/build/files/FilesDemo.bundle:/opt/FilesDemo.bundle:ro"
+    -v "$PWD/build/files/LumenFiles.app:/opt/LumenFiles.app:ro"
     -v "$PWD/$out:/out"
     -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime
     -e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland

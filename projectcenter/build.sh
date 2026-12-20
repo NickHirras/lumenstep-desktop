@@ -4,8 +4,13 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bundle=${OUT:-build/projectcenter}/ProjectCenterLumen.bundle
-framework=$(find /usr/lib -type d -path '*ProjectCenter.framework/Versions/0.7.0' -print -quit)
-[[ -n $framework ]] || { echo "Install projectcenter.app 0.7.0 first." >&2; exit 1; }
+framework=
+for dir in /usr/local/lib /out/root/usr/local/lib /usr/lib; do
+    [[ -d $dir ]] || continue
+    framework=$(find "$dir" -type d -path '*ProjectCenter.framework/Versions/0.7.0' -print -quit)
+    [[ -n $framework ]] && break
+done
+[[ -n $framework ]] || { echo "Install or stage ProjectCenter 0.7.0 first." >&2; exit 1; }
 # Both paths are needed: upstream headers import <ProjectCenter/…> and <Protocols/…>.
 headers=$(mktemp -d)
 trap 'rm -rf "$headers"' EXIT

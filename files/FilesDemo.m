@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Presentation for the Debian GWorkspace viewer in the Lumen demo.
+// Standalone LumenFiles application and filesystem presentation.
 #define _GNU_SOURCE
 #import "../kit/LumenKit.h"
-#import <FSNode.h>
+#import "LMFSNode.h"
+#import "LMFSNode.inc"
 #import <objc/runtime.h>
+#include <signal.h>
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenSegments.inc"
@@ -19,17 +21,6 @@
 #import "FilesMedia.inc"
 #import "FilesMarkdown.inc"
 #import "FilesQuickLook.inc"
-
-@interface NSObject (WorkspaceViewer)
-- (id)viewerForNode:(FSNode *)node showType:(int)type showSelection:(BOOL)restore
-           forceNew:(BOOL)newWindow withKey:(NSString *)key;
-- (NSWindow *)win;
-- (id)nodeView;
-- (FSNode *)shownNode;
-- (void)showContentsOfNode:(FSNode *)node;
-- (void)selectRepsOfSubnodes:(NSArray *)nodes;
-- (void)unselectAllReps;
-@end
 
 @interface NSObject (FilesDragModifiers)
 - (NSUInteger)lumenDraggingModifierFlags;
@@ -230,7 +221,6 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
 @interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout>
 {
-    id viewer;
     NSMutableArray *tabs;
     NSUInteger activeTabIndex;
     NSMutableArray *favoritePaths;
@@ -349,7 +339,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSUInteger remoteNavigation;
     NSOperationQueue *directoryReads;
 }
-- (id)initWithFrame:(NSRect)frame viewer:(id)controller;
+- (id)initWithFrame:(NSRect)frame secondary:(BOOL)isSecondary;
 - (void)refresh;
 - (CGFloat)scrollLimit;
 - (void)showStatus:(NSString *)message;
@@ -872,7 +862,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     FilesTab *tab = [self activeTab];
     if (tab && tab->currentPath) return tab->currentPath;
-    return [[[viewer nodeView] shownNode] path] ?: documentsRoot();
+    return documentsRoot();
 }
 
 - (BOOL)shouldPersist
@@ -1190,12 +1180,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self copyPathString:[self currentPath] label:@"Copied folder path"];
 }
 
-- (id)initWithFrame:(NSRect)frame viewer:(id)controller
+- (id)initWithFrame:(NSRect)frame secondary:(BOOL)isSecondary
 {
     self = [super initWithFrame:frame];
     if (!self) return nil;
-    viewer = controller;
-    secondary = controller == nil;
+    secondary = isSecondary;
     inspectorVisible = YES;
     showTabBar = NO;
     showHidden = NO;
@@ -1407,17 +1396,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [nc addObserver:self selector:@selector(pathTextChanged:) name:NSControlTextDidChangeNotification object:pathField];
     [nc addObserver:self selector:@selector(renameTextChanged:) name:NSControlTextDidChangeNotification object:inlineEditField];
     [nc addObserver:self selector:@selector(filesChanged:) name:@"FilesMutationFinished" object:nil];
-    [nc addObserver:self selector:@selector(filesChanged:) name:@"GWFileWatcherFileDidChangeNotification" object:nil];
     [nc addObserver:self selector:@selector(activityUpdated:) name:FilesActivityDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     [inspectorMotion setExpanded:NSWidth([self bounds]) >= 875 && inspectorVisible animated:NO];
-    FSNode *startNode = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
-    if (startNode && [startNode isValid] && [startNode isDirectory]) {
-        [[viewer nodeView] showContentsOfNode:startNode];
-    }
     [self refresh];
     [self ensureColumnVisible];
     if ([[self currentPath] isEqual:documentsRoot()]) {
@@ -1560,22 +1544,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (NSArray *)rawSubnodesOfPath:(NSString *)dirPath
 {
     if (![dirPath length]) return [NSArray array];
-    if (!showHidden) {
-        FSNode *dirNode = [NSClassFromString(@"FSNode") nodeWithPath:dirPath];
-        if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return [NSArray array];
-        return [dirNode subNodes] ?: [NSArray array];
-    }
-    NSArray *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dirPath error:NULL];
-    if (![entries count]) return [NSArray array];
-    Class fsNodeClass = NSClassFromString(@"FSNode");
-    NSMutableArray *result = [NSMutableArray arrayWithCapacity:[entries count]];
-    for (NSString *name in entries) {
-        if ([name isEqual:@"."] || [name isEqual:@".."]) continue;
-        NSString *full = [dirPath stringByAppendingPathComponent:name];
-        FSNode *n = [fsNodeClass nodeWithPath:full];
-        if (n && [n isValid]) [result addObject:n];
-    }
-    return result;
+    LMFSNode *dirNode = [LMFSNode nodeWithPath:dirPath];
+    if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return [NSArray array];
+    return [dirNode subNodes] ?: [NSArray array];
 }
 
 - (NSArray *)sortedSubnodesOfPath:(NSString *)dirPath
@@ -1637,16 +1608,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([query length] && tab && tab->searchRecursive) {
         [self collectRecursiveMatchesInPath:[self currentPath] query:query into:visible depth:0];
     } else {
-        NSArray *sourceNodes = nil;
-        if (showHidden) {
-            sourceNodes = [self rawSubnodesOfPath:[self currentPath]];
-        } else {
-            FSNode *shown = [[viewer nodeView] shownNode];
-            if (!shown || ![[shown path] isEqual:[self currentPath]]) {
-                shown = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
-            }
-            sourceNodes = [shown subNodes];
-        }
+        NSArray *sourceNodes = [self rawSubnodesOfPath:[self currentPath]];
         for (FSNode *node in sourceNodes) {
             NSString *path = [node path];
             if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot(path)) continue;
@@ -1900,7 +1862,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)updateQuickLookIfVisible
 {
     if (!previewWindow || ![previewWindow isVisible]) return;
-    FSNode *target = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
+    FSNode *target = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     if (!target || ![target isValid]) return;
     NSArray *children = [target isDirectory] ? [self sortedSubnodesOfPath:[target path]] : nil;
     NSImage *img = nil;
@@ -1944,9 +1906,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [mediaArtist release]; mediaArtist = nil;
 
     if (node && [[collection selectedKeys] count] <= 1) {
-        if ([[[node path] stringByDeletingLastPathComponent] isEqual:[self currentPath]]) {
-            [[viewer nodeView] selectRepsOfSubnodes:[NSArray arrayWithObject:node]];
-        }
         NSString *ext = extension(node);
         if (driveRoot([node path])) {
             // Selecting a cloud item should never download its contents.
@@ -1960,8 +1919,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         } else if (![node isDirectory]) {
             textSnippet = [extractTextPreview(node, &textLineCount) copy];
         }
-    } else if (!node) {
-        [viewer unselectAllReps];
     }
     [self updateQuickLookIfVisible];
     [self layoutControls];
@@ -2010,8 +1967,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 }
 
-// Prime rclone's directory cache off the main thread. GWorkspace and
-// its FSNode viewer must only be touched on the main AppKit thread.
+// Prime rclone's directory cache off the main thread. AppKit and
+// LMFSNode state must only be touched on the main thread.
 - (void)readRemoteDirectory:(NSArray *)job
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -2119,7 +2076,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self endRenameAndFocusSelf:NO];
     NSString *real = [[[path stringByResolvingSymlinksInPath] copy] autorelease];
     if (!isInsideRoot(real)) return;
-    FSNode *node = [NSClassFromString(@"FSNode") nodeWithPath:real];
+    FSNode *node = [LMFSNode nodeWithPath:real];
     if (![node isValid] || ![node isDirectory] || access([real fileSystemRepresentation], R_OK|X_OK)) {
         [failedPath release]; failedPath = [real copy];
         [self showStatus:[NSString stringWithFormat:@"Cannot open %@. Retry in Go.", [real lastPathComponent]]];
@@ -2142,7 +2099,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         tab->currentPath = [real copy];
         if (!record) tab->historyIndex += pendingStep;
     }
-    [[viewer nodeView] showContentsOfNode:node];
     if ([[self window] firstResponder] != self && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]]) {
         [[self window] makeFirstResponder:self];
     }
@@ -2171,13 +2127,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [directoryProgress setWorkingDelayed:NO];
     activeTabIndex = index;
     FilesTab *tab = [self activeTab];
-    FSNode *node = [NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath];
+    FSNode *node = [LMFSNode nodeWithPath:tab->currentPath];
     if (!node || ![node isValid] || ![node isDirectory]) {
         [tab->currentPath release];
         tab->currentPath = [documentsRoot() copy];
-        node = [NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath];
     }
-    [[viewer nodeView] showContentsOfNode:node];
     if ([[self window] firstResponder] != self && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]]) {
         [[self window] makeFirstResponder:self];
     }
@@ -2196,7 +2150,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     NSString *real = [path stringByResolvingSymlinksInPath];
     if (!isInsideRoot(real)) real = documentsRoot();
-    FSNode *node = [NSClassFromString(@"FSNode") nodeWithPath:real];
+    FSNode *node = [LMFSNode nodeWithPath:real];
     if (!node || ![node isValid] || ![node isDirectory]) real = documentsRoot();
 
     FilesTab *current = [self activeTab];
@@ -2213,7 +2167,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [directoryProgress setWorkingDelayed:NO];
     [tabs insertObject:created atIndex:insertIdx];
     activeTabIndex = insertIdx;
-    [[viewer nodeView] showContentsOfNode:[NSClassFromString(@"FSNode") nodeWithPath:real]];
     [self restoreVisit:nil];
     [self persistState];
     if (getenv("LUMEN_FILES_TEST")) {
@@ -2288,7 +2241,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     else if (index < activeTabIndex) activeTabIndex--;
     FilesTab *tab = [self activeTab];
     if (closingActive) {
-        [[viewer nodeView] showContentsOfNode:[NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath]];
         [self restoreVisit:[tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]]];
     }
     [self persistState];
@@ -2436,7 +2388,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self quickLookClose];
         return;
     }
-    FSNode *target = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
+    FSNode *target = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     [self showQuickLookForNode:target];
 }
 
@@ -3034,7 +2986,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
 
-    FSNode *inspected = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
+    FSNode *inspected = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     if (cardHeight >= 64) {
         [LMRawColor(p.surfaceAltBg) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:card xRadius:10 yRadius:10] fill];
@@ -5093,11 +5045,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)installCommands
 {
-    NSMenu *main = [[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
-    for (NSString *name in [NSArray arrayWithObjects:@"GWorkspace", @"File", @"Edit", @"View", @"Go", @"Window", nil]) {
+    NSMenu *main = [[[NSMenu alloc] initWithTitle:@"Files"] autorelease];
+    for (NSString *name in [NSArray arrayWithObjects:@"Files", @"File", @"Edit", @"View", @"Go", @"Window", nil]) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:name] autorelease];
         [[main addItemWithTitle:name action:NULL keyEquivalent:@""] setSubmenu:menu];
-        if ([name isEqual:@"GWorkspace"]) {
+        if ([name isEqual:@"Files"]) {
             [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];
         } else if ([name isEqual:@"Window"]) {
             id command = [menu addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@"n"];
@@ -5164,7 +5116,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [menu addItemWithTitle:@"Next Tab" action:@selector(nextTab:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Previous Tab" action:@selector(previousTab:) keyEquivalent:@""];
         }
-        if (![name isEqual:@"GWorkspace"]) {
+        if (![name isEqual:@"Files"]) {
             for (NSMenuItem *item in [menu itemArray]) {
                 SEL act = [item action];
                 if (sel_isEqual(act, @selector(cut:)) || sel_isEqual(act, @selector(copy:)) ||
@@ -5177,6 +5129,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
     }
     [NSApp setMainMenu:main];
+    if (!LMHeaderClass() && [self window]) {
+        [[self window] setMenu:main];
+    }
 }
 
 // --- Keyboard Handling ---
@@ -5430,110 +5385,180 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 @end
 
-static id noDesktop(id self, SEL command) { (void)self; (void)command; return nil; }
-static void skip(id self, SEL command) { (void)self; (void)command; }
-static void resizeViewer(id self, SEL command, NSNotification *note)
+@interface LumenFilesAppDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation LumenFilesAppDelegate
+
+static void migrateLegacyGWorkspaceDefaults(void)
 {
-    (void)self; (void)command;
-    NSView *content = [[note object] contentView];
-    // The shared viewport keeps the stock viewer inside its document.
-    if ([content isKindOfClass:[NSScrollView class]])
-        content = [[[(NSScrollView *)content documentView] subviews] firstObject];
-    for (NSView *child in [content subviews]) {
-        if ([child isKindOfClass:[FilesDemo class]]) {
-            [child setFrame:[content bounds]];
-            [child setNeedsDisplay:YES];
+    if (!getenv("LUMEN_PERSONAL") && !getenv("LUMEN_FILES_PERSIST")) return;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults boolForKey:@"LumenFilesInitialized"]) return;
+
+    NSString *defaultsDir = [NSHomeDirectory() stringByAppendingPathComponent:@"GNUstep/Defaults"];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [defaultsDir stringByAppendingPathComponent:@"GWorkspace.plist"],
+        [defaultsDir stringByAppendingPathComponent:@"org.gnustep.GWorkspace.plist"],
+        nil];
+    for (NSString *legacyPath in candidates) {
+        NSDictionary *legacy = [NSDictionary dictionaryWithContentsOfFile:legacyPath];
+        if (![legacy isKindOfClass:[NSDictionary class]]) continue;
+        for (NSString *key in legacy) {
+            if (![key isKindOfClass:[NSString class]] || ![key hasPrefix:@"LumenFiles"]) continue;
+            if ([key isEqualToString:@"LumenFilesInitialized"]) continue;
+            if ([defaults objectForKey:key] == nil) {
+                id value = [legacy objectForKey:key];
+                if (value) [defaults setObject:value forKey:key];
+            }
         }
     }
-}
-static BOOL quitAfterLastWindow(id self, SEL command, NSApplication *app)
-{
-    (void)self; (void)command; (void)app;
-    return ![[LMLifetime shared] hasWorkOrWindows];
+    [defaults setBool:YES forKey:@"LumenFilesInitialized"];
+    [defaults synchronize];
 }
 
-static void installMenu(id self, SEL command)
+static void parseLaunchOpenArguments(void)
 {
-    (void)self; (void)command;
-    // The desktop installs the full menu after creating the viewer.
-    if (getenv("LUMEN_DESKTOP")) return;
-    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
-    [menu addItemWithTitle:@"Quit GWorkspace" action:@selector(terminate:) keyEquivalent:@"q"];
-    [NSApp setMainMenu:menu];
+    const char *existing = getenv("LUMEN_FILES_OPEN");
+    if (existing && existing[0]) return;
+    NSArray *args = [[NSProcessInfo processInfo] arguments];
+    NSMutableArray *targets = [NSMutableArray array];
+    NSString *action = nil;
+    BOOL endOpts = NO;
+    NSString *cwd = [[NSFileManager defaultManager] currentDirectoryPath];
+    const char *callerPwd = getenv("LUMEN_CALLER_PWD");
+    if (callerPwd && callerPwd[0] == '/') cwd = [NSString stringWithUTF8String:callerPwd];
+
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if (!endOpts) {
+            if ([arg isEqualToString:@"--"]) { endOpts = YES; continue; }
+            if ([arg isEqualToString:@"--select"] || [arg isEqualToString:@"--reveal"]) {
+                action = @"select";
+                continue;
+            }
+            if ([arg isEqualToString:@"--properties"]) {
+                action = @"properties";
+                continue;
+            }
+            if ([arg isEqualToString:@"-GSFilePath"] || [arg isEqualToString:@"-NSOpen"]) {
+                if (i + 1 < [args count]) {
+                    NSString *val = [args objectAtIndex:++i];
+                    if ([val length]) {
+                        if (![val isAbsolutePath] && [val rangeOfString:@":"].location == NSNotFound)
+                            val = [cwd stringByAppendingPathComponent:val];
+                        [targets addObject:val];
+                    }
+                }
+                continue;
+            }
+            if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) {
+                if (i + 1 < [args count] && ![[args objectAtIndex:i + 1] hasPrefix:@"-"]) i++;
+                continue;
+            }
+            if ([arg hasPrefix:@"-"]) continue;
+        }
+        if ([arg length]) {
+            NSString *val = arg;
+            if (![val isAbsolutePath] && [val rangeOfString:@":"].location == NSNotFound)
+                val = [cwd stringByAppendingPathComponent:val];
+            [targets addObject:val];
+        }
+    }
+    if ([targets count]) {
+        setenv("LUMEN_FILES_OPEN", [[targets componentsJoinedByString:@"\n"] UTF8String], 1);
+        if (action) setenv("LUMEN_FILES_ACTION", [action UTF8String], 1);
+    }
 }
 
-static void showStudio(id manager, SEL command)
+- (void)applicationWillFinishLaunching:(NSNotification *)note
 {
-    (void)command;
-    FSNode *root = [NSClassFromString(@"FSNode") nodeWithPath:navigationRoot()];
-    id viewer = [manager viewerForNode:root showType:3 showSelection:NO forceNew:NO withKey:nil];
-    NSWindow *win = [viewer win];
-    // GWorkspace maps the stock viewer before our layout is ready. Create the
-    // native toplevel again with the final size and unified title.
-    if (getenv("LUMEN_NATIVE")) [win orderOut:nil];
-    NSView *content = [win contentView];
-    // Keep the native node view in its scroll hierarchy so the viewer can
-    // handle file notifications and sync its selection and folder state.
-    for (NSView *subview in [content subviews]) [subview setHidden:YES];
-    [win setContentMinSize:NSMakeSize(LMLayoutCompactMin,440)];
-    [[LMLifetime shared] openWindow:win];
-    [win setResizeIncrements:NSMakeSize(1, 1)];
-    [win setContentSize:NSMakeSize(1110, 645)];
-    [win setAcceptsMouseMovedEvents:YES];
-    [win setTitle:getenv("LUMEN_DESKTOP") ? @"Files" : @"GWorkspace"];
-    FilesDemo *view = [[[FilesDemo alloc] initWithFrame:[content bounds] viewer:viewer] autorelease];
-    [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [content addSubview:view];
-    if (LMHeaderClass()) [view installCommands];
-    [LMHeaderClass() attachTo:view title:@"Files"];
-    [view layoutControls];
+    (void)note;
+    if (!getenv("LUMEN_DESKTOP")) {
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Files"] autorelease];
+        [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];
+        [NSApp setMainMenu:menu];
+    }
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note
+{
+    (void)note;
+    migrateLegacyGWorkspaceDefaults();
+    parseLaunchOpenArguments();
+    [[LMLifetime shared] handleTerminationOnMainThread];
+    FilesDemo *view = [FilesDemo createDocumentWindowWithSize:NSMakeSize(1110, 645) template:nil];
+    NSWindow *win = [view window];
     [view consumeColdOpenTargets];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];
     [win center];
     [win makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [win makeMainWindow];
 }
 
-static BOOL gworkspaceOpenURLs(id self, SEL command, NSArray *urls, NSString *action, NSDictionary *options)
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender
 {
-    (void)self; (void)command;
+    (void)sender;
+    return ![[LMLifetime shared] hasWorkOrWindows];
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)flag
+{
+    (void)app;
+    if (!flag) return [FilesDemo handleActivateWithOptions:nil];
+    return YES;
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options
+{
     return [FilesDemo handleOpenURLs:urls action:action options:options];
 }
 
-static BOOL gworkspaceActivate(id self, SEL command, NSDictionary *options)
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options
 {
-    (void)self; (void)command;
     return [FilesDemo handleActivateWithOptions:options];
 }
 
-static void hook(Class c, SEL action, IMP impl)
+- (BOOL)lumenValidateSessionExit
 {
-    Method method = class_getInstanceMethod(c, action);
-    if (method) method_setImplementation(method, impl);
-    else NSLog(@"GWorkspace demo could not find %@", NSStringFromSelector(action));
+    if ([NSApp modalWindow]) return NO;
+    if ([FilesActivity shared]->registration) return NO;
+    if ([[[LMLifetime shared] activities] count]) return NO;
+    for (NSWindow *win in [NSApp windows]) {
+        if (([win isVisible] || [win isMiniaturized]) && [LMReview activeIn:win]) return NO;
+    }
+    return YES;
 }
 
-@implementation FilesDemo (Plugin)
-+ (void)load
+- (BOOL)lumenPrepareSessionExit
 {
-    Class app = NSClassFromString(@"GWorkspace");
-    if (!app) return;
-    hook(app, @selector(createMenu), (IMP)installMenu);
-    hook(app, @selector(initializeWorkspace), (IMP)skip);
-    class_addMethod(app, @selector(applicationShouldTerminateAfterLastWindowClosed:), (IMP)quitAfterLastWindow,
-                    @encode(BOOL)[0] == 'C' ? "C@:@" : "c@:@");
-    Method openMethod = class_getInstanceMethod([FilesDemo class], @selector(lumenOpenURLs:action:options:));
-    if (openMethod) {
-        class_addMethod(app, @selector(lumenOpenURLs:action:options:), (IMP)gworkspaceOpenURLs,
-                        method_getTypeEncoding(openMethod));
+    if (![self lumenValidateSessionExit]) return NO;
+    for (NSWindow *win in [NSApp windows]) {
+        FilesDemo *demo = [FilesDemo demoInWindow:win];
+        if (demo) [demo persistState];
     }
-    Method activateMethod = class_getInstanceMethod([FilesDemo class], @selector(lumenActivateWithOptions:));
-    if (activateMethod) {
-        class_addMethod(app, @selector(lumenActivateWithOptions:), (IMP)gworkspaceActivate,
-                        method_getTypeEncoding(activateMethod));
-    }
-    hook(object_getClass(NSClassFromString(@"GWDesktopManager")), @selector(desktopManager), (IMP)noDesktop);
-    hook(NSClassFromString(@"GWViewersManager"), @selector(showViewers), (IMP)showStudio);
-    hook(NSClassFromString(@"GWViewer"), @selector(windowDidResize:), (IMP)resizeViewer);
+    return YES;
 }
+
 @end
+
+int main(int argc, const char **argv)
+{
+    (void)argc; (void)argv;
+    signal(SIGPIPE, SIG_IGN);
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"YES", @"GSSuppressAppIcon",
+        @"NSWindows95InterfaceStyle", @"NSInterfaceStyleDefault",
+        @"NSWindows95InterfaceStyle", @"NSMenuInterfaceStyle",
+        nil]];
+    [NSApplication sharedApplication];
+    LumenFilesAppDelegate *delegate = [[LumenFilesAppDelegate alloc] init];
+    [NSApp setDelegate:delegate];
+    [NSApp run];
+    [delegate release];
+    [pool drain];
+    return 0;
+}

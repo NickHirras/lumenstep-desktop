@@ -17,9 +17,8 @@ if [[ ${1:-} != seat ]]; then
         cp -r /src/Lumen.theme build/
         chmod -R a+rX calendar desktop build/Lumen.theme
         bash desktop/build-accessibility
-        gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -MF /dev/null -shared \
-            -o /opt/AgendaDemo.bundle/AgendaDemo calendar/AgendaDemo.m $(gnustep-config --gui-libs)
-        chmod -R a+rX /opt/{LumenAccessibility,AgendaDemo}.bundle
+        LUMEN_CALENDAR_OUT=/opt bash calendar/build.sh
+        chmod -R a+rX /opt/LumenAccessibility.bundle /opt/LumenCalendar.app
         cp -r desktop/config /tmp/config
         sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"MoveTo\" x=\"580\" y=\"260\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"MoveTo\" x=\"170\" y=\"100\"/></keybind>" /tmp/config/rc.xml
@@ -80,7 +79,7 @@ grim month.png
 python3 /work/calendar/test-accessibility.py >atspi.log
 wtype -s 250 -k Return
 sleep .8
-wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit event'
+wlrctl toplevel list state:active | grep -q '^LumenCalendar: Edit event'
 wtype -k F8 -s 300
 wtype -s 250 -d 40 'Creative review revised'
 sleep .5
@@ -92,11 +91,11 @@ click 615 563
 test "$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log)" -gt "$hits"
 # The separate appointment command keeps local notes and repeat rules.
 wtype -k a -s 750
-wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit appointment'
+wlrctl toplevel list state:active | grep -q '^LumenCalendar: Edit appointment'
 wtype -k F8 -s 350
 grim appointment.png
 click 864 674
-wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Calendar'
+wlrctl toplevel list state:active | grep -q '^LumenCalendar: Calendar'
 wtype -k 2 -s 400
 grim week.png
 wtype -k 3 -s 450

@@ -126,7 +126,7 @@ test "$(count_log run.log 'Calendar fetch Work 2026-11-29 to 2027-01-03')" -ge 2
 click 56 390
 waitlog run.log 'Calendar Work hidden'
 shot 03-work-hidden
-hidden=$(defaults read SimpleAgenda LumenCalendarHidden); [[ $hidden == *alice@example.test/work* ]]
+hidden=$(defaults read LumenCalendar LumenCalendarHidden); [[ $hidden == *alice@example.test/work* ]]
 click 56 390
 waitlog run.log 'Calendar Work visible'
 rclick 56 390
@@ -384,7 +384,7 @@ quit
 export LUMEN_RUN=$saved_run
 control '{}'
 fresh_home c
-defaults write SimpleAgenda LumenCalendarLastWritable local:Local
+defaults write LumenCalendar LumenCalendarLastWritable local:Local
 launch run5.log
 waitlog run5.log 'Calendar loaded Studio'
 click 1034 24
@@ -395,7 +395,7 @@ key Return
 waitlog run5.log 'Calendar local event created: Local errand in Local'
 sleep .5
 quit
-grep -q 'Local errand' "$HOME/GNUstep/Library/SimpleAgenda/Local"
+grep -q 'Local errand' "$HOME/GNUstep/Library/LumenCalendar/Stores/Local.ics"
 write_count 5   # the local event never reached the account service
 launch run6.log
 sleep .8
@@ -406,7 +406,7 @@ quit
 # real store archive written by the app in the previous scenario, with an empty Personal beside it.
 fresh_home legacy
 mkdir -p "$HOME/GNUstep/Library/SimpleAgenda"
-cp "$root/old/GNUstep-legacy/Library/SimpleAgenda/Local" "$HOME/GNUstep/Library/SimpleAgenda/Studio"
+cp "$root/old/GNUstep-legacy/Library/LumenCalendar/Stores/Local.ics" "$HOME/GNUstep/Library/SimpleAgenda/Studio"
 : > "$HOME/GNUstep/Library/SimpleAgenda/Personal"
 studio_sum=$(md5sum < "$HOME/GNUstep/Library/SimpleAgenda/Studio")
 export LUMEN_RUN=$root/run-none

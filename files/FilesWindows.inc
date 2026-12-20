@@ -581,11 +581,12 @@
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:YES];
-    [window setTitle:getenv("LUMEN_DESKTOP") ? @"Files" : @"GWorkspace"];
+    [window setTitle:@"Files"];
     [window setContentMinSize:minimum];
+    [window setResizeIncrements:NSMakeSize(1, 1)];
     [window setAcceptsMouseMovedEvents:YES];
     NSView *root = [window contentView];
-    FilesDemo *view = [[[FilesDemo alloc] initWithFrame:[root bounds] viewer:nil] autorelease];
+    FilesDemo *view = [[[FilesDemo alloc] initWithFrame:[root bounds] secondary:(source != nil)] autorelease];
     [view setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     if (source) {
         [view->favoritePaths release];
@@ -599,35 +600,12 @@
             tab->sortKey = srcTab->sortKey;
             tab->sortAscending = srcTab->sortAscending;
         }
-    } else {
-        [view loadFavorites];
-        if ([view shouldPersist]) {
-            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-            if ([defaults objectForKey:@"LumenFilesInspectorVisible"] != nil)
-                view->inspectorVisible = [defaults boolForKey:@"LumenFilesInspectorVisible"];
-            if ([defaults objectForKey:@"LumenFilesShowHidden"] != nil)
-                view->showHidden = [defaults boolForKey:@"LumenFilesShowHidden"];
-            FilesTab *tab = [view activeTab];
-            if (tab) {
-                if ([defaults objectForKey:@"LumenFilesViewMode"] != nil) {
-                    int v = (int)[defaults integerForKey:@"LumenFilesViewMode"];
-                    if (v >= ViewList && v <= ViewColumns) tab->viewMode = (FilesViewMode)v;
-                }
-                if ([defaults objectForKey:@"LumenFilesSortKey"] != nil) {
-                    int s = (int)[defaults integerForKey:@"LumenFilesSortKey"];
-                    if (s >= SortByName && s <= SortByGroup) tab->sortKey = (FilesSortKey)s;
-                }
-                if ([defaults objectForKey:@"LumenFilesSortAscending"] != nil) {
-                    tab->sortAscending = [defaults boolForKey:@"LumenFilesSortAscending"];
-                }
-            }
-        }
+        [view refresh];
     }
     [view->inspectorMotion setExpanded:NSWidth([view bounds]) >= 875 && view->inspectorVisible animated:NO];
     [root addSubview:view];
-    if (!source && LMHeaderClass()) [view installCommands];
+    if (!source) [view installCommands];
     [LMHeaderClass() attachTo:view title:@"Files"];
-    [view refresh];
     [view layoutControls];
     [window setInitialFirstResponder:view];
     [window makeFirstResponder:view];
@@ -933,6 +911,7 @@
 - (void)ownerClosing:(NSNotification *)note
 {
     if ([note object] != [self window]) return;
+    [self persistState];
     [driveTimer invalidate]; driveTimer = nil;
     [previewWindow close];
     remoteNavigation++;
@@ -941,7 +920,6 @@
     [transferProgress setWorkingDelayed:NO];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if ([FilesActivity shared]->registration) [[FilesActivity shared] show:self];
-    viewer = nil;
 }
 
 - (void)openBeside:(id)sender

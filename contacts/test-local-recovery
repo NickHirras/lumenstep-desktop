@@ -3,16 +3,16 @@
 set -euo pipefail
 mkdir -p /tmp/Fault.bundle/Resources
 echo '{ NSExecutable = Fault; NSPrincipalClass = ContactSaveFixture; }' >/tmp/Fault.bundle/Resources/Info-gnustep.plist
-gcc $(gnustep-config --objc-flags) -shared -o /tmp/Fault.bundle/Fault /demo/FailSave.m -lAddresses $(gnustep-config --base-libs)
+gcc $(gnustep-config --objc-flags) -shared -o /tmp/Fault.bundle/Fault /demo/FailSave.m $(gnustep-config --base-libs)
 gcc $(gnustep-config --objc-flags) -o /tmp/recovery /demo/RecoveryFixture.m $(gnustep-config --base-libs)
 trap 'kill -KILL "${pid:-}" 2>/dev/null || true' EXIT
 cd /out
 open_contacts() {
     /opt/contacts-seed
     local line=$(wc -l <more.log)
-    AddressManager -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+    /opt/LumenContacts.app/LumenContacts -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
         -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
-        -GSAppKitUserBundles '("/opt/ContactsDemo.bundle","/tmp/Fault.bundle")' >>more.log 2>&1 &
+        -GSAppKitUserBundles '("/tmp/Fault.bundle")' >>more.log 2>&1 &
     pid=$!
     for _ in {1..50}; do
         tail -n "+$((line+1))" more.log | grep -q 'Contacts demo ready' && break

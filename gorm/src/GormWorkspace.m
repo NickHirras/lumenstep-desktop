@@ -15,7 +15,7 @@ static NSMutableArray *workspaces;
 - (NSString *)lumenDocumentTitle {
     GormWorkspace *w=[GormWorkspace workspaceForDocument:_document];
     NSString *name=w && w->document ? [w->document displayName] : nil;
-    return [name length] ? name : @"Gorm";
+    return [name length] ? name : @"Interface Builder";
 }
 @end
 
@@ -138,7 +138,7 @@ static void restyle(NSView *view) {
 }
 // The compositor's unified header rule matches this suffix.
 + (NSString *)windowTitle:(NSString *)title {
-    return ![self isEnabled] || [title hasSuffix:@" — Gorm"] ? title : [title stringByAppendingString:@" — Gorm"];
+    return ![self isEnabled] || [title hasSuffix:@" — Interface Builder"] ? title : [title stringByAppendingString:@" — Interface Builder"];
 }
 + (GormWorkspace *)workspaceForDocument:(id)document {
     for (GormWorkspace *w in workspaces) if (w->document==document) return w;
@@ -290,7 +290,7 @@ static void restyle(NSView *view) {
     [overlay setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     overlay->document=document;
     [self addSubview:overlay];
-    [LMHeaderClass() attachTo:self title:@"Gorm"];
+    [LMHeaderClass() attachTo:self title:@"Interface Builder"];
 
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(selectionChanged:) name:IBSelectionChangedNotification object:nil];
@@ -377,7 +377,7 @@ static void restyle(NSView *view) {
         NSRectFill(NSMakeRect(0,0,w,Header));
         [LMRawColor(p.border) setFill];
         NSRectFill(NSMakeRect(0,Header-LMStrokeRule,w,LMStrokeRule));
-        NSString *name=[document displayName] ?: @"Gorm";
+        NSString *name=[document displayName] ?: @"Interface Builder";
         CGFloat room=MAX(0,NSMinX([tabs frame])-LMHeaderLeadingInset()-LMSpace4);
         LMLabel(name,LMHeaderLeadingInset(),edited?8:14,room,14,YES,GormInk);
         if (edited) LMLabel(@"Edited",LMHeaderLeadingInset(),27,room,11,NO,GormMuted);

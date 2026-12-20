@@ -10,7 +10,7 @@ podman run -e LUMEN_TEST_APPEARANCE="$mode" --init -i --rm -v "$PWD/build/Lumen.
 cd /work
 cp -r /source/{files,kit} .
 bash files/compile
-cp -r build/files/FilesDemo.bundle /opt/
+cp -r build/files/LumenFiles.app /opt/
 export LUMEN_FILES_TEST=1 LUMEN_DESKTOP=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_RUN=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d)
 echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
 mkdir -p /tmp/work/{Projects,Design,Archive} /tmp/home/{Pictures,Travel}

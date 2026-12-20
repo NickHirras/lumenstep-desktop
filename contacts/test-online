@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 
-mkdir -p /work/build/contacts/ContactsDemo.bundle/Resources
+mkdir -p /work/build/contacts/LumenContacts.app/Resources
 cp -r /source/kit /source/contacts /work/
 cd /work
 bash contacts/build
-rm -rf /opt/ContactsDemo.bundle /opt/contacts-seed
-cp -r /work/build/contacts/ContactsDemo.bundle /opt/ContactsDemo.bundle
+rm -rf /opt/LumenContacts.app /opt/contacts-seed
+cp -r /work/build/contacts/LumenContacts.app /opt/LumenContacts.app
 cp /work/build/contacts/seed /opt/contacts-seed
 
 export LUMEN_INSTALLED=1 LUMEN_FIXTURE_LOG=1
@@ -36,9 +36,8 @@ close_contacts() {
 
 launch_contacts() {
     local log=$1
-    AddressManager -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
-        -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
-        -GSAppKitUserBundles '("/opt/ContactsDemo.bundle")' >"$log" 2>&1 &
+    /opt/LumenContacts.app/LumenContacts -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle >"$log" 2>&1 &
     app_pid=$!
     wait_log "$log" "Contacts demo ready"
     sleep .25

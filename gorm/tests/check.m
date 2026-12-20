@@ -54,7 +54,7 @@ int main(int argc, const char **argv) {
     }
     expect(added==0, @"Escape cancels a drag without adding a button");
     NSTextField *species = fieldWith(content, @"Sandhill Crane");
-    expect(species != nil, @"species text edited in Gorm");
+    expect(species != nil, @"species text edited in Interface Builder");
 
     NSButton *reset = buttonNamed(content, @"Start Over");
     expect(reset != nil, @"button added from the library");

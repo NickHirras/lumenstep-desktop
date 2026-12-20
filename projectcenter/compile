@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs inside the build image: builds /out/tree and stages an isolated copy in /out/root.
+set -euo pipefail
+cd /out/tree
+export GNUSTEP_MAKEFILES; GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES)
+if ! make -j"${LUMEN_JOBS:-4}" DO_LIB_LINK=yes GMAKE=/usr/bin/make GDB=/usr/bin/gdb >/out/make.log 2>&1; then
+    grep -n 'error\|Error' /out/make.log | head -40
+    tail -20 /out/make.log
+    exit 1
+fi
+rm -rf /out/root
+make install DESTDIR=/out/root DO_LIB_LINK=yes GMAKE=/usr/bin/make GDB=/usr/bin/gdb >/out/install.log 2>&1 || {
+    tail -20 /out/install.log
+    exit 1
+}
+mkdir -p /out/root/usr/local/lib/GNUstep/Frameworks/ProjectCenter.framework/Versions/0.7.0/Headers/Protocols
+cp -r Headers/Protocols/*.h /out/root/usr/local/lib/GNUstep/Frameworks/ProjectCenter.framework/Versions/0.7.0/Headers/Protocols/
+rm -rf /out/root/usr/local/include /out/root/usr/local/lib/GNUstep/Applications/ProjectCenter.app/Resources/*.desktop
+[[ -n ${PROJECTCENTER_DEBUG:-} ]] || find /out/root -type f \( -name '*.so.*' -o -perm -100 \) -exec strip --strip-unneeded {} + 2>/dev/null || true
+mkdir -p /out/root/usr/local/share/doc/lumen-projectcenter
+cp debian/copyright /out/root/usr/local/share/doc/lumen-projectcenter/

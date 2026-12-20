@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Verifies LUMEN_PERSONAL persistence across GWorkspace launches under native Wayland:
+# Verifies LUMEN_PERSONAL persistence across LumenFiles launches under native Wayland:
 # - Default launch always opens Documents while preserving view/sort, Inspector, and pinned favorites.
 # - Opt-in View -> Restore Previous Tabs restores previous tabs and active folder on relaunch.
 set -euo pipefail
@@ -29,7 +29,7 @@ expect_active() {
 }
 native_launch() {
     click 608 945
-    expect_active GWorkspace
+    expect_active LumenFiles
     sleep .65
 }
 
@@ -42,7 +42,7 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     printf 'work' >"$folder/Notes.md"
     printf 'a longer file' >"$folder/Minutes.txt"
     chmod 0750 "$folder/Notes.md"
-    prefs() { defaults read org.gnustep.GWorkspace LumenFilesListColumns; }
+    prefs() { defaults read LumenFiles LumenFilesListColumns; }
     native_launch
     sleep 1
     point 819 295
@@ -67,7 +67,7 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     sleep .4
     grim /out/details.png
     click 1050 295 # Permissions
-    defaults read org.gnustep.GWorkspace LumenFilesSortKey | grep -q ' 4'
+    defaults read LumenFiles LumenFilesSortKey | grep -q ' 4'
     # Resize Kind by dragging its trailing edge.
     point 755 295
     echo down >&3; sleep .1
@@ -79,7 +79,7 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     native_launch
     sleep .8
     prefs | grep -q 'kind = 124'
-    defaults read org.gnustep.GWorkspace LumenFilesSortKey | grep -q ' 4'
+    defaults read LumenFiles LumenFilesSortKey | grep -q ' 4'
     grim /out/restarted.png
     wtype -M ctrl -M shift -k l -m shift -m ctrl
     sleep .3
@@ -96,7 +96,7 @@ fi
 if [[ -n ${LUMEN_FAVORITES_TEST:-} ]]; then
     test "$LUMEN_SESSION_TEST" = 1
     test "$LUMEN_PERSONAL" = 1
-    domain=org.gnustep.GWorkspace
+    domain=LumenFiles
     docs="$HOME/Documents"
     mkdir -p "$docs"/{Projects/Fieldwork,Archive/Fieldwork}
     touch "$docs/Projects/Fieldwork/Project.txt"
@@ -182,10 +182,10 @@ click 1127 255  # Hide Inspector
 sleep .3
 grep -Fq 'FilesInspector: hidden' /out/Files.log
 grep -Fq 'FilesView: columns' /out/Files.log
-# Close GWorkspace
+# Close LumenFiles
 click 1331 207
 sleep .8
-if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
+if wlrctl toplevel list | grep -q '^LumenFiles:'; then exit 1; fi
 
 # Launch 2 (default restoreTabs=NO): must open at Documents (single tab), NOT Assets,
 # while preserving Columns view, hidden Inspector, and pinned Fieldwork.
@@ -252,9 +252,9 @@ click 1055 255  # New Tab (2/2)
 sleep .3
 click 320 351   # Assets in Tab 2
 sleep .3
-click 1331 207  # Close GWorkspace
+click 1331 207  # Close LumenFiles
 sleep .8
-if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
+if wlrctl toplevel list | grep -q '^LumenFiles:'; then exit 1; fi
 
 # Launch 3 (opt-in restoreTabs=YES): verify Assets and both tabs ARE restored
 native_launch
