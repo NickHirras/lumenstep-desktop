@@ -49,4 +49,26 @@ if [[ -n ${LUMEN_VIDEO:-} && -n ${LUMEN_SESSION_TEST:-} ]]; then
     LUMEN_RUN="$XDG_RUNTIME_DIR/Calendar" TZ=America/Chicago python3 -IB /work/calendar/online-hub.py &
     LUMEN_RUN="$XDG_RUNTIME_DIR/Contacts" python3 -IB /work/contacts/online-hub.py full &
 fi
+if [[ -n ${LUMEN_CAPTURE_TEST:-} ]]; then
+    if [[ -z ${LUMEN_MEDIA_TEST_WEBCAMS:-} ]]; then
+        export LUMEN_MEDIA_TEST_WEBCAMS='[{"device":"testsrc2","name":"Integrated Camera"},{"device":"testsrc2:alt","name":"Studio USB Camera"}]'
+    fi
+    if command -v pulseaudio >/dev/null && command -v pactl >/dev/null; then
+        pa_sock="$XDG_RUNTIME_DIR/capture-pa.sock"
+        rm -f "$pa_sock"
+        pulseaudio -n --use-pid-file=false --exit-idle-time=-1 \
+            -L "module-native-protocol-unix socket=$pa_sock auth-anonymous=true" >/out/capture-pa.log 2>&1 &
+        for _ in {1..40}; do [[ -S $pa_sock ]] && break; sleep 0.05; done
+        if [[ -S $pa_sock ]]; then
+            export PULSE_SERVER="unix:$pa_sock"
+            pactl load-module module-null-sink sink_name=builtin "sink_properties=\"device.description='Built-in Audio Speakers'\"" >/dev/null || true
+            pactl load-module module-null-sink sink_name=hdmi "sink_properties=\"device.description='HDMI Display'\"" >/dev/null || true
+            pactl set-default-sink builtin >/dev/null || true
+            pactl load-module module-null-source source_name=internal_mic >/dev/null || true
+            pactl load-module module-sine-source source_name=usb_mic frequency=440 "source_properties=\"device.description='Studio USB Mic'\"" >/dev/null 2>&1 || \
+                pactl load-module module-null-source source_name=usb_mic >/dev/null || true
+            pactl set-default-source usb_mic >/dev/null || true
+        fi
+    fi
+fi
 exec python3 -u /desktop/shell.py

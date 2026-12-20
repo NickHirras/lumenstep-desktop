@@ -10,7 +10,12 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GLib, Gtk
 
-from capture import clamp_region_to_outputs, draw_tray_icon
+from capture import (
+    clamp_region_to_outputs,
+    draw_recording_cam_icon,
+    draw_recording_mic_icon,
+    draw_tray_icon,
+)
 
 
 def artwork(surface):
@@ -24,6 +29,22 @@ def camera_icon(state, countdown, phase):
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
     surface.set_device_scale(2, 2)
     draw_tray_icon(cairo.Context(surface), 22, 22, state, countdown, phase)
+    return artwork(surface)
+
+
+@lru_cache(maxsize=16)
+def recording_mic_icon(level_step, muted):
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    surface.set_device_scale(2, 2)
+    draw_recording_mic_icon(cairo.Context(surface), 22, 22, level_step, muted)
+    return artwork(surface)
+
+
+@lru_cache(maxsize=4)
+def recording_cam_icon(hidden):
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    surface.set_device_scale(2, 2)
+    draw_recording_cam_icon(cairo.Context(surface), 22, 22, hidden)
     return artwork(surface)
 
 
@@ -142,6 +163,16 @@ class NativeControls:
                               image=artwork(clipboard.image)))
         capture = d.capture
         if capture.indicators:
+            if getattr(capture, 'state', None) == 'recording':
+                inputs = getattr(capture, 'inputs', None) or {}
+                if 'micAudio' in inputs:
+                    step, muted, m_cap, m_title = capture.mic_indicator()
+                    icons.append(dict(key='captureMic', title=m_title, text=m_cap, size=22,
+                                      image=recording_mic_icon(step, muted)))
+                if 'webcam' in inputs:
+                    hidden, c_cap, c_title = capture.cam_indicator()
+                    icons.append(dict(key='captureCam', title=c_title, text=c_cap, size=22,
+                                      image=recording_cam_icon(hidden)))
             state, caption, title = capture.indicator()
             icons.append(dict(key='capture', title=title, text=caption, size=22,
                               image=camera_icon(state, capture.countdown_left, False)))
@@ -194,6 +225,12 @@ class NativeControls:
         elif key == 'capture':
             if button == 1:
                 self.desktop.capture.on_trigger()
+        elif key == 'captureMic':
+            if button == 1:
+                self.desktop.capture.toggle_recording_mic_mute()
+        elif key == 'captureCam':
+            if button == 1:
+                self.desktop.capture.toggle_recording_webcam()
         elif key == 'clipboard':
             if button == 1:
                 self.desktop.clipboard.show()

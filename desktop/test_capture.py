@@ -220,6 +220,102 @@ class CaptureUnitTests(unittest.TestCase):
             preview = capture.load_preferences(False, cfg)
             self.assertEqual(preview['mode'], 'screen')
             self.assertEqual(preview['delay'], 0)
+            self.assertEqual(preview['deviceAudioSource'], '')
+            self.assertEqual(preview['micAudioSource'], '')
+            self.assertEqual(preview['webcamDevice'], '')
+            self.assertEqual(preview['webcamWidth'], 240)
+            self.assertEqual(preview['webcamPos'], [1.0, 1.0])
+
+            prefs.update(
+                deviceAudioSource='hdmi.monitor',
+                micAudioSource='usb.mic',
+                webcamDevice='/dev/video2',
+                webcamWidth=336,
+                webcamPos=[0.25, 0.75],
+            )
+            capture.save_preferences(True, prefs, cfg)
+            reloaded = capture.load_preferences(True, cfg)
+            self.assertEqual(reloaded['deviceAudioSource'], 'hdmi.monitor')
+            self.assertEqual(reloaded['micAudioSource'], 'usb.mic')
+            self.assertEqual(reloaded['webcamDevice'], '/dev/video2')
+            self.assertEqual(reloaded['webcamWidth'], 336)
+            self.assertEqual(reloaded['webcamPos'], [0.25, 0.75])
+
+    def test_device_overrides_and_unplugged_refusal(self):
+        service = capture.Capture.__new__(capture.Capture)
+        service.checking_audio = False
+        service.personal = False
+        service.prefs = dict(
+            kind='recording', mode='screen', delay=0,
+            deviceAudio=True, micAudio=True, webcam=True,
+            deviceAudioSource='', micAudioSource='usb.mic', webcamDevice='/dev/video2',
+        )
+        service.audio = dict(
+            device_id='builtin.monitor', device_label='Built-in Audio',
+            mic_id='internal.mic', mic_label='Internal Microphone',
+            devices=[
+                {'id': 'builtin.monitor', 'label': 'Built-in Audio', 'available': True, 'index': 1, 'mute': False},
+                {'id': 'hdmi.monitor', 'label': 'HDMI Display', 'available': True, 'index': 2, 'mute': False},
+            ],
+            mics=[
+                {'id': 'internal.mic', 'label': 'Internal Microphone', 'available': True, 'index': 3, 'mute': False},
+                {'id': 'usb.mic', 'label': 'Studio USB Mic', 'available': True, 'index': 4, 'mute': False},
+            ],
+        )
+        service.webcams = [
+            {'id': '/dev/video2', 'device': '/dev/video2', 'name': 'Integrated Camera', 'label': 'Integrated Camera'},
+            {'id': '/dev/video10', 'device': '/dev/video10', 'name': 'OBS Virtual Camera', 'label': 'OBS Virtual Camera'},
+        ]
+        service._active_webcam = lambda: service.webcams[0]
+        service.outputs = [{'name': 'eDP-1', 'x': 0, 'y': 0, 'width': 1600, 'height': 1000}]
+        service.status_note = ''
+        service.error = False
+        service.publish = Mock()
+
+        dev_grp = service._resolve_device_group('deviceAudio')
+        self.assertEqual(dev_grp['index'], 0)
+        self.assertEqual(dev_grp['choices'][0], 'Default (Built-in Audio)')
+        mic_grp = service._resolve_device_group('micAudio')
+        self.assertEqual(mic_grp['index'], 2)
+        self.assertEqual(mic_grp['resolved'], 'usb.mic')
+        cam_grp = service._resolve_device_group('webcam')
+        self.assertEqual(cam_grp['index'], 1)
+        self.assertEqual(cam_grp['resolved']['device'], '/dev/video2')
+
+        # Unplug the explicitly chosen microphone — must refuse rather than substitute.
+        service.audio['mics'] = [
+            {'id': 'internal.mic', 'label': 'Internal Microphone', 'available': True, 'index': 3, 'mute': False},
+        ]
+        missing_mic = service._resolve_device_group('micAudio')
+        self.assertTrue(missing_mic['missing_override'])
+        self.assertIsNone(missing_mic['resolved'])
+        self.assertIn('Unavailable', missing_mic['choices'][missing_mic['index']])
+        service._begin_requested_capture()
+        self.assertTrue(service.error)
+        self.assertIn('microphone is unavailable', service.status_note)
+        service.publish.assert_called_once()
+
+    def test_webcam_geometry_helpers(self):
+        target = (0, 0, 1600, 1000)
+        card = capture.webcam_card_rect(target, (1.0, 1.0), 240, top_inset=48)
+        self.assertEqual(card, (1344, 804, 240, 180))
+        self.assertEqual(capture.webcam_pos_from_rect(target, card, top_inset=48), (1.0, 1.0))
+
+        resized = capture.webcam_resize_corner('nw', card, (1244, 704), target, top_inset=48)
+        # Opposite corner (se) stays anchored at (1584, 984) with 4:3 ratio.
+        self.assertEqual(resized[0] + resized[2], card[0] + card[2])
+        self.assertEqual(resized[1] + resized[3], card[1] + card[3])
+        self.assertEqual(resized[3], round(resized[2] * 3 / 4))
+        self.assertGreater(resized[2], card[2])
+
+        self.assertEqual(capture.next_webcam_preset_width(176), 240)
+        self.assertEqual(capture.next_webcam_preset_width(240), 336)
+        self.assertEqual(capture.next_webcam_preset_width(336), 176)
+
+        cmd_alt = capture.webcam_ffmpeg_command('testsrc2:alt')
+        self.assertIn('smptebars=size=640x480:rate=24', cmd_alt)
+        cmd_cam = capture.webcam_ffmpeg_command('/dev/video2', retry_no_size=True)
+        self.assertNotIn('-video_size', cmd_cam)
 
     def test_shared_microphone_names(self):
         devices = [dict(name=f'alsa_input.long-card-name.{n}', description='USB Mic',
@@ -329,6 +425,22 @@ class CaptureUnitTests(unittest.TestCase):
 
         r_cap, _ = render_colors('capturing')
         self.assertGreater(r_cap, 15)
+
+        # Presenter mic & cam icons must never emit red stop-button pixels (r > 180, g < 90, b < 90).
+        def count_stop_red(draw_fn):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 22, 22)
+            draw_fn(cairo.Context(surf), 22, 22)
+            buf = bytes(surf.get_data())
+            return sum(
+                1 for i in range(0, len(buf), 4)
+                if buf[i + 3] > 120 and buf[i + 2] > 180 and buf[i + 1] < 90 and buf[i] < 90
+            )
+
+        for step in range(5):
+            for muted in (False, True):
+                self.assertEqual(count_stop_red(lambda c, w, h, s=step, m=muted: capture.draw_recording_mic_icon(c, w, h, s, m)), 0)
+        for hidden in (False, True):
+            self.assertEqual(count_stop_red(lambda c, w, h, hd=hidden: capture.draw_recording_cam_icon(c, w, h, hd)), 0)
 
     @unittest.skipIf(not (shutil.which('ffmpeg') and shutil.which('ffprobe')), 'ffmpeg/ffprobe unavailable')
     def test_hybrid_mp4_clean_and_crash_recovery(self):

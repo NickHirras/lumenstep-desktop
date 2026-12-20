@@ -3,8 +3,9 @@
 # Live headless Wayland integration test for the Screenshot & Recording applet.
 set -euo pipefail
 
-# 1. Run unit + Cairo + FFmpeg Hybrid MP4 crash-recovery tests first
+# 1. Run unit + Cairo + FFmpeg Hybrid MP4 crash-recovery + mic-peak helper tests first
 python3 /desktop/test_capture.py -v
+LUMEN_MIC_TEST_HELPER=/usr/lib/lumenstep/mic-peak LUMEN_PODMAN_INTEGRATION=1 python3 -B /desktop/test_mic_peak.py -v
 
 # Ensure clean Pictures and Videos dirs inside the test home
 rm -rf "$HOME/Pictures" "$HOME/Videos"
@@ -212,6 +213,8 @@ grim /out/capture-edit-movie.png
 wtype -M ctrl -k w -m ctrl
 sleep .5
 native_launch GWorkspace
+expect_active GWorkspace
+sleep 0.6
 wtype -M ctrl -k v -m ctrl
 pasted="/tmp/Studio/${movie##*/}"
 for _ in {1..30}; do [[ -f "$pasted" ]] && break; sleep .1; done
@@ -237,6 +240,103 @@ expect_active GWorkspace
 sleep .6
 grep -Fq "${image##*/}" /out/Files.log
 grim /out/capture-revealed-image.png
+
+# 9. Record mode device pickers, live mic meter, draggable/resizable webcam card,
+#    and top-panel presenter strip (mute/unmute + hide/show webcam mid-recording).
+wtype -k Print
+expect_active LumenCapture
+sleep 0.5
+wtype -k r
+sleep 0.3
+wtype -k 3
+sleep 0.4
+read -r cx y0 y1 y2 < <(python3 -c "
+import json, os
+w = next(x for x in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows')) if x['app_id']=='LumenCapture')
+# movie panel starts at title(48) + y(284) = 332; row checkboxes sit at y+18, y+60, y+122
+print(w['x'] + 48, w['y'] + 350, w['y'] + 392, w['y'] + 454)
+")
+click "$cx" "$y0"
+sleep 0.2
+click "$cx" "$y1"
+sleep 0.2
+click "$cx" "$y2"
+sleep 1.0
+grim /out/capture-dialog-record-devices.png
+
+# Drag the live webcam card from bottom-right (1464, 894) to (320, 720)
+point 1464 894
+echo down >&3
+sleep 0.1
+point 320 720
+sleep 0.1
+echo up >&3
+sleep 0.4
+# Resize via SE corner (card is [200, 630, 240, 180], SE corner at 440, 810)
+point 434 804
+echo down >&3
+sleep 0.1
+point 494 850
+sleep 0.1
+echo up >&3
+sleep 0.5
+grim /out/capture-webcam-moved.png
+
+# Start recording with live webcam + device audio + mic
+read -r sx sy < <(python3 -c "
+import json, os
+w = next(x for x in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows')) if x['app_id']=='LumenCapture')
+print(w['x'] + w['width'] - 104, w['y'] + w['height'] - 34)
+")
+click "$sx" "$sy"
+seen_rec2=0
+for _ in {1..50}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        seen_rec2=1
+        break
+    fi
+    sleep 0.15
+done
+test "$seen_rec2" -eq 1
+sleep 1.4
+grim /out/capture-recording-presenter.png
+
+# Find leftmost red stop pixel in panel to locate mic & cam presenter buttons
+read -r stop_x stop_left stop_y < <(python3 -c "
+from PIL import Image
+im = Image.open('/out/capture-recording-presenter.png')
+pts = [(x, y) for y in range(4, 32) for x in range(1040, 1420)
+       if (lambda r,g,b,*_: r > 180 and g < 90 and b < 90)(*im.getpixel((x, y)))]
+assert len(pts) > 40, f'Expected red stop pixels, found {len(pts)}'
+print(sum(p[0] for p in pts)//len(pts), min(p[0] for p in pts), sum(p[1] for p in pts)//len(pts))
+")
+# Click mic toggle (left of cam toggle) -> mutes recording mic, then unmutes
+click "$((stop_left - 62))" "$stop_y"
+sleep 0.5
+grim /out/capture-recording-mic-muted.png
+click "$((stop_left - 62))" "$stop_y"
+sleep 0.3
+# Click cam toggle (immediately left of stop button) -> hides webcam card
+click "$((stop_left - 24))" "$stop_y"
+sleep 0.6
+grim /out/capture-recording-cam-off.png
+# Click cam toggle again -> restores webcam card, then stop recording
+click "$((stop_left - 24))" "$stop_y"
+sleep 0.4
+click "$stop_x" "$stop_y"
+for _ in {1..60}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        break
+    fi
+    sleep 0.2
+done
+grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+rec_av=$(ls -1t "$HOME/Videos"/Screencast*.mp4 | head -1)
+test -s "$rec_av"
+cp "$rec_av" /out/capture-result-presenter.mp4
+ffprobe -v error -show_format -show_streams -of json "$rec_av" | tee /out/capture-presenter-probe.json
+grep -q '"codec_name": "h264"' /out/capture-presenter-probe.json
+grep -q '"codec_name": "aac"' /out/capture-presenter-probe.json
 
 if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
     exit 1

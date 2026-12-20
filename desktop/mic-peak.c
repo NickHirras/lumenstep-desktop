@@ -17,6 +17,9 @@ static pa_stream *stream;
 static const char *name;
 static uint32_t index_id;
 static bool started;
+static bool monitor_mode;
+static bool muted_state;
+static bool reported_initial;
 
 static void stop(void) { _exit(1); }
 
@@ -53,6 +56,12 @@ static void peaks(pa_stream *s, size_t length, void *data) {
     for (size_t i = 0; values && i < bytes/sizeof(float); i++)
         if (isfinite(values[i])) peak = fmaxf(peak, fabsf(values[i]));
     if (pa_stream_drop(s) < 0) stop();
+    if (monitor_mode) {
+        if (muted_state) return;
+        unsigned char level = (unsigned char)roundf(fminf(1.0f, peak) * 254.0f);
+        if (write(STDOUT_FILENO, &level, 1) != 1) stop();
+        return;
+    }
     unsigned char level = (unsigned char)roundf(fminf(1, peak)*255);
     if (write(STDOUT_FILENO, &level, 1) != 1) stop();
 }
@@ -72,8 +81,23 @@ static void ready(pa_stream *s, void *data) {
 
 static void source(pa_context *c, const pa_source_info *info, int end, void *data) {
     if (end > 0) return;
-    if (!info || info->mute || info->monitor_of_sink != PA_INVALID_INDEX ||
+    if (!info || info->monitor_of_sink != PA_INVALID_INDEX ||
         info->index != index_id || strcmp(info->name, name)) stop();
+    if (!monitor_mode) {
+        if (info->mute) stop();
+    } else if (info->mute) {
+        if (!muted_state || !reported_initial) {
+            muted_state = true;
+            reported_initial = true;
+            unsigned char muted_marker = 0xFF;
+            if (write(STDOUT_FILENO, &muted_marker, 1) != 1) stop();
+        }
+    } else if (muted_state || !reported_initial) {
+        muted_state = false;
+        reported_initial = true;
+        unsigned char unmuted_marker = 0x00;
+        if (write(STDOUT_FILENO, &unmuted_marker, 1) != 1) stop();
+    }
     if (stream) return;
     pa_sample_spec spec = { PA_SAMPLE_FLOAT32NE, 30, 1 };
     pa_buffer_attr attr = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, sizeof(float) };
@@ -87,7 +111,7 @@ static void source(pa_context *c, const pa_source_info *info, int end, void *dat
 }
 
 static void server(pa_context *c, const pa_server_info *info, void *data) {
-    if (!info || !info->default_source_name || strcmp(info->default_source_name, name)) stop();
+    if (!monitor_mode && (!info || !info->default_source_name || strcmp(info->default_source_name, name))) stop();
     submitted(pa_context_get_source_info_by_index(c, index_id, source, NULL));
 }
 
@@ -116,8 +140,9 @@ static void connected(pa_context *c, void *data) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() == 1) return 1;
-    alarm(10);
+    monitor_mode = (argc == 5 && strcmp(argv[4], "--monitor") == 0);
+    if ((argc != 4 && !monitor_mode) || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() == 1) return 1;
+    if (!monitor_mode) alarm(10);
     name = argv[1];
     char *end;
     unsigned long id = strtoul(argv[2], &end, 10);

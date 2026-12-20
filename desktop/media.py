@@ -48,7 +48,10 @@ def _route(item):
     if isinstance(active, dict):
         active = active.get('name', '')
     port = next((p for p in item.get('ports') or [] if p.get('name') == active), {})
+    mon = is_monitor(item)
     description = item.get('description') or props.get('node.description') or item['name']
+    if mon:
+        description = re.sub(r'^Monitor of\s+', '', description, flags=re.I)
     label = description
     port_title = port.get('description') or ''
     product = (port.get('properties') or {}).get('device.product.name')
@@ -72,6 +75,8 @@ def _route(item):
         label = re.sub(r'\s+(?:Analog Stereo|Digital Stereo|Stereo|Mono)$', '', description)
         if port_title.lower() not in label.lower():
             label = f'{port_title} · {label}'
+    elif mon:
+        label = re.sub(r'\s+(?:Analog Stereo|Digital Stereo|Stereo|Mono)$', '', description)
     else:
         label = re.sub(r'\s+Analog Stereo$', '', description)
     return dict(label=label, available=port.get('availability') not in
@@ -101,11 +106,19 @@ def is_monitor(item: dict) -> bool:
             or item.get('monitor_of_sink') not in (None, 'n/a', 4294967295, '4294967295'))
 
 
+def audio_entries(items: list[dict]) -> list[dict]:
+    """Return full normalized audio entries with the same labels as Sound settings."""
+    devices = [
+        dict(id=item['name'], index=item.get('index'), mute=bool(item.get('mute')), **_route(item))
+        for item in items
+    ]
+    _distinguish(devices)
+    return devices
+
+
 def audio_labels(items: list[dict]) -> dict[str, str]:
     """Map filtered pactl JSON items to the same labels as Sound settings."""
-    devices = [dict(id=item['name'], **_route(item)) for item in items]
-    _distinguish(devices)
-    return {d['id']: d['label'] for d in devices}
+    return {d['id']: d['label'] for d in audio_entries(items)}
 
 
 def audio_devices(kind: str, *, runner=command) -> dict:
@@ -157,6 +170,22 @@ def audio_request(data: dict, key: str, value) -> tuple[str, ...]:
     raise ValueError(f'Invalid audio action or value: {key}={value!r}')
 
 
+def clean_webcam_name(raw: str) -> str:
+    """Strip duplicated/truncated UVC product suffixes (e.g. 'Foo: Foo' or 'Foo: Fo')."""
+    text = (raw or '').strip()
+    if ': ' in text:
+        head, tail = text.split(': ', 1)
+        head, tail = head.strip(), tail.strip()
+        if head and tail and (head.casefold().startswith(tail.casefold()) or tail.casefold().startswith(head.casefold())):
+            return head
+    return text
+
+
+def is_ir_camera(name: str) -> bool:
+    """Identify biometric infrared sensors that should not be selected as webcams."""
+    return bool(re.search(r'\b(?:IR|Infrared)\b', name or '', re.IGNORECASE))
+
+
 def discover_webcams(
     sysfs_root: str | Path = '/sys/class/video4linux',
     *,
@@ -178,7 +207,8 @@ def discover_webcams(
                 for item in parsed:
                     if isinstance(item, dict) and item.get('device'):
                         dev_id = str(item['device'])
-                        label = str(item.get('name') or item.get('label') or Path(dev_id).name)
+                        explicit = item.get('name') or item.get('label')
+                        label = str(explicit) if explicit else clean_webcam_name(Path(dev_id).name)
                         found.append({'id': dev_id, 'device': dev_id, 'name': label, 'label': label})
                 return found
         except ValueError:
@@ -211,9 +241,12 @@ def discover_webcams(
         except OSError:
             pass
         try:
-            name = (entry / 'name').read_text(encoding='utf-8').strip()
+            raw_name = (entry / 'name').read_text(encoding='utf-8').strip()
         except OSError:
-            name = entry.name
+            raw_name = entry.name
+        if is_ir_camera(raw_name):
+            continue
+        name = clean_webcam_name(raw_name)
         raw_found.append({'device': str(dev), 'node': entry.name, 'name': name or entry.name})
 
     # Disambiguate identical hardware names (e.g. dual USB cameras) cleanly.

@@ -1903,6 +1903,12 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
         if ([cell imagePosition] == NSImageLeft) frame.origin.x += space;
         frame.size.width -= space;
     }
+    if ([cell isKindOfClass:[NSPopUpButtonCell class]] && [title length] && NSWidth(frame) > 12 &&
+        [title size].width > NSWidth(frame) && [[title string] rangeOfString:@"\n"].location == NSNotFound) {
+        NSDictionary *attrs = [title attributesAtIndex:0 effectiveRange:NULL];
+        NSString *fitted = LMFit([title string], NSWidth(frame), attrs);
+        title = [[[NSAttributedString alloc] initWithString:fitted attributes:attrs] autorelease];
+    }
     return ((NSRect(*)(id, SEL, id, NSRect, id))buttonDrawTitle)(cell, @selector(drawTitle:withFrame:inView:),
                                                                title, frame, view);
 }

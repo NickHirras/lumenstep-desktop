@@ -145,7 +145,7 @@ COPY desktop/copy-capture /usr/lib/lumenstep/copy-capture
 COPY desktop/lumen-capture /usr/bin/lumen-capture
 COPY desktop/capture_cli.py /usr/lib/lumenstep/desktop/capture_cli.py
 COPY login/show-capture /usr/lib/lumenstep/show-capture
-RUN chmod 755 /usr/bin/lumen-capture /usr/lib/lumenstep/copy-capture /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN chmod 755 /usr/bin/lumen-capture /usr/lib/lumenstep/copy-capture /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils && mkdir -p /etc/pulse/client.conf.d && printf 'autospawn = no\n' >/etc/pulse/client.conf.d/00-no-autospawn.conf && rm -rf /var/lib/apt/lists/*
 COPY desktop/lumen-media-key.c desktop/mic-peak.c desktop/
 RUN mkdir -p /usr/lib/lumenstep && gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/media-key desktop/lumen-media-key.c && chmod 755 /usr/lib/lumenstep/media-key
 RUN gcc -O2 -Wall -o /usr/lib/lumenstep/mic-peak desktop/mic-peak.c -lpulse -lm

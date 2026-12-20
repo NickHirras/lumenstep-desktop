@@ -192,6 +192,44 @@ class MediaLogicTests(unittest.TestCase):
                 'Studio USB Cam',
             ])
 
+    def test_clean_webcam_name_ir_filter_and_monitor_labels(self):
+        self.assertEqual(media.clean_webcam_name('Integrated Camera: Integrated C'), 'Integrated Camera')
+        self.assertEqual(media.clean_webcam_name('OBS Virtual Camera'), 'OBS Virtual Camera')
+        self.assertEqual(media.clean_webcam_name('USB Hub: Front Camera'), 'USB Hub: Front Camera')
+        self.assertTrue(media.is_ir_camera('Integrated IR Camera: Integrate'))
+        self.assertTrue(media.is_ir_camera('Windows Hello Infrared'))
+        self.assertFalse(media.is_ir_camera('Integrated Camera: Integrated C'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs = Path(tmp) / 'sysfs'
+            dev = Path(tmp) / 'dev'
+            sysfs.mkdir()
+            dev.mkdir()
+            for name, label in (
+                ('video0', 'Integrated IR Camera: Integrate'),
+                ('video2', 'Integrated Camera: Integrated C'),
+                ('video10', 'OBS Virtual Camera'),
+            ):
+                d = sysfs / name
+                d.mkdir()
+                (d / 'name').write_text(label + '\n', encoding='utf-8')
+                (d / 'index').write_text('0\n', encoding='utf-8')
+                (dev / name).write_text('', encoding='utf-8')
+            found = media.discover_webcams(sysfs, dev_root=dev, env={})
+            self.assertEqual([c['name'] for c in found], ['Integrated Camera', 'OBS Virtual Camera'])
+
+        mon = {
+            'name': 'alsa_output.pci.analog-stereo.monitor',
+            'description': 'Monitor of Built-in Audio Analog Stereo',
+            'monitor_of_sink': 'alsa_output.pci.analog-stereo',
+            'index': 4,
+            'mute': False,
+        }
+        entries = media.audio_entries([mon])
+        self.assertEqual(entries[0]['label'], 'Built-in Audio')
+        self.assertEqual(entries[0]['index'], 4)
+        self.assertFalse(entries[0]['mute'])
+
     def test_webcam_persistence_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / 'lumenstep-media.json'

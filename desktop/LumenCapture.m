@@ -4,6 +4,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenViewport.h"
 #import "../kit/LumenSegments.inc"
+#import "../kit/LumenTransport.inc"
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenIcons.h"
@@ -138,16 +139,19 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     LMSegments *kind, *mode, *delay;
     LMRevealView *still, *movie;
     LMTransition *transition;
-    LMChoice *windows, *outputs;
-    NSArray *windowNames, *outputNames;
-    NSTextField *note, *area, *destination, *sources[3], *targetLabel, *delayLabel;
-    LMBarButton *primary;
+    LMChoice *windows, *outputs, *inputChoices[3];
+    NSArray *windowNames, *outputNames, *inputChoiceNames[3];
+    LMPeakMeter *micMeter;
+    NSTextField *note, *area, *destination, *micStatusLabel, *targetLabel, *delayLabel;
+    LMBarButton *primary, *unmuteButton;
+    BOOL micMuted;
 }
 - (void)send:(NSString *)key value:(id)value;
 - (void)applyUpdates;
 - (BOOL)handleKeyEvent:(NSEvent *)event;
 - (void)build;
 - (NSString *)inputKey:(int)i;
+- (void)refreshMicFeedback;
 - (void)render;
 @end
 
@@ -193,6 +197,16 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         @"No audio output detected", @"deviceAudioLabel",
         @"No microphone", @"micAudioLabel",
         @"No webcam detected", @"webcamLabel",
+        [NSArray arrayWithObject:@"No audio output"], @"deviceAudioChoices",
+        [NSArray arrayWithObject:@"No microphone"], @"micAudioChoices",
+        [NSArray arrayWithObject:@"No webcam detected"], @"webcamChoices",
+        [NSNumber numberWithInt:0], @"deviceAudioIndex",
+        [NSNumber numberWithInt:0], @"micAudioIndex",
+        [NSNumber numberWithInt:0], @"webcamIndex",
+        [NSNumber numberWithBool:NO], @"deviceAudioChoicesAvailable",
+        [NSNumber numberWithBool:NO], @"micAudioChoicesAvailable",
+        [NSNumber numberWithBool:NO], @"webcamChoicesAvailable",
+        [NSNumber numberWithBool:NO], @"micMuted",
         @"idle", @"state",
         nil] retain];
 
@@ -222,6 +236,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [controls release]; [order release];
     [transition stop]; [transition release];
     [windowNames release]; [outputNames release];
+    for (int i=0; i<3; i++) [inputChoiceNames[i] release];
     [super dealloc];
 }
 
@@ -232,6 +247,9 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [[self superview] setNeedsDisplay:YES];
     [outputs setNeedsDisplay:YES];
     [windows setNeedsDisplay:YES];
+    for (int i=0; i<3; i++) [inputChoices[i] setNeedsDisplay:YES];
+    [micMeter setNeedsDisplay:YES];
+    [unmuteButton setNeedsDisplay:YES];
     for (NSString *key in controls) [[controls objectForKey:key] setNeedsDisplay:YES];
     [self render];
 }
@@ -260,6 +278,18 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         [pending replaceBytesInRange:NSMakeRange(0, n + 1) withBytes:NULL length:0];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
         if (number(next, @"quit")) { [NSApp terminate:nil]; return; }
+        if ([next objectForKey:@"micPeak"] != nil && [next objectForKey:@"mode"] == nil) {
+            [micMeter observePeak:[[next objectForKey:@"micPeak"] doubleValue] at:LMMotionNow()];
+            BOOL mutedNow = number(next, @"micMuted");
+            if (mutedNow != micMuted) {
+                NSMutableDictionary *updated = [[state mutableCopy] autorelease];
+                [updated setObject:[NSNumber numberWithBool:mutedNow] forKey:@"micMuted"];
+                [state release];
+                state = [updated retain];
+                [self render];
+            }
+            continue;
+        }
         [state release];
         state = [next retain];
         [self render];
@@ -365,8 +395,17 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     NSArray *labels = [NSArray arrayWithObjects:@"Device audio",@"Microphone",@"Webcam",nil];
     for (int i=0; i<3; i++) {
         [self button:[self inputKey:i] title:[labels objectAtIndex:i] in:movie check:YES];
-        sources[i] = [self label:@"" in:movie];
+        inputChoices[i] = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
+        [inputChoices[i] setTarget:self]; [inputChoices[i] setAction:@selector(controlAction:)];
+        [inputChoices[i] setFont:LMFont(LMTypeLabelSize,NO)];
+        [movie addSubview:inputChoices[i]];
     }
+    micStatusLabel = [self label:@"Level" in:movie];
+    micMeter = [[[LMPeakMeter alloc] initWithFrame:NSZeroRect] autorelease];
+    [micMeter setToolTip:@"Microphone signal"];
+    [movie addSubview:micMeter];
+    unmuteButton = (LMBarButton *)[self button:@"unmuteMic" title:@"Unmute" in:movie check:NO];
+    [unmuteButton configure:@"Unmute microphone" label:@"Unmute" selected:NO palette:LMPaletteCurrent()];
     destination = [self label:@"" in:self];
     [destination setFont:LMFont(LMTypeLabelSize,NO)];
     [self button:@"chooseFolder" title:@"Change…" in:self check:NO];
@@ -385,13 +424,14 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 - (CGFloat)margin {
     return MAX(LMSpace4,floor((NSWidth([self bounds])-528)/2)+LMSpace4);
 }
-- (CGFloat)sectionGap { return NSHeight([self bounds])<504 ? LMSpace2 : LMSpace3; }
+- (CGFloat)sectionGap { return NSHeight([self bounds])<592 ? LMSpace2 : LMSpace3; }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     if (!primary) return;
     CGFloat x = [self margin], w = NSWidth([self bounds])-2*x, right = x+w;
     CGFloat column = LMSizeMessageRow, h = LMSizeRow, gap = LMSpace2;
-    // A 600-point display leaves 444 points between the title and the dock.
-    BOOL compact = NSHeight([self bounds])<504;
+    // Keep top controls aligned with capture-test coordinates and reserve a
+    // fixed 140-unit movie panel so device selectors and the mic meter never shift layout.
+    BOOL compact = NSHeight([self bounds])<592;
     CGFloat rowGap = compact ? LMSpace1 : gap;
     CGFloat y = compact ? LMSpace1 : LMSpace3;
     [kind setFrame:NSMakeRect(x,y,w,compact ? h : LMSizeTouchTarget)];
@@ -413,17 +453,22 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [[controls objectForKey:@"pointer"] setFrame:NSMakeRect(x,y,split,LMSizeControl)];
     [[controls objectForKey:@"clipboard"] setFrame:NSMakeRect(x+split,y,w-split,LMSizeControl)];
     y += compact ? LMSizeControl : h;
+    CGFloat mediaHeight = 140;
     [transition stop]; [transition release];
     transition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
-    [transition exchange:still with:movie frame:NSMakeRect(x,y,w,LMSizeControl+LMTypeLabelHeight)];
-    [[controls objectForKey:@"sound"] setFrame:NSMakeRect(0,0,split,LMSizeControl)];
+    [transition exchange:still with:movie frame:NSMakeRect(x,y,w,mediaHeight)];
+    [[controls objectForKey:@"sound"] setFrame:NSMakeRect(0,2,split,LMSizeControl)];
+    CGFloat checkW = 144, choiceX = 148, choiceW = MAX(120, w-choiceX);
+    CGFloat rowY[3] = {0, 42, 104};
     for (int i=0; i<3; i++) {
-        CGFloat start = round(w*i/3), width = floor(w/3);
-        [[controls objectForKey:[self inputKey:i]] setFrame:NSMakeRect(start,0,width,LMSizeControl)];
-        [sources[i] setFrame:NSMakeRect(start,LMSizeControl,width-LMSpace1,LMTypeLabelHeight)];
+        [[controls objectForKey:[self inputKey:i]] setFrame:NSMakeRect(0,rowY[i]+2,checkW,LMSizeControl)];
+        [inputChoices[i] setFrame:NSMakeRect(choiceX,rowY[i],choiceW,h)];
     }
+    [micStatusLabel setFrame:NSMakeRect(choiceX,83,micMuted ? MAX(80,choiceW-84) : 42,LMTypeCaptionHeight)];
+    [micMeter setFrame:NSMakeRect(choiceX+44,82,MAX(60,choiceW-44),18)];
+    [unmuteButton setFrame:NSMakeRect(w-76,79,76,24)];
     [transition setExpanded:[kind selectedIndex]==1 animated:NO];
-    y += LMSizeControl+LMTypeLabelHeight+rowGap;
+    y += mediaHeight+rowGap;
     [destination setFrame:NSMakeRect(x+LMSizeIcon+gap,y+gap,w-136,LMTypeLabelHeight)];
     [[controls objectForKey:@"chooseFolder"] setFrame:NSMakeRect(right-96,y,96,h)];
     y += h+[self sectionGap];
@@ -456,8 +501,19 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         [self send:sender==windows ? @"windowIndex" : @"outputIndex" value:[NSNumber numberWithInteger:idx]];
         return;
     }
+    for (int i=0; i<3; i++) {
+        if (sender == inputChoices[i]) {
+            NSString *key = [[self inputKey:i] stringByAppendingString:@"Index"];
+            [self send:key value:[NSNumber numberWithInteger:[sender indexOfSelectedItem]]];
+            return;
+        }
+    }
     NSString *key = [[controls allKeysForObject:sender] firstObject];
     if (!key || [sender isHiddenOrHasHiddenAncestor] || ![sender isEnabled]) return;
+    if ([key isEqualToString:@"unmuteMic"]) {
+        [self send:@"unmuteMic" value:[NSNumber numberWithBool:YES]];
+        return;
+    }
     if ([key isEqualToString:@"chooseFolder"]) {
         BOOL rec = [text(state, @"kind") isEqualToString:@"recording"];
         NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -476,7 +532,11 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     else [self send:key value:[NSNumber numberWithBool:[sender state]==NSOnState]];
 }
 - (void)updateChoice:(LMChoice *)choice names:(NSArray *)names index:(NSInteger)i {
-    NSArray **previous = choice==windows ? &windowNames : &outputNames;
+    NSArray **previous = choice==windows ? &windowNames : choice==outputs ? &outputNames : NULL;
+    if (!previous) {
+        for (int k=0; k<3; k++) if (choice == inputChoices[k]) { previous = &inputChoiceNames[k]; break; }
+    }
+    if (!previous) return;
     if (![names isEqual:*previous]) {
         [*previous release]; *previous = [names copy];
         [choice removeAllItems];
@@ -489,8 +549,45 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
             [choice addItemWithTitle:label];
         }
     }
-    [choice selectItemAtIndex:i];
+    if ([choice numberOfItems] > 0) {
+        NSInteger safe = MAX(0, MIN(i, [choice numberOfItems]-1));
+        [choice selectItemAtIndex:safe];
+    }
     [choice setToolTip:[choice titleOfSelectedItem]];
+}
+- (void)refreshMicFeedback {
+    LMPalette p = LMPaletteCurrent();
+    BOOL rec = [text(state,@"kind") isEqual:@"recording"];
+    NSButton *micBox = [controls objectForKey:@"micAudio"];
+    BOOL micOn = rec && [micBox state] == NSOnState && [micBox isEnabled] && number(state,@"micAudioAvailable");
+    CGFloat w = NSWidth([self bounds])-2*[self margin];
+    CGFloat choiceX = 148, choiceW = MAX(120, w-choiceX);
+    if (!micOn) {
+        [micStatusLabel setHidden:YES];
+        [micMeter setHidden:YES];
+        [unmuteButton setHidden:YES];
+        [unmuteButton setEnabled:NO];
+        [micMeter reset];
+        return;
+    }
+    if (micMuted) {
+        [micMeter setHidden:YES];
+        [micMeter reset];
+        [micStatusLabel setFrame:NSMakeRect(choiceX,83,MAX(80,choiceW-84),LMTypeCaptionHeight)];
+        [micStatusLabel setStringValue:@"Microphone is muted"];
+        [micStatusLabel setTextColor:LMRawColor(p.ink)];
+        [micStatusLabel setHidden:NO];
+        [unmuteButton setHidden:NO];
+        [unmuteButton setEnabled:YES];
+    } else {
+        [unmuteButton setHidden:YES];
+        [unmuteButton setEnabled:NO];
+        [micStatusLabel setFrame:NSMakeRect(choiceX,83,42,LMTypeCaptionHeight)];
+        [micStatusLabel setStringValue:@"Level"];
+        [micStatusLabel setTextColor:LMRawColor(p.mutedStrong)];
+        [micStatusLabel setHidden:NO];
+        [micMeter setHidden:NO];
+    }
 }
 - (void)render {
     LMPalette p = LMPaletteCurrent();
@@ -521,15 +618,25 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         NSString *key = i<3 ? [self inputKey:i] : i==3 ? @"pointer" : i==4 ? @"clipboard" : @"sound";
         NSButton *box = [controls objectForKey:key];
         BOOL available = i==3 || i==5 || number(state,[key stringByAppendingString:@"Available"]);
-        [box setEnabled:available && (i<3 ? rec : i!=5 || !rec)];
-        [box setState:available && number(state,key) ? NSOnState : NSOffState];
         if (i<3) {
-            NSString *label = text(state,[key stringByAppendingString:@"Label"]);
-            [sources[i] setStringValue:label]; [sources[i] setToolTip:label];
-            [sources[i] setTextColor:LMRawColor([box state] ? p.accentText : p.mutedStrong)];
-            [box setToolTip:label];
+            NSString *choicesKey = [key stringByAppendingString:@"Choices"];
+            NSString *choicesAvailKey = [key stringByAppendingString:@"ChoicesAvailable"];
+            NSArray *choices = field(state,choicesKey);
+            if (![choices count]) choices = [NSArray arrayWithObject:text(state,[key stringByAppendingString:@"Label"])];
+            BOOL choicesAvail = number(state,choicesAvailKey);
+            BOOL canToggle = available || (choicesAvail && number(state,key));
+            [self updateChoice:inputChoices[i] names:choices index:number(state,[key stringByAppendingString:@"Index"])];
+            [inputChoices[i] setEnabled:rec && choicesAvail];
+            [box setEnabled:rec && canToggle];
+            [box setState:canToggle && number(state,key) ? NSOnState : NSOffState];
+            [box setToolTip:[inputChoices[i] titleOfSelectedItem]];
+        } else {
+            [box setEnabled:available && (i!=5 || !rec)];
+            [box setState:available && number(state,key) ? NSOnState : NSOffState];
         }
     }
+    micMuted = number(state,@"micMuted");
+    [self refreshMicFeedback];
     NSString *dir = shortPath(text(state,rec ? @"videosDir" : @"picturesDir"));
     [destination setStringValue:[NSString stringWithFormat:@"%@ in %@",rec ? @"MP4" : @"PNG",dir]];
     [destination setToolTip:dir];
@@ -566,7 +673,16 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     for (NSString *key in [@"pickRegion clearRegion pickWindow delay pointer clipboard sound deviceAudio micAudio webcam chooseFolder editLast copyLast revealLast cancel start" componentsSeparatedByString:@" "]) {
         NSControl *item = [controls objectForKey:key];
         if ([key isEqual:@"delay"]) [order addObject:[delay selectedButton]];
-        else if (![item isHidden] && [item isEnabled]) [order addObject:item];
+        else if ([key isEqual:@"sound"]) {
+            if (!rec && [item isEnabled]) [order addObject:item];
+        } else if ([key isEqual:@"deviceAudio"] || [key isEqual:@"micAudio"] || [key isEqual:@"webcam"]) {
+            if (rec) {
+                int idx = [key isEqual:@"deviceAudio"] ? 0 : [key isEqual:@"micAudio"] ? 1 : 2;
+                if ([item isEnabled]) [order addObject:item];
+                if ([inputChoices[idx] isEnabled]) [order addObject:inputChoices[idx]];
+                if (idx == 1 && ![unmuteButton isHidden] && [unmuteButton isEnabled]) [order addObject:unmuteButton];
+            }
+        } else if (![item isHidden] && [item isEnabled]) [order addObject:item];
     }
     id focus = [[self window] firstResponder];
     if ([focus isKindOfClass:[NSControl class]] && ![order containsObject:focus])
@@ -634,7 +750,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     if (c==27) { [self send:@"cancel" value:nil]; return YES; }
     if (c=='\r' || c=='\n' || c==NSEnterCharacter) {
         if (![event isARepeat]) {
-            if (focus==windows || focus==outputs) [focus keyDown:event];
+            if ([focus isKindOfClass:[LMChoice class]]) [focus keyDown:event];
             else if ([focus isKindOfClass:[LMBarButton class]] && ![focus isKindOfClass:[LMSegmentButton class]])
                 [(LMBarButton *)focus accessibilityPerformPress];
             else if ([focus isKindOfClass:[NSButton class]] && ![focus isKindOfClass:[LMBarButton class]])
@@ -662,7 +778,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 
 @implementation CaptureApp
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    NSRect r = NSMakeRect(0, 0, 528, 504);
+    NSRect r = NSMakeRect(0, 0, 528, 592);
     CaptureWindow *window = [[CaptureWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask | NSClosableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
@@ -670,7 +786,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [window setAcceptsMouseMovedEvents:YES];
     [window setBackgroundColor:LMRawColor(LMPaletteCurrent().windowBg)];
     CaptureView *view = [[[CaptureView alloc] initWithFrame:r] autorelease];
-    [window setContentView:[[[LMViewport alloc] initWithSurface:view minimum:NSMakeSize(440,444) limit:0] autorelease]];
+    [window setContentView:[[[LMViewport alloc] initWithSurface:view minimum:NSMakeSize(440,532) limit:0] autorelease]];
     [window restoreUtilityGeometry:nil];
     [window center];
     [window makeKeyAndOrderFront:nil];

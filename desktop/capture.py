@@ -333,10 +333,11 @@ def sample_color(region, outputs):
 
 
 def discover_audio_sources() -> dict:
-    """Query PulseAudio/PipeWire default monitor (device audio) and microphone."""
+    """Query PulseAudio/PipeWire monitors (device audio) and microphones."""
     info = {
         'device_id': None, 'device_label': '',
         'mic_id': None, 'mic_label': '',
+        'devices': [], 'mics': [],
     }
     if not shutil.which('pactl'):
         return info
@@ -365,15 +366,26 @@ def discover_audio_sources() -> dict:
     monitors = [s for s in sources if media.is_monitor(s)]
     mics = [s for s in sources if not media.is_monitor(s)]
 
-    preferred_mon = next((s for s in monitors if default_sink and s.get('name') == default_sink + '.monitor'), None)
-    if preferred_mon:
-        info['device_id'] = preferred_mon.get('name')
-        info['device_label'] = media.audio_labels(monitors)[preferred_mon['name']]
+    monitor_entries = media.audio_entries(monitors)
+    mic_entries = media.audio_entries(mics)
+    info['devices'] = monitor_entries
+    info['mics'] = mic_entries
 
-    preferred_mic = next((s for s in mics if default_source and s.get('name') == default_source), None)
+    preferred_mon = next(
+        (d for d in monitor_entries if default_sink and d['id'] == default_sink + '.monitor' and d.get('available', True)),
+        None,
+    )
+    if preferred_mon:
+        info['device_id'] = preferred_mon['id']
+        info['device_label'] = preferred_mon['label']
+
+    preferred_mic = next(
+        (d for d in mic_entries if default_source and d['id'] == default_source and d.get('available', True)),
+        None,
+    )
     if preferred_mic:
-        info['mic_id'] = preferred_mic.get('name')
-        info['mic_label'] = media.audio_labels(mics)[preferred_mic['name']]
+        info['mic_id'] = preferred_mic['id']
+        info['mic_label'] = preferred_mic['label']
 
     return info
 
@@ -584,6 +596,120 @@ def usable_recording(path: Path) -> bool:
         return False
 
 
+WEBCAM_PRESET_WIDTHS = (176, 240, 336)
+WEBCAM_MIN_WIDTH = 128
+WEBCAM_MAX_WIDTH = 480
+WEBCAM_CORNER_HIT = 16
+WEBCAM_FRAME_W = 640
+WEBCAM_FRAME_H = 480
+WEBCAM_FRAME_BYTES = WEBCAM_FRAME_W * WEBCAM_FRAME_H * 4
+
+
+def webcam_card_rect(
+    target_rect: tuple[int, int, int, int],
+    pos: tuple[float, float],
+    width: int,
+    *,
+    top_inset: int = 16,
+    margin: int = 16,
+) -> tuple[int, int, int, int]:
+    """Compute a clamped 4:3 webcam card rectangle inside `target_rect`."""
+    tx, ty, tw, th = (int(v) for v in target_rect)
+    max_w_by_w = max(80, tw - 2 * margin)
+    max_w_by_h = max(80, int(((th - top_inset - margin) * 4) // 3))
+    max_w = max(80, min(WEBCAM_MAX_WIDTH, max_w_by_w, max_w_by_h))
+    min_w = min(WEBCAM_MIN_WIDTH, max_w)
+    bw = max(min_w, min(max_w, int(round(width))))
+    bh = max(60, int(round(bw * 3 / 4)))
+    fx = max(0.0, min(1.0, float(pos[0])))
+    fy = max(0.0, min(1.0, float(pos[1])))
+    avail_w = max(0, tw - 2 * margin - bw)
+    avail_h = max(0, th - top_inset - margin - bh)
+    bx = tx + margin + int(round(fx * avail_w))
+    by = ty + top_inset + int(round(fy * avail_h))
+    return (bx, by, bw, bh)
+
+
+def webcam_pos_from_rect(
+    target_rect: tuple[int, int, int, int],
+    card_rect: tuple[int, int, int, int],
+    *,
+    top_inset: int = 16,
+    margin: int = 16,
+) -> tuple[float, float]:
+    """Normalize a card's position inside `target_rect` to `[0.0..1.0]`."""
+    tx, ty, tw, th = (int(v) for v in target_rect)
+    bx, by, bw, bh = (int(v) for v in card_rect)
+    avail_w = max(0, tw - 2 * margin - bw)
+    avail_h = max(0, th - top_inset - margin - bh)
+    fx = 1.0 if avail_w == 0 else max(0.0, min(1.0, (bx - (tx + margin)) / avail_w))
+    fy = 1.0 if avail_h == 0 else max(0.0, min(1.0, (by - (ty + top_inset)) / avail_h))
+    return (fx, fy)
+
+
+def webcam_resize_corner(
+    corner: str,
+    anchor_rect: tuple[int, int, int, int],
+    pointer_xy: tuple[float, float],
+    target_rect: tuple[int, int, int, int],
+    *,
+    top_inset: int = 16,
+    margin: int = 16,
+) -> tuple[int, int, int, int]:
+    """Resize a 4:3 card from `corner` ('nw', 'ne', 'sw', 'se') keeping the opposite corner fixed."""
+    ax, ay, aw, ah = (int(v) for v in anchor_rect)
+    px, py = float(pointer_xy[0]), float(pointer_xy[1])
+    tx, ty, tw, th = (int(v) for v in target_rect)
+    fx = ax + aw if 'w' in corner else ax
+    fy = ay + ah if 'n' in corner else ay
+    raw_w = (fx - px) if 'w' in corner else (px - fx)
+    raw_h = (fy - py) if 'n' in corner else (py - fy)
+    raw_w = max(raw_w, raw_h * 4.0 / 3.0)
+    avail_x = (fx - (tx + margin)) if 'w' in corner else ((tx + tw - margin) - fx)
+    avail_y = (fy - (ty + top_inset)) if 'n' in corner else ((ty + th - margin) - fy)
+    max_w = max(80, min(WEBCAM_MAX_WIDTH, int(avail_x), int(avail_y * 4.0 / 3.0)))
+    min_w = min(WEBCAM_MIN_WIDTH, max_w)
+    bw = max(min_w, min(max_w, int(round(raw_w))))
+    bh = max(60, int(round(bw * 3 / 4)))
+    bx = fx - bw if 'w' in corner else fx
+    by = fy - bh if 'n' in corner else fy
+    return (int(bx), int(by), int(bw), int(bh))
+
+
+def next_webcam_preset_width(current_w: int) -> int:
+    """Step through Compact (176), Medium (240), and Large (336) presets."""
+    for preset in WEBCAM_PRESET_WIDTHS:
+        if current_w < preset - 12:
+            return preset
+    return WEBCAM_PRESET_WIDTHS[0]
+
+
+def webcam_ffmpeg_command(device: str, *, retry_no_size: bool = False) -> list[str]:
+    """Build an FFmpeg command emitting raw 640x480 BGRA frames for the live webcam card."""
+    if device == 'testsrc2':
+        return [
+            'ffmpeg', '-hide_banner', '-loglevel', 'error', '-re',
+            '-f', 'lavfi', '-i', f'testsrc2=size={WEBCAM_FRAME_W}x{WEBCAM_FRAME_H}:rate=24',
+            '-f', 'rawvideo', '-pix_fmt', 'bgra', 'pipe:1',
+        ]
+    if device in ('testsrc2:alt', 'smptebars'):
+        return [
+            'ffmpeg', '-hide_banner', '-loglevel', 'error', '-re',
+            '-f', 'lavfi', '-i', f'smptebars=size={WEBCAM_FRAME_W}x{WEBCAM_FRAME_H}:rate=24',
+            '-f', 'rawvideo', '-pix_fmt', 'bgra', 'pipe:1',
+        ]
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-fflags', 'nobuffer', '-flags', 'low_delay', '-f', 'v4l2']
+    if not retry_no_size:
+        cmd.extend(['-video_size', f'{WEBCAM_FRAME_W}x{WEBCAM_FRAME_H}'])
+    cmd.extend([
+        '-i', device,
+        '-vf', f'scale={WEBCAM_FRAME_W}:{WEBCAM_FRAME_H}:force_original_aspect_ratio=increase,crop={WEBCAM_FRAME_W}:{WEBCAM_FRAME_H}',
+        '-threads', '2',
+        '-f', 'rawvideo', '-pix_fmt', 'bgra', 'pipe:1',
+    ])
+    return cmd
+
+
 def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
     defaults = {
         'mode': 'screen',
@@ -593,6 +719,11 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         'deviceAudio': False,
         'micAudio': False,
         'webcam': False,
+        'deviceAudioSource': '',
+        'micAudioSource': '',
+        'webcamDevice': '',
+        'webcamWidth': 240,
+        'webcamPos': [1.0, 1.0],
         'delay': 0,
         'picturesDir': str(default_pictures_dir()),
         'videosDir': str(default_videos_dir()),
@@ -612,6 +743,17 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
     for key in ('pointer', 'sound', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
         if isinstance(data.get(key), bool):
             defaults[key] = data[key]
+    for key in ('deviceAudioSource', 'micAudioSource', 'webcamDevice'):
+        val = data.get(key)
+        if isinstance(val, str):
+            defaults[key] = val.strip()
+    width = data.get('webcamWidth')
+    if isinstance(width, int) and not isinstance(width, bool):
+        defaults['webcamWidth'] = max(WEBCAM_MIN_WIDTH, min(WEBCAM_MAX_WIDTH, width))
+    pos = data.get('webcamPos')
+    if (isinstance(pos, (list, tuple)) and len(pos) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in pos)):
+        defaults['webcamPos'] = [max(0.0, min(1.0, float(pos[0]))), max(0.0, min(1.0, float(pos[1])))]
     if data.get('delay') in VALID_DELAYS:
         defaults['delay'] = data['delay']
     for key in ('picturesDir', 'videosDir'):
@@ -626,6 +768,7 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        pos = prefs.get('webcamPos') or [1.0, 1.0]
         payload = {
             'mode': prefs['mode'],
             'kind': prefs['kind'],
@@ -635,6 +778,11 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
             'deviceAudio': bool(prefs['deviceAudio']),
             'micAudio': bool(prefs['micAudio']),
             'webcam': bool(prefs['webcam']),
+            'deviceAudioSource': str(prefs.get('deviceAudioSource') or ''),
+            'micAudioSource': str(prefs.get('micAudioSource') or ''),
+            'webcamDevice': str(prefs.get('webcamDevice') or ''),
+            'webcamWidth': max(WEBCAM_MIN_WIDTH, min(WEBCAM_MAX_WIDTH, int(prefs.get('webcamWidth', 240)))),
+            'webcamPos': [max(0.0, min(1.0, float(pos[0]))), max(0.0, min(1.0, float(pos[1])))],
             'delay': int(prefs['delay']),
             'picturesDir': str(prefs['picturesDir']),
             'videosDir': str(prefs['videosDir']),
@@ -1132,6 +1280,506 @@ def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0,
     ctx.stroke()
 
 
+def draw_recording_mic_icon(ctx, width: int, height: int, level_step: int = 0, muted: bool = False):
+    """Draw the recording mic control icon. Never uses red (g < 90) so stop-button detection stays exact."""
+    if cairo is None:
+        return
+    cx, cy = width / 2.0, height / 2.0
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    if muted:
+        # Warm amber (#F59F00) clearly indicates mute without colliding with red stop pixels.
+        ctx.set_source_rgba(245 / 255.0, 159 / 255.0, 0.0, 0.98)
+        mx = cx
+    else:
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.96)
+        mx = cx - 4.0
+
+    # Mic capsule
+    ctx.set_line_width(1.5)
+    ctx.arc(mx, cy - 3.5, 2.7, math.pi, 0)
+    ctx.line_to(mx + 2.7, cy + 0.5)
+    ctx.arc(mx, cy + 0.5, 2.7, 0, math.pi)
+    ctx.close_path()
+    ctx.fill()
+
+    # Cradle arc + stem
+    ctx.new_sub_path()
+    ctx.arc(mx, cy + 0.5, 5.0, 0, math.pi)
+    ctx.stroke()
+    ctx.move_to(mx, cy + 5.5)
+    ctx.line_to(mx, cy + 8.0)
+    ctx.move_to(mx - 2.6, cy + 8.0)
+    ctx.line_to(mx + 2.6, cy + 8.0)
+    ctx.stroke()
+
+    if muted:
+        ctx.set_line_width(1.8)
+        ctx.move_to(mx - 6.5, cy - 6.5)
+        ctx.line_to(mx + 6.5, cy + 6.5)
+        ctx.stroke()
+        return
+
+    # 3 subtle vertical voice-level bars to the right of the mic
+    step = max(0, min(4, int(level_step)))
+    heights = (4.5, 8.0, 12.0)
+    for idx, bar_h in enumerate(heights):
+        lit = step > idx
+        if lit:
+            ctx.set_source_rgba(64 / 255.0, 192 / 255.0, 87 / 255.0, 0.96)
+        else:
+            ctx.set_source_rgba(1.0, 1.0, 1.0, 0.25)
+        bx = cx + 2.6 + idx * 3.1
+        by = cy + 6.0 - bar_h
+        ctx.rectangle(bx, by, 2.0, bar_h)
+        ctx.fill()
+
+
+def draw_recording_cam_icon(ctx, width: int, height: int, hidden: bool = False):
+    """Draw the recording webcam toggle icon. Never uses red (g < 90)."""
+    if cairo is None:
+        return
+    cx, cy = width / 2.0, height / 2.0
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    if hidden:
+        ctx.set_source_rgba(245 / 255.0, 159 / 255.0, 0.0, 0.98)
+    else:
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.96)
+
+    # Video camera body rounded rect + lens cone
+    bx, by, bw, bh, r = cx - 8.5, cy - 5.0, 11.5, 10.0, 2.0
+    ctx.new_sub_path()
+    ctx.arc(bx + bw - r, by + r, r, -math.pi / 2, 0)
+    ctx.arc(bx + bw - r, by + bh - r, r, 0, math.pi / 2)
+    ctx.arc(bx + r, by + bh - r, r, math.pi / 2, math.pi)
+    ctx.arc(bx + r, by + r, r, math.pi, 3 * math.pi / 2)
+    ctx.close_path()
+    ctx.set_line_width(1.55)
+    ctx.stroke()
+
+    ctx.move_to(bx + bw + 0.5, cy - 1.8)
+    ctx.line_to(cx + 8.0, cy - 4.5)
+    ctx.line_to(cx + 8.0, cy + 4.5)
+    ctx.line_to(bx + bw + 0.5, cy + 1.8)
+    ctx.close_path()
+    ctx.stroke()
+
+    if hidden:
+        ctx.set_line_width(1.8)
+        ctx.move_to(cx - 8.5, cy - 7.0)
+        ctx.line_to(cx + 8.5, cy + 7.0)
+        ctx.stroke()
+    else:
+        ctx.set_source_rgba(64 / 255.0, 192 / 255.0, 87 / 255.0, 0.98)
+        ctx.new_sub_path()
+        ctx.arc(bx + 3.2, by + 3.2, 1.6, 0, math.tau)
+        ctx.fill()
+
+
+class WebcamStage:
+    """Borderless 4:3 Wayland rounded-card webcam preview and live recorded PiP."""
+
+    def __init__(self, on_geometry_changed):
+        self.on_geometry_changed = on_geometry_changed
+        self.monitor = None
+        self.monitor_rect = (0, 0, 1600, 1000)
+        self.local_target = (0, 0, 1600, 1000)
+        self.top_inset = 48
+        self.norm_pos = (1.0, 1.0)
+        self.card_width = 240
+        self.card_rect = webcam_card_rect(self.local_target, self.norm_pos, self.card_width, top_inset=self.top_inset)
+        self.device = None
+        self.visible = False
+        self.dragging = False
+        self.resizing = None
+        self.drag_offset = (0.0, 0.0)
+        self.resize_anchor = self.card_rect
+        self._lock = threading.Lock()
+        self._front_buf = bytearray(WEBCAM_FRAME_BYTES)
+        self._has_frame = False
+        self._redraw_pending = False
+        self._stream_gen = 0
+        self._stop_event = threading.Event()
+        self._proc = None
+        self._thread = None
+
+        self.win = Gtk.Window()
+        Layer.init_for_window(self.win)
+        Layer.set_namespace(self.win, 'lumenstep-webcam-stage')
+        Layer.set_layer(self.win, Layer.Layer.TOP)
+        Layer.set_exclusive_zone(self.win, -1)
+        Layer.set_keyboard_mode(self.win, Layer.KeyboardMode.NONE)
+        for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
+            Layer.set_anchor(self.win, edge, True)
+        self.win.set_app_paintable(True)
+        visual = self.win.get_screen().get_rgba_visual()
+        if visual:
+            self.win.set_visual(visual)
+        self.win.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        self.win.connect('draw', self._draw)
+        self.win.connect('realize', lambda *_: self._update_input_shape(full=False))
+        self.win.connect('button-press-event', self._press)
+        self.win.connect('motion-notify-event', self._motion)
+        self.win.connect('button-release-event', self._release)
+
+    def configure(self, *, device: str | None, target_rect: tuple[int, int, int, int],
+                  width: int, pos: tuple[float, float], visible: bool):
+        self.card_width = max(WEBCAM_MIN_WIDTH, min(WEBCAM_MAX_WIDTH, int(width)))
+        self.norm_pos = (max(0.0, min(1.0, float(pos[0]))), max(0.0, min(1.0, float(pos[1]))))
+        self._bind_target(target_rect)
+        if device != self.device:
+            self._stop_stream()
+            self.device = device
+            if device:
+                self._start_stream(device)
+        if visible and device:
+            if not self.visible:
+                self.visible = True
+                self.win.show_all()
+            self._update_input_shape(full=self.dragging or bool(self.resizing))
+            self.win.queue_draw()
+        else:
+            if self.visible:
+                self.visible = False
+                self.dragging = False
+                self.resizing = None
+                self.win.hide()
+
+    def set_visible_only(self, visible: bool):
+        if visible and self.device:
+            if not self.visible:
+                self.visible = True
+                self.win.show_all()
+            self._update_input_shape(full=self.dragging or bool(self.resizing))
+            self.win.queue_draw()
+        elif self.visible:
+            self.visible = False
+            self.dragging = False
+            self.resizing = None
+            self.win.hide()
+
+    def stop(self):
+        self.visible = False
+        self.dragging = False
+        self.resizing = None
+        self.device = None
+        self._stop_stream()
+        try:
+            self.win.hide()
+            self.win.destroy()
+        except Exception:
+            pass
+
+    def card_rect_global(self) -> tuple[int, int, int, int]:
+        mx, my, _, _ = self.monitor_rect
+        bx, by, bw, bh = self.card_rect
+        return (mx + bx, my + by, bw, bh)
+
+    def _bind_target(self, target_rect: tuple[int, int, int, int]):
+        display = Gdk.Display.get_default()
+        tx, ty, tw, th = (int(v) for v in target_rect)
+        cx, cy = tx + tw // 2, ty + th // 2
+        chosen = None
+        if display is not None:
+            for i in range(display.get_n_monitors()):
+                mon = display.get_monitor(i)
+                geo = mon.get_geometry()
+                if geo.x <= cx < geo.x + geo.width and geo.y <= cy < geo.y + geo.height:
+                    chosen = mon
+                    break
+            if chosen is None and display.get_n_monitors() > 0:
+                chosen = display.get_primary_monitor() or display.get_monitor(0)
+        if chosen is not None:
+            geo = chosen.get_geometry()
+            self.monitor_rect = (int(geo.x), int(geo.y), int(geo.width), int(geo.height))
+            if chosen is not self.monitor:
+                self.monitor = chosen
+                Layer.set_monitor(self.win, chosen)
+        mx, my, mw, mh = self.monitor_rect
+        lx1 = max(0, tx - mx)
+        ly1 = max(0, ty - my)
+        lx2 = min(mw, tx + tw - mx)
+        ly2 = min(mh, ty + th - my)
+        if lx2 - lx1 >= 120 and ly2 - ly1 >= 90:
+            self.local_target = (lx1, ly1, lx2 - lx1, ly2 - ly1)
+        else:
+            self.local_target = (0, 0, mw, mh)
+        self.top_inset = max(12, 48 - self.local_target[1])
+        self.card_rect = webcam_card_rect(self.local_target, self.norm_pos, self.card_width, top_inset=self.top_inset)
+
+    def _update_input_shape(self, full: bool = False):
+        if cairo is None or not self.win.get_realized():
+            return
+        if full:
+            self.win.input_shape_combine_region(None)
+            return
+        bx, by, bw, bh = self.card_rect
+        pad = 2
+        rect = cairo.RectangleInt(max(0, bx - pad), max(0, by - pad), bw + 2 * pad, bh + 2 * pad)
+        self.win.input_shape_combine_region(cairo.Region(rect))
+
+    def _corner_at(self, x: float, y: float) -> str | None:
+        bx, by, bw, bh = self.card_rect
+        hit = WEBCAM_CORNER_HIT
+        west = x <= bx + hit
+        east = x >= bx + bw - hit
+        north = y <= by + hit
+        south = y >= by + bh - hit
+        if north and west:
+            return 'nw'
+        if north and east:
+            return 'ne'
+        if south and west:
+            return 'sw'
+        if south and east:
+            return 'se'
+        return None
+
+    def _set_cursor(self, name: str):
+        win = self.win.get_window()
+        if not win:
+            return
+        try:
+            cursor = Gdk.Cursor.new_from_name(self.win.get_display(), name)
+            win.set_cursor(cursor)
+        except Exception:
+            pass
+
+    def _queue_union(self, old_rect, new_rect):
+        pad = 14
+        x1 = max(0, min(old_rect[0], new_rect[0]) - pad)
+        y1 = max(0, min(old_rect[1], new_rect[1]) - pad)
+        x2 = max(old_rect[0] + old_rect[2], new_rect[0] + new_rect[2]) + pad
+        y2 = max(old_rect[1] + old_rect[3], new_rect[1] + new_rect[3]) + pad
+        self.win.queue_draw_area(x1, y1, max(1, x2 - x1), max(1, y2 - y1))
+
+    def _press(self, _widget, event):
+        if event.button != 1:
+            return False
+        bx, by, bw, bh = self.card_rect
+        if not (bx <= event.x <= bx + bw and by <= event.y <= by + bh):
+            return False
+        if event.type == Gdk.EventType._2BUTTON_PRESS:
+            old = self.card_rect
+            self.card_width = next_webcam_preset_width(self.card_width)
+            self.card_rect = webcam_card_rect(self.local_target, self.norm_pos, self.card_width, top_inset=self.top_inset)
+            self.norm_pos = webcam_pos_from_rect(self.local_target, self.card_rect, top_inset=self.top_inset)
+            self._update_input_shape(full=False)
+            self._queue_union(old, self.card_rect)
+            self.on_geometry_changed(self.card_width, self.norm_pos)
+            return True
+        corner = self._corner_at(event.x, event.y)
+        if corner:
+            self.resizing = corner
+            self.resize_anchor = self.card_rect
+        else:
+            self.dragging = True
+            self.drag_offset = (event.x - bx, event.y - by)
+            self._set_cursor('grabbing')
+        self._update_input_shape(full=True)
+        return True
+
+    def _motion(self, _widget, event):
+        if self.resizing:
+            old = self.card_rect
+            self.card_rect = webcam_resize_corner(
+                self.resizing, self.resize_anchor, (event.x, event.y),
+                self.local_target, top_inset=self.top_inset,
+            )
+            self.card_width = self.card_rect[2]
+            self.norm_pos = webcam_pos_from_rect(self.local_target, self.card_rect, top_inset=self.top_inset)
+            self._queue_union(old, self.card_rect)
+            return True
+        if self.dragging:
+            old = self.card_rect
+            _, _, bw, bh = old
+            tx, ty, tw, th = self.local_target
+            nx = max(tx + 16, min(tx + tw - 16 - bw, int(round(event.x - self.drag_offset[0]))))
+            ny = max(ty + self.top_inset, min(ty + th - 16 - bh, int(round(event.y - self.drag_offset[1]))))
+            self.card_rect = (nx, ny, bw, bh)
+            self.norm_pos = webcam_pos_from_rect(self.local_target, self.card_rect, top_inset=self.top_inset)
+            self._queue_union(old, self.card_rect)
+            return True
+        corner = self._corner_at(event.x, event.y)
+        if corner in ('nw', 'se'):
+            self._set_cursor('nwse-resize')
+        elif corner in ('ne', 'sw'):
+            self._set_cursor('nesw-resize')
+        else:
+            self._set_cursor('grab')
+        return True
+
+    def _release(self, _widget, event):
+        if event.button != 1 or (not self.dragging and not self.resizing):
+            return False
+        self.dragging = False
+        self.resizing = None
+        self._set_cursor('grab')
+        self._update_input_shape(full=False)
+        self.win.queue_draw()
+        self.on_geometry_changed(self.card_width, self.norm_pos)
+        return True
+
+    def _start_stream(self, device: str):
+        self._stream_gen += 1
+        gen = self._stream_gen
+        self._stop_event = threading.Event()
+        stop_ev = self._stop_event
+        with self._lock:
+            self._has_frame = False
+        t = threading.Thread(target=self._reader_loop, args=(device, gen, stop_ev), daemon=True)
+        self._thread = t
+        t.start()
+
+    def _stop_stream(self):
+        self._stream_gen += 1
+        self._stop_event.set()
+        proc = self._proc
+        self._proc = None
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    def _reader_loop(self, device: str, gen: int, stop_ev: threading.Event):
+        is_synthetic = device in ('testsrc2', 'testsrc2:alt', 'smptebars')
+        attempts = (False,) if is_synthetic else (False, True)
+        for retry_no_size in attempts:
+            if stop_ev.is_set() or gen != self._stream_gen:
+                return
+            cmd = webcam_ffmpeg_command(device, retry_no_size=retry_no_size)
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                )
+            except OSError:
+                return
+            self._proc = proc
+            frames = 0
+            buf = bytearray(WEBCAM_FRAME_BYTES)
+            mv = memoryview(buf)
+            try:
+                while not stop_ev.is_set() and gen == self._stream_gen:
+                    got = 0
+                    while got < WEBCAM_FRAME_BYTES and not stop_ev.is_set():
+                        chunk = proc.stdout.readinto(mv[got:])
+                        if not chunk:
+                            break
+                        got += chunk
+                    if got < WEBCAM_FRAME_BYTES:
+                        break
+                    frames += 1
+                    with self._lock:
+                        if gen != self._stream_gen:
+                            break
+                        self._front_buf, buf = buf, self._front_buf
+                        mv = memoryview(buf)
+                        self._has_frame = True
+                        need_draw = not self._redraw_pending
+                        if need_draw:
+                            self._redraw_pending = True
+                    if need_draw:
+                        GLib.idle_add(self._redraw_card, gen)
+            finally:
+                if self._proc is proc:
+                    self._proc = None
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=0.4)
+                    except (OSError, subprocess.TimeoutExpired):
+                        proc.kill()
+                        proc.wait()
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            if frames > 0 or stop_ev.is_set():
+                return
+
+    def _redraw_card(self, gen: int):
+        with self._lock:
+            self._redraw_pending = False
+        if gen != self._stream_gen or not self.visible:
+            return False
+        bx, by, bw, bh = self.card_rect
+        self.win.queue_draw_area(max(0, bx - 12), max(0, by - 12), bw + 24, bh + 24)
+        return False
+
+    @staticmethod
+    def _rounded_rect(ctx, x: float, y: float, w: float, h: float, r: float):
+        r = min(r, w / 2.0, h / 2.0)
+        ctx.new_sub_path()
+        ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        ctx.close_path()
+
+    def _draw(self, _widget, ctx):
+        ctx.set_operator(cairo.OPERATOR_SOURCE)
+        ctx.set_source_rgba(0, 0, 0, 0)
+        ctx.paint()
+        if not self.visible:
+            return True
+        ctx.set_operator(cairo.OPERATOR_OVER)
+        bx, by, bw, bh = self.card_rect
+        radius = 16.0
+
+        # Soft ambient shadow matching LumenStep raised overlays
+        for spread, dy, alpha in ((6, 5, 0.10), (3, 3, 0.14), (1, 1, 0.18)):
+            self._rounded_rect(ctx, bx - spread, by - spread + dy, bw + 2 * spread, bh + 2 * spread, radius + spread)
+            ctx.set_source_rgba(0.05, 0.08, 0.15, alpha)
+            ctx.fill()
+
+        with self._lock:
+            has_frame = self._has_frame
+            frame = bytes(self._front_buf) if has_frame else None
+
+        ctx.save()
+        self._rounded_rect(ctx, bx, by, bw, bh, radius)
+        ctx.clip()
+        if has_frame and frame is not None:
+            surf = cairo.ImageSurface.create_for_data(
+                bytearray(frame), cairo.FORMAT_ARGB32, WEBCAM_FRAME_W, WEBCAM_FRAME_H, WEBCAM_FRAME_W * 4
+            )
+            ctx.translate(bx, by)
+            ctx.scale(bw / float(WEBCAM_FRAME_W), bh / float(WEBCAM_FRAME_H))
+            ctx.set_source_surface(surf, 0, 0)
+            ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
+            ctx.paint()
+        else:
+            ctx.set_source_rgba(22 / 255.0, 29 / 255.0, 46 / 255.0, 0.96)
+            ctx.rectangle(bx, by, bw, bh)
+            ctx.fill()
+            ctx.translate(bx, by)
+            draw_recording_cam_icon(ctx, bw, bh, hidden=False)
+        ctx.restore()
+
+        # Subtle hairline border — zero overlaid buttons or chrome
+        self._rounded_rect(ctx, bx + 0.5, by + 0.5, bw - 1, bh - 1, radius - 0.5)
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.24)
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+        self._rounded_rect(ctx, bx - 0.5, by - 0.5, bw + 1, bh + 1, radius + 0.5)
+        ctx.set_source_rgba(15 / 255.0, 23 / 255.0, 42 / 255.0, 0.36)
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+        return True
+
+
 class Capture:
     """Panel tray indicator, Print Screen listener, overlays, and capture orchestrator."""
 
@@ -1164,12 +1812,27 @@ class Capture:
         self.selected_output: str | None = None
         self.windows: list[dict] = []
         self.outputs: list[dict] = []
-        self.audio = {'device_id': None, 'device_label': '', 'mic_id': None, 'mic_label': ''}
+        self.audio = {'device_id': None, 'device_label': '', 'mic_id': None, 'mic_label': '', 'devices': [], 'mics': []}
         self.webcams: list[dict] = []
+        self.camera = None
+        self.checking_audio = False
         self.status_note = ''
         self.last_saved = ''
         self.last_identity = None
         self.copy_error = ''
+
+        self._starting_capture = False
+        self.recording_mic_muted = False
+        self.source_mic_muted = False
+        self.recording_webcam_hidden = False
+        self.mic_level = 0.0
+        self.mic_level_step = 0
+        self._mic_last_time = 0.0
+        self._mic_last_panel_push = 0.0
+        self.mic_proc = None
+        self.mic_target = None
+        self.mic_timer = 0
+        self.webcam_stage = None
 
         self.process = None
         self.channel = None
@@ -1213,6 +1876,8 @@ class Capture:
 
     def _lock_changed(self, monitor, file, other, event):
         if event == Gio.FileMonitorEvent.CREATED or self.locked():
+            self._starting_capture = False
+            self._sync_live_previews()
             if self.state == 'recording':
                 self.stop_recording()
             elif self.preparing or self.pending_timer or self.state == 'countdown' or (
@@ -1257,6 +1922,37 @@ class Capture:
         return True
 
     def attach(self, bar):
+        container = Gtk.Box(spacing=2)
+        mic_btn = Gtk.Button()
+        mic_btn.set_name('capture-mic-indicator')
+        mic_btn.get_style_context().add_class('indicator')
+        mic_btn.set_no_show_all(True)
+        mic_row = Gtk.Box(spacing=4)
+        mic_btn.icon = Gtk.Image()
+        mic_btn.caption = Gtk.Label()
+        mic_btn.caption.set_no_show_all(True)
+        mic_row.pack_start(mic_btn.icon, False, False, 0)
+        mic_row.pack_start(mic_btn.caption, False, False, 0)
+        mic_row.show_all()
+        mic_btn.add(mic_row)
+        mic_btn.connect('clicked', lambda *_: self.toggle_recording_mic_mute())
+        mic_btn.connect('notify::scale-factor', lambda *_: self._update_button(container))
+
+        cam_btn = Gtk.Button()
+        cam_btn.set_name('capture-cam-indicator')
+        cam_btn.get_style_context().add_class('indicator')
+        cam_btn.set_no_show_all(True)
+        cam_row = Gtk.Box(spacing=4)
+        cam_btn.icon = Gtk.Image()
+        cam_btn.caption = Gtk.Label()
+        cam_btn.caption.set_no_show_all(True)
+        cam_row.pack_start(cam_btn.icon, False, False, 0)
+        cam_row.pack_start(cam_btn.caption, False, False, 0)
+        cam_row.show_all()
+        cam_btn.add(cam_row)
+        cam_btn.connect('clicked', lambda *_: self.toggle_recording_webcam())
+        cam_btn.connect('notify::scale-factor', lambda *_: self._update_button(container))
+
         button = Gtk.Button()
         button.set_name('capture-indicator')
         button.get_style_context().add_class('indicator')
@@ -1270,21 +1966,44 @@ class Capture:
         button.icon = icon_image
         button.add(row)
         button.connect('clicked', lambda *_: self.on_trigger())
-        bar.pack_end(button, False, False, 0)
-        self.indicators.append(button)
-        button.connect('destroy', lambda b: self.indicators.remove(b))
-        button.connect('notify::scale-factor', lambda b, _: self._render_icon(b))
+        button.connect('notify::scale-factor', lambda *_: self._render_icon(button))
+
+        container.pack_start(mic_btn, False, False, 0)
+        container.pack_start(cam_btn, False, False, 0)
+        container.pack_start(button, False, False, 0)
+        container.mic_btn = mic_btn
+        container.cam_btn = cam_btn
+        container.stop_btn = button
+
+        bar.pack_end(container, False, False, 0)
+        self.indicators.append(container)
+        container.connect('destroy', lambda b: b in self.indicators and self.indicators.remove(b))
         self._update_indicator_tooltip()
+
+    def _effective_mic_muted(self) -> bool:
+        return bool(self.recording_mic_muted or self.source_mic_muted)
+
+    def mic_indicator(self):
+        muted = self._effective_mic_muted()
+        caption = 'Muted' if muted else ''
+        title = 'Unmute recording microphone' if muted else 'Mute recording microphone'
+        return self.mic_level_step, muted, caption, title
+
+    def cam_indicator(self):
+        hidden = bool(self.recording_webcam_hidden)
+        caption = 'Cam off' if hidden else ''
+        title = 'Show webcam in recording' if hidden else 'Hide webcam in recording'
+        return hidden, caption, title
 
     def indicator(self):
         """Same stop target and status on every GTK and AppKit output."""
         if self.state == 'recording':
             elapsed = max(0, int(time.monotonic() - self.record_started_at))
             mm, ss = divmod(elapsed, 60)
-            active = ' · '.join(name for key, name in (
-                ('deviceAudio', 'Audio'), ('micAudio', 'Mic'), ('webcam', 'Cam')) if self.inputs.get(key))
             clock = f'{mm:02d}:{ss:02d}'
-            return 'recording', f'{clock}  {active}'.strip(), f'Stop recording · {clock} {active} (Print Screen)'
+            if 'deviceAudio' in self.inputs:
+                return 'recording', f'{clock}  Audio', f'Stop recording · {clock} (Print Screen)'
+            return 'recording', clock, f'Stop recording · {clock} (Print Screen)'
         if self.state == 'countdown':
             verb = 'Recording' if self.prefs['kind'] == 'recording' else 'Screenshot'
             return 'countdown', 'Cancel', f'{verb} in {self.countdown_left} s · Cancel (Print Screen)'
@@ -1313,20 +2032,53 @@ class Capture:
         draw_tray_icon(ctx, size, size, self.indicator()[0], self.countdown_left)
         button.icon.set_from_surface(surf)
 
+    def _render_surface_icon(self, target_btn, draw_fn):
+        if cairo is None:
+            return
+        scale = max(1, target_btn.get_scale_factor())
+        size = 22
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size * scale, size * scale)
+        surf.set_device_scale(scale, scale)
+        draw_fn(cairo.Context(surf), size, size)
+        target_btn.icon.set_from_surface(surf)
+
     def _update_indicator_tooltip(self):
-        for button in self.indicators:
-            self._update_button(button)
+        for container in self.indicators:
+            self._update_button(container)
         layers = getattr(self.desktop, "layers", None)
         if layers:
             layers.panel.changed()
 
-    def _update_button(self, button):
+    def _update_button(self, container):
+        stop_btn = getattr(container, 'stop_btn', container)
         _, caption, title = self.indicator()
-        button.caption.set_text(caption)
-        button.caption.set_visible(bool(caption))
-        button.set_tooltip_text(title)
-        button.get_accessible().set_name(title)
-        self._render_icon(button)
+        stop_btn.caption.set_text(caption)
+        stop_btn.caption.set_visible(bool(caption))
+        stop_btn.set_tooltip_text(title)
+        stop_btn.get_accessible().set_name(title)
+        self._render_icon(stop_btn)
+        mic_btn = getattr(container, 'mic_btn', None)
+        if mic_btn is not None:
+            show_mic = self.state == 'recording' and 'micAudio' in self.inputs
+            mic_btn.set_visible(show_mic)
+            if show_mic:
+                step, muted, m_cap, m_title = self.mic_indicator()
+                mic_btn.caption.set_text(m_cap)
+                mic_btn.caption.set_visible(bool(m_cap))
+                mic_btn.set_tooltip_text(m_title)
+                mic_btn.get_accessible().set_name(m_title)
+                self._render_surface_icon(mic_btn, lambda ctx, w, h: draw_recording_mic_icon(ctx, w, h, step, muted))
+        cam_btn = getattr(container, 'cam_btn', None)
+        if cam_btn is not None:
+            show_cam = self.state == 'recording' and 'webcam' in self.inputs
+            cam_btn.set_visible(show_cam)
+            if show_cam:
+                hidden, c_cap, c_title = self.cam_indicator()
+                cam_btn.caption.set_text(c_cap)
+                cam_btn.caption.set_visible(bool(c_cap))
+                cam_btn.set_tooltip_text(c_title)
+                cam_btn.get_accessible().set_name(c_title)
+                self._render_surface_icon(cam_btn, lambda ctx, w, h: draw_recording_cam_icon(ctx, w, h, hidden))
 
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state
@@ -1408,16 +2160,26 @@ class Capture:
         self.error = False
         self.selected_region = None
         self.selected_window = None
+        self._starting_capture = False
+        self.recording_mic_muted = False
+        self.recording_webcam_hidden = False
+        self.inputs = {}
         if self.feedback_timer:
             GLib.source_remove(self.feedback_timer)
         self.feedback_timer = GLib.timeout_add(1500, self._end_feedback)
         self._set_state('idle')
+        self._sync_live_previews()
         self.publish()
 
     def _failed(self, reason):
         self.status_note = reason
         self.error = True
+        self._starting_capture = False
+        self.recording_mic_muted = False
+        self.recording_webcam_hidden = False
+        self.inputs = {}
         self._set_state('idle')
+        self._sync_live_previews()
         self.publish()
 
     def _last_action(self, key: str, path: Path):
@@ -1511,12 +2273,18 @@ class Capture:
         if self.preparing:
             self.preparing.cancel()
             self.preparing = None
+            self._starting_capture = False
+            self.inputs = {}
             self._set_state('idle')
+            self._sync_live_previews()
             return
         if self.pending_timer:
             GLib.source_remove(self.pending_timer)
             self.pending_timer = 0
+            self._starting_capture = False
+            self.inputs = {}
             self._set_state('idle')
+            self._sync_live_previews()
             return
         if self.state == 'idle' and not self.locked():
             if self.feedback_timer:
@@ -1528,7 +2296,10 @@ class Capture:
         if self.countdown_timer:
             GLib.source_remove(self.countdown_timer)
             self.countdown_timer = 0
+        self._starting_capture = False
+        self.inputs = {}
         self._set_state('idle', 0)
+        self._sync_live_previews()
         self.status_note = 'Capture cancelled.'
         self.publish()
 
@@ -1553,7 +2324,8 @@ class Capture:
         if self.channel:
             self._closed(self.channel)
         self._refresh_environment()
-        self.audio = dict(device_id=None, mic_id=None, device_label='Checking…', mic_label='Checking…')
+        self.audio = dict(device_id=None, mic_id=None, device_label='Checking…', mic_label='Checking…',
+                          devices=[], mics=[])
         self.checking_audio = True
         env = dict(os.environ)
         if self.installed:
@@ -1571,11 +2343,13 @@ class Capture:
         self.channel = with_child
         threading.Thread(target=self._listen, args=(with_child,), daemon=True).start()
         self.publish()
+        self._sync_live_previews()
 
         def audio_ready(future):
             if with_child is self.channel:
                 self.checking_audio = False
                 self.audio = future.result()
+                self._sync_live_previews()
                 self.publish()
 
         self.pool.submit(discover_audio_sources).add_done_callback(lambda f: GLib.idle_add(audio_ready, f))
@@ -1614,6 +2388,8 @@ class Capture:
             self.channel = None
             if self.process:
                 self.process.poll()
+            if not self._starting_capture:
+                self._sync_live_previews()
 
     def _active_webcam(self) -> dict | None:
         preferred = None
@@ -1623,6 +2399,361 @@ class Capture:
         if preferred is None:
             preferred = media.load_selected_webcam(self.personal)
         return media.select_preferred_webcam(self.webcams, preferred)
+
+    def _mic_peak_binary(self) -> Path | None:
+        for candidate in (self.root / 'mic-peak', Path('/usr/lib/lumenstep/mic-peak')):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        return None
+
+    def _recording_target_rect(self) -> tuple[int, int, int, int]:
+        mode = self.prefs.get('mode', 'screen')
+        if mode == 'selection' and self.selected_region:
+            return clamp_region_to_outputs(self.selected_region, self.outputs)
+        if mode == 'window' and self.selected_window:
+            w = self.selected_window
+            return clamp_region_to_outputs((w['x'], w['y'], w['width'], w['height']), self.outputs)
+        if self.selected_output:
+            match = next((o for o in self.outputs if o['name'] == self.selected_output), None)
+            if match:
+                return (match['x'], match['y'], match['width'], match['height'])
+        if self.outputs:
+            first = self.outputs[0]
+            return (first['x'], first['y'], first['width'], first['height'])
+        return (0, 0, 1600, 1000)
+
+    def _on_webcam_geometry_changed(self, width: int, pos: tuple[float, float]):
+        self.prefs['webcamWidth'] = max(WEBCAM_MIN_WIDTH, min(WEBCAM_MAX_WIDTH, int(width)))
+        self.prefs['webcamPos'] = [max(0.0, min(1.0, float(pos[0]))), max(0.0, min(1.0, float(pos[1])))]
+        save_preferences(self.personal, self.prefs)
+
+    def _resolve_device_group(self, kind: str, audio=None, webcams=None) -> dict:
+        audio = self.audio if audio is None else audio
+        webcams = self.webcams if webcams is None else webcams
+        if kind == 'deviceAudio':
+            entries = [d for d in (audio.get('devices') or []) if d.get('available', True)]
+            override = self.prefs.get('deviceAudioSource') or ''
+            default_id = audio.get('device_id')
+            default_label = audio.get('device_label') or ''
+            empty_label = 'No audio output'
+            id_key = 'id'
+        elif kind == 'micAudio':
+            entries = [d for d in (audio.get('mics') or []) if d.get('available', True)]
+            override = self.prefs.get('micAudioSource') or ''
+            default_id = audio.get('mic_id')
+            default_label = audio.get('mic_label') or ''
+            empty_label = 'No microphone'
+            id_key = 'id'
+        else:
+            entries = list(webcams or [])
+            override = self.prefs.get('webcamDevice') or ''
+            default_cam = self._active_webcam() if webcams is None else media.select_preferred_webcam(webcams, None)
+            default_id = default_cam['device'] if default_cam else None
+            default_label = default_cam['name'] if default_cam else ''
+            empty_label = 'No webcam detected'
+            id_key = 'device'
+
+        if kind != 'webcam' and self.checking_audio and not entries and not override:
+            return dict(
+                choices=['Checking…'], index=0, choices_available=False,
+                resolved=None, entry=None, label='Checking…', missing_override=False, entries=[],
+            )
+
+        if not entries and not override:
+            if default_id:
+                label = f'Default ({default_label})' if default_label else f'Default ({default_id})'
+                return dict(
+                    choices=[label], index=0, choices_available=True,
+                    resolved=default_id, entry=None, label=default_label or default_id,
+                    missing_override=False, entries=[],
+                )
+            return dict(
+                choices=[empty_label], index=0, choices_available=False,
+                resolved=None, entry=None, label=empty_label, missing_override=False, entries=[],
+            )
+
+        first = (
+            f'Default ({default_label})' if default_id and default_label
+            else f'Default ({default_id})' if default_id
+            else 'Default (None selected)'
+        )
+        choices = [first] + [d.get('label') or d.get('name') or d[id_key] for d in entries]
+        missing_override = False
+        if not override:
+            index = 0
+            if kind == 'webcam':
+                entry = next((d for d in entries if d[id_key] == default_id), default_cam if default_id else None)
+                resolved = entry
+                label = entry['name'] if entry else empty_label
+            else:
+                entry = next((d for d in entries if d[id_key] == default_id), None)
+                resolved = default_id
+                label = default_label or empty_label
+        else:
+            pos = next((i for i, d in enumerate(entries) if d[id_key] == override), None)
+            if pos is not None:
+                index = pos + 1
+                entry = entries[pos]
+                resolved = entry if kind == 'webcam' else entry[id_key]
+                label = entry.get('label') or entry.get('name') or entry[id_key]
+            else:
+                short = Path(override).name if override.startswith('/dev/') else override.rsplit('.', 1)[-1]
+                choices.append(f'Unavailable ({short})')
+                index = len(choices) - 1
+                entry = None
+                resolved = None
+                label = f'Unavailable ({short})'
+                missing_override = True
+
+        return dict(
+            choices=choices, index=index, choices_available=True,
+            resolved=resolved, entry=entry, label=label,
+            missing_override=missing_override, entries=entries,
+        )
+
+    def _stop_mic_monitor(self):
+        if self.mic_timer:
+            GLib.source_remove(self.mic_timer)
+            self.mic_timer = 0
+        proc = self.mic_proc
+        self.mic_proc = None
+        self.mic_target = None
+        if proc:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+            except OSError:
+                pass
+            self.pool.submit(proc.wait)
+        self.mic_level = 0.0
+        self.mic_level_step = 0
+        self.source_mic_muted = False
+
+    def _send_mic_peak(self, sample: float):
+        if not self.channel:
+            return
+        payload = json.dumps({
+            'micPeak': round(max(0.0, min(1.0, float(sample))), 3),
+            'micMuted': self._effective_mic_muted(),
+        }).encode('utf-8') + b'\n'
+        try:
+            self.channel.sendall(payload)
+        except OSError:
+            self._closed(self.channel)
+
+    def _start_mic_monitor(self, mic_id: str, mic_index: int):
+        target = (mic_id, mic_index)
+        if self.mic_proc and self.mic_target == target and self.mic_proc.poll() is None:
+            return
+        self._stop_mic_monitor()
+        helper = self._mic_peak_binary()
+        if not helper or self.locked() or self.stopped:
+            return
+        try:
+            proc = subprocess.Popen(
+                [str(helper), mic_id, str(mic_index), str(self.runtime), '--monitor'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, bufsize=0,
+            )
+        except OSError:
+            return
+        os.set_blocking(proc.stdout.fileno(), False)
+        self.mic_proc = proc
+        self.mic_target = target
+        self._mic_last_time = time.monotonic()
+
+        def poll_peak():
+            if self.mic_proc is not proc:
+                self.mic_timer = 0
+                return False
+            try:
+                chunk = proc.stdout.read(256)
+            except OSError:
+                chunk = b''
+            if chunk == b'':
+                self.mic_timer = 0
+                self._stop_mic_monitor()
+                return False
+            now = time.monotonic()
+            sample = None
+            if chunk:
+                prev_muted = self.source_mic_muted
+                for byte in chunk:
+                    if byte == 0xFF:
+                        self.source_mic_muted = True
+                        sample = 0.0
+                    else:
+                        self.source_mic_muted = False
+                        val = byte / 254.0
+                        sample = val if sample is None else max(sample, val)
+                if prev_muted != self.source_mic_muted and self.state == 'recording':
+                    self._update_indicator_tooltip()
+            decay = (now - self._mic_last_time) * (1000.0 / 650.0)
+            self._mic_last_time = now
+            if self._effective_mic_muted():
+                self.mic_level = 0.0
+            elif sample is not None:
+                self.mic_level = max(sample, self.mic_level - decay)
+            else:
+                self.mic_level = max(0.0, self.mic_level - decay)
+            if self.channel and (sample is not None):
+                self._send_mic_peak(0.0 if self._effective_mic_muted() else sample)
+            if self.state == 'recording':
+                step = 0 if self._effective_mic_muted() else min(4, int(self.mic_level * 4.99))
+                if step != self.mic_level_step and (now - self._mic_last_panel_push >= 0.1 or step == 0):
+                    self.mic_level_step = step
+                    self._mic_last_panel_push = now
+                    self._update_indicator_tooltip()
+            return True
+
+        self.mic_timer = GLib.timeout_add(40, poll_peak)
+
+    def _sync_live_previews(self):
+        if self.stopped or self.locked():
+            self._stop_mic_monitor()
+            if self.webcam_stage:
+                self.webcam_stage.stop()
+                self.webcam_stage = None
+            return
+        in_capture = self.state in ('pending', 'countdown', 'recording') or self._starting_capture
+        dialog_rec = self.channel is not None and self.prefs.get('kind') == 'recording'
+
+        # Microphone monitor
+        want_mic = False
+        mic_entry = None
+        if in_capture and 'micAudio' in self.inputs:
+            mic_id = self.inputs['micAudio']
+            mic_entry = next((d for d in (self.audio.get('mics') or []) if d['id'] == mic_id), None)
+            want_mic = mic_entry is not None
+        elif dialog_rec and self.prefs.get('micAudio') and not self.checking_audio:
+            mic_group = self._resolve_device_group('micAudio')
+            mic_entry = mic_group['entry']
+            want_mic = mic_entry is not None
+
+        if want_mic and mic_entry is not None and type(mic_entry.get('index')) is int:
+            self._start_mic_monitor(mic_entry['id'], mic_entry['index'])
+            if mic_entry.get('mute') and self.mic_target == (mic_entry['id'], mic_entry['index']):
+                self.source_mic_muted = True
+        else:
+            self._stop_mic_monitor()
+
+        # Live webcam rounded card
+        want_cam = False
+        cam_device = None
+        if in_capture and 'webcam' in self.inputs:
+            cam_info = self.inputs['webcam']
+            cam_device = cam_info.get('device') if isinstance(cam_info, dict) else None
+            want_cam = bool(cam_device)
+        elif dialog_rec and self.prefs.get('webcam'):
+            cam_group = self._resolve_device_group('webcam')
+            cam_info = cam_group['resolved']
+            cam_device = cam_info.get('device') if isinstance(cam_info, dict) else None
+            want_cam = bool(cam_device)
+
+        can_stage = (Layer is not None and Gdk is not None and Gdk.Display.get_default() is not None)
+        if want_cam and can_stage:
+            if self.webcam_stage is None:
+                self.webcam_stage = WebcamStage(self._on_webcam_geometry_changed)
+            show_now = (self.state != 'picking') and not (self.state == 'recording' and self.recording_webcam_hidden)
+            self.webcam_stage.configure(
+                device=cam_device,
+                target_rect=self._recording_target_rect(),
+                width=self.prefs.get('webcamWidth', 240),
+                pos=tuple(self.prefs.get('webcamPos') or (1.0, 1.0)),
+                visible=show_now,
+            )
+        elif self.webcam_stage is not None:
+            self.webcam_stage.stop()
+            self.webcam_stage = None
+
+    def _unmute_selected_mic(self):
+        mic_group = self._resolve_device_group('micAudio')
+        mic_id = mic_group['resolved']
+        if not mic_id or not shutil.which('pactl'):
+            return
+        env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')
+
+        def work():
+            subprocess.run(
+                ['pactl', 'set-source-mute', mic_id, '0'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=3, env=env, check=False,
+            )
+            return discover_audio_sources()
+
+        def done(future):
+            if not future.exception():
+                self.audio = future.result()
+                self.source_mic_muted = False
+                self._sync_live_previews()
+                self.publish()
+
+        self.pool.submit(work).add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def toggle_recording_mic_mute(self):
+        if self.state != 'recording' or 'micAudio' not in self.inputs:
+            return
+        mic_id = self.inputs['micAudio']
+        target_mute = not self._effective_mic_muted()
+        self.recording_mic_muted = target_mute
+        if not target_mute:
+            self.source_mic_muted = False
+        else:
+            self.mic_level = 0.0
+            self.mic_level_step = 0
+        self._update_indicator_tooltip()
+        ff_pid = self.ffmpeg_proc.pid if self.ffmpeg_proc else None
+        unmute_source = (not target_mute)
+        if not shutil.which('pactl') or ff_pid is None:
+            return
+        env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')
+        mic_entry = next((d for d in (self.audio.get('mics') or []) if d['id'] == mic_id), None)
+        mic_idx = mic_entry.get('index') if mic_entry else None
+
+        def work():
+            if unmute_source:
+                subprocess.run(
+                    ['pactl', 'set-source-mute', mic_id, '0'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=3, env=env, check=False,
+                )
+            try:
+                raw = subprocess.check_output(
+                    ['pactl', '--format=json', 'list', 'source-outputs'],
+                    text=True, timeout=3, stderr=subprocess.DEVNULL, env=env,
+                )
+                outputs = json.loads(raw)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return
+            for item in outputs:
+                if not isinstance(item, dict):
+                    continue
+                props = item.get('properties') or {}
+                pid = str(props.get('application.process.id') or '')
+                if pid != str(ff_pid):
+                    continue
+                src_idx = item.get('source')
+                if mic_idx is not None and src_idx != mic_idx:
+                    continue
+                so_idx = item.get('index')
+                if type(so_idx) is int:
+                    subprocess.run(
+                        ['pactl', 'set-source-output-mute', str(so_idx), '1' if target_mute else '0'],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=3, env=env, check=False,
+                    )
+
+        self.pool.submit(work)
+
+    def toggle_recording_webcam(self):
+        if self.state != 'recording' or 'webcam' not in self.inputs:
+            return
+        self.recording_webcam_hidden = not self.recording_webcam_hidden
+        if self.webcam_stage is not None:
+            self.webcam_stage.set_visible_only(not self.recording_webcam_hidden)
+        self._update_indicator_tooltip()
 
     def _snapshot(self) -> dict:
         win_index = -1
@@ -1644,7 +2775,12 @@ class Capture:
         if self.selected_region:
             rx, ry, rw, rh = self.selected_region
             region_text = f'{rw} × {rh} at ({rx}, {ry})'
-        active_cam = self.camera
+        dev_group = self._resolve_device_group('deviceAudio')
+        mic_group = self._resolve_device_group('micAudio')
+        cam_group = self._resolve_device_group('webcam')
+        mic_muted = self._effective_mic_muted()
+        if not mic_muted and mic_group.get('entry') and self.mic_target != (mic_group['entry']['id'], mic_group['entry'].get('index')):
+            mic_muted = bool(mic_group['entry'].get('mute'))
         return {
             'error': self.error,
             'checkingAudio': self.checking_audio,
@@ -1666,12 +2802,22 @@ class Capture:
             'windowIndex': win_index,
             'outputs': out_names or ['No display available'],
             'outputIndex': out_index,
-            'deviceAudioAvailable': bool(self.audio['device_id']),
-            'deviceAudioLabel': self.audio['device_label'] or 'No audio output',
-            'micAudioAvailable': bool(self.audio['mic_id']),
-            'micAudioLabel': self.audio['mic_label'] or 'No microphone',
-            'webcamAvailable': bool(active_cam),
-            'webcamLabel': active_cam['name'] if active_cam else 'No webcam',
+            'deviceAudioAvailable': bool(dev_group['resolved']),
+            'deviceAudioLabel': dev_group['label'],
+            'deviceAudioChoices': dev_group['choices'],
+            'deviceAudioIndex': dev_group['index'],
+            'deviceAudioChoicesAvailable': dev_group['choices_available'],
+            'micAudioAvailable': bool(mic_group['resolved']),
+            'micAudioLabel': mic_group['label'],
+            'micAudioChoices': mic_group['choices'],
+            'micAudioIndex': mic_group['index'],
+            'micAudioChoicesAvailable': mic_group['choices_available'],
+            'micMuted': mic_muted,
+            'webcamAvailable': bool(cam_group['resolved']),
+            'webcamLabel': cam_group['label'],
+            'webcamChoices': cam_group['choices'],
+            'webcamIndex': cam_group['index'],
+            'webcamChoicesAvailable': cam_group['choices_available'],
             'state': self.state,
             'note': self.status_note,
             'lastSaved': self.last_saved,
@@ -1711,6 +2857,20 @@ class Capture:
         elif key in ('pointer', 'sound', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
             self.prefs[key] = bool(value)
             save_preferences(self.personal, self.prefs)
+        elif key in ('deviceAudioIndex', 'micAudioIndex', 'webcamIndex') and type(value) is int:
+            kind_key = key[:-5]
+            pref_key = {'deviceAudio': 'deviceAudioSource', 'micAudio': 'micAudioSource', 'webcam': 'webcamDevice'}[kind_key]
+            id_key = 'device' if kind_key == 'webcam' else 'id'
+            group = self._resolve_device_group(kind_key)
+            if value == 0:
+                self.prefs[pref_key] = ''
+                save_preferences(self.personal, self.prefs)
+            elif 1 <= value <= len(group['entries']):
+                self.prefs[pref_key] = group['entries'][value - 1][id_key]
+                save_preferences(self.personal, self.prefs)
+        elif key == 'unmuteMic':
+            self._unmute_selected_mic()
+            return
         elif key == 'delay' and value in VALID_DELAYS:
             self.prefs['delay'] = int(value)
             save_preferences(self.personal, self.prefs)
@@ -1746,6 +2906,7 @@ class Capture:
         elif key == 'cancel':
             self.close_dialog()
             return
+        self._sync_live_previews()
         self.publish()
 
     def _open_picker(self, mode, windows, outputs, done):
@@ -1799,10 +2960,14 @@ class Capture:
         self._open_picker('color', [], outputs, picked)
 
     def _start_interactive_pick(self, pick_mode: str, *, auto_capture: bool):
+        if auto_capture:
+            self._starting_capture = True
         self.close_dialog()
 
         def open_overlay():
             self._set_state('picking')
+            if self.webcam_stage is not None:
+                self.webcam_stage.set_visible_only(False)
             self.windows = parse_windows_snapshot(self.runtime / 'lumen-windows')
 
             def on_picked(result):
@@ -1810,6 +2975,7 @@ class Capture:
                 if self.stopped:
                     return
                 if result is None:
+                    self._starting_capture = False
                     self._set_state('idle')
                     self.show_dialog()
                     return
@@ -1818,6 +2984,7 @@ class Capture:
                 else:
                     self.selected_window = result
                 if auto_capture:
+                    self._sync_live_previews()
                     # Wait for the overlay surface to unmap before grabbing pixels.
                     self._after_unmap(180, self._schedule_or_execute)
                 else:
@@ -1829,8 +2996,35 @@ class Capture:
         self._after_unmap(140, open_overlay)
 
     def _enabled_inputs(self, audio, camera):
-        values = {'deviceAudio': audio['device_id'], 'micAudio': audio['mic_id'], 'webcam': camera}
-        return {key: value for key, value in values.items() if self.prefs[key] and value}
+        result = {}
+        if self.prefs.get('deviceAudio'):
+            override = self.prefs.get('deviceAudioSource') or ''
+            if override:
+                found = next(
+                    (d['id'] for d in (audio.get('devices') or []) if d['id'] == override and d.get('available', True)),
+                    None,
+                )
+                result['deviceAudio'] = found
+            elif audio.get('device_id'):
+                result['deviceAudio'] = audio['device_id']
+        if self.prefs.get('micAudio'):
+            override = self.prefs.get('micAudioSource') or ''
+            if override:
+                found = next(
+                    (d['id'] for d in (audio.get('mics') or []) if d['id'] == override and d.get('available', True)),
+                    None,
+                )
+                result['micAudio'] = found
+            elif audio.get('mic_id'):
+                result['micAudio'] = audio['mic_id']
+        if self.prefs.get('webcam'):
+            override = self.prefs.get('webcamDevice') or ''
+            if override:
+                found = next((c for c in (self.webcams or []) if c.get('device') == override), None)
+                result['webcam'] = found
+            elif camera:
+                result['webcam'] = camera
+        return result
 
     def _begin_requested_capture(self):
         if self.prefs['kind'] == 'recording':
@@ -1838,7 +3032,21 @@ class Capture:
                 self.status_note = 'Checking audio inputs. Try again in a moment.'
                 self.publish()
                 return
-            self.inputs = self._enabled_inputs(self.audio, self.camera)
+            for kind_key, noun in (
+                ('deviceAudio', 'audio output'),
+                ('micAudio', 'microphone'),
+                ('webcam', 'webcam'),
+            ):
+                if self.prefs.get(kind_key):
+                    grp = self._resolve_device_group(kind_key)
+                    if grp['missing_override']:
+                        self.error = True
+                        self.status_note = f'Selected {noun} is unavailable. Choose another {noun}.'
+                        self.publish()
+                        return
+            self.inputs = {k: v for k, v in self._enabled_inputs(self.audio, self._active_webcam()).items() if v}
+        else:
+            self.inputs = {}
         if not self.outputs:
             self._failed('No display found. Reopen capture after connecting one.')
             return
@@ -1853,7 +3061,9 @@ class Capture:
             self.status_note = 'No open windows found to capture.'
             self.publish()
             return
+        self._starting_capture = self.prefs['kind'] == 'recording'
         self.close_dialog()
+        self._sync_live_previews()
         # Allow the dialog to close cleanly before capturing pixels.
         self._after_unmap(180, self._schedule_or_execute)
 
@@ -2006,7 +3216,8 @@ class Capture:
                 self._failed('Target changed. Review the display or area.')
                 return
             self.webcams = discover_webcams()
-            if self.inputs != self._enabled_inputs(audio, self._active_webcam()):
+            fresh_enabled = {k: v for k, v in self._enabled_inputs(audio, self._active_webcam()).items() if v}
+            if self.inputs != fresh_enabled:
                 self._failed('Recording inputs changed. Review audio and webcam before starting.')
                 return
             try:
@@ -2021,7 +3232,15 @@ class Capture:
     def _launch_recording(self, helper, region, output_name, pointer, fps, width, height, pixfmt, hybrid_flags):
         device_audio = self.inputs.get('deviceAudio')
         mic_audio = self.inputs.get('micAudio')
-        webcam_device = (self.inputs.get('webcam') or {}).get('device')
+        self.recording_mic_muted = False
+        self.recording_webcam_hidden = False
+        self.mic_level = 0.0
+        self.mic_level_step = 0
+        # When WebcamStage is active on Wayland, lumen-screencopy captures the
+        # live rounded card directly — avoiding V4L2 device-busy errors and
+        # supporting live drag, resize, and hide/show during recording.
+        use_stage = ('webcam' in self.inputs and Layer is not None and Gdk is not None and Gdk.Display.get_default() is not None)
+        webcam_device = None if use_stage else (self.inputs.get('webcam') or {}).get('device')
 
         target_dir = Path(self.prefs['videosDir'])
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -2061,7 +3280,9 @@ class Capture:
             return
 
         self.active_record_path = out_path
+        self._starting_capture = False
         self._set_state('recording', 0)
+        self._sync_live_previews()
         GLib.timeout_add(400, self._watch_recording)
 
     def _watch_recording(self):
@@ -2170,4 +3391,9 @@ class Capture:
         if self.overlay is not None:
             self.overlay._finish(None)
         self._cleanup_recording_procs()
+        self._starting_capture = False
+        self._stop_mic_monitor()
+        if self.webcam_stage is not None:
+            self.webcam_stage.stop()
+            self.webcam_stage = None
         self.close_dialog()
