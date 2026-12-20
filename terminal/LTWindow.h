@@ -126,6 +126,7 @@
 // Terminal actions
 - (void)copyFromActiveTerminal:(id)sender;
 - (void)pasteToActiveTerminal:(id)sender;
+- (void)toggleConfirmMultilinePaste:(id)sender;
 - (void)clearScrollback:(id)sender;
 
 // Find

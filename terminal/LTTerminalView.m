@@ -29,6 +29,7 @@
 NSString *const LTTerminalTitleDidChange = @"LTTerminalTitleDidChange";
 NSString *const LTTerminalDidExit = @"LTTerminalDidExit";
 NSString *const LTTerminalElevatedDidChange = @"LTTerminalElevatedDidChange";
+NSString *const LTConfirmMultilinePasteKey = @"LTConfirmMultilinePaste";
 
 static const NSUInteger LTDefaultMaxScrollback = 10000;
 #import "LTFontSettings.h"
@@ -426,6 +427,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (void)_copyFlashTick;
 - (void)_windowDidBecomeKey:(NSNotification *)note;
 - (void)_windowDidResignKey:(NSNotification *)note;
+- (void)_syncFocusSpringsAnimated:(BOOL)animated;
 - (NSUInteger)_topVisibleVirtualRow;
 - (void)_clampScrollOffset;
 - (void)_pointToGrid:(NSPoint)pt outRow:(int *)outVisRow outCol:(int *)outCol;
@@ -770,10 +772,21 @@ static BOOL persistentSessions;
     [self setNeedsDisplay:YES];
 }
 
+- (BOOL)hasPendingPaste {
+    return pendingPaste != nil;
+}
+
 - (void)reviewPaste:(LMReview *)sheet {
     NSString *text = [pendingPaste autorelease];
     pendingPaste = nil;
-    if ([sheet confirmed]) [self deliverPaste:text];
+    [self _syncFocusSpringsAnimated:YES];
+    if ([sheet confirmed]) {
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        [self deliverPaste:text];
+    } else if ([sheet choseSave]) {
+        [self deliverPaste:text];
+    }
 }
 
 - (void)paste:(id)sender {
@@ -791,35 +804,54 @@ static BOOL persistentSessions;
     @catch (NSException *exception) { text = nil; }
     if (![text length] || [pb changeCount] != change || pasteRevision != inputRevision ||
         [[self window] firstResponder] != self) return;
-    NSUInteger breaks = 0, tabs = 0;
+    NSUInteger breaks = 0;
     for (NSUInteger i = 0; i < [text length]; i++) {
         unichar c = [text characterAtIndex:i];
         if (c == '\r' || c == '\n') {
             if (c != '\n' || !i || [text characterAtIndex:i-1] != '\r') breaks++;
-        } else if (c == '\t') tabs++;
-        else if (c < 32 || (c >= 127 && c <= 159)) {
+        } else if (c == '\t') {
+            continue;
+        } else if (c < 32 || (c >= 127 && c <= 159)) {
             [self showProblem:@"Paste blocked. Remove terminal control characters and copy the text again."];
             return;
         }
     }
-    if (!breaks && !tabs) { [self deliverPaste:text]; return; }
+    if (!breaks || ![[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey]) {
+        [self deliverPaste:text];
+        return;
+    }
     // Do not display clipboard contents, even in the password-change PTY.
-    // Describe the invisible bytes and identify the pane independently of
+    // Describe the line breaks and identify the destination independently of
     // any OSC window title supplied by a running program.
     NSWindow *owner = [self window];
     NSString *destination = [owner respondsToSelector:@selector(paneDescription:)]
-        ? [owner paneDescription:self] : @"this pane";
+        ? [owner paneDescription:self] : nil;
+    NSString *countLabel = breaks == 1 ? @"1 line break"
+        : [NSString stringWithFormat:@"%lu lines", (unsigned long)breaks];
+    NSString *heading = [destination length]
+        ? [NSString stringWithFormat:@"Paste %@ into %@?", countLabel, destination]
+        : [NSString stringWithFormat:@"Paste %@?", countLabel];
     BOOL trailing = [text hasSuffix:@"\n"] || [text hasSuffix:@"\r"];
     NSString *message = [NSString stringWithFormat:
-        @"This text contains %lu line break%@%@ and %lu tab%@. It may run commands or change input. Paste only text you trust.",
-        (unsigned long)breaks,breaks == 1 ? @"" : @"s",trailing ? @" (including a final Return)" : @"",
-        (unsigned long)tabs,tabs == 1 ? @"" : @"s"];
+        @"This text contains %lu line break%@%@. Pasted line breaks can run commands immediately in programs without bracketed paste. Change this anytime in Edit → Confirm Multiline Paste.",
+        (unsigned long)breaks, breaks == 1 ? @"" : @"s",
+        trailing ? @" (including a final Return)" : @""];
+    pendingPaste = [text copy];
     LMReview *sheet = [LMReview presentIn:owner header:LMSizeHeader
-        title:[NSString stringWithFormat:@"Paste into %@?",destination] explanation:message
-        confirm:@"Paste" target:self action:@selector(reviewPaste:)];
+        title:heading explanation:message
+        confirm:@"Always Paste" target:self action:@selector(reviewPaste:)];
+    if (!sheet) {
+        [pendingPaste release];
+        pendingPaste = nil;
+        [self _syncFocusSpringsAnimated:NO];
+        return;
+    }
+    [sheet offerSafeDefault:@"Paste"];
+    if ([[self superview] isKindOfClass:[NSSplitView class]]) {
+        [sheet setHighlightView:self];
+    }
     [sheet setTextScale:MAX(1,MIN(2,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]))
         touch:NO rightToLeft:[self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft];
-    if (sheet) pendingPaste = [text copy];
 }
 
 - (void)clearScrollback:(id)sender {
@@ -890,7 +922,8 @@ static BOOL persistentSessions;
 
 - (void)_syncFocusSpringsAnimated:(BOOL)animated {
     BOOL split = [[self superview] isKindOfClass:[NSSplitView class]];
-    double target = (split && viewFocused && windowKey) ? 1.0 : 0.0;
+    BOOL activeTarget = (viewFocused && windowKey) || pendingPaste != nil;
+    double target = (split && activeTarget) ? 1.0 : 0.0;
     NSTimeInterval now = LMMotionNow();
     BOOL instant = !animated || !focusSpringInitialized || !split || LMReducedMotion();
     LMSpringTargetSpec(&focusAlphaSpring, target, now, LMSpringEffectsFast, instant);

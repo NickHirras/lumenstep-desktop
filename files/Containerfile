@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-dev libmd4c-dev pkg-config \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \

@@ -9,6 +9,7 @@
 
 @interface LMReview (TestApproval)
 - (void)confirm:(id)sender;
+- (void)selectSave:(id)sender;
 @end
 #include <stdio.h>
 #include <stdlib.h>
@@ -268,27 +269,58 @@ int main(void) {
     LT_ASSERT([pasteStr isEqualToString:@"\x1b[200~hello-paste\x1b[201~"],
               "Bracketed paste wrapped cleanly: %s", hexBytes(pasteData));
 
+    // Default: multiline + tab paste delivers directly through bracketed paste with no prompt.
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
+    startRawReader(view, win, scriptPath, @"\\x1b[?2004h", @"\\x1b[?2004l", readyFile, outFile, 0.8);
+    [pb setString:@"direct1\ttab\ndirect2\n" forType:NSStringPboardType];
+    [view paste:nil];
+    LT_ASSERT([LMReview activeIn:win] == nil, "Default multiline paste requires no review sheet");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received direct multiline bracketed paste");
+    NSString *directMulti = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
+    LT_ASSERT([directMulti isEqual:@"\x1b[200~direct1\ttab\rdirect2\r\x1b[201~"],
+              "Direct multiline paste wrapped cleanly with no added Return");
+
+    // Opt-in Confirm Multiline Paste: Paste (selectSave:/Return) sends frozen payload once,
+    // Always Paste (confirm:) sends payload and turns LTConfirmMultilinePaste back off.
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:LTConfirmMultilinePasteKey];
     startRawReader(view, win, scriptPath, @"\\x1b[?2004h", @"\\x1b[?2004l", readyFile, outFile, 1.4);
     [pb setString:@"one\ntwo\n" forType:NSStringPboardType];
     [view paste:nil];
     LMReview *review = [LMReview activeIn:win];
-    LT_ASSERT(review != nil, "Multiline paste requires review");
+    LT_ASSERT(review != nil, "Opt-in multiline paste presents review");
     [pb setString:@"new clipboard" forType:NSStringPboardType];
-    [review confirm:nil];
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received approved paste");
+    [review selectSave:nil];
+    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received approved paste via Paste default");
     NSString *reviewed = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
     LT_ASSERT([reviewed isEqual:@"\x1b[200~one\rtwo\r\x1b[201~"], "Exactly the frozen payload with no added Return");
+    LT_ASSERT([[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey],
+              "One-shot Paste keeps Confirm Multiline Paste preference enabled");
     pumpRunLoopMs(200);
     LT_ASSERT([view readyForSessionExit], "Readiness returns after foreground job");
 
+    startRawReader(view, win, scriptPath, @"\\x1b[?2004h", @"\\x1b[?2004l", readyFile, outFile, 1.4);
+    [pb setString:@"always1\nalways2\n" forType:NSStringPboardType];
+    [view paste:nil];
+    review = [LMReview activeIn:win];
+    LT_ASSERT(review != nil, "Review shown before Always Paste dismissal");
+    [review confirm:nil];
+    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received paste via Always Paste");
+    NSString *alwaysOut = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
+    LT_ASSERT([alwaysOut isEqual:@"\x1b[200~always1\ralways2\r\x1b[201~"], "Always Paste delivers exact payload");
+    LT_ASSERT(![[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey],
+              "Always Paste permanently disables Confirm Multiline Paste");
+    pumpRunLoopMs(200);
+
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:LTConfirmMultilinePasteKey];
     [pb setString:@"do-not-send\n" forType:NSStringPboardType];
     [view paste:nil];
     review = [LMReview activeIn:win];
     LT_ASSERT(review != nil, "Review pending before target teardown");
     [view stopShell];
-    [review confirm:nil];
+    [review selectSave:nil];
     LT_ASSERT([view hasExited] && ![view valueForKey:@"pendingPaste"], "Stale paste discarded");
     [[LMReview activeIn:win] cancel:nil];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
     [LTSessionStore endSession:sid host:nil];
     [sid release];
     [view release];

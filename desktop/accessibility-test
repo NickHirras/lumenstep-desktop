@@ -9,6 +9,7 @@ if [[ $0 != /tmp/test/desktop/accessibility-test ]]; then
     if [[ ! $image ]]; then
         image=$(podman build -q --pull=never -f - build/accessibility <<'CONTAINER'
 FROM localhost/lumen-desktop
+ARG DEBIAN_FRONTEND=noninteractive
 RUN sed -i "s|http://deb|https://deb|g" /etc/apt/sources.list.d/debian.sources && \
     apt-get update && apt-get install -y --no-install-recommends \
     libatk-bridge2.0-dev at-spi2-core gir1.2-atspi-2.0 orca xvfb x11-xkb-utils

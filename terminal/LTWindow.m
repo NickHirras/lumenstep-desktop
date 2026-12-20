@@ -97,18 +97,32 @@ static BOOL ltTestLogging(void) {
         [self setNeedsDisplay:YES];
     }
 }
+static LTTerminalView *ltPendingPasteDescendant(NSView *root) {
+    if ([root isKindOfClass:[LTTerminalView class]] && [(LTTerminalView *)root hasPendingPaste])
+        return (LTTerminalView *)root;
+    for (NSView *child in [root subviews]) {
+        LTTerminalView *found = ltPendingPasteDescendant(child);
+        if (found) return found;
+    }
+    return nil;
+}
+
 - (void)syncPaneFocusAnimated:(BOOL)animated {
     double targetBias = 0.0;
     double targetTint = 0.0;
     NSWindow *win = [self window];
     NSResponder *resp = (win && [win isKeyWindow]) ? [win firstResponder] : nil;
-    if ([[self subviews] count] == 2 && [resp isKindOfClass:[NSView class]]) {
+    if ([[self subviews] count] == 2) {
         NSView *first = [[self subviews] objectAtIndex:0];
         NSView *second = [[self subviews] objectAtIndex:1];
-        if ([(NSView *)resp isDescendantOf:first]) {
+        NSView *focusView = [resp isKindOfClass:[NSView class]] ? (NSView *)resp : nil;
+        if (!focusView || (![focusView isDescendantOf:first] && ![focusView isDescendantOf:second])) {
+            focusView = ltPendingPasteDescendant(self);
+        }
+        if (focusView && [focusView isDescendantOf:first]) {
             targetBias = -1.0;
             targetTint = 1.0;
-        } else if ([(NSView *)resp isDescendantOf:second]) {
+        } else if (focusView && [focusView isDescendantOf:second]) {
             targetBias = 1.0;
             targetTint = 1.0;
         }
@@ -399,9 +413,18 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 
 - (NSString *)paneDescription:(NSView *)view {
     LTTerminalTab *tab = [ltController activeTab];
-    NSUInteger index = [[tab allTerminalViews] indexOfObjectIdenticalTo:view];
+    NSArray *panes = [tab allTerminalViews];
+    NSUInteger index = [panes indexOfObjectIdenticalTo:view];
     if (index == NSNotFound) return @"this pane";
-    return [NSString stringWithFormat:@"tab %lu, pane %lu",(unsigned long)[tab tabNumber],(unsigned long)index+1];
+    BOOL multiTabs = [[ltController tabs] count] > 1;
+    BOOL multiPanes = [panes count] > 1;
+    if (multiTabs && multiPanes)
+        return [NSString stringWithFormat:@"tab %lu, pane %lu",(unsigned long)[tab tabNumber],(unsigned long)index+1];
+    if (multiTabs)
+        return [NSString stringWithFormat:@"tab %lu",(unsigned long)[tab tabNumber]];
+    if (multiPanes)
+        return [NSString stringWithFormat:@"pane %lu",(unsigned long)index+1];
+    return nil;
 }
 - (void)trackTerminal:(NSView *)view at:(NSPoint)point {
     terminalScroll = view;
@@ -1402,6 +1425,14 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
         [v paste:sender];
         if (ltTestLogging()) NSLog(@"LumenTerminal: paste active=%ld", (long)activeIndex);
     }
+}
+
+- (void)toggleConfirmMultilinePaste:(id)sender {
+    (void)sender;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL next = ![defaults boolForKey:LTConfirmMultilinePasteKey];
+    [defaults setBool:next forKey:LTConfirmMultilinePasteKey];
+    [defaults synchronize];
 }
 
 - (void)clearScrollback:(id)sender {

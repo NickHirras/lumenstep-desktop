@@ -715,6 +715,61 @@ int main(void) {
     [promptCtrl stopAllSessions];
     [promptCtrl release];
 
+    // Multiline paste review UX in LTWindow: off by default, toggleable via
+    // Confirm Multiline Paste, omits spurious "pane 1" on unsplit tabs, and
+    // spotlights the target split pane when split.
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LTKeepOnClose"];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
+    LTWindowController *pasteCtrl = [[LTWindowController alloc] initWithDelegate:nil];
+    LTWindow *pasteWin = [pasteCtrl window];
+    [pasteCtrl showWindow];
+    pumpLoopMs(300);
+    NSPasteboard *pastePb = [NSPasteboard generalPasteboard];
+    [pastePb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pastePb setString:@": one\n: two\n" forType:NSStringPboardType];
+    [pasteCtrl pasteToActiveTerminal:nil];
+    LT_ASSERT(![LMReview activeIn:pasteWin],
+              "Default LTConfirmMultilinePaste=NO pastes multiline text without review sheet");
+
+    [pasteCtrl toggleConfirmMultilinePaste:nil];
+    LT_ASSERT([[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey],
+              "toggleConfirmMultilinePaste: enables LTConfirmMultilinePaste");
+    [pasteCtrl pasteToActiveTerminal:nil];
+    LMReview *pSheet = [LMReview activeIn:pasteWin];
+    LT_ASSERT(pSheet != nil && [[pSheet accessibilityLabel] isEqual:@"Paste 2 lines?"] &&
+              [pSheet highlightView] == nil,
+              "Single tab + single pane title omits tab/pane numbers ('%s') and needs no pane spotlight",
+              [[pSheet accessibilityLabel] UTF8String]);
+    [pSheet cancel:nil];
+
+    [pasteCtrl newTab:nil];
+    pumpLoopMs(250);
+    [pasteCtrl pasteToActiveTerminal:nil];
+    pSheet = [LMReview activeIn:pasteWin];
+    LT_ASSERT(pSheet != nil && [[pSheet accessibilityLabel] isEqual:@"Paste 2 lines into tab 2?"] &&
+              [pSheet highlightView] == nil,
+              "Multi-tab unsplit paste title names only the tab ('%s'), never 'pane 1'",
+              [[pSheet accessibilityLabel] UTF8String]);
+    [pSheet cancel:nil];
+
+    [pasteCtrl splitRight:nil];
+    pumpLoopMs(250);
+    LTTerminalView *targetPane = [pasteCtrl activeTerminalView];
+    [pasteCtrl pasteToActiveTerminal:nil];
+    pSheet = [LMReview activeIn:pasteWin];
+    LT_ASSERT(pSheet != nil && [[pSheet accessibilityLabel] isEqual:@"Paste 2 lines into tab 2, pane 2?"] &&
+              [pSheet highlightView] == targetPane && [targetPane activePaneFocusAlpha] > 0.9,
+              "Split-pane paste review names tab+pane ('%s'), spotlights target pane, and keeps focus ring lit",
+              [[pSheet accessibilityLabel] UTF8String]);
+    [pasteWin display];
+    [pSheet cancel:nil];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
+    for (LTTerminalView *pv in [pasteCtrl allTerminalViews]) {
+        if ([pv sessionID]) [LTSessionStore endSession:[pv sessionID] host:nil];
+    }
+    [pasteCtrl stopAllSessions];
+    [pasteCtrl release];
+
     [LTSessionStore endSession:paneSid host:nil];
     [LTSessionStore endSession:tabSid host:nil];
     [LTSessionStore endSession:winSid host:nil];

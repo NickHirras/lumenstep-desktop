@@ -551,6 +551,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
         if (dismissed) [self removeFromSuperview];
         [self stopMotion];
     }
+    if (sender) [[self window] displayIfNeeded];
 }
 
 - (void)animate:(BOOL)show {
@@ -658,6 +659,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [previous release];
+    [highlightView release];
     [previousDefault release];
     [previousKey release];
     [departure release];
@@ -685,16 +687,51 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([saveButton superview] == [body documentView])
         [[body documentView] scrollRectToVisible:[saveButton frame]];
 }
+- (void)setHighlightView:(NSView *)view {
+    if (highlightView == view) return;
+    [highlightView release];
+    highlightView = [view retain];
+    [self setNeedsDisplay:YES];
+}
+- (NSView *)highlightView { return highlightView; }
 - (BOOL)choseSave { return choseSave; }
 - (BOOL)confirmed { return confirmed; }
 - (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 - (NSString *)accessibilityLabel { return [heading stringValue]; }
 - (NSString *)accessibilityHelp { return [explanation stringValue]; }
 - (void)drawRect:(NSRect)dirty {
-    CGFloat alpha = LMIsDark() ? LMOpacityScrimDark : LMOpacityScrimLight;
+    BOOL dark = LMIsDark();
+    CGFloat alpha = dark ? LMOpacityScrimDark : LMOpacityScrimLight;
     CGFloat fade = MIN(1.0, MAX(0.0, scrim.value));
-    [[NSColor colorWithCalibratedWhite:0 alpha:fade * alpha] set];
-    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+    NSRect full = [self bounds];
+    NSRect spot = NSZeroRect;
+    if (highlightView && [highlightView window] == [self window] && ![highlightView isHiddenOrHasHiddenAncestor]) {
+        spot = NSIntersectionRect(full, [self convertRect:[highlightView bounds] fromView:highlightView]);
+    }
+    if (!NSIsEmptyRect(spot) && !NSEqualRects(spot, full)) {
+        CGFloat outer = fade * alpha;
+        [[NSColor colorWithCalibratedWhite:0 alpha:outer] set];
+        if (NSMinY(spot) > NSMinY(full))
+            NSRectFillUsingOperation(NSMakeRect(NSMinX(full), NSMinY(full), NSWidth(full), NSMinY(spot) - NSMinY(full)), NSCompositeSourceOver);
+        if (NSMaxY(spot) < NSMaxY(full))
+            NSRectFillUsingOperation(NSMakeRect(NSMinX(full), NSMaxY(spot), NSWidth(full), NSMaxY(full) - NSMaxY(spot)), NSCompositeSourceOver);
+        if (NSMinX(spot) > NSMinX(full))
+            NSRectFillUsingOperation(NSMakeRect(NSMinX(full), NSMinY(spot), NSMinX(spot) - NSMinX(full), NSHeight(spot)), NSCompositeSourceOver);
+        if (NSMaxX(spot) < NSMaxX(full))
+            NSRectFillUsingOperation(NSMakeRect(NSMaxX(spot), NSMinY(spot), NSMaxX(full) - NSMaxX(spot), NSHeight(spot)), NSCompositeSourceOver);
+        [[NSColor colorWithCalibratedWhite:0 alpha:outer * 0.22] set];
+        NSRectFillUsingOperation(spot, NSCompositeSourceOver);
+        LMPalette pal = LMPaletteCurrent();
+        unsigned base = dark ? LMPaletteDarkCanvas : LMPaletteLightCanvas;
+        unsigned accent = LMEnsureContrast(pal.accent, base, dark, 4.5);
+        [[LMRawColor(accent) colorWithAlphaComponent:fade * 0.9] setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRect:NSInsetRect(spot, 1.0, 1.0)];
+        [ring setLineWidth:2.0];
+        [ring stroke];
+    } else {
+        [[NSColor colorWithCalibratedWhite:0 alpha:fade * alpha] set];
+        NSRectFillUsingOperation(full, NSCompositeSourceOver);
+    }
     if (departure) {
         NSRect rect = [panel frame];
         rect.origin.y += NSHeight(rect) - [departure size].height;
@@ -762,6 +799,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [cancelButton setNextKeyView:nil];
     [confirmButton setNextKeyView:nil];
     [saveButton setNextKeyView:nil];
+    [highlightView release];
+    highlightView = nil;
     if (!closing && previous && [previous window] == owner && ![previous isHiddenOrHasHiddenAncestor]
         && [owner makeFirstResponder:previous]) {
         if (selection.location != NSNotFound && [previous isKindOfClass:[NSControl class]]) {

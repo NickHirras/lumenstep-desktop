@@ -498,18 +498,56 @@ int main(void) {
               [[view terminalTitle] UTF8String]);
 
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    [pb setString:@"echo unsafe\n" forType:NSStringPboardType];
+    // Default (LTConfirmMultilinePaste == NO): tabs and newlines paste directly
+    // into bash's bracketed-paste buffer without an LMReview modal; pressing
+    // Enter executes the buffered multiline command.
+    [pb setString:@":\tfirst\nprintf '\\033]0;DirectMultiOK\\007'\n" forType:NSStringPboardType];
     [view paste:nil];
-    LT_ASSERT([LMReview activeIn:win] && [[view valueForKey:@"pendingPaste"] isEqual:@"echo unsafe\n"],
-        "Trailing newline is held for review");
-    [pb setString:@"replacement" forType:NSStringPboardType];
-    LT_ASSERT([[view valueForKey:@"pendingPaste"] isEqual:@"echo unsafe\n"], "Review freezes original data");
-    [[LMReview activeIn:win] cancel:nil];
-    LT_ASSERT(![view valueForKey:@"pendingPaste"], "Cancel drops pending input");
+    LT_ASSERT(![LMReview activeIn:win] && ![view hasPendingPaste],
+        "Default paste delivers tabs and newlines directly without an LMReview prompt");
+    pumpRunLoopMs(120);
+    sendSyntheticText(view, win, @"\r");
+    LT_ASSERT(waitForTitle(view, @"DirectMultiOK", 4000),
+        "Expected direct multiline+tab paste + Enter to update title, got '%s'",
+        [[view terminalTitle] UTF8String]);
+
     [pb setString:@"\033[201~exit" forType:NSStringPboardType];
     [view paste:nil];
-    LT_ASSERT([LMReview activeIn:win] && ![view valueForKey:@"pendingPaste"], "Reject embedded bracket terminator");
+    LT_ASSERT([LMReview activeIn:win] && ![view hasPendingPaste],
+        "Reject embedded bracket terminator even when multiline confirmation is off");
     [[LMReview activeIn:win] cancel:nil];
+
+    // Opt-in (LTConfirmMultilinePaste == YES): plain tabs still paste directly,
+    // multiline text opens the non-destructive review sheet with Paste default
+    // and Always Paste permanent opt-out.
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:LTConfirmMultilinePasteKey];
+    [pb setString:@"printf '\\033]0;TabNoPrompt\\007\t'" forType:NSStringPboardType];
+    [view paste:nil];
+    LT_ASSERT(![LMReview activeIn:win] && ![view hasPendingPaste],
+        "Plain tabs never trigger multiline paste review");
+    sendSyntheticText(view, win, @"\r");
+    LT_ASSERT(waitForTitle(view, @"TabNoPrompt", 4000),
+        "Expected tab paste + Enter to update title, got '%s'",
+        [[view terminalTitle] UTF8String]);
+
+    [pb setString:@"echo unsafe\n" forType:NSStringPboardType];
+    [view paste:nil];
+    LMReview *pasteSheet = [LMReview activeIn:win];
+    LT_ASSERT(pasteSheet && [view hasPendingPaste] && [[view valueForKey:@"pendingPaste"] isEqual:@"echo unsafe\n"],
+        "Trailing newline is held for review when LTConfirmMultilinePaste=YES");
+    LT_ASSERT([[pasteSheet accessibilityLabel] isEqual:@"Paste 1 line break?"],
+        "Standalone unsplit paste review uses clean line-break title, got '%s'",
+        [[pasteSheet accessibilityLabel] UTF8String]);
+    NSResponder *defaultFocus = [win firstResponder];
+    LT_ASSERT([defaultFocus isKindOfClass:[NSButton class]] &&
+              [[(NSButton *)defaultFocus title] isEqual:@"Paste"] &&
+              [win defaultButtonCell] == [(NSButton *)defaultFocus cell],
+        "Paste is the safe primary default button (not Cancel or red Danger)");
+    [pb setString:@"replacement" forType:NSStringPboardType];
+    LT_ASSERT([[view valueForKey:@"pendingPaste"] isEqual:@"echo unsafe\n"], "Review freezes original data");
+    [pasteSheet cancel:nil];
+    LT_ASSERT(![view hasPendingPaste], "Cancel drops pending input");
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
 
     // 7e. A mouse selection follows its text once the scrollback is full.
     sendSyntheticText(view, win,

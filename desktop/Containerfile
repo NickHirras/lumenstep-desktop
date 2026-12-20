@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest AS apps
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     dpkg-dev patch fonts-liberation2 labwc libx11-dev wtype xwayland grim wlr-randr wlrctl wmctrl dbus-daemon \
     python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 \
@@ -22,6 +23,7 @@ RUN mkdir -p build/contacts build/files build/calendar /seed /mail-seed /theme &
     python3 /tmp/afterglow.py /seed/Afterglow.png && cp files/FieldNotes.rtf /seed/ && \
     ln -s /work/build/Lumen.theme /theme/Lumen.theme
 FROM docker.io/library/debian:trixie-slim AS toolchain
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libwlroots-0.18-dev meson gcc pkg-config curl ca-certificates bzip2 patch wayland-protocols xwayland
 WORKDIR /src
@@ -45,6 +47,7 @@ COPY desktop/appmenu.patch desktop/keyboard-enter.patch /tmp/
 RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
     ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 FROM toolchain AS native
+ARG DEBIAN_FRONTEND=noninteractive
 WORKDIR /native
 COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
 COPY desktop/arrange.h src/
@@ -72,11 +75,13 @@ RUN wayland-scanner client-header /src/protocol/wlr-screencopy-unstable-v1.xml w
     wayland-scanner private-code /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-code.c && \
     gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c $(pkg-config --cflags --libs wayland-client)
 FROM docker.io/library/debian:trixie-slim AS locker
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends meson gcc pkg-config curl ca-certificates xz-utils libcairo2-dev libpam0g-dev libwayland-dev libxkbcommon-dev wayland-protocols
 WORKDIR /locker
 COPY login/locker/ /locker/
 RUN bash /locker/build
 FROM apps
+ARG DEBIAN_FRONTEND=noninteractive
 COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
 COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
 RUN apt-get update && apt-get install -y --no-install-recommends qt6-wayland qt6-gtk-platformtheme && rm -rf /var/lib/apt/lists/*

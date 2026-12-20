@@ -9,6 +9,7 @@
 extern NSString *const LTTerminalTitleDidChange;
 extern NSString *const LTTerminalDidExit;
 extern NSString *const LTTerminalElevatedDidChange;
+extern NSString *const LTConfirmMultilinePasteKey;
 
 @class LTSession;
 
@@ -107,6 +108,7 @@ extern NSString *const LTTerminalElevatedDidChange;
 - (BOOL)isElevated;
 - (void)copy:(id)sender;
 - (void)paste:(id)sender;
+- (BOOL)hasPendingPaste;
 - (void)clearScrollback:(id)sender;
 - (void)setFontSize:(CGFloat)size;
 - (NSRange)findPosition;

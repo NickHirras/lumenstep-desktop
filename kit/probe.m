@@ -647,8 +647,13 @@ static void reviewGeometry(void) {
     assert(![LMReview activeIn:owner] && contact->cancellations == 6);
     sheet = [LMReview presentIn:owner header:0 title:@"Close?" explanation:text
         confirm:@"Discard" target:contact action:@selector(reviewEnded:)];
+    NSView *spotPane = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 120)] autorelease];
+    [[owner contentView] addSubview:spotPane positioned:NSWindowBelow relativeTo:sheet];
+    [sheet setHighlightView:spotPane];
+    assert([sheet highlightView] == spotPane);
+    [owner display];
     [owner close];
-    assert(![sheet superview] && contact->cancellations == 7);
+    assert(![sheet superview] && ![sheet highlightView] && contact->cancellations == 7);
     [owner release];
     [contact release];
 }

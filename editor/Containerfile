@@ -1,3 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends libaspell-dev aspell-en && rm -rf /var/lib/apt/lists/*

@@ -104,6 +104,8 @@
       keyEquivalent:@"C" modifierMask:ctrlShift];
     [self addItemTo:editMenu title:@"Paste" action:@selector(pasteToActiveTerminal:) target:self
       keyEquivalent:@"V" modifierMask:ctrlShift];
+    [self addItemTo:editMenu title:@"Confirm Multiline Paste" action:@selector(toggleConfirmMultilinePaste:) target:self
+      keyEquivalent:@"" modifierMask:0];
     [editMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:editMenu title:@"Find…" action:@selector(toggleFindBar:) target:self
       keyEquivalent:@"F" modifierMask:ctrlShift];
@@ -339,6 +341,14 @@
     [[self activeController] pasteToActiveTerminal:sender];
 }
 
+- (void)toggleConfirmMultilinePaste:(id)sender {
+    (void)sender;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL next = ![defaults boolForKey:LTConfirmMultilinePasteKey];
+    [defaults setBool:next forKey:LTConfirmMultilinePasteKey];
+    [defaults synchronize];
+}
+
 - (void)toggleFindBar:(id)sender {
     [[self activeController] toggleFindBar:sender];
 }
@@ -386,6 +396,10 @@
     LTWindowController *ctrl = [self activeController];
     if ([ctrl isReviewing]) return NO;
     SEL action = [item action];
+    if (sel_isEqual(action,@selector(toggleConfirmMultilinePaste:))) {
+        [item setState:[[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey] ? NSOnState : NSOffState];
+        return YES;
+    }
     if (sel_isEqual(action,@selector(moveLeft:))) return [ctrl activeIndex] > 0;
     if (sel_isEqual(action,@selector(moveRight:))) return [ctrl activeIndex]+1 < (NSInteger)[[ctrl tabs] count];
     if (sel_isEqual(action,@selector(detachTab:))) return [[ctrl tabs] count] > 1;
@@ -518,6 +532,7 @@ int main(int argc, const char *argv[]) {
         [NSDictionary dictionaryWithObjectsAndKeys:
             @"YES", @"GSSuppressAppIcon",
             [NSNumber numberWithBool:YES], @"LTKeepOnClose",
+            [NSNumber numberWithBool:NO], LTConfirmMultilinePasteKey,
             nil]];
     [NSApplication sharedApplication];
     LTAppDelegate *delegate = [[LTAppDelegate alloc] init];

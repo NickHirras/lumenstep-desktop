@@ -48,7 +48,7 @@
 // In windowShouldClose: cancel an active review and return NO. Use activeIn:
 // to disable conflicting app commands. Revalidate the target on confirmation.
 @interface LMReview : NSView {
-    NSView *panel, *previous;
+    NSView *panel, *previous, *highlightView;
     LMScrollView *body;
     NSTextField *heading, *explanation;
     NSButton *cancelButton, *confirmButton, *saveButton;
@@ -79,6 +79,11 @@
 - (void)offerSave:(NSString *)title;
 // For a non-destructive alternative such as Keep Both. Escape still cancels.
 - (void)offerSafeDefault:(NSString *)title;
+// Spotlight a target subview (such as one split pane) while dimming siblings.
+- (void)setHighlightView:(NSView *)view;
+- (NSView *)highlightView;
+- (NSString *)accessibilityLabel;
+- (NSString *)accessibilityHelp;
 - (BOOL)choseSave;
 - (BOOL)confirmed;
 - (void)cancel:(id)sender;

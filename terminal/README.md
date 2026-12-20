@@ -58,7 +58,7 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 
 Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+click keeps the original anchor. Copy preserves the range and pulses it once. Reduced motion shows a stationary check. A right-click offers commands for the selection. Middle-click never substitutes the clipboard for PRIMARY, which the native Wayland pasteboard does not yet provide.
 
-**Ctrl+Shift+V** sends single-line text to the running program. A paste with tabs or line breaks, including a final Return, asks for review. Return or Escape cancels. To accept with the keyboard, press Tab to focus **Paste**, then Space. The decision applies to the original text and live pane, even if the clipboard changes. Terminal rejects embedded escape and other unsafe control bytes. It respects bracketed paste and never adds Return. Pasted line breaks can run commands immediately in some programs.
+**Ctrl+Shift+V** sends pasted text—including tabs and multiple lines—directly to the running program with bracketed paste, never adding Return, while rejecting embedded escape and other unsafe control bytes. Enable **Edit → Confirm Multiline Paste** (also available in the **⋯** actions menu) if you want a review sheet before pasting line breaks. In that sheet, **Paste** (**Return**) sends the frozen text to the original live pane, **Always Paste** turns the prompt back off, and **Cancel** (**Escape**) aborts; split tabs keep the destination pane highlighted while sibling panes dim. Pasted line breaks can run commands immediately in programs that do not enable bracketed paste.
 
 ## Shortcuts
 

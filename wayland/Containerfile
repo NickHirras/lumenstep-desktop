@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       curl ca-certificates patch xz-utils wayland-protocols \
       libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev weston && \

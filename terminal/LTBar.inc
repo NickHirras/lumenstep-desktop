@@ -622,6 +622,12 @@ typedef enum {
     [tabsItem setTarget:controller];
     [tabsItem setEnabled:!reviewing];
     [tabsItem setState:([controller isFindVisible] && filter != nil) ? NSOnState : NSOffState];
+    NSMenuItem *confirmPaste = [menu addItemWithTitle:@"Confirm Multiline Paste"
+                                               action:@selector(toggleConfirmMultilinePaste:)
+                                        keyEquivalent:@""];
+    [confirmPaste setTarget:controller];
+    [confirmPaste setEnabled:!reviewing];
+    [confirmPaste setState:[[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey] ? NSOnState : NSOffState];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
