@@ -125,8 +125,6 @@ static inline const char *lm_match_builtin_ssd_icon_path(const char *app_id) {
           "M22.65 9.35l-1.85 1.85 M11.2 20.8l-1.85 1.85" },
         { "lumeneditor", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
         { "org.lumenstep.editor", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
-        { "lumenbrowser", "M26 16a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M21 11l-3 7-7 3 3-7z M14 14l4 4" },
-        { "org.lumenstep.browser", "M26 16a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M21 11l-3 7-7 3 3-7z M14 14l4 4" },
         { "lumenterminal", "M8 10l6 6-6 6m8 0h8" },
         { "org.lumenstep.terminal", "M8 10l6 6-6 6m8 0h8" },
         { "lumencalculator", "M8 7h16v18H8zM8 13h16 M12 17h1m6 0h1m-8 4h1m6 0h1" },

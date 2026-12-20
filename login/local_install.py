@@ -30,6 +30,9 @@ PACKAGE_RENAMES = {
     "lumenstep-gorm": "lumenstep-interface-builder",
     "lumenstep-textedit": "lumenstep-editor",
 }
+RETIRED_PACKAGES = frozenset({
+    "lumenstep-browser",
+})
 DEB_NAME_RE = re.compile(r"^(lumenstep-[a-z0-9-]+)_([^_]+)_([^_]+)\.deb$")
 DEB_DEP_RE = re.compile(r"\b(lumenstep-[a-z0-9-]+)\b")
 
@@ -182,7 +185,7 @@ def select_local_debs(
 ) -> tuple[str, list[Path], list[str]]:
     targets = []
     for pkg in installed:
-        if pkg == ARCHIVE_PACKAGE:
+        if pkg == ARCHIVE_PACKAGE or (pkg in RETIRED_PACKAGES and pkg not in available):
             continue
         mapped = PACKAGE_RENAMES.get(pkg, pkg) if pkg not in available else pkg
         if mapped not in targets:
@@ -191,6 +194,8 @@ def select_local_debs(
         pkg = normalize_package_name(raw)
         if pkg == ARCHIVE_PACKAGE:
             raise RuntimeError(f"{ARCHIVE_PACKAGE} is managed by the signed archive, not local builds.")
+        if pkg in RETIRED_PACKAGES and pkg not in available:
+            raise RuntimeError(f"{pkg} has been retired; use a standard Debian or upstream browser instead.")
         if pkg not in targets:
             targets.append(pkg)
     if not targets:
@@ -233,8 +238,8 @@ def build_rollback_specs(
     installed: dict[str, str],
     target_version: str,
 ) -> list[str]:
-    # Browser is local-only and can continue using the published runtime.
-    targets = sorted(pkg for pkg in installed if pkg not in (ARCHIVE_PACKAGE, "lumenstep-browser"))
+    # Skip retired local-only packages that have no archive counterpart.
+    targets = sorted(pkg for pkg in installed if pkg not in (ARCHIVE_PACKAGE, *RETIRED_PACKAGES))
     if not targets:
         raise RuntimeError("No installed lumenstep-* packages found to roll back.")
     return [f"{pkg}={target_version}" for pkg in targets]
@@ -313,7 +318,12 @@ def main(argv: list[str] | None = None) -> int:
     available = discover_local_debs(packages_dir)
     local_version, debs, skipped_available = select_local_debs(installed, available, args.extra)
 
-    installed_non_archive = {k: v for k, v in installed.items() if k != ARCHIVE_PACKAGE}
+    retired_installed = sorted(
+        pkg for pkg in installed if pkg in RETIRED_PACKAGES and pkg not in available
+    )
+    installed_non_archive = {
+        k: v for k, v in installed.items() if k not in (ARCHIVE_PACKAGE, *retired_installed)
+    }
     installed_versions = sorted(set(installed_non_archive.values()))
     apt_paths = [format_apt_path(path) for path in debs]
 
@@ -328,12 +338,15 @@ def main(argv: list[str] | None = None) -> int:
     if any_downgrade:
         cmd.append("--allow-downgrades")
     cmd.extend(apt_paths)
+    cmd.extend(f"{pkg}-" for pkg in retired_installed)
 
     print(f"Suite: {suite}")
     print(f"Packages directory: {packages_dir}")
     print(f"Installed version(s): {', '.join(installed_versions) if installed_versions else 'none'}")
     print(f"Local build version:  {local_version}")
     print(f"Selected packages:    {len(debs)} installed matching package(s)")
+    if retired_installed:
+        print(f"Removing retired:     {', '.join(retired_installed)}")
     if ARCHIVE_PACKAGE in installed:
         print(f"Left untouched:       {ARCHIVE_PACKAGE} (managed by signed archive)")
     if skipped_available:

@@ -74,8 +74,6 @@ class TestSwitcherHelpers(unittest.TestCase):
         self.assertEqual(resolver.display_name('SimpleAgenda'), 'Calendar')
         self.assertEqual(resolver.display_name('AddressManager'), 'Contacts')
         self.assertEqual(resolver.display_name('GNUMail'), 'Mail')
-        self.assertEqual(resolver.display_name('LumenBrowser'), 'Browser')
-        self.assertEqual(switcher.APP_ID_TO_DESKTOP['LumenBrowser'], 'org.lumenstep.browser.desktop')
         self.assertEqual(resolver.display_name('LumenTerminal'), 'Terminal')
         self.assertEqual(resolver.display_name('LumenSettings'), 'System Settings')
         self.assertEqual(resolver.display_name('org.example.MyEditor'), 'MyEditor')

@@ -56,9 +56,6 @@
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
   <windowRules>
-    <windowRule identifier="LumenBrowser" title="Browser">
-      <action name="SetDecorations" decorations="border"/>
-    </windowRule>
     <windowRule identifier="InterfaceBuilder" title="* — Interface Builder">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

@@ -221,7 +221,7 @@ window.destroy()
         packages.add('music')  # stable package and desktop ID
         packages.remove('watch')
         packages.add('tv')  # stable package and desktop ID
-        packages.update('browser calendar contacts mail files store controls interface-builder projectcenter'.split())
+        packages.update('calendar contacts mail files store controls interface-builder projectcenter'.split())
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

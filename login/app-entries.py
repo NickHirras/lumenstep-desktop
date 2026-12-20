@@ -6,7 +6,6 @@ from app_icons import svg
 
 # Package, title, category, search keywords, accepted MIME types / URI schemes.
 APPS = {
-    'browser': ('Browser', 'Network;WebBrowser', 'web;Chromium;CEF;tabs', 'x-scheme-handler/http;x-scheme-handler/https'),
     'files': ('Files', 'System;FileTools;FileManager', 'folders;documents;directory', 'inode/directory'),
     'calendar': ('Calendar', 'Office;Calendar', 'agenda;events;ics', 'text/calendar'),
     'contacts': ('Contacts', 'Office;ContactManagement', 'address book;vcard;vcf', 'text/vcard;text/x-vcard'),
@@ -30,7 +29,6 @@ APPS = {
 }
 
 WM_CLASSES = {
-    'browser': 'LumenBrowser',
     'files': 'LumenFiles',
     'calendar': 'LumenCalendar',
     'contacts': 'LumenContacts',
@@ -54,7 +52,6 @@ WM_CLASSES = {
 }
 
 EXEC_FIELD_CODES = {
-    'browser': ' %u',
     'mail': ' %u',
     'files': ' %U',
     'editor': ' %F',

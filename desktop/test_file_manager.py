@@ -125,6 +125,14 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
             (apps_dir / 'Zipper.desktop').write_text(
                 '[Desktop Entry]\nType=Application\nName=Zipper\nExec=/bin/true %f\nMimeType=inode/directory;\n'
             )
+            (apps_dir / 'brave-browser.desktop').write_text(
+                '[Desktop Entry]\nType=Application\nName=Brave\nExec=/bin/true %u\n'
+                'MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;\n'
+            )
+            (apps_dir / 'firefox-esr.desktop').write_text(
+                '[Desktop Entry]\nType=Application\nName=Firefox ESR\nExec=/bin/true %u\n'
+                'MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;\n'
+            )
             subprocess.run(['update-desktop-database', str(apps_dir)], check=False)
 
             probe = (
@@ -135,6 +143,10 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 '  "text/plain": "org.lumenstep.editor.desktop",\n'
                 '  "application/pdf": "org.lumenstep.preview.desktop",\n'
                 '  "audio/mpeg": "org.lumenstep.music.desktop",\n'
+                '  "x-scheme-handler/http": "brave-browser.desktop",\n'
+                '  "x-scheme-handler/https": "brave-browser.desktop",\n'
+                '  "text/html": "brave-browser.desktop",\n'
+                '  "application/xhtml+xml": "brave-browser.desktop",\n'
                 '  "x-scheme-handler/mailto": "org.lumenstep.mail.desktop",\n'
                 '  "text/calendar": "org.lumenstep.calendar.desktop",\n'
                 '  "text/vcard": "org.lumenstep.contacts.desktop",\n'

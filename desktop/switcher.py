@@ -61,7 +61,6 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     'LumenCalculator': ('Calculator', 'calculator'),
     'LumenDictionary': ('Dictionary', 'dictionary'),
     'LumenChess': ('Chess', 'chess'),
-    'LumenBrowser': ('Browser', 'org.lumenstep.browser'),
     'LumenEditor': ('Editor', 'editor'),
     'LumenTerminal': ('Terminal', 'terminal'),
     'ProjectCenter': ('ProjectCenter', 'projectcenter'),
@@ -86,7 +85,6 @@ APP_ID_TO_DESKTOP: dict[str, str] = {
     'LumenMail': 'org.lumenstep.mail.desktop',
     'Gallery': 'org.lumenstep.controls.desktop',
     'LumenStore': 'org.lumenstep.store.desktop',
-    'LumenBrowser': 'org.lumenstep.browser.desktop',
     'LumenEditor': 'org.lumenstep.editor.desktop',
     'LumenPreview': 'org.lumenstep.preview.desktop',
     'LumenReader': 'org.lumenstep.reader.desktop',
@@ -436,7 +434,6 @@ def _render_monogram_surface(label: str, size: int, scale: int) -> cairo.ImageSu
 BUILTIN_SSD_APP_IDS: frozenset[str] = frozenset({
     'lumensettings', 'systempreferences', 'org.lumenstep.settings',
     'lumeneditor', 'org.lumenstep.editor',
-    'lumenbrowser', 'org.lumenstep.browser',
     'lumenterminal', 'org.lumenstep.terminal',
     'lumencalculator', 'org.lumenstep.calculator',
     'lumenlisten', 'lumenmusic', 'lumennowplaying', 'org.lumenstep.music',

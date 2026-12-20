@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Scalable launcher art. Paths use a 32-unit square with a six-unit inset."""
 ART = {
-    'browser': ('34c4eb', '2741c7', 'M26 16a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M21 11l-3 7-7 3 3-7z M14 14l4 4'),
     'files': ('54caff', '006bd9', 'M6 23V9h8l2 3h10v11z M6 15h20'),
     'calendar': ('ff8072', 'c62e50', 'M7 10h18v15H7z M7 14h18 M11 7v4 M21 7v4 M12 18h1m5 0h1m-7 3h1'),
     'contacts': ('ffb85e', 'db542a', 'M19 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M8 24q0-7 7-7t7 7 M25 10h2m-2 5h2m-2 5h2'),

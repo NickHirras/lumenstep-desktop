@@ -148,7 +148,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 
 | Group | Packages and services |
 | --- | --- |
-| Network and authentication | NetworkManager, Wi-Fi support and BlueZ Bluetooth support |
+| Network, web and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and Firefox ESR (unless Chromium or another web browser is already installed) |
 | Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
 | Printing and discovery | CUPS, IPP over USB, printer settings, Avahi and mDNS |
 | Storage | UDisks, udiskie, GVfs backends and FUSE |
@@ -213,7 +213,6 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
-| `lumenstep-browser` | Optional native CEF browser in local builds only |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
@@ -244,8 +243,6 @@ To test work-in-progress changes directly on a Debian workstation already runnin
 # 3. Apply the local upgrade (APT still shows the plan and asks to confirm):
 ./lumen local-install --apply
 ```
-
-To install [Browser](../browser/README.md) for the first time, use `./lumen local-install --extra browser --apply` at step 3. Open **All Apps → Internet → Browser (LumenStep)** or run `lumen-browser`. Browser includes its own Chromium engine, runs directly on Wayland and saves site data in your account. The desktop package does not require it. Local builds download a checksummed CEF distribution on the build machine. Ordinary archive releases and rollback leave the separately installed local browser alone.
 
 How it works and useful options:
 
@@ -279,7 +276,7 @@ The debuginfod server supplies symbols for Debian libraries such as GNUstep and 
 
 The installed desktop publishes its light/dark preference, GTK theme and split window button layout (`minimize,maximize:close`) to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme and button layout on normal logout. GTK 3 and 4 themes live under the session runtime directory and give standard header bar buttons the same symbols as the compositor. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.
 
-The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The published packages do not install a browser.
+The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. With default recommendations, the full desktop installs Firefox ESR unless Chromium or another web browser is already present.
 
 ## Signed APT updates
 

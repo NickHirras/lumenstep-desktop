@@ -87,8 +87,6 @@ NATIVE_APPS["Interface Builder"] = ("InterfaceBuilder", ["bash", "gorm/start"])
 MENU_APPS.append("Interface Builder")
 if 'LUMEN_LOGIN' in os.environ:
     if INSTALLED:
-        NATIVE_APPS['Browser'] = ('LumenBrowser', ['bash', 'browser/start'])
-        MENU_APPS.append('Browser')
         for _, command in NATIVE_APPS.values():
             if 'bash' in command:
                 command[command.index('bash') + 1] += '-installed'

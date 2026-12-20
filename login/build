@@ -14,7 +14,6 @@ if [[ -n $client ]]; then
     opts+=(-i -e LUMEN_RELEASE_GOOGLE=1)
 fi
 if [[ -n ${LUMEN_LOCAL_SUFFIX:-} ]]; then
-    bash browser/run build
     opts+=(-e LUMEN_LOCAL_SUFFIX)
 fi
 mkdir -p "$vm" "$packages"

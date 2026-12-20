@@ -235,6 +235,15 @@ class TestLocalInstallHelper(unittest.TestCase):
                     {"lumenstep-shell": "0.6.5-2+sid1", "lumenstep-files": "0.6.5-2+sid1"},
                     available,
                 )
+            ver, debs, skipped = select_local_debs(
+                {"lumenstep-shell": "0.6.5-2+sid1", "lumenstep-browser": "0.7.3-1+sid1+local.1"},
+                available,
+            )
+            self.assertEqual(ver, "0.6.5-2+sid1+local.1")
+            self.assertEqual([p.name for p in debs], ["lumenstep-shell_0.6.5-2+sid1+local.1_amd64.deb"])
+            self.assertEqual(skipped, [])
+            with self.assertRaises(RuntimeError):
+                select_local_debs({"lumenstep-shell": "0.6.5-2+sid1"}, available, extra=["browser"])
 
     def test_rollback_specs_and_base_version(self) -> None:
         installed = {
