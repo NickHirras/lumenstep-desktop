@@ -1349,7 +1349,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (activeSection==LMViewServices && serverAccount &&
         (serverShelf || ![[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"]))
         [[searchField cell] setPlaceholderString:@"Search server and press Return"];
-    if (activeSection==LMViewRadio) [[searchField cell] setPlaceholderString:guideOpen?@"Search programs, topics or stations":@"Find stations or paste stream URL"];
+    if (activeSection==LMViewRadio) [[searchField cell] setPlaceholderString:guideOpen?@"Search shows, stations or cities":@"Find stations or paste stream URL"];
     if (activeSection==LMViewShows && !listen->show) [[searchField cell] setPlaceholderString:@"Find shows or paste feed URL"];
     [searchField setToolTip:[[searchField cell] placeholderString]];
     [bar refresh];

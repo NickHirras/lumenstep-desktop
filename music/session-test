@@ -309,8 +309,10 @@ ctrl w
 state Paused
 key Escape
 ctrl f
-wtype 'City Voices'
+wtype 'Dillingham'
 key Return
+dump alaska
+grep -q 'Local Report, KDLG 670 AM' /out/alaska.txt
 key Return
 sleep .8
 state Playing

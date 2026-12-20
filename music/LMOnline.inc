@@ -13,10 +13,10 @@
     guideOpen=YES;
     liveOnly=followedOnly=NO;
     [self reloadUI];
-    [self refreshGuide:nil];
+    [self beginSource:@"guide" title:@"Loading program listings…" term:nil item:nil];
 }
 - (void)refreshGuide:(id)sender {
-    if (guideOpen) [self beginSource:@"guide" title:@"Loading program listings…" term:nil item:nil];
+    if (guideOpen) [self beginSource:@"guide" title:@"Refreshing program listings…" term:@"refresh" item:nil];
 }
 - (void)toggleLive:(id)sender { liveOnly=!liveOnly; [self reloadUI]; }
 - (void)toggleFollowing:(id)sender { followedOnly=!followedOnly; [self reloadUI]; }
@@ -75,10 +75,13 @@
     if (openBook) return [NSString stringWithFormat:@"%@  ·  %@  ·  %@",viewingMarks?@"Bookmarks":@"Chapters",
         [listen detail:openBook],[openBook byline]];
     if (activeSection==LMViewBooks) return @"Choose a DRM-free book or a folder of chapters";
-    if (guideOpen) return !getenv("LUMEN_PERSONAL")?@"Offline preview · Sample listings":
-        cachedGuide?@"New York Public Radio · Cached listings · Local times":
-        partialGuide?@"New York Public Radio · Some stations unavailable · Local times":
-        @"New York Public Radio · Local times";
+    if (guideOpen) {
+        if (!getenv("LUMEN_PERSONAL")) return @"Offline preview · Sample listings";
+        if (!guideStationCount) return @"US radio · Local times";
+        return [NSString stringWithFormat:@"%lu US station%@ · Local times%@%@",
+            (unsigned long)guideStationCount,guideStationCount==1?@"":@"s",
+            cachedGuide?@" · Cached listings":@"",partialGuide?@" · Some stations unavailable":@""];
+    }
     if (!getenv("LUMEN_PERSONAL") && activeSection!=LMViewDownloads)
         return @"Offline preview · Sample shows and stations";
     if (activeSection==LMViewHome) return [tracks count]?@"Recently played, latest episodes and favorites":@"Find a podcast, tune in or add your music";
@@ -294,6 +297,7 @@
             LMTrack *row=[LMTrack source:record directory:[library dataDirectory]];
             if ([row isProgram]) [rows addObject:row];
         }
+        guideStationCount=[[result objectForKey:@"stations"] count];
         cachedGuide=[[result objectForKey:@"cached"] boolValue];
         partialGuide=[[result objectForKey:@"missing"] boolValue];
         [programs release]; programs=[rows copy];

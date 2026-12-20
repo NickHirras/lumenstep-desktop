@@ -63,12 +63,22 @@ You can also enter a direct HTTP(S) audio URL or a static M3U or PLS URL contain
 
 #### Program Guide
 
-Choose **Program Guide** in Radio or the Browse menu, or press **Ctrl+\\**. The guide starts with [New York Public Radio](https://www.wnyc.org/live?schedule=true) listings for WNYC 93.9 FM, WQXR 105.9 FM and New Sounds. The station directory covers many more stations than the guide.
+Choose **Program Guide** in Radio or the Browse menu, or press **Ctrl+\\**. The guide covers 37 US public radio streams across 17 states. It combines [New York Public Radio](https://www.wnyc.org/live?schedule=true) with schedules from 34 stations using NPR’s Cadence widgets. The station directory covers many more stations than the guide.
+
+Search for a call sign, frequency or city such as `WKAR`, `670 AM` or `Austin`. A simulcast has one listing even when it airs on both bands. Program details and the number of days ahead vary by broadcaster.
+
+| Region | Stations and streams |
+| --- | --- |
+| Alaska | KBBI, KDLG, KOTZ, KYUK |
+| West | KAZU, KJZZ, KUAZ, KUER, KUNC, KUOW |
+| Midwest | KBIA, KCUR, WBAA News, WBAA Classical, WEMU, WFYI, WGUC, WKAR NewsTalk, WKAR FM, WOSA, WOSU, WVXU |
+| Northeast | New Sounds, WAMC, WESA, WNYC FM, WQXR, WSHU News and Talk, WXXI News |
+| South | KUT, KUTX, WFAE, WHRV, WLRN, WQCS, WUNC, WUSF |
 
 * Press **Ctrl+F** and type a program, station, episode or topic. Listen searches the published titles and descriptions locally. Return moves focus to the results. Escape clears the search.
 * Times are local. Use **On Now** to narrow the list to live broadcasts. Return or double-click tunes to a live program or shows details for a future airing. Future listings never start playback automatically.
 * **Follow** (**Ctrl+B**) saves a show by title across stations. **Following** filters the schedule to those titles. Both filters can be combined. Choose **Stations** or press Escape with the search cleared to return to Radio.
-* Opening or refreshing the guide requests schedules from New York Public Radio. Listen keeps one recent schedule per station in its private data directory for connection failures. Expired listings disappear. Cached times may change. **Ctrl+.** cancels a lookup. The offline preview uses sample listings only.
+* Opening the guide reuses schedules less than 15 minutes old. **Refresh** requests new schedules from New York Public Radio and NPR Cadence immediately. Listen keeps the last usable schedule per station in its private data directory for connection failures. Expired listings disappear. Cached times may change. **Ctrl+.** cancels a lookup. The offline preview uses sample listings only.
 
 ### Network and storage
 

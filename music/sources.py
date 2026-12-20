@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One bounded lookup, download or decoder per child. Requests arrive on stdin."""
 import contextlib
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 import time
 import io
 import email.utils
@@ -56,28 +57,30 @@ def connect(address, timeout, *args):
     raise OSError()
 
 
-def fetch(url, radio=False):
+def fetch(url, radio=False, *, payload=None, timeout=12):
     if DEMO:
         raise ValueError()
     for _ in range(6):
         p = check(url)
         if p.scheme == 'https':
-            conn = http.client.HTTPSConnection(p.hostname, p.port, timeout=12,
+            conn = http.client.HTTPSConnection(p.hostname, p.port, timeout=timeout,
                                                context=ssl.create_default_context())
         else:
-            conn = http.client.HTTPConnection(p.hostname, p.port, timeout=12)
+            conn = http.client.HTTPConnection(p.hostname, p.port, timeout=timeout)
         conn._create_connection = connect
         try:
             headers = {'User-Agent': 'LumenStep-Listen/1.0', 'Connection': 'close'}
             if radio:
                 headers['Icy-MetaData'] = '1'
-            conn.request('GET', (p.path or '/') + ('?' + p.query if p.query else ''),
-                         headers=headers)
+            if payload is not None:
+                headers['Content-Type'] = 'application/json'
+            conn.request('POST' if payload is not None else 'GET', (p.path or '/') + ('?' + p.query if p.query else ''),
+                         body=payload, headers=headers)
             response = conn.getresponse()
             if response.status == 200:
                 return response
             with response:
-                if response.status not in (301, 302, 303, 307, 308):
+                if payload is not None or response.status not in (301, 302, 303, 307, 308):
                     raise OSError()
                 url = urljoin(url, response.getheader('Location'))
                 if p.scheme == 'https' and check(url).scheme != 'https':
@@ -87,8 +90,8 @@ def fetch(url, radio=False):
     raise ValueError()
 
 
-def read(url, limit=5 * 1024 * 1024):
-    with fetch(url) as source:
+def read(url, limit=5 * 1024 * 1024, **options):
+    with fetch(url, **options) as source:
         data = source.read(limit + 1)
         if len(data) > limit or source.length:
             raise ValueError()
@@ -118,6 +121,80 @@ GUIDE_STATIONS = {
 }
 
 
+# Each broadcaster's player publishes the Cadence channel ID alongside
+# its audio URL. Keep those pairs together. The UUID also keys the cache.
+CADENCE = {
+    'a5cdec80-7400-4212-bfa1-ef39c316a95d': ('KBBI 890 AM · Homer, AK',
+        'https://kbbi.streamguys1.com/live.mp3'),
+    'a8dbfd2d-132b-4671-916d-2493cf6c8d69': ('KDLG 670 AM · Dillingham, AK',
+        'https://peace.streamguys1.com:6095/kdlg'),
+    'cea8bc5b-42f8-4fef-8e60-d47617aa71fa': ('KOTZ 720 AM · Kotzebue, AK',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/KOTZAM.mp3'),
+    'ecf6a965-9711-4983-ba88-8f0bdd58d45b': ('KYUK 640 AM · Bethel, AK',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/KYUKAM.mp3'),
+    'db41ecc5-fd58-4dc9-9262-010bf4ee2335': ('KUAZ 1550 AM / 89.1 FM · Tucson, AZ',
+        'https://azpm.streamguys1.com/kuaz128.mp3'),
+    'b414d536-4b9a-41a1-ba99-906353408f03': ('KJZZ 91.5 FM · Phoenix, AZ',
+        'https://kjzz.streamguys1.com/kjzz_aac_64'),
+    '1bae3090-930c-4344-a97e-c6afea673445': ('KAZU 90.3 FM · Monterey Bay, CA',
+        'https://kazu.streamguys1.com/kazu-npr'),
+    'b1e7fe67-faf4-4099-953a-3c11f96b7dcd': ('KUNC 91.5 FM · Greeley, CO',
+        'https://ais-sa1.streamon.fm/7890_96k.aac'),
+    '0a34f7cb-85d7-4633-9099-5c4ac98a94bd': ('WSHU 1260 AM · Westport, CT',
+        'https://wshu-iad.streamguys1.com/wshu-news'),
+    'f4363122-21f2-4754-aa6f-2217ea3d4ad5': ('WLRN 91.3 FM · Miami, FL',
+        'https://wlrn.streamguys1.com/wlrn-news-web-icy'),
+    '5cddac75-ef01-4b3d-815a-2d8fc4c884f6': ('WQCS 88.9 FM · Fort Pierce, FL',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/WQCSFM.mp3'),
+    'a01c7747-6472-4cfa-b09b-9f58487be6a3': ('WUSF 89.7 FM · Tampa, FL',
+        'https://streaming.wusf.fm/wusf-grove'),
+    'd476ae46-99c1-4d72-bc8e-d2b0e193e513': ('WBAA News 920 AM / 101.3 FM · West Lafayette, IN',
+        'https://wfyi-live.streamguys1.com/wbaa-news-aac'),
+    'b6ccf539-ea5a-44e4-af3c-efe728e7aac4': ('WBAA Classical 105.9 FM · West Lafayette, IN',
+        'https://wfyi-live.streamguys1.com/wbaa-classical-aac'),
+    'd282879c-e196-433d-823c-bc6a5a9afe29': ('WFYI 90.1 FM · Indianapolis, IN',
+        'https://wfyi-iad.streamguys1.com:443/live'),
+    '9ba24df4-fff9-4ee9-9d56-0bcf589f68ee': ('WEMU 89.1 FM · Ypsilanti, MI',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/WEMUFMAAC.aac'),
+    '913c0cc9-c1c1-4eb6-93bf-ca9489c41ac0': ('WKAR 870 AM · East Lansing, MI',
+        'https://wkar.streamguys1.com/wkarnewstalk-web.aac'),
+    '048f8b69-8ba4-4e37-b877-43679c885b3a': ('WKAR 90.5 FM · East Lansing, MI',
+        'https://wkar.streamguys1.com/wkarfm-web.aac'),
+    'a673c700-cb05-4b70-a1f9-5a6260c6b63d': ('KBIA 91.3 FM · Columbia, MO',
+        'https://das-sa43.cdnstream1.com/6062'),
+    '2edfb643-4010-4f9e-a6f8-78b08d5dbc2d': ('KCUR 89.3 FM · Kansas City, MO',
+        'https://kcur.streamguys1.com/kcur-website-icy'),
+    '2448b6ae-f5f5-4243-a7a3-cfd16a8d507a': ('WFAE 90.7 FM · Charlotte, NC',
+        'https://wfae-ice.streamguys1.com/wfae1'),
+    '2b05b6ee-036c-4249-ad97-a17145b59856': ('WUNC 91.5 FM · Chapel Hill, NC',
+        'https://wunc-ice.streamguys1.com/wunc-128.mp3'),
+    'c431bbfa-87b1-447e-b82d-0bf20e92ca15': ('WAMC 1400 AM / 90.3 FM · Albany, NY',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/WAMCFMAAC.aac'),
+    'c91a608b-2239-4643-a534-bbd3e2c869f7': ('WXXI 1370 AM / 105.9 FM · Rochester, NY',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/WXXIAM.mp3'),
+    '21d11052-bac7-4a34-b12e-fadb0de503d3': ('WOSU 89.7 FM · Columbus, OH',
+        'https://wosu.streamguys1.com/NPR_128.aac'),
+    'af9cfef1-5665-436c-bec6-8c51aae723fa': ('WOSA 101.1 FM · Columbus, OH',
+        'https://wosu.streamguys1.com/Classical_128.aac'),
+    '3966d679-06ff-4e7c-8fdd-c3931c6fa30f': ('WVXU 91.7 FM · Cincinnati, OH',
+        'https://stream.cinradio.org/wvxu'),
+    'cc6b5da0-46fb-4618-b4f0-8cd71e1a5c88': ('WGUC 90.9 FM · Cincinnati, OH',
+        'https://stream.cinradio.org/wguc'),
+    'bd780327-9f6a-43c8-81c8-9fa5b79deaf5': ('WESA 90.5 FM · Pittsburgh, PA',
+        'https://ais-sa3.cdnstream1.com/2556_128.aac'),
+    'fe7d043a-a210-42ea-92c6-4c351639504e': ('KUT 90.5 FM · Austin, TX',
+        'https://streams.kut.org/4426_128.mp3?aw_0_1st.playerid=kut-web'),
+    'b90e054f-2565-42b1-aff5-c744bc8fc70d': ('KUTX 98.9 FM · Austin, TX',
+        'https://streams.kut.org/4428_192.mp3?aw_0_1st.playerid=kutx-web'),
+    '774fb150-db37-4d1e-b11e-977706d1ca80': ('KUER 90.1 FM · Salt Lake City, UT',
+        'https://kuer.streamguys1.com/high_icy'),
+    '3f553ded-3260-4f81-a6ed-c602a21b1f23': ('WHRV 89.5 FM · Norfolk, VA',
+        'https://stationwhrv.whro.org/128.mp3'),
+    '1929734a-b12b-4add-bf5a-e6334c525ac5': ('KUOW 94.9 FM · Seattle, WA',
+        'https://playerservices.streamtheworld.com/api/livestream-redirect/KUOWFM_HIGH_MP3.mp3'),
+}
+
+
 def listings(station, events, now):
     for event in events[:500]:
         try:
@@ -139,62 +216,102 @@ def listings(station, events, now):
             continue
 
 
-def schedule(slug, directory):
-    # Retain only the last successful public response per station. Reparse it
-    # on fallback so expired airings never come back and stream URLs stay local.
+def schedule_data(slug):
+    if slug not in CADENCE:
+        return read((TEST or 'https://wnyc.org') + '/api/schedule/' + slug, 1024 * 1024, timeout=4)
+    today = datetime.now(timezone.utc).date()
+    # Include yesterday so broadcasts crossing midnight remain discoverable.
+    query = {'channelId': slug, 'startDate': str(today - timedelta(days=1)),
+             'endDate': str(today + timedelta(days=3)), 'from': 0, 'size': 250,
+             'includeProgramDetails': True}
+    return read((TEST or 'https://cadence.nprstations.org') + '/api/cadence/widget/',
+                1024 * 1024, payload=json.dumps(query).encode(), timeout=4)
+
+
+def cadence_events(data):
+    events = []
+    for row in data['episodes'][:250]:
+        try:
+            show = row['episode']
+            events.append(dict(attributes=dict(parentTitle=show['programName'],
+                start=show['start']['utc'], end=show['end']['utc'],
+                scheduleEventTitle=show.get('episodeName'), longDescription=show.get('description'))))
+        except (KeyError, TypeError):
+            continue
+    return events
+
+
+def station_guide(slug, directory, refresh, now):
+    name, url = (CADENCE if slug in CADENCE else GUIDE_STATIONS)[slug]
+    station = record('station', TEST + '/audio' if TEST else url, name,
+                     'US public radio' if slug in CADENCE else 'New York Public Radio', key=slug)
     path = Path(directory) / ('schedule-' + slug + '.json') if directory else None
-    try:
-        data = read((TEST or 'https://wnyc.org') + '/api/schedule/' + slug, 1024 * 1024)
+
+    def parse(data):
         events = json.loads(data)
-        if not isinstance(events, list) or not events:
+        if slug in CADENCE:
+            events = cadence_events(events)
+        if not isinstance(events, list):
             raise ValueError()
-    except (OSError, ValueError, http.client.HTTPException):
-        if not path:
-            raise
-        with path.open('rb') as cache:
-            return json.loads(cache.read(1024 * 1024)), True
+        rows = list(listings(station, events, now))
+        if not rows:
+            raise ValueError()
+        return rows
+
+    cached = None
+    if path:
+        with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+            with path.open('rb') as cache:
+                cached = parse(cache.read(1024 * 1024))
+                if not refresh and 0 <= now - os.fstat(cache.fileno()).st_mtime < 900:
+                    return station, cached, False
+    try:
+        data = schedule_data(slug)
+        rows = parse(data)
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+        return station, cached, True
     if path:
         with contextlib.suppress(OSError):
             with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
                 temp.write(data)
             os.replace(temp.name, path)
-    return events, False
+    return station, rows, False
 
 
-def guide(directory=None):
+def demo_guide(now):
+    for index, station in enumerate(s for s in samples() if s['kind'] == 'station'):
+        events = []
+        for offset in range(6):
+            start = now - 1200 + offset * 3600
+            title, topic = [('Field Notes', 'Forest ecology'), ('In Orbit', 'Space science'),
+                            ('Sound Maps', 'Music and travel')][(index + offset) % 3]
+            events.append(dict(attributes=dict(parentTitle=title, scheduleEventTitle=topic,
+                start=datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                end=datetime.fromtimestamp(start + 3600, timezone.utc).isoformat())))
+        yield station, list(listings(station, events, now)), False
+
+
+def guide(directory=None, refresh=False):
     now = time.time()
     programs, stations = {}, []
-    cached = False
-    demo_stations = [s for s in samples() if s['kind'] == 'station'] if DEMO else []
-    for index, (slug, (name, url)) in enumerate(GUIDE_STATIONS.items()):
-        if DEMO:
-            station = demo_stations[index]
-            events = []
-            for offset in range(6):
-                start = now - 1200 + offset * 3600
-                title, topic = [('Field Notes', 'Forest ecology'), ('In Orbit', 'Space science'),
-                                ('Sound Maps', 'Music and travel')][(index + offset) % 3]
-                events.append(dict(attributes=dict(parentTitle=title, scheduleEventTitle=topic,
-                    start=datetime.fromtimestamp(start, timezone.utc).isoformat(),
-                    end=datetime.fromtimestamp(start + 3600, timezone.utc).isoformat())))
-        else:
-            station = record('station', TEST + '/audio' if TEST else url, name,
-                             'New York Public Radio', key=slug)
-            try:
-                events, stale = schedule(slug, directory)
-                cached |= stale
-            except (OSError, ValueError, http.client.HTTPException):
-                continue
-        if not isinstance(events, list):
+    cached, missing = False, 0
+    if DEMO:
+        results = demo_guide(now)
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = pool.map(lambda slug: station_guide(slug, directory, refresh, now),
+                               [*GUIDE_STATIONS, *CADENCE])
+    for station, rows, stale in results:
+        if not rows:
+            missing += 1
             continue
-        rows = list(listings(station, events, now))
-        if rows:
-            stations.append(station)
-            programs.update((row['id'], row) for row in rows)
+        cached |= stale
+        stations.append(station)
+        programs.update((row['id'], row) for row in rows)
     if not programs:
         raise ValueError()
     return dict(stations=stations, cached=cached, programs=sorted(programs.values(), key=lambda p: p['start']),
-                missing=len(GUIDE_STATIONS) - len(stations))
+                missing=missing)
 
 
 def directory(kind, term):
@@ -825,7 +942,7 @@ def run(request):
     if action == 'book':
         return [book(request['term'])]
     if action == 'guide':
-        return guide(request['directory'])
+        return guide(request['directory'], request.get('term') == 'refresh')
     if action == 'samples':
         return samples()
     if action in ('shows', 'radio'):

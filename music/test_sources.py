@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import sources
 
 base = os.environ['LUMEN_LISTEN_FIXTURES']
+schedule_start = time.time()
 feed = f'''<rss xmlns:itunes="urn:itunes" xmlns:podcast="urn:podcast"><channel>
 <title>Night School</title><itunes:author>Amelia West</itunes:author>
 <item><title>In the observatory</title><guid>first</guid><itunes:duration>00:00:42</itunes:duration>
@@ -33,6 +34,18 @@ feed = f'''<rss xmlns:itunes="urn:itunes" xmlns:podcast="urn:podcast"><channel>
 class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         login = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path == '/api/cadence/widget/':
+            if login['channelId'] not in sources.CADENCE or login['startDate'] >= login['endDate']:
+                self.send_error(400)
+                return
+            now = schedule_start
+            def stamp(offset):
+                return dict(utc=datetime.fromtimestamp(now + offset, timezone.utc).isoformat())
+            topics = ['Evening Music', 'Local Report', 'Arctic Voices', 'River Stories',
+                      'Desert Notebook', 'Jazz After Dark', 'Coastal Currents', 'Mountain News']
+            title = topics[list(sources.CADENCE).index(login['channelId']) % len(topics)]
+            return self.reply(dict(episodes=[dict(episode=dict(programName=title,
+                start=stamp(-600), end=stamp(1200)))]))
         if (self.path != '/Users/AuthenticateByName' or login != dict(Username='Rowan', Pw='demo-password')
                 or not self.headers.get('Authorization', '').startswith('MediaBrowser ')):
             self.send_error(401)
@@ -106,14 +119,14 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         route = self.path.split('?')[0]
         if route.startswith('/api/schedule/'):
-            now = time.time()
+            now = schedule_start
             def stamp(offset):
                 return datetime.fromtimestamp(now + offset, timezone.utc).isoformat()
             titles = {'wnyc-fm939': ['City Voices', 'The Night Sky', 'Morning Edition'],
                       'wqxr': ['Chamber Music', 'Evening Concert', 'Classical Sunrise'],
                       'q2': ['Sound Maps', 'After Hours', 'New Sounds']}
             return self.reply([dict(attributes=dict(parentTitle=title, start=stamp(i*3600-900),
-                end=stamp(i*3600+2700), longDescription='Astronomy and space' if i==1 else ''))
+                end=stamp(i*3600+2700), longDescription='Astronomy and space' if title == "The Night Sky" else ''))
                 for i,title in enumerate(titles[route.split('/')[-1]])])
         if route.startswith(("/api/", "/rest/", "/Audio/", "/Items")):
             return self.library(route)
@@ -202,12 +215,22 @@ class Test(unittest.TestCase):
     def test_cached_guide(self):
         with tempfile.TemporaryDirectory() as directory:
             guide = sources.guide(directory)
-            with patch.object(sources, 'read', side_effect=OSError):
-                cached = sources.guide(directory)
+            with patch.object(sources, 'read', side_effect=OSError) as read:
+                self.assertEqual(guide, sources.guide(directory))
+                read.assert_not_called()
+                cached = sources.guide(directory, refresh=True)
                 self.assertTrue(cached['cached'])
                 self.assertEqual(guide['programs'], cached['programs'])
                 with self.assertRaises(ValueError):
                     sources.guide()
+
+    def test_partial_guide(self):
+        with patch.object(sources, 'CADENCE', {'missing': ('Absent', base + '/audio')}), \
+                patch.object(sources, 'schedule_data', return_value=b'{"episodes":[null,{}]}'):
+            station, rows, stale = sources.station_guide('missing', None, False, time.time())
+            self.assertIsNone(rows)
+        with patch.object(sources, 'DEMO', True), patch.object(sources, 'fetch', side_effect=AssertionError):
+            self.assertEqual(len(sources.guide()['stations']), 3)
 
     def test_bands(self):
         rows = [dict(name=name, url=base+'/'+str(i)) for i,name in enumerate(
@@ -218,11 +241,11 @@ class Test(unittest.TestCase):
 
     def test_guide(self):
         guide = sources.guide()
-        self.assertEqual(len(guide['programs']), 9)
+        self.assertEqual(len(guide['programs']), 9 + len(sources.CADENCE))
         self.assertEqual(guide['missing'], 0)
-        self.assertEqual(len({p['id'] for p in guide['programs']}), 9)
+        self.assertEqual(len({p['id'] for p in guide['programs']}), 9 + len(sources.CADENCE))
         self.assertEqual({p['station'] for p in guide['programs']}, {s['id'] for s in guide['stations']})
-        self.assertEqual(sum(p['start'] <= time.time() for p in guide['programs']), 3)
+        self.assertEqual(sum(p['start'] <= time.time() for p in guide['programs']), 3 + len(sources.CADENCE))
         self.assertEqual(list(sources.listings(guide['stations'][0], [None, {}, dict(attributes=dict(
             parentTitle='Expired', start='2001-01-01T00:00:00Z', end='2001-01-01T01:00:00Z'))], time.time())), [])
 

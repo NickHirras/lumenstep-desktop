@@ -48,6 +48,7 @@ typedef enum {
     LMCheckpoint *checkpoint;
     LMListening *listen;
     NSArray *programs;
+    NSUInteger guideStationCount;
     BOOL guideOpen, liveOnly, followedOnly, partialGuide, cachedGuide;
     NSTimeInterval nextGuideChange;
     NSWindow *serverWindow;
