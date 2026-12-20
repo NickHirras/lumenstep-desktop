@@ -1165,6 +1165,10 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 }
 @end
 
+@interface NSView (LMMenuOpenState)
+- (void)lumenMenuSetOpen:(BOOL)open;
+@end
+
 // A flipped overlay keeps pointer coordinates independent of the host's
 // orientation. The editor remains first responder for the whole cascade.
 @interface LMTextMenu : NSView {
@@ -1200,6 +1204,8 @@ static LMTextMenu *activeTextMenu;
 - (void)dismiss:(NSNotification *)notification {
     if (activeTextMenu != self) return;
     activeTextMenu = nil;
+    if ([editor respondsToSelector:@selector(lumenMenuSetOpen:)])
+        [(NSView *)editor lumenMenuSetOpen:NO];
     if ([originalFocus isKindOfClass:[NSTextView class]] && [[self window] firstResponder] == originalFocus)
         [(NSTextView *)originalFocus updateInsertionPointStateAndRestartTimer:YES];
     [self cancelHover];
@@ -1249,12 +1255,15 @@ static LMTextMenu *activeTextMenu;
         if (![menu numberOfItems]) return;
     }
     NSWindow *window = [view window];
+    if (activeTextMenu && activeTextMenu != self) [activeTextMenu dismiss:nil];
     NSView *host = [window contentView];
     editor = [view retain];
     originalFocus = [[window firstResponder] retain];
     [self setFrame:[host bounds]];
     [host addSubview:self];
     activeTextMenu = self;
+    if ([editor respondsToSelector:@selector(lumenMenuSetOpen:)])
+        [(NSView *)editor lumenMenuSetOpen:YES];
     // GNUstep blinks the caret directly into the window. Suspend it while
     // an overlay borrows input without resigning the field or committing it.
     if ([originalFocus isKindOfClass:[NSTextView class]])

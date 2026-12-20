@@ -53,11 +53,22 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 @end
 
 @implementation FilesStarBarButton
+- (BOOL)sendAction:(SEL)theAction to:(id)theTarget
+{
+    if ([self isEnabled] && !starFilled) [self pulseSymbol];
+    return [super sendAction:theAction to:theTarget];
+}
+- (void)acknowledgePress
+{
+    if ([self isEnabled] && ![self isHiddenOrHasHiddenAncestor] && !starFilled) [self pulseSymbol];
+    [super acknowledgePress];
+}
 - (void)drawRect:(NSRect)dirtyRect
 {
     NSRect box = [self bounds];
     BOOL enabled = [self isEnabled];
-    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], marked);
+    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], starFilled || marked);
+    if (LMSpringAdvance(&symbolPulse, LMMotionNow())) LMRequestFrame(self, &motion.requested);
     NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
     CGFloat press = MAX(0.0, motion.press.value);
     CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
@@ -101,7 +112,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box) - starBase * 0.5, starBase, starBase), rtl);
     CGFloat inset = starBase * (1.0 - starScale) * 0.5;
     unsigned bgHex = fillSelected ? palette.accentSoft : palette.controlBg;
-    LMDrawStar(NSInsetRect(slot, inset, inset), starFilled, palette, bgHex);
+    LMDrawAnimatedStar(NSInsetRect(slot, inset, inset),
+                       [self symbolProgress], [self symbolPulseProgress], palette, bgHex);
     NSRect labelRect = LMLogicalRect(box,
         NSMakeRect(startX + iconReserve, round(NSMidY(box) - size.height * 0.5), size.width, size.height), rtl);
     [s drawAtPoint:labelRect.origin withAttributes:attrs];

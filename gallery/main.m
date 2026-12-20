@@ -7,6 +7,7 @@
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenReader.inc"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenBar.inc"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 

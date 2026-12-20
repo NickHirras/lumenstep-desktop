@@ -13,6 +13,7 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk
 
 from input_devices import write
+from notification_ui import SPATIAL_FAST, Spring, reduced_motion
 
 
 def _rounded_rect(ctx, x, y, w, h, r):
@@ -25,7 +26,7 @@ def _rounded_rect(ctx, x, y, w, h, r):
     ctx.close_path()
 
 
-def clipboard_icon(palette, has_items):
+def clipboard_icon(palette, has_items, clasp=0.0):
     """Draw a 20x20 monochrome clipboard symbol in panel_fg, with lines when populated."""
     side = 20
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 2 * side, 2 * side)
@@ -38,19 +39,21 @@ def clipboard_icon(palette, has_items):
     ctx.set_source_rgb(*fg)
     _rounded_rect(ctx, 3.5, 3.5, 13.0, 15.0, 2.0)
     ctx.stroke()
+    clip_drop = max(-0.4, min(1.3, float(clasp))) * 1.15
     ctx.save()
     ctx.set_operator(cairo.OPERATOR_CLEAR)
-    _rounded_rect(ctx, 5.5, 0.5, 9.0, 5.2, 2.0)
+    _rounded_rect(ctx, 5.5, 0.5 + clip_drop * 0.5, 9.0, 5.2 + max(0.0, clip_drop * 0.5), 2.0)
     ctx.fill()
     ctx.restore()
     ctx.set_source_rgb(*fg)
-    _rounded_rect(ctx, 6.5, 1.5, 7.0, 3.6, 1.6)
+    _rounded_rect(ctx, 6.5, 1.5 + clip_drop, 7.0, 3.6, 1.6)
     ctx.fill()
     if has_items:
+        grow = max(0.35, 1.0 - 0.45 * max(0.0, float(clasp)))
         ctx.move_to(6.75, 9.75)
-        ctx.line_to(13.25, 9.75)
+        ctx.line_to(6.75 + 6.5 * grow, 9.75)
         ctx.move_to(6.75, 13.75)
-        ctx.line_to(11.25, 13.75)
+        ctx.line_to(6.75 + 4.5 * grow, 13.75)
         ctx.stroke()
     return surface
 
@@ -76,6 +79,8 @@ class Clipboard:
         self.buttons = []
         self.image = None
         self._icon_key = None
+        self._clasp = Spring(0.0, SPATIAL_FAST, quantum=0.01)
+        self._clasp_timer = 0
         self.command = [str(root/'opt/LumenClipboard.app'/name)
                         for name in ('clipboard-seat', 'LumenClipboard')]
         self.command += ['-GSBackend', 'libgnustep-wayland', '-GSTheme', theme,
@@ -178,6 +183,9 @@ class Clipboard:
         self.available = False
 
     def shutdown(self):
+        if self._clasp_timer:
+            GLib.source_remove(self._clasp_timer)
+            self._clasp_timer = 0
         if self.watch:
             GLib.source_remove(self.watch)
             self.watch = 0
@@ -243,11 +251,14 @@ class Clipboard:
                 self.clear_on_lock = code[1:2] == b'L'
                 self.refresh_indicator()
         elif event.startswith(b'count '):
+            prev_count = self.count
             try:
                 self.count = max(0, int(event[6:]))
             except ValueError:
                 pass
             self.refresh_indicator()
+            if self.count > prev_count:
+                self.pulse_clasp()
         settings = getattr(self.desktop, 'settings', None)
         if settings is not None:
             settings.publish()
@@ -279,7 +290,7 @@ class Clipboard:
         image.show()
         button.add(image)
         button.image = image
-        button.connect('clicked', lambda *_: self.show())
+        button.connect('clicked', lambda *_: (self.pulse_clasp(), self.show()))
 
         def on_press(_widget, event):
             if event.button == 3:
@@ -292,6 +303,35 @@ class Clipboard:
         self.buttons.append(button)
         button.connect('destroy', lambda b: self.buttons.remove(b) if b in self.buttons else None)
         self.refresh_indicator()
+
+    def pulse_clasp(self):
+        if getattr(self.desktop, 'layers', None) or not self.buttons or reduced_motion():
+            return
+        self._clasp.value = 1.0
+        self._clasp.velocity = 0.0
+        self._clasp.target(0.0, spec=SPATIAL_FAST, reduced=False)
+        if not self._clasp_timer:
+            self._clasp_timer = GLib.timeout_add(16, self._tick_clasp)
+
+    def _tick_clasp(self):
+        settings = getattr(self.desktop, 'settings', None)
+        appearance = getattr(settings, 'appearance', None)
+        if appearance is None or not self.buttons or reduced_motion():
+            self._clasp.target(0.0, reduced=True)
+            self._clasp_timer = 0
+            self._icon_key = None
+            self.refresh_indicator()
+            return False
+        moving = self._clasp.advance()
+        palette = appearance.effective_palette()
+        surf = clipboard_icon(palette, bool(self.count), self._clasp.value if moving else 0.0)
+        for button in self.buttons:
+            button.image.set_from_surface(surf)
+        if not moving:
+            self._clasp_timer = 0
+            self.image = surf
+            return False
+        return True
 
     def sync_appearance(self):
         settings = getattr(self.desktop, 'settings', None)

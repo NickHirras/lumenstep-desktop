@@ -158,6 +158,48 @@ class MenuTest(unittest.TestCase):
         self.assertEqual(star['title'], '')
         self.assertEqual(title, dict(app, bold=True))
 
+    def test_animated_panel_indicator_artwork_and_reduced_motion(self):
+        import cairo
+        import os
+        from capture import draw_tray_icon
+        from clipboard import clipboard_icon
+        from notification_ui import SPATIAL_FAST, Spring, bell
+
+        palette = {'panel_fg': (255, 255, 255), 'accent': (66, 99, 235)}
+        b_rest = bytes(bell(palette, (0, 0), 0.0).get_data())
+        b_swung = bytes(bell(palette, (0, 0), 0.75).get_data())
+        self.assertNotEqual(b_rest, b_swung)
+
+        c_rest = bytes(clipboard_icon(palette, True, 0.0).get_data())
+        c_clasped = bytes(clipboard_icon(palette, True, 0.85).get_data())
+        self.assertNotEqual(c_rest, c_clasped)
+
+        def cam_bytes(aperture):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+            surf.set_device_scale(2, 2)
+            draw_tray_icon(cairo.Context(surf), 22, 22, 'idle', 0, False, aperture)
+            return bytes(surf.get_data())
+
+        self.assertNotEqual(cam_bytes(0.0), cam_bytes(0.8))
+
+        star = Spring(0.0, SPATIAL_FAST)
+        star.target(1.0, now=10.0, reduced=False)
+        self.assertTrue(star.active)
+        star.advance(10.04)
+        self.assertGreater(star.value, 0.0)
+        self.assertLess(star.value, 1.2)
+        old = os.environ.get('LUMEN_REDUCED_MOTION')
+        try:
+            os.environ['LUMEN_REDUCED_MOTION'] = '1'
+            star.target(0.0, now=10.1, reduced=True)
+            self.assertFalse(star.active)
+            self.assertEqual(star.value, 0.0)
+        finally:
+            if old is None:
+                os.environ.pop('LUMEN_REDUCED_MOTION', None)
+            else:
+                os.environ['LUMEN_REDUCED_MOTION'] = old
+
     def test_mnemonics(self):
         self.assertEqual(label('_File__name'), 'File_name')
 

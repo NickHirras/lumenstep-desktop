@@ -12,7 +12,8 @@ typedef enum {
     LMIconVideo, LMIconAudio, LMIconCopy, LMIconTrash, LMIconCheck,
     LMIconDown, LMIconChevronDown, LMIconEllipsis,
     LMIconRefresh, LMIconUndo, LMIconRedo,
-    LMIconPlay, LMIconStop, LMIconMinus, LMIconInfo
+    LMIconPlay, LMIconStop, LMIconMinus, LMIconInfo,
+    LMIconSliders
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -113,13 +114,19 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_MOVE(4,10); LM_LINE(16,10); break;
         case LMIconInfo:
             LM_OVAL(3,3,14,14); LM_MOVE(10,9.2); LM_LINE(10,14.2); LM_OVAL(9.4,6.0,1.2,1.2); break;
+        case LMIconSliders:
+            LM_MOVE(3.0,6.5); LM_LINE(3.8,6.5); LM_MOVE(9.2,6.5); LM_LINE(17.0,6.5);
+            LM_OVAL(4.35,4.35,4.3,4.3);
+            LM_MOVE(3.0,13.5); LM_LINE(10.8,13.5); LM_MOVE(16.2,13.5); LM_LINE(17.0,13.5);
+            LM_OVAL(11.35,11.35,4.3,4.3); break;
     }
 #undef LM_MOVE
 #undef LM_LINE
 #undef LM_BOX
 #undef LM_OVAL
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
-        icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList);
+        icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
+        icon == LMIconSliders);
     CGFloat scale = MIN(NSWidth(rect),NSHeight(rect)) / LMSizeIcon;
     NSAffineTransform *transform = [NSAffineTransform transform];
     [transform translateXBy:NSMidX(rect) yBy:NSMidY(rect)];
@@ -139,15 +146,282 @@ static inline void LMDrawIcon(LMIcon icon, NSRect rect, NSColor *ink, BOOL rtl) 
     [NSGraphicsContext restoreGraphicsState];
 }
 
-// 5-point vector favorite star with a contrast-checked rim when filled.
-static inline void LMDrawStar(NSRect rect, BOOL filled, LMPalette p, unsigned surfaceHex) {
+static inline NSAffineTransform *lmIconTransform(NSRect rect, BOOL mirror, double radians) {
+    CGFloat scale = MIN(NSWidth(rect), NSHeight(rect)) / LMSizeIcon;
+    NSAffineTransform *transform = [NSAffineTransform transform];
+    [transform translateXBy:NSMidX(rect) yBy:NSMidY(rect)];
+    [transform scaleXBy:mirror ? -scale : scale yBy:scale];
+    if (fabs(radians) > 1e-5) [transform rotateByRadians:radians];
+    [transform translateXBy:-LMSizeIcon / 2.0 yBy:-LMSizeIcon / 2.0];
+    return transform;
+}
+
+// Parametric stateful (0 <-> 1) and momentary (1 -> 0 decay) symbol articulation.
+// At exact rest (0, 0), delegates to LMDrawIcon so resting geometry is unchanged.
+static inline void LMDrawAnimatedIcon(LMIcon icon, NSRect rect, NSColor *ink,
+                                      BOOL rtl, double stateProgress, double pulseProgress) {
+    if (NSIsEmptyRect(rect) || !ink) return;
+    if (fabs(stateProgress) < 1e-4 && fabs(pulseProgress) < 1e-4) {
+        LMDrawIcon(icon, rect, ink, rtl);
+        return;
+    }
+    CGFloat scale = MIN(NSWidth(rect), NSHeight(rect)) / LMSizeIcon;
+    CGFloat strokeW = LMStrokeIcon * scale;
+    BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
+        icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
+        icon == LMIconSliders);
+
+    [NSGraphicsContext saveGraphicsState];
+    if (icon == LMIconSliders) {
+        // Opposing tuning sliders travel smoothly across their tracks (Chrome site-info homage).
+        double t = stateProgress;
+        CGFloat kx1 = MAX(4.6, MIN(15.4, 6.5 + 7.0 * t));
+        CGFloat kx2 = MAX(4.6, MIN(15.4, 13.5 - 7.0 * t));
+        CGFloat kr = 2.15, kg = 2.7;
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        if (kx1 - kg > 3.05) { [path moveToPoint:NSMakePoint(3.0, 6.5)]; [path lineToPoint:NSMakePoint(kx1 - kg, 6.5)]; }
+        if (kx1 + kg < 16.95) { [path moveToPoint:NSMakePoint(kx1 + kg, 6.5)]; [path lineToPoint:NSMakePoint(17.0, 6.5)]; }
+        [path appendBezierPathWithOvalInRect:NSMakeRect(kx1 - kr, 6.5 - kr, 2.0 * kr, 2.0 * kr)];
+        if (kx2 - kg > 3.05) { [path moveToPoint:NSMakePoint(3.0, 13.5)]; [path lineToPoint:NSMakePoint(kx2 - kg, 13.5)]; }
+        if (kx2 + kg < 16.95) { [path moveToPoint:NSMakePoint(kx2 + kg, 13.5)]; [path lineToPoint:NSMakePoint(17.0, 13.5)]; }
+        [path appendBezierPathWithOvalInRect:NSMakeRect(kx2 - kr, 13.5 - kr, 2.0 * kr, 2.0 * kr)];
+        [path transformUsingAffineTransform:lmIconTransform(rect, mirror, 0.0)];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else if (icon == LMIconEllipsis && fabs(stateProgress) >= 1e-4) {
+        // Three dots whirl 90 deg inward as the center dot unfurls into a 4-point Lumen star.
+        double u = MAX(-0.16, MIN(1.18, stateProgress));
+        double c = lmClamp01(u);
+        double fade = lmClamp01(1.0 - c / 0.68);
+        if (fade > 0.01) {
+            double dist = 5.0 * fade * fade;
+            double ang = u * (M_PI * 0.55);
+            CGFloat dotR = (CGFloat)(2.06 * (0.35 + 0.65 * fade));
+            NSBezierPath *dots = [NSBezierPath bezierPath];
+            for (int sign = -1; sign <= 1; sign += 2) {
+                CGFloat dx = 10.0 + (CGFloat)(sign * dist * cos(ang));
+                CGFloat dy = 10.0 + (CGFloat)(sign * dist * sin(ang));
+                [dots appendBezierPathWithOvalInRect:NSMakeRect(dx - dotR, dy - dotR, 2.0 * dotR, 2.0 * dotR)];
+            }
+            [dots transformUsingAffineTransform:lmIconTransform(rect, NO, 0.0)];
+            [ink setFill];
+            [dots fill];
+        }
+        // 4-quadrant cubic Bezier morph: circle (k = 0.5523, R = 2.08) -> 4-point star (0.125/0.25, R = 7.2).
+        double r = MAX(1.4, 2.08 + (7.2 - 2.08) * u);
+        double kA = 0.55228475 + (0.125 - 0.55228475) * c;
+        double kB = 1.0 + (0.25 - 1.0) * c;
+        NSBezierPath *star = [NSBezierPath bezierPath];
+        [star moveToPoint:NSMakePoint(10.0, 10.0 - r)];
+        [star curveToPoint:NSMakePoint(10.0 + r, 10.0)
+             controlPoint1:NSMakePoint(10.0 + r * kA, 10.0 - r * kB)
+             controlPoint2:NSMakePoint(10.0 + r * kB, 10.0 - r * kA)];
+        [star curveToPoint:NSMakePoint(10.0, 10.0 + r)
+             controlPoint1:NSMakePoint(10.0 + r * kB, 10.0 + r * kA)
+             controlPoint2:NSMakePoint(10.0 + r * kA, 10.0 + r * kB)];
+        [star curveToPoint:NSMakePoint(10.0 - r, 10.0)
+             controlPoint1:NSMakePoint(10.0 - r * kA, 10.0 + r * kB)
+             controlPoint2:NSMakePoint(10.0 - r * kB, 10.0 + r * kA)];
+        [star curveToPoint:NSMakePoint(10.0, 10.0 - r)
+             controlPoint1:NSMakePoint(10.0 - r * kB, 10.0 - r * kA)
+             controlPoint2:NSMakePoint(10.0 - r * kA, 10.0 - r * kB)];
+        [star closePath];
+        [star transformUsingAffineTransform:lmIconTransform(rect, NO, u * (M_PI * 0.5))];
+        [ink setFill];
+        [star fill];
+    } else if (icon == LMIconSidebarTrailing) {
+        double u = MAX(-0.15, MIN(1.18, stateProgress));
+        double c = lmClamp01(u);
+        CGFloat divX = 12.0 - 2.2 * u;
+        NSAffineTransform *xf = lmIconTransform(rect, mirror, 0.0);
+        if (c > 0.01) {
+            NSBezierPath *pane = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(divX, 3.4, MAX(0.5, 17.6 - divX), 13.2)
+                                                                 xRadius:1.4 yRadius:1.4];
+            [pane transformUsingAffineTransform:xf];
+            [[ink colorWithAlphaComponent:0.18 * c] setFill];
+            [pane fill];
+        }
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path appendBezierPathWithRoundedRect:NSMakeRect(2, 3, 16, 14) xRadius:2 yRadius:2];
+        [path moveToPoint:NSMakePoint(divX, 3)];
+        [path lineToPoint:NSMakePoint(divX, 17)];
+        [path transformUsingAffineTransform:xf];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else if (icon == LMIconChevronDown) {
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(4, 7)];
+        [path lineToPoint:NSMakePoint(10, 13)];
+        [path lineToPoint:NSMakePoint(16, 7)];
+        [path transformUsingAffineTransform:lmIconTransform(rect, NO, stateProgress * M_PI)];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else if (icon == LMIconPin) {
+        double u = MAX(-0.15, MIN(1.18, stateProgress));
+        double c = lmClamp01(u);
+        NSAffineTransform *xf = lmIconTransform(rect, NO, -u * (M_PI * 22.0 / 180.0));
+        if (c > 0.02) {
+            NSBezierPath *body = [NSBezierPath bezierPath];
+            [body moveToPoint:NSMakePoint(7, 3)];
+            [body lineToPoint:NSMakePoint(13, 3)];
+            [body lineToPoint:NSMakePoint(13, 9)];
+            [body lineToPoint:NSMakePoint(16, 12)];
+            [body lineToPoint:NSMakePoint(4, 12)];
+            [body lineToPoint:NSMakePoint(7, 9)];
+            [body closePath];
+            [body transformUsingAffineTransform:xf];
+            [[ink colorWithAlphaComponent:0.22 * c] setFill];
+            [body fill];
+        }
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(5, 3)]; [path lineToPoint:NSMakePoint(15, 3)];
+        [path moveToPoint:NSMakePoint(7, 3)]; [path lineToPoint:NSMakePoint(7, 9)];
+        [path lineToPoint:NSMakePoint(4, 12)]; [path lineToPoint:NSMakePoint(16, 12)];
+        [path lineToPoint:NSMakePoint(13, 9)]; [path lineToPoint:NSMakePoint(13, 3)];
+        [path moveToPoint:NSMakePoint(10, 12)]; [path lineToPoint:NSMakePoint(10, 18)];
+        [path transformUsingAffineTransform:xf];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else if (icon == LMIconFolder) {
+        double u = MAX(-0.1, MIN(1.18, stateProgress));
+        double c = lmClamp01(u);
+        CGFloat lipDrop = 2.0 * u;
+        NSAffineTransform *xf = lmIconTransform(rect, NO, 0.0);
+        if (c > 0.02) {
+            NSBezierPath *sheet = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(4.5, 6.2 - 1.4 * c, 11.0, 4.5)
+                                                                  xRadius:1.0 yRadius:1.0];
+            [sheet transformUsingAffineTransform:xf];
+            [[ink colorWithAlphaComponent:0.20 * c] setFill];
+            [sheet fill];
+        }
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(2, 8)]; [path lineToPoint:NSMakePoint(2, 5)];
+        [path lineToPoint:NSMakePoint(3, 4)]; [path lineToPoint:NSMakePoint(8, 4)];
+        [path lineToPoint:NSMakePoint(10, 6)]; [path lineToPoint:NSMakePoint(17, 6)];
+        [path lineToPoint:NSMakePoint(18, 7)]; [path lineToPoint:NSMakePoint(18, 15)];
+        [path lineToPoint:NSMakePoint(17, 16)]; [path lineToPoint:NSMakePoint(3, 16)];
+        [path lineToPoint:NSMakePoint(2, 15)]; [path closePath];
+        [path moveToPoint:NSMakePoint(13.0, 6.0 + 0.5 * lipDrop)];
+        [path lineToPoint:NSMakePoint(10.0, 9.0 + lipDrop)];
+        [path lineToPoint:NSMakePoint(2.0, 9.0 + lipDrop)];
+        [path transformUsingAffineTransform:xf];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else if (icon == LMIconRefresh && fabs(pulseProgress) >= 1e-4) {
+        // One full clockwise revolution with physical spring settle back onto 360 == 0 deg.
+        double angle = (1.0 - pulseProgress) * (2.0 * M_PI);
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path appendBezierPathWithArcWithCenter:NSMakePoint(10, 10) radius:5.8 startAngle:25 endAngle:315 clockwise:NO];
+        [path moveToPoint:NSMakePoint(14.1, 3.1)];
+        [path lineToPoint:NSMakePoint(14.1, 6.0)];
+        [path lineToPoint:NSMakePoint(11.2, 6.0)];
+        [path transformUsingAffineTransform:lmIconTransform(rect, NO, angle)];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else if (icon == LMIconCopy) {
+        double m = MAX(lmClamp01(stateProgress), lmClamp01(pulseProgress));
+        if (m < 0.62) {
+            double fade = lmClamp01(1.0 - m / 0.60);
+            CGFloat inset = (CGFloat)(0.22 * (1.0 - fade) * MIN(NSWidth(rect), NSHeight(rect)));
+            LMDrawIcon(LMIconCopy, NSInsetRect(rect, inset, inset), [ink colorWithAlphaComponent:fade], rtl);
+        }
+        if (m > 0.22) {
+            double drawFrac = lmClamp01((m - 0.22) / 0.78);
+            // Total stroke length of (3,10)->(8,15) [7.07] + (8,15)->(17,5) [13.45] = 20.52.
+            double seg1 = 7.071, seg2 = 13.454, targetLen = (seg1 + seg2) * drawFrac;
+            NSBezierPath *chk = [NSBezierPath bezierPath];
+            [chk moveToPoint:NSMakePoint(3.0, 10.0)];
+            if (targetLen <= seg1) {
+                double f1 = targetLen / seg1;
+                [chk lineToPoint:NSMakePoint(3.0 + 5.0 * f1, 10.0 + 5.0 * f1)];
+            } else {
+                [chk lineToPoint:NSMakePoint(8.0, 15.0)];
+                double f2 = lmClamp01((targetLen - seg1) / seg2);
+                [chk lineToPoint:NSMakePoint(8.0 + 9.0 * f2, 15.0 - 10.0 * f2)];
+            }
+            [chk transformUsingAffineTransform:lmIconTransform(rect, NO, 0.0)];
+            [chk setLineWidth:strokeW * 1.08];
+            [chk setLineCapStyle:NSRoundLineCapStyle];
+            [chk setLineJoinStyle:NSRoundLineJoinStyle];
+            LMPalette p = LMPaletteCurrent();
+            [[LMRawColor(p.success) colorWithAlphaComponent:lmClamp01((m - 0.18) / 0.35)] setStroke];
+            [chk stroke];
+        }
+    } else if (icon == LMIconTrash) {
+        double lift = MAX(stateProgress, sin(lmClamp01(pulseProgress) * M_PI));
+        NSAffineTransform *xf = lmIconTransform(rect, NO, 0.0);
+        NSBezierPath *can = [NSBezierPath bezierPath];
+        [can moveToPoint:NSMakePoint(5, 6.2)]; [can lineToPoint:NSMakePoint(6, 17)];
+        [can lineToPoint:NSMakePoint(14, 17)]; [can lineToPoint:NSMakePoint(15, 6.2)];
+        [can moveToPoint:NSMakePoint(10, 9)]; [can lineToPoint:NSMakePoint(10, 14)];
+        [can transformUsingAffineTransform:xf];
+        [can setLineWidth:strokeW];
+        [can setLineCapStyle:NSRoundLineCapStyle];
+        [can setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [can stroke];
+
+        NSBezierPath *lid = [NSBezierPath bezierPath];
+        [lid moveToPoint:NSMakePoint(3, 6)]; [lid lineToPoint:NSMakePoint(17, 6)];
+        [lid moveToPoint:NSMakePoint(8, 6)]; [lid lineToPoint:NSMakePoint(8, 3)];
+        [lid lineToPoint:NSMakePoint(12, 3)]; [lid lineToPoint:NSMakePoint(12, 6)];
+        NSAffineTransform *hinge = [NSAffineTransform transform];
+        [hinge translateXBy:3.5 yBy:6.0 - 0.7 * lift];
+        [hinge rotateByRadians:-lift * (M_PI * 18.0 / 180.0)];
+        [hinge translateXBy:-3.5 yBy:-6.0];
+        [lid transformUsingAffineTransform:hinge];
+        [lid transformUsingAffineTransform:xf];
+        [lid setLineWidth:strokeW];
+        [lid setLineCapStyle:NSRoundLineCapStyle];
+        [lid setLineJoinStyle:NSRoundLineJoinStyle];
+        [lid stroke];
+    } else if (icon == LMIconPlus && fabs(stateProgress) >= 1e-4) {
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(10, 4)]; [path lineToPoint:NSMakePoint(10, 16)];
+        [path moveToPoint:NSMakePoint(4, 10)]; [path lineToPoint:NSMakePoint(16, 10)];
+        [path transformUsingAffineTransform:lmIconTransform(rect, NO, stateProgress * (M_PI * 0.25))];
+        [path setLineWidth:strokeW];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [ink setStroke];
+        [path stroke];
+    } else {
+        LMDrawIcon(icon, rect, ink, rtl);
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+// 5-point vector favorite star with animated fill bloom and 72-deg symmetry snap.
+static inline void LMDrawAnimatedStar(NSRect rect, double fillProgress, double pulseProgress,
+                                      LMPalette p, unsigned surfaceHex) {
     if (NSIsEmptyRect(rect)) return;
+    double fp = lmClamp01(fillProgress);
+    double bloom = 1.0 + 0.16 * sin(lmClamp01(pulseProgress) * M_PI);
+    double rot = (fabs(pulseProgress) >= 1e-4) ? ((1.0 - pulseProgress) * (2.0 * M_PI / 5.0)) : 0.0;
     CGFloat cx = NSMidX(rect), cy = NSMidY(rect);
-    CGFloat outer = MIN(NSWidth(rect), NSHeight(rect)) * 0.46;
+    CGFloat outer = MIN(NSWidth(rect), NSHeight(rect)) * 0.46 * (CGFloat)bloom;
     CGFloat inner = outer * 0.42;
     NSBezierPath *star = [NSBezierPath bezierPath];
     for (int i = 0; i < 10; i++) {
-        double angle = -M_PI / 2.0 + i * (M_PI / 5.0);
+        double angle = -M_PI / 2.0 + rot + i * (M_PI / 5.0);
         CGFloat r = (i % 2 == 0) ? outer : inner;
         NSPoint pt = NSMakePoint(cx + cos(angle) * r, cy + sin(angle) * r);
         if (i == 0) [star moveToPoint:pt];
@@ -155,18 +429,23 @@ static inline void LMDrawStar(NSRect rect, BOOL filled, LMPalette p, unsigned su
     }
     [star closePath];
     [star setLineJoinStyle:NSRoundLineJoinStyle];
-    if (filled) {
-        [LMRawColor(p.star) setFill];
-        [star fill];
-        unsigned rim = LMEnsureContrast(p.star, surfaceHex, p.dark, 2.4);
-        [LMRawColor(rim) setStroke];
-        [star setLineWidth:1.1];
-        [star stroke];
-    } else {
+    if (fp <= 0.01) {
         [LMRawColor(p.muted) setStroke];
         [star setLineWidth:1.35];
         [star stroke];
+    } else {
+        [[LMRawColor(p.star) colorWithAlphaComponent:fp] setFill];
+        [star fill];
+        unsigned rim = LMEnsureContrast(p.star, surfaceHex, p.dark, 2.4);
+        [LMRawColor(LMMixHex(p.muted, rim, fp)) setStroke];
+        [star setLineWidth:1.35 - 0.25 * fp];
+        [star stroke];
     }
+}
+
+// 5-point vector favorite star with a contrast-checked rim when filled.
+static inline void LMDrawStar(NSRect rect, BOOL filled, LMPalette p, unsigned surfaceHex) {
+    LMDrawAnimatedStar(rect, filled ? 1.0 : 0.0, 0.0, p, surfaceHex);
 }
 
 // File illustrations keep the silhouette legible from columns to previews.

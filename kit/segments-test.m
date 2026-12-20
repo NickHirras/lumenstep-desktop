@@ -29,6 +29,59 @@ int main(void) {
     assert(target->commits==2 && [item accessibilitySelected] && [window firstResponder]==item);
     [group setFrameSize:NSMakeSize(319,40)];
     assert(NSMaxX([[group buttonAtIndex:2] frame])==319);
+
+    // Animated LMBarButton symbols: stateful popup-open springs, momentary pulses, and LMReducedMotion 0 ms settle.
+    LMPalette pal = LMPaletteCurrent();
+    LMBarButton *sliders = [[LMBarButton alloc] initWithFrame:NSMakeRect(0,0,32,32)];
+    [sliders setIcon:LMIconSliders];
+    [sliders setOutlined:YES];
+    [sliders configure:@"Page Controls" label:@"" selected:NO palette:pal];
+    [[window contentView] addSubview:sliders];
+    [sliders display];
+    assert(fabs([sliders symbolProgress]) < 1e-6);
+    [sliders lumenMenuSetOpen:YES];
+    assert([sliders isMenuOpen]);
+    [sliders display];
+    assert([sliders symbolProgress] >= 0.0 && [sliders symbolProgress] < 1.0);
+    [sliders lumenMenuSetOpen:NO];
+    assert(![sliders isMenuOpen]);
+
+    LMBarButton *more = [[LMBarButton alloc] initWithFrame:NSMakeRect(36,0,32,32)];
+    [more setIcon:LMIconEllipsis];
+    [more configure:@"More" label:@"" selected:NO palette:pal];
+    [[window contentView] addSubview:more];
+    [more display];
+    [more lumenMenuSetOpen:YES];
+    [more display];
+
+    LMBarButton *copyBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(72,0,32,32)];
+    [copyBtn setIcon:LMIconCopy];
+    [copyBtn configure:@"Copy" label:@"" selected:NO palette:pal];
+    [[window contentView] addSubview:copyBtn];
+    [copyBtn display];
+    [copyBtn pulseSymbol];
+    [copyBtn display];
+
+    LMBarButton *reloadBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(108,0,32,32)];
+    [reloadBtn setIcon:LMIconRefresh];
+    [reloadBtn configure:@"Reload" label:@"" selected:NO palette:pal];
+    [[window contentView] addSubview:reloadBtn];
+    [reloadBtn display];
+    [reloadBtn acknowledgePress];
+    assert([reloadBtn symbolPulseProgress] > 0.0);
+
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    [sliders lumenMenuSetOpen:YES];
+    [sliders display];
+    assert(fabs([sliders symbolProgress] - 1.0) < 1e-6);
+    [sliders lumenMenuSetOpen:NO];
+    [sliders display];
+    assert(fabs([sliders symbolProgress]) < 1e-6);
+    [copyBtn pulseSymbol];
+    assert(fabs([copyBtn symbolPulseProgress] - 1.0) < 1e-6);
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+
+    [sliders release]; [more release]; [copyBtn release]; [reloadBtn release];
     [group release]; [target release]; [window close]; [pool drain];
     return 0;
 }

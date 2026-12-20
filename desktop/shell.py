@@ -3,6 +3,7 @@
 from datetime import datetime
 from contextlib import nullcontext
 from pathlib import Path
+import math
 import os
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ from session_exit import SessionExit
 from switcher import WindowSwitcher
 from arrangements import PaletteWindow
 from tray import Tray
-from notification_ui import Notifications
+from notification_ui import Notifications, SPATIAL_FAST, Spring, reduced_motion
 from clipboard import Clipboard
 from file_manager import FileManagerBridge
 from unresponsive import UnresponsiveOverlay
@@ -103,10 +104,10 @@ TEST = 'LUMEN_SESSION_TEST' in os.environ
 _STYLE_DATA = b"""
 window {background: transparent;}
 #bar {background: rgba(17,28,64,.82);padding: 0 14px;}
-#bar button > label, #bar > label {color: white; font: 13px Inter;}
+#bar button > label, #bar button > box > label, #bar > label {color: white; font: 13px Inter;}
 #bar button#notifications {padding:0;}
 #bar button#clock {padding: 0 6px;}
-#bar #logo > label {font-weight: bold; font-size: 15px;}
+#bar #logo > label, #bar #logo > box > label {font-weight: bold; font-size: 15px;}
 #bar button, #dock button {border: none; box-shadow: none; background: transparent;
    padding: 0 10px; min-height: 0; min-width: 0; border-radius: 7px; text-shadow:none;}
 #bar button:hover {background: rgba(255,255,255,.19);}
@@ -197,6 +198,93 @@ def control(*args):
     GLib.child_watch_add(proc.pid, lambda pid,status: setattr(proc,'returncode',os.waitstatus_to_exitcode(status)))
 
 
+class LogoButton(Gtk.Button):
+    """Vector 4-point Lumen star button with 90-deg spatialFast rotation when open."""
+    def __init__(self, label='✦  LumenStep'):
+        super().__init__()
+        self._raw_label = ''
+        self._star_spring = Spring(0.0, SPATIAL_FAST, quantum=0.004)
+        self._star_timer = 0
+        box = Gtk.Box(spacing=0)
+        self.star_area = Gtk.DrawingArea()
+        self.star_area.set_size_request(18, 22)
+        self.star_area.set_valign(Gtk.Align.CENTER)
+        self.star_area.connect('draw', self._draw_star)
+        self.text_label = Gtk.Label()
+        self.text_label.set_no_show_all(True)
+        box.pack_start(self.star_area, False, False, 0)
+        box.pack_start(self.text_label, False, False, 0)
+        box.show()
+        self.star_area.show()
+        self.add(box)
+        self.connect('destroy', self._on_destroy)
+        self.set_label(label)
+
+    def _on_destroy(self, *_):
+        if self._star_timer:
+            GLib.source_remove(self._star_timer)
+            self._star_timer = 0
+
+    def set_label(self, text):
+        self._raw_label = text or ''
+        clean = self._raw_label
+        if clean.startswith('✦'):
+            clean = clean[1:].lstrip()
+        self.text_label.set_text(clean)
+        self.text_label.set_margin_start(6 if clean else 0)
+        self.text_label.set_visible(bool(clean))
+
+    def get_label(self):
+        return self._raw_label
+
+    def set_menu_open(self, open_state):
+        dest = 1.0 if open_state else 0.0
+        self._star_spring.target(dest, spec=SPATIAL_FAST, reduced=reduced_motion())
+        self.star_area.queue_draw()
+        if self._star_spring.active and not self._star_timer:
+            self._star_timer = GLib.timeout_add(16, self._tick_star)
+
+    def _tick_star(self):
+        if reduced_motion():
+            self._star_spring.target(self._star_spring.destination, reduced=True)
+            self._star_timer = 0
+            self.star_area.queue_draw()
+            return False
+        moving = self._star_spring.advance()
+        self.star_area.queue_draw()
+        if not moving:
+            self._star_timer = 0
+            return False
+        return True
+
+    def _draw_star(self, area, ctx):
+        w = area.get_allocated_width()
+        h = area.get_allocated_height()
+        style = self.get_style_context()
+        rgba = style.get_color(style.get_state())
+        progress = (self._star_spring.destination if reduced_motion()
+                    else self._star_spring.value)
+        ctx.save()
+        ctx.translate(w * 0.5, h * 0.5)
+        if abs(progress) > 1e-4:
+            bloom = 1.0 + 0.14 * math.sin(max(0.0, min(1.0, progress)) * math.pi)
+            ctx.rotate(progress * (math.pi * 0.5))
+            ctx.scale(bloom, bloom)
+        r = 7.6
+        k1, k2 = r * 0.125, r * 0.25
+        ctx.new_path()
+        ctx.move_to(0, -r)
+        ctx.curve_to(k1, -k2, k2, -k1, r, 0)
+        ctx.curve_to(k2, k1, k1, k2, 0, r)
+        ctx.curve_to(-k1, k2, -k2, k1, -r, 0)
+        ctx.curve_to(-k2, -k1, -k1, -k2, 0, -r)
+        ctx.close_path()
+        ctx.set_source_rgba(rgba.red, rgba.green, rgba.blue, rgba.alpha)
+        ctx.fill()
+        ctx.restore()
+        return False
+
+
 class MonitorView:
     """One set of layer surfaces per live GDK output, including identical monitors."""
     def __init__(self, desktop, monitor):
@@ -229,7 +317,7 @@ class MonitorView:
                 context.remove_class('compact')
             self.update_clock(rect.width)
 
-        button = Gtk.Button(label='✦  LumenStep')
+        button = LogoButton('✦  LumenStep')
         button.set_name('logo')
         button.get_accessible().set_name('LumenStep system menu')
         button.connect('clicked', lambda btn: desktop.show_menu(btn, desktop.build_system_menu()))
@@ -647,6 +735,9 @@ class Desktop:
         self.menu.attach_to_widget(button,None)
         if button.get_name() == 'logo':
             self.menu.connect('key-press-event', self.system_menu_key)
+        if hasattr(button, 'set_menu_open'):
+            button.set_menu_open(True)
+            self.menu.connect('deactivate', lambda _menu: button.set_menu_open(False))
         self.menu.connect("deactivate", lambda menu: menu.detach())
         self.menu.connect("deactivate", lambda menu: button.unset_state_flags(Gtk.StateFlags.PRELIGHT))
         for label, fn in choices:

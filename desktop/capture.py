@@ -1197,7 +1197,7 @@ class CaptureOverlay:
         return True
 
 
-def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0, pulse: bool = False):
+def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0, pulse: bool = False, aperture: float = 0.0):
     """Draw the crisp monochrome idle icon, countdown badge, or red recording icon."""
     if cairo is None:
         return
@@ -1274,9 +1274,10 @@ def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0,
     ctx.arc(ox + 2.5, oy + 7.0, 1.5, math.pi, 3 * math.pi / 2)
     ctx.close_path()
     ctx.stroke()
-    # Lens circle
+    # Lens circle (winks smoothly when shutter aperture spring fires)
+    lens_r = 2.8 * max(0.38, 1.0 - 0.56 * max(0.0, min(1.15, float(aperture))))
     ctx.new_sub_path()
-    ctx.arc(ox + 9.0, oy + 10.2, 2.8, 0, math.tau)
+    ctx.arc(ox + 9.0, oy + 10.2, lens_r, 0, math.tau)
     ctx.stroke()
 
 
@@ -1947,7 +1948,7 @@ class Capture:
         row.pack_start(button.caption, False, False, 0)
         button.icon = icon_image
         button.add(row)
-        button.connect('clicked', lambda *_: self.on_trigger())
+        button.connect('clicked', lambda *_: (self._wink_shutter(), self.on_trigger()))
         button.connect('notify::scale-factor', lambda *_: self._render_icon(button))
 
         container.pack_start(mic_btn, False, False, 0)
@@ -2003,7 +2004,40 @@ class Capture:
             return 'saved', '', 'Capture saved (Print Screen)'
         return 'idle', '', 'Screenshots & Recording (Print Screen)'
 
-    def _render_icon(self, button):
+    def _wink_shutter(self):
+        if cairo is None or not self.indicators or getattr(self.desktop, 'layers', None):
+            return
+        from notification_ui import SPATIAL_FAST, Spring, reduced_motion
+        if reduced_motion():
+            return
+        spring = getattr(self, '_shutter_spring', None)
+        if spring is None:
+            spring = self._shutter_spring = Spring(0.0, SPATIAL_FAST, quantum=0.015)
+        spring.value = 1.0
+        spring.velocity = 0.0
+        spring.target(0.0, spec=SPATIAL_FAST, reduced=False)
+        if not getattr(self, '_shutter_timer', 0):
+            self._shutter_timer = GLib.timeout_add(16, self._tick_shutter)
+
+    def _tick_shutter(self):
+        from notification_ui import reduced_motion
+        spring = getattr(self, '_shutter_spring', None)
+        if spring is None or not self.indicators or reduced_motion():
+            if spring is not None:
+                spring.target(0.0, reduced=True)
+            self._shutter_timer = 0
+            for container in self.indicators:
+                self._render_icon(getattr(container, 'stop_btn', container))
+            return False
+        moving = spring.advance()
+        for container in self.indicators:
+            self._render_icon(getattr(container, 'stop_btn', container), spring.value if moving else 0.0)
+        if not moving:
+            self._shutter_timer = 0
+            return False
+        return True
+
+    def _render_icon(self, button, aperture: float = 0.0):
         if cairo is None:
             return
         scale = max(1, button.get_scale_factor())
@@ -2011,7 +2045,7 @@ class Capture:
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size * scale, size * scale)
         surf.set_device_scale(scale, scale)
         ctx = cairo.Context(surf)
-        draw_tray_icon(ctx, size, size, self.indicator()[0], self.countdown_left)
+        draw_tray_icon(ctx, size, size, self.indicator()[0], self.countdown_left, False, aperture)
         button.icon.set_from_surface(surf)
 
     def _render_surface_icon(self, target_btn, draw_fn):

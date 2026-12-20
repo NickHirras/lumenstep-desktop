@@ -763,6 +763,7 @@ def build_shell_css(
     border: none;
 }}
 #bar button > label,
+#bar button > box > label,
 #bar > label,
 #bar menubar > menuitem > label,
 #bar #active-app {{
@@ -774,7 +775,8 @@ def build_shell_css(
     min-width: 28px;
 }}
 #bar #active-app > label,
-#bar #logo > label {{
+#bar #logo > label,
+#bar #logo > box > label {{
     font-weight: bold;
     font-size: {logo_size}px;
 }}

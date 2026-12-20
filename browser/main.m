@@ -27,9 +27,11 @@ static BOOL expressiveCheck;
 
 @interface BrowserBarButton : LMBarButton
 - (BOOL)isPressActive;
+- (BOOL)isSymbolAnimating;
 @end
 @implementation BrowserBarButton
 - (BOOL)isPressActive { return motion.press.end != 0 || motion.press.value > 0.001; }
+- (BOOL)isSymbolAnimating { return motion.thumb.end != 0 || symbolPulse.end != 0; }
 @end
 
 // Wavy page-load indicator tucked cleanly along the navigation seam.
@@ -475,7 +477,7 @@ static Surface *surface;
 static BrowserTabSidebar *sidebar;
 static LMDocumentWindow *window;
 static LMBarField *location;
-static BrowserBarButton *back, *forward, *refresh;
+static BrowserBarButton *back, *forward, *refresh, *siteInfo, *moreMenu;
 static LMSeamProgress *loadProgress;
 static NSTextField *status;
 static void restoreAddress(void);
@@ -631,6 +633,10 @@ static void navigation(void) {
     [forward configure:@"Forward" label:@"" selected:NO palette:p];
     [refresh setIcon:active->loading ? LMIconClose : LMIconRefresh];
     [refresh configure:active->loading ? @"Stop" : @"Reload" label:@"" selected:NO palette:p];
+    [siteInfo setIcon:LMIconSliders];
+    [siteInfo configure:@"Page Controls" label:@"" selected:[siteInfo isMenuOpen] palette:p];
+    [moreMenu setIcon:LMIconEllipsis];
+    [moreMenu configure:@"Browser Menu" label:@"" selected:[moreMenu isMenuOpen] palette:p];
     if (![location currentEditor]) restoreAddress();
 }
 void pageCursor(bool text, bool link) {
@@ -940,6 +946,43 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     if (active->loading) [self stopLoading];
     else if (!expressiveCheck) engineAction(Reload);
 }
+- (void)copyAddress:(id)sender {
+    NSString *addr = active ? active->address : nil;
+    if (![addr length]) return;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:addr forType:NSStringPboardType];
+}
+- (void)openSiteControls:(id)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Page Controls"] autorelease];
+    NSString *addr = (active && [active->address length]) ? active->address : @"New Tab";
+    NSURL *parsed = [NSURL URLWithString:addr];
+    NSString *host = [[parsed host] length] ? [parsed host] : addr;
+    NSString *scheme = [[parsed scheme] lowercaseString];
+    NSString *summary = [scheme isEqual:@"https"]
+        ? [NSString stringWithFormat:@"Encrypted connection · %@", host]
+        : [NSString stringWithFormat:@"Origin · %@", host];
+    NSMenuItem *originItem = [menu addItemWithTitle:summary action:NULL keyEquivalent:@""];
+    [originItem setEnabled:NO];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Copy Page Address" action:@selector(copyAddress:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Edit Address…" action:@selector(focus:) keyEquivalent:@"l"] setTarget:self];
+    [[menu addItemWithTitle:active && active->loading ? @"Stop Loading" : @"Reload Page"
+                     action:@selector(reload:) keyEquivalent:@"r"] setTarget:self];
+    [siteInfo showMenu:menu];
+}
+- (void)openBrowserMenu:(id)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Browser"] autorelease];
+    [[menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"] setTarget:self];
+    NSMenuItem *searchItem = [menu addItemWithTitle:@"Search Tabs" action:@selector(searchTabs:) keyEquivalent:@"a"];
+    [searchItem setKeyEquivalentModifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [searchItem setTarget:sidebar];
+    [[menu addItemWithTitle:@"Pin or Collapse Tabs" action:@selector(togglePin:) keyEquivalent:@"b"] setTarget:sidebar];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Open Location…" action:@selector(focus:) keyEquivalent:@"l"] setTarget:self];
+    [[menu addItemWithTitle:@"Close Tab" action:@selector(closeCurrent:) keyEquivalent:@"w"] setTarget:self];
+    [moreMenu showMenu:menu];
+}
 - (void)pump:(NSTimer *)timer { if (!expressiveCheck) enginePump(); }
 - (void)windowDidResize:(NSNotification *)note {
     if (!surface) return;
@@ -952,10 +995,15 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     CGFloat y = compact ? top + gap : gap;
     CGFloat x = compact || !top ? gap : MAX(LMHeaderLeadingInset(), LMLayoutNavigationInitial);
     CGFloat trailing = compact || !top ? gap : (LMHeaderControlsInset() + LMSizeDragMin);
+    CGFloat toolsW = 2 * size + LMSpace1 + gap;
     [back setFrame:LMLogicalRect(r, NSMakeRect(x, y, size, size), rtl)]; x += size + LMSpace1;
     [forward setFrame:LMLogicalRect(r, NSMakeRect(x, y, size, size), rtl)]; x += size + LMSpace1;
     [refresh setFrame:LMLogicalRect(r, NSMakeRect(x, y, size, size), rtl)]; x += size + gap;
-    [location setFrame:LMLogicalRect(r, NSMakeRect(x, y, MAX(size, w - x - trailing), size), rtl)];
+    CGFloat locW = MAX(size, w - x - trailing - toolsW);
+    [location setFrame:LMLogicalRect(r, NSMakeRect(x, y, locW, size), rtl)];
+    CGFloat tx = x + locW + gap;
+    [siteInfo setFrame:LMLogicalRect(r, NSMakeRect(tx, y, size, size), rtl)]; tx += size + LMSpace1;
+    [moreMenu setFrame:LMLogicalRect(r, NSMakeRect(tx, y, size, size), rtl)];
     y += size + gap;
     NSRect page = [sidebar layoutIn:NSMakeRect(0, y, w, h - y) minimumPage:LMLayoutDetailMin];
     [loadProgress setFrame:NSMakeRect(NSMinX(page) + gap, y - LMSpace2,
@@ -984,7 +1032,7 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     LMAppearanceRefresh();
     LMPalette p = LMPaletteCurrent();
     if (active) navigation();
-    else for (BrowserBarButton *b in [NSArray arrayWithObjects:back, forward, refresh, nil])
+    else for (BrowserBarButton *b in [NSArray arrayWithObjects:back, forward, refresh, siteInfo, moreMenu, nil])
         [b configure:[b command] label:@"" selected:NO palette:p];
     [location setBackgroundColor:LMRawColor(p.controlBg)];
     [location setTextColor:LMRawColor(p.ink)];
@@ -1006,12 +1054,12 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
             NSCAssert(NSEqualRects([back frame], NSMakeRect(224, 8, 32, 32)), @"Back button target");
             NSCAssert(NSEqualRects([forward frame], NSMakeRect(260, 8, 32, 32)), @"Forward button target");
             NSCAssert(NSEqualRects([refresh frame], NSMakeRect(296, 8, 32, 32)), @"Refresh button target");
-            NSCAssert(NSMinX([location frame]) == 336 && 1040 - NSMaxX([location frame]) == 164,
+            NSCAssert(NSMinX([location frame]) == 336 && 1040 - NSMaxX([moreMenu frame]) == 164,
                       @"48-unit drag space before trailing window controls");
             surface->forceRTL = YES;
             [self windowDidResize:nil];
             NSCAssert(LMViewIsRTL(location) && LMViewIsRTL(sidebar), @"LMViewIsRTL propagation");
-            NSCAssert(NSMinX([location frame]) == 164, @"RTL mirrored 164 reservation");
+            NSCAssert(NSMinX([moreMenu frame]) == 164, @"RTL mirrored 164 reservation");
             surface->forceRTL = NO;
             [self windowDidResize:nil];
         }
@@ -1020,12 +1068,26 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
         NSCAssert([back icon] == LMIconBack && [back isOutlined], @"Back LMIconBack + outlined");
         NSCAssert([forward icon] == LMIconForward && [forward isOutlined], @"Forward LMIconForward + outlined");
         NSCAssert([refresh icon] == LMIconRefresh && [refresh isOutlined], @"Reload LMIconRefresh + outlined");
+        NSCAssert([siteInfo icon] == LMIconSliders && [siteInfo isOutlined], @"Page Controls LMIconSliders + outlined");
+        NSCAssert([moreMenu icon] == LMIconEllipsis && [moreMenu isOutlined], @"Browser Menu LMIconEllipsis + outlined");
         NSCAssert([[sidebar createButton] icon] == LMIconPlus && [[sidebar createButton] isOutlined],
                   @"New Tab LMIconPlus + outlined");
         NSCAssert([[sidebar findButton] icon] == LMIconSearch && [[sidebar findButton] isOutlined],
                   @"Search Tabs LMIconSearch + outlined");
         NSCAssert([[sidebar pinButton] icon] == LMIconPin && [[sidebar pinButton] isOutlined],
                   @"Pin Tabs LMIconPin + outlined");
+
+        [window displayIfNeeded];
+        [siteInfo lumenMenuSetOpen:YES];
+        [siteInfo displayIfNeeded];
+        NSCAssert([siteInfo isSymbolAnimating], @"Site Controls sliders animate open on spatialFast");
+        [siteInfo lumenMenuSetOpen:NO];
+        [siteInfo displayIfNeeded];
+        [moreMenu lumenMenuSetOpen:YES];
+        [moreMenu displayIfNeeded];
+        NSCAssert([moreMenu isSymbolAnimating], @"Browser Menu ellipsis blooms into Lumen star on spatialFast");
+        [moreMenu lumenMenuSetOpen:NO];
+        [moreMenu displayIfNeeded];
 
         pageState(1, false, true, true);
         [self previous:self];
@@ -1118,6 +1180,18 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
         [sidebar togglePin:nil];
         NSCAssert(![sidebar isTransitionRunning] && NSWidth([sidebar frame]) == LMSizeHeader,
                   @"0 ms sidebar retract settle under LMReducedMotion");
+        [siteInfo lumenMenuSetOpen:YES];
+        [siteInfo displayIfNeeded];
+        NSCAssert(![siteInfo isSymbolAnimating] && fabs([siteInfo symbolProgress] - 1.0) < 1e-6,
+                  @"0 ms Site Controls settle under LMReducedMotion");
+        [siteInfo lumenMenuSetOpen:NO];
+        [siteInfo displayIfNeeded];
+        [moreMenu lumenMenuSetOpen:YES];
+        [moreMenu displayIfNeeded];
+        NSCAssert(![moreMenu isSymbolAnimating] && fabs([moreMenu symbolProgress] - 1.0) < 1e-6,
+                  @"0 ms Browser Menu star settle under LMReducedMotion");
+        [moreMenu lumenMenuSetOpen:NO];
+        [moreMenu displayIfNeeded];
         pageAddress(1, "http://127.0.0.1:8765/reduced", false);
         pageState(1, true, true, true);
         pageIconStart(1, "http://127.0.0.1:8765/reduced", false);
@@ -1162,6 +1236,8 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     [location setDelegate:self];
     [location setTarget:self]; [location setAction:@selector(go:)];
     [surface addSubview:location];
+    siteInfo = [self button:@"Page Controls" icon:LMIconSliders action:@selector(openSiteControls:)];
+    moreMenu = [self button:@"Browser Menu" icon:LMIconEllipsis action:@selector(openBrowserMenu:)];
     status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [status setBezeled:NO]; [status setEditable:NO]; [status setBordered:NO]; [status setDrawsBackground:NO];
     [status setFont:LMFont(LMTypeLabelSize,NO)];

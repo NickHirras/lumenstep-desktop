@@ -894,7 +894,8 @@ static void lmRevealControlInTabScroll(NSView *view) {
     BOOL rtl = LMViewIsRTL(self);
     CGFloat press = MAX(0.0, motion.press.value);
     CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
-    unsigned ink = !enabled ? palette.disabledText : (marked ? palette.accentText : palette.ink);
+    BOOL activeState = marked || menuOpen;
+    unsigned ink = !enabled ? palette.disabledText : (activeState ? palette.accentText : palette.ink);
     NSString *countStr = [NSString stringWithFormat:@"%lu", (unsigned long)tabCount];
     NSFont *font = LMFont(LMTypeCaptionSize * textScale, YES);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -913,6 +914,6 @@ static void lmRevealControlInTabScroll(NSView *view) {
     NSRect iconBox = NSMakeRect(NSMidX(chevronSlot) - drawSide * 0.5,
                                 NSMidY(chevronSlot) - drawSide * 0.5,
                                 drawSide, drawSide);
-    LMDrawIcon(LMIconChevronDown, iconBox, LMRawColor(ink), rtl);
+    LMDrawAnimatedIcon(LMIconChevronDown, iconBox, LMRawColor(ink), rtl, [self symbolProgress], 0.0);
 }
 @end

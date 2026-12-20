@@ -6,8 +6,10 @@
 // Actual AppKit controls, including the Close target of each tab.
 @interface LMBarButton : NSButton {
     LMControlMotion motion;
+    LMSpring symbolPulse;
     BOOL hover, marked, tab, dirty, held, primary;
     BOOL barOutlined, barDestructive, barTonal, hideSelectedBg;
+    BOOL menuOpen, copyConfirming;
     NSInteger barIcon;
     NSTrackingRectTag tracking;
     NSString *command;
@@ -26,6 +28,11 @@
 - (BOOL)isTonal;
 - (void)setDrawsSelectedBackground:(BOOL)flag;
 - (BOOL)drawsSelectedBackground;
+- (void)lumenMenuSetOpen:(BOOL)flag;
+- (BOOL)isMenuOpen;
+- (void)pulseSymbol;
+- (double)symbolProgress;
+- (double)symbolPulseProgress;
 - (void)acknowledgePress;
 - (BOOL)accessibilityPerformPress;
 - (void)setTabDirty:(BOOL)modified;

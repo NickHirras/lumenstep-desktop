@@ -29,7 +29,7 @@ def rgb(palette, key):
     return tuple(v / 255 for v in palette[key][:3])
 
 
-def bell(palette, counts):
+def bell(palette, counts, swing=0.0):
     side = SIZE['icon']
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 2*side, 2*side)
     surface.set_device_scale(2, 2)
@@ -51,6 +51,11 @@ def bell(palette, counts):
         c.arc(10, 14, 1, 0, math.tau)
         c.fill()
     else:
+        c.save()
+        if abs(swing) > 1e-4:
+            c.translate(10.0, 2.5)
+            c.rotate(swing * 0.22)
+            c.translate(-10.0, -2.5)
         c.move_to(3, 15)
         c.curve_to(6, 11, 2, 3, 10, 3)
         c.curve_to(18, 3, 14, 11, 17, 15)
@@ -58,9 +63,18 @@ def bell(palette, counts):
         c.fill() if new else c.stroke()
         c.move_to(10, 2)
         c.line_to(10, 3)
+        c.stroke()
+        c.restore()
+
+        c.save()
+        if abs(swing) > 1e-4:
+            c.translate(10.0, 3.0)
+            c.rotate(swing * 0.40)
+            c.translate(-10.0, -3.0)
         c.move_to(8, 18)
         c.curve_to(9, 19, 11, 19, 12, 18)
         c.stroke()
+        c.restore()
     if new:
         c.arc(17, 4, POLICY['dot']/2, 0, math.tau)
         c.set_source_rgb(*rgb(palette, 'accent'))
@@ -144,7 +158,8 @@ class Notifications(Store):
         self.runtime = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
         self.history = self.cue = self.panel_focus = None
         self.gaps = {}
-        self.pending = self.animation = 0
+        self.pending = self.animation = self._bell_timer = 0
+        self._bell_swing = Spring(0.0, (34.0, 0.42), quantum=0.008)
         self.known = set()
         self.theme = None
         desktop.global_menu.borrowed_focus = lambda: self.history or self.panel_focus
@@ -192,7 +207,8 @@ class Notifications(Store):
         verb = 'needs' if counts[0] == 1 else 'need'
         groups = 'group' if counts[1] == 1 else 'groups'
         self.label = f'Notifications, {counts[0]} {verb} attention, {counts[1]} new {groups}'
-        self.image = bell(palette, counts)
+        swing = 0.0 if reduced_motion() else self._bell_swing.value
+        self.image = bell(palette, counts, swing)
         for view in self.desktop.views.values():
             view.bell.get_child().set_from_surface(self.image)
             view.bell.get_accessible().set_name(self.label)
@@ -306,6 +322,37 @@ class Notifications(Store):
         level = 'critical' if entry.hazard_level == 'critical' else 'low'
         return power.play_battery_tone(level, runtime_dir=self.runtime)
 
+    def ring_bell(self):
+        if self.desktop.layers or not self.desktop.views or reduced_motion():
+            return
+        now = time.monotonic()
+        self._bell_swing.destination = 0.0
+        self._bell_swing.velocity = 10.5
+        self._bell_swing.updated = now
+        self._bell_swing.end = now + 1.5
+        if not self._bell_timer:
+            self._bell_timer = GLib.timeout_add(16, self._tick_bell)
+
+    def _tick_bell(self):
+        if reduced_motion() or not self.desktop.views:
+            self._bell_swing.target(0.0, reduced=True)
+            self._bell_timer = 0
+            self._paint_bell_views()
+            return False
+        moving = self._bell_swing.advance()
+        self._paint_bell_views()
+        if not moving:
+            self._bell_timer = 0
+            return False
+        return True
+
+    def _paint_bell_views(self):
+        palette = self.desktop.settings.appearance.effective_palette()
+        swing = 0.0 if reduced_motion() else self._bell_swing.value
+        self.image = bell(palette, self.counts(), swing)
+        for view in self.desktop.views.values():
+            view.bell.get_child().set_from_surface(self.image)
+
     def present(self, entry, hints):
         active = self.desktop.global_menu.current
         if entry.mail_target and active and active[1] == 'Mail':
@@ -325,6 +372,7 @@ class Notifications(Store):
         self.started = time.monotonic()
         self.animate = (Gtk.Settings.get_default().get_property('gtk-enable-animations')
                         and os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', '1', 'true'))
+        self.ring_bell()
         self.frame()
         return True
 
@@ -379,6 +427,7 @@ class Notifications(Store):
 
     def toggle(self, monitor=None):
         self.release_panel()
+        self.ring_bell()
         if self.history:
             self.hide()
             return

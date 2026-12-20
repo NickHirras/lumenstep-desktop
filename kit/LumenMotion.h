@@ -304,11 +304,13 @@ static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
     NSTimeInterval now = LMMotionNow();
     BOOL changed = wash != m->wash.destination || pressure != m->press.destination
         || on != m->thumb.destination;
-    if (changed || !m->initialized) {
+    BOOL moving = m->wash.end != 0 || m->press.end != 0 || m->thumb.end != 0;
+    BOOL snapReduced = m->initialized && LMReducedMotion() && moving;
+    if (changed || !m->initialized || snapReduced) {
         BOOL instant = !m->initialized || !enabled || LMReducedMotion();
-        if (wash != m->wash.destination || !m->initialized)
+        if (wash != m->wash.destination || !m->initialized || (snapReduced && m->wash.end != 0))
             LMSpringTargetSpec(&m->wash, wash, now, LMSpringEffectsFast, instant);
-        if (pressure != m->press.destination || !m->initialized)
+        if (pressure != m->press.destination || !m->initialized || (snapReduced && m->press.end != 0))
             LMSpringTargetSpec(&m->press, pressure, now, LMSpringSpatialFast, instant);
         LMSpringTargetSpec(&m->thumb, on, now, LMSpringSpatialFast, instant);
         m->initialized = YES;

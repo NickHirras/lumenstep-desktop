@@ -6,6 +6,8 @@
     NSMutableDictionary *bars;
     LayerWindow *popup;
     NSDictionary *model;
+@public
+    BOOL systemOpen;
 }
 - (void)open:(NSDictionary *)item on:(NSString *)name;
 - (PanelView *)menuView;
@@ -20,18 +22,28 @@ static void panelAction(NSDictionary *item, NSString *event) {
                [item objectForKey:@"id"], @"id", nil]);
 }
 
-// Draw the four-point logo even on fonts without dingbats.
-static void panelStar(CGFloat x, NSColor *ink) {
+// Draw the four-point logo even on fonts without dingbats, rotating 90 deg with
+// a subtle sparkle bloom when the system menu latches open.
+static void panelStar(CGFloat x, NSColor *ink, double progress) {
     NSBezierPath *star = [NSBezierPath bezierPath];
-    [star moveToPoint:NSMakePoint(x,10)];
-    [star curveToPoint:NSMakePoint(x+8,18) controlPoint1:NSMakePoint(x+1,16)
-         controlPoint2:NSMakePoint(x+2,17)];
-    [star curveToPoint:NSMakePoint(x,26) controlPoint1:NSMakePoint(x+2,19)
-         controlPoint2:NSMakePoint(x+1,20)];
-    [star curveToPoint:NSMakePoint(x-8,18) controlPoint1:NSMakePoint(x-1,20)
-         controlPoint2:NSMakePoint(x-2,19)];
-    [star curveToPoint:NSMakePoint(x,10) controlPoint1:NSMakePoint(x-2,17)
-         controlPoint2:NSMakePoint(x-1,16)];
+    [star moveToPoint:NSMakePoint(0, -8)];
+    [star curveToPoint:NSMakePoint(8, 0) controlPoint1:NSMakePoint(1, -2)
+         controlPoint2:NSMakePoint(2, -1)];
+    [star curveToPoint:NSMakePoint(0, 8) controlPoint1:NSMakePoint(2, 1)
+         controlPoint2:NSMakePoint(1, 2)];
+    [star curveToPoint:NSMakePoint(-8, 0) controlPoint1:NSMakePoint(-1, 2)
+         controlPoint2:NSMakePoint(-2, 1)];
+    [star curveToPoint:NSMakePoint(0, -8) controlPoint1:NSMakePoint(-2, -1)
+         controlPoint2:NSMakePoint(-1, -2)];
+    [star closePath];
+    NSAffineTransform *xf = [NSAffineTransform transform];
+    [xf translateXBy:x yBy:18.0];
+    if (fabs(progress) > 1e-4) {
+        double bloom = 1.0 + 0.14 * sin(lmClamp01(progress) * M_PI);
+        [xf rotateByRadians:progress * (M_PI * 0.5)];
+        [xf scaleBy:(CGFloat)bloom];
+    }
+    [star transformUsingAffineTransform:xf];
     [ink setFill];
     [star fill];
 }
@@ -118,13 +130,18 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NativePanel *owner;
     NSDictionary *state;
     NSMutableArray *hits, *path, *offsets;
-    NSString *selection;
+    NSString *selection, *pulsedKey, *lastCueText;
     NSMutableDictionary *icons;
     LayerWindow *tip;
-    BOOL popup, keyboardSelection;
+    LMSpring starSpring, bellSwing, indicatorPulse;
+    NSTimeInterval animRequested;
+    BOOL popup, keyboardSelection, starReady;
 }
 - (id)initFor:(NativePanel *)panel menu:(NSDictionary *)item;
 - (void)update:(NSDictionary *)model;
+- (void)syncPopupState;
+- (void)ringBell;
+- (void)pulseIndicator:(NSString *)key;
 - (void)dismiss;
 @end
 
@@ -201,7 +218,37 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         break;
     }
 }
+- (void)syncPopupState {
+    [self setNeedsDisplay:YES];
+}
+- (void)ringBell {
+    if (popup || LMReducedMotion()) return;
+    NSTimeInterval now = LMMotionNow();
+    bellSwing.destination = 0.0;
+    bellSwing.velocity = 11.0;
+    bellSwing.spec = (LMSpringSpec){34.0, 0.42};
+    bellSwing.quantum = 0.006;
+    bellSwing.updated = now;
+    bellSwing.end = now + 1.5;
+    [self setNeedsDisplay:YES];
+}
+- (void)pulseIndicator:(NSString *)key {
+    if (popup || ![key length] || LMReducedMotion()) return;
+    [pulsedKey release];
+    pulsedKey = [key copy];
+    indicatorPulse.value = 1.0;
+    indicatorPulse.velocity = 0.0;
+    LMSpringTargetSpec(&indicatorPulse, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    [self setNeedsDisplay:YES];
+}
 - (void)update:(NSDictionary *)model {
+    NSString *incomingCue = [model objectForKey:@"cueText"];
+    if (!popup && [incomingCue isKindOfClass:[NSString class]] && [incomingCue length] &&
+        ![incomingCue isEqual:lastCueText]) {
+        [self ringBell];
+    }
+    [lastCueText release];
+    lastCueText = [incomingCue isKindOfClass:[NSString class]] ? [incomingCue copy] : nil;
     [state release];
     state = [model retain];
     [icons removeAllObjects];
@@ -251,6 +298,16 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     CGFloat width = [self bounds].size.width, start = 0;
     BOOL compact = width <= 1152;
     if (!popup) {
+        NSTimeInterval now = LMMotionNow();
+        double starDest = (owner && owner->systemOpen) ? 1.0 : 0.0;
+        if (!starReady || starSpring.destination != starDest) {
+            LMSpringTargetSpec(&starSpring, starDest, now, LMSpringSpatialFast, !starReady || LMReducedMotion());
+            starReady = YES;
+        }
+        BOOL moving = LMSpringAdvance(&starSpring, now);
+        moving |= LMSpringAdvance(&bellSwing, now);
+        moving |= LMSpringAdvance(&indicatorPulse, now);
+        if (moving) LMRequestFrame(self, &animRequested);
         [[self color:@"panel"] setFill];
         NSRectFillUsingOperation(NSMakeRect(0,0,width,36), NSCompositeCopy);
     }
@@ -314,8 +371,31 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [button setLabel:[item objectForKey:@"title"]];
         }
         NSRect image = NSMakeRect(end+(number(item,@"width") ? (total-size)/2 : (compact ? 5 : 10)), (36-size)/2, size, size);
-        [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
-            respectFlipped:YES hints:nil];
+        BOOL swingBell = [key isEqual:@"notifications"] && fabs(bellSwing.value) > 1e-4 && !LMReducedMotion();
+        BOOL pulseInd = pulsedKey && [key isEqual:pulsedKey] && fabs(indicatorPulse.value) > 1e-4 && !LMReducedMotion();
+        if (swingBell || pulseInd) {
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            if (swingBell) {
+                CGFloat px = NSMidX(image), py = NSMinY(image) + 2.0;
+                [xf translateXBy:px yBy:py];
+                [xf rotateByRadians:bellSwing.value * 0.24];
+                [xf translateXBy:-px yBy:-py];
+            } else {
+                CGFloat px = NSMidX(image), py = NSMidY(image);
+                CGFloat sc = 1.0 - 0.11 * indicatorPulse.value;
+                [xf translateXBy:px yBy:py];
+                [xf scaleBy:sc];
+                [xf translateXBy:-px yBy:-py];
+            }
+            [xf concat];
+            [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
+                respectFlipped:YES hints:nil];
+            [NSGraphicsContext restoreGraphicsState];
+        } else {
+            [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
+                respectFlipped:YES hints:nil];
+        }
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
     }
     BOOL visibilityChanged = ([camera isHidden] == hasCamera) ||
@@ -359,7 +439,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             shellRound(NSInsetRect(rect,0,2),hover);
         if (!popup) {
             if (logo) [star setFrame:rect];
-            if (logo) panelStar(x+pad+8,ink);
+            if (logo) panelStar(x+pad+8, ink, LMReducedMotion() ? (owner && owner->systemOpen ? 1.0 : 0.0) : starSpring.value);
             shellText(title, NSMakeRect(x+pad+inset,0,w-2*pad-inset,36),font);
         }
         if (overflow) break;
@@ -521,6 +601,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSDictionary *item = [hit objectForKey:@"item"];
     NSString *output = [(LayerWindow *)[self window] output];
     if ([item objectForKey:@"key"]) {
+        NSString *indKey = [item objectForKey:@"key"];
+        if (!popup) {
+            if ([indKey isEqual:@"notifications"] && button == 1) [self ringBell];
+            else [self pulseIndicator:indKey];
+        }
         NSRect r = [[hit objectForKey:@"rect"] rectValue];
         if (popup) [owner close];
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelIndicator", @"kind", output, @"output",
@@ -641,6 +726,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)dealloc {
     [self hideHint];
     [selection release];
+    [pulsedKey release];
+    [lastCueText release];
     [state release];
     [path release];
     [hits release];
@@ -659,11 +746,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 }
 - (void)close {
     if (!popup) return;
+    systemOpen = NO;
     [(PanelView *)[popup contentView] dismiss];
     [popup setKeyboardActive:NO];
     [popup close];
     [popup autorelease];
     popup = nil;
+    for (LayerWindow *b in [bars allValues]) [(PanelView *)[b contentView] syncPopupState];
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
         [NSNumber numberWithBool:NO], @"active", nil]);
 }
@@ -671,7 +760,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [self close];
     LayerWindow *bar = [bars objectForKey:name];
     if (!bar || ![[GSCurrentServer() desktopOutputs] containsObject:name]) return;
+    systemOpen = [[item objectForKey:@"id"] isEqual:@"system"];
     [(PanelView *)[bar contentView] select:nil];
+    for (LayerWindow *b in [bars allValues]) [(PanelView *)[b contentView] syncPopupState];
     PanelView *view = [[PanelView alloc] initFor:self menu:item];
     [view update:model];
     popup = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-menu"

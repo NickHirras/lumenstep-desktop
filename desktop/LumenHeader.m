@@ -41,9 +41,12 @@ enum { AppMenu, Minimize, Maximize, Close, ButtonCount };
 
 @interface LMHeaderButton : NSButton {
     NSTrackingRectTag tracking;
-    BOOL hover, armed, spaceDown;
+    BOOL hover, armed, spaceDown, menuOpen;
     LMControlMotion motion;
+    LMSpring menuPulse;
 }
+- (void)lumenMenuSetOpen:(BOOL)flag;
+- (void)pulseChip;
 @end
 
 @interface LumenHeader : NSView {
@@ -113,7 +116,7 @@ static void lmPathClose(void *ctx) {
     [(NSBezierPath *)ctx closePath];
 }
 
-static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
+static void glyph(NSInteger kind, double restoreProgress, NSPoint center) {
     NSBezierPath *path = [NSBezierPath bezierPath];
     [path setLineWidth:LMStrokeIcon];
     [path setLineCapStyle:NSRoundLineCapStyle];
@@ -126,12 +129,15 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
         [path moveToPoint:NSMakePoint(x+4, y+16)];
         [path lineToPoint:NSMakePoint(x+16, y+16)];
     } else if (kind == Maximize) {
-        [path moveToPoint:NSMakePoint(x+(restore ? 9 : 4), y+(restore ? 4 : 9))];
-        [path lineToPoint:NSMakePoint(x+(restore ? 9 : 4), y+(restore ? 9 : 4))];
-        [path lineToPoint:NSMakePoint(x+(restore ? 4 : 9), y+(restore ? 9 : 4))];
-        [path moveToPoint:NSMakePoint(x+(restore ? 16 : 11), y+(restore ? 11 : 16))];
-        [path lineToPoint:NSMakePoint(x+(restore ? 11 : 16), y+(restore ? 11 : 16))];
-        [path lineToPoint:NSMakePoint(x+(restore ? 11 : 16), y+(restore ? 16 : 11))];
+        CGFloat t = (CGFloat)MAX(-0.2, MIN(1.2, restoreProgress));
+        CGFloat c1 = 4.0 + 5.0 * t;
+        CGFloat c2 = 16.0 - 5.0 * t;
+        [path moveToPoint:NSMakePoint(x+4, y+9)];
+        [path lineToPoint:NSMakePoint(x+c1, y+c1)];
+        [path lineToPoint:NSMakePoint(x+9, y+4)];
+        [path moveToPoint:NSMakePoint(x+11, y+16)];
+        [path lineToPoint:NSMakePoint(x+c2, y+c2)];
+        [path lineToPoint:NSMakePoint(x+16, y+11)];
     } else {
         [path moveToPoint:NSMakePoint(x+5, y+5)];
         [path lineToPoint:NSMakePoint(x+15, y+15)];
@@ -179,6 +185,19 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
 - (BOOL)acceptsFirstResponder { return [self isEnabled]; }
 - (BOOL)canBecomeKeyView { return [[NSApp currentEvent] type] == NSKeyDown && [super canBecomeKeyView]; }
 - (NSString *)accessibilityLabel { return [self toolTip]; }
+- (void)lumenMenuSetOpen:(BOOL)flag {
+    if (menuOpen == flag) return;
+    menuOpen = flag;
+    if (!flag) hover = NO;
+    [self setNeedsDisplay:YES];
+}
+- (void)pulseChip {
+    if (LMReducedMotion()) return;
+    menuPulse.value = 1.0;
+    menuPulse.velocity = 0.0;
+    LMSpringTargetSpec(&menuPulse, 0.0, LMMotionNow(), LMSpringSpatialFast, NO);
+    [self setNeedsDisplay:YES];
+}
 - (void)cancelPress {
     armed = spaceDown = hover = NO;
     [self setNeedsDisplay:YES];
@@ -252,7 +271,12 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
     unsigned int dangerHex = p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger;
     NSColor *ink = LMRawColor(inkHex);
     NSColor *color = active ? ink : LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary);
-    LMControlUpdate(&motion,self,enabled,hover,pressed,NO);
+    BOOL on = (kind == Maximize && [[self title] isEqual:@"Restore"]) || (kind == AppMenu && menuOpen);
+    LMControlUpdate(&motion,self,enabled,hover,pressed,on);
+    if (LMSpringAdvance(&menuPulse, LMMotionNow())) LMRequestFrame(self, &motion.requested);
+    double chipState = (kind == AppMenu && !LMReducedMotion())
+        ? MAX(motion.thumb.value, sin(lmClamp01(menuPulse.value) * M_PI))
+        : (kind == AppMenu && menuOpen ? 1.0 : 0.0);
     if (!enabled) color = [ink colorWithAlphaComponent:LMOpacityDisabledInk];
     if (legacy) {
         if (enabled && motion.wash.value) {
@@ -269,11 +293,13 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
         NSRect pill;
         if (kind == AppMenu) {
             NSRect chip = NSInsetRect(r, 3.0, 3.0);
-            CGFloat rad = LMInterpolateRadius(8.0, LMRadiusControlPressed, pressT);
+            CGFloat openRad = LMInterpolateRadius(8.0, 11.0, lmClamp01(chipState));
+            CGFloat rad = LMInterpolateRadius(openRad, LMRadiusControlPressed, pressT);
             unsigned int chipHex = active ? p.accentText : inkHex;
+            CGFloat openBoost = 0.07 * lmClamp01(chipState);
             CGFloat alpha = active
-                ? ((p.dark ? 0.14 : 0.11) + 0.05 * hoverT + 0.06 * pressT)
-                : ((p.dark ? 0.06 : 0.045) + 0.04 * hoverT + 0.05 * pressT);
+                ? ((p.dark ? 0.14 : 0.11) + 0.05 * hoverT + 0.06 * pressT + openBoost)
+                : ((p.dark ? 0.06 : 0.045) + 0.04 * hoverT + 0.05 * pressT + openBoost * 0.7);
             [[LMRawColor(chipHex) colorWithAlphaComponent:alpha] setFill];
             [LMHeaderRoundedPath(chip, rad, rad, rad, rad) fill];
             color = active ? LMRawColor(p.accentText)
@@ -306,9 +332,16 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
         [path setLineWidth:1.55];
         [path setLineCapStyle:NSRoundLineCapStyle];
         [path setLineJoinStyle:NSRoundLineJoinStyle];
-        double scale = 0.75 * (1.0 - LMSpringCompression * motion.press.value);
+        double scale = 0.75 * (1.0 - LMSpringCompression * motion.press.value) * (1.0 + 0.045 * chipState);
         const char *d = (bar && bar->iconPath) ? bar->iconPath : lm_resolve_app_icon_path(NULL, NULL);
         lm_app_icon_trace(d, center.x, center.y, scale, &sink, path);
+        if (fabs(chipState) > 1e-4 && !LMReducedMotion()) {
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            [xf translateXBy:center.x yBy:center.y];
+            [xf rotateByRadians:-chipState * (M_PI * 9.0 / 180.0)];
+            [xf translateXBy:-center.x yBy:-center.y];
+            [path transformUsingAffineTransform:xf];
+        }
         [path stroke];
     } else {
         [NSGraphicsContext saveGraphicsState];
@@ -317,7 +350,8 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
         [transform scaleBy:1 - LMSpringCompression * motion.press.value];
         [transform translateXBy:-center.x yBy:-center.y];
         [transform concat];
-        glyph(kind, kind == Maximize && [[self title] isEqual:@"Restore"], center);
+        double restoreT = (kind == Maximize) ? motion.thumb.value : 0.0;
+        glyph(kind, restoreT, center);
         [NSGraphicsContext restoreGraphicsState];
     }
 }
@@ -647,6 +681,7 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
             if ([doc numberOfItems] > 0 && [[GSTheme theme] respondsToSelector:@selector(lumenOpenDocumentMenu:from:)]) {
                 [[GSTheme theme] lumenOpenDocumentMenu:doc from:button];
             } else {
+                [button pulseChip];
                 NSPoint pt = [button convertPoint:NSMakePoint(0, NSHeight([button bounds]) + 4) toView:nil];
                 NSEvent *anchor = [NSEvent mouseEventWithType:NSRightMouseDown location:pt modifierFlags:0
                     timestamp:0 windowNumber:[win windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];

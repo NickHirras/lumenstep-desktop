@@ -35,7 +35,11 @@
     }
     return self;
 }
-- (void)dealloc { [command release]; [super dealloc]; }
+- (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [command release];
+    [super dealloc];
+}
 - (void)configure:(NSString *)name label:(NSString *)label selected:(BOOL)selected palette:(LMPalette)colors {
     if (![name isEqual:command]) { [command release]; command = [name copy]; [self setToolTip:name]; }
     if (![label isEqual:[self title]]) [self setTitle:label];
@@ -44,7 +48,21 @@
     [self setNeedsDisplay:YES];
 }
 - (void)setPrimary:(BOOL)flag { primary = flag; [self setNeedsDisplay:YES]; }
-- (void)setIcon:(NSInteger)symbol { barIcon = symbol; [self setNeedsDisplay:YES]; }
+- (void)lmClearCopyConfirm {
+    copyConfirming = NO;
+    LMSpringTargetSpec(&symbolPulse, 0.0, LMMotionNow(), LMSpringSpatialFast, LMReducedMotion());
+    [self setNeedsDisplay:YES];
+}
+- (void)setIcon:(NSInteger)symbol {
+    if (barIcon == symbol) return;
+    if (barIcon >= 0) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lmClearCopyConfirm) object:nil];
+        copyConfirming = NO;
+        symbolPulse = (LMSpring){0};
+    }
+    barIcon = symbol;
+    [self setNeedsDisplay:YES];
+}
 - (NSInteger)icon { return barIcon; }
 - (void)setOutlined:(BOOL)flag { barOutlined = flag; [self setNeedsDisplay:YES]; }
 - (BOOL)isOutlined { return barOutlined; }
@@ -54,9 +72,46 @@
 - (BOOL)isTonal { return barTonal; }
 - (void)setDrawsSelectedBackground:(BOOL)flag { hideSelectedBg = !flag; [self setNeedsDisplay:YES]; }
 - (BOOL)drawsSelectedBackground { return !hideSelectedBg; }
+- (void)lumenMenuSetOpen:(BOOL)flag {
+    if (menuOpen == flag) return;
+    menuOpen = flag;
+    if (!flag) hover = NO;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isMenuOpen { return menuOpen; }
+- (void)pulseSymbol {
+    if (barIcon == LMIconCopy) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lmClearCopyConfirm) object:nil];
+        copyConfirming = YES;
+        LMSpringTargetSpec(&symbolPulse, 1.0, LMMotionNow(), LMSpringSpatialFast, LMReducedMotion());
+        [self performSelector:@selector(lmClearCopyConfirm) withObject:nil afterDelay:0.75];
+        [self setNeedsDisplay:YES];
+    } else if (!LMReducedMotion()) {
+        symbolPulse.value = 1.0;
+        symbolPulse.velocity = 0.0;
+        LMSpringTargetSpec(&symbolPulse, 0.0, LMMotionNow(), LMSpringSpatialDefault, NO);
+        [self setNeedsDisplay:YES];
+    }
+}
+- (double)symbolProgress {
+    return motion.initialized ? motion.thumb.value : ((marked || menuOpen) ? 1.0 : 0.0);
+}
+- (double)symbolPulseProgress {
+    if (LMReducedMotion()) return copyConfirming ? 1.0 : 0.0;
+    return symbolPulse.value;
+}
+- (BOOL)lmShouldAutoPulseSymbol {
+    return barIcon == LMIconRefresh || barIcon == LMIconCopy || barIcon == LMIconTrash;
+}
+- (BOOL)sendAction:(SEL)theAction to:(id)theTarget {
+    if ([self isEnabled] && [self lmShouldAutoPulseSymbol]) [self pulseSymbol];
+    return [super sendAction:theAction to:theTarget];
+}
 - (void)acknowledgePress {
-    if ([self isEnabled] && ![self isHiddenOrHasHiddenAncestor])
+    if ([self isEnabled] && ![self isHiddenOrHasHiddenAncestor]) {
+        if ([self lmShouldAutoPulseSymbol]) [self pulseSymbol];
         LMControlActivate(&motion, self);
+    }
 }
 - (NSString *)command { return command; }
 - (void)setTabDirty:(BOOL)modified { tab = YES; dirty = modified; }
@@ -109,22 +164,29 @@
 - (void)showMenu:(NSMenu *)menu {
     GSTheme *theme = [GSTheme theme];
     [self setMenu:menu];
-    if ([theme respondsToSelector:@selector(lumenOpenMenuFrom:)]) [theme lumenOpenMenuFrom:self];
-    else [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:self];
+    if ([theme respondsToSelector:@selector(lumenOpenMenuFrom:)]) {
+        [theme lumenOpenMenuFrom:self];
+    } else {
+        [self lumenMenuSetOpen:YES];
+        [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:self];
+        [self lumenMenuSetOpen:NO];
+    }
     // The popup retains its own command list. Drop any references to old tabs.
     [self setMenu:nil];
 }
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect box = [self bounds];
     BOOL enabled = [self isEnabled];
-    LMControlUpdate(&motion,self,enabled,hover,held || [[self cell] isHighlighted],marked);
+    BOOL activeState = marked || menuOpen;
+    LMControlUpdate(&motion,self,enabled,hover,held || [[self cell] isHighlighted],activeState);
+    if (LMSpringAdvance(&symbolPulse, LMMotionNow())) LMRequestFrame(self, &motion.requested);
     NSRect face = NSInsetRect(box,LMStrokeFocus,LMStrokeFocus);
     CGFloat press = MAX(0, motion.press.value);
-    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
-    BOOL fillSelected = marked && !hideSelectedBg;
+    BOOL fillSelected = activeState && !hideSelectedBg;
     if (primary && enabled) {
         [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
         [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
@@ -154,7 +216,7 @@
         [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
     unsigned ink = !enabled ? palette.disabledText : primary ? palette.onAccent :
-        barDestructive ? palette.critical : marked ? palette.accentText :
+        barDestructive ? palette.critical : activeState ? palette.accentText :
         tab ? palette.mutedStrong : palette.ink;
     if (tab) {
         if (dirty) {
@@ -167,11 +229,12 @@
     }
     BOOL rtl = LMViewIsRTL(self);
     CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    double symState = [self symbolProgress], symPulse = [self symbolPulseProgress];
     NSString *title = [self title] ?: @"";
     if (barIcon >= 0 && ![title length]) {
         CGFloat side = LMSizeIcon * iconScale;
         NSRect iconBox = NSMakeRect(NSMidX(box)-side/2.0, NSMidY(box)-side/2.0, side, side);
-        LMDrawIcon((LMIcon)barIcon, iconBox, LMRawColor(ink), rtl);
+        LMDrawAnimatedIcon((LMIcon)barIcon, iconBox, LMRawColor(ink), rtl, symState, symPulse);
         return;
     }
     NSFont *font = marked ? LMFont([[self font] pointSize],YES) : [self font];
@@ -185,7 +248,7 @@
     if (barIcon >= 0) {
         NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box)-LMSizeIcon/2.0, LMSizeIcon, LMSizeIcon), rtl);
         CGFloat inset = LMSizeIcon * (1.0 - iconScale) / 2.0;
-        LMDrawIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(ink), rtl);
+        LMDrawAnimatedIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(ink), rtl, symState, symPulse);
         NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve, round(NSMidY(box)-size.height/2.0), size.width, size.height), rtl);
         [s drawAtPoint:labelRect.origin withAttributes:attrs];
         return;

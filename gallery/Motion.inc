@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenTransition.inc"
 
+// Scrubbed vector-morph preview tied directly to MotionPlot's playhead so
+// Switch / Pane / Slow-motion inspection shows both sliders and star bloom.
+@interface MotionSymbolPreview : NSView {
+@public
+    double progress;
+}
+@end
+@implementation MotionSymbolPreview
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = colors();
+    NSRect b = [self bounds];
+    fill(b, LMRadiusControlSelected, markSoft);
+    NSColor *fg = LMRawColor(p.accentText);
+    LMDrawAnimatedIcon(LMIconSliders, R(6, 4, 20, 20), fg, NO, progress, 0.0);
+    LMDrawAnimatedIcon(LMIconEllipsis, R(34, 4, 20, 20), fg, NO, progress, 0.0);
+    LMDrawAnimatedIcon(LMIconSidebarTrailing, R(62, 4, 20, 20), fg, NO, progress, 0.0);
+    LMDrawAnimatedStar(R(90, 5, 18, 18), progress, 0.0, p, p.accentSoft);
+}
+@end
+
 // A small split view beside the duration shows the geometry at the playhead.
 @interface MotionPane : NSView @end
 @implementation MotionPane
@@ -25,6 +46,9 @@
     double start, seconds, position;
     NSTimer *timer;
     NSView *sample, *marker;
+    MotionSymbolPreview *symbolPreview;
+    LMBarButton *tuneBtn, *moreBtn, *paneBtn, *refreshBtn, *copyBtn;
+    BOOL tuneOn, paneOn;
     LMTransition *split;
 }
 - (void)build;
@@ -65,11 +89,39 @@
     [super dealloc];
 }
 - (void)presentSample {
-    [sample setHidden:[curve selectedSegment]!=4];
+    LMPalette p = colors();
+    BOOL modeSeg = [curve selectedSegment] == 4;
+    [sample setHidden:!modeSeg];
     if (![sample isHidden]) [split seek:position];
     [marker setHidden:[sample isHidden] || NSWidth([self bounds])<432];
+    if (symbolPreview) {
+        [symbolPreview setHidden:modeSeg || NSWidth([self bounds]) < 360];
+        symbolPreview->progress = [self response:position];
+        [symbolPreview setNeedsDisplay:YES];
+    }
+    [tuneBtn configure:@"Site Controls" label:@"" selected:tuneOn palette:p];
+    [moreBtn configure:@"More Actions" label:@"" selected:[moreBtn isMenuOpen] palette:p];
+    [paneBtn configure:@"Toggle Inspector" label:@"" selected:paneOn palette:p];
+    [refreshBtn configure:@"Reload" label:@"" selected:NO palette:p];
+    [copyBtn configure:@"Copy Value" label:@"" selected:NO palette:p];
     [self setNeedsDisplay:YES];
 }
+- (void)toggleTune:(id)sender {
+    tuneOn = !tuneOn;
+    [tuneBtn configure:@"Site Controls" label:@"" selected:tuneOn palette:colors()];
+}
+- (void)openMoreSample:(id)sender {
+    NSMenu *m = [[[NSMenu alloc] initWithTitle:@"More"] autorelease];
+    [[m addItemWithTitle:@"Toggle Tuning Sliders" action:@selector(toggleTune:) keyEquivalent:@""] setTarget:self];
+    [[m addItemWithTitle:@"Toggle Inspector Pane" action:@selector(togglePaneSample:) keyEquivalent:@""] setTarget:self];
+    [[m addItemWithTitle:@"Replay Spring Curve" action:@selector(replay:) keyEquivalent:@""] setTarget:self];
+    [moreBtn showMenu:m];
+}
+- (void)togglePaneSample:(id)sender {
+    paneOn = !paneOn;
+    [paneBtn configure:@"Toggle Inspector" label:@"" selected:paneOn palette:colors()];
+}
+- (void)noopPulse:(id)sender { (void)sender; }
 - (void)stop {
     [timer invalidate];
     timer=nil;
@@ -133,6 +185,19 @@
     [split move:mark from:R(0,0,60,28) to:R(60,0,60,28)];
     [split reveal:panel frame:R(0,0,44,28) edge:NSMinXEdge];
     [split move:work from:R(0,0,120,28) to:R(48,0,72,28)];
+    symbolPreview = add(self, [MotionSymbolPreview class], NSZeroRect);
+    LMIcon icons[5] = { LMIconSliders, LMIconEllipsis, LMIconSidebarTrailing, LMIconRefresh, LMIconCopy };
+    SEL acts[5] = { @selector(toggleTune:), @selector(openMoreSample:), @selector(togglePaneSample:),
+                    @selector(noopPulse:), @selector(noopPulse:) };
+    LMBarButton **slots[5] = { &tuneBtn, &moreBtn, &paneBtn, &refreshBtn, &copyBtn };
+    for (int i = 0; i < 5; i++) {
+        LMBarButton *b = add(self, [LMBarButton class], NSZeroRect);
+        [b setIcon:icons[i]];
+        [b setOutlined:YES];
+        [b setTarget:self];
+        [b setAction:acts[i]];
+        *slots[i] = b;
+    }
     position=1;
     [self presentSample];
 }
@@ -142,9 +207,17 @@
     CGFloat controls=MIN(space,618);
     [curve setFrame:R(16,8,controls,36)];
     for (int i=0;i<6;i++) [curve setWidth:floor((controls-18)/6) forSegment:i];
-    [duration setFrame:R(16,62,320,36)];
+    [duration setFrame:R(16,62,220,36)];
     [sample setFrame:R(w-136,66,120,28)];
     [marker setFrame:R(w-280,66,120,28)];
+    [symbolPreview setFrame:R(w-132,66,116,28)];
+    BOOL showLiveStrip = w >= 460;
+    LMBarButton *btns[5] = { tuneBtn, moreBtn, paneBtn, refreshBtn, copyBtn };
+    CGFloat stripStart = MAX(224, w - 132 - 8 - 5 * 36);
+    for (int i = 0; i < 5; i++) {
+        [btns[i] setHidden:!showLiveStrip];
+        [btns[i] setFrame:R(stripStart + i * 36, 64, 32, 32)];
+    }
     [self presentSample];
     [scrubber setFrame:R(16,h-108,space,32)];
     [play setFrame:R(16,h-56,100,36)];
