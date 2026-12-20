@@ -441,9 +441,16 @@ enum { DialogCancel, DialogAccept };
         window = [[LayerWindow alloc] initOn:output view:view
             role:switcher ? @"lumenstep-switcher" : @"lumenstep-dialog"
             layer:Overlay anchors:force ? 5 : 0 zone:-1 bottom:0];
+        [view release];
+        if (!window) {
+            if (!force)
+                sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"dialog", @"kind",
+                    name, @"name", [message objectForKey:@"serial"], @"serial",
+                    @"cancel", @"action", [NSNumber numberWithInt:0], @"index", nil]);
+            return;
+        }
         [windows setObject:window forKey:name];
         [window setAcceptsMouseMovedEvents:YES];
-        [view release];
         [window release];
     }
     if (force) [window setTop:number(message,@"top") left:number(message,@"left") keyboardOnDemand:YES];

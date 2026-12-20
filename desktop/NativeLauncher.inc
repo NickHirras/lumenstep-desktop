@@ -524,9 +524,13 @@
         window = [[LayerWindow alloc] initOn:output == [NSNull null] ? nil : output view:view
             role:menu ? @"lumenstep-dock-menu" : @"lumenstep-launcher"
             layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+        [view release];
+        if (!window) {
+            sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
+            return;
+        }
         [window setAcceptsMouseMovedEvents:YES];
         [window setKeyboardActive:YES];
-        [view release];
     }
     [(LauncherView *)[window contentView] update:message];
 }

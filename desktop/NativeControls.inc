@@ -129,11 +129,12 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
         CaptureShade *view = [[CaptureShade alloc] initWithPicker:self bounds:pickRect(output)];
         LayerWindow *window = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-capture-overlay"
                                       layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+        [view release];
+        if (!window) { [self cancel]; return; }
         [window setAcceptsMouseMovedEvents:YES];
         if (![surfaces count]) [window setKeyboardActive:YES];
         [surfaces setObject:window forKey:name];
         [window release];
-        [view release];
     }
     if ([surfaces count] != [names count]) [self cancel];
 }

@@ -3,6 +3,7 @@
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenIcons.h"
 #import <GNUstepGUI/GSDisplayServer.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -10,8 +11,22 @@
 // resolved by the service, never commands supplied by the view.
 static void sendEvent(NSDictionary *event) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:event options:0 error:NULL];
-    if (!json || send(0, [json bytes], [json length], MSG_NOSIGNAL | MSG_DONTWAIT) != [json length]
-        || send(0, "\n", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1) exit(1);
+    if (!json) exit(1);
+    NSMutableData *packet = [NSMutableData dataWithCapacity:[json length] + 1];
+    [packet appendData:json];
+    [packet appendBytes:"\n" length:1];
+    const uint8_t *buf = [packet bytes];
+    size_t remaining = [packet length];
+    while (remaining > 0) {
+        ssize_t sent = send(0, buf, remaining, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (sent < 0) {
+            if (errno == EINTR) continue;
+            exit(1);
+        }
+        if (sent == 0) exit(1);
+        buf += sent;
+        remaining -= (size_t)sent;
+    }
 }
 
 static int number(NSDictionary *message, NSString *key) {
@@ -52,6 +67,16 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
 @implementation LayerWindow
 - (id)initOn:(NSString *)name view:(NSView *)view role:(NSString *)role
        layer:(unsigned)layer anchors:(unsigned)anchors zone:(int)zone bottom:(int)margin {
+    GSDisplayServer *server = GSCurrentServer();
+    if (![server respondsToSelector:@selector(desktopOutputs)]) exit(1);
+    NSArray *live = [server desktopOutputs];
+    if (!live) exit(1);
+    // An output can vanish during a DPMS/sleep modeset before deferred output
+    // synchronization runs. Skip layer creation instead of aborting the shell.
+    if (![live count] || (name && ![live containsObject:name])) {
+        [self release];
+        return nil;
+    }
     self = [super initWithContentRect:[view frame] styleMask:NSBorderlessWindowMask
                              backing:NSBackingStoreBuffered defer:NO];
     if (!self) return nil;
@@ -64,9 +89,15 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
     if ((anchors & 12) == 12) size.width = 0;
     BOOL passive = [role isEqual:@"lumenstep-background"] || [role isEqual:@"lumenstep-identify"] ||
                    [role isEqual:@"lumenstep-tooltip"] || [role isEqual:@"lumenstep-osd"];
-    if (![GSCurrentServer() setDesktopLayer:layer forWindow:[self windowNumber] output:name
+    if (![server setDesktopLayer:layer forWindow:[self windowNumber] output:name
           namespace:role anchors:anchors size:size zone:zone bottom:margin
           clickThrough:passive]) {
+        NSArray *current = [server desktopOutputs];
+        if (current && (![current count] || (name && ![current containsObject:name]))) {
+            [self close];
+            [self release];
+            return nil;
+        }
         NSLog(@"Cannot assign %@ on %@", role, name);
         exit(1);
     }
@@ -382,12 +413,19 @@ static double animationTime(void) {
         [view release];
         return;
     }
+    if (![[GSCurrentServer() desktopOutputs] containsObject:name]) {
+        [view release];
+        return;
+    }
     [current close];
+    [docks removeObjectForKey:name];
     LayerWindow *dock = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock"
         layer:dodge ? Overlay : Top anchors:BottomEdge zone:zone bottom:LMSizeDockMargin];
-    [dock setAcceptsMouseMovedEvents:YES];
-    [docks setObject:dock forKey:name];
-    [dock release];
+    if (dock) {
+        [dock setAcceptsMouseMovedEvents:YES];
+        [docks setObject:dock forKey:name];
+        [dock release];
+    }
     [view release];
 }
 - (void)configured:(NSNotification *)note {
@@ -415,8 +453,10 @@ static double animationTime(void) {
         Wallpaper *wall = [[Wallpaper alloc] initWithFrame:NSMakeRect(0,0,2,2)];
         LayerWindow *win = [[LayerWindow alloc] initOn:name view:wall role:@"lumenstep-background"
                                                 layer:Background anchors:AllEdges zone:-1 bottom:0];
-        [walls setObject:win forKey:name];
-        [win release];
+        if (win) {
+            [walls setObject:win forKey:name];
+            [win release];
+        }
         [wall release];
     }
     for (NSWindow *window in [NSApp windows])
@@ -429,6 +469,7 @@ static double animationTime(void) {
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(syncOutputs) object:nil];
     [self performSelector:@selector(syncOutputs) withObject:nil afterDelay:0];
 }
 - (void)hideBadges {
@@ -444,11 +485,14 @@ static double animationTime(void) {
         DisplayBadge *badge = [[DisplayBadge alloc] initWithNumber:value];
         LayerWindow *win = [[LayerWindow alloc] initOn:name view:badge role:@"lumenstep-identify"
             layer:Overlay anchors:0 zone:-1 bottom:0];
-        [badges setObject:win forKey:name];
-        [win release];
+        if (win) {
+            [badges setObject:win forKey:name];
+            [win release];
+        }
         [badge release];
     }
-    [self performSelector:@selector(hideBadges) withObject:nil afterDelay:3];
+    if ([badges count])
+        [self performSelector:@selector(hideBadges) withObject:nil afterDelay:3];
 }
 - (void)hideOSD {
     [osd close];
@@ -467,7 +511,8 @@ static double animationTime(void) {
             layer:Overlay anchors:BottomEdge zone:-1 bottom:104];
     }
     [view release];
-    [self performSelector:@selector(hideOSD) withObject:nil afterDelay:number(message, @"timeout")/1000.0];
+    if (osd)
+        [self performSelector:@selector(hideOSD) withObject:nil afterDelay:number(message, @"timeout")/1000.0];
 }
 - (void)receive:(NSDictionary *)message {
     NSString *kind = [message objectForKey:@"kind"];

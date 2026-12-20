@@ -670,17 +670,18 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)open:(NSDictionary *)item on:(NSString *)name {
     [self close];
     LayerWindow *bar = [bars objectForKey:name];
-    if (!bar) return;
+    if (!bar || ![[GSCurrentServer() desktopOutputs] containsObject:name]) return;
     [(PanelView *)[bar contentView] select:nil];
-    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
-        [NSNumber numberWithBool:YES], @"active", nil]);
     PanelView *view = [[PanelView alloc] initFor:self menu:item];
     [view update:model];
     popup = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-menu"
         layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [view release];
+    if (!popup) return;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
+        [NSNumber numberWithBool:YES], @"active", nil]);
     [popup setAcceptsMouseMovedEvents:YES];
     [popup setKeyboardActive:YES];
-    [view release];
 }
 - (void)syncOutputs:(NSDictionary *)walls {
     for (NSString *name in [bars allKeys]) {
@@ -695,9 +696,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [view update:model];
         LayerWindow *window = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-panel"
             layer:Top anchors:13 zone:36 bottom:0];
-        [window setAcceptsMouseMovedEvents:YES];
-        [bars setObject:window forKey:name];
-        [window release];
+        if (window) {
+            [window setAcceptsMouseMovedEvents:YES];
+            [bars setObject:window forKey:name];
+            [window release];
+        }
         [view release];
     }
 }
