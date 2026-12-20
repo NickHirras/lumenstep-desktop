@@ -749,6 +749,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     NSInteger trashIndex;
     NSTextField *feedback;
     LMProgress *progressBar;
+    LMLoadingIndicator *busyLoader;
     LMTransition *detailTransition;
     double detailTransitionProgress;
     LMSpring warningNudge;
@@ -1219,6 +1220,9 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [progressBar setWavy:YES];
     [progressBar setActive:NO];
     [self addSubview:progressBar];
+    busyLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
+    [busyLoader setActive:NO];
+    [self addSubview:busyLoader];
 
     cardScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [cardScroll setBorderType:NSNoBorder];

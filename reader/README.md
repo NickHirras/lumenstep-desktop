@@ -4,7 +4,7 @@ Reader is a native RSS and Atom library for LumenStep, derived from GNUstep Grr.
 
 ![Reader displaying feed subscriptions and saved offline articles](../docs/screenshots/tour/reader.webp)
 
-Reader features the unified 48-unit header, an interruptible Reading Mode spring carriage (`LMTransition`), `formHost` Subscribe/Feed Settings reveals, an in-window `Aa` typography popover (`Auto · Paper · Sepia · Night`), star-pop physics, dark-mode link contrast, and calm delayed wavy `LMProgress` refresh states.
+Reader features the unified 48-unit header, an interruptible Reading Mode spring carriage (`LMTransition`), `formHost` Subscribe/Feed Settings reveals, an in-window `Aa` typography popover (`Auto · Paper · Sepia · Night`), star-pop physics, dark-mode link contrast, inline `LMLoadingIndicator` single-feed checks, and calm delayed wavy `LMProgress` multi-feed refresh states.
 
 ## Read and organize
 

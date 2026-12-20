@@ -2719,6 +2719,11 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [progress setWavy:YES];
     [progress setActive:NO];
     [surface addSubview:progress];
+    openLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoadingContainer, LMSizeLoadingContainer)] autorelease];
+    [openLoader setContained:YES];
+    [openLoader setLabel:@"Opening document"];
+    [openLoader setActive:NO];
+    [surface addSubview:openLoader];
     [openBtn setToolTip:@"Open document (Ctrl+O)"];
     [sidebarBtn setToolTip:@"Pages and outline (Ctrl+1)"];
     [zoomInBtn setToolTip:@"Zoom in (Ctrl+=)"];
@@ -2860,6 +2865,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
 - (void)refreshProgressIndicator {
     if (operation) {
+        [openLoader setWorkingDelayed:NO];
         if (exportProgressVisible) {
             [progress setCompleted:exportCompletedPages total:exportTotalPages label:[self exportProgressLabel]];
             [progress setWorking:![operation isCancelled]];
@@ -2868,6 +2874,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
         return;
     }
     if (searchingPDF && document && [document pageCount] > 0) {
+        [openLoader setWorkingDelayed:NO];
         BOOL showBar = (searchPagesPerSlice > 0) ||
             ((LMMotionNow() - searchStartedAt) * 1000.0 >= LMTimeActivityDelay);
         if (showBar) {
@@ -2879,6 +2886,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
         }
     }
     if (warmupTimer && document && [document pageCount] > 1) {
+        [openLoader setWorkingDelayed:NO];
         if ((LMMotionNow() - warmupStartedAt) * 1000.0 >= LMTimeActivityDelay) {
             [progress setCompleted:warmupPage total:[document pageCount] label:@"Loading pages"];
             [progress setWorking:YES];
@@ -2888,12 +2896,14 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
         }
     }
     if (loadingDocument) {
-        [progress setCompleted:0 total:0 label:@"Opening document"];
-        [progress setWorking:YES];
-        [progress setActive:YES];
+        [progress setWorking:NO];
+        [progress setActive:NO];
+        [openLoader setLabel:@"Opening document"];
+        [openLoader setWorkingDelayed:YES];
         [surface setNeedsDisplay:YES];
         return;
     }
+    [openLoader setWorkingDelayed:NO];
     [progress setWorking:NO];
     [progress setActive:NO];
     [surface setNeedsDisplay:YES];
@@ -3264,6 +3274,9 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [progress setFrame:LMLogicalRect(b, NSMakeRect(12, h - LMSizeProgressHeight - 2, MAX(48, w - 124), LMSizeProgressHeight), rtl)];
 
     CGFloat bodyH = MAX(100, h - y - kFooterH);
+    [openLoader setFrame:NSMakeRect(round((w - LMSizeLoadingContainer) * 0.5),
+                                    round(y + (bodyH - LMSizeLoadingContainer) * 0.5),
+                                    LMSizeLoadingContainer, LMSizeLoadingContainer)];
     CGFloat destY = kHeaderH + tabRowHeight + [findBarView targetHeight] + [markupBarView targetHeight] + [cropBarView targetHeight];
     CGFloat destBodyH = MAX(100, h - destY - kFooterH);
 

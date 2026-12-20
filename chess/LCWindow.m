@@ -420,7 +420,7 @@ typedef enum {
     LMPillMark *strengthMark;
     LCStrengthButton *strengthButtons[5];
     LMPillMark *themeMark;
-    LMProgress *engineProgress;
+    LMLoadingIndicator *engineProgress;
     LCStatusField *status;
     LMSpring compactSlide;
     NSTimeInterval compactRequested;
@@ -436,7 +436,7 @@ typedef enum {
 - (void)syncPonderingProgress;
 - (void)refreshAppearance;
 - (void)acknowledgeCommand:(LCButton)tag from:(id)sender;
-- (LMProgress *)engineProgress;
+- (LMLoadingIndicator *)engineProgress;
 - (NSRect)toolbarFrame;
 @end
 
@@ -491,9 +491,8 @@ typedef enum {
     [[status cell] setLineBreakMode:NSLineBreakByTruncatingTail];
     [self addSubview:status];
 
-    engineProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-    [engineProgress setWavy:YES];
-    [engineProgress setCompleted:0 total:0 label:@"Computer thinking"];
+    engineProgress = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
+    [engineProgress setLabel:@"Computer thinking"];
     [engineProgress setActive:NO];
     [self addSubview:engineProgress];
 
@@ -563,7 +562,7 @@ typedef enum {
     computerDisclosure = nil;
     [super dealloc];
 }
-- (LMProgress *)engineProgress { return engineProgress; }
+- (LMLoadingIndicator *)engineProgress { return engineProgress; }
 - (NSRect)toolbarFrame { return toolsRect; }
 - (void)acknowledgeCommand:(LCButton)tag from:(id)sender {
     if (tag < 0 || tag >= ButtonCount) return;
@@ -600,8 +599,7 @@ typedef enum {
     BOOL show = [controller isEngineThinking] && [controller isPonderingProgressVisible];
     if (show) {
         NSString *op = [controller isRequestingHint] ? @"Finding a hint" : @"Computer thinking";
-        [engineProgress setCompleted:0 total:0 label:op];
-        [engineProgress setWavy:YES];
+        [engineProgress setLabel:op];
         [engineProgress setWorking:YES];
         [engineProgress setActive:YES];
     } else {
@@ -726,18 +724,18 @@ typedef enum {
     CGFloat width = MAX(64.0, NSWidth(pane) - 2 * LMSpace3);
     CGFloat y = top + LMSpace2;
 
-    // Calm engine-pondering LMProgress shares the reserved status row with zero layout shift
+    // Calm engine-pondering LMLoadingIndicator shares the reserved status row with zero layout shift
     NSRect statusRow = NSMakeRect(moves ? x : LMSpace3, y, moves ? width : MAX(64.0, w - 2 * LMSpace3), LMTypeBodyHeight);
     BOOL showProgress = [controller isEngineThinking] && [controller isPonderingProgressVisible];
     if (showProgress) {
-        CGFloat progW = MIN(88.0, floor(NSWidth(statusRow) * 0.36));
+        CGFloat side = LMSizeLoading;
         NSRect progRect = LMLogicalRect(statusRow,
-            NSMakeRect(NSMaxX(statusRow) - progW,
-                       NSMinY(statusRow) + floor((NSHeight(statusRow) - LMSizeProgressHeight) * 0.5),
-                       progW, LMSizeProgressHeight), rtl);
+            NSMakeRect(NSMaxX(statusRow) - side,
+                       NSMinY(statusRow) + floor((NSHeight(statusRow) - side) * 0.5),
+                       side, side), rtl);
         NSRect textRect = LMLogicalRect(statusRow,
             NSMakeRect(NSMinX(statusRow), NSMinY(statusRow),
-                       MAX(1.0, NSWidth(statusRow) - progW - LMSpace2), NSHeight(statusRow)), rtl);
+                       MAX(1.0, NSWidth(statusRow) - side - LMSpace2), NSHeight(statusRow)), rtl);
         [engineProgress setFrame:progRect];
         [status setFrame:textRect];
     } else {
@@ -1202,7 +1200,7 @@ typedef enum {
 - (LCBoardView *)boardView { return boardView; }
 - (NSView *)moveListView { return historyListView; }
 - (BOOL)isPonderingProgressVisible { return ponderingProgressVisible; }
-- (LMProgress *)ponderingProgressView { return [(LCContentView *)surfaceView engineProgress]; }
+- (LMLoadingIndicator *)ponderingProgressView { return [(LCContentView *)surfaceView engineProgress]; }
 - (NSRect)toolbarFrame { return [(LCContentView *)surfaceView toolbarFrame]; }
 
 - (void)focusPane:(id)sender { [(LCContentView *)surfaceView focusPane:sender]; }

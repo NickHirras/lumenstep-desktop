@@ -21,7 +21,7 @@ typedef enum {
     LMRepeatOne
 } LMRepeatMode;
 
-@class LMForm, LMProgress, LMTransferStatus, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
+@class LMForm, LMProgress, LMLoadingIndicator, LMTransferStatus, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
 @public
@@ -68,7 +68,8 @@ typedef enum {
     NSWindow *notesWindow, *transferWindow;
     LMActivity *transfer;
     LMBarButton *stopTransfer;
-    LMProgress *transferProgress, *stageProgress;
+    LMProgress *transferProgress;
+    LMLoadingIndicator *stageProgress;
     LMTransferStatus *transferStatus;
     NSString *notesID, *lookupText;
     BOOL stopping;

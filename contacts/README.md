@@ -4,7 +4,7 @@ Run `./lumen desktop-native` and click Contacts to use the native Wayland backen
 
 ![Contacts with an address book list and editable person card](../docs/screenshots/tour/contacts.webp)
 
-Contacts uses the unified 48-unit header (`LMHeaderLeadingInset()` to `width - 164`), `ContactCollection : LMRowList` with hover washes and traveling leading selection bars, compressed monogram/photo avatars, `LMTransition` card ↔ edit switches, an `LMSegments`-driven **Merge Contacts** workflow, and wavy `LMProgress` sync feedback.
+Contacts uses the unified 48-unit header (`LMHeaderLeadingInset()` to `width - 164`), `ContactCollection : LMRowList` with hover washes and traveling leading selection bars, compressed monogram/photo avatars, `LMTransition` card ↔ edit switches, an `LMSegments`-driven **Merge Contacts** workflow, shape-morphing `LMLoadingIndicator` feedback for contact saves/lookups, and wavy `LMProgress` pagination/vCard import progress.
 
 The three panes collapse to a list and card or one page at a time. Each pane scrolls independently, with Save and Cancel kept in reach. F6 moves between panes. Use the arrows to select a contact, Ctrl+Down to move focus without changing selection, and Return to open the focused card. Tab moves through fields and controls. Ctrl+F searches, Ctrl+N creates, Ctrl+E edits and Ctrl+S saves. Escape clears search, returns to the previous page or cancels editing. Closing the window (Ctrl+W, Ctrl+Q or header Close) flushes any unfinished contact edit or new list draft to local recovery and exits immediately with no prompt, restoring it on next launch. Contacts asks to close without saving only if writing the local recovery checkpoint fails while unsaved draft edits exist.
 

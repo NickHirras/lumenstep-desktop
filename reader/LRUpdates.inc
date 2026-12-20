@@ -36,7 +36,22 @@
     NSRect bounds = [surface bounds], button = [statusAction frame];
     CGFloat width = NSWidth(bounds)-2*LMSpace4-(action ? NSWidth(button) : 0);
     CGFloat height = LMTypeCaptionHeight*scale;
-    [status setFrame:LMLogicalRect(bounds,NSMakeRect(LMSpace4,NSMidY(button)-height/2,width,height),rtl)];
+    NSUInteger denom = (started <= 1 && completed == 0) ? 0 : started;
+    BOOL singleBusy = busy && !form && denom == 0;
+    BOOL multiBusy = busy && !form && denom > 0;
+    [feedLoader setActive:singleBusy];
+    if (singleBusy) {
+        [feedLoader setLabel:@"Refreshing feed"];
+        [feedLoader setWorking:!canceling];
+    }
+    CGFloat side = singleBusy ? round(18 * scale) : 0;
+    if (singleBusy) {
+        [feedLoader setFrame:LMLogicalRect(bounds,
+            NSMakeRect(LMSpace4, round(NSMidY(button) - side / 2.0), side, side), rtl)];
+    }
+    CGFloat lead = singleBusy ? (side + LMSpace2) : 0;
+    [status setFrame:LMLogicalRect(bounds,
+        NSMakeRect(LMSpace4 + lead, NSMidY(button) - height / 2, MAX(0, width - lead), height), rtl)];
     CGFloat available = MAX(0,NSWidth([status frame])-LMSpace2);
     NSString *shortText = message;
     if (!error && !busy && !bannerText && [message sizeWithAttributes:attributes].width > available)
@@ -51,10 +66,9 @@
         [statusAction configure:action label:action selected:YES palette:LMPaletteCurrent()];
         [statusAction setAction:selector];
     }
-    [progress setActive:busy && !form];
-    if (busy) {
-        NSUInteger denom = (started <= 1 && completed == 0) ? 0 : started;
-        [progress setCompleted:denom ? completed : 0 total:denom label:@"Refreshing feeds"];
+    [progress setActive:multiBusy];
+    if (multiBusy) {
+        [progress setCompleted:completed total:denom label:@"Refreshing feeds"];
         [progress setWorking:!canceling];
     }
     [refresh setEnabled:!busy];

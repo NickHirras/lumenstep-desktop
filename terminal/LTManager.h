@@ -11,7 +11,7 @@
     NSView *surface;
     NSTextField *sshLabel, *nameLabel, *detail, *status;
     LMBarField *hostField, *nameField;
-    LMProgress *progressBar;
+    LMLoadingIndicator *progressBar;
     NSScrollView *listScroll, *outputScroll;
     NSTextView *preview;
     NSTableView *table;
@@ -30,7 +30,7 @@
 - (void)show:(id)sender;
 - (NSWindow *)window;
 - (BOOL)isLoading;
-- (LMProgress *)progressBar;
+- (LMLoadingIndicator *)progressBar;
 - (NSString *)statusText;
 - (void)layoutControls;
 - (void)applyLoadedSessions:(NSArray *)rows error:(NSString *)error;

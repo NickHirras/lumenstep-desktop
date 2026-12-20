@@ -95,7 +95,7 @@ typedef enum {
     NSUInteger comparedRevision;
     LMDisclosure *reveal, *toolbarReveal;
     LMRevealView *findClip, *toolbarClip;
-    LMProgress *searchProgress;
+    LMLoadingIndicator *searchProgress;
     LESession *session;
     NSMutableArray *tabs;
     LETab *tab;

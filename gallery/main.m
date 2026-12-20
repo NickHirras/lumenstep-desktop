@@ -6,6 +6,7 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenReader.inc"
+#import "../kit/LumenProgress.inc"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 
@@ -317,6 +318,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     NSTextField *heading, *subtitle, *status, *percent, *quantity;
     NSButton *reset, *back;
     NSProgressIndicator *progress;
+    LMProgress *wavyMeter, *ringMeter;
     NSSlider *slider;
     NSStepper *stepper;
     LMForm *form;
@@ -424,6 +426,8 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
 - (void)moveSlider:(NSSlider *)s {
     [percent setStringValue:[NSString stringWithFormat:@"%d%%",[s intValue]]];
     [progress setDoubleValue:[s doubleValue]];
+    [wavyMeter setCompleted:(NSUInteger)MAX(0, [s intValue]) total:100 label:@"Volume progress"];
+    [ringMeter setCompleted:(NSUInteger)MAX(0, [s intValue]) total:100 label:@"Circular progress"];
     if (getenv("LUMEN_TEST")) NSLog(@"Volume %d",[s intValue]);
 }
 - (void)step:(NSStepper *)s { [quantity setIntValue:[s intValue]]; if (getenv("LUMEN_TEST")) NSLog(@"Copies %d",[s intValue]); }
@@ -466,8 +470,14 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     slider=add(v,[NSSlider class],R(24,92,332,26)); [slider setMaxValue:100]; [slider setDoubleValue:64];
     [slider setContinuous:YES]; [slider setTarget:self]; [slider setAction:@selector(moveSlider:)];
     label(v,@"Progress",22,139,180,14,YES,ink);
-    progress=add(v,[NSProgressIndicator class],R(24,171,332,9));
-    [progress setIndeterminate:NO]; [progress setMaxValue:100]; [self moveSlider:slider];
+    wavyMeter=add(v,[LMProgress class],R(24,167,292,LMSizeProgressHeight));
+    [wavyMeter setWavy:YES];
+    ringMeter=add(v,[LMProgress class],R(328,159,28,28));
+    [ringMeter setStyle:LMProgressStyleCircular];
+    [ringMeter setWavy:YES];
+    progress=add(v,[NSProgressIndicator class],R(24,185,292,6));
+    [progress setIndeterminate:NO]; [progress setMaxValue:100]; [progress setHidden:YES];
+    [self moveSlider:slider];
     label(v,@"Copies",22,216,180,14,YES,ink);
     quantity=label(v,@"3",262,214,54,16,YES,ink); [quantity setAlignment:NSRightTextAlignment];
     stepper=add(v,[NSStepper class],R(330,206,26,36));
@@ -556,13 +566,37 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         [[l cell] setLevelIndicatorStyle:i+1]; [l setMaxValue:i==2?5:10];
         [l setWarningValue:8]; [l setCriticalValue:9]; [l setDoubleValue:i==2?4:6];
     }
-    b=card(page,@"Activity",439,120,380,252);
-    for(int i=0;i<2;i++) {
-        NSProgressIndicator *p=add(b,[NSProgressIndicator class],i?R(24,151,32,32):R(24,76,332,18));
-        [p setStyle:i?NSProgressIndicatorSpinningStyle:NSProgressIndicatorBarStyle];
-        [p setIndeterminate:YES]; [p setUsesThreadedAnimation:NO]; [p startAnimation:nil];
-    }
-    label(b,@"Loading…",72,157,240,14,NO,muted);
+    b=card(page,@"Loading & progress",439,120,380,252);
+    LMLoadingIndicator *inlineLoad=add(b,[LMLoadingIndicator class],R(24,66,22,22));
+    [inlineLoad setLabel:@"Short inline wait"];
+    label(b,@"Short wait (< 5 s)",56,64,132,13,NO,muted);
+    LMLoadingIndicator *containedLoad=add(b,[LMLoadingIndicator class],R(202,59,LMSizeLoadingContainer,LMSizeLoadingContainer));
+    [containedLoad setContained:YES];
+    [containedLoad setLabel:@"Contained stage wait"];
+    label(b,@"Contained",248,64,108,13,NO,muted);
+
+    label(b,@"Measured wavy & traveling unknown",24,106,260,12,YES,muted);
+    LMProgress *detWave=add(b,[LMProgress class],R(24,132,244,LMSizeProgressHeight));
+    [detWave setWavy:YES];
+    [detWave setCompleted:64 total:100 label:@"Measured progress"];
+    LMProgress *indetWave=add(b,[LMProgress class],R(24,158,244,LMSizeProgressHeight));
+    [indetWave setWavy:YES];
+    [indetWave setCompleted:0 total:0 label:@"Sustained job"];
+    LMProgress *circDet=add(b,[LMProgress class],R(284,128,32,32));
+    [circDet setStyle:LMProgressStyleCircular];
+    [circDet setWavy:YES];
+    [circDet setCompleted:68 total:100 label:@"Circular progress"];
+    LMProgress *circIndet=add(b,[LMProgress class],R(324,128,32,32));
+    [circIndet setStyle:LMProgressStyleCircular];
+    [circIndet setWavy:NO];
+    [circIndet setCompleted:0 total:0 label:@"Circular indeterminate"];
+
+    NSProgressIndicator *appkitSpin=add(b,[NSProgressIndicator class],R(24,196,22,22));
+    [appkitSpin setStyle:NSProgressIndicatorSpinningStyle];
+    [appkitSpin setIndeterminate:YES]; [appkitSpin setUsesThreadedAnimation:NO]; [appkitSpin startAnimation:nil];
+    NSProgressIndicator *appkitBar=add(b,[NSProgressIndicator class],R(58,203,298,8));
+    [appkitBar setStyle:NSProgressIndicatorBarStyle];
+    [appkitBar setIndeterminate:YES]; [appkitBar setUsesThreadedAnimation:NO]; [appkitBar startAnimation:nil];
     b=card(page,@"Slider styles",39,392,380,280);
     NSSlider *v=add(b,[NSSlider class],R(41,68,33,169)); [v setDoubleValue:.55];
     NSSlider *dial=add(b,[NSSlider class],R(177,66,64,64));
@@ -671,8 +705,12 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     if (review) return;
     if ([sender isKindOfClass:[SidebarButton class]] || [sender isKindOfClass:[NSMenuItem class]]) current=[sender tag];
     [window makeFirstResponder:window];
-    for (NSView *card in [page subviews]) for (NSView *v in [card subviews])
+    for (NSView *cardView in [page subviews]) for (NSView *v in [cardView subviews]) {
         if ([v isKindOfClass:[NSProgressIndicator class]]) [(NSProgressIndicator *)v stopAnimation:nil];
+        else if ([v isKindOfClass:[LMProgress class]]) [(LMProgress *)v setActive:NO];
+        else if ([v isKindOfClass:[LMLoadingIndicator class]]) [(LMLoadingIndicator *)v setActive:NO];
+    }
+    wavyMeter=nil; ringMeter=nil; progress=nil;
     form=nil; reader=nil; sample=nil;
     showingLibrary=NO;
     for (NSView *v in [library subviews]) if ([v isKindOfClass:[SidebarButton class]]) {

@@ -4,7 +4,7 @@ Choose **All Apps → Terminal** in LumenStep or run `./lumen terminal` from the
 
 [![An interactive shell in Terminal on native Wayland](../docs/screenshots/terminal.png)](../docs/screenshots/terminal.png)
 
-Terminal features the unified 48-unit header with stationary width-responsive window tools (**Split Right**, **Find**, **More Actions `⋯`**, and a conditional zoom badge shown only away from 100%), an adaptive horizontal tab strip powered by `LMTabScrollView`, `LMTabCloseButton`, and `LMPillMark` that promotes to a dedicated full-width row when tabs outgrow the header, semantic `LTTool` tint/compression, drag-to-reorder and drag-to-detach tabs, a velocity-preserving `LMDisclosure` Find bar, `Alt+Arrow` split-pane focus springs, and an `LTManager` utility window with `LMProgress` and `LMReview`.
+Terminal features the unified 48-unit header with stationary width-responsive window tools (**Split Right**, **Find**, **More Actions `⋯`**, and a conditional zoom badge shown only away from 100%), an adaptive horizontal tab strip powered by `LMTabScrollView`, `LMTabCloseButton`, and `LMPillMark` that promotes to a dedicated full-width row when tabs outgrow the header, semantic `LTTool` tint/compression, drag-to-reorder and drag-to-detach tabs, a velocity-preserving `LMDisclosure` Find bar, `Alt+Arrow` split-pane focus springs, and an `LTManager` utility window with `LMLoadingIndicator` and `LMReview`.
 
 ## Where commands run
 

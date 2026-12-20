@@ -814,11 +814,11 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     if (c->searchProgress) {
         BOOL showBar = c->showFind && !showJumping && c->showSearchProgress && !NSIsEmptyRect(caption);
         if (showBar) {
-            CGFloat barW = MIN(132.0, NSWidth(caption));
-            CGFloat barX = rtl ? (NSMaxX(caption) - barW) : NSMinX(caption);
+            CGFloat side = MIN(LMSizeLoading, NSWidth(caption));
+            CGFloat barX = rtl ? (NSMaxX(caption) - side) : NSMinX(caption);
             [c->searchProgress setFrame:NSMakeRect(barX,
-                round(NSMidY(caption) - LMSizeProgressHeight / 2.0), barW, LMSizeProgressHeight)];
-            [c->searchProgress setCompleted:0 total:0 label:@"Searching"];
+                round(NSMidY(caption) - side / 2.0), side, side)];
+            [c->searchProgress setLabel:@"Searching"];
             [c->searchProgress setWorking:YES];
             [c->searchProgress setActive:YES];
         } else {

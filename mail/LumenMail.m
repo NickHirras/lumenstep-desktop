@@ -429,7 +429,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
     LMListView *listView;
     LMReaderHeader *readerHeader;
     NSScrollView *headerScroll;
-    LMProgress *pulse, *listProgress;
+    LMLoadingIndicator *pulse;
+    LMProgress *listProgress;
     BOOL waitingForBody, headerStacked;
     LMBodyText *bodyText;
     LMDocumentView *documentView;
@@ -1447,7 +1448,7 @@ static void LMSetDirectLinks(BOOL direct) {
     LMChoice *fromChoice;
     NSArray *senders;
     LMPill *sendBtn, *discardBtn, *queueBtn, *attachBtn, *removeBtn, *onlineBtn;
-    LMProgress *sendProgress;
+    LMLoadingIndicator *sendProgress;
     LMChoice *fileChoice;
     NSMutableArray *files;
     NSString *authorization;
@@ -1709,10 +1710,8 @@ static void LMSetDirectLinks(BOOL direct) {
     sendBtn = [[[LMPill alloc] initWithTitle:@"Send" style:LMPillPrimary glyph:LMGSent target:self action:@selector(send:)] autorelease];
     queueBtn = [[[LMPill alloc] initWithTitle:@"Outbox" style:LMPillSecondary glyph:LMGNone target:self action:@selector(queue:)] autorelease];
     [queueBtn setToolTip:@"Save in Outbox for manual sending later"];
-    sendProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-    [sendProgress setWavy:YES];
-    [sendProgress setThickness:LMSizeProgressTrack];
-    [sendProgress setCompleted:0 total:0 label:@"Sending message"];
+    sendProgress = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
+    [sendProgress setLabel:@"Sending message"];
     [sendProgress setActive:NO];
     [surface addSubview:sendProgress];
     [surface addSubview:queueBtn];
@@ -1895,8 +1894,8 @@ static void LMSetDirectLinks(BOOL direct) {
     [queueBtn setFrame:NSMakeRect(left-104-discardWidth,h-49,88,34)];
     [queueBtn setHidden:[delivery isEqual:@"unknown"] && !sending];
     CGFloat progRight = NSMinX([queueBtn isHidden] ? [discardBtn frame] : [queueBtn frame]) - 14.0;
-    BOOL showProg = (sending || authorization != nil) && (progRight >= 94.0);
-    [sendProgress setFrame:NSMakeRect(20, h - 38, MAX(74.0, MIN(170.0, progRight - 20.0)), LMSizeProgressHeight)];
+    BOOL showProg = (sending || authorization != nil) && (progRight >= 52.0);
+    [sendProgress setFrame:NSMakeRect(20, h - 42, LMSizeLoading, LMSizeLoading)];
     if (!showProg && ![sendProgress isHidden]) [sendProgress setActive:NO];
     if (MailRTL(surface)) for (NSView *view in [surface subviews])
         if (view != bodyScroll && ![view isKindOfClass:[LMReview class]])
@@ -2066,7 +2065,7 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 - (void)probe {
     probing = YES;
-    [sendProgress setCompleted:0 total:0 label:@"Checking mail server"];
+    [sendProgress setLabel:@"Checking mail server"];
     [sendProgress setActive:YES];
     [sendProgress setWorking:YES];
     [controller probeAccount:[self fromText] source:sourceId token:authorization];
@@ -2188,7 +2187,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [self setEditable:NO];
     [sendBtn setTitle:@"Sending…"];
     [sendBtn setEnabled:NO];
-    [sendProgress setCompleted:0 total:0 label:@"Sending message"];
+    [sendProgress setLabel:@"Sending message"];
     [sendProgress setActive:YES];
     [sendProgress setWorking:YES];
     [self setStatus:@"Waiting for server confirmation…" error:NO];
@@ -2566,10 +2565,9 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [bodyText setAutoresizingMask:NSViewWidthSizable];
     [bodyText setTextContainerInset:NSMakeSize(24, 18)];
     [[bodyText textContainer] setWidthTracksTextView:YES];
-    pulse = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-    [pulse setWavy:YES];
-    [pulse setThickness:LMSizeProgressTrack];
-    [pulse setCompleted:0 total:0 label:@"Loading message"];
+    pulse = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoadingContainer, LMSizeLoadingContainer)] autorelease];
+    [pulse setContained:YES];
+    [pulse setLabel:@"Loading message"];
     [pulse setActive:NO];
     [surface addSubview:pulse];
     listProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2952,7 +2950,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (headerWidth != rw) full = [readerHeader relayoutForWidth:headerWidth];
         [readerHeader setFrameSize:NSMakeSize(headerWidth,full)];
         [readerHeader setNeedsDisplay:YES];
-        if (waiting) [pulse setFrame:NSMakeRect(rx + (rw >= 640 ? 28 : 18), hy + hh + 18, 186, LMSizeProgressHeight)];
+        if (waiting) [pulse setFrame:NSMakeRect(round(rx + (rw - LMSizeLoadingContainer) * 0.5),
+                                                hy + hh + 24, LMSizeLoadingContainer, LMSizeLoadingContainer)];
         LMPlace(bodyScroll, NSMakeRect(rx, hy + hh, rw, MAX(40, topY + bodyH - hy - hh)), !waiting);
         if ([bodyScroll documentView] == documentView) {
             CGFloat width = MAX(1, [bodyScroll contentSize].width);

@@ -35,9 +35,10 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
 - (id)initWithWorkspace:(LPCWorkspace *)owner {
     if ((self=[super initWithFrame:NSZeroRect])) {
         workspace=owner;
-        progress=[[[LMProgress alloc] initWithFrame:NSMakeRect(0,0,96,LMSizeProgressHeight)] autorelease];
-        [progress setWavy:YES];
-        [progress setThickness:LMSizeProgressTrack];
+        progress=[[[LMProgress alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)] autorelease];
+        [progress setStyle:LMProgressStyleCircular];
+        [progress setWavy:NO];
+        [progress setThickness:2.75];
         [progress setActive:NO];
         [self addSubview:progress];
         [self setToolTip:@"Show build status and issues"];
@@ -61,8 +62,8 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
 - (void)layoutProgress {
     NSRect box=[self bounds];
     BOOL rtl=LMViewIsRTL(self);
-    CGFloat pw=MIN(120,MAX(52,floor(NSWidth(box)*0.34)));
-    NSRect pr=NSMakeRect(MAX(36,NSWidth(box)-12-pw),floor((NSHeight(box)-LMSizeProgressHeight)/2.0),pw,LMSizeProgressHeight);
+    CGFloat side=MIN(LMSizeLoading,MAX(14,NSHeight(box)-8));
+    NSRect pr=NSMakeRect(MAX(28,NSWidth(box)-10-side),floor((NSHeight(box)-side)/2.0),side,side);
     [progress setFrame:LMLogicalRect(box,pr,rtl)];
 }
 - (void)setFrame:(NSRect)frame {

@@ -1112,6 +1112,9 @@ static NSString *lrFullDateString(NSDate *date) {
     statusAction = [self button:@"Retry" action:@selector(retry:)];
     progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:progress];
+    feedLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,18,18)] autorelease];
+    [feedLoader setActive:NO];
+    [surface addSubview:feedLoader];
 
     formHost = [[[LRPaneView alloc] initWithOwner:self kind:2] autorelease];
     [formHost setHidden:YES];

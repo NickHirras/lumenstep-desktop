@@ -656,8 +656,7 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     [surface addSubview:modeSegments];
     modeMenu = [self button:@"View" in:surface action:@selector(popup:)];
     [modeMenu setOutlined:YES];
-    progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-    [progress setWavy:YES];
+    progress = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
     [progress setActive:NO];
     [surface addSubview:progress];
     search = [self field:@"Find fonts" in:surface];
@@ -802,8 +801,7 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
 - (void)revealProgress {
     if (!job) return;
     progressVisible = YES;
-    [progress setCompleted:0 total:0 label:activeTask ?: @"Working"];
-    [progress setWavy:YES];
+    [progress setLabel:activeTask ?: @"Working"];
     [progress setActive:YES];
     [progress setWorking:[refresh isEnabled]];
     [self layout];
@@ -1201,11 +1199,11 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     [refresh configure:job ? @"Stop" : @"Refresh" label:job ? @"Stop" : @"Refresh" selected:NO palette:p];
     [refresh setEnabled:!job || [job canStop]];
     CGFloat availW = MAX(0, end-start-refreshW-LMSpace2);
-    BOOL showProg = progressVisible && job != nil && availW >= 180*scale;
-    CGFloat progW = showProg ? MIN(136*scale, floor(availW*0.36)) : 0;
-    put(progress, showProg ? NSMakeRect(end-refreshW-LMSpace2-progW,
-        footer+floor((target-LMSizeProgressHeight)/2.0), progW, LMSizeProgressHeight) : NSZeroRect);
-    CGFloat statusW = showProg ? MAX(0, availW-progW-LMSpace2) : availW;
+    BOOL showProg = progressVisible && job != nil && availW >= 96*scale;
+    CGFloat side = showProg ? round(LMSizeLoading * scale) : 0;
+    put(progress, showProg ? NSMakeRect(end-refreshW-LMSpace2-side,
+        footer+floor((target-side)/2.0), side, side) : NSZeroRect);
+    CGFloat statusW = showProg ? MAX(0, availW-side-LMSpace2) : availW;
     put(status,NSMakeRect(start,footer+MAX(0,(target-LMTypeCaptionHeight*scale)/2),statusW,target));
     if ([status toolTip]) {
         NSDictionary *attrs = [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName];

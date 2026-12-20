@@ -223,8 +223,8 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     findClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:findClip];
     find = panel(self, findClip);
-    searchProgress = [[[LMProgress alloc] initWithFrame:NSMakeRect(0, 0, 120, LMSizeProgressHeight)] autorelease];
-    [searchProgress setWavy:YES];
+    searchProgress = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
+    [searchProgress setLabel:@"Searching"];
     [searchProgress setActive:NO];
     [find addSubview:searchProgress];
     query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];

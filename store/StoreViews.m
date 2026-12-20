@@ -699,20 +699,20 @@ static LMIcon iconForCategory(StoreCategory cat) {
     NSRect heroBadgeRect, heroPillRect, dropCardRect;
     NSString *heroPillText, *dropCardTitle, *dropCardSubtitle;
     unsigned heroPillBg, heroPillFg;
-    LMProgress *inlineProgress;
+    LMLoadingIndicator *inlineLoader;
     CGFloat x, y, width, scale, settleOffset, actionX, actionRowH;
-    BOOL inActions, rtl, dropCardBusy;
+    BOOL inActions, rtl, dropCardBusy, dropCardShowingLoader;
     NSSize viewport;
     id target;
     NSView *last;
 }
 - (void)begin:(id)owner scale:(CGFloat)value settle:(CGFloat)offset rtl:(BOOL)rightToLeft;
 - (void)packageHeader:(StorePackage *)pkg local:(BOOL)local;
-- (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy;
+- (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy showLoader:(BOOL)showLoader;
 - (void)line:(NSString *)key text:(NSString *)text;
+- (void)loadingLine:(NSString *)key text:(NSString *)text label:(NSString *)label active:(BOOL)active;
 - (void)codeBlock:(NSString *)key text:(NSString *)text;
 - (void)section:(NSString *)text;
-- (void)progressBarWithLabel:(NSString *)label active:(BOOL)active;
 - (void)beginActions;
 - (void)endActions;
 - (LMBarButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key
@@ -753,7 +753,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     replace(&dropCardTitle, nil);
     replace(&dropCardSubtitle, nil);
     heroBadgeRect = heroPillRect = dropCardRect = NSZeroRect;
-    if (inlineProgress) [inlineProgress setActive:NO];
+    dropCardShowingLoader = NO;
+    if (inlineLoader) [inlineLoader setActive:NO];
     target = owner;
     viewport = [[self enclosingScrollView] contentSize];
     scale = value;
@@ -819,13 +820,27 @@ static LMIcon iconForCategory(StoreCategory cat) {
     y = MAX(startY + badgeSide, NSMaxY(heroPillRect)) + LMSpace4;
 }
 
-- (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy {
+- (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy showLoader:(BOOL)showLoader {
     [self flushActions];
     replace(&dropCardTitle, title);
     replace(&dropCardSubtitle, sub);
     dropCardBusy = busy;
+    dropCardShowingLoader = busy && showLoader;
     CGFloat cardH = ceil(116 * scale);
     dropCardRect = NSMakeRect(x, y, width, cardH);
+    if (dropCardShowingLoader) {
+        if (!inlineLoader) {
+            inlineLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
+            [self addSubview:inlineLoader];
+        }
+        CGFloat iconSide = round(28.0 * scale);
+        [inlineLoader setContained:NO];
+        [inlineLoader setLabel:@"Inspecting local package"];
+        [inlineLoader setFrame:NSMakeRect(round(NSMidX(dropCardRect) - iconSide / 2.0),
+                                          NSMinY(dropCardRect) + LMSpace4, iconSide, iconSide)];
+        [inlineLoader setWorking:YES];
+        [inlineLoader setActive:YES];
+    }
     y += cardH + LMSpace3;
 }
 
@@ -865,18 +880,38 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
 - (void)section:(NSString *)text { [self line:F(@"section.%@", text) text:text]; }
 
-- (void)progressBarWithLabel:(NSString *)label active:(BOOL)active {
+- (void)loadingLine:(NSString *)key text:(NSString *)text label:(NSString *)label active:(BOOL)active {
+    if (![text length] && !active) return;
     [self flushActions];
-    if (!active) return;
-    if (!inlineProgress) {
-        inlineProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-        [self addSubview:inlineProgress];
+    if (!active) {
+        [self line:key text:text];
+        return;
     }
-    [inlineProgress setFrame:NSMakeRect(x, y, MIN(width, 280 * scale), LMSizeProgressHeight)];
-    [inlineProgress setCompleted:0 total:0 label:label];
-    [inlineProgress setWorking:YES];
-    [inlineProgress setActive:YES];
-    y += LMSizeProgressHeight + LMSpace2;
+    if (!inlineLoader) {
+        inlineLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:inlineLoader];
+    }
+    LMPalette p = LMPaletteCurrent();
+    CGFloat side = round(LMSizeLoading * scale);
+    CGFloat lineH = MAX(side, ceil(LMTypeLabelHeight * scale));
+    NSRect rowBand = NSMakeRect(x, y, width, lineH);
+    NSRect iconLocal = NSMakeRect(x, round(y + (lineH - side) * 0.5), side, side);
+    [inlineLoader setContained:NO];
+    [inlineLoader setLabel:label];
+    [inlineLoader setFrame:LMLogicalRect(rowBand, iconLocal, rtl)];
+    [inlineLoader setWorking:YES];
+    [inlineLoader setActive:YES];
+
+    CGFloat lead = side + LMSpace2;
+    CGFloat textW = MAX(1, width - lead);
+    CGFloat textX = rtl ? x : (x + lead);
+    NSTextField *field = [self labelForKey:key];
+    if (![[field stringValue] isEqual:text]) [field setStringValue:text];
+    [field setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [field setTextColor:LMRawColor(p.muted)];
+    CGFloat textEnd = LMPlaceLabel(field, textX, y + MAX(0, floor((lineH - LMTypeLabelHeight * scale) * 0.5)),
+                                   textW, LMTypeLabelHeight * scale, nil);
+    y = MAX(y + lineH, textEnd) + LMSpace2;
 }
 
 - (void)beginActions {
@@ -1001,7 +1036,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
         CGFloat iconSide = 28.0 * scale;
         NSRect iconRect = NSMakeRect(NSMidX(dropCardRect) - iconSide / 2.0,
                                      NSMinY(dropCardRect) + LMSpace4, iconSide, iconSide);
-        LMDrawIcon(LMIconPackage, iconRect, LMRawColor(p.accentText), rtl);
+        if (!dropCardShowingLoader)
+            LMDrawIcon(LMIconPackage, iconRect, LMRawColor(p.accentText), rtl);
         CGFloat line1Y = NSMaxY(iconRect) + LMSpace2;
         textLineAligned(dropCardTitle, NSMakeRect(NSMinX(dropCardRect) + LMSpace4, line1Y,
             MAX(1, NSWidth(dropCardRect) - 2 * LMSpace4), LMTypeActionHeight * scale),
@@ -1932,9 +1968,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             if ([detailScreenshots count]) {
                 [page gallery:detailScreenshots];
             } else {
-                [page progressBarWithLabel:@"Fetching Debian screenshots"
-                                    active:screenshotsFetching && screenshotProgressVisible];
-                [page line:@"screenshots" text:screenshotStatus ?: @"Looking for screenshots…"];
+                [page loadingLine:@"screenshots"
+                             text:screenshotStatus ?: @"Looking for screenshots…"
+                            label:@"Fetching Debian screenshots"
+                           active:screenshotsFetching && screenshotProgressVisible];
             }
         }
         [page section:@"Package details"];
@@ -1979,8 +2016,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page dropWellTitle:inspecting ? @"Inspecting local package…" : @"Drop a .deb file anywhere in Store"
                    subtitle:inspecting ? @"Reading archive headers and running a read-only APT simulation…"
                                        : @"Inspection is read-only and never installs or executes package scripts."
-                       busy:inspecting];
-        [page progressBarWithLabel:@"Inspecting local package" active:inspecting && showProgress];
+                       busy:inspecting
+                 showLoader:inspecting && showProgress];
         [[page action:@"Open Package…" selector:@selector(openLocal:) key:@"local"
                  icon:LMIconFolder primary:YES destructive:NO] setEnabled:!job];
         if (failed) [page line:@"error" text:outcome];
@@ -2044,7 +2081,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     screenshotGeneration++;
     screenshotsFetching = screenshotProgressVisible = lightboxLoadingFull = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
-    if (lightboxProgress) [lightboxProgress setActive:NO];
+    if (lightboxLoader) [lightboxLoader setActive:NO];
     replace(&detailPackage, nil);
     replace(&detailScreenshots, nil);
     replace(&screenshotStatus, nil);
@@ -2292,9 +2329,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
 - (void)revealLightboxProgress {
     if (!lightboxLoadingFull || !lightboxWindow || ![lightboxWindow isVisible]) return;
-    [lightboxProgress setCompleted:0 total:0 label:@"Loading full-resolution screenshot"];
-    [lightboxProgress setWorking:YES];
-    [lightboxProgress setActive:YES];
+    [lightboxLoader setLabel:@"Loading full-resolution screenshot"];
+    [lightboxLoader setWorking:YES];
+    [lightboxLoader setActive:YES];
 }
 
 - (void)backend:(StoreAPTBackend *)b didLoadFullImage:(NSImage *)image forScreenshot:(StoreScreenshot *)shot {
@@ -2303,7 +2340,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [detailScreenshots objectAtIndex:(NSUInteger)lightboxIndex] == shot) {
         lightboxLoadingFull = NO;
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
-        [lightboxProgress setActive:NO];
+        [lightboxLoader setActive:NO];
         if (image) [lightboxSurface setScreenshotImage:image];
     }
 }
@@ -2320,7 +2357,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     CGFloat capW = MAX(120, w - 354);
     [lightboxCaption setFrame:NSMakeRect(20, btnY - 2, capW, 18)];
     [lightboxMeta setFrame:NSMakeRect(20, btnY + 16, capW, 16)];
-    [lightboxProgress setFrame:NSMakeRect(20, btnY - 14, MIN(220, capW), LMSizeProgressHeight)];
+    NSRect stage = [lightboxSurface stageRect];
+    CGFloat side = LMSizeLoadingContainer;
+    NSRect badgeLocal = NSMakeRect(NSMaxX(stage) - side - LMSpace3, NSMinY(stage) + LMSpace3, side, side);
+    [lightboxLoader setFrame:LMLogicalRect(stage, badgeLocal, LMViewIsRTL(lightboxSurface))];
     [lightboxSurface setNeedsDisplay:YES];
 }
 
@@ -2351,9 +2391,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         lightboxMeta = LMFormLabel(lightboxSurface, @"");
         [[lightboxMeta cell] setWraps:NO];
 
-        lightboxProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-        [lightboxProgress setActive:NO];
-        [lightboxSurface addSubview:lightboxProgress];
+        lightboxLoader = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
+        [lightboxLoader setContained:YES];
+        [lightboxLoader setActive:NO];
+        [lightboxSurface addSubview:lightboxLoader];
 
         lightboxPrevButton = barButton(lightboxSurface, @"Previous screenshot", @"Previous",
                                        LMIconBack, YES, self, @selector(lightboxPrev:));
@@ -2383,13 +2424,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
     if (![shot fullImage]) {
         lightboxLoadingFull = YES;
-        [lightboxProgress setActive:NO];
+        [lightboxLoader setActive:NO];
         [self performSelector:@selector(revealLightboxProgress) withObject:nil
                    afterDelay:LMTimeActivityDelay / 1000.0];
         [backend fetchFullScreenshotAsync:shot packageName:[detailPackage name]];
     } else {
         lightboxLoadingFull = NO;
-        [lightboxProgress setActive:NO];
+        [lightboxLoader setActive:NO];
     }
 }
 
@@ -2406,7 +2447,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)lightboxClose:(id)sender {
     lightboxLoadingFull = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
-    [lightboxProgress setActive:NO];
+    [lightboxLoader setActive:NO];
     [lightboxWindow close];
 }
 
@@ -2556,7 +2597,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (owner == lightboxWindow) {
         lightboxLoadingFull = NO;
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
-        [lightboxProgress setActive:NO];
+        [lightboxLoader setActive:NO];
         return YES;
     }
     LMReview *review = [LMReview activeIn:owner];

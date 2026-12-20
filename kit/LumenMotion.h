@@ -319,3 +319,59 @@ static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
     if (m->wash.value < 0) m->wash.value = 0;
     if (active) LMRequestFrame(view, &m->requested);
 }
+
+// Expressive 7-shape polar rounded-polygon sequence for short indeterminate waits:
+// 0: Soft Burst (10) -> 1: Cookie (9) -> 2: Pentagon (5) -> 3: Capsule Pill (2)
+// -> 4: Sunny (8) -> 5: Four-Sided Clover (4) -> 6: Oval (2).
+static inline double lmLoadingProfile(NSInteger shape, double phi, double radiusPx) {
+    double hi = MIN(1.0, MAX(0.35, radiusPx / 8.5));
+    switch (shape % 7) {
+        case 0: return (1.0 - 0.16 * hi) + (0.16 * hi) * cos(10.0 * phi);
+        case 1: return (1.0 - 0.14 * hi) + (0.14 * hi) * cos(9.0 * phi);
+        case 2: return 0.85 + 0.15 * cos(5.0 * phi);
+        case 3: return 0.76 + 0.21 * cos(2.0 * phi) + 0.03 * cos(4.0 * phi);
+        case 4: return (1.0 - 0.18 * hi) + (0.18 * hi) * cos(8.0 * phi);
+        case 5: return 0.79 + 0.21 * cos(4.0 * phi);
+        default: return 0.89 + 0.10 * cos(2.0 * phi) + 0.01 * cos(4.0 * phi);
+    }
+}
+
+static inline void LMDrawLoadingShape(NSRect box, NSColor *fillColor,
+                                      double stepProgress, BOOL animate) {
+    CGFloat side = MIN(NSWidth(box), NSHeight(box));
+    if (side <= 1.0 || !fillColor) return;
+    CGFloat radius = MAX(1.0, side * 0.5 - 0.75);
+    CGFloat cx = NSMidX(box), cy = NSMidY(box);
+    NSInteger s0 = 5, s1 = 5;
+    double blend = 0.0, angle = M_PI * 0.25;
+    if (animate) {
+        double f = floor(stepProgress);
+        s0 = ((NSInteger)f) % 7;
+        if (s0 < 0) s0 += 7;
+        s1 = (s0 + 1) % 7;
+        double u = stepProgress - f;
+        double t = MIN(1.0, MAX(0.0, u / 0.72));
+        blend = t * t * (3.0 - 2.0 * t);
+        angle = stepProgress * 0.92 + blend * 0.52;
+    }
+    const NSInteger samples = 84;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    for (NSInteger i = 0; i < samples; i++) {
+        double theta = (2.0 * M_PI * (double)i) / (double)samples;
+        double phi = theta - angle;
+        double rNorm = (1.0 - blend) * lmLoadingProfile(s0, phi, radius)
+                     + blend * lmLoadingProfile(s1, phi, radius);
+        CGFloat r = radius * (CGFloat)rNorm;
+        NSPoint pt = NSMakePoint(cx + r * cos(theta), cy + r * sin(theta));
+        if (i == 0) [path moveToPoint:pt];
+        else [path lineToPoint:pt];
+    }
+    [path closePath];
+    if (!animate && radius >= 5.0) {
+        CGFloat hole = MAX(1.5, radius * 0.24);
+        [path setWindingRule:NSEvenOddWindingRule];
+        [path appendBezierPathWithOvalInRect:NSMakeRect(cx - hole, cy - hole, hole * 2.0, hole * 2.0)];
+    }
+    [fillColor setFill];
+    [path fill];
+}

@@ -23,6 +23,7 @@
                 (onlineAvailable && !onlineSourcesLoaded && !sourcesError);
     if (!busy) {
         [progressBar setWorkingDelayed:NO];
+        [busyLoader setWorkingDelayed:NO];
         return;
     }
     NSString *op = onlineWriting ? @"Saving contact" :
@@ -33,9 +34,16 @@
         completedCount = [onlineRows count];
         totalCount = (NSUInteger)onlineTotal;
     }
-    [progressBar setWavy:YES];
-    [progressBar setCompleted:completedCount total:totalCount label:op];
-    [progressBar setWorkingDelayed:YES];
+    if (totalCount > 0) {
+        [busyLoader setWorkingDelayed:NO];
+        [progressBar setWavy:YES];
+        [progressBar setCompleted:completedCount total:totalCount label:op];
+        [progressBar setWorkingDelayed:YES];
+    } else {
+        [progressBar setWorkingDelayed:NO];
+        [busyLoader setLabel:op];
+        [busyLoader setWorkingDelayed:YES];
+    }
 }
 
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
@@ -735,6 +743,7 @@
     [cardScroll setHidden:!detail];
     [feedback setHidden:!detail];
     [progressBar setHidden:!detail || [progressBar isHidden]];
+    [busyLoader setHidden:!detail || [busyLoader isHidden]];
     BOOL inDraftOrMerge = editing || merging;
     [cancel setHidden:!inDraftOrMerge];
     [done setHidden:!inDraftOrMerge];
@@ -784,8 +793,20 @@
                     NSMakeRect(dx + 16 + round(warningNudge.value), btnY - 22, MAX(1, dw - 32), 20), rtl)];
             }
         } else {
+            CGFloat side = ![busyLoader isHidden] ? round(LMSizeLoading * scale) : 0;
+            if (side > 0) {
+                [busyLoader setFrame:LMLogicalRect(detailBand,
+                    NSMakeRect(dx + 20, fbY + round((24 - side) * 0.5), side, side), rtl)];
+            }
+            CGFloat lead = side > 0 ? (side + LMSpace2) : 0;
             [feedback setFrame:LMLogicalRect(detailBand,
-                NSMakeRect(dx + 20 + round(warningNudge.value), fbY, MAX(1, dw - 40), 24), rtl)];
+                NSMakeRect(dx + 20 + lead + round(warningNudge.value), fbY, MAX(1, dw - 40 - lead), 24), rtl)];
+        }
+        if (inDraftOrMerge && ![busyLoader isHidden]) {
+            CGFloat side = round(LMSizeLoading * scale);
+            [busyLoader setFrame:LMLogicalRect(detailBand,
+                NSMakeRect(dx + dw - footerPad - ceil(116 * scale) - LMSpace2 - side,
+                           btnY + round((ctrlH - side) * 0.5), side, side), rtl)];
         }
         [progressBar setFrame:NSMakeRect(dx + 20, height - footerH + 2, MAX(1, dw - 40), LMSizeProgressHeight)];
     }

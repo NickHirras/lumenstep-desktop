@@ -264,7 +264,7 @@ static void drawFieldChrome(NSTextField *field) {
     GreeterSecureField *secret;
     LMBarButton *submit, *cancel;
     GreeterPowerButton *restart, *shutdown;
-    LMProgress *progressView;
+    LMLoadingIndicator *progressView;
     NSString *status, *prompt, *clockText, *pendingPower;
     NSTimeInterval deadline;
     CGFloat promptHeight, cardStartHeight;
@@ -366,7 +366,7 @@ static void drawFieldChrome(NSTextField *field) {
         NSString *label = phase == Creating ? @"Preparing sign-in…" :
             phase == Starting ? @"Opening your desktop…" :
             phase == Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
-        [progressView setCompleted:0 total:0 label:label];
+        [progressView setLabel:label];
         [progressView setWorking:YES];
         [progressView setActive:YES];
     } else {
@@ -614,7 +614,9 @@ static void drawFieldChrome(NSTextField *field) {
         NSString *progress = phase == Creating ? @"Preparing sign-in…" :
             phase == Starting ? @"Opening your desktop…" :
             phase == Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
-        LMDrawLabel(progress, NSMakeRect(x, y + 126.0, 376.0, 22.0), LMFont(16, YES), LMRawColor(0x293b59));
+        LMDrawLabel(progress, NSMakeRect(x + LMSizeLoadingContainer + LMSpace3, y + 129.0,
+                                         376.0 - LMSizeLoadingContainer - LMSpace3, 22.0),
+                    LMFont(16, YES), LMRawColor(0x293b59));
     }
 
     if ([status length]) {
@@ -689,8 +691,8 @@ static void drawFieldChrome(NSTextField *field) {
     NSRect cancelFace = NSMakeRect(x, bottom, 122.0, 44.0);
     [submit setFrame:NSInsetRect(submitFace, -LMStrokeFocus, -LMStrokeFocus)];
     [cancel setFrame:NSInsetRect(cancelFace, -LMStrokeFocus, -LMStrokeFocus)];
-    [progressView setFrame:NSMakeRect(NSMinX(visual) + 28.0, NSMinY(visual) + 162.0,
-                                      376.0, LMSizeProgressHeight)];
+    [progressView setFrame:NSMakeRect(NSMinX(visual) + 28.0, NSMinY(visual) + 122.0,
+                                      LMSizeLoadingContainer, LMSizeLoadingContainer)];
 
     CGFloat powerY = MAX(NSMaxY(target) + 12.0,
                          MIN(NSHeight([self bounds]) - 46.0, NSMaxY(target) + 18.0));
@@ -909,8 +911,8 @@ static NSString *formattedGreeterClock(void) {
     [shutdown setFont:LMFont(13.5, YES)];
     [shutdown configure:@"Shut Down" label:@"Shut Down" selected:NO palette:cardPal];
 
-    progressView = [[[LMProgress alloc] initWithFrame:NSMakeRect(0, 0, 376, LMSizeProgressHeight)] autorelease];
-    [progressView setWavy:YES];
+    progressView = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoadingContainer, LMSizeLoadingContainer)] autorelease];
+    [progressView setContained:YES];
     [progressView setActive:NO];
     [self addSubview:progressView];
 

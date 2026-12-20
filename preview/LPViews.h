@@ -269,6 +269,7 @@ typedef enum {
     LMBarMark *toolMark;
     NSScrollView *inspectorScroll;
     LMProgress *progress;
+    LMLoadingIndicator *openLoader;
     LMActivity *activity;
     NSOperation *operation;
     NSUInteger exportCompletedPages, exportTotalPages;

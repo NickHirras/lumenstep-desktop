@@ -24,7 +24,8 @@
     NSTextField *heading, *subtitle, *status;
     LMBarButton *back, *clear, *reload, *activityButton, *cancel;
     StoreSegments *filter;
-    LMProgress *progress, *activityProgress, *lightboxProgress;
+    LMProgress *progress, *activityProgress;
+    LMLoadingIndicator *lightboxLoader;
     LMTransition *pageTransition;
     CGFloat scale, pageProgress;
     BOOL touch, rtl, integratedHeader;

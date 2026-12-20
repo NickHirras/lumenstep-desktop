@@ -6,6 +6,7 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
+#import "../kit/LumenProgress.inc"
 #include <sys/socket.h>
 #include <errno.h>
 
@@ -448,6 +449,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     LMLabeledField *custom;
     NSPopUpButton *networks, *saved;
     LMScrollView *sidebar, *content, *feedback;
+    LMLoadingIndicator *busyIndicator;
     int page, tab, lastPage, lastTab;
     BOOL browsing, lastBrowsing, waitingForMenu;
     NSScrollView *galleryScroll;
@@ -1158,10 +1160,27 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [back setFrame:NSMakeRect(x+LMSpace4,LMSpace2,w-LMSpace7,target)];
             top=NSMaxY([back frame]);
         }
-        CGFloat footer=[feedback isHidden] ? 0 : 2*line+LMSpace4;
+        BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
+            (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
+            (page==11 && number(field(state,@"profile"),@"busy"));
+        if (pageBusy) {
+            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==9 ? @"Updating accounts" : @"Saving profile"];
+            [busyIndicator setWorkingDelayed:YES];
+        } else {
+            [busyIndicator setWorkingDelayed:NO];
+        }
+        BOOL showBusy=pageBusy && ![busyIndicator isHidden];
+        CGFloat footer=([feedback isHidden] && !showBusy) ? 0 : 2*line+LMSpace4;
         CGFloat measure=LMFormWidth(w,LMPageInset(w));
         if (footer>0) {
-            [feedback setFrame:NSMakeRect(x+floor((w-measure)/2),h-footer+LMSpace2,measure,MAX(0,footer-LMSpace2))];
+            CGFloat fx=x+floor((w-measure)/2);
+            CGFloat side=showBusy ? round(LMSizeLoading*scale) : 0;
+            if (showBusy) {
+                NSRect band=NSMakeRect(fx,h-footer+LMSpace2,measure,MAX(side,footer-LMSpace2));
+                [busyIndicator setFrame:LMLogicalRect(band,NSMakeRect(fx,h-footer+LMSpace2,side,side),rtl)];
+            }
+            CGFloat textLead=showBusy ? (side+LMSpace2) : 0;
+            [feedback setFrame:NSMakeRect(rtl ? fx : (fx+textLead),h-footer+LMSpace2,MAX(1,measure-textLead),MAX(0,footer-LMSpace2))];
             [feedback setScrollTextScale:scale];
             [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
             [status setTextColor:LMRawColor(LMPaletteCurrent().muted)];
@@ -1221,6 +1240,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [self addSubview:search];
     status=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
     feedback=[self pane:status];
+    busyIndicator=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)] autorelease];
+    [busyIndicator setActive:NO];
+    [self addSubview:busyIndicator];
     back=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [back setTitle:@"‹ All Settings"]; [back setTarget:self]; [back setAction:@selector(goBack:)]; [self addSubview:back];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshColors:) name:LMAppearanceDidChangeNotification object:nil];

@@ -4,7 +4,7 @@ Dictionary is a native GNUstep AppKit reader for local DICT files, adapted from 
 
 ![Lumen Dictionary offline definition lookup](../docs/screenshots/tour/dictionary.webp)
 
-Dictionary uses the unified 48-unit header, an `LMRowList` sidebar with hover/press spring washes, a traveling `LMPillMark` mode switcher (`Search · History · Favorites · Links`), dark-mode-safe cross-reference links (`LMConfigureTextViewLinks`), delayed wavy `LMProgress` search feedback, and `LMTextAnchor` zoom preservation.
+Dictionary uses the unified 48-unit header, an `LMRowList` sidebar with hover/press spring washes, a traveling `LMPillMark` mode switcher (`Search · History · Favorites · Links`), dark-mode-safe cross-reference links (`LMConfigureTextViewLinks`), delayed shape-morphing `LMLoadingIndicator` search feedback, and `LMTextAnchor` zoom preservation.
 
 ## Look up a word
 

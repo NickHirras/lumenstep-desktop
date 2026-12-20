@@ -2166,24 +2166,45 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
 
 - (void)drawProgressIndicator:(NSProgressIndicator *)pi withBounds:(NSRect)b withClip:(NSRect)clip
                       atCount:(int)count forValue:(double)value {
+    (void)clip;
     LMPalette p = [self currentPalette];
+    unsigned int activeHex = p.dark ? p.accentText : p.accentFill;
     if ([pi style] == NSProgressIndicatorSpinningStyle) {
-        CGFloat unit = MIN(NSWidth(b), NSHeight(b)) / 8;
-        unsigned int dotColor = p.dark ? p.accentText : p.accentFill;
-        for (int i = 0; i < 12; i++) {
-            double rad = (i + count) * M_PI / 6;
-            CGFloat x = NSMidX(b) + 3 * unit * cos(rad), y = NSMidY(b) + 3 * unit * sin(rad);
-            [[rgb(dotColor) colorWithAlphaComponent:(i + 1) / 12.] set];
-            [[NSBezierPath bezierPathWithOvalInRect:R(x - unit * .57, y - unit * .57, unit * 1.14, unit * 1.14)] fill];
+        BOOL animate = !LMReducedMotion() && [[pi window] isKeyWindow];
+        LMDrawLoadingShape(b, rgb(activeHex), count * 0.16, animate);
+        return;
+    }
+    CGFloat w = NSWidth(b), h = MIN(NSHeight(b), MAX(LMSizeProgressTrack, NSHeight(b) * 0.55));
+    CGFloat y = NSMidY(b) - h * 0.5, r = h * 0.5, gap = LMSizeProgressGap;
+    if ([pi isIndeterminate]) {
+        CGFloat minSpan = MIN(w * 0.26, MAX(h * 3, 36));
+        if (LMReducedMotion() || w < h * 5) {
+            pillOpt(R(0, y, minSpan, h), r, activeHex, 0);
+            if (minSpan + gap + r < w) pillOpt(R(minSpan + gap, y, w - minSpan - gap, h), r, p.track, 0);
+            return;
+        }
+        double t = fmod((count >= 0 ? count : 0) / 28.0, 1.0);
+        CGFloat span = minSpan + MIN(w * 0.16, 48) * sin(M_PI * t);
+        CGFloat lead = w * t;
+        if (lead + span <= w) {
+            if (lead > gap + r) pillOpt(R(0, y, lead - gap, h), r, p.track, 0);
+            pillOpt(R(lead, y, span, h), r, activeHex, 0);
+            if (lead + span + gap + r < w) pillOpt(R(lead + span + gap, y, w - lead - span - gap, h), r, p.track, 0);
+        } else {
+            CGFloat wrap = (lead + span) - w;
+            if (wrap > r) pillOpt(R(0, y, wrap, h), r, activeHex, 0);
+            CGFloat midStart = wrap > 0.5 ? wrap + gap : 0, midEnd = lead - gap;
+            if (midEnd - midStart > r) pillOpt(R(midStart, y, midEnd - midStart, h), r, p.track, 0);
+            if (w - lead > r) pillOpt(R(lead, y, w - lead, h), r, activeHex, 0);
         }
         return;
     }
-    pillOpt(b, LMRadiusControl, p.track, 0);
-    if ([pi isIndeterminate]) {
-        b.origin.x += NSWidth(b) * .33 * (1 - cos(count * M_PI / 12));
-        b.size.width *= .34;
-    } else b.size.width *= value;
-    pillOpt(b, LMRadiusControl, p.accentFill, 0);
+    CGFloat end = MAX(0, MIN(w, w * value));
+    if (end > 0.5) pillOpt(R(0, y, end, h), MIN(r, end * 0.5), activeHex, 0);
+    CGFloat trackStart = end > 0.5 ? end + gap : 0;
+    if (trackStart < w) pillOpt(R(trackStart, y, w - trackStart, h), MIN(r, (w - trackStart) * 0.5), p.track, 0);
+    if (value < 0.995 && trackStart + h <= w && w >= h * 4)
+        pillOpt(R(w - h, y, h, h), r, p.accentText, 0);
 }
 
 - (void)drawStepperCell:(NSCell *)c withFrame:(NSRect)r inView:(NSView *)v highlightUp:(BOOL)up highlightDown:(BOOL)down {

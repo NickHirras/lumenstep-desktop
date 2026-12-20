@@ -24,7 +24,7 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
     LMSegments *modeSegments;
     LMBarButton *collection, *install, *back, *modeMenu, *style, *favorite, *remove;
     LMBarButton *preset, *copyName, *refresh, *copyGlyph;
-    LMProgress *progress;
+    LMLoadingIndicator *progress;
     LMBarField *search, *sample, *size;
     NSSlider *slider;
     NSTextField *title, *status, *summary, *inspect, *glyph, *unit, *empty;

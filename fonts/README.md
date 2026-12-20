@@ -4,7 +4,7 @@ Fonts (`LumenFonts`) is the GNUstep AppKit font browser for LumenStep. Launch it
 
 ![Fonts showing typeface collections and specimen preview](../docs/screenshots/tour/fonts.webp)
 
-Fonts features the unified 48-unit header, an `LMRowList` family browser with hover washes and spring favorite stars, an asymmetric `LMSegments` view switcher (`Specimen · Waterfall · Glyphs · Info`), pooled smooth specimen scaling, outlined/primary `LMBarButton` actions, and delayed wavy `LMProgress` indexing feedback.
+Fonts features the unified 48-unit header, an `LMRowList` family browser with hover washes and spring favorite stars, an asymmetric `LMSegments` view switcher (`Specimen · Waterfall · Glyphs · Info`), pooled smooth specimen scaling, outlined/primary `LMBarButton` actions, and delayed shape-morphing `LMLoadingIndicator` indexing feedback.
 
 ## Browse and compare
 

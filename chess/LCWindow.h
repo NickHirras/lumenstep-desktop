@@ -11,7 +11,7 @@ typedef enum {
     LCGameModeTwoPlayer = 1
 } LCGameMode;
 
-@class LCWindowController, LMCheckpoint, LMProgress;
+@class LCWindowController, LMCheckpoint, LMLoadingIndicator;
 
 @protocol LCWindowControllerDelegate <NSObject>
 @optional
@@ -106,7 +106,7 @@ typedef enum {
 - (NSView *)moveListView;
 - (BOOL)isEngineThinking;
 - (BOOL)isPonderingProgressVisible;
-- (LMProgress *)ponderingProgressView;
+- (LMLoadingIndicator *)ponderingProgressView;
 - (NSRect)toolbarFrame;
 
 @end

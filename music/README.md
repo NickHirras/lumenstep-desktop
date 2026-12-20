@@ -4,7 +4,7 @@ Listen plays local music, DRM-free audiobooks, podcast episodes and live radio t
 
 ![Listen displaying music, podcasts, audiobooks, and internet radio](../docs/screenshots/tour/listen.webp)
 
-Listen uses the unified 48-unit header, spring-driven `LMRowList` navigation, tactile `LMBarButton` transport controls (`-acknowledgePress`), calm delayed wavy `LMProgress` loading states during category switches, and live Light/Dark palette sync.
+Listen uses the unified 48-unit header, spring-driven `LMRowList` navigation, tactile `LMBarButton` transport controls (`-acknowledgePress`), calm `LMLoadingIndicator` category/service loading states and wavy `LMProgress` offline download transfers, and live Light/Dark palette sync.
 
 ## Listen Now
 

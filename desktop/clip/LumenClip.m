@@ -173,12 +173,13 @@ typedef enum { HoverNone = 0, HoverStart, HoverEnd, HoverPlayhead } TimelineHove
     NSTextField *clockLabel, *summary;
     LMTransferStatus *status;
     LMProgress *progress;
+    LMLoadingIndicator *busyLoader;
     ClipRequest *request;
     LMActivity *activity;
     LMSpring cropGridSpring;
     NSTimeInterval cropAnimRequested;
     BOOL cropSpringReady;
-    BOOL playing, pending, cancelling, received, failed, quitting, audio, opening;
+    BOOL playing, pending, cancelling, received, failed, quitting, audio, opening, copyingClip;
 }
 - (void)refresh;
 - (void)layoutClip;
@@ -758,22 +759,23 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     if (activity && !cancelling && !received) {
         cancelling=YES;
         [progress setWorking:NO];
+        [busyLoader setWorking:NO];
         [request cancel];
         [status setMessage:@"Cancelling…" error:NO]; [self refresh];
     }
 }
 - (void)showForOpen {
     if (opening && !image && !failed && !activity) {
-        [progress setWavy:YES];
-        [progress setCompleted:0 total:0 label:@"Opening recording"];
-        [progress setWorking:YES];
-        [progress setActive:YES];
+        [busyLoader setLabel:@"Opening recording"];
+        [busyLoader setWorking:YES];
+        [busyLoader setActive:YES];
         [self layoutClip];
     }
 }
 - (void)showForActivity {
     if (activity) {
-        [progress setActive:YES];
+        if (copyingClip) [busyLoader setActive:YES];
+        else [progress setActive:YES];
         [self layoutClip];
     }
 }
@@ -781,6 +783,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     if (activity || !frames || gesture) return;
     if (sender != save) [save acknowledgePress];
     [self stopPreview];
+    copyingClip=NO;
+    [busyLoader setActive:NO];
     activity=[LMActivity begin:@"Saving clip" owner:self show:@selector(show:) stop:@selector(cancel:)];
     [status setMessage:@"Saving MP4…" error:NO];
     [progress setWavy:YES];
@@ -795,11 +799,12 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     if (activity || !saved || !same(exported,edit) || gesture) return;
     if (sender != copy) [copy acknowledgePress];
     [self stopPreview];
+    copyingClip=YES;
+    [progress setActive:NO];
     activity=[LMActivity begin:@"Copying clip" owner:self show:@selector(show:) stop:@selector(cancel:)];
     [status setMessage:@"Copying clip…" error:NO];
-    [progress setWavy:YES];
-    [progress setWorking:YES];
-    [progress setCompleted:0 total:0 label:@"Copying clip"];
+    [busyLoader setLabel:@"Copying clip"];
+    [busyLoader setWorking:YES];
     [self performSelector:@selector(showForActivity) withObject:nil afterDelay:LMTimeActivityDelay/1000.];
     [self launch:[NSArray arrayWithObjects:@"copy",saved,savedToken,nil]];
     [self refresh];
@@ -811,7 +816,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         failed=YES;
         opening=NO;
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForOpen) object:nil];
-        if (!activity) { [progress setWorking:NO]; [progress setActive:NO]; }
+        if (!activity) { [progress setWorking:NO]; [progress setActive:NO]; [busyLoader setWorking:NO]; [busyLoader setActive:NO]; }
         [status setMessage:error error:YES];
     } else if ([event objectForKey:@"frames"]) {
         width=[[event objectForKey:@"width"] intValue]&~1;
@@ -834,7 +839,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         if (opening) {
             opening = NO;
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForOpen) object:nil];
-            if (!activity) { [progress setWorking:NO]; [progress setActive:NO]; [self layoutClip]; }
+            if (!activity) { [progress setWorking:NO]; [progress setActive:NO]; [busyLoader setWorking:NO]; [busyLoader setActive:NO]; [self layoutClip]; }
         }
     } else if ([event objectForKey:@"completed"]) {
         if (cancelling) return;
@@ -871,6 +876,9 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showForActivity) object:nil];
     [progress setWorking:NO];
     [progress setActive:NO];
+    [busyLoader setWorking:NO];
+    [busyLoader setActive:NO];
+    copyingClip=NO;
     BOOL wasBusy=activity!=nil;
     [activity finish]; activity=nil;
     cancelling=playing=NO;
@@ -985,7 +993,10 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         [save setFrame:NSMakeRect(w - pad - saveW, bottom, saveW, LMSizeControl)];
 
         CGFloat sy = bottom - statusBand + 2.0;
-        [status setFrame:NSMakeRect(pad, sy, w - 2*pad, 20.0)];
+        BOOL spin = ![busyLoader isHidden];
+        CGFloat lead = spin ? (LMSizeLoading + LMSpace2) : 0.0;
+        if (spin) [busyLoader setFrame:NSMakeRect(pad, sy, LMSizeLoading, LMSizeLoading)];
+        [status setFrame:NSMakeRect(pad + lead, sy, MAX(1.0, w - 2*pad - lead), 20.0)];
         [progress setFrame:NSMakeRect(pad, sy + 20.0, w - 2*pad, LMSizeProgressHeight)];
     } else {
         CGFloat unit = 82.0, copyW = 86.0, saveW = 122.0;
@@ -997,7 +1008,10 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         CGFloat sx = pad + 2*unit + gap + LMSpace3;
         CGFloat sw = MAX(80.0, (w - pad - saveW - gap - copyW - LMSpace3) - sx);
         BOOL barVisible = ![progress isHidden];
-        [status setFrame:NSMakeRect(sx, barVisible ? (bottom - 2.0) : (bottom + 6.0), sw, 20.0)];
+        BOOL spin = ![busyLoader isHidden];
+        CGFloat lead = spin ? (LMSizeLoading + LMSpace2) : 0.0;
+        if (spin) [busyLoader setFrame:NSMakeRect(sx, bottom + 6.0, LMSizeLoading, LMSizeLoading)];
+        [status setFrame:NSMakeRect(sx + lead, barVisible ? (bottom - 2.0) : (bottom + 6.0), MAX(1.0, sw - lead), 20.0)];
         [progress setFrame:NSMakeRect(sx, bottom + 20.0, sw, LMSizeProgressHeight)];
     }
     [self setNeedsDisplay:YES];
@@ -1094,6 +1108,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     progress=[self control:[LMProgress class] action:NULL];
     [progress setWavy:YES];
     [progress setActive:NO];
+    busyLoader=[self control:[LMLoadingIndicator class] action:NULL];
+    [busyLoader setActive:NO];
     [status setMessage:@"Opening recording…" error:NO];
     [self setToolTip:@"Arrows move the crop. Shift adjusts bottom or right. Alt adjusts top or left."];
     LMUtilityWindow *window=[[ClipWindow alloc] initWithContentRect:[self bounds]

@@ -4,7 +4,7 @@ Lumen Chess is a native Objective-C and LumenKit app for LumenStep on Wayland. P
 
 ![Lumen Chess board on native Wayland](../docs/screenshots/tour/chess.webp)
 
-Chess features spatial piece pickup and travel springs (`LMSpringSpatialFast` / `LMSpringSpatialDefault`), fading legal-move dots, a single-shot `LMSpringImpulse` check pulse, `LMSegments` + `LMPillMark` strength and theme pills, and a calm wavy `LMProgress` pondering indicator.
+Chess features spatial piece pickup and travel springs (`LMSpringSpatialFast` / `LMSpringSpatialDefault`), fading legal-move dots, a single-shot `LMSpringImpulse` check pulse, `LMSegments` + `LMPillMark` strength and theme pills, and a calm shape-morphing `LMLoadingIndicator` pondering indicator.
 
 ## Play and review
 
@@ -18,7 +18,7 @@ Chess keeps a private checkpoint at `~/.local/state/lumenstep/chess/session.plis
 
 ## Options and rules
 
-* Use **Game** (or the sidebar segments and strength pills) to switch between Computer and 2 Players, choose White or Black, pick one of five strength levels, request a hint (Ctrl+H), resign or agree to a draw. Stockfish runs asynchronously with one thread, revealing a calm wavy `LMProgress` indicator only when pondering exceeds 300 ms. When Stockfish is unavailable, the built-in alpha-beta engine runs on a worker thread. Set `LUMEN_CHESS_ENGINE=builtin` to try it.
+* Use **Game** (or the sidebar segments and strength pills) to switch between Computer and 2 Players, choose White or Black, pick one of five strength levels, request a hint (Ctrl+H), resign or agree to a draw. Stockfish runs asynchronously with one thread, revealing a calm shape-morphing `LMLoadingIndicator` only when pondering exceeds 300 ms. When Stockfish is unavailable, the built-in alpha-beta engine runs on a worker thread. Set `LUMEN_CHESS_ENGINE=builtin` to try it.
 * Use **View** (or the theme pill strip) for Lumen Slate, Warm Walnut and Tournament Sage, coordinates and legal move markers. Piece selection lift (`LMSpringSpatialFast`), committed click/keyboard/engine piece travel (`LMSpringSpatialDefault`), legal-move dot/ring fade (`LMSpringEffectsFast`) and check-square impulse highlights use analytical LumenKit springs, while drag-and-drop and Reduce Motion settle directly in 0 ms. The starting square remains selected when the board rotates, and Light/Dark appearance changes refresh live.
 * The [rules engine](LCChessEngine.m) handles castling, en passant, promotion, checkmate, stalemate, repetition, insufficient material and the fifty-move rule. Tests include the initial position through perft depth 3 (8,902) and Kiwipete through depth 2 (2,039).
 * The native board and move history expose virtual items through AT-SPI. A promotion temporarily replaces the square list with four choices. Status and review use the existing layout so feedback keeps the board and buttons in place.

@@ -910,8 +910,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     status=[[[MusicStatus alloc] initWithFrame:NSZeroRect] autorelease];
     [status setEditable:NO]; [status setSelectable:NO]; [status setBezeled:NO]; [status setDrawsBackground:NO];
     [status setFont:LMFont(LMTypeLabelSize,NO)]; [surface addSubview:status];
-    stageProgress=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-    [stageProgress setWavy:YES]; [stageProgress setThickness:LMSizeProgressTrack];
+    stageProgress=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)] autorelease];
     [stageProgress setActive:NO]; [surface addSubview:stageProgress];
     bar=[[PlayerBar alloc] initWithOwner:self]; [surface addSubview:bar];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Listen" menuX:0];
@@ -1108,16 +1107,14 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [cancelJob setEnabled:!stopping];
     BOOL inlineBusy = worker && !NSIsEmptyRect(detailHeader) && ![stageScroll isHidden];
     if (worker) {
-        [stageProgress setCompleted:0 total:0 label:taskTitle ?: @"Loading…"];
+        [stageProgress setLabel:taskTitle ?: @"Loading…"];
         [stageProgress setWorking:YES];
         [stageProgress setActive:YES];
         if (inlineBusy) {
             CGFloat px = detailHeader.origin.x + LMPageInset(detailHeader.size.width);
-            CGFloat pw = MIN(320, MAX(120, NSWidth(detailHeader) - 2*LMPageInset(detailHeader.size.width)));
-            [stageProgress setFrame:NSMakeRect(px, detailHeader.origin.y + 106, pw, LMSizeProgressHeight)];
+            [stageProgress setFrame:NSMakeRect(px, detailHeader.origin.y + 98, LMSizeLoading, LMSizeLoading)];
         } else {
-            CGFloat pw = MIN(160, MAX(0, w - 284));
-            [stageProgress setFrame:pw > 40 ? NSMakeRect(w-104-pw, bottom-22, pw, LMSizeProgressHeight) : NSZeroRect];
+            [stageProgress setFrame:w > 320 ? NSMakeRect(w - 104 - LMSizeLoading, bottom - 26, LMSizeLoading, LMSizeLoading) : NSZeroRect];
         }
     } else {
         [stageProgress setActive:NO];

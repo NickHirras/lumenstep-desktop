@@ -4,7 +4,7 @@ Store browses Debian’s cached APT indexes. The installed desktop uses the actu
 
 ![Lumen Store discovery view and package details](../docs/screenshots/tour/store.webp)
 
-Store uses the unified 48-unit header (`width - 164` trailing reservation), an icon-backed category `LMRowList` with Updates pill badge, raised dark-safe package cards (`12 → 8` squircle morphing), `StoreSegments` (`All · Installed · Available`), `LMBarButton` icon/outlined/primary/destructive controls, `LMTransition` detail/deb settles, and delayed wavy `LMProgress` catalog/APT feedback.
+Store uses the unified 48-unit header (`width - 164` trailing reservation), an icon-backed category `LMRowList` with Updates pill badge, raised dark-safe package cards (`12 → 8` squircle morphing), `StoreSegments` (`All · Installed · Available`), `LMBarButton` icon/outlined/primary/destructive controls, `LMTransition` detail/deb settles, shape-morphing `LMLoadingIndicator` feedback for Debian Screenshots, lightbox previews and `.deb` header inspection, and delayed wavy `LMProgress` catalog/APT job feedback.
 
 ## Browse and review
 

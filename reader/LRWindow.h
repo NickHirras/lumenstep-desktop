@@ -50,6 +50,7 @@ typedef enum {
     LRTypePopover *typePopover;
     LMTransition *readingTransition, *formTransition;
     LMProgress *progress;
+    LMLoadingIndicator *feedLoader;
     LMActivity *activity;
     LMLayout layout, openLayout;
     LMPane page;

@@ -4,7 +4,7 @@ Lumen Preview is a native Objective-C AppKit + LumenKit document and image viewe
 
 ![Lumen Preview inspecting Afterglow with markup and adjustment tools](../docs/screenshots/tour/preview.webp)
 
-Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing and contrast-aware color swatches, asymmetric `LMSegments` (`Pages ↔ Outline`, `Info ↔ Markup`), traveling `LPToolSelectionMark`, velocity-preserving sub-bar `LMDisclosure` reveals, and wavy `LMProgress` PDF search/export progress.
+Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing and contrast-aware color swatches, asymmetric `LMSegments` (`Pages ↔ Outline`, `Info ↔ Markup`), traveling `LPToolSelectionMark`, velocity-preserving sub-bar `LMDisclosure` reveals, contained `LMLoadingIndicator` file-open feedback, and wavy `LMProgress` multi-page PDF search/export progress.
 
 ## Features
 

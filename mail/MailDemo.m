@@ -1768,7 +1768,7 @@ static NSMutableDictionary *composeChromeMap(void) {
     ComposeBackdropView *backdrop;
     ComposeToolbarButton *sendBtn, *attachBtn, *ccBtn, *bccBtn, *addrBtn, *draftBtn;
     ComposeToolbarButton *pgpEncryptBtn, *pgpSignBtn;
-    LMProgress *composeProgress;
+    LMLoadingIndicator *composeProgress;
     NSButton *origPgpEncrypt, *origPgpSign;
     NSTextField *fromLabel;
     BOOL pgpEncryptOn, pgpSignOn;
@@ -1799,7 +1799,7 @@ static NSMutableDictionary *composeChromeMap(void) {
 
 - (void)dispatchSend:(id)sender {
     [sendBtn acknowledgePress];
-    [composeProgress setCompleted:0 total:0 label:@"Sending message"];
+    [composeProgress setLabel:@"Sending message"];
     [composeProgress setActive:YES];
     [composeProgress setWorking:YES];
     @try {
@@ -1853,9 +1853,7 @@ static NSMutableDictionary *composeChromeMap(void) {
         draftBtn = [self makeButton:@"Save Draft" glyph:ComposeGlyphDraft primary:NO iconOnly:NO
                             tooltip:@"Save in Drafts" target:appDel action:@selector(saveInDrafts:)];
 
-        composeProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-        [composeProgress setWavy:YES];
-        [composeProgress setThickness:LMSizeProgressTrack];
+        composeProgress = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, 18, 18)] autorelease];
         [composeProgress setActive:NO];
         [backdrop addSubview:composeProgress];
 
@@ -2047,7 +2045,7 @@ static NSMutableDictionary *composeChromeMap(void) {
     if (sizeLabel) {
         [sizeLabel setFrame:NSMakeRect(16, statusBottom + 4, MAX(120.0, w - 190.0), 18)];
     }
-    [composeProgress setFrame:NSMakeRect(MAX(140.0, w - 156.0), statusBottom + 7, 140.0, LMSizeProgressHeight)];
+    [composeProgress setFrame:NSMakeRect(MAX(140.0, w - 36.0), statusBottom + 4, 18.0, 18.0)];
     if (scrollView) {
         [scrollView setFrame:NSMakeRect(0, 0, w, statusBottom)];
     }

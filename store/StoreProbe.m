@@ -77,6 +77,22 @@
         [filter displayIfNeeded];
         NSCAssert(![filter isMarkAnimating], @"0 ms segment mark return");
         [ud removeObjectForKey:@"LumenReducedMotion"];
+
+        // Verify Debian Screenshots loading state uses inline LMLoadingIndicator rather than a wide LMProgress bar.
+        if ([featuredPackages count]) {
+            StorePackage *samplePkg = [featuredPackages firstObject];
+            [self openPackageDetail:samplePkg];
+            screenshotsFetching = YES;
+            screenshotProgressVisible = YES;
+            [self updatePage];
+            BOOL foundLoader = NO, foundInlineBar = NO;
+            for (NSView *sub in [page subviews]) {
+                if ([sub isKindOfClass:[LMLoadingIndicator class]] && ![sub isHidden]) foundLoader = YES;
+                if ([sub isKindOfClass:[LMProgress class]] && ![sub isHidden]) foundInlineBar = YES;
+            }
+            NSCAssert(foundLoader && !foundInlineBar, @"Debian Screenshots loading uses inline LMLoadingIndicator");
+            [self navigateBack:nil];
+        }
     }
     NSLog(@"probe ready recovery=%d",needsReload);
 }

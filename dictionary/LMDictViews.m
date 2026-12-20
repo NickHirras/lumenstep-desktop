@@ -387,8 +387,7 @@ static NSString *headword(id item) {
     [text setEditable:NO]; [text setSelectable:YES]; [text setRichText:YES];
     [text setDelegate:(id)self];
     reader = [self pane:text];
-    progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-    [progress setWavy:YES];
+    progress = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
     [progress setActive:NO];
     [surface addSubview:progress];
     status = [[[LMTransferStatus alloc] initWithFrame:NSZeroRect] autorelease];
@@ -419,12 +418,12 @@ static NSString *headword(id item) {
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
     BOOL rtl = LMViewIsRTL(surface);
     BOOL busy = (!store || request != nil) && !closing;
-    BOOL showProg = progressVisible && busy && w >= 420*scale;
-    CGFloat progW = showProg ? MIN(132*scale, floor((w - 2*LMSpace4) * 0.34)) : 0;
-    place(progress, showProg ? LMLogicalRect(bounds, NSMakeRect(w - LMSpace4 - progW,
-        h - LMSizeControl + floor((LMSizeControl - LMSizeProgressHeight)/2.0),
-        progW, LMSizeProgressHeight), rtl) : NSZeroRect);
-    CGFloat statusW = showProg ? MAX(1, w - 2*LMSpace4 - progW - LMSpace3) : MAX(1, w - 2*LMSpace4);
+    BOOL showProg = progressVisible && busy && w >= 280*scale;
+    CGFloat side = showProg ? round(LMSizeLoading * scale) : 0;
+    place(progress, showProg ? LMLogicalRect(bounds, NSMakeRect(w - LMSpace4 - side,
+        h - LMSizeControl + floor((LMSizeControl - side)/2.0),
+        side, side), rtl) : NSZeroRect);
+    CGFloat statusW = showProg ? MAX(1, w - 2*LMSpace4 - side - LMSpace3) : MAX(1, w - 2*LMSpace4);
     [status setFrame:LMLogicalRect(bounds, NSMakeRect(LMSpace4, h - LMSizeControl + LMSpace2,
         statusW, LMTypeLabelHeight), rtl)];
 }
@@ -434,8 +433,7 @@ static NSString *headword(id item) {
     BOOL busy = (!store || request != nil) && !closing;
     if (!busy) return;
     progressVisible = YES;
-    [progress setCompleted:0 total:0 label:!store ? @"Opening offline dictionaries" : @"Looking up definitions"];
-    [progress setWavy:YES];
+    [progress setLabel:!store ? @"Opening offline dictionaries" : @"Looking up definitions"];
     [progress setActive:YES];
     [progress setWorking:YES];
     if (!store && !word && ![[text string] length]) {
@@ -466,7 +464,7 @@ static NSString *headword(id item) {
         return;
     }
     if (progressVisible) {
-        [progress setCompleted:0 total:0 label:!store ? @"Opening offline dictionaries" : @"Looking up definitions"];
+        [progress setLabel:!store ? @"Opening offline dictionaries" : @"Looking up definitions"];
         [progress setWorking:YES];
         [self layoutFooter];
         return;

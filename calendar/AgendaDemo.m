@@ -2139,7 +2139,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSPopUpButton *calendarPop, *startHour, *startMinute, *startPeriod, *endHour, *endMinute, *endPeriod;
     NSButton *allDayButton;
     LMBarButton *saveButton, *cancelButton, *deleteButton;
-    LMProgress *editorProgress;
+    LMLoadingIndicator *editorProgress;
     NSMutableArray *labels, *chrome;
     NSCalendarDate *lastStart;
     NSTextField *dateTarget;
@@ -5960,8 +5960,7 @@ static NSString *liveFieldString(NSTextField *field) {
     if ([[event event] rrule]) [messageLabel setStringValue:@"This occurrence only. The rest of the series stays unchanged."];
     if (readOnly) [messageLabel setStringValue:[event restricted]?@"This event is restricted by its owner and can’t be changed here.":@"This calendar is read only."];
 
-    editorProgress=[[[LMProgress alloc] initWithFrame:NSMakeRect(98,y+34,148,LMSizeProgressHeight)] autorelease];
-    [editorProgress setWavy:YES];
+    editorProgress=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(98,y+34,LMSizeLoading,LMSizeLoading)] autorelease];
     [editorProgress setHidden:YES];
     [content addSubview:editorProgress];
 
@@ -6469,7 +6468,7 @@ static NSString *liveFieldString(NSTextField *field) {
     [messageLabel setStringValue:text?:@""];
     [messageLabel setTextColor:failed?LMRawColor(LMPaletteCurrent().critical):LMColorMuted()];
     if (busy && !readOnly) {
-        [editorProgress setCompleted:0 total:0 label:text?:@"Saving"];
+        [editorProgress setLabel:text?:@"Saving"];
         [editorProgress setWorkingDelayed:YES];
     } else {
         [editorProgress setWorkingDelayed:NO];

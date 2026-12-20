@@ -151,9 +151,8 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     refreshButton = ltActionBarButton(surface, @"Refresh", YES, NO, self, @selector(refresh:));
 
     status = ltStaticLabel(surface, @"", YES);
-    progressBar = [[[LMProgress alloc] initWithFrame:NSMakeRect(0, 0, 132, LMSizeProgressHeight)] autorelease];
-    [progressBar setWavy:YES];
-    [progressBar setCompleted:0 total:0 label:@"Loading sessions"];
+    progressBar = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
+    [progressBar setLabel:@"Loading sessions"];
     [progressBar setWorking:NO];
     [progressBar setActive:NO];
     [surface addSubview:progressBar];
@@ -239,7 +238,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
 
 - (NSWindow *)window { return window; }
 - (BOOL)isLoading { return loading; }
-- (LMProgress *)progressBar { return progressBar; }
+- (LMLoadingIndicator *)progressBar { return progressBar; }
 - (NSString *)statusText { return [status stringValue] ?: @""; }
 
 - (void)appearanceChanged:(NSNotification *)note {
@@ -341,12 +340,12 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     LTSessionsSurface *surf = (LTSessionsSurface *)surface;
     surf->barDividerY = barY + ctrlH + gap;
 
-    // Status heading + reserved wavy LMProgress slot (zero layout jump)
+    // Status heading + reserved LMLoadingIndicator slot (zero layout jump)
     CGFloat statusY = surf->barDividerY + LMSpace3;
-    CGFloat progW = 132.0;
+    CGFloat side = LMSizeLoading;
     [status setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
-    [status setFrame:LMLogicalRect(b, NSMakeRect(inset, statusY, MAX(120.0, w - 2 * inset - progW - LMSpace3), 22.0), rtl)];
-    [progressBar setFrame:LMLogicalRect(b, NSMakeRect(w - inset - progW, statusY + 5.0, progW, LMSizeProgressHeight), rtl)];
+    [status setFrame:LMLogicalRect(b, NSMakeRect(inset, statusY, MAX(120.0, w - 2 * inset - side - LMSpace3), 22.0), rtl)];
+    [progressBar setFrame:LMLogicalRect(b, NSMakeRect(w - inset - side, statusY + 1.0, side, side), rtl)];
 
     // Bottom footer & rename row anchored from bottom edge
     CGFloat footerH = ctrlH + 4.0;
@@ -409,7 +408,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
 - (void)setLoadingState:(BOOL)inFlight label:(NSString *)operation {
     loading = inFlight;
     if (inFlight) {
-        [progressBar setCompleted:0 total:0 label:operation ?: @"Loading sessions"];
+        [progressBar setLabel:operation ?: @"Loading sessions"];
         [progressBar setActive:YES];
         [progressBar setWorking:YES];
     } else {
