@@ -203,43 +203,48 @@ def check():
             ui_call(lambda: desktop.settings.appearance.set_mode('light'))
             time.sleep(.2)
 
+            ui_call(lambda: desktop.settings.popover.popdown())
             click(480,338)
+            subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'], check=True)
+            time.sleep(.5)
             print('Verified top bar Media Controls popover (output/input/webcam selection, volume, mute/unmute)')
             # The disposable seat has no real lock daemon. Verify both the saved delay
             # and the request sent to the seat without ever locking a host display.
+            idle_cfg = Path.home() / '.config/lumenstep-idle'
             with patch.object(desktop.settings, 'request') as request:
                 for key, expected in [('Home', '60'), ('End', '0')]:
                     activate('lock after', 'space', key, 'Return')
-                    assert (Path.home()/'.config/lumenstep-idle').read_text().strip() == expected
+                    wait_until(lambda exp=expected: idle_cfg.is_file() and idle_cfg.read_text().strip() == exp)
                     request.assert_called_with(b'idle')
             activate('volume', 'Tab')
             subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '100', '48', '-k', 'Return'], check=True)
             wait_until(lambda: '48%' in audio('get-sink-volume', 'speaker'))
             for expected in ('yes', 'no'):
                 activate('mute sound', 'space')
-                wait_until(lambda: expected in audio('get-sink-mute', 'speaker'))
+                wait_until(lambda exp=expected: exp in audio('get-sink-mute', 'speaker'))
             print('Verified exact output volume, mute and 1-minute and disabled idle lock')
             activate('input level', 'Left')
             activate('mute microphone', 'space')
-            assert '100%' not in audio('get-source-volume','mic1')
-            assert 'yes' in audio('get-source-mute','mic1')
+            wait_until(lambda: '100%' not in audio('get-source-volume','mic1'))
+            wait_until(lambda: 'yes' in audio('get-source-mute','mic1'))
             time.sleep(.7)
             activate('microphone device', 'space', 'Down', 'Return')
-            time.sleep(1)
-            assert audio('get-default-source') == 'mic2'
-            assert 'no' in audio('get-source-mute','mic2')
+            wait_until(lambda: audio('get-default-source') == 'mic2')
+            wait_until(lambda: 'no' in audio('get-source-mute','mic2'))
             print('Verified native microphone selection, level and mute')
             import xml.etree.ElementTree as ET
             activate('repeat rate', 'Right')
-            assert (OUT/'settings-page').read_text() == 'Input Devices'
+            wait_until(lambda: (OUT/'settings-page').is_file() and (OUT/'settings-page').read_text() == 'Input Devices')
             activate('mouse speed', 'Left')
             activate('tap to click', 'space')
             activate('pointing stick speed', 'Right')
             config = Path(os.environ['LUMEN_RUN'])/'input-config/rc.xml'
-            prefs = json.loads((Path.home()/'.config/lumenstep-input.json').read_text())
+            input_cfg = Path.home()/'.config/lumenstep-input.json'
+            wait_until(lambda: input_cfg.is_file() and set(json.loads(input_cfg.read_text())) == {'repeatRate','mouse.speed','pad.tap','stick.speed'})
+            prefs = json.loads(input_cfg.read_text())
             assert set(prefs) == {'repeatRate','mouse.speed','pad.tap','stick.speed'}, prefs
             assert prefs['mouse.speed'] != prefs['stick.speed']
-            assert ET.parse(config).findtext('.//device[@category="touchpad"]/tap') == 'no'
+            wait_until(lambda: config.is_file() and ET.parse(config).findtext('.//device[@category="touchpad"]/tap') == 'no')
             print('Verified keyboard, mouse, touchpad and separate pointing-stick settings')
         subprocess.run(['wtype','-M','ctrl','-k','f','-m','ctrl','-s','180','-d','50','accounts'],check=True)
         time.sleep(.6)
