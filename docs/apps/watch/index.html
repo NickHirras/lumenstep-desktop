@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch — LumenStep</title>
+<meta name="description" content="Watch M3U and M3U8 IPTV playlists, browse multi-channel XMLTV program guides, switch audio tracks and closed captions, and record live streams losslessly on native Wayland.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1>Watch</h1>
+<p>Tune in to M3U and M3U8 playlists, scan multi-channel XMLTV program guides and capture live broadcasts without re-encoding.</p>
+<div class="links"><a href="#guide">Program Guide</a><a href="#dvr">DVR recordings</a><a href="#tracks">Audio &amp; captions</a><a href="#sources">Playlists &amp; privacy</a></div>
+</header>
+<figure>
+<a class="shot" href="../../screenshots/tour/watch.webp"><img src="../../screenshots/tour/watch.webp" width="1360" height="920" alt="Watch streaming Aurora Science with live closed captions, multi-track audio and CC controls, and the Now and Up Next XMLTV schedule"></a>
+<figcaption>Offline demo broadcast · <a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/tv">Watch guide ↗</a></figcaption>
+</figure>
+<section id="guide">
+<div><h2>See what’s on across every channel.</h2>
+<p>Press <kbd>Ctrl+2</kbd> to open the three-hour multi-channel XMLTV timeline grid with a live <b>Now</b> marker, sticky channel column and <kbd>-1h</kbd> / <b>Now</b> / <kbd>+1h</kbd> controls. Watch reads both plain <code>.xml</code> and gzipped <code>.xml.gz</code> program guides.</p>
+<p>Move across time slots with the arrow keys and press <kbd>Return</kbd> or click <b>Watch Channel</b> to tune directly, while your current broadcast keeps playing until you switch.</p></div>
+<a class="shot" href="../../screenshots/tour/watch-guide.webp"><img loading="lazy" src="../../screenshots/tour/watch-guide.webp" width="1360" height="920" alt="Program Guide showing a three-hour timeline across six channels with a vertical Now marker and live bottom transport bar"></a>
+</section>
+<section id="dvr">
+<div><h2>Record live streams without re-encoding.</h2>
+<p>Press <kbd>Ctrl+D</kbd> or click <b>Record</b> to capture live HLS and MPEG-TS broadcasts via lossless stream copy straight into <code>~/Videos/Watch</code>. Open <b>Recordings</b> with <kbd>Ctrl+3</kbd> for full timeline scrubbing, <b>Reveal in Files</b> and <b>Move to Trash</b> with <kbd>Ctrl+Z</kbd> Undo.</p>
+<p>When you close the main window during a recording or background playback, a compact <b>Watch Activity</b> window keeps controls within reach until the stream stops or finishes saving.</p></div>
+<a class="shot" href="../../screenshots/tour/watch-recordings.webp"><img loading="lazy" src="../../screenshots/tour/watch-recordings.webp" width="1360" height="920" alt="Recordings shelf showing a saved lossless MPEG-TS broadcast with Play Recording, Reveal in Files and Move to Trash controls"></a>
+</section>
+<h2>More ways to watch</h2>
+<div class="gallery">
+<article id="tracks"><h3>Switch audio tracks &amp; closed captions</h3>
+<p>Choose embedded audio languages from <b>Audio</b>, press <kbd>C</kbd> to toggle closed captions on a high-contrast stage plate, cycle aspect ratios (<code>Fit</code>, <code>Fill</code>, <code>16:9</code>, <code>4:3</code>) with <kbd>Ctrl+A</kbd>, or press <kbd>F</kbd> or double-click the stage for distraction-free Theatre mode.</p></article>
+<article><h3>Organize favorites &amp; groups</h3>
+<p>Filter by playlist source or M3U <code>group-title</code> folders in the sidebar, search channels and currently airing programs together with <kbd>Ctrl+F</kbd>, and star or reorder <b>Favorites</b> (<kbd>Ctrl+B</kbd>) with full Undo and Redo.</p></article>
+<article id="sources"><h3>Bring your own playlists</h3>
+<p>Add HTTP/HTTPS playlist and XMLTV URLs or local <code>.m3u</code>, <code>.m3u8</code> and <code>.ts</code> files with <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd> or <code>lumen-watch channels.m3u</code>. Watch honors embedded <code>url-tvg</code> guide links and <code>#EXTVLCOPT</code> / <code>#KODIPROP</code> <code>User-Agent</code> and <code>Referer</code> stream headers, and exports curated channel lists as M3U.</p></article>
+<article><h3>Now Playing &amp; offline isolation</h3>
+<p>Publishes the active channel, live program title and channel artwork over MPRIS2 so desktop media keys and <b>Now Playing</b> switch channels or pause anywhere. Preview and <code>./lumen watch</code> use six synthetic local channels and block external network traffic.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/#media">Media apps</a><a href="../../">Try LumenStep →</a></footer>
+</body>
+</html>

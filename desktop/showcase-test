@@ -29,11 +29,12 @@ while read -r title; do
             sleep .6
             wtype -M ctrl -k bracketleft -m ctrl -s 450 -M ctrl -k f -m ctrl -s 350 shore ;;
         Terminal) (source /desktop/showcase-terminal) ;;
+        Watch) (source /desktop/showcase-watch) ;;
         Calculator) wtype '128*24' -k Return ;;
         Store) sleep 2 ;;
     esac
     name=${title%% *}
-    if [[ $title != Terminal ]]; then capture "${name,,}"; fi
+    if [[ $title != Terminal && $title != Watch ]]; then capture "${name,,}"; fi
     if [[ $title == Editor ]]; then
         wtype -k Print
         expect_active LumenCapture

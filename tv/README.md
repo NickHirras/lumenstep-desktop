@@ -2,6 +2,8 @@
 
 Watch is a native IPTV, XMLTV program guide and DVR player for LumenStep built with Objective-C, AppKit and GStreamer. Launch with `./lumen watch`, `./lumen tv` or the installed `lumen-watch` (`lumen-tv`) command.
 
+![Watch streaming live IPTV with closed captions and an XMLTV program schedule](../docs/screenshots/tour/watch.webp)
+
 Watch uses the unified 48-unit header (`LMBar`), `LMRowList` channel and recording lists, `LMForm` source sheets, `LMCheckpoint` recovery, `LMLifetime` activity management and live Light/Dark palette sync.
 
 ## Channels, Guide and Recordings

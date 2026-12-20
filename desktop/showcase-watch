@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run inside the disposable gallery session to capture Watch views.
+watch_ctrl() {
+    wtype -s 80 -M ctrl -k "$1" -m ctrl
+    sleep .35
+}
+
+wtype -k Return
+sleep .9
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+sleep .35
+# Step to Aurora Science (103) with multi-track audio and closed captions.
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+sleep .8
+watch_ctrl b
+wtype -k c
+sleep .5
+capture watch
+
+watch_ctrl 2
+sleep .4
+capture watch-guide
+
+watch_ctrl 1
+sleep .4
+watch_ctrl d
+sleep 1.5
+watch_ctrl 3
+sleep .4
+capture watch-recordings
