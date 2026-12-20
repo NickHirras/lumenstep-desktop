@@ -1,0 +1,113 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -Eeuo pipefail
+trap 'echo "Watch walkthrough failed at line $LINENO" >&2' ERR
+
+export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+export LUMEN_TV_SEED_M3U=/tmp/lumen-tv-demo/channels.m3u
+export LUMEN_TV_AUDIO_SINK=null
+export LUMEN_TV_FAST_RECORD=1
+export LUMEN_TV_ALLOW_LOCALHOST=1
+export LUMEN_TV_DATA_DIR=/tmp/WatchData
+unset DISPLAY
+export PATH="/opt/lumen:$PATH"
+OUT="${LUMEN_TV_OUT:-/out}"
+
+/opt/lumen/gpbs --no-fork >"$OUT/pasteboard.log" 2>&1 &
+wlr-randr >"$OUT/output.log"
+output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
+wlr-randr --output "$output" --custom-mode 1440x900
+
+LUMEN_SHELL_RESTART=1 python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+shell=$!
+for _ in $(seq 1 40); do
+    [[ -e "$OUT/ready" ]] && break
+    sleep .1
+done
+
+pid=""
+launch() {
+    bash /work/tv/start "$@" >>"$OUT/tv-main.log" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 60); do
+        if wlrctl toplevel list state:active | grep -q '^LumenWatch:'; then break; fi
+        sleep .15
+    done
+    sleep .6
+    wlrctl toplevel list state:active | grep -q '^LumenWatch:'
+    grep -q 'libgnustep-wayland' "/proc/$pid/maps"
+    grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    kill -0 "$shell"
+}
+
+key() { wtype -k "$1"; sleep .25; }
+ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .3; }
+shot() { sleep .3; grim "$OUT/watch-$1.png"; }
+
+mkdir -p "$LUMEN_TV_DATA_DIR"
+: >"$OUT/tv-main.log"
+launch
+
+# Verify MPRIS2 bus identity
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.freedesktop.DBus.Properties.Get \
+    org.mpris.MediaPlayer2 Identity | tee "$OUT/mpris-identity.log" | grep -q "'Watch'"
+
+# Trigger Live playback and verify MPRIS2 Play/Next methods + Closed Captions
+key Return
+sleep 0.9
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Play >/dev/null
+sleep .25
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+sleep .35
+# Advance to Aurora Science (ch3: dual audio + embedded SRT subtitles) and toggle CC on
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+sleep .8
+ctrl b
+key c
+sleep .5
+shot live
+
+# Program Guide view
+ctrl 2
+sleep .4
+shot guide
+
+# Add Source sheet
+ctrl n
+sleep .4
+shot source-sheet
+key Escape
+sleep .3
+
+# Trigger live DVR Recording and verify Recordings view
+ctrl 1
+sleep .4
+ctrl d
+sleep 1.5
+ctrl 3
+sleep .4
+shot recordings
+
+# Dark appearance mode check
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+ctrl 1
+sleep .6
+shot dark
+
+ctrl q
+wait "$pid" || true
+
+if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/tv-main.log"; then
+    exit 1
+fi
+
+echo "Watch passed on Wayland with Lumen.theme, global menu, MPRIS2, live playback, EPG guide, source sheet, DVR recordings and dark mode" > "$OUT/passed"

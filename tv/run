@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Rootless Podman build and test runner for Watch (LumenWatch.app).
+# Builds from localhost/lumen-desktop with a unique tag and -j2; zero host changes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${1:-test}
+case "$mode" in
+    build|test) ;;
+    *)
+        echo "Usage: tv/run [build|test]" >&2
+        exit 2
+        ;;
+esac
+
+if [[ $mode == test && ! -s build/Lumen.theme/Lumen ]]; then ./lumen build; fi
+image=localhost/lumen-tv-work:latest
+mkdir -p build/tv
+
+podman build --jobs 2 -q -t "$image" -f tv/Containerfile . >/dev/null
+
+# Compile LumenWatch.app (and test binary) inside disposable container
+podman run --rm --network=none \
+    -v "$PWD/tv:/work/tv:ro" \
+    -v "$PWD/desktop:/work/desktop:ro" \
+    -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/build/tv:/work/build/tv" \
+    -w /work \
+    "$image" bash -c 'bash tv/build.sh --with-tests'
+
+if [[ "$mode" == build ]]; then
+    exit 0
+fi
+
+# Run parser/engine/recorder unit tests + native headless Wayland UI & screenshot verification
+podman run --rm --init --network=none \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/tv:/work/tv:ro" \
+    -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$PWD/build/tv:/out" \
+    -e LUMEN_TV_OUT=/out \
+    -e LUMEN_TV_APP=/out/LumenWatch.app/LumenWatch \
+    "$image" bash /work/tv/test.sh

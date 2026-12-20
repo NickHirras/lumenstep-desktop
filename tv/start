@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.tv}"
+if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
+
+# Reuse playback even when the main window has been closed to the activity window.
+if (( $# == 0 )) && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] &&
+    gdbus call --session --timeout 2 --dest org.mpris.MediaPlayer2.LumenWatch \
+        --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Raise >/dev/null 2>&1; then
+    exit 0
+fi
+
+theme="${LUMEN_TV_THEME:-/work/build/Lumen.theme}"
+if [[ -n "${LUMEN_TV_APP:-}" ]]; then
+    app="$LUMEN_TV_APP"
+elif [[ -x /opt/LumenWatch.app/LumenWatch ]]; then
+    app="/opt/LumenWatch.app/LumenWatch"
+elif [[ -x /work/build/tv/LumenWatch.app/LumenWatch ]]; then
+    app="/work/build/tv/LumenWatch.app/LumenWatch"
+else
+    app="build/tv/LumenWatch.app/LumenWatch"
+fi
+
+# Seed realistic offline fixture channels, XMLTV guide, and HLS/multi-track streams in demo mode.
+if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_TV_SEED_M3U:-}" ]]; then
+    seed_dir="/tmp/lumen-tv-demo"
+    if [[ ! -s "$seed_dir/channels.m3u" ]]; then
+        for script in /work/tv/seed_fixtures.py /usr/lib/lumenstep/work/tv/seed_fixtures.py tv/seed_fixtures.py; do
+            if [[ -f "$script" ]]; then
+                python3 "$script" "$seed_dir" >/dev/null 2>&1 || true
+                break
+            fi
+        done
+    fi
+    export LUMEN_TV_SEED_M3U="$seed_dir/channels.m3u"
+    export LUMEN_TV_AUDIO_SINK=null
+fi
+
+backend="${LUMEN_TV_BACKEND:-libgnustep-wayland}"
+exec "$app" \
+    -GSBackend "$backend" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

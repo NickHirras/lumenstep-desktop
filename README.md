@@ -49,7 +49,7 @@ Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back 
    sudo apt update
    # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -163,6 +163,8 @@ Tap **Super** or click the grid in the dock to open **All Apps**. In installed, 
 The demo runs offline with sample feeds, music and photos. Use a personal session for podcast subscriptions, live radio and network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Press **Ctrl+Shift+Esc** for [Activity Monitor](activity/README.md). Open **Resources** with **Ctrl+3** for GPU utilization and video memory graphs on supported drivers. Use **Ctrl+P** to pause the charts and process list, then **Return** on a process to inspect it. In the demo you can see only processes inside that session.
 
 Try **All Apps → Editor** for [tabbed plain text and Markdown](editor/README.md). Run `./lumen editor` in a disposable desktop, or use `lumen-editor notes.txt draft.md` in an installed session. Run `./lumen editor-test` for the isolated GNUstep tests.
+
+Open **All Apps → Watch** for [live IPTV channels, XMLTV program guides and DVR recordings](tv/README.md) (`./lumen watch` in a disposable desktop with offline demo channels, `lumen-watch channels.m3u` in an installed session, or `./lumen watch-test` for the isolated GStreamer and Wayland walkthrough).
 
 Run `./lumen apps-test` to launch the additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
 

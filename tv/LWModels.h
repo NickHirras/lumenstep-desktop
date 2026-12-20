@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Lumen Watch (IPTV) — Playlist, Channel, XMLTV EPG, DVR Recording, and Library Models.
+#pragma once
+#import <Foundation/Foundation.h>
+
+typedef enum {
+    LWRecordingActive = 0,
+    LWRecordingCompleted = 1,
+    LWRecordingFailed = 2,
+    LWRecordingCanceled = 3
+} LWRecordingStatus;
+
+@interface LWSource : NSObject {
+    NSString *sourceId;
+    NSString *name;
+    NSString *m3uLocation;
+    NSString *epgLocation;
+    NSString *autoEPGLocation;
+    NSTimeInterval lastRefreshed;
+    NSString *lastError;
+    NSUInteger channelCount;
+    NSUInteger programCount;
+    BOOL enabled;
+}
++ (LWSource *)sourceWithId:(NSString *)ident
+                      name:(NSString *)title
+               m3uLocation:(NSString *)m3u
+               epgLocation:(NSString *)epg;
++ (LWSource *)fromPropertyList:(NSDictionary *)plist;
+- (NSDictionary *)propertyList;
+
+- (NSString *)sourceId;
+- (void)setSourceId:(NSString *)value;
+- (NSString *)name;
+- (void)setName:(NSString *)value;
+- (NSString *)m3uLocation;
+- (void)setM3uLocation:(NSString *)value;
+- (NSString *)epgLocation;
+- (void)setEpgLocation:(NSString *)value;
+- (NSString *)autoEPGLocation;
+- (void)setAutoEPGLocation:(NSString *)value;
+- (NSString *)effectiveEPGLocation;
+- (NSTimeInterval)lastRefreshed;
+- (void)setLastRefreshed:(NSTimeInterval)value;
+- (NSString *)lastError;
+- (void)setLastError:(NSString *)value;
+- (NSUInteger)channelCount;
+- (void)setChannelCount:(NSUInteger)value;
+- (NSUInteger)programCount;
+- (void)setProgramCount:(NSUInteger)value;
+- (BOOL)isEnabled;
+- (void)setEnabled:(BOOL)value;
+@end
+
+@interface LWChannel : NSObject {
+    NSString *channelId;
+    NSString *sourceId;
+    NSString *name;
+    NSString *tvgId;
+    NSString *tvgName;
+    NSString *channelNumber;
+    NSString *groupTitle;
+    NSString *logoLocation;
+    NSString *streamURI;
+    NSString *userAgent;
+    NSString *httpReferrer;
+    NSInteger catchupDays;
+    BOOL radio;
+}
++ (LWChannel *)fromPropertyList:(NSDictionary *)plist;
+- (NSDictionary *)propertyList;
+- (NSUInteger)badgePaletteIndex;
+- (NSString *)monogram;
+
+- (NSString *)channelId;
+- (void)setChannelId:(NSString *)value;
+- (NSString *)sourceId;
+- (void)setSourceId:(NSString *)value;
+- (NSString *)name;
+- (void)setName:(NSString *)value;
+- (NSString *)tvgId;
+- (void)setTvgId:(NSString *)value;
+- (NSString *)tvgName;
+- (void)setTvgName:(NSString *)value;
+- (NSString *)channelNumber;
+- (void)setChannelNumber:(NSString *)value;
+- (NSString *)groupTitle;
+- (void)setGroupTitle:(NSString *)value;
+- (NSString *)logoLocation;
+- (void)setLogoLocation:(NSString *)value;
+- (NSString *)streamURI;
+- (void)setStreamURI:(NSString *)value;
+- (NSString *)userAgent;
+- (void)setUserAgent:(NSString *)value;
+- (NSString *)httpReferrer;
+- (void)setHttpReferrer:(NSString *)value;
+- (NSInteger)catchupDays;
+- (void)setCatchupDays:(NSInteger)value;
+- (BOOL)isRadio;
+- (void)setRadio:(BOOL)value;
+@end
+
+@interface LWProgram : NSObject {
+    NSString *programId;
+    NSString *channelTvgId;
+    NSString *title;
+    NSString *subtitle;
+    NSString *synopsis;
+    NSString *category;
+    NSString *episodeNumber;
+    NSTimeInterval startTimestamp;
+    NSTimeInterval stopTimestamp;
+}
+- (BOOL)isAiringAt:(NSTimeInterval)timestamp;
+- (double)progressAt:(NSTimeInterval)timestamp;
+- (NSString *)formattedTimeRange;
+
+- (NSString *)programId;
+- (void)setProgramId:(NSString *)value;
+- (NSString *)channelTvgId;
+- (void)setChannelTvgId:(NSString *)value;
+- (NSString *)title;
+- (void)setTitle:(NSString *)value;
+- (NSString *)subtitle;
+- (void)setSubtitle:(NSString *)value;
+- (NSString *)synopsis;
+- (void)setSynopsis:(NSString *)value;
+- (NSString *)category;
+- (void)setCategory:(NSString *)value;
+- (NSString *)episodeNumber;
+- (void)setEpisodeNumber:(NSString *)value;
+- (NSTimeInterval)startTimestamp;
+- (void)setStartTimestamp:(NSTimeInterval)value;
+- (NSTimeInterval)stopTimestamp;
+- (void)setStopTimestamp:(NSTimeInterval)value;
+@end
+
+@interface LWRecording : NSObject {
+    NSString *recordingId;
+    NSString *channelId;
+    NSString *channelName;
+    NSString *programTitle;
+    NSString *filePath;
+    NSTimeInterval startedAt;
+    NSTimeInterval endedAt;
+    double durationSeconds;
+    unsigned long long byteSize;
+    LWRecordingStatus status;
+    NSString *errorMessage;
+}
++ (LWRecording *)fromPropertyList:(NSDictionary *)plist;
+- (NSDictionary *)propertyList;
+- (NSString *)formattedDuration;
+- (NSString *)formattedByteSize;
+- (NSString *)formattedStartedAt;
+
+- (NSString *)recordingId;
+- (void)setRecordingId:(NSString *)value;
+- (NSString *)channelId;
+- (void)setChannelId:(NSString *)value;
+- (NSString *)channelName;
+- (void)setChannelName:(NSString *)value;
+- (NSString *)programTitle;
+- (void)setProgramTitle:(NSString *)value;
+- (NSString *)filePath;
+- (void)setFilePath:(NSString *)value;
+- (NSTimeInterval)startedAt;
+- (void)setStartedAt:(NSTimeInterval)value;
+- (NSTimeInterval)endedAt;
+- (void)setEndedAt:(NSTimeInterval)value;
+- (double)durationSeconds;
+- (void)setDurationSeconds:(double)value;
+- (unsigned long long)byteSize;
+- (void)setByteSize:(unsigned long long)value;
+- (LWRecordingStatus)status;
+- (void)setStatus:(LWRecordingStatus)value;
+- (NSString *)errorMessage;
+- (void)setErrorMessage:(NSString *)value;
+@end
+
+@interface LWM3UParseResult : NSObject {
+    NSArray *channels;
+    NSString *embeddedEPGURL;
+    NSArray *warnings;
+}
+- (NSArray *)channels;
+- (void)setChannels:(NSArray *)value;
+- (NSString *)embeddedEPGURL;
+- (void)setEmbeddedEPGURL:(NSString *)value;
+- (NSArray *)warnings;
+- (void)setWarnings:(NSArray *)value;
+@end
+
+@interface LWM3UParser : NSObject
++ (LWM3UParseResult *)parseData:(NSData *)data
+                       sourceId:(NSString *)sourceId
+                       basePath:(NSString *)basePath
+                        baseURL:(NSString *)baseURL;
++ (NSString *)exportM3UForChannels:(NSArray *)channels;
+@end
+
+@interface LWXMLTVParseResult : NSObject {
+    NSDictionary *programsByChannelId;
+    NSDictionary *channelDisplayNames;
+    NSDictionary *channelIcons;
+    NSUInteger totalPrograms;
+}
+- (NSDictionary *)programsByChannelId;
+- (void)setProgramsByChannelId:(NSDictionary *)value;
+- (NSDictionary *)channelDisplayNames;
+- (void)setChannelDisplayNames:(NSDictionary *)value;
+- (NSDictionary *)channelIcons;
+- (void)setChannelIcons:(NSDictionary *)value;
+- (NSUInteger)totalPrograms;
+- (void)setTotalPrograms:(NSUInteger)value;
+@end
+
+@interface LWXMLTVParser : NSObject
+// Parses raw XMLTV UTF-8 data or gzip-compressed (.xml.gz) data safely without XXE.
++ (LWXMLTVParseResult *)parseData:(NSData *)data error:(NSString **)errorOut;
++ (NSTimeInterval)parseXMLTVTimestamp:(NSString *)raw valid:(BOOL *)validOut;
+@end
+
+@class LWSourceFetcher;
+
+@protocol LWSourceFetcherDelegate <NSObject>
+- (void)sourceFetcher:(LWSourceFetcher *)fetcher
+     didFinishSourceId:(NSString *)sourceId
+               m3uData:(NSData *)m3uData
+               epgData:(NSData *)epgData
+          resolvedM3U:(NSString *)resolvedM3U
+          resolvedEPG:(NSString *)resolvedEPG
+                 error:(NSString *)errorMessage;
+@end
+
+@interface LWSourceFetcher : NSObject {
+    id<LWSourceFetcherDelegate> delegate; // non-owning
+    NSMutableDictionary *activeTasks;
+    BOOL offlineOnly;
+}
+- (id)initWithDelegate:(id<LWSourceFetcherDelegate>)aDelegate;
+- (void)setDelegate:(id<LWSourceFetcherDelegate>)aDelegate;
+- (BOOL)isOfflineOnly;
+- (void)setOfflineOnly:(BOOL)flag;
+- (void)fetchSource:(LWSource *)source;
+- (void)cancelSourceId:(NSString *)sourceId;
+- (void)cancelAll;
+- (BOOL)isFetching;
++ (NSData *)loadLocationSynchronously:(NSString *)location
+                          offlineOnly:(BOOL)offlineOnly
+                         resolvedPath:(NSString **)resolvedOut
+                                error:(NSString **)errorOut;
+@end
+
+@interface LWLibrary : NSObject {
+    NSMutableArray *sources;
+    NSMutableArray *channels;
+    NSMutableDictionary *channelById;
+    NSMutableArray *favoriteIds;
+    NSMutableArray *recentIds;
+    NSMutableArray *recordings;
+    NSMutableArray *undoStack;
+    NSMutableArray *redoStack;
+    NSMutableDictionary *programsByTvgId;
+    NSMutableDictionary *normalizedNameToTvgId;
+}
+- (NSArray *)sources;
+- (LWSource *)sourceForId:(NSString *)sourceId;
+- (void)addOrUpdateSource:(LWSource *)source;
+- (BOOL)removeSourceId:(NSString *)sourceId;
+
+- (void)replaceChannels:(NSArray *)newChannels forSourceId:(NSString *)sourceId;
+- (void)mergeEPGResult:(LWXMLTVParseResult *)epg forSourceId:(NSString *)sourceId;
+
+- (NSArray *)allChannels;
+- (LWChannel *)channelForId:(NSString *)channelId;
+- (NSArray *)groupTitles;
+- (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query;
+
+- (NSArray *)favoriteIds;
+- (BOOL)isFavoriteChannelId:(NSString *)channelId;
+- (void)setFavorite:(BOOL)fav forChannelId:(NSString *)channelId;
+- (void)toggleFavoriteForChannelId:(NSString *)channelId;
+- (BOOL)moveFavoriteChannelId:(NSString *)channelId byOffset:(NSInteger)delta;
+- (void)restoreDefaultFavoritesFromChannels:(NSArray *)seedChannels;
+
+- (NSArray *)recentIds;
+- (void)recordRecentChannelId:(NSString *)channelId;
+
+- (NSString *)resolvedEPGKeyForChannel:(LWChannel *)channel;
+- (LWProgram *)currentProgramForChannel:(LWChannel *)channel at:(NSTimeInterval)timestamp;
+- (LWProgram *)nextProgramForChannel:(LWChannel *)channel at:(NSTimeInterval)timestamp;
+- (NSArray *)programsForChannel:(LWChannel *)channel
+                           from:(NSTimeInterval)startTime
+                             to:(NSTimeInterval)endTime;
+
+- (NSArray *)recordings;
+- (LWRecording *)recordingForId:(NSString *)recordingId;
+- (void)addOrUpdateRecording:(LWRecording *)rec;
+- (BOOL)trashRecordingId:(NSString *)recordingId trashDirectory:(NSString *)trashDir error:(NSString **)errorOut;
+
+- (BOOL)canUndo;
+- (BOOL)canRedo;
+- (NSString *)undoActionName;
+- (NSString *)redoActionName;
+- (BOOL)performUndo;
+- (BOOL)performRedo;
+
+- (NSDictionary *)checkpointDictionary;
+- (void)restoreFromCheckpointDictionary:(NSDictionary *)dict;
+@end

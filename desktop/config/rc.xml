@@ -81,6 +81,12 @@
     <windowRule identifier="LumenListen" title="Listen">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenWatch" title="Watch*">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenWatch" title="Watch Activity">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenCamera" title="Camera Activity">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

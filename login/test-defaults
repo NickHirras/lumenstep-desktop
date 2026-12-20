@@ -12,11 +12,15 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     if grep -E "^Inst (cinnamon|lightdm|sddm|gdm3|xserver-xorg-core) " /tmp/minimal; then
         echo "Unexpected dependency in minimal session"; exit 1
     fi
-    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
     apt-get check
     command -v lumen-editor
+    command -v lumen-watch
+    command -v lumen-tv
     desktop-file-validate /usr/share/applications/org.lumenstep.editor.desktop
+    desktop-file-validate /usr/share/applications/org.lumenstep.tv.desktop
     test -x /usr/lib/lumenstep/opt/LumenEditor.app/LumenEditor
+    test -x /usr/lib/lumenstep/opt/LumenWatch.app/LumenWatch
     for pkg in greetd lumenstep-greeter mate-polkit cups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         desktop-base pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \

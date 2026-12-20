@@ -111,13 +111,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY preview preview
 COPY reader reader
 COPY music music
+COPY tv tv
 COPY camera camera
 COPY fonts fonts
 COPY activity activity
 COPY calculator calculator
 COPY dictionary dictionary
 COPY chess chess
-RUN set -e; for app in preview reader music camera fonts activity calculator dictionary chess; do \
+RUN set -e; for app in preview reader music tv camera fonts activity calculator dictionary chess; do \
     bash "$app/build.sh"; cp -r "build/$app/"*.app /opt/; done
 RUN apt-get update && apt-get install -y --no-install-recommends projectcenter.app=0.7.0-2+b2 make gobjc gnustep-make libgnustep-gui-dev
 RUN bash kit/install-headers /usr/include/LumenStep

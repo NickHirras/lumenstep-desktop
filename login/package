@@ -208,6 +208,7 @@ extra=()
 while read -r base _; do
     src=${base,,}
     if [[ $base = Listen ]]; then src=music; fi  # keep upgrades and launcher pins
+    if [[ $base = Watch ]]; then src=tv; fi
     extra+=("$src")
     begin "$src"
     mkdir -p "$root/opt"

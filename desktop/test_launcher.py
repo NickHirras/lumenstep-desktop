@@ -219,6 +219,8 @@ window.destroy()
         packages = {line.split()[0].lower() for line in (HERE / 'applications').read_text().splitlines()}
         packages.remove('listen')
         packages.add('music')  # stable package and desktop ID
+        packages.remove('watch')
+        packages.add('tv')  # stable package and desktop ID
         packages.update('browser calendar contacts mail files store controls gorm projectcenter'.split())
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
@@ -235,6 +237,9 @@ window.destroy()
                 if package == 'music':
                     self.assertIn('Name=Listen (LumenStep)', entry.read_text())
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-listen'), os.readlink(root / 'usr/bin/lumen-music'))
+                if package == 'tv':
+                    self.assertIn('Name=Watch (LumenStep)', entry.read_text())
+                    self.assertEqual(os.readlink(root / 'usr/bin/lumen-watch'), os.readlink(root / 'usr/bin/lumen-tv'))
                 self.assertIn('Icon=' + name + '\n', entry.read_text())
                 self.assertNotIn('OnlyShowIn', entry.read_text())
                 ET.parse(root / 'usr/share/icons/hicolor/scalable/apps' / (name + '.svg'))

@@ -57,7 +57,11 @@ NATIVE_APPS = {
 
 def application_package(title):
     # Listen keeps Music's package and desktop ID across upgrades.
-    return 'music' if title == 'Listen' else title.split()[0].lower()
+    if title == 'Listen':
+        return 'music'
+    if title == 'Watch':
+        return 'tv'
+    return title.split()[0].lower()
 
 
 # Additional applications live in the menu without widening the default dock.

@@ -17,6 +17,7 @@ APPS = {
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff;image/webp'),
     'reader': ('Reader', 'Network;News', 'RSS;feeds;OPML', 'text/x-opml;text/x-opml+xml'),
     'music': ('Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player;audiobooks;m4b', 'audio/x-wav;audio/wav;audio/flac;audio/ogg;audio/mp4;audio/mpeg;audio/x-m4b;audio/x-mpegurl;audio/x-scpls'),
+    'tv': ('Watch', 'AudioVideo;Video;TV;Player', 'IPTV;television;channels;live;M3U;M3U8;XMLTV;EPG;DVR;streams', 'application/vnd.apple.mpegurl;application/x-mpegurl;video/mp2t'),
     'camera': ('Camera', 'Graphics;Photography', 'photos;import', ''),
     'fonts': ('Fonts', 'Utility', 'typefaces', 'font/ttf;font/otf'),
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),
@@ -40,6 +41,7 @@ WM_CLASSES = {
     'preview': 'LumenPreview',
     'reader': 'LumenReader',
     'music': 'LumenListen',
+    'tv': 'LumenWatch',
     'camera': 'LumenCamera',
     'fonts': 'LumenFonts',
     'activity': 'LumenActivity',
@@ -58,6 +60,7 @@ EXEC_FIELD_CODES = {
     'editor': ' %F',
     'preview': ' %F',
     'music': ' %F',
+    'tv': ' %U',
     'reader': ' %F',
     'calendar': ' %F',
     'contacts': ' %F',
@@ -115,7 +118,7 @@ else
     unset LUMEN_NATIVE
 fi
 export LUMEN_READER_BACKEND=$backend LUMEN_CAMERA_BACKEND=$backend
-export LUMEN_MUSIC_BACKEND=$backend LUMEN_CHESS_BACKEND=$backend
+export LUMEN_MUSIC_BACKEND=$backend LUMEN_TV_BACKEND=$backend LUMEN_CHESS_BACKEND=$backend
 export LUMEN_INSTALLED=1 LUMEN_TRASH="${{XDG_DATA_HOME:-$HOME/.local/share}}/Trash/files"
 export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
 export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{package}}}"
@@ -128,6 +131,8 @@ export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{pac
     (commands / ('lumen-' + package)).symlink_to(executable)
     if package == 'music':
         (commands / 'lumen-listen').symlink_to(executable)
+    if package == 'tv':
+        (commands / 'lumen-watch').symlink_to(executable)
     icon = f'org.lumenstep.{package}'
     image = dest / 'usr/share/icons/hicolor/scalable/apps' / (icon + '.svg')
     image.parent.mkdir(parents=True, exist_ok=True)

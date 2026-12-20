@@ -14,4 +14,5 @@ desktop=cups, ipp-usb, system-config-printer, avahi-daemon, libnss-mdns
 desktop=udisks2, udiskie, gvfs, gvfs-backends, gvfs-fuse
 desktop=desktop-base, fonts-noto-core, fonts-noto-color-emoji
 files=gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
+tv=gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
 desktop=gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav, gstreamer1.0-pulseaudio

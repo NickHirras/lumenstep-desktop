@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-pyatspi \
+    && rm -rf /var/lib/apt/lists/*
+COPY kit kit
+COPY desktop/LumenHeader.m desktop/app-icons.h desktop/
+RUN gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) -lX11

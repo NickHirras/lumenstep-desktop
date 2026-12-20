@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Lumen Watch (IPTV) — HIG Views, Multi-Channel EPG Guide Grid, MPRIS2, and Main Controller.
+#pragma once
+#import <AppKit/AppKit.h>
+#import "../kit/LumenKit.h"
+#import "../kit/LumenTokens.h"
+#import "../kit/LumenMotion.h"
+#import "../kit/LumenIcons.h"
+#import "../kit/LumenLayout.h"
+#import "../kit/LumenBar.h"
+#import "../kit/LumenSegments.h"
+#import "../kit/LumenTransport.h"
+#import "../kit/LumenSelection.h"
+#import "../kit/LumenRowList.h"
+#import "../kit/LumenProgress.h"
+#import "../kit/LumenCheckpoint.h"
+#import "../kit/LumenLifetime.h"
+#import "../kit/LumenUtility.h"
+#import "../kit/LumenForm.h"
+#import "../kit/LumenScroll.h"
+#import "../kit/LumenMenu.h"
+#import "../kit/LumenClipboard.h"
+#import "LWModels.h"
+#import "LWEngine.h"
+
+typedef enum {
+    LWModeLive = 0,
+    LWModeGuide = 1,
+    LWModeRecordings = 2
+} LWWorkingMode;
+
+@class LWWatchController;
+@class LWGuideGridView;
+@class LWVideoStageView;
+
+@interface LWWatchController : NSObject <LWSourceFetcherDelegate, NSTextFieldDelegate, NSWindowDelegate> {
+@public
+    LWLibrary *library;
+    LWSourceFetcher *fetcher;
+    LWStreamEngine *engine;
+    LWStreamRecorder *recorder;
+    LMCheckpoint *checkpoint;
+
+    LMDocumentWindow *mainWindow;
+    LMWindow *activityWindow;
+    LMActivity *playActivity;
+    LMActivity *recordActivity;
+    void *mprisSession;
+
+    LWWorkingMode workingMode;
+    LWAspectMode aspectMode;
+    BOOL theatreMode;
+    BOOL fullScreenMode;
+    BOOL prefersSidebar;
+    LMPane compactPane;
+    CGFloat savedNavWidth;
+    CGFloat savedListWidth;
+
+    NSString *selectedScope;
+    NSString *selectedChannelId;
+    NSString *playingChannelId;
+    NSString *playingRecordingId;
+    NSString *searchQuery;
+    NSString *preSearchChannelId;
+    NSUInteger loadGeneration;
+
+    NSTimer *pollTimer;
+    BOOL checkpointPending;
+    NSTimeInterval lastInteractionTime;
+    NSString *recordingsDirectory;
+    NSString *stateDirectory;
+}
+
+- (id)initWithStateDirectory:(NSString *)stateDir
+         recordingsDirectory:(NSString *)recDir;
+- (void)showMainWindow;
+- (LMDocumentWindow *)mainWindow;
+- (LWLibrary *)library;
+- (LWStreamEngine *)engine;
+- (LWStreamRecorder *)recorder;
+
+// Single-instance & CLI open support
+- (void)openCommandLineArguments:(NSArray *)args;
+- (void)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
+- (void)lumenActivateWithOptions:(NSDictionary *)options;
+
+// Menu & Toolbar Actions
+- (void)showAddSourceSheet:(id)sender;
+- (void)openPlaylistOrStreamPanel:(id)sender;
+- (void)exportPlaylistPanel:(id)sender;
+- (void)refreshSources:(id)sender;
+- (void)cancelRefresh:(id)sender;
+
+- (void)switchToLiveMode:(id)sender;
+- (void)switchToGuideMode:(id)sender;
+- (void)switchToRecordingsMode:(id)sender;
+- (void)toggleSidebar:(id)sender;
+- (void)toggleTheatreMode:(id)sender;
+- (void)toggleFullScreen:(id)sender;
+- (void)cycleAspectMode:(id)sender;
+- (void)focusSearch:(id)sender;
+- (void)clearSearch:(id)sender;
+
+- (void)togglePlayPause:(id)sender;
+- (void)stopPlayback:(id)sender;
+- (void)nextChannel:(id)sender;
+- (void)previousChannel:(id)sender;
+- (void)seekForward:(id)sender;
+- (void)seekBackward:(id)sender;
+- (void)volumeUp:(id)sender;
+- (void)volumeDown:(id)sender;
+- (void)toggleMute:(id)sender;
+- (void)showAudioTrackMenu:(id)sender;
+- (void)showSubtitleTrackMenu:(id)sender;
+
+- (void)toggleFavoriteSelected:(id)sender;
+- (void)moveFavoriteUp:(id)sender;
+- (void)moveFavoriteDown:(id)sender;
+- (void)restoreDefaultFavorites:(id)sender;
+- (void)copyStreamAddress:(id)sender;
+
+- (void)toggleRecording:(id)sender;
+- (void)stopActiveRecording:(id)sender;
+- (void)playSelectedRecording:(id)sender;
+- (void)revealSelectedRecording:(id)sender;
+- (void)trashSelectedRecording:(id)sender;
+
+- (void)undoAction:(id)sender;
+- (void)redoAction:(id)sender;
+- (void)showActivityWindow:(id)sender;
+- (void)raisePlayer:(id)sender;
+
+// Playback helpers used by UI and MPRIS
+- (LWChannel *)playingChannel;
+- (LWChannel *)selectedChannel;
+- (LWRecording *)playingRecording;
+- (BOOL)playChannel:(LWChannel *)channel;
+- (BOOL)playRecording:(LWRecording *)recording;
+- (BOOL)canGoNextChannel;
+- (BOOL)canGoPreviousChannel;
+- (void)flushCheckpointSilently;
+@end

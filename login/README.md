@@ -122,6 +122,8 @@ Open the panel speaker and choose **Test microphone** to check the selected unmu
 
 [Listen](../music/README.md) plays local music, DRM-free audiobooks, podcasts and internet radio. Services connects to Navidrome, Jellyfin and Audiobookshelf and opens subscription players in the browser. Open Now Playing from the desktop sound menu for compatible media controls. Listen keeps the `lumenstep-music` package, launcher pins and saved data from Music. It uses the PulseAudio service and keeps the selected output during playback. To switch outputs, pause, select the new default and resume. Reconnecting a lost output leaves Listen paused.
 
+[Watch](../tv/README.md) (`lumenstep-tv`, launched as `lumen-watch` or `lumen-tv`) plays M3U / M3U8 IPTV playlists, HLS and MPEG-TS streams, displays XMLTV program guides and records live streams to `~/Videos/Watch` while integrating with Now Playing and hardware media keys. Preview and offline demos use synthetic local channels only.
+
 The network indicator keeps NetworkManager’s menu, including VPN and provider-specific choices. Choose **Network Settings…** at the end of the menu or right-click the indicator. If the applet is unavailable, clicking opens the page directly.
 
 In an installed personal session, open **System Settings → Network → Scan for Wi-Fi** to scan and join a visible open or WPA personal network. Use **Saved networks** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
@@ -194,7 +196,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 # Desktop with standard applications
 # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
@@ -213,6 +215,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | GWorkspace, SimpleAgenda, AddressManager and native LumenMail with GNUMail for local mailboxes |
 | `lumenstep-browser` | Optional native CEF browser in local builds only |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
+| `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |

@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "LWViews.h"
+#import <GNUstepGUI/GSTheme.h>
+#include <stdlib.h>
+
+@interface LWAppDelegate : NSObject {
+    LWWatchController *controller;
+    GSTheme *lumenTheme;
+}
+@end
+
+@implementation LWAppDelegate
+
+- (void)dealloc {
+    [controller release];
+    [lumenTheme release];
+    [super dealloc];
+}
+
+- (void)loadLumenTheme {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    NSString *grandParent = [bundleParent stringByDeletingLastPathComponent];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"] ?: @"",
+        @"/work/build/Lumen.theme",
+        @"/theme/Lumen.theme",
+        [bundleParent stringByAppendingPathComponent:@"Lumen.theme"],
+        [grandParent stringByAppendingPathComponent:@"Lumen.theme"],
+        nil];
+    for (NSString *path in candidates) {
+        if (![path length] || ![fm fileExistsAtPath:path]) continue;
+        GSTheme *t = [GSTheme loadThemeNamed:path];
+        if (t && [NSStringFromClass([t class]) isEqualToString:@"LumenTheme"]) {
+            lumenTheme = [t retain];
+            [[NSUserDefaults standardUserDefaults] registerDefaults:
+                [NSDictionary dictionaryWithObject:path forKey:@"GSTheme"]];
+            [GSTheme setTheme:lumenTheme];
+            break;
+        }
+    }
+}
+
+- (NSMenuItem *)addItemTo:(NSMenu *)menu
+                    title:(NSString *)title
+                   action:(SEL)action
+                   target:(id)target
+            keyEquivalent:(NSString *)key
+             modifierMask:(NSUInteger)mask {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key ?: @""];
+    if (target) [item setTarget:target];
+    if ([key length] > 0) [item setKeyEquivalentModifierMask:mask];
+    return item;
+}
+
+- (void)installMainMenu {
+    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Watch"] autorelease];
+
+    // Watch
+    NSMenu *watchMenu = [[[NSMenu alloc] initWithTitle:@"Watch"] autorelease];
+    [[mainMenu addItemWithTitle:@"Watch" action:NULL keyEquivalent:@""] setSubmenu:watchMenu];
+    [self addItemTo:watchMenu title:@"About Watch" action:@selector(orderFrontStandardAboutPanel:) target:NSApp
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:watchMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [watchMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:watchMenu title:@"Quit Watch" action:@selector(terminate:) target:NSApp
+      keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
+
+    // File
+    NSMenu *fileMenu = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
+    [[mainMenu addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
+    [self addItemTo:fileMenu title:@"Open Playlist or Stream…" action:@selector(openPlaylistOrStreamPanel:) target:controller
+      keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
+    [self addItemTo:fileMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
+      keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
+    [self addItemTo:fileMenu title:@"Export Channel List as M3U…" action:@selector(exportPlaylistPanel:) target:controller
+      keyEquivalent:@"s" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:fileMenu title:@"Refresh Guide & Channels" action:@selector(refreshSources:) target:controller
+      keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:fileMenu title:@"Close Window" action:@selector(performClose:) target:nil
+      keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
+
+    // Edit
+    NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
+    [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
+    [self addItemTo:editMenu title:@"Undo" action:@selector(undoAction:) target:controller
+      keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
+    [self addItemTo:editMenu title:@"Redo" action:@selector(redoAction:) target:controller
+      keyEquivalent:@"z" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:editMenu title:@"Copy Stream Address" action:@selector(copyStreamAddress:) target:controller
+      keyEquivalent:@"c" modifierMask:NSCommandKeyMask];
+    [self addItemTo:editMenu title:@"Find Channel…" action:@selector(focusSearch:) target:controller
+      keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
+
+    // View
+    NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
+    [self addItemTo:viewMenu title:@"Live TV" action:@selector(switchToLiveMode:) target:controller
+      keyEquivalent:@"1" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Program Guide" action:@selector(switchToGuideMode:) target:controller
+      keyEquivalent:@"2" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Recordings" action:@selector(switchToRecordingsMode:) target:controller
+      keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Show/Hide Sidebar" action:@selector(toggleSidebar:) target:controller
+      keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Cycle Aspect Ratio" action:@selector(cycleAspectMode:) target:controller
+      keyEquivalent:@"a" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Theatre Mode" action:@selector(toggleTheatreMode:) target:controller
+      keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Full Screen" action:@selector(toggleFullScreen:) target:controller
+      keyEquivalent:@"f" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+
+    // Playback
+    NSMenu *playMenu = [[[NSMenu alloc] initWithTitle:@"Playback"] autorelease];
+    [[mainMenu addItemWithTitle:@"Playback" action:NULL keyEquivalent:@""] setSubmenu:playMenu];
+    [self addItemTo:playMenu title:@"Play / Pause" action:@selector(togglePlayPause:) target:controller
+      keyEquivalent:@"p" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Stop" action:@selector(stopPlayback:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Previous Channel" action:@selector(previousChannel:) target:controller
+      keyEquivalent:@"[" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Next Channel" action:@selector(nextChannel:) target:controller
+      keyEquivalent:@"]" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Seek Backward 5s" action:@selector(seekBackward:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Seek Forward 5s" action:@selector(seekForward:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Record Live Stream" action:@selector(toggleRecording:) target:controller
+      keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Audio Track…" action:@selector(showAudioTrackMenu:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Subtitles / CC…" action:@selector(showSubtitleTrackMenu:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Volume Up" action:@selector(volumeUp:) target:controller
+      keyEquivalent:@"+" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Volume Down" action:@selector(volumeDown:) target:controller
+      keyEquivalent:@"-" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Mute" action:@selector(toggleMute:) target:controller
+      keyEquivalent:@"m" modifierMask:NSCommandKeyMask];
+
+    // Channels
+    NSMenu *channelsMenu = [[[NSMenu alloc] initWithTitle:@"Channels"] autorelease];
+    [[mainMenu addItemWithTitle:@"Channels" action:NULL keyEquivalent:@""] setSubmenu:channelsMenu];
+    [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
+      keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
+    [self addItemTo:channelsMenu title:@"Move Favorite Up" action:@selector(moveFavoriteUp:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:channelsMenu title:@"Move Favorite Down" action:@selector(moveFavoriteDown:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:channelsMenu title:@"Restore Default Favorites" action:@selector(restoreDefaultFavorites:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+
+    // Window
+    NSMenu *winMenu = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+    [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:winMenu];
+    [self addItemTo:winMenu title:@"Minimize" action:@selector(performMiniaturize:) target:nil
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:winMenu title:@"Activity" action:@selector(showActivityWindow:) target:controller
+      keyEquivalent:@"a" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:winMenu title:@"Watch" action:@selector(raisePlayer:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+
+    [NSApp setMainMenu:mainMenu];
+    [NSApp setWindowsMenu:winMenu];
+}
+
+- (void)seedDefaultSourceIfNeeded {
+    if ([[[controller library] sources] count] > 0) return;
+    const char *seedM3UEnv = getenv("LUMEN_TV_SEED_M3U");
+    if (!seedM3UEnv || !seedM3UEnv[0]) return;
+    NSString *m3uPath = [NSString stringWithUTF8String:seedM3UEnv];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:m3uPath]) return;
+
+    NSString *epgPath = nil;
+    const char *seedEPGEnv = getenv("LUMEN_TV_SEED_EPG");
+    if (seedEPGEnv && seedEPGEnv[0]) {
+        epgPath = [NSString stringWithUTF8String:seedEPGEnv];
+    } else {
+        NSString *sibling = [[m3uPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"guide.xml"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:sibling]) {
+            epgPath = sibling;
+        } else {
+            NSString *siblingGz = [[m3uPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"guide.xml.gz"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:siblingGz]) {
+                epgPath = siblingGz;
+            }
+        }
+    }
+
+    LWSource *seed = [LWSource sourceWithId:@"seed-demo"
+                                       name:@"Demo TV"
+                                m3uLocation:m3uPath
+                                epgLocation:epgPath];
+    [[controller library] addOrUpdateSource:seed];
+    [controller refreshSources:nil];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    [self loadLumenTheme];
+
+    const char *envState = getenv("LUMEN_TV_STATE_DIR");
+    NSString *stateDir = (envState && envState[0])
+        ? [NSString stringWithUTF8String:envState]
+        : [NSHomeDirectory() stringByAppendingPathComponent:@".local/share/lumen-tv"];
+
+    const char *envRec = getenv("LUMEN_TV_RECORDINGS_DIR");
+    NSString *recDir = (envRec && envRec[0])
+        ? [NSString stringWithUTF8String:envRec]
+        : (getenv("LUMEN_PERSONAL")
+            ? [NSHomeDirectory() stringByAppendingPathComponent:@"Videos/Watch"]
+            : @"/tmp/lumen-tv-recordings");
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:stateDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtPath:recDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    controller = [[LWWatchController alloc] initWithStateDirectory:stateDir
+                                               recordingsDirectory:recDir];
+    [self installMainMenu];
+    [controller showMainWindow];
+    [self seedDefaultSourceIfNeeded];
+    [controller openCommandLineArguments:[[NSProcessInfo processInfo] arguments]];
+}
+
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
+    (void)app;
+    if (!controller || ![filename length]) return NO;
+    [controller lumenOpenURLs:[NSArray arrayWithObject:filename] action:nil options:nil];
+    return YES;
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    if (!controller) return NO;
+    [controller lumenOpenURLs:urls action:action options:options];
+    return YES;
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    if (!controller) return NO;
+    [controller lumenActivateWithOptions:options];
+    return YES;
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
+    (void)app;
+    return NO;
+}
+
+- (BOOL)lumenPrepareSessionExit {
+    [controller flushCheckpointSilently];
+    return YES;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    (void)app;
+    [controller flushCheckpointSilently];
+    return NSTerminateNow;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    (void)note;
+    [controller flushCheckpointSilently];
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    (void)argc; (void)argv;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [[NSUserDefaults standardUserDefaults] registerDefaults:
+        [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
+    [NSApplication sharedApplication];
+    LWAppDelegate *delegate = [[LWAppDelegate alloc] init];
+    [NSApp setDelegate:delegate];
+    [NSApp run];
+    [delegate release];
+    [pool drain];
+    return 0;
+}
