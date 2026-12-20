@@ -31,6 +31,26 @@ PACKAGE_RENAMES = {
     "lumenstep-textedit": "lumenstep-editor",
 }
 DEB_NAME_RE = re.compile(r"^(lumenstep-[a-z0-9-]+)_([^_]+)_([^_]+)\.deb$")
+DEB_DEP_RE = re.compile(r"\b(lumenstep-[a-z0-9-]+)\b")
+
+
+def read_deb_lumen_depends(deb_path: Path) -> list[str]:
+    if not deb_path.is_file() or deb_path.stat().st_size == 0:
+        return []
+    proc = subprocess.run(
+        ["dpkg-deb", "-f", str(deb_path), "Depends"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    deps: list[str] = []
+    for match in DEB_DEP_RE.finditer(proc.stdout):
+        dep = match.group(1)
+        if dep != ARCHIVE_PACKAGE and dep not in deps:
+            deps.append(dep)
+    return deps
 
 
 def parse_dpkg_query(output: str) -> dict[str, str]:
@@ -173,12 +193,23 @@ def select_local_debs(
             raise RuntimeError(f"{ARCHIVE_PACKAGE} is managed by the signed archive, not local builds.")
         if pkg not in targets:
             targets.append(pkg)
-    targets.sort()
     if not targets:
         raise RuntimeError(
             "No installed lumenstep-* packages found on this machine.\n"
             "Use login/README.md for an initial install, or pass --extra <pkg>."
         )
+
+    queue = list(targets)
+    while queue:
+        pkg = queue.pop(0)
+        entry = available.get(pkg)
+        if entry is None:
+            continue
+        for dep in read_deb_lumen_depends(entry[1]):
+            if dep in available and dep not in targets:
+                targets.append(dep)
+                queue.append(dep)
+    targets.sort()
 
     missing = [pkg for pkg in targets if pkg not in available]
     if missing:

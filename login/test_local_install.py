@@ -171,6 +171,53 @@ class TestLocalInstallHelper(unittest.TestCase):
             self.assertEqual([p.name for p in debs], [f"lumenstep-interface-builder_{ver}_amd64.deb"])
             self.assertEqual(skipped, [])
 
+    def test_select_local_debs_includes_new_metapackage_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg_dir = root / "pkgs"
+            pkg_dir.mkdir()
+            ver = "0.7.2-1+sid1+local.20261220.040000"
+            for name, arch, depends in [
+                ("lumenstep-desktop", "all", f"lumenstep-shell (= {ver}), lumenstep-tv (= {ver})"),
+                ("lumenstep-shell", "amd64", ""),
+                ("lumenstep-tv", "amd64", ""),
+                ("lumenstep-developer", "all", ""),
+            ]:
+                stage = root / f"stage-{name}"
+                (stage / "DEBIAN").mkdir(parents=True)
+                stage.chmod(0o755)
+                (stage / "DEBIAN").chmod(0o755)
+                control = [
+                    f"Package: {name}",
+                    f"Version: {ver}",
+                    f"Architecture: {arch}",
+                    "Maintainer: Test <test@example.invalid>",
+                    "Description: test fixture",
+                ]
+                if depends:
+                    control.append(f"Depends: {depends}")
+                (stage / "DEBIAN" / "control").write_text("\n".join(control) + "\n", encoding="utf-8")
+                deb_out = pkg_dir / f"{name}_{ver}_{arch}.deb"
+                subprocess.run(["dpkg-deb", "--root-owner-group", "-b", str(stage), str(deb_out)],
+                               check=True, stdout=subprocess.DEVNULL)
+
+            available = discover_local_debs(pkg_dir)
+            installed = {
+                "lumenstep-desktop": "0.7.1-1+sid1+local.1",
+                "lumenstep-shell": "0.7.1-1+sid1+local.1",
+            }
+            local_ver, debs, skipped = select_local_debs(installed, available)
+            self.assertEqual(local_ver, ver)
+            self.assertEqual(
+                [p.name for p in debs],
+                [
+                    f"lumenstep-desktop_{ver}_all.deb",
+                    f"lumenstep-shell_{ver}_amd64.deb",
+                    f"lumenstep-tv_{ver}_amd64.deb",
+                ],
+            )
+            self.assertEqual(skipped, ["lumenstep-developer"])
+
     def test_select_local_debs_errors_on_missing_or_duplicates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg_dir = Path(tmp)

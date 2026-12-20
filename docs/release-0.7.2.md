@@ -1,0 +1,10 @@
+## LumenStep 0.7.2
+
+- **Standalone first-party Files, Calendar, Contacts, and Mail.** `LumenFiles`, `LumenCalendar`, `LumenContacts`, and `LumenMail` now run as standalone native `LumenKit` binaries—with automatic first-launch migration of local folders, address books, `.ics` calendars, mbox mailboxes, and preferences—dropping runtime dependencies on legacy GNUstep `.app` packages (`gworkspace.app`, `agenda.app`, `addressmanager.app`, and `gnumail.app`).
+- **Interface Builder, private ProjectCenter, and consolidated Wayland backend.** Gorm is now **Interface Builder** (`lumenstep-interface-builder`, replacing `lumenstep-gorm` while keeping `.gorm` compatibility and `lumen-gorm` aliases). **ProjectCenter** 0.7.0 builds privately from checksum-verified source without fragile Debian package pins, and the Wayland `gnustep-back` sources live directly in `wayland/src/`.
+- **Watch IPTV player and expanded Listen radio guide.** New bundled **Watch** (`lumenstep-tv`) plays M3U/M3U8 IPTV streams with an XMLTV electronic program guide, live search, channel favorites, and live MPEG-TS recording. **Listen** adds AM/FM radio browsing, 34 US public radio streams, and live/upcoming radio program search.
+- **Recording device selectors, firmware updates, and standardized tabs & loading motion.** **Screenshot & Recording** adds microphone and webcam pickers, a live mic level meter, a draggable/resizable webcam card, and top-panel presenter mute/camera controls. **Store** adds optional `fwupd` device firmware updates, **Editor**, **Files**, **Preview**, and **ProjectCenter** standardize horizontal tabs on `LumenTabStrip` + **All Tabs**, and apps adopt shape-morphing `LMLoadingIndicator` and linear/circular `LMProgress`.
+
+[Explore the apps](https://lumenstep.org/apps/) · [Watch the desktop tour](https://lumenstep.org/video/)
+
+With the signed repository configured, run `sudo apt update && sudo apt full-upgrade`, then sign out and back in. For a new installation, see [lumenstep.org](https://lumenstep.org/).
