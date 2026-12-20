@@ -53,26 +53,19 @@
         [NSNumber numberWithDouble:restoredSize.height], @"height",
         [NSNumber numberWithBool:maximized], @"maximized", nil];
 }
-- (void)lumenTrackScroll:(NSScrollView *)pane at:(NSPoint)point {
-    scrollPane = pane;
+- (void)lumenTrackScrollView:(NSView *)view at:(NSPoint)point {
+    scrollPane = view;
     scrollLocation = point;
 }
-- (void)lumenForgetScroll:(NSScrollView *)pane {
+- (void)lumenTrackScroll:(NSScrollView *)pane at:(NSPoint)point {
+    [self lumenTrackScrollView:pane at:point];
+}
+- (void)lumenForgetScroll:(NSView *)pane {
     if (scrollPane == pane) scrollPane = nil;
 }
 - (BOOL)lumenAcceptsScrollMomentum {
-    if (!scrollPane || LMReducedMotion() || [self attachedSheet]) return NO;
-    NSView *root = [self contentView];
-    NSView *hit = [root hitTest:[[root superview] convertPoint:scrollLocation fromView:nil]];
-    for (NSView *v = hit; v; v = [v superview]) {
-        // Test the clip, not merely its enclosing scroll view. A review
-        // overlay can be a sibling of the clip inside an LMForm window.
-        if ([v isKindOfClass:[NSClipView class]]) return [v superview] == scrollPane;
-        if ([v isKindOfClass:[NSScrollView class]] || [v isKindOfClass:[NSSlider class]] ||
-            [v isKindOfClass:[NSStepper class]] || [v isKindOfClass:[NSPopUpButton class]] ||
-            [v isKindOfClass:[NSComboBox class]]) return NO;
-    }
-    return NO;
+    if (!scrollPane || LMReducedMotion()) return NO;
+    return LMValidateScrollMomentumTarget(self, scrollPane, scrollLocation);
 }
 - (void)resignKeyWindow {
     scrollPane = nil;

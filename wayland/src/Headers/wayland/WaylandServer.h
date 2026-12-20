@@ -68,7 +68,10 @@ struct scroll_state
   uint32_t first[2];
 
   BOOL		 momentum;
-  double	 v0[2], duration[2], travelled[2], start;
+  double	 v0[2], distance[2], duration[2], travelled[2], start, elapsed;
+  double	 flywheel_v[2];
+  uint32_t	 flywheel_time[2];
+  struct window *flywheel_window;
   uint32_t	 stamp;
   struct window *window;
   float		 x, y;
@@ -185,6 +188,7 @@ struct output
   int		    alloc_y;
   int		    width;
   int		    height;
+  int		    refresh;
   int		    transform;
   int		    scale;
   char	       *make;

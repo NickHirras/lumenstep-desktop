@@ -26,6 +26,7 @@
 */
 
 #include "wayland/WaylandServer.h"
+#include "wayland/LumenFling.h"
 #include "cairo/WaylandCairoShmSurface.h"
 #import <AppKit/NSEvent.h>
 #import <AppKit/NSView.h>
@@ -434,12 +435,6 @@ pointer_handle_button(void *data, struct wl_pointer *pointer, uint32_t serial,
    the event for the source, unrounded detents or surface units, and the
    per-axis stop. */
 #define SCROLL_DETENT   15.0   /* wlroots axis units per wheel detent */
-#define FLICK_WINDOW    80     /* ms of finger travel behind the release velocity */
-#define FLICK_MIN       120.0  /* units/s below which a release does not coast */
-#define FLICK_MAX       3600.0
-#define FLICK_TAU       0.24   /* s, v(t) = v0 exp(-t/tau) */
-#define FLICK_REST      12.0   /* units/s at which coasting ends */
-#define FLICK_TICK      (1.0 / 60.0)
 #define SCROLL_GAP      500    /* ms of silence that ends an unstopped gesture */
 
 enum
@@ -550,6 +545,14 @@ post_scroll(WaylandConfig *config, struct window *window, NSPoint location,
 }
 
 static void
+scroll_clear_flywheel(struct scroll_state *state)
+{
+  state->flywheel_v[0] = state->flywheel_v[1] = 0;
+  state->flywheel_time[0] = state->flywheel_time[1] = 0;
+  state->flywheel_window = NULL;
+}
+
+static void
 scroll_stop_momentum(struct scroll_state *state)
 {
   int i;
@@ -557,8 +560,9 @@ scroll_stop_momentum(struct scroll_state *state)
   state->timer = nil;
   state->momentum = NO;
   state->window = NULL;
+  state->elapsed = 0;
   for (i = 0; i < 2; i++)
-    state->v0[i] = state->duration[i] = state->travelled[i] = 0;
+    state->v0[i] = state->distance[i] = state->duration[i] = state->travelled[i] = 0;
 }
 
 static void
@@ -568,14 +572,55 @@ scroll_forget(struct scroll_state *state, int axis)
 }
 
 /* Anything that makes the destination or intent uncertain ends the coast
-   at once: a new scroll, press, key, enter, leave, focus loss. */
+   at once: a wheel scroll, press, key, enter, leave, focus loss. */
 void
 WLScrollCancel(WaylandConfig *config)
 {
   struct scroll_state *state = &config->pointer.scroll;
   scroll_stop_momentum(state);
+  scroll_clear_flywheel(state);
   scroll_forget(state, 0);
   scroll_forget(state, 1);
+}
+
+static void
+scroll_capture_flywheel(struct scroll_state *state, struct window *window, uint32_t time)
+{
+  int i;
+  if (!state->momentum || !window || state->window != window)
+    {
+      scroll_clear_flywheel(state);
+      return;
+    }
+  double live = MAX(0.0, scroll_now() - state->start);
+  double elapsed = MAX(state->elapsed, live);
+  BOOL any = NO;
+  for (i = 0; i < 2; i++)
+    {
+      double v_rem = 0;
+      if (state->v0[i]
+          && LMScrollFlingEvaluate(state->distance[i], state->duration[i], elapsed, NULL, &v_rem)
+          && fabs(v_rem) >= LMScrollFlywheelMin)
+        {
+          state->flywheel_v[i] = v_rem;
+          state->flywheel_time[i] = time;
+          any = YES;
+        }
+      else
+        state->flywheel_v[i] = 0;
+    }
+  state->flywheel_window = any ? window : NULL;
+}
+
+static double
+output_tick_interval(struct window *window)
+{
+  int mhz = window && window->output ? window->output->refresh : 0;
+  if (mhz < 30000)
+    return 1.0 / 60.0;
+  if (mhz > 240000)
+    mhz = 240000;
+  return 1000.0 / (double)mhz;
 }
 
 static void
@@ -607,7 +652,7 @@ scroll_release_velocity(struct scroll_state *state, int axis, uint32_t stop)
       unsigned at = (state->head[axis] + SCROLL_SAMPLES - state->count[axis] + i) % SCROLL_SAMPLES;
       uint32_t time = state->samples[axis][at].time;
       int32_t age = (int32_t)(stop - time);
-      if (age < 0 || age >= FLICK_WINDOW)
+      if (age < 0 || age >= (int32_t)LMScrollSampleMs)
         continue;
       if (!distinct || time != last)
         distinct++;
@@ -617,8 +662,8 @@ scroll_release_velocity(struct scroll_state *state, int axis, uint32_t stop)
   int32_t span = (int32_t)(stop - state->first[axis]);
   if (distinct < 2 || span <= 0)
     return 0;
-  double v = sum / (MIN(span, FLICK_WINDOW) / 1000.0);
-  return fabs(v) < FLICK_MIN ? 0 : MAX(-FLICK_MAX, MIN(FLICK_MAX, v));
+  double v = sum / (MIN(span, (int32_t)LMScrollSampleMs) / 1000.0);
+  return LMScrollClampLaunch(v);
 }
 
 static BOOL
@@ -660,19 +705,31 @@ scroll_start_momentum(WaylandConfig *config, const double *velocity, uint32_t st
       || !window_accepts_momentum(window))
     return;
   scroll_stop_momentum(state);
+  BOOL any = NO;
   for (i = 0; i < 2; i++)
     if (velocity[i])
       {
-        state->v0[i] = velocity[i];
-        state->duration[i] = FLICK_TAU * log(fabs(velocity[i]) / FLICK_REST);
+        double dist = LMScrollFlingDistance(velocity[i]);
+        double dur = LMScrollFlingDuration(velocity[i]);
+        if (dist != 0.0 && dur > 0.0)
+          {
+            state->v0[i] = velocity[i];
+            state->distance[i] = dist;
+            state->duration[i] = dur;
+            any = YES;
+          }
       }
+  if (!any)
+    return;
   state->momentum = YES;
   state->window = window;
   state->x = config->pointer.x;
   state->y = config->pointer.y;
   state->stamp = stamp;
   state->start = scroll_now();
-  state->timer = [NSTimer timerWithTimeInterval:FLICK_TICK target:[LumenScrollTicker class]
+  state->elapsed = 0;
+  state->timer = [NSTimer timerWithTimeInterval:output_tick_interval(window)
+      target:[LumenScrollTicker class]
       selector:@selector(tick:) userInfo:[NSValue valueWithPointer:config] repeats:YES];
   NSRunLoop *loop = [NSRunLoop currentRunLoop];
   [loop addTimer:state->timer forMode:NSDefaultRunLoopMode];
@@ -681,7 +738,7 @@ scroll_start_momentum(WaylandConfig *config, const double *velocity, uint32_t st
 }
 
 /* Elapsed time is measured, never counted in ticks, so travel is the same on
-   any refresh rate: s(t) = v0 tau (1 - exp(-t / tau)) to the stop instant. */
+   any refresh rate: s(t) = D(v0) * y(t / T(v0)) along the closed-form spline. */
 BOOL
 WLScrollMomentumAdvance(WaylandConfig *config, double now)
 {
@@ -697,6 +754,7 @@ WLScrollMomentumAdvance(WaylandConfig *config, double now)
     }
 
   double elapsed = MAX(0, now - state->start);
+  state->elapsed = elapsed;
   double surface[2] = {0, 0}, detents[2] = {0, 0};
   BOOL stop[2] = {NO, NO}, alive = NO;
   int i;
@@ -704,14 +762,15 @@ WLScrollMomentumAdvance(WaylandConfig *config, double now)
     {
       if (!state->v0[i])
         continue;
-      double t = MIN(elapsed, state->duration[i]);
-      double travelled = state->v0[i] * FLICK_TAU * (1 - exp(-t / FLICK_TAU));
+      double travelled = 0;
+      int running = LMScrollFlingEvaluate(state->distance[i], state->duration[i],
+                                          elapsed, &travelled, NULL);
       surface[i] = travelled - state->travelled[i];
       state->travelled[i] = travelled;
-      if (elapsed >= state->duration[i])
+      if (!running)
         {
           stop[i] = YES;
-          state->v0[i] = 0;
+          state->v0[i] = state->distance[i] = state->duration[i] = 0;
         }
       else
         alive = YES;
@@ -762,13 +821,33 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
     }
   if (!moved && !stopped)
     return;
-  if (moved)
-    scroll_stop_momentum(state);
+  if (state->momentum)
+    {
+      if (source == LumenScrollSourceFinger && moved)
+        scroll_capture_flywheel(state, window, time);
+      else
+        scroll_clear_flywheel(state);
+      scroll_stop_momentum(state);
+    }
 
   if (source == LumenScrollSourceFinger)
-    for (i = 0; i < 2; i++)
-      if (surface[i])
-        scroll_record(state, i, frame->time[i], surface[i]);
+    {
+      if (state->flywheel_window && state->flywheel_window != window)
+        scroll_clear_flywheel(state);
+      for (i = 0; i < 2; i++)
+        if (surface[i])
+          {
+            scroll_record(state, i, frame->time[i], surface[i]);
+            if (state->flywheel_v[i])
+              {
+                int32_t dt = (int32_t)(frame->time[i] - state->flywheel_time[i]);
+                if ((surface[i] > 0 && state->flywheel_v[i] < 0)
+                    || (surface[i] < 0 && state->flywheel_v[i] > 0)
+                    || dt < 0 || dt > (int32_t)LMScrollFlywheelWindowMs)
+                  state->flywheel_v[i] = 0;
+              }
+          }
+    }
   if (stopped && source == LumenScrollSourceFinger)
     {
       BOOL flick = NO;
@@ -776,9 +855,19 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
         if (stop[i])
           {
             uint32_t at = frame->stop_time[i] ? frame->stop_time[i] : time;
-            velocity[i] = scroll_release_velocity(state, i, at);
+            double v_rel = scroll_release_velocity(state, i, at);
+            if (v_rel && state->flywheel_v[i] && state->flywheel_window == window)
+              {
+                int32_t dt = (int32_t)(at - state->flywheel_time[i]);
+                if (dt >= 0 && dt <= (int32_t)LMScrollFlywheelWindowMs)
+                  v_rel = LMScrollFlingBoost(v_rel, state->flywheel_v[i]);
+              }
+            state->flywheel_v[i] = 0;
+            velocity[i] = v_rel;
             flick = flick || velocity[i];
           }
+      if (!state->flywheel_v[0] && !state->flywheel_v[1])
+        state->flywheel_window = NULL;
       if (flick)
         scroll_start_momentum(config, velocity, time);
     }
@@ -788,6 +877,7 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
         scroll_forget(state, i);
   if (source != LumenScrollSourceFinger && moved)
     {
+      scroll_clear_flywheel(state);
       scroll_forget(state, 0);
       scroll_forget(state, 1);
     }

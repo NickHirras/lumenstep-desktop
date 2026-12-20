@@ -2,6 +2,7 @@
 // Run the compiled backend's pointer listener without a display or input device.
 #import <AppKit/AppKit.h>
 #import "wayland/WaylandServer.h"
+#import "wayland/LumenFling.h"
 #include <assert.h>
 #include <math.h>
 
@@ -19,7 +20,7 @@ extern const struct wl_pointer_listener pointer_listener;
 - (BOOL)lumenStopY;
 @end
 
-static NSEvent *events[1024];
+static NSEvent *events[4096];
 static unsigned count;
 
 @interface ScrollSink : NSObject
@@ -28,7 +29,7 @@ static unsigned count;
 @implementation ScrollSink
 + (void)initializeMouseIfRequired {}
 + (void)postEvent:(NSEvent *)event atStart:(BOOL)start {
-    assert(!start && count < 1024 && [event type] == NSScrollWheel);
+    assert(!start && count < 4096 && [event type] == NSScrollWheel);
     events[count++] = [event retain];
 }
 @end
@@ -90,11 +91,14 @@ static void lift(WaylandConfig *c, uint32_t t, uint32_t a) {
 }
 
 // A steady drag of `speed` units/s on one axis, sampled every `step` ms, then released.
-static void drag(WaylandConfig *c, uint32_t a, double speed, unsigned step, unsigned samples) {
-    uint32_t t = 1000;
+static void drag_at(WaylandConfig *c, uint32_t t0, uint32_t a, double speed, unsigned step, unsigned samples) {
+    uint32_t t = t0;
     for (unsigned i = 0; i < samples; i++, t += step)
         finger(c, t, a, speed * step / 1000.0);
     lift(c, t - step, a);
+}
+static void drag(WaylandConfig *c, uint32_t a, double speed, unsigned step, unsigned samples) {
+    drag_at(c, 1000, a, speed, step, samples);
 }
 
 static double momentum_total(unsigned from, unsigned axis_y) {
@@ -276,39 +280,59 @@ int main(void) {
     assert(count == 1 && !wheel(events[0]) && [events[0] deltaY] == -1);
     config.seat_version = WL_SCROLL_SEAT_VERSION;
 
-    // A flick that leaves at 1000 units/s coasts exactly (v0 - 12) * 0.24,
-    // whatever the refresh rate or the pause between timer wakeups.
+    // A flick follows the closed-form Android/Chromium deceleration spline
+    // D(v0), whatever the refresh rate or the pause between timer wakeups,
+    // and scales super-linearly (~3.33x distance when doubling flick speed).
+    double expected1000 = fabs(LMScrollFlingDistance(1000));
+    double expected2000 = fabs(LMScrollFlingDistance(2000));
+    double expectedMax = fabs(LMScrollFlingDistance(LMScrollLaunchMax));
+    assert(fabs(expected1000 - 283.037053) < 1e-3);
+    assert(fabs(expected2000 - 943.000501) < 1e-3);
+    assert(expected2000 / expected1000 > 3.3 && expected2000 / expected1000 < 3.4);
+
     count = 0;
     drag(&config, Y, 1000, 10, 20);
     unsigned direct = count;
     assert(direct == 20 && config.pointer.scroll.momentum && config.pointer.scroll.timer);
     config.pointer.x = 400;  // The coast stays where the gesture was.
     unsigned from = coast(&config, 60);
-    assert(count > from && CLOSE(fabs(momentum_total(from, 1)), (1000 - 12) * 0.24));
+    assert(count > from && CLOSE(fabs(momentum_total(from, 1)), expected1000));
     assert(CLOSE([events[from] locationInWindow].x, 100) && [events[from] locationInWindow].y == 430);
     assert([events[count - 1] lumenStopY] && [events[from] deltaY] < 0 && ![events[from] lumenStopY]);
+    // Verify smooth deceleration tail: late ticks move much less than early ticks.
+    assert(fabs([events[from + 2] lumenSurfaceDeltaY]) > fabs([events[count - 2] lumenSurfaceDeltaY]) * 5.0);
     config.pointer.x = 100;
     count = 0;
     drag(&config, Y, 1000, 10, 20);
     from = coast(&config, 120);
-    assert(CLOSE(fabs(momentum_total(from, 1)), 237.12));
+    assert(CLOSE(fabs(momentum_total(from, 1)), expected1000));
     count = 0;
     drag(&config, Y, 1000, 10, 20);
     double start = config.pointer.scroll.start;
-    assert(!WLScrollMomentumAdvance(&config, start + 30) && count == 21 && CLOSE(fabs(momentum_total(20, 1)), 237.12));
+    assert(!WLScrollMomentumAdvance(&config, start + 30) && count == 21 && CLOSE(fabs(momentum_total(20, 1)), expected1000));
     assert(!WLScrollMomentumAdvance(&config, start + 31) && count == 21);
+
+    // Output refresh rate sets the momentum timer cadence (e.g. 120 Hz) without changing travel.
+    struct output fast_out = {.refresh = 120000};
+    window.output = &fast_out;
+    count = 0;
+    drag(&config, Y, 2000, 10, 20);
+    assert(CLOSE([config.pointer.scroll.timer timeInterval], 1.0 / 120.0));
+    from = coast(&config, 120);
+    assert(CLOSE(fabs(momentum_total(from, 1)), expected2000));
+    window.output = NULL;
 
     // A 125 Hz stream moving the other way makes the same speed.
     count = 0;
     drag(&config, Y, -1000, 8, 40);
     from = coast(&config, 60);
-    assert(CLOSE(momentum_total(from, 1), 237.12) && [events[from] deltaY] > 0);
+    assert(CLOSE(momentum_total(from, 1), expected1000) && [events[from] deltaY] > 0);
 
-    // Release speed is clamped and horizontal motion is independent.
+    // Single-flick release speed clamps at LMScrollLaunchMax and horizontal motion is independent.
     count = 0;
-    drag(&config, X, 10000, 10, 20);
+    drag(&config, X, 25000, 10, 20);
     from = coast(&config, 90);
-    assert(CLOSE(fabs(momentum_total(from, 0)), (3600 - 12) * 0.24) && CLOSE(momentum_total(from, 1), 0));
+    assert(CLOSE(fabs(momentum_total(from, 0)), expectedMax) && CLOSE(momentum_total(from, 1), 0));
     // Faster left than right, both axes, each stops at its own instant.
     count = 0;
     uint32_t t = 3000;
@@ -323,8 +347,60 @@ int main(void) {
     pointer_listener.axis_stop(&config, NULL, t - 10, X);
     frame(&config);
     from = coast(&config, 60);
-    assert(CLOSE(fabs(momentum_total(from, 1)), (1000 - 12) * 0.24));
-    assert(CLOSE(fabs(momentum_total(from, 0)), (2000 - 12) * 0.24));
+    assert(CLOSE(fabs(momentum_total(from, 1)), expected1000));
+    assert(CLOSE(fabs(momentum_total(from, 0)), expected2000));
+
+    // Flywheel boosting: rapid consecutive same-direction flicks compound velocity
+    // up to LMScrollBoostMax, while pausing, reversing or slow dragging catches cleanly.
+    count = 0;
+    drag_at(&config, 4000, Y, 2000, 10, 12);
+    assert(config.pointer.scroll.momentum && CLOSE(config.pointer.scroll.v0[Y], 2000));
+    assert(WLScrollMomentumAdvance(&config, config.pointer.scroll.start + 0.25));
+    double rem_v = 0;
+    LMScrollFlingEvaluate(LMScrollFlingDistance(2000), LMScrollFlingDuration(2000), 0.25, NULL, &rem_v);
+    assert(rem_v > LMScrollFlywheelMin);
+    // Second flick in same direction within flywheelWindowMs boosts velocity and distance.
+    drag_at(&config, 4400, Y, 2000, 10, 10);
+    assert(config.pointer.scroll.momentum && CLOSE(config.pointer.scroll.v0[Y], 2000 + rem_v));
+    from = coast(&config, 60);
+    assert(fabs(momentum_total(from, 1)) > expected2000 * 2.0);
+
+    // Repeated hard flicks cap at LMScrollBoostMax.
+    count = 0;
+    drag_at(&config, 12000, Y, 8000, 10, 10);
+    assert(WLScrollMomentumAdvance(&config, config.pointer.scroll.start + 0.15));
+    drag_at(&config, 12300, Y, 8000, 10, 10);
+    assert(WLScrollMomentumAdvance(&config, config.pointer.scroll.start + 0.15));
+    drag_at(&config, 12600, Y, 8000, 10, 10);
+    assert(config.pointer.scroll.momentum && CLOSE(config.pointer.scroll.v0[Y], LMScrollBoostMax));
+    from = coast(&config, 120);
+    assert(CLOSE(fabs(momentum_total(from, 1)), fabs(LMScrollFlingDistance(LMScrollBoostMax))));
+
+    // Catching a moving page: touching and pausing before release stops coasting with zero new fling.
+    count = 0;
+    drag_at(&config, 15000, Y, 3000, 10, 10);
+    assert(WLScrollMomentumAdvance(&config, config.pointer.scroll.start + 0.20));
+    finger(&config, 15300, Y, 4);
+    assert(!config.pointer.scroll.momentum);  // Locks 1:1 under fingers immediately!
+    finger(&config, 15310, Y, 2);
+    lift(&config, 15410, Y);  // Paused >= 80 ms before lifting.
+    assert(!config.pointer.scroll.momentum && config.pointer.scroll.flywheel_v[Y] == 0);
+
+    // Reversing direction mid-coast clears flywheel carry instead of fighting the new flick.
+    count = 0;
+    drag_at(&config, 16000, Y, 3000, 10, 10);
+    assert(WLScrollMomentumAdvance(&config, config.pointer.scroll.start + 0.20));
+    drag_at(&config, 16300, Y, -1000, 10, 10);
+    assert(config.pointer.scroll.momentum && CLOSE(config.pointer.scroll.v0[Y], -1000));
+    WLScrollCancel(&config);
+
+    // A sustained manual drag longer than LMScrollFlywheelWindowMs expires flywheel carry.
+    count = 0;
+    drag_at(&config, 17000, Y, 3000, 10, 10);
+    assert(WLScrollMomentumAdvance(&config, config.pointer.scroll.start + 0.20));
+    drag_at(&config, 17300, Y, 1000, 10, 45);  // 450 ms manual drag > 350 ms window
+    assert(config.pointer.scroll.momentum && CLOSE(config.pointer.scroll.v0[Y], 1000));
+    WLScrollCancel(&config);
 
     // No coast: too slow, one sample, a pause before lifting, a lone stop.
     count = 0;

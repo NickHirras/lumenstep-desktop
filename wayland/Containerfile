@@ -20,6 +20,7 @@ RUN mkdir -p /tmp/gnustep-back-0.32.0 && cd /tmp && \
 COPY desktop/protocols/appmenu.xml desktop/protocols/beside.xml /tmp/
 COPY wayland/wlr-data-control-unstable-v1.xml /tmp/
 COPY wayland/src/ /tmp/gnustep-back-0.32.0/
+COPY kit/LumenTokens.h kit/LumenFling.h /tmp/gnustep-back-0.32.0/Headers/wayland/
 COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc \
      wayland/DesktopLayers.inc wayland/Activation.inc wayland/Beside.inc \
      /tmp/gnustep-back-0.32.0/Source/wayland/

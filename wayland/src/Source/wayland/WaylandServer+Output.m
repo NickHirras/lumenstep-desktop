@@ -77,7 +77,8 @@ handle_mode(void *data, struct wl_output *wl_output, uint32_t flags, int width,
     {
       output->width = width;
       output->height = height /*- 30*/;
-      NSDebugLog(@"handle_mode output=%dx%d", width, height);
+      output->refresh = refresh;
+      NSDebugLog(@"handle_mode output=%dx%d@%dmHz", width, height, refresh);
 
       //  XXX - Should we implement this?
       //        if (display->output_configure_handler)

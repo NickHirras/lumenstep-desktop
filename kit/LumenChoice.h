@@ -27,6 +27,7 @@
 @implementation LMChoiceMenu
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)open:(NSPopUpButton *)sender {
     button=[sender retain];
     NSView *root=[[sender window] contentView];

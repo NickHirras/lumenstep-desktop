@@ -28,53 +28,18 @@
         [super scrollWheel:event];
         return;
     }
-    NSClipView *clip = [self contentView];
-    NSRect visible = [clip bounds], document = [[self documentView] frame];
-    BOOL horizontal = NSWidth(document) > NSWidth(visible);
-    BOOL vertical = NSHeight(document) > NSHeight(visible);
-    if (!horizontal && !vertical) {
+    BOOL tracked = NO;
+    if (!LMScrollApplyToScrollView(self, event, scrollTextScale, &remainder, &lastOrigin, &tracked)) {
         [self resetScroll];
         if (![event lumenIsMomentum]) [[self nextResponder] scrollWheel:event];
         return;
     }
-
-    CGFloat dx, dy;
-    if ([event lumenIsMouseWheel]) {
-        CGFloat step = LMScrollWheelStep * (scrollTextScale > 0 ? scrollTextScale : 1);
-        dx = [event lumenDetentsX];
-        dy = [event lumenDetentsY];
-        if (horizontal && !dx && ([event modifierFlags] & NSShiftKeyMask)) {
-            dx = dy;
-            dy = 0;
-        }
-        dx *= MIN(step, NSWidth(visible) * LMScrollWheelViewportCap);
-        dy *= MIN(step, NSHeight(visible) * LMScrollWheelViewportCap);
-    } else {
-        dx = [event lumenSurfaceDeltaX];
-        dy = [event lumenSurfaceDeltaY];
-    }
-
-    // A clip view may align its origin to device pixels. Carry only the
-    // unpainted fraction, never overscroll or a previous keyboard/drag offset.
-    NSPoint point = visible.origin;
-    if (horizontal) {
-        if (point.x == lastOrigin.x) point.x += remainder.x;
-        point.x = MIN(NSMaxX(document) - NSWidth(visible), MAX(NSMinX(document), point.x - dx));
-    }
-    if (vertical) {
-        if (point.y == lastOrigin.y) point.y += remainder.y;
-        point.y = MIN(NSMaxY(document) - NSHeight(visible),
-            MAX(NSMinY(document), point.y + ([clip isFlipped] ? -dy : dy)));
-    }
-    [clip scrollToPoint:point];
-    [self reflectScrolledClipView:clip];
-    lastOrigin = [clip bounds].origin;
-    remainder = NSMakePoint(point.x - lastOrigin.x, point.y - lastOrigin.y);
-
     NSWindow *owner = [self window];
-    if (![event lumenIsMomentum] && [event lumenScrollSource] == 2 /* finger */ &&
-        !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
-        [owner respondsToSelector:@selector(lumenTrackScroll:at:)])
-        [owner lumenTrackScroll:self at:[event locationInWindow]];
+    if (tracked) {
+        if ([owner respondsToSelector:@selector(lumenTrackScrollView:at:)])
+            [owner lumenTrackScrollView:self at:[event locationInWindow]];
+        else if ([owner respondsToSelector:@selector(lumenTrackScroll:at:)])
+            [owner lumenTrackScroll:self at:[event locationInWindow]];
+    }
 }
 @end

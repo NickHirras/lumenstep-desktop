@@ -439,12 +439,28 @@ typedef struct {
     [self clamp];
     [(LCCameraController *)[[self window] delegate] layoutViews];
 }
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint {
+    (void)windowPoint;
+    if (!image) return NO;
+    NSSize size = [image size], b = [self bounds].size;
+    return size.width * scale > b.width + 0.5 || size.height * scale > b.height + 0.5;
+}
 - (void)scrollWheel:(NSEvent *)e {
     if ([e modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
         CGFloat steps = LMZoomSteps(e);
         if (steps) [self zoom:steps at:[self convertPoint:[e locationInWindow] fromView:nil]];
     } else {
-        offset.x -= [e deltaX]; offset.y -= [e deltaY]; [self clamp];
+        CGFloat ts = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+        NSPoint d = [e respondsToSelector:@selector(lumenScrollSource)]
+            ? LMScrollEventDelta(e, ts, [self bounds].size)
+            : NSMakePoint([e deltaX], [e deltaY]);
+        if (([e modifierFlags] & NSShiftKeyMask) && fabs(d.x) < 0.01) { d.x = d.y; d.y = 0; }
+        offset.x -= d.x; offset.y -= d.y; [self clamp];
+        if ([e respondsToSelector:@selector(lumenScrollSource)] &&
+            ![e lumenIsMomentum] && [e lumenScrollSource] == 2 &&
+            [self lumenCanScrollMomentumAtPoint:[e locationInWindow]] &&
+            [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
+            [[self window] lumenTrackScrollView:self at:[e locationInWindow]];
     }
 }
 - (void)mouseDown:(NSEvent *)e { drag = [e locationInWindow]; }

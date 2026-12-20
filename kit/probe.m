@@ -106,7 +106,47 @@ static void checkpoints(void) {
     [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
 }
 
+@interface CustomCoastView : NSView {
+@public
+    CGFloat scrolledY;
+    BOOL allowCoast;
+}
+@end
+@implementation CustomCoastView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint {
+    (void)windowPoint;
+    return allowCoast;
+}
+- (void)scrollWheel:(NSEvent *)event {
+    NSPoint d = LMScrollEventDelta(event, 1.0, [self bounds].size);
+    scrolledY -= d.y;
+    if ([event respondsToSelector:@selector(lumenScrollSource)] &&
+        ![event lumenIsMomentum] && [event lumenScrollSource] == 2 && allowCoast)
+        [[self window] lumenTrackScrollView:self at:[event locationInWindow]];
+}
+@end
+
 static void scrolling(void) {
+    // Closed-form Android/Chromium spline and flywheel invariants.
+    double d1000 = LMScrollFlingDistance(1000.0);
+    double d2000 = LMScrollFlingDistance(2000.0);
+    double t2000 = LMScrollFlingDuration(2000.0);
+    assert(fabs(d1000 - 283.037053) < 1e-3 && fabs(d2000 - 943.000501) < 1e-3);
+    assert(d2000 / d1000 > 3.3 && d2000 / d1000 < 3.4);
+    assert(LMScrollFlingDistance(50.0) == 0.0 && LMScrollFlingDuration(50.0) == 0.0);
+    double prevS = 0.0, s = 0.0, v = 0.0;
+    for (int i = 1; i <= 20; i++) {
+        int running = LMScrollFlingEvaluate(d2000, t2000, t2000 * i / 20.0, &s, &v);
+        assert(s > prevS && (i < 20 ? running == 1 && v > 0.0 : running == 0 && v == 0.0));
+        prevS = s;
+    }
+    assert(fabs(prevS - d2000) < 1e-9);
+    assert(LMScrollFlingBoost(2000.0, 1200.0) == 3200.0);
+    assert(LMScrollFlingBoost(8000.0, 8000.0) == LMScrollBoostMax);
+    assert(LMScrollFlingBoost(-1500.0, 1200.0) == -1500.0);
+    assert(LMScrollFlingBoost(1500.0, 100.0) == 1500.0);
+
     NSRect bounds = NSMakeRect(0,0,320,300);
     LMUtilityWindow *owner = [[LMUtilityWindow alloc] initWithContentRect:bounds
         styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
@@ -181,6 +221,48 @@ static void scrolling(void) {
     }
     [owner close];
     [owner release];
+
+    // Universal NSWindow + plain NSScrollView + custom scrollable view routing via Lumen.theme.
+    NSWindow *plainWin = [[NSWindow alloc] initWithContentRect:bounds
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [plainWin setReleasedWhenClosed:NO];
+    NSScrollView *plainScroll = [[[NSScrollView alloc] initWithFrame:bounds] autorelease];
+    [plainScroll setHasVerticalScroller:YES];
+    [plainScroll setDocumentView:[[[LMFormPage alloc] initWithFrame:large] autorelease]];
+    [plainWin setContentView:plainScroll];
+    [plainWin orderFront:nil];  // Unfocused / inactive window still scrolls & coasts under pointer!
+    NSClipView *plainClip = [plainScroll contentView];
+    assert(![(id)plainWin lumenAcceptsScrollMomentum]);
+    [NSApp sendEvent:scrollEvent(plainScroll, YES, 0, -1, 0)];
+    assert(NSMinY([plainClip bounds]) == 72 && ![(id)plainWin lumenAcceptsScrollMomentum]);
+    [NSApp sendEvent:scrollEvent(plainScroll, NO, 0, -15, 0)];
+    assert(NSMinY([plainClip bounds]) == 87 && [(id)plainWin lumenAcceptsScrollMomentum]);
+    TestScroll *plainCoast = scrollEvent(plainScroll, NO, 0, -25, 0);
+    plainCoast->momentum = YES;
+    [NSApp sendEvent:plainCoast];
+    assert(NSMinY([plainClip bounds]) == 112);
+    // Replacing documentView invalidates active momentum on plain NSScrollView too.
+    [plainScroll setDocumentView:[[[LMFormPage alloc] initWithFrame:large] autorelease]];
+    assert(![(id)plainWin lumenAcceptsScrollMomentum]);
+    [NSApp sendEvent:plainCoast];
+    assert(NSMinY([plainClip bounds]) == 0);
+
+    // Custom non-NSScrollView scrollable canvas in a plain NSWindow.
+    CustomCoastView *canvas = [[[CustomCoastView alloc] initWithFrame:bounds] autorelease];
+    canvas->allowCoast = YES;
+    [plainWin setContentView:canvas];
+    [NSApp sendEvent:scrollEvent(canvas, NO, 0, -12, 0)];
+    assert(canvas->scrolledY == 12 && [(id)plainWin lumenAcceptsScrollMomentum]);
+    TestScroll *canvasCoast = scrollEvent(canvas, NO, 0, -30, 0);
+    canvasCoast->momentum = YES;
+    [NSApp sendEvent:canvasCoast];
+    assert(canvas->scrolledY == 42);
+    canvas->allowCoast = NO;
+    assert(![(id)plainWin lumenAcceptsScrollMomentum]);
+    [NSApp sendEvent:canvasCoast];
+    assert(canvas->scrolledY == 42);
+    [plainWin close];
+    [plainWin release];
 }
 
 static LMLayout columns(CGFloat width, LMColumnOptions options) {

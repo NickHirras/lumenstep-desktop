@@ -223,10 +223,14 @@
     return path;
 }
 
+- (CGFloat)sidebarScrollLimit
+{
+    return MAX(0, [self locationsTop] + sidebarOffset + [[self locationNames] count]*34 + 12 - NSHeight([self bounds]));
+}
+
 - (void)favoritesChanged:(NSNotification *)note
 {
-    CGFloat limit = [self locationsTop] + sidebarOffset + [[self locationNames] count]*34 + 12 - NSHeight([self bounds]);
-    sidebarOffset = MIN(sidebarOffset,MAX(0,limit));
+    sidebarOffset = MIN(sidebarOffset, [self sidebarScrollLimit]);
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }

@@ -10,6 +10,7 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/scroll-test /tests/scroll-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs)
     /tmp/scroll-test
+    LUMEN_REDUCED_MOTION=1 /tmp/scroll-test
     gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \
         $(gnustep-config --gui-libs) -lwayland-client
     /tmp/test-pasteboard

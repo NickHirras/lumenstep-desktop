@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <signal.h>
 #import "../kit/LumenMotion.h"
+#import "../kit/LumenScroll.h"
 #import "../kit/LumenKit.h"
 
 #define R NSMakeRect
@@ -99,6 +100,111 @@ static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int ed
         break;
     }
     return inside;
+}
+@end
+
+// Keep per-view subpixel remainders and momentum tokens inside NSView's own
+// tracking-rect array so detaching or destroying a view cleans up automatically
+// without storing raw NSView or NSWindow pointers globally.
+@interface LMScrollStateRect : GSTrackingRect {
+@public
+    uint64_t scrollToken;
+    NSPoint remainder, lastOrigin;
+}
+@end
+@implementation LMScrollStateRect @end
+@interface LMScrollPassiveTracking : NSObject
+@end
+@implementation LMScrollPassiveTracking
++ (void)mouseEntered:(NSEvent *)event { (void)event; }
++ (void)mouseExited:(NSEvent *)event { (void)event; }
+@end
+@interface NSView (LMScrollTracking)
+- (LMScrollStateRect *)lmScrollStateCreating:(BOOL)create;
+@end
+@implementation NSView (LMScrollTracking)
+- (LMScrollStateRect *)lmScrollStateCreating:(BOOL)create {
+    for (LMScrollStateRect *rect in _tracking_rects)
+        if ([rect isKindOfClass:[LMScrollStateRect class]]) return rect;
+    if (!create || ![self window]) return nil;
+    NSTrackingRectTag tag = [self addTrackingRect:NSZeroRect owner:[LMScrollPassiveTracking class]
+                                         userData:nil assumeInside:NO];
+    for (NSUInteger i = 0; i < [_tracking_rects count]; i++) {
+        GSTrackingRect *rect = [_tracking_rects objectAtIndex:i];
+        if ([rect tag] != tag || [rect owner] != [LMScrollPassiveTracking class]) continue;
+        LMScrollStateRect *state = [[LMScrollStateRect alloc] initWithRect:NSZeroRect tag:tag
+            owner:[rect owner] userData:nil inside:NO];
+        [_tracking_rects replaceObjectAtIndex:i withObject:state];
+        [state release];
+        return state;
+    }
+    return nil;
+}
+@end
+
+static NSInteger lmScrollWindowNumber;
+static uint64_t lmScrollTargetToken, lmNextScrollToken;
+static NSPoint lmScrollLocation;
+
+static void lmClearScrollTarget(void) {
+    lmScrollWindowNumber = 0;
+    lmScrollTargetToken = 0;
+}
+
+static NSView *lmResolveScrollTarget(NSWindow *window) {
+    if (!window || LMReducedMotion() || !lmScrollTargetToken ||
+        [window windowNumber] != lmScrollWindowNumber ||
+        [window attachedSheet] || [window level] >= NSPopUpMenuWindowLevel)
+        return nil;
+    NSView *root = [window contentView];
+    if (!root) return nil;
+    NSView *frameView = [root superview];
+    NSPoint pt = frameView ? [frameView convertPoint:lmScrollLocation fromView:nil] : lmScrollLocation;
+    NSView *hit = [root hitTest:pt];
+    for (NSView *v = hit; v; v = [v superview]) {
+        if (([v respondsToSelector:@selector(lumenBlocksScrollMomentum)] && [v lumenBlocksScrollMomentum]) ||
+            [v isKindOfClass:[NSSlider class]] || [v isKindOfClass:[NSStepper class]] ||
+            [v isKindOfClass:[NSPopUpButton class]] || [v isKindOfClass:[NSComboBox class]])
+            return nil;
+        LMScrollStateRect *st = [v lmScrollStateCreating:NO];
+        if (![v isKindOfClass:[NSScrollView class]] && st && st->scrollToken == lmScrollTargetToken) {
+            if ([v isHiddenOrHasHiddenAncestor]) return nil;
+            return (![v respondsToSelector:@selector(lumenCanScrollMomentumAtPoint:)] ||
+                    [v lumenCanScrollMomentumAtPoint:lmScrollLocation]) ? v : nil;
+        }
+        if ([v isKindOfClass:[NSClipView class]]) {
+            NSView *parent = [v superview];
+            LMScrollStateRect *pst = [parent isKindOfClass:[NSScrollView class]]
+                ? [parent lmScrollStateCreating:NO] : nil;
+            return (pst && pst->scrollToken == lmScrollTargetToken && ![parent isHiddenOrHasHiddenAncestor])
+                ? parent : nil;
+        }
+        if ([v isKindOfClass:[NSScrollView class]])
+            return nil;
+    }
+    return nil;
+}
+
+@implementation NSWindow (LumenScrollDestination)
+- (void)lumenTrackScrollView:(NSView *)view at:(NSPoint)point {
+    if (!view || [view window] != self || [self level] >= NSPopUpMenuWindowLevel) return;
+    LMScrollStateRect *st = [view lmScrollStateCreating:YES];
+    if (!st) return;
+    if (!st->scrollToken) st->scrollToken = ++lmNextScrollToken;
+    lmScrollWindowNumber = [self windowNumber];
+    lmScrollTargetToken = st->scrollToken;
+    lmScrollLocation = point;
+}
+- (void)lumenTrackScroll:(NSScrollView *)pane at:(NSPoint)point {
+    [self lumenTrackScrollView:pane at:point];
+}
+- (void)lumenForgetScroll:(NSView *)pane {
+    LMScrollStateRect *st = [pane lmScrollStateCreating:NO];
+    if (st && st->scrollToken && st->scrollToken == lmScrollTargetToken) lmClearScrollTarget();
+    if (st) { st->scrollToken = 0; st->remainder = NSZeroPoint; }
+}
+- (BOOL)lumenAcceptsScrollMomentum {
+    return lmResolveScrollTarget(self) != nil;
 }
 @end
 
@@ -1372,6 +1478,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
 static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow, textShouldDrawInsertionPoint;
+static IMP scrollViewWheel, scrollViewSetDoc;
 @implementation LumenTheme
 - (void)lumenOpenMenuFrom:(NSView *)source {
     NSWindow *window = [source window];
@@ -1405,6 +1512,8 @@ static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDid
     textCopy = [NSTextView instanceMethodForSelector:@selector(copy:)];
     textCut = [NSTextView instanceMethodForSelector:@selector(cut:)];
     textPaste = [NSTextView instanceMethodForSelector:@selector(paste:)];
+    scrollViewWheel = [NSScrollView instanceMethodForSelector:@selector(scrollWheel:)];
+    scrollViewSetDoc = [NSScrollView instanceMethodForSelector:@selector(setDocumentView:)];
 }
 
 - (BOOL)_overrideNSTextViewMethod_shouldDrawInsertionPoint {
@@ -1518,6 +1627,25 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
         BOOL consumed = [popup consume:event];
         [popup release];
         if (consumed) return;
+    }
+    if (type == NSScrollWheel) {
+        if ([event respondsToSelector:@selector(lumenIsMomentum)] && [event lumenIsMomentum]) {
+            NSWindow *win = [event window] ?: [NSApp windowWithWindowNumber:lmScrollWindowNumber];
+            if (lmScrollTargetToken) {
+                NSView *target = lmResolveScrollTarget(win);
+                if (target) [target scrollWheel:event];
+                else lmClearScrollTarget();
+                return;
+            }
+            if (!win || [win methodForSelector:@selector(lumenAcceptsScrollMomentum)] ==
+                        [NSWindow instanceMethodForSelector:@selector(lumenAcceptsScrollMomentum)])
+                return;
+        } else {
+            lmClearScrollTarget();
+        }
+    } else if (type == NSLeftMouseDown || type == NSRightMouseDown ||
+               type == NSOtherMouseDown || type == NSKeyDown) {
+        lmClearScrollTarget();
     }
     if ([event type] == NSKeyDown) {
         NSString *key = [event charactersIgnoringModifiers];
@@ -1706,6 +1834,9 @@ static void refreshActiveControls(NSView *view) {
 }
 
 - (void)keyWindowChanged:(NSNotification *)notification {
+    if ([[notification name] isEqual:NSWindowDidResignKeyNotification] &&
+        [[notification object] windowNumber] == lmScrollWindowNumber)
+        lmClearScrollTarget();
     refreshActiveControls([[notification object] contentView]);
 }
 
@@ -2439,6 +2570,34 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
         } else pillOpt(R(NSMinX(r) + i * width, NSMinY(r), width - MIN(4, width * .15), NSHeight(r)),
                        4, on ? tint : p.track, 0);
     }
+}
+
+- (void)_overrideNSScrollViewMethod_setDocumentView:(NSView *)doc {
+    NSScrollView *sc = (NSScrollView *)self;
+    if ([sc window]) [[sc window] lumenForgetScroll:sc];
+    ((void (*)(id,SEL,id))scrollViewSetDoc)(self, @selector(setDocumentView:), doc);
+}
+
+- (void)_overrideNSScrollViewMethod_scrollWheel:(NSEvent *)event {
+    NSScrollView *sc = (NSScrollView *)self;
+    if (![event respondsToSelector:@selector(lumenScrollSource)]) {
+        if ([sc window]) [[sc window] lumenForgetScroll:sc];
+        ((void (*)(id,SEL,id))scrollViewWheel)(self, @selector(scrollWheel:), event);
+        return;
+    }
+    LMScrollStateRect *st = [sc lmScrollStateCreating:YES];
+    CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+    BOOL tracked = NO;
+    if (!LMScrollApplyToScrollView(sc, event, scale,
+                                   st ? &st->remainder : NULL,
+                                   st ? &st->lastOrigin : NULL,
+                                   &tracked)) {
+        if ([sc window]) [[sc window] lumenForgetScroll:sc];
+        if (![event lumenIsMomentum]) [[sc nextResponder] scrollWheel:event];
+        return;
+    }
+    if (tracked && [sc window])
+        [[sc window] lumenTrackScrollView:sc at:[event locationInWindow]];
 }
 
 - (void)_overrideNSScrollerMethod_drawKnobSlotInRect:(NSRect)rect highlight:(BOOL)flag {

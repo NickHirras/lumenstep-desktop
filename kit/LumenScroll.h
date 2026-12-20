@@ -2,6 +2,7 @@
 #pragma once
 #import <AppKit/AppKit.h>
 #include <math.h>
+#import "LumenFling.h"
 
 // Import LumenScroll.inc once, in the same implementation file as any
 // LumenForm.inc, LumenReader.inc or LumenViewport.h used by the app.
@@ -24,11 +25,110 @@
 - (double)lumenSurfaceDeltaY;
 @end
 
-// Only a window which can filter synthesized events may opt in.
+// Custom non-NSScrollView scrollable surfaces and discrete overlays can
+// participate in or block synthesized coasting at a window coordinate.
+@interface NSView (LMScrollMomentumTarget)
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint;
+- (BOOL)lumenBlocksScrollMomentum;
+@end
+
+// Any window (via Lumen.theme or LMWindow) tracks the active scrollable view.
 @interface NSWindow (LMScrollDestination)
 - (void)lumenTrackScroll:(NSScrollView *)pane at:(NSPoint)point;
-- (void)lumenForgetScroll:(NSScrollView *)pane;
+- (void)lumenTrackScrollView:(NSView *)view at:(NSPoint)point;
+- (void)lumenForgetScroll:(NSView *)pane;
 @end
+
+static inline NSPoint LMScrollEventDelta(NSEvent *event, CGFloat textScale, NSSize viewport) {
+    CGFloat scale = textScale > 0 ? textScale : 1.0;
+    if (![event respondsToSelector:@selector(lumenScrollSource)]) {
+        CGFloat sx = viewport.width > 0 ? MIN(LMScrollWheelStep * scale, viewport.width * LMScrollWheelViewportCap) : LMScrollWheelStep * scale;
+        CGFloat sy = viewport.height > 0 ? MIN(LMScrollWheelStep * scale, viewport.height * LMScrollWheelViewportCap) : LMScrollWheelStep * scale;
+        return NSMakePoint([event deltaX] * sx, [event deltaY] * sy);
+    }
+    if ([event lumenIsMouseWheel]) {
+        CGFloat step = LMScrollWheelStep * scale;
+        CGFloat sx = viewport.width > 0 ? MIN(step, viewport.width * LMScrollWheelViewportCap) : step;
+        CGFloat sy = viewport.height > 0 ? MIN(step, viewport.height * LMScrollWheelViewportCap) : step;
+        return NSMakePoint([event lumenDetentsX] * sx, [event lumenDetentsY] * sy);
+    }
+    return NSMakePoint([event lumenSurfaceDeltaX], [event lumenSurfaceDeltaY]);
+}
+
+static inline BOOL LMScrollApplyToScrollView(NSScrollView *sc, NSEvent *event, CGFloat textScale,
+                                             NSPoint *remainder, NSPoint *lastOrigin, BOOL *outTracked) {
+    if (outTracked) *outTracked = NO;
+    NSClipView *clip = [sc contentView];
+    NSView *docView = [sc documentView];
+    if (!clip || !docView) return NO;
+    NSRect visible = [clip bounds], document = [docView frame];
+    BOOL horizontal = NSWidth(document) > NSWidth(visible);
+    BOOL vertical = NSHeight(document) > NSHeight(visible);
+    if (!horizontal && !vertical) return NO;
+
+    CGFloat dx, dy;
+    if ([event lumenIsMouseWheel]) {
+        CGFloat step = LMScrollWheelStep * (textScale > 0 ? textScale : 1.0);
+        dx = [event lumenDetentsX];
+        dy = [event lumenDetentsY];
+        if (horizontal && !dx && ([event modifierFlags] & NSShiftKeyMask)) {
+            dx = dy;
+            dy = 0;
+        }
+        dx *= MIN(step, NSWidth(visible) * LMScrollWheelViewportCap);
+        dy *= MIN(step, NSHeight(visible) * LMScrollWheelViewportCap);
+    } else {
+        dx = [event lumenSurfaceDeltaX];
+        dy = [event lumenSurfaceDeltaY];
+    }
+
+    NSPoint point = visible.origin;
+    if (horizontal) {
+        if (remainder && lastOrigin && point.x == lastOrigin->x) point.x += remainder->x;
+        point.x = MIN(NSMaxX(document) - NSWidth(visible), MAX(NSMinX(document), point.x - dx));
+    }
+    if (vertical) {
+        if (remainder && lastOrigin && point.y == lastOrigin->y) point.y += remainder->y;
+        point.y = MIN(NSMaxY(document) - NSHeight(visible),
+            MAX(NSMinY(document), point.y + ([clip isFlipped] ? -dy : dy)));
+    }
+    [clip scrollToPoint:point];
+    [sc reflectScrolledClipView:clip];
+    NSPoint after = [clip bounds].origin;
+    if (lastOrigin) *lastOrigin = after;
+    if (remainder) *remainder = NSMakePoint(point.x - after.x, point.y - after.y);
+
+    if (![event lumenIsMomentum] && [event lumenScrollSource] == 2 /* finger */ &&
+        !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask))) {
+        if (outTracked) *outTracked = YES;
+    }
+    return YES;
+}
+
+static inline BOOL LMValidateScrollMomentumTarget(NSWindow *window, NSView *target, NSPoint windowPoint) {
+    if (!window || !target || [target window] != window || [target isHiddenOrHasHiddenAncestor]) return NO;
+    if ([window attachedSheet]) return NO;
+    NSView *root = [window contentView];
+    if (!root) return NO;
+    NSView *frameView = [root superview];
+    NSPoint pt = frameView ? [frameView convertPoint:windowPoint fromView:nil] : windowPoint;
+    NSView *hit = [root hitTest:pt];
+    BOOL isScrollView = [target isKindOfClass:[NSScrollView class]];
+    for (NSView *v = hit; v; v = [v superview]) {
+        if (([v respondsToSelector:@selector(lumenBlocksScrollMomentum)] && [v lumenBlocksScrollMomentum]) ||
+            [v isKindOfClass:[NSSlider class]] || [v isKindOfClass:[NSStepper class]] ||
+            [v isKindOfClass:[NSPopUpButton class]] || [v isKindOfClass:[NSComboBox class]])
+            return NO;
+        if (!isScrollView && v == target)
+            return ![target respondsToSelector:@selector(lumenCanScrollMomentumAtPoint:)] ||
+                   [target lumenCanScrollMomentumAtPoint:windowPoint];
+        if ([v isKindOfClass:[NSClipView class]])
+            return isScrollView && [v superview] == target;
+        if ([v isKindOfClass:[NSScrollView class]])
+            return NO;
+    }
+    return NO;
+}
 
 // A positive step enlarges the content. Consume one axis representation only.
 static inline CGFloat LMZoomSteps(NSEvent *event) {

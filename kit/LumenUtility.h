@@ -4,7 +4,7 @@
 
 // Common scroll routing and restoration without prescribing document lifetime.
 @interface LMWindow : NSWindow {
-    NSScrollView *scrollPane; // Non-owning. Cleared on detach or document replacement.
+    NSView *scrollPane; // Non-owning. Cleared on detach or document replacement.
     NSPoint scrollLocation;
     NSSize restoredSize;
 }

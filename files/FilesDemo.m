@@ -4123,59 +4123,106 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return YES;
 }
 
+- (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint
+{
+    if ([LMReview activeIn:[self window]]) return NO;
+    NSPoint location = [self convertPoint:windowPoint fromView:nil];
+    if ([self pointInSidebar:location]) return [self sidebarScrollLimit] > 0;
+    FilesTab *tab = [self activeTab];
+    if (!tab) return NO;
+    CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
+    if (location.y < top || location.x < startX || location.x >= startX + bw) return NO;
+    if (tab->viewMode == ViewColumns) {
+        NSArray *colPaths = [self columnPaths];
+        CGFloat colW = [self columnWidth];
+        if ([colPaths count] * colW > bw) return YES;
+        NSInteger colIdx = (NSInteger)floor((location.x - startX + tab->columnScrollX) / colW);
+        if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
+            NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
+            NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
+            CGFloat contentH = [colNodes count] * 34 + 36;
+            return contentH > (NSHeight([self bounds]) - top - Footer);
+        }
+        return NO;
+    }
+    if (tab->viewMode == ViewList) {
+        [self layoutList];
+        if ([listColumns limit] > 0) return YES;
+    }
+    return [self scrollLimit] > 0;
+}
+
 - (void)scrollWheel:(NSEvent *)event
 {
+    if ([LMReview activeIn:[self window]]) return;
+    BOOL precise = [event respondsToSelector:@selector(lumenScrollSource)];
+    CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
     NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
+    BOOL canTrack = precise && ![event lumenIsMomentum] && [event lumenScrollSource] == 2 &&
+                    !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask));
+
     if ([self pointInSidebar:location]) {
-        sidebarOffset = MAX(0, sidebarOffset - [event deltaY] * 24);
+        CGFloat dy = precise ? LMScrollEventDelta(event, scale, [self sidebarRect].size).y : [event deltaY] * 24;
+        CGFloat limit = [self sidebarScrollLimit];
+        sidebarOffset = MAX(0, MIN(limit, sidebarOffset - dy));
         [self favoritesChanged:nil];
+        if (canTrack && limit > 0 && [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
+            [[self window] lumenTrackScrollView:self at:[event locationInWindow]];
         return;
     }
     FilesTab *tab = [self activeTab];
     if (!tab) return;
     CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
+    CGFloat bodyH = MAX(1, NSHeight([self bounds]) - top - Footer);
+    NSPoint d = precise ? LMScrollEventDelta(event, scale, NSMakeSize(bw, bodyH))
+                        : NSMakePoint([event deltaX] * 24, [event deltaY] * 24);
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
 
-    if (tab->viewMode == ViewList && (([event modifierFlags] & NSShiftKeyMask) || fabs([event deltaX]) > fabs([event deltaY]))) {
+    if (tab->viewMode == ViewList && (shift || fabs(d.x) > fabs(d.y))) {
         [self layoutList];
         if ([listColumns limit] > 0) {
-            BOOL horizontal = fabs([event deltaX]) > 0;
-            CGFloat delta = 24*(horizontal ? [event deltaX] : [event deltaY]);
-            if ([event respondsToSelector:@selector(lumenSurfaceDeltaX)]) {
-                delta = [event lumenIsMouseWheel] ? LMScrollWheelStep*(horizontal ? [event lumenDetentsX] : [event lumenDetentsY]) :
-                    (horizontal ? [event lumenSurfaceDeltaX] : [event lumenSurfaceDeltaY]);
-            }
+            CGFloat delta = fabs(d.x) > 0 ? d.x : d.y;
             [listColumns scrollBy:-delta];
             [self setNeedsDisplay:YES];
+            if (canTrack && [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
+                [[self window] lumenTrackScrollView:self at:[event locationInWindow]];
             return;
         }
     }
 
     if (tab->viewMode == ViewColumns) {
-        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         NSArray *colPaths = [self columnPaths];
         CGFloat colW = [self columnWidth];
-        BOOL horiz = (([event modifierFlags] & NSShiftKeyMask) != 0) || (fabs([event deltaX]) > fabs([event deltaY]));
+        BOOL horiz = shift || (fabs(d.x) > fabs(d.y));
+        BOOL scrolled = NO;
         if (horiz) {
-            CGFloat delta = (fabs([event deltaX]) > 0.01) ? [event deltaX] : [event deltaY];
+            CGFloat delta = (fabs(d.x) > 0.01) ? d.x : d.y;
             CGFloat maxX = MAX(0, [colPaths count] * colW - bw);
-            tab->columnScrollX = MAX(0, MIN(maxX, tab->columnScrollX - delta * 28));
-        } else if (p.x >= startX && p.x < startX + bw) {
-            NSInteger colIdx = (NSInteger)floor((p.x - startX + tab->columnScrollX) / colW);
+            tab->columnScrollX = MAX(0, MIN(maxX, tab->columnScrollX - (precise ? delta : (delta / 24.0) * 28.0)));
+            scrolled = maxX > 0;
+        } else if (location.x >= startX && location.x < startX + bw) {
+            NSInteger colIdx = (NSInteger)floor((location.x - startX + tab->columnScrollX) / colW);
             if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
                 NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
                 NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
                 CGFloat contentH = [colNodes count] * 34 + 36;
-                CGFloat limit = MAX(0, contentH - (NSHeight([self bounds]) - top - Footer));
+                CGFloat limit = MAX(0, contentH - bodyH);
                 CGFloat curOff = [self columnOffsetForPath:colDir];
-                [self setColumnOffset:MAX(0, MIN(limit, curOff - [event deltaY] * 24)) forPath:colDir];
+                [self setColumnOffset:MAX(0, MIN(limit, curOff - d.y)) forPath:colDir];
+                scrolled = limit > 0;
             }
         }
         [self collectionChanged];
+        if (canTrack && scrolled && [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
+            [[self window] lumenTrackScrollView:self at:[event locationInWindow]];
         return;
     }
 
-    tab->scrollOffset = MAX(0, MIN([self scrollLimit], tab->scrollOffset - [event deltaY] * 24));
+    CGFloat limit = [self scrollLimit];
+    tab->scrollOffset = MAX(0, MIN(limit, tab->scrollOffset - d.y));
     [self collectionChanged];
+    if (canTrack && limit > 0 && [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
+        [[self window] lumenTrackScrollView:self at:[event locationInWindow]];
 }
 
 - (CGFloat)scrollLimit

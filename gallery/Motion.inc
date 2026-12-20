@@ -45,10 +45,16 @@
         case 2: return 300;
         case 3: return 260;
         case 4: return 420;
+        case 5: return LMScrollFlingDuration(2000.0) * 1000.0;
         default: return 260;
     }
 }
 - (double)response:(double)fraction {
+    if ([curve selectedSegment] == 5) {
+        double posFrac = 0.0;
+        LMScrollSplineSample(fraction, &posFrac, NULL);
+        return posFrac;
+    }
     LMSpring spring={0};
     LMSpringTargetSpec(&spring,1.0,0,[self springSpec],NO);
     LMSpringAdvance(&spring,fraction*[self windowMs]/1000.0);
@@ -82,7 +88,11 @@
     [self stop];
     LMSpringSpec spec=[self springSpec];
     double ms=[self windowMs];
-    [duration setStringValue:[NSString stringWithFormat:@"ω %.0f · ζ %.2f",spec.omega,spec.damping]];
+    if ([curve selectedSegment] == 5)
+        [duration setStringValue:[NSString stringWithFormat:@"v₀ 2000 · %.0f u · %.2f s",
+            LMScrollFlingDistance(2000.0), ms / 1000.0]];
+    else
+        [duration setStringValue:[NSString stringWithFormat:@"ω %.0f · ζ %.2f",spec.omega,spec.damping]];
     start=LMMotionNow();
     seconds=LMReducedMotion()?0:ms*([slow state]?5:1)/1000;
     if (seconds) timer=[NSTimer scheduledTimerWithTimeInterval:1./60 target:self
@@ -97,16 +107,16 @@
 }
 - (void)build {
     curve=add(self,[NSSegmentedControl class],NSZeroRect);
-    [curve setSegmentCount:5];
-    NSArray *names=items(@"Switch|Release|Pane|Sheet|Mode");
-    for (int i=0;i<5;i++) [curve setLabel:[names objectAtIndex:i] forSegment:i];
+    [curve setSegmentCount:6];
+    NSArray *names=items(@"Switch|Release|Pane|Sheet|Mode|Flick");
+    for (int i=0;i<6;i++) [curve setLabel:[names objectAtIndex:i] forSegment:i];
     [curve setSelectedSegment:0];
     [curve setTarget:self]; [curve setAction:@selector(replay:)];
     slow=toggle(self,0,0,NO);
     [slow setToolTip:@"Play at one fifth speed"];
     [slow setTarget:self]; [slow setAction:@selector(replay:)];
     label(self,@"Slow motion",0,0,120,LMTypeLabelSize,NO,ink);
-    duration=label(self,[NSString stringWithFormat:@"ω %.0f · ζ %.2f",LMSpringSpatialFast.omega,LMSpringSpatialFast.damping],0,0,200,LMTypeTitleSize,YES,ink);
+    duration=label(self,[NSString stringWithFormat:@"ω %.0f · ζ %.2f",LMSpringSpatialFast.omega,LMSpringSpatialFast.damping],0,0,320,LMTypeTitleSize,YES,ink);
     play=button(self,@"Replay",NSZeroRect,self,@selector(replay:));
     [play setKeyEquivalent:@"\r"];
     scrubber=add(self,[NSSlider class],NSZeroRect);
@@ -129,10 +139,10 @@
 - (void)fitSample:(NSRect)rect {
     [self setFrame:rect];
     CGFloat w=NSWidth(rect), h=NSHeight(rect), space=w-32;
-    CGFloat controls=MIN(space,550);
+    CGFloat controls=MIN(space,618);
     [curve setFrame:R(16,8,controls,36)];
-    for (int i=0;i<5;i++) [curve setWidth:floor(controls/5) forSegment:i];
-    [duration setFrame:R(16,62,200,36)];
+    for (int i=0;i<6;i++) [curve setWidth:floor((controls-18)/6) forSegment:i];
+    [duration setFrame:R(16,62,320,36)];
     [sample setFrame:R(w-136,66,120,28)];
     [marker setFrame:R(w-280,66,120,28)];
     [self presentSample];
