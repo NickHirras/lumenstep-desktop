@@ -390,7 +390,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
-    (void)oldSize;
+    [super resizeSubviewsWithOldSize:oldSize];
     [controller layoutViews];
 }
 
@@ -2725,7 +2725,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [root->refreshBtn setFrame:NSMakeRect(rx, y1 + 40.0, 32.0, 32.0)];
             rx -= (LMSpace1 + LMSizeLoading);
             [root->refreshSpinner setFrame:NSMakeRect(rx, y1 + 46.0, LMSizeLoading, LMSizeLoading)];
-            [root->searchField setFrame:NSMakeRect(LMSpace2, y1 + 40.0, MAX(60.0, rx - LMSpace2 - LMSpace1), 32.0)];
+            [root->searchField setFrame:NSMakeRect(LMSpace2, y1 + 40.0, MIN(360.0, MAX(60.0, rx - LMSpace2 - LMSpace1)), 32.0)];
         } else {
             CGFloat rx = w - LMSpace2;
             rx -= recW;
@@ -2836,7 +2836,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
                 CGFloat dw = NSWidth(cols.detail);
                 CGFloat dh = NSHeight(cols.detail);
                 CGFloat transH = 48.0;
-                CGFloat epgH = MAX(120.0, round(dh * 0.34));
+                CGFloat epgH = MIN(232.0, MAX(120.0, round(dh * 0.34)));
                 if (dh < 340.0) epgH = MAX(92.0, dh - 140.0 - transH);
                 CGFloat stageH = MAX(100.0, dh - transH - epgH);
 
@@ -3459,6 +3459,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
                                                          defer:NO];
         [activityWindow setTitle:@"Watch Activity"];
         [activityWindow setReleasedWhenClosed:NO];
+        [activityWindow setContentMinSize:frame.size];
+        [activityWindow setContentMaxSize:frame.size];
         [activityWindow setDelegate:self];
         LWActivityView *view = [[[LWActivityView alloc] initWithFrame:frame controller:self] autorelease];
         [activityWindow setContentView:view];

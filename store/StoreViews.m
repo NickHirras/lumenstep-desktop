@@ -1279,8 +1279,9 @@ static LMIcon iconForCategory(StoreCategory cat) {
 - (NSRect)stageRect {
     NSRect b = [self bounds];
     CGFloat top = LMSpace4;
+    CGFloat footerH = NSWidth(b) < 500 ? 102 : 64;
     return NSMakeRect(LMSpace5, top, MAX(1, NSWidth(b) - 2 * LMSpace5),
-                      MAX(1, NSHeight(b) - top - 64));
+                      MAX(1, NSHeight(b) - top - footerH));
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
@@ -1995,8 +1996,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else {
         surface->searchIconRect = NSZeroRect;
     }
+    CGFloat availSearchW = MAX(1, rightEdge - left - iconSlot);
+    CGFloat searchW = integratedHeader ? MIN(ceil(420 * scale), availSearchW) : MIN(ceil(520 * scale), availSearchW);
     [searchField setFrame:LMLogicalRect(detailBand,
-        NSMakeRect(left + iconSlot, y, MAX(1, rightEdge - left - iconSlot), buttonH), rtl)];
+        NSMakeRect(left + iconSlot, y, searchW, buttonH), rtl)];
 
     BOOL canNav = [self canNavigate];
     [searchField setEnabled:canNav];
@@ -2649,9 +2652,15 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [lightboxPrevButton setFrame:NSMakeRect(w - 326, btnY, 106, 32)];
     [lightboxNextButton setFrame:NSMakeRect(w - 212, btnY, 92, 32)];
     [lightboxCloseButton setFrame:NSMakeRect(w - 112, btnY, 92, 32)];
-    CGFloat capW = MAX(120, w - 354);
-    [lightboxCaption setFrame:NSMakeRect(20, btnY - 2, capW, 18)];
-    [lightboxMeta setFrame:NSMakeRect(20, btnY + 16, capW, 16)];
+    if (w < 500) {
+        CGFloat capW = MAX(120, w - 40);
+        [lightboxCaption setFrame:NSMakeRect(20, h - 92, capW, 18)];
+        [lightboxMeta setFrame:NSMakeRect(20, h - 74, capW, 16)];
+    } else {
+        CGFloat capW = MAX(120, w - 354);
+        [lightboxCaption setFrame:NSMakeRect(20, btnY - 2, capW, 18)];
+        [lightboxMeta setFrame:NSMakeRect(20, btnY + 16, capW, 16)];
+    }
     NSRect stage = [lightboxSurface stageRect];
     CGFloat side = LMSizeLoadingContainer;
     NSRect badgeLocal = NSMakeRect(NSMaxX(stage) - side - LMSpace3, NSMinY(stage) + LMSpace3, side, side);
@@ -2674,7 +2683,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [lw setReleasedWhenClosed:NO];
         [lw setMenu:nil];
         [lw setDelegate:self];
-        [lw setContentMinSize:NSMakeSize(840, 420)];
+        [lw setContentMinSize:NSMakeSize(360, 320)];
         lightboxWindow = lw;
 
         lightboxSurface = [[[StoreLightboxView alloc] initWithFrame:wr] autorelease];

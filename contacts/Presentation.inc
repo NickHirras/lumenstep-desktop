@@ -545,11 +545,12 @@
         NSRect detailBand = NSMakeRect(dx, 0, dw, height);
         CGFloat remW = ceil(102 * scale);
         if (editing || merging) {
-            CGFloat footerPad = dw < 460 ? 16 : 40;
+            CGFloat formW = LMFormWidth(dw, dw < 460 ? LMLayoutCompactInset : LMSpace8);
+            CGFloat formLead = floor((dw - formW) / 2.0);
             CGFloat btnY = height - ctrlH - 18;
-            CGFloat remX = dx + dw - footerPad - ceil(116 * scale) - LMSpace2 - remW;
+            CGFloat remX = dx + formLead + formW - ceil(116 * scale) - LMSpace2 - remW;
             [remedy setFrame:LMLogicalRect(detailBand, NSMakeRect(remX, btnY, remW, ctrlH), rtl)];
-            CGFloat fbStart = dx + footerPad + ceil(92 * scale) + LMSpace3;
+            CGFloat fbStart = dx + formLead + ceil(92 * scale) + LMSpace3;
             CGFloat fbWidth = remX - LMSpace2 - fbStart;
             if (fbWidth >= 120) {
                 [feedback setFrame:LMLogicalRect(detailBand,
@@ -760,10 +761,11 @@
     }
     if (detail) {
         NSRect detailBand = NSMakeRect(dx, 0, dw, height);
-        CGFloat footerPad = dw < 460 ? 16 : 40;
+        CGFloat formW = LMFormWidth(dw, dw < 460 ? LMLayoutCompactInset : LMSpace8);
+        CGFloat formLead = floor((dw - formW) / 2.0);
         CGFloat btnY = height - ctrlH - 18;
-        [cancel setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + footerPad, btnY, ceil(92 * scale), ctrlH), rtl)];
-        [done setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + dw - footerPad - ceil(116 * scale), btnY, ceil(116 * scale), ctrlH), rtl)];
+        [cancel setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + formLead, btnY, ceil(92 * scale), ctrlH), rtl)];
+        [done setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + formLead + formW - ceil(116 * scale), btnY, ceil(116 * scale), ctrlH), rtl)];
 
         CGFloat cardTop = (compact && inDraftOrMerge) ? LMSizeHeader : workTop;
         CGFloat footerH = inDraftOrMerge ? (ctrlH + 32) : 44;
@@ -783,10 +785,10 @@
                                      : (height - 34);
         if (inDraftOrMerge) {
             // Place status message cleanly between Cancel and Save when wide, or above footer when narrow.
-            CGFloat midSpan = dw - 2 * footerPad - ceil(228 * scale);
+            CGFloat midSpan = formW - ceil(228 * scale);
             if (midSpan >= 160) {
                 [feedback setFrame:LMLogicalRect(detailBand,
-                    NSMakeRect(dx + footerPad + ceil(104 * scale) + round(warningNudge.value),
+                    NSMakeRect(dx + formLead + ceil(104 * scale) + round(warningNudge.value),
                                btnY + 6, midSpan, 24), rtl)];
             } else {
                 [feedback setFrame:LMLogicalRect(detailBand,
@@ -805,7 +807,7 @@
         if (inDraftOrMerge && ![busyLoader isHidden]) {
             CGFloat side = round(LMSizeLoading * scale);
             [busyLoader setFrame:LMLogicalRect(detailBand,
-                NSMakeRect(dx + dw - footerPad - ceil(116 * scale) - LMSpace2 - side,
+                NSMakeRect(dx + formLead + formW - ceil(116 * scale) - LMSpace2 - side,
                            btnY + round((ctrlH - side) * 0.5), side, side), rtl)];
         }
         [progressBar setFrame:NSMakeRect(dx + 20, height - footerH + 2, MAX(1, dw - 40), LMSizeProgressHeight)];

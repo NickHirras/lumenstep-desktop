@@ -2564,7 +2564,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [window setAcceptsMouseMovedEvents:YES];
     [window setDelegate:self];
     [self installMainMenu];
-    [window setMinSize:NSMakeSize(LMLayoutCompactMin, 380)];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, 380)];
     [window setTitle:@"Lumen Preview"];
 
     surface = [[[LPSurfaceView alloc] initWithFrame:frame controller:self] autorelease];

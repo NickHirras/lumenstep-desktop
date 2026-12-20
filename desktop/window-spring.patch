@@ -132,16 +132,24 @@
  	if (view->minimized == minimized) {
  		return;
  	}
-@@ -1466,7 +1473,8 @@
+@@ -1466,7 +1473,16 @@
  	if (view->fullscreen) {
  		return;
  	}
  
++	if (axis != VIEW_AXIS_NONE) {
++		struct view_size_hints hints = view_get_size_hints(view);
++		if (hints.min_width > 0 && hints.min_width == hints.max_width
++				&& hints.min_height > 0 && hints.min_height == hints.max_height) {
++			return;
++		}
++	}
++
 +	lumen_view_anim_arm(view);
  	view_set_shade(view, false);
  
  	if (axis != VIEW_AXIS_NONE) {
-@@ -1499,6 +1507,7 @@
+@@ -1499,6 +1515,7 @@
  	} else {
  		view_apply_special_geometry(view);
  	}
@@ -149,7 +157,7 @@
  }
  
  void
-@@ -1770,6 +1779,7 @@
+@@ -1770,6 +1787,7 @@
  	if (fullscreen == view->fullscreen) {
  		return;
  	}
@@ -157,7 +165,7 @@
  	if (fullscreen) {
  		if (!output_is_usable(view->output)) {
  			/* Prevent fullscreen with no available outputs */
-@@ -1868,6 +1878,7 @@
+@@ -1868,6 +1886,7 @@
  void
  lumen_return_view(struct view *view, struct output *output, struct wlr_box box)
  {
@@ -165,7 +173,7 @@
  	if (view->displaced_tile.group) {
  		view->tile = view->displaced_tile;
  		view_notify_tiled(view);
-@@ -1890,7 +1901,8 @@
+@@ -1890,7 +1909,8 @@
  void
  view_adjust_for_layout_change(struct view *view)
  {
@@ -174,7 +182,7 @@
  
  	bool is_floating = view_is_floating(view);
  	bool use_natural = false;
-@@ -2600,6 +2612,9 @@
+@@ -2600,6 +2620,9 @@
  view_destroy(struct view *view)
  {
  	assert(view);
@@ -184,7 +192,7 @@
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
-@@ -2822,3 +2837,5 @@
+@@ -2822,3 +2845,5 @@
  	free(last_snapshot);
  	last_snapshot = buf;
  }

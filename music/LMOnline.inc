@@ -3,6 +3,30 @@
 #include <float.h>
 #import "../kit/LumenProgress.inc"
 
+@interface LMNotesScrollView : LMScrollView
+@end
+@implementation LMNotesScrollView
+- (void)applyReadingMeasure {
+    NSTextView *text = (NSTextView *)[self documentView];
+    if (![text isKindOfClass:[NSTextView class]]) return;
+    NSSize area = [self contentSize];
+    if (area.width <= 0) return;
+    NSFont *font = [text font] ?: LMFont(LMTypeLabelSize, NO);
+    CGFloat measure = LMReadingWidth(MAX(1, area.width - 2 * LMLayoutPageInset), font,
+        @"The morning tide uncovered a long stretch of sand at the foot of the cliffs.");
+    CGFloat side = MAX(16.0, floor((area.width - measure) / 2.0));
+    [text setTextContainerInset:NSMakeSize(side, 16.0)];
+    [[text textContainer] setWidthTracksTextView:YES];
+    if (NSWidth([text frame]) != area.width) {
+        [text setFrameSize:NSMakeSize(area.width, MAX(area.height, NSHeight([text frame])))];
+    }
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+    [super resizeSubviewsWithOldSize:oldSize];
+    [self applyReadingMeasure];
+}
+@end
+
 @implementation LMMusicController (Sources)
 - (void)goHome:(id)sender { [self selectSection:LMViewHome]; }
 - (void)goShows:(id)sender { [self selectSection:LMViewShows]; }
@@ -154,6 +178,8 @@
         transferWindow=[[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,440,146)
             styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
         [transferWindow setReleasedWhenClosed:NO]; [transferWindow setTitle:@"Listen Activity"];
+        [transferWindow setContentMinSize:NSMakeSize(440,146)];
+        [transferWindow setContentMaxSize:NSMakeSize(440,146)];
         NSView *host=[transferWindow contentView];
         transferStatus=[[[LMTransferStatus alloc] initWithFrame:NSMakeRect(16,96,408,32)] autorelease];
         transferProgress=[[[LMProgress alloc] initWithFrame:NSMakeRect(16,66,408,24)] autorelease];
@@ -222,7 +248,8 @@
             styleMask:NSTitledWindowMask|NSClosableWindowMask|NSResizableWindowMask
             backing:NSBackingStoreBuffered defer:NO];
         [notesWindow setReleasedWhenClosed:NO];
-        NSScrollView *scroll=[[[LMScrollView alloc] initWithFrame:[[notesWindow contentView] bounds]] autorelease];
+        [notesWindow setContentMinSize:NSMakeSize(LMLayoutCompactMin,280)];
+        LMNotesScrollView *scroll=[[[LMNotesScrollView alloc] initWithFrame:[[notesWindow contentView] bounds]] autorelease];
         [scroll setHasVerticalScroller:YES];
         notesText=[[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,[scroll contentSize].width,420)] autorelease];
         [notesText setTextContainerInset:NSMakeSize(16,16)];
@@ -240,6 +267,7 @@
     LMConfigureTextViewLinks(notesText, p);
     [notesText setString:[text length]?text:@"No show notes provided"];
     [notesText setFont:LMFont(LMTypeLabelSize*scale,NO)];
+    [(LMNotesScrollView *)[notesWindow contentView] applyReadingMeasure];
     [notesText scrollRangeToVisible:NSMakeRange(0,0)];
     [notesWindow makeKeyAndOrderFront:nil];
 }

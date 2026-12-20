@@ -6,15 +6,41 @@
 #import "../kit/LumenMenu.h"
 #include <sys/socket.h>
 
-@interface NowPlayingSurface : NSView
+@class NowPlaying, NowPlayingArtwork;
+@interface NowPlayingSurface : NSView {
+    NowPlaying *owner;
+}
+- (void)setOwner:(NowPlaying *)next;
+@end
+@interface NowPlaying : NSObject {
+    LMUtilityWindow *window;
+    NSPopUpButton *players;
+    LMBarButton *output;
+    NowPlayingArtwork *cover;
+    NSTextField *title, *detail, *clockLabel;
+    LMTransportButton *back, *play, *next;
+    LMPlaybackTime *time;
+    NSButton *privacy;
+    NSDictionary *state;
+}
+- (void)layoutControls;
+- (void)refreshAppearance:(NSNotification *)note;
 @end
 @implementation NowPlayingSurface
+- (void)setOwner:(NowPlaying *)next { owner=next; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [owner layoutControls];
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
     [LMRawColor(p.windowBg) setFill];
     NSRectFill([self bounds]);
+    CGFloat headerH=LMHeaderClass()?LMSizeHeader:0;
+    CGFloat ox=MAX(0,floor((NSWidth([self bounds])-408.0)/2.0));
+    CGFloat oy=MAX(0,floor((NSHeight([self bounds])-headerH-288.0)/2.0));
     [LMRawColor(p.border) setFill];
-    NSRectFill(NSMakeRect(LMSpace4,53,NSWidth([self bounds])-2*LMSpace4,LMStrokeRule));
+    NSRectFill(NSMakeRect(ox+LMSpace4,oy+53,408.0-2*LMSpace4,LMStrokeRule));
 }
 @end
 
@@ -71,25 +97,30 @@
 }
 @end
 
-@interface NowPlaying : NSObject {
-    LMUtilityWindow *window;
-    NSPopUpButton *players;
-    LMBarButton *output;
-    NowPlayingArtwork *cover;
-    NSTextField *title, *detail, *clockLabel;
-    LMTransportButton *back, *play, *next;
-    LMPlaybackTime *time;
-    NSButton *privacy;
-    NSDictionary *state;
-}
-- (void)refreshAppearance:(NSNotification *)note;
-@end
-
 @implementation NowPlaying
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [state release];
     [super dealloc];
+}
+- (void)layoutControls {
+    if (!privacy) return;
+    NSRect b=[[window contentView] bounds];
+    CGFloat headerH=LMHeaderClass()?LMSizeHeader:0;
+    CGFloat ox=MAX(0,floor((NSWidth(b)-408.0)/2.0));
+    CGFloat oy=MAX(0,floor((NSHeight(b)-headerH-288.0)/2.0));
+    [players setFrame:NSMakeRect(ox+16,oy+241,246,32)];
+    [output setFrame:NSMakeRect(ox+272,oy+241,120,32)];
+    [cover setFrame:NSMakeRect(ox+16,oy+166,64,64)];
+    [title setFrame:NSMakeRect(ox+96,oy+197,296,29)];
+    [detail setFrame:NSMakeRect(ox+96,oy+171,296,24)];
+    [time setFrame:NSMakeRect(ox+16,oy+125,242,32)];
+    [clockLabel setFrame:NSMakeRect(ox+258,oy+129,134,22)];
+    [back setFrame:NSMakeRect(ox+116,oy+64,48,48)];
+    [play setFrame:NSMakeRect(ox+176,oy+60,56,56)];
+    [next setFrame:NSMakeRect(ox+244,oy+64,48,48)];
+    [privacy setFrame:NSMakeRect(ox+16,oy+12,376,34)];
+    [[window contentView] setNeedsDisplay:YES];
 }
 - (id)add:(Class)type rect:(NSRect)r action:(SEL)action {
     id view=[[[type alloc] initWithFrame:r] autorelease];
@@ -175,8 +206,7 @@
         [bytes release];
     }
     [cover setActive:[owner length]>0];
-    [title setFrame:NSMakeRect(96,197,296,29)];
-    [detail setFrame:NSMakeRect(96,171,296,24)];
+    [self layoutControls];
     [back setEnabled:[[info objectForKey:@"previous"] boolValue]];
     [next setEnabled:[[info objectForKey:@"next"] boolValue]];
     [play setEnabled:[[info objectForKey:@"toggle"] boolValue]];
@@ -203,9 +233,13 @@
     NSRect r=NSMakeRect(0,0,408,288+(LMHeaderClass()?LMSizeHeader:0));
     window=[[LMUtilityWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [window setContentMinSize:r.size];
+    [window setContentMaxSize:r.size];
     [window setTitle:@"Now Playing"]; [window setLevel:NSFloatingWindowLevel];
     [window setAcceptsMouseMovedEvents:YES];
-    [window setContentView:[[[NowPlayingSurface alloc] initWithFrame:r] autorelease]];
+    NowPlayingSurface *surface=[[[NowPlayingSurface alloc] initWithFrame:r] autorelease];
+    [surface setOwner:self];
+    [window setContentView:surface];
     NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(refreshAppearance:)
         name:LMAppearanceDidChangeNotification object:nil];

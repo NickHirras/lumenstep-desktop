@@ -61,7 +61,7 @@ static void check(BOOL legacy, BOOL rtl) {
         [view addSubview:tabs];
         assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,96) == 0);
         assert([title isHidden] && NSEqualRects([tabs frame],NSMakeRect(rtl ? 164 : 48,4,108,40)));
-        assert([view hitTest:NSMakePoint(rtl ? 140 : 180,24)] == bar);
+        assert([view hitTest:[[view superview] convertPoint:NSMakePoint(rtl ? 140 : 180,24) fromView:view]] == bar);
         assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,128) == 40);
         assert(![title isHidden] && NSMinY([tabs frame]) == 48);
         assert([[title toolTip] isEqual:name]);

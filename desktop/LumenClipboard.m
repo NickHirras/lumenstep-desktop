@@ -39,6 +39,7 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     uint64_t newest;
 }
 - (void)selected;
+- (void)layoutPicker;
 - (void)invoke:(id)sender;
 - (void)commit:(id)sender;
 - (BOOL)key:(NSEvent *)event;
@@ -185,6 +186,88 @@ static NSArray *preview(NSString *s) {
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutPicker];
+}
+- (void)layoutPicker {
+    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMSpace4;
+    CGFloat colW=MIN(520.0,MAX(220.0,w-2*inset));
+    CGFloat colX=floor((w-colW)/2.0);
+    CGFloat colRight=colX+colW;
+    if (mode=='0' || mode=='X') {
+        if (!heading) return;
+        CGFloat btnW=MIN(224.0,colW);
+        CGFloat headingH=LMSizeTarget;
+        CGFloat hintH=120.0;
+        CGFloat btnGap=LMSpace3;
+        CGFloat totalH=headingH+LMSpace2+hintH+btnGap+LMSizeRow;
+        CGFloat topY=(h>300.0) ? floor((h-totalH)/2.0) : inset;
+        CGFloat hintTop=(h>300.0) ? (topY+headingH+LMSpace2) : LMSpace9;
+        CGFloat btnY=(h>300.0) ? (hintTop+hintH+btnGap) : (h-LMSpace9);
+        CGFloat actualHintH=(h>300.0) ? hintH : MAX(48.0,h-LMSpace9-LMSpace10);
+        [heading setFrame:NSMakeRect(colX,topY,colW,headingH)];
+        [hint setFrame:NSMakeRect(colX,hintTop,colW,actualHintH)];
+        [primary setFrame:NSMakeRect(colRight-btnW,btnY,btnW,LMSizeRow)];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (!scroll) return;
+    CGFloat countW=MIN(90.0,MAX(56.0,floor(colW*0.25)));
+    [heading setFrame:NSMakeRect(colX,LMSpace3,MAX(80.0,colW-countW),LMTypeBodyHeight)];
+    [countLabel setFrame:NSMakeRect(colRight-countW,inset,countW,LMTypeLabelHeight)];
+    [search setFrame:NSMakeRect(colX,LMSpace8,colW,LMSizeRow)];
+    CGFloat scrollTop=LMSpace10+LMSpace6;
+    CGFloat hintY=h-124.0;
+    CGFloat actionRowY=h-88.0;
+    CGFloat bottomRowY=h-48.0;
+    CGFloat scrollH=MAX(72.0,(hintY-LMSpace3)-scrollTop);
+    NSRect scrollFrame=NSMakeRect(colX,scrollTop,colW,scrollH);
+    [scroll setFrame:scrollFrame];
+    [empty setFrame:NSInsetRect(scrollFrame,inset,inset)];
+    if (list) {
+        NSSize contentSize=[scroll contentSize];
+        CGFloat contentH=MAX([list->keys count]*LMSpace10,contentSize.height);
+        if (fabs(NSWidth([list frame])-contentSize.width)>0.5 ||
+            fabs(NSHeight([list frame])-contentH)>0.5) {
+            [list setFrameSize:NSMakeSize(contentSize.width,contentH)];
+        }
+    }
+    [hint setFrame:NSMakeRect(colX,hintY,colW,LMSizeTouchTarget)];
+    BOOL image=list && [list->keys count]>0 &&
+        [list->thumbnails objectForKey:[list->keys objectAtIndex:list->current]]!=nil;
+    CGFloat primaryW=image ? 128.0 : 96.0;
+    CGFloat removeW=80.0;
+    CGFloat copyW=80.0;
+    CGFloat clearW=128.0;
+    CGFloat disableW=100.0;
+    CGFloat copyGap=4.0;
+    if (colW<340.0) {
+        CGFloat gap=LMSpace2;
+        copyGap=gap;
+        if (mode=='P' && !image) {
+            CGFloat avail=MAX(180.0,colW-2*gap);
+            removeW=floor(avail*0.28);
+            copyW=floor(avail*0.30);
+            primaryW=avail-removeW-copyW;
+        } else {
+            CGFloat avail=MAX(140.0,colW-gap);
+            removeW=MIN(80.0,floor(avail*0.38));
+            primaryW=MIN(image ? 128.0 : 96.0,avail-removeW);
+        }
+        CGFloat bottomAvail=MAX(140.0,colW-gap);
+        clearW=MIN(128.0,floor(bottomAvail*0.56));
+        disableW=MIN(100.0,bottomAvail-clearW);
+    }
+    [remove setFrame:NSMakeRect(colX,actionRowY,removeW,LMSizeRow)];
+    [primary setFrame:NSMakeRect(colRight-primaryW,actionRowY,primaryW,LMSizeRow)];
+    if (copyButton) {
+        [copyButton setFrame:NSMakeRect(colRight-primaryW-copyGap-copyW,actionRowY,copyW,LMSizeRow)];
+    }
+    [clear setFrame:NSMakeRect(colX,bottomRowY,clearW,LMSizeRow)];
+    [disable setFrame:NSMakeRect(colRight-disableW,bottomRowY,disableW,LMSizeRow)];
+    [self setNeedsDisplay:YES];
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
     [LMRawColor(p.windowBg) setFill];
@@ -251,12 +334,9 @@ static NSArray *preview(NSString *s) {
         count==1 ? @"item" : @"items"]];
     BOOL image=any && [list->thumbnails objectForKey:[list->keys objectAtIndex:list->current]];
     NSString *title=image ? @"Copy Image" : mode=='P' ? @"Paste" : @"Copy";
-    NSRect button=[primary frame];
-    button.size.width=image ? 128 : 96;
-    button.origin.x=NSWidth([self bounds])-LMSpace4-button.size.width;
-    [primary setFrame:button];
     [primary configure:title label:title selected:NO palette:p];
     [copyButton setHidden:image];
+    [self layoutPicker];
     [primary setNextKeyView:image ? remove : (copyButton ?: remove)];
     hintError=NO;
     [hint setTextColor:LMRawColor(p.muted)];
@@ -380,30 +460,30 @@ static NSArray *preview(NSString *s) {
 }
 - (void)build:(char)state clearOnLock:(BOOL)clearOnLock {
     mode=state=='T' ? '0' : state;
-    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMSpace4, width=w-2*inset;
     if (mode=='0' || mode=='X') {
         heading=[self label:mode=='0' ? @"Reuse what you copy" : @"History is unavailable"
-            frame:NSMakeRect(inset,inset,width,LMSizeTarget) heading:YES];
+            frame:NSZeroRect heading:YES];
         hint=[self label:mode=='0'
             ? [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
                 state=='T' ? @"text copies" : @"text and image copies",
                 clearOnLock ? @"until you lock or log out" : @"until you log out"]
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
-            frame:NSMakeRect(inset,LMSpace9,width,h-LMSpace9-LMSpace10) heading:NO];
+            frame:NSZeroRect heading:NO];
         primary=[self button:mode=='0' ? @"Enable Clipboard History" : @"Close"
-             x:w-inset-224 y:h-LMSpace9 width:224 main:YES destructive:NO];
+             x:0 y:0 width:224 main:YES destructive:NO];
+        [self layoutPicker];
         [[self window] makeFirstResponder:primary];
         [self refreshAppearance:nil];
         return;
     }
-    heading=[self label:@"Search clipboard" frame:NSMakeRect(inset,LMSpace3,width-90,LMTypeBodyHeight) heading:YES];
-    countLabel=[self label:@"" frame:NSMakeRect(w-inset-90,inset,90,LMTypeLabelHeight) heading:NO];
+    heading=[self label:@"Search clipboard" frame:NSZeroRect heading:YES];
+    countLabel=[self label:@"" frame:NSZeroRect heading:NO];
     [countLabel setAlignment:NSRightTextAlignment];
-    search=[[[LMBarField alloc] initWithFrame:NSMakeRect(inset,LMSpace8,width,LMSizeRow)] autorelease];
+    search=[[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     [search setFont:LMFont(LMTypeBodySize,NO)]; [search setToolTip:@"Search clipboard"];
     [[search cell] setPlaceholderString:@"Search clipboard"];
     [search setDelegate:self]; [self addSubview:search];
-    scroll=[[[LMScrollView alloc] initWithFrame:NSMakeRect(inset,LMSpace10+LMSpace6,width,h-220)] autorelease];
+    scroll=[[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [scroll setBorderType:NSNoBorder]; [scroll setHasVerticalScroller:YES]; [scroll setDrawsBackground:NO];
     [scroll setVerticalLineScroll:LMSpace10];
     list=[[ClipList alloc] initWithFrame:NSZeroRect];
@@ -411,7 +491,7 @@ static NSArray *preview(NSString *s) {
     list->keys=[NSMutableArray new]; list->texts=[NSMutableDictionary new];
     list->thumbnails=[NSMutableDictionary new]; list->details=[NSMutableDictionary new];
     [scroll setDocumentView:list]; [self addSubview:scroll];
-    empty=[self label:@"" frame:NSInsetRect([scroll frame],inset,inset) heading:NO];
+    empty=[self label:@"" frame:NSZeroRect heading:NO];
     for (NSUInteger i=0;i<LMClipboardHistoryEntries;i++) {
         struct { uint64_t id, format, bytes; unsigned char data[65536]; } packet;
         ssize_t n=exchange('L',i,&packet,sizeof(packet));
@@ -436,12 +516,13 @@ static NSArray *preview(NSString *s) {
         }
         newest=MAX(newest,packet.id);
     }
-    hint=[self label:@"" frame:NSMakeRect(inset,h-124,width,LMSizeTouchTarget) heading:NO];
-    remove=[self button:@"Delete" x:inset y:h-88 width:80 main:NO destructive:YES];
-    if (mode=='P') copyButton=[self button:@"Copy" x:w-inset-180 y:h-88 width:80 main:NO destructive:NO];
-    primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:w-inset-96 y:h-88 width:96 main:YES destructive:NO];
-    clear=[self button:@"Clear History" x:inset y:h-48 width:128 main:NO destructive:YES];
-    disable=[self button:@"Turn Off" x:w-inset-100 y:h-48 width:100 main:NO destructive:YES];
+    hint=[self label:@"" frame:NSZeroRect heading:NO];
+    remove=[self button:@"Delete" x:0 y:0 width:80 main:NO destructive:YES];
+    if (mode=='P') copyButton=[self button:@"Copy" x:0 y:0 width:80 main:NO destructive:NO];
+    primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:0 y:0 width:96 main:YES destructive:NO];
+    clear=[self button:@"Clear History" x:0 y:0 width:128 main:NO destructive:YES];
+    disable=[self button:@"Turn Off" x:0 y:0 width:100 main:NO destructive:YES];
+    [self layoutPicker];
     [search setNextKeyView:list]; [list setNextKeyView:primary];
     [primary setNextKeyView:copyButton ?: remove]; [copyButton setNextKeyView:remove];
     [remove setNextKeyView:clear]; [clear setNextKeyView:disable]; [disable setNextKeyView:search];
@@ -467,6 +548,8 @@ static NSArray *preview(NSString *s) {
         state=='0'||state=='T'||state=='X' ? 268 : MAX(286,MIN(540,h)));
     PickerWindow *window=[[PickerWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [window setContentMinSize:r.size];
+    [window setContentMaxSize:r.size];
     [window setTitle:@"Clipboard History"];
     [window setAcceptsMouseMovedEvents:YES];
     Picker *picker=[[Picker alloc] initWithFrame:r];

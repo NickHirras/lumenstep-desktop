@@ -1538,12 +1538,22 @@ static void LMSetDirectLinks(BOOL direct) {
     [composer importPaths:paths];
     return YES;
 }
+static CGFloat MailScale(void);
+static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
+    CGFloat maxCol = ceil(820.0 * MailScale());
+    CGFloat colW = MIN(w, maxCol);
+    if (outX) *outX = floor((w - colW) / 2.0);
+    if (outW) *outW = colW;
+}
+
 - (NSArray *)statusLines {
     BOOL error = [composer statusIsError];
     NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(12.5, error) forKey:NSFontAttributeName];
     // Give delivery errors the full width above the actions, including
     // instructions to check Sent when delivery is uncertain.
-    CGFloat width = NSWidth([self bounds]) - 64;
+    CGFloat colW = 0;
+    LMComposeColumn(NSWidth([self bounds]), NULL, &colW);
+    CGFloat width = colW - 64;
     return LMWrap([composer statusText], width, attrs, error ? 5 : 3);
 }
 - (CGFloat)footerHeight {
@@ -1552,14 +1562,17 @@ static void LMSetDirectLinks(BOOL direct) {
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
+    CGFloat colX = 0, colW = 0;
+    LMComposeColumn(w, &colX, &colW);
     LMFill([self bounds], kWhite, 0);
     NSArray *labels = [composer headerLabels];
+    BOOL rtl = MailRTL(self);
     for (NSUInteger i = 0; i < [labels count]; i++) {
         CGFloat y = 6 + i * 44;
-        LMLabel([labels objectAtIndex:i], MailRTL(self) ? w-78 : 22, y + 14, 60, 12.5, NO, kMutedLight);
-        LMLine(20, y + 43.5, w - 20, y + 43.5, kHair, 1.0);
+        LMLabel([labels objectAtIndex:i], rtl ? (colX + colW - 78) : (colX + 22), y + 14, 60, 12.5, NO, kMutedLight);
+        LMLine(colX + 20, y + 43.5, colX + colW - 20, y + 43.5, kHair, 1.0);
     }
-    if (![composer showsFromChoice]) LMLabel([composer fromText], MailRTL(self) ? 22 : 88, 6 + 13, w - 110, 14, NO, kMuted);
+    if (![composer showsFromChoice]) LMLabel([composer fromText], rtl ? (colX + 22) : (colX + 88), 6 + 13, colW - 110, 14, NO, kMuted);
     CGFloat footer = [self footerHeight];
     LMFill(NSMakeRect(0, h - footer, w, footer), kHeaderBg, 0);
     LMLine(0, h - footer + .5, w, h - footer + .5, kHair, 1.0);
@@ -1568,9 +1581,9 @@ static void LMSetDirectLinks(BOOL direct) {
     CGFloat dx = error ? [composer errorNudgeOffset] : 0.0;
     if ([lines count]) {
         CGFloat y = h - footer + 10;
-        LMDrawGlyph(error ? LMGWarning : LMGMail, 20 + dx, y - 1, error ? kRed : kMuted, 1.4);
+        LMDrawGlyph(error ? LMGWarning : LMGMail, colX + 20 + dx, y - 1, error ? kRed : kMuted, 1.4);
         for (NSString *line in lines) {
-            LMLabel(line, 44 + dx, y, w - 64, 12.5, error, error ? kRed : kMuted);
+            LMLabel(line, colX + 44 + dx, y, colW - 64, 12.5, error, error ? kRed : kMuted);
             y += 17;
         }
     }
@@ -1636,7 +1649,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [win setComposer:self];
     [win setAcceptsMouseMovedEvents:YES];
     [win setReleasedWhenClosed:NO];
-    [win setMinSize:NSMakeSize(LMLayoutCompactMin, 420)];
+    [win setContentMinSize:NSMakeSize(LMLayoutCompactMin, 420)];
     [win setDelegate:(id)self];
     window = win;
     [self updateTitle];
@@ -1875,49 +1888,54 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)layoutAll {
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b);
-    [fromChoice setFrame:NSMakeRect(84, 10, MIN(380, w - 110), 28)];
+    CGFloat colX = 0, colW = 0;
+    LMComposeColumn(w, &colX, &colW);
+    [fromChoice setFrame:NSMakeRect(colX + 84, 10, MIN(380, colW - 110), 28)];
     CGFloat offset = 8*(MailScale()-1);
     NSUInteger row = 1;
     for (NSTextField *f in [self headerFields]) {
-        [f setFrame:NSMakeRect(88, 6 + row * 44 + 10 - offset, w - 110, 24 + 2 * offset)];
+        [f setFrame:NSMakeRect(colX + 88, 6 + row * 44 + 10 - offset, colW - 110, 24 + 2 * offset)];
         row++;
     }
-    BOOL narrow = w < 580;
+    BOOL narrow = colW < 580;
     CGFloat top = 6 + row * 44 + 1, aw = narrow ? 36 : 100;
     BOOL showOnline = ![delivery length] || authorization;
     [attachBtn setTitle:narrow ? @"" : @"Attach"];
-    [attachBtn setFrame:NSMakeRect(14,top+4,aw,LMSizeControl)];
+    [attachBtn setFrame:NSMakeRect(colX + 14, top + 4, aw, LMSizeControl)];
     [onlineBtn setHidden:!showOnline];
-    [onlineBtn setFrame:NSMakeRect(w-186,top+4,172,LMSizeControl)];
+    [onlineBtn setFrame:NSMakeRect(colX + colW - 186, top + 4, 172, LMSizeControl)];
     BOOL wrap = narrow && [files count] && showOnline;
-    CGFloat start = wrap ? 14 : 22+aw, end = w-14-(showOnline && !wrap ? 180 : 0);
-    CGFloat y = top+4+(wrap ? 36 : 0);
+    CGFloat start = colX + (wrap ? 14 : 22 + aw), end = colX + colW - 14 - (showOnline && !wrap ? 180 : 0);
+    CGFloat y = top + 4 + (wrap ? 36 : 0);
     [fileChoice setHidden:![files count]];
-    [fileChoice setFrame:NSMakeRect(start,y,MAX(50,end-start-88),LMSizeControl)];
+    [fileChoice setFrame:NSMakeRect(start, y, MAX(50, end - start - 88), LMSizeControl)];
     [removeBtn setHidden:![files count] || [delivery isEqual:@"unknown"]];
-    [removeBtn setFrame:NSMakeRect(end-80,y,80,LMSizeControl)];
+    [removeBtn setFrame:NSMakeRect(end - 80, y, 80, LMSizeControl)];
     top += wrap ? 76 : 40;
     CGFloat footerH = [surface footerHeight];
-    [bodyScroll setFrame:NSMakeRect(0,top,w,MAX(40,h-footerH-top))];
+    [bodyScroll setFrame:NSMakeRect(0, top, w, MAX(40, h - footerH - top))];
+    CGFloat insetX = MAX(14.0, colX + 14.0);
     [bodyView setMinSize:NSMakeSize(w, 0)];
     [bodyView setFrameSize:NSMakeSize(w, NSHeight([bodyView frame]))];
+    [bodyView setTextContainerInset:NSMakeSize(insetX, 14.0)];
+    [[bodyView textContainer] setContainerSize:NSMakeSize(MAX(1.0, w - 2.0 * insetX), 1e7)];
     [bodyScroll setHasHorizontalScroller:NO];
-    CGFloat sendWidth = MIN(150,w-180), discardWidth = w < 460 ? 42 : 112;
-    CGFloat left = w-20-sendWidth;
+    CGFloat sendWidth = MIN(150, colW - 180), discardWidth = colW < 460 ? 42 : 112;
+    CGFloat left = colX + colW - 20 - sendWidth;
     [discardBtn setGlyph:LMGTrash];
-    [discardBtn setTitle:w < 460 ? @"" : @"Discard"];
+    [discardBtn setTitle:colW < 460 ? @"" : @"Discard"];
     [discardBtn setToolTip:@"Discard Draft"];
-    [sendBtn setFrame:NSMakeRect(left,h-49,sendWidth,34)];
-    [discardBtn setFrame:NSMakeRect(left-8-discardWidth,h-49,discardWidth,34)];
-    [queueBtn setFrame:NSMakeRect(left-104-discardWidth,h-49,88,34)];
+    [sendBtn setFrame:NSMakeRect(left, h - 49, sendWidth, 34)];
+    [discardBtn setFrame:NSMakeRect(left - 8 - discardWidth, h - 49, discardWidth, 34)];
+    [queueBtn setFrame:NSMakeRect(left - 104 - discardWidth, h - 49, 88, 34)];
     [queueBtn setHidden:[delivery isEqual:@"unknown"] && !sending];
     CGFloat progRight = NSMinX([queueBtn isHidden] ? [discardBtn frame] : [queueBtn frame]) - 14.0;
-    BOOL showProg = (sending || authorization != nil) && (progRight >= 52.0);
-    [sendProgress setFrame:NSMakeRect(20, h - 42, LMSizeLoading, LMSizeLoading)];
+    BOOL showProg = (sending || authorization != nil) && (progRight >= colX + 52.0);
+    [sendProgress setFrame:NSMakeRect(colX + 20, h - 42, LMSizeLoading, LMSizeLoading)];
     if (!showProg && ![sendProgress isHidden]) [sendProgress setActive:NO];
     if (MailRTL(surface)) for (NSView *view in [surface subviews])
         if (view != bodyScroll && ![view isKindOfClass:[LMReview class]])
-            [view setFrame:LMLogicalRect(b,[view frame],YES)];
+            [view setFrame:LMLogicalRect(b, [view frame], YES)];
     [surface setNeedsDisplay:YES];
 }
 
@@ -2638,7 +2656,7 @@ static NSString *LMResolveSeedDirectory(void) {
     [win setTitle:@"Mail"];
     [win setAcceptsMouseMovedEvents:YES];
     [win setReleasedWhenClosed:NO];
-    [win setMinSize:NSMakeSize(LMLayoutCompactMin, 480)];
+    [win setContentMinSize:NSMakeSize(LMLayoutCompactMin, 480)];
     [win setDelegate:(id)self];
     [win setMailController:self];
     window = win;

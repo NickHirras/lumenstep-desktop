@@ -421,6 +421,9 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [[controls objectForKey:@"clipboard"] setFont:LMFont(LMTypeLabelSize,NO)];
 }
 - (NSString *)inputKey:(int)i { return i == 0 ? @"deviceAudio" : i == 1 ? @"micAudio" : @"webcam"; }
+- (BOOL)hasCard {
+    return NSWidth([self bounds]) >= 584 || NSHeight([self bounds]) >= 648;
+}
 - (CGFloat)margin {
     return MAX(LMSpace4,floor((NSWidth([self bounds])-528)/2)+LMSpace4);
 }
@@ -433,11 +436,29 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     // fixed 140-unit movie panel so device selectors and the mic meter never shift layout.
     BOOL compact = NSHeight([self bounds])<592;
     CGFloat rowGap = compact ? LMSpace1 : gap;
+    CGFloat secGap = [self sectionGap];
+    CGFloat mediaHeight = 140;
+    CGFloat kindH = compact ? h : LMSizeTouchTarget;
+    CGFloat modeH = compact ? LMSpace10 : LMSizeMessageRow+LMSpace1;
+    CGFloat modeGap = compact ? LMSpace1 : LMSpace3;
+    CGFloat optsH = compact ? LMSizeControl : h;
+    CGFloat contentHeight = kindH + rowGap + modeH + modeGap
+        + h + rowGap + LMSpace8 + secGap
+        + optsH + mediaHeight + rowGap
+        + h + secGap
+        + LMSizeControl + LMSpace1
+        + LMTypeLabelHeight + LMSpace1
+        + h;
     CGFloat y = compact ? LMSpace1 : LMSpace3;
-    [kind setFrame:NSMakeRect(x,y,w,compact ? h : LMSizeTouchTarget)];
+    BOOL centered = NSWidth([self bounds]) > 568 || NSHeight([self bounds]) > 640;
+    if (centered) {
+        CGFloat extraH = NSHeight([self bounds]) - (contentHeight + 2 * LMSpace3);
+        if (extraH > LMSpace6) y = LMSpace3 + floor(extraH * 0.44);
+    }
+    [kind setFrame:NSMakeRect(x,y,w,kindH)];
     y = NSMaxY([kind frame])+rowGap;
-    [mode setFrame:NSMakeRect(x,y,w,compact ? LMSpace10 : LMSizeMessageRow+LMSpace1)];
-    y = NSMaxY([mode frame])+(compact ? LMSpace1 : LMSpace3);
+    [mode setFrame:NSMakeRect(x,y,w,modeH)];
+    y = NSMaxY([mode frame])+modeGap;
     [targetLabel setFrame:NSMakeRect(x,y+gap,column,LMTypeLabelHeight)];
     [outputs setFrame:NSMakeRect(x+column,y,w-column,h)];
     [windows setFrame:NSMakeRect(x+column,y,w-2*column-gap,h)];
@@ -448,12 +469,11 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     y += h+rowGap;
     [delayLabel setFrame:NSMakeRect(x,y+gap,column,LMTypeLabelHeight)];
     [delay setFrame:NSMakeRect(x+column,y,w-column,LMSpace8)];
-    y = NSMaxY([delay frame])+[self sectionGap];
+    y = NSMaxY([delay frame])+secGap;
     CGFloat split = round(w*.44);
     [[controls objectForKey:@"pointer"] setFrame:NSMakeRect(x,y,split,LMSizeControl)];
     [[controls objectForKey:@"clipboard"] setFrame:NSMakeRect(x+split,y,w-split,LMSizeControl)];
-    y += compact ? LMSizeControl : h;
-    CGFloat mediaHeight = 140;
+    y += optsH;
     [transition stop]; [transition release];
     transition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
     [transition exchange:still with:movie frame:NSMakeRect(x,y,w,mediaHeight)];
@@ -710,8 +730,26 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    [LMRawColor(p.windowBg) setFill]; NSRectFill([self bounds]);
     CGFloat x = [self margin], w = NSWidth([self bounds])-2*x;
+    if ([self hasCard]) {
+        [LMRawColor(p.sidebarBg) setFill];
+        NSRectFill([self bounds]);
+        CGFloat topY = NSMinY([kind frame]);
+        CGFloat contentHeight = NSMaxY([primary frame]) - topY;
+        NSRect cardRect = NSMakeRect(x - LMSpace5, topY - LMSpace4,
+                                     w + 2 * LMSpace5, contentHeight + 2 * LMSpace4);
+        cardRect = NSIntersectionRect(cardRect, NSInsetRect([self bounds], LMSpace2, LMSpace2));
+        NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cardRect, 0.5, 0.5)
+            xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+        [LMRawColor(p.windowBg) setFill];
+        [card fill];
+        [LMRawColor(p.border) setStroke];
+        [card setLineWidth:LMStrokeRule];
+        [card stroke];
+    } else {
+        [LMRawColor(p.windowBg) setFill];
+        NSRectFill([self bounds]);
+    }
     NSRect row = [[controls objectForKey:@"editLast"] frame];
     CGFloat y = NSMidY([[controls objectForKey:@"chooseFolder"] frame]);
     LMDrawIcon(LMIconFolder,NSMakeRect(x,y-LMSizeIcon/2,LMSizeIcon,LMSizeIcon),LMRawColor(p.accentText),NO);
@@ -780,13 +818,14 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSRect r = NSMakeRect(0, 0, 528, 592);
     CaptureWindow *window = [[CaptureWindow alloc] initWithContentRect:r
-        styleMask:NSTitledWindowMask | NSClosableWindowMask
+        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Screenshots & Recording"];
     [window setAcceptsMouseMovedEvents:YES];
     [window setBackgroundColor:LMRawColor(LMPaletteCurrent().windowBg)];
     CaptureView *view = [[[CaptureView alloc] initWithFrame:r] autorelease];
     [window setContentView:[[[LMViewport alloc] initWithSurface:view minimum:NSMakeSize(440,532) limit:0] autorelease]];
+    [window setContentMinSize:NSMakeSize(448, 548)];
     [window restoreUtilityGeometry:nil];
     [window center];
     [window makeKeyAndOrderFront:nil];

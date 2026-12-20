@@ -1,6 +1,6 @@
 # Screen capture
 
-Part of the [LumenStep HIG](README.md). The camera in the panel and **Print Screen** share one operation on the seat. Opening it never opens a microphone or webcam. Use a single-purpose utility with one layout for screenshot and recording. Keep the target, delay, folder, Cancel and primary action at the same positions as the mode changes.
+Part of the [LumenStep HIG](README.md). The camera in the panel and **Print Screen** share one operation on the seat. Opening it never opens a microphone or webcam. Use a single-purpose utility with one layout for screenshot and recording. Keep the target, delay, folder, Cancel and primary action at the same positions as the mode changes. Publish an explicit minimum content size (`448 × 548`) so the utility cannot be dragged down into clipped scrollbars, and when maximized or tiled larger than its natural console width (`528`), center the capture console both horizontally and vertically inside a subtle raised card on the window surface.
 
 ## Choose what to capture
 

@@ -328,7 +328,8 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     CGFloat connectW = 96.0;
     CGFloat refreshW = 96.0;
     CGFloat hostX = inset + localW + LMSpace3 + sshW + gap;
-    CGFloat hostW = MAX(100.0, w - inset - refreshW - gap - connectW - gap - hostX);
+    CGFloat availHostW = MAX(100.0, w - inset - refreshW - gap - connectW - gap - hostX);
+    CGFloat hostW = MIN(availHostW, ceil(360.0 * ltManagerScale()));
 
     [localButton setFrame:LMLogicalRect(b, NSMakeRect(inset, barY, localW, ctrlH), rtl)];
     [sshLabel setAlignment:rtl ? NSLeftTextAlignment : NSRightTextAlignment];

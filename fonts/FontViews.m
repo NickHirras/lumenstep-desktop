@@ -1322,15 +1322,16 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     LMPalette p = LMPaletteCurrent();
     NSSize viewport = [stageScroll contentSize];
     CGFloat inset = LMPageInset(viewport.width), x = inset, y = inset, w = MAX(1,viewport.width-2*inset);
+    CGFloat ctrlW = MIN(w, ceil(760.0 * scale));
     CGFloat gap = LMSpace2, h = LMTypeTitleHeight*scale;
-    BOOL tight = w<490*scale, user = [face isUserInstalled];
+    BOOL tight = ctrlW<490*scale, user = [face isUserInstalled];
     NSUInteger usedLines = 0;
     [title setStringValue:[family name]]; [title setToolTip:[face fullName]];
     put(title,NSMakeRect(x,y,w,h));
     y+=h+gap;
-    BOOL tiny = w<240*scale;
-    CGFloat actions = MIN(w,244*scale);
-    NSRect group = NSMakeRect(tight ? x : x+w-actions, tight ? y+target+gap : y, tight ? w : actions, target);
+    BOOL tiny = ctrlW<240*scale;
+    CGFloat actions = MIN(ctrlW,244*scale);
+    NSRect group = NSMakeRect(tight ? x : x+ctrlW-actions, tight ? y+target+gap : y, tight ? ctrlW : actions, target);
     NSRect copySlot = LMGridCell(group,2,1,1,gap);
     [copyName setIcon:NSWidth(copySlot) >= 98*scale ? LMIconCopy : -1];
     [copyName configure:@"Copy font name" label:tiny ? @"Copy" : @"Copy name" selected:NO palette:p];
@@ -1341,34 +1342,34 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     [remove setToolTip:[NSString stringWithFormat:@"Move %@ and all its faces to Trash",[[face filePath] lastPathComponent]]];
     NSString *choice = [NSString stringWithFormat:@"%@%@  ▾",[face style],user ? @" · User" : @""];
     [style configure:[NSString stringWithFormat:@"Style, %@%@",[face style],user ? @" · User" : @""] label:choice selected:NO palette:p];
-    put(style,NSMakeRect(x,y,tight ? w : w-actions-gap,target));
+    put(style,NSMakeRect(x,y,tight ? ctrlW : ctrlW-actions-gap,target));
     if (tight) y+=target+gap;
     put(favorite,LMGridCell(group,2,1,0,gap)); put(copyName,copySlot);
     y+=target+gap;
-    CGFloat removeW = MIN(w,172*scale);
+    CGFloat removeW = MIN(ctrlW,172*scale);
     [remove setIcon:removeW >= 152*scale ? LMIconTrash : -1];
     put(remove,user ? NSMakeRect(x,y,removeW,target) : NSZeroRect);
     if (user) {
         CGFloat lead = removeW+gap;
-        if (w-lead<150*scale) { lead=0; y+=target; }
+        if (ctrlW-lead<150*scale) { lead=0; y+=target; }
         y=[self line:[NSString stringWithFormat:@"%@  ·  Entire file",[[face filePath] lastPathComponent]]
-            font:LMFont(LMTypeCaptionSize*scale,NO) color:p.mutedStrong at:NSMakeRect(x+lead,y,w-lead,target) wrap:YES slot:&usedLines]+gap;
+            font:LMFont(LMTypeCaptionSize*scale,NO) color:p.mutedStrong at:NSMakeRect(x+lead,y,ctrlW-lead,target) wrap:YES slot:&usedLines]+gap;
     }
     BOOL specimen = mode==LFViewSpecimen, editable = specimen || mode==LFViewWaterfall, repertoire = mode==LFViewRepertoire;
-    CGFloat presetW = MIN(w*.44,100*scale);
-    put(sample,editable ? NSMakeRect(x,y,w-presetW-gap,target) : NSZeroRect);
-    put(preset,editable ? NSMakeRect(x+w-presetW,y,presetW,target) : NSZeroRect);
+    CGFloat presetW = MIN(ctrlW*.44,100*scale);
+    put(sample,editable ? NSMakeRect(x,y,ctrlW-presetW-gap,target) : NSZeroRect);
+    put(preset,editable ? NSMakeRect(x+ctrlW-presetW,y,presetW,target) : NSZeroRect);
     [preset configure:@"Text presets" label:tiny ? @"Text ▾" : @"Presets ▾" selected:NO palette:p];
     if (editable) y+=target+gap;
     CGFloat sizeW = 54*scale, unitW = 24*scale;
-    put(slider,specimen ? NSMakeRect(x,y,w-sizeW-unitW-2*gap,target) : NSZeroRect);
-    put(size,specimen ? NSMakeRect(x+w-sizeW-unitW-gap,y,sizeW,target) : NSZeroRect);
-    put(unit,specimen ? NSMakeRect(x+w-unitW,y+gap,unitW,target) : NSZeroRect);
+    put(slider,specimen ? NSMakeRect(x,y,ctrlW-sizeW-unitW-2*gap,target) : NSZeroRect);
+    put(size,specimen ? NSMakeRect(x+ctrlW-sizeW-unitW-gap,y,sizeW,target) : NSZeroRect);
+    put(unit,specimen ? NSMakeRect(x+ctrlW-unitW,y+gap,unitW,target) : NSZeroRect);
     if (specimen) y+=target+gap;
     y+=gap;
     put(glyph,repertoire ? NSMakeRect(x,y,LMSpace10,LMTypeDisplayHeight+gap) : NSZeroRect);
-    put(inspect,repertoire ? NSMakeRect(x+LMSpace10,y+LMSpace6,w-LMSpace10-62*scale,target) : NSZeroRect);
-    put(copyGlyph,repertoire ? NSMakeRect(x+w-62*scale,y+LMSpace4,62*scale,target) : NSZeroRect);
+    put(inspect,repertoire ? NSMakeRect(x+LMSpace10,y+LMSpace6,ctrlW-LMSpace10-62*scale,target) : NSZeroRect);
+    put(copyGlyph,repertoire ? NSMakeRect(x+ctrlW-62*scale,y+LMSpace4,62*scale,target) : NSZeroRect);
     [grid setHidden:!repertoire]; grid->face = face;
     NSFont *small = LMFont(LMTypeCaptionSize*scale,YES);
     NSString *text = [[sample stringValue] length] ? [sample stringValue] : samples[0];
@@ -1424,9 +1425,9 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
             NSString *value = [values objectAtIndex:i];
             CGFloat lead = tight ? 0 : 145*scale;
             CGFloat end = [self line:[names objectAtIndex:i] font:small color:p.accentText
-                at:NSMakeRect(x,y,tight ? w : lead,0) wrap:NO slot:&usedLines];
+                at:NSMakeRect(x,y,tight ? ctrlW : lead,0) wrap:NO slot:&usedLines];
             y = [self line:[value length] ? value : @"—" font:LMFont(LMTypeLabelSize*scale,NO) color:p.ink
-                at:NSMakeRect(x+lead,tight ? end : y,w-lead,0) wrap:YES slot:&usedLines]+gap;
+                at:NSMakeRect(x+lead,tight ? end : y,ctrlW-lead,0) wrap:YES slot:&usedLines]+gap;
         }
     }
     [self trimLinesFrom:usedLines];

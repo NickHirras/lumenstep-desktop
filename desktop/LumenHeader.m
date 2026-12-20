@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
 #import "../kit/LumenMotion.h"
-#import "../kit/LumenViewport.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #import <GNUstepGUI/GSTheme.h>
 #include "app-icons.h"
@@ -331,17 +330,9 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
 + (void)attachTo:(NSView *)surface title:(NSString *)name menuX:(CGFloat)x {
     NSWindow *window = [surface window];
     if (!window || ([window respondsToSelector:@selector(sheetParent)] && [window sheetParent])) return;
-    NSSize min=[window contentMinSize];
-    if (!(window.styleMask & NSResizableWindowMask) && min.width<100)
-        min=[[window contentView] bounds].size;
-    if (min.width>100 && min.height>100 && ![[window contentView] isKindOfClass:[LMViewport class]]) {
-        NSView *root=[[window contentView] retain];
-        NSResponder *focus=[[window firstResponder] retain];
-        [window setContentView:nil];
-        [window setContentView:[[[LMViewport alloc] initWithSurface:root minimum:min limit:0] autorelease]];
-        [window makeFirstResponder:focus];
-        [focus release]; [root release];
-    }
+    // Never wrap the window header itself inside a scrolling LMViewport: window
+    // controls and drag regions must remain stationary at the top edge, while
+    // Wayland min/max size constraints and content-pane scroll views own overflow.
     Display *display = [GSCurrentServer() respondsToSelector:@selector(moveToplevel:)] ? NULL : XOpenDisplay(NULL);
     if (display) {
         const char role[] = "lumen-unified";

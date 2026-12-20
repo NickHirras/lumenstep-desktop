@@ -428,19 +428,30 @@ Use [standard controls](controls.md#standard-controls) and [collection navigatio
 
 ### Wide windows
 
-**Spend extra width on the task.** Measure the current window's usable interior after chrome and any docked inspector. Choose panes by available space, independent of display identity or device category. Reflow in place, even mid-edit. Keep the active object, viewport anchor and preferred pane sizes when crossing breakpoints.
+**Spend extra width and height on the task.** Measure the current window's usable interior after chrome and any docked inspector. Choose panes by available space, independent of display identity or device category. Reflow in place, even mid-edit. Keep the active object, viewport anchor and preferred pane sizes when crossing breakpoints.
 
-| Content | Rule for extra width |
+| Content | Rule for extra space |
 | --- | --- |
-| Prose, notes and reflowable mail | Center the reading column in its pane. Target **72 characters per line**. Keep text aligned to the leading edge inside it |
-| Settings | Center a form up to **720 logical units** wide inside the content pane after insets. The category list is separate. Keep the 640-unit initial width for app Settings |
+| Prose, notes and reflowable mail | Center the reading or composing column in its pane. Target **72 characters per line** (`~820` units max for a structured message composer with headers and actions). Keep text aligned to the leading edge inside the column and keep the scroll view full-width so the scrollbar stays at the pane edge |
+| Settings, forms and stage controls | Center a form up to **720 logical units** wide inside the content pane after insets, aligning its committing footer actions (`Cancel`, `Save`) to the same column. In mixed specimen or dashboard stages (such as Fonts or Terminal Sessions), cap filter popups, text inputs and sliders to a readable form measure (`≤ 760` units) while letting the specimen, chart or table use the full stage. In integrated headers, cap search fields (`≤ 420` units) so a generous draggable header strip remains |
+| Single-surface utilities | Center a bounded task console (such as Calculator's keypad or Screenshots & Recording's options) **both horizontally and vertically** (using ~44% top / 56% bottom vertical optical balance) instead of pinning controls flush to the top with an empty void below. Frame a centered form console on a subtle raised card (`12–16` radius, `1`-unit rule) when surrounded by extra `window` margin |
 | Lists and libraries | Keep list-detail columns within their existing maxima. For a stand-alone collection add useful metadata or grid columns before stretching rows. Cap a simple one-column text list at the form maximum |
-| Photos, diagrams and video | Give the canvas and timeline the remaining room. Respect manual zoom and recompute only an active Fit |
+| Photos, diagrams, boards and video | Give the canvas, spatial board and timeline the remaining room while preserving aspect ratio. Respect manual zoom and recompute only an active Fit |
 | Source, Terminal, spreadsheets and fixed-layout documents | Preserve column alignment, user wrapping choices and authored page geometry. Use horizontal scrolling within the content when needed |
 
 For proportional prose use the measured mean advance of a representative localized sample in the effective font at the current text scale and zoom. Multiply by `layout.readingColumns` and cap at the available width. Keep the sample stable during reading. For scripts with different line-breaking conventions use an appropriate localized measure. Never insert line breaks into the source or expand the window to reach the target.
 
-**Rejected** — Enlarging every row on an ultrawide display leaves labels and values far apart and makes readers lose their place between lines.
+**Rejected** — Enlarging every row or dropdown across an ultrawide display leaves labels, values and buttons thousands of units apart and makes readers lose their place between lines. Pinning a compact utility to the top-left or top-center of a maximized window leaves half the screen looking unfinished.
+
+### Minimum bounds and small windows
+
+**Enforce a real minimum window size first; scroll content panes, never window chrome.** Nobody benefits from dragging a window down to an unusable sliver or a single pixel.
+
+* **Resizable windows.** Publish an explicit minimum size through `xdg_toplevel_set_min_size` (`setContentMinSize:`). Adaptive apps target **320 logical units** of width (`layout.compactMin`, scaled with enlarged text) and a task-appropriate minimum height (`320–480` units) where panes collapse cleanly (`Navigation → List → Detail` with `Back`, and secondary toolbar items folding to row 2 or an overflow menu) with zero horizontal window scrolling and zero clipped controls. Specialized surfaces (Calculator keypads, capture consoles, multi-pane IDE designers) set their measured usable floor so controls never overlap.
+* **Fixed-size utilities and dialogs.** Transient pickers, floating mini-controllers and fixed panels created without `NSResizableWindowMask` (such as Clipboard History, Now Playing and modal/utility prompts) must publish matching `min_size == max_size` on Wayland (`xdg_toplevel_set_min_size` and `xdg_toplevel_set_max_size`). The compositor disables interactive edge resizing, Maximize and tiling on fixed-size windows. Even so, lay out subviews relative to live bounds so forced compositor geometry cannot clip primary actions.
+* **Keep window chrome stationary.** When content exceeds the available height—or when a small display or forced tile configures a window below its preferred height—scroll the **content body** inside its pane below the stationary 48-unit header. Never wrap `LumenHeader` or window controls inside a scrolling viewport, and Ensure custom root views overriding `resizeSubviewsWithOldSize:` invoke `super` so the header tracks the window width.
+
+**Rejected** — Allowing arbitrary shrink-to-1px with outer horizontal and vertical scrollbars around the entire window hides Close and Maximize and turns accidental corner drags into broken postage-stamp windows.
 
 ### Open Beside
 
@@ -758,6 +769,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Run the [recovery and offline scenarios](safety.md#acceptance) | Recover after notice expiry and restart. Preserve newer edits. Observe request counts and deadlines. No silent loss or duplicate effect |
 | Run the [Actions scenarios](actions.md#acceptance), [device handoff checks](workflows.md#continue-on-another-device) and [native authoring exercise](native-apps.md#what-projectcenter-must-make-easy) | Scope, authorization and keyboard paths hold across both shells. Unavailable optional services never block local tasks |
 | Resize Mail and Settings from 320 to 3440 units at 100% and 200% text. Repeat with RTL. Compare Terminal | The reading column follows the measured 72-character target. Settings fields stay within 720 units. Terminal preserves its own columns. No lost caret or selection |
+| Maximize Screenshots & Recording, Mail Compose, Fonts, Watch and Store at 1920 × 1200, then shrink each resizable app to its minimum and attempt to resize or maximize a fixed-size picker (Clipboard History, Now Playing) | Resizable windows clamp cleanly at their published `min_size` with stationary headers and no outer chrome scrollbars. Single-surface utilities center horizontally and vertically; composers and stage controls cap to readable measures; fixed-size pickers lock `min_size == max_size` and refuse maximize |
 | Open a report beside itself. Edit the end, undo from the beginning, then edit again. Restart, close one view, then the last. Repeat on a too-narrow output | Two independent anchors, one writer, one recovery record and a single dirty decision on final close. The narrow pair becomes tabs |
 | Detach a tab, cancel mid-drag, then repeat successfully. Drop three files on Mail and revoke one grant during import. Repeat by keyboard | Exactly one owner for the detached view. One draft lists two attachments and the failure. Send stays blocked. No source is removed |
 | Launch [Mail](../../mail/LumenMail.m) with one saved draft. Park the pointer over a row. Wait 12 seconds, reconnect, switch away and back, then clear the last draft | No startup notice. The count follows the draft. The Drafts row remains. With fixture messages held constant, the same point hits the same message throughout |

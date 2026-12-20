@@ -731,6 +731,14 @@ WaylandServer (WindowOps)
 	  {
 	    window->resize_pending = YES;
 	    window->geometry_needs_update = YES;
+	    NSWindow *resizedWin = GSWindowWithNumber(window->window_id);
+	    if (window->toplevel && resizedWin && !([resizedWin styleMask] & NSResizableWindowMask))
+	      {
+	        int fixedW = MAX(1, (int)lround(window->width));
+	        int fixedH = MAX(1, (int)lround(window->height));
+	        xdg_toplevel_set_min_size(window->toplevel, fixedW, fixedH);
+	        xdg_toplevel_set_max_size(window->toplevel, fixedW, fixedH);
+	      }
 	    NSDebugLog(@"[%d] placewindow: newsize=%fx%f", win, window->width,
 		       window->height);
 	    NSEvent *ev = [NSEvent otherEventWithType:NSAppKitDefined
@@ -801,18 +809,67 @@ WaylandServer (WindowOps)
   return 0;
 }
 
+static void
+lm_apply_toplevel_size_hints(struct window *window)
+{
+  if (!window || !window->toplevel)
+    return;
+  NSWindow *appWindow = GSWindowWithNumber(window->window_id);
+  if (appWindow && !([appWindow styleMask] & NSResizableWindowMask))
+    {
+      int fixedW = MAX(1, (int)lround(window->width));
+      int fixedH = MAX(1, (int)lround(window->height));
+      xdg_toplevel_set_min_size(window->toplevel, fixedW, fixedH);
+      xdg_toplevel_set_max_size(window->toplevel, fixedW, fixedH);
+      return;
+    }
+  NSSize minimum = appWindow ? [appWindow minSize] : NSZeroSize;
+  NSSize maximum = appWindow ? [appWindow maxSize] : NSZeroSize;
+  int minW = isfinite(minimum.width) ? MAX(0, (int)ceil(minimum.width)) : 0;
+  int minH = isfinite(minimum.height) ? MAX(0, (int)ceil(minimum.height)) : 0;
+  /* Prevent unconfigured titled windows (GNUstep default 1x1) from shrinking to 1px. */
+  if (appWindow && ([appWindow styleMask] & NSTitledWindowMask) && minW <= 1 && minH <= 1)
+    {
+      minW = MIN(MAX(1, (int)lround(window->width)), 240);
+      minH = MIN(MAX(1, (int)lround(window->height)), 160);
+    }
+  int maxW = (isfinite(maximum.width) && maximum.width > 0 && maximum.width < 32767)
+    ? (int)floor(maximum.width) : 0;
+  int maxH = (isfinite(maximum.height) && maximum.height > 0 && maximum.height < 32767)
+    ? (int)floor(maximum.height) : 0;
+  if (maxW > 0 && maxW < minW) maxW = minW;
+  if (maxH > 0 && maxH < minH) maxH = minH;
+  xdg_toplevel_set_min_size(window->toplevel, minW, minH);
+  xdg_toplevel_set_max_size(window->toplevel, maxW, maxH);
+}
+
 - (void)setmaxsize:(NSSize)size:(int)win
 {
-  // NSDebugLog(@"setmaxsize");
+  (void)size;
+  struct window *window = get_window_with_id(wlconfig, win);
+  if (window && window->toplevel)
+    {
+      lm_apply_toplevel_size_hints(window);
+      if (window->configured && !window->resize_pending && window->surface)
+        {
+          wl_surface_commit(window->surface);
+          wl_display_flush(wlconfig->display);
+        }
+    }
 }
 
 - (void)setminsize:(NSSize)size:(int)win
 {
+  (void)size;
   struct window *window = get_window_with_id(wlconfig, win);
   if (window && window->toplevel)
     {
-      xdg_toplevel_set_min_size(window->toplevel,
-        MAX(0, (int)size.width), MAX(0, (int)size.height));
+      lm_apply_toplevel_size_hints(window);
+      if (window->configured && !window->resize_pending && window->surface)
+        {
+          wl_surface_commit(window->surface);
+          wl_display_flush(wlconfig->display);
+        }
     }
 }
 
@@ -966,13 +1023,8 @@ WaylandServer (SurfaceRoles)
       NSString *appID = [[NSProcessInfo processInfo] processName];
       NSWindow *appWindow = GSWindowWithNumber(window->window_id);
       NSString *title = [appWindow title];
-      /* AppKit can set a minimum before the surface exists, or remap it. */
-      if (appWindow)
-        {
-          NSSize minimum = [appWindow minSize];
-          xdg_toplevel_set_min_size(window->toplevel,
-            MAX(0, (int)minimum.width), MAX(0, (int)minimum.height));
-        }
+      /* AppKit can set bounds before the surface exists, or omit NSResizableWindowMask. */
+      lm_apply_toplevel_size_hints(window);
       xdg_toplevel_set_app_id(window->toplevel, [appID UTF8String]);
       xdg_toplevel_set_title(window->toplevel, [([title length] ? title : appID) UTF8String]);
 
