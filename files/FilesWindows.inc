@@ -132,6 +132,7 @@
     [inspectorControlsClip setAcceptingInput:accepting];
     if ([[collection selectedKeys] count] > 1) {
         [inspectorQuickLookButton setHidden:YES];
+        [inspectorOpenWithButton setHidden:YES];
         [inspectorFavoriteButton setHidden:YES];
         [inspectorDeleteButton setHidden:YES];
         return;
@@ -139,14 +140,22 @@
 
     NSString *pinTarget = [self pinnableFolderPath];
     BOOL showPin = (!selection || [selection isDirectory]) && pinTarget != nil;
+    NSString *defAppName = nil;
+    NSArray *openWithHandlers = nil;
+    if (selection && ![selection isDirectory]) {
+        NSString *ctype = filesContentTypeForNode(selection);
+        if ([ctype length]) openWithHandlers = filesHandlersForContentType(ctype, NULL, &defAppName);
+    }
+    BOOL showOpenWith = [openWithHandlers count] > 0;
     BOOL inTrash = isTrashDirectory([self currentPath]);
     BOOL canDeletePerm = inTrash && selection && ![selection isLink] && !isProtectedItemPath([selection path]);
-    NSUInteger buttonCount = 1 + (showPin ? 1 : 0) + (canDeletePerm ? 1 : 0);
+    NSUInteger buttonCount = 1 + (showOpenWith ? 1 : 0) + (showPin ? 1 : 0) + (canDeletePerm ? 1 : 0);
     CGFloat stackH = buttonCount * 32 + (buttonCount - 1) * 6;
     CGFloat maxY = paneH - stackH - 12;
     CGFloat startY = MIN(maxY, 435);
     if (startY < 180 || startY + stackH > paneH - 8) {
         [inspectorQuickLookButton setHidden:YES];
+        [inspectorOpenWithButton setHidden:YES];
         [inspectorFavoriteButton setHidden:YES];
         [inspectorDeleteButton setHidden:YES];
         return;
@@ -160,6 +169,18 @@
     [inspectorQuickLookButton configure:@"Quick Look (Space)" label:@"Quick Look"
                                selected:(previewWindow && [previewWindow isVisible]) palette:p];
     startY += 38;
+
+    [inspectorOpenWithButton setHidden:!showOpenWith];
+    if (showOpenWith) {
+        NSString *shortDef = [defAppName length] ? [defAppName stringByReplacingOccurrencesOfString:@" (LumenStep)" withString:@""] : @"Choose App…";
+        NSString *owLabel = [defAppName length] ? [NSString stringWithFormat:@"Opens with %@", shortDef] : @"Always Open With…";
+        NSString *owTip = [defAppName length]
+            ? [NSString stringWithFormat:@"Default application: %@ (click to change)", defAppName]
+            : @"Choose default application for this file type";
+        [inspectorOpenWithButton setFrame:NSMakeRect(bx, startY, bw, 32)];
+        [inspectorOpenWithButton configure:owTip label:owLabel selected:NO palette:p];
+        startY += 38;
+    }
 
     [inspectorFavoriteButton setHidden:!showPin];
     if (showPin) {
@@ -488,7 +509,7 @@
         restoreTrashButton, emptyTrashButton,
         searchField, clearSearchButton,
         self, columnButton,
-        inspectorQuickLookButton, inspectorFavoriteButton, inspectorDeleteButton,
+        inspectorQuickLookButton, inspectorOpenWithButton, inspectorFavoriteButton, inspectorDeleteButton,
         footerCancelButton, nil];
     NSView *first = nil, *prev = nil;
     for (id item in candidates) {

@@ -1,0 +1,342 @@
+#!/usr/bin/python3 -B
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Session-aware freedesktop xdg-terminal-exec implementation for LumenStep."""
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sys
+
+
+def _split_dirs(env_key, default):
+    raw = os.environ.get(env_key, '')
+    parts = [p for p in raw.split(':') if p] if raw else list(default)
+    return [Path(p) for p in parts]
+
+
+def _desktop_tokens():
+    raw = os.environ.get('XDG_CURRENT_DESKTOP', '')
+    return [tok.strip().lower() for tok in raw.split(':') if tok.strip()]
+
+
+def _config_files():
+    cfg_home = Path(os.environ.get('XDG_CONFIG_HOME') or (Path.home() / '.config'))
+    cfg_dirs = _split_dirs('XDG_CONFIG_DIRS', ['/etc/xdg'])
+    data_dirs = _split_dirs('XDG_DATA_DIRS', ['/usr/local/share', '/usr/share'])
+    desktops = _desktop_tokens()
+
+    files = []
+    for base in [cfg_home, *cfg_dirs]:
+        for dt in desktops:
+            files.append(base / f'{dt}-xdg-terminals.list')
+        files.append(base / 'xdg-terminals.list')
+    for base in data_dirs:
+        sub = base / 'xdg-terminal-exec'
+        for dt in desktops:
+            files.append(sub / f'{dt}-xdg-terminals.list')
+        files.append(sub / 'xdg-terminals.list')
+    return files
+
+
+def _application_dirs():
+    data_home = Path(os.environ.get('XDG_DATA_HOME') or (Path.home() / '.local/share'))
+    data_dirs = _split_dirs('XDG_DATA_DIRS', ['/usr/local/share', '/usr/share'])
+    return [data_home / 'applications', *(d / 'applications' for d in data_dirs)]
+
+
+def _parse_desktop_file(path):
+    sections = {}
+    current = None
+    try:
+        text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            current = sections.setdefault(line[1:-1], {})
+            continue
+        if current is not None and '=' in line:
+            key, val = line.split('=', 1)
+            key = key.strip()
+            if '[' not in key:
+                current[key] = val.strip()
+    return sections if 'Desktop Entry' in sections else None
+
+
+def _is_executable(cmd):
+    if not cmd:
+        return False
+    if '/' in cmd:
+        p = Path(cmd).expanduser()
+        return p.is_file() and os.access(p, os.X_OK)
+    found = shutil.which(cmd)
+    if not found:
+        return False
+    try:
+        if Path(found).resolve() == Path(__file__).resolve():
+            return False
+    except OSError:
+        pass
+    return True
+
+
+def _expand_exec_tokens(exec_str, entry, path):
+    try:
+        raw_tokens = shlex.split(exec_str)
+    except ValueError:
+        return []
+    out = []
+    for tok in raw_tokens:
+        if tok in ('%f', '%F', '%u', '%U', '%d', '%D', '%n', '%N', '%v', '%m'):
+            continue
+        if tok == '%i':
+            icon = entry.get('Icon', '')
+            if icon:
+                out.extend(['--icon', icon])
+            continue
+        if tok == '%c':
+            out.append(entry.get('Name', ''))
+            continue
+        if tok == '%k':
+            out.append(str(path))
+            continue
+        out.append(tok.replace('%%', '%'))
+    return out
+
+
+def _infer_exec_args(desktop_id, entry, action_section, exe_name):
+    for sec in (action_section, entry):
+        if not sec:
+            continue
+        for key in ('ExecArg', 'X-TerminalArgExec'):
+            if key in sec and sec[key]:
+                return shlex.split(sec[key])
+    low_id = (desktop_id or '').lower()
+    base = Path(exe_name).name.lower()
+    if 'wezterm' in low_id or base == 'wezterm':
+        return ['start', '--']
+    if 'gnome.terminal' in low_id or base == 'gnome-terminal':
+        return ['--']
+    if base in ('mate-terminal', 'xfce4-terminal'):
+        return ['-x']
+    if base == 'kitty':
+        return ['--']
+    return ['-e']
+
+
+def _resolve_desktop_candidate(spec, app_dirs):
+    if ':' in spec:
+        desktop_id, action = spec.split(':', 1)
+    else:
+        desktop_id, action = spec, None
+    if not desktop_id.endswith('.desktop'):
+        desktop_id += '.desktop'
+    for app_dir in app_dirs:
+        candidate = app_dir / desktop_id
+        if not candidate.is_file():
+            continue
+        sections = _parse_desktop_file(candidate)
+        if not sections:
+            continue
+        entry = sections['Desktop Entry']
+        if entry.get('Hidden', '').lower() == 'true':
+            return None
+        try_exec = entry.get('TryExec', '')
+        if try_exec and not _is_executable(try_exec):
+            return None
+        action_sec = None
+        exec_line = entry.get('Exec', '')
+        if action:
+            action_sec = sections.get(f'Desktop Action {action}')
+            if not action_sec or not action_sec.get('Exec'):
+                return None
+            exec_line = action_sec['Exec']
+        tokens = _expand_exec_tokens(exec_line, entry, candidate)
+        if not tokens or not _is_executable(tokens[0]):
+            return None
+        return desktop_id, candidate, entry, action_sec, tokens
+    return None
+
+
+def find_terminal():
+    app_dirs = _application_dirs()
+    excluded = set()
+    candidates = []
+
+    for cfg in _config_files():
+        if not cfg.is_file():
+            continue
+        try:
+            lines = cfg.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+        for raw in lines:
+            item = raw.strip()
+            if not item or item.startswith('#') or (item.startswith('[') and item.endswith(']')):
+                continue
+            if item.startswith(('+', '-')):
+                prefix, rest = item[0], item[1:].strip()
+                base_id = rest.split(':', 1)[0]
+                if not base_id.endswith('.desktop'):
+                    base_id += '.desktop'
+                if prefix == '-':
+                    excluded.add(base_id)
+                    continue
+                item = rest
+            candidates.append(item)
+
+    seen = set()
+    for spec in candidates:
+        base_id = spec.split(':', 1)[0]
+        if not base_id.endswith('.desktop'):
+            base_id += '.desktop'
+        if base_id in excluded or spec in seen:
+            continue
+        seen.add(spec)
+        resolved = _resolve_desktop_candidate(spec, app_dirs)
+        if resolved:
+            return resolved
+
+    if 'lumenstep' in _desktop_tokens() and 'org.lumenstep.terminal.desktop' not in excluded:
+        resolved = _resolve_desktop_candidate('org.lumenstep.terminal.desktop', app_dirs)
+        if resolved:
+            return resolved
+        for direct in ('/usr/bin/lumen-terminal', '/usr/lib/lumenstep/launch/terminal'):
+            if _is_executable(direct):
+                entry = {
+                    'X-TerminalArgExec': '-e',
+                    'X-TerminalArgTitle': '-T',
+                    'X-TerminalArgDir': '--working-directory=',
+                }
+                return 'org.lumenstep.terminal.desktop', Path(direct), entry, None, [direct]
+        if Path('/work/terminal/start').is_file():
+            entry = {
+                'X-TerminalArgExec': '-e',
+                'X-TerminalArgTitle': '-T',
+                'X-TerminalArgDir': '--working-directory=',
+            }
+            cmd = ['bash', '/work/terminal/start']
+            if os.environ.get('WAYLAND_DISPLAY'):
+                cmd.extend(['-GSBackend', 'libgnustep-wayland'])
+            return 'org.lumenstep.terminal.desktop', Path('/work/terminal/start'), entry, None, cmd
+
+    # Fallback: scan installed TerminalEmulator desktop entries.
+    seen_ids = set(excluded)
+    for app_dir in app_dirs:
+        if not app_dir.is_dir():
+            continue
+        for path in sorted(app_dir.glob('*.desktop')):
+            did = path.name
+            if did in seen_ids:
+                continue
+            seen_ids.add(did)
+            sections = _parse_desktop_file(path)
+            if not sections:
+                continue
+            entry = sections['Desktop Entry']
+            cats = {c.strip() for c in entry.get('Categories', '').split(';') if c.strip()}
+            if 'TerminalEmulator' not in cats:
+                continue
+            resolved = _resolve_desktop_candidate(did, [app_dir])
+            if resolved:
+                return resolved
+
+    if _is_executable('/usr/bin/x-terminal-emulator'):
+        return 'x-terminal-emulator', Path('/usr/bin/x-terminal-emulator'), {}, None, ['/usr/bin/x-terminal-emulator']
+    return None
+
+
+def build_command(argv):
+    target_dir = None
+    target_title = None
+    hold = False
+    print_path = False
+    print_cmd = False
+    cmd_args = []
+
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--':
+            cmd_args = list(argv[i + 1:])
+            break
+        if arg.startswith('--dir='):
+            target_dir = arg[len('--dir='):]
+        elif arg.startswith('--working-directory='):
+            target_dir = arg[len('--working-directory='):]
+        elif arg in ('--dir', '--working-directory') and i + 1 < len(argv):
+            i += 1
+            target_dir = argv[i]
+        elif arg.startswith('--title='):
+            target_title = arg[len('--title='):]
+        elif arg in ('-T', '--title') and i + 1 < len(argv):
+            i += 1
+            target_title = argv[i]
+        elif arg == '--hold':
+            hold = True
+        elif arg == '--print-path':
+            print_path = True
+        elif arg == '--print-cmd':
+            print_cmd = True
+        elif arg.startswith('-'):
+            # Unknown leading flag before command: treat from here on as command if executable, else ignore/error.
+            if arg == '-e' and i + 1 < len(argv):
+                cmd_args = list(argv[i + 1:])
+                break
+            raise SystemExit(f'xdg-terminal-exec: unrecognized option: {arg}')
+        else:
+            cmd_args = list(argv[i:])
+            break
+        i += 1
+
+    resolved = find_terminal()
+    if not resolved:
+        raise SystemExit('xdg-terminal-exec: no terminal emulator found')
+    desktop_id, path, entry, action_sec, base_tokens = resolved
+    out = list(base_tokens)
+
+    dir_prefix = (action_sec or {}).get('X-TerminalArgDir') or entry.get('X-TerminalArgDir') or entry.get('ExecArgDir')
+    if target_dir and dir_prefix:
+        if dir_prefix.endswith('='):
+            out.append(dir_prefix + target_dir)
+        else:
+            out.extend([dir_prefix, target_dir])
+
+    title_flag = (action_sec or {}).get('X-TerminalArgTitle') or entry.get('X-TerminalArgTitle')
+    if target_title and title_flag:
+        if title_flag.endswith('='):
+            out.append(title_flag + target_title)
+        else:
+            out.extend([title_flag, target_title])
+
+    if hold and (desktop_id == 'org.lumenstep.terminal.desktop' or entry.get('X-TerminalArgHold')):
+        out.append(entry.get('X-TerminalArgHold') or '--hold')
+
+    if cmd_args:
+        out.extend(_infer_exec_args(desktop_id, entry, action_sec, base_tokens[0]))
+        out.extend(cmd_args)
+
+    return path, target_dir, print_path, print_cmd, out
+
+
+def main(argv=None):
+    path, target_dir, print_path, print_cmd, cmd = build_command(sys.argv[1:] if argv is None else argv)
+    if print_path:
+        print(path)
+        return 0
+    if print_cmd:
+        print(shlex.join(cmd))
+        return 0
+    if target_dir:
+        try:
+            os.chdir(target_dir)
+        except OSError as exc:
+            raise SystemExit(f'xdg-terminal-exec: {target_dir}: {exc}')
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

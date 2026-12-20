@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -76,6 +77,11 @@ static const uint8_t LTPalette16[16][3] = {
 - (void)_flushDirtyNotifications;
 - (void)_setElevated:(BOOL)next notify:(BOOL)notify;
 - (void)_refreshElevatedStateNotify:(BOOL)notify;
+- (void)_readCapturedExitStatus;
+- (BOOL)_startProcess:(NSString *)shellPath
+            arguments:(NSArray *)args
+     workingDirectory:(NSString *)cwd
+        captureStatus:(BOOL)captureStatus;
 @end
 
 @implementation LTWeakTimerTarget
@@ -168,6 +174,37 @@ static void lt_append_codepoint_utf16(NSMutableString *str, uint32_t cp) {
         pair[1] = (unichar)(0xDC00 + (v & 0x3FF));
         [str appendString:[NSString stringWithCharacters:pair length:2]];
     }
+}
+
+static BOOL lt_is_executable_regular_file(const char *path) {
+    struct stat st;
+    if (!path || path[0] == '\0') return NO;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return NO;
+    return access(path, X_OK) == 0;
+}
+
+static NSString *lt_resolve_executable_path(NSString *program) {
+    if (!program || [program length] == 0) return nil;
+    if ([program hasPrefix:@"~"]) {
+        program = [program stringByExpandingTildeInPath];
+    }
+    if ([program rangeOfString:@"/"].location != NSNotFound) {
+        const char *rep = [program fileSystemRepresentation];
+        return lt_is_executable_regular_file(rep) ? program : nil;
+    }
+    const char *envPath = getenv("PATH");
+    NSString *pathStr = (envPath && envPath[0] != '\0')
+        ? [NSString stringWithUTF8String:envPath]
+        : @"/usr/local/bin:/usr/bin:/bin";
+    for (NSString *dir in [pathStr componentsSeparatedByString:@":"]) {
+        NSString *base = [dir length] > 0 ? dir : @".";
+        NSString *candidate = [base stringByAppendingPathComponent:program];
+        const char *rep = [candidate fileSystemRepresentation];
+        if (lt_is_executable_regular_file(rep)) {
+            return candidate;
+        }
+    }
+    return nil;
 }
 
 static NSString *lt_resolve_default_shell(void) {
@@ -569,6 +606,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     self = [super init];
     if (self) {
         masterFd = -1;
+        statusReadFd = -1;
         childPid = -1;
         started = NO;
         running = NO;
@@ -628,6 +666,10 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 
 // --- Process Lifecycle ---
 
++ (NSString *)resolveExecutablePath:(NSString *)program {
+    return lt_resolve_executable_path(program);
+}
+
 - (BOOL)startDefaultShell {
     // Let passwd own the PTY directly. Never send passwords through Settings.
     const char *change = getenv("LUMEN_CHANGE_PASSWORD");
@@ -642,6 +684,19 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 - (BOOL)startWithShell:(NSString *)shellPath
              arguments:(NSArray *)args
       workingDirectory:(NSString *)cwd {
+    return [self _startProcess:shellPath arguments:args workingDirectory:cwd captureStatus:NO];
+}
+
+- (BOOL)startCommand:(NSString *)program
+           arguments:(NSArray *)args
+    workingDirectory:(NSString *)cwd {
+    return [self _startProcess:program arguments:args workingDirectory:cwd captureStatus:YES];
+}
+
+- (BOOL)_startProcess:(NSString *)shellPath
+            arguments:(NSArray *)args
+     workingDirectory:(NSString *)cwd
+        captureStatus:(BOOL)captureStatus {
     if (running) {
         return YES;
     }
@@ -656,7 +711,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     }
 
     NSString *resolvedShell = (shellPath && [shellPath length] > 0)
-        ? shellPath
+        ? (lt_resolve_executable_path(shellPath) ?: shellPath)
         : lt_resolve_default_shell();
 
     const char *execPathC = [resolvedShell fileSystemRepresentation];
@@ -703,9 +758,18 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
     ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
 
+    int statusPipe[2] = { -1, -1 };
+    if (captureStatus) {
+        if (pipe2(statusPipe, O_CLOEXEC) != 0) {
+            statusPipe[0] = statusPipe[1] = -1;
+        }
+    }
+
     int fd = -1;
     pid_t pid = forkpty(&fd, NULL, NULL, &ws);
     if (pid < 0) {
+        if (statusPipe[0] >= 0) close(statusPipe[0]);
+        if (statusPipe[1] >= 0) close(statusPipe[1]);
         free(execPathDup);
         free(cwdDup);
         lt_free_str_array(execArgv);
@@ -715,6 +779,10 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 
     if (pid == 0) {
         // Child process: async-signal-safe cleanup before execve.
+        if (statusPipe[0] >= 0) {
+            close(statusPipe[0]);
+            statusPipe[0] = -1;
+        }
         sigset_t emptyMask;
         sigemptyset(&emptyMask);
         sigprocmask(SIG_SETMASK, &emptyMask, NULL);
@@ -728,6 +796,35 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
         signal(SIGTTIN, SIG_DFL);
         signal(SIGTTOU, SIG_DFL);
         signal(SIGCHLD, SIG_DFL);
+
+        if (statusPipe[1] >= 0) {
+            // Isolate exit status from GNUstep NSTask's SIGCHLD waitpid(-1) handler.
+            int reportFd = statusPipe[1];
+            pid_t grand = fork();
+            if (grand > 0) {
+                signal(SIGINT, SIG_IGN);
+                signal(SIGQUIT, SIG_IGN);
+                signal(SIGTSTP, SIG_IGN);
+                int st = 0;
+                pid_t wr;
+                do {
+                    wr = waitpid(grand, &st, 0);
+                } while (wr < 0 && errno == EINTR);
+                if (wr == grand) {
+                    ssize_t _unused = write(reportFd, &st, sizeof(st));
+                    (void)_unused;
+                }
+                close(reportFd);
+                _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128);
+            } else if (grand < 0) {
+                int st = (127 << 8);
+                ssize_t _unused = write(reportFd, &st, sizeof(st));
+                (void)_unused;
+                close(reportFd);
+                _exit(127);
+            }
+            close(reportFd);
+        }
 
 #ifdef __linux__
         if (close_range(3, ~0U, 0) != 0) {
@@ -756,6 +853,18 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     }
 
     // Parent process
+    if (statusPipe[1] >= 0) {
+        close(statusPipe[1]);
+        statusPipe[1] = -1;
+    }
+    if (statusReadFd >= 0) {
+        close(statusReadFd);
+    }
+    statusReadFd = statusPipe[0];
+    if (statusReadFd >= 0) {
+        int sflags = fcntl(statusReadFd, F_GETFL, 0);
+        if (sflags >= 0) fcntl(statusReadFd, F_SETFL, sflags | O_NONBLOCK);
+    }
     free(execPathDup);
     free(cwdDup);
     lt_free_str_array(execArgv);
@@ -852,8 +961,25 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     }
 }
 
+- (void)_readCapturedExitStatus {
+    if (statusReadFd < 0) return;
+    int captured = 0;
+    ssize_t n;
+    do {
+        n = read(statusReadFd, &captured, sizeof(captured));
+    } while (n < 0 && errno == EINTR);
+    if (n == (ssize_t)sizeof(captured)) {
+        exitStatus = captured;
+    }
+    close(statusReadFd);
+    statusReadFd = -1;
+}
+
 - (BOOL)_reapChildWithTimeoutMs:(int)timeoutMs {
-    if (childPid <= 0) return YES;
+    if (childPid <= 0) {
+        [self _readCapturedExitStatus];
+        return YES;
+    }
     int status = 0;
     int elapsed = 0;
     while (elapsed <= timeoutMs) {
@@ -861,10 +987,12 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
         if (r == childPid) {
             exitStatus = status;
             childPid = -1;
+            [self _readCapturedExitStatus];
             return YES;
         }
         if (r < 0 && errno == ECHILD) {
             childPid = -1;
+            [self _readCapturedExitStatus];
             return YES;
         }
         if (elapsed >= timeoutMs) break;
@@ -917,6 +1045,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     if (started) {
         exited = YES;
     }
+    [self _readCapturedExitStatus];
     [self _setElevated:NO notify:(notify && wasRunning)];
 
     if (notify && wasRunning && delegate &&
@@ -1242,6 +1371,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 
     running = NO;
     exited = YES;
+    [self _readCapturedExitStatus];
     [self _setElevated:NO notify:YES];
 
     if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {

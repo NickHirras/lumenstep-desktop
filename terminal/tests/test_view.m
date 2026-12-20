@@ -620,6 +620,41 @@ int main(void) {
     LT_ASSERT([view2 hasExited], "Expected hasExited=YES after stopShell");
     [view2 release];
 
+    // 11. Verify direct command execution resolves bare PATH programs, titles, and clean/failed exit rules
+    LTTerminalView *cmdOk = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
+    [cmdOk startCommand:@"sh"
+              arguments:[NSArray arrayWithObjects:@"-c", @"exit 0", nil]
+              directory:@"/tmp"
+                  title:@"btop++"
+                   hold:NO];
+    LT_ASSERT([[cmdOk terminalTitle] isEqualToString:@"btop++"],
+              "Expected explicit command title 'btop++', got '%s'", [[cmdOk terminalTitle] UTF8String]);
+    wait = 0;
+    while (wait < 4000 && ![cmdOk hasExited]) {
+        pumpRunLoopMs(30);
+        wait += 30;
+    }
+    LT_ASSERT([cmdOk hasExited] && [cmdOk shouldAutoCloseOnExit],
+              "Expected zero-exit non-hold command to auto-close");
+    [cmdOk release];
+
+    LTTerminalView *cmdFail = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
+    [cmdFail startCommand:@"sh"
+                arguments:[NSArray arrayWithObjects:@"-c", @"exit 7", nil]
+                directory:@"/tmp"
+                    title:nil
+                     hold:NO];
+    LT_ASSERT([[cmdFail terminalTitle] isEqualToString:@"sh"],
+              "Expected fallback command title 'sh', got '%s'", [[cmdFail terminalTitle] UTF8String]);
+    wait = 0;
+    while (wait < 4000 && ![cmdFail hasExited]) {
+        pumpRunLoopMs(30);
+        wait += 30;
+    }
+    LT_ASSERT([cmdFail hasExited] && ![cmdFail shouldAutoCloseOnExit],
+              "Expected non-zero exit command to stay open for inspection");
+    [cmdFail release];
+
     [[NSNotificationCenter defaultCenter] removeObserver:obs];
     [obs release];
     [view removeFromSuperview];

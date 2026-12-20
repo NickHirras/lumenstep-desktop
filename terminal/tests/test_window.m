@@ -764,6 +764,42 @@ int main(void) {
     [pasteWin display];
     [pSheet cancel:nil];
     [[NSUserDefaults standardUserDefaults] setBool:NO forKey:LTConfirmMultilinePasteKey];
+
+    // Command window lifecycle: clean exit auto-closes tab & window; failed exit stays open
+    LTWindowController *cmdCtrl = [[LTWindowController alloc] initWithDelegate:nil];
+    [cmdCtrl openCommand:@"sh"
+               arguments:[NSArray arrayWithObjects:@"-c", @"exit 0", nil]
+               directory:@"/tmp"
+                   title:@"btop++"
+                    hold:NO];
+    [cmdCtrl showWindow];
+    int cmdWait = 0;
+    while (cmdWait < 4000 && [[cmdCtrl tabs] count] > 0) {
+        pumpLoopMs(30);
+        cmdWait += 30;
+    }
+    LT_ASSERT([[cmdCtrl tabs] count] == 0 && ![[cmdCtrl window] isVisible],
+              "Clean command exit (status 0) auto-closes tab and window");
+    [cmdCtrl release];
+
+    LTWindowController *errCtrl = [[LTWindowController alloc] initWithDelegate:nil];
+    [errCtrl openCommand:@"sh"
+               arguments:[NSArray arrayWithObjects:@"-c", @"echo boom; exit 3", nil]
+               directory:@"/tmp"
+                   title:nil
+                    hold:NO];
+    [errCtrl showWindow];
+    cmdWait = 0;
+    while (cmdWait < 4000 && ![[errCtrl activeTab] hasExited]) {
+        pumpLoopMs(30);
+        cmdWait += 30;
+    }
+    LT_ASSERT([[errCtrl tabs] count] == 1 && [[errCtrl activeTab] hasExited] && [[errCtrl window] isVisible],
+              "Failed command exit (status != 0) keeps window open with Exited status");
+    [errCtrl stopAllSessions];
+    [[errCtrl window] close];
+    [errCtrl release];
+
     for (LTTerminalView *pv in [pasteCtrl allTerminalViews]) {
         if ([pv sessionID]) [LTSessionStore endSession:[pv sessionID] host:nil];
     }

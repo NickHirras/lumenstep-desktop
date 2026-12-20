@@ -21,6 +21,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -537,6 +538,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [sessionID release];
     [sessionHost release];
     [customName release];
+    [defaultTitle release];
     [initialDirectory release];
     [regularFont release];
     [boldFont release];
@@ -637,6 +639,39 @@ static BOOL persistentSessions;
     [self setNeedsDisplay:YES];
 }
 
+- (void)startCommand:(NSString *)program
+           arguments:(NSArray *)args
+           directory:(NSString *)cwd
+               title:(NSString *)title
+                hold:(BOOL)hold {
+    if (!session || [session isRunning] || ![program length]) return;
+    [self _updateGridSizeForBounds:[self bounds]];
+    scrollOffset = 0;
+    keyboardSelection = hasSelection = NO;
+    hasFindMatch = NO;
+    [initialDirectory release];
+    initialDirectory = [cwd length] ? [cwd copy] : nil;
+    [customName release];
+    customName = [title length] ? [title copy] : nil;
+    [defaultTitle release];
+    defaultTitle = [[program lastPathComponent] copy];
+    autoCloseOnCleanExit = !hold;
+    [session startCommand:program arguments:args workingDirectory:initialDirectory];
+    if (![session isRunning]) {
+        autoCloseOnCleanExit = NO;
+        NSBeep();
+    }
+    [self _updateBlinkTimer];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange object:self];
+    [self setNeedsDisplay:YES];
+}
+
+- (BOOL)shouldAutoCloseOnExit {
+    if (!autoCloseOnCleanExit || !session || ![session hasExited]) return NO;
+    int st = [session exitStatus];
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
 - (void)setJobFinished:(BOOL)finished {
     if (jobFinished == finished) return;
     jobFinished = finished;
@@ -707,6 +742,7 @@ static BOOL persistentSessions;
 
 - (NSString *)terminalTitle {
     NSString *title = [session terminalTitle] ?: @"Terminal";
+    if ([defaultTitle length] && [title isEqualToString:@"Terminal"]) title = defaultTitle;
     if ([sessionHost length]) title = sessionHost;
     if ([customName length]) title = customName;
     return jobFinished ? [@"Finished · " stringByAppendingString:title] : title;

@@ -17,7 +17,7 @@ import input_devices
 import user_profile
 import system_info
 from online_accounts import OnlineAccounts
-from preferences import RESTORE, SIZES
+from preferences import RESTORE, SIZES, is_default_setting_key
 from session_restore import CHECKPOINT_SECONDS
 import appearance as A
 import threading
@@ -61,7 +61,7 @@ def setting_page(key):
         return PAGES['power']
     if key in ('idle', 'lock'):
         return PAGES['lock']
-    if key in ('Plain text', 'JPEG', 'PNG', 'PDF', 'Web links', 'Email'):
+    if is_default_setting_key(key):
         return PAGES['defaults']
     return PAGES['network']
 
@@ -860,6 +860,7 @@ class Settings:
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
+                    defaultSections=prefs.sections,
                     clipboard=dict(enabled=history.enabled, images=history.images, panel=history.panel,
                                    clearOnLock=history.clear_on_lock, available=history.available,
                                    error=history.error) if history else {},
@@ -995,7 +996,10 @@ class Settings:
             return
         if action == 'password':
             try:
-                subprocess.Popen(['/usr/bin/lumen-terminal'], env=dict(os.environ, LUMEN_CHANGE_PASSWORD='1'))
+                subprocess.Popen(
+                    ['/usr/bin/lumen-terminal', '--hold', '-T', 'Change Password', '-e', '/usr/bin/passwd'],
+                    env=dict(os.environ, LUMEN_CHANGE_PASSWORD='1'),
+                )
                 self.profile['status'] = 'Follow the prompts in Terminal. Passwords stay hidden as you type.'
             except OSError:
                 self.profile['status'] = 'Install lumenstep-terminal to change your password here.'
@@ -1060,6 +1064,10 @@ class Settings:
             if not isinstance(app, str) or app not in modes:
                 raise ValueError()
             return {key: [app, modes[app]]}
+        if key in self.desktop.preferences.choices:
+            idx = self.defaults.get(key, {}).get('index', -1)
+            if isinstance(idx, int) and idx >= 0:
+                return {key: idx}
         return None
 
     def apply_preference(self, key, value):
@@ -1119,6 +1127,8 @@ class Settings:
             a.reset()
         else:
             self.desktop.preferences.update(key, value)
+            if is_default_setting_key(key):
+                self.defaults = self.desktop.preferences.defaults()
 
     def edit(self, key, value, before):
         self.apply_preference(key, value)
@@ -1227,7 +1237,7 @@ class Settings:
             else:
                 prefs = self.desktop.preferences
                 prefs.update(key, value)
-                if key in prefs.choices:
+                if is_default_setting_key(key):
                     self.defaults = prefs.defaults()
         except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
             self.note = {

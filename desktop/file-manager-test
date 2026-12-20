@@ -20,9 +20,49 @@ if [[ $0 != /src/desktop/file-manager-test && $0 != /tmp/file-manager-test ]]; t
 fi
 
 if [[ $UID == 0 ]]; then
-    for pkg in session shell runtime theme compositor files editor mail calendar contacts store preview music fonts reader; do
+    for pkg in session shell runtime theme compositor files editor mail calendar contacts store preview music tv fonts reader terminal; do
         dpkg-deb -x /packages/lumenstep-"$pkg"_*.deb /
     done
+    install -Dm755 /bin/true /usr/local/bin/fake-alacritty
+    install -Dm755 /dev/stdin /usr/local/bin/btop-probe <<'PROBE'
+#!/bin/sh
+printf '\033[1;36mbtop++ · LumenStep Console App Probe\033[0m\n'
+printf 'CPU: 12%%   MEM: 3.4 / 16.0 GiB   TERM: %s\n' "${TERM_PROGRAM:-$TERM}"
+sleep 1.4
+exit 0
+PROBE
+    cat >/usr/share/applications/Alacritty.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Alacritty
+TryExec=/usr/local/bin/fake-alacritty
+Exec=/usr/local/bin/fake-alacritty
+Categories=System;TerminalEmulator;
+DESKTOP
+    cat >/usr/share/applications/btop-probe.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=btop++
+Exec=/usr/local/bin/btop-probe
+Terminal=true
+Categories=System;Monitor;ConsoleOnly;
+DESKTOP
+    cat >/usr/share/applications/t3code.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=T3 Code
+Exec=/bin/true %u
+MimeType=x-scheme-handler/t3code;
+Categories=Development;IDE;
+DESKTOP
+    cat >/usr/share/applications/markdown-notes.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Markdown Studio
+Exec=/bin/true %F
+MimeType=text/markdown;
+Categories=Utility;TextEditor;
+DESKTOP
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database /usr/share/applications
     else
@@ -162,13 +202,55 @@ test "$(pgrep -c -x LumenFiles)" -eq 1
 sleep 0.3
 grim /tmp/captures/03-after-filemanager1-properties.png
 
-# 5. Open System Settings -> Default Apps and capture screenshot.
-printf 'defaults\n' >"$LUMEN_OUT/show-settings"
+# 4b. Open context menu (Shift+F10) on selected README.md in Files to capture Open With submenu.
+wtype -M shift -k F10 -m shift
+sleep 0.35
+wtype -k Down -s 120 -k Right
+sleep 0.35
+grim /tmp/captures/04-files-open-with-menu.png
+wtype -k Escape -s 120 -k Escape
+sleep 0.2
+
+# 5. Launch a Terminal=true console entry via GIO (same call All Apps makes) and verify
+#    it opens in LumenTerminal (not Alacritty), then auto-closes cleanly on exit 0.
+test "$(xdg-terminal-exec --print-path)" = "/usr/share/applications/org.lumenstep.terminal.desktop"
+/usr/bin/python3 -c '
+from gi.repository import Gio
+app = Gio.DesktopAppInfo.new("btop-probe.desktop")
+assert app is not None and app.get_boolean("Terminal")
+assert app.launch([], None)
+'
+for _ in {1..50}; do
+    if wlrctl toplevel find state:active app_id:LumenTerminal; then break; fi
+    sleep 0.1
+done
+wlrctl toplevel find state:active app_id:LumenTerminal
+sleep 0.25
+grim /tmp/captures/05-console-app-in-lumen-terminal.png
+for _ in {1..40}; do
+    if ! wlrctl toplevel find app_id:LumenTerminal; then break; fi
+    sleep 0.15
+done
+! wlrctl toplevel find app_id:LumenTerminal
+
+# 6. Open System Settings -> Default Apps via lumen-settings CLI and capture screenshots.
+lumen-settings defaults
 for _ in {1..50}; do
     if wlrctl toplevel find state:active app_id:LumenSettings; then break; fi
     sleep 0.15
 done
 sleep 0.5
-grim /tmp/captures/04-settings-default-apps.png
+grim /tmp/captures/06-settings-default-apps.png
+
+# 7. Jump to File Types inside Default Apps to verify dynamic Protocol Handlers and File Types filtering.
+wtype -M ctrl -k f -m ctrl -s 150 -d 35 "file types"
+sleep 0.35
+wtype -k Return
+sleep 0.35
+grim /tmp/captures/07-settings-protocol-and-file-types.png
+wtype -d 35 "markdown"
+sleep 0.3
+wtype -k Escape
+sleep 0.2
 
 touch "$LUMEN_RUN/passed"

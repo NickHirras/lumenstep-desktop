@@ -37,6 +37,7 @@ typedef struct {
     int rows;
     int cols;
     int masterFd;
+    int statusReadFd;
     pid_t childPid;
     pid_t paneShellPid;
     BOOL started;
@@ -85,10 +86,14 @@ typedef struct {
 - (id<LTSessionDelegate>)delegate;
 
 // Process lifecycle
++ (NSString *)resolveExecutablePath:(NSString *)program;
 - (BOOL)startDefaultShell;
 - (BOOL)startWithShell:(NSString *)shellPath
              arguments:(NSArray *)args
       workingDirectory:(NSString *)cwd;
+- (BOOL)startCommand:(NSString *)program
+           arguments:(NSArray *)args
+    workingDirectory:(NSString *)cwd;
 - (void)stop;
 - (void)stopAndNotify:(BOOL)notify;
 - (BOOL)isRunning;

@@ -140,6 +140,11 @@ export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{pac
     entry.parent.mkdir(parents=True, exist_ok=True)
     args = EXEC_FIELD_CODES.get(package, ' %f' if types else '')
     wm_class = WM_CLASSES.get(package, '')
+    terminal_meta = (
+        'X-TerminalArgExec=-e\n'
+        'X-TerminalArgTitle=-T\n'
+        'X-TerminalArgDir=--working-directory=\n'
+    ) if package == 'terminal' else ''
     entry.write_text(f'''[Desktop Entry]
 Type=Application
 Name={title} (LumenStep)
@@ -149,7 +154,8 @@ Keywords={keywords};
 TryExec={executable}
 Exec={executable}{args}
 ''' + (f'StartupWMClass={wm_class}\n' if wm_class else '')
-      + (f'MimeType={types};\n' if types else ''))
+      + (f'MimeType={types};\n' if types else '')
+      + terminal_meta)
 
 
 if __name__ == '__main__':

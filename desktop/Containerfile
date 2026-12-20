@@ -177,3 +177,7 @@ RUN chmod 755 /usr/lib/lumenstep/show-apps && bash desktop/build-shell && bash d
 COPY desktop/LumenAccessibility.m desktop/build-accessibility desktop/
 RUN apt-get update && apt-get install -y --no-install-recommends libatk-bridge2.0-dev at-spi2-core && \
     bash desktop/build-accessibility && chmod -R a+rX /opt/LumenAccessibility.bundle
+
+COPY login/xdg-terminal-exec /opt/lumen/xdg-terminal-exec
+COPY login/lumenstep-xdg-terminals.list /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
+RUN chmod 755 /opt/lumen/xdg-terminal-exec && chmod 644 /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list

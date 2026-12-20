@@ -955,6 +955,19 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     LTTerminalView *view = [note object];
     for (NSUInteger i = 0; i < [tabs count]; i++) {
         LTTerminalTab *tab = [tabs objectAtIndex:i];
+        NSArray *panes = [tab allTerminalViews];
+        if (![panes containsObject:view]) continue;
+        if ([view shouldAutoCloseOnExit]) {
+            if (ltTestLogging()) {
+                NSLog(@"LumenTerminal: auto-close tab=%lu title=<%@>", (unsigned long)i, [tab title]);
+            }
+            if ([[view superview] isKindOfClass:[LTPaneSplit class]]) {
+                [self forceClosePane:view];
+            } else {
+                [self forceCloseTabAtIndex:(NSInteger)i];
+            }
+            return;
+        }
         if ([tab terminalView] == view) {
             [tab setExited:YES];
             [tab setElevated:NO];
@@ -962,8 +975,10 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
                 NSLog(@"LumenTerminal: exited tab=%lu title=<%@>", (unsigned long)i, [tab title]);
             }
             [self syncChromeAndTitle];
-            return;
+        } else {
+            [surface setNeedsDisplay:YES];
         }
+        return;
     }
 }
 
@@ -1062,6 +1077,27 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
         NSLog(@"LumenTerminal: new-tab count=%lu active=%ld",
               (unsigned long)[tabs count], (long)activeIndex);
     }
+}
+
+- (void)openCommand:(NSString *)program
+          arguments:(NSArray *)args
+          directory:(NSString *)cwd
+              title:(NSString *)title
+               hold:(BOOL)hold {
+    NSRect bounds = [terminalHost bounds];
+    if (NSWidth(bounds) < 40 || NSHeight(bounds) < 40) {
+        bounds = NSMakeRect(0, 0, 960, 540);
+    }
+    LTTerminalView *view = [[[LTTerminalView alloc] initWithFrame:bounds] autorelease];
+    [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [view setFontSize:fontSize];
+    [self observePane:view];
+    [view startCommand:program arguments:args directory:cwd title:title hold:hold];
+    [terminalHost addSubview:view];
+    LTTerminalTab *tab = [[[LTTerminalTab alloc] initWithView:view tabNumber:nextTabNumber++] autorelease];
+    [tab setTitle:[view terminalTitle]];
+    [tabs insertObject:tab atIndex:activeIndex+1];
+    [self selectTabAtIndex:activeIndex+1];
 }
 
 - (NSArray *)allTerminalViews {

@@ -16,6 +16,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "FilesTypes.inc"
+#import "FilesAssociations.inc"
 #import "FilesTransfer.inc"
 #import "FilesActivity.inc"
 #import "FilesMedia.inc"
@@ -308,6 +309,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
     LMRevealView *inspectorControlsClip;
     LMBarButton *inspectorQuickLookButton;
+    LMBarButton *inspectorOpenWithButton;
     FilesStarBarButton *inspectorFavoriteButton;
     LMBarButton *inspectorDeleteButton;
 
@@ -379,6 +381,11 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (CGFloat)columnWidth;
 - (NSArray *)columnPaths;
 - (void)openSelected:(id)sender;
+- (void)showInspectorOpenWithMenu:(id)sender;
+- (void)openWithMenuAction:(NSMenuItem *)sender;
+- (void)setDefaultAppMenuAction:(NSMenuItem *)sender;
+- (void)openDefaultAppsSettings:(id)sender;
+- (NSMenu *)openWithSubmenuForNode:(FSNode *)node includeSetDefault:(BOOL)includeDefault;
 - (void)toggleInspector:(id)sender;
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
@@ -1475,6 +1482,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [inspectorQuickLookButton setAction:@selector(toggleQuickLook:)];
     [inspectorControlsClip addSubview:inspectorQuickLookButton];
 
+    inspectorOpenWithButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorOpenWithButton setIcon:LMIconChevronDown];
+    [inspectorOpenWithButton setOutlined:YES];
+    [inspectorOpenWithButton setFont:LMFont(12.5, NO)];
+    [inspectorOpenWithButton setTarget:self];
+    [inspectorOpenWithButton setAction:@selector(showInspectorOpenWithMenu:)];
+    [inspectorOpenWithButton setHidden:YES];
+    [inspectorControlsClip addSubview:inspectorOpenWithButton];
+
     inspectorFavoriteButton = [[[FilesStarBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [inspectorFavoriteButton setOutlined:YES];
     [inspectorFavoriteButton setFont:LMFont(12.5, NO)];
@@ -2568,6 +2584,142 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     [self showQuickLookForNode:selection];
+}
+
+- (void)openDefaultAppsSettings:(id)sender
+{
+    (void)sender;
+    NSString *cmd = @"/usr/bin/lumen-settings";
+    if ([[NSFileManager defaultManager] isExecutableFileAtPath:cmd]) {
+        [NSTask launchedTaskWithLaunchPath:cmd arguments:[NSArray arrayWithObject:@"defaults"]];
+        return;
+    }
+    NSString *helper = @"/usr/lib/lumenstep/show-apps";
+    if ([[NSFileManager defaultManager] isExecutableFileAtPath:helper]) {
+        [NSTask launchedTaskWithLaunchPath:helper arguments:[NSArray arrayWithObjects:@"--settings", @"defaults", nil]];
+    }
+}
+
+- (void)openWithMenuAction:(NSMenuItem *)sender
+{
+    NSDictionary *rep = [sender representedObject];
+    NSString *path = [rep objectForKey:@"path"];
+    NSString *appID = [rep objectForKey:@"id"];
+    if (![path length] || ![appID length] || !isStrictlyInsideRoot(path)) return;
+    BOOL ok = filesLaunchPathWithDesktopID(path, appID);
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesOpenWith: mode=once app=%@ path=%@ ok=%d", appID, path, ok ? 1 : 0);
+    }
+}
+
+- (void)setDefaultAppMenuAction:(NSMenuItem *)sender
+{
+    NSDictionary *rep = [sender representedObject];
+    NSString *ctype = [rep objectForKey:@"type"];
+    NSString *appID = [rep objectForKey:@"id"];
+    if (![ctype length] || ![appID length]) return;
+    BOOL ok = filesSetDefaultDesktopIDForType(appID, ctype);
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesOpenWith: mode=default app=%@ type=%@ ok=%d", appID, ctype, ok ? 1 : 0);
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSMenu *)openWithSubmenuForNode:(FSNode *)node includeSetDefault:(BOOL)includeDefault
+{
+    NSString *ctype = filesContentTypeForNode(node);
+    if (![ctype length]) return nil;
+    NSArray *handlers = filesHandlersForContentType(ctype, NULL, NULL);
+    BOOL hasSettings = [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
+                       [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"];
+    if (![handlers count] && !hasSettings) return nil;
+
+    NSMenu *sub = [[[NSMenu alloc] initWithTitle:@"Open With"] autorelease];
+    [sub setAutoenablesItems:NO];
+    NSString *targetPath = [node path];
+    for (NSDictionary *entry in handlers) {
+        NSString *name = [entry objectForKey:@"name"];
+        BOOL isDef = [[entry objectForKey:@"default"] boolValue];
+        NSString *label = isDef ? [NSString stringWithFormat:@"%@ (Default)", name] : name;
+        NSMenuItem *item = [sub addItemWithTitle:label action:@selector(openWithMenuAction:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setEnabled:YES];
+        [item setRepresentedObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            targetPath, @"path",
+            [entry objectForKey:@"id"], @"id",
+            ctype, @"type",
+            nil]];
+    }
+    if (includeDefault && [handlers count] > 0) {
+        [sub addItem:[NSMenuItem separatorItem]];
+        NSMenu *alwaysMenu = [[[NSMenu alloc] initWithTitle:@"Always Open With"] autorelease];
+        [alwaysMenu setAutoenablesItems:NO];
+        for (NSDictionary *entry in handlers) {
+            NSMenuItem *aitem = [alwaysMenu addItemWithTitle:[entry objectForKey:@"name"]
+                                                      action:@selector(setDefaultAppMenuAction:)
+                                               keyEquivalent:@""];
+            [aitem setTarget:self];
+            [aitem setEnabled:YES];
+            [aitem setState:[[entry objectForKey:@"default"] boolValue] ? NSOnState : NSOffState];
+            [aitem setRepresentedObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                [entry objectForKey:@"id"], @"id",
+                ctype, @"type",
+                nil]];
+        }
+        NSMenuItem *alwaysRoot = [sub addItemWithTitle:@"Always Open With" action:NULL keyEquivalent:@""];
+        [alwaysRoot setSubmenu:alwaysMenu];
+    }
+    if (hasSettings) {
+        if ([sub numberOfItems] > 0) [sub addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *prefsItem = [sub addItemWithTitle:@"Default Apps Settings…"
+                                               action:@selector(openDefaultAppsSettings:)
+                                        keyEquivalent:@""];
+        [prefsItem setTarget:self];
+        [prefsItem setEnabled:YES];
+    }
+    return [sub numberOfItems] > 0 ? sub : nil;
+}
+
+- (void)showInspectorOpenWithMenu:(id)sender
+{
+    (void)sender;
+    if (!selection || [selection isDirectory]) return;
+    NSString *ctype = filesContentTypeForNode(selection);
+    if (![ctype length]) return;
+    NSArray *handlers = filesHandlersForContentType(ctype, NULL, NULL);
+    BOOL hasSettings = [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
+                       [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"];
+    if (![handlers count] && !hasSettings) return;
+
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Default Application"] autorelease];
+    [menu setAutoenablesItems:NO];
+    NSString *desc = filesContentTypeDescription(ctype);
+    NSMenuItem *header = [menu addItemWithTitle:[NSString stringWithFormat:@"Always Open %@ With", desc]
+                                         action:NULL
+                                  keyEquivalent:@""];
+    [header setEnabled:NO];
+    for (NSDictionary *entry in handlers) {
+        NSMenuItem *item = [menu addItemWithTitle:[entry objectForKey:@"name"]
+                                           action:@selector(setDefaultAppMenuAction:)
+                                    keyEquivalent:@""];
+        [item setTarget:self];
+        [item setEnabled:YES];
+        [item setState:[[entry objectForKey:@"default"] boolValue] ? NSOnState : NSOffState];
+        [item setRepresentedObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [entry objectForKey:@"id"], @"id",
+            ctype, @"type",
+            nil]];
+    }
+    if (hasSettings) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *prefsItem = [menu addItemWithTitle:@"Default Apps Settings…"
+                                               action:@selector(openDefaultAppsSettings:)
+                                        keyEquivalent:@""];
+        [prefsItem setTarget:self];
+        [prefsItem setEnabled:YES];
+    }
+    [inspectorOpenWithButton showMenu:menu];
 }
 
 // --- Column View Geometry ---
@@ -3833,6 +3985,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
         if (single) {
             [self addContextItemTo:entries title:@"Open" shortcut:@"Enter" action:@selector(openSelected:) enabled:YES checked:NO destructive:NO];
+            if (!singleDir) {
+                NSMenu *openWith = [self openWithSubmenuForNode:lead includeSetDefault:YES];
+                if (openWith) {
+                    NSMenuItem *owItem = [entries addItemWithTitle:@"Open With" action:NULL keyEquivalent:@""];
+                    [owItem setSubmenu:openWith];
+                    [owItem setEnabled:YES];
+                }
+            }
             if (singleDir) {
                 contextTargetPath = [[lead path] copy];
                 [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];

@@ -201,6 +201,128 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
             self.assertIn('audio/mpeg', set_mimes)
             self.assertIn('audio/flac', set_mimes)
 
+    def test_dynamic_terminal_protocols_and_xdg_terminal_exec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_home = root / 'cfg'
+            data_dir = root / 'usr/share'
+            apps_dir = data_dir / 'applications'
+            term_cfg_dir = data_dir / 'xdg-terminal-exec'
+            bin_dir = root / 'bin'
+            for d in (cfg_home, apps_dir, term_cfg_dir, bin_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            lumen_term_bin = bin_dir / 'lumen-terminal'
+            alacritty_bin = bin_dir / 'alacritty'
+            for b in (lumen_term_bin, alacritty_bin):
+                b.write_text('#!/bin/sh\nexit 0\n')
+                b.chmod(0o755)
+
+            (apps_dir / 'org.lumenstep.terminal.desktop').write_text(
+                '[Desktop Entry]\n'
+                'Type=Application\n'
+                'Name=Terminal (LumenStep)\n'
+                f'TryExec={lumen_term_bin}\n'
+                f'Exec={lumen_term_bin}\n'
+                'Categories=System;TerminalEmulator;\n'
+                'X-TerminalArgExec=-e\n'
+                'X-TerminalArgTitle=-T\n'
+                'X-TerminalArgDir=--working-directory=\n'
+            )
+            (apps_dir / 'Alacritty.desktop').write_text(
+                '[Desktop Entry]\n'
+                'Type=Application\n'
+                'Name=Alacritty\n'
+                f'TryExec={alacritty_bin}\n'
+                f'Exec={alacritty_bin}\n'
+                'Categories=System;TerminalEmulator;\n'
+            )
+            shutil.copy(LOGIN / 'lumenstep-xdg-terminals.list', term_cfg_dir / 'lumenstep-xdg-terminals.list')
+
+            env = dict(
+                os.environ,
+                XDG_CURRENT_DESKTOP='LumenStep',
+                XDG_CONFIG_HOME=str(cfg_home),
+                XDG_CONFIG_DIRS=str(root / 'etc-xdg'),
+                XDG_DATA_HOME=str(root / 'data-home'),
+                XDG_DATA_DIRS=str(data_dir),
+                PATH=f'{bin_dir}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            )
+
+            # 1. Out of the box, xdg-terminal-exec resolves Lumen Terminal under LumenStep.
+            out = subprocess.check_output(
+                [sys.executable, str(LOGIN / 'xdg-terminal-exec'), '--print-cmd', '--dir=/tmp', '-T', 'btop++', 'btop'],
+                env=env, text=True,
+            ).strip()
+            self.assertEqual(
+                out,
+                f'{lumen_term_bin} --working-directory=/tmp -T btop++ -e btop',
+            )
+
+            # 2. Verify dynamic Terminal, protocol handler, and MIME discovery in Preferences.
+            def fake_app(app_id, name, types=(), categories='', nodisplay=False):
+                a = MagicMock()
+                a.get_id.return_value = app_id
+                a.get_display_name.return_value = name
+                a.get_supported_types.return_value = types
+                a.get_categories.return_value = categories
+                a.get_filename.return_value = f'/usr/share/applications/{app_id}'
+                a.should_show.return_value = not nodisplay
+                a.get_nodisplay.return_value = nodisplay
+                a.equal.side_effect = lambda other: other is not None and other.get_id() == app_id
+                return a
+
+            lumen_t = fake_app('org.lumenstep.terminal.desktop', 'Terminal (LumenStep)', (), 'System;TerminalEmulator;')
+            alac_t = fake_app('Alacritty.desktop', 'Alacritty', (), 'System;TerminalEmulator;')
+            t3_a = fake_app('com.t3tools.T3Code.desktop', 'T3 Code', ('x-scheme-handler/t3code',))
+            t3_b = fake_app('t3code.desktop', 'T3 Code (Dev)', ('x-scheme-handler/t3code',))
+            oauth_internal = fake_app('oauth.desktop', 'OAuth Helper', ('x-scheme-handler/goa-oauth2',), nodisplay=True)
+            svg_viewer = fake_app('org.lumenstep.preview.desktop', 'Preview (LumenStep)', ('image/svg+xml',))
+            inkscape = fake_app('org.inkscape.Inkscape.desktop', 'Inkscape', ('image/svg+xml',))
+            all_apps = [lumen_t, alac_t, t3_a, t3_b, oauth_internal, svg_viewer, inkscape]
+
+            with patch.dict(os.environ, env, clear=False), \
+                 patch.object(prefs_mod.Gio.AppInfo, 'get_all', return_value=all_apps), \
+                 patch.object(prefs_mod.Gio.AppInfo, 'get_all_for_type', side_effect=lambda m: [
+                     a for a in all_apps if m in a.get_supported_types()
+                 ]), \
+                 patch.object(prefs_mod.Gio.AppInfo, 'get_default_for_type', side_effect=lambda m, _: (
+                     t3_a if m == 'x-scheme-handler/t3code' else svg_viewer if m == 'image/svg+xml' else None
+                 )):
+                p = prefs_mod.Preferences(MagicMock(), False, {})
+                defs = p.defaults()
+                self.assertEqual(defs['Terminal'], {'names': ['Terminal (LumenStep)', 'Alacritty'], 'index': 0})
+                # Dynamic URI protocol discovered; internal single-provider NoDisplay OAuth helper filtered out.
+                proto_keys = [r['key'] for r in p.sections['protocols']]
+                self.assertIn('scheme:t3code', proto_keys)
+                self.assertNotIn('scheme:goa-oauth2', proto_keys)
+                self.assertEqual(defs['scheme:t3code'], {'names': ['T3 Code', 'T3 Code (Dev)'], 'index': 0})
+                # Dynamic file type discovered and flagged multi=True because 2 apps support image/svg+xml.
+                svg_rows = [r for r in p.sections['types'] if r['key'] == 'mime:image/svg+xml']
+                self.assertEqual(len(svg_rows), 1)
+                self.assertTrue(svg_rows[0]['multi'])
+
+                # Switch default terminal to Alacritty and verify xdg-terminal-exec follows it immediately.
+                p.update('Terminal', 1)
+                defs2 = p.defaults()
+                self.assertEqual(defs2['Terminal']['index'], 1)
+                self.assertTrue(p.sections['hasCustom'])
+
+            out_alacritty = subprocess.check_output(
+                [sys.executable, str(LOGIN / 'xdg-terminal-exec'), '--print-cmd', 'btop'],
+                env=env, text=True,
+            ).strip()
+            self.assertEqual(out_alacritty, f'{alacritty_bin} -e btop')
+
+            # Reset restores Lumen Terminal as default.
+            with patch.dict(os.environ, env, clear=False):
+                p.update('defaults.reset', 1)
+            out_reset = subprocess.check_output(
+                [sys.executable, str(LOGIN / 'xdg-terminal-exec'), '--print-cmd', 'btop'],
+                env=env, text=True,
+            ).strip()
+            self.assertEqual(out_reset, f'{lumen_term_bin} -e btop')
+
 
 class OpenDispatchBinaryTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('gcc') and shutil.which('dbus-run-session'), 'gcc and dbus-run-session required')

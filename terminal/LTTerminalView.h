@@ -15,10 +15,10 @@ extern NSString *const LTConfirmMultilinePasteKey;
 
 @interface LTTerminalView : NSView {
     LTSession *session;
-    NSString *sessionID, *sessionHost, *customName, *initialDirectory;
+    NSString *sessionID, *sessionHost, *customName, *defaultTitle, *initialDirectory;
     pid_t panePid, jobGroup;
     NSTimeInterval jobStart, modeCheckedAt;
-    BOOL jobFinished, paneAlternate, paneMouse;
+    BOOL jobFinished, paneAlternate, paneMouse, autoCloseOnCleanExit;
 
     // Typography & cell grid metrics
     CGFloat fontSize;
@@ -92,6 +92,8 @@ extern NSString *const LTConfirmMultilinePasteKey;
 + (void)enablePersistentSessions;
 - (void)startShell;
 - (void)startSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd;
+- (void)startCommand:(NSString *)program arguments:(NSArray *)args directory:(NSString *)cwd title:(NSString *)title hold:(BOOL)hold;
+- (BOOL)shouldAutoCloseOnExit;
 - (NSString *)sessionID;
 - (NSString *)sessionHost;
 - (NSString *)workingDirectory;

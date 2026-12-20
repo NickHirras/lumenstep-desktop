@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #import "LTManager.h"
+#import "LTSession.h"
 #import "LTWorkspace.h"
 #import "LTSessionStore.h"
 
@@ -15,7 +16,17 @@
     LTManager *manager;
     LTWorkspace *workspace;
     NSTimer *refresh;
+    NSString *cliProgram;
+    NSArray *cliArguments;
+    NSString *cliDirectory;
+    NSString *cliTitle;
+    BOOL cliHold;
 }
+- (void)configureCommand:(NSString *)program
+               arguments:(NSArray *)args
+               directory:(NSString *)cwd
+                   title:(NSString *)title
+                    hold:(BOOL)hold;
 - (void)newWindow:(id)sender;
 - (void)rebuildTabsMenu;
 @end
@@ -30,12 +41,28 @@
 }
 
 - (void)dealloc {
+    [cliProgram release];
+    [cliArguments release];
+    [cliDirectory release];
+    [cliTitle release];
     [manager release];
     [workspace release];
     [windows release];
     [lumenTheme release];
     [tabsMenu release];
     [super dealloc];
+}
+
+- (void)configureCommand:(NSString *)program
+               arguments:(NSArray *)args
+               directory:(NSString *)cwd
+                   title:(NSString *)title
+                    hold:(BOOL)hold {
+    [cliProgram release]; cliProgram = [program copy];
+    [cliArguments release]; cliArguments = [args copy];
+    [cliDirectory release]; cliDirectory = [cwd copy];
+    [cliTitle release]; cliTitle = [title copy];
+    cliHold = hold;
 }
 
 - (void)loadLumenTheme {
@@ -457,13 +484,24 @@
     [self loadLumenTheme];
     [LTTerminalView enablePersistentSessions];
     [self installMainMenu];
-    if (!getenv("LUMEN_CHANGE_PASSWORD")) {
+    BOOL directCommand = ([cliProgram length] > 0);
+    if (!getenv("LUMEN_CHANGE_PASSWORD") && !directCommand) {
         workspace = [[LTWorkspace alloc] initWithDelegate:self];
         NSArray *live = [LTSessionStore sessionsForHost:nil error:NULL];
         [self restoreLayouts:[workspace recoverableWindows:live] reconnect:YES];
     }
-    if (![windows count]) [self newWindow:nil];
-    [workspace checkpoint:[self windowLayouts]];
+    if (directCommand) {
+        LTWindowController *ctrl = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
+        [windows addObject:ctrl];
+        [ctrl openCommand:cliProgram arguments:cliArguments directory:cliDirectory title:cliTitle hold:cliHold];
+        [ctrl showWindow];
+        [self rebuildTabsMenu];
+    } else if ([cliDirectory length] > 0) {
+        [self openSession:nil host:nil directory:cliDirectory];
+    } else if (![windows count]) {
+        [self newWindow:nil];
+    }
+    if (workspace) [workspace checkpoint:[self windowLayouts]];
     refresh = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshSessions:)
                                             userInfo:nil repeats:YES];
 }
@@ -526,6 +564,90 @@
 
 @end
 
+static NSString *ltResolveWorkingDirectory(NSString *raw) {
+    if (![raw length]) return nil;
+    NSString *expanded = [raw stringByExpandingTildeInPath];
+    if (![expanded isAbsolutePath]) {
+        const char *caller = getenv("LUMEN_CALLER_PWD");
+        NSString *base = (caller && caller[0] == '/')
+            ? [NSString stringWithUTF8String:caller]
+            : [[NSFileManager defaultManager] currentDirectoryPath];
+        expanded = [base stringByAppendingPathComponent:expanded];
+    }
+    BOOL isDir = NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:expanded isDirectory:&isDir] && isDir) {
+        return [expanded stringByStandardizingPath];
+    }
+    return nil;
+}
+
+static void ltParseLaunchArguments(int argc, const char *argv[], LTAppDelegate *delegate) {
+    NSString *cwd = nil;
+    NSString *title = nil;
+    BOOL hold = NO;
+    NSMutableArray *cmdTokens = nil;
+
+    for (int i = 1; i < argc; i++) {
+        NSString *arg = [NSString stringWithUTF8String:argv[i] ?: ""];
+        if (cmdTokens) {
+            [cmdTokens addObject:arg];
+            continue;
+        }
+        if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"]) {
+            if (i + 1 < argc) i++;
+            continue;
+        }
+        if ([arg isEqualToString:@"-e"] || [arg isEqualToString:@"-x"] || [arg isEqualToString:@"--"]) {
+            cmdTokens = [NSMutableArray array];
+            continue;
+        }
+        if ([arg isEqualToString:@"--hold"] || [arg isEqualToString:@"--noclose"]) {
+            hold = YES;
+            continue;
+        }
+        if ([arg isEqualToString:@"-T"] || [arg isEqualToString:@"--title"]) {
+            if (i + 1 < argc) title = [NSString stringWithUTF8String:argv[++i] ?: ""];
+            continue;
+        }
+        if ([arg hasPrefix:@"--title="]) {
+            title = [arg substringFromIndex:[@"--title=" length]];
+            continue;
+        }
+        if ([arg isEqualToString:@"--working-directory"] || [arg isEqualToString:@"--dir"]) {
+            if (i + 1 < argc) cwd = ltResolveWorkingDirectory([NSString stringWithUTF8String:argv[++i] ?: ""]);
+            continue;
+        }
+        if ([arg hasPrefix:@"--working-directory="]) {
+            cwd = ltResolveWorkingDirectory([arg substringFromIndex:[@"--working-directory=" length]]);
+            continue;
+        }
+        if ([arg hasPrefix:@"--dir="]) {
+            cwd = ltResolveWorkingDirectory([arg substringFromIndex:[@"--dir=" length]]);
+            continue;
+        }
+    }
+
+    NSString *program = nil;
+    NSArray *args = nil;
+    if ([cmdTokens count] > 0) {
+        NSString *first = [cmdTokens objectAtIndex:0];
+        if ([cmdTokens count] == 1 &&
+            ![LTSession resolveExecutablePath:first] &&
+            [first rangeOfCharacterFromSet:[NSCharacterSet whitespaceCharacterSet]].location != NSNotFound) {
+            program = @"/bin/sh";
+            args = [NSArray arrayWithObjects:@"-c", first, nil];
+        } else {
+            program = first;
+            args = [cmdTokens count] > 1
+                ? [cmdTokens subarrayWithRange:NSMakeRange(1, [cmdTokens count] - 1)]
+                : [NSArray array];
+        }
+    }
+    if ([program length] > 0 || [cwd length] > 0) {
+        [delegate configureCommand:program arguments:args directory:cwd title:title hold:hold];
+    }
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [[NSUserDefaults standardUserDefaults] registerDefaults:
@@ -536,6 +658,7 @@ int main(int argc, const char *argv[]) {
             nil]];
     [NSApplication sharedApplication];
     LTAppDelegate *delegate = [[LTAppDelegate alloc] init];
+    ltParseLaunchArguments(argc, argv, delegate);
     [NSApp setDelegate:delegate];
     [NSApp run];
     [delegate release];

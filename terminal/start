@@ -11,6 +11,7 @@ else
     app="/work/build/terminal/LumenTerminal.app/LumenTerminal"
 fi
 
+export LUMEN_CALLER_PWD="${LUMEN_CALLER_PWD:-$PWD}"
 cd "$HOME"
 exec "$app" \
     -GSTheme "$theme" \

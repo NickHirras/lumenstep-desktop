@@ -50,8 +50,8 @@ static const SettingsPage settingsPages[] = {
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
      @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery"},
-    {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
-     @"applications associations open with folders directories file manager plain text markdown pdf jpeg jpg png audio music listen web links email mailto browser files calendar ics contacts vcard packages deb store"},
+    {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
+     @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
@@ -126,17 +126,23 @@ static const Destination destinations[]={
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
-    {8,@"Folders",@"Folders",@"files directory file manager"},
-    {8,@"Web links",@"Web links",@"browser"},
-    {8,@"Plain text",@"Plain text",@"editor markdown"},
-    {8,@"PDF",@"PDF",@"documents preview"},
-    {8,@"JPEG",@"JPEG",@"jpg images preview"},
-    {8,@"PNG",@"PNG",@"images preview"},
-    {8,@"Audio",@"Audio",@"music listen mp3 flac"},
+    {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
+    {8,@"Web links",@"Web links",@"browser http https html"},
     {8,@"Email",@"Email",@"mail mailto"},
+    {8,@"Folders",@"Folders",@"files directory file manager"},
+    {8,@"Plain text",@"Plain text",@"editor txt"},
+    {8,@"Markdown",@"Markdown",@"md notes editor"},
+    {8,@"PDF",@"PDF",@"documents preview"},
+    {8,@"Images",@"Images",@"jpeg jpg png webp tiff gif photos preview"},
+    {8,@"Audio",@"Audio",@"music listen mp3 flac wav"},
+    {8,@"Video & streams",@"Video & streams",@"mp4 mkv webm iptv m3u hls watch video"},
+    {8,@"Feeds",@"Feeds",@"rss atom opml reader news"},
     {8,@"Calendar",@"Calendar",@"events ics"},
     {8,@"Contacts",@"Contacts",@"address book vcard vcf"},
+    {8,@"Font files",@"Font files",@"ttf otf typefaces"},
+    {8,@"Archives",@"Archives",@"zip tar gz 7z xz"},
     {8,@"Packages",@"Packages",@"deb store software"},
+    {8,@"defaults.filter",@"File Types",@"mime extension protocol scheme open with"},
     {6,@"powerProfile",@"Power mode",@"performance balanced power saver profile energy"},
     {6,@"autoSaver",@"Automatic Battery Saver",@"low battery dim power saving 20"},
     {6,@"brightness",@"Brightness",@"backlight"},
@@ -934,7 +940,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     int formProtocol, lastAdded;
     BOOL adding;
     NSMutableData *pending;
-    NSTextField *profileName, *profileEmail, *search, *light, *dark, *password;
+    NSTextField *profileName, *profileEmail, *search, *light, *dark, *password, *defaultsFilter;
+    BOOL showAllFileTypes;
     LMLabeledField *custom;
     NSPopUpButton *networks, *saved;
     LMScrollView *sidebar, *content, *feedback;
@@ -1874,6 +1881,10 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     unichar key=[keys characterAtIndex:0];
     id focus=[[self window] firstResponder];
     BOOL inSearch=[search currentEditor] && [search currentEditor]==focus;
+    BOOL inDefaultsFilter=page==8 && defaultsFilter && [defaultsFilter currentEditor] && [defaultsFilter currentEditor]==focus;
+    if (key==27 && inDefaultsFilter && [[defaultsFilter stringValue] length]) {
+        [defaultsFilter setStringValue:@""]; [defaultsFilter setTag:0]; [self render]; return YES;
+    }
     if (key==27 && inSearch && filtering) { [self clearSearch:nil]; return YES; }
     if (key==NSF6FunctionKey) {
         if (inSearch || focus==list) [self select:selected open:YES];
@@ -1967,6 +1978,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         return;
     }
     if ([note object]==search) [self filterForSearchChange:YES];
+    else if ([note object]==defaultsFilter) [self render];
     else {
         [edited setTag:1];
         if (edited==custom)
@@ -2209,6 +2221,11 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             [self send:photo ? key : @"gallery.add" value:photo ? [[panel filenames] firstObject] : [panel filenames]];
         return;
     }
+    if ([key isEqual:@"defaults.toggleAll"]) {
+        showAllFileTypes=!showAllFileTypes; [self render];
+        [self focusControl:[controls objectForKey:@"defaults.toggleAll"]]; return;
+    }
+    if ([key isEqual:@"defaults.filter"]) return;
     if ([key isEqual:@"tab"]) { tab=[(NSPopUpButton *)sender indexOfSelectedItem]; [self render]; return; }
     id value=@"";
     if ([key isEqual:@"accent"]) {
@@ -2938,9 +2955,19 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             if (personal && number(state,@"checkpointSeconds"))
                 [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
             break;
-        case 8:
-            for (NSString *key in words(@"Folders|Plain text|PDF|JPEG|PNG|Audio|Web links|Email|Calendar|Contacts|Packages")) {
-                NSDictionary *d=field(field(state,@"defaults"),key);
+        case 8: {
+            NSDictionary *defs=field(state,@"defaults");
+            NSDictionary *sections=field(state,@"defaultSections");
+            NSArray *common=field(sections,@"common");
+            if (![common count]) {
+                NSMutableArray *fallback=[NSMutableArray array];
+                for (NSString *k in words(@"Terminal|Web links|Email|Folders|Plain text|Markdown|PDF|Images|JPEG|PNG|Audio|Video & streams|Feeds|Calendar|Contacts|Font files|Archives|Packages"))
+                    if (field(defs,k)) [fallback addObject:[NSDictionary dictionaryWithObjectsAndKeys:k,@"key",k,@"label",nil]];
+                common=fallback;
+            }
+            for (NSDictionary *row in common) {
+                NSString *key=text(row,@"key"), *label=text(row,@"label");
+                NSDictionary *d=field(defs,key);
                 if (!d) continue;
                 NSMutableArray *names=[NSMutableArray array];
                 for (id name in field(d,@"names"))
@@ -2951,10 +2978,89 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
                     index=[names count];
                     [names addObject:@"Not set"];
                 }
-                [self choice:key key:key items:names index:index];
+                [self choice:[label length] ? label : key key:key items:names index:(int)index];
             }
-            if (![order count]) [self row:@"File associations" detail:@"No registered applications"];
+            NSArray *protocols=field(sections,@"protocols");
+            if ([protocols count]) {
+                [self heading:@"Protocol Handlers"];
+                [self help:@"Custom link schemes registered by installed applications."];
+                for (NSDictionary *row in protocols) {
+                    NSString *key=text(row,@"key"), *label=text(row,@"label");
+                    NSDictionary *d=field(defs,key);
+                    if (!d) continue;
+                    NSMutableArray *names=[NSMutableArray array];
+                    for (id name in field(d,@"names"))
+                        [names addObject:[name isKindOfClass:[NSString class]] && [name length] ? name : @"Not set"];
+                    NSInteger index=number(d,@"index");
+                    if (index<0 || index>=(NSInteger)[names count]) {
+                        index=[names count];
+                        [names addObject:@"Not set"];
+                    }
+                    [self choice:[label length] ? label : key key:key items:names index:(int)index];
+                }
+            }
+            NSArray *types=field(sections,@"types");
+            if ([types count]) {
+                [self heading:@"File Types"];
+                defaultsFilter=[self input:@"" key:@"defaults.filter"];
+                [[defaultsFilter cell] setPlaceholderString:@"Filter by format or MIME type"];
+                [form addRow:@"Filter file types" controls:[NSArray arrayWithObject:defaultsFilter]];
+                NSString *q=[[defaultsFilter stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                NSArray *qTerms=[q length] ? [q componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : nil;
+                NSMutableArray *matched=[NSMutableArray array];
+                NSUInteger multiCount=0;
+                for (NSDictionary *row in types) {
+                    if (number(row,@"multi")) multiCount++;
+                    if ([qTerms count]) {
+                        if (matchesSearch(qTerms,text(row,@"label"),text(row,@"search")))
+                            [matched addObject:row];
+                    } else if (showAllFileTypes || number(row,@"multi")) {
+                        [matched addObject:row];
+                    }
+                }
+                NSUInteger limit=[qTerms count] ? 60 : (showAllFileTypes ? 200 : 40);
+                NSUInteger count=MIN([matched count],limit);
+                for (NSUInteger idx=0; idx<count; idx++) {
+                    NSDictionary *row=[matched objectAtIndex:idx];
+                    NSString *key=text(row,@"key"), *label=text(row,@"label");
+                    NSDictionary *d=field(defs,key);
+                    if (!d) continue;
+                    NSMutableArray *names=[NSMutableArray array];
+                    for (id name in field(d,@"names"))
+                        [names addObject:[name isKindOfClass:[NSString class]] && [name length] ? name : @"Not set"];
+                    NSInteger index=number(d,@"index");
+                    if (index<0 || index>=(NSInteger)[names count]) {
+                        index=[names count];
+                        [names addObject:@"Not set"];
+                    }
+                    [self choice:[label length] ? label : key key:key items:names index:(int)index];
+                }
+                if ([qTerms count] && ![matched count]) {
+                    [self help:@"No matching file types."];
+                } else if ([matched count]>limit) {
+                    [self help:[NSString stringWithFormat:@"Showing %lu of %lu matching file types. Refine the filter to narrow the list.",
+                        (unsigned long)limit,(unsigned long)[matched count]]];
+                } else if (![qTerms count] && !multiCount && !showAllFileTypes) {
+                    [self help:@"Type a format or extension above, or browse all registered MIME types."];
+                }
+                if (![qTerms count] && ([types count]>multiCount || showAllFileTypes)) {
+                    NSString *toggleTitle=showAllFileTypes
+                        ? @"Show fewer file types"
+                        : [NSString stringWithFormat:@"Show all %lu file types",(unsigned long)[types count]];
+                    [self buttons:[NSArray arrayWithObject:[self button:toggleTitle key:@"defaults.toggleAll"]]];
+                }
+            } else {
+                defaultsFilter=nil;
+            }
+            if (![order count]) {
+                [self row:@"File associations" detail:@"No registered applications"];
+            } else {
+                NSButton *reset=[self button:@"Restore default associations" key:@"defaults.reset"];
+                [reset setEnabled:sections ? (BOOL)number(sections,@"hasCustom") : YES];
+                [self buttons:[NSArray arrayWithObject:reset]];
+            }
             break;
+        }
         case 13: {
             NSDictionary *history=field(state,@"clipboard");
             BOOL available=number(history,@"available");

@@ -113,6 +113,7 @@
 
 // Panes and workspaces
 - (void)openSession:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd;
+- (void)openCommand:(NSString *)program arguments:(NSArray *)args directory:(NSString *)cwd title:(NSString *)title hold:(BOOL)hold;
 - (void)splitRight:(id)sender;
 - (void)splitBelow:(id)sender;
 - (void)nextPane:(id)sender;

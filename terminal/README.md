@@ -12,6 +12,8 @@ Terminal features the unified 48-unit header with stationary width-responsive wi
 
 Nested development sessions and the optional Preview login use isolated homes. The nested personal directory maps to `~/LumenStep/` on the host.
 
+Console desktop entries (`Terminal=true`, such as `btop++`) launch in Lumen Terminal out of the box through `xdg-terminal-exec` and `lumenstep-xdg-terminals.list` (configurable under **System Settings → Default Apps → Terminal**). From the command line, run `lumen-terminal [--working-directory=<dir>] [-T <title>] [--hold] -e <command> [<arg>...]` (or `-- <command> [<arg>...]`) to open a dedicated direct-PTY command window without altering your saved session workspace; a command exiting with status `0` closes its tab automatically unless `--hold` is passed, while non-zero exits stay open so errors remain readable.
+
 ## Keep a session running
 
 Closing a tab, pane or window—or quitting Terminal—keeps resumable local and remote sessions running quietly in the background by default, without a blocking prompt. The shell, its working directory, variables and programs stay alive. **Ctrl+Shift+R** brings back the last detached local session. **Sessions → Running Sessions** lists the available sessions, their age, foreground command, folder and a preview. Select a session to rename or resume it. **Bring Here** focuses an open pane or transfers the session from another client. The previous client disconnects when a session moves.

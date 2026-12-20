@@ -5,7 +5,12 @@ if [ "${LUMEN_INSTALLED:-}" = 1 ]; then
     [ -n "${LUMEN_RUN:-}" ] || exit 1
     out="$LUMEN_RUN/out"
     case "${0##*/}" in
-        lumen-settings|SystemPreferences) set -- --settings ;;
+        lumen-settings|SystemPreferences)
+            if [ "$#" -le 1 ]; then
+                set -- --settings ${1:+"$1"}
+            else
+                exit 2
+            fi ;;
     esac
 else
     [ "${0##*/}" = show-apps ] || exit 1
@@ -18,7 +23,7 @@ case "${1:-}" in
     --notifications) touch "$out/show-notifications" ;;
     --settings)
         case "${2:-}" in
-            ''|desktop|appearance|displays) ;;
+            ''|network|sound|lock|displays|appearance|typography|power|desktop|defaults|accounts|input|users|notifications|clipboard|about) ;;
             *) exit 2 ;;
         esac
         # Publish complete requests, including an explicitly empty destination.

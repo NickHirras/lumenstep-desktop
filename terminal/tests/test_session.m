@@ -487,6 +487,11 @@ static void testWebURLs(void) {
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
+    LT_ASSERT([[LTSession resolveExecutablePath:@"sh"] hasSuffix:@"/sh"],
+              "Expected bare PATH lookup for 'sh'");
+    LT_ASSERT([LTSession resolveExecutablePath:@"definitely-not-a-real-binary-xyz"] == nil,
+              "Expected missing command lookup to return nil");
+
     testWebURLs();
     testColorsAndAttributes();
     testUnicodeAndWideChars();
