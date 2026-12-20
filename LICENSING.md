@@ -12,6 +12,8 @@ The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1
 
 The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1.8.6 with a LumenStep indicator. Both use the MIT license. The package includes the upstream notice in `swaylock.copyright`.
 
+The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright).
+
 ## What we build
 
 The repository contains a shell, theme, first-party AppKit applications, build scripts, patches and sample data. We use Debian's packaged GNUstep core libraries (`gnustep-base`, `gnustep-gui`), build our own native applications (`LumenFiles`, `LumenCalendar`, `LumenContacts`, `LumenMail`, `LumenEditor`, `LumenTerminal`, `LumenStore`, and utilities) directly from Objective-C sources, build private copies of ProjectCenter 0.7.0 and Interface Builder (Gorm 1.5.0), and compile an owned GNUstep Wayland backend (`wayland/src/`) and pasteboard server for the native session.

@@ -16,7 +16,6 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import capture
-import shutter
 
 
 class CaptureUnitTests(unittest.TestCase):
@@ -379,18 +378,30 @@ class CaptureUnitTests(unittest.TestCase):
                 dict(app_id='Editor', title='Other', x=0, y=0, width=400, height=400)]))
             self.assertEqual(service._resolve_target_region(), (None, None))
 
-    def test_shutter_wav_synthesis(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            wav_path = Path(tmp) / 'shutter.wav'
-            shutter.synthesize_shutter(wav_path)
-            self.assertTrue(wav_path.is_file())
-            with wave.open(str(wav_path), 'rb') as w:
-                self.assertEqual(w.getnchannels(), 1)
-                self.assertEqual(w.getsampwidth(), 2)
-                self.assertEqual(w.getframerate(), 44100)
-                self.assertGreater(w.getnframes(), 4000)
-                data = w.readframes(w.getnframes())
-                self.assertTrue(any(b != 0 for b in data))
+    def test_screenshot_shutter(self):
+        def grim(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(b'image')
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory() as tmp, patch('capture.subprocess.run', grim), \
+                patch('capture.play_shutter_sound') as play:
+            app = Mock()
+            app.prefs = dict(mode='screen', pointer=False, picturesDir=tmp, sound=True)
+            capture.Capture._take_screenshot(app, None, None)
+            worker = app.pool.submit.call_args.args[0]
+            app.prefs['sound'] = False
+            self.assertTrue(worker().is_file())
+            play.assert_called_once()
+            with wave.open(str(play.call_args.args[0]), 'rb') as wav:
+                self.assertEqual(wav.getnchannels(), 1)
+                self.assertEqual(wav.getsampwidth(), 2)
+                self.assertEqual(wav.getframerate(), 44100)
+                self.assertTrue(any(wav.readframes(wav.getnframes())))
+
+            play.reset_mock()
+            capture.Capture._take_screenshot(app, None, None)
+            app.pool.submit.call_args.args[0]()
+            play.assert_not_called()
 
     @unittest.skipIf(capture.cairo is None, 'cairo unavailable')
     def test_tray_icon_cairo_states(self):

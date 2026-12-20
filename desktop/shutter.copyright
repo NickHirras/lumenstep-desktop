@@ -1,0 +1,11 @@
+desktop/shutter.wav is adapted from camera-shutter.oga in the freedesktop
+sound theme 0.8. Copyright Freesound user horsthorstensen (sample 72714).
+https://freesound.org/people/horsthorstensen/sounds/72714/
+https://deb.debian.org/debian/pool/main/s/sound-theme-freedesktop/sound-theme-freedesktop_0.8.orig.tar.bz2
+
+The theme's CREDITS records relicensing with the author's permission.
+The recording and this adaptation are licensed under CC BY-SA 3.0 Unported.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+LumenStep mixed the recording to mono, resampled it to 44.1 kHz, trimmed
+it to 60–385 ms and faded the last 30 ms before saving as 16-bit PCM.

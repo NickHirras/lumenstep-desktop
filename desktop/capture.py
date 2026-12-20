@@ -1894,24 +1894,6 @@ class Capture:
                 return path
         return candidates[0]
 
-    def _shutter_wav(self) -> Path:
-        for path in (
-            self.root / 'desktop/shutter.wav',
-            self.root / 'opt/lumen/shutter.wav',
-            Path('/opt/lumen/shutter.wav'),
-            Path('/desktop/shutter.wav'),
-            Path(__file__).with_name('shutter.wav'),
-        ):
-            if path.is_file():
-                return path
-        target = self.runtime / 'lumen-shutter.wav'
-        try:
-            import shutter
-            shutter.synthesize_shutter(target)
-        except Exception:
-            pass
-        return target
-
     def _check_trigger_file(self, *_):
         if self.trigger_file.exists():
             self.trigger_file.unlink(missing_ok=True)
@@ -3154,7 +3136,7 @@ class Capture:
         cmd = build_grim_command(
             tmp_path, mode=mode, pointer=pointer, region=region, output_name=output_name
         )
-        shutter_wav = self._shutter_wav() if self.prefs['sound'] else None
+        shutter_wav = Path(__file__).with_name('shutter.wav') if self.prefs['sound'] else None
 
         def worker():
             try:
