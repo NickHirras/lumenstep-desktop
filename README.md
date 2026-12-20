@@ -354,7 +354,7 @@ The disposable demo uses the cached Debian catalog. Personal sessions can fetch 
 | --- | --- |
 | [![Discover Debian software](docs/screenshots/store.png)](docs/screenshots/store.png) | [![GIMP with Debian screenshots](docs/screenshots/store-detail.png)](docs/screenshots/store-detail.png) |
 
-In the installed desktop, **Store changes the real Debian system** after confirmation and administrator authentication. Only use packages and repositories you trust. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
+In the installed desktop, **Store changes the real Debian system** after confirmation and administrator authentication. Only use packages and repositories you trust. Open **Firmware** (**Ctrl+U**) for optional device firmware updates via Debian’s `fwupd` (LVFS) service, with guided one-click `fwupd` installation when absent and explicit device/version/power/reboot review before applying updates. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
 
 ## GNUMail with Lumen
 

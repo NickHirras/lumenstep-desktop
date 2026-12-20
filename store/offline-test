@@ -24,6 +24,88 @@ Description: Fieldwork notebook
  A documentation-only package for testing the local installer.
 CTL
 dpkg-deb --build --root-owner-group /tmp/sample /tmp/fieldwork.deb
+rm -f /tmp/fwupd-applied
+cat >/tmp/mock-fwupdmgr <<'MOCKFW'
+#!/bin/bash
+set -euo pipefail
+state_file="${LUMEN_PROBE_FWUPD_STATE:-/tmp/fwupd-applied}"
+applied() { test -f "$state_file" && grep -Fqx "$1" "$state_file"; }
+cmd=""
+for a in "$@"; do
+    case "$a" in
+        get-devices|get-updates|refresh|update) cmd="$a"; break ;;
+    esac
+done
+dev1_id="2e5dfda6e06db5951d9defd894a45dc737a76da7"
+dev2_id="b7787ed5-7008-4da9-8475-b8779d835882"
+dev3_id="813b4757e78d708603a80ead0a2b6ef1364b7790"
+v1="0.1.70"; applied "$dev1_id" && v1="0.1.72"
+v2="31.00"; applied "$dev2_id" && v2="33.00"
+case "$cmd" in
+    get-devices)
+        cat <<JSON
+{
+  "Devices": [
+    {
+      "Name": "System Firmware",
+      "DeviceId": "$dev1_id",
+      "Vendor": "Lenovo",
+      "Summary": "UEFI System Resource Table device",
+      "Plugin": "uefi_capsule",
+      "Protocols": ["org.uefi.capsule"],
+      "Version": "$v1",
+      "Flags": ["internal", "updatable", "supported", "require-ac", "needs-reboot"],
+      "Problems": ["require-ac-power"]
+    },
+    {
+      "Name": "Thunderbolt Controller",
+      "DeviceId": "$dev2_id",
+      "Vendor": "Intel",
+      "Summary": "USB4 / Thunderbolt host router firmware",
+      "Plugin": "thunderbolt",
+      "Protocols": ["com.intel.thunderbolt"],
+      "Version": "$v2",
+      "Flags": ["internal", "updatable", "supported", "needs-reboot"]
+    },
+    {
+      "Name": "Integrated Camera",
+      "DeviceId": "$dev3_id",
+      "Vendor": "Chicony",
+      "Summary": "USB video capture controller",
+      "Plugin": "dfu",
+      "Protocols": ["org.usb.dfu"],
+      "Version": "50.12",
+      "Flags": ["updatable", "supported"]
+    }
+  ]
+}
+JSON
+        exit 0 ;;
+    get-updates)
+        entries=()
+        if ! applied "$dev1_id"; then
+            entries+=("{\"Name\":\"System Firmware\",\"DeviceId\":\"$dev1_id\",\"Vendor\":\"Lenovo\",\"Version\":\"0.1.70\",\"Flags\":[\"internal\",\"updatable\",\"require-ac\",\"needs-reboot\"],\"Problems\":[\"require-ac-power\"],\"Releases\":[{\"Version\":\"0.1.72\",\"RemoteId\":\"lvfs\",\"Size\":14820352,\"Urgency\":\"high\",\"Summary\":\"Security and thermal management fixes\",\"Description\":\"<p>Resolves UEFI capsule security issues and improves sleep stability.</p>\"}]}")
+        fi
+        if ! applied "$dev2_id"; then
+            entries+=("{\"Name\":\"Thunderbolt Controller\",\"DeviceId\":\"$dev2_id\",\"Vendor\":\"Intel\",\"Version\":\"31.00\",\"Flags\":[\"internal\",\"updatable\",\"needs-reboot\"],\"Releases\":[{\"Version\":\"33.00\",\"RemoteId\":\"lvfs\",\"Size\":1245184,\"Urgency\":\"medium\",\"Summary\":\"Dock hotplug reliability improvements\"}]}")
+        fi
+        if [[ ${#entries[@]} -eq 0 ]]; then
+            exit 2
+        fi
+        printf '{"Devices":[%s]}\n' "$(IFS=,; echo "${entries[*]}")"
+        exit 0 ;;
+    *)
+        exit 0 ;;
+esac
+MOCKFW
+chmod +x /tmp/mock-fwupdmgr
+
+cat >/tmp/mock-fwupdmgr-empty <<'MOCKEMPTY'
+#!/bin/bash
+exit 2
+MOCKEMPTY
+chmod +x /tmp/mock-fwupdmgr-empty
+export LUMEN_STORE_FWUPDMGR=none
 trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
 await_log() {
     for _ in {1..100}; do
@@ -80,6 +162,14 @@ snap installed
 key alt+0
 await_log 'view=Updates'
 snap updates
+key alt+u
+await_log 'view=Firmware'
+await_log 'firmware-loaded installed=0 devices=0 updates=0'
+snap firmware-empty
+key Tab space
+await_log 'preview-ready action=install-pkg target=fwupd'
+snap firmware-install-preview
+key Return
 key alt+k
 await_log 'view=Repositories'
 snap repositories
@@ -101,6 +191,32 @@ snap large
 key alt+w
 closed
 echo 'light 4263EB 1' > /tmp/lumen-appearance
+LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr start fwpreview bash /work/store/start -View firmware
+await_log 'firmware-loaded installed=1 devices=3 updates=2'
+snap firmware-devices
+key Tab Tab space
+await_log 'preview-ready action=fwupd-update'
+snap firmware-review
+key Return
+xdotool windowsize "$win" 320 610
+snap firmware-compact
+key alt+w
+closed
+if grep -Fq 'transaction-done' "$log"; then exit 1; fi
+echo 'dark 4263EB 1' > /tmp/lumen-appearance
+LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr start fwdark bash /work/store/start -View firmware -LumenTextScale 2 -LumenReducedMotion YES
+await_log 'firmware-loaded installed=1 devices=3 updates=2'
+snap firmware-dark
+xdotool windowsize "$win" 320 610
+snap firmware-dark-compact
+key alt+w
+closed
+echo 'light 4263EB 1' > /tmp/lumen-appearance
+LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr-empty start fwempty bash /work/store/start -View firmware
+await_log 'firmware-loaded installed=1 devices=0 updates=0'
+snap firmware-nohw
+key alt+w
+closed
 # Only the separately linked probe can be used below this point.
 unset LUMEN_STORE_PREVIEW
 probe() { start "$1" ./StoreProbe -GSTheme "$LUMEN_STORE_THEME" -GSSuppressAppIcon YES \
@@ -164,4 +280,60 @@ await_log "probe ready recovery=0"
 key alt+q
 closed
 if grep -q 'mock dispatch' "$log"; then exit 1; fi
+
+# Firmware Flow (a): Missing fwupd -> one-click Review Install fwupd… -> automatic transition to active inventory.
+rm -f /tmp/fwupd-applied
+LUMEN_STORE_FWUPDMGR=none LUMEN_PROBE_ENABLE_FWUPD=/tmp/mock-fwupdmgr probe fwenable -View firmware
+await_log 'firmware-loaded installed=0 devices=0 updates=0'
+key Tab space
+await_log 'preview-ready action=install-pkg target=fwupd'
+key Tab space
+await_log 'mock dispatch install-pkg'
+await_log 'transaction-done action=install-pkg status=0'
+await_log 'firmware-loaded installed=1 devices=3 updates=2'
+snap firmware-enabled
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
+
+# Firmware Flow (b1): Cancel during firmware recheck prevents dispatch.
+LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr probe fwcancel -View firmware
+await_log 'firmware-loaded installed=1 devices=3 updates=2'
+key Tab Tab space
+await_log 'preview-ready action=fwupd-update'
+key Tab space
+await_log 'Rechecking'
+click 934 753
+await_log 'probe canceled'
+key alt+w
+closed
+if grep -q 'mock dispatch' "$log"; then exit 1; fi
+
+# Firmware Flow (b2): Apply reviewed firmware update -> transitions device to Up to date.
+rm -f /tmp/fwupd-applied
+LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr LUMEN_PROBE_FWUPD_STATUS=0 LUMEN_PROBE_FWUPD_STATE=/tmp/fwupd-applied probe fwapply -View firmware
+await_log 'firmware-loaded installed=1 devices=3 updates=2'
+key Tab Tab space
+await_log 'preview-ready action=fwupd-update'
+key Tab space
+await_log 'mock dispatch fwupd-update'
+await_log 'transaction-done action=fwupd-update status=0'
+await_log 'firmware-loaded installed=1 devices=3 updates=1'
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
+
+# Firmware Flow (b3): Firmware error recovery via Activity -> Reload clears recovery state.
+LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr LUMEN_PROBE_FWUPD_STATUS=1 LUMEN_PROBE_FWUPD_STATE=/tmp/fwupd-applied probe fwerror -View firmware
+await_log 'firmware-loaded installed=1 devices=3 updates=1'
+key Tab space
+await_log 'preview-ready action=fwupd-update'
+key Tab space
+await_log 'mock dispatch fwupd-update'
+await_log 'transaction-done action=fwupd-update status=1'
+focus 'Store Activity'
+key Tab space
+await_log 'probe ready recovery=0'
+key alt+q
+closed
 echo 'Store offline checks passed'

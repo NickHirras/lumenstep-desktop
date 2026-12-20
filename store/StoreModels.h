@@ -14,7 +14,8 @@ typedef enum {
     StoreCategoryInstalled,
     StoreCategoryUpdates,
     StoreCategoryRepositories,
-    StoreCategoryLocalDeb
+    StoreCategoryLocalDeb,
+    StoreCategoryFirmware
 } StoreCategory;
 
 @interface StorePackage : NSObject {
@@ -134,6 +135,69 @@ typedef enum {
 - (void)setFullImage:(NSImage *)v;
 @end
 
+@interface StoreFirmwareDevice : NSObject {
+    NSString *deviceId;
+    NSString *name;
+    NSString *vendor;
+    NSString *summary;
+    NSString *plugin;
+    NSString *protocol;
+    NSString *currentVersion;
+    NSString *updateVersion;
+    NSString *updateSummary;
+    NSString *updateUrgency;
+    NSString *updateRemote;
+    NSString *updateChecksum;
+    NSArray *problems;
+    long long updateSizeBytes;
+    BOOL needsReboot;
+    BOOL needsShutdown;
+    BOOL requiresAC;
+    BOOL acPowerMissing;
+    BOOL updatable;
+}
+- (NSString *)deviceId;
+- (void)setDeviceId:(NSString *)v;
+- (NSString *)name;
+- (void)setName:(NSString *)v;
+- (NSString *)vendor;
+- (void)setVendor:(NSString *)v;
+- (NSString *)summary;
+- (void)setSummary:(NSString *)v;
+- (NSString *)plugin;
+- (void)setPlugin:(NSString *)v;
+- (NSString *)protocol;
+- (void)setProtocol:(NSString *)v;
+- (NSString *)currentVersion;
+- (void)setCurrentVersion:(NSString *)v;
+- (NSString *)updateVersion;
+- (void)setUpdateVersion:(NSString *)v;
+- (NSString *)updateSummary;
+- (void)setUpdateSummary:(NSString *)v;
+- (NSString *)updateUrgency;
+- (void)setUpdateUrgency:(NSString *)v;
+- (NSString *)updateRemote;
+- (void)setUpdateRemote:(NSString *)v;
+- (NSString *)updateChecksum;
+- (void)setUpdateChecksum:(NSString *)v;
+- (NSArray *)problems;
+- (void)setProblems:(NSArray *)v;
+- (long long)updateSizeBytes;
+- (void)setUpdateSizeBytes:(long long)v;
+- (BOOL)needsReboot;
+- (void)setNeedsReboot:(BOOL)v;
+- (BOOL)needsShutdown;
+- (void)setNeedsShutdown:(BOOL)v;
+- (BOOL)requiresAC;
+- (void)setRequiresAC:(BOOL)v;
+- (BOOL)isACPowerMissing;
+- (void)setACPowerMissing:(BOOL)v;
+- (BOOL)isUpdatable;
+- (void)setUpdatable:(BOOL)v;
+- (BOOL)hasUpdate;
+- (NSString *)formattedUpdateSize;
+@end
+
 @interface StoreTransactionPreview : NSObject {
     NSString *plan, *digest;
     NSString *action;
@@ -152,6 +216,18 @@ typedef enum {
     NSString *repoComponents;
     NSString *repoKeyringPath;
     NSString *keySummary;
+    NSString *firmwareDeviceId;
+    NSString *firmwareVendor;
+    NSString *firmwareCurrentVersion;
+    NSString *firmwareTargetVersion;
+    NSString *firmwareUpdateSummary;
+    NSString *firmwareRemote;
+    NSArray *firmwarePlanItems;
+    NSUInteger firmwareUpdateCount;
+    BOOL firmwareNeedsReboot;
+    BOOL firmwareNeedsShutdown;
+    BOOL firmwareRequiresAC;
+    BOOL firmwareACMissing;
     BOOL ok;
     NSString *errorMessage;
 }
@@ -188,6 +264,30 @@ typedef enum {
 - (void)setRepoKeyringPath:(NSString *)v;
 - (NSString *)keySummary;
 - (void)setKeySummary:(NSString *)v;
+- (NSString *)firmwareDeviceId;
+- (void)setFirmwareDeviceId:(NSString *)v;
+- (NSString *)firmwareVendor;
+- (void)setFirmwareVendor:(NSString *)v;
+- (NSString *)firmwareCurrentVersion;
+- (void)setFirmwareCurrentVersion:(NSString *)v;
+- (NSString *)firmwareTargetVersion;
+- (void)setFirmwareTargetVersion:(NSString *)v;
+- (NSString *)firmwareUpdateSummary;
+- (void)setFirmwareUpdateSummary:(NSString *)v;
+- (NSString *)firmwareRemote;
+- (void)setFirmwareRemote:(NSString *)v;
+- (NSArray *)firmwarePlanItems;
+- (void)setFirmwarePlanItems:(NSArray *)v;
+- (NSUInteger)firmwareUpdateCount;
+- (void)setFirmwareUpdateCount:(NSUInteger)v;
+- (BOOL)firmwareNeedsReboot;
+- (void)setFirmwareNeedsReboot:(BOOL)v;
+- (BOOL)firmwareNeedsShutdown;
+- (void)setFirmwareNeedsShutdown:(BOOL)v;
+- (BOOL)firmwareRequiresAC;
+- (void)setFirmwareRequiresAC:(BOOL)v;
+- (BOOL)firmwareACMissing;
+- (void)setFirmwareACMissing:(BOOL)v;
 - (BOOL)isOk;
 - (void)setOk:(BOOL)v;
 - (NSString *)errorMessage;
@@ -201,6 +301,8 @@ typedef enum {
 + (BOOL)isValidSuite:(NSString *)suite;
 + (BOOL)isValidComponents:(NSString *)components normalizedCSV:(NSString **)outCSV;
 + (BOOL)isValidScreenshotURL:(NSString *)urlString;
++ (BOOL)isValidFirmwareDeviceId:(NSString *)deviceId;
++ (BOOL)isValidFirmwareVersion:(NSString *)version;
 + (StoreCategory)categoryForSection:(NSString *)section packageName:(NSString *)name;
 + (NSString *)titleForCategory:(StoreCategory)cat;
 + (NSString *)humanDisplayNameForPackage:(NSString *)name;

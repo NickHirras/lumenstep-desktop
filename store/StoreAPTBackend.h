@@ -7,6 +7,7 @@
 @protocol StoreAPTBackendDelegate <NSObject>
 - (void)backend:(StoreAPTBackend *)backend didLoadCatalog:(NSDictionary *)catalog;
 - (void)backend:(StoreAPTBackend *)backend didFailCatalog:(NSString *)error;
+- (void)backend:(StoreAPTBackend *)backend didLoadFirmware:(NSDictionary *)firmware;
 - (void)backend:(StoreAPTBackend *)backend didLoadDetails:(NSDictionary *)details forPackage:(NSString *)pkgName generation:(NSInteger)gen;
 - (void)backend:(StoreAPTBackend *)backend didLoadScreenshots:(NSArray *)screenshots
      forPackage:(NSString *)pkgName generation:(NSInteger)gen status:(NSString *)status;
@@ -29,7 +30,10 @@
 - (id)initWithDelegate:(id <StoreAPTBackendDelegate>)del;
 - (BOOL)allowFileRepos;
 - (NSString *)helperPath;
+- (NSString *)fwupdmgrPath;
+- (BOOL)isFwupdInstalled;
 - (void)loadCatalogAsync;
+- (void)loadFirmwareAsync;
 - (void)loadDetailsForPackageAsync:(NSString *)pkgName generation:(NSInteger)gen;
 - (void)fetchScreenshotsForPackageAsync:(NSString *)pkgName generation:(NSInteger)gen;
 - (void)fetchFullScreenshotAsync:(StoreScreenshot *)shot packageName:(NSString *)pkgName;
@@ -41,6 +45,9 @@
                  components:(NSString *)components
                 keyringPath:(NSString *)keyringPath;
 - (void)previewRemoveRepoAsync:(NSString *)repoId;
+- (void)previewFirmwareRefreshAsync;
+- (void)previewFirmwareUpdateAsync:(StoreFirmwareDevice *)device;
+- (void)previewFirmwareUpdateAllAsync:(NSArray *)devices;
 - (void)checkTransactionAsync:(StoreTransactionPreview *)preview;
 - (void)executeTransactionAsync:(StoreTransactionPreview *)preview;
 @end

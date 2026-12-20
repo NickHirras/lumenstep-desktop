@@ -121,6 +121,176 @@ static NSString *trimWhitespace(NSString *s) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+static NSString *stripSimpleHtml(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]] || ![raw length]) return @"";
+    NSMutableString *work = [NSMutableString stringWithString:raw];
+    [work replaceOccurrencesOfString:@"<li>" withString:@"\n• " options:NSCaseInsensitiveSearch range:NSMakeRange(0, [work length])];
+    [work replaceOccurrencesOfString:@"</p>" withString:@"\n" options:NSCaseInsensitiveSearch range:NSMakeRange(0, [work length])];
+    [work replaceOccurrencesOfString:@"<br>" withString:@"\n" options:NSCaseInsensitiveSearch range:NSMakeRange(0, [work length])];
+    [work replaceOccurrencesOfString:@"<br/>" withString:@"\n" options:NSCaseInsensitiveSearch range:NSMakeRange(0, [work length])];
+    [work replaceOccurrencesOfString:@"<br />" withString:@"\n" options:NSCaseInsensitiveSearch range:NSMakeRange(0, [work length])];
+    NSMutableString *out = [NSMutableString stringWithCapacity:[work length]];
+    BOOL inTag = NO;
+    for (NSUInteger i = 0; i < [work length]; i++) {
+        unichar c = [work characterAtIndex:i];
+        if (c == '<') { inTag = YES; continue; }
+        if (c == '>') { inTag = NO; continue; }
+        if (!inTag) [out appendFormat:@"%C", c];
+    }
+    [out replaceOccurrencesOfString:@"&amp;" withString:@"&" options:0 range:NSMakeRange(0, [out length])];
+    [out replaceOccurrencesOfString:@"&lt;" withString:@"<" options:0 range:NSMakeRange(0, [out length])];
+    [out replaceOccurrencesOfString:@"&gt;" withString:@">" options:0 range:NSMakeRange(0, [out length])];
+    [out replaceOccurrencesOfString:@"&quot;" withString:@"\"" options:0 range:NSMakeRange(0, [out length])];
+    [out replaceOccurrencesOfString:@"&#39;" withString:@"'" options:0 range:NSMakeRange(0, [out length])];
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *line in [out componentsSeparatedByString:@"\n"]) {
+        NSString *t = trimWhitespace(line);
+        if ([t length]) [lines addObject:t];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+static NSString *jsonString(NSDictionary *dict, NSString *key) {
+    id val = [dict objectForKey:key];
+    return [val isKindOfClass:[NSString class]] ? trimWhitespace(val) : @"";
+}
+
+static void applyFirmwareFlagsAndProblems(StoreFirmwareDevice *dev, NSDictionary *dict) {
+    NSArray *flags = [dict objectForKey:@"Flags"];
+    if ([flags isKindOfClass:[NSArray class]]) {
+        for (id item in flags) {
+            if (![item isKindOfClass:[NSString class]]) continue;
+            NSString *f = [(NSString *)item lowercaseString];
+            if ([f isEqual:@"updatable"] || [f isEqual:@"updatable-hidden"] || [f isEqual:@"supported"])
+                [dev setUpdatable:YES];
+            if ([f isEqual:@"needs-reboot"] || [f isEqual:@"only-offline"])
+                [dev setNeedsReboot:YES];
+            if ([f isEqual:@"needs-shutdown"]) {
+                [dev setNeedsShutdown:YES];
+                [dev setNeedsReboot:YES];
+            }
+            if ([f isEqual:@"require-ac"])
+                [dev setRequiresAC:YES];
+        }
+    }
+    NSArray *probs = [dict objectForKey:@"Problems"];
+    if ([probs isKindOfClass:[NSArray class]]) {
+        NSMutableArray *clean = [NSMutableArray array];
+        for (id item in probs) {
+            if (![item isKindOfClass:[NSString class]]) continue;
+            NSString *p = [(NSString *)item lowercaseString];
+            if ([p length]) [clean addObject:p];
+            if ([p rangeOfString:@"ac-power"].location != NSNotFound || [p isEqual:@"power-too-low"]) {
+                [dev setRequiresAC:YES];
+                [dev setACPowerMissing:YES];
+            }
+        }
+        if ([clean count]) [dev setProblems:clean];
+    }
+}
+
+static void applyFirmwareRelease(StoreFirmwareDevice *dev, NSDictionary *rel) {
+    if (![rel isKindOfClass:[NSDictionary class]]) return;
+    NSString *ver = jsonString(rel, @"Version");
+    if (![ver length]) return;
+    [dev setUpdateVersion:ver];
+    [dev setUpdatable:YES];
+    NSString *sum = jsonString(rel, @"Summary");
+    NSString *desc = stripSimpleHtml(jsonString(rel, @"Description"));
+    if ([sum length] && [desc length] && ![desc isEqual:sum]) {
+        [dev setUpdateSummary:[NSString stringWithFormat:@"%@\n%@", sum, desc]];
+    } else if ([desc length]) {
+        [dev setUpdateSummary:desc];
+    } else if ([sum length]) {
+        [dev setUpdateSummary:sum];
+    }
+    NSString *urg = jsonString(rel, @"Urgency");
+    if ([urg length]) [dev setUpdateUrgency:urg];
+    NSString *rem = jsonString(rel, @"RemoteId");
+    if ([rem length]) [dev setUpdateRemote:rem];
+    id sz = [rel objectForKey:@"Size"];
+    if ([sz respondsToSelector:@selector(longLongValue)]) [dev setUpdateSizeBytes:[sz longLongValue]];
+    NSArray *checks = [rel objectForKey:@"Checksum"];
+    if ([checks isKindOfClass:[NSArray class]]) {
+        for (id c in checks) {
+            if ([c isKindOfClass:[NSString class]] && [(NSString *)c length] == 64) {
+                [dev setUpdateChecksum:c];
+                break;
+            }
+        }
+        if (![[dev updateChecksum] length] && [checks count] && [[checks objectAtIndex:0] isKindOfClass:[NSString class]]) {
+            [dev setUpdateChecksum:[checks objectAtIndex:0]];
+        }
+    }
+    applyFirmwareFlagsAndProblems(dev, rel);
+}
+
+static StoreFirmwareDevice *firmwareDeviceFromJSON(NSDictionary *dict) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *devId = jsonString(dict, @"DeviceId");
+    NSString *name = jsonString(dict, @"Name");
+    if (![name length] || ![devId length]) return nil;
+    StoreFirmwareDevice *dev = [[[StoreFirmwareDevice alloc] init] autorelease];
+    [dev setDeviceId:devId];
+    [dev setName:name];
+    [dev setVendor:jsonString(dict, @"Vendor")];
+    [dev setSummary:jsonString(dict, @"Summary")];
+    [dev setPlugin:jsonString(dict, @"Plugin")];
+    NSArray *protos = [dict objectForKey:@"Protocols"];
+    if ([protos isKindOfClass:[NSArray class]] && [protos count] && [[protos objectAtIndex:0] isKindOfClass:[NSString class]]) {
+        [dev setProtocol:[protos objectAtIndex:0]];
+    }
+    [dev setCurrentVersion:jsonString(dict, @"Version")];
+    applyFirmwareFlagsAndProblems(dev, dict);
+    NSArray *releases = [dict objectForKey:@"Releases"];
+    if ([releases isKindOfClass:[NSArray class]] && [releases count]) {
+        applyFirmwareRelease(dev, [releases objectAtIndex:0]);
+    }
+    return dev;
+}
+
+static BOOL isBenignFwupdEnvironmentOutput(NSString *text) {
+    NSString *low = [(text ?: @"") lowercaseString];
+    return [low rangeOfString:@"no updatable devices"].location != NSNotFound ||
+           [low rangeOfString:@"no supported devices"].location != NSNotFound ||
+           [low rangeOfString:@"no devices found"].location != NSNotFound ||
+           [low rangeOfString:@"no updates"].location != NSNotFound ||
+           [low rangeOfString:@"nothing to do"].location != NSNotFound ||
+           [low rangeOfString:@"failed to connect to daemon"].location != NSNotFound ||
+           [low rangeOfString:@"could not connect"].location != NSNotFound ||
+           [low rangeOfString:@"org.freedesktop.fwupd"].location != NSNotFound ||
+           [low rangeOfString:@"system bus"].location != NSNotFound ||
+           [low rangeOfString:@"dbus"].location != NSNotFound;
+}
+
+static NSInteger compareFirmwareByDeviceId(id a, id b, void *ctx) {
+    (void)ctx;
+    return [[(StoreFirmwareDevice *)a deviceId] compare:[(StoreFirmwareDevice *)b deviceId]];
+}
+
+static NSInteger compareFirmwareForDisplay(id a, id b, void *ctx) {
+    (void)ctx;
+    StoreFirmwareDevice *da = (StoreFirmwareDevice *)a;
+    StoreFirmwareDevice *db = (StoreFirmwareDevice *)b;
+    if ([da hasUpdate] != [db hasUpdate]) return [da hasUpdate] ? NSOrderedAscending : NSOrderedDescending;
+    NSComparisonResult cmp = [[da name] caseInsensitiveCompare:[db name]];
+    if (cmp != NSOrderedSame) return cmp;
+    return [[da deviceId] compare:[db deviceId]];
+}
+
+static NSString *canonicalFirmwarePlan(NSArray *devices) {
+    NSArray *sorted = [devices sortedArrayUsingFunction:compareFirmwareByDeviceId context:NULL];
+    NSMutableString *plan = [NSMutableString string];
+    for (StoreFirmwareDevice *dev in sorted) {
+        if (![dev hasUpdate]) continue;
+        if (![StoreValidators isValidFirmwareDeviceId:[dev deviceId]] ||
+            ![StoreValidators isValidFirmwareVersion:[dev currentVersion]] ||
+            ![StoreValidators isValidFirmwareVersion:[dev updateVersion]]) continue;
+        [plan appendFormat:@"Fwupd %@ %@ %@\n", [dev deviceId], [dev currentVersion], [dev updateVersion]];
+    }
+    return plan;
+}
+
 static NSString *makeStringFromBytes(const char *p, size_t len) {
     while (len > 0 && (*p == ' ' || *p == '\t')) { p++; len--; }
     while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == '\n' || p[len - 1] == ' ')) { len--; }
@@ -254,6 +424,23 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
 
 - (BOOL)allowFileRepos { return allowFileRepos; }
 - (NSString *)helperPath { return helperPath; }
+
+- (NSString *)fwupdmgrPath {
+    if (getenv("LUMEN_STORE_TEST")) {
+        const char *override = getenv("LUMEN_STORE_FWUPDMGR");
+        if (override) {
+            if (!strcmp(override, "none") || !override[0]) return nil;
+            NSString *p = [NSString stringWithUTF8String:override];
+            return [[NSFileManager defaultManager] isExecutableFileAtPath:p] ? p : nil;
+        }
+    }
+    return [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/fwupdmgr"]
+        ? @"/usr/bin/fwupdmgr" : nil;
+}
+
+- (BOOL)isFwupdInstalled {
+    return [self fwupdmgrPath] != nil;
+}
 
 // --- Repository Parsing ---
 
@@ -593,6 +780,141 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
 
 - (void)deliverCatalog:(NSDictionary *)catalog {
     [delegate backend:self didLoadCatalog:catalog];
+}
+
+// --- Firmware Inspection (Async Read-Only via fwupdmgr) ---
+
+- (NSDictionary *)queryFirmwareSnapshot {
+    NSString *bin = [self fwupdmgrPath];
+    if (!bin) {
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"installed",
+            [NSArray array], @"devices",
+            [NSNumber numberWithUnsignedInteger:0], @"updateCount",
+            nil];
+    }
+
+    BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
+    NSMutableDictionary *byId = [NSMutableDictionary dictionary];
+    NSMutableArray *order = [NSMutableArray array];
+    NSString *statusMsg = nil;
+    NSString *errorMsg = nil;
+
+    StoreTaskResult *devRes = [StoreTaskResult runExecutable:bin
+        arguments:[NSArray arrayWithObjects:
+            @"--json", @"--no-unreported-check", @"--no-metadata-check", @"--no-remote-check",
+            @"get-devices", nil]];
+    int devCode = [devRes status];
+    if (devCode == 0 && [[devRes stdoutData] length] > 0) {
+        id parsed = [NSJSONSerialization JSONObjectWithData:[devRes stdoutData] options:0 error:NULL];
+        if ([parsed isKindOfClass:[NSDictionary class]]) {
+            NSArray *arr = [parsed objectForKey:@"Devices"];
+            if ([arr isKindOfClass:[NSArray class]]) {
+                for (id entry in arr) {
+                    StoreFirmwareDevice *dev = firmwareDeviceFromJSON(entry);
+                    if (!dev) continue;
+                    // Keep updatable / firmware-capable devices and filter out inert topology leaves.
+                    if (![dev isUpdatable] && ![dev hasUpdate] && ![[dev currentVersion] length]) continue;
+                    if (![byId objectForKey:[dev deviceId]]) {
+                        [byId setObject:dev forKey:[dev deviceId]];
+                        [order addObject:[dev deviceId]];
+                    }
+                }
+            }
+        }
+    } else if (devCode != 0 && devCode != 2 && devCode != 3) {
+        NSString *out = trimWhitespace([devRes combinedOutput]);
+        if (isBenignFwupdEnvironmentOutput(out)) {
+            statusMsg = @"The fwupd service is unavailable or no firmware-capable hardware is exposed in this environment.";
+        } else {
+            errorMsg = [out length] ? out : @"Could not query firmware devices from fwupd.";
+        }
+    }
+
+    if (!errorMsg && !statusMsg) {
+        StoreTaskResult *upRes = [StoreTaskResult runExecutable:bin
+            arguments:[NSArray arrayWithObjects:
+                @"--json", @"--no-unreported-check", @"--no-metadata-check", @"--no-remote-check",
+                @"get-updates", nil]];
+        int upCode = [upRes status];
+        if (upCode == 0 && [[upRes stdoutData] length] > 0) {
+            id parsed = [NSJSONSerialization JSONObjectWithData:[upRes stdoutData] options:0 error:NULL];
+            if ([parsed isKindOfClass:[NSDictionary class]]) {
+                NSArray *arr = [parsed objectForKey:@"Devices"];
+                if ([arr isKindOfClass:[NSArray class]]) {
+                    for (id entry in arr) {
+                        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+                        NSString *devId = jsonString(entry, @"DeviceId");
+                        if (![devId length]) continue;
+                        StoreFirmwareDevice *existing = [byId objectForKey:devId];
+                        if (existing) {
+                            applyFirmwareFlagsAndProblems(existing, entry);
+                            if (![[existing currentVersion] length]) {
+                                [existing setCurrentVersion:jsonString(entry, @"Version")];
+                            }
+                            NSArray *rels = [entry objectForKey:@"Releases"];
+                            if ([rels isKindOfClass:[NSArray class]] && [rels count]) {
+                                applyFirmwareRelease(existing, [rels objectAtIndex:0]);
+                            }
+                        } else {
+                            StoreFirmwareDevice *dev = firmwareDeviceFromJSON(entry);
+                            if (dev) {
+                                [byId setObject:dev forKey:devId];
+                                [order addObject:devId];
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (upCode != 0 && upCode != 2 && upCode != 3) {
+            NSString *out = trimWhitespace([upRes combinedOutput]);
+            if (isBenignFwupdEnvironmentOutput(out)) {
+                if (![byId count]) {
+                    statusMsg = @"No updatable firmware devices were reported by fwupd.";
+                }
+            } else {
+                errorMsg = [out length] ? out : @"Could not inspect available firmware updates.";
+            }
+        }
+    }
+
+    NSMutableArray *devices = [NSMutableArray arrayWithCapacity:[order count]];
+    NSUInteger updateCount = 0;
+    for (NSString *devId in order) {
+        StoreFirmwareDevice *dev = [byId objectForKey:devId];
+        if (!dev) continue;
+        if ([dev hasUpdate]) updateCount++;
+        [devices addObject:dev];
+    }
+    [devices sortUsingFunction:compareFirmwareForDisplay context:NULL];
+
+    if (offline && !statusMsg && !errorMsg) {
+        statusMsg = @"Offline mode: showing cached local firmware status. Online LVFS checks are disabled.";
+    }
+
+    NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"installed",
+        devices, @"devices",
+        [NSNumber numberWithUnsignedInteger:updateCount], @"updateCount",
+        nil];
+    if ([statusMsg length]) [payload setObject:statusMsg forKey:@"status"];
+    if ([errorMsg length]) [payload setObject:errorMsg forKey:@"error"];
+    return payload;
+}
+
+- (void)loadFirmwareAsync {
+    [NSThread detachNewThreadSelector:@selector(loadFirmwareWorker:) toTarget:self withObject:nil];
+}
+
+- (void)loadFirmwareWorker:(id)unused {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSDictionary *snapshot = [self queryFirmwareSnapshot];
+    [self performSelectorOnMainThread:@selector(deliverFirmware:) withObject:snapshot waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)deliverFirmware:(NSDictionary *)firmware {
+    [delegate backend:self didLoadFirmware:firmware];
 }
 
 // --- Package Details (Async) ---
@@ -1092,6 +1414,153 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     [pool drain];
 }
 
+- (void)previewFirmwareRefreshAsync {
+    [NSThread detachNewThreadSelector:@selector(previewFirmwareRefreshWorker:) toTarget:self withObject:nil];
+}
+
+- (void)previewFirmwareRefreshWorker:(id)unused {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
+    [preview setAction:@"fwupd-refresh"];
+    [preview setTitle:@"Check for firmware updates"];
+    [preview setTargetName:@"LVFS firmware metadata"];
+    BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
+    if (![self isFwupdInstalled]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"fwupd is not installed. Install fwupd first to check for firmware updates."];
+    } else if (offline) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"Offline mode is active. Reconnect to download fresh LVFS firmware metadata."];
+    } else {
+        [preview setOk:YES];
+        [preview setRawOutput:@"Will download signed firmware metadata from configured fwupd remotes (LVFS) via fwupdmgr refresh --force."];
+    }
+    [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)previewFirmwareUpdateAsync:(StoreFirmwareDevice *)device {
+    NSString *devId = [[device deviceId] copy];
+    [NSThread detachNewThreadSelector:@selector(previewFirmwareUpdateWorker:)
+                             toTarget:self
+                           withObject:[devId autorelease]];
+}
+
+- (void)previewFirmwareUpdateWorker:(NSString *)deviceId {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
+    [preview setAction:@"fwupd-update"];
+    [preview setTitle:@"Update device firmware"];
+    [preview setFirmwareDeviceId:deviceId];
+
+    if (![StoreValidators isValidFirmwareDeviceId:deviceId]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"Firmware device identifier failed validation."];
+        [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+        [pool drain];
+        return;
+    }
+
+    NSDictionary *snap = [self queryFirmwareSnapshot];
+    if (![[snap objectForKey:@"installed"] boolValue]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"fwupd is not installed."];
+    } else if ([[snap objectForKey:@"error"] length]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:[snap objectForKey:@"error"]];
+    } else {
+        StoreFirmwareDevice *matched = nil;
+        for (StoreFirmwareDevice *dev in [snap objectForKey:@"devices"]) {
+            if ([[dev deviceId] isEqual:deviceId]) { matched = dev; break; }
+        }
+        if (!matched || ![matched hasUpdate]) {
+            [preview setOk:NO];
+            [preview setErrorMessage:@"This firmware update is no longer available. Reload to check current device versions."];
+        } else if (![StoreValidators isValidFirmwareVersion:[matched currentVersion]] ||
+                   ![StoreValidators isValidFirmwareVersion:[matched updateVersion]]) {
+            [preview setOk:NO];
+            [preview setErrorMessage:@"Firmware version metadata failed strict validation."];
+        } else {
+            [preview setTitle:[NSString stringWithFormat:@"Update firmware for %@", [matched name]]];
+            [preview setTargetName:[matched name]];
+            [preview setFirmwareDeviceId:[matched deviceId]];
+            [preview setFirmwareVendor:[matched vendor]];
+            [preview setFirmwareCurrentVersion:[matched currentVersion]];
+            [preview setFirmwareTargetVersion:[matched updateVersion]];
+            [preview setFirmwareUpdateSummary:[matched updateSummary]];
+            [preview setFirmwareRemote:[matched updateRemote]];
+            [preview setFirmwareNeedsReboot:[matched needsReboot]];
+            [preview setFirmwareNeedsShutdown:[matched needsShutdown]];
+            [preview setFirmwareRequiresAC:[matched requiresAC]];
+            [preview setFirmwareACMissing:[matched isACPowerMissing]];
+            [preview setDownloadSummary:[matched formattedUpdateSize]];
+            [preview setPlan:[NSString stringWithFormat:@"Fwupd %@ %@ %@\n",
+                [matched deviceId], [matched currentVersion], [matched updateVersion]]];
+            [preview setOk:YES];
+        }
+    }
+    [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)previewFirmwareUpdateAllAsync:(NSArray *)devices {
+    (void)devices;
+    [NSThread detachNewThreadSelector:@selector(previewFirmwareUpdateAllWorker:) toTarget:self withObject:nil];
+}
+
+- (void)previewFirmwareUpdateAllWorker:(id)unused {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
+    [preview setAction:@"fwupd-update-all"];
+    [preview setTitle:@"Update all device firmware"];
+
+    NSDictionary *snap = [self queryFirmwareSnapshot];
+    if (![[snap objectForKey:@"installed"] boolValue]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"fwupd is not installed."];
+    } else if ([[snap objectForKey:@"error"] length]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:[snap objectForKey:@"error"]];
+    } else {
+        NSMutableArray *updatable = [NSMutableArray array];
+        NSMutableArray *lines = [NSMutableArray array];
+        BOOL anyReboot = NO, anyShutdown = NO, anyAC = NO, anyACMissing = NO;
+        for (StoreFirmwareDevice *dev in [snap objectForKey:@"devices"]) {
+            if (![dev hasUpdate]) continue;
+            if (![StoreValidators isValidFirmwareDeviceId:[dev deviceId]] ||
+                ![StoreValidators isValidFirmwareVersion:[dev currentVersion]] ||
+                ![StoreValidators isValidFirmwareVersion:[dev updateVersion]]) continue;
+            [updatable addObject:dev];
+            anyReboot |= [dev needsReboot];
+            anyShutdown |= [dev needsShutdown];
+            anyAC |= [dev requiresAC];
+            anyACMissing |= [dev isACPowerMissing];
+            NSString *vendor = [[dev vendor] length] ? [NSString stringWithFormat:@" (%@)", [dev vendor]] : @"";
+            [lines addObject:[NSString stringWithFormat:@"%@%@\n  Device ID: %@\n  Version: %@ → %@",
+                [dev name], vendor, [dev deviceId], [dev currentVersion], [dev updateVersion]]];
+        }
+        NSString *plan = canonicalFirmwarePlan(updatable);
+        if (![updatable count] || ![plan length]) {
+            [preview setOk:NO];
+            [preview setErrorMessage:@"No firmware updates are currently available."];
+        } else {
+            [preview setTitle:[NSString stringWithFormat:@"Update firmware for %lu devices",
+                (unsigned long)[updatable count]]];
+            [preview setTargetName:[NSString stringWithFormat:@"%lu devices", (unsigned long)[updatable count]]];
+            [preview setFirmwareUpdateCount:[updatable count]];
+            [preview setFirmwarePlanItems:lines];
+            [preview setFirmwareNeedsReboot:anyReboot];
+            [preview setFirmwareNeedsShutdown:anyShutdown];
+            [preview setFirmwareRequiresAC:anyAC];
+            [preview setFirmwareACMissing:anyACMissing];
+            [preview setPlan:plan];
+            [preview setOk:YES];
+        }
+    }
+    [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+    [pool drain];
+}
+
 - (void)checkTransactionAsync:(StoreTransactionPreview *)preview {
     [NSThread detachNewThreadSelector:@selector(checkWorker:) toTarget:self withObject:preview];
 }
@@ -1103,6 +1572,31 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     if ([action isEqual:@"add-repo"] || [action isEqual:@"remove-repo"]) {
         NSString *path = [action isEqual:@"add-repo"] ? [preview repoKeyringPath] : sourcePath([preview repoId]);
         current &= [[preview digest] isEqual:fileDigest(path, 1 << 20)];
+    } else if ([action isEqual:@"fwupd-refresh"]) {
+        BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
+        current &= [self isFwupdInstalled] && !offline;
+    } else if ([action isEqual:@"fwupd-update"]) {
+        NSDictionary *snap = [self queryFirmwareSnapshot];
+        BOOL matched = NO;
+        if ([[snap objectForKey:@"installed"] boolValue] && ![[snap objectForKey:@"error"] length]) {
+            for (StoreFirmwareDevice *dev in [snap objectForKey:@"devices"]) {
+                if ([[dev deviceId] isEqual:[preview firmwareDeviceId]] &&
+                    [[dev currentVersion] isEqual:[preview firmwareCurrentVersion]] &&
+                    [[dev updateVersion] isEqual:[preview firmwareTargetVersion]]) {
+                    matched = YES;
+                    break;
+                }
+            }
+        }
+        current &= matched;
+    } else if ([action isEqual:@"fwupd-update-all"]) {
+        NSDictionary *snap = [self queryFirmwareSnapshot];
+        BOOL matched = NO;
+        if ([[snap objectForKey:@"installed"] boolValue] && ![[snap objectForKey:@"error"] length]) {
+            NSString *livePlan = canonicalFirmwarePlan([snap objectForKey:@"devices"]);
+            matched = [livePlan length] && [livePlan isEqual:[preview plan]];
+        }
+        current &= matched;
     } else {
         BOOL local = [action isEqual:@"install-deb"];
         if (local) current &= [[preview digest] isEqual:fileDigest([preview targetPath], 512LL << 20)];
@@ -1131,6 +1625,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSString *action = [preview action];
     NSMutableArray *helperArgs = [NSMutableArray array];
+    BOOL appendTrailingPlan = YES;
 
     if ([action isEqual:@"install-pkg"] || [action isEqual:@"remove-pkg"] || [action isEqual:@"upgrade-pkg"]) {
         [helperArgs addObject:action];
@@ -1150,10 +1645,25 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [helperArgs addObject:[preview repoId]];
     } else if ([action isEqual:@"refresh"]) {
         [helperArgs addObject:@"refresh"];
+    } else if ([action isEqual:@"fwupd-refresh"]) {
+        [helperArgs addObject:@"fwupd-refresh"];
+        appendTrailingPlan = NO;
+    } else if ([action isEqual:@"fwupd-update"]) {
+        [helperArgs addObject:@"fwupd-update"];
+        [helperArgs addObject:[preview firmwareDeviceId]];
+        [helperArgs addObject:[preview firmwareCurrentVersion]];
+        [helperArgs addObject:[preview firmwareTargetVersion]];
+        appendTrailingPlan = NO;
+    } else if ([action isEqual:@"fwupd-update-all"]) {
+        [helperArgs addObject:@"fwupd-update-all"];
+        [helperArgs addObject:[preview plan]];
+        appendTrailingPlan = NO;
     }
 
-    if ([preview digest]) [helperArgs addObject:[preview digest]];
-    if ([preview plan]) [helperArgs addObject:[preview plan]];
+    if (appendTrailingPlan) {
+        if ([preview digest]) [helperArgs addObject:[preview digest]];
+        if ([preview plan]) [helperArgs addObject:[preview plan]];
+    }
     NSString *execPath = nil;
     NSMutableArray *execArgs = [NSMutableArray array];
 

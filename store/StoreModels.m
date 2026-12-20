@@ -133,6 +133,65 @@
 - (void)setFullImage:(NSImage *)v { SET_RETAIN(fullImage, v); }
 @end
 
+@implementation StoreFirmwareDevice
+- (void)dealloc {
+    [deviceId release]; [name release]; [vendor release]; [summary release];
+    [plugin release]; [protocol release]; [currentVersion release];
+    [updateVersion release]; [updateSummary release]; [updateUrgency release];
+    [updateRemote release]; [updateChecksum release]; [problems release];
+    [super dealloc];
+}
+- (NSString *)deviceId { return deviceId ?: @""; }
+- (void)setDeviceId:(NSString *)v { SET_COPY(deviceId, v); }
+- (NSString *)name { return name ?: @""; }
+- (void)setName:(NSString *)v { SET_COPY(name, v); }
+- (NSString *)vendor { return vendor ?: @""; }
+- (void)setVendor:(NSString *)v { SET_COPY(vendor, v); }
+- (NSString *)summary { return summary ?: @""; }
+- (void)setSummary:(NSString *)v { SET_COPY(summary, v); }
+- (NSString *)plugin { return plugin ?: @""; }
+- (void)setPlugin:(NSString *)v { SET_COPY(plugin, v); }
+- (NSString *)protocol { return protocol ?: @""; }
+- (void)setProtocol:(NSString *)v { SET_COPY(protocol, v); }
+- (NSString *)currentVersion { return currentVersion ?: @""; }
+- (void)setCurrentVersion:(NSString *)v { SET_COPY(currentVersion, v); }
+- (NSString *)updateVersion { return updateVersion ?: @""; }
+- (void)setUpdateVersion:(NSString *)v { SET_COPY(updateVersion, v); }
+- (NSString *)updateSummary { return updateSummary ?: @""; }
+- (void)setUpdateSummary:(NSString *)v { SET_COPY(updateSummary, v); }
+- (NSString *)updateUrgency { return updateUrgency ?: @""; }
+- (void)setUpdateUrgency:(NSString *)v { SET_COPY(updateUrgency, v); }
+- (NSString *)updateRemote { return updateRemote ?: @""; }
+- (void)setUpdateRemote:(NSString *)v { SET_COPY(updateRemote, v); }
+- (NSString *)updateChecksum { return updateChecksum ?: @""; }
+- (void)setUpdateChecksum:(NSString *)v { SET_COPY(updateChecksum, v); }
+- (NSArray *)problems { return problems ?: [NSArray array]; }
+- (void)setProblems:(NSArray *)v { SET_RETAIN(problems, v); }
+- (long long)updateSizeBytes { return updateSizeBytes; }
+- (void)setUpdateSizeBytes:(long long)v { updateSizeBytes = v; }
+- (BOOL)needsReboot { return needsReboot; }
+- (void)setNeedsReboot:(BOOL)v { needsReboot = v; }
+- (BOOL)needsShutdown { return needsShutdown; }
+- (void)setNeedsShutdown:(BOOL)v { needsShutdown = v; }
+- (BOOL)requiresAC { return requiresAC; }
+- (void)setRequiresAC:(BOOL)v { requiresAC = v; }
+- (BOOL)isACPowerMissing { return acPowerMissing; }
+- (void)setACPowerMissing:(BOOL)v { acPowerMissing = v; }
+- (BOOL)isUpdatable { return updatable; }
+- (void)setUpdatable:(BOOL)v { updatable = v; }
+- (BOOL)hasUpdate { return [[self updateVersion] length] > 0; }
+- (NSString *)formattedUpdateSize {
+    if (updateSizeBytes <= 0) return @"";
+    if (updateSizeBytes >= 1024LL * 1024LL) {
+        return [NSString stringWithFormat:@"%.1f MB", (double)updateSizeBytes / (1024.0 * 1024.0)];
+    }
+    if (updateSizeBytes >= 1024LL) {
+        return [NSString stringWithFormat:@"%.0f KB", (double)updateSizeBytes / 1024.0];
+    }
+    return [NSString stringWithFormat:@"%lld B", updateSizeBytes];
+}
+@end
+
 @implementation StoreTransactionPreview
 @synthesize plan, digest;
 - (void)dealloc {
@@ -141,7 +200,10 @@
     [toInstall release]; [toUpgrade release]; [toRemove release];
     [downloadSummary release]; [diskSummary release]; [rawOutput release];
     [repoId release]; [repoURI release]; [repoSuite release]; [repoComponents release];
-    [repoKeyringPath release]; [keySummary release]; [errorMessage release];
+    [repoKeyringPath release]; [keySummary release];
+    [firmwareDeviceId release]; [firmwareVendor release]; [firmwareCurrentVersion release];
+    [firmwareTargetVersion release]; [firmwareUpdateSummary release]; [firmwareRemote release];
+    [firmwarePlanItems release]; [errorMessage release];
     [super dealloc];
 }
 - (NSString *)action { return action ?: @""; }
@@ -176,6 +238,30 @@
 - (void)setRepoKeyringPath:(NSString *)v { SET_COPY(repoKeyringPath, v); }
 - (NSString *)keySummary { return keySummary ?: @""; }
 - (void)setKeySummary:(NSString *)v { SET_COPY(keySummary, v); }
+- (NSString *)firmwareDeviceId { return firmwareDeviceId ?: @""; }
+- (void)setFirmwareDeviceId:(NSString *)v { SET_COPY(firmwareDeviceId, v); }
+- (NSString *)firmwareVendor { return firmwareVendor ?: @""; }
+- (void)setFirmwareVendor:(NSString *)v { SET_COPY(firmwareVendor, v); }
+- (NSString *)firmwareCurrentVersion { return firmwareCurrentVersion ?: @""; }
+- (void)setFirmwareCurrentVersion:(NSString *)v { SET_COPY(firmwareCurrentVersion, v); }
+- (NSString *)firmwareTargetVersion { return firmwareTargetVersion ?: @""; }
+- (void)setFirmwareTargetVersion:(NSString *)v { SET_COPY(firmwareTargetVersion, v); }
+- (NSString *)firmwareUpdateSummary { return firmwareUpdateSummary ?: @""; }
+- (void)setFirmwareUpdateSummary:(NSString *)v { SET_COPY(firmwareUpdateSummary, v); }
+- (NSString *)firmwareRemote { return firmwareRemote ?: @""; }
+- (void)setFirmwareRemote:(NSString *)v { SET_COPY(firmwareRemote, v); }
+- (NSArray *)firmwarePlanItems { return firmwarePlanItems ?: [NSArray array]; }
+- (void)setFirmwarePlanItems:(NSArray *)v { SET_RETAIN(firmwarePlanItems, v); }
+- (NSUInteger)firmwareUpdateCount { return firmwareUpdateCount; }
+- (void)setFirmwareUpdateCount:(NSUInteger)v { firmwareUpdateCount = v; }
+- (BOOL)firmwareNeedsReboot { return firmwareNeedsReboot; }
+- (void)setFirmwareNeedsReboot:(BOOL)v { firmwareNeedsReboot = v; }
+- (BOOL)firmwareNeedsShutdown { return firmwareNeedsShutdown; }
+- (void)setFirmwareNeedsShutdown:(BOOL)v { firmwareNeedsShutdown = v; }
+- (BOOL)firmwareRequiresAC { return firmwareRequiresAC; }
+- (void)setFirmwareRequiresAC:(BOOL)v { firmwareRequiresAC = v; }
+- (BOOL)firmwareACMissing { return firmwareACMissing; }
+- (void)setFirmwareACMissing:(BOOL)v { firmwareACMissing = v; }
 - (BOOL)isOk { return ok; }
 - (void)setOk:(BOOL)v { ok = v; }
 - (NSString *)errorMessage { return errorMessage ?: @""; }
@@ -288,6 +374,37 @@
     return YES;
 }
 
++ (BOOL)isValidFirmwareDeviceId:(NSString *)deviceId {
+    if (![deviceId isKindOfClass:[NSString class]]) return NO;
+    const char *s = [deviceId UTF8String];
+    if (!s) return NO;
+    size_t len = strlen(s);
+    if (len < 16 || len > 64) return NO;
+    if (!isxdigit((unsigned char)s[0]) || isupper((unsigned char)s[0])) return NO;
+    if (s[len - 1] == '-') return NO;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '-')) return NO;
+        if (c == '-' && i > 0 && s[i - 1] == '-') return NO;
+    }
+    return YES;
+}
+
++ (BOOL)isValidFirmwareVersion:(NSString *)version {
+    if (![version isKindOfClass:[NSString class]]) return NO;
+    const char *s = [version UTF8String];
+    if (!s) return NO;
+    size_t len = strlen(s);
+    if (len < 1 || len > 64) return NO;
+    if (!isalnum((unsigned char)s[0])) return NO;
+    if (strstr(s, "..") != NULL) return NO;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-' || c == '+' || c == ':')) return NO;
+    }
+    return YES;
+}
+
 + (StoreCategory)categoryForSection:(NSString *)section packageName:(NSString *)name {
     NSString *sec = [[section ?: @"" lowercaseString] lastPathComponent];
     if ([sec isEqual:@"graphics"] || [sec isEqual:@"sound"] || [sec isEqual:@"video"])
@@ -326,6 +443,7 @@
         case StoreCategoryUpdates: return @"Updates";
         case StoreCategoryRepositories: return @"Repositories";
         case StoreCategoryLocalDeb: return @"Local .deb";
+        case StoreCategoryFirmware: return @"Firmware";
     }
     return @"Discover";
 }

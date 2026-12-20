@@ -20,8 +20,11 @@
 #define KEYRING_DIR "/etc/apt/keyrings"
 #define SOURCES_DIR "/etc/apt/sources.list.d"
 #define ALLOW_FILE_REPOS_MARKER "/etc/lumen-store/allow-file-repos"
+#define FWUPDMGR_PATH "/usr/bin/fwupdmgr"
 #define MAX_DEB_BYTES (512LL * 1024LL * 1024LL)
 #define MAX_KEY_BYTES (1024LL * 1024LL)
+#define MAX_FWUPD_JSON_BYTES (2 * 1024 * 1024)
+#define MAX_FWUPD_DEVICES 64
 
 static char *const SAFE_ENV[] = {
     "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
@@ -100,6 +103,34 @@ static bool valid_suite(const char *s) {
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
         if (!(isalnum(c) || c == '.' || c == '_' || c == '-' || c == '/')) return false;
+    }
+    return true;
+}
+
+static bool valid_fwupd_device_id(const char *s) {
+    if (!s) return false;
+    size_t len = strlen(s);
+    if (len < 16 || len > 64) return false;
+    unsigned char first = (unsigned char)s[0];
+    if (!((first >= '0' && first <= '9') || (first >= 'a' && first <= 'f'))) return false;
+    if (s[len - 1] == '-') return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '-')) return false;
+        if (c == '-' && i > 0 && s[i - 1] == '-') return false;
+    }
+    return true;
+}
+
+static bool valid_fwupd_version(const char *s) {
+    if (!s) return false;
+    size_t len = strlen(s);
+    if (len < 1 || len > 64) return false;
+    if (!isalnum((unsigned char)s[0])) return false;
+    if (strstr(s, "..") != NULL) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-' || c == '+' || c == ':')) return false;
     }
     return true;
 }
@@ -568,9 +599,429 @@ static int with_snapshot(char **args, bool package) {
     return rc;
 }
 
+struct fwupd_update_item {
+    char device_id[65];
+    char current_version[65];
+    char target_version[65];
+};
+
+static const char *json_skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return p;
+}
+
+static const char *json_read_string(const char *p, char *out, size_t out_cap) {
+    p = json_skip_ws(p);
+    if (*p != '"') return NULL;
+    p++;
+    size_t n = 0;
+    while (*p && *p != '"') {
+        unsigned char ch = (unsigned char)*p++;
+        if (ch == '\\') {
+            if (!*p) return NULL;
+            char esc = *p++;
+            switch (esc) {
+                case '"': ch = '"'; break;
+                case '\\': ch = '\\'; break;
+                case '/': ch = '/'; break;
+                case 'b': ch = '\b'; break;
+                case 'f': ch = '\f'; break;
+                case 'n': ch = '\n'; break;
+                case 'r': ch = '\r'; break;
+                case 't': ch = '\t'; break;
+                case 'u': {
+                    unsigned int code = 0;
+                    for (int k = 0; k < 4; k++) {
+                        if (!isxdigit((unsigned char)p[k])) return NULL;
+                        code <<= 4;
+                        if (p[k] >= '0' && p[k] <= '9') code |= (unsigned int)(p[k] - '0');
+                        else if (p[k] >= 'a' && p[k] <= 'f') code |= (unsigned int)(p[k] - 'a' + 10);
+                        else code |= (unsigned int)(p[k] - 'A' + 10);
+                    }
+                    p += 4;
+                    ch = (code < 0x80) ? (unsigned char)code : '?';
+                    break;
+                }
+                default: return NULL;
+            }
+        } else if (ch < 0x20) {
+            return NULL;
+        }
+        if (out && n + 1 < out_cap) out[n++] = (char)ch;
+    }
+    if (*p != '"') return NULL;
+    if (out && out_cap > 0) out[n] = '\0';
+    return p + 1;
+}
+
+static const char *json_skip_value(const char *p, int depth) {
+    if (depth > 32) return NULL;
+    p = json_skip_ws(p);
+    if (*p == '"') return json_read_string(p, NULL, 0);
+    if (*p == '{') {
+        p = json_skip_ws(p + 1);
+        if (*p == '}') return p + 1;
+        for (;;) {
+            p = json_read_string(p, NULL, 0);
+            if (!p) return NULL;
+            p = json_skip_ws(p);
+            if (*p != ':') return NULL;
+            p = json_skip_value(p + 1, depth + 1);
+            if (!p) return NULL;
+            p = json_skip_ws(p);
+            if (*p == ',') { p++; continue; }
+            if (*p == '}') return p + 1;
+            return NULL;
+        }
+    }
+    if (*p == '[') {
+        p = json_skip_ws(p + 1);
+        if (*p == ']') return p + 1;
+        for (;;) {
+            p = json_skip_value(p, depth + 1);
+            if (!p) return NULL;
+            p = json_skip_ws(p);
+            if (*p == ',') { p++; continue; }
+            if (*p == ']') return p + 1;
+            return NULL;
+        }
+    }
+    if (!strncmp(p, "true", 4)) return p + 4;
+    if (!strncmp(p, "false", 5)) return p + 5;
+    if (!strncmp(p, "null", 4)) return p + 4;
+    if (*p == '-' || isdigit((unsigned char)*p)) {
+        if (*p == '-') p++;
+        if (!isdigit((unsigned char)*p)) return NULL;
+        while (isdigit((unsigned char)*p)) p++;
+        if (*p == '.') {
+            p++;
+            if (!isdigit((unsigned char)*p)) return NULL;
+            while (isdigit((unsigned char)*p)) p++;
+        }
+        if (*p == 'e' || *p == 'E') {
+            p++;
+            if (*p == '+' || *p == '-') p++;
+            if (!isdigit((unsigned char)*p)) return NULL;
+            while (isdigit((unsigned char)*p)) p++;
+        }
+        return p;
+    }
+    return NULL;
+}
+
+static const char *json_read_first_release_version(const char *p, char *ver_out, size_t ver_cap) {
+    p = json_skip_ws(p);
+    if (*p != '[') return json_skip_value(p, 2);
+    p = json_skip_ws(p + 1);
+    if (*p == ']') return p + 1;
+    bool first = true;
+    for (;;) {
+        p = json_skip_ws(p);
+        if (first && *p == '{') {
+            p = json_skip_ws(p + 1);
+            if (*p != '}') {
+                for (;;) {
+                    char key[64];
+                    p = json_read_string(p, key, sizeof(key));
+                    if (!p) return NULL;
+                    p = json_skip_ws(p);
+                    if (*p != ':') return NULL;
+                    p = json_skip_ws(p + 1);
+                    if (!strcmp(key, "Version") && *p == '"') {
+                        p = json_read_string(p, ver_out, ver_cap);
+                    } else {
+                        p = json_skip_value(p, 3);
+                    }
+                    if (!p) return NULL;
+                    p = json_skip_ws(p);
+                    if (*p == ',') { p++; continue; }
+                    if (*p == '}') break;
+                    return NULL;
+                }
+            }
+            p++;
+        } else {
+            p = json_skip_value(p, 2);
+            if (!p) return NULL;
+        }
+        first = false;
+        p = json_skip_ws(p);
+        if (*p == ',') { p++; continue; }
+        if (*p == ']') return p + 1;
+        return NULL;
+    }
+}
+
+static bool fwupd_parse_updates_json(const char *json, struct fwupd_update_item *items,
+                                     size_t max_items, size_t *out_count) {
+    if (!json || !items || !out_count) return false;
+    *out_count = 0;
+    const char *p = json_skip_ws(json);
+    if (*p != '{') return false;
+    p = json_skip_ws(p + 1);
+    if (*p == '}') return true;
+    for (;;) {
+        char key[64];
+        p = json_read_string(p, key, sizeof(key));
+        if (!p) return false;
+        p = json_skip_ws(p);
+        if (*p != ':') return false;
+        p = json_skip_ws(p + 1);
+        if (!strcmp(key, "Devices") && *p == '[') {
+            p = json_skip_ws(p + 1);
+            if (*p != ']') {
+                for (;;) {
+                    p = json_skip_ws(p);
+                    if (*p != '{') return false;
+                    struct fwupd_update_item item;
+                    memset(&item, 0, sizeof(item));
+                    p = json_skip_ws(p + 1);
+                    if (*p != '}') {
+                        for (;;) {
+                            char dkey[64];
+                            p = json_read_string(p, dkey, sizeof(dkey));
+                            if (!p) return false;
+                            p = json_skip_ws(p);
+                            if (*p != ':') return false;
+                            p = json_skip_ws(p + 1);
+                            if (!strcmp(dkey, "DeviceId") && *p == '"') {
+                                p = json_read_string(p, item.device_id, sizeof(item.device_id));
+                            } else if (!strcmp(dkey, "Version") && *p == '"') {
+                                p = json_read_string(p, item.current_version, sizeof(item.current_version));
+                            } else if (!strcmp(dkey, "Releases")) {
+                                p = json_read_first_release_version(p, item.target_version, sizeof(item.target_version));
+                            } else {
+                                p = json_skip_value(p, 2);
+                            }
+                            if (!p) return false;
+                            p = json_skip_ws(p);
+                            if (*p == ',') { p++; continue; }
+                            if (*p == '}') break;
+                            return false;
+                        }
+                    }
+                    p++;
+                    if (valid_fwupd_device_id(item.device_id) &&
+                        valid_fwupd_version(item.current_version) &&
+                        valid_fwupd_version(item.target_version)) {
+                        if (*out_count >= max_items) return false;
+                        items[(*out_count)++] = item;
+                    }
+                    p = json_skip_ws(p);
+                    if (*p == ',') { p++; continue; }
+                    if (*p == ']') break;
+                    return false;
+                }
+            }
+            p++;
+        } else {
+            p = json_skip_value(p, 1);
+            if (!p) return false;
+        }
+        p = json_skip_ws(p);
+        if (*p == ',') { p++; continue; }
+        if (*p == '}') return true;
+        return false;
+    }
+}
+
+static bool parse_fwupd_plan(const char *plan, struct fwupd_update_item *items,
+                             size_t max_items, size_t *out_count) {
+    if (!plan || !*plan || !items || !out_count || strlen(plan) > STORE_PLAN_LIMIT) return false;
+    *out_count = 0;
+    const char *line = plan;
+    while (*line) {
+        const char *end = strchr(line, '\n');
+        if (!end || strncmp(line, "Fwupd ", 6) != 0) return false;
+        size_t len = (size_t)(end - (line + 6));
+        if (len == 0 || len >= 256) return false;
+        char buf[256];
+        memcpy(buf, line + 6, len);
+        buf[len] = '\0';
+        char *sp1 = strchr(buf, ' ');
+        if (!sp1) return false;
+        *sp1++ = '\0';
+        char *sp2 = strchr(sp1, ' ');
+        if (!sp2 || strchr(sp2 + 1, ' ') != NULL) return false;
+        *sp2++ = '\0';
+        if (!valid_fwupd_device_id(buf) || !valid_fwupd_version(sp1) || !valid_fwupd_version(sp2)) return false;
+        if (*out_count >= max_items) return false;
+        for (size_t i = 0; i < *out_count; i++) {
+            if (!strcmp(items[i].device_id, buf)) return false;
+        }
+        struct fwupd_update_item *it = &items[(*out_count)++];
+        size_t l1 = strlen(buf), l2 = strlen(sp1), l3 = strlen(sp2);
+        memcpy(it->device_id, buf, l1 + 1);
+        memcpy(it->current_version, sp1, l2 + 1);
+        memcpy(it->target_version, sp2, l3 + 1);
+        line = end + 1;
+    }
+    return *out_count > 0;
+}
+
+static bool fwupd_items_contain(const struct fwupd_update_item *list, size_t count,
+                                const struct fwupd_update_item *needle) {
+    for (size_t i = 0; i < count; i++) {
+        if (!strcmp(list[i].device_id, needle->device_id) &&
+            !strcmp(list[i].current_version, needle->current_version) &&
+            !strcmp(list[i].target_version, needle->target_version)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool fwupd_plan_matches_updates(const struct fwupd_update_item *live, size_t live_count,
+                                       const struct fwupd_update_item *plan, size_t plan_count,
+                                       bool exact_set) {
+    if (plan_count == 0) return false;
+    if (exact_set && live_count != plan_count) return false;
+    for (size_t i = 0; i < plan_count; i++) {
+        if (!fwupd_items_contain(live, live_count, &plan[i])) return false;
+    }
+    return true;
+}
+
+static bool query_live_fwupd_updates(struct fwupd_update_item *items, size_t max_items, size_t *out_count) {
+    FILE *output = tmpfile();
+    if (!output) return false;
+    char *argv[] = {
+        FWUPDMGR_PATH,
+        "--json",
+        "--no-unreported-check",
+        "--no-metadata-check",
+        "--no-remote-check",
+        "get-updates",
+        NULL
+    };
+    int rc = run_exec(FWUPDMGR_PATH, argv, fileno(output));
+    if (rc != 0) {
+        fclose(output);
+        *out_count = 0;
+        return rc == 2;
+    }
+    if (fseek(output, 0, SEEK_END) != 0) { fclose(output); return false; }
+    long sz = ftell(output);
+    if (sz < 0 || sz > MAX_FWUPD_JSON_BYTES) { fclose(output); return false; }
+    rewind(output);
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(output); return false; }
+    size_t nread = fread(buf, 1, (size_t)sz, output);
+    buf[nread] = '\0';
+    fclose(output);
+    bool ok = fwupd_parse_updates_json(buf, items, max_items, out_count);
+    free(buf);
+    return ok;
+}
+
+static int cmd_fwupd_refresh(void) {
+    if (access(FWUPDMGR_PATH, X_OK) != 0) {
+        fprintf(stderr, "fwupdmgr is not installed. Install the fwupd package first.\n");
+        return 127;
+    }
+    char *argv[] = {
+        FWUPDMGR_PATH,
+        "--json",
+        "--no-unreported-check",
+        "--no-remote-check",
+        "--no-reboot-check",
+        "refresh",
+        "--force",
+        NULL
+    };
+    int rc = run_exec(FWUPDMGR_PATH, argv, -1);
+    if (rc == 2) {
+        printf("Firmware metadata is already up to date.\n");
+        return 0;
+    }
+    return rc;
+}
+
+static int cmd_fwupd_update_one(const char *device_id, const char *current_ver, const char *target_ver) {
+    if (!valid_fwupd_device_id(device_id) ||
+        !valid_fwupd_version(current_ver) ||
+        !valid_fwupd_version(target_ver)) {
+        fprintf(stderr, "Invalid firmware update parameters.\n");
+        return 2;
+    }
+    if (access(FWUPDMGR_PATH, X_OK) != 0) {
+        fprintf(stderr, "fwupdmgr is not installed.\n");
+        return 127;
+    }
+    struct fwupd_update_item live[MAX_FWUPD_DEVICES];
+    size_t live_count = 0;
+    struct fwupd_update_item expected;
+    snprintf(expected.device_id, sizeof(expected.device_id), "%s", device_id);
+    snprintf(expected.current_version, sizeof(expected.current_version), "%s", current_ver);
+    snprintf(expected.target_version, sizeof(expected.target_version), "%s", target_ver);
+    if (!query_live_fwupd_updates(live, MAX_FWUPD_DEVICES, &live_count) ||
+        !fwupd_plan_matches_updates(live, live_count, &expected, 1, false)) {
+        return stale();
+    }
+    char *argv[] = {
+        FWUPDMGR_PATH,
+        "-y",
+        "--no-reboot-check",
+        "--no-unreported-check",
+        "--no-metadata-check",
+        "--no-remote-check",
+        "update",
+        (char *)device_id,
+        NULL
+    };
+    return run_exec(FWUPDMGR_PATH, argv, -1);
+}
+
+static int cmd_fwupd_update_all(const char *plan) {
+    struct fwupd_update_item planned[MAX_FWUPD_DEVICES];
+    size_t planned_count = 0;
+    if (!parse_fwupd_plan(plan, planned, MAX_FWUPD_DEVICES, &planned_count)) {
+        fprintf(stderr, "Invalid firmware update plan.\n");
+        return 2;
+    }
+    if (access(FWUPDMGR_PATH, X_OK) != 0) {
+        fprintf(stderr, "fwupdmgr is not installed.\n");
+        return 127;
+    }
+    struct fwupd_update_item live[MAX_FWUPD_DEVICES];
+    size_t live_count = 0;
+    if (!query_live_fwupd_updates(live, MAX_FWUPD_DEVICES, &live_count) ||
+        !fwupd_plan_matches_updates(live, live_count, planned, planned_count, true)) {
+        return stale();
+    }
+    size_t succeeded = 0;
+    int first_error = 0;
+    for (size_t i = 0; i < planned_count; i++) {
+        char *argv[] = {
+            FWUPDMGR_PATH,
+            "-y",
+            "--no-reboot-check",
+            "--no-unreported-check",
+            "--no-metadata-check",
+            "--no-remote-check",
+            "update",
+            planned[i].device_id,
+            NULL
+        };
+        int rc = run_exec(FWUPDMGR_PATH, argv, -1);
+        if (rc == 0) {
+            succeeded++;
+            printf("Updated firmware %s (%s -> %s)\n",
+                   planned[i].device_id, planned[i].current_version, planned[i].target_version);
+        } else {
+            if (!first_error) first_error = rc;
+            fprintf(stderr, "Failed firmware %s (%s -> %s): exit %d\n",
+                    planned[i].device_id, planned[i].current_version, planned[i].target_version, rc);
+        }
+        fflush(stdout);
+    }
+    printf("Applied %zu of %zu reviewed firmware updates.\n", succeeded, planned_count);
+    return first_error;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: lumen-store-helper <check-policy|refresh|install-pkg|remove-pkg|upgrade-pkg|install-deb|add-repo|remove-repo> ...\n");
+        fprintf(stderr, "Usage: lumen-store-helper <check-policy|refresh|install-pkg|remove-pkg|upgrade-pkg|install-deb|add-repo|remove-repo|fwupd-refresh|fwupd-update|fwupd-update-all> ...\n");
         return 2;
     }
     const char *cmd = argv[1];
@@ -600,6 +1051,15 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "remove-repo") == 0 && argc == 4) {
         return cmd_remove_repo(argv[2], argv[3]);
+    }
+    if (strcmp(cmd, "fwupd-refresh") == 0 && argc == 2) {
+        return cmd_fwupd_refresh();
+    }
+    if (strcmp(cmd, "fwupd-update") == 0 && argc == 5) {
+        return cmd_fwupd_update_one(argv[2], argv[3], argv[4]);
+    }
+    if (strcmp(cmd, "fwupd-update-all") == 0 && argc == 3) {
+        return cmd_fwupd_update_all(argv[2]);
     }
     fprintf(stderr, "Invalid subcommand or argument count for lumen-store-helper.\n");
     return 2;

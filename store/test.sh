@@ -5,7 +5,7 @@
 set -euo pipefail
 
 cd /out
-rm -f run.log run-deb.log dbg.log dbg.png main.png search.png detail.png repositories.png localdeb.png confirm.png helper-tests.log
+rm -f run.log run-deb.log dbg.log dbg.png main.png search.png detail.png repositories.png firmware.png localdeb.png confirm.png helper-tests.log
 
 echo "=== [1/4] Building harmless fixture .deb & signed local APT repository ==="
 work=/tmp/store-fixtures
@@ -149,7 +149,93 @@ dpkg-query -W -f='${Status}\n' lumen-repo-widget | grep -Fq 'install ok installe
 "$helper" remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' >>helper-tests.log 2>&1
 ! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
-echo "Helper security & signed-repo transaction tests PASSED."
+# Firmware helper security & argument-injection checks (with disposable container mock /usr/bin/fwupdmgr)
+if su -s /bin/bash lumen -c "$helper fwupd-refresh" 2>/dev/null; then
+    echo "FAIL: unprivileged user should not execute helper fwupd-refresh" >&2; exit 1
+fi
+for bad_id in ';id' '--force-1234567890abcdef' '../etc/passwd1234' 'short' 'UPPER0123456789abcdef' '2e5dfda6--06db5951d9defd894a45dc737a76da7'; do
+    if "$helper" fwupd-update "$bad_id" "0.1.70" "0.1.72" 2>/dev/null; then
+        echo "FAIL: helper accepted bad firmware device ID: $bad_id" >&2; exit 1
+    fi
+done
+for bad_ver in '-y' '--allow-older' '1..2' '1.0;id' '1.0 2.0' ''; do
+    if "$helper" fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "$bad_ver" 2>/dev/null; then
+        echo "FAIL: helper accepted bad firmware version: $bad_ver" >&2; exit 1
+    fi
+done
+if "$helper" fwupd-update-all "Inst 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72"$'\n' 2>/dev/null; then
+    echo "FAIL: helper accepted invalid fwupd-update-all plan" >&2; exit 1
+fi
+
+fw_state="$work/fwupd-applied"
+fw_log="$work/fwupd-calls.log"
+rm -f "$fw_state" "$fw_log"
+cat > /usr/bin/fwupdmgr <<MOCKBIN
+#!/bin/bash
+set -euo pipefail
+state_file="$fw_state"
+echo "\$*" >> "$fw_log"
+applied() { test -f "\$state_file" && grep -Fqx "\$1" "\$state_file"; }
+cmd=""
+target=""
+for a in "\$@"; do
+    if [[ -z "\$cmd" ]]; then
+        case "\$a" in get-devices|get-updates|refresh|update) cmd="\$a" ;; esac
+    else
+        case "\$a" in -*) ;; *) target="\$a" ;; esac
+    fi
+done
+d1="2e5dfda6e06db5951d9defd894a45dc737a76da7"
+d2="b7787ed5-7008-4da9-8475-b8779d835882"
+v1="0.1.70"; applied "\$d1" && v1="0.1.72"
+v2="31.00"; applied "\$d2" && v2="33.00"
+case "\$cmd" in
+    refresh) exit 0 ;;
+    get-devices)
+        printf '{"Devices":[{"Name":"System Firmware","DeviceId":"%s","Vendor":"Lenovo","Plugin":"uefi_capsule","Version":"%s","Flags":["internal","updatable","supported","require-ac","needs-reboot"]},{"Name":"Thunderbolt Controller","DeviceId":"%s","Vendor":"Intel","Plugin":"thunderbolt","Version":"%s","Flags":["internal","updatable","supported","needs-reboot"]}]}\n' "\$d1" "\$v1" "\$d2" "\$v2"
+        exit 0 ;;
+    get-updates)
+        entries=()
+        if ! applied "\$d1"; then
+            entries+=("{\"Name\":\"System Firmware\",\"DeviceId\":\"\$d1\",\"Vendor\":\"Lenovo\",\"Version\":\"0.1.70\",\"Flags\":[\"internal\",\"updatable\",\"require-ac\",\"needs-reboot\"],\"Releases\":[{\"Version\":\"0.1.72\",\"RemoteId\":\"lvfs\",\"Summary\":\"UEFI security update\"}]}")
+        fi
+        if ! applied "\$d2"; then
+            entries+=("{\"Name\":\"Thunderbolt Controller\",\"DeviceId\":\"\$d2\",\"Vendor\":\"Intel\",\"Version\":\"31.00\",\"Flags\":[\"internal\",\"updatable\",\"needs-reboot\"],\"Releases\":[{\"Version\":\"33.00\",\"RemoteId\":\"lvfs\",\"Summary\":\"Dock stability update\"}]}")
+        fi
+        test \${#entries[@]} -gt 0 || exit 2
+        printf '{"Devices":[%s]}\n' "\$(IFS=,; echo "\${entries[*]}")"
+        exit 0 ;;
+    update)
+        test -n "\$target"
+        echo "\$target" >> "\$state_file"
+        echo "Successfully updated \$target"
+        exit 0 ;;
+    *) exit 1 ;;
+esac
+MOCKBIN
+chmod 755 /usr/bin/fwupdmgr
+
+"$helper" fwupd-refresh >>helper-tests.log 2>&1
+if "$helper" fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "0.1.99" 2>>helper-tests.log; then
+    echo "FAIL: stale firmware target version was accepted" >&2; exit 1
+else
+    test "$?" = 42
+fi
+"$helper" fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "0.1.72" >>helper-tests.log 2>&1
+grep -Fqx "2e5dfda6e06db5951d9defd894a45dc737a76da7" "$fw_state"
+
+if "$helper" fwupd-update-all "Fwupd 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72"$'\n' 2>>helper-tests.log; then
+    echo "FAIL: stale fwupd-update-all plan was accepted" >&2; exit 1
+else
+    test "$?" = 42
+fi
+"$helper" fwupd-update-all "Fwupd b7787ed5-7008-4da9-8475-b8779d835882 31.00 33.00"$'\n' >>helper-tests.log 2>&1
+grep -Fqx "b7787ed5-7008-4da9-8475-b8779d835882" "$fw_state"
+
+# Reset mock firmware state so the GUI run sees live firmware devices and updates
+rm -f "$fw_state"
+
+echo "Helper security, firmware & signed-repo transaction tests PASSED."
 
 echo "=== [3/4] Launching LumenStore GUI on Xvfb & exercising all App Store flows ==="
 bash /demo/start >run.log 2>&1 &
@@ -203,6 +289,13 @@ import -window "$lwin" lightbox.png
 # Click Close button on lightbox (840x580 non-flipped y=16..48 => from top y=532..564, x=728..820)
 xdotool mousemove --window "$lwin" 774 548 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 xdotool windowfocus "$win" sleep .3
+
+# Navigate to Firmware through the Browse menu
+xdotool key alt+u
+sleep 0.5
+grep -Fq 'Store: view=Firmware' run.log
+grep -Fq 'Store: firmware-loaded installed=1 devices=2 updates=2' run.log
+import -window "$win" firmware.png
 
 # Navigate to Repositories through the Browse menu
 xdotool key alt+k
@@ -258,11 +351,12 @@ test ! -e /etc/apt/keyrings/lumen-store-fixture-repo.gpg
 if grep -Ei 'exception|unrecognized selector' run.log run-deb.log; then exit 1; fi
 
 # Verify screenshots are distinct and non-blank
-for shot in main.png search.png detail.png repositories.png localdeb.png confirm.png; do
+for shot in main.png search.png detail.png repositories.png firmware.png localdeb.png confirm.png; do
     test -s "$shot"
 done
 test "$(compare -metric AE main.png detail.png null: 2>&1 || test "$?" = 1)" -gt 20000
 test "$(compare -metric AE main.png repositories.png null: 2>&1 || test "$?" = 1)" -gt 20000
+test "$(compare -metric AE main.png firmware.png null: 2>&1 || test "$?" = 1)" -gt 20000
 test "$(compare -metric AE main.png localdeb.png null: 2>&1 || test "$?" = 1)" -gt 20000
 
 echo "ALL LUMEN STORE VERIFICATION CHECKS PASSED!"

@@ -146,18 +146,21 @@ static void drawPackageBadge(StorePackage *pkg, NSRect r, CGFloat press) {
 }
 
 static const StoreCategory categories[] = {
-    StoreCategoryDiscover, StoreCategoryInstalled, StoreCategoryUpdates,
+    StoreCategoryDiscover, StoreCategoryInstalled, StoreCategoryUpdates, StoreCategoryFirmware,
     StoreCategoryCreate, StoreCategoryProductivity, StoreCategoryDeveloper,
     StoreCategoryInternet, StoreCategoryGames, StoreCategoryScience, StoreCategorySystem,
     StoreCategoryRepositories, StoreCategoryLocalDeb
 };
 static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
+static const NSUInteger kSidebarCategoriesIndex = 4;
+static const NSUInteger kSidebarSourcesIndex = 11;
 
 static LMIcon iconForCategory(StoreCategory cat) {
     switch (cat) {
         case StoreCategoryDiscover:     return LMIconHome;
         case StoreCategoryInstalled:    return LMIconCheck;
         case StoreCategoryUpdates:      return LMIconDown;
+        case StoreCategoryFirmware:     return LMIconUp;
         case StoreCategoryCreate:       return LMIconImage;
         case StoreCategoryProductivity: return LMIconDocument;
         case StoreCategoryDeveloper:    return LMIconColumns;
@@ -188,7 +191,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     NSArray *items;
     BOOL sidebar, pressedInside;
     CGFloat scale;
-    NSUInteger installed, updates;
+    NSUInteger installed, updates, firmwareUpdates;
     LMCollectionLayout grid;
     NSString *pressed, *hoveredKey, *activeMotionKey;
     LMControlMotion activeMotion;
@@ -257,7 +260,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 }
 - (NSRect)rectForRow:(NSUInteger)i {
     NSRect r = LMCollectionRect(grid, i);
-    if (sidebar) r.origin.y += (i >= 3 ? LMSpace7 : 0) + (i >= 10 ? LMSpace7 : 0);
+    if (sidebar) r.origin.y += (i >= kSidebarCategoriesIndex ? LMSpace7 : 0) + (i >= kSidebarSourcesIndex ? LMSpace7 : 0);
     return r;
 }
 - (NSString *)accessibilityLabel { return sidebar ? @"Store sections" : @"Packages"; }
@@ -265,7 +268,11 @@ static LMIcon iconForCategory(StoreCategory cat) {
     if (i >= [items count]) return nil;
     if (sidebar) {
         NSString *title = [items objectAtIndex:i];
-        return i == 1 || i == 2 ? F(@"%@, %lu", title, (unsigned long)(i == 1 ? installed : updates)) : title;
+        StoreCategory cat = i < categoryCount ? categories[i] : StoreCategoryDiscover;
+        if (cat == StoreCategoryInstalled) return F(@"%@, %lu", title, (unsigned long)installed);
+        if (cat == StoreCategoryUpdates) return F(@"%@, %lu", title, (unsigned long)updates);
+        if (cat == StoreCategoryFirmware && firmwareUpdates > 0) return F(@"%@, %lu", title, (unsigned long)firmwareUpdates);
+        return title;
     }
     StorePackage *pkg = [items objectAtIndex:i];
     return F(@"%@, %@, %@, %@", [pkg displayName], [pkg name], [pkg summary],
@@ -421,11 +428,11 @@ static LMIcon iconForCategory(StoreCategory cat) {
     NSUInteger first = sidebar ? 0 : MAX(0, floor(NSMinY(dirty) / MAX(1, grid.stride.height)) - 1) * grid.columns;
     for (NSUInteger i = first; i < grid.count; i++) {
         NSRect r = [self rectForRow:i];
-        if (sidebar && (i == 3 || i == 10)) {
+        if (sidebar && (i == kSidebarCategoriesIndex || i == kSidebarSourcesIndex)) {
             NSRect hdr = LMLogicalRect([self bounds],
                 NSMakeRect(NSMinX(r) + LMSpace3, NSMinY(r) - LMSpace7 + LMSpace1,
                            MAX(1, NSWidth(r) - LMSpace4), LMSpace6), rtl);
-            textLine(i == 3 ? @"Categories" : @"Sources", hdr,
+            textLine(i == kSidebarCategoriesIndex ? @"Categories" : @"Sources", hdr,
                      LMTypeCaptionSize * scale, YES, LMRawColor(p.mutedStrong), rtl);
         }
         if (NSMinY(r) > NSMaxY(dirty) + LMSpace8) break;
@@ -465,16 +472,21 @@ static LMIcon iconForCategory(StoreCategory cat) {
                 LMSizeIcon, LMSizeIcon), rtl);
             NSRect iconDraw = NSMakeRect(NSMidX(iconSlot) - iconSide / 2.0,
                                          NSMidY(iconSlot) - iconSide / 2.0, iconSide, iconSide);
-            unsigned iconHex = rowSelected ? p.accentText : (i < 3 || i >= 10 ? p.accentFocus : p.mutedStrong);
+            unsigned iconHex = rowSelected ? p.accentText :
+                (i < kSidebarCategoriesIndex || i >= kSidebarSourcesIndex ? p.accentFocus : p.mutedStrong);
             LMDrawIcon(iconForCategory(categories[i]), iconDraw, LMRawColor(iconHex), rtl);
 
             CGFloat lead = LMSizeIcon + LMSpace2;
             CGFloat trail = 0;
-            if ((i == 1 || i == 2) && scale < 1.6) {
-                NSUInteger countVal = (i == 1 ? installed : updates);
+            StoreCategory cat = i < categoryCount ? categories[i] : StoreCategoryDiscover;
+            BOOL hasCount = (cat == StoreCategoryInstalled) || (cat == StoreCategoryUpdates) ||
+                            (cat == StoreCategoryFirmware && firmwareUpdates > 0);
+            if (hasCount && scale < 1.6) {
+                NSUInteger countVal = (cat == StoreCategoryInstalled) ? installed :
+                    (cat == StoreCategoryUpdates) ? updates : firmwareUpdates;
                 NSString *n = F(@"%lu", (unsigned long)countVal);
                 CGFloat pillTextW = ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:n]);
-                BOOL highlightPill = (i == 2 && countVal > 0);
+                BOOL highlightPill = ((cat == StoreCategoryUpdates || cat == StoreCategoryFirmware) && countVal > 0);
                 CGFloat pillW = pillTextW + (highlightPill ? 2 * LMSpace2 : LMSpace1);
                 CGFloat pillH = ceil(LMTypeCaptionHeight * scale) + 2;
                 NSRect pillRect = LMLogicalRect(r, NSMakeRect(NSMaxX(inner) - pillW,
@@ -494,7 +506,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
             NSRect labelRect = LMLogicalRect(r, NSMakeRect(NSMinX(inner) + lead, NSMinY(r),
                 MAX(0, NSWidth(inner) - lead - trail), NSHeight(r)), rtl);
             textLine([items objectAtIndex:i], labelRect, LMTypeLabelSize * scale,
-                     rowSelected || i < 3, LMRawColor(p.ink), rtl);
+                     rowSelected || i < kSidebarCategoriesIndex, LMRawColor(p.ink), rtl);
         } else {
             NSUInteger col = i % MAX(1, grid.columns);
             NSRect logicalCard = LMLogicalRect([self bounds], r, rtl);
@@ -695,6 +707,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     NSMutableDictionary *controls;
     NSMutableSet *used;
     NSMutableArray *wells;
+    NSMutableArray *cards;
+    NSMutableArray *pills;
     StorePackage *heroPackage;
     NSRect heroBadgeRect, heroPillRect, dropCardRect;
     NSString *heroPillText, *dropCardTitle, *dropCardSubtitle;
@@ -709,6 +723,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
 - (void)begin:(id)owner scale:(CGFloat)value settle:(CGFloat)offset rtl:(BOOL)rightToLeft;
 - (void)packageHeader:(StorePackage *)pkg local:(BOOL)local;
 - (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy showLoader:(BOOL)showLoader;
+- (void)infoCard:(NSString *)key title:(NSString *)title body:(NSString *)body accent:(BOOL)accent;
+- (void)firmwareCard:(StoreFirmwareDevice *)dev index:(NSUInteger)idx enabled:(BOOL)enabled;
 - (void)line:(NSString *)key text:(NSString *)text;
 - (void)loadingLine:(NSString *)key text:(NSString *)text label:(NSString *)label active:(BOOL)active;
 - (void)codeBlock:(NSString *)key text:(NSString *)text;
@@ -728,6 +744,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [controls release];
     [used release];
     [wells release];
+    [cards release];
+    [pills release];
     [heroPackage release];
     [heroPillText release];
     [dropCardTitle release];
@@ -745,9 +763,13 @@ static LMIcon iconForCategory(StoreCategory cat) {
         controls = [NSMutableDictionary new];
         used = [NSMutableSet new];
         wells = [NSMutableArray new];
+        cards = [NSMutableArray new];
+        pills = [NSMutableArray new];
     }
     [used removeAllObjects];
     [wells removeAllObjects];
+    [cards removeAllObjects];
+    [pills removeAllObjects];
     replace(&heroPackage, nil);
     replace(&heroPillText, nil);
     replace(&dropCardTitle, nil);
@@ -842,6 +864,146 @@ static LMIcon iconForCategory(StoreCategory cat) {
         [inlineLoader setActive:YES];
     }
     y += cardH + LMSpace3;
+}
+
+- (void)infoCard:(NSString *)key title:(NSString *)title body:(NSString *)body accent:(BOOL)accent {
+    [self flushActions];
+    LMPalette p = LMPaletteCurrent();
+    CGFloat pad = LMSpace4;
+    CGFloat startY = y;
+    CGFloat innerX = x + pad;
+    CGFloat innerW = MAX(1, width - 2 * pad);
+    CGFloat cy = startY + pad;
+
+    if ([title length]) {
+        NSTextField *tf = [self labelForKey:F(@"card.%@.title", key)];
+        if (![[tf stringValue] isEqual:title]) [tf setStringValue:title];
+        [tf setFont:LMFont(LMTypeHeadingSize * scale, YES)];
+        [tf setTextColor:LMRawColor(p.ink)];
+        cy = LMPlaceLabel(tf, innerX, cy, innerW, LMTypeHeadingHeight * scale, nil) + LMSpace2;
+    }
+    if ([body length]) {
+        NSTextField *bf = [self labelForKey:F(@"card.%@.body", key)];
+        if (![[bf stringValue] isEqual:body]) [bf setStringValue:body];
+        [bf setFont:LMFont(LMTypeLabelSize * scale, NO)];
+        [bf setTextColor:LMRawColor(p.muted)];
+        cy = LMPlaceLabel(bf, innerX, cy, innerW, LMTypeLabelHeight * scale, nil) + LMSpace1;
+    }
+    NSRect box = NSMakeRect(x, startY, width, MAX(48, (cy - startY) + pad - LMSpace1));
+    [cards addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSValue valueWithRect:box], @"rect",
+        [NSNumber numberWithBool:accent], @"accent",
+        nil]];
+    y = NSMaxY(box) + LMSpace3;
+}
+
+- (void)firmwareCard:(StoreFirmwareDevice *)dev index:(NSUInteger)idx enabled:(BOOL)enabled {
+    [self flushActions];
+    LMPalette p = LMPaletteCurrent();
+    NSString *keyBase = F(@"fw.%@", [dev deviceId]);
+    CGFloat pad = LMSpace4;
+    CGFloat startY = y;
+    CGFloat innerX = x + pad;
+    CGFloat innerW = MAX(1, width - 2 * pad);
+    CGFloat cy = startY + pad;
+
+    NSTextField *nameField = [self labelForKey:F(@"%@.name", keyBase)];
+    if (![[nameField stringValue] isEqual:[dev name]]) [nameField setStringValue:[dev name]];
+    [nameField setFont:LMFont(LMTypeHeadingSize * scale, YES)];
+    [nameField setTextColor:LMRawColor(p.ink)];
+    cy = LMPlaceLabel(nameField, innerX, cy, innerW, LMTypeHeadingHeight * scale, nil) + 2;
+
+    NSMutableArray *metaParts = [NSMutableArray array];
+    if ([[dev vendor] length]) [metaParts addObject:[dev vendor]];
+    if ([[dev currentVersion] length]) [metaParts addObject:F(@"Version %@", [dev currentVersion])];
+    if ([[dev plugin] length]) [metaParts addObject:[dev plugin]];
+    if ([metaParts count]) {
+        NSString *metaText = [metaParts componentsJoinedByString:@"  ·  "];
+        NSTextField *metaField = [self labelForKey:F(@"%@.meta", keyBase)];
+        if (![[metaField stringValue] isEqual:metaText]) [metaField setStringValue:metaText];
+        [metaField setFont:LMFont(LMTypeLabelSize * scale, NO)];
+        [metaField setTextColor:LMRawColor(p.muted)];
+        cy = LMPlaceLabel(metaField, innerX, cy, innerW, LMTypeLabelHeight * scale, nil) + LMSpace2;
+    }
+
+    NSString *pillText = [dev hasUpdate]
+        ? F(@"Update  %@ → %@", [dev currentVersion], [dev updateVersion])
+        : @"Up to date";
+    unsigned pillFg = [dev hasUpdate] ? p.accentText : p.success;
+    unsigned pillBg = LMMixHex(p.controlBg, pillFg, p.dark ? 0.22 : 0.12);
+    CGFloat pillW = MIN(innerW, ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:pillText]) + 2 * LMSpace3);
+    CGFloat pillH = ceil(LMTypeCaptionHeight * scale) + LMSpace1;
+    NSRect pillRect = NSMakeRect(rtl ? (innerX + innerW - pillW) : innerX, cy, pillW, pillH);
+    [pills addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSValue valueWithRect:pillRect], @"rect",
+        pillText, @"text",
+        [NSNumber numberWithUnsignedInt:pillBg], @"bg",
+        [NSNumber numberWithUnsignedInt:pillFg], @"fg",
+        nil]];
+    cy = NSMaxY(pillRect) + LMSpace2;
+
+    NSMutableArray *reqs = [NSMutableArray array];
+    if ([dev isACPowerMissing]) [reqs addObject:@"Plug in AC power before updating"];
+    else if ([dev requiresAC]) [reqs addObject:@"AC power required"];
+    if ([dev needsShutdown]) [reqs addObject:@"Shutdown required to apply"];
+    else if ([dev needsReboot]) [reqs addObject:@"Reboot required to apply"];
+    if ([[dev formattedUpdateSize] length]) [reqs addObject:F(@"Download %@", [dev formattedUpdateSize])];
+    if ([reqs count]) {
+        NSString *reqText = [reqs componentsJoinedByString:@"  ·  "];
+        NSTextField *reqField = [self labelForKey:F(@"%@.req", keyBase)];
+        if (![[reqField stringValue] isEqual:reqText]) [reqField setStringValue:reqText];
+        [reqField setFont:LMFont(LMTypeCaptionSize * scale, YES)];
+        [reqField setTextColor:LMRawColor([dev isACPowerMissing] ? p.warning : p.mutedStrong)];
+        cy = LMPlaceLabel(reqField, innerX, cy, innerW, LMTypeCaptionHeight * scale, nil) + LMSpace2;
+    }
+
+    NSString *detail = [dev hasUpdate]
+        ? ([[dev updateSummary] length] ? [dev updateSummary] : [dev summary])
+        : [dev summary];
+    if ([detail length]) {
+        NSTextField *sumField = [self labelForKey:F(@"%@.summary", keyBase)];
+        if (![[sumField stringValue] isEqual:detail]) [sumField setStringValue:detail];
+        [sumField setFont:LMFont(LMTypeLabelSize * scale, NO)];
+        [sumField setTextColor:LMRawColor([dev hasUpdate] ? p.ink : p.muted)];
+        cy = LMPlaceLabel(sumField, innerX, cy, innerW, LMTypeLabelHeight * scale, nil) + LMSpace2;
+    }
+
+    if ([dev hasUpdate]) {
+        NSString *btnKey = F(@"%@.update", keyBase);
+        NSString *btnLabel = @"Review Firmware Update…";
+        NSString *accName = F(@"Review Firmware Update for %@", [dev name]);
+        LMBarButton *b = [controls objectForKey:btnKey];
+        if (!b || ![b isKindOfClass:[LMBarButton class]]) {
+            b = barButton(self, accName, btnLabel, LMIconUp, NO, target, @selector(updateFirmwareDevice:));
+            [controls setObject:b forKey:btnKey];
+        }
+        [used addObject:btnKey];
+        [b setTarget:target];
+        [b setAction:@selector(updateFirmwareDevice:)];
+        [b setTag:(NSInteger)idx];
+        [b setIcon:LMIconUp];
+        [b setPrimary:YES];
+        [b setDestructive:NO];
+        [b setOutlined:NO];
+        [b setFont:LMFont(LMTypeActionSize * scale, YES)];
+        [b configure:accName label:btnLabel selected:NO palette:p];
+        [b setEnabled:enabled];
+        [b setHidden:NO];
+        CGFloat bh = controlHeight(scale);
+        CGFloat bw = MIN(innerW, barButtonWidth(btnLabel, LMIconUp, scale, LMSpace4));
+        NSRect logical = LMLogicalRect(NSMakeRect(innerX, cy, innerW, bh), NSMakeRect(innerX, cy, bw, bh), rtl);
+        [b setFrame:logical];
+        [last setNextKeyView:b];
+        last = b;
+        cy += bh + LMSpace1;
+    }
+
+    NSRect box = NSMakeRect(x, startY, width, MAX(60, (cy - startY) + pad - LMSpace1));
+    [cards addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSValue valueWithRect:box], @"rect",
+        [NSNumber numberWithBool:[dev hasUpdate]], @"accent",
+        nil]];
+    y = NSMaxY(box) + LMSpace3;
 }
 
 - (void)line:(NSString *)key text:(NSString *)text {
@@ -1046,6 +1208,33 @@ static LMIcon iconForCategory(StoreCategory cat) {
             line1Y + LMTypeActionHeight * scale + 2,
             MAX(1, NSWidth(dropCardRect) - 2 * LMSpace4), LMTypeCaptionHeight * scale),
             LMTypeCaptionSize * scale, NO, LMRawColor(p.muted), NSCenterTextAlignment);
+    }
+    for (NSDictionary *cardInfo in cards) {
+        NSRect box = [[cardInfo objectForKey:@"rect"] rectValue];
+        if (!NSIntersectsRect(dirty, box)) continue;
+        BOOL isAccent = [[cardInfo objectForKey:@"accent"] boolValue];
+        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5)
+            xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+        [LMRawColor(p.controlBg) setFill];
+        [plate fill];
+        [LMRawColor(isAccent ? p.accentBorder : p.border) setStroke];
+        [plate setLineWidth:LMStrokeRule];
+        [plate stroke];
+    }
+    for (NSDictionary *pillInfo in pills) {
+        NSRect pr = [[pillInfo objectForKey:@"rect"] rectValue];
+        if (!NSIntersectsRect(dirty, pr)) continue;
+        unsigned bg = [[pillInfo objectForKey:@"bg"] unsignedIntValue];
+        unsigned fg = [[pillInfo objectForKey:@"fg"] unsignedIntValue];
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:pr
+            xRadius:NSHeight(pr) / 2.0 yRadius:NSHeight(pr) / 2.0];
+        [LMRawColor(bg) setFill];
+        [pill fill];
+        [LMRawColor(LMMixHex(bg, fg, 0.35)) setStroke];
+        [pill setLineWidth:LMStrokeRule];
+        [pill stroke];
+        textLineAligned([pillInfo objectForKey:@"text"], pr, LMTypeCaptionSize * scale, YES,
+                        LMRawColor(fg), NSCenterTextAlignment);
     }
     for (NSValue *val in wells) {
         NSRect box = [val rectValue];
@@ -1335,6 +1524,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [window release]; [activityWindow release]; [lightboxWindow release];
     [lumenTheme release]; [backend release];
     [allPackages release]; [featuredPackages release]; [repositories release]; [packagesByName release];
+    [firmwareDevices release]; [firmwareStatus release]; [firmwareError release];
     [searchQuery release]; [savedSelection release]; [catalogError release];
     [detailPackage release]; [detailScreenshots release]; [screenshotStatus release];
     [startupLocalDeb release]; [startupPackage release]; [startupView release];
@@ -1482,7 +1672,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [browse addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
-        NSString *eq = cat < 9 ? F(@"%d", cat + 1) : cat == StoreCategoryRepositories ? @"k" : cat == StoreCategoryUpdates ? @"0" : @"";
+        NSString *eq = cat < 9 ? F(@"%d", cat + 1) : cat == StoreCategoryRepositories ? @"k" :
+            cat == StoreCategoryUpdates ? @"0" : cat == StoreCategoryFirmware ? @"u" : @"";
         NSMenuItem *item = [browse addItemWithTitle:[StoreValidators titleForCategory:cat]
             action:@selector(menuCategory:) keyEquivalent:eq];
         [item setTag:cat]; [item setTarget:self];
@@ -1617,6 +1808,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([startupView isEqual:@"localdeb"]) activeCategory = StoreCategoryLocalDeb;
     [self selectCategory:activeCategory];
     [self refreshCatalog:nil];
+    [self refreshFirmware:nil];
     if ([startupLocalDeb length]) [self inspectLocalDebPath:startupLocalDeb];
 }
 
@@ -1690,7 +1882,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)canNavigate { return ![LMReview activeIn:window] && !job; }
 - (BOOL)showPage {
     return detailPackage || (![searchQuery length] &&
-        (activeCategory == StoreCategoryRepositories || activeCategory == StoreCategoryLocalDeb));
+        (activeCategory == StoreCategoryRepositories || activeCategory == StoreCategoryLocalDeb ||
+         activeCategory == StoreCategoryFirmware));
 }
 - (BOOL)isCatalogOrSearchBusy {
     return (!catalogLoaded && ![catalogError length]) || loading || searchTimer != nil;
@@ -2010,6 +2203,68 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                 [b setEnabled:enabled];
             }
         }
+    } else if (activeCategory == StoreCategoryFirmware) {
+        [page line:@"title" text:@"Firmware Updates"];
+        if (!firmwareLoaded && firmwareLoading) {
+            [page loadingLine:@"meta" text:@"Checking firmware service and detected devices…"
+                        label:@"Checking firmware devices" active:firmwareProgressVisible];
+        } else if (!firmwareInstalled) {
+            [page line:@"meta" text:@"Lumen Store uses Debian’s fwupd service (LVFS) to check and install signed device firmware updates."];
+            [page infoCard:@"fwupd-optional"
+                     title:@"Device firmware updates are optional"
+                      body:@"fwupd is not installed on this system. Install Debian’s fwupd package to detect firmware-capable hardware and review signed LVFS updates before applying them."
+                    accent:YES];
+            BOOL canInstallFwupd = [self canPlan] && [packagesByName objectForKey:@"fwupd"] != nil;
+            [page beginActions];
+            [[page action:@"Review Install fwupd…" selector:@selector(installFwupd:) key:@"fwupd.install"
+                     icon:LMIconDown primary:YES destructive:NO] setEnabled:canInstallFwupd];
+            [page endActions];
+            if (catalogLoaded && ![packagesByName objectForKey:@"fwupd"]) {
+                [page line:@"meta" text:@"The fwupd package was not found in the local APT catalog. Reload or check Repositories."];
+            }
+        } else {
+            NSUInteger devCount = [firmwareDevices count];
+            NSString *summary = firmwareLoading ? @"Refreshing detected firmware devices…" :
+                firmwareUpdateCount > 0 ? F(@"%lu firmware %@ available across %lu detected %@.",
+                    (unsigned long)firmwareUpdateCount, firmwareUpdateCount == 1 ? @"update" : @"updates",
+                    (unsigned long)devCount, devCount == 1 ? @"device" : @"devices") :
+                devCount > 0 ? F(@"All %lu detected firmware-capable %@ up to date.",
+                    (unsigned long)devCount, devCount == 1 ? @"device is" : @"devices are") :
+                @"No firmware-capable devices were detected on this system.";
+            [page loadingLine:@"meta" text:summary
+                        label:@"Checking firmware devices" active:firmwareLoading && firmwareProgressVisible];
+
+            BOOL fwActionEnabled = [self canNavigate] && !firmwareLoading && !needsReload;
+            BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
+            [page beginActions];
+            [[page action:@"Check for Firmware Updates…" selector:@selector(checkFirmwareUpdates:) key:@"fwupd.check"
+                     icon:LMIconRefresh primary:(firmwareUpdateCount == 0 && fwActionEnabled && !offline) destructive:NO]
+                setEnabled:fwActionEnabled && !offline];
+            if (firmwareUpdateCount > 1) {
+                [[page action:@"Update All Firmware…" selector:@selector(updateAllFirmware:) key:@"fwupd.updateall"
+                         icon:LMIconUp primary:YES destructive:NO] setEnabled:fwActionEnabled];
+            }
+            [page endActions];
+
+            if (firmwareRebootPending) {
+                [page line:@"trust" text:@"A firmware update was staged. Restart your computer on AC power to finish applying it."];
+            }
+            if ([firmwareStatus length]) {
+                [page infoCard:@"fwupd-status" title:@"Firmware service status" body:firmwareStatus accent:NO];
+            }
+            if ([firmwareError length]) {
+                [page line:@"error" text:firmwareError];
+            }
+            if (!devCount && !firmwareLoading && ![firmwareError length]) {
+                [page infoCard:@"fwupd-empty"
+                         title:@"No updatable hardware detected"
+                          body:@"Virtual machines, containers, and systems without LVFS-supported controllers do not expose updatable firmware. Plug in a supported device and reload to check again."
+                        accent:NO];
+            }
+            for (NSUInteger i = 0; i < devCount; i++) {
+                [page firmwareCard:[firmwareDevices objectAtIndex:i] index:i enabled:fwActionEnabled];
+            }
+        }
     } else {
         [page line:@"title" text:@"Inspect a Debian package"];
         [page line:@"meta" text:@"Review package metadata, contents, and simulated APT dependency changes before deciding."];
@@ -2244,6 +2499,46 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [results setNeedsDisplay:YES];
     [self layoutMainWindow];
     [backend loadCatalogAsync];
+    if (sender) [self refreshFirmware:nil];
+}
+
+- (void)revealFirmwareProgress {
+    if (!firmwareLoading) return;
+    firmwareProgressVisible = YES;
+    if (activeCategory == StoreCategoryFirmware && ![pageScroll isHidden]) [self updatePage];
+    [self updateStatus];
+}
+
+- (void)refreshFirmware:(id)sender {
+    if (firmwareLoading) return;
+    if (sender && ![self canNavigate]) return;
+    firmwareLoading = YES;
+    firmwareProgressVisible = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealFirmwareProgress) object:nil];
+    [self performSelector:@selector(revealFirmwareProgress) withObject:nil afterDelay:LMTimeActivityDelay / 1000.0];
+    if (activeCategory == StoreCategoryFirmware && ![pageScroll isHidden]) [self updatePage];
+    [self updateStatus];
+    [backend loadFirmwareAsync];
+}
+
+- (void)backend:(StoreAPTBackend *)b didLoadFirmware:(NSDictionary *)firmware {
+    firmwareLoading = firmwareProgressVisible = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealFirmwareProgress) object:nil];
+    firmwareLoaded = YES;
+    firmwareInstalled = [[firmware objectForKey:@"installed"] boolValue];
+    replace(&firmwareDevices, [firmware objectForKey:@"devices"] ?: [NSArray array]);
+    firmwareUpdateCount = [[firmware objectForKey:@"updateCount"] unsignedIntegerValue];
+    replace(&firmwareStatus, [firmware objectForKey:@"status"]);
+    replace(&firmwareError, [firmware objectForKey:@"error"]);
+    navigation->firmwareUpdates = firmwareInstalled ? firmwareUpdateCount : 0;
+    [navigation setNeedsDisplay:YES];
+    if (activeCategory == StoreCategoryFirmware && ![pageScroll isHidden]) [self updatePage];
+    [self updateStatus];
+    if (getenv("LUMEN_STORE_TEST")) {
+        NSLog(@"Store: firmware-loaded installed=%d devices=%lu updates=%lu",
+              firmwareInstalled ? 1 : 0, (unsigned long)[firmwareDevices count],
+              (unsigned long)firmwareUpdateCount);
+    }
 }
 
 - (void)backend:(StoreAPTBackend *)b didLoadCatalog:(NSDictionary *)catalog {
@@ -2504,8 +2799,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
 - (void)updateStatus {
     LMPalette p = LMPaletteCurrent();
+    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     NSString *summary = job ? (canceling ? @"Canceling…" : [job label]) :
-        loading ? @"Reading local APT indexes…" : catalogError ?: outcome ?:
+        loading ? @"Reading local APT indexes…" :
+        (firmwareLoading && activeCategory == StoreCategoryFirmware) ? @"Checking firmware devices…" :
+        catalogError ?: outcome ?:
         (getenv("LUMEN_STORE_PREVIEW") ? @"Preview only · No system changes" :
          geteuid() == 0 ? @"Running as root · Changes apply here" : @"System packages · Administrator approval required");
     [status setTextColor:!job && (failed || catalogError) ? LMRawColor(p.critical) : LMRawColor(p.muted)];
@@ -2530,7 +2828,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [activityPage line:@"meta" text:summary];
     if (job) {
         [activityPage line:@"pending" text:applying ?
-            @"1 of 2 confirmed · Plan verified. Waiting for authorization or APT. Cancel in the authorization prompt if available. Once APT starts, let it finish." :
+            (fwJob ?
+                @"1 of 2 confirmed · Firmware plan verified. Waiting for authorization or fwupd. Do not turn off the computer while firmware is being written." :
+                @"1 of 2 confirmed · Plan verified. Waiting for authorization or APT. Cancel in the authorization prompt if available. Once APT starts, let it finish.") :
             canceling ? @"1 pending · Waiting for the check to finish." : @"1 pending · Read-only check"];
         [activityPage beginActions];
         if ([job canStop]) {
@@ -2621,6 +2921,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryLocalDeb];
     recovering = YES;
     [self refreshCatalog:nil];
+    [self refreshFirmware:nil];
 }
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     if (![self canNavigate] || ![[filename lowercaseString] hasSuffix:@".deb"]) return NO;
@@ -2683,6 +2984,37 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([panel runModal] == NSOKButton) [[form fieldForKey:@"key"] setStringValue:[[panel filenames] firstObject]];
 }
 - (BOOL)canPlan { return [self canNavigate] && !loading && !catalogError && !needsReload && catalogLoaded; }
+- (BOOL)canPlanFirmware { return [self canNavigate] && !firmwareLoading && !needsReload && firmwareInstalled; }
+- (void)installFwupd:(id)sender {
+    if (![self canPlan] || ![packagesByName objectForKey:@"fwupd"]) return;
+    [self beginJob:@"Checking dependencies for fwupd…" canStop:YES];
+    [backend previewPackageActionAsync:@"install-pkg" packageName:@"fwupd"];
+}
+- (void)checkFirmwareUpdates:(id)sender {
+    if (![self canPlanFirmware]) return;
+    BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
+    if (offline) {
+        replace(&firmwareStatus, @"Offline mode: showing cached local firmware metadata. Reconnect to refresh from LVFS.");
+        [self refreshFirmware:nil];
+        return;
+    }
+    [self beginJob:@"Preparing firmware metadata check…" canStop:YES];
+    [backend previewFirmwareRefreshAsync];
+}
+- (void)updateFirmwareDevice:(id)sender {
+    if (![self canPlanFirmware]) return;
+    NSInteger idx = [sender respondsToSelector:@selector(tag)] ? [sender tag] : -1;
+    if (idx < 0 || idx >= (NSInteger)[firmwareDevices count]) return;
+    StoreFirmwareDevice *dev = [firmwareDevices objectAtIndex:(NSUInteger)idx];
+    if (![dev hasUpdate]) return;
+    [self beginJob:F(@"Checking firmware update for %@…", [dev name]) canStop:YES];
+    [backend previewFirmwareUpdateAsync:dev];
+}
+- (void)updateAllFirmware:(id)sender {
+    if (![self canPlanFirmware] || firmwareUpdateCount == 0) return;
+    [self beginJob:@"Checking all available firmware updates…" canStop:YES];
+    [backend previewFirmwareUpdateAllAsync:firmwareDevices];
+}
 - (void)submitForm:(LMForm *)sender {
     if (![self canPlan] || !editingRepo) { [form showResult:@"Check Activity before submitting."]; return; }
     [self beginJob:@"Checking the signing key…" canStop:YES];
@@ -2721,8 +3053,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self showReview:preview];
 }
 - (void)showReview:(StoreTransactionPreview *)preview {
-    if (![self canPlan] || ![preview isOk]) return;
-    if ([[preview action] isEqual:@"add-repo"]) {
+    NSString *action = [preview action];
+    BOOL isFwupdAction = [action hasPrefix:@"fwupd-"];
+    if (!(isFwupdAction ? [self canPlanFirmware] : [self canPlan]) || ![preview isOk]) return;
+    if ([action isEqual:@"add-repo"]) {
         NSString *csv = nil;
         [StoreValidators isValidComponents:[form stringForKey:@"components"] normalizedCSV:&csv];
         if (![[preview repoId] isEqual:[form stringForKey:@"id"]] ||
@@ -2738,7 +3072,6 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSString *scope = simulation ? @"Preview only. Nothing will be changed." :
         geteuid() == 0 ? @"Running as root. This changes the entire current system." :
         @"For all users on this computer. Administrator authorization is required.";
-    NSString *action = [preview action];
     NSString *verb = @"Install";
     NSMutableString *body = [NSMutableString stringWithString:scope];
     if ([action isEqual:@"add-repo"]) {
@@ -2749,6 +3082,49 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         verb = @"Remove Source";
         [body appendFormat:@"\n\nDelete this source and its key, then refresh APT. Installed software stays but may stop receiving updates.\n\n%@\n%@",
             [preview repoURI], [preview rawOutput]];
+    } else if ([action isEqual:@"fwupd-refresh"]) {
+        verb = @"Check Now";
+        [body appendString:@"\n\nDownload the latest signed firmware metadata from the Linux Vendor Firmware Service (LVFS) via fwupd and check all detected devices for updates.\n\nNo device firmware will be written during this check."];
+    } else if ([action isEqual:@"fwupd-update"]) {
+        verb = @"Install Firmware";
+        NSString *vendor = [[preview firmwareVendor] length] ? F(@" (%@)", [preview firmwareVendor]) : @"";
+        [body appendFormat:@"\n\nDevice: %@%@\nDevice ID: %@\nCurrent version: %@\nTarget version: %@",
+            [preview targetName], vendor, [preview firmwareDeviceId],
+            [preview firmwareCurrentVersion], [preview firmwareTargetVersion]];
+        if ([[preview downloadSummary] length]) [body appendFormat:@"\nDownload size: %@", [preview downloadSummary]];
+        if ([[preview firmwareRemote] length]) [body appendFormat:@"\nFirmware source: %@", [preview firmwareRemote]];
+        [body appendString:@"\n\nDo not turn off, unplug, or interrupt your computer while firmware is being written. Interrupting a firmware update can damage hardware."];
+        if ([preview firmwareNeedsShutdown]) {
+            [body appendString:@"\n\nShutdown required: Your computer must shut down to finish applying this firmware update."];
+        } else if ([preview firmwareNeedsReboot]) {
+            [body appendString:@"\n\nReboot required: This update will be staged and applied the next time you restart your computer."];
+        }
+        if ([preview firmwareACMissing]) {
+            [body appendString:@"\n\nWarning: AC power is currently reported missing. Connect mains power before continuing."];
+        } else if ([preview firmwareRequiresAC]) {
+            [body appendString:@"\n\nAC power required: Keep your computer connected to mains power during the update."];
+        }
+        if ([[preview firmwareUpdateSummary] length]) {
+            [body appendFormat:@"\n\nRelease notes\n%@", [preview firmwareUpdateSummary]];
+        }
+    } else if ([action isEqual:@"fwupd-update-all"]) {
+        verb = @"Install All Firmware";
+        [body appendFormat:@"\n\nInstall signed firmware updates for %lu reviewed devices:",
+            (unsigned long)[preview firmwareUpdateCount]];
+        for (NSString *item in [preview firmwarePlanItems]) {
+            [body appendFormat:@"\n\n%@", item];
+        }
+        [body appendString:@"\n\nDo not turn off, unplug, or interrupt your computer while firmware is being written. Interrupting a firmware update can damage hardware."];
+        if ([preview firmwareNeedsShutdown]) {
+            [body appendString:@"\n\nShutdown required: Your computer must shut down to finish applying one or more updates."];
+        } else if ([preview firmwareNeedsReboot]) {
+            [body appendString:@"\n\nReboot required: One or more updates will be staged and applied on your next restart."];
+        }
+        if ([preview firmwareACMissing]) {
+            [body appendString:@"\n\nWarning: AC power is currently reported missing for at least one device. Connect mains power before continuing."];
+        } else if ([preview firmwareRequiresAC]) {
+            [body appendString:@"\n\nAC power required: Keep your computer connected to mains power during the updates."];
+        }
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
@@ -2797,7 +3173,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@", action, [preview targetName]);
 }
 - (void)reviewed:(LMReview *)review {
-    if (![review confirmed] || !pending || getenv("LUMEN_STORE_PREVIEW") || ![self canPlan]) {
+    BOOL isFwupdAction = [[pending action] hasPrefix:@"fwupd-"];
+    if (![review confirmed] || !pending || getenv("LUMEN_STORE_PREVIEW") ||
+        !(isFwupdAction ? [self canPlanFirmware] : [self canPlan])) {
         replace(&pending, nil);
         [self layoutMainWindow];
         return;
@@ -2822,15 +3200,25 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         return;
     }
     applying = YES;
-    [self beginJob:F(@"%@ · Authorization or APT pending", [preview title]) canStop:NO];
+    BOOL isFwupdAction = [[preview action] hasPrefix:@"fwupd-"];
+    [self beginJob:F(@"%@ · Authorization or %@ pending", [preview title], isFwupdAction ? @"fwupd" : @"APT") canStop:NO];
     [backend executeTransactionAsync:preview];
 }
 - (void)backend:(StoreAPTBackend *)b didFinishTransaction:(StoreTransactionPreview *)preview
          status:(int)code output:(NSString *)output {
     if (!applying || preview != pending) return;
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d", [preview action], code);
+    NSString *action = [preview action];
+    BOOL isFwupdAction = [action hasPrefix:@"fwupd-"];
+    BOOL installedFwupd = ([action isEqual:@"install-pkg"] && [[preview targetName] isEqual:@"fwupd"]);
+    BOOL stagedReboot = (!code && ([action isEqual:@"fwupd-update"] || [action isEqual:@"fwupd-update-all"]) &&
+                         [preview firmwareNeedsReboot]);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d", action, code);
     NSString *message = nil;
-    if (!code) message = F(@"%@ · Completed", [preview title]);
+    if (!code) {
+        message = stagedReboot
+            ? F(@"%@ · Completed (restart required to finish applying firmware)", [preview title])
+            : F(@"%@ · Completed", [preview title]);
+    }
     else if (code == STORE_STALE) message = @"The reviewed plan changed. Reload and review again.";
     else if (code == 126 && geteuid() != 0) message = @"Authorization canceled or unavailable. Check the log, then reload.";
     else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound)
@@ -2841,6 +3229,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         message = F(@"%@ Recovery status could not be saved.", message);
         failed = YES;
     }
+    if (stagedReboot) firmwareRebootPending = YES;
     replace(&outcome, message);
     replace(&diagnostic, output);
     replace(&pending, nil);
@@ -2850,7 +3239,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     else {
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryInstalled];
         if (editingRepo) [self selectCategory:StoreCategoryRepositories];
-        [self refreshCatalog:nil];
+        if (isFwupdAction || installedFwupd) {
+            [self refreshFirmware:nil];
+        }
+        if (!isFwupdAction) {
+            [self refreshCatalog:nil];
+        }
     }
 }
 @end
