@@ -22,7 +22,7 @@ flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iactivity"
 libs="$(gnustep-config --gui-libs)"
 
 gcc $flags -o "$app/LumenActivity" \
-    activity/main.m activity/ProcSampler.m activity/ActivityViews.m activity/ActivityStats.m \
+    activity/main.m activity/SystemSensors.m activity/ProcSampler.m activity/ActivityViews.m activity/ActivityStats.m \
     $libs
 
 rm -f "$app/LumenActivity.d"

@@ -12,8 +12,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/resource.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
+
+static double procMonotonicSeconds(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    }
+    return 0.0;
+}
 
 static unsigned long long sumCpuTicks(const LACpuTicks *t) {
     return t->user + t->nice + t->system + t->idle +
@@ -54,10 +65,14 @@ static NSString *processName(const char *start, size_t length) {
 
 @implementation LAProcessEntry
 - (NSString *)identity {
+    if (groupMemberCount > 0) {
+        return [NSString stringWithFormat:@"group:%@", [self appGroup]];
+    }
     return [NSString stringWithFormat:@"%d:%llu", pid, startTimeTicks];
 }
 
 - (NSString *)signalRestriction {
+    if (groupMemberCount > 0) return @"Expand this group or switch to Flat/Tree view to control individual processes.";
     if (pid <= 1) return @"The system manager is protected.";
     if (pid == getpid()) return @"Use Ctrl+Q to quit Activity Monitor.";
     if (uid != getuid()) return @"Only your own processes can be stopped.";
@@ -101,6 +116,8 @@ static NSString *processName(const char *start, size_t length) {
              user:(NSString *)aUser
              name:(NSString *)aName
       commandLine:(NSString *)aCmd
+         appGroup:(NSString *)aAppGroup
+       cgroupUnit:(NSString *)aCgroupUnit
         stateChar:(char)aState
         niceValue:(NSInteger)aNice
           threads:(NSInteger)aThreads
@@ -110,7 +127,14 @@ static NSString *processName(const char *start, size_t length) {
        vsizeBytes:(unsigned long long)aVsize
         swapBytes:(unsigned long long)aSwap
        memPercent:(double)aMemPct
-   startTimeTicks:(unsigned long long)aStart {
+   startTimeTicks:(unsigned long long)aStart
+        hasIORate:(BOOL)aHasIO
+ioReadBytesPerSec:(double)aIoRead
+ioWriteBytesPerSec:(double)aIoWrite
+        treeDepth:(NSUInteger)aDepth
+    treeLastChild:(BOOL)aLastChild
+ groupMemberCount:(NSUInteger)aGroupCount
+  groupMemberPIDs:(NSArray *)aGroupPIDs {
     self = [super init];
     if (!self) return nil;
     pid = aPid;
@@ -119,6 +143,8 @@ static NSString *processName(const char *start, size_t length) {
     user = [aUser copy];
     name = [aName copy];
     commandLine = [aCmd copy];
+    appGroup = [aAppGroup copy];
+    cgroupUnit = [aCgroupUnit copy];
     stateChar = aState;
     niceValue = aNice;
     threads = aThreads;
@@ -129,6 +155,13 @@ static NSString *processName(const char *start, size_t length) {
     swapBytes = aSwap;
     memPercent = aMemPct;
     startTimeTicks = aStart;
+    hasIORate = aHasIO;
+    ioReadBytesPerSec = aIoRead;
+    ioWriteBytesPerSec = aIoWrite;
+    treeDepth = aDepth;
+    treeLastChild = aLastChild;
+    groupMemberCount = aGroupCount;
+    groupMemberPIDs = [aGroupPIDs copy];
     return self;
 }
 
@@ -136,6 +169,9 @@ static NSString *processName(const char *start, size_t length) {
     [user release];
     [name release];
     [commandLine release];
+    [appGroup release];
+    [cgroupUnit release];
+    [groupMemberPIDs release];
     [super dealloc];
 }
 
@@ -145,6 +181,8 @@ static NSString *processName(const char *start, size_t length) {
 - (NSString *)user { return user ?: @"—"; }
 - (NSString *)name { return name ?: @"(unknown)"; }
 - (NSString *)commandLine { return [commandLine length] ? commandLine : (name ?: @""); }
+- (NSString *)appGroup { return [appGroup length] ? appGroup : [self name]; }
+- (NSString *)cgroupUnit { return cgroupUnit; }
 - (char)stateChar { return stateChar; }
 - (NSInteger)niceValue { return niceValue; }
 - (NSInteger)threads { return threads; }
@@ -155,6 +193,44 @@ static NSString *processName(const char *start, size_t length) {
 - (unsigned long long)swapBytes { return swapBytes; }
 - (double)memPercent { return memPercent; }
 - (unsigned long long)startTimeTicks { return startTimeTicks; }
+- (BOOL)hasIORate { return hasIORate; }
+- (double)ioReadBytesPerSec { return ioReadBytesPerSec; }
+- (double)ioWriteBytesPerSec { return ioWriteBytesPerSec; }
+- (double)ioTotalBytesPerSec { return hasIORate ? (ioReadBytesPerSec + ioWriteBytesPerSec) : 0.0; }
+- (NSUInteger)treeDepth { return treeDepth; }
+- (BOOL)treeLastChild { return treeLastChild; }
+- (BOOL)isGroup { return groupMemberCount > 0; }
+- (NSUInteger)groupMemberCount { return groupMemberCount; }
+- (NSArray *)groupMemberPIDs { return groupMemberPIDs; }
+
+- (LAProcessEntry *)copyWithTreeDepth:(NSUInteger)depth lastChild:(BOOL)last {
+    return [[LAProcessEntry alloc]
+        initWithPID:pid
+               ppid:ppid
+                uid:uid
+               user:user
+               name:name
+        commandLine:commandLine
+           appGroup:appGroup
+         cgroupUnit:cgroupUnit
+          stateChar:stateChar
+          niceValue:niceValue
+            threads:threads
+         cpuPercent:cpuPercent
+     cpuTimeSeconds:cpuTimeSeconds
+           rssBytes:rssBytes
+         vsizeBytes:vsizeBytes
+          swapBytes:swapBytes
+         memPercent:memPercent
+     startTimeTicks:startTimeTicks
+          hasIORate:hasIORate
+  ioReadBytesPerSec:ioReadBytesPerSec
+ ioWriteBytesPerSec:ioWriteBytesPerSec
+          treeDepth:depth
+      treeLastChild:last
+   groupMemberCount:groupMemberCount
+    groupMemberPIDs:groupMemberPIDs];
+}
 
 - (NSString *)stateLabel {
     switch (stateChar) {
@@ -188,7 +264,9 @@ static NSString *processName(const char *start, size_t length) {
     if (!(self = [super init])) return nil;
     handle = -1;
     NSString *failure = [process signalRestriction];
-    if (!process || (number != SIGTERM && number != SIGKILL)) failure = @"Select a process first.";
+    BOOL allowedSig = (number == SIGTERM || number == SIGKILL ||
+                       number == SIGSTOP || number == SIGCONT);
+    if (!process || !allowedSig) failure = @"Select a process first.";
     if (!failure) {
         handle = pidfd_open([process pid],0);
         if (handle < 0) failure = [NSString stringWithFormat:@"Cannot open process · %s",strerror(errno)];
@@ -213,6 +291,23 @@ static NSString *processName(const char *start, size_t length) {
     handle = -1;
     return failure;
 }
++ (NSString *)setNice:(int)niceValue forEntry:(LAProcessEntry *)process {
+    if (!process) return @"Select a process first.";
+    if (niceValue < -20 || niceValue > 19) return @"Priority must be between -20 and 19.";
+    NSString *failure = [process signalRestriction];
+    if (failure) return failure;
+    int fd = pidfd_open([process pid], 0);
+    if (fd < 0) {
+        return [NSString stringWithFormat:@"Cannot open process · %s", strerror(errno)];
+    }
+    if (![process stillMatches]) {
+        failure = @"Process changed or exited. Refresh and select again.";
+    } else if (setpriority(PRIO_PROCESS, (id_t)[process pid], niceValue) != 0) {
+        failure = [NSString stringWithFormat:@"Cannot change priority · %s", strerror(errno)];
+    }
+    close(fd);
+    return failure;
+}
 - (void)dealloc {
     if (handle >= 0) close(handle);
     [entry release];
@@ -230,7 +325,11 @@ static NSString *processName(const char *start, size_t length) {
      ioWriteBytes:(unsigned long long)aWrite
        hasIOStats:(BOOL)aHasIO
 voluntarySwitches:(unsigned long long)aVol
-nonVoluntarySwitches:(unsigned long long)aNonVol {
+nonVoluntarySwitches:(unsigned long long)aNonVol
+      hasGPUStats:(BOOL)aHasGPU
+        gpuDriver:(NSString *)aGpuDriver
+     gpuVRAMBytes:(unsigned long long)aGpuVRAM
+ gpuEngineSeconds:(double)aGpuEngineSecs {
     self = [super init];
     if (!self) return nil;
     pid = aPid;
@@ -242,12 +341,17 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     hasIOStats = aHasIO;
     voluntarySwitches = aVol;
     nonVoluntarySwitches = aNonVol;
+    hasGPUStats = aHasGPU;
+    gpuDriver = [aGpuDriver copy];
+    gpuVRAMBytes = aGpuVRAM;
+    gpuEngineSeconds = aGpuEngineSecs;
     return self;
 }
 
 - (void)dealloc {
     [exePath release];
     [cwdPath release];
+    [gpuDriver release];
     [super dealloc];
 }
 
@@ -260,6 +364,10 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
 - (BOOL)hasIOStats { return hasIOStats; }
 - (unsigned long long)voluntarySwitches { return voluntarySwitches; }
 - (unsigned long long)nonVoluntarySwitches { return nonVoluntarySwitches; }
+- (BOOL)hasGPUStats { return hasGPUStats; }
+- (NSString *)gpuDriver { return gpuDriver; }
+- (unsigned long long)gpuVRAMBytes { return gpuVRAMBytes; }
+- (double)gpuEngineSeconds { return gpuEngineSeconds; }
 
 @end
 
@@ -317,6 +425,14 @@ static NSString *gpuModel(NSString *device) {
 + (NSArray *)sampleCards:(NSArray *)previous historyCount:(NSUInteger)count append:(BOOL)append {
     NSFileManager *files = [NSFileManager defaultManager];
     NSString *root = @"/sys/class/drm";
+    const char *sysEnv = getenv("LUMEN_ACTIVITY_SYS_ROOT");
+    if (sysEnv && sysEnv[0] != '\0') {
+        NSString *custom = [[NSString stringWithUTF8String:sysEnv] stringByAppendingPathComponent:@"class/drm"];
+        BOOL isDir = NO;
+        if ([files fileExistsAtPath:custom isDirectory:&isDir] && isDir) {
+            root = custom;
+        }
+    }
     NSArray *entries = [files contentsOfDirectoryAtPath:root error:NULL];
     NSMutableArray *cards = [NSMutableArray array];
     for (NSString *entry in [entries sortedArrayUsingSelector:@selector(compare:)]) {
@@ -338,6 +454,7 @@ static NSString *gpuModel(NSString *device) {
         for (NSUInteger i=0; i<count; i++) {
             gpu->histBusy[i] = old ? old->histBusy[i] : NAN;
             gpu->histVRAM[i] = old ? old->histVRAM[i] : NAN;
+            gpu->histTemp[i] = old ? old->histTemp[i] : NAN;
         }
         gpu->name = [[NSString alloc] initWithFormat:@"GPU %s",node+4];
         gpu->model = [(old ? old->model : gpuModel(device)) retain];
@@ -346,16 +463,29 @@ static NSString *gpuModel(NSString *device) {
         NSString *state = attribute(device,@"power/runtime_status");
         gpu->suspended = [state isEqual:@"suspended"] || [state isEqual:@"suspending"];
         gpu->utilization = gpu->vramPercent = NAN;
-        if (!gpu->suspended && ![state isEqual:@"resuming"]) {
+        gpu->tempEdgeCelsius = gpu->tempHotspotCelsius = gpu->tempMemCelsius = NAN;
+        gpu->fanRPM = gpu->powerWatts = gpu->coreClockMHz = gpu->memClockMHz = NAN;
+        BOOL skipSensors = gpu->suspended || [state isEqual:@"resuming"];
+        if (!skipSensors) {
             unsigned long long busy;
             if (counter(device,@"gpu_busy_percent",&busy) && busy <= 100) gpu->utilization = busy;
             if (counter(device,@"mem_info_vram_total",&gpu->vramTotal) && gpu->vramTotal &&
                 counter(device,@"mem_info_vram_used",&gpu->vramUsed) && gpu->vramUsed <= gpu->vramTotal)
                 gpu->vramPercent = 100.0*gpu->vramUsed/gpu->vramTotal;
         }
+        [LASystemTelemetry sampleGPUDevice:device
+                                 suspended:skipSensors
+                                  tempEdge:&gpu->tempEdgeCelsius
+                               tempHotspot:&gpu->tempHotspotCelsius
+                                   tempMem:&gpu->tempMemCelsius
+                                    fanRPM:&gpu->fanRPM
+                                powerWatts:&gpu->powerWatts
+                              coreClockMHz:&gpu->coreClockMHz
+                               memClockMHz:&gpu->memClockMHz];
         if (append) {
             pushHistory(gpu->histBusy,count,gpu->utilization);
             pushHistory(gpu->histVRAM,count,gpu->vramPercent);
+            pushHistory(gpu->histTemp,count,[gpu primaryTempCelsius]);
         }
         [cards addObject:gpu];
     }
@@ -364,13 +494,28 @@ static NSString *gpuModel(NSString *device) {
 - (void)dealloc { [name release]; [model release]; [super dealloc]; }
 - (NSString *)name { return name; }
 - (NSString *)model { return model; }
+- (unsigned long long)deviceInode { return deviceInode; }
 - (BOOL)suspended { return suspended; }
 - (double)utilization { return utilization; }
 - (double)vramPercent { return vramPercent; }
 - (unsigned long long)vramUsed { return vramUsed; }
 - (unsigned long long)vramTotal { return vramTotal; }
+- (double)tempEdgeCelsius { return tempEdgeCelsius; }
+- (double)tempHotspotCelsius { return tempHotspotCelsius; }
+- (double)tempMemCelsius { return tempMemCelsius; }
+- (double)primaryTempCelsius {
+    if (isfinite(tempEdgeCelsius)) return tempEdgeCelsius;
+    if (isfinite(tempHotspotCelsius)) return tempHotspotCelsius;
+    if (isfinite(tempMemCelsius)) return tempMemCelsius;
+    return NAN;
+}
+- (double)fanRPM { return fanRPM; }
+- (double)powerWatts { return powerWatts; }
+- (double)coreClockMHz { return coreClockMHz; }
+- (double)memClockMHz { return memClockMHz; }
 - (const double *)historyUtilization { return histBusy; }
 - (const double *)historyVRAM { return histVRAM; }
+- (const double *)historyTemp { return histTemp; }
 @end
 
 @interface LAProcSampler ()
@@ -459,6 +604,7 @@ static NSString *gpuModel(NSString *device) {
     currentUid = (unsigned int)getuid();
 
     prevProcTicks = [[NSMutableDictionary alloc] init];
+    prevProcIO = [[NSMutableDictionary alloc] init];
     uidCache = [[NSMutableDictionary alloc] init];
     processes = [[NSArray alloc] init];
     cpuIdlePercent = 100.0;
@@ -471,8 +617,15 @@ static NSString *gpuModel(NSString *device) {
         prevTotalTicks = previous->prevTotalTicks;
         coreCount = previous->coreCount;
         [self ensureCoreBuffers:coreCount];
-        if (coreCount) memcpy(prevCoreTicks,previous->prevCoreTicks,coreCount*sizeof(LACpuTicks));
+        if (coreCount) {
+            memcpy(prevCoreTicks, previous->prevCoreTicks, coreCount * sizeof(LACpuTicks));
+            if (previous->coreHistory && coreHistory) {
+                memcpy(coreHistory, previous->coreHistory, coreCount * LA_HISTORY_MAX * sizeof(double));
+            }
+        }
         [prevProcTicks setDictionary:previous->prevProcTicks];
+        [prevProcIO setDictionary:previous->prevProcIO];
+        sampleTimestamp = previous->sampleTimestamp;
         [uidCache setDictionary:previous->uidCache];
         sampleCount = previous->sampleCount;
         historyCount = previous->historyCount;
@@ -492,12 +645,15 @@ static NSString *gpuModel(NSString *device) {
 - (void)dealloc {
     free(prevCoreTicks);
     free(corePercents);
+    free(coreHistory);
     [prevProcTicks release];
+    [prevProcIO release];
     [uidCache release];
     [cpuModel release];
     [kernelRelease release];
     [hostname release];
     [gpus release];
+    [telemetry release];
     [processes release];
     [super dealloc];
 }
@@ -522,16 +678,25 @@ static NSString *gpuModel(NSString *device) {
     NSUInteger newCap = MAX(needed, MAX(coreCapacity*2,4U));
     LACpuTicks *newPrev = (LACpuTicks *)calloc(newCap, sizeof(LACpuTicks));
     double *newPct = (double *)calloc(newCap, sizeof(double));
+    double *newHist = (double *)malloc(newCap * LA_HISTORY_MAX * sizeof(double));
+    for (NSUInteger i = 0; i < newCap * LA_HISTORY_MAX; i++) {
+        newHist[i] = NAN;
+    }
     if (prevCoreTicks && coreCapacity > 0) {
         memcpy(newPrev, prevCoreTicks, sizeof(LACpuTicks) * coreCapacity);
     }
     if (corePercents && coreCapacity > 0) {
         memcpy(newPct, corePercents, sizeof(double) * coreCapacity);
     }
+    if (coreHistory && coreCapacity > 0) {
+        memcpy(newHist, coreHistory, sizeof(double) * coreCapacity * LA_HISTORY_MAX);
+    }
     free(prevCoreTicks);
     free(corePercents);
+    free(coreHistory);
     prevCoreTicks = newPrev;
     corePercents = newPct;
+    coreHistory = newHist;
     coreCapacity = newCap;
 }
 
@@ -667,12 +832,151 @@ static NSString *gpuModel(NSString *device) {
     }
 }
 
-- (void)sampleProcessesWithTotalCpuDelta:(unsigned long long)deltaTotalTicks {
+static NSString *unescapeSystemdUnit(NSString *s) {
+    if ([s rangeOfString:@"\\x2d"].location == NSNotFound) return s;
+    return [s stringByReplacingOccurrencesOfString:@"\\x2d" withString:@"-"];
+}
+
+static NSString *extractCgroupUnit(int pid) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/cgroup", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return nil;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return nil;
+    buf[n] = '\0';
+
+    NSString *best = nil;
+    char *line = buf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+
+        // Format: hierarchy-ID:controller-list:cgroup-path
+        char *c1 = strchr(line, ':');
+        char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (c2) {
+            BOOL isV2 = (line[0] == '0' && line[1] == ':' && line[2] == ':');
+            char *cgPath = c2 + 1;
+            size_t plen = strlen(cgPath);
+            while (plen > 0 && (cgPath[plen - 1] == '\r' || cgPath[plen - 1] == ' ' || cgPath[plen - 1] == '/')) {
+                cgPath[--plen] = '\0';
+            }
+            // Walk path components from right to left for the innermost .service or .scope
+            while (plen > 0) {
+                char *slash = strrchr(cgPath, '/');
+                const char *comp = slash ? (slash + 1) : cgPath;
+                size_t clen = strlen(comp);
+                if ((clen > 8 && strcmp(comp + clen - 8, ".service") == 0) ||
+                    (clen > 6 && strcmp(comp + clen - 6, ".scope") == 0)) {
+                    NSString *found = [NSString stringWithUTF8String:comp];
+                    if (found) {
+                        best = found;
+                        if (isV2) return best;
+                    }
+                    break;
+                }
+                if (!slash) break;
+                *slash = '\0';
+                plen = (size_t)(slash - cgPath);
+            }
+        }
+        line = nl ? (nl + 1) : NULL;
+    }
+    return best;
+}
+
+static NSString *stripTrailingInstanceToken(NSString *s) {
+    NSRange at = [s rangeOfString:@"@"];
+    if (at.location != NSNotFound && at.location > 0) {
+        s = [s substringToIndex:at.location];
+    }
+    // Strip trailing -<digits> or -<long-hex-uuid> from systemd app scopes
+    NSRange dash = [s rangeOfString:@"-" options:NSBackwardsSearch];
+    if (dash.location != NSNotFound && dash.location > 0 && dash.location + 1 < [s length]) {
+        NSString *tail = [s substringFromIndex:dash.location + 1];
+        const char *t = [tail UTF8String];
+        BOOL allDigits = YES, allHex = YES;
+        size_t tlen = strlen(t);
+        for (size_t i = 0; i < tlen; i++) {
+            if (!isdigit((unsigned char)t[i])) allDigits = NO;
+            if (!isxdigit((unsigned char)t[i])) allHex = NO;
+        }
+        if ((allDigits && tlen >= 1) || (allHex && tlen >= 8)) {
+            s = [s substringToIndex:dash.location];
+        }
+    }
+    return s;
+}
+
+static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
+    if ([cgroupUnit length]) {
+        NSString *u = unescapeSystemdUnit(cgroupUnit);
+        BOOL isScope = [u hasSuffix:@".scope"];
+        BOOL isService = [u hasSuffix:@".service"];
+        if ([u hasPrefix:@"app-"] && (isScope || isService)) {
+            NSString *core = [u substringFromIndex:4];
+            core = [core substringToIndex:[core length] - (isScope ? 6 : 8)];
+            core = stripTrailingInstanceToken(core);
+
+            NSArray *prefixes = [NSArray arrayWithObjects:
+                @"gnome-", @"kde-", @"flatpak-", @"lumen-", @"snap.", @"dbus-:", nil];
+            for (NSString *pref in prefixes) {
+                if ([[core lowercaseString] hasPrefix:pref] && [core length] > [pref length]) {
+                    core = [core substringFromIndex:[pref length]];
+                    break;
+                }
+            }
+            // Strip reverse-DNS prefixes like org.mozilla.firefox -> firefox
+            NSArray *dots = [core componentsSeparatedByString:@"."];
+            if ([dots count] >= 3) {
+                NSString *first = [[dots objectAtIndex:0] lowercaseString];
+                if ([first isEqualToString:@"org"] || [first isEqualToString:@"com"] ||
+                    [first isEqualToString:@"io"] || [first isEqualToString:@"net"] ||
+                    [first isEqualToString:@"dev"] || [first isEqualToString:@"app"]) {
+                    NSString *last = [dots lastObject];
+                    if ([last length]) core = last;
+                }
+            }
+            core = [core stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([core length]) return core;
+        } else if (isService &&
+                   ![u hasPrefix:@"user@"] &&
+                   ![u isEqualToString:@"init.scope"]) {
+            NSString *core = [u substringToIndex:[u length] - 8];
+            NSRange at = [core rangeOfString:@"@"];
+            if (at.location != NSNotFound && at.location > 0) {
+                core = [core substringToIndex:at.location];
+            }
+            if ([core length]) return core;
+        }
+    }
+
+    NSString *name = [procName length] ? procName : @"(unknown)";
+    if ([name hasPrefix:@"Web Content"] ||
+        [name hasPrefix:@"Isolated Web Co"] ||
+        [name hasPrefix:@"Privileged Cont"] ||
+        [name hasPrefix:@"WebExtensions"] ||
+        [name hasPrefix:@"RDD Process"] ||
+        [name hasPrefix:@"Socket Process"]) {
+        return @"firefox";
+    }
+    NSString *lower = [name lowercaseString];
+    if ([lower hasPrefix:@"chromium"]) return @"chromium";
+    if ([lower hasPrefix:@"chrome"]) return @"chrome";
+    return name;
+}
+
+- (void)sampleProcessesWithTotalCpuDelta:(unsigned long long)deltaTotalTicks
+                               deltaTime:(double)dt {
     DIR *dir = opendir("/proc");
     if (!dir) return;
 
     NSMutableArray *list = [NSMutableArray arrayWithCapacity:256];
     NSMutableDictionary *nextProcTicks = [NSMutableDictionary dictionaryWithCapacity:256];
+    NSMutableDictionary *nextProcIO = [NSMutableDictionary dictionaryWithCapacity:128];
 
     NSUInteger nRun = 0, nSleep = 0, nThreads = 0;
 
@@ -779,6 +1083,42 @@ static NSString *gpuModel(NSString *device) {
         double cpuSecs = (double)procTotal / (double)clockTicksPerSec;
         double memPct = (memTotalBytes > 0) ? ((double)rssBytes * 100.0 / (double)memTotalBytes) : 0.0;
 
+        BOOL hasIORate = NO;
+        double ioReadBps = 0.0, ioWriteBps = 0.0;
+        if (uid == currentUid) {
+            snprintf(path, sizeof(path), "/proc/%d/io", pid);
+            FILE *iof = fopen(path, "r");
+            if (iof) {
+                unsigned long long rBytes = 0, wBytes = 0;
+                BOOL gotR = NO, gotW = NO;
+                char ioline[256];
+                while (fgets(ioline, sizeof(ioline), iof)) {
+                    if (sscanf(ioline, "read_bytes: %llu", &rBytes) == 1) gotR = YES;
+                    else if (sscanf(ioline, "write_bytes: %llu", &wBytes) == 1) gotW = YES;
+                }
+                fclose(iof);
+                if (gotR || gotW) {
+                    NSArray *curIO = [NSArray arrayWithObjects:
+                        [NSNumber numberWithUnsignedLongLong:rBytes],
+                        [NSNumber numberWithUnsignedLongLong:wBytes], nil];
+                    [nextProcIO setObject:curIO forKey:procKey];
+                    NSArray *prevIOArr = [prevProcIO objectForKey:procKey];
+                    if (prevIOArr && [prevIOArr count] == 2 && dt > 0.01) {
+                        unsigned long long prevR = [[prevIOArr objectAtIndex:0] unsignedLongLongValue];
+                        unsigned long long prevW = [[prevIOArr objectAtIndex:1] unsignedLongLongValue];
+                        unsigned long long dr = (rBytes >= prevR) ? (rBytes - prevR) : 0;
+                        unsigned long long dw = (wBytes >= prevW) ? (wBytes - prevW) : 0;
+                        hasIORate = YES;
+                        ioReadBps = (double)dr / dt;
+                        ioWriteBps = (double)dw / dt;
+                    }
+                }
+            }
+        }
+
+        NSString *cgUnit = extractCgroupUnit(pid);
+        NSString *appGrp = deriveAppGroup(cgUnit, comm);
+
         if (state == 'R') nRun++;
         else if (state == 'S' || state == 'I') nSleep++;
         if (numThreads > 0) nThreads += (NSUInteger)numThreads;
@@ -790,6 +1130,8 @@ static NSString *gpuModel(NSString *device) {
                    user:uid == UINT_MAX ? @"Unknown" : [self usernameForUid:uid]
                    name:comm
             commandLine:cmdLine
+               appGroup:appGrp
+             cgroupUnit:cgUnit
               stateChar:state
               niceValue:(NSInteger)niceVal
                 threads:(NSInteger)MAX(1LL, numThreads)
@@ -799,12 +1141,20 @@ static NSString *gpuModel(NSString *device) {
              vsizeBytes:vsize
               swapBytes:swapBytes
              memPercent:memPct
-         startTimeTicks:startTime] autorelease];
+         startTimeTicks:startTime
+              hasIORate:hasIORate
+      ioReadBytesPerSec:ioReadBps
+     ioWriteBytesPerSec:ioWriteBps
+              treeDepth:0
+          treeLastChild:NO
+       groupMemberCount:0
+        groupMemberPIDs:nil] autorelease];
         [list addObject:entry];
     }
     closedir(dir);
 
     [prevProcTicks setDictionary:nextProcTicks];
+    [prevProcIO setDictionary:nextProcIO];
     [processes release];
     processes = [list copy];
     totalProcesses = [processes count];
@@ -814,15 +1164,37 @@ static NSString *gpuModel(NSString *device) {
 }
 
 - (void)sampleNow:(LAProcSampler *)previous {
+    double nowTs = procMonotonicSeconds();
+    double dt = (previous && previous->sampleTimestamp > 0.0) ? (nowTs - previous->sampleTimestamp) : 0.0;
+    sampleTimestamp = nowTs;
+    sampleWallTime = [[NSDate date] timeIntervalSince1970];
+
     unsigned long long deltaTotal = [self sampleCPU];
     [self sampleMemory];
     [self sampleLoadAndUptime];
-    [self sampleProcessesWithTotalCpuDelta:deltaTotal];
+    [self sampleProcessesWithTotalCpuDelta:deltaTotal deltaTime:dt];
 
     available = available && memTotalBytes && totalProcesses;
     BOOL append = hasPreviousSample && deltaTotal;
     gpus = [[LAGPU sampleCards:[previous gpus] historyCount:historyCount append:append] copy];
+
+    NSMutableSet *gpuInodes = [NSMutableSet setWithCapacity:[gpus count]];
+    for (LAGPU *g in gpus) {
+        if ([g deviceInode] != 0) {
+            [gpuInodes addObject:[NSNumber numberWithUnsignedLongLong:[g deviceInode]]];
+        }
+    }
+    telemetry = [[LASystemTelemetry sampleWithPrevious:[previous telemetry]
+                                             gpuInodes:gpuInodes
+                                          historyCount:historyCount
+                                                append:append] retain];
+
     if (append) {
+        if (coreHistory) {
+            for (NSUInteger i = 0; i < coreCount; i++) {
+                pushHistory(coreHistory + i * LA_HISTORY_MAX, historyCount, corePercents[i]);
+            }
+        }
         pushHistory(histCpuUser, historyCount, cpuUserPercent);
         pushHistory(histCpuSys, historyCount, cpuSystemPercent);
         pushHistory(histCpuIO, historyCount, cpuIOWaitPercent);
@@ -835,9 +1207,55 @@ static NSString *gpuModel(NSString *device) {
     sampleCount++;
 }
 
+static BOOL parseDRMBytes(const char *s, unsigned long long *outBytes) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (!*s) return NO;
+    char *end = NULL;
+    errno = 0;
+    double val = strtod(s, &end);
+    if (errno || end == s || !isfinite(val) || val < 0.0) return NO;
+    while (*end && isspace((unsigned char)*end)) end++;
+    double mult = 1.0;
+    if (strncasecmp(end, "TiB", 3) == 0 || strncasecmp(end, "TB", 2) == 0 || *end == 'T' || *end == 't') {
+        mult = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    } else if (strncasecmp(end, "GiB", 3) == 0 || strncasecmp(end, "GB", 2) == 0 || *end == 'G' || *end == 'g') {
+        mult = 1024.0 * 1024.0 * 1024.0;
+    } else if (strncasecmp(end, "MiB", 3) == 0 || strncasecmp(end, "MB", 2) == 0 || *end == 'M' || *end == 'm') {
+        mult = 1024.0 * 1024.0;
+    } else if (strncasecmp(end, "KiB", 3) == 0 || strncasecmp(end, "KB", 2) == 0 || *end == 'K' || *end == 'k') {
+        mult = 1024.0;
+    }
+    if (outBytes) *outBytes = (unsigned long long)llround(val * mult);
+    return YES;
+}
+
+static BOOL parseDRMEngineSeconds(const char *s, double *outSecs) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (!*s) return NO;
+    char *end = NULL;
+    errno = 0;
+    double val = strtod(s, &end);
+    if (errno || end == s || !isfinite(val) || val < 0.0) return NO;
+    while (*end && isspace((unsigned char)*end)) end++;
+    double scale = 1e-9; // Linux DRM fdinfo engine counters default to ns
+    if (strncasecmp(end, "ns", 2) == 0) scale = 1e-9;
+    else if (strncasecmp(end, "us", 2) == 0) scale = 1e-6;
+    else if (strncasecmp(end, "ms", 2) == 0) scale = 1e-3;
+    else if (*end == 's' || *end == 'S') scale = 1.0;
+    if (outSecs) *outSecs = val * scale;
+    return YES;
+}
+
+static NSString *trimmedFieldValue(const char *s) {
+    NSString *str = [NSString stringWithUTF8String:s];
+    if (!str) return nil;
+    NSString *t = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [t length] ? t : nil;
+}
+
 - (LAProcessDetail *)inspectDetailForPID:(int)pid {
     if (pid <= 0) return nil;
-    char path[128];
+    char path[256];
     char linkBuf[PATH_MAX];
 
     NSString *exePath = nil;
@@ -893,6 +1311,73 @@ static NSString *gpuModel(NSString *device) {
         fclose(stf);
     }
 
+    BOOL hasGPU = NO;
+    NSString *gpuDriver = nil;
+    unsigned long long gpuVRAM = 0;
+    double gpuEngineSecs = 0.0;
+
+    snprintf(path, sizeof(path), "/proc/%d/fdinfo", pid);
+    DIR *fdi = opendir(path);
+    if (fdi) {
+        NSMutableSet *seenClients = [NSMutableSet set];
+        struct dirent *de;
+        NSUInteger scanned = 0;
+        while (scanned < 512 && (de = readdir(fdi)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            scanned++;
+            char fdPath[384];
+            snprintf(fdPath, sizeof(fdPath), "/proc/%d/fdinfo/%s", pid, de->d_name);
+            FILE *ff = fopen(fdPath, "r");
+            if (!ff) continue;
+
+            NSString *fdDriver = nil;
+            NSString *clientId = nil;
+            unsigned long long fdVRAM = 0;
+            double fdEngine = 0.0;
+            BOOL fdHasDRM = NO;
+            char fline[256];
+            while (fgets(fline, sizeof(fline), ff)) {
+                if (strncmp(fline, "drm-driver:", 11) == 0) {
+                    fdDriver = trimmedFieldValue(fline + 11);
+                    if (fdDriver) fdHasDRM = YES;
+                } else if (strncmp(fline, "drm-client-id:", 14) == 0) {
+                    clientId = trimmedFieldValue(fline + 14);
+                } else if (strncmp(fline, "drm-memory-vram:", 16) == 0) {
+                    unsigned long long b = 0;
+                    if (parseDRMBytes(fline + 16, &b)) {
+                        fdVRAM += b;
+                        fdHasDRM = YES;
+                    }
+                } else if (strncmp(fline, "drm-engine-gfx:", 15) == 0) {
+                    double sec = 0.0;
+                    if (parseDRMEngineSeconds(fline + 15, &sec)) {
+                        fdEngine += sec;
+                        fdHasDRM = YES;
+                    }
+                } else if (strncmp(fline, "drm-engine-render:", 18) == 0) {
+                    double sec = 0.0;
+                    if (parseDRMEngineSeconds(fline + 18, &sec)) {
+                        fdEngine += sec;
+                        fdHasDRM = YES;
+                    }
+                }
+            }
+            fclose(ff);
+
+            if (!fdHasDRM) continue;
+            if ([clientId length]) {
+                NSString *clientKey = [NSString stringWithFormat:@"%@:%@", fdDriver ?: @"", clientId];
+                if ([seenClients containsObject:clientKey]) continue;
+                [seenClients addObject:clientKey];
+            }
+            hasGPU = YES;
+            if (!gpuDriver && fdDriver) gpuDriver = fdDriver;
+            gpuVRAM += fdVRAM;
+            gpuEngineSecs += fdEngine;
+        }
+        closedir(fdi);
+    }
+
     return [[[LAProcessDetail alloc]
         initWithPID:pid
             exePath:exePath
@@ -902,11 +1387,16 @@ static NSString *gpuModel(NSString *device) {
        ioWriteBytes:wBytes
          hasIOStats:hasIO
   voluntarySwitches:vol
-nonVoluntarySwitches:nonvol] autorelease];
+nonVoluntarySwitches:nonvol
+        hasGPUStats:hasGPU
+          gpuDriver:gpuDriver
+       gpuVRAMBytes:gpuVRAM
+   gpuEngineSeconds:gpuEngineSecs] autorelease];
 }
 
 // Accessors
 - (NSUInteger)sampleCount { return sampleCount; }
+- (double)sampleWallTime { return sampleWallTime; }
 - (NSUInteger)coreCount { return coreCount; }
 - (unsigned int)currentUid { return currentUid; }
 - (NSString *)cpuModel { return cpuModel; }
@@ -920,6 +1410,9 @@ nonVoluntarySwitches:nonvol] autorelease];
 - (double)cpuIdlePercent { return cpuIdlePercent; }
 - (double)corePercentAtIndex:(NSUInteger)index {
     return (index < coreCount && corePercents) ? corePercents[index] : 0.0;
+}
+- (const double *)historyForCoreAtIndex:(NSUInteger)index {
+    return (index < coreCount && coreHistory) ? (coreHistory + index * LA_HISTORY_MAX) : NULL;
 }
 
 - (unsigned long long)memTotalBytes { return memTotalBytes; }
@@ -945,6 +1438,7 @@ nonVoluntarySwitches:nonvol] autorelease];
 - (NSUInteger)totalThreads { return totalThreads; }
 
 - (NSArray *)gpus { return gpus; }
+- (LASystemTelemetry *)telemetry { return telemetry; }
 - (NSUInteger)historyCount { return historyCount; }
 - (const double *)historyCpuUser { return histCpuUser; }
 - (const double *)historyCpuSys { return histCpuSys; }
@@ -994,6 +1488,14 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
             if ([pa cpuTimeSeconds] != [pb cpuTimeSeconds])
                 r = ([pa cpuTimeSeconds] < [pb cpuTimeSeconds]) ? NSOrderedAscending : NSOrderedDescending;
             break;
+        case LASortByIO: {
+            double ia = [pa ioTotalBytesPerSec], ib = [pb ioTotalBytesPerSec];
+            if (ia != ib)
+                r = (ia < ib) ? NSOrderedAscending : NSOrderedDescending;
+            else if ([pa cpuPercent] != [pb cpuPercent])
+                r = ([pa cpuPercent] < [pb cpuPercent]) ? NSOrderedAscending : NSOrderedDescending;
+            break;
+        }
     }
     if (r == NSOrderedSame) {
         return ([pa pid] < [pb pid]) ? NSOrderedAscending : (([pa pid] > [pb pid]) ? NSOrderedDescending : NSOrderedSame);
@@ -1005,10 +1507,65 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
     return r;
 }
 
+static void flattenProcessTree(LAProcessEntry *node,
+                               NSUInteger depth,
+                               BOOL isLast,
+                               NSDictionary *childrenByPid,
+                               NSMutableSet *visited,
+                               NSMutableArray *out,
+                               LASortCtx *ctx) {
+    NSNumber *key = [NSNumber numberWithInt:[node pid]];
+    if ([visited containsObject:key]) return;
+    [visited addObject:key];
+
+    NSUInteger clampedDepth = (depth > 12) ? 12 : depth;
+    LAProcessEntry *copy = [node copyWithTreeDepth:clampedDepth lastChild:isLast];
+    [out addObject:copy];
+    [copy release];
+
+    NSMutableArray *kids = [childrenByPid objectForKey:key];
+    if (![kids count]) return;
+    [kids sortUsingFunction:compareProcesses context:ctx];
+    NSUInteger count = [kids count];
+    for (NSUInteger i = 0; i < count; i++) {
+        flattenProcessTree([kids objectAtIndex:i],
+                           depth + 1,
+                           (i + 1 == count),
+                           childrenByPid,
+                           visited,
+                           out,
+                           ctx);
+    }
+}
+
 - (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
                                   query:(NSString *)query
                                  sortBy:(LASortColumn)column
                               ascending:(BOOL)ascending {
+    return [self filteredProcessesWithScope:scope
+                                      query:query
+                                     sortBy:column
+                                  ascending:ascending
+                                displayMode:LAProcessListFlat];
+}
+
+- (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
+                                  query:(NSString *)query
+                                 sortBy:(LASortColumn)column
+                              ascending:(BOOL)ascending
+                               treeMode:(BOOL)treeMode {
+    return [self filteredProcessesWithScope:scope
+                                      query:query
+                                     sortBy:column
+                                  ascending:ascending
+                                displayMode:(treeMode ? LAProcessListTree : LAProcessListFlat)];
+}
+
+- (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
+                                  query:(NSString *)query
+                                 sortBy:(LASortColumn)column
+                              ascending:(BOOL)ascending
+                            displayMode:(LAProcessDisplayMode)displayMode {
     NSString *q = [[query ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
     NSMutableArray *res = [NSMutableArray arrayWithCapacity:[processes count]];
     for (LAProcessEntry *p in processes) {
@@ -1021,6 +1578,7 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
                 continue;
             }
             BOOL hit = ([[[p name] lowercaseString] rangeOfString:q].location != NSNotFound) ||
+                       ([[[p appGroup] lowercaseString] rangeOfString:q].location != NSNotFound) ||
                        ([[[p commandLine] lowercaseString] rangeOfString:q].location != NSNotFound) ||
                        ([[[p user] lowercaseString] rangeOfString:q].location != NSNotFound) ||
                        ([pidStr rangeOfString:q].location != NSNotFound);
@@ -1032,8 +1590,534 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
     LASortCtx ctx;
     ctx.col = column;
     ctx.asc = ascending;
-    [res sortUsingFunction:compareProcesses context:&ctx];
-    return res;
+
+    if (displayMode == LAProcessListFlat) {
+        [res sortUsingFunction:compareProcesses context:&ctx];
+        return res;
+    }
+
+    if (displayMode == LAProcessListGrouped) {
+        NSMutableArray *groupOrder = [NSMutableArray array];
+        NSMutableDictionary *groups = [NSMutableDictionary dictionary];
+        NSMutableDictionary *groupDisplayName = [NSMutableDictionary dictionary];
+        for (LAProcessEntry *p in res) {
+            NSString *grp = [p appGroup];
+            NSString *key = [grp lowercaseString];
+            NSMutableArray *members = [groups objectForKey:key];
+            if (!members) {
+                members = [NSMutableArray array];
+                [groups setObject:members forKey:key];
+                [groupDisplayName setObject:grp forKey:key];
+                [groupOrder addObject:key];
+            }
+            [members addObject:p];
+        }
+
+        NSMutableArray *grouped = [NSMutableArray arrayWithCapacity:[groupOrder count]];
+        for (NSString *key in groupOrder) {
+            NSArray *members = [groups objectForKey:key];
+            if ([members count] == 1) {
+                [grouped addObject:[members objectAtIndex:0]];
+                continue;
+            }
+            LAProcessEntry *lead = [members objectAtIndex:0];
+            NSMutableArray *pids = [NSMutableArray arrayWithCapacity:[members count]];
+            double sumCpu = 0.0, sumCpuTime = 0.0, sumMemPct = 0.0;
+            double sumIoRead = 0.0, sumIoWrite = 0.0;
+            BOOL anyIO = NO, anyRunning = NO;
+            unsigned long long sumRss = 0, sumVsize = 0, sumSwap = 0;
+            NSInteger sumThreads = 0;
+
+            for (LAProcessEntry *m in members) {
+                [pids addObject:[NSNumber numberWithInt:[m pid]]];
+                if ([m cpuPercent] > [lead cpuPercent] ||
+                    ([m cpuPercent] == [lead cpuPercent] && [m rssBytes] > [lead rssBytes]) ||
+                    ([m cpuPercent] == [lead cpuPercent] && [m rssBytes] == [lead rssBytes] && [m pid] < [lead pid])) {
+                    lead = m;
+                }
+                sumCpu += [m cpuPercent];
+                sumCpuTime += [m cpuTimeSeconds];
+                sumRss += [m rssBytes];
+                sumVsize += [m vsizeBytes];
+                sumSwap += [m swapBytes];
+                sumMemPct += [m memPercent];
+                sumThreads += [m threads];
+                if ([m hasIORate]) {
+                    anyIO = YES;
+                    sumIoRead += [m ioReadBytesPerSec];
+                    sumIoWrite += [m ioWriteBytesPerSec];
+                }
+                if ([m stateChar] == 'R') anyRunning = YES;
+            }
+
+            NSString *displayGrp = [groupDisplayName objectForKey:key];
+            NSString *summaryCmd = [NSString stringWithFormat:@"%lu processes in %@",
+                (unsigned long)[members count], displayGrp];
+            LAProcessEntry *agg = [[[LAProcessEntry alloc]
+                initWithPID:[lead pid]
+                       ppid:[lead ppid]
+                        uid:[lead uid]
+                       user:[lead user]
+                       name:displayGrp
+                commandLine:summaryCmd
+                   appGroup:displayGrp
+                 cgroupUnit:[lead cgroupUnit]
+                  stateChar:anyRunning ? 'R' : 'S'
+                  niceValue:[lead niceValue]
+                    threads:sumThreads
+                 cpuPercent:MIN(100.0, sumCpu)
+             cpuTimeSeconds:sumCpuTime
+                   rssBytes:sumRss
+                 vsizeBytes:sumVsize
+                  swapBytes:sumSwap
+                 memPercent:MIN(100.0, sumMemPct)
+             startTimeTicks:[lead startTimeTicks]
+                  hasIORate:anyIO
+          ioReadBytesPerSec:sumIoRead
+         ioWriteBytesPerSec:sumIoWrite
+                  treeDepth:0
+              treeLastChild:NO
+           groupMemberCount:[members count]
+            groupMemberPIDs:pids] autorelease];
+            [grouped addObject:agg];
+        }
+        [grouped sortUsingFunction:compareProcesses context:&ctx];
+        return grouped;
+    }
+
+    // LAProcessListTree
+    NSMutableDictionary *byPid = [NSMutableDictionary dictionaryWithCapacity:[res count]];
+    for (LAProcessEntry *p in res) {
+        [byPid setObject:p forKey:[NSNumber numberWithInt:[p pid]]];
+    }
+
+    NSMutableDictionary *childrenByPid = [NSMutableDictionary dictionary];
+    NSMutableArray *roots = [NSMutableArray array];
+    for (LAProcessEntry *p in res) {
+        int pidVal = [p pid];
+        int ppidVal = [p ppid];
+        NSNumber *ppidKey = [NSNumber numberWithInt:ppidVal];
+        if (ppidVal != pidVal && [byPid objectForKey:ppidKey] != nil) {
+            NSMutableArray *kids = [childrenByPid objectForKey:ppidKey];
+            if (!kids) {
+                kids = [NSMutableArray array];
+                [childrenByPid setObject:kids forKey:ppidKey];
+            }
+            [kids addObject:p];
+        } else {
+            [roots addObject:p];
+        }
+    }
+
+    [roots sortUsingFunction:compareProcesses context:&ctx];
+    NSMutableSet *visited = [NSMutableSet setWithCapacity:[res count]];
+    NSMutableArray *flat = [NSMutableArray arrayWithCapacity:[res count]];
+
+    NSUInteger rootCount = [roots count];
+    for (NSUInteger i = 0; i < rootCount; i++) {
+        flattenProcessTree([roots objectAtIndex:i], 0, (i + 1 == rootCount), childrenByPid, visited, flat, &ctx);
+    }
+
+    // Cycle fallback: if any filtered processes were part of a detached cycle, emit them cleanly
+    if ([visited count] < [res count]) {
+        NSMutableArray *remaining = [NSMutableArray array];
+        for (LAProcessEntry *p in res) {
+            if (![visited containsObject:[NSNumber numberWithInt:[p pid]]]) {
+                [remaining addObject:p];
+            }
+        }
+        [remaining sortUsingFunction:compareProcesses context:&ctx];
+        NSUInteger remCount = [remaining count];
+        for (NSUInteger i = 0; i < remCount; i++) {
+            flattenProcessTree([remaining objectAtIndex:i], 0, (i + 1 == remCount), childrenByPid, visited, flat, &ctx);
+        }
+    }
+
+    return flat;
+}
+
+// ============================================================================
+// Diagnostic Snapshot Exports
+// ============================================================================
+static NSString *formatISO8601UTC(double wallTime) {
+    time_t secs = (wallTime > 0.0) ? (time_t)wallTime : time(NULL);
+    struct tm gmt;
+    if (!gmtime_r(&secs, &gmt)) return @"1970-01-01T00:00:00Z";
+    char buf[32];
+    if (strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &gmt) == 0) {
+        return @"1970-01-01T00:00:00Z";
+    }
+    return [NSString stringWithUTF8String:buf];
+}
+
+static NSString *jsonEscape(NSString *s) {
+    if (!s) return @"null";
+    NSMutableString *out = [NSMutableString stringWithCapacity:[s length] + 8];
+    [out appendString:@"\""];
+    NSUInteger len = [s length];
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar ch = [s characterAtIndex:i];
+        switch (ch) {
+            case '"':  [out appendString:@"\\\""]; break;
+            case '\\': [out appendString:@"\\\\"]; break;
+            case '\b': [out appendString:@"\\b"]; break;
+            case '\f': [out appendString:@"\\f"]; break;
+            case '\n': [out appendString:@"\\n"]; break;
+            case '\r': [out appendString:@"\\r"]; break;
+            case '\t': [out appendString:@"\\t"]; break;
+            default:
+                if (ch < 0x20) {
+                    [out appendFormat:@"\\u%04x", (unsigned int)ch];
+                } else {
+                    [out appendFormat:@"%C", ch];
+                }
+                break;
+        }
+    }
+    [out appendString:@"\""];
+    return out;
+}
+
+static NSString *jsonNum(double v, int decimals) {
+    if (!isfinite(v)) return @"null";
+    if (fabs(v) < 1e-9) v = 0.0;
+    return [NSString stringWithFormat:@"%.*f", decimals, v];
+}
+
+- (NSString *)exportTextReportFahrenheit:(BOOL)useFahrenheit {
+    NSMutableString *out = [NSMutableString stringWithCapacity:4096];
+    [out appendFormat:@"LumenStep Activity Monitor Snapshot\n"];
+    [out appendFormat:@"Timestamp: %@\n", formatISO8601UTC(sampleWallTime)];
+    [out appendFormat:@"Host: %@ | Kernel: %@\n", hostname ?: @"—", kernelRelease ?: @"—"];
+    [out appendFormat:@"CPU Model: %@ (%lu cores)\n", cpuModel ?: @"—", (unsigned long)coreCount];
+    [out appendFormat:@"Uptime: %@ | Load: %.2f, %.2f, %.2f\n\n",
+        [LAProcSampler formatUptime:uptimeSeconds], load1, load5, load15];
+
+    [out appendFormat:@"CPU: %.1f%% total (user %.1f%%, system %.1f%%, I/O wait %.1f%%, idle %.1f%%)\n",
+        cpuTotalPercent, cpuUserPercent, cpuSystemPercent, cpuIOWaitPercent, cpuIdlePercent];
+    [out appendFormat:@"Memory: %@ / %@ (%.1f%%) | Available: %@ | Cache: %@ | Buffers: %@\n",
+        [LAProcSampler formatBytes:memUsedBytes], [LAProcSampler formatBytes:memTotalBytes],
+        memUsedPercent, [LAProcSampler formatBytes:memAvailableBytes],
+        [LAProcSampler formatBytes:memCachedBytes], [LAProcSampler formatBytes:memBuffersBytes]];
+    [out appendFormat:@"Swap: %@ / %@ (%.1f%%)\n",
+        [LAProcSampler formatBytes:swapUsedBytes], [LAProcSampler formatBytes:swapTotalBytes], swapUsedPercent];
+    [out appendFormat:@"Tasks: %lu total (%lu running, %lu sleeping, %lu threads)\n",
+        (unsigned long)totalProcesses, (unsigned long)runningProcesses,
+        (unsigned long)sleepingProcesses, (unsigned long)totalThreads];
+
+    if ([gpus count]) {
+        [out appendString:@"\nGPUs:\n"];
+        for (LAGPU *g in gpus) {
+            NSString *title = [[g model] length]
+                ? [NSString stringWithFormat:@"%@ (%@)", [g name], [g model]]
+                : [g name];
+            if ([g suspended]) {
+                [out appendFormat:@"  %@: Suspended\n", title];
+            } else {
+                NSMutableArray *parts = [NSMutableArray array];
+                if (isfinite([g utilization])) [parts addObject:[NSString stringWithFormat:@"Util %.1f%%", [g utilization]]];
+                if (isfinite([g vramPercent])) {
+                    [parts addObject:[NSString stringWithFormat:@"VRAM %@ / %@ (%.1f%%)",
+                        [LAProcSampler formatBytes:[g vramUsed]], [LAProcSampler formatBytes:[g vramTotal]], [g vramPercent]]];
+                }
+                if (isfinite([g primaryTempCelsius])) {
+                    [parts addObject:[NSString stringWithFormat:@"Temp %@",
+                        [LATempSensor formatTemp:[g primaryTempCelsius] fahrenheit:useFahrenheit]]];
+                }
+                if (isfinite([g tempHotspotCelsius])) {
+                    [parts addObject:[NSString stringWithFormat:@"Hotspot %@",
+                        [LATempSensor formatTemp:[g tempHotspotCelsius] fahrenheit:useFahrenheit]]];
+                }
+                if (isfinite([g powerWatts])) {
+                    [parts addObject:[NSString stringWithFormat:@"Power %@", [LAPowerStatus formatWatts:[g powerWatts]]]];
+                }
+                if (isfinite([g fanRPM])) {
+                    [parts addObject:[NSString stringWithFormat:@"Fan %.0f RPM", [g fanRPM]]];
+                }
+                if (isfinite([g coreClockMHz])) {
+                    [parts addObject:[NSString stringWithFormat:@"Core %@", [LAPowerStatus formatFrequencyMHz:[g coreClockMHz]]]];
+                }
+                if (isfinite([g memClockMHz])) {
+                    [parts addObject:[NSString stringWithFormat:@"Mem %@", [LAPowerStatus formatFrequencyMHz:[g memClockMHz]]]];
+                }
+                [out appendFormat:@"  %@: %@\n", title, [parts count] ? [parts componentsJoinedByString:@" | "] : @"Active"];
+            }
+        }
+    }
+
+    if (telemetry) {
+        NSArray *temps = [telemetry temperatures];
+        NSArray *fans = [telemetry fans];
+        if ([temps count] || [fans count]) {
+            [out appendString:@"\nTemperatures & Fans:\n"];
+            for (LATempSensor *t in temps) {
+                [out appendFormat:@"  [%@] %@: %@\n",
+                    [LATempSensor categoryTitle:[t category]], [t label],
+                    [t suspended] ? @"Suspended" : [LATempSensor formatTemp:[t celsius] fahrenheit:useFahrenheit]];
+            }
+            for (LAFanSensor *fn in fans) {
+                if ([fn suspended]) {
+                    [out appendFormat:@"  [Fan] %@: Suspended\n", [fn label]];
+                } else if (isfinite([fn pwmPercent])) {
+                    [out appendFormat:@"  [Fan] %@: %.0f RPM (%.0f%%)\n", [fn label], [fn rpm], [fn pwmPercent]];
+                } else {
+                    [out appendFormat:@"  [Fan] %@: %.0f RPM\n", [fn label], [fn rpm]];
+                }
+            }
+        }
+
+        LAPowerStatus *pw = [telemetry power];
+        if ([pw available]) {
+            [out appendString:@"\nPower & Clocks:\n"];
+            [out appendFormat:@"  Source: %@ | Headline Power: %@\n",
+                [pw onAC] ? @"AC" : ([pw hasBattery] ? @"Battery" : @"Unknown"),
+                [LAPowerStatus formatWatts:[pw headlinePowerWatts]]];
+            if ([pw hasBattery]) {
+                [out appendFormat:@"  Battery: %@ %.0f%% | Power %@ | Remaining %@\n",
+                    [pw batteryStatus] ?: @"—",
+                    isfinite([pw batteryPercent]) ? [pw batteryPercent] : 0.0,
+                    [LAPowerStatus formatWatts:[pw batteryPowerWatts]],
+                    [LAPowerStatus formatDuration:[pw timeRemainingSeconds]]];
+            }
+            if (isfinite([pw cpuFreqAvgMHz])) {
+                [out appendFormat:@"  CPU Clock: avg %@ (min %@, max %@) | Governor: %@\n",
+                    [LAPowerStatus formatFrequencyMHz:[pw cpuFreqAvgMHz]],
+                    [LAPowerStatus formatFrequencyMHz:[pw cpuFreqMinMHz]],
+                    [LAPowerStatus formatFrequencyMHz:[pw cpuFreqMaxMHz]],
+                    [pw cpuGovernor] ?: @"—"];
+            }
+            if ([[pw powerProfile] length] || [pw hasThrottleInfo]) {
+                [out appendFormat:@"  Profile: %@ | Thermal Throttles: %@\n",
+                    [pw powerProfile] ?: @"—",
+                    [pw hasThrottleInfo] ? [NSString stringWithFormat:@"%llu", [pw thermalThrottleCount]] : @"—"];
+            }
+        }
+
+        LADiskStats *dk = [telemetry disk];
+        if ([dk available]) {
+            [out appendFormat:@"\nDisk I/O: Read %@ | Write %@ | Busy %.1f%%\n",
+                [LADiskStats formatRate:[dk readBytesPerSec]],
+                [LADiskStats formatRate:[dk writeBytesPerSec]],
+                [dk busyPercent]];
+            for (LADiskDevice *d in [dk devices]) {
+                [out appendFormat:@"  %@: Read %@ | Write %@ | Busy %.1f%%\n",
+                    [d name], [LADiskStats formatRate:[d readBytesPerSec]],
+                    [LADiskStats formatRate:[d writeBytesPerSec]], [d busyPercent]];
+            }
+        }
+
+        LANetworkStats *net = [telemetry network];
+        if ([net available]) {
+            [out appendFormat:@"\nNetwork: RX %@ | TX %@\n",
+                [LADiskStats formatRate:[net rxBytesPerSec]],
+                [LADiskStats formatRate:[net txBytesPerSec]]];
+            for (LANetInterface *iface in [net interfaces]) {
+                [out appendFormat:@"  %@: RX %@ | TX %@\n",
+                    [iface name], [LADiskStats formatRate:[iface rxBytesPerSec]],
+                    [LADiskStats formatRate:[iface txBytesPerSec]]];
+            }
+        }
+
+        LAPressureStats *psi = [telemetry pressure];
+        if ([psi available]) {
+            [out appendFormat:@"\nSystem Pressure (PSI): %@\n", [psi summaryLabel]];
+            [out appendFormat:@"  CPU some10=%.2f%% some60=%.2f%% | Mem some10=%.2f%% full10=%.2f%% | IO some10=%.2f%% full10=%.2f%%\n",
+                isfinite([psi cpuSome10]) ? [psi cpuSome10] : 0.0,
+                isfinite([psi cpuSome60]) ? [psi cpuSome60] : 0.0,
+                isfinite([psi memSome10]) ? [psi memSome10] : 0.0,
+                isfinite([psi memFull10]) ? [psi memFull10] : 0.0,
+                isfinite([psi ioSome10]) ? [psi ioSome10] : 0.0,
+                isfinite([psi ioFull10]) ? [psi ioFull10] : 0.0];
+        }
+    }
+
+    NSArray *top = [self filteredProcessesWithScope:LAFilterAll
+                                              query:@""
+                                             sortBy:LASortByCPU
+                                          ascending:NO
+                                        displayMode:LAProcessListFlat];
+    NSUInteger limit = MIN([top count], (NSUInteger)15);
+    [out appendFormat:@"\nTop %lu Processes (by CPU):\n", (unsigned long)limit];
+    for (NSUInteger i = 0; i < limit; i++) {
+        LAProcessEntry *p = [top objectAtIndex:i];
+        [out appendFormat:@"  %6d  %-12s  %5.1f%%  %9s  %-9s  %@\n",
+            [p pid], [[p user] UTF8String], [p cpuPercent],
+            [[LAProcSampler formatBytes:[p rssBytes]] UTF8String],
+            [[p stateLabel] UTF8String], [p name]];
+    }
+    return out;
+}
+
+- (NSString *)exportJSONReport {
+    NSMutableString *j = [NSMutableString stringWithCapacity:8192];
+    [j appendString:@"{\n"];
+    [j appendFormat:@"  \"timestamp\": %@,\n", jsonEscape(formatISO8601UTC(sampleWallTime))];
+    [j appendFormat:@"  \"sampleWallTime\": %@,\n", jsonNum(sampleWallTime, 3)];
+    [j appendFormat:@"  \"hostname\": %@,\n", jsonEscape(hostname)];
+    [j appendFormat:@"  \"kernel\": %@,\n", jsonEscape(kernelRelease)];
+    [j appendFormat:@"  \"cpuModel\": %@,\n", jsonEscape(cpuModel)];
+    [j appendFormat:@"  \"uptimeSeconds\": %@,\n", jsonNum(uptimeSeconds, 2)];
+
+    [j appendFormat:@"  \"load\": {\"load1\": %@, \"load5\": %@, \"load15\": %@},\n",
+        jsonNum(load1, 2), jsonNum(load5, 2), jsonNum(load15, 2)];
+
+    [j appendString:@"  \"cpu\": {\n"];
+    [j appendFormat:@"    \"totalPercent\": %@,\n", jsonNum(cpuTotalPercent, 2)];
+    [j appendFormat:@"    \"userPercent\": %@,\n", jsonNum(cpuUserPercent, 2)];
+    [j appendFormat:@"    \"systemPercent\": %@,\n", jsonNum(cpuSystemPercent, 2)];
+    [j appendFormat:@"    \"ioWaitPercent\": %@,\n", jsonNum(cpuIOWaitPercent, 2)];
+    [j appendFormat:@"    \"idlePercent\": %@,\n", jsonNum(cpuIdlePercent, 2)];
+    [j appendFormat:@"    \"coreCount\": %lu,\n", (unsigned long)coreCount];
+    [j appendString:@"    \"cores\": ["];
+    for (NSUInteger i = 0; i < coreCount; i++) {
+        if (i > 0) [j appendString:@", "];
+        [j appendString:jsonNum([self corePercentAtIndex:i], 2)];
+    }
+    [j appendString:@"]\n  },\n"];
+
+    [j appendString:@"  \"memory\": {\n"];
+    [j appendFormat:@"    \"totalBytes\": %llu,\n", memTotalBytes];
+    [j appendFormat:@"    \"usedBytes\": %llu,\n", memUsedBytes];
+    [j appendFormat:@"    \"availableBytes\": %llu,\n", memAvailableBytes];
+    [j appendFormat:@"    \"buffersBytes\": %llu,\n", memBuffersBytes];
+    [j appendFormat:@"    \"cachedBytes\": %llu,\n", memCachedBytes];
+    [j appendFormat:@"    \"reclaimableBytes\": %llu,\n", memReclaimableBytes];
+    [j appendFormat:@"    \"sharedBytes\": %llu,\n", memSharedBytes];
+    [j appendFormat:@"    \"freeBytes\": %llu,\n", memFreeBytes];
+    [j appendFormat:@"    \"usedPercent\": %@,\n", jsonNum(memUsedPercent, 2)];
+    [j appendFormat:@"    \"swapTotalBytes\": %llu,\n", swapTotalBytes];
+    [j appendFormat:@"    \"swapUsedBytes\": %llu,\n", swapUsedBytes];
+    [j appendFormat:@"    \"swapUsedPercent\": %@\n", jsonNum(swapUsedPercent, 2)];
+    [j appendString:@"  },\n"];
+
+    [j appendString:@"  \"gpus\": ["];
+    for (NSUInteger i = 0; i < [gpus count]; i++) {
+        LAGPU *g = [gpus objectAtIndex:i];
+        if (i > 0) [j appendString:@","];
+        [j appendString:@"\n    {"];
+        [j appendFormat:@"\"name\": %@, \"model\": %@, \"suspended\": %s, ",
+            jsonEscape([g name]), jsonEscape([g model]), [g suspended] ? "true" : "false"];
+        [j appendFormat:@"\"utilization\": %@, \"vramUsedBytes\": %llu, \"vramTotalBytes\": %llu, \"vramPercent\": %@, ",
+            jsonNum([g utilization], 2), [g vramUsed], [g vramTotal], jsonNum([g vramPercent], 2)];
+        [j appendFormat:@"\"tempEdgeCelsius\": %@, \"tempHotspotCelsius\": %@, \"tempMemCelsius\": %@, ",
+            jsonNum([g tempEdgeCelsius], 2), jsonNum([g tempHotspotCelsius], 2), jsonNum([g tempMemCelsius], 2)];
+        [j appendFormat:@"\"fanRPM\": %@, \"powerWatts\": %@, \"coreClockMHz\": %@, \"memClockMHz\": %@",
+            jsonNum([g fanRPM], 1), jsonNum([g powerWatts], 2), jsonNum([g coreClockMHz], 1), jsonNum([g memClockMHz], 1)];
+        [j appendString:@"}"];
+    }
+    [j appendString:[gpus count] ? @"\n  ],\n" : @"],\n"];
+
+    NSArray *temps = telemetry ? [telemetry temperatures] : nil;
+    [j appendString:@"  \"temperatures\": ["];
+    for (NSUInteger i = 0; i < [temps count]; i++) {
+        LATempSensor *t = [temps objectAtIndex:i];
+        if (i > 0) [j appendString:@","];
+        [j appendString:@"\n    {"];
+        [j appendFormat:@"\"id\": %@, \"label\": %@, \"driver\": %@, \"category\": %@, ",
+            jsonEscape([t sensorID]), jsonEscape([t label]), jsonEscape([t driver]),
+            jsonEscape([LATempSensor categoryTitle:[t category]])];
+        [j appendFormat:@"\"celsius\": %@, \"maxCelsius\": %@, \"critCelsius\": %@, \"suspended\": %s}",
+            jsonNum([t celsius], 2), jsonNum([t maxCelsius], 2), jsonNum([t critCelsius], 2),
+            [t suspended] ? "true" : "false"];
+    }
+    [j appendString:[temps count] ? @"\n  ],\n" : @"],\n"];
+
+    NSArray *fans = telemetry ? [telemetry fans] : nil;
+    [j appendString:@"  \"fans\": ["];
+    for (NSUInteger i = 0; i < [fans count]; i++) {
+        LAFanSensor *fn = [fans objectAtIndex:i];
+        if (i > 0) [j appendString:@","];
+        [j appendString:@"\n    {"];
+        [j appendFormat:@"\"id\": %@, \"label\": %@, \"driver\": %@, \"rpm\": %@, \"pwmPercent\": %@, \"suspended\": %s}",
+            jsonEscape([fn sensorID]), jsonEscape([fn label]), jsonEscape([fn driver]),
+            jsonNum([fn rpm], 1), jsonNum([fn pwmPercent], 1), [fn suspended] ? "true" : "false"];
+    }
+    [j appendString:[fans count] ? @"\n  ],\n" : @"],\n"];
+
+    LAPowerStatus *pw = telemetry ? [telemetry power] : nil;
+    [j appendString:@"  \"power\": {"];
+    [j appendFormat:@"\"available\": %s, \"onAC\": %s, \"hasBattery\": %s, \"batteryStatus\": %@, ",
+        [pw available] ? "true" : "false", [pw onAC] ? "true" : "false",
+        [pw hasBattery] ? "true" : "false", jsonEscape([pw batteryStatus])];
+    [j appendFormat:@"\"batteryPercent\": %@, \"batteryPowerWatts\": %@, \"batteryTempCelsius\": %@, ",
+        jsonNum(pw ? [pw batteryPercent] : NAN, 2), jsonNum(pw ? [pw batteryPowerWatts] : NAN, 2),
+        jsonNum(pw ? [pw batteryTempCelsius] : NAN, 2)];
+    [j appendFormat:@"\"timeRemainingSeconds\": %@, \"packagePowerWatts\": %@, \"headlinePowerWatts\": %@, ",
+        jsonNum(pw ? [pw timeRemainingSeconds] : NAN, 1), jsonNum(pw ? [pw packagePowerWatts] : NAN, 2),
+        jsonNum(pw ? [pw headlinePowerWatts] : NAN, 2)];
+    [j appendFormat:@"\"cpuFreqAvgMHz\": %@, \"cpuFreqMinMHz\": %@, \"cpuFreqMaxMHz\": %@, ",
+        jsonNum(pw ? [pw cpuFreqAvgMHz] : NAN, 1), jsonNum(pw ? [pw cpuFreqMinMHz] : NAN, 1),
+        jsonNum(pw ? [pw cpuFreqMaxMHz] : NAN, 1)];
+    [j appendFormat:@"\"cpuGovernor\": %@, \"powerProfile\": %@, \"hasThrottleInfo\": %s, \"thermalThrottleCount\": %llu},\n",
+        jsonEscape([pw cpuGovernor]), jsonEscape([pw powerProfile]),
+        [pw hasThrottleInfo] ? "true" : "false", pw ? [pw thermalThrottleCount] : 0ULL];
+
+    LADiskStats *dk = telemetry ? [telemetry disk] : nil;
+    [j appendFormat:@"  \"disk\": {\"available\": %s, \"readBytesPerSec\": %@, \"writeBytesPerSec\": %@, \"busyPercent\": %@, \"totalReadBytes\": %llu, \"totalWriteBytes\": %llu, \"devices\": [",
+        [dk available] ? "true" : "false",
+        jsonNum(dk ? [dk readBytesPerSec] : 0.0, 2), jsonNum(dk ? [dk writeBytesPerSec] : 0.0, 2),
+        jsonNum(dk ? [dk busyPercent] : 0.0, 2),
+        dk ? [dk totalReadBytes] : 0ULL, dk ? [dk totalWriteBytes] : 0ULL];
+    NSArray *devs = [dk devices];
+    for (NSUInteger i = 0; i < [devs count]; i++) {
+        LADiskDevice *d = [devs objectAtIndex:i];
+        if (i > 0) [j appendString:@", "];
+        [j appendFormat:@"{\"name\": %@, \"readBytesPerSec\": %@, \"writeBytesPerSec\": %@, \"busyPercent\": %@, \"totalReadBytes\": %llu, \"totalWriteBytes\": %llu}",
+            jsonEscape([d name]), jsonNum([d readBytesPerSec], 2), jsonNum([d writeBytesPerSec], 2),
+            jsonNum([d busyPercent], 2), [d totalReadBytes], [d totalWriteBytes]];
+    }
+    [j appendString:@"]},\n"];
+
+    LANetworkStats *net = telemetry ? [telemetry network] : nil;
+    [j appendFormat:@"  \"network\": {\"available\": %s, \"rxBytesPerSec\": %@, \"txBytesPerSec\": %@, \"totalRxBytes\": %llu, \"totalTxBytes\": %llu, \"interfaces\": [",
+        [net available] ? "true" : "false",
+        jsonNum(net ? [net rxBytesPerSec] : 0.0, 2), jsonNum(net ? [net txBytesPerSec] : 0.0, 2),
+        net ? [net totalRxBytes] : 0ULL, net ? [net totalTxBytes] : 0ULL];
+    NSArray *ifaces = [net interfaces];
+    for (NSUInteger i = 0; i < [ifaces count]; i++) {
+        LANetInterface *iface = [ifaces objectAtIndex:i];
+        if (i > 0) [j appendString:@", "];
+        [j appendFormat:@"{\"name\": %@, \"rxBytesPerSec\": %@, \"txBytesPerSec\": %@, \"totalRxBytes\": %llu, \"totalTxBytes\": %llu}",
+            jsonEscape([iface name]), jsonNum([iface rxBytesPerSec], 2), jsonNum([iface txBytesPerSec], 2),
+            [iface totalRxBytes], [iface totalTxBytes]];
+    }
+    [j appendString:@"]},\n"];
+
+    LAPressureStats *psi = telemetry ? [telemetry pressure] : nil;
+    [j appendFormat:@"  \"pressure\": {\"available\": %s, \"summary\": %@, \"cpuSome10\": %@, \"cpuSome60\": %@, \"memSome10\": %@, \"memFull10\": %@, \"memSome60\": %@, \"ioSome10\": %@, \"ioFull10\": %@, \"ioSome60\": %@},\n",
+        [psi available] ? "true" : "false", jsonEscape(psi ? [psi summaryLabel] : @"Unavailable"),
+        jsonNum(psi ? [psi cpuSome10] : NAN, 2), jsonNum(psi ? [psi cpuSome60] : NAN, 2),
+        jsonNum(psi ? [psi memSome10] : NAN, 2), jsonNum(psi ? [psi memFull10] : NAN, 2),
+        jsonNum(psi ? [psi memSome60] : NAN, 2), jsonNum(psi ? [psi ioSome10] : NAN, 2),
+        jsonNum(psi ? [psi ioFull10] : NAN, 2), jsonNum(psi ? [psi ioSome60] : NAN, 2)];
+
+    NSArray *top = [self filteredProcessesWithScope:LAFilterAll
+                                              query:@""
+                                             sortBy:LASortByCPU
+                                          ascending:NO
+                                        displayMode:LAProcessListFlat];
+    NSUInteger limit = MIN([top count], (NSUInteger)30);
+    [j appendString:@"  \"processes\": ["];
+    for (NSUInteger i = 0; i < limit; i++) {
+        LAProcessEntry *p = [top objectAtIndex:i];
+        if (i > 0) [j appendString:@","];
+        [j appendString:@"\n    {"];
+        [j appendFormat:@"\"pid\": %d, \"ppid\": %d, \"uid\": %u, \"user\": %@, \"name\": %@, \"appGroup\": %@, \"cgroupUnit\": %@, ",
+            [p pid], [p ppid], [p uid], jsonEscape([p user]), jsonEscape([p name]),
+            jsonEscape([p appGroup]), jsonEscape([p cgroupUnit])];
+        [j appendFormat:@"\"state\": %@, \"threads\": %ld, \"nice\": %ld, \"cpuPercent\": %@, \"cpuTimeSeconds\": %@, ",
+            jsonEscape([p stateLabel]), (long)[p threads], (long)[p niceValue],
+            jsonNum([p cpuPercent], 2), jsonNum([p cpuTimeSeconds], 2)];
+        [j appendFormat:@"\"rssBytes\": %llu, \"vsizeBytes\": %llu, \"swapBytes\": %llu, \"memPercent\": %@, ",
+            [p rssBytes], [p vsizeBytes], [p swapBytes], jsonNum([p memPercent], 2)];
+        [j appendFormat:@"\"ioReadBytesPerSec\": %@, \"ioWriteBytesPerSec\": %@, \"commandLine\": %@",
+            jsonNum([p hasIORate] ? [p ioReadBytesPerSec] : NAN, 2),
+            jsonNum([p hasIORate] ? [p ioWriteBytesPerSec] : NAN, 2),
+            jsonEscape([p commandLine])];
+        [j appendString:@"}"];
+    }
+    [j appendString:limit ? @"\n  ]\n}\n" : @"]\n}\n"];
+    return j;
 }
 
 @end

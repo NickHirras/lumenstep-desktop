@@ -2,8 +2,13 @@
 #import "ProcSampler.h"
 #import "../kit/LumenChart.h"
 #include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 static LAProcessEntry *find(LAProcSampler *sample, int pid) {
     NSArray *items = [sample filteredProcessesWithScope:LAFilterMine
@@ -20,14 +25,22 @@ static void writeMetric(const char *file, const char *value) {
     assert(!fclose(out));
 }
 
+static void makeDir(const char *path) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    assert([fm createDirectoryAtPath:[NSString stringWithUTF8String:path]
+         withIntermediateDirectories:YES attributes:nil error:NULL]);
+}
+
 static LAProcSampler *advance(LAProcSampler *sample) {
-    usleep(15000);
+    usleep(20000);
     LAProcSampler *next = [[[LAProcSampler alloc] initWithPrevious:sample] autorelease];
     assert([next available]);
     return next;
 }
 
 static void testGPUs(void) {
+    unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
+    unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
     LAProcSampler *empty = [[[LAProcSampler alloc] init] autorelease];
     assert([empty available] && ![[empty gpus] count]);
     assert(!chdir("/tmp/drm"));
@@ -68,6 +81,340 @@ static void testGPUs(void) {
     writeMetric("card0/device/mem_info_vram_used","1073741824");
 }
 
+static void testTelemetryAndSensors(void) {
+    const char *sys = "/tmp/test-sys";
+    const char *proc = "/tmp/test-proc";
+    [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:sys] error:NULL];
+    [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:proc] error:NULL];
+
+    // Create hwmon fixtures: CPU (k10temp), NVMe, RAM DIMM (jc42), Wi-Fi, ThinkPad EC + fans,
+    // redundant acpi_fan, active GPU hwmon (deduped via DRM), and runtime-suspended GPU hwmon.
+    makeDir("/tmp/test-sys/class/hwmon/hwmon0"); // k10temp
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/name", "k10temp");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/temp1_label", "Tctl");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/temp1_input", "64500");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/temp1_max", "85000");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/temp1_crit", "95000");
+
+    makeDir("/tmp/test-sys/class/hwmon/hwmon1"); // nvme
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon1/name", "nvme");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon1/temp1_label", "Composite");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon1/temp1_input", "51000");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon1/temp1_max", "70000");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon1/temp1_crit", "80000");
+
+    makeDir("/tmp/test-sys/class/hwmon/hwmon2"); // jc42 RAM DIMM
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon2/name", "jc42");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon2/temp1_input", "44500");
+
+    makeDir("/tmp/test-sys/class/hwmon/hwmon3"); // ath11k Wi-Fi
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon3/name", "ath11k_hwmon");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon3/temp1_input", "54000");
+
+    makeDir("/tmp/test-sys/class/hwmon/hwmon4"); // thinkpad EC + fans + bogus 1C channel
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/name", "thinkpad");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/temp1_label", "CPU");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/temp1_input", "63000");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/temp4_input", "1000"); // 1C disconnected bogus
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/fan1_input", "3331");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/fan2_input", "2717");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon4/pwm1", "166");
+
+    makeDir("/tmp/test-sys/class/hwmon/hwmon5"); // redundant acpi_fan at 0 RPM
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon5/name", "acpi_fan");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon5/fan1_input", "0");
+
+    makeDir("/tmp/test-sys/class/hwmon/hwmon6"); // acpitz static 20C dummy
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon6/name", "acpitz");
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon6/temp1_input", "20000");
+
+    // DRM card0 (active with hwmon + DPM clocks) and card1 (suspended, chmod 000 on sensor files!)
+    makeDir("/tmp/test-sys/class/drm/card0/device/power");
+    makeDir("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/power/runtime_status", "active");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/product_name", "AMD Radeon 680M");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/gpu_busy_percent", "55");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/mem_info_vram_total", "4294967296");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/mem_info_vram_used", "1073741824");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/pp_dpm_sclk", "0: 400Mhz\n1: 2100Mhz *");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/pp_dpm_mclk", "0: 800Mhz\n1: 1600Mhz *");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/name", "amdgpu");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/temp1_label", "edge");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/temp1_input", "57000");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/temp2_label", "junction");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/temp2_input", "63000");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/temp3_label", "mem");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/temp3_input", "54000");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/fan1_input", "1850");
+    writeMetric("/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/power1_average", "35900000");
+    assert(!symlink("../../drm/card0/device/hwmon/hwmon7", "/tmp/test-sys/class/hwmon/hwmon7"));
+    assert(!symlink("../../drm/card0/device", "/tmp/test-sys/class/drm/card0/device/hwmon/hwmon7/device"));
+
+    makeDir("/tmp/test-sys/class/drm/card1/device/power");
+    makeDir("/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8");
+    writeMetric("/tmp/test-sys/class/drm/card1/device/power/runtime_status", "suspended");
+    writeMetric("/tmp/test-sys/class/drm/card1/device/product_name", "AMD Radeon RX 6500M");
+    writeMetric("/tmp/test-sys/class/drm/card1/device/gpu_busy_percent", "88");
+    writeMetric("/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8/name", "amdgpu");
+    writeMetric("/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8/temp1_label", "edge");
+    writeMetric("/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8/temp1_input", "79000");
+    assert(!chmod("/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8/temp1_input", 0));
+    assert(!symlink("../../drm/card1/device/hwmon/hwmon8", "/tmp/test-sys/class/hwmon/hwmon8"));
+    assert(!symlink("../../drm/card1/device", "/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8/device"));
+
+    // Power supply, cpufreq, platform_profile, thermal_throttle, block
+    makeDir("/tmp/test-sys/class/power_supply/AC");
+    writeMetric("/tmp/test-sys/class/power_supply/AC/type", "Mains");
+    writeMetric("/tmp/test-sys/class/power_supply/AC/online", "1");
+    makeDir("/tmp/test-sys/class/power_supply/BAT0");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/type", "Battery");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/status", "Charging");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/capacity", "70");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/power_now", "32100000");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/energy_now", "50400000");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/energy_full", "72000000");
+    writeMetric("/tmp/test-sys/class/power_supply/BAT0/temp", "312");
+
+    makeDir("/tmp/test-sys/devices/system/cpu/cpu0/cpufreq");
+    makeDir("/tmp/test-sys/devices/system/cpu/cpu1/cpufreq");
+    writeMetric("/tmp/test-sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "4400000");
+    writeMetric("/tmp/test-sys/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq", "3600000");
+    writeMetric("/tmp/test-sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "schedutil");
+    makeDir("/tmp/test-sys/devices/system/cpu/cpu0/thermal_throttle");
+    writeMetric("/tmp/test-sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count", "2");
+    makeDir("/tmp/test-sys/firmware/acpi");
+    writeMetric("/tmp/test-sys/firmware/acpi/platform_profile", "balanced");
+    makeDir("/tmp/test-sys/block/nvme0n1");
+
+    // Proc telemetry: diskstats, net/dev, pressure/{cpu,memory,io}
+    makeDir("/tmp/test-proc/net");
+    makeDir("/tmp/test-proc/pressure");
+    writeMetric("/tmp/test-proc/diskstats",
+        "259 0 nvme0n1 100 0 2000 50 80 0 1000 40 0 100 90\n"
+        "259 1 nvme0n1p1 100 0 2000 50 80 0 1000 40 0 100 90\n"
+        "7 0 loop0 50 0 500 10 0 0 0 0 0 10 10");
+    writeMetric("/tmp/test-proc/net/dev",
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+        "    lo: 100000 100 0 0 0 0 0 0 100000 100 0 0 0 0 0 0\n"
+        " wlan0: 1048576 900 0 0 0 0 0 0 524288 450 0 0 0 0 0 0");
+    writeMetric("/tmp/test-proc/pressure/cpu", "some avg10=2.40 avg60=1.80 avg300=1.10 total=12345");
+    writeMetric("/tmp/test-proc/pressure/memory",
+        "some avg10=8.50 avg60=4.20 avg300=2.10 total=23456\n"
+        "full avg10=1.20 avg60=0.80 avg300=0.40 total=3456");
+    writeMetric("/tmp/test-proc/pressure/io",
+        "some avg10=3.10 avg60=2.00 avg300=1.00 total=4567\n"
+        "full avg10=0.50 avg60=0.30 avg300=0.10 total=567");
+
+    setenv("LUMEN_ACTIVITY_SYS_ROOT", sys, 1);
+    setenv("LUMEN_ACTIVITY_PROC_ROOT", proc, 1);
+
+    LAProcSampler *s0 = [[[LAProcSampler alloc] init] autorelease];
+    assert([s0 available]);
+    assert([s0 sampleWallTime] > 1700000000.0);
+
+    // Advance disk & network counters and warm CPU temp for second sample
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/temp1_input", "83000"); // warm (>= 85-5)
+    writeMetric("/tmp/test-proc/diskstats",
+        "259 0 nvme0n1 200 0 10192 80 120 0 5096 60 0 120 140\n"
+        "259 1 nvme0n1p1 200 0 10192 80 120 0 5096 60 0 120 140\n"
+        "7 0 loop0 80 0 800 20 0 0 0 0 0 20 20");
+    writeMetric("/tmp/test-proc/net/dev",
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+        "    lo: 900000 900 0 0 0 0 0 0 900000 900 0 0 0 0 0 0\n"
+        " wlan0: 2097152 1800 0 0 0 0 0 0 1048576 900 0 0 0 0 0 0");
+
+    LAProcSampler *s1 = advance(s0);
+    assert([s1 historyCount] == 1);
+    assert([s1 historyForCoreAtIndex:0] != NULL);
+
+    // Check GPUs (active card0 has full hwmon/DPM stats; suspended card1 has NANs)
+    assert([[s1 gpus] count] == 2);
+    LAGPU *g0 = [[s1 gpus] objectAtIndex:0];
+    LAGPU *g1 = [[s1 gpus] objectAtIndex:1];
+    assert(![g0 suspended] && fabs([g0 tempEdgeCelsius] - 57.0) < 0.01);
+    assert(fabs([g0 tempHotspotCelsius] - 63.0) < 0.01);
+    assert(fabs([g0 tempMemCelsius] - 54.0) < 0.01);
+    assert(fabs([g0 fanRPM] - 1850.0) < 0.1);
+    assert(fabs([g0 powerWatts] - 35.9) < 0.05);
+    assert(fabs([g0 coreClockMHz] - 2100.0) < 0.1);
+    assert(fabs([g0 memClockMHz] - 1600.0) < 0.1);
+    assert([g1 suspended] && isnan([g1 tempEdgeCelsius]) && isnan([g1 powerWatts]) && isnan([g1 fanRPM]));
+
+    // Check temperatures: bogus 1C & static 20C acpitz filtered, GPU hwmon deduped
+    LASystemTelemetry *tel = [s1 telemetry];
+    assert(tel != nil);
+    BOOL sawCPU = NO, sawNVMe = NO, sawMem = NO, sawWifi = NO;
+    for (LATempSensor *t in [tel temperatures]) {
+        assert([t celsius] > 2.0); // bogus 1C must be filtered
+        assert(![[t driver] isEqual:@"amdgpu"]); // GPU hwmon must not duplicate
+        assert(![[t driver] isEqual:@"acpitz"]); // dummy 20C acpitz filtered when real sensors exist
+        if ([[t driver] isEqual:@"k10temp"]) {
+            sawCPU = YES;
+            assert(fabs([t celsius] - 83.0) < 0.01);
+            assert([t alertLevel] == LASensorWarm);
+        }
+        if ([t category] == LASensorStorage) sawNVMe = YES;
+        if ([t category] == LASensorMemory) sawMem = YES;
+        if ([t category] == LASensorWireless) sawWifi = YES;
+    }
+    assert(sawCPU && sawNVMe && sawMem && sawWifi);
+    assert(fabs([tel headlineCPUTempCelsius] - 83.0) < 0.01);
+    assert(fabs([tel headlineGPUTempCelsius] - 57.0) < 0.01);
+    assert([[LATempSensor formatTemp:100.0 fahrenheit:NO] isEqual:@"100.0°C"]);
+    assert([[LATempSensor formatTemp:100.0 fahrenheit:YES] isEqual:@"212.0°F"]);
+
+    // Critical threshold check on 3rd sample
+    writeMetric("/tmp/test-sys/class/hwmon/hwmon0/temp1_input", "94000");
+    LAProcSampler *s2 = advance(s1);
+    BOOL sawCrit = NO;
+    for (LATempSensor *t in [[s2 telemetry] temperatures]) {
+        if ([[t driver] isEqual:@"k10temp"] && [t alertLevel] == LASensorCritical) sawCrit = YES;
+    }
+    assert(sawCrit);
+
+    // Fans: thinkpad fan1/fan2 present, redundant 0 RPM acpi_fan filtered
+    assert([[tel fans] count] == 2);
+    LAFanSensor *f0 = [[tel fans] objectAtIndex:0];
+    assert(fabs([f0 rpm] - 3331.0) < 0.1 && isfinite([f0 pwmPercent]) && [f0 pwmPercent] > 60.0);
+
+    // Power, clocks, profile, throttle
+    LAPowerStatus *pwr = [tel power];
+    assert([pwr available] && [pwr onAC] && [pwr hasBattery]);
+    assert(fabs([pwr batteryPercent] - 70.0) < 0.1);
+    assert(fabs([pwr batteryPowerWatts] - 32.1) < 0.1);
+    assert(fabs([pwr batteryTempCelsius] - 31.2) < 0.1);
+    assert(isfinite([pwr timeRemainingSeconds]) && [pwr timeRemainingSeconds] > 1000.0);
+    assert(fabs([pwr cpuFreqAvgMHz] - 4000.0) < 0.1);
+    assert([[pwr cpuGovernor] isEqual:@"schedutil"]);
+    assert([[pwr powerProfile] isEqual:@"balanced"]);
+    assert([pwr hasThrottleInfo] && [pwr thermalThrottleCount] == 2);
+
+    // Disk & Network rates (filtered to physical disk nvme0n1 & non-loopback wlan0)
+    LADiskStats *disk = [tel disk];
+    assert([disk available] && [[disk devices] count] == 1);
+    assert([[[[disk devices] objectAtIndex:0] name] isEqual:@"nvme0n1"]);
+    assert([disk readBytesPerSec] > 0 && [disk writeBytesPerSec] > 0);
+    assert([disk historyReadBytesPerSec][0] > 0);
+
+    LANetworkStats *net = [tel network];
+    assert([net available] && [[net interfaces] count] == 1);
+    assert([[[[net interfaces] objectAtIndex:0] name] isEqual:@"wlan0"]);
+    assert([net rxBytesPerSec] > 0 && [net txBytesPerSec] > 0);
+    assert([net historyRxBytesPerSec][0] > 0);
+
+    // Pressure (PSI)
+    LAPressureStats *psi = [tel pressure];
+    assert([psi available]);
+    assert(fabs([psi cpuSome10] - 2.4) < 0.01);
+    assert(fabs([psi memSome10] - 8.5) < 0.01);
+    assert([[psi summaryLabel] isEqual:@"Elevated"]);
+
+    // Export text & JSON reports
+    NSString *txtC = [s2 exportTextReportFahrenheit:NO];
+    NSString *txtF = [s2 exportTextReportFahrenheit:YES];
+    assert([txtC rangeOfString:@"°C"].location != NSNotFound);
+    assert([txtF rangeOfString:@"°F"].location != NSNotFound);
+    assert([txtC rangeOfString:@"AMD Radeon 680M"].location != NSNotFound);
+    NSString *json = [s2 exportJSONReport];
+    assert([json length] > 200);
+    assert([json writeToFile:@"/tmp/activity-snapshot-test.json" atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+
+    // Thermal zone fallback when hwmon is empty
+    [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/test-sys/class/hwmon" error:NULL];
+    makeDir("/tmp/test-sys/class/hwmon");
+    makeDir("/tmp/test-sys/class/thermal/thermal_zone0");
+    writeMetric("/tmp/test-sys/class/thermal/thermal_zone0/type", "x86_pkg_temp");
+    writeMetric("/tmp/test-sys/class/thermal/thermal_zone0/temp", "58000");
+    LAProcSampler *tz = [[[LAProcSampler alloc] init] autorelease];
+    assert([[[tz telemetry] temperatures] count] >= 1);
+
+    // Restore permissions before cleanup
+    chmod("/tmp/test-sys/class/drm/card1/device/hwmon/hwmon8/temp1_input", 0644);
+    unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
+    unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
+}
+
+static void testTreeGroupServicesAndControls(void) {
+    // Spawn two disposable sleep children to test Tree, App Grouping, SIGSTOP/SIGCONT, and nice.
+    pid_t c1 = fork();
+    assert(c1 >= 0);
+    if (c1 == 0) { execl("/bin/sleep", "sleep", "30", (char *)NULL); _exit(1); }
+    pid_t c2 = fork();
+    assert(c2 >= 0);
+    if (c2 == 0) { execl("/bin/sleep", "sleep", "30", (char *)NULL); _exit(1); }
+    usleep(50000);
+
+    LAProcSampler *s = [[[LAProcSampler alloc] init] autorelease];
+    assert([s available]);
+
+    // Tree mode: our children must sit at depth >= 1
+    NSArray *tree = [s filteredProcessesWithScope:LAFilterMine query:@""
+        sortBy:LASortByPID ascending:YES displayMode:LAProcessListTree];
+    BOOL foundChildDepth = NO;
+    for (LAProcessEntry *e in tree) {
+        if ([e pid] == c1 && [e treeDepth] >= 1) foundChildDepth = YES;
+    }
+    assert(foundChildDepth);
+
+    // Grouped mode: our two sleep children roll up into a group row
+    NSArray *grouped = [s filteredProcessesWithScope:LAFilterMine query:@"sleep"
+        sortBy:LASortByCPU ascending:NO displayMode:LAProcessListGrouped];
+    BOOL foundSleepGroup = NO;
+    for (LAProcessEntry *e in grouped) {
+        if ([e isGroup] && [e groupMemberCount] >= 2) {
+            foundSleepGroup = YES;
+            assert([e signalRestriction] != nil);
+            assert([[e identity] hasPrefix:@"group:"]);
+            assert([[e groupMemberPIDs] count] == [e groupMemberCount]);
+        }
+    }
+    assert(foundSleepGroup);
+
+    // Safe SIGSTOP / SIGCONT & nice on disposable child c1
+    LAProcessEntry *e1 = find(s, c1);
+    NSString *err = nil;
+    LAProcessReview *stopRev = [[[LAProcessReview alloc] initWithEntry:e1 signal:SIGSTOP error:&err] autorelease];
+    assert(stopRev && !err);
+    assert([stopRev sendOnce] == nil);
+    usleep(40000);
+    LAProcSampler *afterStop = advance(s);
+    LAProcessEntry *stopped = find(afterStop, c1);
+    assert([stopped stateChar] == 'T');
+
+    LAProcessReview *contRev = [[[LAProcessReview alloc] initWithEntry:stopped signal:SIGCONT error:&err] autorelease];
+    assert(contRev && !err);
+    assert([contRev sendOnce] == nil);
+    usleep(40000);
+    LAProcSampler *afterCont = advance(afterStop);
+    LAProcessEntry *resumed = find(afterCont, c1);
+    assert([resumed stateChar] != 'T');
+
+    assert([LAProcessReview setNice:19 forEntry:resumed] == nil);
+    LAProcSampler *afterNice = advance(afterCont);
+    assert([find(afterNice, c1) niceValue] == 19);
+
+    // Systemd services fixture test (sorting: failed -> running -> inactive)
+    writeMetric("/tmp/test-services.tsv",
+        "User\tdormant.service\tloaded\tinactive\tdead\tDormant Service\n"
+        "System\tNetworkManager.service\tloaded\tactive\trunning\tNetwork Manager\n"
+        "User\tpipewire.service\tloaded\tactive\trunning\tPipeWire Multimedia Service\n"
+        "User\tbroken.service\tloaded\tfailed\tfailed\tBroken Example Unit");
+    setenv("LUMEN_ACTIVITY_SERVICES_FILE", "/tmp/test-services.tsv", 1);
+    NSArray *svcs = [LASystemTelemetry sampleServicesWithProcesses:[afterNice processes]];
+    assert([svcs count] == 4);
+    assert([[[svcs objectAtIndex:0] unit] isEqual:@"broken.service"] && [[svcs objectAtIndex:0] isFailed]);
+    assert([[svcs objectAtIndex:1] isRunning] && [[svcs objectAtIndex:2] isRunning]);
+    assert([[[svcs objectAtIndex:3] unit] isEqual:@"dormant.service"]);
+    unsetenv("LUMEN_ACTIVITY_SERVICES_FILE");
+
+    kill(c1, SIGKILL);
+    kill(c2, SIGKILL);
+    waitpid(c1, NULL, 0);
+    waitpid(c2, NULL, 0);
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     double readings[] = {NAN, 12, 6, INFINITY, 3};
@@ -81,6 +428,9 @@ int main(void) {
     assert(NSEqualPoints(LMChartPoint(plot,1,3,200,100),NSMakePoint(70,20)));
 
     testGPUs();
+    testTelemetryAndSensors();
+    testTreeGroupServicesAndControls();
+
     LAProcSampler *sample = [LAProcSampler new];
     assert([sample available] && ![sample historyCount]);
     LAProcessEntry *me = [[find(sample,getpid()) retain] autorelease];
@@ -116,6 +466,7 @@ int main(void) {
         assert([gpu historyUtilization][0]==i+1-count);
         assert([next historyCpuTotal][count-1]==[next cpuTotalPercent]);
         assert([next historyMemPercent][count-1]==[next memUsedPercent]);
+        assert([next historyForCoreAtIndex:0] != NULL);
         if (count>1) assert([next historyCpuTotal][count-2]==[sample historyCpuTotal][[sample historyCount]-1]);
         [sample release]; sample = next;
         [step drain];
@@ -123,6 +474,6 @@ int main(void) {
     assert([sample historyCount]==LA_HISTORY_MAX);
     [sample release];
     [pool drain];
-    puts("Verified chart range, GPU suspend, hotplug, gaps, snapshot rollover, process identity and signal guards");
+    puts("Verified charts, GPUs, hwmon/thermal/fans/power/disk/net/PSI, tree, groups, SIGSTOP/SIGCONT/nice, services, exports, rollover and signal guards");
     return 0;
 }

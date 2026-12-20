@@ -22,8 +22,13 @@ if [[ ${1:-} != session ]]; then
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
         cd /work
         bash activity/build.sh
-        gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/activity-tests activity/{tests,ProcSampler}.m $(gnustep-config --gui-libs)
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror=implicit-function-declaration \
+            -Iactivity -o /tmp/activity-tests activity/{tests,ProcSampler,SystemSensors}.m $(gnustep-config --gui-libs)
         /tmp/activity-tests
+        python3 -m json.tool /tmp/activity-snapshot-test.json >/dev/null
+
+        # Populate rich simulated DRM + hwmon + power + disk + network + PSI + services fixtures
+        mkdir -p /tmp/drm/card0/device/hwmon/hwmon10 /tmp/drm/card1/device/hwmon/hwmon11
         echo 61 >/tmp/drm/card0/device/gpu_busy_percent
         echo 42 >/tmp/drm/card1/device/gpu_busy_percent
         echo 1073741824 >/tmp/drm/card0/device/mem_info_vram_used
@@ -32,16 +37,86 @@ if [[ ${1:-} != session ]]; then
         echo "AMD Radeon 680M" >/tmp/drm/card1/device/product_name
         echo 536870912 >/tmp/drm/card1/device/mem_info_vram_total
         echo 335544320 >/tmp/drm/card1/device/mem_info_vram_used
+        printf "0: 600Mhz\n1: 2420Mhz *\n" >/tmp/drm/card0/device/pp_dpm_sclk
+        printf "0: 800Mhz\n1: 1800Mhz *\n" >/tmp/drm/card0/device/pp_dpm_mclk
+        echo amdgpu >/tmp/drm/card0/device/hwmon/hwmon10/name
+        echo edge >/tmp/drm/card0/device/hwmon/hwmon10/temp1_label
+        echo 62000 >/tmp/drm/card0/device/hwmon/hwmon10/temp1_input
+        echo junction >/tmp/drm/card0/device/hwmon/hwmon10/temp2_label
+        echo 71000 >/tmp/drm/card0/device/hwmon/hwmon10/temp2_input
+        echo mem >/tmp/drm/card0/device/hwmon/hwmon10/temp3_label
+        echo 58000 >/tmp/drm/card0/device/hwmon/hwmon10/temp3_input
+        echo 2150 >/tmp/drm/card0/device/hwmon/hwmon10/fan1_input
+        echo 42500000 >/tmp/drm/card0/device/hwmon/hwmon10/power1_average
+        echo amdgpu >/tmp/drm/card1/device/hwmon/hwmon11/name
+        echo edge >/tmp/drm/card1/device/hwmon/hwmon11/temp1_label
+        echo 54000 >/tmp/drm/card1/device/hwmon/hwmon11/temp1_input
+        echo 18400000 >/tmp/drm/card1/device/hwmon/hwmon11/power1_input
+
+        mkdir -p /tmp/sim-sys/class/{hwmon/hwmon0,hwmon/hwmon1,hwmon/hwmon2,hwmon/hwmon3,hwmon/hwmon4,power_supply/AC,power_supply/BAT0} \
+                 /tmp/sim-sys/devices/system/cpu/cpu{0,1}/cpufreq \
+                 /tmp/sim-sys/devices/system/cpu/cpu0/thermal_throttle \
+                 /tmp/sim-sys/firmware/acpi /tmp/sim-sys/block/nvme0n1 \
+                 /tmp/sim-proc/{net,pressure} /tmp/exports
+        ln -s /tmp/drm /tmp/sim-sys/class/drm
+        echo k10temp >/tmp/sim-sys/class/hwmon/hwmon0/name
+        echo Tctl >/tmp/sim-sys/class/hwmon/hwmon0/temp1_label
+        echo 66500 >/tmp/sim-sys/class/hwmon/hwmon0/temp1_input
+        echo 85000 >/tmp/sim-sys/class/hwmon/hwmon0/temp1_max
+        echo 95000 >/tmp/sim-sys/class/hwmon/hwmon0/temp1_crit
+        echo nvme >/tmp/sim-sys/class/hwmon/hwmon1/name
+        echo Composite >/tmp/sim-sys/class/hwmon/hwmon1/temp1_label
+        echo 49500 >/tmp/sim-sys/class/hwmon/hwmon1/temp1_input
+        echo 70000 >/tmp/sim-sys/class/hwmon/hwmon1/temp1_max
+        echo 80000 >/tmp/sim-sys/class/hwmon/hwmon1/temp1_crit
+        echo spd5118 >/tmp/sim-sys/class/hwmon/hwmon2/name
+        echo 43000 >/tmp/sim-sys/class/hwmon/hwmon2/temp1_input
+        echo 75000 >/tmp/sim-sys/class/hwmon/hwmon2/temp1_max
+        echo ath11k_hwmon >/tmp/sim-sys/class/hwmon/hwmon3/name
+        echo 52000 >/tmp/sim-sys/class/hwmon/hwmon3/temp1_input
+        echo thinkpad >/tmp/sim-sys/class/hwmon/hwmon4/name
+        echo 3320 >/tmp/sim-sys/class/hwmon/hwmon4/fan1_input
+        echo 2710 >/tmp/sim-sys/class/hwmon/hwmon4/fan2_input
+        echo 168 >/tmp/sim-sys/class/hwmon/hwmon4/pwm1
+
+        echo Mains >/tmp/sim-sys/class/power_supply/AC/type
+        echo 1 >/tmp/sim-sys/class/power_supply/AC/online
+        echo Battery >/tmp/sim-sys/class/power_supply/BAT0/type
+        echo Charging >/tmp/sim-sys/class/power_supply/BAT0/status
+        echo 74 >/tmp/sim-sys/class/power_supply/BAT0/capacity
+        echo 31800000 >/tmp/sim-sys/class/power_supply/BAT0/power_now
+        echo 53200000 >/tmp/sim-sys/class/power_supply/BAT0/energy_now
+        echo 72000000 >/tmp/sim-sys/class/power_supply/BAT0/energy_full
+        echo 308 >/tmp/sim-sys/class/power_supply/BAT0/temp
+        echo 4420000 >/tmp/sim-sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+        echo 3850000 >/tmp/sim-sys/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq
+        echo schedutil >/tmp/sim-sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+        echo 0 >/tmp/sim-sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count
+        echo balanced >/tmp/sim-sys/firmware/acpi/platform_profile
+
+        printf "259 0 nvme0n1 1000 0 20000 100 500 0 10000 80 0 200 180\n" >/tmp/sim-proc/diskstats
+        printf "Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n wlan0: 5242880 4000 0 0 0 0 0 0 1048576 1200 0 0 0 0 0 0\n" >/tmp/sim-proc/net/dev
+        printf "some avg10=1.80 avg60=1.40 avg300=0.90 total=1200\n" >/tmp/sim-proc/pressure/cpu
+        printf "some avg10=3.20 avg60=2.10 avg300=1.40 total=2200\nfull avg10=0.40 avg60=0.20 avg300=0.10 total=300\n" >/tmp/sim-proc/pressure/memory
+        printf "some avg10=2.60 avg60=1.90 avg300=1.10 total=1800\nfull avg10=0.30 avg60=0.20 avg300=0.10 total=200\n" >/tmp/sim-proc/pressure/io
+
+        printf "User\tpipewire.service\tloaded\tactive\trunning\tPipeWire Multimedia Service\nUser\tdbus.service\tloaded\tactive\trunning\tD-Bus User Message Bus\nUser\tlumen-accounts.service\tloaded\tactive\trunning\tLumenStep Online Accounts\nSystem\tNetworkManager.service\tloaded\tactive\trunning\tNetwork Manager\nUser\tbackup-sync.service\tloaded\tfailed\tfailed\tScheduled Backup Sync\n" >/tmp/sim-services.tsv
+
         mkdir -m700 "$XDG_RUNTIME_DIR"
         mkdir -p "$HOME/GNUstep/Library"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
         sed -i "/<keyboard>/a <keybind key=\"F7\"><action name=\"ResizeTo\" width=\"760\" height=\"445\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
-        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 timeout 120 dbus-run-session -- /opt/lumen/labwc-native \
+        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 \
+            LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys \
+            LUMEN_ACTIVITY_PROC_ROOT=/tmp/sim-proc \
+            LUMEN_ACTIVITY_SERVICES_FILE=/tmp/sim-services.tsv \
+            LUMEN_ACTIVITY_EXPORT_DIR=/tmp/exports \
+            timeout 150 dbus-run-session -- /opt/lumen/labwc-native \
             -C /tmp/config -S "bash /work/activity/test.sh session" 2>build/activity/labwc.log'
     if ! test -s "$out/passed"; then
-        tail -n 25 "$out"/{labwc,activity}.log
+        tail -n 30 "$out"/{labwc,activity}.log
         exit 1
     fi
     cat "$out/passed"
@@ -55,6 +130,32 @@ export LUMEN_ACTIVITY_APP="$PWD/LumenActivity.app/LumenActivity"
 gpbs --no-fork >pasteboard.log 2>&1 &
 wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
 exec 3> >(python3 /desktop/pointer.py)
+
+# Background telemetry ticker so disk, network and temp charts show realistic traces
+python3 - <<'PYTICK' &
+import time, math
+r_sec, w_sec, io_ms = 20000, 10000, 200
+rx_b, tx_b = 5242880, 1048576
+for i in range(400):
+    r_sec += 8000 + int(4000 * abs(math.sin(i * 0.4)))
+    w_sec += 3000 + int(2000 * abs(math.cos(i * 0.3)))
+    io_ms += 45
+    rx_b += 650000 + int(400000 * abs(math.sin(i * 0.35)))
+    tx_b += 180000 + int(120000 * abs(math.cos(i * 0.25)))
+    temp = 64000 + int(6000 * abs(math.sin(i * 0.2)))
+    with open("/tmp/sim-proc/diskstats", "w") as f:
+        f.write(f"259 0 nvme0n1 {1000+i*10} 0 {r_sec} {100+i*5} {500+i*5} 0 {w_sec} {80+i*4} 0 {io_ms} {io_ms}\n")
+    with open("/tmp/sim-proc/net/dev", "w") as f:
+        f.write("Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                f" wlan0: {rx_b} {4000+i*20} 0 0 0 0 0 0 {tx_b} {1200+i*10} 0 0 0 0 0 0\n")
+    with open("/tmp/sim-sys/class/hwmon/hwmon0/temp1_input", "w") as f:
+        f.write(f"{temp}\n")
+    time.sleep(0.25)
+PYTICK
+ticker=$!
+trap 'kill "$ticker" 2>/dev/null || true; /opt/lumen/labwc-native --exit' EXIT
+
 click() {
     echo "$1 $2" >&3
     sleep .1
@@ -153,6 +254,24 @@ python3 /work/activity/probe.py anchor-restored >tree-restored
 cmp anchor-after anchor-restored
 wtype -k Down -s 200 -k Return -s 400
 shot processes
+
+# Exercise Process Tree (Ctrl+T), Group by App (Ctrl+G), and Parent selection (Ctrl+U)
+shortcut t
+sleep .35
+shot tree-mode
+shortcut g
+sleep .35
+probe tree-grouped
+grep -q 'processes, CPU ' tree-grouped
+shot grouped-mode
+shortcut g
+sleep .3
+
+find_pid "$dummy"
+shortcut u
+sleep .35
+probe tree-parent
+grep -q "Selected parent process" tree-parent || grep -q "SELECTED FOCUSED" tree-parent
 find_pid "$dummy"
 shot filtered
 click 1145 838
@@ -216,13 +335,63 @@ grep -q 'Select a process first' tree-empty
 ! grep -q '^list item' tree-empty || exit 1
 wtype -k Escape -s 350
 shortcut r
+
+# Switch to Resources via tab click and verify GPU, Thermals, Fans, Disk, Network, Power, PSI
 click 500 226 .4
 probe tree-resources
 grep -q 'GPU 0 .*Utilization 61.0%, VRAM 1.00 GiB of 4.00 GiB.*GPU 1 .*Utilization 42.0%' tree-resources
+grep -q 'CPU (Tctl)' tree-resources
+grep -q '3,320 RPM\|3320 RPM' tree-resources
+grep -q 'Disk I/O' tree-resources
+grep -q 'Network' tree-resources
+grep -q 'Power: Battery 74%' tree-resources
+grep -q 'Pressure Normal:' tree-resources
 shot resources
+wtype -k Page_Down -s 350
+shot resources-thermals
+wtype -k Page_Down -s 350
+shot resources-bottom
+wtype -k Home -s 250
+
+# Exercise Flight Recorder stepping backward & forward, plus Export Snapshot & Copy Report
+shortcut p
+sleep .35
+wtype -M ctrl -k bracketleft -m ctrl -s 300
+wtype -M ctrl -k bracketleft -m ctrl -s 300
+shot flight-recorder
+probe tree-recorder
+grep -q 'label Paused' tree-recorder
+shortcut e
+sleep .35
+ls /tmp/exports/activity-snapshot-*.json >/dev/null
+python3 -m json.tool /tmp/exports/activity-snapshot-*.json >/dev/null
+wtype -M ctrl -M shift -k c -m shift -m ctrl -s 350
+timeout 3 wl-paste -n </dev/null | grep -q 'Activity Monitor'
+shortcut 0
+sleep .5
+
+# Exercise Services tab (Ctrl+4)
+shortcut 4
+sleep .6
+probe tree-services
+grep -q 'pipewire.service' tree-services
+grep -q 'backup-sync.service' tree-services
+shot services
+wtype "pipewire" -s 300
+probe tree-services-filter
+grep -q 'pipewire.service' tree-services-filter
+! grep -q 'NetworkManager.service' tree-services-filter || exit 1
+wtype -k Escape -s 250
+
+# Back to Resources for Dark mode + Pause/Resume history assertions
+shortcut 3
+sleep .5
 echo "dark 4263eb 1" > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .55
 shot dark
+wtype -k Page_Down -s 350
+shot dark-thermals
+wtype -k Home -s 250
 probe tree-dark
 grep -q "label Last .*samples" tree-dark
 # Paused history must stay frozen, then start afresh without a line spanning
@@ -270,13 +439,16 @@ wtype -k Home -k Page_Down -k Down -k Down -s 450
 grim -g '100,100 320x540' compact-gpu.png
 shortcut w
 wait "$pid"
+
+# Test 200% text scale, Reduced Motion, suspended dGPU, and Fahrenheit units
 echo suspended >/tmp/drm/card0/device/power/runtime_status
-LUMEN_REDUCED_MOTION=YES launch -LumenTextScale 2 -LumenTouch YES -View resources
+LUMEN_REDUCED_MOTION=YES launch -LumenTextScale 2 -LumenTouch YES -View resources -TemperatureUnit F
 sleep 1.25
 wtype -k Page_Down -k Page_Down -s 400
 shot scaled-gpu
 probe tree-scaled
 grep -q 'GPU 0 .*Suspended.*GPU 1 .*VRAM 320.0 MiB of 512.0 MiB.*FOCUSED' tree-scaled
+grep -q '°F' tree-scaled
 # Losing access to all counters must leave the system sample usable.
 mv /tmp/drm/card0 /tmp/drm/removed0
 mv /tmp/drm/card1 /tmp/drm/removed1
@@ -294,4 +466,4 @@ shot scaled
 shortcut w
 wait "$pid"
 ! grep -iE 'exception|unrecognized selector' activity.log || exit 1
-echo 'Verified native Wayland, accessibility, sampling, controls, review and clean exit' >passed
+echo 'Verified native Wayland, telemetry, Flight Recorder, Tree, Grouping, Services, exports, accessibility, review and clean exit' >passed

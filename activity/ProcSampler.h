@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import <Foundation/Foundation.h>
-
-#define LA_HISTORY_MAX 60
+#import "SystemSensors.h"
 
 typedef enum {
     LASortByCPU = 0,
@@ -11,7 +10,8 @@ typedef enum {
     LASortByName,
     LASortByUser,
     LASortByThreads,
-    LASortByCPUTime
+    LASortByCPUTime,
+    LASortByIO
 } LASortColumn;
 
 typedef enum {
@@ -20,6 +20,12 @@ typedef enum {
     LAFilterActive
 } LAProcessScope;
 
+typedef enum {
+    LAProcessListFlat = 0,
+    LAProcessListTree,
+    LAProcessListGrouped
+} LAProcessDisplayMode;
+
 @interface LAProcessEntry : NSObject {
     int pid;
     int ppid;
@@ -27,6 +33,8 @@ typedef enum {
     NSString *user;
     NSString *name;
     NSString *commandLine;
+    NSString *appGroup;
+    NSString *cgroupUnit;
     char stateChar;
     NSInteger niceValue;
     NSInteger threads;
@@ -37,6 +45,13 @@ typedef enum {
     unsigned long long swapBytes;
     double memPercent;
     unsigned long long startTimeTicks;
+    BOOL hasIORate;
+    double ioReadBytesPerSec;
+    double ioWriteBytesPerSec;
+    NSUInteger treeDepth;
+    BOOL treeLastChild;
+    NSUInteger groupMemberCount;
+    NSArray *groupMemberPIDs;
 }
 
 - (NSString *)identity;
@@ -48,6 +63,8 @@ typedef enum {
 - (NSString *)user;
 - (NSString *)name;
 - (NSString *)commandLine;
+- (NSString *)appGroup;
+- (NSString *)cgroupUnit;
 - (char)stateChar;
 - (NSString *)stateLabel;
 - (NSInteger)niceValue;
@@ -60,6 +77,16 @@ typedef enum {
 - (unsigned long long)swapBytes;
 - (double)memPercent;
 - (unsigned long long)startTimeTicks;
+- (BOOL)hasIORate;
+- (double)ioReadBytesPerSec;
+- (double)ioWriteBytesPerSec;
+- (double)ioTotalBytesPerSec;
+- (NSUInteger)treeDepth;
+- (BOOL)treeLastChild;
+- (BOOL)isGroup;
+- (NSUInteger)groupMemberCount;
+- (NSArray *)groupMemberPIDs;
+- (LAProcessEntry *)copyWithTreeDepth:(NSUInteger)depth lastChild:(BOOL)last;
 @end
 
 @interface LAProcessDetail : NSObject {
@@ -72,6 +99,10 @@ typedef enum {
     BOOL hasIOStats;
     unsigned long long voluntarySwitches;
     unsigned long long nonVoluntarySwitches;
+    BOOL hasGPUStats;
+    NSString *gpuDriver;
+    unsigned long long gpuVRAMBytes;
+    double gpuEngineSeconds;
 }
 
 - (int)pid;
@@ -83,6 +114,10 @@ typedef enum {
 - (BOOL)hasIOStats;
 - (unsigned long long)voluntarySwitches;
 - (unsigned long long)nonVoluntarySwitches;
+- (BOOL)hasGPUStats;
+- (NSString *)gpuDriver;
+- (unsigned long long)gpuVRAMBytes;
+- (double)gpuEngineSeconds;
 @end
 
 typedef struct {
@@ -103,17 +138,29 @@ typedef struct {
     BOOL suspended;
     double utilization, vramPercent;
     unsigned long long vramUsed, vramTotal;
-    double histBusy[LA_HISTORY_MAX], histVRAM[LA_HISTORY_MAX];
+    double tempEdgeCelsius, tempHotspotCelsius, tempMemCelsius;
+    double fanRPM, powerWatts, coreClockMHz, memClockMHz;
+    double histBusy[LA_HISTORY_MAX], histVRAM[LA_HISTORY_MAX], histTemp[LA_HISTORY_MAX];
 }
 - (NSString *)name;
 - (NSString *)model;
+- (unsigned long long)deviceInode;
 - (BOOL)suspended;
 - (double)utilization;
 - (double)vramPercent;
 - (unsigned long long)vramUsed;
 - (unsigned long long)vramTotal;
+- (double)tempEdgeCelsius;
+- (double)tempHotspotCelsius;
+- (double)tempMemCelsius;
+- (double)primaryTempCelsius;
+- (double)fanRPM;
+- (double)powerWatts;
+- (double)coreClockMHz;
+- (double)memClockMHz;
 - (const double *)historyUtilization;
 - (const double *)historyVRAM;
+- (const double *)historyTemp;
 @end
 
 @interface LAProcSampler : NSObject {
@@ -123,6 +170,9 @@ typedef struct {
     NSUInteger coreCapacity;
     NSUInteger coreCount;
     NSMutableDictionary *prevProcTicks; // key "pid:starttime" -> NSNumber(ull)
+    NSMutableDictionary *prevProcIO;    // key "pid:starttime" -> NSArray(@(read), @(write))
+    double sampleTimestamp;
+    double sampleWallTime;
     NSMutableDictionary *uidCache;
 
     long clockTicksPerSec;
@@ -141,6 +191,7 @@ typedef struct {
     double cpuIOWaitPercent;
     double cpuIdlePercent;
     double *corePercents;
+    double *coreHistory; // coreCapacity * LA_HISTORY_MAX
 
     // Latest Memory metrics (bytes)
     unsigned long long memTotalBytes;
@@ -175,6 +226,7 @@ typedef struct {
     NSUInteger historyCount;
 
     NSArray *processes, *gpus;
+    LASystemTelemetry *telemetry;
 }
 
 + (NSString *)formatBytes:(unsigned long long)bytes;
@@ -186,6 +238,7 @@ typedef struct {
 - (LAProcessDetail *)inspectDetailForPID:(int)pid;
 
 - (NSUInteger)sampleCount;
+- (double)sampleWallTime;
 - (NSUInteger)coreCount;
 - (unsigned int)currentUid;
 - (NSString *)cpuModel;
@@ -198,6 +251,7 @@ typedef struct {
 - (double)cpuIOWaitPercent;
 - (double)cpuIdlePercent;
 - (double)corePercentAtIndex:(NSUInteger)index;
+- (const double *)historyForCoreAtIndex:(NSUInteger)index;
 
 - (unsigned long long)memTotalBytes;
 - (unsigned long long)memAvailableBytes;
@@ -230,11 +284,26 @@ typedef struct {
 - (const double *)historySwapPercent;
 
 - (NSArray *)gpus;
+- (LASystemTelemetry *)telemetry;
 - (NSArray *)processes;
 - (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
                                   query:(NSString *)query
                                  sortBy:(LASortColumn)column
                               ascending:(BOOL)ascending;
+- (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
+                                  query:(NSString *)query
+                                 sortBy:(LASortColumn)column
+                              ascending:(BOOL)ascending
+                               treeMode:(BOOL)treeMode;
+- (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
+                                  query:(NSString *)query
+                                 sortBy:(LASortColumn)column
+                              ascending:(BOOL)ascending
+                            displayMode:(LAProcessDisplayMode)displayMode;
+
+// Snapshot diagnostic exports (works on both live and Flight Recorder snapshots).
+- (NSString *)exportTextReportFahrenheit:(BOOL)useFahrenheit;
+- (NSString *)exportJSONReport;
 @end
 
 // One Linux process handle per review. No fallback to signaling a numeric PID.
@@ -244,4 +313,5 @@ typedef struct {
 }
 - (id)initWithEntry:(LAProcessEntry *)process signal:(int)number error:(NSString **)error;
 - (NSString *)sendOnce;
++ (NSString *)setNice:(int)niceValue forEntry:(LAProcessEntry *)process;
 @end

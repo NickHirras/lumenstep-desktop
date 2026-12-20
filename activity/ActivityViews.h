@@ -13,8 +13,10 @@ void LAStartMonitor(void);
     LAProcSampler *sample;
     CGFloat scale;
     BOOL expanded;
+    BOOL useFahrenheit;
 }
 - (void)update:(LAProcSampler *)snapshot scale:(CGFloat)textScale expanded:(BOOL)full;
+- (void)update:(LAProcSampler *)snapshot scale:(CGFloat)textScale expanded:(BOOL)full fahrenheit:(BOOL)fahrenheit;
 - (CGFloat)heightForWidth:(CGFloat)width;
 @end
 
@@ -29,8 +31,14 @@ void LAStartMonitor(void);
 static inline NSString *LABytes(unsigned long long bytes) {
     return [LAProcSampler formatBytes:bytes];
 }
+static inline NSString *LARate(double bytesPerSec) {
+    return [LADiskStats formatRate:bytesPerSec];
+}
 static inline NSString *LAPercent(double value) {
     return [NSString stringWithFormat:@"%.1f%%",value];
+}
+static inline NSString *LATemp(double celsius, BOOL fahrenheit) {
+    return [LATempSensor formatTemp:celsius fahrenheit:fahrenheit];
 }
 static inline void LAText(NSString *text, NSRect rect, CGFloat size, BOOL bold, unsigned ink,
                           NSTextAlignment alignment) {
