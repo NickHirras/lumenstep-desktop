@@ -223,6 +223,148 @@ static NSString *LWDecodePercent(NSString *s) {
 // LWSource
 // ============================================================================
 
+static NSString *LWLookupCountryName(NSString *code) {
+    if ([code length] != 2) return nil;
+    NSString *up = [code uppercaseString];
+    static const struct { const char *cc; const char *name; } kCountries[] = {
+        {"AL", "Albania"}, {"AR", "Argentina"}, {"AT", "Austria"}, {"AU", "Australia"},
+        {"BA", "Bosnia & Herzegovina"}, {"BE", "Belgium"}, {"BG", "Bulgaria"}, {"BR", "Brazil"},
+        {"CA", "Canada"}, {"CH", "Switzerland"}, {"CL", "Chile"}, {"CN", "China"},
+        {"CO", "Colombia"}, {"CR", "Costa Rica"}, {"CY", "Cyprus"}, {"CZ", "Czechia"},
+        {"DE", "Germany"}, {"DK", "Denmark"}, {"DO", "Dominican Republic"}, {"DZ", "Algeria"},
+        {"EC", "Ecuador"}, {"EE", "Estonia"}, {"EG", "Egypt"}, {"ES", "Spain"},
+        {"FI", "Finland"}, {"FR", "France"}, {"GB", "United Kingdom"}, {"GE", "Georgia"},
+        {"GR", "Greece"}, {"HK", "Hong Kong"}, {"HR", "Croatia"}, {"HU", "Hungary"},
+        {"ID", "Indonesia"}, {"IE", "Ireland"}, {"IL", "Israel"}, {"IN", "India"},
+        {"IQ", "Iraq"}, {"IR", "Iran"}, {"IS", "Iceland"}, {"IT", "Italy"},
+        {"JO", "Jordan"}, {"JP", "Japan"}, {"KE", "Kenya"}, {"KR", "South Korea"},
+        {"KW", "Kuwait"}, {"KZ", "Kazakhstan"}, {"LB", "Lebanon"}, {"LT", "Lithuania"},
+        {"LU", "Luxembourg"}, {"LV", "Latvia"}, {"MA", "Morocco"}, {"MD", "Moldova"},
+        {"ME", "Montenegro"}, {"MK", "North Macedonia"}, {"MT", "Malta"}, {"MX", "Mexico"},
+        {"MY", "Malaysia"}, {"NG", "Nigeria"}, {"NL", "Netherlands"}, {"NO", "Norway"},
+        {"NZ", "New Zealand"}, {"PA", "Panama"}, {"PE", "Peru"}, {"PH", "Philippines"},
+        {"PK", "Pakistan"}, {"PL", "Poland"}, {"PR", "Puerto Rico"}, {"PT", "Portugal"},
+        {"PY", "Paraguay"}, {"QA", "Qatar"}, {"RO", "Romania"}, {"RS", "Serbia"},
+        {"RU", "Russia"}, {"SA", "Saudi Arabia"}, {"SE", "Sweden"}, {"SG", "Singapore"},
+        {"SI", "Slovenia"}, {"SK", "Slovakia"}, {"TH", "Thailand"}, {"TN", "Tunisia"},
+        {"TR", "Turkey"}, {"TW", "Taiwan"}, {"UA", "Ukraine"}, {"UK", "United Kingdom"},
+        {"US", "United States"}, {"UY", "Uruguay"}, {"VE", "Venezuela"}, {"VN", "Vietnam"},
+        {"ZA", "South Africa"}
+    };
+    const char *cstr = [up UTF8String];
+    for (size_t i = 0; i < sizeof(kCountries) / sizeof(kCountries[0]); i++) {
+        if (strcmp(cstr, kCountries[i].cc) == 0) {
+            return [NSString stringWithUTF8String:kCountries[i].name];
+        }
+    }
+    NSLocale *en = [[[NSLocale alloc] initWithLocaleIdentifier:@"en_US"] autorelease];
+    NSString *locName = [en displayNameForKey:NSLocaleCountryCode value:up];
+    if ([locName length] && ![[locName uppercaseString] isEqualToString:up]) {
+        return locName;
+    }
+    return nil;
+}
+
+static NSString *LWLookupLanguageName(NSString *code) {
+    NSString *low = [LWTrimString(code) lowercaseString];
+    if ([low length] < 2 || [low length] > 3) return nil;
+    static const struct { const char *lc; const char *name; } kLangs[] = {
+        {"el", "Greek"}, {"ell", "Greek"}, {"gre", "Greek"},
+        {"en", "English"}, {"eng", "English"},
+        {"es", "Spanish"}, {"spa", "Spanish"},
+        {"fr", "French"}, {"fra", "French"}, {"fre", "French"},
+        {"de", "German"}, {"deu", "German"}, {"ger", "German"},
+        {"it", "Italian"}, {"ita", "Italian"},
+        {"pt", "Portuguese"}, {"por", "Portuguese"},
+        {"nl", "Dutch"}, {"nld", "Dutch"}, {"dut", "Dutch"},
+        {"pl", "Polish"}, {"pol", "Polish"},
+        {"ro", "Romanian"}, {"ron", "Romanian"}, {"rum", "Romanian"},
+        {"tr", "Turkish"}, {"tur", "Turkish"},
+        {"ru", "Russian"}, {"rus", "Russian"},
+        {"uk", "Ukrainian"}, {"ukr", "Ukrainian"},
+        {"ar", "Arabic"}, {"ara", "Arabic"},
+        {"he", "Hebrew"}, {"heb", "Hebrew"},
+        {"hi", "Hindi"}, {"hin", "Hindi"},
+        {"ja", "Japanese"}, {"jpn", "Japanese"},
+        {"ko", "Korean"}, {"kor", "Korean"},
+        {"zh", "Chinese"}, {"zho", "Chinese"}, {"chi", "Chinese"},
+        {"sv", "Swedish"}, {"swe", "Swedish"},
+        {"no", "Norwegian"}, {"nor", "Norwegian"},
+        {"da", "Danish"}, {"dan", "Danish"},
+        {"fi", "Finnish"}, {"fin", "Finnish"},
+        {"cs", "Czech"}, {"ces", "Czech"}, {"cze", "Czech"},
+        {"hu", "Hungarian"}, {"hun", "Hungarian"},
+        {"bg", "Bulgarian"}, {"bul", "Bulgarian"},
+        {"sr", "Serbian"}, {"srp", "Serbian"},
+        {"hr", "Croatian"}, {"hrv", "Croatian"},
+        {"sq", "Albanian"}, {"sqi", "Albanian"}, {"alb", "Albanian"}
+    };
+    const char *cstr = [low UTF8String];
+    for (size_t i = 0; i < sizeof(kLangs) / sizeof(kLangs[0]); i++) {
+        if (strcmp(cstr, kLangs[i].lc) == 0) {
+            return [NSString stringWithUTF8String:kLangs[i].name];
+        }
+    }
+    NSLocale *en = [[[NSLocale alloc] initWithLocaleIdentifier:@"en_US"] autorelease];
+    NSString *locName = [en displayNameForKey:NSLocaleLanguageCode value:low];
+    if ([locName length] && ![[locName lowercaseString] isEqualToString:low]) {
+        return [locName capitalizedString];
+    }
+    return nil;
+}
+
+static BOOL LWIsGenericPlaylistToken(NSString *tok) {
+    NSString *low = [LWTrimString(tok) lowercaseString];
+    if (![low length]) return YES;
+    static const char * const kGeneric[] = {
+        "index", "playlist", "playlists", "channel", "channels", "stream", "streams",
+        "live", "tv", "iptv", "master", "main", "heads", "refs", "raw", "m3u", "m3u8",
+        "list", "all", "default", "feed", "feeds", "files", "download"
+    };
+    const char *cstr = [low UTF8String];
+    for (size_t i = 0; i < sizeof(kGeneric) / sizeof(kGeneric[0]); i++) {
+        if (strcmp(cstr, kGeneric[i]) == 0) return YES;
+    }
+    return NO;
+}
+
+static NSString *LWHumanizePlaylistSlug(NSString *rawSlug) {
+    NSString *s = LWDecodePercent(LWTrimString(rawSlug));
+    if (![s length]) return nil;
+    NSString *low = [s lowercaseString];
+    if ([low hasPrefix:@"playlist_"] && [s length] > 9) s = [s substringFromIndex:9];
+    else if ([low hasPrefix:@"playlist-"] && [s length] > 9) s = [s substringFromIndex:9];
+    else if ([low hasPrefix:@"channels_"] && [s length] > 9) s = [s substringFromIndex:9];
+    else if ([low hasPrefix:@"channels-"] && [s length] > 9) s = [s substringFromIndex:9];
+    else if ([low hasPrefix:@"iptv_"] && [s length] > 5) s = [s substringFromIndex:5];
+    else if ([low hasPrefix:@"iptv-"] && [s length] > 5) s = [s substringFromIndex:5];
+
+    if ([s length] == 2) {
+        NSString *cc = LWLookupCountryName(s);
+        if (cc) return cc;
+    }
+
+    s = [s stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"-" withString:@" "];
+    NSArray *parts = [s componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    NSMutableArray *words = [NSMutableArray array];
+    for (NSString *part in parts) {
+        if (![part length]) continue;
+        NSString *pl = [part lowercaseString];
+        if ([pl isEqualToString:@"tv"] || [pl isEqualToString:@"hd"] || [pl isEqualToString:@"uhd"] ||
+            [pl isEqualToString:@"usa"] || [pl isEqualToString:@"uk"] || [pl isEqualToString:@"eu"] ||
+            [pl isEqualToString:@"bbc"] || [pl isEqualToString:@"cnn"] || [pl isEqualToString:@"ert"] ||
+            [pl isEqualToString:@"iptv"] || [pl isEqualToString:@"vod"]) {
+            [words addObject:[part uppercaseString]];
+        } else {
+            NSString *first = [[part substringToIndex:1] uppercaseString];
+            NSString *rest = ([part length] > 1) ? [part substringFromIndex:1] : @"";
+            [words addObject:[first stringByAppendingString:rest]];
+        }
+    }
+    return [words count] ? [words componentsJoinedByString:@" "] : nil;
+}
+
 @implementation LWSource
 
 - (id)init {
@@ -257,15 +399,112 @@ static NSString *LWDecodePercent(NSString *s) {
     return src;
 }
 
++ (BOOL)isGenericAutoHostName:(NSString *)candidate {
+    NSString *low = [LWTrimString(candidate) lowercaseString];
+    if (![low length]) return YES;
+    return ([low isEqualToString:@"iptv-org.github.io"] ||
+            [low isEqualToString:@"raw.githubusercontent.com"] ||
+            [low isEqualToString:@"gist.githubusercontent.com"] ||
+            [low isEqualToString:@"github.com"] ||
+            [low isEqualToString:@"gitlab.com"] ||
+            [low isEqualToString:@"cdn.jsdelivr.net"]);
+}
+
++ (NSString *)suggestedNameForM3ULocation:(NSString *)m3uLoc {
+    NSString *trimmed = LWTrimString(m3uLoc);
+    if (![trimmed length]) return @"Playlist";
+
+    NSString *pathPart = trimmed;
+    NSString *hostPart = nil;
+    NSRange qMark = [pathPart rangeOfString:@"?"];
+    if (qMark.location != NSNotFound) pathPart = [pathPart substringToIndex:qMark.location];
+    NSRange hashMark = [pathPart rangeOfString:@"#"];
+    if (hashMark.location != NSNotFound) pathPart = [pathPart substringToIndex:hashMark.location];
+
+    if (LWHasURIScheme(trimmed)) {
+        NSURL *u = [NSURL URLWithString:trimmed];
+        if (u) {
+            if ([[u host] length]) hostPart = [u host];
+            if ([[u path] length]) pathPart = [u path];
+        }
+    }
+
+    NSArray *rawSegs = [pathPart componentsSeparatedByString:@"/"];
+    NSMutableArray *segs = [NSMutableArray array];
+    for (NSString *seg in rawSegs) {
+        NSString *clean = LWTrimString(seg);
+        if ([clean length] && ![clean isEqualToString:@"."]) [segs addObject:clean];
+    }
+
+    NSString *lastSeg = [segs lastObject] ?: @"";
+    NSString *stem = [lastSeg stringByDeletingPathExtension];
+    if ([[[stem pathExtension] lowercaseString] isEqualToString:@"m3u"] ||
+        [[[stem pathExtension] lowercaseString] isEqualToString:@"xml"]) {
+        stem = [stem stringByDeletingPathExtension];
+    }
+    NSString *parentSeg = ([segs count] >= 2) ? [[segs objectAtIndex:[segs count] - 2] lowercaseString] : @"";
+
+    if ([parentSeg isEqualToString:@"countries"] || [parentSeg isEqualToString:@"country"]) {
+        NSString *country = LWLookupCountryName(stem);
+        if (country) return country;
+    }
+    if ([parentSeg isEqualToString:@"languages"] || [parentSeg isEqualToString:@"language"] ||
+        [parentSeg isEqualToString:@"lang"]) {
+        NSString *lang = LWLookupLanguageName(stem);
+        if (lang) return lang;
+    }
+    if ([parentSeg isEqualToString:@"subdivisions"] || [parentSeg isEqualToString:@"regions"]) {
+        if ([stem length]) return [stem uppercaseString];
+    }
+    if ([parentSeg isEqualToString:@"categories"] || [parentSeg isEqualToString:@"category"]) {
+        NSString *cat = LWHumanizePlaylistSlug(stem);
+        if ([cat length]) return cat;
+    }
+
+    if ([stem length] && !LWIsGenericPlaylistToken(stem)) {
+        NSString *human = LWHumanizePlaylistSlug(stem);
+        if ([human length]) return human;
+    }
+
+    // Walk backward through parent path segments for a meaningful name
+    if ([segs count] >= 2) {
+        for (NSInteger idx = (NSInteger)[segs count] - 2; idx >= 0; idx--) {
+            NSString *cand = [[segs objectAtIndex:(NSUInteger)idx] stringByDeletingPathExtension];
+            if (!LWIsGenericPlaylistToken(cand)) {
+                NSString *human = LWHumanizePlaylistSlug(cand);
+                if ([human length]) return human;
+            }
+        }
+    }
+
+    if ([hostPart length] && ![self isGenericAutoHostName:hostPart]) {
+        NSString *cleanHost = hostPart;
+        if ([[cleanHost lowercaseString] hasPrefix:@"www."] && [cleanHost length] > 4) {
+            cleanHost = [cleanHost substringFromIndex:4];
+        }
+        return cleanHost;
+    }
+
+    return @"Playlist";
+}
+
 + (LWSource *)fromPropertyList:(NSDictionary *)plist {
     if (![plist isKindOfClass:[NSDictionary class]]) return nil;
     NSString *sid = LWStringFromPlist(plist, @"sourceId");
     if (![sid length]) return nil;
 
     LWSource *src = [[[LWSource alloc] init] autorelease];
+    NSString *m3uVal = LWStringFromPlist(plist, @"m3uLocation") ?: @"";
+    NSString *nameVal = LWStringFromPlist(plist, @"name") ?: @"";
+    if ((![LWTrimString(nameVal) length] || [self isGenericAutoHostName:nameVal]) && [m3uVal length]) {
+        NSString *better = [self suggestedNameForM3ULocation:m3uVal];
+        if ([better length] && ![better isEqualToString:@"Playlist"]) {
+            nameVal = better;
+        }
+    }
     [src setSourceId:sid];
-    [src setName:LWStringFromPlist(plist, @"name") ?: @""];
-    [src setM3uLocation:LWStringFromPlist(plist, @"m3uLocation") ?: @""];
+    [src setName:nameVal];
+    [src setM3uLocation:m3uVal];
     [src setEpgLocation:LWStringFromPlist(plist, @"epgLocation") ?: @""];
     [src setAutoEPGLocation:LWStringFromPlist(plist, @"autoEPGLocation") ?: @""];
     [src setLastError:LWStringFromPlist(plist, @"lastError")];
@@ -631,6 +870,10 @@ typedef struct {
     [streamURI release];
     [userAgent release];
     [httpReferrer release];
+    [searchFold release];
+    free(searchFoldUTF8);
+    [cachedEPGKey release];
+    [cachedProgram release];
     [super dealloc];
 }
 
@@ -717,20 +960,105 @@ typedef struct {
     return @"TV";
 }
 
+- (NSString *)searchFold {
+    if (!searchFold) {
+        searchFold = [[NSString stringWithFormat:@"%@\n%@\n%@",
+            [name ?: @"" lowercaseString],
+            [groupTitle ?: @"" lowercaseString],
+            [channelNumber ?: @"" lowercaseString]] retain];
+    }
+    return searchFold;
+}
+
+- (const char *)searchFoldUTF8 {
+    if (!searchFoldUTF8) {
+        const char *u = [[self searchFold] UTF8String];
+        searchFoldUTF8 = strdup(u ? u : "");
+    }
+    return searchFoldUTF8;
+}
+
+- (NSString *)cachedEPGKeyForGeneration:(NSUInteger)gen hit:(BOOL *)hitOut {
+    if (gen > 0 && cachedEPGGeneration == gen) {
+        if (hitOut) *hitOut = YES;
+        return cachedEPGKey;
+    }
+    if (hitOut) *hitOut = NO;
+    return nil;
+}
+
+- (void)setCachedEPGKey:(NSString *)key generation:(NSUInteger)gen {
+    NSString *c = [key copy];
+    [cachedEPGKey release];
+    cachedEPGKey = c;
+    cachedEPGGeneration = gen;
+}
+
+- (LWProgram *)cachedProgramForGeneration:(NSUInteger)gen at:(NSTimeInterval)timestamp hit:(BOOL *)hitOut {
+    if (gen > 0 && cachedProgramGeneration == gen &&
+        timestamp >= cachedProgramValidFrom && timestamp < cachedProgramValidUntil) {
+        if (hitOut) *hitOut = YES;
+        return cachedProgram;
+    }
+    if (hitOut) *hitOut = NO;
+    return nil;
+}
+
+- (void)setCachedProgram:(LWProgram *)prog
+              generation:(NSUInteger)gen
+               validFrom:(NSTimeInterval)validFrom
+              validUntil:(NSTimeInterval)validUntil {
+    [prog retain];
+    [cachedProgram release];
+    cachedProgram = prog;
+    cachedProgramGeneration = gen;
+    cachedProgramValidFrom = validFrom;
+    cachedProgramValidUntil = validUntil;
+}
+
 - (NSString *)channelId { return channelId; }
 - (void)setChannelId:(NSString *)value { NSString *c = [value copy]; [channelId release]; channelId = c; }
 - (NSString *)sourceId { return sourceId; }
 - (void)setSourceId:(NSString *)value { NSString *c = [value copy]; [sourceId release]; sourceId = c; }
 - (NSString *)name { return name; }
-- (void)setName:(NSString *)value { NSString *c = [value copy]; [name release]; name = c; }
+- (void)setName:(NSString *)value {
+    NSString *c = [value copy];
+    [name release];
+    name = c;
+    [searchFold release]; searchFold = nil;
+    free(searchFoldUTF8); searchFoldUTF8 = NULL;
+    [cachedEPGKey release]; cachedEPGKey = nil; cachedEPGGeneration = 0;
+}
 - (NSString *)tvgId { return tvgId; }
-- (void)setTvgId:(NSString *)value { NSString *c = [value copy]; [tvgId release]; tvgId = c; }
+- (void)setTvgId:(NSString *)value {
+    NSString *c = [value copy];
+    [tvgId release];
+    tvgId = c;
+    [cachedEPGKey release]; cachedEPGKey = nil; cachedEPGGeneration = 0;
+}
 - (NSString *)tvgName { return tvgName; }
-- (void)setTvgName:(NSString *)value { NSString *c = [value copy]; [tvgName release]; tvgName = c; }
+- (void)setTvgName:(NSString *)value {
+    NSString *c = [value copy];
+    [tvgName release];
+    tvgName = c;
+    [cachedEPGKey release]; cachedEPGKey = nil; cachedEPGGeneration = 0;
+}
 - (NSString *)channelNumber { return channelNumber; }
-- (void)setChannelNumber:(NSString *)value { NSString *c = [value copy]; [channelNumber release]; channelNumber = c; }
+- (void)setChannelNumber:(NSString *)value {
+    NSString *c = [value copy];
+    [channelNumber release];
+    channelNumber = c;
+    [searchFold release]; searchFold = nil;
+    free(searchFoldUTF8); searchFoldUTF8 = NULL;
+}
 - (NSString *)groupTitle { return groupTitle; }
-- (void)setGroupTitle:(NSString *)value { NSString *c = [value copy]; [groupTitle release]; groupTitle = c; }
+- (void)setGroupTitle:(NSString *)value {
+    NSString *c = [value copy];
+    [groupTitle release];
+    groupTitle = c;
+    [searchFold release]; searchFold = nil;
+    free(searchFoldUTF8); searchFoldUTF8 = NULL;
+}
 - (NSString *)logoLocation { return logoLocation; }
 - (void)setLogoLocation:(NSString *)value { NSString *c = [value copy]; [logoLocation release]; logoLocation = c; }
 - (NSString *)streamURI { return streamURI; }
@@ -756,6 +1084,7 @@ typedef struct {
     [programId release];
     [channelTvgId release];
     [title release];
+    free(titleFoldUTF8);
     [subtitle release];
     [synopsis release];
     [category release];
@@ -791,8 +1120,22 @@ typedef struct {
 - (void)setProgramId:(NSString *)value { NSString *c = [value copy]; [programId release]; programId = c; }
 - (NSString *)channelTvgId { return channelTvgId; }
 - (void)setChannelTvgId:(NSString *)value { NSString *c = [value copy]; [channelTvgId release]; channelTvgId = c; }
+- (const char *)titleFoldUTF8 {
+    if (!titleFoldUTF8) {
+        const char *u = [[title ?: @"" lowercaseString] UTF8String];
+        titleFoldUTF8 = strdup(u ? u : "");
+    }
+    return titleFoldUTF8;
+}
+
 - (NSString *)title { return title; }
-- (void)setTitle:(NSString *)value { NSString *c = [value copy]; [title release]; title = c; }
+- (void)setTitle:(NSString *)value {
+    NSString *c = [value copy];
+    [title release];
+    title = c;
+    free(titleFoldUTF8);
+    titleFoldUTF8 = NULL;
+}
 - (NSString *)subtitle { return subtitle; }
 - (void)setSubtitle:(NSString *)value { NSString *c = [value copy]; [subtitle release]; subtitle = c; }
 - (NSString *)synopsis { return synopsis; }
@@ -942,6 +1285,7 @@ typedef struct {
 - (void)dealloc {
     [channels release];
     [embeddedEPGURL release];
+    [playlistTitle release];
     [warnings release];
     [super dealloc];
 }
@@ -950,6 +1294,8 @@ typedef struct {
 - (void)setChannels:(NSArray *)value { NSArray *c = [value copy]; [channels release]; channels = c; }
 - (NSString *)embeddedEPGURL { return embeddedEPGURL; }
 - (void)setEmbeddedEPGURL:(NSString *)value { NSString *c = [value copy]; [embeddedEPGURL release]; embeddedEPGURL = c; }
+- (NSString *)playlistTitle { return playlistTitle; }
+- (void)setPlaylistTitle:(NSString *)value { NSString *c = [value copy]; [playlistTitle release]; playlistTitle = c; }
 - (NSArray *)warnings { return warnings; }
 - (void)setWarnings:(NSArray *)value { NSArray *c = [value copy]; [warnings release]; warnings = c; }
 
@@ -1146,6 +1492,12 @@ static NSString *LWSanitizeM3UAttrValue(NSString *val) {
 
         if ([line hasPrefix:@"#"]) {
             NSString *upper = [line uppercaseString];
+
+            if ([upper hasPrefix:@"#PLAYLIST:"]) {
+                NSString *pt = LWTrimString([line substringFromIndex:10]);
+                if ([pt length]) [result setPlaylistTitle:pt];
+                continue;
+            }
 
             if ([upper hasPrefix:@"#EXTM3U"]) {
                 NSString *rest = LWTrimString([line substringFromIndex:7]);
@@ -2242,6 +2594,8 @@ typedef enum {
     redoStack = [[NSMutableArray alloc] init];
     programsByTvgId = [[NSMutableDictionary alloc] init];
     normalizedNameToTvgId = [[NSMutableDictionary alloc] init];
+    revision = 1;
+    epgGeneration = 1;
     return self;
 }
 
@@ -2269,6 +2623,10 @@ typedef enum {
 
 // --- Sources ---
 
+- (NSUInteger)revision { return revision; }
+- (NSUInteger)filterEvaluationCount { return filterEvaluationCount; }
+- (void)resetFilterEvaluationCount { filterEvaluationCount = 0; }
+
 - (NSArray *)sources {
     return [[sources copy] autorelease];
 }
@@ -2283,6 +2641,7 @@ typedef enum {
 
 - (void)addOrUpdateSource:(LWSource *)source {
     if (!source || ![[source sourceId] length]) return;
+    revision++;
     for (NSUInteger i = 0; i < [sources count]; i++) {
         if ([[[sources objectAtIndex:i] sourceId] isEqualToString:[source sourceId]]) {
             [sources replaceObjectAtIndex:i withObject:source];
@@ -2303,6 +2662,7 @@ typedef enum {
         }
     }
     if (removed) {
+        revision++;
         [self replaceChannels:[NSArray array] forSourceId:sourceId];
     }
     return removed;
@@ -2311,6 +2671,7 @@ typedef enum {
 // --- Channels & EPG ---
 
 - (void)replaceChannels:(NSArray *)newChannels forSourceId:(NSString *)sourceId {
+    revision++;
     NSString *sid = sourceId ?: @"";
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[channels count]];
     for (LWChannel *ch in channels) {
@@ -2327,6 +2688,7 @@ typedef enum {
         if (![ch isKindOfClass:[LWChannel class]]) continue;
         if (![[ch channelId] length]) continue;
         if (![[ch sourceId] length] && [sid length]) [ch setSourceId:sid];
+        (void)[ch searchFold];
         [channels addObject:ch];
         [channelById setObject:ch forKey:[ch channelId]];
         addedCount++;
@@ -2340,6 +2702,9 @@ typedef enum {
 
 - (void)mergeEPGResult:(LWXMLTVParseResult *)epg forSourceId:(NSString *)sourceId {
     if (!epg) return;
+    revision++;
+    epgGeneration++;
+    if (epgGeneration == 0) epgGeneration = 1;
     NSDictionary *progMap = [epg programsByChannelId];
     for (NSString *chKey in [progMap allKeys]) {
         NSArray *progs = [progMap objectForKey:chKey];
@@ -2389,6 +2754,7 @@ typedef enum {
 }
 
 - (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query {
+    filterEvaluationCount++;
     NSMutableArray *scoped = [NSMutableArray array];
     NSString *scope = LWTrimString(scopeKey);
 
@@ -2421,17 +2787,22 @@ typedef enum {
     NSString *q = LWTrimString(query);
     if (![q length]) return scoped;
 
+    NSString *qFold = [q lowercaseString];
+    const char *qUTF8 = [qFold UTF8String];
+    if (!qUTF8 || !qUTF8[0]) return scoped;
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSMutableArray *filtered = [NSMutableArray array];
     for (LWChannel *ch in scoped) {
-        BOOL match = NO;
-        if ([[ch name] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) match = YES;
-        else if ([[ch groupTitle] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) match = YES;
-        else if ([[ch channelNumber] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) match = YES;
-        else {
+        const char *chFold = [ch searchFoldUTF8];
+        BOOL match = (chFold != NULL && strstr(chFold, qUTF8) != NULL);
+        if (!match) {
             LWProgram *cur = [self currentProgramForChannel:ch at:now];
-            if (cur && [[cur title] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                match = YES;
+            if (cur) {
+                const char *pFold = [cur titleFoldUTF8];
+                if (pFold != NULL && strstr(pFold, qUTF8) != NULL) {
+                    match = YES;
+                }
             }
         }
         if (match) [filtered addObject:ch];
@@ -2461,6 +2832,7 @@ typedef enum {
     } else {
         [favoriteIds removeObject:channelId];
     }
+    revision++;
     NSArray *after = [[favoriteIds copy] autorelease];
 
     LWLibraryUndoAction *act = [[[LWLibraryUndoAction alloc] init] autorelease];
@@ -2487,6 +2859,7 @@ typedef enum {
     [favoriteIds removeObjectAtIndex:idx];
     [favoriteIds insertObject:held atIndex:(NSUInteger)target];
     [held release];
+    revision++;
     NSArray *after = [[favoriteIds copy] autorelease];
 
     LWLibraryUndoAction *act = [[[LWLibraryUndoAction alloc] init] autorelease];
@@ -2513,6 +2886,7 @@ typedef enum {
 
     NSArray *before = [[favoriteIds copy] autorelease];
     [favoriteIds setArray:defaults];
+    revision++;
     NSArray *after = [[favoriteIds copy] autorelease];
 
     LWLibraryUndoAction *act = [[[LWLibraryUndoAction alloc] init] autorelease];
@@ -2534,12 +2908,48 @@ typedef enum {
     while ([recentIds count] > 20) {
         [recentIds removeLastObject];
     }
+    revision++;
 }
 
 // --- EPG Lookup ---
 
+// Returns index of first program in sorted `progs` with startTimestamp > ts.
+static NSUInteger LWProgramUpperBoundStart(NSArray *progs, NSTimeInterval ts) {
+    NSUInteger lo = 0;
+    NSUInteger hi = [progs count];
+    while (lo < hi) {
+        NSUInteger mid = lo + ((hi - lo) >> 1);
+        LWProgram *p = [progs objectAtIndex:mid];
+        if ([p startTimestamp] <= ts) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// Returns index of first program in sorted `progs` with startTimestamp >= ts.
+static NSUInteger LWProgramLowerBoundStart(NSArray *progs, NSTimeInterval ts) {
+    NSUInteger lo = 0;
+    NSUInteger hi = [progs count];
+    while (lo < hi) {
+        NSUInteger mid = lo + ((hi - lo) >> 1);
+        LWProgram *p = [progs objectAtIndex:mid];
+        if ([p startTimestamp] < ts) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
 - (NSString *)resolvedEPGKeyForChannel:(LWChannel *)channel {
     if (!channel) return nil;
+    BOOL hit = NO;
+    NSString *cached = [channel cachedEPGKeyForGeneration:epgGeneration hit:&hit];
+    if (hit) return cached;
 
     NSString *candidates[3] = {
         [channel tvgId],
@@ -2547,27 +2957,73 @@ typedef enum {
         [channel name]
     };
 
+    NSString *resolved = nil;
     for (int i = 0; i < 3; i++) {
         NSString *raw = LWTrimString(candidates[i]);
         if (![raw length]) continue;
-        if ([programsByTvgId objectForKey:raw]) return raw;
+        if ([programsByTvgId objectForKey:raw]) {
+            resolved = raw;
+            break;
+        }
         NSString *norm = LWNormalizeEPGKey(raw);
         NSString *mapped = [normalizedNameToTvgId objectForKey:norm];
         if ([mapped length] && [programsByTvgId objectForKey:mapped]) {
-            return mapped;
+            resolved = mapped;
+            break;
         }
     }
-    return nil;
+    [channel setCachedEPGKey:resolved generation:epgGeneration];
+    return resolved;
 }
 
 - (LWProgram *)currentProgramForChannel:(LWChannel *)channel at:(NSTimeInterval)timestamp {
+    if (!channel) return nil;
+    BOOL progHit = NO;
+    LWProgram *cached = [channel cachedProgramForGeneration:epgGeneration at:timestamp hit:&progHit];
+    if (progHit) return cached;
+
     NSString *key = [self resolvedEPGKeyForChannel:channel];
-    if (!key) return nil;
-    NSArray *progs = [programsByTvgId objectForKey:key];
-    for (LWProgram *p in progs) {
-        if ([p isAiringAt:timestamp]) return p;
-        if ([p startTimestamp] > timestamp) break;
+    if (!key) {
+        [channel setCachedProgram:nil
+                       generation:epgGeneration
+                        validFrom:timestamp - 3600.0
+                       validUntil:timestamp + 3600.0];
+        return nil;
     }
+    NSArray *progs = [programsByTvgId objectForKey:key];
+    NSUInteger count = [progs count];
+    if (!count) {
+        [channel setCachedProgram:nil
+                       generation:epgGeneration
+                        validFrom:timestamp - 3600.0
+                       validUntil:timestamp + 3600.0];
+        return nil;
+    }
+
+    NSUInteger ub = LWProgramUpperBoundStart(progs, timestamp);
+    // Check the latest program starting at or before `timestamp` (plus up to 3 predecessors for overlap)
+    NSUInteger checked = 0;
+    NSUInteger probe = ub;
+    while (probe > 0 && checked < 4) {
+        probe--;
+        checked++;
+        LWProgram *p = [progs objectAtIndex:probe];
+        if ([p isAiringAt:timestamp]) {
+            [channel setCachedProgram:p
+                           generation:epgGeneration
+                            validFrom:[p startTimestamp]
+                           validUntil:[p stopTimestamp]];
+            return p;
+        }
+    }
+    NSTimeInterval nextStart = (ub < count)
+        ? [[progs objectAtIndex:ub] startTimestamp]
+        : (timestamp + 1800.0);
+    if (nextStart <= timestamp) nextStart = timestamp + 15.0;
+    [channel setCachedProgram:nil
+                   generation:epgGeneration
+                    validFrom:timestamp
+                   validUntil:nextStart];
     return nil;
 }
 
@@ -2575,10 +3031,10 @@ typedef enum {
     NSString *key = [self resolvedEPGKeyForChannel:channel];
     if (!key) return nil;
     NSArray *progs = [programsByTvgId objectForKey:key];
-    for (LWProgram *p in progs) {
-        if ([p startTimestamp] > timestamp) return p;
-    }
-    return nil;
+    NSUInteger count = [progs count];
+    if (!count) return nil;
+    NSUInteger ub = LWProgramUpperBoundStart(progs, timestamp);
+    return (ub < count) ? [progs objectAtIndex:ub] : nil;
 }
 
 - (NSArray *)programsForChannel:(LWChannel *)channel
@@ -2588,7 +3044,31 @@ typedef enum {
     NSString *key = [self resolvedEPGKeyForChannel:channel];
     if (!key) return res;
     NSArray *progs = [programsByTvgId objectForKey:key];
-    for (LWProgram *p in progs) {
+    NSUInteger count = [progs count];
+    if (!count || endTime <= startTime) return res;
+
+    NSUInteger idx = LWProgramLowerBoundStart(progs, startTime);
+    // Step back across any program(s) that started before startTime and are still airing past startTime
+    NSUInteger backSteps = 0;
+    while (idx > 0 && backSteps < 8) {
+        LWProgram *prev = [progs objectAtIndex:idx - 1];
+        if ([prev stopTimestamp] > startTime) {
+            idx--;
+            backSteps++;
+        } else if (backSteps > 0) {
+            break;
+        } else {
+            // Check at most one more predecessor in case of a nested short bumper
+            if (idx >= 2 && [[progs objectAtIndex:idx - 2] stopTimestamp] > startTime) {
+                idx -= 2;
+                backSteps += 2;
+            }
+            break;
+        }
+    }
+
+    for (NSUInteger i = idx; i < count; i++) {
+        LWProgram *p = [progs objectAtIndex:i];
         if ([p startTimestamp] >= endTime) break;
         if ([p stopTimestamp] > startTime && [p startTimestamp] < endTime) {
             [res addObject:p];
@@ -2733,6 +3213,7 @@ typedef enum {
     }
 
     if (ok) {
+        revision++;
         [redoStack addObject:act];
     } else {
         [undoStack addObject:act];
@@ -2762,6 +3243,7 @@ typedef enum {
     }
 
     if (ok) {
+        revision++;
         [undoStack addObject:act];
     } else {
         [redoStack addObject:act];
@@ -2778,9 +3260,9 @@ typedef enum {
         [srcList addObject:[s propertyList]];
     }
 
-    NSUInteger chCap = MIN([channels count], (NSUInteger)2500);
-    NSMutableArray *chList = [NSMutableArray arrayWithCapacity:chCap];
-    for (NSUInteger i = 0; i < chCap; i++) {
+    NSUInteger chCount = [channels count];
+    NSMutableArray *chList = [NSMutableArray arrayWithCapacity:chCount];
+    for (NSUInteger i = 0; i < chCount; i++) {
         [chList addObject:[[channels objectAtIndex:i] propertyList]];
     }
 
@@ -2800,6 +3282,9 @@ typedef enum {
 }
 
 - (void)restoreFromCheckpointDictionary:(NSDictionary *)dict {
+    revision++;
+    epgGeneration++;
+    if (epgGeneration == 0) epgGeneration = 1;
     [sources removeAllObjects];
     [channels removeAllObjects];
     [channelById removeAllObjects];

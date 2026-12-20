@@ -1425,10 +1425,15 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 
 - (BOOL)poll
 {
-    LWEngineInternalState *st = (LWEngineInternalState *)internalState;
-    if (!st || !st->playbin || !st->bus) return NO;
+    return [self pollEvents] != LWEnginePollNone;
+}
 
-    BOOL changed = NO;
+- (LWEnginePollFlags)pollEvents
+{
+    LWEngineInternalState *st = (LWEngineInternalState *)internalState;
+    if (!st || !st->playbin || !st->bus) return LWEnginePollNone;
+
+    LWEnginePollFlags flags = LWEnginePollNone;
     double now = lwMonotonicSeconds();
     double dt = (st->lastPollMonotonic > 0.0) ? (now - st->lastPollMonotonic) : 0.0;
     if (dt < 0.0) dt = 0.0;
@@ -1456,7 +1461,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 state = LWPlayerError;
                 [errorMessage release];
                 errorMessage = [redacted copy];
-                return YES;
+                return LWEnginePollState;
             }
             case GST_MESSAGE_EOS: {
                 st->ended = YES;
@@ -1468,7 +1473,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 gst_element_set_state(st->playbin, GST_STATE_PAUSED);
                 if (state != LWPlayerPaused) {
                     state = LWPlayerPaused;
-                    changed = YES;
+                    flags |= LWEnginePollState;
                 }
                 break;
             }
@@ -1482,14 +1487,14 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                     if (newS == GST_STATE_PLAYING) {
                         if (!st->bufferingPaused && state != LWPlayerPlaying) {
                             state = LWPlayerPlaying;
-                            changed = YES;
+                            flags |= LWEnginePollState;
                         }
                         st->seekingDirty = YES;
                         st->tracksDirty = YES;
                     } else if (newS == GST_STATE_PAUSED && pendS == GST_STATE_VOID_PENDING) {
                         if (!st->bufferingPaused && !st->targetPlaying && state != LWPlayerPaused) {
                             state = LWPlayerPaused;
-                            changed = YES;
+                            flags |= LWEnginePollState;
                         }
                         st->seekingDirty = YES;
                         st->tracksDirty = YES;
@@ -1527,13 +1532,13 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                     if (vc && !lwStringEqualsOrNil(vc, videoCodec)) {
                         [videoCodec release];
                         videoCodec = [vc copy];
-                        changed = YES;
+                        flags |= LWEnginePollState;
                     }
                     NSString *ac = lwTagString(tags, GST_TAG_AUDIO_CODEC);
                     if (ac && !lwStringEqualsOrNil(ac, audioCodec)) {
                         [audioCodec release];
                         audioCodec = [ac copy];
-                        changed = YES;
+                        flags |= LWEnginePollState;
                     }
                     gst_tag_list_unref(tags);
                     st->tracksDirty = YES;
@@ -1566,7 +1571,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 BOOL nextSeekable = isSeekable ? YES : NO;
                 if (nextSeekable != seekable) {
                     seekable = nextSeekable;
-                    changed = YES;
+                    flags |= LWEnginePollState;
                 }
                 st->seekingDirty = NO;
             }
@@ -1578,7 +1583,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         st->tracksDirty = NO;
         st->lastTrackCheckTs = now;
         if ([self refreshTracksFromPlaybin:st->playbin]) {
-            changed = YES;
+            flags |= LWEnginePollState;
         }
     }
 
@@ -1606,9 +1611,10 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
             if (natW != videoWidth || natH != videoHeight) {
                 videoWidth = natW;
                 videoHeight = natH;
+                flags |= LWEnginePollState;
             }
             framesRendered = total;
-            changed = YES;
+            flags |= LWEnginePollFrame;
         }
     }
 
@@ -1643,12 +1649,12 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
             if (currentSubtitleText != nil) {
                 [currentSubtitleText release];
                 currentSubtitleText = nil;
-                changed = YES;
+                flags |= LWEnginePollFrame;
             }
         } else if (subUpdate && !lwStringEqualsOrNil(nextSub, currentSubtitleText)) {
             [currentSubtitleText release];
             currentSubtitleText = [nextSub copy];
-            changed = YES;
+            flags |= LWEnginePollFrame;
         }
     }
 
@@ -1666,8 +1672,10 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 long long newSec = (long long)floor(d);
                 BOOL wasUnset = (durationSeconds <= 0.0 && d > 0.0);
                 durationSeconds = d;
-                if (wasUnset || oldSec != newSec) {
-                    changed = YES;
+                if (wasUnset) {
+                    flags |= (LWEnginePollState | LWEnginePollPosition);
+                } else if (oldSec != newSec) {
+                    flags |= LWEnginePollPosition;
                 }
             }
         }
@@ -1684,13 +1692,13 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 long long newSec = (long long)floor(p);
                 positionSeconds = p;
                 if (oldSec != newSec) {
-                    changed = YES;
+                    flags |= LWEnginePollPosition;
                 }
             }
         }
     }
 
-    return changed;
+    return flags;
 }
 
 - (NSString *)currentURI { return currentURI; }

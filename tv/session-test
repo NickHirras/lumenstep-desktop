@@ -31,20 +31,37 @@ launch() {
     bash /work/tv/start "$@" >>"$OUT/tv-main.log" 2>&1 &
     pid=$!
     for _ in $(seq 1 60); do
-        if wlrctl toplevel list state:active | grep -q '^LumenWatch:'; then break; fi
+        if wlrctl toplevel list state:active | grep -q '^LumenWatch:' \
+            && grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then
+            break
+        fi
         sleep .15
     done
-    sleep .6
+    sleep .35
     wlrctl toplevel list state:active | grep -q '^LumenWatch:'
     grep -q 'libgnustep-wayland' "/proc/$pid/maps"
     grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
-    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    if ! grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then
+        echo "Missing DBusMenu in lumen-active:" >&2
+        tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" >&2 || true
+        cat "$OUT/tv-main.log" >&2 || true
+        exit 1
+    fi
     kill -0 "$shell"
 }
 
 key() { wtype -k "$1"; sleep .25; }
 ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .3; }
+ctrl_shift() { wtype -s 80 -M ctrl -M shift -k "$1" -m shift -m ctrl; sleep .35; }
 shot() { sleep .3; grim "$OUT/watch-$1.png"; }
+
+exec 3> >(python3 /desktop/pointer.py)
+point() {
+    echo "$(($1+1)) $2" >&3
+    sleep .04
+    echo "$1 $2" >&3
+    sleep .12
+}
 
 rm -rf /tmp/WatchEmptyState /tmp/WatchEmptyRec "$LUMEN_TV_DATA_DIR" /tmp/lumen-tv-recordings
 mkdir -p /tmp/WatchEmptyState /tmp/WatchEmptyRec "$LUMEN_TV_DATA_DIR" /tmp/lumen-tv-recordings
@@ -57,7 +74,8 @@ LUMEN_PERSONAL=1 \
     LUMEN_TV_STATE_DIR=/tmp/WatchEmptyState \
     LUMEN_TV_RECORDINGS_DIR=/tmp/WatchEmptyRec \
     launch
-sleep .4
+point 1598 998
+sleep .3
 shot empty-starter
 ctrl q
 wait "$pid" || true
@@ -93,24 +111,111 @@ key c
 sleep .5
 shot live
 
-# Program Guide view
+# Single-select another channel while Aurora Science keeps playing -> Preview banner + 1-click tune pill
+key Down
+sleep .35
+shot preview
+# Escape snaps selection & schedule card right back to actively playing channel
+key Escape
+sleep .3
+
+# Program Guide view with shared live video stage on top & adjustable split divider
 ctrl 2
-sleep .4
+sleep .45
 shot guide
 
+# Shrink Program Guide down to ~3-4 rows (maximizing upper video stage)
+ctrl_shift bracketleft
+ctrl_shift bracketleft
+ctrl_shift bracketleft
+sleep .35
+shot guide-compact
+
+# Expand Program Guide up to ~75% height (shrinking upper video stage)
+ctrl_shift bracketright
+ctrl_shift bracketright
+ctrl_shift bracketright
+ctrl_shift bracketright
+ctrl_shift bracketright
+ctrl_shift bracketright
+sleep .35
+shot guide-expanded
+
+# Restore balanced default split
+ctrl_shift bracketleft
+ctrl_shift bracketleft
+ctrl_shift bracketleft
+sleep .25
+
 # Public Channel Directory sheet
-wtype -s 80 -M ctrl -M shift -k d -m shift -m ctrl
+ctrl_shift d
 sleep .4
 shot directory
 key Escape
 sleep .3
 
-# Add Source sheet
+# Add Source sheet — type Greek iptv-org URL (verifying Auto: Greece placeholder) & hover over scrollbar X to verify zero bleed-through
+ctrl 1
+sleep .3
 ctrl n
-sleep .4
+sleep .35
+wtype 'https://iptv-org.github.io/iptv/countries/gr.m3u'
+sleep .25
+point 472 240
+point 488 260
+point 504 260
+sleep .25
 shot source-sheet
+point 1598 998
 key Escape
 sleep .3
+
+# Edit / Rename Source sheet (Ctrl+E on single configured Demo TV source)
+ctrl e
+sleep .35
+shot edit-source
+key Escape
+sleep .3
+
+# Restart playback at 0:00 so the short local fixture clip stays actively streaming in background
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Previous >/dev/null
+sleep .25
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+sleep .6
+
+# Background playback via top-panel StatusNotifierItem tray icon (no stray floating modal window!)
+ctrl w
+sleep .5
+kill -0 "$pid"
+if wlrctl toplevel list | grep -q '^LumenWatch:'; then
+    echo "Expected no floating Watch window after closing main window into background tray" >&2
+    wlrctl toplevel list >&2
+    exit 1
+fi
+sni_bus=$(gdbus call --session --dest org.freedesktop.DBus \
+    --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetNameOwner \
+    org.mpris.MediaPlayer2.LumenWatch | sed -E "s/^\('([^']+)',\)$/\1/")
+gdbus call --session --dest "$sni_bus" \
+    --object-path /StatusNotifierItem \
+    --method org.freedesktop.DBus.Properties.Get \
+    org.kde.StatusNotifierItem Status | grep -q "'Active'"
+shot tray-background
+
+# Left-clicking the tray icon (Activate) reopens Watch cleanly and hides the tray icon back to Passive
+gdbus call --session --dest "$sni_bus" \
+    --object-path /StatusNotifierItem \
+    --method org.kde.StatusNotifierItem.Activate 0 0 >/dev/null
+sleep .5
+wlrctl toplevel list state:active | grep -q '^LumenWatch:'
+gdbus call --session --dest "$sni_bus" \
+    --object-path /StatusNotifierItem \
+    --method org.freedesktop.DBus.Properties.Get \
+    org.kde.StatusNotifierItem Status | grep -q "'Passive'"
 
 # Trigger live DVR Recording and verify Recordings view
 ctrl 1

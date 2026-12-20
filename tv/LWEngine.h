@@ -19,6 +19,13 @@ typedef enum {
     LWAspect4By3 = 3
 } LWAspectMode;
 
+typedef enum {
+    LWEnginePollNone     = 0,
+    LWEnginePollFrame    = (1 << 0),
+    LWEnginePollPosition = (1 << 1),
+    LWEnginePollState    = (1 << 2)
+} LWEnginePollFlags;
+
 @interface LWTrackInfo : NSObject {
     NSInteger index;
     NSString *language;
@@ -89,7 +96,8 @@ typedef enum {
 - (void)selectSubtitleTrack:(NSInteger)trackIndex; // -1 disables subtitles
 
 // Drain GStreamer bus, frame buffer, subtitle cues, and stream positions on main thread.
-// Returns YES when video frame, subtitle cue, state, dimensions, or tracks changed.
+// pollEvents distinguishes high-rate frame/cue arrivals from 1 Hz clock ticks and state changes.
+- (LWEnginePollFlags)pollEvents;
 - (BOOL)poll;
 
 - (NSString *)currentURI;

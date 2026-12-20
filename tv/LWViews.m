@@ -59,6 +59,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 @class LWVideoStageView;
 @class LWTransportBarView;
 @class LWEPGScheduleCardView;
+@class LWGuideSplitterView;
 @class LWRecordingsContainerView;
 @class LWRecordingsListView;
 @class LWSourceSheetView;
@@ -67,6 +68,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 
 @interface LWWatchController (LWPrivate)
 - (LWRootView *)rootView;
+- (LWActivityView *)activityContentView;
 - (void)layoutViews;
 - (void)reloadAllData;
 - (void)reloadChannelList;
@@ -115,11 +117,11 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMScrollView *channelScroll;
     LWChannelListView *channelList;
 
-    NSView *liveDetailHost;
     LWStarterCatalogView *starterView;
     LWVideoStageView *videoStage;
     LWTransportBarView *transportBar;
     LWEPGScheduleCardView *epgCard;
+    LWGuideSplitterView *guideSplitter;
 
     LWGuideGridView *guideView;
     LWRecordingsContainerView *recordingsView;
@@ -131,6 +133,9 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 
     NSRect divider1Rect;
     NSRect divider2Rect;
+    int draggingDivider;
+    CGFloat dividerDragStartX;
+    CGFloat dividerDragStartWidth;
     NSRect toolbarRect;
     BOOL toolbarHidden;
     BOOL theatreHoverVisible;
@@ -193,6 +198,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMBarButton *theatreBtn;
 }
 - (void)refreshState;
+- (void)syncClockAndSliderOnly;
 @end
 
 // ---- Now & Next EPG Schedule Card ----
@@ -202,9 +208,25 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LWWatchController *controller; // non-owning
     LMProgress *programProgress;
     LMBarButton *watchSelectedBtn;
+    LMBarButton *backToPlayingBtn;
 }
 - (void)layoutSubviews;
 - (void)refreshState;
+@end
+
+// ---- Adjustable Horizontal Split Divider for Guide Mode ----
+
+@interface LWGuideSplitterView : NSView {
+@public
+    LWWatchController *controller; // non-owning
+    BOOL dragging;
+    BOOL hovering;
+    NSTrackingRectTag trackingTag;
+    CGFloat dragStartRootY;
+    CGFloat dragStartGuideH;
+    CGFloat dragDetailH;
+}
+- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl;
 @end
 
 // ---- Recordings View ----
@@ -238,6 +260,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 @interface LWSourceSheetView : NSView <NSTextFieldDelegate> {
 @public
     LWWatchController *controller; // non-owning
+    LWSource *editingSource;
     NSView *panel;
     NSTextField *headingLabel;
     NSTextField *nameLabel;
@@ -250,10 +273,13 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMBarButton *epgBrowseBtn;
     NSTextField *errorLabel;
     LMBarButton *directorySwitchBtn;
+    LMBarButton *removeBtn;
     LMBarButton *cancelBtn;
     LMBarButton *submitBtn;
     NSResponder *previousResponder;
 }
+- (void)configureForAdd;
+- (void)configureForEditSource:(LWSource *)source;
 - (void)resetFields;
 - (void)focusFirstField;
 - (void)syncTheme;
@@ -291,10 +317,63 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 // Implementations
 // =====================================================================
 
+static void LWMarkOverlaysForDirtyDescendants(NSView *view, LWRootView *root, NSArray *overlays) {
+    if (!view || [view isHidden]) return;
+    for (NSView *ov in overlays) {
+        if (view == ov) return;
+    }
+    if ([view needsDisplay] && view != root) {
+        NSRect rInRoot = [root convertRect:[view bounds] fromView:view];
+        for (NSView *ov in overlays) {
+            NSRect hit = NSIntersectionRect(rInRoot, [ov frame]);
+            if (!NSIsEmptyRect(hit)) {
+                [ov setNeedsDisplayInRect:[ov convertRect:hit fromView:root]];
+            }
+        }
+    }
+    for (NSView *child in [view subviews]) {
+        LWMarkOverlaysForDirtyDescendants(child, root, overlays);
+    }
+}
+
 @implementation LMWatchWindow
+- (void)promoteDirtyRegionsForActiveOverlays {
+    if (![self viewsNeedDisplay]) return;
+    LWWatchController *c = (LWWatchController *)[self delegate];
+    LWRootView *root = [c rootView];
+    if (!root) return;
+    NSMutableArray *overlays = [NSMutableArray arrayWithCapacity:3];
+    if (root->sourceSheet && ![root->sourceSheet isHidden]) [overlays addObject:root->sourceSheet];
+    if (root->directorySheet && ![root->directorySheet isHidden]) [overlays addObject:root->directorySheet];
+    if (root->toastView && ![root->toastView isHidden]) [overlays addObject:root->toastView];
+    if (![overlays count]) return;
+    LWMarkOverlaysForDirtyDescendants(root, root, overlays);
+}
+
+- (void)displayIfNeeded {
+    [self promoteDirtyRegionsForActiveOverlays];
+    [super displayIfNeeded];
+}
+
+- (void)display {
+    [self promoteDirtyRegionsForActiveOverlays];
+    [super display];
+}
+
 - (void)sendEvent:(NSEvent *)event {
     LWWatchController *c = (LWWatchController *)[self delegate];
     LWRootView *root = [c rootView];
+    BOOL sheetOpen = (root && ((root->sourceSheet && ![root->sourceSheet isHidden]) ||
+                               (root->directorySheet && ![root->directorySheet isHidden])));
+    if ([event type] == NSMouseMoved && sheetOpen) {
+        NSPoint pt = [root convertPoint:[event locationInWindow] fromView:nil];
+        NSView *activeSheet = (root->sourceSheet && ![root->sourceSheet isHidden])
+            ? (NSView *)root->sourceSheet : (NSView *)root->directorySheet;
+        NSView *hit = [root hitTest:pt];
+        if (pt.y >= LMSizeHeader && hit && ![hit isDescendantOf:activeSheet]) {
+            return;
+        }
+    }
     if ([event type] == NSMouseMoved && c && (c->theatreMode || c->fullScreenMode) && root) {
         NSPoint pt = [root convertPoint:[event locationInWindow] fromView:nil];
         [c setTheatreToolbarHover:(pt.y <= LMSizeHeader + 52.0)];
@@ -343,6 +422,11 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
                 [c clearSearch:self];
                 return;
             }
+            if (c && [c playingChannel] && c->selectedChannelId &&
+                ![c->selectedChannelId isEqualToString:[[c playingChannel] channelId]]) {
+                [c returnToPlayingChannel:self];
+                return;
+            }
         }
         if ((mods & (NSCommandKeyMask | NSControlKeyMask)) &&
             [[chars lowercaseString] isEqualToString:@"z"] && !inText) {
@@ -354,6 +438,16 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
             [[chars lowercaseString] isEqualToString:@"w"]) {
             [self performClose:self];
             return;
+        }
+        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) && !inText) {
+            if (k == '{' || ((mods & NSShiftKeyMask) && k == '[')) {
+                [c shrinkGuideSplit:self];
+                return;
+            }
+            if (k == '}' || ((mods & NSShiftKeyMask) && k == ']')) {
+                [c expandGuideSplit:self];
+                return;
+            }
         }
         if (k == ' ' && !inText &&
             ![[self firstResponder] isKindOfClass:[NSButton class]] &&
@@ -413,6 +507,75 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
     [controller layoutViews];
+}
+
+- (NSRect)divider1HitRect {
+    if (NSIsEmptyRect(divider1Rect)) return NSZeroRect;
+    return NSMakeRect(NSMinX(divider1Rect) - 4.0, NSMinY(divider1Rect), 9.0, NSHeight(divider1Rect));
+}
+
+- (NSRect)divider2HitRect {
+    if (NSIsEmptyRect(divider2Rect)) return NSZeroRect;
+    return NSMakeRect(NSMinX(divider2Rect) - 4.0, NSMinY(divider2Rect), 9.0, NSHeight(divider2Rect));
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    NSRect d1 = [self divider1HitRect];
+    NSRect d2 = [self divider2HitRect];
+    if (!NSIsEmptyRect(d1)) [self addCursorRect:d1 cursor:[NSCursor resizeLeftRightCursor]];
+    if (!NSIsEmptyRect(d2)) [self addCursorRect:d2 cursor:[NSCursor resizeLeftRightCursor]];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    if (!controller) { [super mouseDown:event]; return; }
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (NSPointInRect(pt, [self divider1HitRect])) {
+        if ([event clickCount] == 2) {
+            controller->savedNavWidth = LMLayoutNavigationInitial;
+            [controller layoutViews];
+            [controller checkpointSoon];
+            return;
+        }
+        draggingDivider = 1;
+        dividerDragStartX = pt.x;
+        dividerDragStartWidth = NSWidth([navScroll frame]);
+        return;
+    }
+    if (NSPointInRect(pt, [self divider2HitRect])) {
+        if ([event clickCount] == 2) {
+            controller->savedListWidth = LMLayoutListInitial;
+            [controller layoutViews];
+            [controller checkpointSoon];
+            return;
+        }
+        draggingDivider = 2;
+        dividerDragStartX = pt.x;
+        dividerDragStartWidth = NSWidth([channelScroll frame]);
+        return;
+    }
+    [super mouseDown:event];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!draggingDivider || !controller) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    CGFloat dx = pt.x - dividerDragStartX;
+    if (LMViewIsRTL(self)) dx = -dx;
+    if (draggingDivider == 1) {
+        controller->savedNavWidth = MIN(340.0, MAX(LMLayoutNavigationMin, round(dividerDragStartWidth + dx)));
+        [controller layoutViews];
+    } else if (draggingDivider == 2) {
+        controller->savedListWidth = MIN(LMLayoutListMax, MAX(LMLayoutListMin, round(dividerDragStartWidth + dx)));
+        [controller layoutViews];
+    }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if (!draggingDivider) return;
+    draggingDivider = 0;
+    if (controller) [controller checkpointSoon];
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -550,13 +713,40 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     return [self selectRow:i];
 }
 
+- (void)lmUpdateHoverFromEvent:(NSEvent *)event {
+    [super lmUpdateHoverFromEvent:event];
+    NSArray *keys = [rowSelection keys];
+    if (lmHoverRow != NSNotFound && lmHoverRow < [rowTitles count] && lmHoverRow < [keys count]) {
+        NSString *key = [keys objectAtIndex:lmHoverRow];
+        NSString *title = [rowTitles objectAtIndex:lmHoverRow];
+        if ([key hasPrefix:@"source:"]) {
+            LWSource *src = [controller->library sourceForId:[key substringFromIndex:7]];
+            NSString *loc = [src m3uLocation] ?: @"";
+            [self setToolTip:[NSString stringWithFormat:@"%@\n%@\nDouble-click or right-click to rename, edit or remove",
+                title, loc]];
+        } else {
+            [self setToolTip:title];
+        }
+    } else {
+        [self setToolTip:nil];
+    }
+}
+
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSUInteger count = [[rowSelection keys] count];
+    NSArray *keys = [rowSelection keys];
+    NSUInteger count = [keys count];
     for (NSUInteger i = 0; i < count; i++) {
         if (NSPointInRect(p, [self rectForRow:i])) {
             [self lumenAccessibilityFocusAtIndex:i];
             [self selectRow:i];
+            if ([event clickCount] == 2) {
+                NSString *key = [keys objectAtIndex:i];
+                if ([key hasPrefix:@"source:"]) {
+                    LWSource *src = [controller->library sourceForId:[key substringFromIndex:7]];
+                    if (src) [controller showEditSourceSheet:src];
+                }
+            }
             return;
         }
     }
@@ -575,15 +765,42 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
         LWSource *src = [controller->library sourceForId:srcId];
         if (!src) return nil;
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Source"] autorelease];
+        NSMenuItem *edit = [menu addItemWithTitle:@"Edit / Rename Source…" action:@selector(menuEditSource:) keyEquivalent:@""];
+        [edit setTarget:self];
+        [edit setRepresentedObject:src];
         NSMenuItem *ref = [menu addItemWithTitle:@"Refresh Source" action:@selector(menuRefreshSource:) keyEquivalent:@""];
         [ref setTarget:self];
         [ref setRepresentedObject:src];
+        NSMenuItem *cpy = [menu addItemWithTitle:@"Copy Playlist Address" action:@selector(menuCopySourceURL:) keyEquivalent:@""];
+        [cpy setTarget:self];
+        [cpy setRepresentedObject:src];
+        [menu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *rem = [menu addItemWithTitle:@"Remove Source" action:@selector(menuRemoveSource:) keyEquivalent:@""];
         [rem setTarget:self];
         [rem setRepresentedObject:src];
         return menu;
     }
     return nil;
+}
+
+- (NSMenu *)menuForEvent:(NSEvent *)event { return [self contextMenuAtEvent:event]; }
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event { return [self contextMenuAtEvent:event]; }
+- (NSRect)lumenContextMenuAnchor {
+    NSUInteger idx = [[rowSelection indexes] firstIndex];
+    return idx != NSNotFound ? NSIntersectionRect([self visibleRect], [self rectForRow:idx]) : [self visibleRect];
+}
+
+- (void)menuEditSource:(NSMenuItem *)item {
+    LWSource *src = [item representedObject];
+    if (src) [controller showEditSourceSheet:src];
+}
+
+- (void)menuCopySourceURL:(NSMenuItem *)item {
+    LWSource *src = [item representedObject];
+    if (src && [[src m3uLocation] length]) {
+        LMCopyPlainText([src m3uLocation], self, [self lumenContextMenuAnchor]);
+        [controller showToast:@"Copied playlist address"];
+    }
 }
 
 - (void)menuRefreshSource:(NSMenuItem *)item {
@@ -594,13 +811,6 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)menuRemoveSource:(NSMenuItem *)item {
     LWSource *src = [item representedObject];
     if (src) [controller removeSource:src];
-}
-
-- (NSMenu *)menuForEvent:(NSEvent *)event { return [self contextMenuAtEvent:event]; }
-- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event { return [self contextMenuAtEvent:event]; }
-- (NSRect)lumenContextMenuAnchor {
-    NSUInteger idx = [[rowSelection indexes] firstIndex];
-    return idx != NSNotFound ? NSIntersectionRect([self visibleRect], [self rectForRow:idx]) : [self visibleRect];
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -721,8 +931,49 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                       MAX(1.0, NSWidth([self bounds]) - 2.0 * LMSpace2), kLWChannelRowHeight);
 }
 
+- (NSInteger)rowIndexAtPoint:(NSPoint)p {
+    NSUInteger count = [channels count];
+    if (!count || p.y < LMSpace2) return NSNotFound;
+    NSInteger idx = (NSInteger)floor((p.y - LMSpace2) / kLWChannelRowHeight);
+    if (idx < 0 || (NSUInteger)idx >= count) return NSNotFound;
+    if (!NSPointInRect(p, [self rectForRow:(NSUInteger)idx])) return NSNotFound;
+    return idx;
+}
+
 - (NSRect)starRectForRowRect:(NSRect)r {
     return NSMakeRect(NSMaxX(r) - 34.0, NSMinY(r) + (NSHeight(r) - 28.0) * 0.5, 28.0, 28.0);
+}
+
+- (NSRect)tuneRectForRowRect:(NSRect)r {
+    return NSMakeRect(NSMaxX(r) - 64.0, NSMinY(r) + (NSHeight(r) - 26.0) * 0.5, 26.0, 26.0);
+}
+
+- (void)lmUpdateHoverFromEvent:(NSEvent *)event {
+    if (!lmTracksHover) return;
+    LWRootView *root = [controller rootView];
+    BOOL sheetOpen = (root && ((root->sourceSheet && ![root->sourceSheet isHidden]) ||
+                               (root->directorySheet && ![root->directorySheet isHidden])));
+    Class review = NSClassFromString(@"LMReview");
+    if (![[self window] isKeyWindow] || sheetOpen || (review && [review activeIn:[self window]])) {
+        if (lmHoverRow != NSNotFound) {
+            NSUInteger prev = lmHoverRow;
+            lmHoverRow = NSNotFound;
+            LMSpringTargetSpec(&lmHoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+            [self setNeedsDisplayInRect:NSInsetRect([self rectForRow:prev], -2.0, -2.0)];
+        }
+        return;
+    }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = [self rowIndexAtPoint:p];
+    NSUInteger found = (idx >= 0 && (NSUInteger)idx < [channels count]) ? (NSUInteger)idx : NSNotFound;
+    if (found != lmHoverRow) {
+        NSUInteger prev = lmHoverRow;
+        lmHoverRow = found;
+        LMSpringTargetSpec(&lmHoverWash, found == NSNotFound ? 0 : LMOpacityHover,
+                           LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+        if (prev != NSNotFound) [self setNeedsDisplayInRect:NSInsetRect([self rectForRow:prev], -2.0, -2.0)];
+        if (found != NSNotFound) [self setNeedsDisplayInRect:NSInsetRect([self rectForRow:found], -2.0, -2.0)];
+    }
 }
 
 - (BOOL)selectRow:(NSUInteger)i {
@@ -747,34 +998,41 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (NSUInteger i = 0; i < [channels count]; i++) {
-        NSRect r = [self rectForRow:i];
-        if (!NSPointInRect(p, r)) continue;
-        LWChannel *ch = [channels objectAtIndex:i];
-        if (NSPointInRect(p, [self starRectForRowRect:r])) {
-            [controller->library toggleFavoriteForChannelId:[ch channelId]];
-            [controller reloadAllData];
-            [controller checkpointSoon];
-            return;
-        }
-        [self lumenAccessibilityFocusAtIndex:i];
-        if ([event clickCount] == 2) [self activateRow:i];
-        else [self selectRow:i];
+    NSInteger hit = [self rowIndexAtPoint:p];
+    if (hit < 0 || (NSUInteger)hit >= [channels count]) return;
+    NSUInteger i = (NSUInteger)hit;
+    NSRect r = [self rectForRow:i];
+    LWChannel *ch = [channels objectAtIndex:i];
+    if (NSPointInRect(p, [self starRectForRowRect:r])) {
+        [controller->library toggleFavoriteForChannelId:[ch channelId]];
+        [controller reloadAllData];
+        [controller checkpointSoon];
         return;
     }
+    LWChannel *playingCh = [controller playingChannel];
+    BOOL isPlaying = playingCh && [[playingCh channelId] isEqualToString:[ch channelId]] &&
+                     ([controller->engine isPlaying] || [controller->engine isConnecting] || [controller->engine isPaused]);
+    BOOL selected = [[rowSelection indexes] containsIndex:i];
+    if (!isPlaying && (selected || i == lmHoverRow) && NSPointInRect(p, [self tuneRectForRowRect:r])) {
+        [self lumenAccessibilityFocusAtIndex:i];
+        [self activateRow:i];
+        return;
+    }
+    [self lumenAccessibilityFocusAtIndex:i];
+    if ([event clickCount] == 2) [self activateRow:i];
+    else [self selectRow:i];
 }
 
 - (NSMenu *)contextMenuAtEvent:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (NSUInteger i = 0; i < [channels count]; i++) {
-        if (!NSPointInRect(p, [self rectForRow:i])) continue;
-        [rowSelection contextIndex:i];
-        LWChannel *ch = [channels objectAtIndex:i];
-        [controller selectChannelId:[ch channelId]];
-        [self setNeedsDisplay:YES];
-        return [controller contextMenuForChannel:ch];
-    }
-    return nil;
+    NSInteger hit = [self rowIndexAtPoint:p];
+    if (hit < 0 || (NSUInteger)hit >= [channels count]) return nil;
+    NSUInteger i = (NSUInteger)hit;
+    [rowSelection contextIndex:i];
+    LWChannel *ch = [channels objectAtIndex:i];
+    [controller selectChannelId:[ch channelId]];
+    [self setNeedsDisplayInRect:NSInsetRect([self rectForRow:i], -2.0, -2.0)];
+    return [controller contextMenuForChannel:ch];
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)event { return [self contextMenuAtEvent:event]; }
@@ -816,24 +1074,31 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     LWChannel *playingCh = [controller playingChannel];
+    BOOL engineActive = ([controller->engine isPlaying] || [controller->engine isConnecting] || [controller->engine isPaused]);
     BOOL rtl = LMViewIsRTL(self);
 
-    for (NSUInteger i = 0; i < [channels count]; i++) {
+    NSInteger firstRow = MAX(0, (NSInteger)floor((NSMinY(dirty) - LMSpace2) / kLWChannelRowHeight));
+    NSInteger lastRow = MIN((NSInteger)[channels count] - 1, (NSInteger)ceil((NSMaxY(dirty) - LMSpace2) / kLWChannelRowHeight));
+
+    for (NSInteger rIdx = firstRow; rIdx <= lastRow; rIdx++) {
+        NSUInteger i = (NSUInteger)rIdx;
         NSRect r = [self rectForRow:i];
         if (!NSIntersectsRect(dirty, r)) continue;
 
         [self drawSelectionForRow:i inRect:NSInsetRect(r, 0.0, 1.0)];
         LWChannel *ch = [channels objectAtIndex:i];
         BOOL selected = [[rowSelection indexes] containsIndex:i];
-        BOOL isPlaying = playingCh && [[playingCh channelId] isEqualToString:[ch channelId]];
+        BOOL isPlaying = engineActive && playingCh && [[playingCh channelId] isEqualToString:[ch channelId]];
         BOOL isFav = [controller->library isFavoriteChannelId:[ch channelId]];
+        BOOL showInlineTune = !isPlaying && (selected || i == lmHoverRow);
 
         NSRect badgeRect = NSMakeRect(NSMinX(r) + LMSpace2 + 2.0, NSMinY(r) + 12.0, 28.0, 28.0);
         [controller drawLogoOrBadgeForChannel:ch inRect:badgeRect radius:LMRadiusSelection];
 
         NSRect starRect = [self starRectForRowRect:r];
+        NSRect tuneRect = [self tuneRectForRowRect:r];
         CGFloat textX = NSMaxX(badgeRect) + LMSpace2 + 2.0;
-        CGFloat rightEdge = NSMinX(starRect) - LMSpace1;
+        CGFloat rightEdge = (showInlineTune ? NSMinX(tuneRect) : NSMinX(starRect)) - LMSpace1;
 
         if (isPlaying) {
             NSRect playRect = NSMakeRect(rightEdge - 16.0, NSMinY(r) + 10.0, 14.0, 14.0);
@@ -859,14 +1124,15 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
         LWProgram *prog = [controller->library currentProgramForChannel:ch at:now];
         NSString *sub = [prog title] ? [prog title] : ([ch groupTitle] ?: @"Live stream");
+        CGFloat subRight = showInlineTune ? (NSMinX(tuneRect) - LMSpace1) : (NSMinX(starRect) - LMSpace1);
         LMDrawLabel(sub,
-            NSMakeRect(textX, NSMinY(r) + 27.0, MAX(20.0, NSMinX(starRect) - LMSpace1 - textX), 16.0),
+            NSMakeRect(textX, NSMinY(r) + 27.0, MAX(20.0, subRight - textX), 16.0),
             LMFont(LMTypeCaptionSize, NO),
             LMRawColor(p.mutedStrong));
 
         if (prog) {
             double frac = [prog progressAt:now];
-            CGFloat barW = MAX(20.0, NSMinX(starRect) - LMSpace2 - textX);
+            CGFloat barW = MAX(20.0, subRight - textX);
             NSRect trackR = NSMakeRect(textX, NSMaxY(r) - 6.0, barW, 2.0);
             [LMRawColor(p.track) setFill];
             NSRectFill(trackR);
@@ -874,6 +1140,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                 [LMRawColor(p.accentFill) setFill];
                 NSRectFill(NSMakeRect(textX, NSMaxY(r) - 6.0, round(barW * frac), 2.0));
             }
+        }
+
+        if (showInlineTune) {
+            NSRect pill = NSInsetRect(tuneRect, 1.0, 1.0);
+            NSBezierPath *tp = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:7.0 yRadius:7.0];
+            [LMRawColor(p.accentFill) setFill];
+            [tp fill];
+            LMDrawIcon(LMIconPlay, NSInsetRect(pill, 5.0, 5.0), [NSColor whiteColor], rtl);
         }
 
         unsigned int rowSurface = selected ? p.accentSoft : p.canvas;
@@ -939,18 +1213,32 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [connectingSpinner setActive:connecting];
     [connectingSpinner setWorking:connecting];
 
+    LWChannel *selCh = [controller selectedChannel];
+    LWChannel *playingCh = [controller playingChannel];
+    LWRecording *playingRec = [controller playingRecording];
+    BOOL differentSelected = (selCh != nil && playingCh != nil &&
+                              ![[selCh channelId] isEqualToString:[playingCh channelId]]);
+
     BOOL showRetry = (st == LWPlayerError);
     [retryBtn setHidden:!showRetry];
     if (showRetry) {
+        [retryBtn setPrimary:!differentSelected];
+        [retryBtn setOutlined:differentSelected];
         [retryBtn configure:@"Retry stream" label:@"Retry" selected:NO palette:p];
-        [retryBtn setFrame:NSMakeRect(round(NSMidX(card) - 56.0), NSMaxY(card) - 48.0, 112.0, 32.0)];
+        if (differentSelected) {
+            [retryBtn setFrame:NSMakeRect(round(NSMidX(card) + 36.0), NSMaxY(card) - 48.0, 96.0, 32.0)];
+        } else {
+            [retryBtn setFrame:NSMakeRect(round(NSMidX(card) - 56.0), NSMaxY(card) - 48.0, 112.0, 32.0)];
+        }
     }
 
-    LWChannel *selCh = [controller selectedChannel];
-    LWRecording *playingRec = [controller playingRecording];
     BOOL showIdleCard = (st == LWPlayerStopped && !connecting && (selCh != nil || playingRec == nil));
-    [watchLiveBtn setHidden:!(showIdleCard && selCh != nil)];
-    if (showIdleCard && selCh) {
+    BOOL showWatchOnError = (st == LWPlayerError && differentSelected);
+    [watchLiveBtn setHidden:!((showIdleCard && selCh != nil) || showWatchOnError)];
+    if (showWatchOnError) {
+        [watchLiveBtn configure:@"Watch selected channel" label:@"Watch Selected" selected:NO palette:p];
+        [watchLiveBtn setFrame:NSMakeRect(round(NSMidX(card) - 132.0), NSMaxY(card) - 48.0, 160.0, 32.0)];
+    } else if (showIdleCard && selCh) {
         [watchLiveBtn configure:@"Watch selected channel" label:@"Watch Live" selected:NO palette:p];
         [watchLiveBtn setFrame:NSMakeRect(round(NSMidX(card) - 70.0), NSMaxY(card) - 48.0, 140.0, 34.0)];
     }
@@ -1053,15 +1341,19 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
         NSString *err = [engine errorMessage];
         if (![err length]) err = @"Unable to play this stream.";
-        LMDrawLabel(@"Playback Error", NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 20.0, NSWidth(card) - 40.0, 24.0),
-            LMFont(LMTypeHeadingSize, YES), [NSColor colorWithCalibratedRed:1.0 green:0.61 blue:0.66 alpha:1.0]);
+        LWChannel *failedCh = [controller playingChannel];
+        NSString *errHeading = [[failedCh name] length]
+            ? [NSString stringWithFormat:@"Playback Error · %@", [failedCh name]]
+            : @"Playback Error";
+        LMDrawLabel(errHeading, NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 18.0, NSWidth(card) - 40.0, 24.0),
+            LMFont(LMTypeBodySize, YES), [NSColor colorWithCalibratedRed:1.0 green:0.61 blue:0.66 alpha:1.0]);
         NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
         [para setLineBreakMode:NSLineBreakByTruncatingTail];
         NSDictionary *eAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
             [NSColor colorWithCalibratedWhite:0.84 alpha:1.0], NSForegroundColorAttributeName,
             para, NSParagraphStyleAttributeName, nil];
-        [err drawInRect:NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 52.0, NSWidth(card) - 40.0, 56.0)
+        [err drawInRect:NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 48.0, NSWidth(card) - 40.0, 56.0)
          withAttributes:eAttrs];
     } else {
         // Stopped / idle stage card
@@ -1122,6 +1414,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     if (st == LWPlayerPlaying || st == LWPlayerPaused) {
         NSMutableString *pillText = [NSMutableString string];
         [pillText appendString:[engine isLiveStream] ? @"LIVE" : @"DVR"];
+        LWChannel *activeCh = [controller playingChannel];
+        LWRecording *activeRecItem = activeCh ? nil : [controller playingRecording];
+        NSString *activeName = [[activeCh name] length]
+            ? [activeCh name]
+            : ([[activeRecItem programTitle] length] ? [activeRecItem programTitle] : [activeRecItem channelName]);
+        if ([activeName length]) {
+            [pillText appendFormat:@" · %@", activeName];
+        }
         if ([engine videoWidth] > 0 && [engine videoHeight] > 0) {
             [pillText appendFormat:@"  %dx%d", [engine videoWidth], [engine videoHeight]];
         }
@@ -1132,7 +1432,9 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
             [NSColor whiteColor], NSForegroundColorAttributeName, nil];
-        NSSize pSz = [pillText sizeWithAttributes:pAttrs];
+        CGFloat maxTextW = MAX(80.0, NSWidth(b) - ([controller->recorder isRecording] ? 168.0 : 56.0));
+        NSString *fittedPill = LMFit(pillText, maxTextW, pAttrs);
+        NSSize pSz = [fittedPill sizeWithAttributes:pAttrs];
         CGFloat dotReserve = 16.0;
         NSRect pillRect = NSMakeRect(12.0, 12.0, ceil(pSz.width) + dotReserve + 18.0, 24.0);
         [[NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:0.78] setFill];
@@ -1145,8 +1447,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             : [NSColor colorWithCalibratedRed:0x60/255.0 green:0xa5/255.0 blue:0xfa/255.0 alpha:1.0];
         [dotColor setFill];
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMinX(pillRect) + 9.0, NSMinY(pillRect) + 8.0, 8.0, 8.0)] fill];
-        [pillText drawAtPoint:NSMakePoint(NSMinX(pillRect) + 22.0, round(NSMinY(pillRect) + (24.0 - pSz.height) * 0.5))
-               withAttributes:pAttrs];
+        [fittedPill drawAtPoint:NSMakePoint(NSMinX(pillRect) + 22.0, round(NSMinY(pillRect) + (24.0 - pSz.height) * 0.5))
+                 withAttributes:pAttrs];
     }
 
     // Top-right REC pill
@@ -1417,6 +1719,32 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [self setNeedsDisplay:YES];
 }
 
+- (void)syncClockAndSliderOnly {
+    if (!controller) return;
+    LWStreamEngine *engine = controller->engine;
+    BOOL playing = [engine isPlaying];
+    BOOL seekable = [engine isSeekable] && [engine durationSeconds] > 0.0;
+    double pos = [engine positionSeconds];
+    double dur = seekable ? [engine durationSeconds] : 0.0;
+    if (seekable && ![timeSlider isHidden]) {
+        id ident = ([controller playingChannel] || [controller playingRecording])
+            ? [NSNumber numberWithUnsignedInteger:controller->loadGeneration]
+            : nil;
+        [timeSlider displaySeconds:pos duration:dur identity:ident];
+    }
+    NSString *nextClock = nil;
+    if ([controller playingRecording] && seekable) {
+        nextClock = [NSString stringWithFormat:@"%@ / %@", LMPlaybackClock(pos), LMPlaybackClock(dur)];
+    } else if (playing || [engine isPaused]) {
+        nextClock = LMPlaybackClock(pos);
+    } else {
+        nextClock = @"--:--";
+    }
+    if (![[clockLabel stringValue] isEqualToString:nextClock]) {
+        [clockLabel setStringValue:nextClock];
+    }
+}
+
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
@@ -1449,8 +1777,23 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [watchSelectedBtn setTarget:ctrl];
         [watchSelectedBtn setAction:@selector(startSelectedAction:)];
         [self addSubview:watchSelectedBtn];
+
+        backToPlayingBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [backToPlayingBtn setOutlined:YES];
+        [backToPlayingBtn setTarget:ctrl];
+        [backToPlayingBtn setAction:@selector(returnToPlayingChannel:)];
+        [backToPlayingBtn setHidden:YES];
+        [self addSubview:backToPlayingBtn];
     }
     return self;
+}
+
+- (BOOL)isPreviewingOtherChannel {
+    if (!controller) return NO;
+    LWChannel *playing = [controller playingChannel];
+    LWChannel *sel = [controller selectedChannel];
+    BOOL active = (playing != nil && ([controller->engine state] != LWPlayerStopped || [controller->engine isConnecting]));
+    return (active && sel != nil && ![[playing channelId] isEqualToString:[sel channelId]]);
 }
 
 - (void)refreshState {
@@ -1458,11 +1801,21 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LMPalette p = LMPaletteCurrent();
     LWChannel *sel = [controller selectedChannel];
     LWChannel *playing = [controller playingChannel];
-    BOOL showWatchBtn = (sel != nil && (!playing || ![[playing channelId] isEqualToString:[sel channelId]] ||
-                                        [controller->engine state] == LWPlayerStopped));
+    BOOL previewOther = [self isPreviewingOtherChannel];
+    BOOL showWatchBtn = (sel != nil && (previewOther || !playing || [controller->engine state] == LWPlayerStopped));
     [watchSelectedBtn setHidden:!showWatchBtn];
     if (showWatchBtn) {
-        [watchSelectedBtn configure:@"Watch selected channel" label:@"Watch Live" selected:NO palette:p];
+        [watchSelectedBtn configure:@"Tune selected channel"
+                              label:previewOther ? @"Switch Channel" : @"Watch Live"
+                           selected:NO
+                            palette:p];
+    }
+    [backToPlayingBtn setHidden:!previewOther];
+    if (previewOther) {
+        [backToPlayingBtn configure:@"Return details to the actively playing channel (Esc)"
+                              label:@"Back to Live"
+                           selected:NO
+                            palette:p];
     }
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     LWProgram *cur = sel ? [controller->library currentProgramForChannel:sel at:now] : nil;
@@ -1481,8 +1834,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSRect b = [self bounds];
     CGFloat w = NSWidth(b);
     CGFloat inset = LMPageInset(w);
-    [watchSelectedBtn setFrame:NSMakeRect(MAX(inset, w - inset - 104.0), 12.0, 104.0, 30.0)];
-    [programProgress setFrame:NSMakeRect(inset, 66.0, MAX(40.0, w - 2.0 * inset), 8.0)];
+    BOOL previewOther = [self isPreviewingOtherChannel];
+    CGFloat topOffset = previewOther ? 34.0 : 0.0;
+    if (previewOther) {
+        [backToPlayingBtn setFrame:NSMakeRect(MAX(inset, w - inset - 104.0), 4.0, 104.0, 26.0)];
+    }
+    CGFloat watchW = previewOther ? 126.0 : 104.0;
+    [watchSelectedBtn setFrame:NSMakeRect(MAX(inset, w - inset - watchW), topOffset + 12.0, watchW, 30.0)];
+    [programProgress setFrame:NSMakeRect(inset, topOffset + 66.0, MAX(40.0, w - 2.0 * inset), 8.0)];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -1509,23 +1868,64 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     }
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    BOOL previewOther = [self isPreviewingOtherChannel];
+    CGFloat topOffset = 0.0;
+
+    if (previewOther) {
+        topOffset = 34.0;
+        LWChannel *playing = [controller playingChannel];
+        LWProgram *playingProg = playing ? [controller->library currentProgramForChannel:playing at:now] : nil;
+        [LMRawColor(p.controlBg) setFill];
+        NSRectFill(NSMakeRect(0.0, 0.0, w, 34.0));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0.0, 33.0, w, 1.0));
+
+        NSString *nowLine = [[playingProg title] length]
+            ? [NSString stringWithFormat:@"Now Playing: %@ — %@", [playing name] ?: @"Live", [playingProg title]]
+            : [NSString stringWithFormat:@"Now Playing: %@", [playing name] ?: @"Live"];
+        CGFloat anchorRight = [backToPlayingBtn isHidden] ? (w - inset) : (NSMinX([backToPlayingBtn frame]) - LMSpace2);
+        LMDrawLabel(nowLine, NSMakeRect(inset, 8.0, MAX(40.0, anchorRight - inset), 18.0),
+            LMFont(LMTypeCaptionSize, YES), LMRawColor(p.ink));
+    }
+
     LWProgram *cur = [controller->library currentProgramForChannel:sel at:now];
     CGFloat titleRight = [watchSelectedBtn isHidden] ? (w - inset) : (NSMinX([watchSelectedBtn frame]) - LMSpace2);
     CGFloat availW = MAX(40.0, titleRight - inset);
 
-    NSString *header = [NSString stringWithFormat:@"%@ · Now on Air", [sel name] ?: @"Channel"];
-    LMDrawLabel(header, NSMakeRect(inset, 14.0, availW, 20.0),
-        LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
+    if (previewOther) {
+        NSString *badge = @"PREVIEW";
+        NSDictionary *bAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeCaptionSize, YES), NSFontAttributeName, nil];
+        CGFloat badgeW = ceil([badge sizeWithAttributes:bAttrs].width) + 14.0;
+        NSRect chipR = NSMakeRect(inset, topOffset + 14.0, badgeW, 18.0);
+        [LMRawColor(p.accentSoft) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:chipR xRadius:5.0 yRadius:5.0] fill];
+        LMDrawLabel(badge, NSMakeRect(NSMinX(chipR) + 7.0, topOffset + 15.0, badgeW - 10.0, 16.0),
+            LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
+
+        NSString *header = [NSString stringWithFormat:@"%@ · Not playing yet", [sel name] ?: @"Channel"];
+        LMDrawLabel(header, NSMakeRect(NSMaxX(chipR) + LMSpace2, topOffset + 14.0,
+                                       MAX(20.0, titleRight - NSMaxX(chipR) - LMSpace2), 20.0),
+            LMFont(LMTypeCaptionSize, YES), LMRawColor(p.mutedStrong));
+    } else {
+        BOOL active = ([controller playingChannel] &&
+                       [[[controller playingChannel] channelId] isEqualToString:[sel channelId]] &&
+                       ([controller->engine state] != LWPlayerStopped || [controller->engine isConnecting]));
+        NSString *header = [NSString stringWithFormat:@"%@ · %@",
+            [sel name] ?: @"Channel", active ? @"Now on Air" : @"Ready to Watch"];
+        LMDrawLabel(header, NSMakeRect(inset, topOffset + 14.0, availW, 20.0),
+            LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
+    }
 
     if (cur) {
         NSString *line = [NSString stringWithFormat:@"%@  (%@)",
             [cur title] ?: @"Live Program", [cur formattedTimeRange] ?: @""];
-        LMDrawLabel(line, NSMakeRect(inset, 36.0, availW, 24.0),
+        LMDrawLabel(line, NSMakeRect(inset, topOffset + 36.0, availW, 24.0),
             LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
 
-        CGFloat synY = 80.0;
+        CGFloat synY = topOffset + 80.0;
         NSString *syn = [[cur synopsis] length] ? [cur synopsis] : ([cur subtitle] ?: @"");
-        if ([syn length] && NSHeight(b) >= 130.0) {
+        if ([syn length] && NSHeight(b) - topOffset >= 120.0) {
             NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
             [para setLineBreakMode:NSLineBreakByTruncatingTail];
             NSDictionary *synAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1561,12 +1961,136 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         }
     } else {
         LMDrawLabel([sel groupTitle] ?: @"Live Stream",
-            NSMakeRect(inset, 38.0, availW, 24.0),
+            NSMakeRect(inset, topOffset + 38.0, availW, 24.0),
             LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
         LMDrawLabel(@"No XMLTV program schedule available for this channel.",
-            NSMakeRect(inset, 68.0, MAX(40.0, w - 2.0 * inset), 20.0),
+            NSMakeRect(inset, topOffset + 68.0, MAX(40.0, w - 2.0 * inset), 20.0),
             LMFont(LMTypeCaptionSize, NO), LMRawColor(p.muted));
     }
+}
+@end
+
+// =====================================================================
+
+@implementation LWGuideSplitterView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+
+- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl {
+    if ((self = [super initWithFrame:frame])) {
+        controller = ctrl;
+        [self setToolTip:@"Drag to resize video stage and Program Guide (double-click to reset)"];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (trackingTag) [self removeTrackingRect:trackingTag];
+    [super dealloc];
+}
+
+- (void)refreshTracking {
+    if (trackingTag) { [self removeTrackingRect:trackingTag]; trackingTag = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds])) {
+        trackingTag = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    }
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self addCursorRect:[self bounds] cursor:[NSCursor resizeUpDownCursor]];
+    [self refreshTracking];
+}
+
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; if (trackingTag) [self refreshTracking]; }
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; if (trackingTag) [self refreshTracking]; }
+
+- (void)mouseEntered:(NSEvent *)event { (void)event; hovering = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; hovering = NO; [self setNeedsDisplay:YES]; }
+
+- (NSString *)accessibilityRole { return @"AXSplitter"; }
+- (NSString *)accessibilityLabel { return @"Program Guide Split"; }
+- (NSString *)accessibilityValue {
+    int pct = controller ? (int)llround([controller guideSplitRatio] * 100.0) : 54;
+    return [NSString stringWithFormat:@"%d%% Program Guide", pct];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    if (!controller) return;
+    if ([event clickCount] == 2) {
+        [controller resetGuideSplit:self];
+        return;
+    }
+    LWRootView *root = [controller rootView];
+    if (!root) return;
+    dragging = YES;
+    NSPoint rootPt = [root convertPoint:[event locationInWindow] fromView:nil];
+    dragStartRootY = rootPt.y;
+    dragStartGuideH = NSHeight([root->guideView frame]);
+    dragDetailH = NSHeight([root->videoStage frame]) + NSHeight([root->transportBar frame]) +
+                  NSHeight([self frame]) + dragStartGuideH;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!dragging || !controller || dragDetailH <= 120.0) return;
+    LWRootView *root = [controller rootView];
+    if (!root) return;
+    NSPoint rootPt = [root convertPoint:[event locationInWindow] fromView:nil];
+    CGFloat deltaY = rootPt.y - dragStartRootY;
+    // In flipped coordinates, dragging downward (+deltaY) grows videoStage and shrinks guideView.
+    CGFloat nextGuideH = dragStartGuideH - deltaY;
+    [controller setGuideSplitRatio:(nextGuideH / dragDetailH)];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if (!dragging) return;
+    dragging = NO;
+    [self setNeedsDisplay:YES];
+    [controller checkpointSoon];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (!controller) { [super keyDown:event]; return; }
+    NSString *chars = [event charactersIgnoringModifiers];
+    unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
+    if (k == NSUpArrowFunctionKey) {
+        [controller expandGuideSplit:self];
+        return;
+    }
+    if (k == NSDownArrowFunctionKey) {
+        [controller shrinkGuideSplit:self];
+        return;
+    }
+    if (k == '0' || k == NSHomeFunctionKey) {
+        [controller resetGuideSplit:self];
+        return;
+    }
+    [super keyDown:event];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    BOOL focused = ([[self window] firstResponder] == self && [[self window] isKeyWindow]);
+    unsigned bgHex = (dragging || hovering) ? LMMixHex(p.controlBg, p.accentFill, 0.10) : p.controlBg;
+    [LMRawColor(bgHex) setFill];
+    NSRectFill(b);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0.0, NSHeight(b) - 1.0, NSWidth(b), 1.0));
+
+    CGFloat pillW = 36.0;
+    CGFloat pillH = 4.0;
+    NSRect grip = NSMakeRect(round((NSWidth(b) - pillW) * 0.5),
+                             round((NSHeight(b) - pillH) * 0.5),
+                             pillW, pillH);
+    unsigned gripHex = (dragging || focused) ? p.accentFocus : (hovering ? p.mutedStrong : p.borderStrong);
+    [LMRawColor(gripHex) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:grip xRadius:2.0 yRadius:2.0] fill];
 }
 @end
 
@@ -1935,6 +2459,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [directorySwitchBtn setAction:@selector(showDirectorySheet:)];
         [panel addSubview:directorySwitchBtn];
 
+        removeBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [removeBtn setOutlined:YES];
+        [removeBtn setDestructive:YES];
+        [removeBtn setTarget:self];
+        [removeBtn setAction:@selector(removeEditingSourceAction:)];
+        [removeBtn setHidden:YES];
+        [panel addSubview:removeBtn];
+
         cancelBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [cancelBtn setOutlined:YES];
         [cancelBtn setTarget:self];
@@ -1953,6 +2485,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [epgField setNextKeyView:epgBrowseBtn];
         [epgBrowseBtn setNextKeyView:directorySwitchBtn];
         [directorySwitchBtn setNextKeyView:cancelBtn];
+        [removeBtn setNextKeyView:cancelBtn];
         [cancelBtn setNextKeyView:submitBtn];
         [submitBtn setNextKeyView:nameField];
 
@@ -1962,12 +2495,31 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 }
 
 - (void)dealloc {
+    [editingSource release];
     [previousResponder release];
     [super dealloc];
 }
 
+- (void)updateNamePlaceholder {
+    NSString *m3u = [[[m3uField currentValue] ?: @"" stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] retain];
+    if ([m3u length]) {
+        NSString *autoName = [LWSource suggestedNameForM3ULocation:m3u];
+        if ([autoName length] && ![autoName isEqualToString:@"Playlist"]) {
+            [[nameField cell] setPlaceholderString:[NSString stringWithFormat:@"Auto: %@", autoName]];
+            [m3u release];
+            return;
+        }
+    }
+    [m3u release];
+    [[nameField cell] setPlaceholderString:@"Derived from country, language or playlist if blank"];
+}
+
 - (void)syncTheme {
     LMPalette p = LMPaletteCurrent();
+    BOOL isEdit = (editingSource != nil);
+    [headingLabel setStringValue:isEdit ? @"Edit Playlist Source" : @"Add Playlist Source"];
+    [nameLabel setStringValue:isEdit ? @"Playlist Name" : @"Playlist Name (Optional)"];
     [headingLabel setTextColor:LMRawColor(p.ink)];
     [nameLabel setTextColor:LMRawColor(p.ink)];
     [m3uLabel setTextColor:LMRawColor(p.ink)];
@@ -1981,10 +2533,37 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
     [m3uBrowseBtn configure:@"Browse for M3U file" label:@"Browse…" selected:NO palette:p];
     [epgBrowseBtn configure:@"Browse for XMLTV guide" label:@"Browse…" selected:NO palette:p];
+    [directorySwitchBtn setHidden:isEdit];
+    [removeBtn setHidden:!isEdit];
+    [epgBrowseBtn setNextKeyView:isEdit ? removeBtn : directorySwitchBtn];
     [directorySwitchBtn configure:@"Browse public channel directory" label:@"Public Directory…" selected:NO palette:p];
+    [removeBtn configure:@"Remove this playlist source" label:@"Remove Source" selected:NO palette:p];
     [cancelBtn configure:@"Cancel" label:@"Cancel" selected:NO palette:p];
-    [submitBtn configure:@"Add Playlist" label:@"Add Playlist" selected:NO palette:p];
+    [submitBtn configure:isEdit ? @"Save changes" : @"Add Playlist"
+                   label:isEdit ? @"Save" : @"Add Playlist"
+                selected:NO
+                 palette:p];
     [self setNeedsDisplay:YES];
+}
+
+- (void)configureForAdd {
+    [editingSource release];
+    editingSource = nil;
+    [self resetFields];
+    [self updateNamePlaceholder];
+    [self syncTheme];
+}
+
+- (void)configureForEditSource:(LWSource *)source {
+    [source retain];
+    [editingSource release];
+    editingSource = source;
+    [nameField setStringValue:[source name] ?: @""];
+    [m3uField setStringValue:[source m3uLocation] ?: @""];
+    [epgField setStringValue:[source epgLocation] ?: @""];
+    [errorLabel setStringValue:@""];
+    [self updateNamePlaceholder];
+    [self syncTheme];
 }
 
 - (void)resetFields {
@@ -1992,15 +2571,26 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [m3uField setStringValue:@""];
     [epgField setStringValue:@""];
     [errorLabel setStringValue:@""];
+    [self updateNamePlaceholder];
 }
 
 - (void)focusFirstField {
-    [[self window] makeFirstResponder:m3uField];
+    [[self window] makeFirstResponder:editingSource ? nameField : m3uField];
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
-    (void)note;
     if ([[errorLabel stringValue] length]) [errorLabel setStringValue:@""];
+    if ([note object] == m3uField) {
+        [self updateNamePlaceholder];
+        [nameField setNeedsDisplay:YES];
+    }
+}
+
+- (void)removeEditingSourceAction:(id)sender {
+    (void)sender;
+    LWSource *target = [[editingSource retain] autorelease];
+    [controller dismissSourceSheet:self];
+    if (target) [controller removeSource:target];
 }
 
 - (void)browseM3U:(id)sender {
@@ -2013,6 +2603,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if ([panelOpen runModal] == NSOKButton && [[panelOpen filenames] count]) {
         [m3uField setStringValue:[[panelOpen filenames] objectAtIndex:0]];
         [errorLabel setStringValue:@""];
+        [self updateNamePlaceholder];
     }
 }
 
@@ -2048,13 +2639,28 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
 
     if (![name length]) {
-        NSURL *u = [NSURL URLWithString:m3u];
-        if (u && [[u host] length]) {
-            name = [u host];
+        name = [LWSource suggestedNameForM3ULocation:m3u];
+    }
+
+    if (editingSource) {
+        NSString *oldM3U = [editingSource m3uLocation] ?: @"";
+        NSString *oldEPG = [editingSource epgLocation] ?: @"";
+        BOOL urlsChanged = (![oldM3U isEqualToString:m3u] || ![oldEPG isEqualToString:epg]);
+        [editingSource setName:name];
+        [editingSource setM3uLocation:m3u];
+        [editingSource setEpgLocation:[epg length] ? epg : nil];
+        if (urlsChanged) [editingSource setAutoEPGLocation:nil];
+        [controller->library addOrUpdateSource:editingSource];
+        LWSource *updated = [[editingSource retain] autorelease];
+        [controller dismissSourceSheet:self];
+        if (urlsChanged) {
+            [controller refreshSingleSource:updated];
         } else {
-            NSString *base = [[m3u lastPathComponent] stringByDeletingPathExtension];
-            name = [base length] ? base : @"Playlist";
+            [controller reloadAllData];
+            [controller showToast:[NSString stringWithFormat:@"Renamed to \"%@\"", name]];
+            [controller checkpointSoon];
         }
+        return;
     }
 
     NSString *srcId = [[NSUUID UUID] UUIDString];
@@ -2095,10 +2701,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     if (!stackedButtons) {
         [directorySwitchBtn setFrame:NSMakeRect(pad, y, 148.0, 32.0)];
+        [removeBtn setFrame:NSMakeRect(pad, y, 136.0, 32.0)];
         [submitBtn setFrame:NSMakeRect(pw - pad - 116.0, y, 116.0, 32.0)];
         [cancelBtn setFrame:NSMakeRect(pw - pad - 116.0 - 88.0 - 8.0, y, 88.0, 32.0)];
     } else {
         [directorySwitchBtn setFrame:NSMakeRect(pad, y, MIN(148.0, fw), 32.0)];
+        [removeBtn setFrame:NSMakeRect(pad, y, MIN(136.0, fw), 32.0)];
         [submitBtn setFrame:NSMakeRect(pw - pad - 116.0, y + 38.0, 116.0, 32.0)];
         [cancelBtn setFrame:NSMakeRect(pw - pad - 116.0 - 88.0 - 8.0, y + 38.0, 88.0, 32.0)];
     }
@@ -2115,6 +2723,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [controller dismissSourceSheet:self];
     }
 }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
@@ -2258,8 +2869,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl {
     if ((self = [super initWithFrame:frame])) {
         controller = ctrl;
+        CGFloat topY = LMHeaderClass() ? LMSizeHeader : 0.0;
 
-        titleLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 16, 328, 22)] autorelease];
+        titleLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, topY + 14, 328, 22)] autorelease];
         [titleLabel setEditable:NO];
         [titleLabel setSelectable:NO];
         [titleLabel setBezeled:NO];
@@ -2267,7 +2879,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [titleLabel setFont:LMFont(LMTypeBodySize, YES)];
         [self addSubview:titleLabel];
 
-        detailLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 42, 328, 20)] autorelease];
+        detailLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, topY + 40, 328, 20)] autorelease];
         [detailLabel setEditable:NO];
         [detailLabel setSelectable:NO];
         [detailLabel setBezeled:NO];
@@ -2275,13 +2887,13 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [detailLabel setFont:LMFont(LMTypeCaptionSize, NO)];
         [self addSubview:detailLabel];
 
-        openBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(16, 82, 132, 32)] autorelease];
+        openBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(16, topY + 78, 132, 32)] autorelease];
         [openBtn setPrimary:YES];
         [openBtn setTarget:ctrl];
         [openBtn setAction:@selector(raisePlayer:)];
         [self addSubview:openBtn];
 
-        stopBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(244, 82, 100, 32)] autorelease];
+        stopBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(244, topY + 78, 100, 32)] autorelease];
         [stopBtn setDestructive:YES];
         [stopBtn setOutlined:YES];
         [stopBtn setTarget:ctrl];
@@ -2348,7 +2960,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         engine = [[LWStreamEngine alloc] init];
         recorder = [[LWStreamRecorder alloc] init];
         checkpoint = [[LMCheckpoint alloc] initWithPath:[stateDirectory stringByAppendingPathComponent:@"watch.plist"]
-                                              byteLimit:16 * 1024 * 1024];
+                                              byteLimit:64 * 1024 * 1024];
 
         workingMode = LWModeLive;
         aspectMode = LWAspectFit;
@@ -2356,6 +2968,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         compactPane = LMList;
         savedNavWidth = LMLayoutNavigationInitial;
         savedListWidth = LMLayoutListInitial;
+        savedGuideRatio = 0.54;
         selectedScope = [@"all" copy];
         searchQuery = [@"" copy];
 
@@ -2396,6 +3009,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [playingRecordingId release];
     [searchQuery release];
     [preSearchChannelId release];
+    [cachedFilteredChannels release];
+    [cachedFilterScope release];
+    [cachedFilterQuery release];
     [recordingsDirectory release];
     [stateDirectory release];
 
@@ -2439,6 +3055,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [d setObject:[NSNumber numberWithInt:(int)workingMode] forKey:@"workingMode"];
     [d setObject:[NSNumber numberWithInt:(int)aspectMode] forKey:@"aspectMode"];
     [d setObject:[NSNumber numberWithBool:prefersSidebar] forKey:@"prefersSidebar"];
+    [d setObject:[NSNumber numberWithDouble:(double)savedNavWidth] forKey:@"navWidth"];
+    [d setObject:[NSNumber numberWithDouble:(double)savedListWidth] forKey:@"listWidth"];
+    [d setObject:[NSNumber numberWithDouble:(double)savedGuideRatio] forKey:@"guideSplitRatio"];
     [d setObject:[NSNumber numberWithDouble:[engine volume]] forKey:@"volume"];
     [d setObject:[NSNumber numberWithBool:[engine isMuted]] forKey:@"muted"];
     if (mainWindow) {
@@ -2471,6 +3090,23 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
     id sb = [saved objectForKey:@"prefersSidebar"];
     if ([sb isKindOfClass:[NSNumber class]]) prefersSidebar = [sb boolValue];
+    id nw = [saved objectForKey:@"navWidth"];
+    if ([nw isKindOfClass:[NSNumber class]]) {
+        double v = [nw doubleValue];
+        if (isfinite(v) && v >= LMLayoutNavigationMin && v <= 360.0) savedNavWidth = (CGFloat)v;
+    }
+    id lw = [saved objectForKey:@"listWidth"];
+    if ([lw isKindOfClass:[NSNumber class]]) {
+        double v = [lw doubleValue];
+        if (isfinite(v) && v >= LMLayoutListMin && v <= LMLayoutListMax) savedListWidth = (CGFloat)v;
+    }
+    id gr = [saved objectForKey:@"guideSplitRatio"];
+    if ([gr isKindOfClass:[NSNumber class]]) {
+        double rv = [gr doubleValue];
+        if (isfinite(rv) && rv >= 0.15 && rv <= 0.85) {
+            savedGuideRatio = (CGFloat)MIN(0.78, MAX(0.22, rv));
+        }
+    }
     id vol = [saved objectForKey:@"volume"];
     if ([vol isKindOfClass:[NSNumber class]]) [engine setVolume:[vol doubleValue]];
     id mut = [saved objectForKey:@"muted"];
@@ -2592,23 +3228,24 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->channelScroll setDocumentView:root->channelList];
     [root addSubview:root->channelScroll];
 
-    // Live Detail Host
-    root->liveDetailHost = [[[LWFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
-    [root addSubview:root->liveDetailHost];
-
+    // Shared Stage, Transport, Starter, EPG Card & Guide Splitter
     root->starterView = [[[LWStarterCatalogView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
     [root->starterView setHidden:YES];
-    [root->liveDetailHost addSubview:root->starterView];
+    [root addSubview:root->starterView];
 
     root->videoStage = [[[LWVideoStageView alloc] initWithFrame:NSZeroRect] autorelease];
     [root->videoStage setController:self];
-    [root->liveDetailHost addSubview:root->videoStage];
+    [root addSubview:root->videoStage];
 
     root->transportBar = [[[LWTransportBarView alloc] initWithFrame:NSZeroRect controller:self mini:NO] autorelease];
-    [root->liveDetailHost addSubview:root->transportBar];
+    [root addSubview:root->transportBar];
 
     root->epgCard = [[[LWEPGScheduleCardView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
-    [root->liveDetailHost addSubview:root->epgCard];
+    [root addSubview:root->epgCard];
+
+    root->guideSplitter = [[[LWGuideSplitterView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
+    [root->guideSplitter setHidden:YES];
+    [root addSubview:root->guideSplitter];
 
     // Guide & Recordings
     root->guideView = [[[LWGuideGridView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
@@ -2674,6 +3311,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [mainWindow makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [self layoutViews];
+    LWSyncTraySession((LWMediaSession *)mprisSession, self);
     LWRootView *root = [self rootView];
     if (root && root->channelList) {
         [mainWindow makeFirstResponder:root->channelList];
@@ -2690,6 +3328,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [activityWindow close];
         [[LMLifetime shared] retireWindow:activityWindow];
     }
+    LWSyncTraySession((LWMediaSession *)mprisSession, self);
     [self layoutViews];
 }
 
@@ -2734,6 +3373,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->videoStage syncControls];
     [root->transportBar refreshState];
     [root->epgCard refreshState];
+    [root->guideSplitter setNeedsDisplay:YES];
     [root->guideView refreshTheme];
     [root->recordingsView refreshTheme];
     [root->miniTransportBar refreshState];
@@ -2741,7 +3381,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->sourceSheet syncTheme];
     [root->directorySheet syncTheme];
     [root->toastView setNeedsDisplay:YES];
-    if (activityWindow) [(LWActivityView *)[activityWindow contentView] refresh];
+    if (activityWindow) [[self activityContentView] refresh];
+    if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
     [root setNeedsDisplay:YES];
 }
 
@@ -2834,21 +3475,20 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         root->divider2Rect = NSZeroRect;
         [root->navScroll setHidden:YES];
         [root->channelScroll setHidden:YES];
+        [root->starterView setHidden:YES];
+        [root->epgCard setHidden:YES];
+        [root->guideSplitter setHidden:YES];
         [root->guideView setHidden:YES];
         [root->recordingsView setHidden:YES];
         [root->miniTransportBar setHidden:YES];
-        [root->liveDetailHost setHidden:NO];
-        [root->liveDetailHost setFrame:workRect];
 
         CGFloat tbH = root->theatreHoverVisible ? 48.0 : 0.0;
-        [root->starterView setHidden:YES];
         [root->videoStage setHidden:NO];
         [root->videoStage setFrame:NSMakeRect(0.0, 0.0, NSWidth(workRect), MAX(0.0, NSHeight(workRect) - tbH))];
         [root->transportBar setHidden:!root->theatreHoverVisible];
         if (root->theatreHoverVisible) {
             [root->transportBar setFrame:NSMakeRect(0.0, NSHeight(workRect) - tbH, NSWidth(workRect), tbH)];
         }
-        [root->epgCard setHidden:YES];
     } else {
         BOOL hasList = (workingMode == LWModeLive);
         LMColumnOptions opts = {
@@ -2901,50 +3541,100 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [root->channelList setFrameSize:NSMakeSize(ccs.width, MAX(ccs.height, NSHeight([root->channelList frame])))];
         }
 
-        [root->liveDetailHost setHidden:!(detailVisible && workingMode == LWModeLive)];
-        [root->guideView setHidden:!(detailVisible && workingMode == LWModeGuide)];
-        [root->recordingsView setHidden:!(detailVisible && workingMode == LWModeRecordings)];
-
-        BOOL showMini = (detailVisible && workingMode != LWModeLive &&
+        BOOL showStarter = ([[library sources] count] == 0 &&
+                            [self playingRecording] == nil &&
+                            [engine state] == LWPlayerStopped &&
+                            ![engine isConnecting]);
+        BOOL showMini = (detailVisible && workingMode == LWModeRecordings &&
                          ([engine isPlaying] || [engine isPaused] || [engine isConnecting] || [recorder isRecording]));
         [root->miniTransportBar setHidden:!showMini];
 
-        if (detailVisible) {
+        if (!detailVisible) {
+            [root->starterView setHidden:YES];
+            [root->videoStage setHidden:YES];
+            [root->transportBar setHidden:YES];
+            [root->epgCard setHidden:YES];
+            [root->guideSplitter setHidden:YES];
+            [root->guideView setHidden:YES];
+            [root->recordingsView setHidden:YES];
+        } else if (workingMode == LWModeLive) {
+            [root->guideSplitter setHidden:YES];
+            [root->guideView setHidden:YES];
+            [root->recordingsView setHidden:YES];
+
+            CGFloat dx = NSMinX(cols.detail);
+            CGFloat dy = NSMinY(cols.detail);
+            CGFloat dw = NSWidth(cols.detail);
+            CGFloat dh = NSHeight(cols.detail);
+            [root->starterView setHidden:!showStarter];
+            if (showStarter) {
+                [root->starterView setFrame:cols.detail];
+                [root->videoStage setHidden:YES];
+                [root->transportBar setHidden:YES];
+                [root->epgCard setHidden:YES];
+            } else {
+                CGFloat transH = 48.0;
+                CGFloat epgH = MIN(232.0, MAX(120.0, round(dh * 0.34)));
+                if (dh < 340.0) epgH = MAX(92.0, dh - 140.0 - transH);
+                CGFloat stageH = MAX(100.0, dh - transH - epgH);
+
+                [root->videoStage setHidden:NO];
+                [root->videoStage setFrame:NSMakeRect(dx, dy, dw, stageH)];
+                [root->transportBar setHidden:NO];
+                [root->transportBar setFrame:NSMakeRect(dx, dy + stageH, dw, transH)];
+                [root->epgCard setHidden:NO];
+                [root->epgCard setFrame:NSMakeRect(dx, dy + stageH + transH, dw, MAX(0.0, dh - stageH - transH))];
+            }
+        } else if (workingMode == LWModeGuide) {
+            [root->epgCard setHidden:YES];
+            [root->recordingsView setHidden:YES];
+
+            CGFloat dx = NSMinX(cols.detail);
+            CGFloat dy = NSMinY(cols.detail);
+            CGFloat dw = NSWidth(cols.detail);
+            CGFloat dh = NSHeight(cols.detail);
+            [root->starterView setHidden:!showStarter];
+            if (showStarter) {
+                [root->starterView setFrame:cols.detail];
+                [root->videoStage setHidden:YES];
+                [root->transportBar setHidden:YES];
+                [root->guideSplitter setHidden:YES];
+                [root->guideView setHidden:YES];
+            } else {
+                CGFloat transH = 48.0;
+                CGFloat splitH = 8.0;
+                // Minimum guide height fits top bar + ruler + ~3.2 channel rows + compact detail strip (~260 px).
+                // Maximum guide height expands to ~77% of workspace height while preserving a live upper video stage.
+                CGFloat minGuideH = MIN(260.0, floor(dh * 0.44));
+                CGFloat minUpperH = MIN(MAX(132.0, round(dh * 0.22)), floor(dh * 0.50));
+                CGFloat maxGuideH = MAX(minGuideH, dh - splitH - minUpperH);
+                CGFloat guideH = MIN(maxGuideH, MAX(minGuideH, round(dh * savedGuideRatio)));
+                CGFloat upperH = MAX(transH + 40.0, dh - splitH - guideH);
+                CGFloat stageH = MAX(40.0, upperH - transH);
+
+                [root->videoStage setHidden:NO];
+                [root->videoStage setFrame:NSMakeRect(dx, dy, dw, stageH)];
+                [root->transportBar setHidden:NO];
+                [root->transportBar setFrame:NSMakeRect(dx, dy + stageH, dw, transH)];
+                [root->guideSplitter setHidden:NO];
+                [root->guideSplitter setFrame:NSMakeRect(dx, dy + stageH + transH, dw, splitH)];
+                [root->guideView setHidden:NO];
+                [root->guideView setFrame:NSMakeRect(dx, dy + stageH + transH + splitH,
+                                                     dw, MAX(0.0, dh - stageH - transH - splitH))];
+            }
+        } else {
+            [root->starterView setHidden:YES];
+            [root->videoStage setHidden:YES];
+            [root->transportBar setHidden:YES];
+            [root->epgCard setHidden:YES];
+            [root->guideSplitter setHidden:YES];
+            [root->guideView setHidden:YES];
+            [root->recordingsView setHidden:NO];
+
             CGFloat miniH = showMini ? 48.0 : 0.0;
             NSRect detMain = NSMakeRect(NSMinX(cols.detail), NSMinY(cols.detail),
                                         NSWidth(cols.detail), MAX(0.0, NSHeight(cols.detail) - miniH));
-            if (workingMode == LWModeLive) {
-                [root->liveDetailHost setFrame:cols.detail];
-                CGFloat dw = NSWidth(cols.detail);
-                CGFloat dh = NSHeight(cols.detail);
-                BOOL showStarter = ([[library sources] count] == 0 &&
-                                    [self playingRecording] == nil &&
-                                    [engine state] == LWPlayerStopped &&
-                                    ![engine isConnecting]);
-                [root->starterView setHidden:!showStarter];
-                if (showStarter) {
-                    [root->starterView setFrame:NSMakeRect(0.0, 0.0, dw, dh)];
-                    [root->videoStage setHidden:YES];
-                    [root->transportBar setHidden:YES];
-                    [root->epgCard setHidden:YES];
-                } else {
-                    CGFloat transH = 48.0;
-                    CGFloat epgH = MIN(232.0, MAX(120.0, round(dh * 0.34)));
-                    if (dh < 340.0) epgH = MAX(92.0, dh - 140.0 - transH);
-                    CGFloat stageH = MAX(100.0, dh - transH - epgH);
-
-                    [root->videoStage setHidden:NO];
-                    [root->videoStage setFrame:NSMakeRect(0.0, 0.0, dw, stageH)];
-                    [root->transportBar setHidden:NO];
-                    [root->transportBar setFrame:NSMakeRect(0.0, stageH, dw, transH)];
-                    [root->epgCard setHidden:NO];
-                    [root->epgCard setFrame:NSMakeRect(0.0, stageH + transH, dw, MAX(0.0, dh - stageH - transH))];
-                }
-            } else if (workingMode == LWModeGuide) {
-                [root->guideView setFrame:detMain];
-            } else {
-                [root->recordingsView setFrame:detMain];
-            }
+            [root->recordingsView setFrame:detMain];
             if (showMini) {
                 [root->miniTransportBar setFrame:NSMakeRect(NSMinX(cols.detail), NSMaxY(detMain),
                                                             NSWidth(cols.detail), miniH)];
@@ -2965,13 +3655,36 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [root->toastView setFrame:NSMakeRect(round((w - tw) * 0.5), MAX(16.0, h - 54.0), tw, 38.0)];
     }
 
+    if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
     [root setNeedsDisplay:YES];
 }
 
 // ---- Data Reload & Selection ----
 
 - (NSArray *)currentFilteredChannels {
-    return [library channelsMatchingScope:selectedScope query:searchQuery] ?: [NSArray array];
+    NSUInteger libRev = [library revision];
+    NSString *scope = selectedScope ?: @"all";
+    NSString *query = searchQuery ?: @"";
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+
+    if (cachedFilteredChannels &&
+        cachedFilterRevision == libRev &&
+        cachedFilterScope && [cachedFilterScope isEqualToString:scope] &&
+        cachedFilterQuery && [cachedFilterQuery isEqualToString:query] &&
+        (![query length] || (now - cachedFilterAt) < 15.0)) {
+        return cachedFilteredChannels;
+    }
+
+    NSArray *fresh = [library channelsMatchingScope:scope query:query] ?: [NSArray array];
+    [cachedFilteredChannels release];
+    cachedFilteredChannels = [fresh retain];
+    cachedFilterRevision = libRev;
+    [cachedFilterScope release];
+    cachedFilterScope = [scope copy];
+    [cachedFilterQuery release];
+    cachedFilterQuery = [query copy];
+    cachedFilterAt = now;
+    return cachedFilteredChannels;
 }
 
 - (NSArray *)guideVisibleChannels {
@@ -3041,7 +3754,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->miniTransportBar refreshState];
     [root->epgCard refreshState];
     if (activityWindow && [activityWindow isVisible]) {
-        [(LWActivityView *)[activityWindow contentView] refresh];
+        [[self activityContentView] refresh];
     }
     LMPalette p = LMPaletteCurrent();
     BOOL isRec = [recorder isRecording];
@@ -3475,14 +4188,17 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     (void)timer;
     LWPumpMediaSession((LWMediaSession *)mprisSession);
 
-    BOOL frameOrStateChanged = [engine poll];
+    LWEnginePollFlags ev = [engine pollEvents];
     BOOL recChanged = [recorder poll];
+    LWRootView *root = [self rootView];
 
-    if (frameOrStateChanged) {
-        LWRootView *root = [self rootView];
+    if (ev & LWEnginePollFrame) {
         if (root && root->videoStage && ![root->videoStage isHidden]) {
             [root->videoStage setNeedsDisplay:YES];
         }
+    }
+
+    if (ev & LWEnginePollState) {
         [self updateHeaderTitle];
         [self updateTransportAndEPG];
         [self updateLifetimeActivities];
@@ -3495,46 +4211,49 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
                 [self layoutViews];
             }
         }
-    } else if (recChanged) {
-        LWRecording *activeRec = [recorder activeRecording];
-        if (activeRec) [library addOrUpdateRecording:activeRec];
-        [self updateTransportAndEPG];
-        if (workingMode == LWModeRecordings) {
-            [[self rootView]->recordingsView reloadData];
+        LWPublishMediaSession((LWMediaSession *)mprisSession, self);
+    } else if (ev & LWEnginePollPosition) {
+        if (root && root->transportBar && ![root->transportBar isHidden]) {
+            [root->transportBar syncClockAndSliderOnly];
         }
-        [self updateLifetimeActivities];
-    } else if ([engine isPlaying]) {
+        if (root && root->miniTransportBar && ![root->miniTransportBar isHidden]) {
+            [root->miniTransportBar syncClockAndSliderOnly];
+        }
         NSTimeInterval now = LMMotionNow();
-        if (now - lastInteractionTime >= 0.5) {
-            lastInteractionTime = now;
-            LWRootView *root = [self rootView];
-            if (root && root->transportBar && ![root->transportBar isHidden]) {
-                [root->transportBar refreshState];
+        if (now - lastEPGTickTime >= 15.0) {
+            lastEPGTickTime = now;
+            if (root && root->epgCard && ![root->epgCard isHidden]) {
+                [root->epgCard refreshState];
             }
-            if (root && root->miniTransportBar && ![root->miniTransportBar isHidden]) {
-                [root->miniTransportBar refreshState];
-            }
+            LWPublishMediaSession((LWMediaSession *)mprisSession, self);
         }
     }
 
-    LWRootView *root = [self rootView];
+    if (recChanged) {
+        LWRecording *activeRec = [recorder activeRecording];
+        if (activeRec) [library addOrUpdateRecording:activeRec];
+        [self updateTransportAndEPG];
+        if (workingMode == LWModeRecordings && root && root->recordingsView) {
+            [root->recordingsView reloadData];
+        }
+        [self updateLifetimeActivities];
+    }
+
     if (root && (theatreMode || fullScreenMode) && root->theatreHoverVisible) {
         if (LMMotionNow() - root->lastTheatreHoverTime > 2.5) {
             [self setTheatreToolbarHover:NO];
         }
     }
-
-    LWPublishMediaSession((LWMediaSession *)mprisSession, self);
 }
 
 - (void)updateLifetimeActivities {
-    BOOL playing = ([engine isPlaying] || [engine isConnecting]);
+    BOOL playing = ([engine isPlaying] || [engine isConnecting] || [engine isPaused]);
     BOOL recording = [recorder isRecording];
 
     if (playing && !playActivity) {
         playActivity = [[LMActivity begin:@"Watch playback"
                                      owner:self
-                                      show:@selector(showActivityWindow:)
+                                      show:@selector(raisePlayer:)
                                       stop:@selector(stopPlayback:)] retain];
     } else if (!playing && playActivity) {
         [playActivity finish];
@@ -3545,7 +4264,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (recording && !recordActivity) {
         recordActivity = [[LMActivity begin:@"Watch DVR recording"
                                        owner:self
-                                        show:@selector(showActivityWindow:)
+                                        show:@selector(raisePlayer:)
                                         stop:@selector(stopActiveRecording:)] retain];
     } else if (!recording && recordActivity) {
         [recordActivity finish];
@@ -3553,19 +4272,35 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         recordActivity = nil;
     }
 
-    if (!playing && !recording && activityWindow && [activityWindow isVisible] && ![mainWindow isVisible]) {
-        [activityWindow close];
-        [[LMLifetime shared] retireWindow:activityWindow];
+    LWSyncTraySession((LWMediaSession *)mprisSession, self);
+
+    if (!playing && !recording && ![mainWindow isVisible]) {
+        if (activityWindow && [activityWindow isVisible]) {
+            [activityWindow close];
+            [[LMLifetime shared] retireWindow:activityWindow];
+        }
         [[LMLifetime shared] exitIfIdle];
+    }
+}
+
+- (void)syncBackgroundTrayAfterClose {
+    LWSyncTraySession((LWMediaSession *)mprisSession, self);
+    LWPumpMediaSession((LWMediaSession *)mprisSession);
+    if (![mainWindow isVisible] &&
+        ([recorder isRecording] || [engine isPlaying] || [engine isConnecting]) &&
+        !LWTrayHasHost((LWMediaSession *)mprisSession)) {
+        // Fallback only on non-LumenStep desktops with no StatusNotifierWatcher tray host.
+        [self showActivityWindow:nil];
     }
 }
 
 - (void)showActivityWindow:(id)sender {
     (void)sender;
     if (!activityWindow) {
-        NSRect frame = NSMakeRect(0.0, 0.0, 360.0, 132.0);
+        CGFloat headerH = LMHeaderClass() ? LMSizeHeader : 0.0;
+        NSRect frame = NSMakeRect(0.0, 0.0, 360.0, 126.0 + headerH);
         activityWindow = [[LMWindow alloc] initWithContentRect:frame
-                                                     styleMask:(NSTitledWindowMask | NSClosableWindowMask)
+                                                     styleMask:(NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask)
                                                        backing:NSBackingStoreBuffered
                                                          defer:NO];
         [activityWindow setTitle:@"Watch Activity"];
@@ -3575,24 +4310,41 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [activityWindow setDelegate:self];
         LWActivityView *view = [[[LWActivityView alloc] initWithFrame:frame controller:self] autorelease];
         [activityWindow setContentView:view];
+        if (LMHeaderClass()) {
+            [LMHeaderClass() attachTo:view title:@"Watch Activity"];
+        }
     }
-    [(LWActivityView *)[activityWindow contentView] refresh];
+    LWActivityView *av = [self activityContentView];
+    if (av) [av refresh];
     [activityWindow center];
     [activityWindow makeKeyAndOrderFront:nil];
     [[LMLifetime shared] openWindow:activityWindow];
+}
+
+- (LWActivityView *)activityContentView {
+    if (!activityWindow) return nil;
+    NSView *cv = [activityWindow contentView];
+    if ([cv isKindOfClass:[LWActivityView class]]) return (LWActivityView *)cv;
+    if ([cv respondsToSelector:@selector(surface)]) {
+        id s = [cv performSelector:@selector(surface)];
+        if ([s isKindOfClass:[LWActivityView class]]) return (LWActivityView *)s;
+    }
+    return nil;
 }
 
 - (void)stopBackgroundWork:(id)sender {
     (void)sender;
     if ([recorder isRecording]) [self stopActiveRecording:nil];
     if ([engine isPlaying] || [engine isConnecting] || [engine isPaused]) [self stopPlayback:nil];
-    if (activityWindow) {
-        [(LWActivityView *)[activityWindow contentView] refresh];
-        if (![mainWindow isVisible]) {
+    LWActivityView *av = [self activityContentView];
+    if (av) [av refresh];
+    LWSyncTraySession((LWMediaSession *)mprisSession, self);
+    if (![mainWindow isVisible]) {
+        if (activityWindow && [activityWindow isVisible]) {
             [activityWindow close];
             [[LMLifetime shared] retireWindow:activityWindow];
-            [[LMLifetime shared] exitIfIdle];
         }
+        [[LMLifetime shared] exitIfIdle];
     }
 }
 
@@ -3608,13 +4360,13 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             return NO;
         }
         [self flushCheckpointSilently];
-        if ([recorder isRecording] || [engine isPlaying]) {
-            [self showActivityWindow:nil];
+        if ([recorder isRecording] || [engine isPlaying] || [engine isConnecting]) {
+            [self performSelector:@selector(syncBackgroundTrayAfterClose) withObject:nil afterDelay:0.03];
         }
         return YES;
     }
     if (sender == activityWindow) {
-        if (![mainWindow isVisible]) {
+        if (![mainWindow isVisible] && !LWTrayHasHost((LWMediaSession *)mprisSession)) {
             if ([recorder isRecording]) [self stopActiveRecording:nil];
             if ([engine isPlaying] || [engine isConnecting]) [self stopPlayback:nil];
         }
@@ -3739,6 +4491,61 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [self checkpointSoon];
 }
 
+- (CGFloat)guideSplitRatio {
+    return savedGuideRatio;
+}
+
+- (void)setGuideSplitRatio:(CGFloat)ratio {
+    CGFloat clamped = MIN(0.78, MAX(0.22, ratio));
+    if (fabs(clamped - savedGuideRatio) < 0.001) return;
+    savedGuideRatio = clamped;
+    [self layoutViews];
+    LWRootView *root = [self rootView];
+    if (root && root->guideSplitter) {
+        NSAccessibilityPostNotification(root->guideSplitter, NSAccessibilityValueChangedNotification);
+    }
+}
+
+- (void)expandGuideSplit:(id)sender {
+    (void)sender;
+    [self setGuideSplitRatio:(savedGuideRatio + 0.08)];
+    [self checkpointSoon];
+}
+
+- (void)shrinkGuideSplit:(id)sender {
+    (void)sender;
+    [self setGuideSplitRatio:(savedGuideRatio - 0.08)];
+    [self checkpointSoon];
+}
+
+- (void)resetGuideSplit:(id)sender {
+    (void)sender;
+    [self setGuideSplitRatio:0.54];
+    [self checkpointSoon];
+}
+
+- (void)returnToPlayingChannel:(id)sender {
+    (void)sender;
+    LWChannel *playing = [self playingChannel];
+    if (!playing) return;
+    NSString *pid = [playing channelId];
+    if (![pid length]) return;
+    [selectedChannelId release];
+    selectedChannelId = [pid copy];
+    LWRootView *root = [self rootView];
+    if (root) {
+        NSArray *visible = [self currentFilteredChannels];
+        [root->channelList reloadChannels:visible selectedId:selectedChannelId];
+        NSUInteger idx = [visible indexOfObject:playing];
+        if (idx != NSNotFound) {
+            [root->channelList scrollRectToVisible:[root->channelList rectForRow:idx]];
+        }
+        [root->guideView reloadData];
+    }
+    [self updateTransportAndEPG];
+    [self checkpointSoon];
+}
+
 - (void)focusSearch:(id)sender {
     (void)sender;
     LWRootView *root = [self rootView];
@@ -3786,18 +4593,57 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 // ---- Sources, Add Sheet, Import/Export ----
 
+- (LWSource *)activeManagedSource {
+    if ([selectedScope hasPrefix:@"source:"]) {
+        return [library sourceForId:[selectedScope substringFromIndex:7]];
+    }
+    NSArray *srcs = [library sources];
+    if ([srcs count] == 1) return [srcs objectAtIndex:0];
+    return nil;
+}
+
 - (void)showAddSourceSheet:(id)sender {
     (void)sender;
     [self buildMainWindowIfNeeded];
     LWRootView *root = [self rootView];
     if (!root) return;
+    if (root->directorySheet && ![root->directorySheet isHidden]) {
+        [self dismissDirectorySheet:nil];
+    }
     [root->sourceSheet->previousResponder release];
     root->sourceSheet->previousResponder = [[mainWindow firstResponder] retain];
-    [root->sourceSheet resetFields];
-    [root->sourceSheet syncTheme];
+    [root->sourceSheet configureForAdd];
     [root->sourceSheet setHidden:NO];
     [self layoutViews];
     [root->sourceSheet focusFirstField];
+}
+
+- (void)showEditSourceSheet:(LWSource *)source {
+    if (!source) return;
+    [self buildMainWindowIfNeeded];
+    LWRootView *root = [self rootView];
+    if (!root) return;
+    if (root->directorySheet && ![root->directorySheet isHidden]) {
+        [self dismissDirectorySheet:nil];
+    }
+    [root->sourceSheet->previousResponder release];
+    root->sourceSheet->previousResponder = [[mainWindow firstResponder] retain];
+    [root->sourceSheet configureForEditSource:source];
+    [root->sourceSheet setHidden:NO];
+    [self layoutViews];
+    [root->sourceSheet focusFirstField];
+}
+
+- (void)editSelectedSource:(id)sender {
+    (void)sender;
+    LWSource *src = [self activeManagedSource];
+    if (src) [self showEditSourceSheet:src];
+}
+
+- (void)removeSelectedSource:(id)sender {
+    (void)sender;
+    LWSource *src = [self activeManagedSource];
+    if (src) [self removeSource:src];
 }
 
 - (void)dismissSourceSheet:(id)sender {
@@ -3998,6 +4844,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         LWM3UParseResult *res = [LWM3UParser parseData:m3uData sourceId:sourceId basePath:basePath baseURL:baseURL];
         [library replaceChannels:[res channels] forSourceId:sourceId];
         [src setChannelCount:[[res channels] count]];
+        if ([[res playlistTitle] length] &&
+            ([[src name] isEqualToString:@"Playlist"] || [LWSource isGenericAutoHostName:[src name]])) {
+            [src setName:[res playlistTitle]];
+        }
         if ([[res embeddedEPGURL] length]) {
             [src setAutoEPGLocation:[res embeddedEPGURL]];
         }
@@ -4207,6 +5057,21 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
     if (sel_isEqual(a, @selector(copyStreamAddress:))) {
         return (([self playingChannel] ?: [self selectedChannel]) != nil);
+    }
+    if (sel_isEqual(a, @selector(expandGuideSplit:)) ||
+        sel_isEqual(a, @selector(shrinkGuideSplit:)) ||
+        sel_isEqual(a, @selector(resetGuideSplit:))) {
+        return (workingMode == LWModeGuide && !theatreMode && !fullScreenMode);
+    }
+    if (sel_isEqual(a, @selector(editSelectedSource:)) ||
+        sel_isEqual(a, @selector(removeSelectedSource:))) {
+        LWSource *src = [self activeManagedSource];
+        if (src && sel_isEqual(a, @selector(editSelectedSource:))) {
+            [item setTitle:[NSString stringWithFormat:@"Edit \"%@\"…", [src name] ?: @"Source"]];
+        } else if (sel_isEqual(a, @selector(editSelectedSource:))) {
+            [item setTitle:@"Edit Selected Source…"];
+        }
+        return (src != nil);
     }
     return YES;
 }

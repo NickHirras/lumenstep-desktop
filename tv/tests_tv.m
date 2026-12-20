@@ -6,7 +6,14 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
+
+static double lwTestMonotonicMs(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
 
 static int gFailures = 0;
 
@@ -546,6 +553,154 @@ int main(int argc, const char *argv[]) {
     EXPECT(playedRecorded, "Played back recorded MPEG-TS file in LWStreamEngine (%llu frames, %dx%d)",
            [eng framesRendered], [eng videoWidth], [eng videoHeight]);
     [eng stop];
+
+    // ------------------------------------------------------------------------
+    // 7. Smart Source Auto-Naming, Legacy Host Migration & #PLAYLIST Title
+    // ------------------------------------------------------------------------
+    EXPECT([[LWSource suggestedNameForM3ULocation:@"https://iptv-org.github.io/iptv/countries/gr.m3u"] isEqualToString:@"Greece"],
+           "Auto-named iptv-org countries/gr.m3u to 'Greece'");
+    EXPECT([[LWSource suggestedNameForM3ULocation:@"https://iptv-org.github.io/iptv/languages/ell.m3u"] isEqualToString:@"Greek"],
+           "Auto-named iptv-org languages/ell.m3u to 'Greek'");
+    EXPECT([[LWSource suggestedNameForM3ULocation:@"https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_greece.m3u8"] isEqualToString:@"Greece"],
+           "Auto-named Free-TV playlist_greece.m3u8 to 'Greece'");
+    EXPECT([[LWSource suggestedNameForM3ULocation:@"https://iptv-org.github.io/iptv/categories/animation.m3u"] isEqualToString:@"Animation"],
+           "Auto-named iptv-org categories/animation.m3u to 'Animation'");
+
+    LWSource *migratedSrc = [LWSource fromPropertyList:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"src-gr", @"sourceId",
+        @"iptv-org.github.io", @"name",
+        @"https://iptv-org.github.io/iptv/countries/gr.m3u", @"m3uLocation",
+        nil]];
+    EXPECT(migratedSrc != nil && [[migratedSrc name] isEqualToString:@"Greece"],
+           "Auto-migrated legacy 'iptv-org.github.io' source name to '%s'",
+           [[migratedSrc name] UTF8String]);
+
+    NSString *playlistTagM3U = @"#EXTM3U\n#PLAYLIST:Hellas Public Broadcasts\n#EXTINF:-1,ERT News\nhttp://127.0.0.1:18923/streams/public/index.m3u8\n";
+    LWM3UParseResult *ptRes = [LWM3UParser parseData:[playlistTagM3U dataUsingEncoding:NSUTF8StringEncoding]
+                                            sourceId:@"s-pt"
+                                            basePath:nil
+                                             baseURL:nil];
+    EXPECT([[ptRes playlistTitle] isEqualToString:@"Hellas Public Broadcasts"],
+           "Parsed #PLAYLIST directive ('%s')", [[ptRes playlistTitle] UTF8String]);
+
+    // ------------------------------------------------------------------------
+    // 8. 5,000-Channel + 100,000-Program Scale, Search Latency & Poll Isolation
+    // ------------------------------------------------------------------------
+    {
+        NSAutoreleasePool *scalePool = [[NSAutoreleasePool alloc] init];
+        LWLibrary *scaleLib = [[[LWLibrary alloc] init] autorelease];
+        LWSource *scaleSrc = [LWSource sourceWithId:@"scale-src"
+                                               name:@"Scale Benchmark"
+                                        m3uLocation:@"https://example.invalid/scale.m3u"
+                                        epgLocation:nil];
+        [scaleLib addOrUpdateSource:scaleSrc];
+
+        const NSUInteger kNumCh = 5000;
+        const NSUInteger kProgsPerCh = 20; // 100,000 total XMLTV programs
+        NSMutableArray *scaleChans = [NSMutableArray arrayWithCapacity:kNumCh];
+        NSMutableDictionary *progMap = [NSMutableDictionary dictionaryWithCapacity:kNumCh];
+        NSMutableDictionary *dispMap = [NSMutableDictionary dictionaryWithCapacity:kNumCh];
+        NSTimeInterval baseNow = floor([[NSDate date] timeIntervalSince1970] / 1800.0) * 1800.0;
+
+        for (NSUInteger i = 0; i < kNumCh; i++) {
+            LWChannel *c = [[[LWChannel alloc] init] autorelease];
+            NSString *cid = [NSString stringWithFormat:@"scale:%05lu", (unsigned long)i];
+            NSString *tvg = [NSString stringWithFormat:@"ch%05lu.tv", (unsigned long)i];
+            NSString *cname = (i % 97 == 0)
+                ? [NSString stringWithFormat:@"CNBC World %lu", (unsigned long)i]
+                : [NSString stringWithFormat:@"Channel %05lu HD", (unsigned long)i];
+            [c setChannelId:cid];
+            [c setSourceId:@"scale-src"];
+            [c setName:cname];
+            [c setTvgId:tvg];
+            [c setTvgName:cname];
+            [c setChannelNumber:[NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)]];
+            [c setGroupTitle:(i % 5 == 0) ? @"News" : @"General"];
+            [c setStreamURI:@"http://127.0.0.1:18923/streams/public/index.m3u8"];
+            [scaleChans addObject:c];
+
+            NSMutableArray *plist = [NSMutableArray arrayWithCapacity:kProgsPerCh];
+            for (NSUInteger p = 0; p < kProgsPerCh; p++) {
+                LWProgram *pr = [[[LWProgram alloc] init] autorelease];
+                NSTimeInterval st = baseNow + ((NSInteger)p - 5) * 1800.0;
+                [pr setProgramId:[NSString stringWithFormat:@"p-%lu-%lu", (unsigned long)i, (unsigned long)p]];
+                [pr setChannelTvgId:tvg];
+                [pr setTitle:(p == 5 && (i % 131 == 0))
+                    ? @"CN Evening Market Report"
+                    : [NSString stringWithFormat:@"Program Slot %lu", (unsigned long)p]];
+                [pr setStartTimestamp:st];
+                [pr setStopTimestamp:st + 1800.0];
+                [plist addObject:pr];
+            }
+            [progMap setObject:plist forKey:tvg];
+            [dispMap setObject:cname forKey:tvg];
+        }
+
+        [scaleLib replaceChannels:scaleChans forSourceId:@"scale-src"];
+        LWXMLTVParseResult *scaleEPG = [[[LWXMLTVParseResult alloc] init] autorelease];
+        [scaleEPG setProgramsByChannelId:progMap];
+        [scaleEPG setChannelDisplayNames:dispMap];
+        [scaleEPG setTotalPrograms:(kNumCh * kProgsPerCh)];
+        [scaleLib mergeEPGResult:scaleEPG forSourceId:@"scale-src"];
+
+        // Verify full 5,000-channel checkpoint persistence (no 2,500 truncation)
+        NSDictionary *scaleSnap = [scaleLib checkpointDictionary];
+        LWLibrary *restoredScale = [[[LWLibrary alloc] init] autorelease];
+        [restoredScale restoreFromCheckpointDictionary:scaleSnap];
+        EXPECT([[restoredScale allChannels] count] == kNumCh,
+               "Full 5,000-channel checkpoint round-trip preserved %lu channels (expected %lu)",
+               (unsigned long)[[restoredScale allChannels] count], (unsigned long)kNumCh);
+
+        // Warm EPG key resolution cache once (as initial list/guide display does), then time 20 incremental queries
+        (void)[scaleLib channelsMatchingScope:@"all" query:@"c"];
+        NSArray *queries = [NSArray arrayWithObjects:
+            @"c", @"cn", @"cnb", @"cnbc", @"cnb", @"cn", @"market", @"report",
+            @"hd", @"news", @"0499", @"cn", @"cnbc world", @"evening", @"slot 5",
+            @"general", @"channel 01", @"cn", @"cnb", @"cnbc", nil];
+        double t0 = lwTestMonotonicMs();
+        NSUInteger lastMatches = 0;
+        for (NSString *q in queries) {
+            NSArray *m = [scaleLib channelsMatchingScope:@"all" query:q];
+            lastMatches = [m count];
+        }
+        double meanFilterMs = (lwTestMonotonicMs() - t0) / (double)[queries count];
+        EXPECT(lastMatches > 0 && meanFilterMs < 5.0,
+               "5k-channel + 100k-program incremental search averaged %.3f ms (< 5.0 ms, matches=%lu)",
+               meanFilterMs, (unsigned long)lastMatches);
+
+        // Live 300-iteration pollEvents frame-tick benchmark while streaming HLS
+        BOOL liveOk = [eng openURI:hlsURI userAgent:nil referrer:nil isLive:YES autoPlay:YES];
+        BOOL primed = liveOk && pumpEngineUntil(eng, 8.0, predFrames3, NULL);
+        // Drain any remaining initial track/dimension state flags once
+        (void)[eng pollEvents];
+
+        [scaleLib resetFilterEvaluationCount];
+        NSUInteger frameFlagsSeen = 0;
+        NSUInteger unexpectedStateFlags = 0;
+        double pollT0 = lwTestMonotonicMs();
+        for (int iter = 0; iter < 300; iter++) {
+            NSAutoreleasePool *tickPool = [[NSAutoreleasePool alloc] init];
+            LWEnginePollFlags flags = [eng pollEvents];
+            if (flags & LWEnginePollFrame) frameFlagsSeen++;
+            if (flags & LWEnginePollState) {
+                unexpectedStateFlags++;
+                (void)[scaleLib channelsMatchingScope:@"all" query:@"cn"];
+            }
+            [tickPool drain];
+            if (iter < 15) usleep(8000);
+        }
+        double meanPollMs = (lwTestMonotonicMs() - pollT0) / 300.0;
+        [eng stop];
+
+        EXPECT(primed && frameFlagsSeen > 0 && [scaleLib filterEvaluationCount] == 0 && meanPollMs < 0.5,
+               "300 live pollEvents ticks triggered %lu filter scans (expected 0), stateChanges=%lu, frames=%lu, mean=%.3f ms (< 0.5 ms)",
+               (unsigned long)[scaleLib filterEvaluationCount],
+               (unsigned long)unexpectedStateFlags,
+               (unsigned long)frameFlagsSeen,
+               meanPollMs);
+
+        [scalePool drain];
+    }
 
     [pool drain];
 

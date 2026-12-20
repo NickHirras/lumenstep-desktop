@@ -8,18 +8,18 @@ Watch uses the unified 48-unit header (`LMBar`), `LMRowList` channel and recordi
 
 ## Channels, Guide and Recordings
 
-* **Ctrl+1** opens Live channels, **Ctrl+2** opens the multi-channel XMLTV Program Guide grid and **Ctrl+3** opens DVR Recordings.
+* **Ctrl+1** opens Live channels, **Ctrl+2** opens the multi-channel XMLTV Program Guide with the live video stage and transport bar docked above an adjustable horizontal split divider (**Ctrl+Shift+[** / **Ctrl+Shift+]** or drag the divider from 3–4 rows up to ~75% height), and **Ctrl+3** opens DVR Recordings.
 * **Ctrl+Shift+D** (or **Directory…**) opens the **Public Channel Directory** featuring curated regional Free-TV lineups with XMLTV guides and 9 `iptv-org` topic packs. When Watch starts with no configured sources, the **Get started with Watch** empty-state catalog offers 1-click **Add Starter Set** (*Free-TV USA + Guide*, *Science & Space*, and *World & Live News*) or individual regional and topic packs.
-* **Ctrl+N** opens the Add Source sheet for an M3U/M3U8 playlist and optional XMLTV EPG file or URL. **Ctrl+O** opens a local playlist or stream directly. **Ctrl+R** refreshes active sources and **Ctrl+.** cancels an in-flight refresh.
-* **Ctrl+F** filters channels, programs or recordings by title, group or channel number. Escape clears the active search or closes the source sheet.
-* Arrow keys select channels and Return tunes the selected stream. **Space** or **Ctrl+P** toggles play/pause. Use the channel transport controls or **Next**/**Previous** to switch channels, and adjust volume, mute or aspect ratio (`Fit`, `Fill`, `16:9`, `4:3`) from the stage bar or menus.
+* **Ctrl+N** opens the Add Source sheet for an M3U/M3U8 playlist and optional XMLTV EPG file or URL, auto-detecting country, language, category or `#PLAYLIST:` names when left blank (for example, `countries/gr.m3u` → **Greece**). Double-click or right-click any source in the sidebar—or press **Ctrl+E** (**Channels → Edit Selected Source…**)—to rename it, edit its M3U/XMLTV URLs, copy its address or remove it. **Ctrl+O** opens a local playlist or stream directly, and **Ctrl+R** refreshes active sources.
+* **Ctrl+F** filters thousands of channels and airing XMLTV programs in real time without interrupting video playback. Escape clears an active search, snaps a previewed channel back to the actively playing broadcast, or dismisses an open sheet.
+* Single-clicking or arrow-keying a channel previews its schedule while keeping the active stream's **Now Playing** banner anchored; click the inline **Play** button on any hovered/selected row (or double-click / press **Return**) to switch streams immediately.
 * Favorite channels can be toggled, reordered and restored to defaults with full **Ctrl+Z** / **Ctrl+Shift+Z** Undo/Redo support.
 
-## Audio, Subtitles and Now Playing
+## Audio, Subtitles, Tray and Now Playing
 
 * Watch discovers embedded audio and subtitle tracks dynamically via GStreamer (`playbin` / `appsink`). Choose alternate audio languages or toggle subtitle cues from the stage track menus.
 * Watch registers on the session D-Bus at `org.mpris.MediaPlayer2.LumenWatch` (`Identity = "Watch"`), exposing Play, Pause, PlayPause, Stop, Next, Previous, Raise and current channel/program metadata to the desktop **Now Playing** window and hardware media keys.
-* Closing the main window during live playback or an active DVR recording keeps a compact **Watch Activity** window open (`LMLifetime`) until playback stops or recording completes. **Ctrl+Q** ends active work and quits cleanly.
+* Closing the main window (**Ctrl+W** or window Close) during live playback or an active DVR recording keeps the stream running quietly in the background and shows a Watch TV status icon in the top-panel **Tray** (`org.kde.StatusNotifierItem`): click the tray icon (or Watch in the Dock) to reopen the window, scroll to adjust volume, or right-click the tray icon to pause, switch channels or choose **Stop & Quit Watch**. **Ctrl+Q** ends active work and quits cleanly.
 
 ## DVR Recordings
 

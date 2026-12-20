@@ -55,6 +55,7 @@ typedef enum {
     LMPane compactPane;
     CGFloat savedNavWidth;
     CGFloat savedListWidth;
+    CGFloat savedGuideRatio;
 
     NSString *selectedScope;
     NSString *selectedChannelId;
@@ -64,9 +65,16 @@ typedef enum {
     NSString *preSearchChannelId;
     NSUInteger loadGeneration;
 
+    NSArray *cachedFilteredChannels;
+    NSUInteger cachedFilterRevision;
+    NSString *cachedFilterScope;
+    NSString *cachedFilterQuery;
+    NSTimeInterval cachedFilterAt;
+
     NSTimer *pollTimer;
     BOOL checkpointPending;
     NSTimeInterval lastInteractionTime;
+    NSTimeInterval lastEPGTickTime;
     NSString *recordingsDirectory;
     NSString *stateDirectory;
 }
@@ -86,6 +94,9 @@ typedef enum {
 
 // Menu & Toolbar Actions
 - (void)showAddSourceSheet:(id)sender;
+- (void)showEditSourceSheet:(LWSource *)source;
+- (void)editSelectedSource:(id)sender;
+- (void)removeSelectedSource:(id)sender;
 - (void)showDirectorySheet:(id)sender;
 - (void)dismissDirectorySheet:(id)sender;
 - (void)installRecommendedStarterBundle:(id)sender;
@@ -102,6 +113,12 @@ typedef enum {
 - (void)toggleTheatreMode:(id)sender;
 - (void)toggleFullScreen:(id)sender;
 - (void)cycleAspectMode:(id)sender;
+- (void)expandGuideSplit:(id)sender;
+- (void)shrinkGuideSplit:(id)sender;
+- (void)resetGuideSplit:(id)sender;
+- (void)setGuideSplitRatio:(CGFloat)ratio;
+- (CGFloat)guideSplitRatio;
+- (void)returnToPlayingChannel:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)clearSearch:(id)sender;
 
@@ -142,5 +159,6 @@ typedef enum {
 - (BOOL)playRecording:(LWRecording *)recording;
 - (BOOL)canGoNextChannel;
 - (BOOL)canGoPreviousChannel;
+- (void)pollTick:(NSTimer *)timer;
 - (void)flushCheckpointSilently;
 @end

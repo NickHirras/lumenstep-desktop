@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 @interface LWAppDelegate : NSObject {
+@public
     LWWatchController *controller;
     GSTheme *lumenTheme;
 }
@@ -117,6 +118,13 @@
       keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"Full Screen" action:@selector(toggleFullScreen:) target:controller
       keyEquivalent:@"F" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Expand Program Guide" action:@selector(expandGuideSplit:) target:controller
+      keyEquivalent:@"}" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:viewMenu title:@"Shrink Program Guide" action:@selector(shrinkGuideSplit:) target:controller
+      keyEquivalent:@"{" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:viewMenu title:@"Reset Program Guide Split" action:@selector(resetGuideSplit:) target:controller
+      keyEquivalent:@"" modifierMask:0];
 
     // Playback
     NSMenu *playMenu = [[[NSMenu alloc] initWithTitle:@"Playback"] autorelease];
@@ -153,6 +161,10 @@
     NSMenu *channelsMenu = [[[NSMenu alloc] initWithTitle:@"Channels"] autorelease];
     [[mainMenu addItemWithTitle:@"Channels" action:NULL keyEquivalent:@""] setSubmenu:channelsMenu];
     [self addItemTo:channelsMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:channelsMenu title:@"Edit Selected Source…" action:@selector(editSelectedSource:) target:controller
+      keyEquivalent:@"e" modifierMask:NSCommandKeyMask];
+    [self addItemTo:channelsMenu title:@"Remove Selected Source" action:@selector(removeSelectedSource:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [channelsMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
@@ -279,12 +291,39 @@
 
 @end
 
+@interface LMWatchApplication : NSApplication
+@end
+
+@implementation LMWatchApplication
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown && ![NSApp modalWindow]) {
+        NSUInteger mods = [event modifierFlags];
+        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) && (mods & NSShiftKeyMask)) {
+            NSString *chars = [event charactersIgnoringModifiers];
+            unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
+            LWAppDelegate *del = (LWAppDelegate *)[self delegate];
+            if (del && del->controller) {
+                if (k == '[' || k == '{') {
+                    [del->controller shrinkGuideSplit:self];
+                    return;
+                }
+                if (k == ']' || k == '}') {
+                    [del->controller expandGuideSplit:self];
+                    return;
+                }
+            }
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [[NSUserDefaults standardUserDefaults] registerDefaults:
         [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
-    [NSApplication sharedApplication];
+    [LMWatchApplication sharedApplication];
     LWAppDelegate *delegate = [[LWAppDelegate alloc] init];
     [NSApp setDelegate:delegate];
     [NSApp run];

@@ -779,6 +779,9 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         [controller dismissDirectorySheet:self];
     }
 }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;

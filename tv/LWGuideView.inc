@@ -188,15 +188,23 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     NSInteger idx = (NSInteger)floor(pt.y / kLWGuideRowHeight);
     NSUInteger next = (idx >= 0 && (NSUInteger)idx < [grid->channels count]) ? (NSUInteger)idx : NSNotFound;
     if (next != hoverRow) {
+        NSUInteger prev = hoverRow;
         hoverRow = next;
-        [self setNeedsDisplay:YES];
+        CGFloat w = NSWidth([self bounds]);
+        if (prev != NSNotFound) {
+            [self setNeedsDisplayInRect:NSMakeRect(0.0, prev * kLWGuideRowHeight, w, kLWGuideRowHeight)];
+        }
+        if (next != NSNotFound) {
+            [self setNeedsDisplayInRect:NSMakeRect(0.0, next * kLWGuideRowHeight, w, kLWGuideRowHeight)];
+        }
     }
 }
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
     if (hoverRow != NSNotFound) {
+        NSUInteger prev = hoverRow;
         hoverRow = NSNotFound;
-        [self setNeedsDisplay:YES];
+        [self setNeedsDisplayInRect:NSMakeRect(0.0, prev * kLWGuideRowHeight, NSWidth([self bounds]), kLWGuideRowHeight)];
     }
 }
 
@@ -225,7 +233,12 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
 
 - (NSRect)starRectForRow:(NSUInteger)row colWidth:(CGFloat)colW {
     CGFloat y = row * kLWGuideRowHeight;
-    return NSMakeRect(colW - 30.0, y + (kLWGuideRowHeight - 22.0) * 0.5, 22.0, 22.0);
+    return NSMakeRect(colW - 28.0, y + (kLWGuideRowHeight - 22.0) * 0.5, 22.0, 22.0);
+}
+
+- (NSRect)tuneRectForRow:(NSUInteger)row colWidth:(CGFloat)colW {
+    CGFloat y = row * kLWGuideRowHeight;
+    return NSMakeRect(colW - 54.0, y + (kLWGuideRowHeight - 22.0) * 0.5, 22.0, 22.0);
 }
 
 - (void)selectChannelAtIndex:(NSUInteger)rowIndex program:(LWProgram *)prog timestamp:(NSTimeInterval)ts {
@@ -278,9 +291,14 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
 
     if (NSPointInRect(pt, [self starRectForRow:row colWidth:colW])) {
         [grid->controller guideToggleFavorite:ch];
-        [self setNeedsDisplay:YES];
+        [self setNeedsDisplayInRect:NSMakeRect(0.0, row * kLWGuideRowHeight, NSWidth([self bounds]), kLWGuideRowHeight)];
         return;
     }
+
+    LWChannel *playing = [grid->controller playingChannel];
+    BOOL isPlaying = playing && [[playing channelId] isEqualToString:[ch channelId]] &&
+                     ([grid->controller->engine isPlaying] || [grid->controller->engine isConnecting]);
+    BOOL showInlineTune = !isPlaying && ([[ch channelId] isEqualToString:grid->selectedChannelId] || row == hoverRow);
 
     LWProgram *hitProg = nil;
     NSTimeInterval ts = grid->targetTimestamp;
@@ -299,6 +317,12 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         }
     } else {
         hitProg = [self programForChannel:ch atTimestamp:grid->targetTimestamp];
+    }
+
+    if (showInlineTune && NSPointInRect(pt, [self tuneRectForRow:row colWidth:colW])) {
+        [self selectChannelAtIndex:row program:hitProg timestamp:ts];
+        [grid->controller playChannel:ch];
+        return;
     }
 
     [self selectChannelAtIndex:row program:hitProg timestamp:ts];
@@ -452,14 +476,21 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     LWChannel *playing = [grid->controller playingChannel];
     BOOL focused = ([[self window] firstResponder] == self && [[self window] isKeyWindow]);
 
-    for (NSUInteger i = 0; i < count; i++) {
+    NSInteger firstRow = MAX(0, (NSInteger)floor(NSMinY(dirty) / kLWGuideRowHeight));
+    NSInteger lastRow = MIN((NSInteger)count - 1, (NSInteger)ceil(NSMaxY(dirty) / kLWGuideRowHeight));
+    BOOL rtl = LMViewIsRTL(self);
+
+    for (NSInteger rIdx = firstRow; rIdx <= lastRow; rIdx++) {
+        NSUInteger i = (NSUInteger)rIdx;
         NSRect rowRect = NSMakeRect(0.0, i * kLWGuideRowHeight, NSWidth(b), kLWGuideRowHeight);
         if (!NSIntersectsRect(dirty, rowRect)) continue;
 
         LWChannel *ch = [grid->channels objectAtIndex:i];
         BOOL rowSelected = [[ch channelId] isEqualToString:grid->selectedChannelId];
-        BOOL isPlaying = playing && [[playing channelId] isEqualToString:[ch channelId]];
+        BOOL isPlaying = playing && [[playing channelId] isEqualToString:[ch channelId]] &&
+                         ([grid->controller->engine isPlaying] || [grid->controller->engine isConnecting] || [grid->controller->engine isPaused]);
         BOOL isFav = [grid->controller->library isFavoriteChannelId:[ch channelId]];
+        BOOL showTune = !isPlaying && (rowSelected || i == hoverRow);
 
         // Leading channel column background
         unsigned colBg = rowSelected ? p.accentSoft : ((i == hoverRow) ? LMMixHex(p.sidebarBg, p.ink, LMOpacityHover) : p.sidebarBg);
@@ -471,7 +502,7 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         CGFloat x = LMSpace2;
         if (isPlaying) {
             LMDrawIcon(LMIconPlay, NSMakeRect(x, NSMinY(rowRect) + 14.0, 16.0, 16.0),
-                LMRawColor(p.accentText), LMViewIsRTL(self));
+                LMRawColor(p.accentText), rtl);
             x += 20.0;
         } else if ([[ch channelNumber] length]) {
             LMDrawLabel([ch channelNumber],
@@ -481,11 +512,20 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         }
 
         NSRect starRect = [self starRectForRow:i colWidth:colW];
-        CGFloat nameW = MAX(10.0, NSMinX(starRect) - x - LMSpace1);
+        NSRect tuneRect = [self tuneRectForRow:i colWidth:colW];
+        CGFloat trailingEdge = showTune ? NSMinX(tuneRect) : NSMinX(starRect);
+        CGFloat nameW = MAX(10.0, trailingEdge - x - LMSpace1);
         LMDrawLabel([ch name] ?: @"Channel",
             NSMakeRect(x, NSMinY(rowRect) + 12.0, nameW, 20.0),
             LMFont(LMTypeLabelSize, rowSelected || isPlaying),
             LMRawColor(rowSelected ? p.accentText : p.ink));
+
+        if (showTune) {
+            NSBezierPath *tp = [NSBezierPath bezierPathWithRoundedRect:tuneRect xRadius:6.0 yRadius:6.0];
+            [LMRawColor(p.accentFill) setFill];
+            [tp fill];
+            LMDrawIcon(LMIconPlay, NSInsetRect(tuneRect, 4.0, 4.0), [NSColor whiteColor], rtl);
+        }
 
         LMDrawStar(NSInsetRect(starRect, 2.0, 2.0), isFav, p, colBg);
 
@@ -599,12 +639,13 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
 
     CGFloat x = LMSpace4;
     CGFloat w = MAX(40.0, NSWidth(b) - 2.0 * LMSpace4);
+    BOOL tight = (NSHeight(b) < 62.0);
     if (!prog) {
         LMDrawLabel([ch name] ?: @"Channel",
-            NSMakeRect(x, 12.0, w, 22.0),
+            NSMakeRect(x, tight ? 6.0 : 12.0, w, 20.0),
             LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
         LMDrawLabel(@"No program information available for this time slot.",
-            NSMakeRect(x, 38.0, w, 18.0),
+            NSMakeRect(x, tight ? 27.0 : 38.0, w, 18.0),
             LMFont(LMTypeLabelSize, NO), LMRawColor(p.muted));
         return;
     }
@@ -626,23 +667,26 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         trailingReserve += chipW + LMSpace2;
     }
 
-    LMDrawLabel(title, NSMakeRect(x, 10.0, MAX(40.0, w - trailingReserve - LMSpace2), 22.0),
+    CGFloat topY = tight ? 5.0 : 10.0;
+    LMDrawLabel(title, NSMakeRect(x, topY, MAX(40.0, w - trailingReserve - LMSpace2), 20.0),
         LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
 
     CGFloat rx = NSWidth(b) - LMSpace4 - metaW;
-    LMDrawLabel(meta, NSMakeRect(rx, 13.0, metaW, 18.0),
+    LMDrawLabel(meta, NSMakeRect(rx, topY + 2.0, metaW, 18.0),
         LMFont(LMTypeCaptionSize, NO), LMRawColor(p.mutedStrong));
 
     if (chipW > 0.0) {
-        NSRect chipRect = NSMakeRect(rx - chipW - LMSpace2, 11.0, chipW, 20.0);
+        NSRect chipRect = NSMakeRect(rx - chipW - LMSpace2, topY, chipW, 20.0);
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:chipRect xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
-        LMDrawLabel(cat, NSMakeRect(NSMinX(chipRect) + 8.0, 13.0, chipW - 16.0, 16.0),
+        LMDrawLabel(cat, NSMakeRect(NSMinX(chipRect) + 8.0, topY + 2.0, chipW - 16.0, 16.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
     }
 
-    // Line 2-3: Synopsis (up to 2 wrapped lines)
+    // Line 2-3: Synopsis (1 line when tight, up to 2 wrapped lines otherwise)
     NSString *syn = [[prog synopsis] length] ? [prog synopsis] : ([prog subtitle] ?: @"");
+    CGFloat synY = tight ? 27.0 : 34.0;
+    CGFloat synH = tight ? 18.0 : 34.0;
     if ([syn length]) {
         NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
         [para setLineBreakMode:NSLineBreakByTruncatingTail];
@@ -650,9 +694,9 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
             LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
             LMRawColor(p.mutedStrong), NSForegroundColorAttributeName,
             para, NSParagraphStyleAttributeName, nil];
-        [syn drawInRect:NSMakeRect(x, 34.0, w, 34.0) withAttributes:synAttrs];
+        [syn drawInRect:NSMakeRect(x, synY, w, synH) withAttributes:synAttrs];
     } else {
-        LMDrawLabel(@"No synopsis provided.", NSMakeRect(x, 36.0, w, 18.0),
+        LMDrawLabel(@"No synopsis provided.", NSMakeRect(x, synY, w, 18.0),
             LMFont(LMTypeCaptionSize, NO), LMRawColor(p.muted));
     }
 }
@@ -783,13 +827,13 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         [prevHourBtn setFrame:NSMakeRect(x, y2, 54.0, 30.0)]; x += 58.0;
         [nowBtn setFrame:NSMakeRect(x, y2, 46.0, 30.0)]; x += 50.0;
         [nextHourBtn setFrame:NSMakeRect(x, y2, 54.0, 30.0)];
-        CGFloat recW = (w < 420.0) ? 64.0 : 88.0;
-        CGFloat watchW = (w < 420.0) ? 64.0 : 104.0;
+        CGFloat recW = (w < 420.0) ? 68.0 : 96.0;
+        CGFloat watchW = (w < 420.0) ? 68.0 : 122.0;
         [recordBtn setFrame:NSMakeRect(MAX(x + 58.0, w - LMSpace2 - recW), y2, recW, 30.0)];
         [watchBtn setFrame:NSMakeRect(NSMinX([recordBtn frame]) - LMSpace1 - watchW, y2, watchW, 30.0)];
     } else {
-        CGFloat recW = 96.0;
-        CGFloat watchW = 114.0;
+        CGFloat recW = 104.0;
+        CGFloat watchW = 132.0;
         CGFloat rx = w - LMSpace3 - recW;
         [recordBtn setFrame:NSMakeRect(rx, 4.0, recW, 32.0)];
         rx -= (LMSpace2 + watchW);
@@ -806,7 +850,8 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     CGFloat rulerY = topBarH;
     [rulerView setFrame:NSMakeRect(0.0, rulerY, w, kLWGuideRulerHeight)];
 
-    CGFloat detailY = MAX(rulerY + kLWGuideRulerHeight, h - kLWGuideDetailHeight);
+    CGFloat detailH = (h < 320.0) ? 50.0 : kLWGuideDetailHeight;
+    CGFloat detailY = MAX(rulerY + kLWGuideRulerHeight, h - detailH);
     [detailView setFrame:NSMakeRect(0.0, detailY, w, MAX(0.0, h - detailY))];
 
     CGFloat scrollY = rulerY + kLWGuideRulerHeight;

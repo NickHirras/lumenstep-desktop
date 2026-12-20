@@ -27,6 +27,8 @@ typedef enum {
                       name:(NSString *)title
                m3uLocation:(NSString *)m3u
                epgLocation:(NSString *)epg;
++ (NSString *)suggestedNameForM3ULocation:(NSString *)m3uLocation;
++ (BOOL)isGenericAutoHostName:(NSString *)candidate;
 + (LWSource *)fromPropertyList:(NSDictionary *)plist;
 - (NSDictionary *)propertyList;
 
@@ -93,6 +95,8 @@ typedef enum {
 + (LWCatalogEntry *)entryForId:(NSString *)entryId;
 @end
 
+@class LWProgram;
+
 @interface LWChannel : NSObject {
     NSString *channelId;
     NSString *sourceId;
@@ -105,6 +109,14 @@ typedef enum {
     NSString *streamURI;
     NSString *userAgent;
     NSString *httpReferrer;
+    NSString *searchFold;
+    char *searchFoldUTF8;
+    NSString *cachedEPGKey;
+    NSUInteger cachedEPGGeneration;
+    LWProgram *cachedProgram;
+    NSUInteger cachedProgramGeneration;
+    NSTimeInterval cachedProgramValidFrom;
+    NSTimeInterval cachedProgramValidUntil;
     NSInteger catchupDays;
     BOOL radio;
 }
@@ -112,6 +124,15 @@ typedef enum {
 - (NSDictionary *)propertyList;
 - (NSUInteger)badgePaletteIndex;
 - (NSString *)monogram;
+- (NSString *)searchFold;
+- (const char *)searchFoldUTF8;
+- (NSString *)cachedEPGKeyForGeneration:(NSUInteger)gen hit:(BOOL *)hitOut;
+- (void)setCachedEPGKey:(NSString *)key generation:(NSUInteger)gen;
+- (LWProgram *)cachedProgramForGeneration:(NSUInteger)gen at:(NSTimeInterval)timestamp hit:(BOOL *)hitOut;
+- (void)setCachedProgram:(LWProgram *)prog
+              generation:(NSUInteger)gen
+               validFrom:(NSTimeInterval)validFrom
+              validUntil:(NSTimeInterval)validUntil;
 
 - (NSString *)channelId;
 - (void)setChannelId:(NSString *)value;
@@ -145,6 +166,7 @@ typedef enum {
     NSString *programId;
     NSString *channelTvgId;
     NSString *title;
+    char *titleFoldUTF8;
     NSString *subtitle;
     NSString *synopsis;
     NSString *category;
@@ -155,6 +177,7 @@ typedef enum {
 - (BOOL)isAiringAt:(NSTimeInterval)timestamp;
 - (double)progressAt:(NSTimeInterval)timestamp;
 - (NSString *)formattedTimeRange;
+- (const char *)titleFoldUTF8;
 
 - (NSString *)programId;
 - (void)setProgramId:(NSString *)value;
@@ -222,12 +245,15 @@ typedef enum {
 @interface LWM3UParseResult : NSObject {
     NSArray *channels;
     NSString *embeddedEPGURL;
+    NSString *playlistTitle;
     NSArray *warnings;
 }
 - (NSArray *)channels;
 - (void)setChannels:(NSArray *)value;
 - (NSString *)embeddedEPGURL;
 - (void)setEmbeddedEPGURL:(NSString *)value;
+- (NSString *)playlistTitle;
+- (void)setPlaylistTitle:(NSString *)value;
 - (NSArray *)warnings;
 - (void)setWarnings:(NSArray *)value;
 @end
@@ -304,7 +330,13 @@ typedef enum {
     NSMutableArray *redoStack;
     NSMutableDictionary *programsByTvgId;
     NSMutableDictionary *normalizedNameToTvgId;
+    NSUInteger revision;
+    NSUInteger epgGeneration;
+    NSUInteger filterEvaluationCount;
 }
+- (NSUInteger)revision;
+- (NSUInteger)filterEvaluationCount;
+- (void)resetFilterEvaluationCount;
 - (NSArray *)sources;
 - (LWSource *)sourceForId:(NSString *)sourceId;
 - (void)addOrUpdateSource:(LWSource *)source;

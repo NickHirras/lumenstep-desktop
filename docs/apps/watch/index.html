@@ -21,15 +21,15 @@
 <figcaption>Offline demo broadcast · <a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/tv">Watch guide ↗</a></figcaption>
 </figure>
 <section id="guide">
-<div><h2>See what’s on across every channel.</h2>
-<p>Press <kbd>Ctrl+2</kbd> to open the three-hour multi-channel XMLTV timeline grid with a live <b>Now</b> marker, sticky channel column and <kbd>-1h</kbd> / <b>Now</b> / <kbd>+1h</kbd> controls. Watch reads both plain <code>.xml</code> and gzipped <code>.xml.gz</code> program guides.</p>
-<p>Move across time slots with the arrow keys and press <kbd>Return</kbd> or click <b>Watch Channel</b> to tune directly, while your current broadcast keeps playing until you switch.</p></div>
-<a class="shot" href="../../screenshots/tour/watch-guide.webp"><img loading="lazy" src="../../screenshots/tour/watch-guide.webp" width="1360" height="920" alt="Program Guide showing a three-hour timeline across six channels with a vertical Now marker and live bottom transport bar"></a>
+<div><h2>Keep watching while you browse the guide.</h2>
+<p>Press <kbd>Ctrl+2</kbd> to open the three-hour multi-channel XMLTV timeline grid right beneath your live video stage. Drag the horizontal split bar (or press <kbd>Ctrl+Shift+[</kbd> / <kbd>Ctrl+Shift+]</kbd>) to shrink the guide to 3–4 rows for a larger picture or expand it to 75% of the window while keeping the broadcast in view.</p>
+<p>Single-click any time slot to inspect its synopsis without interrupting what’s playing, or click a channel’s inline <b>Play</b> button, press <kbd>Return</kbd> or click <b>Watch Channel</b> to switch immediately.</p></div>
+<a class="shot" href="../../screenshots/tour/watch-guide.webp"><img loading="lazy" src="../../screenshots/tour/watch-guide.webp" width="1360" height="920" alt="Program Guide showing the live video stage above an adjustable three-hour XMLTV timeline grid across six channels"></a>
 </section>
 <section id="dvr">
 <div><h2>Record live streams without re-encoding.</h2>
 <p>Press <kbd>Ctrl+D</kbd> or click <b>Record</b> to capture live HLS and MPEG-TS broadcasts via lossless stream copy straight into <code>~/Videos/Watch</code>. Open <b>Recordings</b> with <kbd>Ctrl+3</kbd> for full timeline scrubbing, <b>Reveal in Files</b> and <b>Move to Trash</b> with <kbd>Ctrl+Z</kbd> Undo.</p>
-<p>When you close the main window during a recording or background playback, a compact <b>Watch Activity</b> window keeps controls within reach until the stream stops or finishes saving.</p></div>
+<p>Close the window during live playback or a recording and Watch continues quietly in the background with a top-panel <b>Tray</b> icon—click it to reopen Watch or right-click to pause, switch channels or stop and quit.</p></div>
 <a class="shot" href="../../screenshots/tour/watch-recordings.webp"><img loading="lazy" src="../../screenshots/tour/watch-recordings.webp" width="1360" height="920" alt="Recordings shelf showing a saved lossless MPEG-TS broadcast with Play Recording, Reveal in Files and Move to Trash controls"></a>
 </section>
 <h2>More ways to watch</h2>
@@ -38,8 +38,8 @@
 <p>Choose embedded audio languages from <b>Audio</b>, press <kbd>C</kbd> to toggle closed captions on a high-contrast stage plate, cycle aspect ratios (<code>Fit</code>, <code>Fill</code>, <code>16:9</code>, <code>4:3</code>) with <kbd>Ctrl+A</kbd>, or press <kbd>F</kbd> or double-click the stage for distraction-free Theatre mode.</p></article>
 <article><h3>Organize favorites &amp; groups</h3>
 <p>Filter by playlist source or M3U <code>group-title</code> folders in the sidebar, search channels and currently airing programs together with <kbd>Ctrl+F</kbd>, and star or reorder <b>Favorites</b> (<kbd>Ctrl+B</kbd>) with full Undo and Redo.</p></article>
-<article id="sources"><h3>One-click directory &amp; custom playlists</h3>
-<p>Open the built-in 1-click <b>Public Channel Directory</b> (<kbd>Ctrl+Shift+D</kbd>)—or start straight from the empty-state catalog—for curated regional Free-TV lineups with XMLTV guides plus <code>iptv-org</code> Science, News, Documentary, Weather, Movies, Music, Classic, Sports and Education packs, with zero network traffic until chosen. You can also add custom HTTP/HTTPS M3U and XMLTV URLs or local <code>.m3u</code>, <code>.m3u8</code> and <code>.ts</code> files with <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd> or <code>lumen-watch channels.m3u</code>, honoring embedded <code>url-tvg</code> guide links and <code>#EXTVLCOPT</code> / <code>#KODIPROP</code> headers.</p></article>
+<article id="sources"><h3>One-click directory &amp; smart custom playlists</h3>
+<p>Open the built-in 1-click <b>Public Channel Directory</b> (<kbd>Ctrl+Shift+D</kbd>)—or start straight from the empty-state catalog—for curated regional Free-TV lineups with XMLTV guides plus <code>iptv-org</code> topic packs, with zero network traffic until chosen. Add custom M3U/XMLTV URLs or local files with <kbd>Ctrl+N</kbd> (with automatic country, language and <code>#PLAYLIST</code> naming), and double-click, right-click or press <kbd>Ctrl+E</kbd> on any sidebar source to rename, edit or remove it.</p></article>
 <article><h3>Now Playing &amp; offline isolation</h3>
 <p>Publishes the active channel, live program title and channel artwork over MPRIS2 so desktop media keys and <b>Now Playing</b> switch channels or pause anywhere. Preview and <code>./lumen watch</code> use six synthetic local channels and block external network traffic.</p></article>
 </div>
