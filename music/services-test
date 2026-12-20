@@ -1,33 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Sourced by session-test while the loopback server is available.
 export LUMEN_MUSIC_DATA_DIR=/tmp/Services
-mkdir -p "$HOME/.local/share/applications"
-cat > /tmp/fake-player <<'SH'
-#!/bin/sh
-echo "$1" >>/tmp/players
-SH
-chmod +x /tmp/fake-player
-cat > "$HOME/.local/share/applications/test-browser.desktop" <<'DESKTOP'
-[Desktop Entry]
-Name=Fixture browser
-Exec=/tmp/fake-player %u
-Type=Application
-MimeType=x-scheme-handler/https;
-DESKTOP
-gio mime x-scheme-handler/https test-browser.desktop
 launch
 ctrl slash
 shot services
 dump services
-grep -q 'Spotify, Music and podcasts' /out/services.txt
+grep -q 'Navidrome, Stream your Subsonic music library, Connect…' /out/services.txt
+if grep -qE 'Spotify|Apple Music|YouTube Music|Audible' /out/services.txt; then exit 1; fi
 key Home
-for i in {1..4}; do key Return; key Down; done
-diff -u - /tmp/players <<'URLS'
-https://open.spotify.com/
-https://music.apple.com/
-https://music.youtube.com/
-https://www.audible.com/library
-URLS
 connect_library() {
     if [[ ${2:-} == pointer ]]; then
         click 531 241
@@ -103,7 +83,7 @@ if grep -q 'list item Harbor Lights' /out/searched.txt; then exit 1; fi
 click 752 241
 dump disconnected
 grep -q 'list item Jellyfin' /out/disconnected.txt
-click 580 586
+click 580 370
 connect_library demo-password pointer
 dump jellyfin
 grep -q 'Smoke Signals' /out/jellyfin.txt
@@ -111,7 +91,7 @@ key Return
 sleep 1
 state Playing
 click 752 241
-click 580 640
+click 580 424
 connect_library fixture-token pointer
 dump shelves
 grep -q 'Seaside' /out/shelves.txt

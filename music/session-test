@@ -25,8 +25,9 @@ headphones() {
 }
 headphones
 export LUMEN_NOW_PLAYING_BIN=/out/LumenNowPlaying.app/LumenNowPlaying
-python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+LUMEN_SHELL_RESTART=1 python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
 shell=$!
+for _ in {1..40}; do [[ -e "$OUT/ready" ]] && break; sleep .1; done
 Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
 sleep .4
 DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
@@ -50,7 +51,7 @@ click() {
     wlrctl pointer click
     sleep .35
 }
-key() { wtype -k "$1"; sleep .22; }
+key() { wtype -s 40 -k "$1"; sleep .22; }
 ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .26; }
 shot() { sleep .28; grim "$OUT/music-$1.png"; }
 dump() { python3 /work/music/access_tree.py >"$OUT/$1.txt"; }
@@ -317,7 +318,13 @@ key Return
 sleep .8
 state Playing
 ctrl p
-ctrl 6
+# Switch from Program Guide back to Stations via the segmented switcher,
+# exercise Popular directory segment, then search for tag:jazz.
+click 526 241
+click 822 241
+sleep .6
+dump popular-stations
+grep -q 'list item Midnight Jazz' /out/popular-stations.txt
 ctrl f
 wtype 'tag:jazz'
 key Return
@@ -374,10 +381,16 @@ sleep .8
 dump cached-guide
 grep -q 'list item City Voices' /out/cached-guide.txt
 # The Following filter should survive via the saved show, without the station server.
-click 895 242
+# Also verify clicking On Now switches cleanly out of Following (no additive filter trap).
+click 930 241
 dump following
 grep -q 'list item The Night Sky' /out/following.txt
 if grep -q 'list item City Voices' /out/following.txt; then exit 1; fi
+click 846 241
+dump live-guide
+grep -q 'list item City Voices' /out/live-guide.txt
+if grep -q 'list item The Night Sky' /out/live-guide.txt; then exit 1; fi
+click 930 241
 shot following
 ctrl 7
 sleep .3
@@ -544,4 +557,4 @@ grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log
 grep -q 'Night Express' "$OUT/focus.log"
 grep -q 'Bookmark Harbor bell' "$OUT/focus.log"
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
-echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, service links, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep and offline recovery" > "$OUT/passed"
+echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep and offline recovery" > "$OUT/passed"

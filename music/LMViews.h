@@ -21,7 +21,7 @@ typedef enum {
     LMRepeatOne
 } LMRepeatMode;
 
-@class LMForm, LMProgress, LMLoadingIndicator, LMTransferStatus, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
+@class LMForm, LMProgress, LMLoadingIndicator, LMTransferStatus, LMSegments, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
 @public
@@ -33,6 +33,7 @@ typedef enum {
     PlayerBar *bar;
     LMBarField *searchField, *newPlaylistField;
     LMBarButton *browse, *tags, *newButton, *create, *cancel, *addFolder, *back;
+    LMSegments *radioModeSegments, *radioScopeSegments, *guideScopeSegments, *showScopeSegments;
     LMBarButton *actions[6];
     LMBarField *fields[6];
     LMTrack *editing;
@@ -49,7 +50,10 @@ typedef enum {
     LMListening *listen;
     NSArray *programs;
     NSUInteger guideStationCount;
-    BOOL guideOpen, liveOnly, followedOnly, partialGuide, cachedGuide;
+    BOOL guideOpen, partialGuide, cachedGuide;
+    NSInteger radioScope, guideScope, showScope;
+    NSMutableDictionary *radioBuckets, *showBuckets;
+    NSString *radioSearchTerm, *showSearchTerm, *taskBucket;
     NSTimeInterval nextGuideChange;
     NSWindow *serverWindow;
     LMForm *serverForm;
@@ -73,7 +77,7 @@ typedef enum {
     LMActivity *transfer;
     LMBarButton *stopTransfer;
     LMProgress *transferProgress;
-    LMLoadingIndicator *stageProgress;
+    LMLoadingIndicator *stageProgress, *centerLoader;
     LMTransferStatus *transferStatus;
     NSString *notesID, *lookupText;
     BOOL stopping;
@@ -192,6 +196,7 @@ typedef enum {
 
 @interface LMMusicController (Sources)
 - (void)beginSource:(NSString *)action title:(NSString *)title term:(NSString *)term item:(LMTrack *)item;
+- (void)finishSource;
 - (void)clearSourceSearch;
 - (void)goHome:(id)sender;
 - (void)goShows:(id)sender;
@@ -201,6 +206,14 @@ typedef enum {
 - (void)toggleLive:(id)sender;
 - (void)toggleFollowing:(id)sender;
 - (void)followProgram:(id)sender;
+- (void)changeRadioMode:(id)sender;
+- (void)changeRadioScope:(id)sender;
+- (void)changeGuideScope:(id)sender;
+- (void)changeShowScope:(id)sender;
+- (void)refreshDirectory:(id)sender;
+- (void)clearDirectorySearch:(id)sender;
+- (void)toggleRowSaved:(LMTrack *)track;
+- (void)supersedeLookupIfNeeded;
 - (void)goDownloads:(id)sender;
 - (void)startSources;
 - (void)showTransfer:(id)sender;

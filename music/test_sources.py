@@ -234,10 +234,12 @@ class Test(unittest.TestCase):
 
     def test_bands(self):
         rows = [dict(name=name, url=base+'/'+str(i)) for i,name in enumerate(
-            ['Ambient Sounds', 'AM 720', 'News 810AM', 'WXYZ-FM', 'FM99', 'Damar'])]
+            ['Ambient Sounds', 'AM 720', 'News 810AM', 'FM Kahoku (JOZZ5AM-FM)', 'KVTO AM1400 ??????',
+             'WXYZ-FM', 'FM99', '93.9 FM', 'Damar'])]
         with patch.object(sources, 'read', return_value=json.dumps(rows)):
             self.assertEqual([r['title'] for r in sources.directory('radio', 'AM')], ['AM 720', 'News 810AM'])
-            self.assertEqual([r['title'] for r in sources.directory('radio', 'fm')], ['WXYZ-FM', 'FM99'])
+            self.assertEqual([r['title'] for r in sources.directory('radio', 'fm')],
+                             ['FM Kahoku (JOZZ5AM-FM)', 'WXYZ-FM', 'FM99', '93.9 FM'])
 
     def test_guide(self):
         guide = sources.guide()

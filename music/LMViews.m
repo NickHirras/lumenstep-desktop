@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
@@ -24,10 +25,45 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 
 static LMBarButton *button(NSView *host, id owner, SEL action, NSString *name) {
     LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [b setOutlined:YES];
     [b configure:name label:name selected:NO palette:LMPaletteCurrent()];
     [b setTarget:owner]; [b setAction:action]; [host addSubview:b];
     return b;
 }
+static void drawCenteredText(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned ink) {
+    if (![text length] || box.size.width<=0) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,bold),NSFontAttributeName,
+        LMRawColor(ink),NSForegroundColorAttributeName,nil];
+    NSString *line = LMFit(text,MAX(0,box.size.width-8),attrs);
+    NSSize sz = [line sizeWithAttributes:attrs];
+    [line drawAtPoint:NSMakePoint(round(NSMidX(box)-sz.width/2),round(NSMidY(box)-sz.height/2)) withAttributes:attrs];
+}
+static NSString *programTimeText(LMTrack *t) {
+    BOOL live=[t isLiveProgram];
+    NSTimeZone *tz=[NSTimeZone localTimeZone];
+    NSDate *start=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:@"start"] doubleValue]];
+    NSDate *end=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:@"end"] doubleValue]];
+    if (live) return [end descriptionWithCalendarFormat:@"● Live until %H:%M" timeZone:tz locale:nil];
+    NSString *today=[[NSDate date] descriptionWithCalendarFormat:@"%Y-%m-%d" timeZone:tz locale:nil];
+    NSString *day=[[start descriptionWithCalendarFormat:@"%Y-%m-%d" timeZone:tz locale:nil] isEqual:today]?@"Today":
+        [start descriptionWithCalendarFormat:@"%a" timeZone:tz locale:nil];
+    return [NSString stringWithFormat:@"%@ · %@–%@",day,
+        [start descriptionWithCalendarFormat:@"%H:%M" timeZone:tz locale:nil],
+        [end descriptionWithCalendarFormat:@"%H:%M" timeZone:tz locale:nil]];
+}
+
+@interface MusicSegments : LMSegments {
+@public
+    BOOL allowReselect;
+}
+@end
+@implementation MusicSegments
+- (void)choose:(NSButton *)sender {
+    if ([sender tag] == selected && !allowReselect) return;
+    [self setSelectedIndex:[sender tag]];
+    if (command) [NSApp sendAction:command to:receiver from:self];
+}
+@end
 static void place(NSView *v, NSRect frame) {
     [v setHidden:NSIsEmptyRect(frame)];
     if (!NSIsEmptyRect(frame)) [v setFrame:frame];
@@ -227,19 +263,11 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         LMPalette palette=LMPaletteCurrent();
         NSBezierPath *tile=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:LMRadiusControl yRadius:LMRadiusControl];
         [[LMRawColor(palette.accentText) colorWithAlphaComponent:LMOpacityPressed] set]; [tile fill];
-        if ([[[t source] objectForKey:@"url"] length]) {
-            CGFloat x=NSMidX(rect), y=NSMidY(rect);
+        for (int i=-1;i<=1;i+=2) {
+            CGFloat x=NSMidX(rect)-10,y=NSMidY(rect)+5*i;
             [LMRawColor(palette.accentText) set];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-10,y-10,20,20)] stroke];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-5,y-10,10,20)] stroke];
-            LMLine(x-10,y,x+10,y,palette.accentText,1.5);
-        } else {
-            for (int i=-1;i<=1;i+=2) {
-                CGFloat x=NSMidX(rect)-10,y=NSMidY(rect)+5*i;
-                [LMRawColor(palette.accentText) set];
-                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y-4,20,8) xRadius:2 yRadius:2] stroke];
-                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+3,y-1.5,3,3)] fill];
-            }
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y-4,20,8) xRadius:2 yRadius:2] stroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+3,y-1.5,3,3)] fill];
         }
         return;
     }
@@ -293,6 +321,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
 
 @implementation MusicList
 - (void)dealloc { [items release]; [super dealloc]; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSString *)selected {
     NSUInteger i = [[rowSelection indexes] firstIndex];
     return i<[items count] ? [[rowSelection keys] objectAtIndex:i] : nil;
@@ -374,11 +403,70 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     else [c playTrack:[items objectAtIndex:i] inContext:c->tracks];
     return YES;
 }
+- (BOOL)hasStarForTrack:(LMTrack *)t {
+    return ([t isStation] || [t isProgram] || [t isShow]) && ![[t source] objectForKey:@"server"];
+}
+- (BOOL)isStarredTrack:(LMTrack *)t {
+    if ([t isProgram]) return [c->listen->following containsObject:[[t source] objectForKey:@"series"]?:@""];
+    if ([t isStation]) return [c->listen->favorites containsObject:[t path]?:@""];
+    if ([t isShow]) return [c->listen->subscriptions containsObject:[t path]?:@""];
+    return NO;
+}
+- (NSRect)starRectForRow:(NSUInteger)i {
+    if (side || home || albums || artists || welcome || c->openBook || i>=[items count]) return NSZeroRect;
+    LMTrack *t = [items objectAtIndex:i];
+    if (![t isKindOfClass:[LMTrack class]] || ![self hasStarForTrack:t]) return NSZeroRect;
+    NSRect r = [self rectForRow:i];
+    CGFloat s = c->scale;
+    if (NSWidth(r)-2*LMSpace3-50 <= 340*s) return NSZeroRect;
+    return NSMakeRect(NSMaxX(r)-LMSpace3-30*s, round(NSMidY(r)-15*s), 30*s, 30*s);
+}
+- (NSString *)actionTitleForRow:(NSUInteger)i {
+    if (side || home || albums || artists || welcome || c->openBook || i>=[items count]) return nil;
+    LMTrack *t = [items objectAtIndex:i];
+    if (![t isKindOfClass:[LMTrack class]] || ![t source]) return nil;
+    NSString *kind = [[t source] objectForKey:@"kind"];
+    if ([kind isEqual:@"portal"]) return @"Connect…";
+    if ([self current:i]) return @"● Playing";
+    BOOL active = (i == lmHoverRow) || [[rowSelection indexes] containsIndex:i];
+    if (!active) return nil;
+    if ([t isProgram]) return [t isLiveProgram] ? @"▶ Listen" : @"Details";
+    if ([t isStation] || [t isEpisode] || [kind isEqual:@"song"]) return @"▶ Play";
+    if ([t isShow]) return @"Episodes";
+    if ([kind isEqual:@"shelf"]) return @"Browse";
+    if ([kind isEqual:@"volume"]) return @"Chapters";
+    return nil;
+}
+- (NSRect)actionRectForRow:(NSUInteger)i title:(NSString *)act {
+    if (![act length] || i>=[items count]) return NSZeroRect;
+    NSRect r = [self rectForRow:i];
+    CGFloat s = c->scale;
+    if (NSWidth(r)-2*LMSpace3-50 <= 340*s) return NSZeroRect;
+    LMTrack *t = [items objectAtIndex:i];
+    CGFloat end = [self hasStarForTrack:t] ? (NSMaxX(r)-LMSpace3-36*s) : (NSMaxX(r)-LMSpace3);
+    CGFloat w = ([act isEqual:@"Connect…"] || [act isEqual:@"● Playing"] ? 90 : 78) * s;
+    CGFloat h = 26 * s;
+    return NSMakeRect(end-w, round(NSMidY(r)-h/2), w, h);
+}
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     for (NSUInteger i=0;i<grid.count;i++) {
-        if (!NSPointInRect(p,[self rectForRow:i])) continue;
+        NSRect r = [self rectForRow:i];
+        if (!NSPointInRect(p,r)) continue;
         [self lumenAccessibilityFocusAtIndex:i];
+        NSRect star = [self starRectForRow:i];
+        if (!NSIsEmptyRect(star) && NSPointInRect(p,star)) {
+            [self selectRow:i];
+            [c toggleRowSaved:[items objectAtIndex:i]];
+            return;
+        }
+        NSString *act = [self actionTitleForRow:i];
+        NSRect pill = [self actionRectForRow:i title:act];
+        if (!NSIsEmptyRect(pill) && NSPointInRect(p,pill)) {
+            if ([self current:i]) { [self selectRow:i]; [c togglePlayPause:self]; }
+            else [self activateRow:i];
+            return;
+        }
         if (side || [event clickCount]==2) [self activateRow:i];
         else [self selectRow:i];
         return;
@@ -417,18 +505,46 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         label(@"Music",NSMakeRect(20,grid.origin.y+LMViewAllSongs*grid.stride.height+4,180,32),body,YES,p.mutedStrong);
         if ([items count]>LMViewPlaylist) label(@"Playlists",NSMakeRect(20,grid.origin.y+LMViewPlaylist*grid.stride.height+LMSpace9+4,180,32),body,YES,p.mutedStrong);
     } else if (![items count]) {
-        if (!c->worker) {
-            NSString *empty=c->viewingMarks?@"Choose Add Bookmark while listening to save a passage":
+        if (c->worker) {
+            NSRect vr = [self visibleRect];
+            label(c->taskTitle ?: @"Loading…",
+                NSMakeRect(NSMinX(vr)+LMSpace4, round(NSMidY(vr)+LMSizeLoadingContainer/2+6), MAX(0,NSWidth(vr)-2*LMSpace4), 26*s),
+                body, NO, p.mutedStrong);
+        } else {
+            BOOL radioTyping = c->activeSection==LMViewRadio && !c->guideOpen && getenv("LUMEN_PERSONAL") &&
+                [c->searchQuery length] && ![c->searchQuery isEqualToString:c->radioSearchTerm?:@""];
+            BOOL showTyping = c->activeSection==LMViewShows && !c->listen->show && getenv("LUMEN_PERSONAL") &&
+                [c->searchQuery length] && ![c->searchQuery isEqualToString:c->showSearchTerm?:@""];
+            NSString *empty = radioTyping ? ([c->searchQuery hasPrefix:@"http"] ?
+                    @"Press Return or click Search to open this radio stream URL" :
+                    [NSString stringWithFormat:@"Press Return or click Search to find “%@” in Radio Browser", c->searchQuery]) :
+                showTyping ? ([c->searchQuery hasPrefix:@"http"] ?
+                    @"Press Return or click Search to open this podcast RSS feed" :
+                    [NSString stringWithFormat:@"Press Return or click Search to find “%@” in Apple Podcasts", c->searchQuery]) :
+                c->viewingMarks?@"Choose Add Bookmark while listening to save a passage":
                 c->activeSection==LMViewBooks?@"Add a book to start listening":
                 c->activeSection==LMViewServices?@"No results · Try a different search":
-                c->guideOpen?(c->followedOnly?@"No followed programs here · Clear Following to browse":
-                    c->liveOnly?@"No live programs · Clear On Now to browse":@"Refresh to load program listings"):
-                c->activeSection==LMViewRadio?@"Find Stations to browse live radio":
-                c->activeSection==LMViewShows?(c->listen->show?@"Refresh to load episodes":@"Enter a show name or paste a feed URL"):
+                c->guideOpen?(c->guideScope==2?([c->listen->following count]?
+                    @"No upcoming broadcasts found for your followed shows · Switch to All to browse":
+                    @"No followed shows yet · Click ★ on any program in All or On Now to track its airings"):
+                    c->guideScope==1?@"No live programs match right now · Switch to All to see upcoming schedules":
+                    @"Click Refresh to load program listings"):
+                c->activeSection==LMViewRadio?([c->radioSearchTerm length]?
+                    [NSString stringWithFormat:@"No stations matched “%@” · Try a call sign, city, state:Illinois or tag:jazz", c->radioSearchTerm]:
+                    c->radioScope==0?@"No saved stations yet · Choose Popular, AM or FM above to discover live radio":
+                    @"Click Refresh to load stations"):
+                c->activeSection==LMViewShows?(c->listen->show?@"Click Refresh to load episodes":
+                    [c->showSearchTerm length]?[NSString stringWithFormat:@"No podcasts matched “%@” · Try another title or paste an RSS URL", c->showSearchTerm]:
+                    c->showScope==0?@"No subscribed podcasts yet · Choose Science, History or Comedy above, or search by name":
+                    @"Click Refresh to load podcasts"):
                 c->activeSection==LMViewDownloads?@"Downloaded episodes appear here":
                 home?@"Choose Podcasts or Radio to start listening":@"No songs here";
-            label([c->searchQuery length] && c->activeSection!=LMViewServices?@"No local matches · Esc to clear":empty,
-                NSInsetRect([self visibleRect],LMSpace4,0),body,NO,p.mutedStrong);
+            BOOL localFilter = [c->searchQuery length] && !radioTyping && !showTyping &&
+                c->activeSection!=LMViewServices &&
+                !(c->activeSection==LMViewRadio && !c->guideOpen && [c->searchQuery isEqualToString:c->radioSearchTerm?:@""]) &&
+                !(c->activeSection==LMViewShows && !c->listen->show && [c->searchQuery isEqualToString:c->showSearchTerm?:@""]);
+            label(localFilter?@"No matches · Press Esc to clear search":empty,
+                NSInsetRect([self visibleRect],LMSpace4,LMSpace4),body,NO,p.mutedStrong);
         }
     }
     if (side && [c->engine currentTrack]) {
@@ -504,12 +620,55 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
             x+=50;
             BOOL wide=right-x>340*s;
             if (wide) {
-                label(detail,NSMakeRect(right-172*s,y-12*s,172*s,24*s),small,YES,p.accentText);
-                right-=180*s;
-            } else if (![[[item source] objectForKey:@"kind"] isEqual:@"portal"])
-                detail=[NSString stringWithFormat:@"%@ · %@",detail,[item artist]];
-            label([item title],NSMakeRect(x,y-21*s,right-x,22*s),body,YES,ink);
-            label(wide?[item artist]:detail,NSMakeRect(x,y+s,right-x,20*s),small,NO,p.mutedStrong);
+                NSRect star=[self starRectForRow:i];
+                if (!NSIsEmptyRect(star)) {
+                    CGFloat st=18*s;
+                    NSRect glyph=NSMakeRect(round(NSMidX(star)-st/2),round(NSMidY(star)-st/2),st,st);
+                    LMDrawStar(glyph,[self isStarredTrack:item],p,p.canvas);
+                    right=NSMinX(star)-8*s;
+                }
+                NSString *act=[self actionTitleForRow:i];
+                NSRect pill=[self actionRectForRow:i title:act];
+                if (!NSIsEmptyRect(pill)) {
+                    BOOL livePill=[act isEqual:@"● Playing"];
+                    BOOL primaryPill=[act isEqual:@"Connect…"] || [act isEqual:@"▶ Play"] || [act isEqual:@"▶ Listen"];
+                    NSBezierPath *bp=[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusControl yRadius:LMRadiusControl];
+                    [LMRawColor(livePill?p.accentSoft:p.controlBg) setFill]; [bp fill];
+                    [LMRawColor((livePill || selected)?p.accentBorder:p.outline) setStroke];
+                    [bp setLineWidth:LMStrokeRule]; [bp stroke];
+                    drawCenteredText(act,pill,small,YES,(livePill || primaryPill)?p.accentText:p.ink);
+                    right=NSMinX(pill)-10*s;
+                }
+                if ([item isProgram]) {
+                    BOOL liveProg=[item isLiveProgram];
+                    NSString *when=programTimeText(item);
+                    CGFloat tw=146*s;
+                    if (right-x>tw+120*s) {
+                        label(when,NSMakeRect(right-tw,y-12*s,tw,24*s),small,liveProg,liveProg?p.accentText:p.mutedStrong);
+                        right-=tw+8*s;
+                    }
+                } else if ([item isEpisode] || [[[item source] objectForKey:@"kind"] isEqual:@"song"]) {
+                    NSString *meta=[c->listen detail:item];
+                    CGFloat mw=142*s;
+                    if (right-x>mw+120*s) {
+                        label(meta,NSMakeRect(right-mw,y-12*s,mw,24*s),small,NO,p.mutedStrong);
+                        right-=mw+8*s;
+                    }
+                } else if ([item isShow] && [self isStarredTrack:item] && NSIsEmptyRect(pill)) {
+                    CGFloat sw=84*s;
+                    if (right-x>sw+120*s) {
+                        label(@"Subscribed",NSMakeRect(right-sw,y-12*s,sw,24*s),small,NO,p.mutedStrong);
+                        right-=sw+8*s;
+                    }
+                }
+            } else if (![[[item source] objectForKey:@"kind"] isEqual:@"portal"]) {
+                if ([item isProgram]) detail=[NSString stringWithFormat:@"%@ · %@",programTimeText(item),[item artist]];
+                else if ([item isStation]) detail=[[item artist] length]?[item artist]:detail;
+                else detail=[NSString stringWithFormat:@"%@ · %@",detail,[item artist]];
+            }
+            NSString *sub = wide ? ([item isStation] && ![[item artist] length] ? @"Live radio stream" : [item artist]) : detail;
+            label([item title],NSMakeRect(x,y-21*s,MAX(0,right-x),22*s),body,YES,ink);
+            label(sub,NSMakeRect(x,y+s,MAX(0,right-x),20*s),small,NO,p.mutedStrong);
         } else if (albums) {
             CGFloat a=NSWidth(r)-16;
             drawAlbumArtwork(NSMakeRect(x-4,r.origin.y+8,a,a),[item album],LMRadiusControl);
@@ -849,6 +1008,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     queueIndex = -1;
     searchQuery = [@"" copy];
     queueIDs=[NSMutableArray new]; history=[NSMutableArray new]; future=[NSMutableArray new];
+    radioBuckets=[NSMutableDictionary new]; showBuckets=[NSMutableDictionary new];
     checkpoint=[[LMCheckpoint alloc] initWithPath:[dataDir stringByAppendingPathComponent:@"player.plist"]
         byteLimit:16*1024*1024];
     scale=MIN(2,MAX(1,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
@@ -868,6 +1028,8 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [serverAccount release]; [serverRows release]; [serverShelf release]; [serverKey release]; [serverTerm release];
     [openBook release]; [bookmarkTarget release]; [lastChapter release];
     [programs release]; [notesID release]; [listen release]; [transferWindow release]; [notesWindow release]; [sleepUntil release]; [sourceError release];
+    [radioBuckets release]; [showBuckets release]; [radioSearchTerm release]; [showSearchTerm release]; [taskBucket release];
+    [radioModeSegments release]; [radioScopeSegments release]; [guideScopeSegments release]; [showScopeSegments release];
     [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
     [history release]; [future release]; [checkpoint release]; [activePlaylist release];
     [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
@@ -881,13 +1043,16 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     window=[[MusicWindow alloc] initWithContentRect:frame styleMask:NSTitledWindowMask|NSClosableWindowMask|
         NSMiniaturizableWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Listen"]; [window setReleasedWhenClosed:NO];
+    [window setAcceptsMouseMovedEvents:YES];
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,540)];
     surface=[[[MusicSurface alloc] initWithFrame:frame] autorelease];
     ((MusicSurface *)surface)->c=self;
     [window setContentView:surface];
     sidebarView=[[[MusicList alloc] initWithFrame:NSZeroRect] autorelease];
     sidebarView->c=self; sidebarView->side=YES;
+    [sidebarView setTracksHoveredRow:YES];
     stageView=[[[MusicList alloc] initWithFrame:NSZeroRect] autorelease]; stageView->c=self;
+    [stageView setTracksHoveredRow:YES];
     sideScroll=pane(surface,sidebarView); stageScroll=pane(surface,stageView);
     searchField=input(surface,@"Search music",self);
     [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
@@ -896,6 +1061,21 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     newButton=button(surface,self,@selector(showNewPlaylistPrompt:),@"New Playlist");
     addFolder=button(surface,self,@selector(importFolderPanel:),@"Add Folder");
     back=button(surface,self,@selector(clearDrilldown),@"Back");
+    [back setIcon:LMIconBack];
+    radioModeSegments=[[MusicSegments alloc] initWithFrame:NSMakeRect(0,0,248,32)
+        labels:[NSArray arrayWithObjects:@"Stations",@"Program Guide",nil] target:self action:@selector(changeRadioMode:)];
+    [surface addSubview:radioModeSegments];
+    radioScopeSegments=[[MusicSegments alloc] initWithFrame:NSMakeRect(0,0,272,32)
+        labels:[NSArray arrayWithObjects:@"Saved",@"Popular",@"AM",@"FM",nil] target:self action:@selector(changeRadioScope:)];
+    ((MusicSegments *)radioScopeSegments)->allowReselect=YES;
+    [surface addSubview:radioScopeSegments];
+    guideScopeSegments=[[MusicSegments alloc] initWithFrame:NSMakeRect(0,0,252,32)
+        labels:[NSArray arrayWithObjects:@"All",@"On Now",@"Following",nil] target:self action:@selector(changeGuideScope:)];
+    [surface addSubview:guideScopeSegments];
+    showScopeSegments=[[MusicSegments alloc] initWithFrame:NSMakeRect(0,0,384,32)
+        labels:[NSArray arrayWithObjects:@"Subscribed",@"Science",@"History",@"Comedy",nil] target:self action:@selector(changeShowScope:)];
+    ((MusicSegments *)showScopeSegments)->allowReselect=YES;
+    [surface addSubview:showScopeSegments];
     newPlaylistField=input(surface,@"Playlist name",self);
     [newPlaylistField setTarget:self]; [newPlaylistField setAction:@selector(confirmNewPlaylist:)];
     create=button(surface,self,@selector(confirmNewPlaylist:),@"Create");
@@ -919,6 +1099,8 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [status setFont:LMFont(LMTypeLabelSize,NO)]; [surface addSubview:status];
     stageProgress=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)] autorelease];
     [stageProgress setActive:NO]; [surface addSubview:stageProgress];
+    centerLoader=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoadingContainer,LMSizeLoadingContainer)] autorelease];
+    [centerLoader setContained:YES]; [centerLoader setActive:NO]; [surface addSubview:centerLoader];
     bar=[[PlayerBar alloc] initWithOwner:self]; [surface addSubview:bar];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Listen" menuX:0];
     [window setDelegate:self];
@@ -1072,9 +1254,42 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (![tagScroll isHidden]) [inspectorView setFrameSize:NSMakeSize([tagScroll contentSize].width,MAX(500,[tagScroll contentSize].height))];
     NSRect r=l.detail;
     BOOL queue=activeSection==LMViewQueue;
-    BOOL drill=selectedAlbumFilter || selectedArtistFilter || listen->show || openBook;
+    BOOL drill=(selectedAlbumFilter || selectedArtistFilter || listen->show || openBook) && !guideOpen;
     CGFloat x=r.origin.x+LMPageInset(r.size.width);
-    place(back,drill&&!NSIsEmptyRect(r)?NSMakeRect(x,r.origin.y+16,64,32):NSZeroRect);
+    place(back,drill&&!NSIsEmptyRect(r)?NSMakeRect(x,r.origin.y+16,74,32):NSZeroRect);
+    BOOL showRadioMode=!NSIsEmptyRect(r) && activeSection==LMViewRadio;
+    BOOL showRadioScope=showRadioMode && !guideOpen && getenv("LUMEN_PERSONAL");
+    BOOL showGuideScope=showRadioMode && guideOpen;
+    BOOL showPodScope=!NSIsEmptyRect(r) && activeSection==LMViewShows && !listen->show && getenv("LUMEN_PERSONAL");
+    NSFont *segFont=LMFont(LMTypeActionSize,NO);
+    [radioModeSegments setSegmentFont:segFont]; [radioScopeSegments setSegmentFont:segFont];
+    [guideScopeSegments setSegmentFont:segFont]; [showScopeSegments setSegmentFont:segFont];
+    [radioModeSegments setSelectedIndex:guideOpen?1:0];
+    [radioScopeSegments setSelectedIndex:radioScope];
+    [guideScopeSegments setSelectedIndex:guideScope];
+    [showScopeSegments setSelectedIndex:showScope];
+    CGFloat maxX=NSMaxX(r)-8;
+    if (showRadioMode) {
+        CGFloat mw=MIN(248*scale, MAX(140, maxX-x));
+        place(radioModeSegments, mw>=140?NSMakeRect(x,r.origin.y+76,mw,32):NSZeroRect);
+        if (mw>=140) x+=mw+8;
+    } else place(radioModeSegments, NSZeroRect);
+    if (showRadioScope && x+200<=maxX) {
+        CGFloat sw=MIN(272*scale, maxX-x);
+        place(radioScopeSegments, NSMakeRect(x,r.origin.y+76,sw,32));
+        x+=sw+8;
+    } else place(radioScopeSegments, NSZeroRect);
+    if (showGuideScope && x+180<=maxX) {
+        CGFloat gw=MIN(252*scale, maxX-x);
+        place(guideScopeSegments, NSMakeRect(x,r.origin.y+76,gw,32));
+        x+=gw+8;
+    } else place(guideScopeSegments, NSZeroRect);
+    if (showPodScope) {
+        CGFloat pw=MIN(384*scale, MAX(200, maxX-x));
+        place(showScopeSegments, x+200<=maxX?NSMakeRect(x,r.origin.y+76,pw,32):NSZeroRect);
+        if (x+200<=maxX) x+=pw+8;
+    } else place(showScopeSegments, NSZeroRect);
+
     NSString *sortNames[]={@"By album",@"By title",@"By artist",@"By time"};
     NSString *normal[]={@"Play All",@"Play Next",@"Queue", [selectedTrack isFavorite]?@"Unfavorite":@"Favorite",sortNames[sortMode],@"Add to Playlist…"};
     SEL normalActions[]={@selector(playAllVisible:),@selector(playNext:),@selector(enqueue:),@selector(favorite:),@selector(cycleSortMode:),@selector(addToPlaylist:)};
@@ -1088,8 +1303,14 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         if (online && !normal[i]) { place(actions[i],NSZeroRect); continue; }
         NSString *name=queue?queueNames[i]:normal[i];
         SEL action=queue?queueActions[i]:normalActions[i];
+        NSInteger icon=-1;
+        if (sel_isEqual(action,@selector(refreshGuide:)) || sel_isEqual(action,@selector(refreshDirectory:)) ||
+            sel_isEqual(action,@selector(refreshShow:))) icon=LMIconRefresh;
+        else if (sel_isEqual(action,@selector(findSources:))) icon=LMIconSearch;
+        else if (sel_isEqual(action,@selector(clearDirectorySearch:))) icon=LMIconClose;
+        [actions[i] setIcon:icon];
         CGFloat width=ceil([name sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(14,YES)
-            forKey:NSFontAttributeName]].width)+24;
+            forKey:NSFontAttributeName]].width)+24+(icon>=0?LMSizeIcon+LMSpace2:0);
         if ((stageView->albums || stageView->artists) && i>0) {
             action=i==1?@selector(shuffleAllVisible:):@selector(cycleSortMode:);
             name=i==1?@"Shuffle":sortNames[sortMode];
@@ -1097,13 +1318,17 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         }
         if (sel_isEqual(action,@selector(cycleSortMode:))) width=108;
         if (sel_isEqual(action,@selector(favorite:))) width=108;
-        BOOL selected=(sel_isEqual(action,@selector(toggleLive:)) && liveOnly) ||
-            (sel_isEqual(action,@selector(toggleFollowing:)) && followedOnly);
-        [actions[i] configure:name label:name selected:selected palette:p];
-        [actions[i] setPrimary:(online && i==0) || sel_isEqual(action,@selector(playAllVisible:))];
+        BOOL isPrimary=sel_isEqual(action,@selector(playAllVisible:)) ||
+            sel_isEqual(action,@selector(playPoint:)) ||
+            sel_isEqual(action,@selector(findSources:)) ||
+            (activeSection==LMViewServices && i==0) ||
+            (activeSection==LMViewHome && i==0 && selectedTrack!=nil);
+        [actions[i] configure:name label:name selected:NO palette:p];
+        [actions[i] setPrimary:isPrimary];
+        [actions[i] setOutlined:!isPrimary];
         [actions[i] setAction:action];
         [actions[i] setEnabled:[self allowed:action]];
-        place(actions[i],x+width<=NSMaxX(r)-8?NSMakeRect(x,r.origin.y+76,width,32):NSZeroRect);
+        place(actions[i],x+width<=maxX?NSMakeRect(x,r.origin.y+76,width,32):NSZeroRect);
         x+=width+8;
     }
     if (!NSIsEmptyRect(r)) {
@@ -1112,6 +1337,17 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     place(stageScroll,r);
     if (![sideScroll isHidden]) [sidebarView fit:[sideScroll contentSize]];
     if (![stageScroll isHidden]) [stageView fit:[stageScroll contentSize]];
+    BOOL emptyStageLoading = worker && !NSIsEmptyRect(r) && ![stageView->items count];
+    if (emptyStageLoading) {
+        [centerLoader setLabel:taskTitle ?: @"Loading…"];
+        [centerLoader setFrame:NSMakeRect(round(NSMidX(r)-LMSizeLoadingContainer/2),
+            round(NSMidY(r)-LMSizeLoadingContainer/2-12),LMSizeLoadingContainer,LMSizeLoadingContainer)];
+        [centerLoader setHidden:NO];
+        [centerLoader setWorkingDelayed:YES];
+    } else {
+        [centerLoader setWorkingDelayed:NO];
+        [centerLoader setHidden:YES];
+    }
     place(cancelJob,worker?NSMakeRect(w-96,bottom-32,88,32):NSZeroRect);
     [cancelJob setEnabled:!stopping];
     CGFloat statusX=16;
@@ -1136,7 +1372,9 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     LMAccessibilityCollectionDidChange(stageView);
     [surface setNeedsDisplay:YES];
     NSView *order[]={browse,searchField,newPlaylistField,create,cancel,addFolder,newButton,tags,sidebarView,
-        back,actions[0],actions[1],actions[2],actions[3],actions[4],actions[5],cancelJob,stageView,fields[0],fields[1],fields[2],fields[3],
+        back,[radioModeSegments selectedButton],[radioScopeSegments selectedButton],
+        [guideScopeSegments selectedButton],[showScopeSegments selectedButton],
+        actions[0],actions[1],actions[2],actions[3],actions[4],actions[5],cancelJob,stageView,fields[0],fields[1],fields[2],fields[3],
         fields[4],fields[5],[[inspectorView subviews] objectAtIndex:6],[[inspectorView subviews] objectAtIndex:7],
         bar->shuffle,bar->prev,bar->play,bar->next,bar->repeat,bar->time,bar->mute,bar->volume,bar->percent};
     NSView *first=nil,*prior=nil;
@@ -1168,8 +1406,13 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)escape {
     if ([bar->time isTrackingTime]) { [bar->time cancelTrackingTime]; return; }
     if (newPlaylistBarVisible) { [self cancelNewPlaylist:nil]; return; }
-    if ([searchField currentEditor] || [searchQuery length]) {
-        [window makeFirstResponder:stageView]; [searchField setStringValue:@""];
+    if ([searchField currentEditor] || [searchQuery length] ||
+        (!guideOpen && ((activeSection==LMViewRadio && [radioSearchTerm length]) ||
+                        (activeSection==LMViewShows && !listen->show && [showSearchTerm length])))) {
+        [window makeFirstResponder:stageView];
+        if (activeSection==LMViewRadio && !guideOpen) { [radioSearchTerm release]; radioSearchTerm=nil; }
+        if (activeSection==LMViewShows && !listen->show) { [showSearchTerm release]; showSearchTerm=nil; }
+        [searchField setStringValue:@""];
         [self fieldChanged:nil]; return;
     }
     if (guideOpen) { [self goRadio:nil]; return; }
@@ -1181,7 +1424,11 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (compact) { navigation=NO; inspectorVisible=NO; }
     [self closeShow]; [self sourceMessage:nil];
     [stageView scrollPoint:NSZeroPoint];
-    if (section<LMViewAllSongs || activeSection<LMViewAllSongs) [self clearSourceSearch];
+    if (section<LMViewAllSongs || activeSection<LMViewAllSongs) {
+        [radioSearchTerm release]; radioSearchTerm=nil;
+        [showSearchTerm release]; showSearchTerm=nil;
+        [self clearSourceSearch];
+    }
     if (section<LMViewAllSongs) inspectorVisible=NO;
     guideOpen=NO;
     activeSection=section;
@@ -1269,6 +1516,10 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (NSArray *)visibleTracks {
     if (activeSection==LMViewServices && serverAccount &&
         (serverShelf || ![[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"])) return serverRows;
+    if (activeSection==LMViewRadio && !guideOpen && [radioSearchTerm length] && [searchQuery isEqualToString:radioSearchTerm])
+        return [self sourceRows];
+    if (activeSection==LMViewShows && !listen->show && [showSearchTerm length] && [searchQuery isEqualToString:showSearchTerm])
+        return [self sourceRows];
     if (activeSection<LMViewAllSongs) return [library tracksMatchingQuery:searchQuery source:[self sourceRows] sortMode:LMSortOriginal];
     NSArray *source = [library allTracks];
     if (activeSection == LMViewQueue) {
@@ -1421,8 +1672,11 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 }
 - (BOOL)allowed:(SEL)a {
     NSInteger i=[self chosen];
-    if (sel_isEqual(a,@selector(goGuide:))) return !worker;
-    if (sel_isEqual(a,@selector(refreshGuide:))) return guideOpen && !worker;
+    BOOL lookupCancelable = !worker || [task isEqual:@"radio"] || [task isEqual:@"shows"] || [task isEqual:@"guide"];
+    if (sel_isEqual(a,@selector(goGuide:))) return lookupCancelable;
+    if (sel_isEqual(a,@selector(refreshGuide:))) return guideOpen && lookupCancelable;
+    if (sel_isEqual(a,@selector(refreshDirectory:))) return getenv("LUMEN_PERSONAL") && lookupCancelable;
+    if (sel_isEqual(a,@selector(clearDirectorySearch:))) return [radioSearchTerm length]>0 || [showSearchTerm length]>0;
     if (sel_isEqual(a,@selector(toggleFollowing:)) || sel_isEqual(a,@selector(toggleLive:))) return guideOpen;
     if (sel_isEqual(a,@selector(followProgram:))) return guideOpen && [selectedTrack isProgram];
     if (sel_isEqual(a,@selector(disconnectServer:))) return serverAccount && !worker;
@@ -1446,7 +1700,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
             (!openBook || [[openBook path] isEqual:[[engine currentTrack] path]]);
     if (sel_isEqual(a,@selector(changeSpeed:))) return [[engine currentTrack] isSpoken];
     if (sel_isEqual(a,@selector(openSelection:))) return selectedTrack && (!worker || (![selectedTrack isShow] && ![selectedTrack isNavigation]));
-    if (sel_isEqual(a,@selector(topic:)) || sel_isEqual(a,@selector(findSources:))) return !guideOpen && !worker && (activeSection==LMViewRadio || (activeSection==LMViewShows && !listen->show));
+    if (sel_isEqual(a,@selector(findSources:))) return !guideOpen && lookupCancelable && (activeSection==LMViewRadio || (activeSection==LMViewShows && !listen->show));
     if (sel_isEqual(a,@selector(toggleSaved:))) return [selectedTrack isProgram] || listen->show || [selectedTrack isStation] || (!worker && [selectedTrack isShow]);
     if (sel_isEqual(a,@selector(saveEpisode:))) return !worker && [selectedTrack isEpisode];
     if (sel_isEqual(a,@selector(episodeNotes:))) return [selectedTrack isEpisode];

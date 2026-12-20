@@ -21,14 +21,12 @@
 }
 - (NSArray *)serviceRows {
     if (serverAccount) return serverRows;
-    NSString *names[]={@"Spotify",@"Apple Music",@"YouTube Music",@"Audible",@"Navidrome",@"Jellyfin",@"Audiobookshelf"};
-    NSString *descriptions[]={@"Music and podcasts",@"Music and radio",@"Music and videos",@"Audiobooks and podcasts",
-        @"Stream your Subsonic music library",@"Browse music on your media server",@"Listen to books by chapter"};
-    NSString *sites[]={@"https://open.spotify.com/",@"https://music.apple.com/",@"https://music.youtube.com/",@"https://www.audible.com/library"};
+    NSString *names[]={@"Navidrome",@"Jellyfin",@"Audiobookshelf"};
+    NSString *descriptions[]={@"Stream your Subsonic music library",@"Browse music on your media server",@"Listen to books by chapter"};
     NSMutableArray *rows=[NSMutableArray array];
-    for (int i=0;i<7;i++) {
+    for (int i=0;i<3;i++) {
         NSDictionary *record=[NSDictionary dictionaryWithObjectsAndKeys:@"portal",@"kind",names[i],@"title",
-            descriptions[i],@"artist",i<4?sites[i]:@"",@"url",i<4?@"Open in browser":@"Connect…",@"detail",
+            descriptions[i],@"artist",@"",@"url",@"Connect…",@"detail",
             [NSString stringWithFormat:@"%064d",i+1],@"id",nil];
         [rows addObject:[LMTrack source:record directory:nil]];
     }
@@ -36,8 +34,7 @@
 }
 - (void)serviceButtons:(NSString **)names commands:(SEL *)commands {
     if (!serverAccount) {
-        names[0]=[[[selectedTrack source] objectForKey:@"url"] length]?@"Open in Browser":@"Connect…";
-        commands[0]=@selector(openSelection:);
+        names[0]=@"Connect…"; commands[0]=@selector(openSelection:);
         names[1]=@"Now Playing"; commands[1]=@selector(nowPlaying:);
         return;
     }
@@ -113,16 +110,7 @@
         if ([[[track source] objectForKey:@"kind"] isEqual:@"shelf"]) [self clearSourceSearch];
         [self browseServer:track page:0]; return;
     }
-    // Only the built-in directory can supply browser destinations.
-    NSString *url=[[track source] objectForKey:@"url"];
-    if ([url length]) {
-        if (![[[self serviceRows] valueForKeyPath:@"source.url"] containsObject:url]) return;
-        GError *launchError=NULL;
-        if (!g_app_info_launch_default_for_uri([url UTF8String],NULL,&launchError))
-            [self showToast:@"Could not open service · Check your default browser"];
-        else [self showToast:@"Opened in browser · Use Now Playing for compatible players"];
-        g_clear_error(&launchError); return;
-    }
+    if (![[[self serviceRows] valueForKey:@"title"] containsObject:[track title]]) return;
     if ([serverWindow isVisible]) { [serverWindow makeKeyAndOrderFront:nil]; return; }
     [serverType release]; serverType=[[track title] copy];
     BOOL token=[serverType isEqual:@"Audiobookshelf"];

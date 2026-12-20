@@ -334,11 +334,25 @@ def directory(kind, term):
         args = dict(hidebroken='true', order='clickcount', reverse='true', limit=60)
         if value.strip():
             args[field] = value.strip()
-        # The directory has no band field. Match explicit labels only, never
-        # infer a terrestrial frequency from an arbitrary number in the name.
-        if term.upper() in ('AM', 'FM'):
-            band = re.compile(r'(?<![^\W\d_])' + term + r'(?![^\W\d_])', re.I)
-            args.update(name=term.upper(), limit=400)
+        # The directory has no band field. Match explicit AM/FM tokens or
+        # frequencies only, skip corrupted ??? names, and never match callsigns
+        # like JOZZ5AM-FM where digits are glued to letters.
+        upper = term.upper()
+        if upper == 'AM':
+            band = re.compile(r'(?<![A-Za-z0-9])(?:\d{3,4}\s*AM|AM(?:\s*\d{3,4})?)(?![A-Za-z0-9])', re.I)
+            args.update(name='AM', limit=400)
+        elif upper == 'FM':
+            band = re.compile(r'(?<![A-Za-z0-9])(?:\d{2,3}(?:\.\d)?\s*FM|FM(?:\s*\d{2,3}(?:\.\d)?)?)(?![A-Za-z0-9])', re.I)
+            args.update(name='FM', limit=400)
+        if band and not TEST:
+            verified = list(CADENCE.items()) if upper == 'AM' else [*GUIDE_STATIONS.items(), *CADENCE.items()]
+            for slug, (vname, vurl) in verified:
+                if band.search(vname):
+                    st = record('station', vurl, vname,
+                                'New York Public Radio' if slug in GUIDE_STATIONS else 'US public radio', key=slug)
+                    result[st['id']] = st
+                if len(result) >= 12:
+                    break
         query = '/json/stations/search?' + urlencode(args)
         try:
             rows = json.loads(read(RADIO + query))
@@ -351,10 +365,13 @@ def directory(kind, term):
             if kind == 'shows':
                 item = record('show', row['feedUrl'], row['collectionName'], row.get('artistName'))
             else:
-                if row.get('hls') or (band and not band.search(row['name'])):
+                rname = row.get('name') or ''
+                if row.get('hls') or '???' in rname:
+                    continue
+                if band and (not band.search(rname) or (term.upper() == 'AM' and rname.upper().startswith('FM '))):
                     continue
                 desc = ' · '.join(filter(None, [row.get('state'), row.get('country'), row.get('codec'), row.get('tags')]))
-                item = record('station', row.get('url_resolved') or row['url'], row['name'], desc,
+                item = record('station', row.get('url_resolved') or row['url'], rname, desc,
                               key=row.get('stationuuid', ''))
             result[item['id']] = item
             if len(result) >= 60:

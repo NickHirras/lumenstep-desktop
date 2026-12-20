@@ -12,7 +12,7 @@ Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio, 
 
 ### Services and Now Playing
 
-**Ctrl+/** opens Services. Spotify, Apple Music, YouTube Music and Audible open their official sites in your default browser. Sign in there. Playback, regional availability, offline access, subscription requirements and browser support are up to the provider. Web sign-in and protected audio stay in that player. The offline preview never launches sites or connects to servers.
+**Ctrl+/** opens Services to stream music directly from your own Navidrome or Jellyfin server, or listen to books by chapter from Audiobookshelf. Listen lists only sources it plays natively inside the app. The offline preview never connects to servers.
 
 Choose **Now Playing** from the desktop sound menu or press **Ctrl+;** in Listen. This independent player window works even when Listen is closed. It shows the active MPRIS player, title, artist, available artwork and supported transport controls. **Ctrl+P** toggles playback. Use **Output…** to open the shared sound settings. In Automatic mode the most recently started playing session wins. Choosing a player directs both the window and hardware keys to that session until you select Automatic, close the window or the player disappears. Some browsers expose only the active media tab. Missing artwork and unavailable seeking are expected for some players.
 
@@ -26,13 +26,7 @@ From Services choose a server and enter its trusted HTTPS address, including any
 * **Jellyfin** exchanges your username and password for a session token. Music playback uses the original file. Neither music adapter requests transcoding. Lists load 100 songs at a time.
 * **Audiobookshelf** uses a bearer API token. Choose a book library, open a book and play a chapter. Listen uses the [Audiobookshelf API](https://api.audiobookshelf.org/) and requires file download permission for ranged playback. Search returns up to 100 matches. Bookmarks and position are local to Listen. Listen does not update the server’s listening history.
 
-Use **Disconnect** to stop that server’s stream and forget local credentials. Quit also clears the local session. Server-side tokens may remain valid. Manage those on the server. Listen keeps titles, media identifiers, queue entries and book progress locally for recovery. Reconnect to the same library before resuming. Listen never starts a saved stream on launch.
-
-### Official playback options
-
-The shipped integration uses the provider’s player and desktop MPRIS controls where available. [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist) offers Linux playback and optional local control for personal integrations. Spotify instructs developers to send users to its own download page and prohibits redistributing the binary. A future opt-in adapter could control an independently installed player after [Spotify policy](https://developer.spotify.com/policy) review. Listen does not install or launch Soloist.
-
-[MusicKit](https://developer.apple.com/musickit/) provides web playback with subscriber authorization. A hosted integration would need a registered media identifier, [signed developer tokens](https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens), secure key management and playback testing in the target browser. The desktop package ships no provider keys or web playback SDK. There is no native subscription catalogue, DRM decryption or cross-service queue.
+Use **Disconnect** to stop that server’s stream and forget local credentials. Quit also clears the local session. Server-side tokens may remain valid. Manage those on the server. Listen keeps titles, media identifiers, queue entries and book progress locally for recovery. Reconnect to the same library before resuming. Listen never starts a saved stream on launch. There is no built-in subscription catalogue, DRM decryption or cross-service queue; use compatible desktop or browser players directly with Now Playing where MPRIS is supported.
 
 ### Audiobooks
 
@@ -48,7 +42,7 @@ Press **Ctrl+8** and choose **Add Book** for a single file or **Add Folder** for
 
 ### Podcasts
 
-Press **Ctrl+5**, then **Ctrl+F**. Enter a show name and press Return to search [Apple Podcasts](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/Searching.html). Science and Comedy are shortcuts. A complete HTTP(S) feed URL goes directly to its publisher. Select a show and press Return for episodes or **Ctrl+B** to subscribe. Escape returns to shows. **Browse → Import OPML** adds subscriptions without contacting the publishers. Opening a subscribed show refreshes its cached episodes. **Ctrl+U** refreshes it.
+Press **Ctrl+5** to browse **Subscribed**, **Science**, **History** or **Comedy** shows, or press **Ctrl+F**, enter a show name and press Return to search [Apple Podcasts](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/Searching.html). A complete HTTP(S) feed URL goes directly to its publisher. Click **Episodes** (or select a show and press Return) for episodes, or click the row’s star (**★** / **Ctrl+B**) to subscribe. Escape clears a directory search or returns to shows. **Browse → Import OPML** adds subscriptions without contacting the publishers. Opening a subscribed show refreshes its cached episodes. **Ctrl+U** refreshes it.
 
 * Return plays the selected episode. Listen remembers each position separately. The two transport buttons skip back 15 seconds and forward 30 seconds. **Ctrl+T** cycles podcast speed in quarter steps from 0.5× to 3×. **Playback → Sleep Timer** pauses after 30 minutes. Choose it again to cancel.
 * **Ctrl+Y** opens show notes. Listen requests linked Podcasting 2.0 JSON chapters and text transcripts when present. Their availability and format depend on the publisher.
@@ -57,13 +51,13 @@ Press **Ctrl+5**, then **Ctrl+F**. Enter a show name and press Return to search 
 
 ### Radio
 
-Press **Ctrl+6**. **Find Stations** browses popular stations from [Radio Browser](https://docs.radio-browser.info/). Search by station name, call sign, `state:Illinois`, `country:Canada`, `countrycode:US`, `tag:jazz` or `language:Spanish`. **AM** and **FM** look for band labels in popular station names. These are internet streams. Station names can omit frequencies or include both bands, so results are approximate.
+Press **Ctrl+6**. Use the leading **Stations | Program Guide** switcher to move between live station streams and broadcast schedules, and use **Saved | Popular | AM | FM** to browse saved favorites, top [Radio Browser](https://docs.radio-browser.info/) streams, or AM and FM broadcasts (combining verified US public radio streams with matching Radio Browser stations). Press **Ctrl+F** and Return to search Radio Browser by station name, call sign, `state:Illinois`, `country:Canada`, `countrycode:US`, `tag:jazz` or `language:Spanish`; Escape or **Clear Search** returns to your selected band tab.
 
-You can also enter a direct HTTP(S) audio URL or a static M3U or PLS URL containing an absolute stream address. Listen uses the first eligible address. Press **Ctrl+B** to save or remove a favorite. Live streams display ICY titles when supplied. Pause disconnects. Play reconnects at the live position.
+You can also enter a direct HTTP(S) audio URL or a static M3U or PLS URL containing an absolute stream address. Listen uses the first eligible address. Click **▶ Play** on a row (or press Return) to tune in, and click a row’s star (**★** / **Ctrl+B**) to save or remove a station in **Saved**. Live streams display ICY titles when supplied. Pause disconnects. Play reconnects at the live position.
 
 #### Program Guide
 
-Choose **Program Guide** in Radio or the Browse menu, or press **Ctrl+\\**. The guide covers 37 US public radio streams across 17 states. It combines [New York Public Radio](https://www.wnyc.org/live?schedule=true) with schedules from 34 stations using NPR’s Cadence widgets. The station directory covers many more stations than the guide.
+Switch to **Program Guide** in Radio, choose **Browse → Program Guide**, or press **Ctrl+\\**. The guide covers 37 US public radio streams across 17 states. It combines [New York Public Radio](https://www.wnyc.org/live?schedule=true) with schedules from 34 stations using NPR’s Cadence widgets. The station directory covers many more stations than the guide.
 
 Search for a call sign, frequency or city such as `WKAR`, `670 AM` or `Austin`. A simulcast has one listing even when it airs on both bands. Program details and the number of days ahead vary by broadcaster.
 
@@ -76,8 +70,8 @@ Search for a call sign, frequency or city such as `WKAR`, `670 AM` or `Austin`. 
 | South | KUT, KUTX, WFAE, WHRV, WLRN, WQCS, WUNC, WUSF |
 
 * Press **Ctrl+F** and type a program, station, episode or topic. Listen searches the published titles and descriptions locally. Return moves focus to the results. Escape clears the search.
-* Times are local. Use **On Now** to narrow the list to live broadcasts. Return or double-click tunes to a live program or shows details for a future airing. Future listings never start playback automatically.
-* **Follow** (**Ctrl+B**) saves a show by title across stations. **Following** filters the schedule to those titles. Both filters can be combined. Choose **Stations** or press Escape with the search cleared to return to Radio.
+* Times are local. Use the **All | On Now | Following** switcher to view the full schedule, narrow to live broadcasts, or see upcoming airings of followed shows. Click **▶ Listen** (or press Return) on a live program to tune in, or click **Details** on a future airing to read its description and start time. Future listings never start playback automatically.
+* Click a row’s star (**★**) or **Follow** (**Ctrl+B**) to save a show by title across all 37 stations. Switch to **Stations** (or press Escape with the search cleared) to return to station browsing.
 * Opening the guide reuses schedules less than 15 minutes old. **Refresh** requests new schedules from New York Public Radio and NPR Cadence immediately. Listen keeps the last usable schedule per station in its private data directory for connection failures. Expired listings disappear. Cached times may change. **Ctrl+.** cancels a lookup. The offline preview uses sample listings only.
 
 ### Network and storage
@@ -106,7 +100,7 @@ The shell chooses one MPRIS player for each hardware key. Listen publishes playb
 
 Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml, PyAV and FFmpeg’s ffprobe for local book metadata. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices.
 
-A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata, all three personal server protocols and audio. A disposable browser handler records the four official URLs without visiting them. Tests exercise app and desktop playback, stale seeks, lock-marker privacy, secret masking, authentication recovery, range reads and multipart streaming. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
+A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata, all three personal server protocols and audio. Tests exercise app and desktop playback, stale seeks, lock-marker privacy, secret masking, authentication recovery, range reads and multipart streaming. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
 
 Local music file coverage depends on libsndfile. Typical builds support FLAC, Ogg Vorbis, Opus, MP3, WAV, AIFF and AU. The separate audiobook decoder supports unprotected AAC in M4B and M4A. Sleeves are deterministic drawings based on album, book, station or show names.
 

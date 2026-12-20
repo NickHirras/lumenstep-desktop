@@ -27,29 +27,117 @@
 }
 @end
 
+static NSString *radioBucketKey(NSInteger scope) {
+    return scope==1?@"popular":scope==2?@"am":scope==3?@"fm":nil;
+}
+static NSString *showBucketKey(NSInteger scope) {
+    return scope==1?@"science":scope==2?@"history":scope==3?@"comedy":nil;
+}
+
 @implementation LMMusicController (Sources)
+- (void)supersedeLookupIfNeeded {
+    if (worker && ([task isEqual:@"radio"] || [task isEqual:@"shows"] || [task isEqual:@"guide"])) {
+        stopping=NO;
+        [self finishSource];
+    }
+}
 - (void)goHome:(id)sender { [self selectSection:LMViewHome]; }
 - (void)goShows:(id)sender { [self selectSection:LMViewShows]; }
-- (void)goRadio:(id)sender { [self selectSection:LMViewRadio]; }
+- (void)goRadio:(id)sender {
+    if (worker && [task isEqual:@"guide"]) [self supersedeLookupIfNeeded];
+    [self selectSection:LMViewRadio];
+}
 - (void)goGuide:(id)sender {
-    if (worker) return;
+    [self supersedeLookupIfNeeded];
+    if (worker) { [self showToast:@"Finish or cancel the current task first"]; [self reloadUI]; return; }
     [self selectSection:LMViewRadio];
     guideOpen=YES;
-    liveOnly=followedOnly=NO;
+    guideScope=0;
     [self reloadUI];
-    [self beginSource:@"guide" title:@"Loading program listings…" term:nil item:nil];
+    if (![programs count]) [self beginSource:@"guide" title:@"Loading program listings…" term:nil item:nil];
 }
 - (void)refreshGuide:(id)sender {
-    if (guideOpen) [self beginSource:@"guide" title:@"Refreshing program listings…" term:@"refresh" item:nil];
+    if (!guideOpen) return;
+    [self supersedeLookupIfNeeded];
+    if (!worker) [self beginSource:@"guide" title:@"Refreshing program listings…" term:@"refresh" item:nil];
 }
-- (void)toggleLive:(id)sender { liveOnly=!liveOnly; [self reloadUI]; }
-- (void)toggleFollowing:(id)sender { followedOnly=!followedOnly; [self reloadUI]; }
+- (void)changeRadioMode:(id)sender {
+    if ([radioModeSegments selectedIndex]==1) [self goGuide:sender];
+    else [self goRadio:sender];
+}
+- (void)loadRadioScope:(NSInteger)scope force:(BOOL)force {
+    radioScope=scope;
+    [radioSearchTerm release]; radioSearchTerm=nil;
+    [self clearSourceSearch];
+    [self supersedeLookupIfNeeded];
+    NSString *bucket=radioBucketKey(scope);
+    if (bucket && getenv("LUMEN_PERSONAL") && (force || ![radioBuckets objectForKey:bucket])) {
+        if (worker) { [self showToast:@"Finish or cancel the current task first"]; [self reloadUI]; return; }
+        if (force) [radioBuckets removeObjectForKey:bucket];
+        NSString *term=scope==2?@"AM":scope==3?@"FM":@"";
+        NSString *title=scope==2?@"Finding AM stations…":scope==3?@"Finding FM stations…":@"Finding popular stations…";
+        [self reloadUI];
+        [self beginSource:@"radio" title:title term:term item:nil];
+        if (worker) { [taskBucket release]; taskBucket=[bucket copy]; }
+        return;
+    }
+    [self reloadUI];
+}
+- (void)changeRadioScope:(id)sender {
+    [self loadRadioScope:[radioScopeSegments selectedIndex] force:NO];
+}
+- (void)loadShowScope:(NSInteger)scope force:(BOOL)force {
+    showScope=scope;
+    [showSearchTerm release]; showSearchTerm=nil;
+    [self clearSourceSearch];
+    [self supersedeLookupIfNeeded];
+    NSString *bucket=showBucketKey(scope);
+    if (bucket && getenv("LUMEN_PERSONAL") && (force || ![showBuckets objectForKey:bucket])) {
+        if (worker) { [self showToast:@"Finish or cancel the current task first"]; [self reloadUI]; return; }
+        if (force) [showBuckets removeObjectForKey:bucket];
+        NSString *title=[NSString stringWithFormat:@"Finding %@ podcasts…",bucket];
+        [self reloadUI];
+        [self beginSource:@"shows" title:title term:bucket item:nil];
+        if (worker) { [taskBucket release]; taskBucket=[bucket copy]; }
+        return;
+    }
+    [self reloadUI];
+}
+- (void)changeShowScope:(id)sender {
+    [self loadShowScope:[showScopeSegments selectedIndex] force:NO];
+}
+- (void)changeGuideScope:(id)sender {
+    guideScope=[guideScopeSegments selectedIndex];
+    [self reloadUI];
+}
+- (void)toggleLive:(id)sender { guideScope=(guideScope==1)?0:1; [self reloadUI]; }
+- (void)toggleFollowing:(id)sender { guideScope=(guideScope==2)?0:2; [self reloadUI]; }
+- (void)refreshDirectory:(id)sender {
+    if (guideOpen) { [self refreshGuide:sender]; return; }
+    if (activeSection==LMViewRadio) {
+        if ([radioSearchTerm length]) {
+            [searchField setStringValue:radioSearchTerm];
+            [searchQuery release]; searchQuery=[radioSearchTerm copy];
+            [self findSources:sender];
+        } else if (radioScope>0) [self loadRadioScope:radioScope force:YES];
+    } else if (activeSection==LMViewShows && !listen->show) {
+        if ([showSearchTerm length]) {
+            [searchField setStringValue:showSearchTerm];
+            [searchQuery release]; searchQuery=[showSearchTerm copy];
+            [self findSources:sender];
+        } else if (showScope>0) [self loadShowScope:showScope force:YES];
+    }
+}
+- (void)clearDirectorySearch:(id)sender {
+    if (activeSection==LMViewRadio && !guideOpen) { [radioSearchTerm release]; radioSearchTerm=nil; }
+    if (activeSection==LMViewShows && !listen->show) { [showSearchTerm release]; showSearchTerm=nil; }
+    [self supersedeLookupIfNeeded];
+    [self clearSourceSearch];
+    [self reloadUI];
+}
 - (void)followProgram:(id)sender {
     if (![selectedTrack isProgram]) return;
-    NSString *series=[[selectedTrack source] objectForKey:@"series"];
-    if ([listen->following containsObject:series]) [listen->following removeObject:series];
-    else [listen->following addObject:series];
-    [self reloadUI];
+    [self toggleRowSaved:selectedTrack];
 }
 - (NSArray *)guideRows {
     NSMutableArray *rows=[NSMutableArray array];
@@ -60,8 +148,8 @@
         double start=[[info objectForKey:@"start"] doubleValue], end=[[info objectForKey:@"end"] doubleValue];
         if (end<=now) continue;
         nextGuideChange=MIN(nextGuideChange,start>now?start:end);
-        if (liveOnly && start>now) continue;
-        if (followedOnly && ![listen->following containsObject:[info objectForKey:@"series"]]) continue;
+        if (guideScope==1 && start>now) continue;
+        if (guideScope==2 && ![listen->following containsObject:[info objectForKey:@"series"]]) continue;
         [rows addObject:row];
     }
     return rows;
@@ -76,10 +164,18 @@
     if (activeSection==LMViewBooks) return [listen ordered:listen->books results:nil];
     if (activeSection==LMViewHome) return [listen home:library];
     if (guideOpen) return [self guideRows];
-    if (activeSection==LMViewRadio) return [listen ordered:listen->favorites results:listen->stations];
+    if (activeSection==LMViewRadio) {
+        if (!getenv("LUMEN_PERSONAL")) return [listen ordered:listen->favorites results:listen->stations];
+        if ([radioSearchTerm length]) return [listen ordered:nil results:[radioBuckets objectForKey:@"search"]];
+        if (radioScope==0) return [listen ordered:listen->favorites results:nil];
+        return [listen ordered:nil results:[radioBuckets objectForKey:radioBucketKey(radioScope)]];
+    }
     if (activeSection==LMViewShows) {
         if (listen->show) return [listen episodes:listen->show];
-        return [listen ordered:listen->subscriptions results:listen->shows];
+        if (!getenv("LUMEN_PERSONAL")) return [listen ordered:listen->subscriptions results:listen->shows];
+        if ([showSearchTerm length]) return [listen ordered:nil results:[showBuckets objectForKey:@"search"]];
+        if (showScope==0) return [listen ordered:listen->subscriptions results:nil];
+        return [listen ordered:nil results:[showBuckets objectForKey:showBucketKey(showScope)]];
     }
     NSMutableArray *files=[NSMutableArray array];
     for (LMTrack *t in [listen->catalog allValues]) if ([t downloaded]) [files addObject:t];
@@ -90,7 +186,7 @@
     if (activeSection==LMViewServices) {
         if (!serverAccount) {
             if (!getenv("LUMEN_PERSONAL")) return @"Offline preview · Services require a personal session";
-            return compact?@"Web players and personal servers":@"Sign in on the official site or connect to your own server";
+            return compact?@"Personal media servers":@"Stream music and audiobooks from your own server";
         }
         if (!serverShelf && [[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"]) return @"Choose a library to browse its books";
         return [NSString stringWithFormat:@"%@  ·  Page %ld  ·  Press Return to search the server",
@@ -100,41 +196,57 @@
         [listen detail:openBook],[openBook byline]];
     if (activeSection==LMViewBooks) return @"Choose a DRM-free book or a folder of chapters";
     if (guideOpen) {
-        if (!getenv("LUMEN_PERSONAL")) return @"Offline preview · Sample listings";
-        if (!guideStationCount) return @"US radio · Local times";
-        return [NSString stringWithFormat:@"%lu US station%@ · Local times%@%@",
-            (unsigned long)guideStationCount,guideStationCount==1?@"":@"s",
+        if (!getenv("LUMEN_PERSONAL")) return @"Offline preview · Sample broadcast schedule";
+        if (!guideStationCount) return worker?@"Loading schedules from 37 US public radio stations…":@"US radio · Local times";
+        NSString *scopeText=guideScope==1?[NSString stringWithFormat:@"%lu airing live now",(unsigned long)[tracks count]]:
+            guideScope==2?([listen->following count]?[NSString stringWithFormat:@"%lu followed show%@",(unsigned long)[listen->following count],[listen->following count]==1?@"":@"s"]:@"Follow any show with ★ to track its airings"):
+            @"Live & upcoming in local time";
+        return [NSString stringWithFormat:@"%lu US station%@ · %@%@%@",
+            (unsigned long)guideStationCount,guideStationCount==1?@"":@"s",scopeText,
             cachedGuide?@" · Cached listings":@"",partialGuide?@" · Some stations unavailable":@""];
     }
     if (!getenv("LUMEN_PERSONAL") && activeSection!=LMViewDownloads)
         return @"Offline preview · Sample shows and stations";
     if (activeSection==LMViewHome) return [tracks count]?@"Recently played, latest episodes and favorites":@"Find a podcast, tune in or add your music";
-    if (activeSection==LMViewRadio) return @"Radio Browser · Try a call sign, state:Illinois or tag:jazz";
+    if (activeSection==LMViewRadio) {
+        NSUInteger n=[tracks count];
+        if ([radioSearchTerm length])
+            return worker?[NSString stringWithFormat:@"Searching Radio Browser for “%@”…",radioSearchTerm]:
+                [NSString stringWithFormat:@"Results for “%@” · %lu station%@",radioSearchTerm,(unsigned long)n,n==1?@"":@"s"];
+        if (radioScope==0)
+            return n?[NSString stringWithFormat:@"%lu saved station%@ · Click ★ on any station to add or remove",(unsigned long)n,n==1?@"":@"s"]:
+                @"Saved stations · Choose Popular, AM or FM below, or search Radio Browser";
+        if (worker && !n) return taskTitle?:@"Finding stations…";
+        NSString *bandName=radioScope==2?@"AM radio":radioScope==3?@"FM radio":@"Popular live stations";
+        return [NSString stringWithFormat:@"%@ · %lu stream%@",bandName,(unsigned long)n,n==1?@"":@"s"];
+    }
     if (activeSection==LMViewDownloads) return @"Saved episodes · Available offline";
     if (listen->show) return [NSString stringWithFormat:@"%lu episodes  ·  %@",
         (unsigned long)[tracks count],[listen->subscriptions containsObject:listen->show]?@"Subscribed":@"Preview"];
-    return @"Search Apple Podcasts or paste a feed URL and press Return";
+    if ([showSearchTerm length])
+        return worker?[NSString stringWithFormat:@"Searching Apple Podcasts for “%@”…",showSearchTerm]:
+            [NSString stringWithFormat:@"Results for “%@” · %lu show%@",showSearchTerm,(unsigned long)[tracks count],[tracks count]==1?@"":@"s"];
+    if (showScope==0)
+        return [tracks count]?[NSString stringWithFormat:@"%lu subscribed show%@ · Open a show for episodes",(unsigned long)[tracks count],[tracks count]==1?@"":@"s"]:
+            @"Subscribed podcasts · Choose a topic below, search Apple Podcasts or paste an RSS URL";
+    if (worker && ![tracks count]) return taskTitle?:@"Finding podcasts…";
+    NSString *topicName=showScope==2?@"History":showScope==3?@"Comedy":@"Science";
+    return [NSString stringWithFormat:@"%@ podcasts · %lu show%@",topicName,(unsigned long)[tracks count],[tracks count]==1?@"":@"s"];
 }
 - (void)sourceButtons:(NSString **)names commands:(SEL *)commands {
     if (activeSection==LMViewServices) { [self serviceButtons:names commands:commands]; return; }
     if (activeSection==LMViewBooks) { [self bookButtons:names commands:commands]; return; }
     LMTrack *t=selectedTrack;
     if (guideOpen) {
-        names[0]=[t isLiveProgram]?@"Listen Live":@"Details"; commands[0]=@selector(openSelection:);
-        names[1]=@"Stations"; commands[1]=@selector(goRadio:);
-        names[2]=[listen->following containsObject:[[t source] objectForKey:@"series"]?:@""]?@"Unfollow":@"Follow";
-        commands[2]=@selector(followProgram:);
-        names[3]=@"On Now"; commands[3]=@selector(toggleLive:);
-        names[4]=@"Following"; commands[4]=@selector(toggleFollowing:);
-        names[5]=@"Refresh"; commands[5]=@selector(refreshGuide:);
+        names[0]=@"Refresh"; commands[0]=@selector(refreshGuide:);
+        if (t) {
+            names[1]=[t isLiveProgram]?@"Listen Live":@"Details"; commands[1]=@selector(openSelection:);
+            names[2]=[listen->following containsObject:[[t source] objectForKey:@"series"]?:@""]?@"Unfollow":@"Follow";
+            commands[2]=@selector(followProgram:);
+        }
         return;
     }
     BOOL sub=[listen->subscriptions containsObject:listen->show?:[t path]?:@""];
-    if (getenv("LUMEN_PERSONAL") && !listen->show && (activeSection==LMViewShows || activeSection==LMViewRadio)) {
-        BOOL radio=activeSection==LMViewRadio;
-        names[4]=radio?@"AM":@"History"; commands[4]=@selector(topic:);
-        names[5]=radio?@"FM":@"Comedy"; commands[5]=@selector(topic:);
-    }
     if (activeSection==LMViewHome) {
         names[0]=t?@"Play":@"Podcasts"; commands[0]=t?@selector(openSelection:):@selector(goShows:);
         names[1]=t?@"Podcasts":@"Radio"; commands[1]=t?@selector(goShows:):@selector(goRadio:);
@@ -142,15 +254,27 @@
         names[4]=@"Audiobooks"; commands[4]=@selector(goBooks:);
         if (t) { names[3]=@"Downloads"; commands[3]=@selector(goDownloads:); }
     } else if (activeSection==LMViewShows && !listen->show) {
-        names[0]=getenv("LUMEN_PERSONAL")?([searchQuery length]?@"Find Shows":@"Explore Science"):@"Search"; commands[0]=@selector(findSources:);
-        names[1]=@"Episodes"; commands[1]=@selector(openSelection:);
-        names[2]=sub?@"Unsubscribe":@"Subscribe"; commands[2]=@selector(toggleSaved:);
-        names[3]=@"Import OPML…"; commands[3]=@selector(importShows:);
+        BOOL dirtyQuery=getenv("LUMEN_PERSONAL") && [searchQuery length] && ![searchQuery isEqualToString:showSearchTerm?:@""];
+        NSInteger slot=0;
+        if (dirtyQuery) { names[slot]=@"Search"; commands[slot++]=@selector(findSources:); }
+        else if ([showSearchTerm length]) { names[slot]=@"Clear Search"; commands[slot++]=@selector(clearDirectorySearch:); }
+        else if (getenv("LUMEN_PERSONAL") && showScope>0) { names[slot]=@"Refresh"; commands[slot++]=@selector(refreshDirectory:); }
+        names[slot]=@"Import OPML…"; commands[slot++]=@selector(importShows:);
+        if (t) {
+            names[slot]=@"Episodes"; commands[slot++]=@selector(openSelection:);
+            names[slot]=sub?@"Unsubscribe":@"Subscribe"; commands[slot++]=@selector(toggleSaved:);
+        }
     } else if (activeSection==LMViewRadio) {
-        names[0]=getenv("LUMEN_PERSONAL")?@"Find Stations":@"Search"; commands[0]=@selector(findSources:);
-        names[1]=@"Program Guide"; commands[1]=@selector(goGuide:);
-        names[3]=@"Play"; commands[3]=@selector(openSelection:);
-        names[2]=[listen->favorites containsObject:[t path]?:@""]?@"Unfavorite":@"Favorite"; commands[2]=@selector(toggleSaved:);
+        BOOL dirtyQuery=getenv("LUMEN_PERSONAL") && [searchQuery length] && ![searchQuery isEqualToString:radioSearchTerm?:@""];
+        NSInteger slot=0;
+        if (dirtyQuery) { names[slot]=@"Search"; commands[slot++]=@selector(findSources:); }
+        else if ([radioSearchTerm length]) { names[slot]=@"Clear Search"; commands[slot++]=@selector(clearDirectorySearch:); }
+        else if (getenv("LUMEN_PERSONAL") && radioScope>0) { names[slot]=@"Refresh"; commands[slot++]=@selector(refreshDirectory:); }
+        if (t) {
+            names[slot]=@"Play"; commands[slot++]=@selector(openSelection:);
+            names[slot]=[listen->favorites containsObject:[t path]?:@""]?@"Unfavorite":@"Favorite";
+            commands[slot++]=@selector(toggleSaved:);
+        }
     } else {
         names[0]=@"Play"; commands[0]=@selector(openSelection:);
         names[1]=[t downloaded]?@"Remove Download":@"Download"; commands[1]=@selector(saveEpisode:);
@@ -230,6 +354,7 @@
     [lookupText release]; lookupText=nil;
     [reply release]; reply=nil;
     [task release]; task=nil; [taskTitle release]; taskTitle=nil; [subject release]; subject=nil;
+    [taskBucket release]; taskBucket=nil;
 }
 - (void)cancelSource:(id)sender {
     if (!worker || stopping) return;
@@ -287,6 +412,7 @@
     }
     id result=failed || ![reply length]?nil:[[NSJSONSerialization JSONObjectWithData:reply options:0 error:NULL] objectForKey:@"result"];
     NSString *op=[[task retain] autorelease];
+    NSString *bucket=[[taskBucket retain] autorelease];
     LMTrack *item=[listen->catalog objectForKey:subject?:@""];
     BOOL current=[lookupText isEqual:searchQuery];
     BOOL canceled=stopping; stopping=NO;
@@ -304,6 +430,10 @@
         return;
     }
     if (canceled && !result && !([op isEqual:@"download"] && [item downloaded])) {
+        if ([bucket isEqual:@"search"]) {
+            if ([op isEqual:@"radio"] && ![[radioBuckets objectForKey:@"search"] count]) { [radioSearchTerm release]; radioSearchTerm=nil; }
+            if ([op isEqual:@"shows"] && ![[showBuckets objectForKey:@"search"] count]) { [showSearchTerm release]; showSearchTerm=nil; }
+        }
         [self updateTransfer:@"Canceled · No new items" failed:NO];
         [self reloadUI]; [self showToast:@"Canceled"];
         return;
@@ -337,7 +467,7 @@
         if ([notesWindow isVisible] && [notesID isEqual:[item path]]) [self showNotes:result forTrack:item];
         return;
     }
-    if (!current && ([op isEqual:@"radio"] || [op isEqual:@"shows"])) {
+    if ([bucket isEqual:@"search"] && !current && ([op isEqual:@"radio"] || [op isEqual:@"shows"])) {
         [self layoutViews]; return;
     }
     NSArray *ids=[listen accept:result];
@@ -370,6 +500,7 @@
         [self showToast:@"Episode saved in Downloads"];
         if (![window isVisible]) [self saveState];
     } else if (newFeed) {
+        [showSearchTerm release]; showSearchTerm=nil;
         if (activeSection==LMViewShows && current && (!item || [listen->show isEqual:[item path]])) {
             [self closeShow]; listen->show=[[first path] copy];
             [self clearSourceSearch];
@@ -382,25 +513,38 @@
         BOOL radio=[op isEqual:@"radio"];
         NSArray **target=radio?&listen->stations:&listen->shows;
         [*target release]; *target=[ids copy];
-        if (activeSection==(radio?LMViewRadio:LMViewShows)) [self clearSourceSearch];
+        NSMutableDictionary *store=radio?radioBuckets:showBuckets;
+        [store setObject:ids forKey:bucket?:@"search"];
         if (![ids count]) [self showToast:@"No directory matches · Try another search"];
     }
     [self reloadUI];
     if (first && !newFeed && ![op isEqual:@"samples"]) [self revealKey:[first path]];
 }
-- (void)topic:(id)sender {
-    NSString *query=[[sender title] lowercaseString];
-    if (activeSection==LMViewRadio) query=[sender title];
-    [searchField setStringValue:query]; [self fieldChanged:nil];
-    [self findSources:sender]; [window makeFirstResponder:stageView];
-}
 - (void)findSources:(id)sender {
     if (guideOpen) return;
     if (!getenv("LUMEN_PERSONAL")) { [self focusSearch:sender]; return; }
-    if (activeSection==LMViewShows && !listen->show)
-        [self beginSource:@"shows" title:@"Finding podcasts…" term:searchQuery item:nil];
-    else if (activeSection==LMViewRadio)
-        [self beginSource:@"radio" title:@"Finding stations…" term:searchQuery item:nil];
+    NSString *term=[searchQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    [self supersedeLookupIfNeeded];
+    if (worker) { [self showToast:@"Finish or cancel the current task first"]; return; }
+    if (activeSection==LMViewShows && !listen->show) {
+        if (![term length]) { [self loadShowScope:showScope>0?showScope:1 force:YES]; return; }
+        [showSearchTerm release]; showSearchTerm=[term copy];
+        [searchField setStringValue:term]; [searchQuery release]; searchQuery=[term copy];
+        [showBuckets removeObjectForKey:@"search"];
+        [self reloadUI];
+        [self beginSource:@"shows" title:[term hasPrefix:@"http"]?@"Loading podcast feed…":
+            [NSString stringWithFormat:@"Searching podcasts for “%@”…",term] term:term item:nil];
+        if (worker) { [taskBucket release]; taskBucket=[@"search" copy]; }
+    } else if (activeSection==LMViewRadio) {
+        if (![term length]) { [self loadRadioScope:radioScope>0?radioScope:1 force:YES]; return; }
+        [radioSearchTerm release]; radioSearchTerm=[term copy];
+        [searchField setStringValue:term]; [searchQuery release]; searchQuery=[term copy];
+        [radioBuckets removeObjectForKey:@"search"];
+        [self reloadUI];
+        [self beginSource:@"radio" title:[term hasPrefix:@"http"]?@"Opening radio stream…":
+            [NSString stringWithFormat:@"Searching stations for “%@”…",term] term:term item:nil];
+        if (worker) { [taskBucket release]; taskBucket=[@"search" copy]; }
+    }
 }
 - (void)refreshShow:(id)sender {
     LMTrack *show=[listen->catalog objectForKey:listen->show?:@""];
@@ -439,21 +583,37 @@
         [self loadIndex:0 context:[NSArray arrayWithObject:t] play:YES];
     }
 }
-- (void)toggleSaved:(id)sender {
-    if (guideOpen) { [self followProgram:sender]; return; }
-    LMTrack *t=listen->show?[listen->catalog objectForKey:listen->show]:selectedTrack;
+- (void)toggleRowSaved:(LMTrack *)t {
+    if (!t) return;
+    if ([t isProgram]) {
+        NSString *series=[[t source] objectForKey:@"series"];
+        if (![series length]) return;
+        BOOL had=[listen->following containsObject:series];
+        if (had) [listen->following removeObject:series];
+        else [listen->following addObject:series];
+        [self showToast:[NSString stringWithFormat:@"%@ “%@”",had?@"Unfollowed":@"Following",[t title]]];
+        [self reloadUI];
+        return;
+    }
     if (![t isStation] && ![t isShow]) return;
     NSMutableArray *saved=[t isStation]?listen->favorites:listen->subscriptions;
     if ([saved containsObject:[t path]]) {
         [saved removeObject:[t path]];
         [listen->automatic removeObject:[t path]];
-        [self showToast:[t isStation]?@"Removed from favorites":@"Unsubscribed · Downloads kept"];
+        [self showToast:[t isStation]?@"Removed from saved stations":@"Unsubscribed · Downloads kept"];
     } else {
         [saved insertObject:[t path] atIndex:0];
-        [self showToast:[t isStation]?@"Station saved":@"Subscribed"];
-        if ([t isShow] && !listen->show) [self openSelection:nil];
+        [self showToast:[t isStation]?@"Saved station":@"Subscribed"];
     }
     [self reloadUI];
+}
+- (void)toggleSaved:(id)sender {
+    if (guideOpen) { [self followProgram:sender]; return; }
+    LMTrack *t=listen->show?[listen->catalog objectForKey:listen->show]:selectedTrack;
+    if (![t isStation] && ![t isShow]) return;
+    BOOL adding=![([t isStation]?listen->favorites:listen->subscriptions) containsObject:[t path]];
+    [self toggleRowSaved:t];
+    if (adding && [t isShow] && !listen->show) [self openSelection:nil];
 }
 - (void)importShows:(id)sender {
     NSOpenPanel *panel=[NSOpenPanel openPanel];
