@@ -345,7 +345,8 @@ class Launcher:
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.box.add(self.scroll)
-        self.rows = Gtk.FlowBox(homogeneous=True, column_spacing=4, row_spacing=4)
+        self.rows = Gtk.FlowBox(homogeneous=True, column_spacing=4, row_spacing=4,
+                                valign=Gtk.Align.START)
         self.rows.set_activate_on_single_click(True)
         self.rows.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.rows.connect('selected-children-changed', self.selection_changed)

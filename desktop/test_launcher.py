@@ -559,6 +559,95 @@ for size in (32, 40, 52):
 """], cwd=HERE, env=dict(os.environ, HOME=tmp, GDK_BACKEND='x11', XDG_CONFIG_HOME=tmp,
                          DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
 
+    @unittest.skipUnless(shutil.which('xvfb-run') and shutil.which('xauth'), 'requires Xvfb and xauth')
+    def test_launcher_grid_row_height(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run(['xvfb-run', '-a', sys.executable, '-B', '-c', f"""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import cairo
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from gi.repository import Gtk, Gdk
+import appearance
+import launcher
+import shell
+
+screen = Gdk.Screen.get_default()
+for priority, data in (
+    (800, shell._STYLE_DATA),
+    (820, appearance.build_shell_css(appearance.compute_palette('light', '1766D8', False), 'Inter', 14).encode()),
+):
+    provider = Gtk.CssProvider()
+    provider.load_from_data(data)
+    Gtk.StyleContext.add_provider_for_screen(screen, provider, priority)
+
+native = {{}}
+programs = {{}}
+for i in range(25):
+    prefix = 'Wave' if i < 5 else 'Beta' if i < 15 else 'Zeta'
+    name = f'{{prefix}}{{i:02d}}'
+    native[f'org.lumenstep.app{{i:02d}}.desktop'] = name
+    programs[name] = (name, None)
+
+desktop = SimpleNamespace(
+    global_menu=SimpleNamespace(window_items=None),
+    switcher=SimpleNamespace(add_windows_listener=Mock(), resolver=Mock()),
+    layers=None,
+    views={{}},
+)
+surface_icon = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+
+with patch.object(launcher.Layer, 'set_keyboard_mode'), patch.object(launcher.Layer, 'set_monitor'):
+    app = launcher.Launcher(
+        desktop,
+        lambda *_: Gtk.OffscreenWindow(),
+        Path({tmp!r}),
+        [],
+        native,
+        programs,
+    )
+    app.art = lambda *_: surface_icon
+    monitor = SimpleNamespace(get_geometry=lambda: SimpleNamespace(width=1280, height=800))
+    app.toggle(target=monitor)
+
+    def pump(child=None):
+        import time
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            app.window.get_pixbuf()
+            if child is None or child.get_allocation().y >= 0:
+                return
+            time.sleep(0.01)
+
+    # Fewer than 4 rows (1 item, 1 full row of 5, 2 rows of 10) must keep 96px tiles at the top.
+    for query, expected_count in (('Wave00', 1), ('Wave', 5), ('Beta', 10), ('', 26)):
+        app.search.set_text(query)
+        children = app.rows.get_children()
+        assert len(children) == expected_count, (query, len(children), expected_count)
+        pump(children[0])
+        assert app.scroll.get_allocation().height == 396, app.scroll.get_allocation().height
+        first = children[0].get_allocation()
+        assert first.y == 0, (query, first.y)
+        assert first.height == 96, (query, first.height)
+        assert app.selected() is children[0]
+
+    # Overflowing results still scroll when selecting a tile below the 4-row viewport.
+    app.select(25)
+    pump()
+    assert app.scroll.get_vadjustment().get_value() > 0
+    app.select(0)
+    pump()
+    assert app.scroll.get_vadjustment().get_value() == 0
+    app.window.destroy()
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, GDK_BACKEND='x11', XDG_CONFIG_HOME=tmp,
+                         DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
+
 
 if __name__ == '__main__':
     unittest.main()
