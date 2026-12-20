@@ -79,8 +79,22 @@
         if (row->label) [live addObject:row->label];
         [live addObjectsFromArray:row->controls];
     }
-    for (NSView *v in [[[self subviews] copy] autorelease])
-        if (![live containsObject:v]) [v removeFromSuperview];
+    NSWindow *win=[self window];
+    id responder=[win firstResponder];
+    NSText *editor=win ? [win fieldEditor:NO forObject:nil] : nil;
+    for (NSView *v in [[[self subviews] copy] autorelease]) {
+        if (![live containsObject:v]) {
+            if (win && [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:v]) {
+                [win makeFirstResponder:nil];
+                responder=nil;
+            }
+            if (editor && ([editor delegate]==(id)v || ([editor superview] && [editor isDescendantOf:v]))) {
+                [win endEditingFor:v];
+                if ([editor delegate]==(id)v) [editor setDelegate:nil];
+            }
+            [v removeFromSuperview];
+        }
+    }
     [self setNeedsDisplay:YES];
 }
 - (LMPreferenceRow *)addRow:(NSString *)title controls:(NSArray *)views {

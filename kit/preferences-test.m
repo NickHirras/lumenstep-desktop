@@ -30,5 +30,27 @@ int main(void) {
     [page addRow:@"New destination" controls:[NSArray arrayWithObject:field]];
     [page endUpdates];
     NSCAssert([field superview]==page && ![choices superview] && [[field accessibilityLabel] isEqual:@"New destination"],@"Reconcile by identity");
+
+    NSWindow *win=[[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,480)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO] autorelease];
+    [win setContentView:page];
+    NSAutoreleasePool *inner=[NSAutoreleasePool new];
+    LMLabeledField *retired=[[LMLabeledField alloc] initWithFrame:NSMakeRect(0,0,180,28)];
+    [retired setStringValue:@"Draft"];
+    [page beginUpdates];
+    [page addRow:@"Temporary" controls:[NSArray arrayWithObject:retired]];
+    [page addRow:@"New destination" controls:[NSArray arrayWithObject:field]];
+    [page endUpdates];
+    [win makeFirstResponder:retired];
+    [retired selectText:nil];
+    [page beginUpdates];
+    [page addRow:@"New destination" controls:[NSArray arrayWithObject:field]];
+    [page endUpdates];
+    [retired release];
+    [inner drain];
+    NSCAssert([[win fieldEditor:NO forObject:nil] delegate]==nil,@"Retiring an edited field clears fieldEditor delegate");
+    [win makeFirstResponder:field];
+    [field selectText:nil];
+    NSCAssert([[win fieldEditor:NO forObject:nil] delegate]==(id)field,@"Subsequent text field safely reuses fieldEditor");
     [pool drain]; return 0;
 }

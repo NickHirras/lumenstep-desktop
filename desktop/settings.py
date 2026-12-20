@@ -204,6 +204,8 @@ class Settings:
         self.popover = self.media_popover.popover
         self._panel_keyboard = None
         self.popover.connect('closed', self._restore_panel_keyboard)
+        self.popover.connect('hide', self._restore_panel_keyboard)
+        self.popover.connect('unmap', self._restore_panel_keyboard)
         self.popover.connect('closed', lambda *_: self.stop_microphone())
         self.popover.connect('hide', lambda *_: self.stop_microphone())
         self.refresh()
@@ -299,7 +301,7 @@ class Settings:
         self.media_popover.popup()
 
     def _restore_panel_keyboard(self, *_):
-        if self._panel_keyboard is not None:
+        if getattr(self, '_panel_keyboard', None) is not None:
             # The anchor may already be unparented during monitor removal.
             panel, mode = self._panel_keyboard
             self._panel_keyboard = None
@@ -568,6 +570,7 @@ class Settings:
         if isinstance(page, str):
             page = PAGES.get(page.strip().lower(), 0)
         self.popover.popdown()
+        self._restore_panel_keyboard()
         if page == PAGES['accounts']:
             self.online.refresh()
         if page == PAGES['about']:

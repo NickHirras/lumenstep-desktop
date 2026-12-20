@@ -203,10 +203,11 @@ def check():
             ui_call(lambda: desktop.settings.appearance.set_mode('light'))
             time.sleep(.2)
 
-            ui_call(lambda: desktop.settings.popover.popdown())
             click(480,338)
-            subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'], check=True)
-            time.sleep(.5)
+            ui_call(lambda: desktop.settings.popover.popdown())
+            ui_call(lambda: desktop.settings.show(2))
+            wait_until(lambda: (OUT/'settings-page').is_file() and (OUT/'settings-page').read_text() == 'Lock Screen')
+            time.sleep(.35)
             print('Verified top bar Media Controls popover (output/input/webcam selection, volume, mute/unmute)')
             # The disposable seat has no real lock daemon. Verify both the saved delay
             # and the request sent to the seat without ever locking a host display.

@@ -2019,7 +2019,10 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         }
         BOOL select=field(next,@"page")!=nil;
         if (select) {
-            if ([search currentEditor]) [[self window] makeFirstResponder:nil];
+            if ([search currentEditor] || [[[self window] firstResponder] isKindOfClass:[NSText class]]) {
+                [[self window] makeFirstResponder:nil];
+                [[self window] endEditingFor:nil];
+            }
             filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
             [search setStringValue:@""];
         }
@@ -2830,9 +2833,9 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if (page!=14 || !visibleCount) aboutNote=nil;
     aboutHeroRow=nil; aboutStorageRow=nil;
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
-    id focus=[[self window] firstResponder];
-    if ([focus isKindOfClass:[NSText class]]) focus=[focus delegate];
-    BOOL inForm=[order containsObject:focus];
+    id focus=[[[[self window] firstResponder] retain] autorelease];
+    if ([focus isKindOfClass:[NSText class]]) focus=[[[(NSText *)focus delegate] retain] autorelease];
+    BOOL inForm=focus!=nil && [order containsObject:focus];
 
     if (!visibleCount || page!=9 || !adding) {
         [draft removeObjectForKey:@"password"];
@@ -2856,7 +2859,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         [self help:browsing ? wallpaperName([self wallpaper]) : item->hint];
         [self buildPage];
     }
-    if (inForm && ![order containsObject:focus]) [[self window] makeFirstResponder:nil];
+    BOOL lostFocus=inForm && ![order containsObject:focus];
+    if (lostFocus) [[self window] makeFirstResponder:nil];
     [form endUpdates]; [controls release]; controls=nextControls;
     NSString *message=[self message];
     if (![[status stringValue] isEqual:message]) {
@@ -2866,7 +2870,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             NSAccessibilityAnnouncementRequestedNotification,[NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
     }
     [self layoutPanes];
-    if (inForm && ![order containsObject:focus] && ![self displaySheet])
+    if (lostFocus && ![self displaySheet])
         [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
     if (changed) [form scrollPoint:NSZeroPoint];
     if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
