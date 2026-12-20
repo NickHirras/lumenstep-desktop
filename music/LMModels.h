@@ -28,6 +28,8 @@
 - (NSDictionary *)source;
 - (NSDictionary *)account;
 - (void)setAccount:(NSDictionary *)value;
+- (BOOL)isProgram;
+- (BOOL)isLiveProgram;
 - (BOOL)isNavigation;
 - (NSString *)cacheDirectory;
 - (BOOL)isEpisode;

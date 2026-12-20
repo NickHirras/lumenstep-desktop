@@ -57,13 +57,24 @@ Press **Ctrl+5**, then **Ctrl+F**. Enter a show name and press Return to search 
 
 ### Radio
 
-Press **Ctrl+6**. Find Stations browses popular stations from [Radio Browser](https://docs.radio-browser.info/). Search by station name, `tag:jazz`, `country:Canada` or `language:Spanish`. A direct HTTP(S) audio URL works too. Press **Ctrl+B** to save or remove a favorite. Live streams display ICY titles when supplied. Pause disconnects. Play reconnects at the live position.
+Press **Ctrl+6**. **Find Stations** browses popular stations from [Radio Browser](https://docs.radio-browser.info/). Search by station name, call sign, `state:Illinois`, `country:Canada`, `countrycode:US`, `tag:jazz` or `language:Spanish`. **AM** and **FM** look for band labels in popular station names. These are internet streams. Station names can omit frequencies or include both bands, so results are approximate.
+
+You can also enter a direct HTTP(S) audio URL or a static M3U or PLS URL containing an absolute stream address. Listen uses the first eligible address. Press **Ctrl+B** to save or remove a favorite. Live streams display ICY titles when supplied. Pause disconnects. Play reconnects at the live position.
+
+#### Program Guide
+
+Choose **Program Guide** in Radio or the Browse menu, or press **Ctrl+\\**. The guide starts with [New York Public Radio](https://www.wnyc.org/live?schedule=true) listings for WNYC 93.9 FM, WQXR 105.9 FM and New Sounds. The station directory covers many more stations than the guide.
+
+* Press **Ctrl+F** and type a program, station, episode or topic. Listen searches the published titles and descriptions locally. Return moves focus to the results. Escape clears the search.
+* Times are local. Use **On Now** to narrow the list to live broadcasts. Return or double-click tunes to a live program or shows details for a future airing. Future listings never start playback automatically.
+* **Follow** (**Ctrl+B**) saves a show by title across stations. **Following** filters the schedule to those titles. Both filters can be combined. Choose **Stations** or press Escape with the search cleared to return to Radio.
+* Opening or refreshing the guide requests schedules from New York Public Radio. Listen keeps one recent schedule per station in its private data directory for connection failures. Expired listings disappear. Cached times may change. **Ctrl+.** cancels a lookup. The offline preview uses sample listings only.
 
 ### Network and storage
 
 A personal session is required for network use. No account is required. Directory providers see submitted searches. Publishers see requests for feeds, episode details and audio. Private RSS URLs can contain access tokens. Use HTTPS and keep the local checkpoint private. Listen stores subscriptions, feed and media URLs, listening history and progress in the user-only checkpoint, without encryption. It excludes addresses from command lines and error messages. Plain HTTP stations and feeds are unencrypted. The preview uses synthetic samples only.
 
-Listen accepts RSS feeds with audio enclosures and keeps up to 100 episodes per response. Imports accept up to 500 unique feed URLs. Downloads are limited to 512 MiB each. Local network addresses, authenticated logins, DRM, HLS and playlist-based streams are unsupported. Seeking a streamed episode may require reading from its beginning. A lost connection leaves playback paused for explicit retry.
+Listen accepts RSS feeds with audio enclosures and keeps up to 100 episodes per response. Imports accept up to 500 unique feed URLs. Downloads are limited to 512 MiB each. Local network addresses, authenticated logins, DRM, HLS and nested playlists are unsupported. Seeking a streamed episode may require reading from its beginning. A lost connection leaves playback paused for explicit retry.
 
 ## Browse and play
 

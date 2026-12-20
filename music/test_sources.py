@@ -7,7 +7,10 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 import unittest
+from unittest.mock import patch
+import tempfile
 import wave
 import hashlib
 import subprocess
@@ -102,6 +105,16 @@ class Server(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = self.path.split('?')[0]
+        if route.startswith('/api/schedule/'):
+            now = time.time()
+            def stamp(offset):
+                return datetime.fromtimestamp(now + offset, timezone.utc).isoformat()
+            titles = {'wnyc-fm939': ['City Voices', 'The Night Sky', 'Morning Edition'],
+                      'wqxr': ['Chamber Music', 'Evening Concert', 'Classical Sunrise'],
+                      'q2': ['Sound Maps', 'After Hours', 'New Sounds']}
+            return self.reply([dict(attributes=dict(parentTitle=title, start=stamp(i*3600-900),
+                end=stamp(i*3600+2700), longDescription='Astronomy and space' if i==1 else ''))
+                for i,title in enumerate(titles[route.split('/')[-1]])])
         if route.startswith(("/api/", "/rest/", "/Audio/", "/Items")):
             return self.library(route)
         if route == '/slow':
@@ -122,6 +135,10 @@ class Server(BaseHTTPRequestHandler):
             '/feed': feed, '/chapters': b'{"chapters":[{"startTime":15,"title":"Moonrise"}]}',
             '/text': b'Welcome to Night School.', '/audio': audio, '/audio2': audio,
             '/invalid': b'not audio or xml',
+            '/live.pls': f'[playlist]\nFile1={base}/audio'.encode(),
+            '/live.m3u': f'#EXTM3U\n{base}/audio'.encode(),
+            '/local.m3u': b'file:///no-access',
+            '/segments.m3u': f'#EXTM3U\n#EXT-X-VERSION:3\n{base}/audio'.encode(),
         }[route]
         self.send_response(200)
         if route == '/audio' and self.headers.get('Icy-MetaData') == '1':
@@ -173,6 +190,41 @@ class Test(unittest.TestCase):
                 sources.LibraryServer(dict(login, address=address))
         with self.assertRaises(ValueError):
             server.open('/redirect')
+
+    def test_playlists(self):
+        for path in ('/live.m3u', '/live.pls'):
+            with sources.radio_source(base + path) as stream:
+                self.assertEqual(stream.read(4), b'RIFF')
+        for path in ('/local.m3u', '/segments.m3u'):
+            with self.assertRaises(ValueError):
+                sources.radio_source(base + path)
+
+    def test_cached_guide(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guide = sources.guide(directory)
+            with patch.object(sources, 'read', side_effect=OSError):
+                cached = sources.guide(directory)
+                self.assertTrue(cached['cached'])
+                self.assertEqual(guide['programs'], cached['programs'])
+                with self.assertRaises(ValueError):
+                    sources.guide()
+
+    def test_bands(self):
+        rows = [dict(name=name, url=base+'/'+str(i)) for i,name in enumerate(
+            ['Ambient Sounds', 'AM 720', 'News 810AM', 'WXYZ-FM', 'FM99', 'Damar'])]
+        with patch.object(sources, 'read', return_value=json.dumps(rows)):
+            self.assertEqual([r['title'] for r in sources.directory('radio', 'AM')], ['AM 720', 'News 810AM'])
+            self.assertEqual([r['title'] for r in sources.directory('radio', 'fm')], ['WXYZ-FM', 'FM99'])
+
+    def test_guide(self):
+        guide = sources.guide()
+        self.assertEqual(len(guide['programs']), 9)
+        self.assertEqual(guide['missing'], 0)
+        self.assertEqual(len({p['id'] for p in guide['programs']}), 9)
+        self.assertEqual({p['station'] for p in guide['programs']}, {s['id'] for s in guide['stations']})
+        self.assertEqual(sum(p['start'] <= time.time() for p in guide['programs']), 3)
+        self.assertEqual(list(sources.listings(guide['stations'][0], [None, {}, dict(attributes=dict(
+            parentTitle='Expired', start='2001-01-01T00:00:00Z', end='2001-01-01T01:00:00Z'))], time.time())), [])
 
     def test_channels(self):
         show, first, second = sources.feed(base+'/feed')

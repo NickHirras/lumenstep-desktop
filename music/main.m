@@ -124,6 +124,10 @@
     [[mainMenu addItemWithTitle:@"Browse" action:NULL keyEquivalent:@""] setSubmenu:online];
     [self addItemTo:online title:@"Listen Now" action:@selector(goHome:) target:controller keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Podcasts" action:@selector(goShows:) target:controller keyEquivalent:@"5" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Program Guide" action:@selector(goGuide:) target:controller keyEquivalent:@"\\" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Toggle Live Programs" action:@selector(toggleLive:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Toggle Followed Programs" action:@selector(toggleFollowing:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Refresh Guide" action:@selector(refreshGuide:) target:controller keyEquivalent:@"" modifierMask:0];
     [self addItemTo:online title:@"Radio" action:@selector(goRadio:) target:controller keyEquivalent:@"6" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Downloads" action:@selector(goDownloads:) target:controller keyEquivalent:@"7" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Services" action:@selector(goServices:) target:controller keyEquivalent:@"/" modifierMask:NSCommandKeyMask];
@@ -141,7 +145,7 @@
     [self addItemTo:online title:@"Add Bookmark…" action:@selector(addBookmark:) target:controller keyEquivalent:@"'" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Delete Bookmark" action:@selector(deleteBookmark:) target:controller keyEquivalent:@"" modifierMask:0];
     [self addItemTo:online title:@"Find Shows or Stations" action:@selector(findSources:) target:controller keyEquivalent:@"g" modifierMask:NSCommandKeyMask];
-    [self addItemTo:online title:@"Subscribe or Favorite" action:@selector(toggleSaved:) target:controller keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Subscribe, Favorite or Follow" action:@selector(toggleSaved:) target:controller keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Import OPML…" action:@selector(importShows:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Refresh Show" action:@selector(refreshShow:) target:controller keyEquivalent:@"u" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Download or Remove Episode" action:@selector(saveEpisode:) target:controller keyEquivalent:@"e" modifierMask:NSCommandKeyMask];

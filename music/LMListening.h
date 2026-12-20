@@ -5,7 +5,7 @@
 @interface LMListening : NSObject {
 @public
     NSMutableDictionary *catalog, *positions, *marks, *bookmarkHistories;
-    NSMutableArray *books, *subscriptions, *favorites, *recent, *automatic;
+    NSMutableArray *books, *subscriptions, *favorites, *recent, *automatic, *following;
     NSArray *shows, *stations;
     NSString *show, *directory;
     BOOL removeFinished;

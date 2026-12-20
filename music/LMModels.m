@@ -74,9 +74,15 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 - (NSDictionary *)source { return source; }
 - (NSDictionary *)account { return account; }
 - (void)setAccount:(NSDictionary *)value { [value retain]; [account release]; account=value; }
+- (BOOL)isProgram { return [[source objectForKey:@"kind"] isEqual:@"program"]; }
+- (BOOL)isLiveProgram {
+    double now=[[NSDate date] timeIntervalSince1970];
+    return [self isProgram] && [[source objectForKey:@"start"] doubleValue]<=now &&
+        now<[[source objectForKey:@"end"] doubleValue];
+}
 - (BOOL)isNavigation {
     NSString *kind=[source objectForKey:@"kind"];
-    return [kind isEqual:@"portal"] || [kind isEqual:@"shelf"] || [kind isEqual:@"volume"];
+    return [self isProgram] || [kind isEqual:@"portal"] || [kind isEqual:@"shelf"] || [kind isEqual:@"volume"];
 }
 - (NSString *)cacheDirectory { return cacheDirectory; }
 - (BOOL)isStation { return [[source objectForKey:@"kind"] isEqual:@"station"]; }
@@ -754,6 +760,7 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
         if (![q length]
             || [[[t title] lowercaseString] rangeOfString:q].location != NSNotFound
             || [[[t byline] lowercaseString] rangeOfString:q].location != NSNotFound
+            || ([t isProgram] && [[[[t source] objectForKey:@"notes"] lowercaseString] rangeOfString:q].location != NSNotFound)
             || [[[t album] lowercaseString] rangeOfString:q].location != NSNotFound
             || ([t genre] && [[[t genre] lowercaseString] rangeOfString:q].location != NSNotFound)
             || [[[t format] lowercaseString] rangeOfString:q].location != NSNotFound) {

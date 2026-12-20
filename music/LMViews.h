@@ -47,6 +47,9 @@ typedef enum {
     LMActivity *activity;
     LMCheckpoint *checkpoint;
     LMListening *listen;
+    NSArray *programs;
+    BOOL guideOpen, liveOnly, followedOnly, partialGuide, cachedGuide;
+    NSTimeInterval nextGuideChange;
     NSWindow *serverWindow;
     LMForm *serverForm;
     NSString *serverType, *serverKey, *serverTerm;
@@ -192,6 +195,11 @@ typedef enum {
 - (void)goHome:(id)sender;
 - (void)goShows:(id)sender;
 - (void)goRadio:(id)sender;
+- (void)goGuide:(id)sender;
+- (void)refreshGuide:(id)sender;
+- (void)toggleLive:(id)sender;
+- (void)toggleFollowing:(id)sender;
+- (void)followProgram:(id)sender;
 - (void)goDownloads:(id)sender;
 - (void)startSources;
 - (void)showTransfer:(id)sender;

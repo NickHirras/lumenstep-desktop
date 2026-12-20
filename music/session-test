@@ -288,6 +288,33 @@ shot podcast
 grep -q 'Offline' /out/downloaded.txt
 ctrl p
 state Paused
+ctrl backslash
+sleep 1
+dump guide
+grep -q 'list item City Voices.*Live until' /out/guide.txt
+shot guide
+ctrl f
+wtype 'Astronomy'
+key Return
+dump topic
+grep -q 'list item The Night Sky' /out/topic.txt
+if grep -q 'list item City Voices' /out/topic.txt; then exit 1; fi
+ctrl b
+sleep .3
+dump followed
+grep -q 'button Unfollow' /out/followed.txt
+key Return
+wlrctl toplevel list state:active | grep 'The Night Sky'
+ctrl w
+state Paused
+key Escape
+ctrl f
+wtype 'City Voices'
+key Return
+key Return
+sleep .8
+state Playing
+ctrl p
 ctrl 6
 ctrl f
 wtype 'tag:jazz'
@@ -340,6 +367,16 @@ state Paused
 ctrl 6
 dump saved-station
 grep -q 'Midnight Jazz.*Favorite radio' /out/saved-station.txt
+ctrl backslash
+sleep .8
+dump cached-guide
+grep -q 'list item City Voices' /out/cached-guide.txt
+# The Following filter should survive via the saved show, without the station server.
+click 895 242
+dump following
+grep -q 'list item The Night Sky' /out/following.txt
+if grep -q 'list item City Voices' /out/following.txt; then exit 1; fi
+shot following
 ctrl 7
 sleep .3
 dump offline

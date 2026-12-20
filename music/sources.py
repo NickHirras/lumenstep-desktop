@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One bounded lookup, download or decoder per child. Requests arrive on stdin."""
 import contextlib
+from datetime import datetime, timezone
+import time
 import io
 import email.utils
 import hashlib
@@ -107,6 +109,94 @@ def record(kind, url, title, artist='', key='', **extra):
                 id=identity(kind + ':' + (key or url)), **extra)
 
 
+# Only pair schedules with the publisher's corresponding live stream. Directory
+# name matches can be different affiliates with entirely different schedules.
+GUIDE_STATIONS = {
+    'wnyc-fm939': ('WNYC 93.9 FM', 'https://fm939.wnyc.org/wnycfm'),
+    'wqxr': ('WQXR 105.9 FM', 'https://stream.wqxr.org/wqxr'),
+    'q2': ('New Sounds', 'https://stream.wqxr.org/q2'),
+}
+
+
+def listings(station, events, now):
+    for event in events[:500]:
+        try:
+            info = event['attributes']
+            start, end = (datetime.fromisoformat(info[k]) for k in ('start', 'end'))
+            if not start.tzinfo or not end.tzinfo or end <= start or end.timestamp() <= now:
+                continue
+            title = clean(info.get('parentTitle') or info.get('scheduleEventTitle'))
+            if not title:
+                continue
+            episode = clean(info.get('scheduleEventTitle'))
+            description = clean(info.get('longDescription'), 800)
+            yield record('program', station['url'], title, station['title'] +
+                         (' · ' + episode if episode and episode != title else ''),
+                         key=f"{station['id']}:{start.timestamp()}:{title}",
+                         station=station['id'], series=identity(title.casefold()),
+                         start=start.timestamp(), end=end.timestamp(), notes=description)
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+
+
+def schedule(slug, directory):
+    # Retain only the last successful public response per station. Reparse it
+    # on fallback so expired airings never come back and stream URLs stay local.
+    path = Path(directory) / ('schedule-' + slug + '.json') if directory else None
+    try:
+        data = read((TEST or 'https://wnyc.org') + '/api/schedule/' + slug, 1024 * 1024)
+        events = json.loads(data)
+        if not isinstance(events, list) or not events:
+            raise ValueError()
+    except (OSError, ValueError, http.client.HTTPException):
+        if not path:
+            raise
+        with path.open('rb') as cache:
+            return json.loads(cache.read(1024 * 1024)), True
+    if path:
+        with contextlib.suppress(OSError):
+            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
+                temp.write(data)
+            os.replace(temp.name, path)
+    return events, False
+
+
+def guide(directory=None):
+    now = time.time()
+    programs, stations = {}, []
+    cached = False
+    demo_stations = [s for s in samples() if s['kind'] == 'station'] if DEMO else []
+    for index, (slug, (name, url)) in enumerate(GUIDE_STATIONS.items()):
+        if DEMO:
+            station = demo_stations[index]
+            events = []
+            for offset in range(6):
+                start = now - 1200 + offset * 3600
+                title, topic = [('Field Notes', 'Forest ecology'), ('In Orbit', 'Space science'),
+                                ('Sound Maps', 'Music and travel')][(index + offset) % 3]
+                events.append(dict(attributes=dict(parentTitle=title, scheduleEventTitle=topic,
+                    start=datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                    end=datetime.fromtimestamp(start + 3600, timezone.utc).isoformat())))
+        else:
+            station = record('station', TEST + '/audio' if TEST else url, name,
+                             'New York Public Radio', key=slug)
+            try:
+                events, stale = schedule(slug, directory)
+                cached |= stale
+            except (OSError, ValueError, http.client.HTTPException):
+                continue
+        if not isinstance(events, list):
+            continue
+        rows = list(listings(station, events, now))
+        if rows:
+            stations.append(station)
+            programs.update((row['id'], row) for row in rows)
+    if not programs:
+        raise ValueError()
+    return dict(stations=stations, cached=cached, programs=sorted(programs.values(), key=lambda p: p['start']),
+                missing=len(GUIDE_STATIONS) - len(stations))
+
+
 def directory(kind, term):
     term = term.strip()
     if term.startswith(('https://', 'http://')):
@@ -116,28 +206,42 @@ def directory(kind, term):
     if any(symbol in term for symbol in ('://', '?', '/', '@')) or len(term) > 150:
         raise ValueError()
     result = {}
+    band = None
     if kind == 'shows':
         args = dict(media='podcast', entity='podcast', term=term or 'science', limit=35)
         rows = json.loads(read(APPLE + '/search?' + urlencode(args)))['results']
     else:
         field, _, value = term.partition(':')
-        if field not in ('tag', 'country', 'language'):
+        if field not in ('tag', 'country', 'language', 'state', 'countrycode'):
             field, value = 'name', term
         args = dict(hidebroken='true', order='clickcount', reverse='true', limit=60)
         if value.strip():
             args[field] = value.strip()
-        rows = json.loads(read(RADIO + '/json/stations/search?' + urlencode(args)))
+        # The directory has no band field. Match explicit labels only, never
+        # infer a terrestrial frequency from an arbitrary number in the name.
+        if term.upper() in ('AM', 'FM'):
+            band = re.compile(r'(?<![^\W\d_])' + term + r'(?![^\W\d_])', re.I)
+            args.update(name=term.upper(), limit=400)
+        query = '/json/stations/search?' + urlencode(args)
+        try:
+            rows = json.loads(read(RADIO + query))
+        except (OSError, ValueError, http.client.HTTPException):
+            if TEST:
+                raise
+            rows = json.loads(read('https://de2.api.radio-browser.info' + query))
     for row in rows:
         try:
             if kind == 'shows':
                 item = record('show', row['feedUrl'], row['collectionName'], row.get('artistName'))
             else:
-                if row.get('hls'):
+                if row.get('hls') or (band and not band.search(row['name'])):
                     continue
-                desc = ' · '.join(filter(None, [row.get('country'), row.get('codec'), row.get('tags')]))
+                desc = ' · '.join(filter(None, [row.get('state'), row.get('country'), row.get('codec'), row.get('tags')]))
                 item = record('station', row.get('url_resolved') or row['url'], row['name'], desc,
                               key=row.get('stationuuid', ''))
             result[item['id']] = item
+            if len(result) >= 60:
+                break
         except (KeyError, TypeError, ValueError):
             continue
     return list(result.values())
@@ -263,17 +367,37 @@ class RadioStream:
         return chunk
 
 
+def radio_source(url):
+    response = fetch(url, True)
+    # Resolve one static playlist ourselves. Never delegate URL handling or
+    # access to local files to the decoder, including for nested playlists.
+    mime = response.getheader('Content-Type', '').partition(';')[0].lower()
+    if mime in ('audio/x-mpegurl', 'audio/mpegurl', 'audio/x-scpls') or check(url).path.lower().endswith(('.m3u', '.pls')):
+        with response:
+            data = response.read(65537)
+            if len(data) > 65536 or b'#EXT-X-' in data:
+                raise ValueError()
+        for line in data.decode('utf-8-sig').splitlines():
+            address = re.sub(r'^File[0-9]+= *', '', line.strip(), flags=re.I)
+            if address.startswith(('http://', 'https://')):
+                if check(url).scheme == 'https' and check(address).scheme != 'https':
+                    continue
+                response = fetch(address, True)
+                break
+        else:
+            raise ValueError()
+    if response.getheader('icy-metaint'):
+        return RadioStream(response)
+    return response
+
+
 def source_for(item, path):
     if path.is_file():
         return path.open('rb')
     if DEMO and 'sample' in item:
         files = sorted(Path(os.environ['LUMEN_MUSIC_LIBRARY']).glob('*/*.wav'))
         return files[item['sample'] % len(files)].open('rb')
-    radio = item['kind'] == 'station'
-    response = fetch(item['url'], radio)
-    if radio and response.getheader('icy-metaint'):
-        return RadioStream(response)
-    return response
+    return radio_source(item['url']) if item['kind'] == 'station' else fetch(item['url'])
 
 
 def audio(source):
@@ -700,6 +824,8 @@ def run(request):
         return dict(account=server.account, server=server.key, records=rows, page=request['page'])
     if action == 'book':
         return [book(request['term'])]
+    if action == 'guide':
+        return guide(request['directory'])
     if action == 'samples':
         return samples()
     if action in ('shows', 'radio'):

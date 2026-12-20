@@ -32,7 +32,7 @@ static BOOL validBook(NSDictionary *record) {
     directory=[dir copy];
     catalog=[NSMutableDictionary new]; positions=[NSMutableDictionary new];
     subscriptions=[NSMutableArray new]; favorites=[NSMutableArray new];
-    automatic=[NSMutableArray new]; recent=[NSMutableArray new];
+    following=[NSMutableArray new]; automatic=[NSMutableArray new]; recent=[NSMutableArray new];
     books=[NSMutableArray new]; marks=[NSMutableDictionary new];
     bookmarkHistories=[NSMutableDictionary new];
     speed=bookSpeed=1;
@@ -41,7 +41,7 @@ static BOOL validBook(NSDictionary *record) {
 - (void)dealloc {
     [bookmarkHistories release]; [books release]; [marks release]; [directory release]; [catalog release]; [positions release]; [subscriptions release];
     [favorites release]; [recent release]; [shows release]; [stations release]; [show release];
-    [automatic release]; [super dealloc];
+    [following release]; [automatic release]; [super dealloc];
 }
 - (NSArray *)accept:(NSArray *)records {
     NSMutableArray *ids=[NSMutableArray array];
@@ -66,7 +66,7 @@ static BOOL validBook(NSDictionary *record) {
             if ([key isKindOfClass:[NSString class]] && [[catalog objectForKey:key] isBook] && ![books containsObject:key])
                 [books addObject:key];
     }
-    for (NSString *key in [NSArray arrayWithObjects:@"subscriptions",@"favorites",@"recent",@"automatic",nil]) {
+    for (NSString *key in [NSArray arrayWithObjects:@"subscriptions",@"favorites",@"recent",@"automatic",@"following",nil]) {
         NSArray *values=[state objectForKey:key];
         if (![values isKindOfClass:[NSArray class]]) continue;
         for (id value in values) if ([value isKindOfClass:[NSString class]]) [[self valueForKey:key] addObject:value];
@@ -102,7 +102,7 @@ static BOOL validBook(NSDictionary *record) {
             ([t isEpisode] && [subscriptions containsObject:[[t source] objectForKey:@"show"]]))
             [saved addObject:[t source]];
     }
-    return [NSDictionary dictionaryWithObjectsAndKeys:saved,@"catalog",[NSArray arrayWithArray:books],@"books",
+    return [NSDictionary dictionaryWithObjectsAndKeys:saved,@"catalog",[NSArray arrayWithArray:following],@"following",[NSArray arrayWithArray:books],@"books",
         [NSArray arrayWithArray:subscriptions],@"subscriptions",[NSArray arrayWithArray:favorites],@"favorites",
         [NSArray arrayWithArray:recent],@"recent",[NSDictionary dictionaryWithDictionary:positions],@"positions",
         [NSArray arrayWithArray:automatic],@"automatic",[NSNumber numberWithDouble:speed],@"speed",
@@ -177,6 +177,13 @@ static BOOL validBook(NSDictionary *record) {
     return [rows array];
 }
 - (NSString *)detail:(LMTrack *)t {
+    if ([t isProgram]) {
+        BOOL live=[t isLiveProgram];
+        NSString *field=live?@"end":@"start";
+        NSDate *date=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:field] doubleValue]];
+        return [date descriptionWithCalendarFormat:live?@"Live until %H:%M":@"%a %d %b · %H:%M"
+            timeZone:[NSTimeZone localTimeZone] locale:nil];
+    }
     if ([t isNavigation]) return [[t source] objectForKey:@"detail"]?:([[[t source] objectForKey:@"kind"] isEqual:@"shelf"]?@"Browse":@"Chapters");
     if ([[[t source] objectForKey:@"kind"] isEqual:@"song"]) return [t formattedDuration];
     if ([t isShow]) return [subscriptions containsObject:[t path]]?@"Subscribed":@"Podcast";
