@@ -434,6 +434,346 @@
 }
 @end
 
+static LMTabScrollView *lmEnclosingTabScrollView(NSView *view) {
+    for (NSView *cur = [view superview]; cur != nil; cur = [cur superview]) {
+        if ([cur isKindOfClass:[LMTabScrollView class]]) {
+            return (LMTabScrollView *)cur;
+        }
+    }
+    return nil;
+}
+
+static void lmRevealControlInTabScroll(NSView *view) {
+    LMTabScrollView *scroll = lmEnclosingTabScrollView(view);
+    NSView *doc = scroll ? [scroll documentView] : nil;
+    if (scroll && doc && [view isDescendantOf:doc]) {
+        NSRect inDoc = [view convertRect:[view bounds] toView:doc];
+        [scroll revealRect:inDoc animated:([[view window] isVisible] && !LMReducedMotion())];
+    }
+}
+
+@implementation LMTabItemButton
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        itemScale = 1.0;
+        reservesCloseSlot = YES;
+        [self setDrawsSelectedBackground:NO];
+    }
+    return self;
+}
+- (void)setDragDelegate:(id<LMTabStripDragDelegate>)delegate { dragDelegate = delegate; }
+- (id<LMTabStripDragDelegate>)dragDelegate { return dragDelegate; }
+- (void)setCloseControl:(LMBarButton *)control { closeControl = control; }
+- (LMBarButton *)closeControl { return closeControl; }
+- (void)setReservesCloseSlot:(BOOL)flag {
+    if (reservesCloseSlot == flag) return;
+    reservesCloseSlot = flag;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)reservesCloseSlot { return reservesCloseSlot; }
+- (void)setTextScale:(CGFloat)scale {
+    CGFloat clamped = MAX(1.0, MIN(2.0, scale > 0 ? scale : 1.0));
+    if (fabs(itemScale - clamped) < 0.001) return;
+    itemScale = clamped;
+    [self setNeedsDisplay:YES];
+}
+- (CGFloat)textScale { return itemScale; }
+- (void)setPointerDown:(BOOL)down dragging:(BOOL)isDragging {
+    if (pointerDown == down && dragging == isDragging) return;
+    pointerDown = down;
+    dragging = isDragging;
+    [self setNeedsDisplay:YES];
+}
+- (void)setDetaching:(BOOL)flag {
+    if (detaching == flag) return;
+    detaching = flag;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isDetaching { return detaching; }
+- (BOOL)isMotionActive {
+    return motion.press.end != 0 || motion.wash.end != 0 || motion.thumb.end != 0;
+}
+- (BOOL)cancelActiveDrag {
+    if (!trackingDrag) return NO;
+    cancelRequested = YES;
+    detaching = NO;
+    [self setPointerDown:NO dragging:NO];
+    if (dragDelegate) [dragDelegate tabStripPreviewDropIndex:-1 forButton:self];
+    return YES;
+}
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    if (ok) lmRevealControlInTabScroll(self);
+    return ok;
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [super mouseEntered:event];
+    if ([dragDelegate respondsToSelector:@selector(tabStripButton:hovered:)]) {
+        [dragDelegate tabStripButton:self hovered:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    [super mouseExited:event];
+    if ([dragDelegate respondsToSelector:@selector(tabStripButton:hovered:)]) {
+        [dragDelegate tabStripButton:self hovered:NO];
+    }
+}
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    NSMenu *m = [self menuForEvent:event];
+    return m ?: [super lumenContextMenuForEvent:event];
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    if ([event buttonNumber] == 2 && [self isEnabled] &&
+        closeControl && ![closeControl isHidden] && [closeControl isEnabled]) {
+        [closeControl sendAction:[closeControl action] to:[closeControl target]];
+        return;
+    }
+    [super otherMouseDown:event];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (![self isEnabled]) return;
+    if (!dragDelegate || ![self window]) {
+        [super mouseDown:event];
+        return;
+    }
+    if ([dragDelegate respondsToSelector:@selector(tabStripCanInteractWithButton:)] &&
+        ![dragDelegate tabStripCanInteractWithButton:self]) {
+        return;
+    }
+
+    LMTabScrollView *scroll = [dragDelegate tabStripScrollViewForButton:self];
+    NSView *docView = scroll ? [scroll documentView] : [self superview];
+    NSView *stripView = scroll ? ([scroll superview] ?: scroll) : [self superview];
+    [scroll cancelScrollAnimation];
+
+    NSPoint startWin = [event locationInWindow];
+    NSPoint startInStrip = stripView ? [stripView convertPoint:startWin fromView:nil] : startWin;
+    BOOL canReorder = ![dragDelegate respondsToSelector:@selector(tabStripCanReorderButton:)] ||
+                      [dragDelegate tabStripCanReorderButton:self];
+    BOOL canDetach = [dragDelegate respondsToSelector:@selector(tabStripCanDetachButton:)] &&
+                     [dragDelegate tabStripCanDetachButton:self] &&
+                     [dragDelegate respondsToSelector:@selector(tabStripDetachButton:)];
+
+    trackingDrag = YES;
+    cancelRequested = NO;
+    [self setPointerDown:YES dragging:NO];
+    [self setDetaching:NO];
+    [[self window] displayIfNeeded];
+
+    BOOL draggingNow = NO;
+    BOOL detachingNow = NO;
+    BOOL canceled = NO;
+    NSInteger dropSlot = -1;
+    NSTimeInterval lastTick = LMMotionNow();
+
+    while (trackingDrag) {
+        if (cancelRequested) {
+            canceled = YES;
+            break;
+        }
+        BOOL animating = !LMReducedMotion() && ([self isMotionActive] || (scroll && [scroll isScrollAnimating]));
+        BOOL edgeScroll = draggingNow && !detachingNow && scroll && [scroll isOverflowing];
+        NSDate *limit = (animating || edgeScroll)
+            ? [NSDate dateWithTimeIntervalSinceNow:1.0 / 60.0]
+            : [NSDate distantFuture];
+        NSEvent *next = [[self window] nextEventMatchingMask:(NSLeftMouseDraggedMask | NSLeftMouseUpMask | NSKeyDownMask)
+                                                   untilDate:limit
+                                                      inMode:NSEventTrackingRunLoopMode
+                                                     dequeue:YES];
+        NSTimeInterval now = LMMotionNow();
+        NSTimeInterval dt = now - lastTick;
+        lastTick = now;
+
+        if (!next) {
+            if (edgeScroll && scroll && docView) {
+                NSPoint curWin = [[self window] mouseLocationOutsideOfEventStream];
+                NSPoint ptInScroll = [scroll convertPoint:curWin fromView:nil];
+                if (fabs([scroll autoscrollForDragPoint:ptInScroll elapsed:dt]) > 0.1) {
+                    NSPoint ptInDoc = [docView convertPoint:curWin fromView:nil];
+                    dropSlot = LMTabSlotAtPoint([docView bounds], ptInDoc,
+                                                [dragDelegate tabStripStrideForButton:self],
+                                                [dragDelegate tabStripCountForButton:self],
+                                                [scroll isRTL]);
+                    [dragDelegate tabStripPreviewDropIndex:dropSlot forButton:self];
+                }
+            }
+            if (animating) {
+                [self setNeedsDisplay:YES];
+                [[self window] displayIfNeeded];
+            }
+            continue;
+        }
+        if ([next type] == NSKeyDown) {
+            if ([[next charactersIgnoringModifiers] isEqual:@"\033"]) {
+                canceled = YES;
+                detachingNow = NO;
+                dropSlot = -1;
+                [self setDetaching:NO];
+                [dragDelegate tabStripPreviewDropIndex:-1 forButton:self];
+                break;
+            }
+            continue;
+        }
+        NSPoint curWin = [next locationInWindow];
+        NSPoint ptInStrip = stripView ? [stripView convertPoint:curWin fromView:nil] : curWin;
+        CGFloat dist = hypot(curWin.x - startWin.x, curWin.y - startWin.y);
+        if ((canReorder || canDetach) && (draggingNow || dist >= LMDragThreshold)) {
+            draggingNow = YES;
+            [self setPointerDown:YES dragging:YES];
+            detachingNow = canDetach && (fabs(ptInStrip.y - startInStrip.y) > LMSizeHeader);
+            [self setDetaching:detachingNow];
+            if (detachingNow || !canReorder) {
+                dropSlot = -1;
+                [dragDelegate tabStripPreviewDropIndex:-1 forButton:self];
+            } else if (docView) {
+                if (scroll) {
+                    NSPoint ptInScroll = [scroll convertPoint:curWin fromView:nil];
+                    [scroll autoscrollForDragPoint:ptInScroll elapsed:dt];
+                }
+                BOOL inBand = !stripView || NSPointInRect(ptInStrip, NSInsetRect([stripView bounds], 0, -LMSizeHeader));
+                NSPoint ptInDoc = [docView convertPoint:curWin fromView:nil];
+                dropSlot = inBand
+                    ? LMTabSlotAtPoint([docView bounds], ptInDoc,
+                                       [dragDelegate tabStripStrideForButton:self],
+                                       [dragDelegate tabStripCountForButton:self],
+                                       scroll ? [scroll isRTL] : LMViewIsRTL(self))
+                    : -1;
+                [dragDelegate tabStripPreviewDropIndex:dropSlot forButton:self];
+            }
+        }
+        if ([next type] == NSLeftMouseUp) {
+            trackingDrag = NO;
+            [self setPointerDown:NO dragging:NO];
+            [self setDetaching:NO];
+            [dragDelegate tabStripPreviewDropIndex:-1 forButton:self];
+            if (canceled || cancelRequested) {
+                break;
+            }
+            if (!draggingNow) {
+                NSPoint ptLocal = [self convertPoint:curWin fromView:nil];
+                if (NSPointInRect(ptLocal, [self bounds])) {
+                    LMControlActivate(&motion, self);
+                    [self sendAction:[self action] to:[self target]];
+                }
+            } else if (detachingNow && [dragDelegate respondsToSelector:@selector(tabStripDetachButton:)]) {
+                [dragDelegate tabStripDetachButton:self];
+            } else if (canReorder && dropSlot >= 0) {
+                [dragDelegate tabStripMoveButton:self toIndex:(NSUInteger)dropSlot];
+            }
+            break;
+        }
+    }
+    trackingDrag = NO;
+    cancelRequested = NO;
+    [self setPointerDown:NO dragging:NO];
+    [self setDetaching:NO];
+}
+- (CGFloat)leadingSlotWidthForScale:(CGFloat)scale {
+    CGFloat s = scale > 0 ? scale : 1.0;
+    if (barIcon >= 0 && dirty) return round(34.0 * s);
+    if (barIcon >= 0) return round(28.0 * s);
+    if (dirty) return round((CGFloat)LMSpace5 * s);
+    return round((CGFloat)LMSpace3 * s);
+}
+- (void)drawLeadingInRect:(NSRect)slot
+                  palette:(LMPalette)colors
+                    scale:(CGFloat)scale
+                    press:(CGFloat)press
+                      rtl:(BOOL)rtl {
+    CGFloat s = scale > 0 ? scale : 1.0;
+    unsigned inkHex = ![self isEnabled] ? colors.disabledText : (marked ? colors.accentText : colors.mutedStrong);
+    if (barIcon >= 0) {
+        CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+        CGFloat side = round(15.0 * s) * iconScale;
+        CGFloat pad = round(9.0 * s);
+        CGFloat cx = rtl ? (NSMaxX(slot) - pad - side * 0.5) : (NSMinX(slot) + pad + side * 0.5);
+        NSRect iconBox = NSMakeRect(cx - side * 0.5, NSMidY(slot) - side * 0.5, side, side);
+        LMDrawIcon((LMIcon)barIcon, iconBox, LMRawColor(inkHex), rtl);
+        if (dirty) {
+            CGFloat dot = round(6.0 * s);
+            CGFloat dx = rtl ? (NSMinX(slot) + round(2.0 * s)) : (NSMaxX(slot) - dot - round(3.0 * s));
+            [LMRawColor(colors.accentText) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dx, round(NSMidY(slot) - dot * 0.5), dot, dot)] fill];
+        }
+    } else if (dirty) {
+        CGFloat dot = round(6.0 * s);
+        CGFloat cx = rtl ? (NSMaxX(slot) - round((CGFloat)LMSpace2 * s) - dot) : (NSMinX(slot) + round((CGFloat)LMSpace2 * s));
+        [LMRawColor(colors.accentText) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx, round(NSMidY(slot) - dot * 0.5), dot, dot)] fill];
+    }
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect box = [self bounds];
+    CGFloat s = itemScale > 0 ? itemScale : 1.0;
+    if (detaching) {
+        NSRect pill = NSInsetRect(box, 1.0, 2.0);
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:pill
+                                                             xRadius:LMRadiusControlSelected
+                                                             yRadius:LMRadiusControlSelected];
+        [LMRawColor(palette.accentSoft) setFill];
+        [path fill];
+        [LMRawColor(palette.accentBorder) setStroke];
+        [path setLineWidth:LMStrokeRule];
+        [path stroke];
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont([[self font] pointSize], YES), NSFontAttributeName,
+            LMRawColor(palette.accentText), NSForegroundColorAttributeName, nil];
+        NSString *label = LMFit(@"New Window", MAX(0.0, NSWidth(pill) - LMSpace2), attrs);
+        NSSize sz = [label sizeWithAttributes:attrs];
+        [label drawAtPoint:NSMakePoint(round(NSMidX(pill) - sz.width * 0.5),
+                                       round(NSMidY(pill) - sz.height * 0.5))
+            withAttributes:attrs];
+        return;
+    }
+
+    BOOL enabled = [self isEnabled];
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL down = held || pointerDown || [[self cell] isHighlighted];
+    LMControlUpdate(&motion, self, enabled, hover || dragging, down, marked);
+
+    NSRect face = NSInsetRect(box, 1.0, 2.0);
+    CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSBezierPath *facePath = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    if (dragging || (!marked && motion.wash.value > 0.0) || (marked && down && motion.wash.value > 0.0)) {
+        CGFloat wash = dragging ? MAX(motion.wash.value, LMOpacityHover * 1.5) : motion.wash.value;
+        if (wash > 0.0) {
+            [[LMRawColor(palette.ink) colorWithAlphaComponent:wash] setFill];
+            [facePath fill];
+        }
+    }
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        [LMRawColor(palette.accentText) setStroke];
+        [facePath setLineWidth:LMStrokeFocus];
+        [facePath stroke];
+    }
+
+    CGFloat leadSlot = [self leadingSlotWidthForScale:s];
+    CGFloat closeReserve = reservesCloseSlot
+        ? (MAX((CGFloat)LMSizeTarget, round(30.0 * s)) + 2.0)
+        : round((CGFloat)LMSpace3 * s);
+    NSRect leadRect = LMLogicalRect(box, NSMakeRect(0.0, 0.0, leadSlot, NSHeight(box)), rtl);
+    [self drawLeadingInRect:leadRect palette:palette scale:s press:press rtl:rtl];
+
+    unsigned inkHex = !enabled ? palette.disabledText : (marked ? palette.accentText : palette.mutedStrong);
+    NSRect textRect = LMLogicalRect(box,
+        NSMakeRect(leadSlot, 0.0, MAX(0.0, NSWidth(box) - leadSlot - closeReserve), NSHeight(box)), rtl);
+    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName,
+        LMRawColor(inkHex), NSForegroundColorAttributeName, nil];
+    NSString *title = [self title] ?: @"";
+    NSString *fitted = LMFitTabLabel(title, MAX(0.0, NSWidth(textRect) - 2.0), attrs);
+    NSSize sz = [fitted sizeWithAttributes:attrs];
+    CGFloat tx = rtl ? MAX(NSMinX(textRect), NSMaxX(textRect) - sz.width) : NSMinX(textRect);
+    [fitted drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - sz.height * 0.5 - 0.5))
+         withAttributes:attrs];
+}
+@end
+
 @implementation LMTabCloseButton
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -441,6 +781,11 @@
         [self setIcon:LMIconClose];
     }
     return self;
+}
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    if (ok) lmRevealControlInTabScroll(self);
+    return ok;
 }
 - (void)setTabActive:(BOOL)active {
     if (tabActive == active) return;

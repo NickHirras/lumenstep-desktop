@@ -223,6 +223,37 @@ int main(void) {
     [closeBtn otherMouseDown:midEv];
     assert(closeTarget->clicks == 2);
 
+    // 6. LMTabItemButton middle-click close forwarding, detach pill & focus auto-reveal
+    assert(LMTabSlotAtPoint(NSMakeRect(0, 0, 448, 36), NSMakePoint(120, 18), 112.0, 4, NO) == 1);
+    assert(LMTabSlotAtPoint(NSMakeRect(0, 0, 448, 36), NSMakePoint(120, 18), 112.0, 4, YES) == 2);
+    assert(LMTabSlotAtPoint(NSMakeRect(0, 0, 448, 36), NSMakePoint(500, 18), 112.0, 4, NO) == -1);
+
+    [doc setFrame:NSMakeRect(0, 0, 1200, 40)];
+    [scroll setScrollOffset:0.0 animated:NO];
+    LMTabItemButton *tabItem = [[[LMTabItemButton alloc] initWithFrame:NSMakeRect(960, 4, 120, 32)] autorelease];
+    [tabItem setCloseControl:closeBtn];
+    [tabItem setTabDirty:YES];
+    [tabItem configure:@"NorthShore-Report-2026.pdf" label:@"NorthShore-Report-2026.pdf"
+              selected:YES palette:LMPaletteCurrent()];
+    [doc addSubview:tabItem];
+    [doc addSubview:closeBtn];
+    [closeBtn setFrame:NSMakeRect(1048, 4, 32, 32)];
+    [tabItem display];
+    [tabItem setDetaching:YES];
+    assert([tabItem isDetaching]);
+    [tabItem display];
+    [tabItem setDetaching:NO];
+    [tabItem otherMouseDown:midEv];
+    assert(closeTarget->clicks == 3);
+
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    assert([win makeFirstResponder:tabItem]);
+    assert([scroll scrollOffset] > 500.0);
+    [scroll setScrollOffset:0.0 animated:NO];
+    assert([win makeFirstResponder:closeBtn]);
+    assert([scroll scrollOffset] > 500.0);
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+
     [win close];
     [win release];
     [pool drain];

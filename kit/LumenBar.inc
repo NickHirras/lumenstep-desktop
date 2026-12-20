@@ -207,6 +207,10 @@
 - (NSRect)destinationRect {
     return destination;
 }
+- (CGFloat)leftEdge { return spring.left.value; }
+- (CGFloat)rightEdge { return spring.right.value; }
+- (double)leftVelocity { return spring.left.velocity; }
+- (double)rightVelocity { return spring.right.velocity; }
 - (void)selectRect:(NSRect)rect color:(unsigned)color animated:(BOOL)animated {
     BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
     destination = rect;

@@ -323,6 +323,36 @@ int main(void) {
     assert([LMReview cancelActiveIn:win]);
     assert(chmod([stateDir fileSystemRepresentation], 0700) == 0);
 
+    // Scrollable LumenTabStrip overflow (12+ tabs), All Tabs count pill, wheel scroll & background close
+    NSMutableArray *extraFiles = [NSMutableArray array];
+    for (int i = 0; i < 11; i++) {
+        NSString *copyPath = [NSString stringWithFormat:@"/tmp/preview-fixtures/OverflowTab-%02d.png", i + 1];
+        [[NSFileManager defaultManager] removeItemAtPath:copyPath error:NULL];
+        assert([[NSFileManager defaultManager] copyItemAtPath:pending toPath:copyPath error:NULL]);
+        [extraFiles addObject:copyPath];
+        assert([owner openDocumentAtPath:copyPath]);
+    }
+    assert([[owner tabScrollView] isOverflowing]);
+    assert([[owner allTabsButton] isOverflowing] && [[owner allTabsButton] tabCount] == 13);
+    [[owner tabScrollView] setScrollOffset:0.0 animated:NO];
+    assert(![[owner tabScrollView] fadeLeadingVisible] && [[owner tabScrollView] fadeTrailingVisible]);
+    NSEvent *wheelEv = [NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(180, 20)
+        modifierFlags:0 timestamp:1 windowNumber:[win windowNumber] context:nil eventNumber:1
+        clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-2 deltaZ:0];
+    [[owner tabScrollView] scrollWheel:wheelEv];
+    assert([[owner tabScrollView] scrollOffset] > 20.0);
+    [owner moveTabLeft:nil];
+    [owner moveTabRight:nil];
+    // Return to primary dirty document and close the 11 extra tabs cleanly
+    assert([owner openDocumentAtPath:file]);
+    for (NSString *copyPath in extraFiles) {
+        assert([owner openDocumentAtPath:copyPath]);
+        [owner closeTab:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:copyPath error:NULL];
+    }
+    assert([owner openDocumentAtPath:file]);
+    assert(![[owner tabScrollView] isOverflowing] && ![[owner allTabsButton] isOverflowing]);
+
     // Silent window close with dirty edits flushes drafts + session.plist and returns YES with zero prompt
     assert([owner windowShouldClose:win]);
     assert([LMReview activeIn:win] == nil);

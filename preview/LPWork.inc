@@ -117,7 +117,21 @@
     [checkpoint enqueue:[document draft]];
 }
 
+- (void)windowDidBecomeKey:(NSNotification *)note {
+    (void)note;
+    if (tabStrip && ![tabStrip isHidden]) {
+        [tabStrip syncFadeSurfaceForSeparateRow:(tabRowHeight > 0 || !LMHeaderClass())
+                                      keyWindow:YES
+                                        palette:LMPaletteCurrent()];
+    }
+}
+
 - (void)windowDidResignKey:(NSNotification *)note {
+    if (tabStrip && ![tabStrip isHidden]) {
+        [tabStrip syncFadeSurfaceForSeparateRow:(tabRowHeight > 0 || !LMHeaderClass())
+                                      keyWindow:NO
+                                        palette:LMPaletteCurrent()];
+    }
     if (checkpoint && [document isDirty] && !trackingAdjustment && ![checkpoint flush:[document draft]])
         [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
     if ([tabs count]) [self flushSession];

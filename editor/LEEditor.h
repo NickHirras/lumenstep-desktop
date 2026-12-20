@@ -13,7 +13,8 @@
 #import "../kit/LumenComparison.h"
 #import "../kit/LumenTransition.h"
 #import "../kit/LumenProgress.h"
-enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
+#import "../kit/LumenTabStrip.h"
+enum { LETabTools = 2*LMSizeTarget + LMSpace3 + 2*LMSpace1 };
 typedef enum {
     LEIconNone = 0,
     LEIconClose,
@@ -40,29 +41,35 @@ typedef enum {
     BOOL tabStyle;
     CGFloat trackWidth;
 }
-- (BOOL)isAnimating;
-- (CGFloat)leftEdge;
-- (CGFloat)rightEdge;
-- (double)leftVelocity;
-- (double)rightVelocity;
 @end
 @interface LEWindow : LMDocumentWindow
 @end
-@interface LEPanel : NSView {
+@interface LEPanel : NSView <LMTabStripDragDelegate> {
   @public
     LEEditor *owner;
     NSMutableDictionary *buttons;
     NSMutableArray *order;
-    LEBarMark *mark;
+    LMTabScrollView *tabScroll;
+    LMTabDocumentView *tabDoc;
+    NSMutableArray *tabButtons;
+    NSMutableArray *tabCloseButtons;
+    LMBarButton *tabAddBtn;
+    LMTabOverflowButton *allTabsBtn;
+    LMBarMark *mark;
     LMSegmentMark segmentMark;
     NSRect caption, active, segmentTrack, segmentTarget;
-    CGFloat lastWidth;
+    CGFloat lastWidth, tabStride;
+    NSInteger tabHovered, tabDrop;
+    NSUInteger lastTabCount;
+    LETab *lastActiveTab;
     BOOL markPresented;
     NSString *info;
     NSUInteger activeIndex;
 }
 - (BOOL)isRTL;
 - (BOOL)cancelTabDrag;
+- (CGFloat)pinnedStripTrailingWidthForCount:(NSUInteger)count;
+- (void)syncTabFadeSurface;
 - (void)arrange;
 - (void)acknowledge:(NSString *)key;
 - (void)invoke:(LMBarButton *)button;
@@ -107,7 +114,7 @@ typedef enum {
     NSString *recoveryError, *historyError;
     BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
     BOOL discardTerminates, discardRecovery;
-    NSUInteger pageLength, flags, revision, firstTab, searchGeneration;
+    NSUInteger pageLength, flags, revision, searchGeneration;
     NSString *notice, *mode, *pageText;
     NSMenu *recent;
     NSOperationQueue *queue, *writer;

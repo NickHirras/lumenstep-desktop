@@ -477,135 +477,461 @@ void LPCInstallEditorHooks(void) {
 
 // Tabs ---------------------------------------------------------------------
 
+@interface NSObject (LPCFileActions)
+- (void)fileNew:(id)sender;
+- (void)fileOpen:(id)sender;
+@end
+
+@interface LPCTabButton : LMTabItemButton {
+@public
+    NSString *filePath;
+    LPCTabs *stripOwner;
+}
+@end
+
+@implementation LPCTabButton
+- (void)dealloc {
+    [filePath release];
+    [super dealloc];
+}
+- (NSRect)lumenContextMenuAnchor { return [self bounds]; }
+- (CGFloat)leadingSlotWidthForScale:(CGFloat)scale {
+    CGFloat s = scale > 0 ? scale : 1.0;
+    return dirty ? round(36.0 * s) : round(30.0 * s);
+}
+- (void)drawLeadingInRect:(NSRect)slot
+                  palette:(LMPalette)colors
+                    scale:(CGFloat)scale
+                    press:(CGFloat)press
+                      rtl:(BOOL)rtl {
+    (void)press;
+    CGFloat s = scale > 0 ? scale : 1.0;
+    CGFloat tileSide = round(14.0 * s);
+    CGFloat pad = round(9.0 * s);
+    CGFloat tx = rtl ? (NSMaxX(slot) - pad - tileSide) : (NSMinX(slot) + pad);
+    CGFloat ty = round(NSMidY(slot) - tileSide * 0.5);
+    if (filePath) LPCDrawFileTile(filePath, tx, ty, tileSide);
+    if (dirty) {
+        CGFloat dot = round(6.0 * s);
+        CGFloat dx = rtl ? (tx - dot - round(3.0 * s)) : (tx + tileSide + round(3.0 * s));
+        [LMRawColor(colors.accentText) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dx, round(NSMidY(slot) - dot * 0.5), dot, dot)] fill];
+    }
+}
+- (NSString *)counterpartPath {
+    if (![filePath length]) return nil;
+    NSString *ext = [filePath pathExtension];
+    NSArray *others = [ext isEqual:@"h"]
+        ? [NSArray arrayWithObjects:@"m", @"mm", @"c", nil]
+        : [NSArray arrayWithObjects:@"h", nil];
+    for (NSString *other in others) {
+        NSString *cand = [[filePath stringByDeletingPathExtension] stringByAppendingPathExtension:other];
+        if (![other isEqual:ext] && [[NSFileManager defaultManager] fileExistsAtPath:cand]) return cand;
+    }
+    return nil;
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    (void)event;
+    LPCWorkspace *ws = [LPCWorkspace current];
+    if (!ws || !filePath || LPCReviewing([self window])) return nil;
+    NSArray *files = [ws files];
+    NSUInteger idx = [files indexOfObject:filePath];
+    if (idx == NSNotFound) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
+    NSMenuItem *newItem = [menu addItemWithTitle:@"New File…" action:@selector(contextNewFile:) keyEquivalent:@""];
+    [newItem setTarget:self];
+    NSString *counter = [self counterpartPath];
+    if (counter) {
+        NSMenuItem *pairItem = [menu addItemWithTitle:@"Switch Header and Source"
+                                               action:@selector(contextOpenCounterpart:)
+                                        keyEquivalent:@""];
+        [pairItem setTarget:self];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *leftItem = [menu addItemWithTitle:@"Move Tab Left" action:@selector(contextMoveLeft:) keyEquivalent:@""];
+    [leftItem setTarget:self];
+    [leftItem setEnabled:(idx > 0)];
+    NSMenuItem *rightItem = [menu addItemWithTitle:@"Move Tab Right" action:@selector(contextMoveRight:) keyEquivalent:@""];
+    [rightItem setTarget:self];
+    [rightItem setEnabled:(idx + 1 < [files count])];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *closeItem = [menu addItemWithTitle:@"Close Tab" action:@selector(contextClose:) keyEquivalent:@""];
+    [closeItem setTarget:self];
+    return menu;
+}
+- (void)contextNewFile:(id)sender {
+    (void)sender;
+    [NSApp sendAction:@selector(fileNew:) to:LPCMenuController() from:self];
+}
+- (void)contextOpenCounterpart:(id)sender {
+    (void)sender;
+    NSString *counter = [self counterpartPath];
+    if (counter) [[LPCWorkspace current] openPath:counter line:0 column:0];
+}
+- (void)contextMoveLeft:(id)sender {
+    (void)sender;
+    LPCWorkspace *ws = [LPCWorkspace current];
+    NSUInteger idx = [[ws files] indexOfObject:filePath];
+    if (idx != NSNotFound && idx > 0) [ws moveFile:filePath toIndex:idx - 1];
+}
+- (void)contextMoveRight:(id)sender {
+    (void)sender;
+    LPCWorkspace *ws = [LPCWorkspace current];
+    NSArray *files = [ws files];
+    NSUInteger idx = [files indexOfObject:filePath];
+    if (idx != NSNotFound && idx + 1 < [files count]) [ws moveFile:filePath toIndex:idx + 1];
+}
+- (void)contextClose:(id)sender {
+    (void)sender;
+    if (filePath) [[LPCWorkspace current] closePath:[[filePath copy] autorelease]];
+}
+@end
+
 @implementation LPCTabs
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)value {
-    if ((self=[super initWithFrame:frame])) {
-        workspace=value;
-        pressed=hover=-1;
-        mark=[[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
-        [mark setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-        [self addSubview:mark];
+    if ((self = [super initWithFrame:frame])) {
+        workspace = value;
+        hoveredIndex = -1;
+        dropIndex = -1;
+        tabButtons = [NSMutableArray new];
+        closeButtons = [NSMutableArray new];
+        tabScroll = [[[LMTabScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        docView = (LMTabDocumentView *)[tabScroll documentView];
+        [self addSubview:tabScroll];
+        mark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+        [docView addSubview:mark positioned:NSWindowBelow relativeTo:nil];
+        plusButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [plusButton setIcon:LMIconPlus];
+        [plusButton setTonal:YES];
+        [plusButton setTarget:self];
+        [plusButton setAction:@selector(newFilePressed:)];
+        [self addSubview:plusButton];
+        allTabsButton = [[[LMTabOverflowButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [allTabsButton setTarget:self];
+        [allTabsButton setAction:@selector(openAllTabsMenu:)];
+        [self addSubview:allTabsButton];
     }
     return self;
 }
 - (void)dealloc {
-    if (tracking) [self removeTrackingRect:tracking];
+    [tabButtons release];
+    [closeButtons release];
+    [lastActivePath release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-
-- (void)refreshTracking {
-    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
-    if ([self window] && !NSIsEmptyRect([self bounds]))
-        tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)cancelTabDrag {
+    BOOL canceled = NO;
+    for (LPCTabButton *tb in tabButtons) {
+        if ([tb cancelActiveDrag]) canceled = YES;
+    }
+    return canceled;
 }
 - (void)setFrame:(NSRect)frame {
     [super setFrame:frame];
-    if (tracking) [self refreshTracking];
     [self syncMarkAnimated:[mark isAnimating]];
 }
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
-    if (tracking) [self refreshTracking];
     [self syncMarkAnimated:[mark isAnimating]];
 }
-- (void)resetCursorRects {
-    [super resetCursorRects];
-    [self refreshTracking];
-    hover=-1;
-}
-- (NSRect)rectForTab:(NSUInteger)index {
-    NSArray *files=[workspace files];
-    NSUInteger count=[files count], active=[files indexOfObject:[workspace activePath] ?: @""];
-    CGFloat widths[MAX(1,count)], total=0, space=NSWidth([self bounds]);
-    for (NSUInteger i=0; i<count; i++) {
-        widths[i]=MIN(220,ceil([[[files objectAtIndex:i] lastPathComponent] sizeWithAttributes:
-            [NSDictionary dictionaryWithObject:LMFont(12.5,NO) forKey:NSFontAttributeName]].width)+66);
-        total+=widths[i];
+- (NSString *)displayTitleForPath:(NSString *)path inFiles:(NSArray *)files {
+    NSString *name = [path lastPathComponent] ?: @"Untitled";
+    for (NSString *other in files) {
+        if ([other isEqual:path] || ![[other lastPathComponent] isEqual:name]) continue;
+        NSString *parent = [[path stringByDeletingLastPathComponent] lastPathComponent];
+        if ([parent length]) return [NSString stringWithFormat:@"%@ · %@", name, parent];
     }
-    if (total>space) for (NSUInteger i=0; i<count; i++) widths[i]=MAX(84,floor(widths[i]*space/total));
-    CGFloat x=0, offset=0, end=0;
-    for (NSUInteger i=0; i<count; i++) { end+=widths[i]; if (i==active) offset=MAX(0,end-space); }
-    for (NSUInteger i=0; i<index; i++) x+=widths[i];
-    return NSMakeRect(x-offset,0,widths[index],NSHeight([self bounds]));
+    return name;
 }
-- (NSInteger)tabAt:(NSPoint)p {
-    for (NSUInteger i=0; i<[[workspace files] count]; i++) if (NSPointInRect(p,[self rectForTab:i])) return i;
-    return -1;
+- (void)tabButtonPressed:(LPCTabButton *)sender {
+    if (LPCReviewing([self window]) || !sender->filePath) return;
+    [workspace activatePath:[[sender->filePath copy] autorelease]];
 }
-- (void)updateHover:(NSEvent *)event {
-    NSInteger next=[self tabAt:[self convertPoint:[event locationInWindow] fromView:nil]];
-    if (next!=hover) { hover=next; [self setNeedsDisplay:YES]; }
+- (void)tabClosePressed:(LMBarButton *)sender {
+    if (LPCReviewing([self window])) return;
+    NSArray *files = [workspace files];
+    NSInteger idx = [sender tag];
+    if (idx >= 0 && (NSUInteger)idx < [files count]) {
+        [workspace closePath:[[[files objectAtIndex:(NSUInteger)idx] copy] autorelease]];
+    }
 }
-- (void)mouseEntered:(NSEvent *)event { [self updateHover:event]; }
-- (void)mouseMoved:(NSEvent *)event { [self updateHover:event]; }
-- (void)mouseExited:(NSEvent *)event { if (hover>=0) { hover=-1; [self setNeedsDisplay:YES]; } }
-
+- (void)newFilePressed:(id)sender {
+    (void)sender;
+    if (LPCReviewing([self window])) return;
+    [NSApp sendAction:@selector(fileNew:) to:LPCMenuController() from:self];
+}
+- (void)openFilePressed:(id)sender {
+    (void)sender;
+    if (LPCReviewing([self window])) return;
+    [NSApp sendAction:@selector(fileOpen:) to:LPCMenuController() from:self];
+}
+- (void)selectTabFromMenu:(NSMenuItem *)sender {
+    NSString *path = [sender representedObject];
+    if (path && [[workspace files] containsObject:path]) {
+        [workspace activatePath:path];
+    }
+}
+- (void)openAllTabsMenu:(id)sender {
+    (void)sender;
+    if (LPCReviewing([self window])) return;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tabs"] autorelease];
+    NSMenuItem *newItem = [menu addItemWithTitle:@"New File…" action:@selector(newFilePressed:) keyEquivalent:@""];
+    [newItem setTarget:self];
+    NSMenuItem *openItem = [menu addItemWithTitle:@"Open File…" action:@selector(openFilePressed:) keyEquivalent:@""];
+    [openItem setTarget:self];
+    NSArray *files = [workspace files];
+    if ([files count] > 0) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        PCProjectEditor *editors = [[workspace project] projectEditor];
+        NSString *activePath = [workspace activePath];
+        for (NSString *path in files) {
+            NSString *label = [self displayTitleForPath:path inFiles:files];
+            if ([[editors editorForFile:path] isEdited]) {
+                label = [@"• " stringByAppendingString:label];
+            }
+            NSMenuItem *entry = [menu addItemWithTitle:label action:@selector(selectTabFromMenu:) keyEquivalent:@""];
+            [entry setTarget:self];
+            [entry setRepresentedObject:path];
+            [entry setState:[path isEqual:activePath] ? NSOnState : NSOffState];
+        }
+    }
+    [allTabsButton showMenu:menu];
+}
+- (LMTabScrollView *)tabStripScrollViewForButton:(LMTabItemButton *)button {
+    (void)button;
+    return tabScroll;
+}
+- (CGFloat)tabStripStrideForButton:(LMTabItemButton *)button {
+    (void)button;
+    return stride;
+}
+- (NSUInteger)tabStripCountForButton:(LMTabItemButton *)button {
+    (void)button;
+    return [[workspace files] count];
+}
+- (BOOL)tabStripCanInteractWithButton:(LMTabItemButton *)button {
+    (void)button;
+    return !LPCReviewing([self window]);
+}
+- (BOOL)tabStripCanReorderButton:(LMTabItemButton *)button {
+    (void)button;
+    return [[workspace files] count] > 1;
+}
+- (BOOL)tabStripCanDetachButton:(LMTabItemButton *)button {
+    (void)button;
+    return NO;
+}
+- (void)tabStripPreviewDropIndex:(NSInteger)slot forButton:(LMTabItemButton *)button {
+    (void)button;
+    NSInteger count = (NSInteger)[[workspace files] count];
+    NSInteger next = (slot >= 0 && slot < count) ? slot : -1;
+    if (dropIndex == next) return;
+    dropIndex = next;
+    [self syncMarkAnimated:YES];
+}
+- (void)tabStripMoveButton:(LMTabItemButton *)button toIndex:(NSUInteger)index {
+    LPCTabButton *tb = (LPCTabButton *)button;
+    if (tb->filePath) [workspace moveFile:tb->filePath toIndex:index];
+}
+- (void)tabStripButton:(LMTabItemButton *)button hovered:(BOOL)hovered {
+    NSUInteger idx = [tabButtons indexOfObjectIdenticalTo:button];
+    NSInteger next = (hovered && idx != NSNotFound)
+        ? (NSInteger)idx
+        : ((idx != NSNotFound && hoveredIndex == (NSInteger)idx) ? -1 : hoveredIndex);
+    if (hoveredIndex == next) return;
+    hoveredIndex = next;
+    NSArray *files = [workspace files];
+    NSUInteger activeIdx = [files indexOfObject:[workspace activePath] ?: @""];
+    [docView setDividerSlots:[files count]
+                      stride:stride
+                         gap:LMSpace1
+                 activeIndex:(activeIdx == NSNotFound ? -1 : (NSInteger)activeIdx)
+                hoveredIndex:hoveredIndex
+                   dropIndex:dropIndex
+                         rtl:LMViewIsRTL(self)
+                     palette:LMPaletteCurrent()];
+}
 - (void)syncMarkAnimated:(BOOL)animated {
-    NSArray *files=[workspace files];
-    NSUInteger active=[files indexOfObject:[workspace activePath] ?: @""];
-    if (active==NSNotFound || ![files count]) {
+    NSArray *files = [workspace files];
+    NSUInteger count = [files count];
+    NSRect bounds = [self bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    BOOL rtl = LMViewIsRTL(self);
+    LMPalette p = LMPaletteCurrent();
+
+    BOOL addedTab = NO;
+    while ([tabButtons count] < count) {
+        LPCTabButton *tb = [[[LPCTabButton alloc] initWithFrame:NSZeroRect] autorelease];
+        tb->stripOwner = self;
+        [tb setDragDelegate:self];
+        [tb setTarget:self];
+        [tb setAction:@selector(tabButtonPressed:)];
+        [docView addSubview:tb];
+        [tabButtons addObject:tb];
+
+        LMTabCloseButton *cb = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [cb setTarget:self];
+        [cb setAction:@selector(tabClosePressed:)];
+        [tb setCloseControl:cb];
+        [docView addSubview:cb];
+        [closeButtons addObject:cb];
+        addedTab = YES;
+    }
+    while ([tabButtons count] > count) {
+        [[tabButtons lastObject] removeFromSuperview];
+        [tabButtons removeLastObject];
+        [[closeButtons lastObject] removeFromSuperview];
+        [closeButtons removeLastObject];
+    }
+    if (addedTab) {
+        [mark retain];
+        [mark removeFromSuperview];
+        [docView addSubview:mark positioned:NSWindowBelow relativeTo:nil];
+        [mark release];
+    }
+
+    if (!count || w <= 0 || h <= 0) {
         [mark setHidden:YES];
+        [plusButton setHidden:YES];
+        [allTabsButton setHidden:YES];
         return;
     }
-    [mark setHidden:NO];
-    NSRect r=[self rectForTab:active];
-    [mark selectRect:NSMakeRect(NSMinX(r),0,MAX(0,NSWidth(r)-1),NSHeight([self bounds]))
-               color:LMPaletteCurrent().accentText animated:animated];
+
+    CGFloat leadPad = LMSpace2;
+    CGFloat trailPad = LMSpace2;
+    CGFloat side = MIN((CGFloat)LMSizeTarget, MAX(28.0, h - 6.0));
+    CGFloat buttonY = floor((h - side) * 0.5);
+    BOOL showAll = (count > 1);
+    CGFloat allReserve = 0.0;
+    if (showAll) {
+        [allTabsButton configureTabCount:count overflowing:NO active:NO palette:p textScale:1.0];
+        allReserve = LMSizeTarget + LMSpace1;
+    }
+
+    CGFloat avail = MAX(0.0, w - leadPad - trailPad - LMSpace3 - side - allReserve);
+    LMTabStripMetrics m = LMTabStripMeasure(avail, count, 1.0);
+    if (showAll && m.overflows) {
+        [allTabsButton configureTabCount:count overflowing:YES active:NO palette:p textScale:1.0];
+        allReserve = [allTabsButton preferredWidthForScale:1.0] + LMSpace1;
+        avail = MAX(0.0, w - leadPad - trailPad - LMSpace3 - side - allReserve);
+        m = LMTabStripMeasure(avail, count, 1.0);
+    }
+    stride = m.stride;
+
+    [tabScroll setRTL:rtl];
+    [tabScroll setFadeSurfaceColor:LMRawColor(p.surfaceAltBg)];
+    [tabScroll setFrame:LMLogicalRect(bounds, NSMakeRect(leadPad, 0.0, m.viewportWidth, h), rtl)];
+    CGFloat docW = MAX(m.viewportWidth, m.contentWidth);
+    [docView setFrameSize:NSMakeSize(docW, h)];
+    NSRect docBounds = [docView bounds];
+
+    NSString *activePath = [workspace activePath];
+    NSUInteger activeIdx = activePath ? [files indexOfObject:activePath] : NSNotFound;
+    NSInteger activeSlot = (activeIdx == NSNotFound) ? -1 : (NSInteger)activeIdx;
+    NSInteger targetSlot = (dropIndex >= 0 && (NSUInteger)dropIndex < count) ? dropIndex : activeSlot;
+    [docView setDividerSlots:count
+                      stride:m.stride
+                         gap:m.gap
+                 activeIndex:activeSlot
+                hoveredIndex:hoveredIndex
+                   dropIndex:dropIndex
+                         rtl:rtl
+                     palette:p];
+
+    PCProjectEditor *editors = [[workspace project] projectEditor];
+    NSRect activeRect = NSZeroRect;
+    NSRect targetRect = NSZeroRect;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSString *path = [files objectAtIndex:i];
+        LPCTabButton *tb = [tabButtons objectAtIndex:i];
+        LMTabCloseButton *cb = [closeButtons objectAtIndex:i];
+        if (![tb->filePath isEqual:path]) {
+            [tb->filePath release];
+            tb->filePath = [path copy];
+        }
+        [tb setTag:(NSInteger)i];
+        [cb setTag:(NSInteger)i];
+        BOOL on = ((NSInteger)i == activeSlot);
+        BOOL dirtyFile = [[editors editorForFile:path] isEdited];
+        NSString *title = [self displayTitleForPath:path inFiles:files];
+        NSString *tip = [NSString stringWithFormat:@"%@, %lu of %lu%@",
+            title, (unsigned long)(i + 1), (unsigned long)count, dirtyFile ? @", Modified" : @""];
+        CGFloat x = (CGFloat)i * m.stride;
+        NSRect slotRect = LMLogicalRect(docBounds, NSMakeRect(x, buttonY, m.tabWidth, side), rtl);
+        NSRect closeRect = LMLogicalRect(docBounds,
+            NSMakeRect(x + MAX(0.0, m.tabWidth - side - 2.0), buttonY, side, side), rtl);
+        [tb setHidden:NO];
+        [tb setTabDirty:dirtyFile];
+        [tb setReservesCloseSlot:YES];
+        [tb setFont:LMFont(12.5, NO)];
+        [tb setFrame:slotRect];
+        [tb configure:tip label:title selected:on palette:p];
+        [tb setToolTip:tip];
+        [cb setHidden:NO];
+        [cb setTabActive:on];
+        [cb setTextScale:1.0];
+        [cb setFrame:closeRect];
+        [cb configure:[@"Close " stringByAppendingString:title] label:@"" selected:NO palette:p];
+        if ((NSInteger)i == activeSlot) activeRect = slotRect;
+        if ((NSInteger)i == targetSlot) targetRect = slotRect;
+    }
+
+    CGFloat afterScroll = leadPad + m.viewportWidth + LMSpace3;
+    [plusButton setHidden:NO];
+    [plusButton configure:@"New File… (Ctrl+N)" label:@"" selected:NO palette:p];
+    [plusButton setFrame:LMLogicalRect(bounds,
+        NSMakeRect(MIN(MAX(0.0, w - trailPad - side), afterScroll), buttonY, side, side), rtl)];
+
+    [allTabsButton setHidden:!showAll];
+    if (showAll) {
+        CGFloat allH = MIN((CGFloat)LMSizeTarget, h - 4.0);
+        CGFloat allY = floor((h - allH) * 0.5);
+        CGFloat allW = m.overflows ? [allTabsButton preferredWidthForScale:1.0] : allH;
+        CGFloat allX = MIN(MAX(0.0, w - trailPad - allW), afterScroll + side + LMSpace1);
+        [allTabsButton setFrame:LMLogicalRect(bounds, NSMakeRect(allX, allY, allW, allH), rtl)];
+    }
+
+    BOOL sameWidth = (lastWidth > 0 && fabs(lastWidth - w) < 0.5);
+    BOOL shouldAnimate = animated && sameWidth && [[self window] isVisible];
+    [mark setFrame:docBounds];
+    if (!NSIsEmptyRect(targetRect)) {
+        [mark setHidden:NO];
+        [mark selectRect:targetRect palette:p animated:shouldAnimate];
+    } else {
+        [mark setHidden:YES];
+    }
+
+    [tabScroll clampScrollOffset];
+    BOOL activeChanged = !(activePath == lastActivePath || [activePath isEqual:lastActivePath]);
+    BOOL shouldReveal = activeChanged || (count != lastTabCount) || !sameWidth || (dropIndex >= 0);
+    if (shouldReveal) {
+        NSRect reveal = (dropIndex >= 0 && !NSIsEmptyRect(targetRect)) ? targetRect : activeRect;
+        if (!NSIsEmptyRect(reveal)) {
+            [tabScroll revealRect:reveal animated:(shouldAnimate && (activeChanged || count != lastTabCount))];
+        }
+    }
+    if (activePath != lastActivePath) {
+        [lastActivePath release];
+        lastActivePath = [activePath copy];
+    }
+    lastTabCount = count;
+    lastWidth = w;
+    [self setNeedsDisplay:YES];
 }
 - (void)applyColors {
     [self syncMarkAnimated:NO];
     [self setNeedsDisplay:YES];
 }
-
 - (void)drawRect:(NSRect)dirty {
-    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
-    LMPalette p=LMPaletteCurrent();
+    (void)dirty;
+    CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
+    LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.surfaceAltBg) setFill];
     NSRectFill([self bounds]);
     [LMRawColor(p.border) setFill];
-    NSRectFill(NSMakeRect(0,h-1,w,1));
-    NSArray *files=[workspace files];
-    PCProjectEditor *editors=[[workspace project] projectEditor];
-    for (NSUInteger i=0; i<[files count]; i++) {
-        NSString *path=[files objectAtIndex:i];
-        NSRect r=[self rectForTab:i];
-        if (NSMinX(r)>w || NSMaxX(r)<0) continue;
-        BOOL active=[path isEqual:[workspace activePath]];
-        if (active) {
-            [LMRawColor(p.controlBg) setFill];
-            NSRectFill(NSMakeRect(NSMinX(r),0,NSWidth(r)-1,h));
-        } else if (hover==(NSInteger)i && [[self window] isKeyWindow]) {
-            [[LMRawColor(p.ink) colorWithAlphaComponent:LMOpacityHover] setFill];
-            NSRectFillUsingOperation(NSMakeRect(NSMinX(r),0,NSWidth(r)-1,h-1),NSCompositeSourceOver);
-        }
-        [LMRawColor(p.border) setFill];
-        NSRectFill(NSMakeRect(NSMaxX(r)-1,active?0:8,1,active?h:h-16));
-        LPCDrawFileTile(path,NSMinX(r)+12,11,14);
-        LMDrawLabel([path lastPathComponent],NSMakeRect(NSMinX(r)+33,8,MAX(0,NSWidth(r)-60),20),
-            LMFont(12.5,active),LMRawColor(active ? p.ink : p.mutedStrong));
-        BOOL dirtyFile=[[editors editorForFile:path] isEdited];
-        if (dirtyFile && hover!=(NSInteger)i && pressed!=(NSInteger)i) {
-            [LMRawColor(p.accentText) setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMaxX(r)-21,14,8,8)] fill];
-        } else {
-            LPCDrawIconColor(IconClose,NSMaxX(r)-24,11,14,
-                LMRawColor(active || hover==(NSInteger)i ? p.mutedStrong : p.outline));
-        }
-    }
-}
-- (void)mouseDown:(NSEvent *)event {
-    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger index=[self tabAt:p];
-    if (index<0) return;
-    NSString *path=[[[[workspace files] objectAtIndex:index] retain] autorelease];
-    if (p.x>NSMaxX([self rectForTab:index])-28) [workspace closePath:path];
-    else [workspace activatePath:path];
-}
-- (void)otherMouseDown:(NSEvent *)event {
-    NSInteger index=[self tabAt:[self convertPoint:[event locationInWindow] fromView:nil]];
-    if (index>=0) [workspace closePath:[[[[workspace files] objectAtIndex:index] retain] autorelease]];
+    NSRectFill(NSMakeRect(0, h - 1, w, 1));
 }
 @end
 

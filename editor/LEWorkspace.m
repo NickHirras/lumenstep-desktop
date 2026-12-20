@@ -13,6 +13,7 @@
     return peer;
 }
 - (void)windowDidBecomeKey:(NSNotification *)note {
+    if (strip) [strip syncTabFadeSurface];
     if (!closing && tab) {
         root->front = self;
         pending = YES;

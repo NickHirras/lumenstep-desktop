@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Core.h"
 #import <LumenStep/LumenBar.inc>
+#import <LumenStep/LumenForm.inc>
+#import <LumenStep/LumenTabStrip.inc>
 #import <LumenStep/LumenProgress.inc>
 #import <LumenStep/LumenTransition.inc>
 #import <LumenStep/LumenSelection.inc>

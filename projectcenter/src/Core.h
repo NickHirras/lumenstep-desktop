@@ -15,6 +15,7 @@
 #import <LumenStep/LumenLayout.h>
 #import <LumenStep/LumenMotion.h>
 #import <LumenStep/LumenBar.h>
+#import <LumenStep/LumenTabStrip.h>
 #import <LumenStep/LumenProgress.h>
 #import <LumenStep/LumenTransition.h>
 #import <LumenStep/LumenSelection.h>
@@ -97,15 +98,24 @@ NSString *LPCTakeString(NSMutableData *buffer);
 - (NSArray *)rows;
 @end
 
-@interface LPCTabs : NSView {
+@interface LPCTabs : NSView <LMTabStripDragDelegate> {
     LPCWorkspace *workspace;
-    LMBarMark *mark;
-    NSInteger pressed, hover;
-    NSTrackingRectTag tracking;
+    LMTabScrollView *tabScroll;
+    LMTabDocumentView *docView;
+    LMPillMark *mark;
+    NSMutableArray *tabButtons;
+    NSMutableArray *closeButtons;
+    LMBarButton *plusButton;
+    LMTabOverflowButton *allTabsButton;
+    CGFloat stride, lastWidth;
+    NSInteger hoveredIndex, dropIndex;
+    NSUInteger lastTabCount;
+    NSString *lastActivePath;
 }
 - (id)initWithFrame:(NSRect)frame workspace:(LPCWorkspace *)owner;
 - (void)syncMarkAnimated:(BOOL)animated;
 - (void)applyColors;
+- (BOOL)cancelTabDrag;
 @end
 
 @interface LPCFindBar : NSView {
@@ -223,6 +233,7 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
 - (void)openPath:(NSString *)path line:(NSInteger)line column:(NSInteger)column;
 - (void)activatePath:(NSString *)path;
 - (void)closePath:(NSString *)path;
+- (void)moveFile:(NSString *)path toIndex:(NSUInteger)index;
 - (void)selectSymbol:(LPCSymbol *)symbol;
 - (void)showIssue:(LPCIssue *)issue;
 - (void)searchFor:(NSString *)text;

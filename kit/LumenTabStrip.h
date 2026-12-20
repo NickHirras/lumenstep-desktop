@@ -59,6 +59,65 @@ static inline LMTabStripMetrics LMTabStripMeasure(CGFloat availableWidth, NSUInt
     return m;
 }
 
+static inline NSInteger LMTabSlotAtPoint(NSRect docBounds, NSPoint ptInDoc,
+                                         CGFloat stride, NSUInteger count, BOOL rtl) {
+    if (count == 0 || stride <= 0.0) return -1;
+    CGFloat x = rtl ? (NSWidth(docBounds) - ptInDoc.x) : ptInDoc.x;
+    NSInteger slot = (NSInteger)floor(x / stride);
+    return (slot >= 0 && (NSUInteger)slot < count) ? slot : -1;
+}
+
+@class LMTabScrollView, LMTabItemButton;
+
+@protocol LMTabStripDragDelegate <NSObject>
+- (LMTabScrollView *)tabStripScrollViewForButton:(LMTabItemButton *)button;
+- (CGFloat)tabStripStrideForButton:(LMTabItemButton *)button;
+- (NSUInteger)tabStripCountForButton:(LMTabItemButton *)button;
+- (void)tabStripPreviewDropIndex:(NSInteger)slot forButton:(LMTabItemButton *)button;
+- (void)tabStripMoveButton:(LMTabItemButton *)button toIndex:(NSUInteger)index;
+@optional
+- (BOOL)tabStripCanInteractWithButton:(LMTabItemButton *)button;
+- (BOOL)tabStripCanReorderButton:(LMTabItemButton *)button;
+- (BOOL)tabStripCanDetachButton:(LMTabItemButton *)button;
+- (void)tabStripDetachButton:(LMTabItemButton *)button;
+- (void)tabStripButton:(LMTabItemButton *)button hovered:(BOOL)hovered;
+@end
+
+// Shared horizontal tab item button with middle truncation (LMFitTabLabel),
+// unified LMPillMark compatibility, dirty dot or leading symbol, middle-click
+// close forwarding, keyboard focus auto-reveal, and optional drag reorder/detach.
+@interface LMTabItemButton : LMBarButton {
+    id<LMTabStripDragDelegate> dragDelegate;
+    LMBarButton *closeControl;
+    CGFloat itemScale;
+    BOOL reservesCloseSlot;
+    BOOL pointerDown;
+    BOOL dragging;
+    BOOL detaching;
+    BOOL trackingDrag;
+    BOOL cancelRequested;
+}
+- (void)setDragDelegate:(id<LMTabStripDragDelegate>)delegate;
+- (id<LMTabStripDragDelegate>)dragDelegate;
+- (void)setCloseControl:(LMBarButton *)control;
+- (LMBarButton *)closeControl;
+- (void)setReservesCloseSlot:(BOOL)flag;
+- (BOOL)reservesCloseSlot;
+- (void)setTextScale:(CGFloat)scale;
+- (CGFloat)textScale;
+- (void)setPointerDown:(BOOL)down dragging:(BOOL)isDragging;
+- (void)setDetaching:(BOOL)flag;
+- (BOOL)isDetaching;
+- (BOOL)isMotionActive;
+- (BOOL)cancelActiveDrag;
+- (CGFloat)leadingSlotWidthForScale:(CGFloat)scale;
+- (void)drawLeadingInRect:(NSRect)slot
+                  palette:(LMPalette)colors
+                    scale:(CGFloat)scale
+                    press:(CGFloat)press
+                      rtl:(BOOL)rtl;
+@end
+
 // Flipped transparent document container for horizontal tabs. Draws subtle
 // vertical separators between adjacent inactive, unhovered tab slots.
 @interface LMTabDocumentView : NSView {

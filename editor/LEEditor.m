@@ -5,6 +5,7 @@
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
+#import "../kit/LumenTabStrip.inc"
 
 // Only this slice enters AppKit's layout system. All document commands use
 // absolute offsets, including undo, search, and transformations across pages.
@@ -75,11 +76,15 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 - (CGFloat)barStartY {
     CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
     BOOL multiple = [tabs count] > 1;
-    CGFloat extra = LMLayoutHeaderStrip(surface,strip,multiple,top,LMSpace8,LETabMinimum+LETabTools);
+    BOOL separate = multiple && LMHeaderClass() && ![strip isHidden] && NSMinY([strip frame]) >= LMSizeHeader;
+    CGFloat minHeader = LMTabStripHeaderMinimum([tabs count],
+        [strip pinnedStripTrailingWidthForCount:[tabs count]], 1.0, separate);
+    CGFloat extra = LMLayoutHeaderStrip(surface,strip,multiple,top,LMSpace8,minHeader);
     if (multiple && extra == 0 && LMHeaderClass() && ![strip isHidden]) {
         NSRect f = [strip frame];
         [strip setFrame:NSMakeRect(NSMinX(f), 0, NSWidth(f), LMSizeHeader)];
     }
+    [strip syncTabFadeSurface];
     return top + extra;
 }
 - (void)applyDisclosuresFromTop:(CGFloat)top width:(CGFloat)w height:(CGFloat)h
@@ -709,8 +714,9 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [self updateMatchCount:text];
     [self refresh];
     if (inTabs && ![strip isHidden]) {
-        NSUInteger slot = [tabs indexOfObject:tab]-firstTab;
-        focused = [strip->buttons objectForKey:F(@"tab:%lu",(unsigned long)slot)];
+        NSUInteger idx = [tabs indexOfObjectIdenticalTo:tab];
+        if (idx != NSNotFound && idx < [strip->tabButtons count])
+            focused = [strip->tabButtons objectAtIndex:idx];
     }
     BOOL bar = ([focused isKindOfClass:[LMBarField class]] || [focused isKindOfClass:[LMBarButton class]]) &&
         ![(NSView *)focused isHiddenOrHasHiddenAncestor];

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPViews.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenTabStrip.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenClipboard.h"
@@ -2027,6 +2028,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 - (void)refreshProgressIndicator;
 @end
 
+@class LPTabItemButton;
+
 @interface LPPreviewTab : NSObject {
 @public
     LPDocument *doc;
@@ -2036,7 +2039,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     BOOL fit, widthOnly, continuous, outline, loaded;
     LMCheckpoint *writer;
     int lock;
-    LMBarButton *button, *closeButton;
+    LPTabItemButton *button;
+    LMTabCloseButton *closeButton;
 }
 @end
 @implementation LPPreviewTab
@@ -2056,11 +2060,210 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 @end
 
-@interface LPTabScrollView : LMScrollView
+@interface LPWindowController (LPTabPrivate)
+- (NSArray *)previewTabs;
+- (LPPreviewTab *)activePreviewTab;
+- (NSString *)titleForTab:(LPPreviewTab *)item;
+- (BOOL)isBusyForTabs;
+- (void)closePreviewTab:(LPPreviewTab *)target;
 @end
-@implementation LPTabScrollView
+
+@interface LPTabItemButton : LMTabItemButton {
+@public
+    LPPreviewTab *previewTab;
+    LPWindowController *controller;
+}
+@end
+
+@implementation LPTabItemButton
+- (NSRect)lumenContextMenuAnchor { return [self bounds]; }
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    (void)event;
+    if (!controller || !previewTab || [controller isBusyForTabs]) return nil;
+    NSArray *list = [controller previewTabs];
+    NSUInteger idx = [list indexOfObjectIdenticalTo:previewTab];
+    if (idx == NSNotFound) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
+    NSMenuItem *openItem = [menu addItemWithTitle:@"Open…" action:@selector(openDocumentPanel:) keyEquivalent:@""];
+    [openItem setTarget:controller];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *leftItem = [menu addItemWithTitle:@"Move Tab Left" action:@selector(contextMoveLeft:) keyEquivalent:@""];
+    [leftItem setTarget:self];
+    [leftItem setEnabled:(idx > 0)];
+    NSMenuItem *rightItem = [menu addItemWithTitle:@"Move Tab Right" action:@selector(contextMoveRight:) keyEquivalent:@""];
+    [rightItem setTarget:self];
+    [rightItem setEnabled:(idx + 1 < [list count])];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *closeItem = [menu addItemWithTitle:@"Close Tab" action:@selector(contextClose:) keyEquivalent:@""];
+    [closeItem setTarget:self];
+    return menu;
+}
+- (void)contextMoveLeft:(id)sender {
+    (void)sender;
+    NSArray *list = [controller previewTabs];
+    NSUInteger idx = [list indexOfObjectIdenticalTo:previewTab];
+    if (idx != NSNotFound && idx > 0) [controller moveTab:previewTab toIndex:idx - 1];
+}
+- (void)contextMoveRight:(id)sender {
+    (void)sender;
+    NSArray *list = [controller previewTabs];
+    NSUInteger idx = [list indexOfObjectIdenticalTo:previewTab];
+    if (idx != NSNotFound && idx + 1 < [list count]) [controller moveTab:previewTab toIndex:idx + 1];
+}
+- (void)contextClose:(id)sender {
+    (void)sender;
+    [controller closePreviewTab:previewTab];
+}
+@end
+
+@interface LPTabStripView : NSView <LMTabStripDragDelegate> {
+@public
+    LPWindowController *controller;
+    LMTabScrollView *tabScroll;
+    LMTabDocumentView *docView;
+    LMBarButton *plusButton;
+    LMTabOverflowButton *allTabsButton;
+    CGFloat stride;
+    CGFloat lastWidth;
+    NSInteger hoveredIndex;
+    NSInteger dropIndex;
+    NSUInteger lastTabCount;
+    LPPreviewTab *lastActiveTab;
+}
+- (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl;
+- (CGFloat)pinnedTrailingWidthForCount:(NSUInteger)count;
+- (void)syncFadeSurfaceForSeparateRow:(BOOL)separate keyWindow:(BOOL)keyWin palette:(LMPalette)p;
+- (BOOL)cancelTabDrag;
+@end
+
+@implementation LPTabStripView
+- (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl {
+    if ((self = [super initWithFrame:frame])) {
+        controller = ctrl;
+        hoveredIndex = -1;
+        dropIndex = -1;
+        tabScroll = [[[LMTabScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        docView = (LMTabDocumentView *)[tabScroll documentView];
+        [self addSubview:tabScroll];
+        plusButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [plusButton setIcon:LMIconPlus];
+        [plusButton setTonal:YES];
+        [plusButton setTarget:ctrl];
+        [plusButton setAction:@selector(openDocumentPanel:)];
+        [self addSubview:plusButton];
+        allTabsButton = [[[LMTabOverflowButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [allTabsButton setTarget:self];
+        [allTabsButton setAction:@selector(openAllTabsMenu:)];
+        [self addSubview:allTabsButton];
+    }
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point {
-    return LMHeaderStripHit(self,[super hitTest:point]);
+    return LMHeaderStripHit(self, [super hitTest:point]);
+}
+- (CGFloat)pinnedTrailingWidthForCount:(NSUInteger)count {
+    CGFloat w = LMSpace3 + LMSizeTarget + LMSpace1;
+    if (count > 1) {
+        CGFloat allW = [allTabsButton preferredWidthForScale:1.0];
+        w += MAX((CGFloat)LMSizeTarget, allW) + LMSpace1;
+    }
+    return w;
+}
+- (void)syncFadeSurfaceForSeparateRow:(BOOL)separate keyWindow:(BOOL)keyWin palette:(LMPalette)p {
+    if (separate) {
+        [tabScroll setFadeSurfaceColor:LMRawColor(p.windowBg)];
+    } else {
+        unsigned hdr = LMMixHex(p.headerBg, p.accent, keyWin ? LMOpacityHeaderTint : 0.0);
+        [tabScroll setFadeSurfaceColor:LMRawColor(hdr)];
+    }
+}
+- (BOOL)cancelTabDrag {
+    BOOL canceled = NO;
+    for (LPPreviewTab *t in [controller previewTabs]) {
+        if (t->button && [t->button cancelActiveDrag]) canceled = YES;
+    }
+    return canceled;
+}
+- (void)selectFromMenu:(NSMenuItem *)sender {
+    LPPreviewTab *t = [sender representedObject];
+    if (t && [[controller previewTabs] containsObject:t]) [controller activateTab:t];
+}
+- (void)openAllTabsMenu:(id)sender {
+    (void)sender;
+    if ([controller isBusyForTabs]) return;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tabs"] autorelease];
+    NSMenuItem *openItem = [menu addItemWithTitle:@"Open…" action:@selector(openDocumentPanel:) keyEquivalent:@""];
+    [openItem setTarget:controller];
+    NSArray *list = [controller previewTabs];
+    if ([list count] > 0) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        LPPreviewTab *cur = [controller activePreviewTab];
+        for (LPPreviewTab *t in list) {
+            NSString *title = [controller titleForTab:t];
+            if ([t->doc isDirty]) title = [@"• " stringByAppendingString:title];
+            NSMenuItem *entry = [menu addItemWithTitle:title action:@selector(selectFromMenu:) keyEquivalent:@""];
+            [entry setTarget:self];
+            [entry setRepresentedObject:t];
+            [entry setState:(t == cur) ? NSOnState : NSOffState];
+        }
+    }
+    [allTabsButton showMenu:menu];
+}
+- (LMTabScrollView *)tabStripScrollViewForButton:(LMTabItemButton *)button {
+    (void)button;
+    return tabScroll;
+}
+- (CGFloat)tabStripStrideForButton:(LMTabItemButton *)button {
+    (void)button;
+    return stride;
+}
+- (NSUInteger)tabStripCountForButton:(LMTabItemButton *)button {
+    (void)button;
+    return [[controller previewTabs] count];
+}
+- (BOOL)tabStripCanInteractWithButton:(LMTabItemButton *)button {
+    (void)button;
+    return ![controller isBusyForTabs];
+}
+- (BOOL)tabStripCanReorderButton:(LMTabItemButton *)button {
+    (void)button;
+    return [[controller previewTabs] count] > 1;
+}
+- (BOOL)tabStripCanDetachButton:(LMTabItemButton *)button {
+    (void)button;
+    return NO;
+}
+- (void)tabStripPreviewDropIndex:(NSInteger)slot forButton:(LMTabItemButton *)button {
+    (void)button;
+    NSInteger count = (NSInteger)[[controller previewTabs] count];
+    NSInteger next = (slot >= 0 && slot < count) ? slot : -1;
+    if (dropIndex == next) return;
+    dropIndex = next;
+    [controller layoutTabs];
+}
+- (void)tabStripMoveButton:(LMTabItemButton *)button toIndex:(NSUInteger)index {
+    LPTabItemButton *tb = (LPTabItemButton *)button;
+    if (tb->previewTab) [controller moveTab:tb->previewTab toIndex:index];
+}
+- (void)tabStripButton:(LMTabItemButton *)button hovered:(BOOL)hovered {
+    LPTabItemButton *tb = (LPTabItemButton *)button;
+    NSArray *list = [controller previewTabs];
+    NSUInteger idx = tb->previewTab ? [list indexOfObjectIdenticalTo:tb->previewTab] : NSNotFound;
+    NSInteger next = (hovered && idx != NSNotFound)
+        ? (NSInteger)idx
+        : ((idx != NSNotFound && hoveredIndex == (NSInteger)idx) ? -1 : hoveredIndex);
+    if (hoveredIndex == next) return;
+    hoveredIndex = next;
+    NSUInteger activeIdx = [list indexOfObjectIdenticalTo:[controller activePreviewTab]];
+    [docView setDividerSlots:[list count]
+                      stride:stride
+                         gap:LMSpace1
+                 activeIndex:(activeIdx == NSNotFound ? -1 : (NSInteger)activeIdx)
+                hoveredIndex:hoveredIndex
+                   dropIndex:dropIndex
+                         rtl:LPRTL(self)
+                     palette:LMPaletteCurrent()];
 }
 @end
 
@@ -2305,6 +2508,16 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [self addMenuItem:goMenu title:@"First Page" action:@selector(firstPage:) key:@"" target:self];
     [self addMenuItem:goMenu title:@"Last Page" action:@selector(lastPage:) key:@"" target:self];
 
+    // Window menu
+    NSMenu *windowMenu = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+    [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:windowMenu];
+    [self addMenuItem:windowMenu title:@"Minimize" action:@selector(performMiniaturize:) key:@"m" target:nil];
+    [windowMenu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:windowMenu title:@"Next Tab" action:@selector(nextTabAction:) key:@"" target:self];
+    [self addMenuItem:windowMenu title:@"Previous Tab" action:@selector(previousTabAction:) key:@"" target:self];
+    [self addMenuItem:windowMenu title:@"Move Tab Left" action:@selector(moveTabLeft:) key:@"" target:self];
+    [self addMenuItem:windowMenu title:@"Move Tab Right" action:@selector(moveTabRight:) key:@"" target:self];
+
     [NSApp setMainMenu:mainMenu];
 }
 
@@ -2356,10 +2569,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
     surface = [[[LPSurfaceView alloc] initWithFrame:frame controller:self] autorelease];
     [window setContentView:surface];
-    tabStrip = [[[LPTabScrollView alloc] initWithFrame:NSMakeRect(0,0,320,40)] autorelease];
-    [tabStrip setBorderType:NSNoBorder];
-    [tabStrip setDrawsBackground:NO];
-    [tabStrip setDocumentView:[[[LMPage alloc] initWithFrame:[tabStrip bounds]] autorelease]];
+    tabStrip = [[[LPTabStripView alloc] initWithFrame:NSMakeRect(0, 0, 320, 40) controller:self] autorelease];
     [surface addSubview:tabStrip];
 
     // --- Sub-bar spring disclosure containers ---
@@ -2839,14 +3049,18 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
     LPPreviewTab *tab = [[[LPPreviewTab alloc] init] autorelease];
     tab->doc = [doc retain];
-    tab->button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    tab->closeButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    tab->button = [[[LPTabItemButton alloc] initWithFrame:NSZeroRect] autorelease];
+    tab->button->previewTab = tab;
+    tab->button->controller = self;
+    [tab->button setDragDelegate:tabStrip];
+    tab->closeButton = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [tab->button setCloseControl:tab->closeButton];
     [tab->button setTarget:self];
     [tab->button setAction:@selector(chooseTab:)];
     [tab->closeButton setTarget:self];
     [tab->closeButton setAction:@selector(closeTab:)];
-    [[tabStrip documentView] addSubview:tab->button];
-    [[tabStrip documentView] addSubview:tab->closeButton];
+    [tabStrip->docView addSubview:tab->button];
+    [tabStrip->docView addSubview:tab->closeButton];
     [tabs addObject:tab];
     [self activateTab:tab];
 
@@ -3856,6 +4070,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     BOOL editing = [focus isKindOfClass:[NSTextView class]];
     if (editing && (c=='\r' || c=='\n')) { [self searchSubmitted:searchField]; return YES; }
     if (c==27) {
+        if ([tabStrip cancelTabDrag]) return YES;
         if (operation) [activity stop:self];
         else if ([self cropBarVisible]) [self cancelCropAction:nil];
         else if (finding || editing || searchingPDF || [searchQuery length]) {
@@ -3893,11 +4108,16 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         } while (0)
 
         if ([tabs count] > 1 && ![tabStrip isHidden]) {
-            if (activeTab && activeTab->button) LP_ADD_STOP(activeTab->button);
+            if (activeTab && activeTab->button) {
+                LP_ADD_STOP(activeTab->button);
+                [regionHeads addObject:activeTab->button];
+            }
             for (LPPreviewTab *t in tabs) {
                 LP_ADD_STOP(t->button);
                 LP_ADD_STOP(t->closeButton);
             }
+            LP_ADD_STOP(tabStrip->plusButton);
+            LP_ADD_STOP(tabStrip->allTabsButton);
         }
         NSArray *barBtns = [NSArray arrayWithObjects:openBtn, sidebarBtn, zoomOutBtn, zoomLabelBtn,
             zoomInBtn, fitBtn, rotLeftBtn, rotRightBtn, cropBtn, markupBtn, copyImageBtn,

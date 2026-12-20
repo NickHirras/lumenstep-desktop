@@ -173,6 +173,29 @@ int main(void) {
         [c->window setContentSize:NSMakeSize([width integerValue],560)];
         for (LEPanel *bar in List(c->strip,c->status,c->toolbar,c->find)) {
             assert(![bar isHidden] && [bar->order count]);
+            if (bar == c->strip) {
+                NSMutableArray *chrome = [NSMutableArray array];
+                if (bar->tabScroll && ![bar->tabScroll isHidden]) [chrome addObject:bar->tabScroll];
+                if (bar->tabAddBtn && ![bar->tabAddBtn isHidden]) [chrome addObject:bar->tabAddBtn];
+                if (bar->allTabsBtn && ![bar->allTabsBtn isHidden]) [chrome addObject:bar->allTabsBtn];
+                for (NSView *v in chrome) {
+                    assert(NSContainsRect([bar bounds], [v frame]));
+                    assert(NSHeight([v frame]) >= LMSizeTarget);
+                    if (v != bar->tabScroll) assert(NSWidth([v frame]) >= LMSizeTarget);
+                    for (NSView *peer in chrome)
+                        assert(v == peer || !NSIntersectsRect([v frame], [peer frame]));
+                }
+                for (NSView *v in bar->order) {
+                    assert(![v isHidden] && NSContainsRect([[v superview] bounds], [v frame]));
+                    assert(NSWidth([v frame]) >= LMSizeTarget && NSHeight([v frame]) >= LMSizeTarget);
+                }
+                for (NSView *tb in bar->tabButtons) {
+                    assert(NSWidth([tb frame]) >= 2 * LMSizeTarget);
+                    for (NSView *peer in bar->tabButtons)
+                        assert(tb == peer || !NSIntersectsRect([tb frame], [peer frame]));
+                }
+                continue;
+            }
             for (NSView *v in bar->order) {
                 assert(![v isHidden] && NSContainsRect([bar bounds],[v frame]));
                 assert(NSWidth([v frame]) >= LMSizeTarget && NSHeight([v frame]) >= LMSizeTarget);

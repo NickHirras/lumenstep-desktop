@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Core.h"
-#import <LumenStep/LumenForm.inc>
 #import <LumenStep/LumenChoice.h>
 
 static const CGFloat Split=LMLayoutDetailMin;

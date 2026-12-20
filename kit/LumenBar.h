@@ -27,6 +27,7 @@
 - (void)setDrawsSelectedBackground:(BOOL)flag;
 - (BOOL)drawsSelectedBackground;
 - (void)acknowledgePress;
+- (BOOL)accessibilityPerformPress;
 - (void)setTabDirty:(BOOL)modified;
 - (void)showMenu:(NSMenu *)menu;
 @end
@@ -46,6 +47,10 @@
 - (BOOL)isAnimating;
 - (NSRect)presentedRect;
 - (NSRect)destinationRect;
+- (CGFloat)leftEdge;
+- (CGFloat)rightEdge;
+- (double)leftVelocity;
+- (double)rightVelocity;
 @end
 
 // Variable-width traveling tonal pill + monochrome bottom cue for action/tool bars.

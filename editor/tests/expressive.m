@@ -15,6 +15,29 @@ static void AssertNonOverlappingBars(LEEditor *c) {
     for (LEPanel *bar in List(c->strip, c->status, c->toolbar, c->find)) {
         if ([bar isHidden]) continue;
         assert([bar->order count] > 0);
+        if (bar == c->strip) {
+            NSMutableArray *chrome = [NSMutableArray array];
+            if (bar->tabScroll && ![bar->tabScroll isHidden]) [chrome addObject:bar->tabScroll];
+            if (bar->tabAddBtn && ![bar->tabAddBtn isHidden]) [chrome addObject:bar->tabAddBtn];
+            if (bar->allTabsBtn && ![bar->allTabsBtn isHidden]) [chrome addObject:bar->allTabsBtn];
+            for (NSView *v in chrome) {
+                assert(NSContainsRect([bar bounds], [v frame]));
+                assert(NSHeight([v frame]) >= LMSizeTarget);
+                if (v != bar->tabScroll) assert(NSWidth([v frame]) >= LMSizeTarget);
+                for (NSView *peer in chrome)
+                    assert(v == peer || !NSIntersectsRect([v frame], [peer frame]));
+            }
+            for (NSView *v in bar->order) {
+                assert(![v isHidden] && NSContainsRect([[v superview] bounds], [v frame]));
+                assert(NSWidth([v frame]) >= LMSizeTarget && NSHeight([v frame]) >= LMSizeTarget);
+            }
+            for (NSView *tb in bar->tabButtons) {
+                assert(NSWidth([tb frame]) >= 2 * LMSizeTarget);
+                for (NSView *peer in bar->tabButtons)
+                    assert(tb == peer || !NSIntersectsRect([tb frame], [peer frame]));
+            }
+            continue;
+        }
         for (NSView *v in bar->order) {
             assert(![v isHidden] && NSContainsRect([bar bounds], [v frame]));
             assert(NSWidth([v frame]) >= LMSizeTarget && NSHeight([v frame]) >= LMSizeTarget);
@@ -31,8 +54,9 @@ int main(void) {
     [Preferences setBool:NO forKey:@"LumenRightToLeft"];
 
     // 1. Header strip inset geometry alignment in LTR and RTL.
-    NSRect ltrStrip = LMHeaderStripFrame(960, LMSpace8, LETabMinimum + LETabTools, NO);
-    NSRect rtlStrip = LMHeaderStripFrame(960, LMSpace8, LETabMinimum + LETabTools, YES);
+    CGFloat minTwoTabs = LMTabStripHeaderMinimum(2, LETabTools, 1.0, NO);
+    NSRect ltrStrip = LMHeaderStripFrame(960, LMSpace8, minTwoTabs, NO);
+    NSRect rtlStrip = LMHeaderStripFrame(960, LMSpace8, minTwoTabs, YES);
     assert(NSMinX(ltrStrip) == LMHeaderLeadingInset());
     assert(960 - NSMaxX(ltrStrip) == LMHeaderControlsInset() + LMSizeDragMin);
     assert(NSMinX(rtlStrip) == LMHeaderControlsInset() + LMSizeDragMin);
@@ -176,6 +200,40 @@ int main(void) {
     SpinFor(0.45);
     [c->strip->mark display];
     assert(![c->strip->mark isAnimating]);
+
+    // 5b. Scrollable LumenTabStrip overflow, All Tabs count pill, focus auto-reveal & background close.
+    NSMutableArray *extraTabs = [NSMutableArray array];
+    while ([c->tabs count] < 12) {
+        [c command:@"New Tab"];
+        [extraTabs addObject:c->tab];
+    }
+    assert([c->tabs count] == 12);
+    assert([c->strip->tabScroll isOverflowing]);
+    assert([c->strip->allTabsBtn isOverflowing] && [c->strip->allTabsBtn tabCount] == 12);
+    [c activate:[c->tabs firstObject]];
+    SpinFor(0.35);
+    assert([c->strip->tabScroll scrollOffset] < 2.0);
+    assert(![c->strip->tabScroll fadeLeadingVisible] && [c->strip->tabScroll fadeTrailingVisible]);
+    // Wheel scrolling moves the tab strip horizontally.
+    NSEvent *wheelEv = [NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(180, 20)
+        modifierFlags:0 timestamp:1 windowNumber:[c->window windowNumber] context:nil eventNumber:1
+        clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-2 deltaZ:0];
+    [c->strip->tabScroll scrollWheel:wheelEv];
+    assert([c->strip->tabScroll scrollOffset] > 20.0);
+    // Keyboard focus on the last tab auto-reveals it into the viewport.
+    [c->window makeFirstResponder:[c->strip->tabButtons lastObject]];
+    SpinFor(0.35);
+    [c->strip->tabScroll display];
+    assert(fabs([c->strip->tabScroll scrollOffset] - [c->strip->tabScroll maxScrollOffset]) < 2.0);
+    // Closing clean background tabs leaves the active tab selected and shrinks back to 3 tabs.
+    LETab *keptActive = c->tab;
+    for (LETab *cleanTab in extraTabs) {
+        NSUInteger beforeCount = [c->tabs count];
+        [c requestClose:List(cleanTab)];
+        assert(![LMReview activeIn:c->window] && [c->tabs count] == beforeCount - 1);
+    }
+    assert([c->tabs count] == 3 && c->tab == keptActive);
+    assert(![c->strip->tabScroll isOverflowing] && ![c->strip->allTabsBtn isOverflowing]);
 
     // 6. Reduce Motion settles every disclosure, control activation, and mark in 0 ms.
     [Preferences setBool:YES forKey:@"LumenReducedMotion"];

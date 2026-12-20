@@ -16,7 +16,7 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Part | What it does |
 | --- | --- |
 | Navigator | Files by category, symbols of the open file, a filter, a context menu |
-| Editor | Tabs, line numbers, issue markers, find and replace, symbol menu, comment toggle |
+| Editor | Scrollable horizontal file tabs (`LMTabScrollView` + **All Tabs** overflow pill), line numbers, issue markers, find and replace, symbol menu, comment toggle |
 | Toolbar | Run, Stop, Build, status with issue counts, search, lower panel, project settings |
 | Lower panel | Issues, build log, program output, project search. Choose a row to open its line |
 | New Project | LumenKit form, collection with reader, visual app with Gorm, GNUstep application, tool, library, framework or bundle |

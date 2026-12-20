@@ -8,6 +8,7 @@
 #import "../kit/LumenMotion.h"
 #import "LPModels.h"
 #import "../kit/LumenBar.h"
+#import "../kit/LumenTabStrip.h"
 #import "../kit/LumenSegments.h"
 #import "../kit/LumenTransition.h"
 #import "../kit/LumenAccessibleCollection.h"
@@ -15,7 +16,7 @@
 #import "../kit/LumenLifetime.h"
 #import "../kit/LumenCheckpoint.h"
 
-@class LPWindowController, LPPreviewTab;
+@class LPWindowController, LPPreviewTab, LPTabStripView;
 @class LPSurfaceView;
 @class LPDocumentCanvasView;
 @class LPThumbnailListView;
@@ -254,8 +255,8 @@ typedef enum {
     LPDocument *document;
     NSMutableArray *tabs, *additionalFiles;
     LPPreviewTab *activeTab;
-    NSScrollView *tabStrip;
-    LMBarMark *tabMark;
+    LPTabStripView *tabStrip;
+    LMPillMark *tabMark;
     CGFloat tabRowHeight;
     NSMutableArray *pendingOpen;
     NSUInteger currentPage;
@@ -352,6 +353,14 @@ typedef enum {
 - (double)markupDisclosureVelocity;
 - (NSRect)currentToolSelectionRect;
 - (void)setSearchPagesPerSlice:(NSUInteger)pages;
+- (LMTabScrollView *)tabScrollView;
+- (LMTabOverflowButton *)allTabsButton;
+- (void)layoutTabs;
+- (void)moveTab:(LPPreviewTab *)item toIndex:(NSUInteger)index;
+- (void)moveTabLeft:(id)sender;
+- (void)moveTabRight:(id)sender;
+- (void)nextTabAction:(id)sender;
+- (void)previousTabAction:(id)sender;
 
 // Layout & updates
 - (void)layoutMainWindow;

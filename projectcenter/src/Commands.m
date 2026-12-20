@@ -102,6 +102,8 @@
     [m addItem:[NSMenuItem separatorItem]];
     [self add:@"Next Tab" to:m action:@selector(nextTab:) key:@"]" target:self];
     [self add:@"Previous Tab" to:m action:@selector(previousTab:) key:@"[" target:self];
+    [self add:@"Move Tab Left" to:m action:@selector(moveTabLeft:) key:@"" target:self];
+    [self add:@"Move Tab Right" to:m action:@selector(moveTabRight:) key:@"" target:self];
     [self add:@"Go to Line…" to:m action:@selector(performGoToLinePanelAction:) key:@"l" target:nil];
     [self add:@"Switch Header and Source" to:m action:@selector(switchCounterpart:) key:@"e" target:self];
 
@@ -153,6 +155,15 @@
     if (sel_isEqual(action,@selector(save:))) return [[space editor] isEdited];
     if (sel_isEqual(action,@selector(saveAll:))) return [[[space project] projectEditor] hasModifiedFiles];
     if (sel_isEqual(action,@selector(nextTab:)) || sel_isEqual(action,@selector(previousTab:))) return [[space files] count]>1;
+    if (sel_isEqual(action,@selector(moveTabLeft:))) {
+        NSUInteger idx = [[space files] indexOfObject:[space activePath] ?: @""];
+        return idx != NSNotFound && idx > 0;
+    }
+    if (sel_isEqual(action,@selector(moveTabRight:))) {
+        NSArray *f = [space files];
+        NSUInteger idx = [f indexOfObject:[space activePath] ?: @""];
+        return idx != NSNotFound && idx + 1 < [f count];
+    }
     if (sel_isEqual(action,@selector(find:)) || sel_isEqual(action,@selector(findNext:)) || sel_isEqual(action,@selector(findPrevious:))) return [space textView]!=nil;
     if (sel_isEqual(action,@selector(switchCounterpart:))) return [self counterpart]!=nil;
     return YES;
@@ -188,6 +199,21 @@
 }
 - (void)nextTab:(id)sender { [self step:1]; }
 - (void)previousTab:(id)sender { [self step:-1]; }
+- (void)moveTabLeft:(id)sender {
+    (void)sender;
+    LPCWorkspace *space=[LPCWorkspace current];
+    NSString *cur=[space activePath];
+    NSUInteger idx=[[space files] indexOfObject:cur ?: @""];
+    if (cur && idx!=NSNotFound && idx>0) [space moveFile:cur toIndex:idx-1];
+}
+- (void)moveTabRight:(id)sender {
+    (void)sender;
+    LPCWorkspace *space=[LPCWorkspace current];
+    NSString *cur=[space activePath];
+    NSArray *f=[space files];
+    NSUInteger idx=[f indexOfObject:cur ?: @""];
+    if (cur && idx!=NSNotFound && idx+1<[f count]) [space moveFile:cur toIndex:idx+1];
+}
 
 - (NSString *)counterpart {
     NSString *path=[[LPCWorkspace current] activePath], *extension=[path pathExtension];

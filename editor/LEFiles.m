@@ -398,12 +398,18 @@ static BOOL LEHasSessionContent(NSArray *items) {
             for (LETab *view in peer->tabs)
                 if (view->doc == item->doc && [remaining containsObject:view]) [peer scheduleSave:view];
     }
-    tab = nil;
+    BOOL keepActive = (next == tab && next != nil);
+    if (!keepActive) tab = nil;
     [tabs setArray:keep];
     [root->recoveryError release];
     root->recoveryError = nil;
-    if (next) [self activate:next];
-    else {
+    if (keepActive) {
+        [self updateChrome];
+        [self layout];
+        pending = YES;
+    } else if (next) {
+        [self activate:next];
+    } else {
         [Preferences setObject:[(LEWindow *)window utilityGeometry] forKey:@"EditorWindow"];
         [self retireWindow];
     }
@@ -517,6 +523,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [self retireWindow];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
+    if (strip) [strip syncTabFadeSurface];
     if (!tab || saving || quitting || closingTabs) return;
     [self focusLost];
     [self saveOnBlur];

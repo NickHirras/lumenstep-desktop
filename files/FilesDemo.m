@@ -197,15 +197,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 }
 @end
 
-@interface FilesTabButton : LMBarButton {
+@interface FilesTabButton : LMTabItemButton {
 @public
     FilesDemo *filesOwner;
     NSUInteger tabIndex;
-    BOOL reservesCloseSlot;
 }
 @end
 
-@interface FilesTabStrip : NSView {
+@interface FilesTabStrip : NSView <LMTabStripDragDelegate> {
 @public
     FilesDemo *filesOwner;
     LMTabScrollView *tabScroll;
@@ -219,10 +218,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSUInteger lastTabCount;
     NSUInteger lastActiveIdx;
     CGFloat lastWidth;
+    CGFloat stride;
+    NSInteger hoveredIndex;
+    NSInteger dropIndex;
 }
 - (id)initWithOwner:(FilesDemo *)owner;
 - (void)syncTabs:(NSArray *)tabs activeIndex:(NSUInteger)activeIdx palette:(LMPalette)p rtl:(BOOL)rtl animated:(BOOL)animated;
 - (NSRect)tabRectAtIndex:(NSUInteger)idx inView:(NSView *)targetView;
+- (BOOL)cancelTabDrag;
 @end
 
 @interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout>
@@ -436,6 +439,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
 - (NSMenu *)locationContextMenu;
 - (NSMenu *)tabContextMenuForIndex:(NSUInteger)idx;
+- (void)moveTabFromIndex:(NSUInteger)fromIdx toIndex:(NSUInteger)toIdx;
+- (void)detachTabAtIndex:(NSUInteger)idx;
 - (void)openBesidePath:(NSString *)path;
 + (FilesDemo *)demoInWindow:(NSWindow *)win;
 + (FilesDemo *)bestWindow;
@@ -467,60 +472,19 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 @end
 
 @implementation FilesTabButton
+- (NSRect)lumenContextMenuAnchor { return [self bounds]; }
 - (void)otherMouseDown:(NSEvent *)event
 {
-    if ([event buttonNumber] == 2 && filesOwner) {
+    if ([event buttonNumber] == 2 && filesOwner && ![self closeControl]) {
         [filesOwner closeTabAtIndex:tabIndex];
         return;
     }
     [super otherMouseDown:event];
 }
-- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event
-{
-    (void)event;
-    return [filesOwner tabContextMenuForIndex:tabIndex];
-}
 - (NSMenu *)menuForEvent:(NSEvent *)event
 {
     (void)event;
     return [filesOwner tabContextMenuForIndex:tabIndex];
-}
-- (void)drawRect:(NSRect)dirtyRect
-{
-    if (!reservesCloseSlot) {
-        [super drawRect:dirtyRect];
-        return;
-    }
-    NSString *savedTitle = [[[self title] retain] autorelease];
-    NSInteger savedIcon = barIcon;
-    barIcon = -1;
-    [super setTitle:@""];
-    [super drawRect:dirtyRect];
-    barIcon = savedIcon;
-    [super setTitle:savedTitle];
-
-    NSRect box = [self bounds];
-    BOOL rtl = LMViewIsRTL(self);
-    CGFloat press = MAX(0.0, motion.press.value);
-    CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
-    unsigned inkHex = ![self isEnabled] ? palette.disabledText : (marked ? palette.accentText : palette.ink);
-    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        font, NSFontAttributeName, LMRawColor(inkHex), NSForegroundColorAttributeName, nil];
-    CGFloat leadPad = LMSpace3;
-    CGFloat closePad = 32.0;
-    CGFloat iconReserve = (barIcon >= 0) ? (LMSizeIcon + LMSpace2) : 0;
-    CGFloat maxTextW = MAX(0, NSWidth(box) - leadPad - closePad - iconReserve);
-    NSString *s = LMFitTabLabel(savedTitle ?: @"", maxTextW, attrs);
-    NSSize size = [s sizeWithAttributes:attrs];
-    if (barIcon >= 0) {
-        NSRect slot = LMLogicalRect(box, NSMakeRect(leadPad, NSMidY(box) - LMSizeIcon * 0.5, LMSizeIcon, LMSizeIcon), rtl);
-        CGFloat inset = LMSizeIcon * (1.0 - iconScale) * 0.5;
-        LMDrawIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(inkHex), rtl);
-    }
-    NSRect labelRect = LMLogicalRect(box,
-        NSMakeRect(leadPad + iconReserve, round(NSMidY(box) - size.height * 0.5), size.width, size.height), rtl);
-    [s drawAtPoint:labelRect.origin withAttributes:attrs];
 }
 @end
 
@@ -529,6 +493,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 {
     if ((self = [super initWithFrame:NSZeroRect])) {
         filesOwner = owner;
+        hoveredIndex = -1;
+        dropIndex = -1;
         tabButtons = [NSMutableArray new];
         closeButtons = [NSMutableArray new];
         tabScroll = [[[LMTabScrollView alloc] initWithFrame:NSZeroRect] autorelease];
@@ -548,6 +514,82 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [self addSubview:allTabsButton];
     }
     return self;
+}
+- (BOOL)cancelTabDrag
+{
+    BOOL canceled = NO;
+    for (FilesTabButton *tb in tabButtons) {
+        if ([tb cancelActiveDrag]) canceled = YES;
+    }
+    return canceled;
+}
+- (LMTabScrollView *)tabStripScrollViewForButton:(LMTabItemButton *)button
+{
+    (void)button;
+    return tabScroll;
+}
+- (CGFloat)tabStripStrideForButton:(LMTabItemButton *)button
+{
+    (void)button;
+    return stride;
+}
+- (NSUInteger)tabStripCountForButton:(LMTabItemButton *)button
+{
+    (void)button;
+    return [cachedTabs count];
+}
+- (BOOL)tabStripCanInteractWithButton:(LMTabItemButton *)button
+{
+    (void)button;
+    return ![LMReview activeIn:[self window]];
+}
+- (BOOL)tabStripCanReorderButton:(LMTabItemButton *)button
+{
+    (void)button;
+    return [cachedTabs count] > 1;
+}
+- (BOOL)tabStripCanDetachButton:(LMTabItemButton *)button
+{
+    (void)button;
+    return [cachedTabs count] > 1;
+}
+- (void)tabStripDetachButton:(LMTabItemButton *)button
+{
+    FilesTabButton *tb = (FilesTabButton *)button;
+    [filesOwner detachTabAtIndex:tb->tabIndex];
+}
+- (void)tabStripMoveButton:(LMTabItemButton *)button toIndex:(NSUInteger)index
+{
+    FilesTabButton *tb = (FilesTabButton *)button;
+    [filesOwner moveTabFromIndex:tb->tabIndex toIndex:index];
+}
+- (void)tabStripPreviewDropIndex:(NSInteger)slot forButton:(LMTabItemButton *)button
+{
+    (void)button;
+    NSInteger count = (NSInteger)[cachedTabs count];
+    NSInteger next = (slot >= 0 && slot < count) ? slot : -1;
+    if (dropIndex == next) return;
+    dropIndex = next;
+    if (cachedTabs) {
+        [self syncTabs:cachedTabs activeIndex:lastActiveIdx palette:LMPaletteCurrent() rtl:LMViewIsRTL(self) animated:YES];
+    }
+}
+- (void)tabStripButton:(LMTabItemButton *)button hovered:(BOOL)hovered
+{
+    NSUInteger idx = [tabButtons indexOfObjectIdenticalTo:button];
+    NSInteger next = (hovered && idx != NSNotFound)
+        ? (NSInteger)idx
+        : ((idx != NSNotFound && hoveredIndex == (NSInteger)idx) ? -1 : hoveredIndex);
+    if (hoveredIndex == next) return;
+    hoveredIndex = next;
+    [docView setDividerSlots:[cachedTabs count]
+                      stride:stride
+                         gap:LMSpace1
+                 activeIndex:(NSInteger)lastActiveIdx
+                hoveredIndex:hoveredIndex
+                   dropIndex:dropIndex
+                         rtl:LMViewIsRTL(self)
+                     palette:LMPaletteCurrent()];
 }
 - (void)dealloc
 {
@@ -606,8 +648,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     while ([tabButtons count] < count) {
         FilesTabButton *tb = [[[FilesTabButton alloc] initWithFrame:NSZeroRect] autorelease];
         tb->filesOwner = filesOwner;
+        [tb setDragDelegate:self];
         [tb setIcon:LMIconFolder];
-        [tb setDrawsSelectedBackground:NO];
         [tb setTarget:self];
         [tb setAction:@selector(tabPressed:)];
         [docView addSubview:tb];
@@ -616,6 +658,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         LMTabCloseButton *cb = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
         [cb setTarget:self];
         [cb setAction:@selector(tabClosePressed:)];
+        [tb setCloseControl:cb];
         [docView addSubview:cb];
         [closeButtons addObject:cb];
         addedTab = YES;
@@ -657,6 +700,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         avail = MAX(64, w - leadPad - trailPad - plusSide - LMSpace3 - allReserve);
         m = LMTabStripMeasure(avail, count, 1.0);
     }
+    stride = m.stride;
 
     [tabScroll setRTL:rtl];
     if (standaloneRow) {
@@ -672,12 +716,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSRect docBounds = [docView bounds];
     [pillMark setFrame:docBounds];
 
+    NSInteger targetSlot = (dropIndex >= 0 && (NSUInteger)dropIndex < count) ? dropIndex : (NSInteger)activeIdx;
     [docView setDividerSlots:count stride:m.stride gap:m.gap
-                 activeIndex:(NSInteger)activeIdx hoveredIndex:-1 dropIndex:-1
+                 activeIndex:(NSInteger)activeIdx hoveredIndex:hoveredIndex dropIndex:dropIndex
                          rtl:rtl palette:p];
 
     CGFloat ty = round((h - 30) * 0.5);
     NSRect activeRect = NSZeroRect;
+    NSRect targetRect = NSZeroRect;
     for (NSUInteger i = 0; i < count; i++) {
         FilesTabButton *tb = [tabButtons objectAtIndex:i];
         LMBarButton *cb = [closeButtons objectAtIndex:i];
@@ -693,13 +739,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [tb configure:[NSString stringWithFormat:@"%@ (Tab %lu of %lu)", name, (unsigned long)(i + 1), (unsigned long)count]
                 label:name selected:active palette:p];
         if (active) activeRect = logTab;
+        if ((NSInteger)i == targetSlot) targetRect = logTab;
 
         BOOL showClose = (count > 1) && (m.tabWidth >= 96);
-        tb->reservesCloseSlot = showClose;
+        [tb setReservesCloseSlot:showClose];
         [cb setHidden:!showClose];
         if (showClose) {
-            NSRect closeLocal = LMLogicalRect(logTab,
-                NSMakeRect(NSMaxX(logTab) - 32, round(NSMidY(logTab) - 15), 30, 30), rtl);
+            NSRect closeLocal = LMLogicalRect(docBounds,
+                NSMakeRect(x + MAX(0.0, m.tabWidth - 32.0), round(ty + 15.0 - 15.0), 30, 30), rtl);
             [cb setFrame:closeLocal];
             [(LMTabCloseButton *)cb setTabActive:active];
             [(LMTabCloseButton *)cb setTextScale:1.0];
@@ -720,17 +767,18 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [allTabsButton setFrame:LMLogicalRect(bounds, NSMakeRect(allX, round((h - LMSizeTarget) * 0.5), allW, LMSizeTarget), rtl)];
     }
 
-    if (!NSIsEmptyRect(activeRect)) {
+    if (!NSIsEmptyRect(targetRect)) {
         [pillMark setHidden:NO];
-        [pillMark selectRect:activeRect palette:p animated:animated];
+        [pillMark selectRect:targetRect palette:p animated:animated];
     } else {
         [pillMark setHidden:YES];
     }
 
     [tabScroll clampScrollOffset];
     BOOL resized = (lastWidth > 0 && fabs(lastWidth - w) > 0.5);
-    if (!NSIsEmptyRect(activeRect) && (activeIdx != lastActiveIdx || count != lastTabCount || resized || lastWidth == 0)) {
-        [tabScroll revealRect:activeRect animated:(animated && !resized && lastWidth > 0)];
+    NSRect reveal = (dropIndex >= 0 && !NSIsEmptyRect(targetRect)) ? targetRect : activeRect;
+    if (!NSIsEmptyRect(reveal) && (activeIdx != lastActiveIdx || count != lastTabCount || resized || lastWidth == 0 || dropIndex >= 0)) {
+        [tabScroll revealRect:reveal animated:(animated && !resized && lastWidth > 0)];
     }
     lastTabCount = count;
     lastActiveIdx = activeIdx;
@@ -2176,19 +2224,73 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self setNeedsDisplay:YES];
 }
 
+- (void)moveTabFromIndex:(NSUInteger)fromIdx toIndex:(NSUInteger)toIdx
+{
+    if (fromIdx >= [tabs count] || toIdx >= [tabs count] || fromIdx == toIdx) return;
+    FilesTab *activeObj = [self activeTab];
+    FilesTab *moved = [[tabs objectAtIndex:fromIdx] retain];
+    [tabs removeObjectAtIndex:fromIdx];
+    [tabs insertObject:moved atIndex:toIdx];
+    [moved release];
+    NSUInteger nextActive = [tabs indexOfObjectIdenticalTo:activeObj];
+    if (nextActive != NSNotFound) activeTabIndex = nextActive;
+    [self persistState];
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)detachTabAtIndex:(NSUInteger)idx
+{
+    if ([tabs count] <= 1 || idx >= [tabs count]) return;
+    FilesTab *targetTab = [tabs objectAtIndex:idx];
+    NSString *folder = [[targetTab->currentPath copy] autorelease];
+    FilesDemo *other = [FilesDemo createDocumentWindowWithSize:NSMakeSize(780, 645) template:self];
+    if (!other) return;
+    [self closeTabAtIndex:idx];
+    [[other window] makeKeyAndOrderFront:self];
+    [other navigate:folder record:YES];
+}
+
+- (void)moveTabLeft:(id)sender
+{
+    (void)sender;
+    if (activeTabIndex > 0 && [tabs count] > 1) {
+        [self moveTabFromIndex:activeTabIndex toIndex:activeTabIndex - 1];
+    }
+}
+
+- (void)moveTabRight:(id)sender
+{
+    (void)sender;
+    if (activeTabIndex + 1 < [tabs count]) {
+        [self moveTabFromIndex:activeTabIndex toIndex:activeTabIndex + 1];
+    }
+}
+
+- (void)detachActiveTab:(id)sender
+{
+    (void)sender;
+    if ([tabs count] > 1) [self detachTabAtIndex:activeTabIndex];
+}
+
 - (void)closeTabAtIndex:(NSUInteger)index
 {
     if ([tabs count] <= 1 || index >= [tabs count]) return;
-    [self rememberVisit];
-    remoteNavigation++;
-    loadingDirectory = NO;
-    [directoryProgress setWorkingDelayed:NO];
+    BOOL closingActive = (index == activeTabIndex);
+    if (closingActive) {
+        [self rememberVisit];
+        remoteNavigation++;
+        loadingDirectory = NO;
+        [directoryProgress setWorkingDelayed:NO];
+    }
     [tabs removeObjectAtIndex:index];
     if (activeTabIndex >= [tabs count]) activeTabIndex = [tabs count] - 1;
     else if (index < activeTabIndex) activeTabIndex--;
     FilesTab *tab = [self activeTab];
-    [[viewer nodeView] showContentsOfNode:[NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath]];
-    [self restoreVisit:[tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]]];
+    if (closingActive) {
+        [[viewer nodeView] showContentsOfNode:[NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath]];
+        [self restoreVisit:[tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]]];
+    }
     [self persistState];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesTab: closed tab, remaining %lu (%@)",
@@ -3459,6 +3561,33 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return entries;
 }
 
+- (void)contextNewTabAtIndex:(NSMenuItem *)sender
+{
+    NSUInteger idx = (NSUInteger)[sender tag];
+    NSString *path = (idx < [tabs count]) ? ((FilesTab *)[tabs objectAtIndex:idx])->currentPath : [self currentPath];
+    [self openNewTabAtPath:path];
+}
+- (void)contextMoveTabLeft:(NSMenuItem *)sender
+{
+    NSUInteger idx = (NSUInteger)[sender tag];
+    if (idx > 0 && idx < [tabs count]) [self moveTabFromIndex:idx toIndex:idx - 1];
+}
+- (void)contextMoveTabRight:(NSMenuItem *)sender
+{
+    NSUInteger idx = (NSUInteger)[sender tag];
+    if (idx + 1 < [tabs count]) [self moveTabFromIndex:idx toIndex:idx + 1];
+}
+- (void)contextDetachTab:(NSMenuItem *)sender
+{
+    NSUInteger idx = (NSUInteger)[sender tag];
+    if (idx < [tabs count]) [self detachTabAtIndex:idx];
+}
+- (void)contextCloseTab:(NSMenuItem *)sender
+{
+    NSUInteger idx = (NSUInteger)[sender tag];
+    if (idx < [tabs count]) [self closeTabAtIndex:idx];
+}
+
 - (NSMenu *)tabContextMenuForIndex:(NSUInteger)idx
 {
     if (idx >= [tabs count]) return nil;
@@ -3467,7 +3596,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [contextTargetPath release];
     contextTargetPath = [((FilesTab *)[tabs objectAtIndex:idx])->currentPath copy];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
+    NSMenuItem *newItem = [entries addItemWithTitle:@"New Tab" action:@selector(contextNewTabAtIndex:) keyEquivalent:@""];
+    [newItem setTarget:self]; [newItem setTag:(NSInteger)idx]; [newItem setEnabled:YES];
+    [self addContextSeparatorTo:entries];
     [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openContextBeside:) enabled:YES checked:NO destructive:NO];
+    NSMenuItem *leftItem = [entries addItemWithTitle:@"Move Tab Left" action:@selector(contextMoveTabLeft:) keyEquivalent:@""];
+    [leftItem setTarget:self]; [leftItem setTag:(NSInteger)idx]; [leftItem setEnabled:(idx > 0)];
+    NSMenuItem *rightItem = [entries addItemWithTitle:@"Move Tab Right" action:@selector(contextMoveTabRight:) keyEquivalent:@""];
+    [rightItem setTarget:self]; [rightItem setTag:(NSInteger)idx]; [rightItem setEnabled:(idx + 1 < [tabs count])];
+    NSMenuItem *detachItem = [entries addItemWithTitle:@"Move Tab to New Window" action:@selector(contextDetachTab:) keyEquivalent:@""];
+    [detachItem setTarget:self]; [detachItem setTag:(NSInteger)idx]; [detachItem setEnabled:([tabs count] > 1)];
+    [self addContextSeparatorTo:entries];
+    NSMenuItem *closeItem = [entries addItemWithTitle:@"Close Tab" action:@selector(contextCloseTab:) keyEquivalent:@""];
+    [closeItem setTarget:self]; [closeItem setTag:(NSInteger)idx]; [closeItem setEnabled:([tabs count] > 1)];
     return entries;
 }
 
@@ -4916,6 +5057,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (sel_isEqual(action, @selector(deleteSelectedPermanently:))) return anyModifiable;
     if (sel_isEqual(action, @selector(closeTab:))) return YES;
     if (sel_isEqual(action, @selector(nextTab:)) || sel_isEqual(action, @selector(previousTab:))) return [tabs count] > 1;
+    if (sel_isEqual(action, @selector(moveTabLeft:))) return [tabs count] > 1 && activeTabIndex > 0;
+    if (sel_isEqual(action, @selector(moveTabRight:))) return [tabs count] > 1 && activeTabIndex + 1 < [tabs count];
+    if (sel_isEqual(action, @selector(detachActiveTab:))) return [tabs count] > 1;
     if (sel_isEqual(action, @selector(togglePinFavorite:))) {
         NSString *p = [self pinnableFolderPath];
         BOOL pinned = p && [favoritePaths containsObject:p];
@@ -4958,6 +5102,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         } else if ([name isEqual:@"Window"]) {
             id command = [menu addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@"n"];
             [command setKeyEquivalentModifierMask:NSCommandKeyMask|NSAlternateKeyMask];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Next Tab" action:@selector(nextTab:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Previous Tab" action:@selector(previousTab:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Move Tab Left" action:@selector(moveTabLeft:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Move Tab Right" action:@selector(moveTabRight:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Move Tab to New Window" action:@selector(detachActiveTab:) keyEquivalent:@""];
+            [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Activity" action:@selector(showActivity:) keyEquivalent:@"A"];
             [menu addItemWithTitle:@"Retry Failed" action:@selector(retryFailed:) keyEquivalent:@"R"];
         } else if ([name isEqual:@"Edit"]) {

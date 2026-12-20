@@ -601,6 +601,7 @@ void LPCOpenExternal(NSString *path) {
     [tabs setHidden:!any];
     if (any) {
         [tabs setFrame:LMLogicalRect(fullBounds,NSMakeRect(x,top,MAX(0,w-x),TabHeight),rtl)];
+        [tabs syncMarkAnimated:NO];
         top+=TabHeight+JumpHeight;
     }
 
@@ -842,6 +843,17 @@ void LPCOpenExternal(NSString *path) {
     [self saveOpenFiles];
 }
 
+- (void)moveFile:(NSString *)path toIndex:(NSUInteger)index {
+    NSUInteger cur=[files indexOfObject:path];
+    if (cur==NSNotFound || index>=[files count] || cur==index) return;
+    NSString *hold=[path retain];
+    [files removeObjectAtIndex:cur];
+    [files insertObject:hold atIndex:index];
+    [hold release];
+    [tabs syncMarkAnimated:YES];
+    [self saveOpenFiles];
+}
+
 - (void)closePath:(NSString *)path {
     if ([files count]==1 && [files containsObject:path]) {
         [[self window] performClose:self];
@@ -882,26 +894,26 @@ void LPCOpenExternal(NSString *path) {
 }
 - (void)editorActive:(NSNotification *)note {
     if (![self isMine:[note object]]) return;
-    [tabs setNeedsDisplay:YES];
+    [tabs syncMarkAnimated:YES];
     [self setNeedsDisplay:YES];
 }
 - (void)editorChanged:(NSNotification *)note {
     if (![self isMine:[note object]]) return;
-    [tabs setNeedsDisplay:YES];
+    [tabs syncMarkAnimated:NO];
     [navigator setNeedsDisplay:YES];
     [self editorTextChanged];
 }
 - (void)editorSaved:(NSNotification *)note {
     if (![self isMine:[note object]]) return;
     if (phase==PhaseIdle) [self setStatus:[@"Saved " stringByAppendingString:[[[note object] path] lastPathComponent]]];
-    [tabs setNeedsDisplay:YES];
+    [tabs syncMarkAnimated:NO];
     [navigator setNeedsDisplay:YES];
 }
 - (void)editorRenamed:(NSNotification *)note {
     NSDictionary *info=[note object];
     NSUInteger index=[files indexOfObject:[info objectForKey:@"OldFile"]];
     if (index!=NSNotFound) [files replaceObjectAtIndex:index withObject:[info objectForKey:@"NewFile"]];
-    [tabs setNeedsDisplay:YES];
+    [tabs syncMarkAnimated:NO];
 }
 - (void)projectChanged:(NSNotification *)note { [navigator reload]; [self layout]; [self setNeedsDisplay:YES]; }
 
