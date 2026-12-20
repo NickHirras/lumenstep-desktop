@@ -1032,8 +1032,7 @@ class History:
         filters.add(self.sources)
         root.pack_start(filters, False, False, 0)
 
-        dodge = bool(getattr(store.desktop, 'can_dodge', False)
-                     and getattr(store.desktop.preferences, 'dodge', False))
+        dodge = bool(getattr(getattr(store.desktop, 'preferences', None), 'dodge', False))
         dock_reserve = 0 if dodge else (SIZE['dockSlot'] + 2 * SIZE['dockInset'] + SIZE['dockMargin'])
         max_win_h = max(260, geom.height - SIZE['panel'] - dock_reserve - 2 * GAP)
         max_list_h = max(120, max_win_h - 208)

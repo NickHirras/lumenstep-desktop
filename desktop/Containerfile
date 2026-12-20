@@ -103,7 +103,7 @@ COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
 COPY desktop/LumenHeader.m desktop/app-icons.h desktop/
 RUN mkdir -p /opt/LumenHeader.bundle/Resources && \
     echo '{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }' >/opt/LumenHeader.bundle/Resources/Info-gnustep.plist && \
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) -lX11
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
 # The nested desktop uses its own cached catalog and cannot apply transactions.
 COPY store store
 RUN bash store/build.sh && cp -r build/store/LumenStore.app /opt/

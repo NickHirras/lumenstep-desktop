@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-native}
 case $mode in
-    build|native|native-showcase-test|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-interface-builder-test|native-terminal-test|native-capture-test|native-switcher-test|native-unresponsive-test|native-media-keys-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    build|native|native-showcase-test|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-interface-builder-test|native-terminal-test|native-capture-test|native-switcher-test|native-unresponsive-test|native-media-keys-test|native-drag-test|session-package|session-test) ;;
     *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
 esac
 out=build/desktop
@@ -36,10 +36,8 @@ if [[ $mode == native-personal ]]; then network=slirp4netns:allow_host_loopback=
 opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen --init --network="$network" --tz=local -v "$PWD/desktop:/desktop:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
     -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
-    -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime)
-if [[ $mode == native* ]]; then
-    opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
-fi
+    -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime
+    -e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
 if [[ $mode == native-personal ]]; then
     source login/profile
     opts+=(-e LUMEN_PERSONAL=1 -v "$LUMEN_PROFILE:/home/lumen")
@@ -103,9 +101,7 @@ while True:
     cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
     mkdir -p "$HOME"/GNUstep/Library
     cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
-    compositor=/opt/lumen/labwc-xwayland
-    if [[ -n ${LUMEN_NATIVE:-} ]]; then compositor=/opt/lumen/labwc-native; fi
-    LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- "$compositor" -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log || {
+    LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log || {
         tail -20 /out/labwc.log >&2
         exit 1
     }

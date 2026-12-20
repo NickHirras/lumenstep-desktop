@@ -1664,7 +1664,24 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
         if (textShortcut([event window], event)) return;
     }
     if ([event type] == NSRightMouseDown && textMenu([event window], event)) return;
+    NSInteger trackedWin = type == NSLeftMouseDown ? [event windowNumber] : 0;
     ((void (*)(id,SEL,id))applicationSendEvent)(self, @selector(sendEvent:), event);
+    if (trackedWin) {
+        NSMutableArray *stack = [NSMutableArray array];
+        NSView *root = [[(NSApplication *)self windowWithWindowNumber:trackedWin] contentView];
+        if (root) [stack addObject:root];
+        while ([stack count]) {
+            NSView *v = [stack lastObject];
+            [stack removeLastObject];
+            LMControlMotion *m = [v lmMotion];
+            if (m && (m->wash.end || m->press.end || m->thumb.end)) {
+                m->requested = 0;
+                [v setNeedsDisplay:YES];
+            }
+            NSArray *subs = [v subviews];
+            if ([subs count]) [stack addObjectsFromArray:subs];
+        }
+    }
 }
 
 - (id)_overrideNSFontPanelMethod_init {

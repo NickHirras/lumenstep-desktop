@@ -39,6 +39,8 @@ grim /out/native-rtf.png
 wlrctl toplevel close state:active
 sleep .7
 menu_heading 230 212
+point 325 87
+grim /out/global-menu.png
 click 325 86
 grep -Fq 'FilesView: grid' /out/Files.log
 grim /out/native-files-grid.png

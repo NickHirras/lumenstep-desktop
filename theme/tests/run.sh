@@ -28,7 +28,7 @@ sh /work/theme/images.sh "$OUT/Lumen.theme/Resources/ThemeImages"
 gcc $FLAGS -shared -o "$OUT/Lumen.theme/Lumen" /work/theme/Lumen.m $LIBS
 
 echo "{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }" > "$OUT/LumenHeader.bundle/Resources/Info-gnustep.plist"
-gcc $FLAGS -shared -o "$OUT/LumenHeader.bundle/LumenHeader" /work/desktop/LumenHeader.m $LIBS -lX11
+gcc $FLAGS -shared -o "$OUT/LumenHeader.bundle/LumenHeader" /work/desktop/LumenHeader.m $LIBS
 
 echo "[2/5] Verifying API/compilation compatibility with existing LumenKit consumers..."
 # Compile-check real apps against updated kit/LumenKit.h (keeping .d files out of repo root)

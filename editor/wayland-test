@@ -18,7 +18,7 @@ if [[ ${1:-} != session ]]; then
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/work/build/editor" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
         cd /work
-        gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) -lX11
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
         bash editor/build.sh
         mkdir -m700 "$XDG_RUNTIME_DIR"
         mkdir -p "$HOME/GNUstep/Library"

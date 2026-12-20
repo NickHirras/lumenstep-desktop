@@ -1131,7 +1131,7 @@ typedef enum {
     [root setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     surfaceView = root;
     [window setContentView:surfaceView];
-    if (LMHeaderClass()) [LMHeaderClass() attachTo:surfaceView title:@"Chess" menuX:0];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:surfaceView title:@"Chess"];
     [window setInitialFirstResponder:boardView];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state/lumenstep/chess/session.plist"];
     NSData *data = [NSData dataWithContentsOfFile:path];

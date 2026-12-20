@@ -49,7 +49,6 @@ case $mode in
   personal) exec bash desktop/run native-personal ;;
   desktop|desktop-native) exec bash desktop/run native ;;
   desktop-test|desktop-native-test) exec bash desktop/run native-test ;;
-  desktop-mixed|desktop-mixed-test) exec bash desktop/run "${mode#desktop-}" ;;
   packages|session-package|session-test)
     export LUMEN_SUITE=${2:-trixie}
     case "$LUMEN_SUITE" in
@@ -172,6 +171,6 @@ case $mode in
   test|kit-test) python3 kit/tokens.py --check; set -- make "$1" ;;
   build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

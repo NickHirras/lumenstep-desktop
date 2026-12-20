@@ -1207,8 +1207,6 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     // whole app in a fixed-size viewport, including the title bar.
     if ([header respondsToSelector:@selector(attachTo:title:)]) {
         [header attachTo:surface title:@"Calculator"];
-    } else if ([header respondsToSelector:@selector(attachTo:title:menuX:)]) {
-        [header attachTo:surface title:@"Calculator" menuX:LMLayoutNavigationInitial];
     }
     [window setContentMinSize:[surface minimumSize]];
     [(LMUtilityWindow *)window restoreUtilityGeometry:[[engine sessionState] objectForKey:@"geometry"]];

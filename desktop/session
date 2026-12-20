@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-export LUMEN_DESKTOP=1 GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
+export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
 source /desktop/toolkit-env
 if [[ -n ${LUMEN_PERSONAL:-} ]]; then
     umask 077
@@ -21,16 +21,12 @@ mkdir -p "$HOME/.config/gtk-3.0"
 if [[ ! -e $HOME/.config/gtk-3.0/settings.ini ]]; then
     printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
 fi
-if [[ -n ${LUMEN_NATIVE:-} ]]; then
-    unset DISPLAY
-    export PATH="/opt/lumen:$PATH"
-    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
-    if [[ -z ${LUMEN_PERSONAL:-} ]]; then
-        cp /desktop/Fieldwork.txt /tmp/
-        bash /desktop/sample-package
-    fi
-else
-    defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
+unset DISPLAY
+export PATH="/opt/lumen:$PATH"
+/opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+if [[ -z ${LUMEN_PERSONAL:-} ]]; then
+    cp /desktop/Fieldwork.txt /tmp/
+    bash /desktop/sample-package
 fi
 if gsettings list-schemas | grep -qx org.xfce.mousepad.preferences.window; then
     gsettings set org.xfce.mousepad.preferences.window menubar-visible false

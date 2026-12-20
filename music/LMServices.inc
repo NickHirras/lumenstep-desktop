@@ -134,7 +134,7 @@
     serverForm=form;
     [form setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [[serverWindow contentView] addSubview:form]; [form release];
-    if (header) [LMHeaderClass() attachTo:[serverWindow contentView] title:@"Connect to Library" menuX:0];
+    if (header) [LMHeaderClass() attachTo:[serverWindow contentView] title:@"Connect to Library"];
     [serverWindow setInitialFirstResponder:address];
     [serverWindow center]; [serverWindow makeKeyAndOrderFront:nil]; [serverWindow makeFirstResponder:address];
 }

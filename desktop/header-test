@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 podman run --rm --init --network=none --userns=keep-id -e HOME=/tmp \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/kit:ro" -w /tmp \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -o header-test /desktop/header-test.m $(gnustep-config --gui-libs) -lX11
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -o header-test /desktop/header-test.m $(gnustep-config --gui-libs)
     xvfb-run -a ./header-test
     xvfb-run -a python3 -B /desktop/test_toolkit.py
 '

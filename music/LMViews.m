@@ -1102,7 +1102,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     centerLoader=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoadingContainer,LMSizeLoadingContainer)] autorelease];
     [centerLoader setContained:YES]; [centerLoader setActive:NO]; [surface addSubview:centerLoader];
     bar=[[PlayerBar alloc] initWithOwner:self]; [surface addSubview:bar];
-    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Listen" menuX:0];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Listen"];
     [window setDelegate:self];
     [self loadStartupLibrary];
     restoring=NO;

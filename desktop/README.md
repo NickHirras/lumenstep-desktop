@@ -21,7 +21,6 @@ The `desktop/` directory contains the Wayland shell (both the default GTK 3 rend
 LUMEN_SHELL_UI=appkit ./lumen desktop  # Opt-in AppKit shell renderer
 PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_*.py'
 ./lumen desktop-native-test      # Native Wayland shell, menus, and apps
-./lumen desktop-mixed-test       # Mixed XWayland compatibility session
 bash desktop/about-ui-test       # Branded System Settings → About page across OEMs, themes, and 320px compact layout
 bash desktop/toolkit-test        # Live Light/Dark sync for GTK, Qt, and Chromium
 ./lumen switcher-test            # Alt+Tab Window Switcher overlay

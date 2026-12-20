@@ -4,13 +4,11 @@
 set -euo pipefail
 if [[ ${1:-} != session ]]; then
     cd "$(dirname "$0")/.."
-    for mode in native mixed appkit; do
+    for mode in native appkit; do
         out=$PWD/build/arrange-$mode
         mkdir -p "$out"
         rm -f "$out/passed"
-        opts=()
-        if [[ $mode != mixed ]]; then opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland); fi
-        if [[ $mode == mixed ]]; then opts+=(-e WAYLAND_DEBUG=server); fi
+        opts=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
         if [[ $mode == appkit ]]; then opts+=(-e LUMEN_SHELL_UI=appkit -e LUMEN_REDUCED_MOTION=1); fi
         podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
             -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
@@ -22,9 +20,7 @@ if [[ ${1:-} != session ]]; then
             cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
             mkdir -p "$HOME"/GNUstep/Library
             cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
-            compositor=/opt/lumen/labwc-xwayland
-            if [[ -n ${LUMEN_NATIVE:-} ]]; then compositor=/opt/lumen/labwc-native; fi
-            LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- "$compositor" \
+            LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- /opt/lumen/labwc-native \
                 -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log'
         test -s "$out/passed" || { tail -35 "$out/labwc.log"; exit 1; }
         cat "$out/passed"
@@ -45,53 +41,45 @@ window_menu() {
     sleep .2
 }
 
-if [[ -n ${LUMEN_NATIVE:-} ]]; then
-    if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ -z ${LUMEN_SHELL_UI:-} ]]; then
-        Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-        sleep .3
-        DISPLAY=:72 orca --debug-file=/out/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
-        reader=$!
-    fi
-    # Primary wallpaper clicks are silent. Secondary opens settings shortcuts.
-    click 100 200
-    shot wallpaper
-    echo rdown >&3
-    sleep .1
-    echo rup >&3
-    shot desktop-menu
-    wtype -k Down -s 100 -k Return
-    expect_active LumenSettings
-    shot desktop-settings
-    grep -Fxq "Desktop & Dock" /out/settings-page
-    wtype -M ctrl -k w -m ctrl
-    sleep .4
-    native_launch LumenFiles
-    point 1287 207
-    echo rdown >&3
-    sleep .1
-    echo rup >&3
-    shot immediate
-    wtype -k Escape
+if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ -z ${LUMEN_SHELL_UI:-} ]]; then
+    Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
     sleep .3
-    # The hover surface must not steal Maximize or Restore.
-    point 1287 207
-    shot hover-start
-    click 1287 207
-    shot maximize
-    click 1532 60
-    shot restore
-    native_launch LumenEditor
-else
-    launch 660 LumenFiles
-    launch 884 LumenEditor
+    DISPLAY=:72 orca --debug-file=/out/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
+    reader=$!
 fi
+# Primary wallpaper clicks are silent. Secondary opens settings shortcuts.
+click 100 200
+shot wallpaper
+echo rdown >&3
+sleep .1
+echo rup >&3
+shot desktop-menu
+wtype -k Down -s 100 -k Return
+expect_active LumenSettings
+shot desktop-settings
+grep -Fxq "Desktop & Dock" /out/settings-page
+wtype -M ctrl -k w -m ctrl
+sleep .4
+native_launch LumenFiles
+point 1287 207
+echo rdown >&3
+sleep .1
+echo rup >&3
+shot immediate
+wtype -k Escape
+sleep .3
+# The hover surface must not steal Maximize or Restore.
+point 1287 207
+shot hover-start
+click 1287 207
+shot maximize
+click 1532 60
+shot restore
+native_launch LumenEditor
 shot start
-if [[ -n ${LUMEN_NATIVE:-} ]]; then
-    window_menu 4
-    shot menu
-    wtype -k Escape
-fi
-# Hold the first shortcut while XWayland binds the virtual keyboard.
+window_menu 4
+shot menu
+wtype -k Escape
 wtype -M logo -P z -s 120 -p z -m logo
 shot palette
 wtype -k Return
@@ -100,12 +88,6 @@ expect_active LumenEditor
 wtype -k Tab -s 180 -k Return
 shot pair
 expect_active LumenFiles
-if [[ -z ${LUMEN_NATIVE:-} ]]; then
-    # No normal keys have gone to either app. A held key on enter would
-    # repeat in Editor or Files without its compositor-bound release.
-    grep -Eq 'wl_keyboard[#@].*\.enter\(.*array\[0\]' /out/labwc.log
-    if grep -E 'wl_keyboard[#@].*\.enter\(.*array\[[1-9]' /out/labwc.log; then exit 1; fi
-fi
 point 800 540
 echo down >&3; sleep .1; point 820 540; echo up >&3
 shot resize
@@ -139,33 +121,31 @@ if [[ -n ${reader:-} ]]; then
     grep -q "Changing locus of focus .*to .button: 'Side by side, left'" /out/orca-debug
     grep -q "Changing locus of focus .*to .button: 'Files'" /out/orca-debug
 fi
-if [[ -n ${LUMEN_NATIVE:-} ]]; then
-    echo Calendar >/out/launch
-    expect_active LumenCalendar
+echo Calendar >/out/launch
+expect_active LumenCalendar
+sleep .6
+shot calendar-start
+wlr-randr --output HEADLESS-1 --scale 1.5
+sleep 1
+shot calendar-shrink
+wlr-randr --output HEADLESS-1 --scale 1
+sleep .6
+shot calendar-restore
+if [[ -z ${LUMEN_SHELL_UI:-} ]]; then
+    wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
+    grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
+    # Free both halves before placing Qt. The previous pair owns them.
+    wlrctl toplevel close app_id:LumenFiles
+    wlrctl toplevel close app_id:LumenEditor
     sleep .6
-    shot calendar-start
-    wlr-randr --output HEADLESS-1 --scale 1.5
-    sleep 1
-    shot calendar-shrink
-    wlr-randr --output HEADLESS-1 --scale 1
-    sleep .6
-    shot calendar-restore
-    if [[ -z ${LUMEN_SHELL_UI:-} ]]; then
-        wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
-        grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
-        # Free both halves before placing Qt. The previous pair owns them.
-        wlrctl toplevel close app_id:LumenFiles
-        wlrctl toplevel close app_id:LumenEditor
-        sleep .6
-        env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/FieldNotes.md >/out/featherpad.log 2>&1 &
-        expect_active featherpad
-        sleep .5
-        wtype -M logo -k z -m logo
-        shot dark
-        wtype -k Return
-        shot qt
-        wtype -k Escape
-    fi
+    env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/FieldNotes.md >/out/featherpad.log 2>&1 &
+    expect_active featherpad
+    sleep .5
+    wtype -M logo -k z -m logo
+    shot dark
+    wtype -k Return
+    shot qt
+    wtype -k Escape
 fi
 python3 - <<'PY'
 import json, os
@@ -184,24 +164,23 @@ assert split('resize') > 800
 assert split('divider') == split('resize')-8
 assert split('undo') == split('cancel') == split('resize')
 assert windows('pair')['LumenFiles']['active'] and not windows('pair')['LumenEditor']['active']
-if os.getenv('LUMEN_NATIVE'):
-    assert windows('maximize')['LumenFiles']['width'] == 1600
-    assert windows('restore')['LumenFiles']['width'] == windows('start')['LumenFiles']['width']
-    if not os.getenv('LUMEN_SHELL_UI'):
-        assert windows('qt')['featherpad']['width'] == 800
-    pixels = Image.open('/out/pair.png').convert('RGB')
-    def underline(left):
-        return sum(b-r > 100 for r, g, b in pixels.crop((left,75,left+30,82)).getdata())
-    assert underline(16) == underline(80) == underline(880) == 0
-    def chroma(x):
-        r, g, b = pixels.getpixel((x,42))
-        return b-r
-    assert chroma(900) > chroma(100)
-    def sample(name):
-        return Image.open('/out/'+name+'.png').convert('RGB').getpixel((240,218))
-    assert sample('wallpaper') != sample('desktop-menu')
-    original, small, restored = [windows('calendar-'+n)['LumenCalendar'] for n in ('start','shrink','restore')]
-    assert small['x']+small['width'] <= 1067 and small['y']+small['height'] <= 667, small
-    assert all(original[k] == restored[k] for k in ('x','y','width','height'))
+assert windows('maximize')['LumenFiles']['width'] == 1600
+assert windows('restore')['LumenFiles']['width'] == windows('start')['LumenFiles']['width']
+if not os.getenv('LUMEN_SHELL_UI'):
+    assert windows('qt')['featherpad']['width'] == 800
+pixels = Image.open('/out/pair.png').convert('RGB')
+def underline(left):
+    return sum(b-r > 100 for r, g, b in pixels.crop((left,75,left+30,82)).getdata())
+assert underline(16) == underline(80) == underline(880) == 0
+def chroma(x):
+    r, g, b = pixels.getpixel((x,42))
+    return b-r
+assert chroma(900) > chroma(100)
+def sample(name):
+    return Image.open('/out/'+name+'.png').convert('RGB').getpixel((240,218))
+assert sample('wallpaper') != sample('desktop-menu')
+original, small, restored = [windows('calendar-'+n)['LumenCalendar'] for n in ('start','shrink','restore')]
+assert small['x']+small['width'] <= 1067 and small['y']+small['height'] <= 667, small
+assert all(original[k] == restored[k] for k in ('x','y','width','height'))
 PY
 echo "Verified arrangement palette, placement, group divider, undo, drag cancellation and switching" >/out/passed

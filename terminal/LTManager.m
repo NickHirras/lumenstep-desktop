@@ -26,9 +26,6 @@ static CGFloat ltManagerControlHeight(void) {
 @implementation LTSessionsSurface
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    return !LMHeaderClass() || point.y >= LMSizeHeader;
-}
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
     if (!NSEqualSizes(oldSize, [self bounds].size)) {

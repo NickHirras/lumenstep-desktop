@@ -76,10 +76,8 @@ static NSImage *makeSamplePhoto(void) {
     // Deliberately use common legacy hardcoded light hexes from Files/Store/Mail/Calendar
     // to prove LumenKit adapts them cleanly without modifying apps.
     LMFill([self bounds], 0xf6f8fc, 0);                  // kCanvasBg
-    LMFill(R(0, 0, side, h), 0xeef2f7, 0);               // sidebar rail
-    LMFill(R(side, 0, w - side, 59), 0xf9fbfd, 0);       // unified header/toolbar strip
-    LMFill(R(side, 0, 1, h), 0xe2e7ee, 0);               // vertical hairline
-    LMFill(R(0, 59, w, 1), 0xe2e7ee, 0);                 // header hairline
+    LMFill(R(0, LMSizeHeader, side, h - LMSizeHeader), 0xeef2f7, 0); // sidebar rail
+    LMFill(R(side, LMSizeHeader, 1, h - LMSizeHeader), 0xe2e7ee, 0); // vertical hairline
 
     // Sidebar items (selected accent pill + white unread dot + normal items)
     LMLabel(@"WORKSPACES", 18, 76, 180, 10.5, YES, 0x697488);
@@ -104,10 +102,10 @@ static NSImage *makeSamplePhoto(void) {
     LMFill(R(114, 368, 92, 28), 0x2266e3, 7);
     LMLabel(@"Install App", 124, 374, 74, 12, YES, 0xffffff);
 
-    // Toolbar title & mode badge
-    LMLabel(@"Live Appearance", side + 20, 18, 220, 17, YES, 0x1e2636);
-    LMFill(R(w - 245, 15, 225, 29), 0xe3edff, 8);
-    LMLabel(modeBadge, w - 233, 21, 205, 12, YES, 0x2266e3);
+    // Subheader title & mode badge below the 48-unit unified header
+    LMLabel(@"Live Appearance", side + 20, 53, 220, 14, YES, 0x1e2636);
+    LMFill(R(w - 245, 50, 225, 22), 0xe3edff, 6);
+    LMLabel(modeBadge, w - 233, 53, 205, 11.5, YES, 0x2266e3);
 
     // Card 1: Native GNUstep controls
     LMFill(R(side + 20, 76, 360, 290), 0xe2e7f0, 12);
@@ -180,7 +178,7 @@ int main(int argc, char **argv) {
 
     // Attach unified LumenHeader from isolated bundle
     Class hdr = [[NSBundle bundleWithPath:[NSString stringWithUTF8String:argv[3]]] principalClass];
-    if (hdr) [hdr attachTo:surface title:@"Showcase" menuX:196];
+    if (hdr) [hdr attachTo:surface title:@"Showcase"];
 
     CGFloat side = 220;
     // Card 1 controls

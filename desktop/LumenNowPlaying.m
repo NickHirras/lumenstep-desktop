@@ -269,7 +269,7 @@
     [privacy setButtonType:NSSwitchButton]; [privacy setTitle:@"Allow playback keys while locked"];
     [self update:[NSDictionary dictionaryWithObjectsAndKeys:[NSArray array],@"players",nil]];
     [self refreshAppearance:nil];
-    if (LMHeaderClass()) [LMHeaderClass() attachTo:[window contentView] title:@"Now Playing" menuX:0];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:[window contentView] title:@"Now Playing"];
     [window recalculateKeyViewLoop]; [window center]; [window makeKeyAndOrderFront:nil];
     [NSTimer scheduledTimerWithTimeInterval:.1 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
 }

@@ -368,10 +368,6 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
 
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    return point.y >= LMSizeHeader;
-}
-
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
     BOOL resized = !NSEqualSizes(oldSize, [self bounds].size);

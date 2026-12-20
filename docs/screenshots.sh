@@ -3,7 +3,7 @@
 # Refresh only the curated captures. No host desktop, profiles or Documents.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for task in suite-test store-test mail-test piko-test wayland-test desktop-mixed-test desktop-test drag-test; do
+for task in suite-test store-test mail-test piko-test wayland-test desktop-test drag-test; do
     ./lumen "$task"
 done
 # Publish captures to the working tree only after every interaction test passes.
@@ -14,10 +14,10 @@ cd /shots
 shot() {
     convert "$1.png" -strip "/gallery/$2.png"
 }
-shot desktop/files desktop
+shot desktop/native-files desktop
 shot desktop/wallpaper wallpaper
-shot desktop/desktop windows
-shot desktop/window-menu window-menu
+shot desktop/drag-windows windows
+shot desktop/native-files-menu window-menu
 shot desktop/global-menu global-menu
 shot desktop/native-files native-files
 shot desktop/native-calendar native-calendar
@@ -33,9 +33,9 @@ shot desktop/native-gallery native-gallery
 shot desktop/native-editor native-editor
 shot desktop/native-featherpad-drop qt-menu
 shot desktop/native-mousepad-drop gtk-menu
-shot desktop/calendar desktop-calendar
-shot desktop/contacts desktop-contacts
-shot desktop/mail desktop-mail
+shot desktop/native-calendar desktop-calendar
+shot desktop/native-contacts desktop-contacts
+shot desktop/native-mail desktop-mail
 shot files/main files
 shot files/grid files-grid
 shot calendar/selected calendar

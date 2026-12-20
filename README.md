@@ -1,6 +1,6 @@
 # LumenStep Desktop
 
-LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The mixed session keeps a private XWayland server for compatibility.
+LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The desktop runs GNUstep, Qt and GTK apps directly on Wayland, with optional on-demand XWayland compatibility in installed personal sessions.
 
 [![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://lumenstep.org/video/)
 
@@ -22,7 +22,7 @@ cd lumenstep-desktop
 
 The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in Editor, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. Files can preview RTF documents. Use an installed rich-text application to edit them. To preview a file, select it and press **Space**. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
-Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name, **Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
+Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name, **Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window.
 
 ## Install the Debian packages
 
@@ -197,8 +197,6 @@ Sign back in to refresh Applications. The [ProjectCenter guide](projectcenter/RE
 
 The session opens **Editor** with a Markdown field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
 
-[Files in the mixed session](docs/screenshots/desktop.png)
-
 Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
 
 [![LumenFiles on native Wayland with Afterglow selected in Studio](docs/screenshots/native-files.png)](docs/screenshots/native-files.png)
@@ -251,7 +249,7 @@ The desktop also supports native Wayland global menus for user-installed **Qt 6*
 
 GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. GTK 3 apps such as Mousepad publish a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Apps that don't export menus keep their in-window controls.
 
-The nested native session uses a labwc build with X11 support disabled. Installed personal sessions can opt into [XWayland compatibility](login/README.md#launching-applications). It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
+The nested session uses a labwc build with X11 support disabled, hides the XWayland executable and unsets `DISPLAY`. Installed personal sessions can opt into [XWayland compatibility](login/README.md#launching-applications). Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
 ### Native dialogs
 
@@ -265,7 +263,7 @@ Drag the title or empty header to move a window and double-click to toggle maxim
 
 Right-click the wallpaper for **Desktop & Dock**, **Appearance**, **Displays** and **System Settings**. A regular click keeps the desktop clear.
 
-In the mixed session, **F10** toggles the local AppKit command bar on unified windows. Standalone app launches use the host desktop’s window frames.
+Standalone app launches outside a LumenStep desktop session use the host desktop’s window frames.
 
 ### Arrange windows
 

@@ -812,12 +812,11 @@ static inline void LMDrawLabel(NSString *s, NSRect rect, NSFont *font, NSColor *
     [LMFit(s, NSWidth(rect), attrs) drawInRect:rect withAttributes:attrs];
 }
 
-// Loaded in LumenStep sessions. Standalone builds need no X11 headers.
+// Loaded in LumenStep sessions.
 @interface NSView (LMDesktopHeader)
 // Reserve LMSizeHeader once. The runtime header owns window gestures.
 - (void)setHeaderStripVisible:(BOOL)visible integrated:(BOOL)integrated;
 + (void)attachTo:(NSView *)surface title:(NSString *)title;
-+ (void)attachTo:(NSView *)surface title:(NSString *)title menuX:(CGFloat)x;
 @end
 
 static inline Class LMHeaderClass(void) {

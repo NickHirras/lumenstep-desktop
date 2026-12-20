@@ -440,7 +440,7 @@ class Preferences:
         if key == 'size':
             self.size = list(SIZES.values())[value]
             self.desktop.resize_dock(self.size)
-        elif key == 'dodge' and value in (0, 1) and self.desktop.can_dodge:
+        elif key == 'dodge' and value in (0, 1):
             self.dodge = bool(value)
             self.desktop.configure_dock()
         elif key == 'startup' and self.personal:

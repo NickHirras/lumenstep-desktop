@@ -887,7 +887,7 @@ class Settings:
                     powerProfileLabel=power.PROFILE_LABELS.get(self.power_profiles_snapshot().get('active'), ''),
                     idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
-                    dodge=int(prefs.dodge) if self.desktop.can_dodge else None,
+                    dodge=int(prefs.dodge),
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup == RESTORE else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),

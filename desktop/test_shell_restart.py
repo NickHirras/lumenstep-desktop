@@ -34,40 +34,40 @@ class ShellRestartFlagTests(unittest.TestCase):
         self.assertFalse(shell.should_start_applet(True, None, restart=False))
 
     def test_choose_startup_app_skips_on_restart(self) -> None:
-        programs = {'Files': ('GWorkspace', []), 'Editor': ('LumenEditor', []), 'Calendar': ('SimpleAgenda', [])}
+        programs = {'Files': ('LumenFiles', []), 'Editor': ('LumenEditor', []), 'Calendar': ('LumenCalendar', [])}
 
         # Initial boot launches the configured / default startup app.
         self.assertEqual(
             shell.choose_startup_app(
                 restart=False, test=False, lumen_open='Calendar', personal=True,
-                startup_pref='Automatic', programs=programs, native=True, welcome_exists=True,
+                startup_pref='Automatic', programs=programs, welcome_exists=True,
             ),
             'Calendar',
         )
         self.assertEqual(
             shell.choose_startup_app(
                 restart=False, test=False, lumen_open=None, personal=True,
-                startup_pref='Calendar', programs=programs, native=True, welcome_exists=True,
+                startup_pref='Calendar', programs=programs, welcome_exists=True,
             ),
             'Calendar',
         )
         self.assertIsNone(
             shell.choose_startup_app(
                 restart=False, test=False, lumen_open=None, personal=True,
-                startup_pref='None', programs=programs, native=True, welcome_exists=True,
+                startup_pref='None', programs=programs, welcome_exists=True,
             )
         )
         self.assertEqual(
             shell.choose_startup_app(
                 restart=False, test=False, lumen_open=None, personal=True,
-                startup_pref='Automatic', programs=programs, native=True, welcome_exists=False,
+                startup_pref='Automatic', programs=programs, welcome_exists=False,
             ),
             'Files',
         )
         self.assertEqual(
             shell.choose_startup_app(
                 restart=False, test=False, lumen_open=None, personal=True,
-                startup_pref='Automatic', programs=programs, native=True, welcome_exists=True,
+                startup_pref='Automatic', programs=programs, welcome_exists=True,
             ),
             'Editor',
         )
@@ -82,7 +82,7 @@ class ShellRestartFlagTests(unittest.TestCase):
             self.assertIsNone(
                 shell.choose_startup_app(
                     restart=True, test=False, lumen_open=lumen_open, personal=True,
-                    startup_pref=startup_pref, programs=programs, native=True, welcome_exists=welcome,
+                    startup_pref=startup_pref, programs=programs, welcome_exists=welcome,
                 )
             )
 
@@ -90,7 +90,7 @@ class ShellRestartFlagTests(unittest.TestCase):
         self.assertIsNone(
             shell.choose_startup_app(
                 restart=False, test=True, lumen_open='Calendar', personal=True,
-                startup_pref='Calendar', programs=programs, native=True, welcome_exists=True,
+                startup_pref='Calendar', programs=programs, welcome_exists=True,
             )
         )
 

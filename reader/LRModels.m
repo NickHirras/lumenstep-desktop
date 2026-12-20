@@ -636,9 +636,9 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
                                             author:@"Elena Vance"
                                            summary:@"Coordinating custom client-side titlebars, hit-tested toolbar controls, and KDE AppMenu export in GNUstep apps."
                                        contentHTML:
-        @"<p>When a GNUstep application runs inside the LumenStep Wayland session, <code>LumenHeader.bundle</code> attaches window controls and drag-to-move semantics directly onto the root view.</p>"
-        @"<p>Toolbar controls remain responsive because the content view implements <code>-ownsHeaderPoint:</code>, reserving interactive rectangles while leaving open whitespace draggable.</p>"
-        @"<pre>if (LMHeaderClass()) {\n    [LMHeaderClass() attachTo:surface title:@\"Reader\" menuX:186];\n}</pre>"
+        @"<p>When a GNUstep application runs inside the LumenStep Wayland session, <code>LumenHeader.bundle</code> attaches the unified 48-unit header and drag-to-move semantics directly onto the root view.</p>"
+        @"<p>App controls added above the header remain interactive while open header whitespace stays draggable.</p>"
+        @"<pre>if (LMHeaderClass()) {\n    [LMHeaderClass() attachTo:surface title:@\"Reader\"];\n}</pre>"
         @"<p>Meanwhile, <code>LumenMenus.bundle</code> mirrors <code>[NSApp mainMenu]</code> over <code>DBusMenu</code> so every shortcut stays discoverable in the desktop panel.</p>"
                                        publishedAt:[NSDate dateWithTimeIntervalSince1970:now - 14400]] autorelease];
 

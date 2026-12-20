@@ -38,22 +38,16 @@ ROOT = Path('/usr/lib/lumenstep') if INSTALLED else Path('/')
 OUT = Path(os.getenv('LUMEN_OUT', '/out'))
 DOCUMENTS = Path(os.getenv('LUMEN_DOCUMENTS', Path.home() / 'Documents'))
 THEME = str(ROOT / 'work/build/Lumen.theme')
-APPS = {
+PROGRAMS = {
     'Files': ('LumenFiles', ['bash', 'files/start']),
     'Calendar': ('LumenCalendar', ['bash', 'calendar/start']),
     'Contacts': ('LumenContacts', ['bash', 'contacts/start']),
     'Mail': ('LumenMail', ['bash', 'mail/start']),
-    'Editor': ('LumenEditor', ['bash', 'editor/start']),
-    'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
-}
-NATIVE = 'LUMEN_NATIVE' in os.environ
-NATIVE_APPS = {
-    **{name: APPS[name] for name in ('Files', 'Calendar', 'Contacts', 'Mail')},
     'Editor': ('LumenEditor', ['bash', 'editor/start', '-GSBackend', 'libgnustep-wayland']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
-    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", * ([] if INSTALLED else ["LUMEN_STORE_PREVIEW=1"]),
-        "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
+    'Store': ('LumenStore', ['env', 'LUMEN_STORE_OFFLINE=0' if PERSONAL else 'LUMEN_STORE_OFFLINE=1', *([] if INSTALLED else ['LUMEN_STORE_PREVIEW=1']),
+        'bash', 'store/start', '-GSBackend', 'libgnustep-wayland']),
 }
 
 def application_package(title):
@@ -72,7 +66,7 @@ _APPLICATIONS = ROOT / 'desktop/applications'
 if not _APPLICATIONS.is_file():
     _APPLICATIONS = Path(__file__).resolve().parent / 'applications'
 MENU_APPS = [name for name in _APPLICATIONS.read_text().splitlines()
-             if name not in NATIVE_APPS]
+             if name not in PROGRAMS]
 for title in MENU_APPS:
     base = title.split()[0]
     command = ['bash', application_package(title) + '/start']
@@ -80,23 +74,22 @@ for title in MENU_APPS:
         command.extend(['-GSBackend', 'libgnustep-wayland'])
     if base == 'Preview' and not PERSONAL:
         command.append('/seed/Afterglow.png')
-    NATIVE_APPS[title] = ('Lumen' + base, command)
-NATIVE_APPS["ProjectCenter"] = ("ProjectCenter", ["bash", "projectcenter/start"])
-MENU_APPS.append("ProjectCenter")
-NATIVE_APPS["Interface Builder"] = ("InterfaceBuilder", ["bash", "gorm/start"])
-MENU_APPS.append("Interface Builder")
+    PROGRAMS[title] = ('Lumen' + base, command)
+PROGRAMS['ProjectCenter'] = ('ProjectCenter', ['bash', 'projectcenter/start'])
+MENU_APPS.append('ProjectCenter')
+PROGRAMS['Interface Builder'] = ('InterfaceBuilder', ['bash', 'gorm/start'])
+MENU_APPS.append('Interface Builder')
 if 'LUMEN_LOGIN' in os.environ:
     if INSTALLED:
-        for _, command in NATIVE_APPS.values():
+        for _, command in PROGRAMS.values():
             if 'bash' in command:
                 command[command.index('bash') + 1] += '-installed'
     def installed(name, command):
         if 'bash' in command:
             return os.path.isfile(command[command.index('bash') + 1])
         return os.access(command[0], os.X_OK)
-    NATIVE_APPS = {name: app for name, app in NATIVE_APPS.items() if installed(name, app[1])}
-PROGRAMS = NATIVE_APPS if NATIVE else APPS
-DOCK = [name for name in NATIVE_APPS if name not in MENU_APPS] if NATIVE else APPS
+    PROGRAMS = {name: app for name, app in PROGRAMS.items() if installed(name, app[1])}
+DOCK = [name for name in PROGRAMS if name not in MENU_APPS]
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
 _STYLE_DATA = b"""
@@ -161,7 +154,7 @@ def should_start_applet(nm_enabled, nm_applet_path, *, restart=False):
 
 
 def choose_startup_app(*, restart, test, lumen_open, personal, startup_pref,
-                       programs, native, welcome_exists):
+                       programs, welcome_exists):
     if restart or test:
         return None
     if lumen_open in programs:
@@ -171,7 +164,7 @@ def choose_startup_app(*, restart, test, lumen_open, personal, startup_pref,
     if personal and 'Files' in programs and not welcome_exists:
         return 'Files'
     if 'Editor' in programs:
-        return 'Editor' if native else 'Files'
+        return 'Editor'
     if 'Files' in programs:
         return 'Files'
     return None
@@ -418,7 +411,7 @@ class MonitorView:
     def configure_dock(self):
         # In overlay mode labwc reveals the dock at the edge, including
         # above fullscreen clients. Never resize windows when revealing.
-        if self.desktop.can_dodge and self.desktop.preferences.dodge:
+        if self.desktop.preferences.dodge:
             Layer.set_exclusive_zone(self.dock, -1)
             Layer.set_layer(self.dock, Layer.Layer.OVERLAY)
         else:
@@ -488,7 +481,6 @@ class Desktop:
             GLib.timeout_add(300, self._poll_activity_trigger)
         if should_start_applet(NM, shutil.which('nm-applet'), restart=self.restart):
             GLib.timeout_add(800, self.start_applet)
-        self.can_dodge = NATIVE
         if os.getenv('LUMEN_SHELL_UI') == 'appkit':
             from native_layers import NativeLayers
             try:
@@ -538,7 +530,6 @@ class Desktop:
                 personal=PERSONAL,
                 startup_pref=self.preferences.startup,
                 programs=PROGRAMS,
-                native=NATIVE,
                 welcome_exists=(DOCUMENTS / 'Welcome.md').is_file(),
             )
             if startup_app:
@@ -822,13 +813,13 @@ class Desktop:
 
     def open(self, name, *, restore_env=None, args=None, startup_id=''):
         ident,argv=PROGRAMS[name]
-        if NATIVE and TEST and name == 'Calendar':
+        if TEST and name == 'Calendar':
             argv = ['env', 'LUMEN_CALENDAR_TEST_DATE=1', *argv]
-        if NATIVE and TEST and name == "Store":
-            argv = ["env", "LUMEN_STORE_TEST=1", *argv]
-        if NATIVE and TEST and name == "Files":
-            argv = ["env", "LUMEN_FILES_TEST=1", *argv]
-        if NATIVE and TEST and name == 'Controls':
+        if TEST and name == 'Store':
+            argv = ['env', 'LUMEN_STORE_TEST=1', *argv]
+        if TEST and name == 'Files':
+            argv = ['env', 'LUMEN_FILES_TEST=1', *argv]
+        if TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
         already_running = (name in self.apps and self.apps[name].poll() is None) or bool(
             self._running_windows(ident)
