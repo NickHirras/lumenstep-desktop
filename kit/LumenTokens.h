@@ -170,6 +170,12 @@ enum {
     LMMediaPeakHoldMs = 450,
     LMMediaPeakDecayMs = 650,
     LMMediaLevelTicks = 20,
+    LMPowerLowPercent = 20,
+    LMPowerRecoverPercent = 25,
+    LMPowerCriticalPercent = 10,
+    LMPowerSaverBrightnessPercent = 60,
+    LMPowerSaverBrightnessFloor = 15,
+    LMPowerCriticalBrightnessCap = 15,
     LMAccentSeed = 0x4263eb,
 };
 

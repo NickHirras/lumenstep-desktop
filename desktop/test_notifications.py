@@ -172,6 +172,53 @@ class InboxPolicy(unittest.TestCase):
         self.assertFalse(self.store.entries[ident].mail_target)
 
 
+class FullscreenHazardChimeTests(unittest.TestCase):
+    def test_low_battery_chime_plays_in_fullscreen_unless_muted_locked_or_dnd(self):
+        import types
+        import notification_ui
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host = notification_ui.Notifications.__new__(notification_ui.Notifications)
+            host.chime = True
+            host.dnd = False
+            host.runtime = Path(tmp)
+            host.desktop = types.SimpleNamespace(
+                capture=types.SimpleNamespace(state='idle'),
+                settings=types.SimpleNamespace(data={'mute': False}),
+                switcher=types.SimpleNamespace(live_windows=[{'focused': True, 'fullscreen': True}]),
+            )
+            entry = types.SimpleNamespace(hazard_key='battery', hazard_level='low')
+            with patch('notification_ui.power.play_battery_tone', return_value=True) as play:
+                # Fullscreen focused window still plays the low-battery chime!
+                self.assertTrue(host.chime_hazard(entry))
+                play.assert_called_once_with('low', runtime_dir=host.runtime)
+
+                # Muted output suppresses chime.
+                play.reset_mock()
+                host.desktop.settings.data['mute'] = True
+                self.assertFalse(host.chime_hazard(entry))
+                play.assert_not_called()
+                host.desktop.settings.data['mute'] = False
+
+                # Do Not Disturb suppresses chime.
+                host.dnd = True
+                self.assertFalse(host.chime_hazard(entry))
+                host.dnd = False
+
+                # Screen sharing / recording or locked screen suppresses chime.
+                (host.runtime / 'sharing').touch()
+                self.assertFalse(host.chime_hazard(entry))
+                (host.runtime / 'sharing').unlink()
+                (host.runtime / 'locked').touch()
+                self.assertFalse(host.chime_hazard(entry))
+                (host.runtime / 'locked').unlink()
+
+                # Play a chime preference disabled suppresses chime.
+                host.chime = False
+                self.assertFalse(host.chime_hazard(entry))
+                play.assert_not_called()
+
+
 class MotionSprings(unittest.TestCase):
     """Analytical HIG springs: spatial momentum, mid-flight reversal, non-overshooting effects."""
     def test_spatial_reversal_effects_damping_and_reduced_motion(self):

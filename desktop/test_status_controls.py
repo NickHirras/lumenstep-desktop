@@ -144,6 +144,29 @@ class PowerTests(unittest.TestCase):
             commit(device, value)
             self.settings.request.assert_called_once_with(b'brightness 46')
 
+    def test_battery_saver_badge_and_power_profile_selection(self):
+        self.settings.power_profiles_snapshot.return_value = {
+            'available': True,
+            'profiles': ['power-saver', 'balanced', 'performance'],
+            'active': 'power-saver',
+        }
+        self.settings.battery_saver = Mock(saver_active=True)
+        self.controls.update(self.state)
+        sent = self.layers.send.call_args.kwargs
+        self.assertEqual(sent['source'], 'On battery · Battery Saver')
+        self.assertEqual(sent['profiles'], ['power-saver', 'balanced', 'performance'])
+        self.assertEqual(sent['profileLabels'], ['Saver', 'Balanced', 'Performance'])
+        self.assertEqual(sent['profile'], 'power-saver')
+        self.assertTrue(sent['profileEditable'])
+
+        self.controls.native(self.layers, dict(kind='powerControls', action='profile',
+                                               serial=1, profile='balanced'))
+        self.settings.set_power_mode.assert_called_once_with('balanced')
+        self.settings.set_power_mode.reset_mock()
+        self.controls.native(self.layers, dict(kind='powerControls', action='profile',
+                                               serial=1, profile='invalid'))
+        self.settings.set_power_mode.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

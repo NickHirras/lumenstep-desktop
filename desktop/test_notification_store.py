@@ -180,6 +180,60 @@ class NotificationStore(unittest.TestCase):
                 self.assertFalse(self.store.live(entry))
                 self.assertFalse(self.store.snooze(entry, 0))
 
+    def test_system_hazard_priority_escalation_resolution_and_sender_isolation(self):
+        from notifications import POWER
+
+        presented = []
+        chimed = []
+        self.store.present_hazard = Mock(side_effect=lambda e: presented.append(e.summary) or True)
+        self.store.chime_hazard = Mock(side_effect=lambda e: chimed.append(e.hazard_level) or True)
+
+        with patch('notifications.time.monotonic') as clock:
+            clock.return_value = 10
+            # Ordinary notification starts cooldown until t=40.
+            self.send()
+            self.assertEqual(self.store.next_cue, 40)
+
+            # Shell-verified hazard at t=15 bypasses ordinary cooldown and extends next_cue.
+            clock.return_value = 15
+            low = self.store.system_hazard(
+                'battery', summary='Low battery (20%)', body='Battery Saver on.', level='low',
+            )
+            self.assertEqual(low.section, 'Needs attention')
+            self.assertFalse(low.can_snooze)
+            self.assertEqual(presented, ['Low battery (20%)'])
+            self.assertEqual(chimed, ['low'])
+            self.assertEqual(self.store.next_cue, 45)
+
+            # Repeated poll at same level does not re-offer cue or chime.
+            clock.return_value = 50
+            same = self.store.system_hazard(
+                'battery', summary='Low battery (19%)', body='Battery Saver on.', level='low',
+            )
+            self.assertEqual(same.id, low.id)
+            self.assertEqual(len(presented), 1)
+            self.assertEqual(len(chimed), 1)
+
+            # Escalation to critical after priorityCooldown plays critical chime and updates in place.
+            clock.return_value = 60
+            crit = self.store.system_hazard(
+                'battery', summary='Critical battery (10%)', body='Plug in soon.', level='critical',
+            )
+            self.assertEqual(crit.id, low.id)
+            self.assertEqual(presented, ['Low battery (20%)', 'Critical battery (10%)'])
+            self.assertEqual(chimed, ['low', 'critical'])
+
+            # Untrusted D-Bus sender claiming POWER desktop-entry never joins hazard bundle or gets hazard_key.
+            spoof = self.send(source=POWER, urgency=2)
+            self.assertEqual(spoof.source, UNKNOWN)
+            self.assertEqual(spoof.hazard_key, '')
+            self.assertNotEqual(spoof.bundle, crit.bundle)
+
+            # Reconnecting AC withdraws the hazard cleanly.
+            self.assertTrue(self.store.clear_hazard('battery'))
+            self.assertFalse(self.store.live(crit))
+            self.assertFalse(self.store.clear_hazard('battery'))
+
 
 if __name__ == '__main__':
     unittest.main()

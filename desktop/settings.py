@@ -57,7 +57,7 @@ def setting_page(key):
         return PAGES['typography']
     if prefix in ('gallery', 'startup', 'size', 'dodge'):
         return PAGES['desktop']
-    if key in ('brightness', 'suspend'):
+    if key in ('brightness', 'suspend', 'powerProfile', 'autoSaver'):
         return PAGES['power']
     if key in ('idle', 'lock'):
         return PAGES['lock']
@@ -74,7 +74,10 @@ audio_request = media.audio_request
 _INDICATOR_CSS = b"""
 #bar button > image,
 #bar button > box > image,
-#bar button > widget > box > image {color:white;}
+#bar button > widget > box > image {
+    color:white;
+    -gtk-icon-palette: success #73dead, warning #ffcb80, error #ff9ba9;
+}
 #bar button.indicator {padding:0 6px;}
 """
 
@@ -111,6 +114,10 @@ def status(selected_webcam=None):
         if source:
             data.update(input_volume=source['volume'], input_mute=source['mute'])
     data['webcam'] = media.webcam_devices(selected_webcam, personal=PERSONAL)
+    data['power_profiles'] = power.read_power_profiles(
+        enabled=bool(PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
+                     and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
+    )
     return data
 
 
@@ -168,8 +175,20 @@ class Settings:
         self.displays.changed = self.publish
         if SEAT and PERSONAL and not (getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')):
             self.displays.restore()
-        self.power_controls = status_controls.PowerControls(self, lambda: bool(
-            PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1' and (RUNTIME / 'seat-control').is_socket()))
+        self.can_control_power = lambda: bool(
+            PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1' and (RUNTIME / 'seat-control').is_socket()
+        )
+        self.power_profiles = {'available': False, 'profiles': [], 'active': None}
+        self._restored_battery_hazard = False
+        self.battery_saver = power.BatterySaver(
+            pref_path=power.default_power_pref_path() if PERSONAL else None,
+            state_path=RUNTIME / 'battery-saver.json',
+            send_seat=self.request,
+            set_profile=self._auto_set_power_profile,
+            on_hazard=self._on_battery_hazard,
+            on_clear_hazard=self._on_battery_clear,
+        )
+        self.power_controls = status_controls.PowerControls(self, self.can_control_power)
         self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.power_controls.open(self.battery))
         self.battery.set_no_show_all(True)
         self.battery.hide()
@@ -546,11 +565,28 @@ class Settings:
         if self.popover.get_visible():
             self.media_popover.anchor.set_has_tooltip(False)
         self.publish_media()
+        if isinstance(data.get('power_profiles'), dict):
+            self.power_profiles = data['power_profiles']
         state = power.read_power_state()
         battery = state['battery']
+        can_power = self.can_control_power()
+        if not self._restored_battery_hazard:
+            self._restored_battery_hazard = True
+            if (self.battery_saver.alert_stage in ('low', 'critical')
+                    and battery['present'] and battery.get('capacity') is not None):
+                self._on_battery_hazard(self.battery_saver.alert_stage, battery['capacity'], (), silent=True)
+        was_saver = self.battery_saver.saver_active
+        prev_stage = self.battery_saver.alert_stage
+        self.battery_saver.observe(state, self.power_profiles, can_edit=can_power)
+        if self.battery_saver.saver_active != was_saver or self.battery_saver.alert_stage != prev_stage:
+            GLib.timeout_add(450, self.refresh_once)
         self.battery.set_visible(battery['present'])
-        self.battery.set_tooltip_text('Power · ' + power.format_battery(battery))
-        self.power_controls.update(state)
+        tip = 'Power · ' + power.format_battery(battery)
+        if self.battery_saver.saver_active and not battery.get('ac_online') and battery.get('status') not in ('Charging', 'Full'):
+            tip += ' · Battery Saver'
+        self.battery.set_tooltip_text(tip)
+        self.power_controls.update(state, profiles=self.power_profiles,
+                                   saver_active=self.battery_saver.saver_active)
         if battery['present']:
             self.battery.set_image(Gtk.Image.new_from_icon_name(
                 power.battery_icon_name(battery['capacity'], battery['status']), Gtk.IconSize.MENU))
@@ -747,6 +783,62 @@ class Settings:
         pool.submit(system_info.reveal_hardware_serial).add_done_callback(
             lambda task: GLib.idle_add(finish, task))
 
+    def power_profiles_snapshot(self):
+        return getattr(self, 'power_profiles', {'available': False, 'profiles': [], 'active': None})
+
+    def _auto_set_power_profile(self, profile):
+        if not (self.can_control_power() and self.power_profiles.get('available')
+                and profile in self.power_profiles.get('profiles', ())):
+            return False
+        self.power_profiles = dict(self.power_profiles, active=profile)
+        self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
+            lambda _: GLib.idle_add(self.refresh_once))
+        return True
+
+    def set_power_mode(self, profile):
+        profiles = self.power_profiles.get('profiles', ())
+        if not (self.can_control_power() and self.power_profiles.get('available') and profile in profiles):
+            raise ValueError('Power mode unavailable')
+        self.battery_saver.note_manual_profile(profile)
+        self.power_profiles = dict(self.power_profiles, active=profile)
+        state = power.read_power_state()
+        self.power_controls.update(state, profiles=self.power_profiles,
+                                   saver_active=self.battery_saver.saver_active)
+        if self.channel:
+            self.publish()
+
+        def finish(task):
+            ok = not task.exception() and bool(task.result())
+            if not ok:
+                self.note_page = PAGES['power']
+                self.note = 'Could not change power mode. Check power-profiles-daemon permissions.'
+            self.refresh_once()
+
+        self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
+            lambda task: GLib.idle_add(finish, task))
+
+    def _on_battery_hazard(self, level, capacity, actions, *, silent=False):
+        host = getattr(self.desktop, 'notifications', None)
+        if host is None:
+            return
+        if level == 'critical':
+            summary = f'Critical battery ({capacity}%)'
+            body = 'Connect a power source soon to avoid losing work.'
+            if actions:
+                body = f"Battery Saver {' and '.join(actions)}. {body}"
+        else:
+            summary = f'Low battery ({capacity}%)'
+            if actions:
+                body = f"Battery Saver {' and '.join(actions)}. Settings restore when plugged in."
+            else:
+                body = 'Connect a power source soon.'
+        host.system_hazard('battery', summary=summary, body=body, level=level, silent=silent)
+
+    def _on_battery_clear(self, key):
+        host = getattr(self.desktop, 'notifications', None)
+        if host is not None:
+            host.clear_hazard(key)
+
     def publish(self, page=None):
         history = getattr(self.desktop, "clipboard", None)
         if history is not None:
@@ -773,7 +865,25 @@ class Settings:
                                    error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
-                    lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
+                    lid=power.format_lid(state['lid']),
+                    battery=(power.format_battery(state['battery']) + ' · Battery Saver active'
+                             if getattr(self, 'battery_saver', None) and self.battery_saver.saver_active
+                             and not state['battery'].get('ac_online')
+                             and state['battery'].get('status') not in ('Charging', 'Full')
+                             else power.format_battery(state['battery'])),
+                    batteryPresent=bool(state['battery'].get('present')),
+                    batterySaverActive=bool(getattr(getattr(self, 'battery_saver', None), 'saver_active', False)),
+                    autoSaver=bool(getattr(getattr(self, 'battery_saver', None), 'auto_saver', True)),
+                    powerProfiles=[power.PROFILE_LABELS.get(p, p)
+                                   for p in (self.power_profiles_snapshot().get('profiles') or ())
+                                   if self.power_profiles_snapshot().get('available')],
+                    powerProfileIndex=(
+                        self.power_profiles_snapshot()['profiles'].index(self.power_profiles_snapshot()['active'])
+                        if (self.power_profiles_snapshot().get('available')
+                            and self.power_profiles_snapshot().get('active') in self.power_profiles_snapshot().get('profiles', ()))
+                        else -1
+                    ),
+                    powerProfileLabel=power.PROFILE_LABELS.get(self.power_profiles_snapshot().get('active'), ''),
                     idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge) if self.desktop.can_dodge else None,
@@ -926,6 +1036,8 @@ class Settings:
                     'terminalFont': list(self.monospace).index(self.terminal['face']), 'terminalSize': self.terminal['size']}
         if key == 'idle' and SEAT and PERSONAL:
             return {key: idle_index()}
+        if key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
+            return {key: int(self.battery_saver.auto_saver)}
         if key in ('size', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
@@ -961,6 +1073,19 @@ class Settings:
                 raise ValueError()
             input_devices.write(IDLE, f'{DELAYS[value]}\n'.encode())
             self.request(b'idle')
+        elif key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
+            if value not in (0, 1, False, True):
+                raise ValueError()
+            state = power.read_power_state()
+            can_power = self.can_control_power()
+            self.battery_saver.set_auto_saver(
+                bool(value), power_state=state,
+                profiles=self.power_profiles_snapshot(), can_edit=can_power,
+            )
+            self.power_controls.update(state, profiles=self.power_profiles_snapshot(),
+                                       saver_active=self.battery_saver.saver_active)
+            if can_power:
+                GLib.timeout_add(450, self.refresh_once)
         elif key == 'mode':
             a.set_mode(A.VALID_MODES[value])
         elif key == 'schedule':
@@ -1072,8 +1197,16 @@ class Settings:
             elif key == 'lock' and SEAT:
                 self.lock()
             elif key == 'brightness' and SEAT and PERSONAL and 1 <= value <= 100:
+                if getattr(self, 'battery_saver', None) is not None:
+                    self.battery_saver.note_manual_brightness(int(value))
                 self.request(f'brightness {value}'.encode())
                 GLib.timeout_add(450, self.refresh_once)
+                return
+            elif key == 'powerProfile' and SEAT and PERSONAL:
+                profiles = self.power_profiles_snapshot().get('profiles') or ()
+                if type(value) is not int or not 0 <= value < len(profiles):
+                    raise ValueError()
+                self.set_power_mode(profiles[value])
                 return
             elif key == 'suspend' and SEAT and PERSONAL:
                 self.request(b'suspend')

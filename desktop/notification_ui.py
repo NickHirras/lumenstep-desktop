@@ -14,10 +14,12 @@ for _ns, _ver in (('Atk', '1.0'), ('Gdk', '3.0'), ('Gtk', '3.0'),
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
 import appearance
-from notifications import Store, UNKNOWN, POLICY, TOKENS
+from notifications import Store, POWER, UNKNOWN, POLICY, TOKENS
+import power
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
 
 APP_ICONS = {desktop.removesuffix('.desktop'): key for key, desktop in APP_ID_TO_DESKTOP.items()}
+APP_ICONS[POWER] = 'LumenSettings'
 
 SIZE = TOKENS['size']
 GAP = SIZE['headerInset']
@@ -85,8 +87,11 @@ def cue_image(desktop, entry, hints, width):
     ctx.stroke()
     # Never put untrusted app names, subjects, icon paths or body text on the panel.
     source = entry.name if entry.source != UNKNOWN else 'Application'
-    action = 'Needs attention' if entry.attention else (
-        'New message' if hints.get('category') in ('email.arrived', 'im.received') else 'New notification')
+    if entry.hazard_key:
+        action = entry.summary
+    else:
+        action = 'Needs attention' if entry.attention else (
+            'New message' if hints.get('category') in ('email.arrived', 'im.received') else 'New notification')
     text = f'{source} · {action}'
     layout = PangoCairo.create_layout(ctx)
     font = Pango.FontDescription(desktop.settings.appearance.state['font_family'])
@@ -99,7 +104,14 @@ def cue_image(desktop, entry, hints, width):
         layout.set_text(text, -1)
     layout.set_width(space*Pango.SCALE)
     layout.set_ellipsize(Pango.EllipsizeMode.END)
-    icon = desktop.switcher.resolver.icon_surface(entry.source, source, side, 2)
+    app = APP_ICONS.get(entry.source, entry.source)
+    icon = None
+    if entry.hazard_key == 'battery':
+        from media_keys import _load_symbolic_surface
+        sym = 'battery-level-10-symbolic' if entry.hazard_level == 'critical' else 'battery-level-20-symbolic'
+        icon = _load_symbolic_surface(sym, side, 2, (*rgb(palette, 'panel_fg'), 1.0))
+    if icon is None:
+        icon = desktop.switcher.resolver.icon_surface(app, source, side, 2)
     ctx.set_source_rgb(*rgb(palette, 'panel_fg'))
     ctx.mask_surface(icon, GAP, (SIZE['control']-side)/2)
     ctx.set_source_rgb(*rgb(palette, 'panel_fg'))
@@ -258,6 +270,14 @@ class Notifications(Store):
         return min(POLICY['cueMax'], width - 2*GAP)
 
     def activate(self, entry, key):
+        if entry.hazard_key:
+            if not self.live(entry) or key != 'default':
+                return False
+            self.hide()
+            self.desktop.settings.show('power')
+            entry.seen = True
+            self.changed()
+            return True
         if not entry.mail_target:
             return super().activate(entry, key)
         if not self.live(entry) or key != 'default':
@@ -272,6 +292,19 @@ class Notifications(Store):
         entry.seen = True
         self.changed()
         return True
+
+    def present_hazard(self, entry):
+        if self.cue and not self.cue[0].hazard_key:
+            self.stop_cue()
+        return self.present(entry, {'urgency': 2})
+
+    def chime_hazard(self, entry):
+        if (not self.chime or self.dnd or self.private()
+                or (self.runtime / 'locked').exists()
+                or bool(getattr(self.desktop.settings, 'data', {}).get('mute'))):
+            return False
+        level = 'critical' if entry.hazard_level == 'critical' else 'low'
+        return power.play_battery_tone(level, runtime_dir=self.runtime)
 
     def present(self, entry, hints):
         active = self.desktop.global_menu.current

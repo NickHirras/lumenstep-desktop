@@ -117,16 +117,50 @@ class PowerControls:
         self.serial = 0
         self.timer = 0
 
-    def update(self, state):
+    def _live_context(self):
+        profiles = None
+        getter = getattr(self.settings, 'power_profiles_snapshot', None)
+        if callable(getter):
+            candidate = getter()
+            if isinstance(candidate, dict) and isinstance(candidate.get('profiles'), (list, tuple)):
+                profiles = candidate
+        saver = getattr(self.settings, 'battery_saver', None)
+        saver_active = getattr(saver, 'saver_active', None) is True
+        return profiles, saver_active
+
+    def update(self, state, *, profiles=None, saver_active=None):
+        if profiles is None or saver_active is None:
+            live_profiles, live_saver = self._live_context()
+            if profiles is None:
+                profiles = live_profiles
+            if saver_active is None:
+                saver_active = live_saver
         battery = state['battery']
         light = state['backlight'] or {}
         adapter = battery.get('ac_online')
         source = 'Plugged in' if adapter else 'On battery' if adapter is False else 'Battery'
+        if saver_active and not adapter and battery.get('status') not in ('Charging', 'Full'):
+            source = f'{source} · Battery Saver'
         # Source is labeled separately here, unlike the one-line tooltip.
         summary = power.format_battery(dict(battery, ac_online=None))
-        self.state = dict(present=battery['present'], source=source, summary=summary,
-                          device=light.get('device', ''), brightness=light.get('percent', 0),
-                          editable=bool(light and self.can_edit()))
+        avail_profiles = list(profiles.get('profiles', ())) if isinstance(profiles, dict) and profiles.get('available') else []
+        active_profile = profiles.get('active') if avail_profiles and profiles.get('active') in avail_profiles else ''
+        editable = bool(self.can_edit())
+        self.state = dict(
+            present=battery['present'],
+            source=source,
+            summary=summary,
+            capacity=battery.get('capacity'),
+            charging=battery.get('status') in ('Charging', 'Full'),
+            saverActive=bool(saver_active),
+            device=light.get('device', ''),
+            brightness=light.get('percent', 0),
+            editable=bool(light and editable),
+            profiles=avail_profiles,
+            profileLabels=[power.PROFILE_SHORT_LABELS.get(p, p) for p in avail_profiles],
+            profile=active_profile,
+            profileEditable=bool(len(avail_profiles) >= 2 and editable),
+        )
         if self.popup:
             if battery['present']:
                 self.popup.update(self.state)
@@ -143,12 +177,24 @@ class PowerControls:
             GLib.source_remove(self.timer)
         self.timer = GLib.timeout_add(100, self.commit, device, value)
 
+    def change_profile(self, profile):
+        if not (self.state.get('profileEditable') and self.state.get('present')
+                and isinstance(profile, str) and profile in self.state.get('profiles', ())):
+            return
+        setter = getattr(self.settings, 'set_power_mode', None)
+        if callable(setter):
+            setter(profile)
+
     def commit(self, device, value):
         self.timer = 0
         # Hotplug between press and release must never retarget a drag.
         current = power.read_power_state()
         light = current['backlight']
         if current['battery']['present'] and light and light['device'] == device and self.can_edit():
+            saver = getattr(self.settings, 'battery_saver', None)
+            note = getattr(saver, 'note_manual_brightness', None)
+            if callable(note):
+                note(value)
             self.settings.request(f'brightness {value}'.encode())
             # Publish actual hardware readback even if the request was denied
             # or rounded back to the previous setting on a coarse display.
@@ -174,6 +220,8 @@ class PowerControls:
             action = message.get('action')
             if action == 'brightness':
                 self.change(message.get('device'), message.get('value'))
+            elif action == 'profile':
+                self.change_profile(message.get('profile'))
             elif action in ('dismiss', 'settings'):
                 self.output = None
                 if action == 'settings':
@@ -213,6 +261,15 @@ class PowerPopover:
         self.summary = Gtk.Label(xalign=0)
         self.summary.set_line_wrap(True)
         self.summary.set_max_width_chars(28)
+        self.mode_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.mode_section.set_no_show_all(True)
+        self.mode_label = Gtk.Label(label='Power mode', xalign=0)
+        self.mode_box = Gtk.Box(spacing=4)
+        self.mode_box.set_homogeneous(True)
+        self.mode_section.pack_start(self.mode_label, False, False, 0)
+        self.mode_section.pack_start(self.mode_box, False, False, 0)
+        self.mode_buttons = {}
+        self._syncing_modes = False
         self.label = Gtk.Label(label='Display brightness (%)', xalign=0)
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
         self.scale.set_draw_value(False)
@@ -233,7 +290,7 @@ class PowerPopover:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_border_width(12)
         box.set_size_request(min(280, self.panel.get_allocated_width()-48), -1)
-        for widget in (self.source, self.summary, Gtk.Separator(), self.label, self.line, self.button):
+        for widget in (self.source, self.summary, Gtk.Separator(), self.mode_section, self.label, self.line, self.button):
             box.pack_start(widget, False, False, 0)
         self.view.add(box)
         self.changed = self.scale.connect('value-changed', self.edit)
@@ -252,9 +309,50 @@ class PowerPopover:
     def edit(self, scale):
         self.owner.change(self.device, round(scale.get_value()))
 
+    def _select_mode(self, btn, profile):
+        if self._syncing_modes:
+            return
+        if not btn.get_active():
+            if self.owner.state.get('profile') == profile:
+                self._syncing_modes = True
+                btn.set_active(True)
+                self._syncing_modes = False
+            return
+        self.owner.change_profile(profile)
+
+    def _sync_modes(self, state):
+        profiles = state.get('profiles') or []
+        labels = state.get('profileLabels') or []
+        editable = bool(state.get('profileEditable'))
+        if len(profiles) < 2:
+            self.mode_section.set_visible(False)
+            return
+        if list(self.mode_buttons) != list(profiles):
+            for child in list(self.mode_box.get_children()):
+                self.mode_box.remove(child)
+            self.mode_buttons.clear()
+            for prof, title in zip(profiles, labels):
+                btn = Gtk.ToggleButton(label=title)
+                btn.set_size_request(-1, 32)
+                btn.get_accessible().set_name(f'Power mode: {power.PROFILE_LABELS.get(prof, title)}')
+                btn.connect('toggled', self._select_mode, prof)
+                btn.show()
+                self.mode_box.pack_start(btn, True, True, 0)
+                self.mode_buttons[prof] = btn
+        active = state.get('profile')
+        self._syncing_modes = True
+        for prof, btn in self.mode_buttons.items():
+            btn.set_active(prof == active)
+            btn.set_sensitive(editable)
+        self._syncing_modes = False
+        self.mode_label.show()
+        self.mode_box.show()
+        self.mode_section.show()
+
     def update(self, state):
         self.summary.set_markup('<b>' + GLib.markup_escape_text(state['summary']) + '</b>')
         self.source.set_text(state['source'])
+        self._sync_modes(state)
         self.line.set_visible(state['editable'])
         value = state['brightness']
         self.label.set_text('Display brightness (%)' if state['editable'] else
@@ -282,7 +380,9 @@ class PowerPopover:
             return True
         focus = self.panel.get_focus()
         if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
-            order = [self.scale, self.exact, self.button] if self.line.get_visible() else [self.button]
+            modes = [btn for btn in self.mode_buttons.values()
+                     if self.mode_section.get_visible() and btn.get_sensitive()]
+            order = [*modes, *([self.scale, self.exact] if self.line.get_visible() else []), self.button]
             step = -1 if event.state & Gdk.ModifierType.SHIFT_MASK else 1
             index = order.index(focus) if focus in order else -1
             order[(index + step) % len(order)].grab_focus()

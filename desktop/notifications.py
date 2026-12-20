@@ -27,6 +27,7 @@ NAME = 'org.freedesktop.Notifications'
 PATH = '/org/freedesktop/Notifications'
 UNKNOWN = 'unidentified'
 MAIL = 'org.lumenstep.mail'
+POWER = 'org.lumenstep.power'
 MODES = ('panel', 'history', 'off')
 TOPICS = ('promotions', 'news', 'social', 'suggested')
 MAX_SENDER = 256
@@ -87,6 +88,8 @@ class Entry:
     transient: bool
     timer: int = 0
     mail_target: tuple = ()
+    hazard_key: str = ''
+    hazard_level: str = ''
     quiet: bool = False
     topic: str = ''
     snoozed_until: datetime | None = None
@@ -107,7 +110,9 @@ class Entry:
 
     @property
     def bundle(self):
-        # A claimed desktop ID must never join the internal Mail bundle.
+        # A claimed desktop ID must never join internal Mail or shell hazard bundles.
+        if self.hazard_key:
+            return (self.source, None, False, self.hazard_key)
         return self.source, self.owner if self.source == UNKNOWN else None, bool(self.mail_target)
 
     @property
@@ -129,6 +134,8 @@ class Store:
         self.chime = True
         self.dnd = False
         self.next_cue = 0
+        self.next_priority_cue = 0
+        self.announced_hazards = {}
         self.silence = {}
         self.owned = False
         if profile:
@@ -195,7 +202,8 @@ class Store:
         # A desktop entry is a presentation hint, never authority to replace,
         # withdraw, obtain priority or run commands. Ignore sender-supplied paths.
         key = hints.get('desktop-entry', '').removesuffix('.desktop')
-        if key and key not in (UNKNOWN, 'chime', 'dnd') and (key in self.names or len(self.names) < MAX_SOURCES):
+        if (key and key not in (UNKNOWN, POWER, 'chime', 'dnd')
+                and (key in self.names or len(self.names) < MAX_SOURCES)):
             if key not in self.names and (info := desktop_info(key)):
                 self.names[key] = clean(info.get_display_name(), 64)
             if key in self.names:
@@ -275,6 +283,59 @@ class Store:
                       {'default': 'Open in Mail'}, datetime.now(), stable,
                       False, False, False, False, False, mail_target=target)
         self.insert(entry, {'category': 'email.arrived'}, -1, mode, True)
+
+    def system_hazard(self, key, *, name='Power', source=POWER, summary, body='',
+                      level='low', actions=None, silent=False):
+        """Record or escalate a shell-verified system hazard in Needs attention."""
+        previous = next((e for e in self.entries.values() if e.hazard_key == key), None)
+        ident = previous.id if previous else self.next_id()
+        if previous:
+            self._remove(previous)
+        cmds = dict(actions) if actions is not None else {'default': 'Power Settings'}
+        entry = Entry(
+            ident, None, source, clean(name, 64), clean(summary, 240), body[:2048],
+            cmds, datetime.now(), ('system', 'hazard', key, ''),
+            True, False, True, True, False,
+            hazard_key=key, hazard_level=level,
+        )
+        self.entries[entry.id] = entry
+        self.changed()
+        if silent:
+            self.announced_hazards[key] = level
+        elif self.announced_hazards.get(key) != level:
+            self.announced_hazards[key] = level
+            self.offer_hazard(entry)
+        return entry
+
+    def offer_hazard(self, entry):
+        now = time.monotonic()
+        if self.dnd or now < self.next_priority_cue:
+            return False
+        shown = self.present_hazard(entry)
+        played = self.chime_hazard(entry) if self.chime else False
+        if shown or played:
+            cooldown = POLICY.get('priorityCooldown', POLICY['cooldown']) / 1000
+            self.next_priority_cue = now + cooldown
+            self.next_cue = max(self.next_cue, self.next_priority_cue)
+            return True
+        return False
+
+    def clear_hazard(self, key):
+        """Withdraw a resolved shell-verified system hazard."""
+        self.announced_hazards.pop(key, None)
+        removed = False
+        for entry in [e for e in self.entries.values() if e.hazard_key == key]:
+            self._remove(entry)
+            removed = True
+        if removed:
+            self.changed()
+        return removed
+
+    def present_hazard(self, entry):
+        return self.present(entry, {'urgency': 2})
+
+    def chime_hazard(self, entry):
+        return False
 
     def insert(self, entry, hints, timeout, mode, announce):
         if mode == 'history' and not entry.attention:

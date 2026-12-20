@@ -33,7 +33,7 @@ def header(data):
              "#pragma once", "", "enum {"]
     for index, value in enumerate(data["space"]):
         lines.append(f"    LMSpace{index} = {value},")
-    for section in ("size", "layout", "stroke", "radius", "type", "palette", "time", "drag", "media"):
+    for section in ("size", "layout", "stroke", "radius", "type", "palette", "time", "drag", "media", "power"):
         values = data[section]
         if section == "type":
             values = {k: dict(zip(("Size", "Height", "Weight"), v, strict=True))

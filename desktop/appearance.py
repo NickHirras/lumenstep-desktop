@@ -792,6 +792,7 @@ def build_shell_css(
 #bar button.indicator > box > image,
 #bar button.indicator > widget > box > image {{
     color: {c['panel_fg']};
+    -gtk-icon-palette: success #73dead, warning #ffcb80, error #ff9ba9;
 }}
 #bar button:hover,
 #bar menubar > menuitem:hover {{

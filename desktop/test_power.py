@@ -385,5 +385,276 @@ class PowerPaneGtkTests(unittest.TestCase):
         self.assertIsNotNone(pane.error_dialog)
 
 
+class BatteryIconAndToneTests(unittest.TestCase):
+    def test_icon_thresholds_match_20_and_10_percent(self):
+        self.assertEqual(power.battery_icon_name(25, 'Discharging'), 'battery-level-30-symbolic')
+        self.assertEqual(power.battery_icon_name(21, 'Discharging'), 'battery-level-30-symbolic')
+        self.assertEqual(power.battery_icon_name(20, 'Discharging'), 'battery-level-20-symbolic')
+        self.assertEqual(power.battery_icon_name(11, 'Discharging'), 'battery-level-20-symbolic')
+        self.assertEqual(power.battery_icon_name(10, 'Discharging'), 'battery-level-10-symbolic')
+        self.assertEqual(power.battery_icon_name(1, 'Discharging'), 'battery-level-10-symbolic')
+        self.assertEqual(power.battery_icon_name(0, 'Discharging'), 'battery-level-0-symbolic')
+        self.assertEqual(power.battery_icon_name(14, 'Charging'), 'battery-level-10-charging-symbolic')
+        self.assertEqual(power.battery_icon_name(100, 'Full'), 'battery-level-100-charged-symbolic')
+
+    def test_synthesized_battery_tones_and_player_fallback(self):
+        import io
+        import struct
+        import wave
+
+        low_wav = power.build_battery_tone_wav('low')
+        crit_wav = power.build_battery_tone_wav('critical')
+        self.assertNotEqual(low_wav, crit_wav)
+
+        for raw, expected_sec in ((low_wav, 0.44), (crit_wav, 0.58)):
+            with wave.open(io.BytesIO(raw), 'rb') as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertEqual(wf.getframerate(), 44100)
+                frames = wf.getnframes()
+                self.assertEqual(frames, int(round(expected_sec * 44100)))
+                samples = struct.unpack(f'<{frames}h', wf.readframes(frames))
+            peak = max(abs(s) for s in samples)
+            self.assertGreater(peak, 6000)
+            self.assertLessEqual(peak, 31500)
+            # Zero-click attack and release at boundaries.
+            self.assertEqual(samples[0], 0)
+            self.assertLessEqual(abs(samples[-1]), 10)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            ok = power.play_battery_tone(
+                'critical',
+                runtime_dir=tmp,
+                which=lambda name: '/usr/bin/pw-play' if name == 'pw-play' else None,
+                runner=lambda cmd, **kw: calls.append(cmd),
+            )
+            self.assertTrue(ok)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], '/usr/bin/pw-play')
+            self.assertTrue(Path(calls[0][1]).is_file())
+            self.assertFalse(
+                power.play_battery_tone('low', runtime_dir=tmp, which=lambda _: None)
+            )
+
+
+class PowerProfilesDbusTests(unittest.TestCase):
+    def test_power_profiles_query_and_switch(self):
+        self.assertEqual(
+            power.read_power_profiles(enabled=False),
+            {'available': False, 'profiles': [], 'active': None},
+        )
+        self.assertFalse(power.set_power_profile('power-saver', enabled=False))
+        self.assertFalse(power.set_power_profile('turbo', enabled=True))
+
+        bus = mock.Mock()
+        bus.call_sync.return_value = GLib.Variant(
+            '(a{sv})',
+            ({
+                'ActiveProfile': GLib.Variant('s', 'balanced'),
+                'Profiles': GLib.Variant(
+                    'aa{sv}',
+                    [
+                        {'Profile': GLib.Variant('s', 'performance')},
+                        {'Profile': GLib.Variant('s', 'power-saver')},
+                        {'Profile': GLib.Variant('s', 'balanced')},
+                    ],
+                ),
+            },),
+        )
+        snap = power.read_power_profiles(bus=bus, enabled=True)
+        self.assertEqual(
+            snap,
+            {
+                'available': True,
+                'profiles': ['power-saver', 'balanced', 'performance'],
+                'active': 'balanced',
+            },
+        )
+
+        bus.call_sync.reset_mock()
+        bus.call_sync.return_value = None
+        self.assertTrue(power.set_power_profile('power-saver', bus=bus, enabled=True))
+        service, _, iface, method, params = bus.call_sync.call_args.args[:5]
+        self.assertEqual(service, 'org.freedesktop.UPower.PowerProfiles')
+        self.assertEqual((iface, method), ('org.freedesktop.DBus.Properties', 'Set'))
+        self.assertEqual(params.unpack()[1], 'ActiveProfile')
+        self.assertEqual(params.unpack()[2], 'power-saver')
+
+
+class BatterySaverStateMachineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.pref_path = self.root / 'config/lumenstep-power.json'
+        self.state_path = self.root / 'run/battery-saver.json'
+        self.seat_cmds = []
+        self.profile_cmds = []
+        self.hazards = []
+        self.cleared = []
+        self.active_profile = 'balanced'
+        self.brightness = 80
+        self.kbd = 50
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _send_seat(self, cmd):
+        self.seat_cmds.append(cmd)
+        text = cmd.decode('ascii')
+        if text.startswith('brightness '):
+            self.brightness = int(text.split()[1])
+        elif text.startswith('kbd-brightness '):
+            self.kbd = int(text.split()[1])
+
+    def _set_profile(self, prof):
+        self.profile_cmds.append(prof)
+        self.active_profile = prof
+        return True
+
+    def _make_saver(self):
+        return power.BatterySaver(
+            pref_path=self.pref_path,
+            state_path=self.state_path,
+            send_seat=self._send_seat,
+            set_profile=self._set_profile,
+            on_hazard=lambda level, cap, acts: self.hazards.append((level, cap, list(acts))),
+            on_clear_hazard=lambda key: self.cleared.append(key),
+        )
+
+    def _state(self, capacity, status='Discharging', ac_online=False):
+        return {
+            'battery': {
+                'present': True,
+                'capacity': capacity,
+                'status': status,
+                'ac_online': ac_online,
+            },
+            'backlight': {'device': 'intel_backlight', 'percent': self.brightness, 'raw': self.brightness, 'max': 100},
+            'kbd_backlight': {'device': 'tpacpi::kbd_backlight', 'percent': self.kbd, 'raw': self.kbd, 'max': 100},
+            'lid': {'present': True, 'state': 'Open'},
+        }
+
+    def _profiles(self):
+        return {
+            'available': True,
+            'profiles': ['power-saver', 'balanced', 'performance'],
+            'active': self.active_profile,
+        }
+
+    def test_proactive_engage_escalate_hysteresis_and_ac_revert(self):
+        saver = self._make_saver()
+        saver.observe(self._state(55), self._profiles(), can_edit=True)
+        self.assertFalse(saver.saver_active)
+        self.assertEqual(self.seat_cmds, [])
+
+        # Drop to 20%: dims 80% -> 48%, turns off keyboard backlight, switches to power-saver, alerts once.
+        saver.observe(self._state(20), self._profiles(), can_edit=True)
+        self.assertTrue(saver.saver_active)
+        self.assertEqual(self.brightness, 48)
+        self.assertEqual(self.kbd, 0)
+        self.assertEqual(self.active_profile, 'power-saver')
+        self.assertEqual(self.seat_cmds, [b'brightness 48', b'kbd-brightness 0'])
+        self.assertEqual(self.profile_cmds, ['power-saver'])
+        self.assertEqual(len(self.hazards), 1)
+        self.assertEqual(self.hazards[0][:2], ('low', 20))
+
+        # Jitter 20% -> 22% -> 19% does not re-trigger or double-dim.
+        saver.observe(self._state(22), self._profiles(), can_edit=True)
+        saver.observe(self._state(19), self._profiles(), can_edit=True)
+        self.assertEqual(len(self.hazards), 1)
+        self.assertEqual(self.brightness, 48)
+
+        # Drop to 10%: clamps display to 15% and escalates to critical once.
+        saver.observe(self._state(10), self._profiles(), can_edit=True)
+        self.assertEqual(self.brightness, 15)
+        self.assertEqual(len(self.hazards), 2)
+        self.assertEqual(self.hazards[1][:2], ('critical', 10))
+
+        # Reconnect AC at 10%: reverts brightness -> 80%, kbd -> 50%, profile -> balanced, and clears hazard.
+        self.seat_cmds.clear()
+        self.profile_cmds.clear()
+        saver.observe(self._state(10, status='Charging', ac_online=True), self._profiles(), can_edit=True)
+        self.assertFalse(saver.saver_active)
+        self.assertEqual(saver.alert_stage, 'none')
+        self.assertEqual(self.brightness, 80)
+        self.assertEqual(self.kbd, 50)
+        self.assertEqual(self.active_profile, 'balanced')
+        self.assertEqual(self.seat_cmds, [b'brightness 80', b'kbd-brightness 50'])
+        self.assertEqual(self.profile_cmds, ['balanced'])
+        self.assertEqual(self.cleared, ['battery'])
+
+    def test_dark_room_never_brightens_and_manual_overrides_are_respected(self):
+        self.brightness = 12
+        self.kbd = 0
+        self.active_profile = 'performance'
+        saver = self._make_saver()
+        saver.observe(self._state(18), self._profiles(), can_edit=True)
+        # Brightness at 12% stays at 12% (never bumped up to 15%), while profile drops to power-saver.
+        self.assertEqual(self.brightness, 12)
+        self.assertEqual(self.seat_cmds, [])
+        self.assertEqual(self.active_profile, 'power-saver')
+
+        # Now test manual overrides during active saver.
+        self.brightness = 90
+        self.seat_cmds.clear()
+        self.profile_cmds.clear()
+        saver2 = self._make_saver()
+        # Reset transient file for clean run.
+        self.state_path.unlink(missing_ok=True)
+        saver2 = self._make_saver()
+        self.active_profile = 'balanced'
+        saver2.observe(self._state(19), self._profiles(), can_edit=True)
+        self.assertEqual(self.brightness, 54)
+        self.assertEqual(self.active_profile, 'power-saver')
+
+        # User manually raises brightness to 75% and switches back to performance.
+        self.brightness = 75
+        saver2.note_manual_brightness(75)
+        self.active_profile = 'performance'
+        saver2.note_manual_profile('performance')
+        self.seat_cmds.clear()
+        self.profile_cmds.clear()
+
+        # Further discharge to 9% must NOT fight user's manual brightness, though critical alert still fires.
+        saver2.observe(self._state(9), self._profiles(), can_edit=True)
+        self.assertEqual(self.brightness, 75)
+        self.assertEqual(self.seat_cmds, [])
+        self.assertEqual(self.hazards[-1][:2], ('critical', 9))
+
+        # Reconnecting AC must keep user's chosen 75% and performance profile.
+        saver2.observe(self._state(12, status='Charging', ac_online=True), self._profiles(), can_edit=True)
+        self.assertEqual(self.brightness, 75)
+        self.assertEqual(self.active_profile, 'performance')
+        self.assertEqual(self.seat_cmds, [])
+        self.assertEqual(self.profile_cmds, [])
+
+    def test_shell_restart_preserves_targets_and_auto_saver_toggle_reverts(self):
+        saver = self._make_saver()
+        saver.observe(self._state(17), self._profiles(), can_edit=True)
+        self.assertEqual(self.brightness, 48)
+        self.assertEqual(self.active_profile, 'power-saver')
+        self.assertTrue(self.state_path.is_file())
+
+        # Simulated shell restart reloads state_path without double-dimming or duplicate alert.
+        self.seat_cmds.clear()
+        self.profile_cmds.clear()
+        restarted = self._make_saver()
+        restarted.observe(self._state(16), self._profiles(), can_edit=True)
+        self.assertEqual(self.brightness, 48)
+        self.assertEqual(self.seat_cmds, [])
+        self.assertEqual(len(self.hazards), 1)
+
+        # Turning off Automatic Battery Saver mid-discharge immediately restores brightness and profile.
+        restarted.set_auto_saver(
+            False, power_state=self._state(16), profiles=self._profiles(), can_edit=True,
+        )
+        self.assertFalse(restarted.auto_saver)
+        self.assertFalse(restarted.saver_active)
+        self.assertEqual(self.brightness, 80)
+        self.assertEqual(self.active_profile, 'balanced')
+        self.assertEqual(power.load_power_preferences(self.pref_path), {'auto_saver': False})
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
 #import "../kit/LumenTransport.inc"
 
 @interface PowerControls : NSObject {
@@ -14,7 +15,9 @@
 @interface PowerCard : NSView {
     PowerControls *owner;
     NSDictionary *state;
-    NSTextField *source, *summary, *label;
+    NSTextField *source, *summary, *modeLabel, *label;
+    LMSegments *modeSegments;
+    NSArray *modeTitles;
     LMTransportSlider *slider;
     LMBarField *exact;
     LMBarButton *settings;
@@ -29,11 +32,19 @@
 static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCharging) {
     NSString *summary = [state objectForKey:@"summary"] ?: @"";
     NSString *source = [state objectForKey:@"source"] ?: @"";
-    BOOL notCharging = [summary rangeOfString:@"Not charging" options:NSCaseInsensitiveSearch].location != NSNotFound;
-    BOOL charging = (!notCharging && [summary rangeOfString:@"Charging" options:NSCaseInsensitiveSearch].location != NSNotFound)
-        || [summary rangeOfString:@"Full" options:NSCaseInsensitiveSearch].location != NSNotFound
-        || ([source rangeOfString:@"Plugged in" options:NSCaseInsensitiveSearch].location != NSNotFound && !notCharging &&
-            [summary rangeOfString:@"Discharging" options:NSCaseInsensitiveSearch].location == NSNotFound);
+    id explicitCharging = [state objectForKey:@"charging"];
+    BOOL charging = NO;
+    if (explicitCharging && explicitCharging != [NSNull null]) {
+        charging = [explicitCharging boolValue];
+    } else {
+        BOOL notCharging = [summary rangeOfString:@"Not charging" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        BOOL discharging = [summary rangeOfString:@"Discharging" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        charging = (!notCharging && !discharging &&
+                    [summary rangeOfString:@"Charging" options:NSCaseInsensitiveSearch].location != NSNotFound)
+            || [summary rangeOfString:@"Full" options:NSCaseInsensitiveSearch].location != NSNotFound
+            || ([source rangeOfString:@"Plugged in" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+                !notCharging && !discharging);
+    }
     if (outCharging) *outCharging = charging;
 
     id explicitPct = [state objectForKey:@"percentage"] ?: [state objectForKey:@"capacity"];
@@ -115,6 +126,9 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     owner = controls;
     source = [self caption:LMTypeLabelSize bold:NO];
     summary = [self caption:LMTypeHeadingSize bold:YES];
+    modeLabel = [self caption:LMTypeLabelSize bold:NO];
+    [modeLabel setStringValue:@"Power mode"];
+    [modeLabel setHidden:YES];
     label = [self caption:LMTypeLabelSize bold:NO];
     slider = [[[LMTransportSlider alloc] initWithFrame:NSZeroRect] autorelease];
     [slider setMinValue:1]; [slider setMaxValue:100]; [slider setContinuous:NO];
@@ -129,6 +143,16 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         if (control != settings) [control setToolTip:@"Display brightness, percent, 1 to 100"];
     }
     return self;
+}
+- (void)chooseMode:(id)sender {
+    if (!number(state,@"profileEditable") || !modeSegments) return;
+    NSArray *profiles = [state objectForKey:@"profiles"];
+    NSInteger idx = [modeSegments selectedIndex];
+    if (![profiles isKindOfClass:[NSArray class]] || idx < 0 || idx >= (NSInteger)[profiles count]) return;
+    NSString *chosen = [profiles objectAtIndex:idx];
+    if (![chosen isKindOfClass:[NSString class]]) return;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"powerControls",@"kind",@"profile",@"action",
+        chosen,@"profile",[state objectForKey:@"serial"],@"serial",nil]);
 }
 - (void)activate:(id)sender {
     if (sender == settings) { [owner close:@"settings"]; return; }
@@ -168,6 +192,12 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         batteryBar = NSZeroRect;
         top += LMTypeHeadingHeight+LMSpace4;
     }
+    if (modeSegments && ![modeSegments isHidden]) {
+        [modeLabel setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
+        top += LMTypeLabelHeight+LMSpace1;
+        [modeSegments setFrame:NSMakeRect(left-LMStrokeFocus,top,inner+2*LMStrokeFocus,LMSizeControl)];
+        top += LMSizeControl+LMSpace3;
+    }
     [label setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
     top += LMTypeLabelHeight+LMSpace1;
     if (number(state,@"editable")) {
@@ -189,6 +219,33 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     [source setStringValue:[state objectForKey:@"source"] ?: @""]; [source setTextColor:LMColorMuted()];
     [summary setStringValue:[state objectForKey:@"summary"] ?: @""]; [summary setTextColor:LMColorInk()];
     [summary setFont:LMFont([[summary stringValue] length]>27 ? LMTypeLabelSize : LMTypeHeadingSize,YES)];
+    [modeLabel setTextColor:LMColorInk()];
+    NSArray *profiles = [state objectForKey:@"profiles"];
+    NSArray *labels = [state objectForKey:@"profileLabels"];
+    BOOL hasModes = [profiles isKindOfClass:[NSArray class]] && [labels isKindOfClass:[NSArray class]]
+        && [profiles count] >= 2 && [profiles count] == [labels count];
+    if (hasModes) {
+        if (!modeSegments || ![modeTitles isEqualToArray:labels]) {
+            BOOL hadFocus = modeSegments && [[self window] firstResponder] == [modeSegments selectedButton];
+            [modeSegments removeFromSuperview];
+            [modeTitles release];
+            modeTitles = [labels copy];
+            modeSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0,0,120,LMSizeControl)
+                                                       labels:labels target:self action:@selector(chooseMode:)] autorelease];
+            [modeSegments setSegmentFont:LMFont(LMTypeCaptionSize, NO)];
+            [self addSubview:modeSegments];
+            if (hadFocus) [[self window] makeFirstResponder:[modeSegments selectedButton]];
+        }
+        NSString *active = [state objectForKey:@"profile"];
+        NSUInteger idx = active ? [profiles indexOfObject:active] : NSNotFound;
+        if (idx != NSNotFound) [modeSegments setSelectedIndex:(NSInteger)idx];
+        [modeSegments setEnabled:number(state,@"profileEditable")];
+        [modeLabel setHidden:NO];
+        [modeSegments setHidden:NO];
+    } else {
+        [modeLabel setHidden:YES];
+        [modeSegments setHidden:YES];
+    }
     [label setTextColor:LMColorInk()];
     [exact setTextColor:LMColorInk()];
     [exact setBackgroundColor:LMColorSurfaceBg()];
@@ -231,14 +288,24 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         return YES;
     }
     if (key == '\t' || key == NSBackTabCharacter) {
+        NSMutableArray *stops = [NSMutableArray array];
+        if (modeSegments && ![modeSegments isHidden] && [modeSegments isEnabled])
+            [stops addObject:[modeSegments selectedButton]];
+        if (number(state,@"editable")) {
+            [stops addObject:slider];
+            [stops addObject:exact];
+        }
+        [stops addObject:settings];
         id first = [[self window] firstResponder];
-        int index = first == slider ? 0 : first == settings ? 2 : 1;
-        index = (index+(([event modifierFlags] & NSShiftKeyMask) || key == NSBackTabCharacter ? 2 : 1))%3;
-        if (!number(state,@"editable")) index = 2;
-        if (index == 1) {
+        if ([first isKindOfClass:[NSText class]] && [(NSText *)first delegate] == exact) first = exact;
+        NSUInteger cur = [stops indexOfObject:first];
+        BOOL back = ([event modifierFlags] & NSShiftKeyMask) || key == NSBackTabCharacter;
+        NSUInteger nextIdx = cur == NSNotFound ? 0 : (cur + (back ? [stops count] - 1 : 1)) % [stops count];
+        id target = [stops objectAtIndex:nextIdx];
+        if (target == exact) {
             [exact selectText:self];
             LMSyncTextFieldEditor(exact);
-        } else [[self window] makeFirstResponder:index ? (NSView *)settings : slider];
+        } else [[self window] makeFirstResponder:target];
         [self setNeedsDisplay:YES];
         return YES;
     }
@@ -269,8 +336,9 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         if (batteryPercent > 0) {
             CGFloat fillW = MIN(NSWidth(batteryBar),
                                 MAX(NSHeight(batteryBar), round(NSWidth(batteryBar) * (batteryPercent / 100.0))));
-            unsigned fillHex = batteryPercent <= 10 ? pal.critical :
-                (batteryPercent <= 20 ? pal.warning : (batteryCharging ? pal.success : pal.accentFill));
+            unsigned fillHex = batteryCharging ? pal.success :
+                (batteryPercent <= LMPowerCriticalPercent ? pal.critical :
+                 (batteryPercent <= LMPowerLowPercent ? pal.warning : pal.accentFill));
             NSRect fillRect = NSMakeRect(NSMinX(batteryBar), NSMinY(batteryBar), fillW, NSHeight(batteryBar));
             [LMRawColor(fillHex) setFill];
             [[NSBezierPath bezierPathWithRoundedRect:fillRect xRadius:r yRadius:r] fill];
@@ -279,5 +347,5 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     [LMColorBorder() setFill];
     NSRectFill(NSMakeRect(NSMinX([label frame]),NSMinY([label frame])-LMSpace2,NSWidth([label frame]),LMStrokeRule));
 }
-- (void)dealloc { [state release]; [super dealloc]; }
+- (void)dealloc { [modeTitles release]; [state release]; [super dealloc]; }
 @end

@@ -1,16 +1,64 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Power settings page and panel battery indicator for the LumenStep shell."""
+import io
+import json
 import math
 import os
 from pathlib import Path
+import shutil
 import socket
+import struct
+import subprocess
+import tempfile
+import wave
 import cairo
 import gi
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GLib, Gdk
+from gi.repository import Gio, Gtk, GLib, Gdk
 
 SYS_ROOT = Path('/sys')
 PROC_ROOT = Path('/proc')
+
+
+def _load_power_tokens():
+    here = Path(__file__).resolve().parent
+    for candidate in (here / 'tokens.json', here.parent / 'docs/hig/tokens.json',
+                      Path('/opt/lumen/tokens.json')):
+        try:
+            data = json.loads(candidate.read_text(encoding='utf-8'))
+            if isinstance(data.get('power'), dict):
+                return data['power']
+        except (OSError, ValueError, TypeError):
+            continue
+    return {
+        'lowPercent': 20, 'recoverPercent': 25, 'criticalPercent': 10,
+        'saverBrightnessPercent': 60, 'saverBrightnessFloor': 15, 'criticalBrightnessCap': 15,
+    }
+
+
+POWER_TOKENS = _load_power_tokens()
+LOW_BATTERY_PERCENT = int(POWER_TOKENS['lowPercent'])
+RECOVER_BATTERY_PERCENT = int(POWER_TOKENS['recoverPercent'])
+CRITICAL_BATTERY_PERCENT = int(POWER_TOKENS['criticalPercent'])
+SAVER_BRIGHTNESS_PERCENT = int(POWER_TOKENS['saverBrightnessPercent'])
+SAVER_BRIGHTNESS_FLOOR = int(POWER_TOKENS['saverBrightnessFloor'])
+CRITICAL_BRIGHTNESS_CAP = int(POWER_TOKENS['criticalBrightnessCap'])
+
+PROFILE_ORDER = ('power-saver', 'balanced', 'performance')
+PROFILE_LABELS = {
+    'power-saver': 'Power Saver',
+    'balanced': 'Balanced',
+    'performance': 'Performance',
+}
+PROFILE_SHORT_LABELS = {
+    'power-saver': 'Saver',
+    'balanced': 'Balanced',
+    'performance': 'Performance',
+}
+POWER_PROFILE_ENDPOINTS = (
+    ('org.freedesktop.UPower.PowerProfiles', '/org/freedesktop/UPower/PowerProfiles'),
+    ('net.hadess.PowerProfiles', '/net/hadess/PowerProfiles'),
+)
 _CSS_SCREENS = set()
 _STYLE_DATA = b"""
 #bar button.indicator > label,
@@ -258,6 +306,7 @@ def read_power_state(sysfs=SYS_ROOT, procfs=PROC_ROOT):
     return {
         'battery': read_battery(sysfs),
         'backlight': read_backlight(sysfs),
+        'kbd_backlight': read_kbd_backlight(sysfs),
         'lid': read_lid(sysfs, procfs),
     }
 
@@ -266,13 +315,21 @@ def battery_icon_name(capacity, status):
     """Return a valid Adwaita symbolic icon name for the given battery state."""
     if capacity is None:
         return 'battery-missing-symbolic'
-    level = min(100, max(0, round(capacity / 10) * 10))
     if status == 'Full':
         return 'battery-level-100-charged-symbolic'
     if status == 'Charging':
+        level = min(100, max(0, round(capacity / 10) * 10))
         if level >= 100:
             return 'battery-level-100-charged-symbolic'
         return f'battery-level-{level}-charging-symbolic'
+    if capacity <= 0:
+        level = 0
+    elif capacity <= CRITICAL_BATTERY_PERCENT:
+        level = 10
+    elif capacity <= LOW_BATTERY_PERCENT:
+        level = 20
+    else:
+        level = min(100, max(30, round(capacity / 10) * 10))
     return f'battery-level-{level}-symbolic'
 
 
@@ -319,6 +376,505 @@ def send_seat_control(action, runtime=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
         channel.settimeout(.25)
         channel.sendto(action, str(runtime_dir / 'seat-control'))
+
+
+def _atomic_write_json(path, payload):
+    target = Path(path)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix='.power-')
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def default_power_pref_path():
+    base = Path(os.getenv('XDG_CONFIG_HOME') or (Path.home() / '.config'))
+    return base / 'lumenstep-power.json'
+
+
+def load_power_preferences(path=None):
+    """Load persistent user power preferences, defaulting auto_saver to True."""
+    target = Path(path) if path is not None else default_power_pref_path()
+    try:
+        raw = json.loads(target.read_text(encoding='utf-8'))
+        if isinstance(raw, dict) and isinstance(raw.get('auto_saver'), bool):
+            return {'auto_saver': raw['auto_saver']}
+    except (OSError, ValueError, TypeError):
+        pass
+    return {'auto_saver': True}
+
+
+def save_power_preferences(prefs, path=None):
+    target = Path(path) if path is not None else default_power_pref_path()
+    clean = {'auto_saver': bool(prefs.get('auto_saver', True))}
+    _atomic_write_json(target, clean)
+    return clean
+
+
+def read_power_profiles(*, bus=None, enabled=True):
+    """Query power-profiles-daemon without auto-starting an absent service."""
+    empty = {'available': False, 'profiles': [], 'active': None}
+    if not enabled:
+        return empty
+    try:
+        conn = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except GLib.Error:
+        return empty
+    for service, obj_path in POWER_PROFILE_ENDPOINTS:
+        try:
+            reply = conn.call_sync(
+                service, obj_path, 'org.freedesktop.DBus.Properties', 'GetAll',
+                GLib.Variant('(s)', (service,)), GLib.VariantType.new('(a{sv})'),
+                Gio.DBusCallFlags.NO_AUTO_START, 1000, None,
+            )
+            props = reply.unpack()[0]
+        except (GLib.Error, TypeError, ValueError, IndexError):
+            continue
+        raw_profiles = props.get('Profiles') or ()
+        advertised = {
+            row.get('Profile')
+            for row in raw_profiles
+            if isinstance(row, dict) and isinstance(row.get('Profile'), str)
+        }
+        ordered = [p for p in PROFILE_ORDER if p in advertised]
+        active = props.get('ActiveProfile')
+        if not ordered and active in PROFILE_ORDER:
+            ordered = [p for p in PROFILE_ORDER if p in {'power-saver', 'balanced', active}]
+        if ordered and active in ordered:
+            return {'available': True, 'profiles': ordered, 'active': active}
+    return empty
+
+
+def set_power_profile(profile, *, bus=None, enabled=True):
+    """Switch ActiveProfile on power-profiles-daemon when available."""
+    if not enabled or profile not in PROFILE_ORDER:
+        return False
+    try:
+        conn = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except GLib.Error:
+        return False
+    for service, obj_path in POWER_PROFILE_ENDPOINTS:
+        try:
+            conn.call_sync(
+                service, obj_path, 'org.freedesktop.DBus.Properties', 'Set',
+                GLib.Variant('(ssv)', (service, 'ActiveProfile', GLib.Variant('s', profile))),
+                None, Gio.DBusCallFlags.NO_AUTO_START, 1500, None,
+            )
+            return True
+        except GLib.Error:
+            continue
+    return False
+
+
+def build_battery_tone_wav(level='low', sample_rate=44100):
+    """Synthesize a warm descending low-battery or critical-battery tone as 16-bit PCM WAV."""
+    if level == 'critical':
+        # Crisp three-note descending motif: C5 -> A4 -> D4.
+        notes = (
+            (0.00, 0.17, 523.25, 0.36),
+            (0.14, 0.31, 440.00, 0.38),
+            (0.28, 0.58, 293.66, 0.42),
+        )
+        duration = 0.58
+    else:
+        # Gentle two-note descending fourth: A4 -> E4.
+        notes = (
+            (0.00, 0.21, 440.00, 0.31),
+            (0.16, 0.44, 329.63, 0.34),
+        )
+        duration = 0.44
+
+    total_frames = int(round(duration * sample_rate))
+    attack = 0.006
+    fade_out = 0.018
+    pcm = bytearray(total_frames * 2)
+    tau = math.tau
+
+    for idx in range(total_frames):
+        t = idx / sample_rate
+        sample = 0.0
+        for start, end, freq, amp in notes:
+            if t < start or t > end:
+                continue
+            dt = t - start
+            span = end - start
+            if dt < attack:
+                env = 0.5 * (1.0 - math.cos(math.pi * dt / attack))
+            else:
+                env = math.exp(-5.2 * (dt - attack) / max(0.08, span))
+            rem = end - t
+            if rem < fade_out:
+                env *= max(0.0, rem / fade_out)
+            fundamental = math.sin(tau * freq * dt)
+            harmonic2 = 0.24 * math.exp(-7.0 * dt) * math.sin(tau * (2.0 * freq) * dt)
+            harmonic3 = 0.08 * math.exp(-12.0 * dt) * math.sin(tau * (3.0 * freq) * dt)
+            sample += amp * env * (fundamental + harmonic2 + harmonic3)
+        clamped = max(-0.95, min(0.95, sample))
+        struct.pack_into('<h', pcm, idx * 2, int(round(clamped * 32767)))
+
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(bytes(pcm))
+    return buf.getvalue()
+
+
+def ensure_battery_tone_wav(runtime_dir, level='low'):
+    kind = 'critical' if level == 'critical' else 'low'
+    folder = Path(runtime_dir)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    wav_path = folder / f'battery-{kind}.wav'
+    if not wav_path.is_file():
+        data = build_battery_tone_wav(kind)
+        fd, tmp_name = tempfile.mkstemp(dir=str(folder), prefix=f'.battery-{kind}-', suffix='.wav')
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(data)
+            os.replace(tmp_name, wav_path)
+        except Exception:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+    return wav_path
+
+
+def play_battery_tone(level='low', *, runtime_dir=None, runner=None, which=None):
+    """Play the low-battery or critical-battery WAV asynchronously."""
+    if runtime_dir is None:
+        env_runtime = os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
+        if not env_runtime:
+            return False
+        runtime_dir = Path(env_runtime)
+    try:
+        wav_path = ensure_battery_tone_wav(runtime_dir, level)
+    except OSError:
+        return False
+    find_bin = shutil.which if which is None else which
+    spawn = subprocess.Popen if runner is None else runner
+    for player in ('paplay', 'pw-play', 'aplay'):
+        binary = find_bin(player)
+        if not binary:
+            continue
+        try:
+            spawn(
+                [binary, str(wav_path)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            continue
+    return False
+
+
+class BatterySaver:
+    """Coordinate proactive low-battery power saving, manual overrides and AC restoration."""
+
+    def __init__(self, *, pref_path=None, state_path=None, send_seat=None,
+                 set_profile=None, on_hazard=None, on_clear_hazard=None):
+        self.pref_path = Path(pref_path) if pref_path is not None else None
+        self.state_path = Path(state_path) if state_path is not None else None
+        self._send_seat = send_seat or send_seat_control
+        self._set_profile = set_profile or (lambda prof: set_power_profile(prof, enabled=True))
+        self._on_hazard = on_hazard
+        self._on_clear_hazard = on_clear_hazard
+
+        prefs = load_power_preferences(self.pref_path) if self.pref_path else {'auto_saver': True}
+        self.auto_saver = prefs['auto_saver']
+        self.saver_active = False
+        self.alert_stage = 'none'
+        self.saved_brightness = None
+        self.applied_brightness = None
+        self.brightness_device = ''
+        self.brightness_overridden = False
+        self.saved_kbd_brightness = None
+        self.applied_kbd_brightness = None
+        self.kbd_device = ''
+        self.kbd_overridden = False
+        self.saved_profile = None
+        self.applied_profile = None
+        self.profile_overridden = False
+        self._brightness_grace = 0
+        self._profile_grace = 0
+        self._load_runtime_state()
+
+    def _load_runtime_state(self):
+        if self.state_path is None:
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding='utf-8'))
+            if not isinstance(raw, dict):
+                return
+        except (OSError, ValueError):
+            return
+        self.saver_active = raw.get('saver_active') is True
+        stage = raw.get('alert_stage')
+        if stage in ('none', 'low', 'critical'):
+            self.alert_stage = stage
+        for attr in ('saved_brightness', 'applied_brightness',
+                     'saved_kbd_brightness', 'applied_kbd_brightness'):
+            val = raw.get(attr)
+            if type(val) is int and 0 <= val <= 100:
+                setattr(self, attr, val)
+        for attr in ('brightness_device', 'kbd_device'):
+            val = raw.get(attr)
+            if isinstance(val, str):
+                setattr(self, attr, val)
+        for attr in ('brightness_overridden', 'kbd_overridden', 'profile_overridden'):
+            setattr(self, attr, raw.get(attr) is True)
+        for attr in ('saved_profile', 'applied_profile'):
+            val = raw.get(attr)
+            if val in PROFILE_ORDER:
+                setattr(self, attr, val)
+
+    def _save_runtime_state(self):
+        if self.state_path is None:
+            return
+        if not self.saver_active and self.alert_stage == 'none':
+            try:
+                self.state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        payload = {
+            'saver_active': self.saver_active,
+            'alert_stage': self.alert_stage,
+            'saved_brightness': self.saved_brightness,
+            'applied_brightness': self.applied_brightness,
+            'brightness_device': self.brightness_device,
+            'brightness_overridden': self.brightness_overridden,
+            'saved_kbd_brightness': self.saved_kbd_brightness,
+            'applied_kbd_brightness': self.applied_kbd_brightness,
+            'kbd_device': self.kbd_device,
+            'kbd_overridden': self.kbd_overridden,
+            'saved_profile': self.saved_profile,
+            'applied_profile': self.applied_profile,
+            'profile_overridden': self.profile_overridden,
+        }
+        try:
+            _atomic_write_json(self.state_path, payload)
+        except OSError:
+            pass
+
+    def _clear_saver_fields(self):
+        self.saver_active = False
+        self.saved_brightness = None
+        self.applied_brightness = None
+        self.brightness_device = ''
+        self.brightness_overridden = False
+        self.saved_kbd_brightness = None
+        self.applied_kbd_brightness = None
+        self.kbd_device = ''
+        self.kbd_overridden = False
+        self.saved_profile = None
+        self.applied_profile = None
+        self.profile_overridden = False
+        self._brightness_grace = 0
+        self._profile_grace = 0
+
+    def _request_seat(self, command):
+        try:
+            self._send_seat(command)
+            return True
+        except OSError:
+            return False
+
+    def note_manual_brightness(self, percent):
+        if self.saver_active and type(percent) is int and 1 <= percent <= 100:
+            self.brightness_overridden = True
+            self._brightness_grace = 0
+            self._save_runtime_state()
+
+    def note_manual_profile(self, profile):
+        if self.saver_active and profile in PROFILE_ORDER:
+            self.profile_overridden = True
+            self._profile_grace = 0
+            self._save_runtime_state()
+
+    def set_auto_saver(self, enabled, *, power_state=None, profiles=None, can_edit=False):
+        enabled = bool(enabled)
+        if self.pref_path is not None:
+            save_power_preferences({'auto_saver': enabled}, self.pref_path)
+        self.auto_saver = enabled
+        if not enabled and self.saver_active:
+            if can_edit and power_state is not None:
+                self._revert(power_state, profiles or {})
+            else:
+                self._clear_saver_fields()
+            self._save_runtime_state()
+        elif enabled and power_state is not None:
+            self.observe(power_state, profiles, can_edit=can_edit)
+
+    def _detect_external_overrides(self, power_state, profiles):
+        if not self.saver_active:
+            return
+        backlight = power_state.get('backlight')
+        if self._brightness_grace > 0:
+            self._brightness_grace -= 1
+        elif (backlight and not self.brightness_overridden
+              and self.applied_brightness is not None
+              and backlight.get('device') == self.brightness_device):
+            max_b = max(1, int(backlight.get('max') or 100))
+            tolerance = max(3, math.ceil(100 / max_b))
+            if abs(backlight['percent'] - self.applied_brightness) > tolerance:
+                self.brightness_overridden = True
+
+        if self._profile_grace > 0:
+            self._profile_grace -= 1
+        elif (not self.profile_overridden and self.applied_profile is not None
+              and profiles.get('available') and profiles.get('active')
+              and profiles['active'] != self.applied_profile):
+            self.profile_overridden = True
+
+    def _engage(self, power_state, profiles):
+        self.saver_active = True
+        actions = []
+        backlight = power_state.get('backlight')
+        if backlight:
+            cur = backlight['percent']
+            target = max(SAVER_BRIGHTNESS_FLOOR, round(cur * SAVER_BRIGHTNESS_PERCENT / 100))
+            if cur > target and self._request_seat(f'brightness {target}'.encode('ascii')):
+                self.saved_brightness = cur
+                self.applied_brightness = target
+                self.brightness_device = backlight['device']
+                self.brightness_overridden = False
+                self._brightness_grace = 1
+                actions.append('dimmed the display')
+
+        kbd = power_state.get('kbd_backlight')
+        if kbd and kbd.get('percent', 0) > 0:
+            if self._request_seat(b'kbd-brightness 0'):
+                self.saved_kbd_brightness = kbd['percent']
+                self.applied_kbd_brightness = 0
+                self.kbd_device = kbd['device']
+                self.kbd_overridden = False
+
+        avail = profiles.get('profiles') or ()
+        active = profiles.get('active')
+        if profiles.get('available') and 'power-saver' in avail and active and active != 'power-saver':
+            if self._set_profile('power-saver'):
+                self.saved_profile = active
+                self.applied_profile = 'power-saver'
+                self.profile_overridden = False
+                self._profile_grace = 1
+                actions.append('switched to Power Saver')
+        return actions
+
+    def _clamp_critical_brightness(self, power_state):
+        if not self.saver_active or self.brightness_overridden:
+            return False
+        backlight = power_state.get('backlight')
+        if not backlight:
+            return False
+        if self.brightness_device and backlight['device'] != self.brightness_device:
+            return False
+        cur = backlight['percent']
+        if cur > CRITICAL_BRIGHTNESS_CAP:
+            if self._request_seat(f'brightness {CRITICAL_BRIGHTNESS_CAP}'.encode('ascii')):
+                if self.saved_brightness is None:
+                    self.saved_brightness = cur
+                    self.brightness_device = backlight['device']
+                self.applied_brightness = CRITICAL_BRIGHTNESS_CAP
+                self._brightness_grace = 1
+                return True
+        return False
+
+    def _revert(self, power_state, profiles):
+        backlight = power_state.get('backlight')
+        if (self.saved_brightness is not None and not self.brightness_overridden
+                and backlight and backlight.get('device') == self.brightness_device
+                and backlight['percent'] < self.saved_brightness):
+            self._request_seat(f'brightness {self.saved_brightness}'.encode('ascii'))
+
+        kbd = power_state.get('kbd_backlight')
+        if (self.saved_kbd_brightness is not None and not self.kbd_overridden
+                and kbd and kbd.get('device') == self.kbd_device
+                and kbd.get('percent') == 0):
+            self._request_seat(f'kbd-brightness {self.saved_kbd_brightness}'.encode('ascii'))
+
+        avail = profiles.get('profiles') or ()
+        if (self.saved_profile is not None and not self.profile_overridden
+                and profiles.get('available') and self.saved_profile in avail
+                and profiles.get('active') == self.applied_profile):
+            self._set_profile(self.saved_profile)
+
+        self._clear_saver_fields()
+
+    def observe(self, power_state, profiles=None, *, can_edit=False):
+        """Evaluate current power state and apply or revert Battery Saver transitions."""
+        profiles = profiles or {'available': False, 'profiles': [], 'active': None}
+        battery = power_state.get('battery') or {}
+        present = bool(battery.get('present'))
+        capacity = battery.get('capacity')
+        status = battery.get('status') or 'Unknown'
+        ac_online = battery.get('ac_online')
+        on_ac = bool(ac_online is True or status in ('Charging', 'Full'))
+        discharging = bool(
+            present and capacity is not None and not on_ac
+            and (status == 'Discharging' or ac_online is False)
+        )
+
+        self._detect_external_overrides(power_state, profiles)
+        dirty = False
+
+        if not present or on_ac or (capacity is not None and capacity >= RECOVER_BATTERY_PERCENT):
+            if self.saver_active:
+                if can_edit and present:
+                    self._revert(power_state, profiles)
+                else:
+                    self._clear_saver_fields()
+                dirty = True
+            if self.alert_stage != 'none':
+                self.alert_stage = 'none'
+                dirty = True
+                if callable(self._on_clear_hazard):
+                    self._on_clear_hazard('battery')
+            if dirty:
+                self._save_runtime_state()
+            return self.snapshot()
+
+        if discharging:
+            actions = []
+            if capacity <= LOW_BATTERY_PERCENT and can_edit and self.auto_saver and not self.saver_active:
+                actions = self._engage(power_state, profiles)
+                dirty = True
+
+            if capacity <= CRITICAL_BATTERY_PERCENT:
+                if can_edit and self.auto_saver and self._clamp_critical_brightness(power_state):
+                    if 'dimmed the display' not in actions:
+                        actions.append('dimmed the display')
+                    dirty = True
+                if self.alert_stage != 'critical':
+                    self.alert_stage = 'critical'
+                    dirty = True
+                    if callable(self._on_hazard):
+                        self._on_hazard('critical', capacity, actions)
+            elif capacity <= LOW_BATTERY_PERCENT and self.alert_stage == 'none':
+                self.alert_stage = 'low'
+                dirty = True
+                if callable(self._on_hazard):
+                    self._on_hazard('low', capacity, actions)
+
+        if dirty:
+            self._save_runtime_state()
+        return self.snapshot()
+
+    def snapshot(self):
+        return {
+            'auto_saver': self.auto_saver,
+            'saver_active': self.saver_active,
+            'alert_stage': self.alert_stage,
+        }
 
 
 class PowerPane:
@@ -432,12 +988,12 @@ class PowerPane:
         if cap > 0:
             status = battery.get('status') or ''
             charging = status in ('Charging', 'Full')
-            if cap <= 10:
-                fill = (1.0, 0.61, 0.66) if dark else (0.67, 0.13, 0.22)
-            elif cap <= 20:
-                fill = (1.0, 0.80, 0.50) if dark else (0.85, 0.47, 0.02)
-            elif charging:
+            if charging:
                 fill = (0.45, 0.87, 0.68) if dark else (0.07, 0.41, 0.27)
+            elif cap <= CRITICAL_BATTERY_PERCENT:
+                fill = (1.0, 0.61, 0.66) if dark else (0.67, 0.13, 0.22)
+            elif cap <= LOW_BATTERY_PERCENT:
+                fill = (1.0, 0.80, 0.50) if dark else (0.85, 0.47, 0.02)
             else:
                 fill = (0.26, 0.39, 0.92) if dark else (0.09, 0.40, 0.85)
             ctx.set_source_rgb(*fill)

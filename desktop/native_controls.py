@@ -50,13 +50,16 @@ def recording_cam_icon(hidden):
 
 @lru_cache(maxsize=128)
 def themed_icon(name):
-    # Preserve full-colour app icons. Only symbolic glyphs use the bar's ink.
+    # Preserve full-colour app icons. Symbolic glyphs use the bar's ink and dark-panel status tokens.
     info = Gtk.IconTheme.get_default().lookup_icon_for_scale(
         name, 18, 2, Gtk.IconLookupFlags.FORCE_SIZE)
     if info:
         try:
             white = Gdk.RGBA(1, 1, 1, 1)
-            pix, _ = info.load_symbolic(white, white, white, white)
+            success = Gdk.RGBA(0x73 / 255, 0xDE / 255, 0xAD / 255, 1)
+            warning = Gdk.RGBA(0xFF / 255, 0xCB / 255, 0x80 / 255, 1)
+            error = Gdk.RGBA(0xFF / 255, 0x9B / 255, 0xA9 / 255, 1)
+            pix, _ = info.load_symbolic(white, success, warning, error)
             return artwork(Gdk.cairo_surface_create_from_pixbuf(pix, 2, None))
         except GLib.Error:
             pass

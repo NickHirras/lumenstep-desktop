@@ -55,8 +55,8 @@ static const SettingsPage settingsPages[] = {
 
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
-    {6, System, @"Power", @"Battery, display brightness and sleep",
-     @"battery suspend brightness lid sleep backlight energy"},
+    {6, System, @"Power", @"Battery, power mode, display brightness and sleep",
+     @"battery suspend brightness lid sleep backlight energy saver performance balanced low"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
      @"security password idle automatic delay timeout lock after now never"},
     {14, System, @"About", @"Hardware, firmware, storage and system details",
@@ -137,6 +137,8 @@ static const Destination destinations[]={
     {8,@"Calendar",@"Calendar",@"events ics"},
     {8,@"Contacts",@"Contacts",@"address book vcard vcf"},
     {8,@"Packages",@"Packages",@"deb store software"},
+    {6,@"powerProfile",@"Power mode",@"performance balanced power saver profile energy"},
+    {6,@"autoSaver",@"Automatic Battery Saver",@"low battery dim power saving 20"},
     {6,@"brightness",@"Brightness",@"backlight"},
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
@@ -2900,12 +2902,26 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             [self slider:@"Terminal size" key:@"terminalSize" min:9 max:28 value:number(state,@"terminalSize")];
             [self sample:@"~/src  git:main  $  0O 1il  {} []" face:text(state,@"terminalFace") size:number(state,@"terminalSize")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Restore font defaults" key:@"resetFont"]]]; break;
-        case 6:
-            [self row:@"Battery" detail:text(state,@"battery")]; [self row:@"Lid" detail:text(state,@"lid")];
+        case 6: {
+            [self row:@"Battery" detail:text(state,@"battery")];
+            NSArray *powerModes=field(state,@"powerProfiles");
+            NSInteger modeIdx=number(state,@"powerProfileIndex");
+            if ([powerModes count]>=2 && modeIdx>=0 && modeIdx<(NSInteger)[powerModes count]) {
+                if (seat && personal) [self choice:@"Power mode" key:@"powerProfile" items:powerModes index:(int)modeIdx];
+                else [self row:@"Power mode" detail:text(state,@"powerProfileLabel")];
+            }
+            if (number(state,@"batteryPresent")) {
+                [[self check:@"Automatic Battery Saver" key:@"autoSaver" on:number(state,@"autoSaver")]
+                    setEnabled:seat && personal];
+                [self help:@"At 20% battery, dim the display, switch to Power Saver when available and restore your settings when plugged in."];
+            }
             if (field(state,@"brightness") && seat && personal)
                 [self slider:@"Brightness" key:@"brightness" min:1 max:100 value:number(state,@"brightness")];
             else [self row:@"Brightness" detail:field(state,@"brightness") ? pct(number(state,@"brightness")) : @"Unavailable"];
-            if (seat && personal) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]]; break;
+            [self row:@"Lid" detail:text(state,@"lid")];
+            if (seat && personal) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
+            break;
+        }
         case 7:
             if (browsing) { [self backgrounds]; break; }
             [form addRow:@"Wallpaper" controls:[NSArray arrayWithObject:[self button:@"Browse…" key:@"browse"]]];
