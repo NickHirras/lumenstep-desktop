@@ -570,6 +570,123 @@ sleep .25
 
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 
+# 2j2. Scrollbars: overflowing sidebar + list + icons + columns (light & dark)
+mkdir -p /tmp/Studio/ScrollBench/A/B/C/D
+for n in $(seq -w 1 28); do
+    printf 'Sample item %s\n' "$n" >"/tmp/Studio/ScrollBench/Item-$n.txt"
+done
+for n in $(seq -w 1 12); do
+    mkdir -p "/tmp/Studio/ScrollBench/Folder-$n"
+done
+# Navigate to /tmp/Studio/ScrollBench and pin enough folders so the sidebar also overflows.
+wtype -M ctrl -k l -m ctrl
+sleep .25
+wtype -d 25 '/tmp/Studio/ScrollBench'
+wtype -k Return
+sleep .4
+grep -Fq 'Files: ScrollBench, 41 items' /out/Files.log
+for n in $(seq -w 1 12); do
+    wtype -M ctrl -k l -m ctrl
+    sleep .15
+    wtype -d 15 "/tmp/Studio/ScrollBench/Folder-$n"
+    wtype -k Return
+    sleep .2
+    wtype -M ctrl -k d -m ctrl
+    sleep .15
+done
+wtype -M ctrl -k l -m ctrl
+sleep .15
+wtype -d 15 '/tmp/Studio/ScrollBench'
+wtype -k Return
+sleep .35
+point 1599 999
+grim /out/verify-scrollbars-list-top.png
+
+# Drag middle-panel vertical scrollbar thumb down and verify scroll offset + pixels change.
+# Window is shifted +206px right after the earlier Controls drag (body x=643..1281, sidebar scroller x=634, content scroller x=1272).
+point 1272 360
+echo down >&3; sleep .08
+point 1272 520
+point 1272 620
+echo up >&3; sleep .35
+grep -Fq 'FilesScroll: content=' /out/Files.log
+point 1599 999
+grim /out/verify-scrollbars-list-scrolled.png
+test "$(compare -metric AE /out/verify-scrollbars-list-top.png /out/verify-scrollbars-list-scrolled.png null: 2>&1 || test "$?" = 1)" -gt 10000
+
+# Page Up / Page Down keyboard scrolling in main list.
+click 820 450
+wtype -k Page_Down
+sleep .25
+grim /out/verify-scrollbars-pagedown.png
+wtype -k Page_Up
+sleep .25
+grim /out/verify-scrollbars-pageup.png
+test "$(compare -metric AE /out/verify-scrollbars-pagedown.png /out/verify-scrollbars-pageup.png null: 2>&1 || test "$?" = 1)" -gt 10000
+
+# Drag left-panel sidebar scrollbar thumb down and verify sidebar scrolled.
+point 634 320
+echo down >&3; sleep .08
+point 634 520
+point 634 660
+echo up >&3; sleep .35
+grep -Fq 'FilesScroll: sidebar=' /out/Files.log
+point 1599 999
+grim /out/verify-scrollbars-sidebar-scrolled.png
+test "$(compare -metric AE /out/verify-scrollbars-list-scrolled.png /out/verify-scrollbars-sidebar-scrolled.png null: 2>&1 || test "$?" = 1)" -gt 5000
+
+# Icons (Grid) view scrollbar + Dark mode capture.
+wtype -M ctrl -k 2 -m ctrl
+sleep .35
+point 1599 999
+grim /out/verify-scrollbars-grid.png
+echo 'dark 4263EB 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .5
+wtype -M ctrl -k 1 -m ctrl
+sleep .35
+point 1599 999
+grim /out/verify-scrollbars-list-dark.png
+echo 'light 4263EB 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .4
+
+# Columns view: deep folder for horizontal + per-column vertical scrollbars.
+wtype -M ctrl -k 3 -m ctrl
+sleep .35
+wtype -M ctrl -k l -m ctrl
+sleep .15
+wtype -d 15 '/tmp/Studio/ScrollBench/A/B/C/D'
+wtype -k Return
+sleep .4
+point 1599 999
+grim /out/verify-scrollbars-columns.png
+# Drag horizontal column scrollbar thumb left to reveal Studio + ScrollBench (with its per-column vertical scrollbar).
+point 1150 790
+echo down >&3; sleep .08
+point 900 790
+point 690 790
+echo up >&3; sleep .35
+grep -Fq 'FilesScroll: columnsX=' /out/Files.log
+point 1599 999
+grim /out/verify-scrollbars-columns-scrolled.png
+test "$(compare -metric AE /out/verify-scrollbars-columns.png /out/verify-scrollbars-columns-scrolled.png null: 2>&1 || test "$?" = 1)" -gt 10000
+# Drag ScrollBench's per-column vertical scrollbar down (col 1 right edge = 643 + 2*216 - 1 - 8 = 1066).
+point 1066 360
+echo down >&3; sleep .08
+point 1066 520
+point 1066 640
+echo up >&3; sleep .35
+grep -Fq 'FilesScroll: column=1 ' /out/Files.log
+point 1599 999
+grim /out/verify-scrollbars-columns-vscrolled.png
+test "$(compare -metric AE /out/verify-scrollbars-columns-scrolled.png /out/verify-scrollbars-columns-vscrolled.png null: 2>&1 || test "$?" = 1)" -gt 5000
+
+# Return to List view and clean up disposable folders before cold-open checks.
+wtype -M ctrl -k 1 -m ctrl
+sleep .25
+rm -rf /tmp/Studio/ScrollBench
+if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
+echo "[PASS] Part 2j2: scrollbars in sidebar, list, grid and columns views"
+
 # 2k. Cold-start CLI & LUMEN_FILES_OPEN: folder, file --select, --properties, and workspace boundary rejection
 stop_lumenfiles() {
     local comm pid alive

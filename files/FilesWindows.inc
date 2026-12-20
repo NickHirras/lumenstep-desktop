@@ -471,6 +471,7 @@
     }
 
     [self layoutInspectorControlsForWidth:w height:h palette:p rtl:rtl];
+    [self updateScrollers];
     [self rebuildKeyViewLoop];
     previousWidth = w;
 }

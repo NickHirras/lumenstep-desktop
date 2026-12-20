@@ -176,6 +176,23 @@
 {
     return NSPointInRect(p, [self sidebarRect]);
 }
+- (CGFloat)sidebarViewportHeight
+{
+    return MAX(0, NSHeight([self bounds]) - [self workTop]);
+}
+- (CGFloat)sidebarContentHeight
+{
+    return 36 + MAX(1, [favoritePaths count]) * 34 + 44 + [[self locationNames] count] * 34 + 12;
+}
+- (CGFloat)sidebarScrollLimit
+{
+    return MAX(0, [self sidebarContentHeight] - [self sidebarViewportHeight]);
+}
+- (CGFloat)sidebarScrollerWidth
+{
+    if ([self navigationWidth] <= 0) return 0;
+    return [self sidebarScrollLimit] > 0.5 ? [NSScroller scrollerWidth] : 0;
+}
 - (CGFloat)favoriteTop { return [self workTop] + 36 - sidebarOffset; }
 - (CGFloat)locationsTop { return [self favoriteTop] + MAX(1,[favoritePaths count])*34 + 44; }
 - (NSRect)sideRow:(NSUInteger)i favorite:(BOOL)favorite
@@ -184,7 +201,9 @@
     if (NSIsEmptyRect(sb)) return NSZeroRect;
     CGFloat top = favorite ? [self favoriteTop] : [self locationsTop];
     BOOL rtl = LMViewIsRTL(self);
-    return NSMakeRect(NSMinX(sb) + (rtl ? 11 : 10), top + i * 34, NSWidth(sb) - 21, LMSizeTarget);
+    CGFloat barW = [self sidebarScrollerWidth];
+    CGFloat leadX = NSMinX(sb) + (rtl ? (11 + barW) : 10);
+    return NSMakeRect(leadX, top + i * 34, MAX(24, NSWidth(sb) - 21 - barW), LMSizeTarget);
 }
 - (NSUInteger)favoriteSlotAt:(NSPoint)p
 {
@@ -223,14 +242,9 @@
     return path;
 }
 
-- (CGFloat)sidebarScrollLimit
-{
-    return MAX(0, [self locationsTop] + sidebarOffset + [[self locationNames] count]*34 + 12 - NSHeight([self bounds]));
-}
-
 - (void)favoritesChanged:(NSNotification *)note
 {
-    sidebarOffset = MIN(sidebarOffset, [self sidebarScrollLimit]);
+    sidebarOffset = MAX(0, MIN(sidebarOffset, [self sidebarScrollLimit]));
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }
@@ -260,17 +274,18 @@
     unsigned headingColor = LMEnsureContrast(inserting ? palette.ink : palette.mutedStrong, palette.sidebarBg, palette.dark, 4.5);
     unsigned mutedOnSidebar = LMEnsureContrast(palette.mutedStrong, palette.sidebarBg, palette.dark, 4.5);
 
+    CGFloat barW = [self sidebarScrollerWidth];
     NSString *heading = reordering && inserting ? @"Reorder Favorites" : (favoriteDropHeading ?: @"Favorites");
     if (dropTargetKind == DropTargetPinFavorite) {
         NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName];
-        if ([dropHint sizeWithAttributes:attrs].width <= width-32) heading = dropHint;
+        if ([dropHint sizeWithAttributes:attrs].width <= width - 32 - barW) heading = dropHint;
     }
-    NSRect favHdr = LMLogicalRect(sb, NSMakeRect(sx + 20, [self favoriteTop] - 22, width - 32, 16), rtl);
-    NSRect locHdr = LMLogicalRect(sb, NSMakeRect(sx + 20, [self locationsTop] - 22, width - 32, 16), rtl);
+    NSRect favHdr = LMLogicalRect(sb, NSMakeRect(sx + 20, [self favoriteTop] - 22, MAX(16, width - 32 - barW), 16), rtl);
+    NSRect locHdr = LMLogicalRect(sb, NSMakeRect(sx + 20, [self locationsTop] - 22, MAX(16, width - 32 - barW), 16), rtl);
     LMDrawLabel(heading, favHdr, LMFont(11, YES), LMRawColor(headingColor));
     LMDrawLabel(@"Locations", locHdr, LMFont(11, YES), LMRawColor(mutedOnSidebar));
     if (![favoritePaths count]) {
-        NSRect emptyRect = LMLogicalRect(sb, NSMakeRect(sx + 20, [self favoriteTop] + 6, width - 32, 18), rtl);
+        NSRect emptyRect = LMLogicalRect(sb, NSMakeRect(sx + 20, [self favoriteTop] + 6, MAX(16, width - 32 - barW), 18), rtl);
         LMDrawLabel(@"Drag a folder here", emptyRect, LMFont(LMTypeCaptionSize, NO), LMRawColor(mutedOnSidebar));
     }
 
@@ -401,8 +416,9 @@
         CGFloat lineY = [self favoriteTop] + 34 * insertion - LMStrokeFocus;
         unsigned insHex = LMEnsureContrast(palette.accentFocus, palette.sidebarBg, palette.dark, 3.0);
         [LMRawColor(insHex) setFill];
-        NSRectFill(NSMakeRect(sx + LMSpace3, lineY, width - 2 * LMSpace3, LMStrokeFocus));
-        CGFloat dotX = rtl ? (sx + width - LMSpace3 - 3) : (sx + LMSpace3 - 3);
+        NSRect insLine = LMLogicalRect(sb, NSMakeRect(sx + LMSpace3, lineY, MAX(16, width - 2 * LMSpace3 - barW), LMStrokeFocus), rtl);
+        NSRectFill(insLine);
+        CGFloat dotX = rtl ? (NSMaxX(insLine) - 3) : (NSMinX(insLine) - 3);
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dotX, lineY - 2, 6, 6)] fill];
     }
     [NSGraphicsContext restoreGraphicsState];

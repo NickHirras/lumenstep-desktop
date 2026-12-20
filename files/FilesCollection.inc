@@ -3,15 +3,18 @@
 - (LMCollectionLayout)collectionLayout
 {
     FilesTab *t = [self activeTab];
-    CGFloat w = [self bodyWidth], top = [self contentTop], startX = [self contentStartX];
+    CGFloat top = [self contentTop];
     if (t->viewMode == ViewColumns) {
+        CGFloat startX = [self contentStartX];
         NSUInteger column = [[self columnPaths] indexOfObject:[self currentPath]];
         CGFloat width = [self columnWidth];
+        CGFloat colBarW = [self columnScrollerWidthForNodes:items];
         return (LMCollectionLayout){{startX + 6 + column * width - t->columnScrollX,
-            top + 32 - [self columnOffsetForPath:[self currentPath]]}, {width,34}, {width-13,31},1,[items count]};
+            top + 32 - [self columnOffsetForPath:[self currentPath]]}, {width,34}, {MAX(32, width - 13 - colBarW), 31}, 1, [items count]};
     }
+    CGFloat w = [self contentBodyWidth], startX = [self contentItemsStartX];
     if (t->viewMode == ViewList)
-        return (LMCollectionLayout){{startX+10,top+37-t->scrollOffset},{w,43},{w-20,41},1,[items count]};
+        return (LMCollectionLayout){{startX+10,top+37-t->scrollOffset},{w,43},{MAX(24, w-20),41},1,[items count]};
     NSUInteger cols = [self columns];
     CGFloat cell = (w - 22) / cols;
     return (LMCollectionLayout){{startX+11,top+15-t->scrollOffset},{cell,124},{cell-5,116},cols,[items count]};
@@ -47,8 +50,15 @@
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i
 {
-    CGFloat top = [self contentTop] + ([self activeTab]->viewMode == ViewGrid ? 1 : 32);
-    return NSIntersectionRect([self itemRect:i],NSMakeRect([self contentStartX],top,[self bodyWidth],NSHeight([self bounds])-top-Footer));
+    FilesTab *tab = [self activeTab];
+    FilesViewMode vm = tab ? tab->viewMode : ViewList;
+    CGFloat top = [self contentTop] + (vm == ViewGrid ? 1 : (vm == ViewColumns ? 29 : 32));
+    CGFloat paneX = (vm == ViewColumns) ? [self contentStartX] : [self contentItemsStartX];
+    CGFloat paneW = (vm == ViewColumns) ? [self bodyWidth] : [self contentBodyWidth];
+    CGFloat paneH = (vm == ViewColumns)
+        ? MAX(0, [self columnBodyHeight] - 29)
+        : MAX(0, NSHeight([self bounds]) - top - Footer);
+    return NSIntersectionRect([self itemRect:i], NSMakeRect(paneX, top, paneW, paneH));
 }
 - (NSIndexSet *)lumenAccessibilitySelection { return [collection indexes]; }
 - (NSUInteger)lumenAccessibilityFocusIndex { return [collection focusIndex]; }

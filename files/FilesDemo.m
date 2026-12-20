@@ -303,6 +303,11 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     LMProgress *transferProgress;
     LMBarButton *footerCancelButton;
 
+    NSScroller *sidebarScroller;
+    NSScroller *contentScroller;
+    NSScroller *columnHScroller;
+    NSMutableArray *columnVScrollers;
+
     NSMutableDictionary *sidebarRowMotions;
     NSString *hoveredSidebarKey;
     NSString *pressedSidebarKey;
@@ -409,6 +414,20 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (CGFloat)inspectorWidth;
 - (NSRect)sidebarRect;
 - (BOOL)pointInSidebar:(NSPoint)p;
+- (CGFloat)sidebarViewportHeight;
+- (CGFloat)sidebarContentHeight;
+- (CGFloat)sidebarScrollLimit;
+- (CGFloat)sidebarScrollerWidth;
+- (BOOL)showsContentScroller;
+- (CGFloat)contentScrollerWidth;
+- (CGFloat)contentItemsStartX;
+- (CGFloat)contentBodyWidth;
+- (BOOL)showsColumnHScroller;
+- (CGFloat)columnBodyHeight;
+- (CGFloat)columnContentHeightForNodes:(NSArray *)colNodes;
+- (CGFloat)columnScrollLimitForNodes:(NSArray *)colNodes;
+- (CGFloat)columnScrollerWidthForNodes:(NSArray *)colNodes;
+- (void)updateScrollers;
 - (NSString *)sidebarRowKeyAt:(NSPoint)p outPath:(NSString **)outPath;
 - (NSString *)pinnableFolderPath;
 - (NSArray *)nodesForColumnPath:(NSString *)dirPath atIndex:(NSUInteger)colIdx;
@@ -904,9 +923,77 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return NSWidth([self bounds]) - [self navigationWidth] - (NSWidth([self bounds]) >= 875 ? [self inspectorWidth] : 0);
 }
 
+- (NSUInteger)columnsForWidth:(CGFloat)availWidth
+{
+    return MAX(2, (NSUInteger)((availWidth - 24) / 120));
+}
+
+- (BOOL)showsContentScroller
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode == ViewColumns) return NO;
+    CGFloat w = NSWidth([self bounds]);
+    if (w < 875 && [self inspectorWidth] > 1) return NO;
+    CGFloat bw = [self bodyWidth];
+    CGFloat availH = NSHeight([self bounds]) - [self contentTop] - Footer;
+    if (availH <= 1) return NO;
+    CGFloat content = (tab->viewMode == ViewGrid)
+        ? (([items count] + [self columnsForWidth:bw] - 1) / [self columnsForWidth:bw]) * 124 + 19
+        : ([items count] ? [items count] * 43 + 41 : 0);
+    return content > availH + 0.5;
+}
+
+- (CGFloat)contentScrollerWidth
+{
+    return [self showsContentScroller] ? [NSScroller scrollerWidth] : 0;
+}
+
+- (CGFloat)contentItemsStartX
+{
+    return [self contentStartX] + (LMViewIsRTL(self) ? [self contentScrollerWidth] : 0);
+}
+
+- (CGFloat)contentBodyWidth
+{
+    return MAX(0, [self bodyWidth] - [self contentScrollerWidth]);
+}
+
 - (NSUInteger)columns
 {
-    return MAX(2, (NSUInteger)(([self bodyWidth] - 24) / 120));
+    return [self columnsForWidth:[self contentBodyWidth]];
+}
+
+- (BOOL)showsColumnHScroller
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode != ViewColumns) return NO;
+    if (NSWidth([self bounds]) < 875 && [self inspectorWidth] > 1) return NO;
+    CGFloat totalW = [[self columnPaths] count] * [self columnWidth];
+    return totalW > [self bodyWidth] + 0.5;
+}
+
+- (CGFloat)columnBodyHeight
+{
+    CGFloat h = NSHeight([self bounds]) - [self contentTop] - Footer;
+    if ([self showsColumnHScroller]) h -= [NSScroller scrollerWidth];
+    return MAX(0, h);
+}
+
+- (CGFloat)columnContentHeightForNodes:(NSArray *)colNodes
+{
+    return [colNodes count] ? ([colNodes count] * 34 + 10) : 0;
+}
+
+- (CGFloat)columnScrollLimitForNodes:(NSArray *)colNodes
+{
+    CGFloat viewH = MAX(0, [self columnBodyHeight] - 29);
+    return MAX(0, [self columnContentHeightForNodes:colNodes] - viewH);
+}
+
+- (CGFloat)columnScrollerWidthForNodes:(NSArray *)colNodes
+{
+    if (NSWidth([self bounds]) < 875 && [self inspectorWidth] > 1) return 0;
+    return [self columnScrollLimitForNodes:colNodes] > 0.5 ? [NSScroller scrollerWidth] : 0;
 }
 
 - (void)persistState
@@ -1327,6 +1414,27 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     pathCancelButton = [self barButton:@selector(cancelPathEdit:) icon:LMIconClose outlined:YES];
     [pathCancelButton setHidden:YES];
 
+    CGFloat scrollerW = [NSScroller scrollerWidth];
+    sidebarScroller = [[[NSScroller alloc] initWithFrame:NSMakeRect(0, 0, scrollerW, 200)] autorelease];
+    [sidebarScroller setTarget:self];
+    [sidebarScroller setAction:@selector(sidebarScrolled:)];
+    [sidebarScroller setHidden:YES];
+    [self addSubview:sidebarScroller];
+
+    contentScroller = [[[NSScroller alloc] initWithFrame:NSMakeRect(0, 0, scrollerW, 200)] autorelease];
+    [contentScroller setTarget:self];
+    [contentScroller setAction:@selector(contentScrolled:)];
+    [contentScroller setHidden:YES];
+    [self addSubview:contentScroller];
+
+    columnHScroller = [[[NSScroller alloc] initWithFrame:NSMakeRect(0, 0, 200, scrollerW)] autorelease];
+    [columnHScroller setTarget:self];
+    [columnHScroller setAction:@selector(columnsHorizScrolled:)];
+    [columnHScroller setHidden:YES];
+    [self addSubview:columnHScroller];
+
+    columnVScrollers = [NSMutableArray new];
+
     inlineEditField = [[LMBarField alloc] initWithFrame:NSMakeRect(252, 100, 180, 22)];
     [inlineEditField setBezeled:NO];
     [inlineEditField setBordered:NO];
@@ -1448,6 +1556,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [searchField release];
     [pathField release];
     [inlineEditField release];
+    [columnVScrollers release];
     [super dealloc];
 }
 
@@ -1476,14 +1585,27 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self refreshSurfaceHoverTracking];
 }
 
+- (BOOL)pointInVisibleScroller:(NSPoint)p
+{
+    if (sidebarScroller && ![sidebarScroller isHidden] && NSPointInRect(p, [sidebarScroller frame])) return YES;
+    if (contentScroller && ![contentScroller isHidden] && NSPointInRect(p, [contentScroller frame])) return YES;
+    if (columnHScroller && ![columnHScroller isHidden] && NSPointInRect(p, [columnHScroller frame])) return YES;
+    for (NSScroller *sc in columnVScrollers) {
+        if (![sc isHidden] && NSPointInRect(p, [sc frame])) return YES;
+    }
+    return NO;
+}
+
 - (NSString *)hoveredCollectionKeyAtPoint:(NSPoint)p
 {
     CGFloat h = NSHeight([self bounds]);
     CGFloat top = [self contentTop], startX = [self contentStartX], bw = [self bodyWidth];
     if (p.x < startX || p.x >= startX + bw || p.y < top || p.y >= h - Footer) return nil;
+    if ([self pointInVisibleScroller:p]) return nil;
     FilesTab *tab = [self activeTab];
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
     if (vm == ViewColumns) {
+        if (p.y >= top + [self columnBodyHeight]) return nil;
         CGFloat colW = [self columnWidth];
         CGFloat scrollX = tab ? tab->columnScrollX : 0;
         NSArray *colPaths = [self columnPaths];
@@ -1514,8 +1636,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSString *nextSide = [self sidebarRowKeyAt:p outPath:NULL];
-    NSString *nextItem = nextSide ? nil : [self hoveredCollectionKeyAtPoint:p];
+    BOOL inScroller = [self pointInVisibleScroller:p];
+    NSString *nextSide = inScroller ? nil : [self sidebarRowKeyAt:p outPath:NULL];
+    NSString *nextItem = (inScroller || nextSide) ? nil : [self hoveredCollectionKeyAtPoint:p];
     BOOL sideChanged = (nextSide != hoveredSidebarKey) && !(nextSide && [nextSide isEqual:hoveredSidebarKey]);
     BOOL itemChanged = (nextItem != hoveredItemKey) && !(nextItem && [nextItem isEqual:hoveredItemKey]);
     if (sideChanged) {
@@ -1885,6 +2008,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)collectionChanged
 {
+    [self updateScrollers];
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
 }
@@ -1965,6 +2089,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     } else {
         tab->columnScrollX = MAX(0, totalW - bw);
     }
+    [self updateScrollers];
 }
 
 // Prime rclone's directory cache off the main thread. AppKit and
@@ -2661,7 +2786,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     FilesTab *tab = [self activeTab];
     CGFloat bw = [self bodyWidth], startX = [self contentStartX];
     CGFloat top = [self contentTop];
-    CGFloat bodyH = height - top - Footer;
+    CGFloat bodyH = [self columnBodyHeight];
     CGFloat colW = [self columnWidth];
     CGFloat scrollX = tab ? tab->columnScrollX : 0;
     NSArray *colPaths = [self columnPaths];
@@ -2684,6 +2809,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSRectFill(NSMakeRect(colX, top + 28, colW, LMStrokeRule));
 
         NSArray *colNodes = [self nodesForColumnPath:dirPath atIndex:c];
+        CGFloat colBarW = [self columnScrollerWidthForNodes:colNodes];
         NSString *headerName = (tab && [tab->searchQuery length] > 0 && c == 0)
             ? [NSString stringWithFormat:@"Search: %@", tab->searchQuery]
             : displayPathName(dirPath);
@@ -2702,7 +2828,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSString *nextPath = (c + 1 < [colPaths count]) ? [colPaths objectAtIndex:c + 1] : nil;
 
         [NSGraphicsContext saveGraphicsState];
-        NSRectClip(NSMakeRect(colX, top + 29, colW - 1, bodyH - 29));
+        NSRectClip(NSMakeRect(colX, top + 29, MAX(0, colW - 1 - colBarW), MAX(0, bodyH - 29)));
 
         if (![colNodes count]) {
             BOOL isLoadingThis = loadingDirectory && [dirPath isEqual:curReal];
@@ -2717,8 +2843,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
         for (NSUInteger i = 0; i < [colNodes count]; i++) {
             FSNode *node = [colNodes objectAtIndex:i];
-            NSRect rowR = NSMakeRect(colX + 6, rowYStart + i * 34 - colOff, colW - 13, 31);
-            if (NSMaxY(rowR) <= top + 29 || NSMinY(rowR) >= height - Footer) continue;
+            NSRect rowR = NSMakeRect(colX + 6, rowYStart + i * 34 - colOff, MAX(32, colW - 13 - colBarW), 31);
+            if (NSMaxY(rowR) <= top + 29 || NSMinY(rowR) >= top + bodyH) continue;
             NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
             BOOL isSelected = [self isNodeSelected:node];
             BOOL isAncestor = (nextPath && [nextPath isEqual:nodeReal]);
@@ -2809,7 +2935,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 
     CGFloat top = contentTop + (gridView ? 1 : 34);
-    NSRect paneRect = NSMakeRect(startX, top, w, height - top - Footer);
+    CGFloat itemStartX = [self contentItemsStartX], itemW = [self contentBodyWidth];
+    NSRect paneRect = NSMakeRect(itemStartX, top, itemW, MAX(0, height - top - Footer));
 
     if (![self needsToDrawRect:paneRect]) return;
     [NSGraphicsContext saveGraphicsState];
@@ -2821,7 +2948,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     if (![items count]) {
         BOOL searching = !loadingDirectory && [[searchField stringValue] length] > 0;
-        CGFloat left = startX + 26, y = top + 34;
+        CGFloat left = itemStartX + 26, y = top + 34;
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
         LMDrawIcon(searching ? LMIconSearch : LMIconFolder, NSMakeRect(left + 10, y + 10, 20, 20),
@@ -3256,6 +3383,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     FilesTab *tab = [self activeTab];
     CGFloat top = [self contentTop], startX = [self contentStartX];
+    if (p.y >= top + [self columnBodyHeight]) return;
     CGFloat colW = [self columnWidth];
     CGFloat scrollX = tab ? tab->columnScrollX : 0;
     NSArray *colPaths = [self columnPaths];
@@ -4140,8 +4268,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
             NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
             NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
-            CGFloat contentH = [colNodes count] * 34 + 36;
-            return contentH > (NSHeight([self bounds]) - top - Footer);
+            return [self columnScrollLimitForNodes:colNodes] > 0.5;
         }
         return NO;
     }
@@ -4150,6 +4277,205 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if ([listColumns limit] > 0) return YES;
     }
     return [self scrollLimit] > 0;
+}
+
+static CGFloat LMApplyScrollerAction(NSScroller *sender, CGFloat offset, CGFloat limit, CGFloat viewport, CGFloat lineStep)
+{
+    if (limit <= 0) return 0;
+    CGFloat next = offset;
+    switch ([sender hitPart]) {
+        case NSScrollerKnob:
+        case NSScrollerKnobSlot:
+            next = [sender doubleValue] * limit;
+            break;
+        case NSScrollerDecrementLine:
+            next = offset - lineStep;
+            break;
+        case NSScrollerIncrementLine:
+            next = offset + lineStep;
+            break;
+        case NSScrollerDecrementPage:
+            next = offset - MAX(lineStep, viewport * 0.9);
+            break;
+        case NSScrollerIncrementPage:
+            next = offset + MAX(lineStep, viewport * 0.9);
+            break;
+        default:
+            return offset;
+    }
+    return MAX(0, MIN(limit, round(next)));
+}
+
+static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible, CGFloat offset, CGFloat limit, CGFloat viewport, CGFloat content)
+{
+    if (!scroller) return;
+    if (!visible || limit <= 0.5 || NSWidth(frame) <= 0 || NSHeight(frame) <= 0) {
+        if (![scroller isHidden]) [scroller setHidden:YES];
+        return;
+    }
+    if (!NSEqualRects([scroller frame], frame)) [scroller setFrame:frame];
+    CGFloat frac = MAX(0.0, MIN(1.0, offset / limit));
+    CGFloat prop = MAX(0.05, MIN(1.0, viewport / MAX(1.0, content)));
+    [scroller setFloatValue:frac knobProportion:prop];
+    [scroller setEnabled:YES];
+    if ([scroller isHidden]) [scroller setHidden:NO];
+}
+
+- (void)updateScrollers
+{
+    if (!sidebarScroller || !contentScroller || !columnHScroller || ![tabs count]) return;
+    NSRect bounds = [self bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat scrollerW = [NSScroller scrollerWidth];
+    CGFloat top = [self contentTop];
+    BOOL overlayInspector = (w < 875 && [self inspectorWidth] > 1);
+    NSRect inspOverlay = overlayInspector
+        ? LMLogicalRect(bounds, NSMakeRect(w - [self inspectorWidth], top, [self inspectorWidth], MAX(0, h - top - Footer)), rtl)
+        : NSZeroRect;
+
+    // 1. Sidebar vertical scrollbar
+    NSRect sb = [self sidebarRect];
+    CGFloat sideViewH = [self sidebarViewportHeight];
+    CGFloat sideContentH = [self sidebarContentHeight];
+    CGFloat sideLimit = [self sidebarScrollLimit];
+    sidebarOffset = MAX(0, MIN(sidebarOffset, sideLimit));
+    NSRect sideFrame = NSIsEmptyRect(sb) ? NSZeroRect
+        : NSMakeRect(rtl ? (NSMinX(sb) + LMStrokeRule) : (NSMaxX(sb) - LMStrokeRule - scrollerW),
+                     NSMinY(sb), scrollerW, NSHeight(sb));
+    BOOL showSide = !NSIsEmptyRect(sb) && sideLimit > 0.5 &&
+        (!overlayInspector || !NSIntersectsRect(sideFrame, inspOverlay));
+    LMConfigureScroller(sidebarScroller, sideFrame, showSide, sidebarOffset, sideLimit, sideViewH, sideContentH);
+
+    // 2. Main content vertical scrollbar (List & Icons views)
+    FilesTab *tab = [self activeTab];
+    FilesViewMode vm = tab ? tab->viewMode : ViewList;
+    CGFloat startX = [self contentStartX], bw = [self bodyWidth];
+    if (vm != ViewColumns) {
+        BOOL gridView = (vm == ViewGrid);
+        CGFloat paneTop = top + (gridView ? 0 : 33);
+        CGFloat paneH = MAX(0, h - paneTop - Footer);
+        CGFloat limit = [self scrollLimit];
+        tab->scrollOffset = MAX(0, MIN(tab->scrollOffset, limit));
+        CGFloat contentH = paneH + limit;
+        NSRect mainFrame = NSMakeRect(rtl ? startX : (startX + bw - scrollerW), paneTop, scrollerW, paneH);
+        BOOL showMain = [self showsContentScroller] && limit > 0.5 &&
+            (!overlayInspector || !NSIntersectsRect(mainFrame, inspOverlay));
+        LMConfigureScroller(contentScroller, mainFrame, showMain, tab->scrollOffset, limit, paneH, contentH);
+        if (![columnHScroller isHidden]) [columnHScroller setHidden:YES];
+        for (NSScroller *sc in columnVScrollers) {
+            if (![sc isHidden]) [sc setHidden:YES];
+        }
+        return;
+    }
+
+    // 3. Column view horizontal + per-column vertical scrollbars
+    if (![contentScroller isHidden]) [contentScroller setHidden:YES];
+    NSArray *colPaths = [self columnPaths];
+    CGFloat colW = [self columnWidth];
+    CGFloat totalW = [colPaths count] * colW;
+    CGFloat maxX = MAX(0, totalW - bw);
+    tab->columnScrollX = MAX(0, MIN(tab->columnScrollX, maxX));
+    BOOL showColH = [self showsColumnHScroller] && maxX > 0.5;
+    NSRect colHFrame = NSMakeRect(startX, h - Footer - scrollerW, bw, scrollerW);
+    LMConfigureScroller(columnHScroller, colHFrame, showColH, tab->columnScrollX, maxX, bw, totalW);
+
+    CGFloat bodyH = [self columnBodyHeight];
+    CGFloat colViewH = MAX(0, bodyH - 29);
+    NSUInteger used = 0;
+    for (NSUInteger c = 0; c < [colPaths count]; c++) {
+        NSString *dirPath = [colPaths objectAtIndex:c];
+        NSArray *colNodes = [self nodesForColumnPath:dirPath atIndex:c];
+        CGFloat colLimit = [self columnScrollLimitForNodes:colNodes];
+        CGFloat colOff = MIN([self columnOffsetForPath:dirPath], colLimit);
+        if (colOff != [self columnOffsetForPath:dirPath]) [self setColumnOffset:colOff forPath:dirPath];
+        if (overlayInspector || colLimit <= 0.5) continue;
+
+        CGFloat colX = startX + c * colW - tab->columnScrollX;
+        CGFloat sx = colX + colW - LMStrokeRule - scrollerW;
+        if (sx < startX - 0.5 || sx + scrollerW > startX + bw + 0.5) continue;
+
+        NSScroller *sc = nil;
+        if (used < [columnVScrollers count]) {
+            sc = [columnVScrollers objectAtIndex:used];
+        } else {
+            sc = [[[NSScroller alloc] initWithFrame:NSMakeRect(0, 0, scrollerW, 200)] autorelease];
+            [sc setTarget:self];
+            [sc setAction:@selector(columnVertScrolled:)];
+            if (inlineEditField) [self addSubview:sc positioned:NSWindowBelow relativeTo:inlineEditField];
+            else [self addSubview:sc];
+            [columnVScrollers addObject:sc];
+        }
+        [sc setTag:(NSInteger)c];
+        NSRect colFrame = NSMakeRect(sx, top + 29, scrollerW, colViewH);
+        LMConfigureScroller(sc, colFrame, YES, colOff, colLimit, colViewH, [self columnContentHeightForNodes:colNodes]);
+        used++;
+    }
+    for (NSUInteger i = used; i < [columnVScrollers count]; i++) {
+        NSScroller *sc = [columnVScrollers objectAtIndex:i];
+        if (![sc isHidden]) [sc setHidden:YES];
+    }
+}
+
+- (void)sidebarScrolled:(NSScroller *)sender
+{
+    CGFloat limit = [self sidebarScrollLimit];
+    sidebarOffset = LMApplyScrollerAction(sender, sidebarOffset, limit, [self sidebarViewportHeight], 34.0);
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesScroll: sidebar=%.0f/%.0f", sidebarOffset, limit);
+    }
+    [self updateScrollers];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)contentScrolled:(NSScroller *)sender
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode == ViewColumns) return;
+    if (renamingPath) [self endRenameAndFocusSelf:NO];
+    BOOL gridView = (tab->viewMode == ViewGrid);
+    CGFloat paneTop = [self contentTop] + (gridView ? 1 : 34);
+    CGFloat paneH = MAX(1, NSHeight([self bounds]) - paneTop - Footer);
+    CGFloat limit = [self scrollLimit];
+    tab->scrollOffset = LMApplyScrollerAction(sender, tab->scrollOffset, limit, paneH, gridView ? 124.0 : 43.0);
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesScroll: content=%.0f/%.0f", tab->scrollOffset, limit);
+    }
+    [self collectionChanged];
+}
+
+- (void)columnsHorizScrolled:(NSScroller *)sender
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode != ViewColumns) return;
+    if (renamingPath) [self endRenameAndFocusSelf:NO];
+    CGFloat bw = [self bodyWidth];
+    CGFloat maxX = MAX(0, [[self columnPaths] count] * [self columnWidth] - bw);
+    tab->columnScrollX = LMApplyScrollerAction(sender, tab->columnScrollX, maxX, bw, [self columnWidth] * 0.5);
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesScroll: columnsX=%.0f/%.0f", tab->columnScrollX, maxX);
+    }
+    [self collectionChanged];
+}
+
+- (void)columnVertScrolled:(NSScroller *)sender
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode != ViewColumns) return;
+    if (renamingPath) [self endRenameAndFocusSelf:NO];
+    NSArray *colPaths = [self columnPaths];
+    NSInteger idx = [sender tag];
+    if (idx < 0 || idx >= (NSInteger)[colPaths count]) return;
+    NSString *colDir = [colPaths objectAtIndex:(NSUInteger)idx];
+    NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)idx];
+    CGFloat limit = [self columnScrollLimitForNodes:colNodes];
+    CGFloat viewH = MAX(1, [self columnBodyHeight] - 29);
+    CGFloat next = LMApplyScrollerAction(sender, [self columnOffsetForPath:colDir], limit, viewH, 34.0);
+    [self setColumnOffset:next forPath:colDir];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesScroll: column=%ld %.0f/%.0f", (long)idx, next, limit);
+    }
+    [self collectionChanged];
 }
 
 - (void)scrollWheel:(NSEvent *)event
@@ -4165,7 +4491,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         CGFloat dy = precise ? LMScrollEventDelta(event, scale, [self sidebarRect].size).y : [event deltaY] * 24;
         CGFloat limit = [self sidebarScrollLimit];
         sidebarOffset = MAX(0, MIN(limit, sidebarOffset - dy));
-        [self favoritesChanged:nil];
+        [self updateScrollers];
+        [self setNeedsDisplay:YES];
         if (canTrack && limit > 0 && [[self window] respondsToSelector:@selector(lumenTrackScrollView:at:)])
             [[self window] lumenTrackScrollView:self at:[event locationInWindow]];
         return;
@@ -4205,8 +4532,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
                 NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
                 NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
-                CGFloat contentH = [colNodes count] * 34 + 36;
-                CGFloat limit = MAX(0, contentH - bodyH);
+                CGFloat limit = [self columnScrollLimitForNodes:colNodes];
                 CGFloat curOff = [self columnOffsetForPath:colDir];
                 [self setColumnOffset:MAX(0, MIN(limit, curOff - d.y)) forPath:colDir];
                 scrolled = limit > 0;
@@ -4227,9 +4553,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (CGFloat)scrollLimit
 {
-    BOOL gridView = [self activeTab]->viewMode == ViewGrid;
+    FilesTab *tab = [self activeTab];
+    if (!tab || tab->viewMode == ViewColumns) return 0;
+    BOOL gridView = (tab->viewMode == ViewGrid);
     NSUInteger cols = [self columns];
-    CGFloat content = gridView ? (([items count] + cols - 1) / cols) * 124 + 19 : [items count] * 43 + 37;
+    CGFloat content = gridView
+        ? (([items count] + cols - 1) / cols) * 124 + 19
+        : ([items count] ? [items count] * 43 + 41 : 0);
     return MAX(0, content - NSHeight([self bounds]) + [self contentTop] + Footer);
 }
 
@@ -5317,15 +5647,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSString *path = [[self currentPath] stringByResolvingSymlinksInPath];
         CGFloat offset = [self columnOffsetForPath:path];
         CGFloat row = index * 34;
-        CGFloat visible = NSHeight([self bounds]) - top - Footer - 32;
-        [self setColumnOffset:MAX(0, MIN(row, MAX(offset, row + 31 - visible))) forPath:path];
+        CGFloat visible = MAX(0, [self columnBodyHeight] - 32);
+        CGFloat limit = [self columnScrollLimitForNodes:items];
+        [self setColumnOffset:MIN(limit, MAX(0, MIN(row, MAX(offset, row + 31 - visible)))) forPath:path];
+        [self updateScrollers];
         return;
     }
     BOOL gridView = (tab->viewMode == ViewGrid);
     NSRect r = [self itemRect:index];
     tab->scrollOffset += MAX(0, NSMaxY(r) - NSHeight([self bounds]) + Footer);
     tab->scrollOffset -= MAX(0, top + (gridView ? 1 : 34) - NSMinY(r));
-    tab->scrollOffset = MAX(0, tab->scrollOffset);
+    tab->scrollOffset = MAX(0, MIN([self scrollLimit], tab->scrollOffset));
+    [self updateScrollers];
 }
 
 - (void)keyDown:(NSEvent *)event
@@ -5341,6 +5674,22 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     if (c == NSF6FunctionKey) {
         [self cycleFocusRegionBackward:shifted];
+        return;
+    }
+    if (c == NSPageUpFunctionKey || c == NSPageDownFunctionKey) {
+        CGFloat dir = (c == NSPageDownFunctionKey) ? 1.0 : -1.0;
+        if (vm == ViewColumns) {
+            NSString *path = [[self currentPath] stringByResolvingSymlinksInPath];
+            CGFloat limit = [self columnScrollLimitForNodes:items];
+            CGFloat page = MAX(34.0, MAX(0, [self columnBodyHeight] - 29) * 0.9);
+            CGFloat next = MAX(0, MIN(limit, [self columnOffsetForPath:path] + dir * page));
+            [self setColumnOffset:next forPath:path];
+        } else if (tab) {
+            CGFloat paneTop = [self contentTop] + (vm == ViewGrid ? 1 : 34);
+            CGFloat page = MAX(vm == ViewGrid ? 124.0 : 43.0, MAX(0, NSHeight([self bounds]) - paneTop - Footer) * 0.9);
+            tab->scrollOffset = MAX(0, MIN([self scrollLimit], tab->scrollOffset + dir * page));
+        }
+        [self collectionChanged];
         return;
     }
     if ([self moveFocusForKey:c modifiers:mods]) return;
