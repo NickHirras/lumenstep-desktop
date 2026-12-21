@@ -740,57 +740,168 @@ static inline NSString *LMFit(NSString *s, CGFloat width, NSDictionary *attrs) {
     return [[s substringToIndex:low] stringByAppendingString:@"…"];
 }
 
-// Middle-truncate a tab label while keeping composed characters intact.
-// Reserves ~38% for the leading ordinal/host prefix and ~62% for the trailing
-// folder/command context so shrunk tabs remain distinguishable.
-static inline NSString *LMFitTabLabel(NSString *s, CGFloat width, NSDictionary *attrs) {
-    if (![s length] || width < 1) return @"";
-    if ([s sizeWithAttributes:attrs].width <= width) return s;
-    CGFloat ellW = [@"…" sizeWithAttributes:attrs].width;
-    if (width < 48.0 || [s length] < 6 || width <= ellW) return LMFit(s, width, attrs);
+// Strip a trailing prose ellipsis (e.g., from 40-char scratch titles) before
+// fitting or soft-fading an overflowing tab label so tabs never show two "…".
+static inline NSString *LMTabLabelSanitize(NSString *s, BOOL *outStripped) {
+    if (outStripped) *outStripped = NO;
+    if (![s length]) return @"";
+    NSRange preDot = [s rangeOfString:@"… · " options:NSBackwardsSearch];
+    if (preDot.location != NSNotFound) {
+        if (outStripped) *outStripped = YES;
+        return [NSString stringWithFormat:@"%@%@",
+                [s substringToIndex:preDot.location],
+                [s substringFromIndex:preDot.location + 1]];
+    }
+    if ([s hasSuffix:@"…"] && [s length] > 1) {
+        if (outStripped) *outStripped = YES;
+        return [s substringToIndex:[s length] - 1];
+    }
+    return s;
+}
 
+// Fit a tab title that carries a structured trailing identifier:
+//  1. Explicit middle-dot disambiguator ("Untitled · 3", "README.md · docs")
+//  2. Terminal ordinal + path/host ("7  nick@z16: ~/Work/terminal") or slash path
+//  3. Short file extension ("Historical-Metrics.md") when >= 5 stem chars fit
+// Returns nil when the title is plain prose, a single word, or too narrow for an
+// extension suffix, allowing LMDrawTabLabel to soft-fade clip without an ellipsis
+// and LMFitTabLabel to fall back to leading truncation.
+static inline NSString *LMTabLabelFitStructured(NSString *raw, CGFloat width,
+                                                CGFloat restingWidth,
+                                                NSDictionary *attrs) {
+    if (![raw length] || width < 1.0) return @"";
+    if ([raw sizeWithAttributes:attrs].width <= width) return raw;
+    CGFloat ellW = [@"…" sizeWithAttributes:attrs].width;
+    if (width <= ellW + 4.0) return nil;
+
+    BOOL strippedProse = NO;
+    NSString *s = LMTabLabelSanitize(raw, &strippedProse);
     NSUInteger len = [s length];
-    CGFloat avail = width - ellW;
-    CGFloat prefixBudget = avail * 0.38;
+    if (len < 4) return nil;
+
+    // 1. Explicit " · <context>" disambiguator (front-heavy stem + preserved suffix).
+    NSRange midDot = [s rangeOfString:@" · " options:NSBackwardsSearch];
+    if (midDot.location != NSNotFound && midDot.location > 0 && NSMaxRange(midDot) < len) {
+        NSString *stem = [s substringToIndex:midDot.location];
+        NSString *tail = [s substringFromIndex:midDot.location];
+        CGFloat avail = width - ellW;
+        if ([tail sizeWithAttributes:attrs].width > avail * 0.52) {
+            NSString *ctx = [s substringFromIndex:NSMaxRange(midDot)];
+            NSString *lastComp = [ctx lastPathComponent];
+            if ([lastComp length] && ![lastComp isEqual:ctx]) {
+                tail = [@" · " stringByAppendingString:lastComp];
+            }
+        }
+        if ([tail sizeWithAttributes:attrs].width <= avail) {
+            NSUInteger left = 0, stemLen = [stem length];
+            while (left < stemLen) {
+                NSUInteger next = NSMaxRange([stem rangeOfComposedCharacterSequenceAtIndex:left]);
+                NSString *trial = [NSString stringWithFormat:@"%@…%@", [stem substringToIndex:next], tail];
+                if ([trial sizeWithAttributes:attrs].width <= width) left = next;
+                else break;
+            }
+            if (left > 0) {
+                return [NSString stringWithFormat:@"%@…%@", [stem substringToIndex:left], tail];
+            }
+        }
+    }
+
+    // 2. Terminal ordinal/host/path titles ("7  nick@z16: ~/Work/terminal", "a/b/c").
     NSUInteger ordEnd = 0;
     while (ordEnd < len && ordEnd < 4) {
         unichar ch = [s characterAtIndex:ordEnd];
         if (ch >= '0' && ch <= '9') ordEnd++;
         else break;
     }
-    if (ordEnd > 0 && ordEnd < len && [s characterAtIndex:ordEnd] == ' ') {
-        ordEnd++;
-        CGFloat ordW = [[s substringToIndex:ordEnd] sizeWithAttributes:attrs].width;
-        if (ordW <= avail * 0.55) prefixBudget = MAX(prefixBudget, ordW);
+    BOOL hasOrd = (ordEnd > 0 && ordEnd < len && [s characterAtIndex:ordEnd] == ' ');
+    BOOL hasPath = ([s rangeOfString:@"/"].location != NSNotFound);
+    BOOL isTerminalStyle = !strippedProse && (hasPath ||
+        (hasOrd && ([s rangeOfString:@" — "].location != NSNotFound ||
+                    [s rangeOfString:@": "].location != NSNotFound)));
+    if (isTerminalStyle && width >= 48.0 && len >= 6) {
+        CGFloat avail = width - ellW;
+        CGFloat prefixBudget = avail * 0.38;
+        if (hasOrd) {
+            ordEnd++;
+            CGFloat ordW = [[s substringToIndex:ordEnd] sizeWithAttributes:attrs].width;
+            if (ordW <= avail * 0.55) prefixBudget = MAX(prefixBudget, ordW);
+        }
+        NSUInteger left = 0;
+        while (left < len) {
+            NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
+            if (next >= len) break;
+            CGFloat w = [[s substringToIndex:next] sizeWithAttributes:attrs].width;
+            if (w <= prefixBudget || (left == 0 && w <= avail)) left = next;
+            else break;
+        }
+        NSUInteger right = len;
+        NSString *prefix = [s substringToIndex:left];
+        while (right > left) {
+            NSUInteger prev = [s rangeOfComposedCharacterSequenceAtIndex:right - 1].location;
+            if (prev <= left) break;
+            NSString *trial = [NSString stringWithFormat:@"%@…%@", prefix, [s substringFromIndex:prev]];
+            if ([trial sizeWithAttributes:attrs].width <= width) right = prev;
+            else break;
+        }
+        NSString *suffix = [s substringFromIndex:right];
+        while (left < right) {
+            NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
+            if (next >= right) break;
+            NSString *trial = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:next], suffix];
+            if ([trial sizeWithAttributes:attrs].width <= width) left = next;
+            else break;
+        }
+        NSString *result = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:left], suffix];
+        if ([result sizeWithAttributes:attrs].width <= width) return result;
     }
-    NSUInteger left = 0;
-    while (left < len) {
-        NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
-        if (next >= len) break;
-        CGFloat w = [[s substringToIndex:next] sizeWithAttributes:attrs].width;
-        if (w <= prefixBudget || (left == 0 && w <= avail)) left = next;
-        else break;
+
+    // 3. Filename with a short extension (1-5 ASCII alnum chars, >= 1 letter).
+    // Skip middle ellipsis if the title came from truncated scratch prose or if it
+    // already fits in restingWidth (so hover-revealing Close soft-fades instead of reflowing).
+    if (!strippedProse && !(restingWidth > width && [raw sizeWithAttributes:attrs].width <= restingWidth)) {
+        NSRange extDot = [s rangeOfString:@"." options:NSBackwardsSearch];
+        if (extDot.location != NSNotFound && extDot.location >= 5 && extDot.location + 1 < len) {
+            NSString *ext = [s substringFromIndex:extDot.location + 1];
+            NSUInteger extLen = [ext length];
+            BOOL validExt = (extLen >= 1 && extLen <= 5);
+            BOOL hasLetter = NO;
+            for (NSUInteger i = 0; validExt && i < extLen; i++) {
+                unichar c = [ext characterAtIndex:i];
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) hasLetter = YES;
+                else if (!(c >= '0' && c <= '9')) validExt = NO;
+            }
+            if (validExt && hasLetter) {
+                NSString *stem = [s substringToIndex:extDot.location];
+                NSString *suffix = [s substringFromIndex:extDot.location];
+                NSUInteger left = 0, chars = 0, stemLen = [stem length];
+                while (left < stemLen) {
+                    NSUInteger next = NSMaxRange([stem rangeOfComposedCharacterSequenceAtIndex:left]);
+                    NSString *trial = [NSString stringWithFormat:@"%@…%@", [stem substringToIndex:next], suffix];
+                    if ([trial sizeWithAttributes:attrs].width <= width) {
+                        left = next;
+                        chars++;
+                    } else {
+                        break;
+                    }
+                }
+                if (chars >= 5) {
+                    CGFloat stemW = [[stem substringToIndex:left] sizeWithAttributes:attrs].width;
+                    if (stemW >= (width - ellW) * 0.48) {
+                        return [NSString stringWithFormat:@"%@…%@", [stem substringToIndex:left], suffix];
+                    }
+                }
+            }
+        }
     }
-    NSUInteger right = len;
-    NSString *prefix = [s substringToIndex:left];
-    while (right > left) {
-        NSUInteger prev = [s rangeOfComposedCharacterSequenceAtIndex:right - 1].location;
-        if (prev <= left) break;
-        NSString *trial = [NSString stringWithFormat:@"%@…%@", prefix, [s substringFromIndex:prev]];
-        if ([trial sizeWithAttributes:attrs].width <= width) right = prev;
-        else break;
-    }
-    NSString *suffix = [s substringFromIndex:right];
-    while (left < right) {
-        NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
-        if (next >= right) break;
-        NSString *trial = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:next], suffix];
-        if ([trial sizeWithAttributes:attrs].width <= width) left = next;
-        else break;
-    }
-    NSString *result = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:left], suffix];
-    if ([result sizeWithAttributes:attrs].width > width) return LMFit(s, width, attrs);
-    return result;
+    return nil;
+}
+
+static inline NSString *LMFitTabLabel(NSString *s, CGFloat width, NSDictionary *attrs) {
+    if (![s length] || width < 1) return @"";
+    if ([s sizeWithAttributes:attrs].width <= width) return s;
+    NSString *structured = LMTabLabelFitStructured(s, width, 0.0, attrs);
+    if (structured) return structured;
+    return LMFit(LMTabLabelSanitize(s, NULL), width, attrs);
 }
 
 static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,

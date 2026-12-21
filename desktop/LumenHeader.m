@@ -579,7 +579,7 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
     NSWindow *win = [self window];
     switch ([button tag]) {
         case AppMenu: {
-            NSMenu *doc = (!separateStrip && [win respondsToSelector:@selector(lumenDocumentMenu)])
+            NSMenu *doc = [win respondsToSelector:@selector(lumenDocumentMenu)]
                 ? [win lumenDocumentMenu] : nil;
             if ([doc numberOfItems] > 0 && [[GSTheme theme] respondsToSelector:@selector(lumenOpenDocumentMenu:from:)]) {
                 [[GSTheme theme] lumenOpenDocumentMenu:doc from:button];

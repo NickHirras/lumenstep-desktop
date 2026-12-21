@@ -71,7 +71,7 @@ int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
 
-    // 1. LMFitTabLabel middle truncation & composed-character safety
+    // 1. LMFitTabLabel structured suffix preservation, prose sanitization & composed-character safety
     NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeLabelSize, NO)
                                                       forKey:NSFontAttributeName];
     NSString *sample = @"7  nick@z16: ~/Work/terminal";
@@ -92,6 +92,32 @@ int main(void) {
     assert([fit10 sizeWithAttributes:attrs].width <= 56.5);
     assert([fit11 sizeWithAttributes:attrs].width <= 56.5);
 
+    // Pre-truncated scratch prose never double-ellipsizes ("By…o…") and keeps leading words
+    NSString *scratch = @"By default Linux doesn't record continuo…";
+    NSString *fitScratch = LMFitTabLabel(scratch, 88.0, attrs);
+    assert([fitScratch hasPrefix:@"By default"]);
+    NSArray *ellParts = [fitScratch componentsSeparatedByString:@"…"];
+    assert([ellParts count] <= 2);
+    assert(LMTabLabelFitStructured(scratch, 88.0, 112.0, attrs) == nil);
+
+    // Plain words without extensions truncate from the front rather than "Br…ers"
+    CGFloat browsersW = [@"Browsers" sizeWithAttributes:attrs].width;
+    NSString *fitWord = LMFitTabLabel(@"Browsers", browsersW - 8.0, attrs);
+    assert([fitWord hasPrefix:@"Brow"] && [fitWord hasSuffix:@"…"] && ![fitWord hasSuffix:@"ers"]);
+    assert(LMTabLabelFitStructured(@"Browsers and collectors", 88.0, 112.0, attrs) == nil);
+
+    // Explicit " · <context>" disambiguators stay preserved with front-heavy stems
+    NSString *fitDisambig = LMFitTabLabel(@"Architecture-Overview-2026 · 3", 96.0, attrs);
+    assert([fitDisambig hasPrefix:@"Archit"] && [fitDisambig hasSuffix:@" · 3"]);
+
+    // File extensions stay preserved when >= 5 stem chars fit, but fall back cleanly when tiny
+    NSString *fitExt = LMFitTabLabel(@"Historical-Logging-Guide.md", 104.0, attrs);
+    assert([fitExt hasPrefix:@"Histo"] && [fitExt hasSuffix:@".md"]);
+    assert(LMTabLabelFitStructured(@"Trackers.md", 44.0, 44.0, attrs) == nil);
+    // Hover-narrowing a filename that fit at rest uses soft-fade instead of reflowing to middle "…"
+    CGFloat fullMdW = [@"Recording-Notes.md" sizeWithAttributes:attrs].width;
+    assert(LMTabLabelFitStructured(@"Recording-Notes.md", fullMdW - 14.0, fullMdW + 4.0, attrs) == nil);
+
     // 2. LMTabStripHeaderMinimum hysteresis & LMTabStripMeasure shrinking
     CGFloat minIntegrated = LMTabStripHeaderMinimum(4, 160, 1.0, NO);
     CGFloat minSeparate = LMTabStripHeaderMinimum(4, 160, 1.0, YES);
@@ -102,8 +128,8 @@ int main(void) {
     assert(!twoTabs.overflows && twoTabs.tabWidth == LMSizeTabMax);
     assert(fabs(twoTabs.viewportWidth - twoTabs.contentWidth) < 0.5);
 
-    LMTabStripMetrics sixTabs = LMTabStripMeasure(700, 6, 1.0);
-    assert(!sixTabs.overflows && sixTabs.tabWidth >= LMSizeTabMin && sixTabs.tabWidth < LMSizeTabMax);
+    LMTabStripMetrics fourTabs = LMTabStripMeasure(700, 4, 1.0);
+    assert(!fourTabs.overflows && fourTabs.tabWidth >= LMSizeTabMin && fourTabs.tabWidth < LMSizeTabMax);
 
     LMTabStripMetrics twelveTabs = LMTabStripMeasure(700, 12, 1.0);
     assert(twelveTabs.overflows && twelveTabs.tabWidth == LMSizeTabMin);
@@ -252,6 +278,37 @@ int main(void) {
     [scroll setScrollOffset:0.0 animated:NO];
     assert([win makeFirstResponder:closeBtn]);
     assert([scroll scrollOffset] > 500.0);
+
+    // Inactive unhovered/unfocused tabs hide Close hit-testing & glyph until hovered or focused
+    [win makeFirstResponder:nil];
+    [tabItem configure:@"By default Linux doesn't record continuo…"
+                 label:@"By default Linux doesn't record continuo…"
+              selected:NO palette:LMPaletteCurrent()];
+    [closeBtn setTabActive:NO];
+    assert(![closeBtn isCloseInteractive] && [closeBtn closeRevealProgress] == 0.0);
+    assert([closeBtn hitTest:NSMakePoint(1060, 18)] == nil);
+    assert([doc hitTest:NSMakePoint(1060, 18)] == tabItem);
+    [tabItem display];
+    [closeBtn display];
+
+    NSEvent *enterEv = [NSEvent enterExitEventWithType:NSMouseEntered location:NSMakePoint(1000, 18)
+        modifierFlags:0 timestamp:2 windowNumber:[win windowNumber] context:nil eventNumber:2
+        trackingNumber:1 userData:NULL];
+    [tabItem mouseEntered:enterEv];
+    assert([closeBtn isCloseInteractive] && [closeBtn closeRevealProgress] == 1.0);
+    assert([closeBtn hitTest:NSMakePoint(1060, 18)] == closeBtn);
+    [tabItem display];
+    [closeBtn display];
+
+    NSEvent *exitEv = [NSEvent enterExitEventWithType:NSMouseExited location:NSMakePoint(100, 18)
+        modifierFlags:0 timestamp:3 windowNumber:[win windowNumber] context:nil eventNumber:3
+        trackingNumber:1 userData:NULL];
+    [tabItem mouseExited:exitEv];
+    assert(![closeBtn isCloseInteractive] && [closeBtn closeRevealProgress] == 0.0);
+
+    [closeBtn setTabActive:YES];
+    assert([closeBtn isCloseInteractive] && [closeBtn closeRevealProgress] == 1.0);
+    assert([closeBtn hitTest:NSMakePoint(1060, 18)] == closeBtn);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
 
     [win close];

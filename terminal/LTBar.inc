@@ -144,7 +144,25 @@ typedef enum {
     }
     return self;
 }
-- (void)dealloc { [item release]; [super dealloc]; }
+- (void)dealloc {
+    if (close && [close ownerTab] == self) [close setOwnerTab:nil];
+    close = nil;
+    [item release];
+    [super dealloc];
+}
+- (void)lumenClearTabCloseReference:(id)sender {
+    if (close == sender) close = nil;
+}
+- (BOOL)lumenIsTabSlotHovered {
+    return hover || dragging;
+}
+- (BOOL)isCombinedSlotHovered {
+    return hover || dragging || (close && [close isCloseHovered]);
+}
+- (void)lumenTabCloseStateDidChange {
+    [self setNeedsDisplay:YES];
+    [stripOwner tabButton:self hovered:[self isCombinedSlotHovered]];
+}
 - (LTTabStatusKind)currentStatusKind {
     if ([item hasExited]) return LTTabStatusExited;
     if ([item isElevated]) return LTTabStatusElevated;
@@ -154,6 +172,7 @@ typedef enum {
     if (pointerDown == down && dragging == isDragging) return;
     pointerDown = down;
     dragging = isDragging;
+    if (close) [close setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 - (void)setDetaching:(BOOL)flag {
@@ -164,13 +183,25 @@ typedef enum {
 - (BOOL)ltIsAnimating {
     return motion.press.end != 0 || motion.wash.end != 0 || motion.thumb.end != 0 || statusPop.end != 0;
 }
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    if (ok && close) [close setNeedsDisplay:YES];
+    return ok;
+}
+- (BOOL)resignFirstResponder {
+    BOOL ok = [super resignFirstResponder];
+    if (close) [close setNeedsDisplay:YES];
+    return ok;
+}
 - (void)mouseEntered:(NSEvent *)event {
     [super mouseEntered:event];
-    [stripOwner tabButton:self hovered:YES];
+    if (close) [close setNeedsDisplay:YES];
+    [stripOwner tabButton:self hovered:[self isCombinedSlotHovered]];
 }
 - (void)mouseExited:(NSEvent *)event {
     [super mouseExited:event];
-    [stripOwner tabButton:self hovered:NO];
+    if (close) [close setNeedsDisplay:YES];
+    [stripOwner tabButton:self hovered:[self isCombinedSlotHovered]];
 }
 - (void)mouseDown:(NSEvent *)event {
     [stripOwner dragTab:item event:event];
@@ -283,7 +314,7 @@ typedef enum {
 
     BOOL isRTL = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
     BOOL down = held || pointerDown || [[self cell] isHighlighted];
-    LMControlUpdate(&motion, self, [self isEnabled], hover || dragging, down, marked);
+    LMControlUpdate(&motion, self, [self isEnabled], [self isCombinedSlotHovered], down, marked);
 
     LTTabStatusKind statusKind = [self currentStatusKind];
     NSTimeInterval now = LMMotionNow();
@@ -328,7 +359,13 @@ typedef enum {
     // Expressive status indicator: green circle (running), red rounded square
     // (elevated), open ring (exited), with active tonal halo and press physics.
     CGFloat leadSlot = 18.0;
-    CGFloat closeReserve = MAX(LMSizeTarget, NSHeight(box)) + 2.0;
+    CGFloat trailPad = round((CGFloat)LMSpace3 * ltScale());
+    BOOL hasClose = close && ![close isHidden];
+    CGFloat fullCloseReserve = hasClose ? (MAX(LMSizeTarget, NSHeight(box)) + 2.0) : trailPad;
+    CGFloat reveal = hasClose ? [close closeRevealProgress] : 0.0;
+    CGFloat closeReserve = LMInterpolateRadius(trailPad, fullCloseReserve, reveal);
+    CGFloat restingReserve = (marked && hasClose) ? fullCloseReserve : trailPad;
+    CGFloat restingWidth = MAX(0.0, NSWidth(box) - leadSlot - restingReserve - 1.0);
     NSRect statusSlot = LMLogicalRect(box, NSMakeRect(0, 0, leadSlot, NSHeight(box)), isRTL);
     CGFloat cx = round(NSMinX(statusSlot) + (isRTL ? leadSlot - 9.5 : 9.5));
     CGFloat cy = round(NSMidY(box) - 0.5);
@@ -374,15 +411,12 @@ typedef enum {
     NSRect textRect = LMLogicalRect(box,
         NSMakeRect(leadSlot, 0, MAX(0, NSWidth(box) - leadSlot - closeReserve), NSHeight(box)), isRTL);
     NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    NSColor *inkColor = LMRawColor(ink);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName,
-        LMRawColor(ink), NSForegroundColorAttributeName, nil];
+        inkColor, NSForegroundColorAttributeName, nil];
     NSString *compactTitle = [[self title] stringByReplacingOccurrencesOfString:@"  " withString:@" "];
-    NSString *fitted = LMFitTabLabel(compactTitle, MAX(0, NSWidth(textRect) - 2.0), attrs);
-    NSSize size = [fitted sizeWithAttributes:attrs];
-    CGFloat tx = isRTL ? MAX(NSMinX(textRect), NSMaxX(textRect) - size.width) : NSMinX(textRect);
-    [fitted drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - size.height * 0.5 - 0.5))
-         withAttributes:attrs];
+    LMDrawTabLabel(compactTitle, textRect, restingWidth, attrs, inkColor, isRTL);
 }
 @end
 
@@ -863,6 +897,7 @@ typedef enum {
             [button setTabDirty:NO];
             [docView addSubview:button];
             button->close = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [button->close setOwnerTab:button];
             [button->close setTarget:self];
             [button->close setAction:@selector(closeTab:)];
             [docView addSubview:button->close];

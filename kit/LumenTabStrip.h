@@ -173,15 +173,38 @@ static inline NSInteger LMTabSlotAtPoint(NSRect docBounds, NSPoint ptInDoc,
 - (BOOL)fadeTrailingVisible;
 @end
 
-// Subordinate per-tab close control that keeps a full accessible hit target
-// and middle-click close while drawing a smaller, muted glyph and circular
-// danger-tinted hover pill inside the tab capsule.
+@interface NSView (LMTabSlotOwner)
+- (BOOL)lumenIsTabSlotHovered;
+- (void)lumenTabCloseStateDidChange;
+- (void)lumenClearTabCloseReference:(id)sender;
+@end
+
+// Draw a tab title inside textRect, preserving structured suffixes (disambiguators,
+// Terminal ordinal+path, or short file extensions when enough stem fits) and
+// soft-fading plain titles or scratch prose at the trailing edge without wasting
+// space on an ellipsis.
+void LMDrawTabLabel(NSString *rawTitle, NSRect textRect, CGFloat restingWidth,
+                    NSDictionary *attrs, NSColor *inkColor, BOOL rtl);
+
+// Subordinate per-tab close control that stays visible on the active tab,
+// reveals on hover or keyboard focus on inactive tabs (reclaiming trailing
+// label width at rest), and preserves middle-click and AT-SPI close.
 @interface LMTabCloseButton : LMBarButton {
+    LMBarButton *ownerTab;
+    LMSpring revealSpring;
+    NSTimeInterval revealRequested;
+    BOOL revealInitialized;
     BOOL tabActive;
     CGFloat closeScale;
 }
+- (void)setOwnerTab:(LMBarButton *)tabButton;
+- (LMBarButton *)ownerTab;
 - (void)setTabActive:(BOOL)active;
 - (BOOL)isTabActive;
+- (BOOL)isCloseHovered;
+- (BOOL)isCloseInteractive;
+- (CGFloat)closeRevealProgress;
+- (void)syncCloseReveal;
 - (void)setTextScale:(CGFloat)scale;
 @end
 

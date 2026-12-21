@@ -39,16 +39,50 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     if (range.location != NSNotFound) range.location += tab->base;
     return range;
 }
+static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
+    NSArray *parts = [[dir stringByAbbreviatingWithTildeInPath] pathComponents];
+    NSMutableArray *clean = [NSMutableArray array];
+    for (NSString *p in parts) {
+        if ([p length] && ![p isEqual:@"/"]) [clean addObject:p];
+    }
+    if (![clean count]) return [dir length] ? dir : @"/";
+    NSUInteger count = MIN(depth, [clean count]);
+    NSRange slice = NSMakeRange([clean count] - count, count);
+    return [[clean subarrayWithRange:slice] componentsJoinedByString:@"/"];
+}
+
 - (NSString *)titleForTab:(LETab *)item {
     NSString *title = [item title];
     NSUInteger ordinal = 1;
     BOOL duplicate = NO;
+    BOOL sameNamedPath = NO;
     for (LETab *other in tabs) {
         if (other == item || ![[other title] isEqual:title]) continue;
         if (other->doc == item->doc) return F(@"%@ · View %lu",title,(unsigned long)[tabs indexOfObject:item]+1);
-        if (item->doc->path) return F(@"%@ · %@",title,[item->doc->path stringByDeletingLastPathComponent]);
+        if (item->doc->path) {
+            sameNamedPath = YES;
+            continue;
+        }
         duplicate = YES;
         if ([other->doc->identity compare:item->doc->identity] == NSOrderedAscending) ordinal++;
+    }
+    if (sameNamedPath && item->doc->path) {
+        NSString *dir = [item->doc->path stringByDeletingLastPathComponent];
+        for (NSUInteger depth = 1; depth <= 8; depth++) {
+            NSString *candidate = lePathSuffix(dir, depth);
+            BOOL collides = NO;
+            for (LETab *other in tabs) {
+                if (other == item || other->doc == item->doc || !other->doc->path ||
+                    ![[other title] isEqual:title]) continue;
+                NSString *otherDir = [other->doc->path stringByDeletingLastPathComponent];
+                if (![otherDir isEqual:dir] && [lePathSuffix(otherDir, depth) isEqual:candidate]) {
+                    collides = YES;
+                    break;
+                }
+            }
+            if (!collides) return F(@"%@ · %@", title, candidate);
+        }
+        return F(@"%@ · %@", title, [dir stringByAbbreviatingWithTildeInPath]);
     }
     return duplicate ? F(@"%@ · %lu",title,(unsigned long)ordinal) : title;
 }

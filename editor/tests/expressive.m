@@ -214,6 +214,22 @@ int main(void) {
     SpinFor(0.35);
     assert([c->strip->tabScroll scrollOffset] < 2.0);
     assert(![c->strip->tabScroll fadeLeadingVisible] && [c->strip->tabScroll fadeTrailingVisible]);
+    // Only the active tab reveals its Close button at rest; hovering an inactive tab reveals its Close button.
+    LMTabCloseButton *firstClose = [c->strip->tabCloseButtons objectAtIndex:0];
+    LMTabCloseButton *secondClose = [c->strip->tabCloseButtons objectAtIndex:1];
+    LMTabItemButton *secondTabBtn = [c->strip->tabButtons objectAtIndex:1];
+    assert([firstClose isCloseInteractive]);
+    assert(![secondClose isCloseInteractive]);
+    NSEvent *hoverIn = [NSEvent enterExitEventWithType:NSMouseEntered location:NSMakePoint(200, 20)
+        modifierFlags:0 timestamp:1 windowNumber:[c->window windowNumber] context:nil eventNumber:1
+        trackingNumber:1 userData:NULL];
+    [secondTabBtn mouseEntered:hoverIn];
+    assert([secondClose isCloseInteractive]);
+    NSEvent *hoverOut = [NSEvent enterExitEventWithType:NSMouseExited location:NSMakePoint(10, 20)
+        modifierFlags:0 timestamp:2 windowNumber:[c->window windowNumber] context:nil eventNumber:2
+        trackingNumber:1 userData:NULL];
+    [secondTabBtn mouseExited:hoverOut];
+    assert(![secondClose isCloseInteractive]);
     // Wheel scrolling moves the tab strip horizontally.
     NSEvent *wheelEv = [NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(180, 20)
         modifierFlags:0 timestamp:1 windowNumber:[c->window windowNumber] context:nil eventNumber:1
@@ -308,6 +324,22 @@ int main(void) {
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:nil];
     assert(c->palette.dark);
     [c endHistory];
+
+    // Duplicate saved filenames disambiguate with minimal distinguishing parent folder.
+    NSString *subA = [dir stringByAppendingPathComponent:@"alpha"];
+    NSString *subB = [dir stringByAppendingPathComponent:@"beta"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:subA withIntermediateDirectories:YES attributes:nil error:NULL];
+    [[NSFileManager defaultManager] createDirectoryAtPath:subB withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *dupA = [subA stringByAppendingPathComponent:@"Guide.md"];
+    NSString *dupB = [subB stringByAppendingPathComponent:@"Guide.md"];
+    assert([@"# A\n" writeToFile:dupA atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"# B\n" writeToFile:dupB atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [c open:dupA];
+    LETab *tabA = c->tab;
+    [c open:dupB];
+    LETab *tabB = c->tab;
+    assert([[c titleForTab:tabA] isEqual:@"Guide.md · alpha"]);
+    assert([[c titleForTab:tabB] isEqual:@"Guide.md · beta"]);
     assert(!c->comparison && ![c->toolbarReveal isRunning] && ![c->reveal isRunning]);
     [c command:@"Light"];
 

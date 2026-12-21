@@ -36,6 +36,7 @@
     const NSInteger steps = 12;
     CGFloat startX = left ? 0.0 : (NSWidth(bounds) - fw);
     CGFloat sliceW = fw / (CGFloat)steps;
+    CGFloat fadeH = MAX(1.0, NSHeight(bounds) - LMStrokeRule);
     for (NSInteger i = 0; i < steps; i++) {
         CGFloat t = ((CGFloat)i + 0.5) / (CGFloat)steps;
         CGFloat u = left ? (1.0 - t) : t;
@@ -44,7 +45,7 @@
         CGFloat x0 = floor(startX + (CGFloat)i * sliceW);
         CGFloat x1 = ceil(startX + (CGFloat)(i + 1) * sliceW);
         [[base colorWithAlphaComponent:alpha * [base alphaComponent]] setFill];
-        NSRectFillUsingOperation(NSMakeRect(x0, 0.0, MAX(1.0, x1 - x0), NSHeight(bounds)),
+        NSRectFillUsingOperation(NSMakeRect(x0, 0.0, MAX(1.0, x1 - x0), fadeH),
                                  NSCompositeSourceOver);
     }
 }
@@ -452,6 +453,128 @@ static void lmRevealControlInTabScroll(NSView *view) {
     }
 }
 
+static BOOL lmTabTextStartsRTL(NSString *s) {
+    NSUInteger n = [s length];
+    for (NSUInteger i = 0; i < n; i++) {
+        unichar c = [s characterAtIndex:i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return NO;
+        if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF))
+            return YES;
+    }
+    return NO;
+}
+
+void LMDrawTabLabel(NSString *rawTitle, NSRect textRect, CGFloat restingWidth,
+                    NSDictionary *attrs, NSColor *inkColor, BOOL rtl) {
+    CGFloat boxW = NSWidth(textRect);
+    if (![rawTitle length] || boxW < 1.0 || NSHeight(textRect) < 1.0) return;
+
+    CGFloat fitW = MAX(0.0, boxW - 1.0);
+    NSSize rawSz = [rawTitle sizeWithAttributes:attrs];
+    if (rawSz.width <= fitW) {
+        CGFloat tx = rtl ? MAX(NSMinX(textRect), NSMaxX(textRect) - rawSz.width) : NSMinX(textRect);
+        [rawTitle drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - rawSz.height * 0.5 - 0.5))
+               withAttributes:attrs];
+        return;
+    }
+
+    NSString *structured = LMTabLabelFitStructured(rawTitle, fitW, restingWidth, attrs);
+    if (structured) {
+        NSSize sz = [structured sizeWithAttributes:attrs];
+        CGFloat tx = rtl ? MAX(NSMinX(textRect), NSMaxX(textRect) - sz.width) : NSMinX(textRect);
+        [structured drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - sz.height * 0.5 - 0.5))
+                 withAttributes:attrs];
+        return;
+    }
+
+    NSString *clean = LMTabLabelSanitize(rawTitle, NULL);
+    if (![clean length]) return;
+    NSUInteger cut = 0, cleanLen = [clean length];
+    while (cut < cleanLen) {
+        NSUInteger next = NSMaxRange([clean rangeOfComposedCharacterSequenceAtIndex:cut]);
+        cut = next;
+        if ([[clean substringToIndex:cut] sizeWithAttributes:attrs].width >= boxW + 16.0) break;
+    }
+    NSString *prefix = [clean substringToIndex:cut];
+    NSSize sz = [prefix sizeWithAttributes:attrs];
+    CGFloat ty = round(NSMidY(textRect) - sz.height * 0.5 - 0.5);
+    BOOL textRTL = rtl && lmTabTextStartsRTL(prefix);
+    CGFloat tx = textRTL ? round(NSMaxX(textRect) - sz.width) : round(NSMinX(textRect));
+    CGFloat xMin = floor(NSMinX(textRect));
+    CGFloat xMax = floor(NSMaxX(textRect));
+    CGFloat spanW = xMax - xMin;
+    if (spanW < 1.0) return;
+
+    // Even if stripping a trailing "…" made clean slightly narrower than boxW,
+    // rawTitle overflowed so we still fade the trailing edge to signal continuation.
+    BOOL overflowsBox = (sz.width > fitW) || [rawTitle hasSuffix:@"…"];
+    if (!overflowsBox) {
+        CGFloat fitTx = rtl ? MAX(NSMinX(textRect), NSMaxX(textRect) - sz.width) : NSMinX(textRect);
+        [prefix drawAtPoint:NSMakePoint(round(fitTx), ty) withAttributes:attrs];
+        return;
+    }
+
+    CGFloat fadeW = MIN((CGFloat)LMSpace3, floor(spanW * 0.36));
+    if (fadeW < 3.0) {
+        [NSGraphicsContext saveGraphicsState];
+        [NSBezierPath clipRect:textRect];
+        [prefix drawAtPoint:NSMakePoint(tx, ty) withAttributes:attrs];
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
+
+    const NSInteger steps = 6;
+    CGFloat baseAlpha = inkColor ? [inkColor alphaComponent] : 1.0;
+    NSColor *baseInk = inkColor ?: [NSColor blackColor];
+    NSMutableDictionary *sliceAttrs = [[attrs mutableCopy] autorelease];
+
+    if (!textRTL) {
+        CGFloat fadeStart = MAX(xMin, xMax - fadeW);
+        if (fadeStart > xMin) {
+            [NSGraphicsContext saveGraphicsState];
+            [NSBezierPath clipRect:NSMakeRect(xMin, NSMinY(textRect), fadeStart - xMin, NSHeight(textRect))];
+            [prefix drawAtPoint:NSMakePoint(tx, ty) withAttributes:attrs];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        CGFloat fadeSpan = xMax - fadeStart;
+        for (NSInteger i = 0; i < steps; i++) {
+            CGFloat sx0 = round(fadeStart + (fadeSpan * (CGFloat)i) / (CGFloat)steps);
+            CGFloat sx1 = round(fadeStart + (fadeSpan * (CGFloat)(i + 1)) / (CGFloat)steps);
+            if (sx1 <= sx0) continue;
+            CGFloat u = 1.0 - (((CGFloat)i + 0.5) / (CGFloat)steps);
+            CGFloat alpha = u * u * (3.0 - 2.0 * u);
+            [sliceAttrs setObject:[baseInk colorWithAlphaComponent:baseAlpha * alpha]
+                           forKey:NSForegroundColorAttributeName];
+            [NSGraphicsContext saveGraphicsState];
+            [NSBezierPath clipRect:NSMakeRect(sx0, NSMinY(textRect), sx1 - sx0, NSHeight(textRect))];
+            [prefix drawAtPoint:NSMakePoint(tx, ty) withAttributes:sliceAttrs];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+    } else {
+        CGFloat fadeEnd = MIN(xMax, xMin + fadeW);
+        if (xMax > fadeEnd) {
+            [NSGraphicsContext saveGraphicsState];
+            [NSBezierPath clipRect:NSMakeRect(fadeEnd, NSMinY(textRect), xMax - fadeEnd, NSHeight(textRect))];
+            [prefix drawAtPoint:NSMakePoint(tx, ty) withAttributes:attrs];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        CGFloat fadeSpan = fadeEnd - xMin;
+        for (NSInteger i = 0; i < steps; i++) {
+            CGFloat sx0 = round(xMin + (fadeSpan * (CGFloat)i) / (CGFloat)steps);
+            CGFloat sx1 = round(xMin + (fadeSpan * (CGFloat)(i + 1)) / (CGFloat)steps);
+            if (sx1 <= sx0) continue;
+            CGFloat u = ((CGFloat)i + 0.5) / (CGFloat)steps;
+            CGFloat alpha = u * u * (3.0 - 2.0 * u);
+            [sliceAttrs setObject:[baseInk colorWithAlphaComponent:baseAlpha * alpha]
+                           forKey:NSForegroundColorAttributeName];
+            [NSGraphicsContext saveGraphicsState];
+            [NSBezierPath clipRect:NSMakeRect(sx0, NSMinY(textRect), sx1 - sx0, NSHeight(textRect))];
+            [prefix drawAtPoint:NSMakePoint(tx, ty) withAttributes:sliceAttrs];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+    }
+}
+
 @implementation LMTabItemButton
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -461,10 +584,45 @@ static void lmRevealControlInTabScroll(NSView *view) {
     }
     return self;
 }
+- (void)dealloc {
+    if ([closeControl isKindOfClass:[LMTabCloseButton class]] &&
+        [(LMTabCloseButton *)closeControl ownerTab] == self) {
+        [(LMTabCloseButton *)closeControl setOwnerTab:nil];
+    }
+    closeControl = nil;
+    [super dealloc];
+}
+- (void)lumenClearTabCloseReference:(id)sender {
+    if (closeControl == sender) closeControl = nil;
+}
 - (void)setDragDelegate:(id<LMTabStripDragDelegate>)delegate { dragDelegate = delegate; }
 - (id<LMTabStripDragDelegate>)dragDelegate { return dragDelegate; }
-- (void)setCloseControl:(LMBarButton *)control { closeControl = control; }
+- (void)setCloseControl:(LMBarButton *)control {
+    if (closeControl == control) return;
+    if ([closeControl isKindOfClass:[LMTabCloseButton class]] &&
+        [(LMTabCloseButton *)closeControl ownerTab] == self) {
+        [(LMTabCloseButton *)closeControl setOwnerTab:nil];
+    }
+    closeControl = control;
+    if ([control isKindOfClass:[LMTabCloseButton class]]) {
+        [(LMTabCloseButton *)control setOwnerTab:self];
+    }
+}
 - (LMBarButton *)closeControl { return closeControl; }
+- (BOOL)lumenIsTabSlotHovered {
+    return hover || dragging;
+}
+- (BOOL)isCombinedSlotHovered {
+    BOOL closeHover = [closeControl isKindOfClass:[LMTabCloseButton class]] &&
+                      [(LMTabCloseButton *)closeControl isCloseHovered];
+    return hover || dragging || closeHover;
+}
+- (void)lumenTabCloseStateDidChange {
+    [self setNeedsDisplay:YES];
+    if ([dragDelegate respondsToSelector:@selector(tabStripButton:hovered:)]) {
+        [dragDelegate tabStripButton:self hovered:[self isCombinedSlotHovered]];
+    }
+}
 - (void)setReservesCloseSlot:(BOOL)flag {
     if (reservesCloseSlot == flag) return;
     reservesCloseSlot = flag;
@@ -482,6 +640,7 @@ static void lmRevealControlInTabScroll(NSView *view) {
     if (pointerDown == down && dragging == isDragging) return;
     pointerDown = down;
     dragging = isDragging;
+    if (closeControl) [closeControl setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 - (void)setDetaching:(BOOL)flag {
@@ -503,19 +662,29 @@ static void lmRevealControlInTabScroll(NSView *view) {
 }
 - (BOOL)becomeFirstResponder {
     BOOL ok = [super becomeFirstResponder];
-    if (ok) lmRevealControlInTabScroll(self);
+    if (ok) {
+        lmRevealControlInTabScroll(self);
+        if (closeControl) [closeControl setNeedsDisplay:YES];
+    }
+    return ok;
+}
+- (BOOL)resignFirstResponder {
+    BOOL ok = [super resignFirstResponder];
+    if (closeControl) [closeControl setNeedsDisplay:YES];
     return ok;
 }
 - (void)mouseEntered:(NSEvent *)event {
     [super mouseEntered:event];
+    if (closeControl) [closeControl setNeedsDisplay:YES];
     if ([dragDelegate respondsToSelector:@selector(tabStripButton:hovered:)]) {
-        [dragDelegate tabStripButton:self hovered:YES];
+        [dragDelegate tabStripButton:self hovered:[self isCombinedSlotHovered]];
     }
 }
 - (void)mouseExited:(NSEvent *)event {
     [super mouseExited:event];
+    if (closeControl) [closeControl setNeedsDisplay:YES];
     if ([dragDelegate respondsToSelector:@selector(tabStripButton:hovered:)]) {
-        [dragDelegate tabStripButton:self hovered:NO];
+        [dragDelegate tabStripButton:self hovered:[self isCombinedSlotHovered]];
     }
 }
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
@@ -730,7 +899,8 @@ static void lmRevealControlInTabScroll(NSView *view) {
     BOOL enabled = [self isEnabled];
     BOOL rtl = LMViewIsRTL(self);
     BOOL down = held || pointerDown || [[self cell] isHighlighted];
-    LMControlUpdate(&motion, self, enabled, hover || dragging, down, marked);
+    BOOL slotHover = [self isCombinedSlotHovered];
+    LMControlUpdate(&motion, self, enabled, slotHover, down, marked);
 
     NSRect face = NSInsetRect(box, 1.0, 2.0);
     CGFloat press = MAX(0.0, motion.press.value);
@@ -752,9 +922,16 @@ static void lmRevealControlInTabScroll(NSView *view) {
     }
 
     CGFloat leadSlot = [self leadingSlotWidthForScale:s];
-    CGFloat closeReserve = reservesCloseSlot
-        ? (MAX((CGFloat)LMSizeTarget, round(30.0 * s)) + 2.0)
-        : round((CGFloat)LMSpace3 * s);
+    CGFloat trailPad = round((CGFloat)LMSpace3 * s);
+    BOOL hasClose = reservesCloseSlot && closeControl && ![closeControl isHidden];
+    CGFloat fullCloseReserve = hasClose ? (MAX((CGFloat)LMSizeTarget, round(30.0 * s)) + 2.0) : trailPad;
+    CGFloat reveal = !hasClose ? 0.0
+        : ([closeControl isKindOfClass:[LMTabCloseButton class]]
+            ? [(LMTabCloseButton *)closeControl closeRevealProgress]
+            : 1.0);
+    CGFloat closeReserve = LMInterpolateRadius(trailPad, fullCloseReserve, reveal);
+    CGFloat restingReserve = (marked && hasClose) ? fullCloseReserve : trailPad;
+    CGFloat restingWidth = MAX(0.0, NSWidth(box) - leadSlot - restingReserve - 1.0);
     NSRect leadRect = LMLogicalRect(box, NSMakeRect(0.0, 0.0, leadSlot, NSHeight(box)), rtl);
     [self drawLeadingInRect:leadRect palette:palette scale:s press:press rtl:rtl];
 
@@ -762,15 +939,12 @@ static void lmRevealControlInTabScroll(NSView *view) {
     NSRect textRect = LMLogicalRect(box,
         NSMakeRect(leadSlot, 0.0, MAX(0.0, NSWidth(box) - leadSlot - closeReserve), NSHeight(box)), rtl);
     NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    NSColor *inkColor = LMRawColor(inkHex);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName,
-        LMRawColor(inkHex), NSForegroundColorAttributeName, nil];
+        inkColor, NSForegroundColorAttributeName, nil];
     NSString *title = [self title] ?: @"";
-    NSString *fitted = LMFitTabLabel(title, MAX(0.0, NSWidth(textRect) - 2.0), attrs);
-    NSSize sz = [fitted sizeWithAttributes:attrs];
-    CGFloat tx = rtl ? MAX(NSMinX(textRect), NSMaxX(textRect) - sz.width) : NSMinX(textRect);
-    [fitted drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - sz.height * 0.5 - 0.5))
-         withAttributes:attrs];
+    LMDrawTabLabel(title, textRect, restingWidth, attrs, inkColor, rtl);
 }
 @end
 
@@ -782,14 +956,97 @@ static void lmRevealControlInTabScroll(NSView *view) {
     }
     return self;
 }
+- (void)dealloc {
+    if (ownerTab && [ownerTab respondsToSelector:@selector(lumenClearTabCloseReference:)]) {
+        [ownerTab lumenClearTabCloseReference:self];
+    }
+    ownerTab = nil;
+    [super dealloc];
+}
+- (void)setOwnerTab:(LMBarButton *)tabButton {
+    ownerTab = tabButton;
+}
+- (LMBarButton *)ownerTab {
+    return ownerTab;
+}
+- (BOOL)isCloseHovered {
+    return hover || held || [[self cell] isHighlighted];
+}
+- (BOOL)isCloseInteractive {
+    if ([self isHidden] || ![self isEnabled]) return NO;
+    if (tabActive || [self isCloseHovered]) return YES;
+    if (ownerTab && [ownerTab respondsToSelector:@selector(lumenIsTabSlotHovered)] &&
+        [ownerTab lumenIsTabSlotHovered]) {
+        return YES;
+    }
+    NSWindow *win = [self window];
+    if (win && [win isKeyWindow]) {
+        NSResponder *fr = [win firstResponder];
+        if (fr == self || (ownerTab && fr == ownerTab)) return YES;
+    }
+    return NO;
+}
+- (void)syncCloseReveal {
+    CGFloat target = [self isCloseInteractive] ? 1.0 : 0.0;
+    NSTimeInterval now = LMMotionNow();
+    BOOL snap = !revealInitialized || LMReducedMotion() || ![[self window] isVisible];
+    if (!revealInitialized || fabs(revealSpring.destination - target) > 0.001 || snap) {
+        LMSpringTargetSpec(&revealSpring, target, now, LMSpringEffectsFast, snap);
+        revealInitialized = YES;
+    }
+    if (LMSpringAdvance(&revealSpring, now)) {
+        LMRequestFrame(self, &revealRequested);
+        if (ownerTab) [ownerTab setNeedsDisplay:YES];
+    }
+}
+- (CGFloat)closeRevealProgress {
+    [self syncCloseReveal];
+    return (CGFloat)lmClamp01(revealSpring.value);
+}
+- (NSView *)hitTest:(NSPoint)point {
+    if (![self isCloseInteractive] && [self closeRevealProgress] < 0.35) {
+        return nil;
+    }
+    return [super hitTest:point];
+}
 - (BOOL)becomeFirstResponder {
     BOOL ok = [super becomeFirstResponder];
-    if (ok) lmRevealControlInTabScroll(self);
+    if (ok) {
+        lmRevealControlInTabScroll(self);
+        if (ownerTab) [ownerTab setNeedsDisplay:YES];
+    }
     return ok;
+}
+- (BOOL)resignFirstResponder {
+    BOOL ok = [super resignFirstResponder];
+    if (ownerTab) [ownerTab setNeedsDisplay:YES];
+    return ok;
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [super mouseEntered:event];
+    if (ownerTab && [ownerTab respondsToSelector:@selector(lumenTabCloseStateDidChange)]) {
+        [ownerTab lumenTabCloseStateDidChange];
+    } else if (ownerTab) {
+        [ownerTab setNeedsDisplay:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    [super mouseExited:event];
+    if (ownerTab && [ownerTab respondsToSelector:@selector(lumenTabCloseStateDidChange)]) {
+        [ownerTab lumenTabCloseStateDidChange];
+    } else if (ownerTab) {
+        [ownerTab setNeedsDisplay:YES];
+    }
 }
 - (void)setTabActive:(BOOL)active {
     if (tabActive == active) return;
     tabActive = active;
+    if (![[self window] isVisible] || LMReducedMotion() || !revealInitialized) {
+        CGFloat v = [self isCloseInteractive] ? 1.0 : 0.0;
+        revealSpring = (LMSpring){.value = v, .destination = v, .spec = LMSpringEffectsFast};
+        revealInitialized = YES;
+    }
+    if (ownerTab) [ownerTab setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 - (BOOL)isTabActive { return tabActive; }
@@ -811,6 +1068,8 @@ static void lmRevealControlInTabScroll(NSView *view) {
     NSRect box = [self bounds];
     BOOL enabled = [self isEnabled];
     LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], NO);
+    CGFloat reveal = [self closeRevealProgress];
+    if (reveal <= 0.005) return;
     CGFloat s = closeScale > 0 ? closeScale : 1.0;
     CGFloat press = MAX(0.0, motion.press.value);
     CGFloat badgeSide = MIN(MIN(NSWidth(box), NSHeight(box)) - 2.0, round(20.0 * s));
@@ -823,28 +1082,28 @@ static void lmRevealControlInTabScroll(NSView *view) {
         NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:badge
                                                              xRadius:badgeSide * 0.5
                                                              yRadius:badgeSide * 0.5];
-        [[LMRawColor(palette.critical) colorWithAlphaComponent:MIN(0.24, motion.wash.value * 1.45)] setFill];
+        [[LMRawColor(palette.critical) colorWithAlphaComponent:MIN(0.24, motion.wash.value * 1.45) * reveal] setFill];
         [pill fill];
     }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
         NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:badge
                                                              xRadius:badgeSide * 0.5
                                                              yRadius:badgeSide * 0.5];
-        [LMRawColor(palette.accentText) setStroke];
+        [[LMRawColor(palette.accentText) colorWithAlphaComponent:reveal] setStroke];
         [ring setLineWidth:LMStrokeFocus];
         [ring stroke];
     }
     NSColor *glyphColor;
     if (!enabled) {
-        glyphColor = LMRawColor(palette.disabledText);
+        glyphColor = [LMRawColor(palette.disabledText) colorWithAlphaComponent:reveal];
     } else if (hoverT > 0.02) {
         glyphColor = [LMRawColor(LMMixHex(tabActive ? palette.accentText : palette.ink,
                                           palette.critical, hoverT))
-                      colorWithAlphaComponent:0.85 + 0.15 * hoverT];
+                      colorWithAlphaComponent:(0.85 + 0.15 * hoverT) * reveal];
     } else if (tabActive) {
-        glyphColor = [LMRawColor(palette.accentText) colorWithAlphaComponent:0.80];
+        glyphColor = [LMRawColor(palette.accentText) colorWithAlphaComponent:0.80 * reveal];
     } else {
-        glyphColor = [LMRawColor(palette.mutedStrong) colorWithAlphaComponent:0.68];
+        glyphColor = [LMRawColor(palette.mutedStrong) colorWithAlphaComponent:0.72 * reveal];
     }
     CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
     CGFloat glyphSide = round(13.5 * s) * iconScale;
