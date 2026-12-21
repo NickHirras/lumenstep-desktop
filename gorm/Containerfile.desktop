@@ -3,4 +3,4 @@ FROM localhost/lumen-gorm-build
 COPY gorm/src /gorm/src
 COPY gorm/compile gorm/gorm.patch /gorm/
 COPY kit/LumenKit.h kit/LumenTokens.h kit/LumenMotion.h kit/LumenBar.h kit/LumenBar.inc kit/LumenIcons.h kit/LumenLayout.h /kit/
-RUN mkdir /out && cp -a /src /out/tree && cd /out/tree && patch -s -p1 </gorm/gorm.patch && bash /gorm/compile
+RUN mkdir /out && cp -a /src /out/tree && cd /out/tree && patch -s -p1 </gorm/gorm.patch && bash /gorm/compile && rm -rf /out/tree

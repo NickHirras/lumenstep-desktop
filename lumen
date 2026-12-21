@@ -12,9 +12,7 @@ if [[ ${1:-} == local-install ]]; then
     shift
     exec python3 -B login/local_install.py "$@"
 fi
-if ! podman image exists localhost/lumen-dev; then
-    podman build -t lumen-dev .
-fi
+python3 -B desktop/image_cache.py ensure localhost/lumen-dev Containerfile .
 opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
 image=localhost/lumen-dev
 mode=${1:-run}

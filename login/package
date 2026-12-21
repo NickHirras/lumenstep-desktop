@@ -4,8 +4,20 @@ set -euo pipefail
 cd /source
 test "$(dpkg --print-architecture)" = amd64
 work=$(mktemp -d)
+export DPKG_DEB_THREADS_MAX=${DPKG_DEB_THREADS_MAX:-2}
+pkg_workers=${LUMEN_PACKAGE_WORKERS:-4}
+declare -a pkg_pids=()
+declare -a pkg_names=()
+pkg_active=0
+cleanup_work() {
+    wait 2>/dev/null || true
+    rm -rf "$work"
+}
+trap cleanup_work EXIT
 source login/suite
 bash login/resolve-dependencies "$suite" >"$work/dependencies"
+themes_hash=$(sha256sum desktop/decorations.py desktop/art.py desktop/config/themerc | sha256sum | awk '{print $1}')
+review_hash=$(sha256sum google/LumenReview.m google/build-review | sha256sum | awk '{print $1}')
 begin() {
     name=$1
     arch=${2:-amd64}
@@ -69,7 +81,14 @@ CONTROL
     for dir in "$dest/usr" "$dest/etc"; do
         if [[ -d $dir ]]; then chmod -R a+rX "$dir"; fi
     done
-    dpkg-deb --root-owner-group --build "$dest" /export/
+    while (( pkg_active >= pkg_workers )); do
+        wait -n || true
+        pkg_active=$((pkg_active - 1))
+    done
+    dpkg-deb --root-owner-group --build "$dest" /export/ &
+    pkg_pids+=("$!")
+    pkg_names+=("lumenstep-$name")
+    pkg_active=$((pkg_active + 1))
 }
 begin greeter
 mkdir -p "$root/opt"
@@ -84,7 +103,12 @@ theme="$dest/usr/share/sddm/themes/lumenstep"
 mkdir -p "$theme"
 install -m644 login/sddm/{Main.qml,metadata.desktop} "$theme/"
 install -m755 login/sddm/{postinst,prerm} "$dest/DEBIAN/"
-PYTHONPATH=desktop python3 -B -c 'import art, sys; art.wallpaper(1920,1200,False).write_to_png(sys.argv[1])' "$theme/Dusk.png"
+if [[ -f /opt/LumenGreeter.app/Resources/Dusk.png && -f /opt/lumen/themes.sha256 ]] && \
+   [[ "$themes_hash" == "$(cat /opt/lumen/themes.sha256)" ]]; then
+    install -m644 /opt/LumenGreeter.app/Resources/Dusk.png "$theme/Dusk.png"
+else
+    PYTHONPATH=desktop python3 -B -c 'import art, sys; art.wallpaper(1920,1200,False).write_to_png(sys.argv[1])' "$theme/Dusk.png"
+fi
 finish 'LumenStep login theme for SDDM'
 
 begin compositor
@@ -147,8 +171,13 @@ cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.
 install -m644 desktop/decorations.py desktop/capture.py desktop/capture_cli.py desktop/shutter.wav desktop/speaker-voices.oga desktop/media_keys.py desktop/now_playing.py "$root/desktop/"
 install -m644 desktop/shutter.copyright desktop/speaker-voices.copyright "$doc/"
 install -Dm644 /opt/lumen/whisper.cpp-LICENSE "$doc/whisper.cpp.copyright"
-HOME=/tmp python3 desktop/decorations.py
-cp -r /tmp/.local/share/themes /seed "$root/"
+if [[ -d /opt/lumen/themes && -f /opt/lumen/themes.sha256 ]] && \
+   [[ "$themes_hash" == "$(cat /opt/lumen/themes.sha256)" ]]; then
+    cp -r /opt/lumen/themes /seed "$root/"
+else
+    HOME=/tmp python3 desktop/decorations.py
+    cp -r /tmp/.local/share/themes /seed "$root/"
+fi
 finish 'LumenStep panel, dock and desktop artwork' runtime
 
 begin session all
@@ -218,7 +247,12 @@ while read -r base _; do
 done <desktop/applications
 begin accounts
 mkdir -p "$root/google"
-bash google/build-review "$root/LumenReview"
+if [[ -x /opt/lumen/LumenReview && -f /opt/lumen/LumenReview.sha256 ]] && \
+   [[ "$review_hash" == "$(cat /opt/lumen/LumenReview.sha256)" ]]; then
+    install -m755 /opt/lumen/LumenReview "$root/LumenReview"
+else
+    bash google/build-review "$root/LumenReview"
+fi
 install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,google_card,mailbox_service,drive_mount}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
 finish 'Online Accounts for mail, calendars, contacts and Google Drive' runtime
@@ -264,3 +298,12 @@ finish "Interface Builder visual designer and Fieldnotes sample" runtime
 
 begin developer all
 finish 'LumenStep developer tools' session projectcenter interface-builder terminal
+
+pkg_failed=0
+for i in "${!pkg_pids[@]}"; do
+    if ! wait "${pkg_pids[$i]}"; then
+        echo "Failed building package ${pkg_names[$i]}" >&2
+        pkg_failed=1
+    fi
+done
+(( pkg_failed == 0 ))

@@ -16,6 +16,6 @@ cp login/{README.md,recommends,dependencies,dependencies.sid} "$stage/$name/"
     done
     sha256sum ./*.deb >SHA256SUMS
 )
-tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+GZIP=-1 tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
 mv "$stage/$name.tar.gz" build/
 echo "Built build/$name.tar.gz"

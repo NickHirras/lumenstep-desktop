@@ -5,9 +5,11 @@ set -eu
 test "$LUMEN_DISPOSABLE_EDS" = 1
 root=/usr/lib/lumenstep
 if [[ ${1:-} != seat ]]; then
-    for pkg in session shell runtime theme compositor; do
-        dpkg-deb -x /src/build/packages/lumenstep-${pkg}_*.deb /
-    done
+    if [[ -z ${LUMEN_PANEL_PREEXTRACTED:-} ]]; then
+        for pkg in session shell runtime theme compositor; do
+            dpkg-deb -x /src/build/packages/lumenstep-${pkg}_*.deb /
+        done
+    fi
     # Disposable PulseAudio server with two synthetic sources and no hardware modules.
     mkdir /tmp/lumen-pulse
     chown lumen /tmp/lumen-pulse

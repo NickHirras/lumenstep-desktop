@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Pre-downloads GOA and Evolution Data Server packages + matching APT lists so
+# google/Containerfile.test installs offline without hitting Debian mirrors.
+FROM localhost/lumen-desktop-base:latest
+ARG DEBIAN_FRONTEND=noninteractive
+COPY login/dependencies /tmp/dependencies
+RUN apt-get update && apt-get clean && \
+    apt-get install -y --no-install-recommends --download-only \
+    dbus-x11 gir1.2-gmenu-3.0 desktop-file-utils pulseaudio pulseaudio-utils \
+    $(sed -nE 's/^(google|accounts)=//p' /tmp/dependencies | tr -d ',')

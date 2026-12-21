@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd "$(dirname "$0")/.."
-podman build -q -t localhost/lumen-goa-test -f google/Containerfile.test .
+python3 -B desktop/image_cache.py ensure localhost/lumen-goa-debs google/Containerfile.debs .
+python3 -B desktop/image_cache.py ensure localhost/lumen-goa-test google/Containerfile.test .
+if [[ ${1:-} == --prepare-only ]]; then
+    exit 0
+fi
 podman run --rm --network=none -v "$PWD:/src:ro" -e LUMEN_DISPOSABLE_EDS=1 localhost/lumen-goa-test bash -ec '
 export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_RUN=$(mktemp -d) LUMEN_INSTALLED=1
 cd /src/google
@@ -11,27 +15,49 @@ for package in accounts google; do
 done
 test -f /usr/lib/lumenstep/google/hub.py
 bash installed-test
-bash panel-test
-python3 -B /src/desktop/test_online_accounts.py
-python3 -B /src/desktop/test_settings_accounts.py
-python3 -B /src/desktop/test_launcher.py
-python3 -B /src/desktop/test_media.py
-python3 -B /src/desktop/test_notifications.py
-python3 -B /src/desktop/test_input_devices.py
-python3 -B /src/desktop/test_backgrounds.py
-python3 -B /src/desktop/test_user_profile.py
-python3 -B test_launch.py
-python3 -B test_accounts.py
-python3 -B test_goa.py
-python3 -B test_hub.py
-python3 -B test_google_card.py
-timeout 30 dbus-run-session -- bash client-test
-python3 -B test_mailbox_service.py
-python3 -B /src/mail/test_mail_pictures.py
-python3 -B /src/mail/test_mail_layout.py
-python3 -B test_release.py
-gcc $(gnustep-config --objc-flags) -Wno-unused-function -std=gnu11 -I /src/files -I /src/kit -o /tmp/drive-test /src/files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
-/tmp/drive-test
-timeout 60 dbus-run-session -- python3 -B test_eds.py -v
-echo "{\"op\":\"list\"}" | LUMEN_PERSONAL=1 timeout 30 dbus-run-session -- python3 -B -E -s /usr/lib/lumenstep/google/hub.py control | grep -F "\"accounts\": []"
+
+for pkg in session shell runtime theme compositor; do
+    dpkg-deb -x /src/build/packages/lumenstep-${pkg}_*.deb /
+done
+
+panel_log=$(mktemp)
+(
+    export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_RUN=$(mktemp -d)
+    export LUMEN_PANEL_PREEXTRACTED=1
+    bash panel-test
+) >"$panel_log" 2>&1 &
+panel_pid=$!
+
+unit_status=0
+(
+    export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_RUN=$(mktemp -d)
+    python3 -B /src/desktop/test_online_accounts.py
+    python3 -B /src/desktop/test_settings_accounts.py
+    python3 -B /src/desktop/test_launcher.py
+    python3 -B /src/desktop/test_media.py
+    python3 -B /src/desktop/test_notifications.py
+    python3 -B /src/desktop/test_input_devices.py
+    python3 -B /src/desktop/test_backgrounds.py
+    python3 -B /src/desktop/test_user_profile.py
+    python3 -B test_launch.py
+    python3 -B test_accounts.py
+    python3 -B test_goa.py
+    python3 -B test_hub.py
+    python3 -B test_google_card.py
+    timeout 30 dbus-run-session -- bash client-test
+    python3 -B test_mailbox_service.py
+    python3 -B /src/mail/test_mail_pictures.py
+    python3 -B /src/mail/test_mail_layout.py
+    python3 -B test_release.py
+    gcc $(gnustep-config --objc-flags) -Wno-unused-function -std=gnu11 -I /src/files -I /src/kit -o /tmp/drive-test /src/files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
+    /tmp/drive-test
+    timeout 60 dbus-run-session -- python3 -B test_eds.py -v
+    echo "{\"op\":\"list\"}" | LUMEN_PERSONAL=1 timeout 30 dbus-run-session -- python3 -B -E -s /usr/lib/lumenstep/google/hub.py control | grep -F "\"accounts\": []"
+) || unit_status=$?
+
+panel_status=0
+wait "$panel_pid" || panel_status=$?
+cat "$panel_log"
+rm -f "$panel_log"
+(( unit_status == 0 && panel_status == 0 ))
 '

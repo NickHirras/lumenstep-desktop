@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Offline build of patched labwc (native Wayland-only and XWayland-enabled)
+# on top of the cached labwc-toolchain stage.
+
+FROM localhost/lumen-labwc-toolchain:latest
+WORKDIR /native
+COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
+COPY desktop/arrange.h desktop/session-windows.h desktop/beside.h desktop/window-spring.h \
+     desktop/pip-cursor.h desktop/workspaces-ipc.h desktop/overview-gestures.h \
+     desktop/protocols/beside.xml src/
+COPY desktop/arrange.patch desktop/session-windows.patch desktop/beside.patch \
+     desktop/window-spring.patch desktop/pip-cursor.patch desktop/workspaces-ipc.patch \
+     desktop/overview-gestures.patch desktop/input.patch desktop/unified.patch \
+     desktop/dock.patch desktop/windows.patch desktop/switcher.patch \
+     desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch /tmp/
+RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
+    patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && \
+    patch -p1 < /tmp/windows.patch && patch -p1 < /tmp/switcher.patch && patch -p1 < /tmp/unresponsive.patch && \
+    patch -p1 < /tmp/dock-windows.patch && patch -p1 < /tmp/frames.patch && patch -p1 < /tmp/session-windows.patch && \
+    wayland-scanner server-header src/beside.xml src/beside-server.h && \
+    wayland-scanner private-code src/beside.xml src/beside-code.c && \
+    patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && \
+    patch -p1 < /tmp/window-spring.patch && patch -p1 < /tmp/pip-cursor.patch && \
+    patch -p1 < /tmp/workspaces-ipc.patch && patch -p1 < /tmp/overview-gestures.patch && \
+    meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
+    ninja -C out -j 6 && \
+    meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
+    ninja -C compat -j 6 && \
+    mkdir -p /out && cp out/labwc /out/labwc-native && cp compat/labwc /out/labwc-xwayland && \
+    rm -rf /native/out /native/compat /tmp/*.patch

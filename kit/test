@@ -11,15 +11,44 @@ compile() {
     # shellcheck disable=SC2046
     gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -I"$stage" "$@" $(gnustep-config --gui-libs)
 }
-compile -o "$out/probe" kit/probe.m
-compile -o "$out/Reading" projectcenter/template/Application/*.m
-compile -o "$out/Guide" projectcenter/template/Application/main.m projectcenter/template/Reader/AppController.m
+unit_tests=(date people selection preferences row-list table-columns progress chart versions transport comparison segments tab-sidebar tab-strip bar-group typography lifetime-activities)
+compile_workers=${LUMEN_JOBS:-4}
+compile_logs=$(mktemp -d)
+declare -a compile_pids=()
+declare -a compile_names=()
+compile_active=0
+queue_compile() {
+    local label=$1
+    shift
+    while (( compile_active >= compile_workers )); do
+        wait -n || true
+        compile_active=$((compile_active - 1))
+    done
+    compile "$@" >"$compile_logs/$label.log" 2>&1 &
+    compile_pids+=("$!")
+    compile_names+=("$label")
+    compile_active=$((compile_active + 1))
+}
+queue_compile probe -o "$out/probe" kit/probe.m
+queue_compile Reading -o "$out/Reading" projectcenter/template/Application/*.m
+queue_compile Guide -o "$out/Guide" projectcenter/template/Application/main.m projectcenter/template/Reader/AppController.m
+queue_compile date-picker -o "$out/date-picker" kit/date-picker-test.m
+for name in "${unit_tests[@]}"; do
+    queue_compile "$name-test" -o "$out/$name-test" "kit/$name-test.m"
+done
+compile_failed=0
+for i in "${!compile_pids[@]}"; do
+    if ! wait "${compile_pids[$i]}"; then
+        cat "$compile_logs/${compile_names[$i]}.log" >&2
+        compile_failed=1
+    fi
+done
+rm -rf "$compile_logs"
+(( compile_failed == 0 ))
 opts=(-GSTheme "$PWD/build/Lumen.theme" -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle)
-for name in date people selection preferences row-list table-columns progress chart versions transport comparison segments tab-sidebar tab-strip bar-group typography lifetime-activities; do
-    compile -o "$out/$name-test" "kit/$name-test.m"
+for name in "${unit_tests[@]}"; do
     timeout 30 "$out/$name-test" "${opts[@]}"
 done
-compile -o "$out/date-picker" kit/date-picker-test.m
 timeout 10 "$out/date-picker" "${opts[@]}" >"$out/date-picker.log" 2>&1 &
 pid=$!
 win=$(timeout 5 xdotool search --sync --onlyvisible --name '^Date picker probe$' | head -1)

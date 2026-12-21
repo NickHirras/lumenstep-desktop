@@ -13,10 +13,11 @@ if [[ $1 = container ]]; then
         dpkg-deb -x /src/build/packages/lumenstep-${p}_*.deb /
     done
     printf 'auth required pam_deny.so\n' >/etc/pam.d/swaylock
+    install -m 755 /src/login/locker/test /tmp/locker-test
     install -m 700 -d -o lumen /tmp/seat
     runuser -u lumen -- env XDG_RUNTIME_DIR=/tmp/seat LUMEN_SEAT_RUNTIME=/tmp/seat \
         WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
-        dbus-run-session -- /opt/lumen/labwc-native -S 'bash /src/login/locker/test guest'
+        dbus-run-session -- /opt/lumen/labwc-native -S 'bash /tmp/locker-test guest'
     test -f /tmp/seat/passed
     exit
 fi

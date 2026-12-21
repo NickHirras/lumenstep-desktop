@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Cached upstream C/C++ toolchains (wlroots, labwc source, swaylock, whisper.cpp)
+# and consolidated Debian runtime + development environment for LumenStep Desktop.
+
+FROM docker.io/library/debian:trixie-slim AS labwc-toolchain
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bzip2 ca-certificates curl gcc hwdata libpango1.0-dev libpng-dev \
+    libudev-dev libwlroots-0.18-dev libxml2-dev meson patch pkg-config \
+    wayland-protocols xwayland && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN curl -fsSL https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.18.2.orig.tar.bz2 -o source.tar.bz2 && \
+    echo 'a28061f7778f28f7be377fd4d6f0ebd58cb2a63b52460e9fde28e2ab43e80cab  source.tar.bz2' | sha256sum -c - && \
+    tar xjf source.tar.bz2 --strip-components=1 && rm -f source.tar.bz2 && \
+    mkdir -p /labwc-src && \
+    curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o /labwc-src/labwc.tar.gz && \
+    echo '746be2ff2d0c0c0b795c97fa24c7058f75586685c88a1194c243b6a846f938a5  /labwc-src/labwc.tar.gz' | sha256sum -c -
+
+FROM labwc-toolchain AS compositor
+COPY desktop/corners.h types/scene/
+COPY desktop/rounded.patch desktop/fractional-scale.patch /tmp/
+RUN patch -p1 < /tmp/rounded.patch && patch -p1 < /tmp/fractional-scale.patch && \
+    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release -Dc_args=-g
+COPY desktop/protocols/appmenu.xml types/seat/
+RUN cd types/seat && \
+    curl -fsSL https://raw.githubusercontent.com/GNOME/gtk/3.24.49/gdk/wayland/protocol/gtk-shell.xml -o gtk.xml && \
+    echo '6fc8d90da037ccffc25510574447560d683ce29f7787ff6f0747338ab4a64e2a  gtk.xml' | sha256sum -c - && \
+    for proto in appmenu gtk; do wayland-scanner server-header "$proto.xml" "$proto-server.h" && \
+        wayland-scanner private-code "$proto.xml" "$proto-code.c" || exit 1; done
+COPY desktop/appmenu.h types/seat/
+COPY desktop/appmenu.patch desktop/keyboard-enter.patch /tmp/
+RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
+    ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
+
+FROM labwc-toolchain AS screencopy
+WORKDIR /sc
+COPY desktop/lumen-screencopy.c /sc/
+RUN wayland-scanner client-header /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-client.h && \
+    wayland-scanner private-code /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-code.c && \
+    wayland-scanner client-header /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-client.h && \
+    wayland-scanner private-code /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-code.c && \
+    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c $(pkg-config --cflags --libs wayland-client)
+
+FROM docker.io/library/debian:trixie-slim AS locker
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gcc libcairo2-dev libpam0g-dev libwayland-dev \
+    libxkbcommon-dev meson pkg-config wayland-protocols xz-utils && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /locker
+COPY login/locker/ /locker/
+RUN bash /locker/build
+
+FROM docker.io/library/debian:trixie-slim AS whisper
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates cmake curl g++ glslc libvulkan-dev make pkg-config spirv-headers && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /whisper
+RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz -o whisper.tar.gz && \
+    echo '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445  whisper.tar.gz' | sha256sum -c - && \
+    tar xzf whisper.tar.gz --strip-components=1 && rm -f whisper.tar.gz && \
+    cmake -B build -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF \
+        -DGGML_VULKAN=ON \
+        -DWHISPER_BUILD_TESTS=OFF \
+        -DWHISPER_BUILD_SERVER=OFF \
+        -DWHISPER_BUILD_EXAMPLES=ON && \
+    cmake --build build -j 6 --target whisper-cli && \
+    strip build/bin/whisper-cli
+COPY desktop/lumen-whisper-stream.cpp /whisper/lumen-whisper-stream.cpp
+RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \
+        -Iinclude -Iggml/include \
+        /whisper/lumen-whisper-stream.cpp \
+        build/src/libwhisper.a \
+        build/ggml/src/libggml.a \
+        build/ggml/src/libggml-cpu.a \
+        build/ggml/src/ggml-vulkan/libggml-vulkan.a \
+        build/ggml/src/libggml-base.a \
+        -lvulkan -lpthread -ldl -lm \
+        -o build/bin/lumen-whisper-stream && \
+    strip build/bin/lumen-whisper-stream
+
+FROM localhost/lumen-dev:latest
+ARG DEBIAN_FRONTEND=noninteractive
+# Keep /var/lib/apt/lists populated so offline LumenStore and drag-test have
+# the Debian package catalog while /var/cache/apt/archives stays clean.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    adwaita-icon-theme appmenu-gtk3-module aspell-en at-spi2-core bubblewrap ca-certificates curl dbus-bin \
+    dbus-daemon dconf-gsettings-backend dconf-service dict-gcide dict-wn dpkg-dev featherpad ffmpeg \
+    fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji gir1.2-dbusmenu-gtk3-0.4 gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gnupg gnustep-make \
+    gobjc grim gsettings-desktop-schemas gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly \
+    labwc libaspell-dev libatk-bridge2.0-dev libcairo2-dev libdbusmenu-glib-dev libexif-dev libglib2.0-dev libgnustep-gui-dev \
+    libgomp1 libgphoto2-dev libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev libjpeg-dev libmd4c-dev libnotify-bin libpng-dev \
+    libpoppler-glib-dev libpulse-dev librsvg2-common libsndfile1-dev libtag-c-dev libv4l-dev libvterm-dev libvulkan1 \
+    libx11-dev make mousepad openssh-client patch pkg-config pulseaudio pulseaudio-utils \
+    python3-av python3-defusedxml python3-gi python3-gi-cairo python3-html5lib python3-pil python3-tinycss2 python3-xlib \
+    qt6-gtk-platformtheme qt6-wayland stockfish tesseract-ocr tesseract-ocr-eng tmux weasyprint wl-clipboard \
+    wlr-randr wlrctl wmctrl wtype xdg-desktop-portal xdg-desktop-portal-gtk xwayland zbar-tools && \
+    apt-get clean && \
+    useradd -m -u 1000 lumen && \
+    mkdir -p /etc/pulse/client.conf.d /seed /mail-seed /theme /opt/lumen /usr/lib/lumenstep && \
+    printf 'autospawn = no\n' >/etc/pulse/client.conf.d/00-no-autospawn.conf && \
+    ln -sfn /work/build/Lumen.theme /theme/Lumen.theme
+COPY terminal/install-font /tmp/install-font
+RUN bash /tmp/install-font && rm -f /tmp/install-font && fc-cache -f
+COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
+COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
+COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
+COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
+COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
+COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
+COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
+COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
+RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
+    chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE

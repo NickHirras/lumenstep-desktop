@@ -15,12 +15,15 @@ if [[ $mode == native-video-test ]]; then
 fi
 mkdir -p "$out"
 ./lumen build
-podman build -q -t localhost/lumen-wayland -f wayland/Containerfile .
-podman build -q -t localhost/lumen-gorm-build -f gorm/Containerfile gorm
-podman build -q -t localhost/lumen-gorm-stage -f gorm/Containerfile.desktop .
-podman build -q -t localhost/lumen-projectcenter-build -f projectcenter/Containerfile.build projectcenter
-podman build -q -t localhost/lumen-projectcenter-stage -f projectcenter/Containerfile.desktop .
-podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
+python3 -B desktop/image_cache.py ensure localhost/lumen-wayland wayland/Containerfile .
+python3 -B desktop/image_cache.py ensure localhost/lumen-gorm-build gorm/Containerfile gorm
+python3 -B desktop/image_cache.py ensure localhost/lumen-gorm-stage gorm/Containerfile.desktop .
+python3 -B desktop/image_cache.py ensure localhost/lumen-projectcenter-build projectcenter/Containerfile.build projectcenter
+python3 -B desktop/image_cache.py ensure localhost/lumen-projectcenter-stage projectcenter/Containerfile.desktop .
+python3 -B desktop/image_cache.py ensure localhost/lumen-labwc-toolchain desktop/Containerfile.base . --target labwc-toolchain
+python3 -B desktop/image_cache.py ensure localhost/lumen-labwc desktop/Containerfile.labwc .
+python3 -B desktop/image_cache.py ensure localhost/lumen-desktop-base desktop/Containerfile.base .
+python3 -B desktop/image_cache.py ensure localhost/lumen-desktop desktop/Containerfile .
 if [[ $mode == build ]]; then exit 0; fi
 if [[ $mode == session-* ]]; then
     suites=("${LUMEN_SUITE:-trixie}")

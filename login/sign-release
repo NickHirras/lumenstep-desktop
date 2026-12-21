@@ -22,4 +22,4 @@ for LUMEN_SUITE in trixie sid; do
     gpgv --keyring "$PWD/docs/lumenstep-archive.gpg" "build/archive$suffix/InRelease"
     mv "build/archive$suffix" "build/apt/$suite"
 done
-tar -czf build/lumenstep-apt.tar.gz -C build apt
+GZIP=-1 tar -czf build/lumenstep-apt.tar.gz -C build apt

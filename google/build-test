@@ -6,18 +6,29 @@ test -f build/Lumen.theme/Lumen || { echo "Build the Lumen theme first with ./lu
 podman run --pull=never --rm --init --network=none -v "$PWD:/source:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" --security-opt mask=/usr/bin/Xwayland \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
-    cp -r /source/{calendar,contacts,mail,kit,google} .
+    cp -r /source/google .
     mkdir -p /usr/lib/lumenstep
     cp -r google /usr/lib/lumenstep/
-    mkdir -p build/contacts build/calendar build/mail
-    bash contacts/build
-    bash calendar/build.sh
-    bash mail/build.sh
+    src_hash=$(cd /source && find calendar contacts mail kit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk "{print \$1}")
+    if [[ -d /opt/LumenContacts.app && -d /opt/LumenCalendar.app && -d /opt/LumenMail.app && -f /opt/lumen/google-apps.sha256 ]] && \
+       [[ "$src_hash" == "$(cat /opt/lumen/google-apps.sha256)" ]]; then
+        cp -r /source/kit .
+    else
+        cp -r /source/{calendar,contacts,mail,kit} .
+        mkdir -p build/contacts build/calendar build/mail
+        bash contacts/build &
+        p1=$!
+        bash calendar/build.sh &
+        p2=$!
+        bash mail/build.sh &
+        p3=$!
+        wait "$p1" "$p2" "$p3"
+        cp -r build/contacts/LumenContacts.app build/calendar/LumenCalendar.app build/mail/LumenMail.app /opt/
+    fi
     gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/view google/view-test.m $(gnustep-config --gui-libs)
     mkdir -p /run/lumen-google
     cp google/sample.json /run/lumen-google/mail.json
     timeout 12 xvfb-run -a /tmp/view
-    cp -r build/contacts/LumenContacts.app build/calendar/LumenCalendar.app build/mail/LumenMail.app /opt/
     timeout 25 xvfb-run -a python3 google/form-test.py
     export LUMEN_GOOGLE=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1 LUMEN_MAIL_SEED=/mail-seed
     export XDG_RUNTIME_DIR=/tmp/runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1

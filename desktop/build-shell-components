@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Compile all shell bundles, settings, greeter, capture, accessibility, and
+# helper executables in parallel with bounded concurrency (default 4).
+set -euo pipefail
+
+workers=${LUMEN_BUILD_WORKERS:-4}
+export LUMEN_JOBS=1
+logs=$(mktemp -d /tmp/lumen-build-shell.XXXXXX)
+trap 'rm -rf "$logs"' EXIT
+
+declare -a names=()
+declare -a pids=()
+active=0
+
+launch_task() {
+    local name=$1
+    shift
+    while (( active >= workers )); do
+        wait -n || true
+        active=$((active - 1))
+    done
+    (
+        set -euo pipefail
+        "$@"
+    ) >"$logs/$name.log" 2>&1 &
+    names+=("$name")
+    pids+=("$!")
+    active=$((active + 1))
+}
+
+task_menus() {
+    mkdir -p /opt/LumenMenus.bundle/Resources /opt/lumen
+    echo '{ NSExecutable = LumenMenus; NSPrincipalClass = LumenMenus; }' >/opt/LumenMenus.bundle/Resources/Info-gnustep.plist
+    # shellcheck disable=SC2046
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenMenus.bundle/LumenMenus desktop/LumenMenus.m \
+        $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+    # shellcheck disable=SC2046
+    gcc -O2 -Wall -Wextra -std=gnu11 -o /opt/lumen/lumen-open-dispatch desktop/lumen-open-dispatch.c \
+        $(pkg-config --cflags --libs gio-2.0)
+    chmod 755 /opt/lumen/lumen-open-dispatch
+}
+task_header() {
+    mkdir -p /opt/LumenHeader.bundle/Resources
+    echo '{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }' >/opt/LumenHeader.bundle/Resources/Info-gnustep.plist
+    # shellcheck disable=SC2046
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m \
+        $(gnustep-config --gui-libs)
+}
+task_media_helpers() {
+    mkdir -p /usr/lib/lumenstep
+    gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/media-key desktop/lumen-media-key.c
+    chmod 755 /usr/lib/lumenstep/media-key
+    gcc -O2 -Wall -o /usr/lib/lumenstep/mic-peak desktop/mic-peak.c -lpulse -lm
+    chmod 755 /usr/lib/lumenstep/mic-peak
+}
+task_review() {
+    bash google/build-review /opt/lumen/LumenReview
+    chmod 755 /opt/lumen/LumenReview
+    sha256sum google/LumenReview.m google/build-review | sha256sum | awk '{print $1}' >/opt/lumen/LumenReview.sha256
+}
+task_themes() {
+    local stage
+    stage=$(mktemp -d /tmp/lumen-themes.XXXXXX)
+    HOME="$stage" python3 desktop/decorations.py
+    rm -rf /opt/lumen/themes
+    cp -r "$stage/.local/share/themes" /opt/lumen/themes
+    rm -rf "$stage"
+    sha256sum desktop/decorations.py desktop/art.py desktop/config/themerc | sha256sum | awk '{print $1}' >/opt/lumen/themes.sha256
+}
+
+launch_task menus task_menus
+launch_task header task_header
+launch_task settings bash desktop/build-settings
+launch_task capture bash desktop/build-capture
+launch_task clipboard bash desktop/build-clipboard
+launch_task clip bash desktop/clip/build
+launch_task media-helpers task_media_helpers
+launch_task greeter bash login/greeter/build
+launch_task shell bash desktop/build-shell
+launch_task now-playing bash desktop/build-now-playing
+launch_task accessibility bash desktop/build-accessibility
+launch_task quick-insert bash desktop/build-quick-insert
+launch_task actions bash desktop/build-actions
+launch_task review task_review
+launch_task themes task_themes
+
+failed=0
+for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+        echo "=== Failed building ${names[$i]} ===" >&2
+        cat "$logs/${names[$i]}.log" >&2
+        failed=1
+    fi
+done
+(( failed == 0 ))
+
+chmod 755 /usr/bin/lumen-capture \
+    /usr/lib/lumenstep/copy-capture \
+    /usr/lib/lumenstep/show-capture \
+    /usr/lib/lumenstep/show-notifications \
+    /usr/lib/lumenstep/show-activity \
+    /usr/lib/lumenstep/show-apps \
+    /opt/lumen/xdg-terminal-exec
+chmod 644 /opt/lumen/tokens.json /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
+chmod -R a+rX /seed /mail-seed /opt /work /usr/include/LumenStep /usr/lib/lumenstep

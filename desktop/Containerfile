@@ -1,145 +1,27 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-FROM localhost/lumen-dev:latest AS apps
+# Assembles the complete LumenStep desktop image on top of cached base toolchains,
+# compiling standalone applications and shell components in parallel stages.
+
+FROM localhost/lumen-desktop-base:latest
 ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    dpkg-dev patch fonts-liberation2 labwc libx11-dev wtype xwayland grim wlr-randr wlrctl wmctrl dbus-daemon \
-    python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 \
-    adwaita-icon-theme fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-xlib librsvg2-common appmenu-gtk3-module gir1.2-dbusmenu-gtk3-0.4 \
-    featherpad mousepad libdbusmenu-glib-dev libglib2.0-dev libmd4c-dev pkg-config \
-    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-    gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-    gstreamer1.0-plugins-ugly gstreamer1.0-libav && rm -rf /var/lib/apt/lists/*
+
+COPY --from=localhost/lumen-labwc:latest /out/labwc-native /opt/lumen/labwc-native
+COPY --from=localhost/lumen-labwc:latest /out/labwc-xwayland /opt/lumen/labwc-xwayland
+COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
+COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
+COPY --from=localhost/lumen-projectcenter-stage:latest /out/root/usr/local/ /usr/local/
+COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
+RUN ldconfig
+
 COPY kit kit
+RUN bash kit/install-headers /usr/include/LumenStep
+
+# Stage 1: Standalone first-party GNUstep applications and offline demo seeds.
 COPY contacts contacts
 COPY calendar calendar
 COPY files files
 COPY pikopixel/afterglow.py /tmp/afterglow.py
-RUN mkdir -p build/contacts build/files build/calendar /seed /mail-seed /theme && \
-    bash contacts/build && bash files/compile && bash calendar/build.sh && \
-    cp -r build/contacts/LumenContacts.app build/files/LumenFiles.app build/calendar/LumenCalendar.app /opt/ && \
-    cp build/contacts/seed /opt/contacts-seed && \
-    python3 /tmp/afterglow.py /seed/Afterglow.png && cp files/FieldNotes.rtf /seed/ && \
-    ln -s /work/build/Lumen.theme /theme/Lumen.theme
-FROM docker.io/library/debian:trixie-slim AS toolchain
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libwlroots-0.18-dev meson gcc pkg-config curl ca-certificates bzip2 patch wayland-protocols xwayland
-WORKDIR /src
-RUN curl -fsSL https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.18.2.orig.tar.bz2 -o source.tar.bz2 && \
-    echo 'a28061f7778f28f7be377fd4d6f0ebd58cb2a63b52460e9fde28e2ab43e80cab  source.tar.bz2' | sha256sum -c - && \
-    tar xjf source.tar.bz2 --strip-components=1
-RUN apt-get install -y --no-install-recommends hwdata
-FROM toolchain AS compositor
-COPY desktop/corners.h types/scene/
-COPY desktop/rounded.patch desktop/fractional-scale.patch /tmp/
-RUN patch -p1 < /tmp/rounded.patch && patch -p1 < /tmp/fractional-scale.patch && \
-    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release -Dc_args=-g
-COPY desktop/protocols/appmenu.xml types/seat/
-RUN cd types/seat && \
-    curl -fsSL https://raw.githubusercontent.com/GNOME/gtk/3.24.49/gdk/wayland/protocol/gtk-shell.xml -o gtk.xml && \
-    echo '6fc8d90da037ccffc25510574447560d683ce29f7787ff6f0747338ab4a64e2a  gtk.xml' | sha256sum -c - && \
-    for proto in appmenu gtk; do wayland-scanner server-header "$proto.xml" "$proto-server.h" && \
-        wayland-scanner private-code "$proto.xml" "$proto-code.c" || exit 1; done
-COPY desktop/appmenu.h types/seat/
-COPY desktop/appmenu.patch desktop/keyboard-enter.patch /tmp/
-RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
-    ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
-FROM toolchain AS native
-ARG DEBIAN_FRONTEND=noninteractive
-WORKDIR /native
-COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
-COPY desktop/arrange.h src/
-COPY desktop/arrange.patch /tmp/
-COPY desktop/session-windows.h desktop/beside.h desktop/window-spring.h desktop/pip-cursor.h desktop/workspaces-ipc.h desktop/overview-gestures.h desktop/protocols/beside.xml src/
-COPY desktop/session-windows.patch desktop/beside.patch desktop/window-spring.patch desktop/pip-cursor.patch desktop/workspaces-ipc.patch desktop/overview-gestures.patch /tmp/
-COPY desktop/input.patch desktop/unified.patch desktop/dock.patch desktop/windows.patch desktop/switcher.patch desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch /tmp/
-RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev libxml2-dev libpango1.0-dev libpng-dev && \
-    curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o labwc.tar.gz && \
-    echo '746be2ff2d0c0c0b795c97fa24c7058f75586685c88a1194c243b6a846f938a5  labwc.tar.gz' | sha256sum -c - && \
-    tar xzf labwc.tar.gz --strip-components=1 && \
-    patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && patch -p1 < /tmp/windows.patch && patch -p1 < /tmp/switcher.patch && patch -p1 < /tmp/unresponsive.patch && patch -p1 < /tmp/dock-windows.patch && patch -p1 < /tmp/frames.patch && patch -p1 < /tmp/session-windows.patch && \
-    wayland-scanner server-header src/beside.xml src/beside-server.h && \
-    wayland-scanner private-code src/beside.xml src/beside-code.c && patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && patch -p1 < /tmp/window-spring.patch && patch -p1 < /tmp/pip-cursor.patch && patch -p1 < /tmp/workspaces-ipc.patch && patch -p1 < /tmp/overview-gestures.patch && \
-    meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
-    ninja -C out -j 6 && \
-    meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
-    ninja -C compat -j 6
-FROM toolchain AS screencopy
-WORKDIR /sc
-COPY desktop/lumen-screencopy.c /sc/
-RUN wayland-scanner client-header /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-client.h && \
-    wayland-scanner private-code /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-code.c && \
-    wayland-scanner client-header /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-client.h && \
-    wayland-scanner private-code /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-code.c && \
-    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c $(pkg-config --cflags --libs wayland-client)
-FROM docker.io/library/debian:trixie-slim AS locker
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends meson gcc pkg-config curl ca-certificates xz-utils libcairo2-dev libpam0g-dev libwayland-dev libxkbcommon-dev wayland-protocols
-WORKDIR /locker
-COPY login/locker/ /locker/
-RUN bash /locker/build
-FROM docker.io/library/debian:trixie-slim AS whisper
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    cmake g++ make pkg-config curl ca-certificates libvulkan-dev glslc spirv-headers && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /whisper
-RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz -o whisper.tar.gz && \
-    echo '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445  whisper.tar.gz' | sha256sum -c - && \
-    tar xzf whisper.tar.gz --strip-components=1 && \
-    cmake -B build -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_SHARED_LIBS=OFF \
-        -DGGML_NATIVE=OFF \
-        -DGGML_VULKAN=ON \
-        -DWHISPER_BUILD_TESTS=OFF \
-        -DWHISPER_BUILD_SERVER=OFF \
-        -DWHISPER_BUILD_EXAMPLES=ON && \
-    cmake --build build -j 6 --target whisper-cli && \
-    strip build/bin/whisper-cli
-COPY desktop/lumen-whisper-stream.cpp /whisper/lumen-whisper-stream.cpp
-RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \
-        -Iinclude -Iggml/include \
-        /whisper/lumen-whisper-stream.cpp \
-        build/src/libwhisper.a \
-        build/ggml/src/libggml.a \
-        build/ggml/src/libggml-cpu.a \
-        build/ggml/src/ggml-vulkan/libggml-vulkan.a \
-        build/ggml/src/libggml-base.a \
-        -lvulkan -lpthread -ldl -lm \
-        -o build/bin/lumen-whisper-stream && \
-    strip build/bin/lumen-whisper-stream
-FROM apps
-ARG DEBIAN_FRONTEND=noninteractive
-COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
-COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
-RUN apt-get update && apt-get install -y --no-install-recommends qt6-wayland qt6-gtk-platformtheme && rm -rf /var/lib/apt/lists/*
-COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
-COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
-COPY desktop/LumenMenus.m desktop/lumen-open-dispatch.c desktop/
-RUN mkdir -p /opt/LumenMenus.bundle/Resources /opt/lumen && \
-    echo '{ NSExecutable = LumenMenus; NSPrincipalClass = LumenMenus; }' >/opt/LumenMenus.bundle/Resources/Info-gnustep.plist && \
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenMenus.bundle/LumenMenus desktop/LumenMenus.m \
-    $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0) && \
-    gcc -O2 -Wall -Wextra -std=gnu11 -o /opt/lumen/lumen-open-dispatch desktop/lumen-open-dispatch.c $(pkg-config --cflags --libs gio-2.0) && \
-    chmod 755 /opt/lumen/lumen-open-dispatch
-RUN useradd -m -u 1000 lumen
-COPY --from=native /native/out/labwc /opt/lumen/labwc-native
-COPY --from=native /native/compat/labwc /opt/lumen/labwc-xwayland
-RUN apt-get update && apt-get install -y --no-install-recommends libpng-dev libjpeg-dev wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk
-COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
-COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
-COPY desktop/LumenHeader.m desktop/app-icons.h desktop/
-RUN mkdir -p /opt/LumenHeader.bundle/Resources && \
-    echo '{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }' >/opt/LumenHeader.bundle/Resources/Info-gnustep.plist && \
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
-# The nested desktop uses its own cached catalog and cannot apply transactions.
 COPY store store
-RUN bash store/build.sh && cp -r build/store/LumenStore.app /opt/
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpoppler-glib-dev libcairo2-dev libgphoto2-dev libexif-dev libv4l-dev \
-    libsndfile1-dev python3-av python3-defusedxml libpulse-dev libtag-c-dev python3-pil dict-wn dict-gcide stockfish
 COPY preview preview
 COPY reader reader
 COPY music music
@@ -150,79 +32,43 @@ COPY activity activity
 COPY calculator calculator
 COPY dictionary dictionary
 COPY chess chess
-RUN set -e; for app in preview reader music tv camera fonts activity calculator dictionary chess; do \
-    bash "$app/build.sh"; cp -r "build/$app/"*.app /opt/; done
-RUN apt-get update && apt-get install -y --no-install-recommends make gobjc gnustep-make libgnustep-gui-dev && rm -rf /var/lib/apt/lists/*
-RUN bash kit/install-headers /usr/include/LumenStep
-COPY --from=localhost/lumen-projectcenter-stage:latest /out/root/usr/local/ /usr/local/
-COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
-RUN ldconfig
 COPY gorm/sample /work/gorm/sample
-COPY projectcenter /work/projectcenter
-RUN OUT=/opt bash projectcenter/build.sh
 COPY gorm/start /work/gorm/start
-RUN ln -sfn /work/gorm /work/interface-builder
-RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev tmux openssh-client libnotify-bin libaspell-dev aspell-en
-COPY terminal/install-font /tmp/install-font
-RUN bash /tmp/install-font
+COPY projectcenter /work/projectcenter
 COPY editor /work/editor
-RUN bash editor/build.sh && cp -r build/editor/LumenEditor.app /opt/
 COPY terminal /work/terminal
-RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
-COPY desktop/LumenSettings.m desktop/build-settings desktop/LumenCapture.m desktop/build-capture desktop/
-RUN bash desktop/build-settings && bash desktop/build-capture
-COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
-COPY desktop/clipboard.py desktop/LumenClipboard.m desktop/build-clipboard desktop/clipboard-seat.c desktop/clipboard-preview.c desktop/
+COPY mail mail
+COPY desktop/build-apps desktop/build-apps
+RUN bash desktop/build-apps
+
+# Stage 2: Shell bundles, Settings, Greeter, Capture, Accessibility, and launchers.
 COPY wayland/wlr-data-control-unstable-v1.xml wayland/
-RUN bash desktop/build-clipboard
+COPY desktop/LumenMenus.m desktop/lumen-open-dispatch.c \
+     desktop/LumenHeader.m desktop/app-icons.h \
+     desktop/LumenSettings.m desktop/build-settings \
+     desktop/LumenCapture.m desktop/build-capture \
+     desktop/clipboard.py desktop/LumenClipboard.m desktop/build-clipboard \
+     desktop/clipboard-seat.c desktop/clipboard-preview.c \
+     desktop/lumen-media-key.c desktop/mic-peak.c \
+     desktop/art.py desktop/decorations.py \
+     desktop/LumenShell.m desktop/Native*.inc desktop/build-shell \
+     desktop/LumenNowPlaying.m desktop/build-now-playing \
+     desktop/LumenAccessibility.m desktop/build-accessibility \
+     desktop/LumenQuickInsert.m desktop/build-quick-insert \
+     desktop/LumenActions.m desktop/build-actions desktop/actions_broker.py \
+     desktop/build-shell-components desktop/
 COPY desktop/clip desktop/clip
-RUN bash desktop/clip/build
+COPY desktop/config/themerc desktop/config/themerc
 COPY desktop/copy-capture /usr/lib/lumenstep/copy-capture
 COPY desktop/lumen-capture /usr/bin/lumen-capture
 COPY desktop/capture_cli.py /usr/lib/lumenstep/desktop/capture_cli.py
 COPY login/show-capture /usr/lib/lumenstep/show-capture
-RUN chmod 755 /usr/bin/lumen-capture /usr/lib/lumenstep/copy-capture /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils tesseract-ocr tesseract-ocr-eng zbar-tools && mkdir -p /etc/pulse/client.conf.d && printf 'autospawn = no\n' >/etc/pulse/client.conf.d/00-no-autospawn.conf && rm -rf /var/lib/apt/lists/*
-COPY desktop/lumen-media-key.c desktop/mic-peak.c desktop/
-RUN mkdir -p /usr/lib/lumenstep && gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/media-key desktop/lumen-media-key.c && chmod 755 /usr/lib/lumenstep/media-key
-RUN gcc -O2 -Wall -o /usr/lib/lumenstep/mic-peak desktop/mic-peak.c -lpulse -lm
-COPY desktop/art.py desktop/
 COPY login/greeter login/greeter/
-RUN bash login/greeter/build && chmod -R a+rX /seed /mail-seed /opt /work /usr/include/LumenStep /usr/lib/lumenstep
 COPY docs/hig/tokens.json /opt/lumen/tokens.json
 COPY login/show-notifications /usr/lib/lumenstep/show-notifications
 COPY login/show-activity /usr/lib/lumenstep/show-activity
-RUN chmod 755 /usr/lib/lumenstep/show-notifications /usr/lib/lumenstep/show-activity && chmod 644 /opt/lumen/tokens.json
-
-# Build Mail after Poppler is available for the native reading pane.
-# Keep the final package index for the offline Store and its .deb drop test.
-RUN apt-get update && apt-get install -y --no-install-recommends weasyprint python3-html5lib python3-tinycss2 bubblewrap
-COPY mail mail
-RUN bash mail/build.sh && cp -r build/mail/LumenMail.app /opt/ && python3 mail/seed.py /mail-seed && \
-    chmod -R a+rX /work/mail /opt/LumenMail.app /mail-seed
-
-COPY desktop/LumenShell.m desktop/Native*.inc desktop/build-shell desktop/LumenNowPlaying.m desktop/build-now-playing desktop/
 COPY login/show-apps /usr/lib/lumenstep/show-apps
-RUN chmod 755 /usr/lib/lumenstep/show-apps && bash desktop/build-shell && bash desktop/build-now-playing
-
-COPY desktop/LumenAccessibility.m desktop/build-accessibility desktop/
-RUN apt-get update && apt-get install -y --no-install-recommends libatk-bridge2.0-dev at-spi2-core && \
-    bash desktop/build-accessibility && chmod -R a+rX /opt/LumenAccessibility.bundle
-
 COPY login/xdg-terminal-exec /opt/lumen/xdg-terminal-exec
 COPY login/lumenstep-xdg-terminals.list /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
-RUN chmod 755 /opt/lumen/xdg-terminal-exec && chmod 644 /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
-
-COPY desktop/LumenQuickInsert.m desktop/build-quick-insert desktop/
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-color-emoji && \
-    rm -rf /var/lib/apt/lists/* && fc-cache -f && \
-    bash desktop/build-quick-insert && chmod -R a+rX /opt/LumenQuickInsert.app
-
-COPY desktop/LumenActions.m desktop/build-actions desktop/actions_broker.py desktop/
-RUN bash desktop/build-actions && chmod -R a+rX /opt/LumenActions.app
-
-RUN apt-get update && apt-get install -y --no-install-recommends libvulkan1 libgomp1 && \
-    rm -rf /var/lib/apt/lists/*
-COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
-COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
-COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
-RUN chmod 755 /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && chmod 644 /opt/lumen/whisper.cpp-LICENSE
+COPY google/LumenReview.m google/build-review google/
+RUN bash desktop/build-shell-components

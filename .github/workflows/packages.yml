@@ -10,49 +10,172 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: packages-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  build:
+  prepare:
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Check release version and ancestry
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           test "$GITHUB_REF_NAME" = "v$(cat login/version)"
           git merge-base --is-ancestor HEAD origin/main
-      - name: Prepare rootless containers
+      - name: Reuse verified main build artifact when available
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs dpkg-dev
+          version=$(cat login/version)
+          run_id=$(gh api "repos/$GH_REPO/actions/workflows/packages.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&status=completed&per_page=10" \
+            --jq '.workflow_runs[] | select(.conclusion == "success" and .head_sha == "'"$GITHUB_SHA"'" and .head_branch == "main" and .event == "push") | .id' | head -n1 || true)
+          if [[ -n "$run_id" ]] && gh run download "$run_id" -n debian-amd64 -D build; then
+            if (
+              set -euo pipefail
+              cd build
+              test -f "lumenstep-trixie-${version}-amd64.tar.gz"
+              test -f "lumenstep-sid-${version}+sid1-amd64.tar.gz"
+              sha256sum -c SHA256SUMS
+              stage=$(mktemp -d)
+              trap 'rm -rf "$stage"' EXIT
+              for suite in trixie sid; do
+                tar xzf "lumenstep-${suite}-"*-amd64.tar.gz -C "$stage"
+                (cd "$stage/lumenstep-${suite}-"*-amd64 && sha256sum -c SHA256SUMS && test -f lumenstep-accounts_*_amd64.deb)
+              done
+            ); then
+              echo "Reused verified debian-amd64 artifact from main run $run_id ($GITHUB_SHA)"
+              echo "reused=true" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            rm -rf build
+          fi
+          echo "No reusable main artifact found for $GITHUB_SHA; running full build"
+          echo "reused=false" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.reuse.outputs.reused == 'true'
+        with:
+          name: debian-amd64
+          path: |
+            build/*.tar.gz
+            build/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  build:
+    needs: prepare
+    if: >-
+      !cancelled() &&
+      (needs.prepare.result == 'skipped' ||
+       (needs.prepare.result == 'success' && needs.prepare.outputs.reused != 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compute base container cache key
+        id: cache-key
+        run: |
+          echo "key=lumen-podman-v1-$(python3 -B desktop/image_cache.py ci-key)" >>"$GITHUB_OUTPUT"
+      - name: Restore cached base container images
+        id: podman-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/lumen-podman
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: |
+            lumen-podman-v1-
+      - name: Prepare rootless containers and base images
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns fuse-overlayfs dpkg-dev
           podman unshare true
-      - name: Prepare Debian base image
-        run: |
+          if [[ -f ~/.cache/lumen-podman/base-images.tar ]]; then
+            podman load -q -i ~/.cache/lumen-podman/base-images.tar
+            rm -f ~/.cache/lumen-podman/base-images.tar
+          fi
           image=docker.io/library/debian:trixie-slim
-          if ! podman pull "$image"; then
-            # Shared runners can exhaust Docker Hub's anonymous pull allowance.
-            # Use the verified amd64 trixie-slim manifest on the public mirror.
-            digest=sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
-            id=$(podman pull -q "public.ecr.aws/docker/library/debian@$digest")
-            podman tag "$id" "$image"
+          if ! podman image exists "$image"; then
+            if ! podman pull "$image"; then
+              # Shared runners can exhaust Docker Hub's anonymous pull allowance.
+              # Use the verified amd64 trixie-slim manifest on the public mirror.
+              digest=sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+              id=$(podman pull -q "public.ecr.aws/docker/library/debian@$digest")
+              podman tag "$id" "$image"
+            fi
           fi
       - run: ./lumen test
       - run: ./lumen packages both
-      - run: bash login/greeter/test
-      - run: bash login/locker/test
-      - run: bash google/check
-      - run: LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test
+      - name: Prepare GOA test container
+        run: bash google/check --prepare-only
+      - name: Verify packaged greeter, locker, and Online Accounts in parallel
+        run: |
+          logs=$(mktemp -d)
+          trap 'rm -rf "$logs"' EXIT
+          bash login/greeter/test >"$logs/greeter.log" 2>&1 &
+          pid_greeter=$!
+          bash login/locker/test >"$logs/locker.log" 2>&1 &
+          pid_locker=$!
+          bash google/check >"$logs/google-check.log" 2>&1 &
+          pid_check=$!
+          LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test >"$logs/google-build.log" 2>&1 &
+          pid_build=$!
+
+          failed=0
+          for entry in \
+            "greeter:$pid_greeter:login/greeter/test" \
+            "locker:$pid_locker:login/locker/test" \
+            "google-check:$pid_check:google/check" \
+            "google-build:$pid_build:google/build-test"; do
+            IFS=: read -r key pid label <<<"$entry"
+            status=0
+            wait "$pid" || status=$?
+            echo "::group::$label (exit $status)"
+            cat "$logs/$key.log"
+            echo "::endgroup::"
+            if (( status != 0 )); then
+              echo "::error::$label failed with exit code $status"
+              failed=1
+            fi
+          done
+          (( failed == 0 ))
       - name: Check bundles
         run: |
           cd build
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
           for suite in trixie sid; do
-            tar xzf lumenstep-"$suite"-*-amd64.tar.gz
-            (cd lumenstep-"$suite"-*-amd64 && sha256sum -c SHA256SUMS && test -f lumenstep-accounts_*_amd64.deb)
+            tar xzf lumenstep-"$suite"-*-amd64.tar.gz -C "$stage"
+            (cd "$stage"/lumenstep-"$suite"-*-amd64 && sha256sum -c SHA256SUMS && test -f lumenstep-accounts_*_amd64.deb)
           done
           sha256sum *.tar.gz > SHA256SUMS
+      - name: Export updated base container cache archive
+        if: steps.podman-cache.outputs.cache-hit != 'true'
+        run: |
+          podman image prune -f
+          mkdir -p ~/.cache/lumen-podman
+          # shellcheck disable=SC2046
+          podman save -q -m -o ~/.cache/lumen-podman/base-images.tar $(python3 -B desktop/image_cache.py ci-images)
+      - name: Save base container cache
+        if: steps.podman-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/lumen-podman
+          key: ${{ steps.cache-key.outputs.key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: debian-amd64
@@ -61,10 +184,16 @@ jobs:
             build/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
+
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, build]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.reused == 'true' || needs.build.result == 'success')
     environment: apt-signing
-    needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -79,8 +208,8 @@ jobs:
       - name: Verify and prepare archive tooling
         run: |
           (cd build && sha256sum -c SHA256SUMS)
-          sudo apt-get update
-          sudo apt-get install -y dpkg-dev gnupg
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev gnupg
       - name: Sign the Debian archives
         env:
           LUMEN_APT_SIGNING_SUBKEY: ${{ secrets.LUMEN_APT_SIGNING_SUBKEY }}
@@ -93,18 +222,15 @@ jobs:
           cd build
           sha256sum lumenstep-apt.tar.gz >>SHA256SUMS
           notes=(--generate-notes)
-          if [[ "$GITHUB_REF_NAME" == v0.5.0-1 ]]; then notes=(--notes-file ../docs/release-0.5.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.0-1 ]]; then notes=(--notes-file ../docs/release-0.6.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.1-1 ]]; then notes=(--notes-file ../docs/release-0.6.1.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.2-1 ]]; then notes=(--notes-file ../docs/release-0.6.2.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.3-1 ]]; then notes=(--notes-file ../docs/release-0.6.3.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.4-1 ]]; then notes=(--notes-file ../docs/release-0.6.4.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.5-1 || "$GITHUB_REF_NAME" == v0.6.5-2 ]]; then notes=(--notes-file ../docs/release-0.6.5.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.6.6-1 ]]; then notes=(--notes-file ../docs/release-0.6.6.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.7.0-1 ]]; then notes=(--notes-file ../docs/release-0.7.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.7.1-1 ]]; then notes=(--notes-file ../docs/release-0.7.1.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.7.2-1 || "$GITHUB_REF_NAME" == v0.7.2-2 ]]; then notes=(--notes-file ../docs/release-0.7.2.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.7.3-1 ]]; then notes=(--notes-file ../docs/release-0.7.3.md); fi
-          if [[ "$GITHUB_REF_NAME" == v0.8.0-1 || "$GITHUB_REF_NAME" == v0.8.0-2 || "$GITHUB_REF_NAME" == v0.8.0-3 ]]; then notes=(--notes-file ../docs/release-0.8.md); fi
+          ver=${GITHUB_REF_NAME#v}
+          upstream=${ver%-*}
+          minor=${upstream%.*}
+          if [[ -f ../docs/release-$ver.md ]]; then
+            notes=(--notes-file "../docs/release-$ver.md")
+          elif [[ -f ../docs/release-$upstream.md ]]; then
+            notes=(--notes-file "../docs/release-$upstream.md")
+          elif [[ $upstream == "$minor.0" && -f ../docs/release-$minor.md ]]; then
+            notes=(--notes-file "../docs/release-$minor.md")
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" \
             --title "LumenStep $GITHUB_REF_NAME" *.tar.gz SHA256SUMS

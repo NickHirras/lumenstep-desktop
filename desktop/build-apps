@@ -1,0 +1,105 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Compile all standalone first-party GNUstep applications and seed fixtures in
+# parallel with bounded worker concurrency (default 4, single-threaded per job).
+set -euo pipefail
+
+workers=${LUMEN_BUILD_WORKERS:-4}
+export LUMEN_JOBS=1
+logs=$(mktemp -d /tmp/lumen-build-apps.XXXXXX)
+trap 'rm -rf "$logs"' EXIT
+
+declare -a names=()
+declare -a pids=()
+active=0
+
+launch_task() {
+    local name=$1
+    shift
+    while (( active >= workers )); do
+        wait -n || true
+        active=$((active - 1))
+    done
+    (
+        set -euo pipefail
+        "$@"
+    ) >"$logs/$name.log" 2>&1 &
+    names+=("$name")
+    pids+=("$!")
+    active=$((active + 1))
+}
+
+task_contacts() {
+    mkdir -p build/contacts
+    bash contacts/build
+    cp -r build/contacts/LumenContacts.app /opt/
+    cp build/contacts/seed /opt/contacts-seed
+}
+task_files() {
+    mkdir -p build/files
+    bash files/compile
+    cp -r build/files/LumenFiles.app /opt/
+}
+task_calendar() {
+    mkdir -p build/calendar
+    bash calendar/build.sh
+    cp -r build/calendar/LumenCalendar.app /opt/
+}
+task_store() {
+    bash store/build.sh
+    cp -r build/store/LumenStore.app /opt/
+}
+task_standard_app() {
+    local app=$1
+    bash "$app/build.sh"
+    cp -r "build/$app/"*.app /opt/
+}
+task_projectcenter() {
+    OUT=/opt bash projectcenter/build.sh
+}
+task_editor() {
+    bash editor/build.sh
+    cp -r build/editor/LumenEditor.app /opt/
+}
+task_terminal() {
+    bash terminal/build.sh
+    cp -r build/terminal/LumenTerminal.app /opt/
+}
+task_mail() {
+    bash mail/build.sh
+    cp -r build/mail/LumenMail.app /opt/
+    python3 mail/seed.py /mail-seed
+}
+task_seed() {
+    python3 /tmp/afterglow.py /seed/Afterglow.png
+    cp files/FieldNotes.rtf /seed/
+}
+
+launch_task contacts task_contacts
+launch_task files task_files
+launch_task calendar task_calendar
+launch_task store task_store
+for app in preview reader music tv camera fonts activity calculator dictionary chess; do
+    launch_task "$app" task_standard_app "$app"
+done
+launch_task projectcenter task_projectcenter
+launch_task editor task_editor
+launch_task terminal task_terminal
+launch_task mail task_mail
+launch_task seed task_seed
+
+failed=0
+for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+        echo "=== Failed building ${names[$i]} ===" >&2
+        cat "$logs/${names[$i]}.log" >&2
+        failed=1
+    fi
+done
+(( failed == 0 ))
+
+ln -sfn /work/gorm /work/interface-builder
+find calendar contacts mail kit -type f -print0 | LC_ALL=C sort -z | \
+    xargs -0 sha256sum | sha256sum | awk '{print $1}' >/opt/lumen/google-apps.sha256
+chmod -R a+rX /work/mail /opt/LumenMail.app /mail-seed /seed
+rm -f /tmp/afterglow.py
