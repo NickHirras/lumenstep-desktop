@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.request
 import wave
 
@@ -62,6 +63,11 @@ VULKAN_MODEL_FILES = (
 BUNDLED_WHISPER_PATHS = (
     Path('/usr/lib/lumenstep/opt/lumen/whisper-cli'),
     Path('/opt/lumen/whisper-cli'),
+)
+
+BUNDLED_STREAM_PATHS = (
+    Path('/usr/lib/lumenstep/opt/lumen/lumen-whisper-stream'),
+    Path('/opt/lumen/lumen-whisper-stream'),
 )
 
 # Pinned quantized whisper.cpp model metadata for explicit personal online installs.
@@ -288,14 +294,36 @@ _EXPLICIT_PUNCT = (
 )
 
 _SCRATCH_RE = re.compile(
-    r'(?:,\s*|\s+|\A)(?:(?:oh|no|wait)[,\s]+)?(?:scratch\s+that|never\s+mind|forget\s+that)\b[\s,.!?:;]*',
+    r'(?:[,.;:!?\u2014-]*\s+|\A)(?:(?:oh|no|wait)[,\s]+)?(?:scratch\s+that|never\s+mind|forget\s+that)\b[\s,.!?:;]*',
     re.I,
 )
 
 _CORRECTION_MARKER_RE = re.compile(
-    r'(?:,\s*|\s+)(?:no[\s,]+wait|oh[\s,]+wait|wait[\s,]+no|i\s+mean|make\s+that|actually)\b[\s,]*',
+    r'(?:[,.;:!?\u2014-]*\s+(?:no[\s,]+wait|oh[\s,]+wait|wait[\s,]+no|i\s+mean|make\s+that)\b[\s,]*'
+    r'|(?:,\s*|\s+)actually\b[\s,]*)',
     re.I,
 )
+
+_DANGLING_CORRECTION_RE = re.compile(
+    r'(?:[,.;:!?\u2014-]*\s+(?:no[\s,]+wait|oh[\s,]+wait|wait[\s,]+no|i\s+mean|make\s+that)'
+    r'|(?:,\s*|\s+)actually)\s*[,.;:…]*$',
+    re.I,
+)
+
+_NP_BOUNDARY_WORDS = frozenset({
+    'and', 'or', 'but', 'some', 'any', 'the', 'a', 'an',
+    'my', 'your', 'our', 'his', 'her', 'their', 'this', 'that', 'these', 'those',
+})
+_CLAUSE_VERBS = frozenset({
+    'is', 'are', 'was', 'were', 'get', 'got', 'buy', 'grab', 'pick', 'picked',
+    'need', 'want', 'have', 'had', 'make', 'take', 'bring', 'call', 'send',
+    'order', 'ordered', 'up', 'out', 'off',
+})
+_CONTINUATION_PREPS = frozenset({
+    'from', 'at', 'in', 'on', 'for', 'with', 'to', 'by', 'before', 'after',
+    'until', 'under', 'over', 'into', 'near', 'around', 'about', 'via',
+    'because', 'while', 'during', 'through', 'without',
+})
 
 
 def _strip_fillers(text: str) -> str:
@@ -344,6 +372,27 @@ def _strip_scratch_that(text: str) -> str:
     return text
 
 
+def _split_replacement_and_continuation(repl_clause: str) -> tuple[str, str]:
+    """Separate a short replacement noun phrase from a trailing prepositional/clause continuation."""
+    comma_idx = repl_clause.find(',')
+    if comma_idx > 0:
+        head = repl_clause[:comma_idx].strip()
+        rest = repl_clause[comma_idx:]
+        head_words = head.split()
+        rest_stripped = rest.lstrip(' ,')
+        rest_first = rest_stripped.split()[0].lower().strip(',.:;!?') if rest_stripped else ''
+        if 1 <= len(head_words) <= 4 and (rest_first in _CONTINUATION_PREPS or rest_first in ('and', 'but', 'so', 'then')):
+            return head, rest
+
+    words = repl_clause.split()
+    if len(words) >= 3 and words[0].lower().strip(',.:;!?') not in _CONTINUATION_PREPS:
+        for idx in range(1, min(4, len(words) - 1)):
+            tok = words[idx].lower().strip(',.:;!?')
+            if tok in _CONTINUATION_PREPS:
+                return ' '.join(words[:idx]), ' ' + ' '.join(words[idx:])
+    return repl_clause, ''
+
+
 def _replace_span_for_correction(before: str, after: str) -> str:
     """Replace the superseded span at the end of `before` with the replacement in `after`."""
     before_s = before.rstrip(' ,;:')
@@ -380,16 +429,48 @@ def _replace_span_for_correction(before: str, after: str) -> str:
     else:
         repl_clause = after_s.rstrip(' ,;:')
 
-    # 1. Repeated anchor phrase (e.g. "meet on Tuesday, no wait, meet on Wednesday").
+    # 1. Repeated 2-word anchor phrase (e.g. "meet on Tuesday, no wait, meet on Wednesday").
     repl_words = repl_clause.split()
     clause_words = clause.split()
     if len(repl_words) >= 2:
         first_two = [w.lower().strip(',.:;') for w in repl_words[:2]]
-        for idx in range(len(clause_words) - 1):
+        for idx in range(len(clause_words) - 2, -1, -1):
             pair = [clause_words[idx].lower().strip(',.:;'), clause_words[idx + 1].lower().strip(',.:;')]
             if pair == first_two:
                 new_clause = ' '.join(clause_words[:idx] + repl_words)
                 return f'{prefix}{sep}{list_prefix}{new_clause}{tail}'
+
+    repl_np, continuation = _split_replacement_and_continuation(repl_clause)
+    np_words = repl_np.split()
+
+    # 1b. Shared trailing head-noun replacement ("dog food, I mean cat food, from the grocery store",
+    #     "dark roast coffee, no wait light roast coffee", "whole milk, actually oat milk").
+    if len(np_words) >= 2 and len(clause_words) >= 2:
+        head_tok = np_words[-1].lower().strip(',.:;!?')
+        clause_last = clause_words[-1].lower().strip(',.:;!?')
+        if head_tok and head_tok == clause_last and head_tok not in (_PREPS | _NP_BOUNDARY_WORDS):
+            replace_start = len(clause_words) - 1
+            max_back = min(len(np_words) - 1, 3, replace_start)
+            for step in range(1, max_back + 1):
+                cand_raw = clause_words[len(clause_words) - 1 - step]
+                cand_clean = cand_raw.lower().strip(',.:;!?')
+                if cand_raw.endswith(',') or cand_clean in (_PREPS | _NP_BOUNDARY_WORDS | _CLAUSE_VERBS):
+                    break
+                replace_start = len(clause_words) - 1 - step
+            kept = ' '.join(clause_words[:replace_start])
+            joined = f'{kept} {repl_np}'.strip() if kept else repl_np
+            return f'{prefix}{sep}{list_prefix}{joined}{continuation}{tail}'
+
+    # 1c. Repeated single structural anchor word in recent suffix ("the downtown cafe, no wait the uptown cafe").
+    if np_words:
+        first_tok = np_words[0].lower().strip(',.:;!?')
+        if first_tok in (_NP_BOUNDARY_WORDS | _PREPS):
+            search_floor = max(0, len(clause_words) - 6)
+            for idx in range(len(clause_words) - 1, search_floor - 1, -1):
+                if clause_words[idx].lower().strip(',.:;!?') == first_tok:
+                    kept = ' '.join(clause_words[:idx])
+                    joined = f'{kept} {repl_np}'.strip() if kept else repl_np
+                    return f'{prefix}{sep}{list_prefix}{joined}{continuation}{tail}'
 
     # 2. Semantic category replacement (days, times, dates, quantities).
     first_chunk_m = re.match(r'^([^,]+)(,.*)?$', repl_clause)
@@ -426,22 +507,25 @@ def _replace_span_for_correction(before: str, after: str) -> str:
         if m:
             return f'{prefix}{sep}{list_prefix}{clause[:m.start()]}{new_num}{clause[m.end():]}{repl_rest}{tail}'
 
-    # 3. Preposition phrase replacement ("book a flight to Boston, no wait, Chicago").
-    if len(repl_words) <= 4 and clause_words:
-        # Check whether the replacement begins with a verb duplicating the start of the clause.
-        if repl_words[0].lower() == clause_words[0].lower():
-            return f'{prefix}{sep}{list_prefix}{repl_clause}{tail}'
-        last_prep = -1
-        for idx, word in enumerate(clause_words):
-            if word.lower() in _PREPS and 1 <= len(clause_words) - idx - 1 <= 4:
-                last_prep = idx
-        if last_prep >= 0:
-            # If replacement already starts with the same preposition, drop the duplicate.
-            if repl_words[0].lower() in _PREPS:
-                new_clause = ' '.join(clause_words[:last_prep]) + ' ' + repl_clause
-            else:
-                new_clause = ' '.join(clause_words[:last_prep + 1]) + ' ' + repl_clause
-            return f'{prefix}{sep}{list_prefix}{new_clause.strip()}{tail}'
+    # 3. Preposition / conjunction / determiner / comma-item noun-phrase replacement
+    #    ("book a flight to Boston, no wait, Chicago",
+    #     "bacon, eggs, and cookies, I mean crackers, from the grocery store").
+    if 1 <= len(np_words) <= 4 and clause_words:
+        if np_words[0].lower().strip(',.:;!?') == clause_words[0].lower().strip(',.:;!?'):
+            return f'{prefix}{sep}{list_prefix}{repl_np}{continuation}{tail}'
+        floor = max(0, len(clause_words) - 5)
+        for idx in range(len(clause_words) - 2, floor - 1, -1):
+            raw_w = clause_words[idx]
+            clean_w = raw_w.lower().strip(',.:;!?')
+            if raw_w.endswith(',') or clean_w in _PREPS or clean_w in _NP_BOUNDARY_WORDS:
+                if clean_w in _PREPS and np_words[0].lower().strip(',.:;!?') in _PREPS:
+                    kept = ' '.join(clause_words[:idx])
+                else:
+                    kept = ' '.join(clause_words[:idx + 1])
+                joined = f'{kept} {repl_np}'.strip() if kept else repl_np
+                return f'{prefix}{sep}{list_prefix}{joined}{continuation}{tail}'
+        if len(clause_words) == 2 and len(np_words) <= 2:
+            return f'{prefix}{sep}{list_prefix}{clause_words[0]} {repl_np}{continuation}{tail}'
 
     # 4. General span replacement: replace the last clause segment after a comma if present, else the whole clause.
     if ',' in clause:
@@ -450,9 +534,12 @@ def _replace_span_for_correction(before: str, after: str) -> str:
     return f'{prefix}{sep}{list_prefix}{repl_clause}{tail}'
 
 
-def _apply_self_corrections(text: str) -> str:
+def _apply_self_corrections(text: str, *, streaming: bool = False) -> str:
     # First resolve "scratch that" / "never mind" / "forget that".
     text = _strip_scratch_that(text)
+    if streaming:
+        # Hold dangling trailing correction cue ("...dog food, I mean") until replacement words arrive.
+        text = _DANGLING_CORRECTION_RE.sub('', text)
     # Then resolve inline correction markers left-to-right.
     while True:
         m = _CORRECTION_MARKER_RE.search(text)
@@ -471,6 +558,9 @@ def _apply_self_corrections(text: str) -> str:
         if not before.strip():
             text = after.lstrip(' ,;:')
             continue
+        if streaming and not after.strip(' ,.;:…'):
+            text = before.rstrip(' ,;:')
+            break
         text = _replace_span_for_correction(before, after)
     return text.replace('\x00ACT\x00', 'actually')
 
@@ -478,7 +568,7 @@ def _apply_self_corrections(text: str) -> str:
 _DOTTED_ABBREV_RE = re.compile(r'\b([ap]\.m\.|e\.g\.|i\.e\.|u\.s\.|u\.k\.)', re.I)
 
 
-def _capitalize_and_punctuate_line(line: str) -> str:
+def _capitalize_and_punctuate_line(line: str, *, streaming: bool = False) -> str:
     if not line.strip():
         return ''
     prefix = ''
@@ -540,6 +630,13 @@ def _capitalize_and_punctuate_line(line: str) -> str:
     for idx, tok in enumerate(saved_abbrevs):
         body = body.replace(f'\x01ABBR{idx}\x01', tok)
 
+    if streaming:
+        # While actively dictating mid-sentence, strip Whisper's speculative trailing period/comma
+        # so the next spoken words append smoothly without backspacing punctuation on every tick.
+        if body.endswith(('.', ',')) and not any(body.lower().endswith(ab) for ab in ('a.m.', 'p.m.', 'e.g.', 'i.e.', 'u.s.', 'u.k.')):
+            body = body[:-1].rstrip()
+        return (prefix + body) if body else ''
+
     # Smart terminal punctuation for ordinary prose lines (skip list items, ellipses & colon headings).
     if not prefix and body[-1] not in '.!?:;…':
         first_word = re.match(r'^([A-Za-z]+)', body)
@@ -573,7 +670,7 @@ def clean_whisper_raw_output(raw_text: str) -> str:
     return '\n'.join(ln for ln in lines if ln).strip()
 
 
-def refine_prose(raw_text: str, clean_speech: bool = True) -> str:
+def refine_prose(raw_text: str, clean_speech: bool = True, *, streaming: bool = False) -> str:
     """Refine raw speech transcript locally (Rambler-style prose cleanup)."""
     if not isinstance(raw_text, str):
         return ''
@@ -583,7 +680,10 @@ def refine_prose(raw_text: str, clean_speech: bool = True) -> str:
     text = _strip_control_chars(stripped_raw, allow_newline=True)
     if not clean_speech:
         lines = [re.sub(r' {2,}', ' ', ln).strip() for ln in text.split('\n')]
-        return '\n'.join(lines).strip()
+        joined = '\n'.join(lines).strip()
+        if streaming and joined.endswith(('.', ',')):
+            joined = joined[:-1].rstrip()
+        return joined
 
     # 1. Strip hesitations BEFORE resolving corrections so "um uh, no wait" matches cleanly.
     text = _strip_fillers(text)
@@ -599,8 +699,8 @@ def refine_prose(raw_text: str, clean_speech: bool = True) -> str:
     text = re.sub(r'\n[ \t]+', '\n', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
 
-    # 3. Mid-sentence self-corrections ("no wait", "actually", "scratch that").
-    text = _apply_self_corrections(text)
+    # 3. Mid-sentence self-corrections ("no wait", "actually", "I mean", "scratch that").
+    text = _apply_self_corrections(text, streaming=streaming)
 
     # 4. Re-strip any fillers exposed by correction removal, then collapse word stutters.
     text = _strip_fillers(text)
@@ -608,17 +708,43 @@ def refine_prose(raw_text: str, clean_speech: bool = True) -> str:
 
     # 5. Per-line capitalization & smart punctuation.
     out_lines = []
-    for raw_line in text.split('\n'):
+    raw_lines = text.split('\n')
+    for line_idx, raw_line in enumerate(raw_lines):
         if raw_line == '':
             if out_lines and out_lines[-1] != '':
                 out_lines.append('')
             continue
-        formatted = _capitalize_and_punctuate_line(raw_line)
+        is_active_tail = streaming and (line_idx == len(raw_lines) - 1)
+        formatted = _capitalize_and_punctuate_line(raw_line, streaming=is_active_tail)
         if formatted:
             out_lines.append(formatted)
     while out_lines and out_lines[-1] == '':
         out_lines.pop()
     return '\n'.join(out_lines)
+
+
+def stabilize_streaming_prose(prev_refined: str, curr_refined: str, *, speaking_now: bool = False) -> str:
+    """Apply LocalAgreement-2 tail stabilization while mid-syllable without delaying retroactive corrections."""
+    if not curr_refined:
+        return ''
+    if not speaking_now:
+        return curr_refined
+    lines = curr_refined.split('\n')
+    last_line = lines[-1]
+    words = last_line.split(' ')
+    prev_words = (prev_refined.split('\n')[-1].split(' ')) if prev_refined else []
+    if len(words) <= 1:
+        if prev_words and words == prev_words[-len(words):]:
+            return curr_refined
+        return '\n'.join(lines[:-1])
+    # If the trailing word matches the previous decode (LocalAgreement-2), emit it immediately;
+    # otherwise hold back only the single mid-syllable trailing word until confirmed or paused.
+    if prev_words and words[-1].rstrip(',.:;!?') == prev_words[-1].rstrip(',.:;!?'):
+        return curr_refined
+    stable_last = ' '.join(words[:-1]).rstrip(' ,')
+    if lines[:-1]:
+        return '\n'.join([*lines[:-1], stable_last]) if stable_last else '\n'.join(lines[:-1])
+    return stable_last
 
 
 # ---------------------------------------------------------------------------
@@ -792,6 +918,25 @@ def _find_whisper_cli(
     return None
 
 
+def _find_whisper_stream(
+    which_fn=shutil.which,
+    *,
+    bundled_paths: tuple[Path, ...] = BUNDLED_STREAM_PATHS,
+) -> str | None:
+    found = which_fn('lumen-whisper-stream')
+    if found:
+        return str(found)
+    if which_fn is shutil.which:
+        candidates = (*bundled_paths, Path.home() / '.local' / 'bin' / 'lumen-whisper-stream')
+        for path in candidates:
+            try:
+                if path.is_file() and os.access(path, os.X_OK):
+                    return str(path)
+            except OSError:
+                continue
+    return None
+
+
 def probe_vulkan_gpu(env=None, *, dri_dir: Path = Path('/dev/dri'), run_fn=subprocess.run) -> dict:
     """Detect whether a physical DRM GPU is present and select a discrete Vulkan GPU when available."""
     environ = os.environ if env is None else env
@@ -879,6 +1024,7 @@ def discover_backend(
 
     # 1. Prefer Vulkan GPU whisper-cli / whisper.cpp with quantized GGML models.
     binary = _find_whisper_cli(which_fn)
+    stream_binary = _find_whisper_stream(which_fn)
     if binary and model_dir.is_dir():
         for fname in _preferred_vulkan_files(chosen):
             candidate = model_dir / fname
@@ -890,6 +1036,7 @@ def discover_backend(
                     'ready': True,
                     'selected_ready': selected_installed,
                     'binary': str(binary),
+                    'stream_binary': str(stream_binary) if stream_binary else '',
                     'model_path': str(candidate),
                     'model': chosen,
                     'config': {
@@ -944,6 +1091,157 @@ def _verify_private_wav(wav_path: Path) -> None:
     with wave.open(str(wav_path), 'rb') as wf:
         if wf.getnchannels() != CHANNELS or wf.getsampwidth() != SAMPLE_WIDTH:
             raise ValueError('Unexpected dictation buffer format')
+
+
+def pcm_bytes_has_speech_energy(
+    pcm_bytes: bytes,
+    *,
+    sample_rate: int = SAMPLE_RATE,
+    min_duration_sec: float = 0.16,
+    min_raw_rms: float = 0.0045,
+) -> bool:
+    """Return True when raw 16-bit mono PCM bytes contain minimal speech energy."""
+    usable = len(pcm_bytes) & ~1
+    if usable < int(sample_rate * 2 * min_duration_sec):
+        return False
+    chunk_bytes = max(320, int(sample_rate * 0.04) * 2)
+    active_chunks = 0
+    for off in range(0, usable, chunk_bytes):
+        seg = pcm_bytes[off:min(usable, off + chunk_bytes)]
+        seg_usable = len(seg) & ~1
+        if seg_usable <= 0:
+            continue
+        samples = array.array('h')
+        samples.frombytes(seg[:seg_usable])
+        if sys.byteorder != 'little':
+            samples.byteswap()
+        acc = 0
+        for s in samples:
+            acc += s * s
+        if math.sqrt(acc / len(samples)) / 32768.0 >= min_raw_rms:
+            active_chunks += 1
+            if active_chunks >= 2:
+                return True
+    return False
+
+
+class WhisperStreamWorker:
+    """Warm persistent on-device Vulkan/CPU Whisper process over private stdin/stdout pipes."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._key: tuple | None = None
+
+    def _desired_key(self, backend_info: dict) -> tuple | None:
+        stream_bin = str(backend_info.get('stream_binary') or '').strip()
+        model_path = str(backend_info.get('model_path') or '').strip()
+        if not stream_bin or not model_path or backend_info.get('backend') != 'whisper_vulkan':
+            return None
+        cfg = backend_info.get('config') or {}
+        return (
+            stream_bin,
+            model_path,
+            bool(cfg.get('use_gpu', True)),
+            str(cfg.get('vk_visible_devices') or '').strip(),
+            int(cfg.get('cpu_threads') or FASTER_WHISPER_CPU_THREADS),
+        )
+
+    def ensure_warm(self, backend_info: dict, *, env=None) -> bool:
+        key = self._desired_key(backend_info)
+        if key is None:
+            return False
+        with self._lock:
+            return self._ensure_locked(key, env=env)
+
+    def _ensure_locked(self, key: tuple, *, env=None) -> bool:
+        if self._proc is not None and self._proc.poll() is None and self._key == key:
+            return True
+        self._stop_locked()
+        stream_bin, model_path, use_gpu, vk_dev, threads = key
+        cmd = [stream_bin, '-m', model_path, '-t', str(threads), '-l', 'en']
+        if not use_gpu:
+            cmd.append('-ng')
+        run_env = dict(os.environ if env is None else env)
+        if use_gpu and vk_dev and 'GGML_VK_VISIBLE_DEVICES' not in run_env:
+            run_env['GGML_VK_VISIBLE_DEVICES'] = vk_dev
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=run_env,
+                bufsize=0,
+            )
+            assert proc.stdout is not None
+            line = proc.stdout.readline().decode('utf-8', errors='replace').strip()
+            msg = json.loads(line) if line else {}
+            if not msg.get('ready'):
+                proc.kill()
+                proc.wait(timeout=1.0)
+                return False
+            self._proc = proc
+            self._key = key
+            return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self._stop_locked()
+            return False
+
+    def decode_pcm(self, pcm_bytes: bytes, backend_info: dict, *, final: bool = False, env=None) -> str | None:
+        """Decode raw 16 kHz s16le mono PCM using the warm worker; return None if worker unavailable."""
+        key = self._desired_key(backend_info)
+        if key is None:
+            return None
+        usable = len(pcm_bytes) & ~1
+        if not pcm_bytes_has_speech_energy(pcm_bytes[:usable]):
+            return ''
+        with self._lock:
+            if not self._ensure_locked(key, env=env) or self._proc is None:
+                return None
+            proc = self._proc
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                header = f'DECODE {usable} {1 if final else 0}\n'.encode('ascii')
+                proc.stdin.write(header)
+                if usable > 0:
+                    proc.stdin.write(pcm_bytes[:usable])
+                proc.stdin.flush()
+                raw_line = proc.stdout.readline().decode('utf-8', errors='replace').strip()
+                if not raw_line:
+                    self._stop_locked()
+                    return None
+                reply = json.loads(raw_line)
+                if not reply.get('ok'):
+                    return ''
+                return clean_whisper_raw_output(str(reply.get('text') or ''))
+            except (OSError, ValueError):
+                self._stop_locked()
+                return None
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._key = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                proc.stdin.write(b'QUIT\n')
+                proc.stdin.flush()
+                proc.wait(timeout=1.2)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
 def wav_has_speech_energy(
@@ -1351,6 +1649,9 @@ class AudioRecorder:
         self._reader: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._data_bytes = 0
+        self._utterance_pcm = bytearray()
+        self._last_speech_at = 0.0
+        self._started_mono = 0.0
         self._closed = False
         self._lock = threading.Lock()
         self.source_name = ''
@@ -1389,21 +1690,42 @@ class AudioRecorder:
         self._proc = proc
         self.source_name = source_name
         self._stop_event.clear()
-        self._data_bytes = 0
-        self._closed = False
+        now = time.monotonic()
+        with self._lock:
+            self._data_bytes = 0
+            self._utterance_pcm = bytearray()
+            self._last_speech_at = now
+            self._started_mono = now
+            self._closed = False
         self._reader = threading.Thread(target=self._read_loop, args=(proc, fd), daemon=True)
         self._reader.start()
         return wav_path
+
+    def get_utterance_snapshot(self) -> tuple[bytes, float]:
+        """Return (active_utterance_pcm_bytes, trailing_silence_seconds)."""
+        now = time.monotonic()
+        with self._lock:
+            pcm = bytes(self._utterance_pcm)
+            silence_sec = max(0.0, now - self._last_speech_at) if self._last_speech_at > 0 else 0.0
+        return pcm, silence_sec
+
+    def reset_utterance(self) -> None:
+        with self._lock:
+            self._utterance_pcm = bytearray()
+            self._last_speech_at = time.monotonic()
 
     def _read_loop(self, proc: subprocess.Popen, fd: int) -> None:
         stream = proc.stdout
         if stream is None:
             return
+        max_utterance_bytes = 35 * SAMPLE_RATE * SAMPLE_WIDTH
         try:
             while not self._stop_event.is_set():
                 chunk = stream.read(1280)  # 40 ms @ 16 kHz s16le mono
                 if not chunk:
                     break
+                rms = pcm16_rms(chunk)
+                now = time.monotonic()
                 with self._lock:
                     if self._closed:
                         break
@@ -1412,7 +1734,11 @@ class AudioRecorder:
                         self._data_bytes += len(chunk)
                     except OSError:
                         break
-                rms = pcm16_rms(chunk)
+                    self._utterance_pcm.extend(chunk)
+                    if len(self._utterance_pcm) > max_utterance_bytes:
+                        del self._utterance_pcm[:-max_utterance_bytes]
+                    if rms >= 0.035:
+                        self._last_speech_at = now
                 if callable(self.on_rms):
                     self.on_rms(rms)
         finally:
@@ -1442,6 +1768,9 @@ class AudioRecorder:
             fd = self._wav_fd
             self._wav_fd = None
             data_bytes = self._data_bytes
+            final_utterance = bytes(self._utterance_pcm)
+            self._utterance_pcm = bytearray()
+        self._final_utterance_pcm = final_utterance
         if fd is not None:
             try:
                 finalize_wav_header(fd, data_bytes)
@@ -1462,6 +1791,91 @@ class AudioRecorder:
 # ---------------------------------------------------------------------------
 # Safe Text Delivery (stdin only — never argv, never logged)
 # ---------------------------------------------------------------------------
+
+def compute_stream_patch(prev_text: str, next_text: str) -> tuple[int, str]:
+    """Compute (backspaces_to_erase, suffix_to_type) via Unicode NFC Longest Common Prefix."""
+    prev_n = unicodedata.normalize('NFC', prev_text or '')
+    next_n = unicodedata.normalize('NFC', next_text or '')
+    common = 0
+    limit = min(len(prev_n), len(next_n))
+    while common < limit and prev_n[common] == next_n[common]:
+        common += 1
+    return (len(prev_n) - common, next_n[common:])
+
+
+def apply_stream_patch(
+    backspaces: int,
+    insert_text: str,
+    *,
+    on_patch=None,
+    which_fn=shutil.which,
+    run_fn=subprocess.run,
+    env=None,
+) -> str:
+    """Apply an incremental (backspaces, insert_text) diff to the focused Wayland input via stdin."""
+    environ = os.environ if env is None else env
+    bs = max(0, int(backspaces))
+    ins = unicodedata.normalize('NFC', insert_text or '')
+    if bs == 0 and not ins:
+        return 'noop'
+    if callable(on_patch):
+        on_patch(bs, ins)
+    if test_mode_enabled(environ):
+        return 'test'
+    wtype_bin = which_fn('wtype')
+    if not wtype_bin:
+        return 'unavailable'
+    try:
+        lines = ins.split('\n')
+        first_line = lines[0]
+        ks: list[str] = []
+        if bs > 0:
+            for _ in range(bs):
+                ks.extend(('-k', 'BackSpace'))
+        if first_line:
+            proc = run_fn(
+                [wtype_bin, *ks, '-'],
+                input=first_line.encode('utf-8'),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if getattr(proc, 'returncode', 1) != 0:
+                return 'unavailable'
+        elif ks:
+            proc = run_fn(
+                [wtype_bin, *ks],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if getattr(proc, 'returncode', 1) != 0:
+                return 'unavailable'
+        for extra_line in lines[1:]:
+            proc_nl = run_fn(
+                [wtype_bin, '-M', 'shift', '-k', 'Return', '-m', 'shift'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if getattr(proc_nl, 'returncode', 1) != 0:
+                return 'unavailable'
+            if extra_line:
+                proc_ln = run_fn(
+                    [wtype_bin, '-'],
+                    input=extra_line.encode('utf-8'),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                if getattr(proc_ln, 'returncode', 1) != 0:
+                    return 'unavailable'
+        return 'typed'
+    except (OSError, subprocess.SubprocessError):
+        return 'unavailable'
+
 
 def deliver_text(
     text: str,
@@ -1610,7 +2024,9 @@ class DictationController:
             on_update=self._emit_settings_change,
         )
         self.recorder = AudioRecorder(runtime_dir=self.runtime_dir, on_rms=self._on_audio_rms)
+        self.stream_worker = WhisperStreamWorker()
         self._pool = ThreadPoolExecutor(max_workers=1)
+        self._idle_unload_timer = 0
 
         # Runtime state
         self.state = 'idle'  # 'idle' | 'listening' | 'muted' | 'refining'
@@ -1627,6 +2043,18 @@ class DictationController:
         self._last_note = ''
         self._session_seq = 0
         self._stopped = False
+
+        # Live streaming & retroactive diff-patching state
+        self._sealed_prefix = ''
+        self._active_utterance_text = ''
+        self._prev_stream_refined = ''
+        self._utterance_sep = ''
+        self._stream_busy = False
+        self._last_stream_at = 0.0
+        self._last_decoded_bytes = 0
+        self._test_stream_idx = 0
+        self._stream_supported = True
+        self.patch_history: list[tuple[int, str]] = []
 
         # Control socket & trigger file watchers
         self.socket_path = self.runtime_dir / SOCKET_FILENAME
@@ -1700,13 +2128,42 @@ class DictationController:
             'note': self._last_note,
         }
 
+    def _prewarm_worker_async(self) -> None:
+        if self._stopped or not self.config.enabled or test_mode_enabled():
+            return
+        backend = self._backend_info()
+        if backend.get('backend') == 'whisper_vulkan' and backend.get('stream_binary'):
+            self._cancel_idle_unload()
+            self._pool.submit(self.stream_worker.ensure_warm, backend)
+
+    def _schedule_idle_unload(self, seconds: int = 180) -> None:
+        self._cancel_idle_unload()
+        if GLib is not None and not self._stopped:
+            self._idle_unload_timer = GLib.timeout_add_seconds(seconds, self._on_idle_unload)
+
+    def _cancel_idle_unload(self) -> None:
+        if self._idle_unload_timer and GLib is not None:
+            GLib.source_remove(self._idle_unload_timer)
+        self._idle_unload_timer = 0
+
+    def _on_idle_unload(self) -> bool:
+        self._idle_unload_timer = 0
+        if self.state == 'idle':
+            self._pool.submit(self.stream_worker.stop)
+        return False
+
     def set_enabled(self, enabled: bool) -> None:
         want = bool(enabled)
         self.config.enabled = want
         self.config.save(self.pref_path, personal=self.personal)
         self._last_error = ''
-        if not want and self.state != 'idle':
-            self.abort(reason='disabled')
+        if not want:
+            if self.state != 'idle':
+                self.abort(reason='disabled')
+            self._cancel_idle_unload()
+            self._pool.submit(self.stream_worker.stop)
+        else:
+            self._prewarm_worker_async()
         self._emit_settings_change()
 
     def set_clean_speech(self, clean: bool) -> None:
@@ -1736,6 +2193,8 @@ class DictationController:
         if not self.installer.downloading:
             self.installer.status = ''
             self.installer.error = ''
+        if self.config.enabled and self.state == 'idle':
+            self._prewarm_worker_async()
         self._emit_settings_change()
 
     def prepare_model(self, *, offline: bool = False) -> bool:
@@ -1821,8 +2280,11 @@ class DictationController:
             self.toggle()
 
     def _on_lock_changed(self, _mon, _file, _other, _event) -> None:
-        if self.is_locked() and self.state != 'idle':
-            self.abort(reason='locked')
+        if self.is_locked():
+            if self.state != 'idle':
+                self.abort(reason='locked')
+            self._cancel_idle_unload()
+            self._pool.submit(self.stream_worker.stop)
 
     def _on_poll_timer(self) -> bool:
         if self._stopped:
@@ -1947,6 +2409,7 @@ class DictationController:
             return False
 
         source_name, muted, _available = self._source_status()
+        self._cancel_idle_unload()
         self._last_error = ''
         self._last_note = ''
         self._session_seq += 1
@@ -1957,6 +2420,7 @@ class DictationController:
         self._phase = 0.0
         self._envelope_step = 0
         self.bars = [0.12] * WAVEFORM_BARS
+        self._reset_streaming_state()
 
         if muted:
             self.state = 'muted'
@@ -1982,12 +2446,152 @@ class DictationController:
         if raw_partial:
             self.preview = refine_prose(raw_partial, clean_speech=self.config.clean_speech)
         else:
-            self.preview = 'Speak naturally — press Super+D or click Done when finished.'
+            self.preview = 'Speak naturally — words stream and self-correct as you talk.'
+        if backend.get('backend') == 'whisper_vulkan' and backend.get('stream_binary') and not test_mode_enabled():
+            self._pool.submit(self.stream_worker.ensure_warm, backend)
         self._show_pill()
         self._start_tick()
         self._notify_privacy()
         self._emit_settings_change()
         return True
+
+    def _reset_streaming_state(self) -> None:
+        self._sealed_prefix = ''
+        self._active_utterance_text = ''
+        self._prev_stream_refined = ''
+        self._utterance_sep = ''
+        self._stream_busy = False
+        self._last_stream_at = 0.0
+        self._last_decoded_bytes = 0
+        self._test_stream_idx = 0
+        self._stream_supported = bool(test_mode_enabled() or shutil.which('wtype'))
+        self.patch_history = []
+
+    def _format_utterance_with_sep(self, body: str) -> str:
+        if not body:
+            return ''
+        if self._utterance_sep and not body.startswith('\n'):
+            return self._utterance_sep + body
+        return body
+
+    def _apply_live_utterance_target(self, target_body: str, *, seal: bool = False) -> bool:
+        target = self._format_utterance_with_sep(target_body)
+        bs, ins = compute_stream_patch(self._active_utterance_text, target)
+        if bs > 0 or ins:
+            res = apply_stream_patch(
+                bs,
+                ins,
+                on_patch=lambda b, s: self.patch_history.append((b, s)),
+            )
+            if res == 'unavailable':
+                self._stream_supported = False
+                return False
+            self._active_utterance_text = target
+            if test_mode_enabled():
+                cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
+                if cap:
+                    live_full = self._sealed_prefix + self._active_utterance_text
+                    if live_full:
+                        _atomic_write_private(Path(cap), live_full.encode('utf-8'), 0o600)
+        if target_body:
+            self.preview = target_body
+        if seal and self._active_utterance_text:
+            self._sealed_prefix += self._active_utterance_text
+            self._active_utterance_text = ''
+            self._prev_stream_refined = ''
+            self._utterance_sep = '' if target.endswith('\n') else ' '
+            self.recorder.reset_utterance()
+            self._last_decoded_bytes = 0
+        return True
+
+    def _maybe_schedule_stream_decode(self) -> None:
+        if self._stream_busy or not self._stream_supported or self.state != 'listening':
+            return
+        now = time.monotonic()
+        if now - self._last_stream_at < 0.28:
+            return
+        backend = self._backend_info()
+        clean_speech = bool(self.config.clean_speech)
+        session_seq = self._session_seq
+
+        if backend.get('backend') == 'test':
+            fixture = load_test_fixture(self.runtime_dir)
+            steps = fixture.get('stream_steps')
+            if not isinstance(steps, list) or self._test_stream_idx >= len(steps):
+                return
+            step_item = steps[self._test_stream_idx]
+            self._test_stream_idx += 1
+            self._last_stream_at = now
+            if isinstance(step_item, dict):
+                raw_step = str(step_item.get('text') or '')
+                speaking_now = bool(step_item.get('speaking', True))
+                should_seal = bool(step_item.get('seal', False))
+            else:
+                raw_step = str(step_item or '')
+                speaking_now = True
+                should_seal = False
+            refined = refine_prose(raw_step, clean_speech=clean_speech, streaming=not should_seal)
+            stable = stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now and not should_seal)
+            self._prev_stream_refined = refined
+            self._apply_live_utterance_target(stable, seal=should_seal)
+            self._refresh_pill()
+            return
+
+        if backend.get('backend') != 'whisper_vulkan' or not backend.get('stream_binary'):
+            return
+
+        pcm, silence_sec = self.recorder.get_utterance_snapshot()
+        min_bytes = int(SAMPLE_RATE * SAMPLE_WIDTH * 0.36)
+        if len(pcm) < min_bytes:
+            return
+        should_seal = (
+            (silence_sec >= 1.15 and len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 1.5) and bool(self._active_utterance_text))
+            or (len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 22.0) and silence_sec >= 0.40)
+        )
+        if not should_seal and len(pcm) == self._last_decoded_bytes:
+            return
+
+        self._stream_busy = True
+        self._last_stream_at = now
+        decoded_len = len(pcm)
+        speaking_now = silence_sec < 0.16 and not should_seal
+
+        def stream_job():
+            raw = self.stream_worker.decode_pcm(pcm, backend, final=should_seal)
+            return raw
+
+        def stream_done(fut):
+            self._stream_busy = False
+            if self._stopped or session_seq != self._session_seq or self.state != 'listening' or self.is_locked():
+                return False
+            current_focus = self._current_focused_window()
+            if self._focused_window_id is not None and current_focus is not None and current_focus != self._focused_window_id:
+                self.abort(reason='focus_lost')
+                return False
+            try:
+                raw_text = fut.result()
+            except Exception:
+                return False
+            if raw_text is None:
+                return False
+            self._last_decoded_bytes = decoded_len
+            if not raw_text:
+                if should_seal and self._active_utterance_text:
+                    self._apply_live_utterance_target(self._prev_stream_refined, seal=True)
+                    self._refresh_pill()
+                return False
+            refined = refine_prose(raw_text, clean_speech=clean_speech, streaming=not should_seal)
+            stable = stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now)
+            self._prev_stream_refined = refined
+            self._apply_live_utterance_target(stable, seal=should_seal)
+            self._refresh_pill()
+            return False
+
+        fut = self._pool.submit(stream_job)
+        if GLib is not None:
+            fut.add_done_callback(lambda f: GLib.idle_add(stream_done, f))
+        else:
+            stream_done(fut)
 
     def _on_audio_rms(self, rms: float) -> None:
         if self.state != 'listening':
@@ -2034,7 +2638,7 @@ class DictationController:
                 try:
                     self._active_wav = self.recorder.start(source_name)
                     self.state = 'listening'
-                    self.preview = 'Speak naturally — press Super+D or click Done when finished.'
+                    self.preview = 'Speak naturally — words stream and self-correct as you talk.'
                     self._notify_privacy()
                 except Exception:
                     self.abort(reason='error')
@@ -2047,6 +2651,7 @@ class DictationController:
                 self._envelope_step += 1
             self.last_rms *= 0.72
             self.bars = update_waveform_bars(self.bars, rms, reduced_motion=self.is_reduced_motion(), phase=self._phase)
+            self._maybe_schedule_stream_decode()
         else:
             self.bars = [0.12] * WAVEFORM_BARS
 
@@ -2067,6 +2672,9 @@ class DictationController:
 
         session_seq = self._session_seq
         wav_path = self.recorder.stop_and_close(unlink_now=False)
+        final_utterance_pcm = getattr(self.recorder, '_final_utterance_pcm', b'')
+        self.recorder._final_utterance_pcm = b''
+        had_streamed = bool(self._sealed_prefix or self._active_utterance_text)
         self._active_wav = wav_path
         self._notify_privacy()
         if wav_path is None:
@@ -2076,14 +2684,21 @@ class DictationController:
         backend = self._backend_info()
         clean_speech = bool(self.config.clean_speech)
         self.state = 'refining'
-        self.preview = 'Refining prose locally…'
+        self.preview = self._active_utterance_text.strip() or 'Finishing…'
         self._refresh_pill()
         self._emit_settings_change()
 
         def work():
             try:
-                raw_text = transcribe_wav(wav_path, backend, runtime_dir=self.runtime_dir)
-                refined = refine_prose(raw_text, clean_speech=clean_speech)
+                raw_text = None
+                if backend.get('backend') == 'whisper_vulkan' and backend.get('stream_binary'):
+                    if final_utterance_pcm:
+                        raw_text = self.stream_worker.decode_pcm(final_utterance_pcm, backend, final=True)
+                    elif had_streamed:
+                        raw_text = ''
+                if raw_text is None:
+                    raw_text = transcribe_wav(wav_path, backend, runtime_dir=self.runtime_dir)
+                refined = refine_prose(raw_text, clean_speech=clean_speech, streaming=False)
                 return refined, ''
             except Exception:
                 return '', 'Could not transcribe audio locally.'
@@ -2108,6 +2723,7 @@ class DictationController:
             self.state = 'idle'
             self.bars = [0.12] * WAVEFORM_BARS
             self._hide_pill()
+            self._schedule_idle_unload(180)
             if Gdk is not None:
                 disp = Gdk.Display.get_default()
                 if disp is not None:
@@ -2121,19 +2737,42 @@ class DictationController:
                     return False
                 if err:
                     self._last_error = err
-                elif refined:
-                    delivery = deliver_text(refined, on_commit=self.on_commit)
-                    self._last_note = (
-                        'Copied dictated text. Press Ctrl+V to paste.'
-                        if delivery == 'clipboard'
-                        else ''
-                    )
+                else:
+                    if had_streamed and self._stream_supported:
+                        final_target = self._format_utterance_with_sep(refined) if refined else ''
+                        bs, ins = compute_stream_patch(self._active_utterance_text, final_target)
+                        if bs > 0 or ins:
+                            apply_stream_patch(
+                                bs,
+                                ins,
+                                on_patch=lambda b, s: self.patch_history.append((b, s)),
+                            )
+                        full_text = self._sealed_prefix + final_target
+                        if full_text:
+                            if callable(self.on_commit):
+                                self.on_commit(full_text)
+                            if test_mode_enabled():
+                                cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
+                                if cap:
+                                    _atomic_write_private(Path(cap), full_text.encode('utf-8'), 0o600)
+                        self._last_note = ''
+                    elif refined:
+                        delivery = deliver_text(refined, on_commit=self.on_commit)
+                        self._last_note = (
+                            'Copied dictated text. Press Ctrl+V to paste.'
+                            if delivery == 'clipboard'
+                            else ''
+                        )
+                self._sealed_prefix = ''
+                self._active_utterance_text = ''
+                self._prev_stream_refined = ''
+                self._utterance_sep = ''
                 self._notify_privacy()
                 self._emit_settings_change()
                 return False
 
-            if not err and refined and GLib is not None and not test_mode_enabled():
-                GLib.timeout_add(65, _complete_delivery)
+            if not err and (refined or had_streamed) and GLib is not None and not test_mode_enabled():
+                GLib.timeout_add(35 if had_streamed else 65, _complete_delivery)
             else:
                 _complete_delivery()
             return False
@@ -2151,8 +2790,32 @@ class DictationController:
         self._session_seq += 1
         self._stop_tick()
         self.recorder.stop_and_close(unlink_now=True)
+        self.recorder._final_utterance_pcm = b''
         cleanup_wav(self._active_wav)
         self._active_wav = None
+        # If the user explicitly cancelled while the target editor still owns focus,
+        # cleanly roll back any uncommitted words streamed during the active utterance.
+        if reason == 'cancelled' and self._active_utterance_text and not self.is_locked():
+            current_focus = self._current_focused_window()
+            if self._focused_window_id is None or current_focus == self._focused_window_id:
+                rollback_n = len(unicodedata.normalize('NFC', self._active_utterance_text))
+                apply_stream_patch(
+                    rollback_n,
+                    '',
+                    on_patch=lambda b, s: self.patch_history.append((b, s)),
+                )
+            if test_mode_enabled():
+                cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
+                if cap and not self._sealed_prefix:
+                    try:
+                        Path(cap).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        self._sealed_prefix = ''
+        self._active_utterance_text = ''
+        self._prev_stream_refined = ''
+        self._utterance_sep = ''
+        self._stream_busy = False
         self.state = 'idle'
         self.elapsed = 0.0
         self.preview = ''
@@ -2161,6 +2824,8 @@ class DictationController:
         self._focused_window_id = None
         if reason == 'error':
             self._last_error = 'Dictation stopped due to an audio error.'
+        if reason == 'idle' or reason == 'cancelled':
+            self._schedule_idle_unload(180)
         self._hide_pill()
         self._notify_privacy()
         self._emit_settings_change()
@@ -2172,8 +2837,10 @@ class DictationController:
 
     def shutdown(self) -> None:
         self._stopped = True
+        self._cancel_idle_unload()
         self.installer.cancel()
         self.abort(reason='shutdown')
+        self.stream_worker.stop()
         if self._poll_timer and GLib is not None:
             GLib.source_remove(self._poll_timer)
             self._poll_timer = 0
@@ -2344,7 +3011,7 @@ class DictationController:
         win = self.surface_factory('dictation', Layer.Layer.OVERLAY, [Layer.Edge.BOTTOM])
         Layer.set_margin(win, Layer.Edge.BOTTOM, PILL_BOTTOM_MARGIN)
         Layer.set_exclusive_zone(win, -1)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.ON_DEMAND)
+        Layer.set_keyboard_mode(win, Layer.KeyboardMode.NONE)
         win.set_app_paintable(True)
         win.set_decorated(False)
         win.set_resizable(False)

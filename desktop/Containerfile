@@ -98,6 +98,18 @@ RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.
         -DWHISPER_BUILD_EXAMPLES=ON && \
     cmake --build build -j 6 --target whisper-cli && \
     strip build/bin/whisper-cli
+COPY desktop/lumen-whisper-stream.cpp /whisper/lumen-whisper-stream.cpp
+RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \
+        -Iinclude -Iggml/include \
+        /whisper/lumen-whisper-stream.cpp \
+        build/src/libwhisper.a \
+        build/ggml/src/libggml.a \
+        build/ggml/src/libggml-cpu.a \
+        build/ggml/src/ggml-vulkan/libggml-vulkan.a \
+        build/ggml/src/libggml-base.a \
+        -lvulkan -lpthread -ldl -lm \
+        -o build/bin/lumen-whisper-stream && \
+    strip build/bin/lumen-whisper-stream
 FROM apps
 ARG DEBIAN_FRONTEND=noninteractive
 COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
@@ -211,5 +223,6 @@ RUN bash desktop/build-actions && chmod -R a+rX /opt/LumenActions.app
 RUN apt-get update && apt-get install -y --no-install-recommends libvulkan1 libgomp1 && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
+COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
 COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
-RUN chmod 755 /opt/lumen/whisper-cli && chmod 644 /opt/lumen/whisper.cpp-LICENSE
+RUN chmod 755 /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && chmod 644 /opt/lumen/whisper.cpp-LICENSE

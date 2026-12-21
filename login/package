@@ -123,7 +123,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard, menus and accessibility' 
 begin shell
 mkdir -p "$root/opt/lumen"
 cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/LumenClipboard.app /opt/LumenShell.app /opt/LumenNowPlaying.app /opt/LumenQuickInsert.app /opt/LumenActions.app "$root/opt/"
-cp /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli "$root/opt/lumen/"
+cp /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream "$root/opt/lumen/"
 mkdir -p "$root/desktop"
 install -Dm755 login/show-apps "$root/show-apps"
 install -Dm755 desktop/copy-capture "$root/copy-capture"

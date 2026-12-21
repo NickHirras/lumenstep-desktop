@@ -164,6 +164,22 @@ class DictationUnitTests(unittest.TestCase):
                 'version 3.14 ships at 10:30 a.m. tomorrow',
                 'Version 3.14 ships at 10:30 a.m. tomorrow.',
             ),
+            (
+                'I need to pick up some bacon, eggs, and dog food, I mean cat food, from the grocery store',
+                'I need to pick up some bacon, eggs, and cat food, from the grocery store.',
+            ),
+            (
+                'I need to pick up some bacon, eggs and dog food. I mean cat food from the grocery store',
+                'I need to pick up some bacon, eggs and cat food from the grocery store.',
+            ),
+            (
+                'I need to pick up some bacon, eggs, and cookies, I mean crackers, from the grocery store',
+                'I need to pick up some bacon, eggs, and crackers, from the grocery store.',
+            ),
+            (
+                'Let\'s meet at the downtown cafe, no wait the uptown cafe',
+                'Let\'s meet at the uptown cafe.',
+            ),
         )
         for raw, expected in cases:
             with self.subTest(raw=raw):
@@ -171,6 +187,78 @@ class DictationUnitTests(unittest.TestCase):
 
         raw_uncleaned = 'um uh so the the release'
         self.assertEqual(dictation.refine_prose(raw_uncleaned, clean_speech=False), raw_uncleaned)
+
+    def test_realtime_streaming_diff_patching_and_retroactive_self_correction(self):
+        # Simulate live progressive streaming of:
+        # "I need to pick up some bacon, eggs, and dog food... I mean cat food, from the grocery store."
+        editor_buf = ''
+        applied_patches: list[tuple[int, str]] = []
+
+        def apply_to_editor(prev_streamed: str, next_target: str) -> str:
+            bs, ins = dictation.compute_stream_patch(prev_streamed, next_target)
+            if bs > 0 or ins:
+                applied_patches.append((bs, ins))
+                nonlocal editor_buf
+                if bs > 0:
+                    editor_buf = editor_buf[:-bs]
+                editor_buf += ins
+            return next_target
+
+        streamed = ''
+        prev_refined = ''
+        frames = [
+            ('I need to be', True, False),
+            ('I need to pick up some bacon', True, False),
+            ('I need to pick up some bacon, eggs, and dog food.', False, False),
+            ('I need to pick up some bacon, eggs, and dog food, I mean', True, False),
+            ('I need to pick up some bacon, eggs, and dog food, I mean cat food, from', True, False),
+            ('I need to pick up some bacon, eggs, and dog food. I mean cat food from the grill', True, False),
+            ('I need to pick up some bacon, eggs, and dog food, I mean cat food, from the grocery store.', False, True),
+        ]
+        snapshots = []
+        for raw_frame, speaking_now, is_final in frames:
+            refined = dictation.refine_prose(raw_frame, clean_speech=True, streaming=not is_final)
+            stable = (
+                refined if is_final
+                else dictation.stabilize_streaming_prose(prev_refined, refined, speaking_now=speaking_now)
+            )
+            prev_refined = refined
+            streamed = apply_to_editor(streamed, stable)
+            snapshots.append(editor_buf)
+
+        # 1. Ragged mid-syllable words ("be", "grill") and dangling "I mean" never flickered into the editor!
+        for snap in snapshots:
+            self.assertNotIn('to be', snap)
+            self.assertNotIn('I mean', snap)
+            self.assertNotIn('grill', snap)
+
+        # 2. "dog food" WAS typed live at frame 3, then retroactively backspaced & replaced by "cat food" at frame 5!
+        self.assertEqual(snapshots[2], 'I need to pick up some bacon, eggs, and dog food')
+        self.assertEqual(snapshots[3], 'I need to pick up some bacon, eggs, and dog food')  # zero flicker on dangling "I mean"
+        self.assertTrue(snapshots[4].startswith('I need to pick up some bacon, eggs, and cat food'))
+        self.assertTrue(any(bs == len('dog food') and ins.startswith('cat food') for bs, ins in applied_patches), applied_patches)
+
+        # 3. Final buffer matches complete clean prose seamlessly!
+        self.assertEqual(editor_buf, 'I need to pick up some bacon, eggs, and cat food, from the grocery store.')
+
+        # 4. Verify apply_stream_patch emits atomic wtype BackSpace + stdin (never spoken text in argv)
+        wtype_calls = []
+
+        def fake_run(cmd, **kwargs):
+            wtype_calls.append((cmd, kwargs))
+            return MagicMock(returncode=0)
+
+        res = dictation.apply_stream_patch(
+            8,
+            'cat food',
+            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
+            run_fn=fake_run,
+            env={},
+        )
+        self.assertEqual(res, 'typed')
+        self.assertEqual(wtype_calls[0][0], ['/usr/bin/wtype', *(['-k', 'BackSpace'] * 8), '-'])
+        self.assertEqual(wtype_calls[0][1]['input'], b'cat food')
+        self.assertNotIn('cat', ' '.join(wtype_calls[0][0]))
 
     def test_private_wav_rms_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -779,6 +867,32 @@ def _run_shell_integration(shell_ui: str) -> None:
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
         print(f'[{shell_ui}] 8. Reduce Motion (0 ms) verified')
+
+        # 9. Real-time progressive streaming + retroactive self-correction ("dog food... I mean cat food")
+        fixture_path.write_text(json.dumps({
+            'engineLabel': 'whisper.cpp (Vulkan)',
+            'stream_steps': [
+                {'text': 'I need to pick up some bacon, eggs, and dog food', 'speaking': False},
+                {'text': 'I need to pick up some bacon, eggs, and dog food, I mean', 'speaking': True},
+                {'text': 'I need to pick up some bacon, eggs, and dog food, I mean cat food, from', 'speaking': True},
+            ],
+            'raw_text': 'I need to pick up some bacon, eggs, and dog food, I mean cat food, from the grocery store',
+            'delayMs': 40,
+        }), encoding='utf-8')
+        send_sock('start')
+        pump(3.0, lambda: desktop.dictation._test_stream_idx >= 3)
+        # Live text must already have replaced "dog food" with "cat food" BEFORE commit!
+        assert 'cat food' in desktop.dictation._active_utterance_text, desktop.dictation._active_utterance_text
+        assert 'dog food' not in desktop.dictation._active_utterance_text, desktop.dictation._active_utterance_text
+        assert any(bs == len('dog food') and ins.startswith('cat food') for bs, ins in desktop.dictation.patch_history), (
+            desktop.dictation.patch_history
+        )
+        send_sock('commit')
+        pump(3.0, lambda: desktop.dictation.state == 'idle' and capture_file.is_file())
+        final_streamed = capture_file.read_text(encoding='utf-8')
+        assert final_streamed == 'I need to pick up some bacon, eggs, and cat food, from the grocery store.', repr(final_streamed)
+        capture_file.unlink(missing_ok=True)
+        print(f'[{shell_ui}] 9. Real-time live streaming + retroactive self-correction verified')
 
         if shell_ui == 'appkit':
             assert desktop.layers is not None, 'AppKit layers dropped!'

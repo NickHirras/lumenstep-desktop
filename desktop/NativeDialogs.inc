@@ -1467,7 +1467,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         layer:Overlay anchors:BottomEdge zone:-1 bottom:92];
     if (window) {
         [window setAcceptsMouseMovedEvents:YES];
-        [window setTop:-1 left:0 keyboardOnDemand:YES];
+        [window setTop:-1 left:0 keyboardOnDemand:NO];
     }
     [view release];
 }
