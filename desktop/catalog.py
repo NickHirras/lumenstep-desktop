@@ -9,6 +9,13 @@ from tempfile import NamedTemporaryFile
 import gi
 from gi.repository import Gio, GLib
 
+from dock_stacks import (
+    SORT_MODES,
+    folder_uri,
+    normalize_folder_path,
+    parse_desktop_actions,
+)
+
 
 # Only handle Debian entries we tested. Local overrides keep their own Exec.
 STOCK = {
@@ -104,10 +111,20 @@ class Catalog:
         self.groups = {name: keys & self.apps.keys() for name, keys in self.groups.items()
                        if not keys.isdisjoint(self.apps)}
         self.terms = {}
+        self._actions_cache = {}
         for key, app in self.apps.items():
             self.terms[key] = ' '.join(filter(None, [
                 app.get_display_name(), app.get_generic_name(), app.get_description(),
                 *(app.get_keywords() or ()), app.get_executable(), key])).casefold()
+
+    def desktop_actions(self, key):
+        cache = getattr(self, '_actions_cache', None)
+        if cache is None:
+            cache = {}
+            self._actions_cache = cache
+        if key not in cache:
+            cache[key] = parse_desktop_actions(self.apps.get(key))
+        return cache[key]
 
     def search(self, query, category=None):
         words = query.casefold().split()
@@ -126,23 +143,175 @@ class Catalog:
 
 
 class Pins:
+    _ALIASES = {
+        'org.lumenstep.textedit.desktop': 'org.lumenstep.editor.desktop',
+        'org.lumenstep.gorm.desktop': 'org.lumenstep.interface-builder.desktop',
+    }
+
     def __init__(self, defaults, *, persistent=True):
-        self.path = Path(GLib.get_user_config_dir()) / 'lumenstep/dock.json'
+        self.watch_path = Path(GLib.get_user_config_dir()) / 'lumenstep/dock.json'
+        self.path = self.watch_path if persistent else None
+        self._defaults = list(defaults)
         self.order = list(defaults)
+        self.folders = []
+        self._has_explicit_apps = False
         if not persistent:
-            self.path = None
             return
+        self.reload()
+
+    def _parse_folder_entry(self, raw):
+        if isinstance(raw, str):
+            norm = normalize_folder_path(raw)
+            return {'path': norm, 'sort': 'recent'} if norm else None
+        if isinstance(raw, dict):
+            norm = normalize_folder_path(raw.get('path', '') or raw.get('uri', ''))
+            if not norm:
+                return None
+            sort = raw.get('sort', 'recent')
+            return {'path': norm, 'sort': sort if sort in SORT_MODES else 'recent'}
+        return None
+
+    def _dedup_folders(self, entries):
+        result = []
+        seen = set()
+        for raw in entries:
+            parsed = self._parse_folder_entry(raw)
+            if parsed and parsed['path'] not in seen:
+                seen.add(parsed['path'])
+                result.append(parsed)
+        return result
+
+    def reload(self, *, path=None):
+        target = Path(path) if path is not None else (self.path or self.watch_path)
+        new_order = list(self._defaults)
+        new_folders = []
+        has_explicit = False
         try:
-            data = json.loads(self.path.read_text())
-            if isinstance(data, list) and all(isinstance(k, str) for k in data):
-                # Preserve the user's position when upgrading an existing dock.
-                aliases = {
-                    'org.lumenstep.textedit.desktop': 'org.lumenstep.editor.desktop',
-                    'org.lumenstep.gorm.desktop': 'org.lumenstep.interface-builder.desktop',
-                }
-                self.order = list(dict.fromkeys(aliases.get(key, key) for key in data))
+            data = json.loads(target.read_text())
         except (OSError, ValueError):
-            pass
+            if target == self.path or path is not None:
+                changed = (new_order != self.order or new_folders != self.folders)
+                self.order = new_order
+                self.folders = new_folders
+                self._has_explicit_apps = False
+                return changed
+            return False
+
+        if isinstance(data, list) and all(isinstance(k, str) for k in data):
+            apps = []
+            folders = []
+            for item in data:
+                if item.startswith('folder://') or item.startswith('file://'):
+                    norm = normalize_folder_path(item)
+                    if norm:
+                        folders.append({'path': norm, 'sort': 'recent'})
+                else:
+                    apps.append(self._ALIASES.get(item, item))
+            new_order = list(dict.fromkeys(apps))
+            new_folders = self._dedup_folders(folders)
+            has_explicit = True
+        elif isinstance(data, dict):
+            raw_apps = data.get('apps')
+            if isinstance(raw_apps, list) and all(isinstance(k, str) for k in raw_apps):
+                apps = []
+                folders = list(data.get('folders') or [])
+                for item in raw_apps:
+                    if item.startswith('folder://') or item.startswith('file://'):
+                        folders.append(item)
+                    else:
+                        apps.append(self._ALIASES.get(item, item))
+                new_order = list(dict.fromkeys(apps))
+                new_folders = self._dedup_folders(folders)
+                has_explicit = True
+            elif isinstance(data.get('folders'), list):
+                new_order = list(self._defaults)
+                new_folders = self._dedup_folders(data['folders'])
+                has_explicit = False
+            else:
+                return False
+        else:
+            return False
+
+        changed = (new_order != self.order or new_folders != self.folders
+                   or has_explicit != self._has_explicit_apps)
+        self.order = new_order
+        self.folders = new_folders
+        self._has_explicit_apps = has_explicit
+        return changed
+
+    def _write(self, order, folders, *, explicit_apps=None):
+        if explicit_apps is None:
+            explicit_apps = self._has_explicit_apps
+        if not self.path:
+            self.order = order
+            self.folders = folders
+            self._has_explicit_apps = explicit_apps
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not folders and explicit_apps:
+            payload = list(order)
+        elif explicit_apps:
+            payload = {'apps': list(order), 'folders': [dict(f) for f in folders]}
+        else:
+            payload = {'folders': [dict(f) for f in folders]}
+        with NamedTemporaryFile('w', dir=self.path.parent, delete=False) as tmp:
+            try:
+                json.dump(payload, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, self.path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        self.order = order
+        self.folders = folders
+        self._has_explicit_apps = explicit_apps
+
+    def folder_paths(self):
+        return [f['path'] for f in self.folders]
+
+    def folder_sort(self, path):
+        norm = normalize_folder_path(path)
+        for entry in self.folders:
+            if entry['path'] == norm:
+                return entry['sort']
+        return 'recent'
+
+    def pin_folder(self, path, sort='recent'):
+        norm = normalize_folder_path(path)
+        if not norm:
+            return False
+        mode = sort if sort in SORT_MODES else 'recent'
+        if any(f['path'] == norm for f in self.folders):
+            return False
+        folders = [*self.folders, {'path': norm, 'sort': mode}]
+        self._write(self.order.copy(), folders)
+        return True
+
+    def unpin_folder(self, path):
+        norm = normalize_folder_path(path)
+        if not norm:
+            return False
+        folders = [f for f in self.folders if f['path'] != norm]
+        if len(folders) == len(self.folders):
+            return False
+        self._write(self.order.copy(), folders)
+        return True
+
+    def set_folder_sort(self, path, sort):
+        norm = normalize_folder_path(path)
+        mode = sort if sort in SORT_MODES else 'recent'
+        folders = []
+        changed = False
+        for entry in self.folders:
+            if entry['path'] == norm and entry['sort'] != mode:
+                folders.append({'path': norm, 'sort': mode})
+                changed = True
+            else:
+                folders.append(dict(entry))
+        if not changed:
+            return False
+        self._write(self.order.copy(), folders)
+        return True
 
     def change(self, key, target=None):
         order = self.order.copy()
@@ -154,15 +323,4 @@ class Pins:
             order.remove(key)
         else:
             order.append(key)
-        if not self.path:
-            self.order = order
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile('w', dir=self.path.parent, delete=False) as tmp:
-            try:
-                json.dump(order, tmp)
-                tmp.flush()
-                os.replace(tmp.name, self.path)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
-        self.order = order
+        self._write(order, [dict(f) for f in self.folders], explicit_apps=True)

@@ -22,6 +22,194 @@
 #import "FilesMedia.inc"
 #import "FilesMarkdown.inc"
 #import "FilesQuickLook.inc"
+#include <fcntl.h>
+#include <unistd.h>
+
+static NSString *lumenDockNormalizeFolder(NSString *raw)
+{
+    if (![raw isKindOfClass:[NSString class]] || ![raw length]) return nil;
+    NSString *path = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([path hasPrefix:@"folder://"] || [path hasPrefix:@"file://"]) {
+        NSURL *url = [NSURL URLWithString:path];
+        if (!url) return nil;
+        NSString *host = [url host];
+        if ([host length] && ![[host lowercaseString] isEqual:@"localhost"]) return nil;
+        path = [url path];
+    }
+    if (![path hasPrefix:@"/"]) return nil;
+    path = [path stringByStandardizingPath];
+    while ([path length] > 1 && [path hasSuffix:@"/"]) {
+        path = [path substringToIndex:[path length] - 1];
+    }
+    return path;
+}
+
+static NSString *lumenDockConfigPath(void)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    NSString *base = nil;
+    if (xdg && xdg[0] == '/') {
+        base = [NSString stringWithUTF8String:xdg];
+    } else {
+        base = [NSHomeDirectory() stringByAppendingPathComponent:@".config"];
+    }
+    return [[base stringByAppendingPathComponent:@"lumenstep"] stringByAppendingPathComponent:@"dock.json"];
+}
+
+static void lumenDockLoadState(NSString *dockPath, NSMutableArray *apps, NSMutableArray *folders, BOOL *hasExplicitApps)
+{
+    *hasExplicitApps = NO;
+    [apps removeAllObjects];
+    [folders removeAllObjects];
+    NSData *data = [NSData dataWithContentsOfFile:dockPath];
+    if (!data) return;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    NSMutableSet *seenApps = [NSMutableSet set];
+    NSMutableSet *seenFolders = [NSMutableSet set];
+    if ([json isKindOfClass:[NSArray class]]) {
+        *hasExplicitApps = YES;
+        for (id item in json) {
+            if (![item isKindOfClass:[NSString class]]) continue;
+            if ([item hasPrefix:@"folder://"] || [item hasPrefix:@"file://"]) {
+                NSString *norm = lumenDockNormalizeFolder(item);
+                if (norm && ![seenFolders containsObject:norm]) {
+                    [seenFolders addObject:norm];
+                    [folders addObject:[NSDictionary dictionaryWithObjectsAndKeys:norm, @"path", @"recent", @"sort", nil]];
+                }
+            } else if (![seenApps containsObject:item]) {
+                [seenApps addObject:item];
+                [apps addObject:item];
+            }
+        }
+    } else if ([json isKindOfClass:[NSDictionary class]]) {
+        id rawApps = [json objectForKey:@"apps"];
+        if ([rawApps isKindOfClass:[NSArray class]]) {
+            *hasExplicitApps = YES;
+            for (id item in rawApps) {
+                if (![item isKindOfClass:[NSString class]]) continue;
+                if ([item hasPrefix:@"folder://"] || [item hasPrefix:@"file://"]) {
+                    NSString *norm = lumenDockNormalizeFolder(item);
+                    if (norm && ![seenFolders containsObject:norm]) {
+                        [seenFolders addObject:norm];
+                        [folders addObject:[NSDictionary dictionaryWithObjectsAndKeys:norm, @"path", @"recent", @"sort", nil]];
+                    }
+                } else if (![seenApps containsObject:item]) {
+                    [seenApps addObject:item];
+                    [apps addObject:item];
+                }
+            }
+        }
+        id rawFolders = [json objectForKey:@"folders"];
+        if ([rawFolders isKindOfClass:[NSArray class]]) {
+            for (id item in rawFolders) {
+                NSString *norm = nil;
+                NSString *sort = @"recent";
+                if ([item isKindOfClass:[NSString class]]) {
+                    norm = lumenDockNormalizeFolder(item);
+                } else if ([item isKindOfClass:[NSDictionary class]]) {
+                    NSString *cand = [item objectForKey:@"path"] ?: [item objectForKey:@"uri"];
+                    norm = lumenDockNormalizeFolder(cand);
+                    id rawSort = [item objectForKey:@"sort"];
+                    if ([rawSort isKindOfClass:[NSString class]] && [rawSort isEqual:@"name"]) sort = @"name";
+                }
+                if (norm && ![seenFolders containsObject:norm]) {
+                    [seenFolders addObject:norm];
+                    [folders addObject:[NSDictionary dictionaryWithObjectsAndKeys:norm, @"path", sort, @"sort", nil]];
+                }
+            }
+        }
+    }
+}
+
+static BOOL lumenIsFolderPinnedToDock(NSString *path)
+{
+    NSString *norm = lumenDockNormalizeFolder(path);
+    if (!norm) return NO;
+    NSMutableArray *apps = [NSMutableArray array];
+    NSMutableArray *folders = [NSMutableArray array];
+    BOOL explicitApps = NO;
+    lumenDockLoadState(lumenDockConfigPath(), apps, folders, &explicitApps);
+    for (NSDictionary *entry in folders) {
+        if ([[entry objectForKey:@"path"] isEqual:norm]) return YES;
+    }
+    return NO;
+}
+
+static BOOL lumenToggleFolderPinnedToDock(NSString *path, BOOL *outPinned)
+{
+    NSString *norm = lumenDockNormalizeFolder(path);
+    if (!norm) return NO;
+    NSString *dockPath = lumenDockConfigPath();
+    NSString *dir = [dockPath stringByDeletingLastPathComponent];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL]) {
+        return NO;
+    }
+    NSMutableArray *apps = [NSMutableArray array];
+    NSMutableArray *folders = [NSMutableArray array];
+    BOOL explicitApps = NO;
+    lumenDockLoadState(dockPath, apps, folders, &explicitApps);
+
+    NSUInteger found = NSNotFound;
+    for (NSUInteger i = 0; i < [folders count]; i++) {
+        if ([[[folders objectAtIndex:i] objectForKey:@"path"] isEqual:norm]) {
+            found = i;
+            break;
+        }
+    }
+    BOOL pinnedNow = NO;
+    if (found != NSNotFound) {
+        [folders removeObjectAtIndex:found];
+    } else {
+        [folders addObject:[NSDictionary dictionaryWithObjectsAndKeys:norm, @"path", @"recent", @"sort", nil]];
+        pinnedNow = YES;
+    }
+
+    id payload = nil;
+    if (![folders count] && explicitApps) {
+        payload = apps;
+    } else if (explicitApps) {
+        payload = [NSDictionary dictionaryWithObjectsAndKeys:apps, @"apps", folders, @"folders", nil];
+    } else {
+        payload = [NSDictionary dictionaryWithObject:folders forKey:@"folders"];
+    }
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!encoded) return NO;
+
+    NSString *tmpl = [dir stringByAppendingPathComponent:@".dock.json.XXXXXX"];
+    const char *tmplC = [tmpl fileSystemRepresentation];
+    size_t len = strlen(tmplC);
+    char *buf = malloc(len + 1);
+    if (!buf) return NO;
+    memcpy(buf, tmplC, len + 1);
+    int fd = mkstemp(buf);
+    if (fd < 0) {
+        free(buf);
+        return NO;
+    }
+    const uint8_t *bytes = [encoded bytes];
+    size_t rem = [encoded length];
+    BOOL ok = YES;
+    while (rem > 0) {
+        ssize_t n = write(fd, bytes, rem);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = NO;
+            break;
+        }
+        bytes += n;
+        rem -= (size_t)n;
+    }
+    if (ok && fsync(fd) != 0) ok = NO;
+    if (close(fd) != 0) ok = NO;
+    if (ok) {
+        if (rename(buf, [dockPath fileSystemRepresentation]) != 0) ok = NO;
+    }
+    if (!ok) unlink(buf);
+    free(buf);
+    if (ok && outPinned) *outPinned = pinnedNow;
+    return ok;
+}
 
 @interface NSObject (FilesDragModifiers)
 - (NSUInteger)lumenDraggingModifierFlags;
@@ -449,6 +637,9 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)updateScrollers;
 - (NSString *)sidebarRowKeyAt:(NSPoint)p outPath:(NSString **)outPath;
 - (NSString *)pinnableFolderPath;
+- (NSString *)dockPinnableFolderPath:(NSString *)candidate;
+- (void)togglePinDock:(id)sender;
+- (void)toggleContextPinDock:(id)sender;
 - (NSArray *)nodesForColumnPath:(NSString *)dirPath atIndex:(NSUInteger)colIdx;
 - (CGFloat)columnOffsetForPath:(NSString *)dirPath;
 - (void)completePathInput;
@@ -3896,6 +4087,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openContextBeside:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Copy Path" shortcut:@"" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+            NSString *dockP = [self dockPinnableFolderPath:path];
+            if (dockP) {
+                BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
+                [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
+                              shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
+            }
             [self addContextSeparatorTo:entries];
             NSUInteger i = [favoritePaths indexOfObject:path];
             if (i != NSNotFound) {
@@ -4021,6 +4218,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 BOOL pinned = [favoritePaths containsObject:pinP];
                 [self addContextItemTo:entries title:(pinned ? @"Remove from Favorites" : @"Add to Favorites")
                               shortcut:@"Ctrl+D" action:@selector(togglePinFavorite:) enabled:YES checked:NO destructive:NO];
+            }
+            NSString *dockP = [self dockPinnableFolderPath:(lead ? [lead path] : nil)];
+            if (dockP && singleDir && !inTrash) {
+                BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
+                [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
+                              shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
             }
         }
 
@@ -5098,6 +5301,41 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [self copyPathString:target label:@"Copied path"];
 }
 
+- (NSString *)dockPinnableFolderPath:(NSString *)candidate
+{
+    NSString *norm = lumenDockNormalizeFolder(candidate);
+    if (!norm || isTrashDirectory(norm)) return nil;
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:norm isDirectory:&isDir] || !isDir) return nil;
+    return norm;
+}
+
+- (void)applyTogglePinDockForPath:(NSString *)rawPath
+{
+    NSString *path = [self dockPinnableFolderPath:rawPath];
+    if (!path) return;
+    BOOL pinnedNow = NO;
+    if (!lumenToggleFolderPinnedToDock(path, &pinnedNow)) {
+        [self showStatus:@"Could not update Dock pins"];
+        return;
+    }
+    NSString *name = [self favoriteName:path];
+    [self showStatus:[NSString stringWithFormat:pinnedNow ? @"Pinned %@ to Dock" : @"Removed %@ from Dock", name]];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesDockPin: %@ %@", pinnedNow ? @"pinned" : @"unpinned", path);
+    }
+}
+
+- (void)togglePinDock:(id)sender
+{
+    [self applyTogglePinDockForPath:[self pinnableFolderPath]];
+}
+
+- (void)toggleContextPinDock:(id)sender
+{
+    [self applyTogglePinDockForPath:contextTargetPath];
+}
+
 - (void)openContextPathInNewTab:(id)sender
 {
     (void)sender;
@@ -5567,6 +5805,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         [item setTitle:pinned ? @"Remove from Favorites" : @"Add to Favorites"];
         return p != nil;
     }
+    if (sel_isEqual(action, @selector(togglePinDock:))) {
+        NSString *p = [self dockPinnableFolderPath:[self pinnableFolderPath]];
+        BOOL pinned = p && lumenIsFolderPinnedToDock(p);
+        [item setTitle:pinned ? @"Remove from Dock" : @"Pin to Dock"];
+        return p != nil;
+    }
     if (sel_isEqual(action, @selector(setLayout:))) {
         FilesViewMode vm = tab ? tab->viewMode : ViewList;
         [item setState:([item tag] == (NSInteger)vm) ? NSOnState : NSOffState];
@@ -5636,6 +5880,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             [menu addItemWithTitle:@"Delete Permanently…" action:@selector(deleteSelectedPermanently:) keyEquivalent:@""];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
+            [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move Favorite Up" action:@selector(raiseCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move Favorite Down" action:@selector(lowerCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Restore Default Favorites" action:@selector(restoreFavorites:) keyEquivalent:@""];

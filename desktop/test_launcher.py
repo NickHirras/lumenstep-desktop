@@ -649,5 +649,165 @@ with patch.object(launcher.Layer, 'set_keyboard_mode'), patch.object(launcher.La
                          DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
 
 
+    def test_folder_stacks_actions_and_recent_files(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, '-B', '-c', f"""
+import json, os, time
+from pathlib import Path
+from gi.repository import Gio, GLib
+from catalog import Pins
+from dock_stacks import (
+    RecentFilesStore,
+    folder_accessible_label,
+    folder_key,
+    normalize_folder_path,
+    parse_desktop_actions,
+    sanitize_exec,
+    scan_folder_stack,
+    transfer_files_to_folder,
+)
+
+root = Path({tmp!r})
+cfg = root / 'config' / 'lumenstep'
+cfg.mkdir(parents=True)
+dl = root / 'Downloads'
+dl.mkdir()
+docs = root / 'Documents'
+docs.mkdir()
+
+# 1. Backward-compatible dock.json migration (legacy list with folder:// URI).
+dock_file = cfg / 'dock.json'
+dock_file.write_text(json.dumps([
+    'org.lumenstep.textedit.desktop',
+    'folder://' + str(dl),
+    'org.lumenstep.files.desktop',
+]))
+pins = Pins(['default.desktop'])
+assert pins.order == ['org.lumenstep.editor.desktop', 'org.lumenstep.files.desktop'], pins.order
+assert pins.folder_paths() == [str(dl)], pins.folder_paths()
+assert pins.folder_sort(str(dl)) == 'recent'
+assert pins.set_folder_sort(str(dl), 'name') is True
+saved = json.loads(dock_file.read_text())
+assert saved['apps'] == pins.order and saved['folders'] == [{{'path': str(dl), 'sort': 'name'}}], saved
+
+# Pinning a folder on a fresh profile preserves defaults when apps key is absent.
+dock_file.write_text(json.dumps({{'folders': [{{'path': str(dl), 'sort': 'recent'}}]}}))
+pins2 = Pins(['default.desktop'])
+assert pins2.order == ['default.desktop'] and pins2.folder_paths() == [str(dl)]
+assert pins2.unpin_folder(str(dl)) is True
+assert pins2.folder_paths() == []
+
+# 2. Folder stack scanning excludes dotfiles and formats AT-SPI labels.
+now = time.time()
+for idx, (name, age) in enumerate([('Alpha.txt', 300), ('Field Notes.md', 60), ('Report.pdf', 120), ('Shot.png', 10)]):
+    p = dl / name
+    p.write_text(f'body-{{idx}}')
+    os.utime(p, (now - age, now - age))
+(dl / '.secret').write_text('hidden')
+snap_recent = scan_folder_stack(str(dl), sort_mode='recent', now=now)
+assert snap_recent.total_count == 4
+assert [e.name for e in snap_recent.entries] == ['Shot.png', 'Field Notes.md', 'Report.pdf', 'Alpha.txt']
+assert folder_accessible_label(snap_recent) == 'Downloads folder stack, 4 items'
+snap_name = scan_folder_stack(str(dl), sort_mode='name', now=now)
+assert [e.name for e in snap_name.entries] == ['Alpha.txt', 'Field Notes.md', 'Report.pdf', 'Shot.png']
+
+# 3. Safe Keep Both collision drop never overwrites originals.
+src_dup = docs / 'Field Notes.md'
+src_dup.write_text('new incoming copy')
+orig = (dl / 'Field Notes.md').read_text()
+created, errors = transfer_files_to_folder([str(src_dup)], str(dl), move=False)
+assert not errors and len(created) == 1
+assert Path(created[0]).name == 'Field Notes (2).md'
+assert (dl / 'Field Notes.md').read_text() == orig
+assert Path(created[0]).read_text() == 'new incoming copy'
+# Dropping a directory into itself is rejected cleanly.
+bad_created, bad_errors = transfer_files_to_folder([str(dl)], str(dl), move=False)
+assert not bad_created and bad_errors
+
+# 4. Freedesktop [Desktop Action ...] parsing & field-code sanitization.
+assert sanitize_exec('my-app --open %F %i %% %c', app_name='Demo', icon='demo-icon') == [
+    'my-app', '--open', '--icon', 'demo-icon', '%', 'Demo'
+]
+desktop_file = root / 'demo.desktop'
+desktop_file.write_text('''[Desktop Entry]
+Type=Application
+Name=Demo Editor
+Exec=/bin/true %U
+Actions=new-window;private;kde-only;hidden;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=/bin/true --new %F
+
+[Desktop Action private]
+Name=New Private Window
+Exec=/bin/true --private %u
+
+[Desktop Action kde-only]
+Name=KDE Only
+OnlyShowIn=KDE;
+Exec=/bin/true --kde
+
+[Desktop Action hidden]
+Name=Hidden Action
+Hidden=true
+Exec=/bin/true --hidden
+''')
+app_info = Gio.DesktopAppInfo.new_from_filename(str(desktop_file))
+actions = parse_desktop_actions(app_info, desktop_env='LumenStep')
+assert [a.id for a in actions] == ['new-window', 'private'], actions
+assert list(actions[0].argv) == ['/bin/true', '--new']
+
+# 5. recently-used.xbel parsing, safety filters, 5-item cap, and Clear Recent.
+valid_files = []
+for i in range(6):
+    fp = docs / f'Doc{{i}}.txt'
+    fp.write_text(f'doc {{i}}')
+    valid_files.append(fp)
+hidden_fp = docs / '.dotfile.txt'
+hidden_fp.write_text('secret')
+private_fp = docs / 'Private.txt'
+private_fp.write_text('private')
+missing_fp = docs / 'Missing.txt'
+tmp_fp = Path('/tmp/lumen-should-skip-recent.txt')
+tmp_fp.write_text('temp')
+try:
+    xbel = root / 'recently-used.xbel'
+    bms = []
+    for i, fp in enumerate(valid_files):
+        ts = f'2026-12-20T12:0{{i}}:00Z'
+        bms.append(
+            f'<bookmark href="{{GLib.filename_to_uri(str(fp), None)}}" added="{{ts}}" modified="{{ts}}" visited="{{ts}}">'
+            '<info><metadata owner="http://freedesktop.org">'
+            '<mime:mime-type type="text/plain"/>'
+            '<bookmark:applications><bookmark:application name="Demo Editor" exec="demo %f" modified="' + ts + '" count="1"/></bookmark:applications>'
+            '</metadata></info></bookmark>'
+        )
+    for fp, extra in [(hidden_fp, ''), (missing_fp, ''), (tmp_fp, ''), (private_fp, '<bookmark:private/>')]:
+        ts = '2026-12-20T12:59:00Z'
+        bms.append(
+            f'<bookmark href="{{GLib.filename_to_uri(str(fp), None)}}" added="{{ts}}" modified="{{ts}}" visited="{{ts}}">'
+            f'<info><metadata owner="http://freedesktop.org">{{extra}}'
+            '<mime:mime-type type="text/plain"/>'
+            '<bookmark:applications><bookmark:application name="Demo Editor" exec="demo %f" modified="' + ts + '" count="1"/></bookmark:applications>'
+            '</metadata></info></bookmark>'
+        )
+    xbel.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" '
+        'xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">' + ''.join(bms) + '</xbel>'
+    )
+    store = RecentFilesStore(xbel)
+    recent = store.recent_for_app('demo.desktop', app_info)
+    assert [r.name for r in recent] == [f'Doc{{i}}.txt' for i in range(5, 0, -1)], recent
+    assert store.clear_for_app('demo.desktop', app_info) is True
+    assert store.recent_for_app('demo.desktop', app_info) == []
+finally:
+    tmp_fp.unlink(missing_ok=True)
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp + '/config',
+                         XDG_DATA_HOME=tmp + '/data', XDG_CURRENT_DESKTOP='LumenStep',
+                         DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
+
+
 if __name__ == '__main__':
     unittest.main()

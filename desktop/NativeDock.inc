@@ -104,6 +104,8 @@ typedef struct {
     double lastFrame;
     BOOL separated;
     LayerWindow *tip;
+    int dropSlot;
+    BOOL dropPinZone;
 }
 - (id)initWithState:(NSDictionary *)message;
 - (void)focusSlot:(int)i;
@@ -149,6 +151,9 @@ typedef struct {
                                     .spec = LMSpringSpatialFast, .quantum = 0.15};
         motion[i].initialized = YES;
     }
+    dropSlot = -1;
+    dropPinZone = NO;
+    [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
     return self;
 }
 - (BOOL)dodge { return number(state, @"dodge") != 0; }
@@ -239,6 +244,92 @@ typedef struct {
 }
 - (NSString *)keyAt:(int)i {
     return [[[state objectForKey:@"tiles"] objectAtIndex:i] objectForKey:@"key"];
+}
+- (BOOL)isFolderAt:(int)i {
+    if (i < 0 || i >= (int)[images count]) return NO;
+    NSString *key = [self keyAt:i];
+    return [key isKindOfClass:[NSString class]] && [key hasPrefix:@"folder:"];
+}
+- (NSArray *)draggedPathsFromInfo:(id<NSDraggingInfo>)sender {
+    id raw = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
+    if (![raw isKindOfClass:[NSArray class]]) return nil;
+    NSMutableArray *paths = [NSMutableArray array];
+    for (id item in raw) {
+        if ([item isKindOfClass:[NSString class]] && [(NSString *)item hasPrefix:@"/"]) {
+            [paths addObject:item];
+        }
+    }
+    return [paths count] ? paths : nil;
+}
+- (NSDragOperation)updateDropTarget:(id<NSDraggingInfo>)sender {
+    NSArray *paths = [self draggedPathsFromInfo:sender];
+    int nextSlot = -1;
+    BOOL nextPinZone = NO;
+    if (paths) {
+        NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
+        for (int i = 0; i < (int)[images count]; i++) {
+            if ([self isFolderAt:i] && NSPointInRect(p, [self slot:i])) {
+                nextSlot = i;
+                break;
+            }
+        }
+        if (nextSlot < 0 && NSPointInRect(p, [self bounds])) {
+            CGFloat zoneStart = (pinned < (int)[images count]) ? NSMinX([self slot:pinned]) - 12.0 : NSMinX([self slot:(int)[images count] - 1]);
+            if (p.x >= zoneStart) {
+                NSFileManager *fm = [NSFileManager defaultManager];
+                for (NSString *path in paths) {
+                    BOOL isDir = NO;
+                    if ([fm fileExistsAtPath:path isDirectory:&isDir] && isDir) {
+                        nextPinZone = YES;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (nextSlot != dropSlot || nextPinZone != dropPinZone) {
+        dropSlot = nextSlot;
+        dropPinZone = nextPinZone;
+        [self setNeedsDisplay:YES];
+    }
+    if (dropSlot >= 0) return ([sender draggingSourceOperationMask] & NSDragOperationMove) ? NSDragOperationMove : NSDragOperationCopy;
+    if (dropPinZone) return NSDragOperationCopy;
+    return NSDragOperationNone;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return [self updateDropTarget:sender]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender { return [self updateDropTarget:sender]; }
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    if (dropSlot >= 0 || dropPinZone) {
+        dropSlot = -1;
+        dropPinZone = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray *paths = [self draggedPathsFromInfo:sender];
+    int slot = dropSlot;
+    BOOL pinZone = dropPinZone;
+    dropSlot = -1;
+    dropPinZone = NO;
+    [self setNeedsDisplay:YES];
+    if (!paths) return NO;
+    if (slot >= 0 && slot < (int)[images count] && [self isFolderAt:slot]) {
+        BOOL move = (([sender draggingSourceOperationMask] & NSDragOperationMove) != 0) &&
+                    (([sender draggingSourceOperationMask] & NSDragOperationCopy) == 0);
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherDrop", @"kind",
+            [self keyAt:slot], @"target",
+            paths, @"paths",
+            [NSNumber numberWithBool:move], @"move", nil]);
+        return YES;
+    }
+    if (pinZone) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherPinFolder", @"kind",
+            paths, @"paths", nil]);
+        return YES;
+    }
+    return NO;
 }
 - (void)step:(NSTimer *)sender {
     double now = animationTime();
@@ -451,6 +542,8 @@ typedef struct {
 - (NSArray *)lumenAccessibilityItemIDs { return [[state objectForKey:@"tiles"] valueForKey:@"key"]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
+    NSString *explicit = [item objectForKey:@"accessibleLabel"];
+    if ([explicit isKindOfClass:[NSString class]] && [explicit length]) return explicit;
     int count = number(item, @"count");
     NSString *actLabel = [item objectForKey:@"activityLabel"];
     return [NSString stringWithFormat:@"%@%@%@%@", [item objectForKey:@"title"],
@@ -505,11 +598,25 @@ typedef struct {
         [[NSColor colorWithCalibratedWhite:1 alpha:.16] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:[self slot:gapIndex] xRadius:13 yRadius:13] fill];
     }
+    if (dropPinZone) {
+        int lastIdx = MAX(0, (int)[images count] - 1);
+        NSRect pinHint = NSMakeRect(NSMinX([self slot:lastIdx]) - 5.0, LMSizeDockInset + 4, 3.0, size + 8);
+        [rgba([state objectForKey:@"accent"]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pinHint xRadius:1.5 yRadius:1.5] fill];
+    }
     for (int k=0; k<(int)[images count]+dragging; k++) {
         if (dragging && k == pressed) continue;
         int i = k == [images count] ? pressed : k;
         DockMotion *m = &motion[i];
         NSRect slot = NSOffsetRect([self slot:i], round(m->x), 0);
+        if (dropSlot == i) {
+            [[rgba([state objectForKey:@"accent"]) colorWithAlphaComponent:0.20] setFill];
+            NSBezierPath *dropPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 1, 1) xRadius:13 yRadius:13];
+            [dropPath fill];
+            [dropPath setLineWidth:2.0];
+            [rgba([state objectForKey:@"accent"]) setStroke];
+            [dropPath stroke];
+        }
         CGFloat pressVal = MAX(0.0, m->press.value);
         CGFloat slotRadius = LMInterpolateRadius(12.0, 8.0, MIN(1.25, pressVal));
         if (dragging && i == pressed) {
@@ -593,5 +700,883 @@ typedef struct {
     [self hideTip];
     [images release];
     [super dealloc];
+}
+@end
+
+// ---------------------------------------------------------------------------
+// AppKit Dock Context Menu (grouped Quick Actions + Recent Files)
+// ---------------------------------------------------------------------------
+
+static NSString *dockMenuGroupOf(NSString *key) {
+    if ([key hasPrefix:@"window:"]) return @"window";
+    if ([key hasPrefix:@"action:"]) return @"action";
+    if ([key hasPrefix:@"recent:"] || [key isEqual:@"recent-clear"]) return @"recent";
+    if ([key hasPrefix:@"stack-"]) return @"stack";
+    return @"app";
+}
+
+static LMIcon dockIconForKind(NSString *kind) {
+    if ([kind isEqual:@"folder"]) return LMIconFolder;
+    if ([kind isEqual:@"image"]) return LMIconImage;
+    if ([kind isEqual:@"audio"]) return LMIconAudio;
+    if ([kind isEqual:@"video"]) return LMIconVideo;
+    if ([kind isEqual:@"archive"]) return LMIconArchive;
+    if ([kind isEqual:@"package"]) return LMIconPackage;
+    return LMIconDocument;
+}
+
+static LMIcon dockIconForPath(NSString *path) {
+    NSString *ext = [[path pathExtension] lowercaseString];
+    if ([ext isEqual:@"png"] || [ext isEqual:@"jpg"] || [ext isEqual:@"jpeg"] ||
+        [ext isEqual:@"webp"] || [ext isEqual:@"gif"] || [ext isEqual:@"svg"]) return LMIconImage;
+    if ([ext isEqual:@"mp3"] || [ext isEqual:@"wav"] || [ext isEqual:@"flac"] ||
+        [ext isEqual:@"m4a"] || [ext isEqual:@"ogg"] || [ext isEqual:@"opus"]) return LMIconAudio;
+    if ([ext isEqual:@"mp4"] || [ext isEqual:@"mkv"] || [ext isEqual:@"webm"] ||
+        [ext isEqual:@"mov"] || [ext isEqual:@"avi"]) return LMIconVideo;
+    if ([ext isEqual:@"zip"] || [ext isEqual:@"tar"] || [ext isEqual:@"gz"] || [ext isEqual:@"xz"]) return LMIconArchive;
+    if ([ext isEqual:@"deb"] || [ext isEqual:@"rpm"]) return LMIconPackage;
+    return LMIconDocument;
+}
+
+@interface DockContextMenu : NSObject {
+    LayerWindow *window;
+}
+- (void)close;
+- (void)receive:(NSDictionary *)message;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@interface DockContextMenuView : NSView <LMAccessibleCollection> {
+    DockContextMenu *owner;
+    NSDictionary *state;
+    NSMutableArray *entries; // dicts: {kind: row|sep|hdr, rowIndex, key, title, y, h}
+    int selected, hoverIdx;
+    CGFloat cardHeight;
+}
+- (id)initWithMenuOwner:(DockContextMenu *)menu;
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation DockContextMenuView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithMenuOwner:(DockContextMenu *)menu {
+    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    owner = menu;
+    entries = [NSMutableArray new];
+    selected = 0;
+    hoverIdx = -1;
+    return self;
+}
+- (NSArray *)selectableEntries {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *e in entries) {
+        if ([[e objectForKey:@"kind"] isEqual:@"row"]) [out addObject:e];
+    }
+    return out;
+}
+- (void)rebuildEntries {
+    [entries removeAllObjects];
+    NSArray *rows = [state objectForKey:@"rows"];
+    NSString *prevGrp = nil;
+    CGFloat y = 6.0;
+    for (NSUInteger i = 0; i < [rows count]; i++) {
+        NSDictionary *row = [rows objectAtIndex:i];
+        NSString *key = [row objectForKey:@"key"] ?: @"";
+        NSString *grp = dockMenuGroupOf(key);
+        if (prevGrp && ![grp isEqual:prevGrp]) {
+            [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"sep", @"kind", [NSNumber numberWithDouble:y], @"y", [NSNumber numberWithDouble:9.0], @"h", nil]];
+            y += 9.0;
+        }
+        if ([grp isEqual:@"recent"] && ![prevGrp isEqual:@"recent"]) {
+            [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"hdr", @"kind", @"Recent Files", @"title",
+                [NSNumber numberWithDouble:y], @"y", [NSNumber numberWithDouble:22.0], @"h", nil]];
+            y += 22.0;
+        }
+        [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"row", @"kind",
+            [NSNumber numberWithUnsignedInteger:i], @"rowIndex",
+            key, @"key",
+            [row objectForKey:@"title"] ?: @"", @"title",
+            [NSNumber numberWithDouble:y], @"y",
+            [NSNumber numberWithDouble:36.0], @"h", nil]];
+        y += 36.0;
+        prevGrp = grp;
+    }
+    cardHeight = y + 6.0;
+}
+- (NSRect)cardRect {
+    NSRect bounds = [self bounds];
+    CGFloat w = MIN(360.0, MAX(200.0, NSWidth(bounds) - 24.0));
+    CGFloat h = MIN(cardHeight, MAX(48.0, NSHeight(bounds) - number(state, @"bottom") - 24.0));
+    CGFloat cx = round(NSMidX(bounds) + number(state, @"offset"));
+    CGFloat x = MAX(12.0, MIN(NSWidth(bounds) - w - 12.0, round(cx - w * 0.5)));
+    CGFloat y = MAX(14.0, NSHeight(bounds) - number(state, @"bottom") - h);
+    return NSMakeRect(x, y, w, h);
+}
+- (NSRect)rectForEntry:(NSDictionary *)entry {
+    NSRect card = [self cardRect];
+    return NSMakeRect(NSMinX(card) + 6.0, NSMinY(card) + [[entry objectForKey:@"y"] doubleValue],
+                      NSWidth(card) - 12.0, [[entry objectForKey:@"h"] doubleValue]);
+}
+- (void)update:(NSDictionary *)message {
+    NSString *prevKey = nil;
+    NSArray *oldSel = [self selectableEntries];
+    if (selected >= 0 && selected < (int)[oldSel count]) {
+        prevKey = [[[[oldSel objectAtIndex:selected] objectForKey:@"key"] retain] autorelease];
+    }
+    [state release];
+    state = [message retain];
+    [self rebuildEntries];
+    NSArray *sel = [self selectableEntries];
+    selected = 0;
+    if (prevKey) {
+        for (NSUInteger i = 0; i < [sel count]; i++) {
+            if ([[[sel objectAtIndex:i] objectForKey:@"key"] isEqual:prevKey]) {
+                selected = (int)i;
+                break;
+            }
+        }
+    }
+    hoverIdx = -1;
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)dismiss {
+    sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
+    [owner close];
+}
+- (void)activateSelected {
+    NSArray *sel = [self selectableEntries];
+    if (selected < 0 || selected >= (int)[sel count]) return;
+    NSDictionary *entry = [sel objectAtIndex:selected];
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"launcherAction", @"kind",
+        [state objectForKey:@"generation"], @"generation",
+        [entry objectForKey:@"rowIndex"], @"index", nil]);
+    [owner close];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length]) return;
+    unichar key = [s characterAtIndex:0];
+    NSArray *sel = [self selectableEntries];
+    int n = (int)[sel count];
+    if (key == 27) [self dismiss];
+    else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') [self activateSelected];
+    else if (key == NSDownArrowFunctionKey && n > 0) { selected = (selected + 1) % n; [self setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(self); }
+    else if (key == NSUpArrowFunctionKey && n > 0) { selected = (selected + n - 1) % n; [self setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(self); }
+    else if (key == NSHomeFunctionKey && n > 0) { selected = 0; [self setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(self); }
+    else if (key == NSEndFunctionKey && n > 0) { selected = n - 1; [self setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(self); }
+}
+- (int)hitSelectable:(NSPoint)p {
+    NSArray *sel = [self selectableEntries];
+    for (int i = 0; i < (int)[sel count]; i++) {
+        if (NSPointInRect(p, [self rectForEntry:[sel objectAtIndex:i]])) return i;
+    }
+    return -1;
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int next = [self hitSelectable:p];
+    if (next != hoverIdx) {
+        hoverIdx = next;
+        if (next >= 0) { selected = next; LMAccessibilityCollectionDidChange(self); }
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoverIdx != -1) { hoverIdx = -1; [self setNeedsDisplay:YES]; }
+}
+- (void)rightMouseDown:(NSEvent *)event { [self dismiss]; }
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p, [self cardRect])) { [self dismiss]; return; }
+    int hit = [self hitSelectable:p];
+    if (hit >= 0) { selected = hit; [self activateSelected]; }
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    LMPalette pal = LMPaletteCurrent();
+    NSColor *ink = LMColorInk();
+    NSColor *muted = LMColorMuted();
+    NSColor *accent = LMColorAccentText();
+    NSRect card = [self cardRect];
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:pal.dark ? 0.44 : 0.20]];
+    [shadow setShadowOffset:NSMakeSize(0, -4)];
+    [shadow setShadowBlurRadius:16];
+    [shadow set];
+    [LMColorSurfaceBg() setFill];
+    [plate fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [LMColorBorder() setStroke];
+    [plate setLineWidth:LMStrokeRule];
+    [plate stroke];
+
+    int selIdx = 0;
+    for (NSDictionary *entry in entries) {
+        NSString *kind = [entry objectForKey:@"kind"];
+        NSRect r = [self rectForEntry:entry];
+        if ([kind isEqual:@"sep"]) {
+            [LMColorBorder() setFill];
+            NSRectFill(NSMakeRect(NSMinX(r) + 6, round(NSMidY(r)), NSWidth(r) - 12, 1));
+            continue;
+        }
+        if ([kind isEqual:@"hdr"]) {
+            shellText([entry objectForKey:@"title"], NSInsetRect(r, 10, 0), shellFont(11, YES, muted));
+            continue;
+        }
+        BOOL isSel = (selIdx == selected);
+        BOOL isHov = (selIdx == hoverIdx);
+        NSBezierPath *rowPath = [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        if (isSel) {
+            [LMColorAccentSoft() setFill];
+            [rowPath fill];
+        } else if (isHov) {
+            [[ink colorWithAlphaComponent:LMOpacityHover] setFill];
+            [rowPath fill];
+        }
+        NSString *key = [entry objectForKey:@"key"] ?: @"";
+        NSString *title = [entry objectForKey:@"title"] ?: @"";
+        CGFloat textLead = 10.0;
+        if ([key hasPrefix:@"recent:"]) {
+            NSString *path = [key substringFromIndex:[@"recent:" length]];
+            LMDrawIcon(dockIconForPath(path), NSMakeRect(NSMinX(r) + 10, round(NSMidY(r) - 8), 16, 16),
+                       isSel ? accent : muted, NO);
+            textLead = 32.0;
+        }
+        shellText(title, NSMakeRect(NSMinX(r) + textLead, NSMinY(r), MAX(12, NSWidth(r) - textLead - 10), NSHeight(r)),
+                  shellFont(14, isSel, isSel ? accent : ink));
+        selIdx++;
+    }
+}
+- (NSString *)accessibilityLabel { return @"Dock menu"; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSDictionary *e in [self selectableEntries]) [ids addObject:[e objectForKey:@"key"]];
+    return ids;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    return [[[self selectableEntries] objectAtIndex:i] objectForKey:@"title"];
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    return [self rectForEntry:[[self selectableEntries] objectAtIndex:i]];
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    return [[self selectableEntries] count] ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
+}
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    return [[self selectableEntries] count] ? selected : NSNotFound;
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i >= [[self selectableEntries] count]) return NO;
+    selected = (int)i;
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [self activateSelected];
+    return YES;
+}
+- (void)dealloc {
+    [state release];
+    [entries release];
+    [super dealloc];
+}
+@end
+
+@implementation DockContextMenu
+- (void)close {
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && [window output] && ![walls objectForKey:[window output]]) {
+        [self close];
+        sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
+    }
+}
+- (void)receive:(NSDictionary *)message {
+    if (!number(message, @"show") && !window) return;
+    if (number(message, @"show")) {
+        [self close];
+        id output = [message objectForKey:@"output"];
+        DockContextMenuView *view = [[DockContextMenuView alloc] initWithMenuOwner:self];
+        window = [[LayerWindow alloc] initOn:output == [NSNull null] ? nil : output view:view
+            role:@"lumenstep-dock-menu" layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+        [view release];
+        if (!window) {
+            sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
+            return;
+        }
+        [window setAcceptsMouseMovedEvents:YES];
+        [window setKeyboardActive:YES];
+    }
+    [(DockContextMenuView *)[window contentView] update:message];
+}
+@end
+
+// ---------------------------------------------------------------------------
+// AppKit Temporary-plane Folder Stack Popover (+ Quick Look card & drag-out)
+// ---------------------------------------------------------------------------
+
+@interface DockStackController : NSObject {
+    LayerWindow *window;
+    int serial;
+}
+- (void)close:(BOOL)notify;
+- (void)receive:(NSDictionary *)message;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@interface DockStackView : NSView <LMAccessibleCollection> {
+    DockStackController *owner;
+    NSDictionary *state;
+    NSImage *qlImage;
+    LMSpring entrance;
+    NSTimer *animTimer;
+    int selected, hoverRow, pressedRow;
+    NSPoint dragStart;
+    BOOL draggingItem;
+}
+- (id)initWithStackOwner:(DockStackController *)controller;
+- (void)update:(NSDictionary *)message;
+- (void)stopAnimation;
+@end
+
+@implementation DockStackView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithStackOwner:(DockStackController *)controller {
+    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    owner = controller;
+    selected = 0;
+    hoverRow = pressedRow = -1;
+    entrance = (LMSpring){.value = 0.0, .destination = 0.0, .spec = LMSpringSpatialDefault, .quantum = 0.01};
+    return self;
+}
+- (BOOL)isReduced {
+    return LMReducedMotion() || number(state, @"reducedMotion") != 0;
+}
+- (void)stopAnimation {
+    [animTimer invalidate];
+    [animTimer release];
+    animTimer = nil;
+}
+- (void)startEntrance {
+    NSTimeInterval now = LMMotionNow();
+    BOOL instant = [self isReduced];
+    entrance.value = instant ? 1.0 : 0.0;
+    entrance.velocity = 0.0;
+    LMSpringTargetSpatial(&entrance, 1.0, now, LMSpringSpatialDefault, 0.01, instant);
+    if (!instant && !animTimer) {
+        animTimer = [[NSTimer scheduledTimerWithTimeInterval:1.0/60.0 target:self
+            selector:@selector(tickEntrance:) userInfo:nil repeats:YES] retain];
+    }
+}
+- (void)tickEntrance:(NSTimer *)sender {
+    BOOL moving = LMSpringAdvance(&entrance, LMMotionNow());
+    [self setNeedsDisplay:YES];
+    if (!moving) [self stopAnimation];
+}
+- (NSArray *)items {
+    NSArray *arr = [state objectForKey:@"items"];
+    return [arr isKindOfClass:[NSArray class]] ? arr : [NSArray array];
+}
+- (NSDictionary *)quickLook {
+    id ql = [state objectForKey:@"quickLook"];
+    return [ql isKindOfClass:[NSDictionary class]] ? ql : nil;
+}
+- (NSRect)cardRect {
+    NSRect bounds = [self bounds];
+    CGFloat w = MIN((CGFloat)LMSizePopover, MAX(220.0, NSWidth(bounds) - 24.0));
+    int count = (int)[[self items] count];
+    CGFloat bodyH = count > 0 ? MIN(count * 42.0, 420.0) : 56.0;
+    CGFloat h = 58.0 + bodyH + 46.0;
+    CGFloat bottom = MAX(56.0, number(state, @"bottom"));
+    CGFloat cx = round(NSMidX(bounds) + number(state, @"offset"));
+    CGFloat x = MAX(12.0, MIN(NSWidth(bounds) - w - 12.0, round(cx - w * 0.5)));
+    CGFloat slide = [self isReduced] ? 0.0 : round((1.0 - entrance.value) * 14.0);
+    CGFloat y = MAX(16.0, NSHeight(bounds) - bottom - h + slide);
+    return NSMakeRect(x, y, w, h);
+}
+- (NSRect)qlCardRect {
+    if (![self quickLook]) return NSZeroRect;
+    NSRect bounds = [self bounds];
+    NSRect main = [self cardRect];
+    CGFloat w = NSWidth(main);
+    CGFloat h = qlImage ? 290.0 : 240.0;
+    CGFloat bottom = MAX(56.0, number(state, @"bottom"));
+    CGFloat slide = [self isReduced] ? 0.0 : round((1.0 - entrance.value) * 14.0);
+    CGFloat x = NSMaxX(main) + 10.0;
+    if (x + w > NSWidth(bounds) - 12.0) x = NSMinX(main) - w - 10.0;
+    if (x < 12.0) x = MAX(12.0, NSWidth(bounds) - w - 12.0);
+    CGFloat y = MAX(16.0, NSHeight(bounds) - bottom - h + slide);
+    return NSMakeRect(x, y, w, h);
+}
+- (NSRect)sortRecentRect {
+    NSRect c = [self cardRect];
+    return NSMakeRect(NSMaxX(c) - 122.0, NSMinY(c) + 12.0, 56.0, 26.0);
+}
+- (NSRect)sortNameRect {
+    NSRect c = [self cardRect];
+    return NSMakeRect(NSMaxX(c) - 62.0, NSMinY(c) + 12.0, 50.0, 26.0);
+}
+- (NSRect)openFilesRect {
+    NSRect c = [self cardRect];
+    return NSMakeRect(NSMaxX(c) - 116.0, NSMaxY(c) - 38.0, 104.0, 28.0);
+}
+- (NSRect)rowRect:(int)i {
+    NSRect c = [self cardRect];
+    return NSMakeRect(NSMinX(c) + 8.0, NSMinY(c) + 56.0 + i * 42.0, NSWidth(c) - 16.0, 40.0);
+}
+- (NSRect)qlCloseRect {
+    NSRect q = [self qlCardRect];
+    return NSMakeRect(NSMinX(q) + 12.0, NSMaxY(q) - 38.0, 72.0, 28.0);
+}
+- (NSRect)qlOpenRect {
+    NSRect q = [self qlCardRect];
+    return NSMakeRect(NSMaxX(q) - 84.0, NSMaxY(q) - 38.0, 72.0, 28.0);
+}
+- (void)sendStackAction:(NSString *)action extra:(NSDictionary *)extra {
+    NSMutableDictionary *msg = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"launcherStack", @"kind",
+        action, @"action",
+        [NSNumber numberWithInt:number(state, @"serial")], @"serial", nil];
+    if (extra) [msg addEntriesFromDictionary:extra];
+    sendEvent(msg);
+}
+- (void)update:(NSDictionary *)message {
+    BOOL first = (state == nil);
+    [state release];
+    state = [message retain];
+    selected = number(state, @"selectedIndex");
+    [qlImage release];
+    qlImage = nil;
+    NSDictionary *ql = [self quickLook];
+    NSString *b64 = ql ? [ql objectForKey:@"image_png_b64"] : nil;
+    if ([b64 isKindOfClass:[NSString class]] && [b64 length]) {
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+        if (data) qlImage = [[NSImage alloc] initWithData:data];
+        [data release];
+    }
+    if (first) [self startEntrance];
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)openSelected {
+    NSArray *items = [self items];
+    if (selected >= 0 && selected < (int)[items count]) {
+        NSString *path = [[items objectAtIndex:selected] objectForKey:@"path"];
+        [self sendStackAction:@"openItem" extra:[NSDictionary dictionaryWithObject:path forKey:@"path"]];
+        [owner close:NO];
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length]) return;
+    unichar key = [s characterAtIndex:0];
+    int n = (int)[[self items] count];
+    if (key == 27) {
+        if ([self quickLook]) {
+            [self sendStackAction:@"quickLook" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"open"]];
+        } else {
+            [owner close:YES];
+        }
+    } else if (key == ' ') {
+        if (n > 0 && selected >= 0) {
+            [self sendStackAction:@"quickLook" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
+        }
+    } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
+        [self openSelected];
+    } else if (key == NSDownArrowFunctionKey && n > 0) {
+        selected = MIN(n - 1, selected + 1);
+        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+    } else if (key == NSUpArrowFunctionKey && n > 0) {
+        selected = MAX(0, selected - 1);
+        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+    } else if (key == NSHomeFunctionKey && n > 0) {
+        selected = 0;
+        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0] forKey:@"index"]];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+    } else if (key == NSEndFunctionKey && n > 0) {
+        selected = n - 1;
+        [self sendStackAction:@"select" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:selected] forKey:@"index"]];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+    }
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int next = -1;
+    int n = (int)[[self items] count];
+    for (int i = 0; i < n; i++) {
+        if (NSPointInRect(p, [self rowRect:i])) { next = i; break; }
+    }
+    if (next != hoverRow) {
+        hoverRow = next;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoverRow != -1) { hoverRow = -1; [self setNeedsDisplay:YES]; }
+}
+- (void)rightMouseDown:(NSEvent *)event { [owner close:YES]; }
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect main = [self cardRect];
+    NSRect qlRect = [self qlCardRect];
+    if (!NSPointInRect(p, main) && (![self quickLook] || !NSPointInRect(p, qlRect))) {
+        [owner close:YES];
+        return;
+    }
+    dragStart = p;
+    draggingItem = NO;
+    pressedRow = -1;
+    if (NSPointInRect(p, [self sortRecentRect])) {
+        [self sendStackAction:@"sort" extra:[NSDictionary dictionaryWithObject:@"recent" forKey:@"mode"]];
+        return;
+    }
+    if (NSPointInRect(p, [self sortNameRect])) {
+        [self sendStackAction:@"sort" extra:[NSDictionary dictionaryWithObject:@"name" forKey:@"mode"]];
+        return;
+    }
+    if (NSPointInRect(p, [self openFilesRect])) {
+        [self sendStackAction:@"openInFiles" extra:nil];
+        [owner close:NO];
+        return;
+    }
+    if ([self quickLook]) {
+        if (NSPointInRect(p, [self qlCloseRect])) {
+            [self sendStackAction:@"quickLook" extra:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"open"]];
+            return;
+        }
+        if (NSPointInRect(p, [self qlOpenRect])) {
+            [self openSelected];
+            return;
+        }
+    }
+    int n = (int)[[self items] count];
+    for (int i = 0; i < n; i++) {
+        if (NSPointInRect(p, [self rowRect:i])) {
+            selected = pressedRow = i;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (pressedRow < 0 || draggingItem) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (hypot(p.x - dragStart.x, p.y - dragStart.y) < LMDragThreshold) return;
+    NSArray *items = [self items];
+    if (pressedRow >= (int)[items count]) return;
+    draggingItem = YES;
+    NSString *path = [[items objectAtIndex:pressedRow] objectForKey:@"path"];
+    NSPasteboard *pb = [NSPasteboard pasteboardWithName:NSDragPboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSFilenamesPboardType] owner:nil];
+    [pb setPropertyList:[NSArray arrayWithObject:path] forType:NSFilenamesPboardType];
+    NSImage *dragIcon = [[[NSImage alloc] initWithSize:NSMakeSize(28, 28)] autorelease];
+    [dragIcon lockFocus];
+    LMDrawIcon(dockIconForKind([[items objectAtIndex:pressedRow] objectForKey:@"kind"]),
+               NSMakeRect(2, 2, 24, 24), LMColorAccentText(), NO);
+    [dragIcon unlockFocus];
+    [self dragImage:dragIcon at:p offset:NSZeroSize event:event pasteboard:pb source:self slideBack:YES];
+    pressedRow = -1;
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (draggingItem) { draggingItem = NO; pressedRow = -1; return; }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (pressedRow >= 0 && pressedRow < (int)[[self items] count] && NSPointInRect(p, [self rowRect:pressedRow])) {
+        selected = pressedRow;
+        [self openSelected];
+    }
+    pressedRow = -1;
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    BOOL dark = number(state, @"dark") != 0;
+    NSColor *bg = rgba([state objectForKey:@"bg"]);
+    NSColor *cardBg = rgba([state objectForKey:@"cardBg"]);
+    NSColor *border = rgba([state objectForKey:@"border"]);
+    NSColor *ink = rgba([state objectForKey:@"ink"]);
+    NSColor *muted = rgba([state objectForKey:@"muted"]);
+    NSColor *accent = rgba([state objectForKey:@"accent"]);
+    NSColor *accentFg = rgba([state objectForKey:@"accentFg"]);
+    CGFloat alpha = MAX(0.0, MIN(1.0, [self isReduced] ? 1.0 : entrance.value));
+    NSRect card = [self cardRect];
+
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:(dark ? 0.44 : 0.18) * alpha]];
+    [shadow setShadowOffset:NSMakeSize(0, -6)];
+    [shadow setShadowBlurRadius:18];
+    [shadow set];
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [[bg colorWithAlphaComponent:alpha] setFill];
+    [plate fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[border colorWithAlphaComponent:alpha] setStroke];
+    [plate setLineWidth:LMStrokeRule];
+    [plate stroke];
+
+    // Header: title + count + Recent/Name sort toggle.
+    NSString *title = [state objectForKey:@"title"] ?: @"Folder";
+    int total = number(state, @"totalCount");
+    NSArray *items = [self items];
+    NSString *subtitle = !number(state, @"exists") ? @"Unavailable" :
+        (total == 0 ? @"Empty" : [NSString stringWithFormat:@"%d item%@", total, total == 1 ? @"" : @"s"]);
+    shellText(title, NSMakeRect(NSMinX(card) + 12, NSMinY(card) + 8, NSWidth(card) - 144, 20),
+              shellFont(14, YES, [ink colorWithAlphaComponent:alpha]));
+    shellText(subtitle, NSMakeRect(NSMinX(card) + 12, NSMinY(card) + 27, NSWidth(card) - 144, 16),
+              shellFont(12, NO, [muted colorWithAlphaComponent:alpha]));
+
+    NSString *sortMode = [state objectForKey:@"sortMode"] ?: @"recent";
+    BOOL isRecent = [sortMode isEqual:@"recent"];
+    NSRect rBtn = [self sortRecentRect], nBtn = [self sortNameRect];
+    for (int s = 0; s < 2; s++) {
+        NSRect br = s == 0 ? rBtn : nBtn;
+        BOOL active = s == 0 ? isRecent : !isRecent;
+        NSString *lbl = s == 0 ? @"Recent" : @"Name";
+        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:br xRadius:7 yRadius:7];
+        if (active) {
+            [[accent colorWithAlphaComponent:0.16 * alpha] setFill];
+            [bp fill];
+            [[accent colorWithAlphaComponent:0.35 * alpha] setStroke];
+            [bp setLineWidth:1];
+            [bp stroke];
+        }
+        NSDictionary *f = shellFont(12, active, [(active ? ink : muted) colorWithAlphaComponent:alpha]);
+        CGFloat tw = [lbl sizeWithAttributes:f].width;
+        shellText(lbl, NSMakeRect(round(NSMidX(br) - tw * 0.5), NSMinY(br), tw + 4, NSHeight(br)), f);
+    }
+
+    [[border colorWithAlphaComponent:alpha] setFill];
+    NSRectFill(NSMakeRect(NSMinX(card) + 10, NSMinY(card) + 49, NSWidth(card) - 20, 1));
+
+    // Items list or empty message.
+    if (![items count]) {
+        NSString *msg = number(state, @"exists") ? @"This folder is empty" : @"Folder is unavailable";
+        NSDictionary *f = shellFont(13, NO, [muted colorWithAlphaComponent:alpha]);
+        CGFloat tw = [msg sizeWithAttributes:f].width;
+        shellText(msg, NSMakeRect(round(NSMidX(card) - tw * 0.5), NSMinY(card) + 64, tw + 4, 28), f);
+    } else {
+        for (int i = 0; i < (int)[items count]; i++) {
+            NSDictionary *entry = [items objectAtIndex:i];
+            NSRect r = [self rowRect:i];
+            BOOL isSel = (i == selected);
+            BOOL isHov = (i == hoverRow);
+            NSBezierPath *rp = [NSBezierPath bezierPathWithRoundedRect:r xRadius:8 yRadius:8];
+            if (isSel) {
+                [[accent colorWithAlphaComponent:(dark ? 0.22 : 0.14) * alpha] setFill];
+                [rp fill];
+                [[accent colorWithAlphaComponent:alpha] setFill];
+                NSRectFill(NSMakeRect(NSMinX(r) + 2, NSMinY(r) + 8, 2, NSHeight(r) - 16));
+            } else if (isHov) {
+                [[ink colorWithAlphaComponent:LMOpacityHover * alpha] setFill];
+                [rp fill];
+            }
+            LMDrawIcon(dockIconForKind([entry objectForKey:@"kind"]),
+                       NSMakeRect(NSMinX(r) + 10, round(NSMidY(r) - 9), 18, 18),
+                       [(isSel ? accent : muted) colorWithAlphaComponent:alpha], NO);
+            shellText([entry objectForKey:@"name"] ?: @"",
+                      NSMakeRect(NSMinX(r) + 36, NSMinY(r) + 4, NSWidth(r) - 44, 18),
+                      shellFont(13, isSel, [ink colorWithAlphaComponent:alpha]));
+            shellText([entry objectForKey:@"meta"] ?: @"",
+                      NSMakeRect(NSMinX(r) + 36, NSMinY(r) + 21, NSWidth(r) - 44, 15),
+                      shellFont(11, NO, [muted colorWithAlphaComponent:alpha]));
+        }
+    }
+
+    // Footer separator + Open in Files button.
+    [[border colorWithAlphaComponent:alpha] setFill];
+    NSRectFill(NSMakeRect(NSMinX(card) + 10, NSMaxY(card) - 46, NSWidth(card) - 20, 1));
+    shellText(@"Space · Quick Look", NSMakeRect(NSMinX(card) + 12, NSMaxY(card) - 38, NSWidth(card) - 134, 28),
+              shellFont(12, NO, [muted colorWithAlphaComponent:alpha]));
+    NSRect ob = [self openFilesRect];
+    NSBezierPath *obp = [NSBezierPath bezierPathWithRoundedRect:ob xRadius:8 yRadius:8];
+    [[cardBg colorWithAlphaComponent:alpha] setFill];
+    [obp fill];
+    [[border colorWithAlphaComponent:alpha] setStroke];
+    [obp setLineWidth:1];
+    [obp stroke];
+    NSDictionary *of = shellFont(12, YES, [ink colorWithAlphaComponent:alpha]);
+    NSString *oLbl = @"Open in Files";
+    CGFloat ow = [oLbl sizeWithAttributes:of].width;
+    shellText(oLbl, NSMakeRect(round(NSMidX(ob) - ow * 0.5), NSMinY(ob), ow + 4, NSHeight(ob)), of);
+
+    // Sibling Quick Look Preview Card.
+    NSDictionary *ql = [self quickLook];
+    if (ql) {
+        NSRect q = [self qlCardRect];
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *qs = [[[NSShadow alloc] init] autorelease];
+        [qs setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:(dark ? 0.44 : 0.18) * alpha]];
+        [qs setShadowOffset:NSMakeSize(0, -6)];
+        [qs setShadowBlurRadius:18];
+        [qs set];
+        NSBezierPath *qp = [NSBezierPath bezierPathWithRoundedRect:q xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+        [[bg colorWithAlphaComponent:alpha] setFill];
+        [qp fill];
+        [NSGraphicsContext restoreGraphicsState];
+        [[border colorWithAlphaComponent:alpha] setStroke];
+        [qp setLineWidth:LMStrokeRule];
+        [qp stroke];
+
+        shellText([ql objectForKey:@"name"] ?: @"", NSMakeRect(NSMinX(q) + 12, NSMinY(q) + 10, NSWidth(q) - 24, 20),
+                  shellFont(14, YES, [ink colorWithAlphaComponent:alpha]));
+        shellText([ql objectForKey:@"subtitle"] ?: @"", NSMakeRect(NSMinX(q) + 12, NSMinY(q) + 29, NSWidth(q) - 24, 16),
+                  shellFont(12, NO, [muted colorWithAlphaComponent:alpha]));
+
+        NSRect body = NSMakeRect(NSMinX(q) + 12, NSMinY(q) + 52, NSWidth(q) - 24, NSHeight(q) - 98);
+        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:body xRadius:8 yRadius:8];
+        [[cardBg colorWithAlphaComponent:alpha] setFill];
+        [bp fill];
+        [[border colorWithAlphaComponent:alpha] setStroke];
+        [bp setLineWidth:1];
+        [bp stroke];
+
+        if (qlImage) {
+            NSSize isz = [qlImage size];
+            CGFloat sc = MIN((NSWidth(body) - 12) / MAX(1.0, isz.width), (NSHeight(body) - 12) / MAX(1.0, isz.height));
+            CGFloat dw = isz.width * sc, dh = isz.height * sc;
+            [qlImage drawInRect:NSMakeRect(round(NSMidX(body) - dw * 0.5), round(NSMidY(body) - dh * 0.5), dw, dh)
+                fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:alpha respectFlipped:YES hints:nil];
+        } else {
+            NSArray *lines = [ql objectForKey:@"lines"];
+            NSDictionary *lf = shellFont(11, NO, [ink colorWithAlphaComponent:alpha]);
+            CGFloat ly = NSMinY(body) + 8;
+            for (NSString *line in lines) {
+                if (ly + 14 > NSMaxY(body) - 4) break;
+                shellText(line, NSMakeRect(NSMinX(body) + 8, ly, NSWidth(body) - 16, 14), lf);
+                ly += 14.0;
+            }
+        }
+
+        NSRect cb = [self qlCloseRect], opb = [self qlOpenRect];
+        NSBezierPath *cbp = [NSBezierPath bezierPathWithRoundedRect:cb xRadius:8 yRadius:8];
+        [[cardBg colorWithAlphaComponent:alpha] setFill];
+        [cbp fill];
+        [[border colorWithAlphaComponent:alpha] setStroke];
+        [cbp stroke];
+        NSDictionary *cf = shellFont(12, YES, [ink colorWithAlphaComponent:alpha]);
+        NSString *cLbl = @"Close";
+        CGFloat cw = [cLbl sizeWithAttributes:cf].width;
+        shellText(cLbl, NSMakeRect(round(NSMidX(cb) - cw * 0.5), NSMinY(cb), cw + 4, NSHeight(cb)), cf);
+
+        NSBezierPath *opbp = [NSBezierPath bezierPathWithRoundedRect:opb xRadius:8 yRadius:8];
+        [[accent colorWithAlphaComponent:alpha] setFill];
+        [opbp fill];
+        NSDictionary *opf = shellFont(12, YES, [accentFg colorWithAlphaComponent:alpha]);
+        NSString *opLbl = @"Open";
+        CGFloat opw = [opLbl sizeWithAttributes:opf].width;
+        shellText(opLbl, NSMakeRect(round(NSMidX(opb) - opw * 0.5), NSMinY(opb), opw + 4, NSHeight(opb)), opf);
+    }
+}
+- (NSString *)accessibilityLabel {
+    NSString *explicit = [state objectForKey:@"accessibleLabel"];
+    return ([explicit isKindOfClass:[NSString class]] && [explicit length]) ? explicit : @"Folder stack";
+}
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSDictionary *e in [self items]) [ids addObject:[e objectForKey:@"path"]];
+    return ids;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    return [[[self items] objectAtIndex:i] objectForKey:@"accessible"];
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self rowRect:(int)i]; }
+- (NSIndexSet *)lumenAccessibilitySelection {
+    return ([[self items] count] && selected >= 0) ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
+}
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    return ([[self items] count] && selected >= 0) ? selected : NSNotFound;
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i >= [[self items] count]) return NO;
+    selected = (int)i;
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [self openSelected];
+    return YES;
+}
+- (void)dealloc {
+    [self stopAnimation];
+    [qlImage release];
+    [state release];
+    [super dealloc];
+}
+@end
+
+@implementation DockStackController
+- (void)close:(BOOL)notify {
+    if (!window) return;
+    [(DockStackView *)[window contentView] stopAnimation];
+    if (notify) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherStack", @"kind",
+            @"close", @"action",
+            [NSNumber numberWithInt:serial], @"serial", nil]);
+    }
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && [window output] && ![walls objectForKey:[window output]]) [self close:YES];
+}
+- (void)receive:(NSDictionary *)message {
+    if (!number(message, @"present")) { [self close:NO]; return; }
+    int nextSerial = number(message, @"serial");
+    if (window && serial == nextSerial) {
+        [(DockStackView *)[window contentView] update:message];
+        return;
+    }
+    [self close:NO];
+    serial = nextSerial;
+    id output = [message objectForKey:@"output"];
+    DockStackView *view = [[DockStackView alloc] initWithStackOwner:self];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output == [NSNull null] ? nil : output view:view
+        role:@"lumenstep-dock-menu" layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [view release];
+    if (!window) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherStack", @"kind", @"close", @"action",
+            [NSNumber numberWithInt:serial], @"serial", nil]);
+        return;
+    }
+    [window setAcceptsMouseMovedEvents:YES];
+    [window setKeyboardActive:YES];
+    [window makeKeyWindow];
+    [window makeFirstResponder:view];
 }
 @end

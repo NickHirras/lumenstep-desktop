@@ -1,7 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """AppKit renders the shared catalog, dock layout and live window choices."""
+import os
 from gi.repository import GLib
 from launcher import GRID, MORE, SETTINGS, animations, dock_layout
+from dock_stacks import (
+    MAX_STACK_ITEMS,
+    POPOVER_WIDTH,
+    build_quick_look_payload,
+    folder_accessible_label,
+    folder_path_from_key,
+    is_folder_key,
+    open_folder_in_files,
+    open_item_default,
+    scan_folder_stack,
+)
 from native_controls import artwork
 
 
@@ -14,12 +26,14 @@ class NativeLauncher:
     def __init__(self, layers):
         self.layers = layers
         self.desktop = layers.desktop
-        self.signature = self.search = self.context = None
+        self.signature = self.search = self.context = self.stack = None
         self.actions = []
         self.generation = 0
+        self.stack_serial = 0
         self.pending = False
         self.overflow = {}
         self.images = {}
+        self.menu_rows = None
 
     @property
     def apps(self):
@@ -28,8 +42,36 @@ class NativeLauncher:
     def keys(self):
         return self.apps._pinned_keys()
 
+    def _folder_keys(self):
+        fn = getattr(self.apps, '_folder_keys', None)
+        if callable(fn):
+            res = fn()
+            if isinstance(res, (list, tuple)):
+                return list(res)
+        return []
+
+    def _folder_snapshot(self, key):
+        fn = getattr(self.apps, '_folder_snapshot', None)
+        if callable(fn):
+            snap = fn(key)
+            if snap is not None and hasattr(snap, 'signature'):
+                return snap
+        path = folder_path_from_key(key)
+        return scan_folder_stack(path) if path else None
+
     def tile(self, key):
         scale = max(self.layers.scales.values(), default=1)
+        if is_folder_key(key):
+            snap = self._folder_snapshot(key)
+            identity = (key, scale, snap.signature if snap else None)
+            if identity not in self.images:
+                if len(self.images) >= 128:
+                    self.images.clear()
+                self.images[identity] = artwork(self.apps.art(key, 52, scale))
+            tile = dict(key=key, title=self.apps.title(key), image=self.images[identity], isFolder=True)
+            if snap is not None:
+                tile['accessibleLabel'] = folder_accessible_label(snap)
+            return tile
         identity = key, scale
         if identity not in self.images:
             if len(self.images) >= 128:
@@ -44,6 +86,10 @@ class NativeLauncher:
         appearance = d.settings.appearance
         pins = self.keys()
         transient = self.apps._transient_order
+        folder_keys = self._folder_keys()
+        folder_sigs = tuple(
+            (fk, getattr(self._folder_snapshot(fk), 'signature', None)) for fk in folder_keys
+        )
         animate = animations()
         status = {key: self.apps.status(key) for key in [*pins, *transient, SETTINGS]}
         act = _activities_controller(d)
@@ -58,7 +104,7 @@ class NativeLauncher:
             for key, s in sorted(act_summaries.items())
         )
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
-                     tuple(transient), status, act_sig, d.preferences.size, d.preferences.dodge,
+                     tuple(transient), folder_sigs, status, act_sig, d.preferences.size, d.preferences.dodge,
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
@@ -68,8 +114,9 @@ class NativeLauncher:
             self.images.pop((key, scale), None)
         layouts = {}
         self.overflow.clear()
+        trailing = [*transient, *folder_keys]
         for output, (width, _) in self.layers.sizes.items():
-            fixed, running, overflow = dock_layout(width, d.preferences.size, pins, transient)
+            fixed, running, overflow = dock_layout(width, d.preferences.size, pins, trailing)
             self.overflow[output] = overflow
             tiles = []
             for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS]:
@@ -97,8 +144,91 @@ class NativeLauncher:
         self.context = None
         self.actions = []
 
+    def close_stack(self):
+        if self.stack is not None:
+            self.stack = None
+            self.layers.send('dockStack', present=False, serial=self.stack_serial)
+
+    def open_stack(self, key, message):
+        path = folder_path_from_key(key)
+        if not path:
+            return
+        if self.stack is not None and self.stack.get('path') == path:
+            self.close_stack()
+            return
+        self.close_menu()
+        self.search = None
+        self.stack_serial += 1
+        self.stack = dict(
+            path=path,
+            output=message.get('output') or next(iter(self.layers.sizes), None),
+            offset=message.get('offset', 0),
+            bottom=message.get('bottom', 80),
+            selected=0,
+            quickLook=False,
+        )
+        self._send_stack(present=True)
+
+    def refresh_stack(self, folder_path=None):
+        if self.stack is None:
+            return
+        if folder_path and self.stack.get('path') != folder_path:
+            return
+        self._send_stack(present=True)
+
+    def _send_stack(self, present=True):
+        if self.stack is None:
+            self.layers.send('dockStack', present=False, serial=self.stack_serial)
+            return
+        st = self.stack
+        path = st['path']
+        sort_mode = self.apps.pins.folder_sort(path) if hasattr(self.apps, 'pins') else 'recent'
+        snap = scan_folder_stack(path, sort_mode=sort_mode, limit=MAX_STACK_ITEMS)
+        items = [
+            dict(path=e.path, name=e.name, kind=e.kind, meta=e.meta, accessible=e.accessible, isDir=e.is_dir)
+            for e in snap.entries
+        ]
+        sel = max(0, min(int(st.get('selected', 0)), len(items) - 1)) if items else -1
+        st['selected'] = sel
+        ql_payload = None
+        if st.get('quickLook') and 0 <= sel < len(items):
+            ql_payload = build_quick_look_payload(items[sel]['path'])
+        else:
+            st['quickLook'] = False
+        palette = self.desktop.settings.appearance.effective_palette()
+        reduced = os.getenv('LUMEN_REDUCED_MOTION', '').lower() in ('yes', 'true', '1') or not animations()
+        payload = dict(
+            present=present,
+            serial=self.stack_serial,
+            output=st.get('output'),
+            offset=st.get('offset', 0),
+            bottom=st.get('bottom', 80),
+            path=snap.path,
+            title=snap.title,
+            sortMode=snap.sort_mode,
+            totalCount=snap.total_count,
+            exists=snap.exists,
+            accessibleLabel=folder_accessible_label(snap),
+            items=items,
+            selectedIndex=sel,
+            width=POPOVER_WIDTH,
+            reducedMotion=reduced,
+            dark=palette['scheme'] == 'dark',
+            bg=(*palette['menu_bg'], 1),
+            cardBg=(*palette['card_bg'], 1),
+            border=(*palette['menu_border'], 1),
+            ink=(*palette['menu_fg'], 1),
+            muted=(*palette['fg_secondary'], 1),
+            accent=(*palette['accent_outline'], 1),
+            accentFg=(*palette['accent_fg'], 1),
+        )
+        if ql_payload is not None:
+            payload['quickLook'] = ql_payload
+        self.layers.send('dockStack', **payload)
+
     def toggle(self, output=None):
         self.close_menu()
+        self.close_stack()
         if self.search is not None:
             self.layers.send('launcherHide')
             self.search = None
@@ -135,6 +265,7 @@ class NativeLauncher:
     def menu(self, key, message, context=True):
         output = message['output']
         self.search = None
+        self.close_stack()
         self.context = dict(key=key, output=output, context=context,
                             offset=message.get('offset', 0), bottom=message.get('bottom', 80))
         self.refresh_menu(show=True)
@@ -165,9 +296,12 @@ class NativeLauncher:
         elif kind == 'activate':
             if key == GRID:
                 self.toggle(message['output'])
+            elif is_folder_key(key):
+                self.open_stack(key, message)
             elif key == MORE or self.apps.status(key)[0] > 1:
                 self.menu(key, message, False)
             else:
+                self.close_stack()
                 self.apps.activate_app(key)
         elif kind == 'launcherContext':
             self.menu(key, message)
@@ -177,6 +311,17 @@ class NativeLauncher:
                 action = self.actions[i]
                 self.close_menu()
                 action()
+        elif kind == 'launcherStack':
+            self._dispatch_stack(message)
+        elif kind == 'launcherDrop':
+            target_path = folder_path_from_key(message.get('target', ''))
+            paths = message.get('paths') or []
+            if target_path and isinstance(paths, list):
+                self.apps.drop_on_folder(target_path, paths, move=bool(message.get('move')))
+        elif kind == 'launcherPinFolder':
+            for path in (message.get('paths') or ()):
+                if isinstance(path, str) and os.path.isdir(path):
+                    self.apps.pin_folder(path)
         elif kind == 'launcherClosed':
             self.close_menu()
             self.search = None
@@ -201,3 +346,38 @@ class NativeLauncher:
                     index = pins.index(key) + message['direction']
                     if 0 <= index < len(pins):
                         self.change(key, pins[index])
+
+    def _dispatch_stack(self, message):
+        action = message.get('action')
+        if action == 'close':
+            self.stack = None
+            return
+        if self.stack is None:
+            return
+        if message.get('serial') is not None and int(message['serial']) != self.stack_serial:
+            return
+        path = self.stack['path']
+        if action == 'sort':
+            mode = message.get('mode', 'recent')
+            self.apps.set_folder_sort(path, mode)
+            self._send_stack(present=True)
+        elif action == 'select':
+            self.stack['selected'] = int(message.get('index', 0))
+            if self.stack.get('quickLook'):
+                self._send_stack(present=True)
+        elif action == 'quickLook':
+            if 'open' in message:
+                self.stack['quickLook'] = bool(message['open'])
+            else:
+                self.stack['quickLook'] = not bool(self.stack.get('quickLook'))
+            if 'index' in message:
+                self.stack['selected'] = int(message['index'])
+            self._send_stack(present=True)
+        elif action == 'openItem':
+            item_path = message.get('path')
+            self.close_stack()
+            if item_path:
+                open_item_default(self.desktop, item_path)
+        elif action == 'openInFiles':
+            self.close_stack()
+            open_folder_in_files(self.desktop, path)

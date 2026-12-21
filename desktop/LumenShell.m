@@ -381,6 +381,8 @@ static double animationTime(void) {
 
 @interface Shell : NSObject {
     NativeLauncher *launcher;
+    DockContextMenu *dockMenu;
+    DockStackController *dockStack;
     NativePanel *panel;
     NativeControls *controls;
     PowerControls *power;
@@ -469,6 +471,8 @@ static double animationTime(void) {
     for (NSWindow *window in [NSApp windows])
         if ([window isKindOfClass:[LayerWindow class]]) [(LayerWindow *)window refreshBufferScale];
     [launcher syncOutputs:walls];
+    [dockMenu syncOutputs:walls];
+    [dockStack syncOutputs:walls];
     [panel syncOutputs:walls];
     [controls syncOutputs:walls];
     [power syncOutputs:walls];
@@ -529,11 +533,41 @@ static double animationTime(void) {
     NSString *kind = [message objectForKey:@"kind"];
     if ([kind isEqual:@"ping"]) {
         sendEvent([NSDictionary dictionaryWithObject:@"pong" forKey:@"kind"]);
-    } else if ([kind hasPrefix:@"launcher"]) {
-        if (number(message, @"show"))
+    } else if ([kind isEqual:@"dockStack"]) {
+        if (number(message, @"present")) {
+            [launcher close];
+            [dockMenu close];
             for (LayerWindow *dock in [docks allValues]) [(Dock *)[dock contentView] releaseFocus];
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
+            [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
+        }
+        [dockStack receive:message];
+    } else if ([kind isEqual:@"launcherMenu"]) {
+        if (number(message, @"show")) {
+            [launcher close];
+            [dockStack close:YES];
+            for (LayerWindow *dock in [docks allValues]) [(Dock *)[dock contentView] releaseFocus];
+        }
+        [dockMenu receive:message];
+    } else if ([kind isEqual:@"launcherHide"]) {
+        [launcher close];
+        [dockMenu close];
+    } else if ([kind hasPrefix:@"launcher"]) {
+        if (number(message, @"show")) {
+            [dockMenu close];
+            [dockStack close:YES];
+            for (LayerWindow *dock in [docks allValues]) [(Dock *)[dock contentView] releaseFocus];
+        }
         [launcher receive:message];
     } else if ([kind isEqual:@"panelDismiss"]) {
+        [dockMenu close];
+        [dockStack close:YES];
         [panel close];
         [controls close:@"dismiss"];
         [power close:@"dismiss"];
@@ -641,6 +675,8 @@ static double animationTime(void) {
     } else if ([kind isEqual:@"dockFocus"]) {
         for (LayerWindow *other in [docks allValues]) [(Dock *)[other contentView] releaseFocus];
         [launcher close];
+        [dockMenu close];
+        [dockStack close:YES];
         sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
         LayerWindow *dock = [docks objectForKey:[message objectForKey:@"output"]];
         [(Dock *)[dock contentView] focusSlot:0];
@@ -681,6 +717,8 @@ static double animationTime(void) {
     if (![GSCurrentServer() respondsToSelector:@selector(desktopOutputs)] ||
         ![[GSCurrentServer() desktopOutputs] count]) exit(1);
     launcher = [NativeLauncher new];
+    dockMenu = [DockContextMenu new];
+    dockStack = [DockStackController new];
     panel = [NativePanel new];
     controls = [NativeControls new];
     dialogs = [NativeDialogs new];

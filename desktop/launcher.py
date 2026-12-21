@@ -10,6 +10,26 @@ import subprocess
 import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
 from catalog import Catalog, Pins
+from dock_stacks import (
+    DockStackPopover,
+    MAX_RECENT_FILES,
+    RecentFilesStore,
+    classify_file,
+    draw_kind_glyph,
+    folder_accessible_label,
+    folder_display_name,
+    folder_key,
+    folder_path_from_key,
+    is_folder_key,
+    normalize_folder_path,
+    open_folder_in_files,
+    open_item_default,
+    parse_desktop_actions,
+    render_folder_stack_icon,
+    scan_folder_stack,
+    stack_css_for_palette,
+    transfer_files_to_folder,
+)
 
 GRID = ':apps'
 MORE = ':more'
@@ -386,7 +406,15 @@ class Launcher:
             fixtures = {k: (name, programs[name][0]) for k, name in native.items()}
             fixtures[SETTINGS] = ('System Settings', 'LumenSettings')
         self.catalog = Catalog(fixtures)
-        self.pins = Pins((k for k in defaults if k in self.catalog.apps), persistent=programs is None)
+        persist = (programs is None or os.getenv('LUMEN_PERSONAL') == '1'
+                   or os.getenv('LUMEN_DOCK_PERSIST') == '1')
+        self.pins = Pins((k for k in defaults if k in self.catalog.apps), persistent=persist)
+        self.recent = RecentFilesStore()
+        self.stack_popover = None
+        self._folder_monitors = {}
+        self._folder_snapshots = {}
+        self._dock_file_monitor = None
+        self._menu_css = None
         self.names = WindowNames()
         desktop.global_menu.window_items = self.app_windows
         self.menu = None
@@ -467,7 +495,201 @@ class Launcher:
             self.changes.connect('changed', self.refresh)
             if self.catalog.tree is not None:
                 self.catalog.tree.connect('changed', self.refresh)
+        self._setup_dock_watch()
+        self._sync_folder_monitors()
         self.desktop.switcher.add_windows_listener(self.update_windows)
+
+    def _setup_dock_watch(self):
+        watch_path = getattr(self.pins, 'watch_path', None)
+        if not watch_path or self.pins.path is None:
+            return
+        try:
+            watch_path.parent.mkdir(parents=True, exist_ok=True)
+            mon = Gio.File.new_for_path(str(watch_path)).monitor_file(
+                Gio.FileMonitorFlags.WATCH_MOVES, None
+            )
+            mon.connect('changed', self._on_dock_file_changed)
+            self._dock_file_monitor = mon
+        except (OSError, GLib.Error):
+            self._dock_file_monitor = None
+
+    def _on_dock_file_changed(self, _mon, _file, _other, event_type):
+        if event_type in (
+            Gio.FileMonitorEvent.CHANGED,
+            Gio.FileMonitorEvent.CREATED,
+            Gio.FileMonitorEvent.DELETED,
+            Gio.FileMonitorEvent.RENAMED,
+            Gio.FileMonitorEvent.MOVED_IN,
+            Gio.FileMonitorEvent.MOVED_OUT,
+            Gio.FileMonitorEvent.CHANGES_DONE_HINT,
+        ):
+            if self.pins.reload():
+                self._sync_folder_monitors()
+                self._sync_windows(rebuild=True)
+
+    def _folder_keys(self):
+        return [folder_key(p) for p in self.pins.folder_paths()]
+
+    def _folder_snapshot(self, key):
+        path = folder_path_from_key(key)
+        if not path:
+            return None
+        snap = scan_folder_stack(path, sort_mode=self.pins.folder_sort(path))
+        self._folder_snapshots[key] = snap
+        return snap
+
+    def _sync_folder_monitors(self):
+        wanted = set(self.pins.folder_paths())
+        for existing in list(self._folder_monitors):
+            if existing not in wanted:
+                try:
+                    self._folder_monitors[existing].cancel()
+                except Exception:
+                    pass
+                del self._folder_monitors[existing]
+                self._folder_snapshots.pop(folder_key(existing), None)
+        for path in wanted:
+            if path in self._folder_monitors:
+                continue
+            if not os.path.isdir(path):
+                continue
+            try:
+                mon = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                mon.connect('changed', self._on_folder_contents_changed, path)
+                self._folder_monitors[path] = mon
+            except GLib.Error:
+                pass
+
+    def _on_folder_contents_changed(self, _mon, _file, _other, _event_type, folder_path):
+        key = folder_key(folder_path)
+        self._folder_snapshot(key)
+        if self.stack_popover is not None and self.stack_popover.folder_path == folder_path:
+            self.stack_popover.refresh()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.refresh_stack(folder_path)
+        self._sync_windows(rebuild=False)
+
+    def pin_folder(self, path, sort='recent'):
+        norm = normalize_folder_path(path)
+        if not norm or not os.path.isdir(norm):
+            return False
+        try:
+            changed = self.pins.pin_folder(norm, sort=sort)
+        except OSError as error:
+            self.desktop.settings.error(str(error))
+            return False
+        if changed:
+            self._sync_folder_monitors()
+            self._sync_windows(rebuild=True)
+        return changed
+
+    def unpin_folder(self, path):
+        norm = normalize_folder_path(path)
+        if not norm:
+            return False
+        if self.stack_popover is not None and self.stack_popover.folder_path == norm:
+            self.close_stack()
+        if self.desktop.layers and getattr(self.desktop.layers.launcher, 'stack', None):
+            if self.desktop.layers.launcher.stack.get('path') == norm:
+                self.desktop.layers.launcher.close_stack()
+        try:
+            changed = self.pins.unpin_folder(norm)
+        except OSError as error:
+            self.desktop.settings.error(str(error))
+            return False
+        if changed:
+            self._sync_folder_monitors()
+            self._sync_windows(rebuild=True)
+        return changed
+
+    def set_folder_sort(self, path, sort):
+        norm = normalize_folder_path(path)
+        if not norm:
+            return False
+        try:
+            changed = self.pins.set_folder_sort(norm, sort)
+        except OSError as error:
+            self.desktop.settings.error(str(error))
+            return False
+        if changed:
+            self._folder_snapshot(folder_key(norm))
+            if self.stack_popover is not None and self.stack_popover.folder_path == norm:
+                self.stack_popover.refresh()
+            if self.desktop.layers:
+                self.desktop.layers.launcher.refresh_stack(norm)
+            self._sync_windows(rebuild=False)
+        return changed
+
+    def drop_on_folder(self, folder_path, sources, *, move=False):
+        created, errors = transfer_files_to_folder(sources, folder_path, move=move)
+        if errors and hasattr(self.desktop, 'settings'):
+            self.desktop.settings.error('; '.join(errors[:3]))
+        if created:
+            key = folder_key(folder_path)
+            self._folder_snapshot(key)
+            if self.stack_popover is not None and self.stack_popover.folder_path == normalize_folder_path(folder_path):
+                self.stack_popover.refresh()
+            if self.desktop.layers:
+                self.desktop.layers.launcher.refresh_stack(folder_path)
+            self._sync_windows(rebuild=False)
+        return created, errors
+
+    def open_folder_stack(self, key, view=None):
+        path = folder_path_from_key(key)
+        if not path:
+            return
+        self.close_menu()
+        if self.stack_popover is not None and self.stack_popover.folder_path == path:
+            self.close_stack()
+            return
+        self.close_stack()
+        target_view = view or self.desktop.views.get(self.target())
+        if target_view is None:
+            return
+        self.stack_popover = DockStackPopover(self, target_view, path)
+
+    def close_stack(self):
+        if self.stack_popover is not None:
+            pop, self.stack_popover = self.stack_popover, None
+            pop.close()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.close_stack()
+
+    def _ensure_menu_css(self):
+        if not hasattr(self.desktop, 'settings'):
+            return
+        palette = self.desktop.settings.appearance.effective_palette()
+        if self._menu_css is None:
+            screen = Gdk.Screen.get_default()
+            if screen is None:
+                return
+            self._menu_css = Gtk.CssProvider()
+            Gtk.StyleContext.add_provider_for_screen(screen, self._menu_css, 824)
+        self._menu_css.load_from_data(stack_css_for_palette(palette))
+
+    def sync_appearance(self):
+        self._ensure_menu_css()
+        if self.stack_popover is not None:
+            self.stack_popover.sync_appearance()
+            self.stack_popover.refresh()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.refresh_stack()
+
+    def shutdown(self):
+        self.close_menu()
+        self.close_stack()
+        if self._dock_file_monitor is not None:
+            try:
+                self._dock_file_monitor.cancel()
+            except Exception:
+                pass
+            self._dock_file_monitor = None
+        for mon in list(self._folder_monitors.values()):
+            try:
+                mon.cancel()
+            except Exception:
+                pass
+        self._folder_monitors.clear()
 
     def open_settings(self, *_):
         if self.settings_request.exists():
@@ -539,8 +761,11 @@ class Launcher:
             self.refresh_menu()
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh_menu()
+        folder_keys = self._folder_keys()
+        folder_sigs = tuple(self._folder_snapshot(fk).signature for fk in folder_keys)
         sig = (
             tuple(keys),
+            folder_sigs,
             tuple(
                 (
                     k,
@@ -799,6 +1024,8 @@ class Launcher:
             return 'More Apps'
         if key == SETTINGS:
             return 'System Settings'
+        if is_folder_key(key):
+            return folder_display_name(folder_path_from_key(key) or key)
         if key in self.catalog.apps:
             return self.catalog.apps[key].get_display_name()
         meta = self._transient_meta.get(key, {})
@@ -806,6 +1033,10 @@ class Launcher:
             meta.get('app_id', ''), meta.get('title', ''), meta.get('instance', ''))
 
     def art(self, key, size, scale):
+        if is_folder_key(key):
+            snap = self._folder_snapshots.get(key) or self._folder_snapshot(key)
+            palette = self.desktop.settings.appearance.effective_palette()
+            return render_folder_stack_icon(snap, size, scale, palette)
         resolver = self.desktop.switcher.resolver
         if key in (GRID, MORE, SETTINGS):
             from media_keys import _load_symbolic_surface
@@ -829,6 +1060,12 @@ class Launcher:
         return len(windows), any(w.get('focused') for w in windows)
 
     def name_button(self, button, key):
+        if is_folder_key(key):
+            snap = self._folder_snapshots.get(key) or self._folder_snapshot(key)
+            name = folder_accessible_label(snap)
+            button.set_tooltip_text(name)
+            button.get_accessible().set_name(name)
+            return
         count, active = self.status(key)
         name = self.title(key)
         if key == GRID:
@@ -864,10 +1101,35 @@ class Launcher:
         key = next((k for k, app in self.native.items() if app == name), None)
         return self.window_items(key) if key else []
 
+    def _launch_desktop_action(self, app, action):
+        try:
+            display = Gdk.Display.get_default()
+            context = display.get_app_launch_context() if display is not None else None
+            if context is not None:
+                context.set_timestamp(Gtk.get_current_event_time())
+            if hasattr(app, 'list_actions') and action.id in (app.list_actions() or ()):
+                app.launch_action(action.id, context)
+                return
+            if action.argv:
+                subprocess.Popen(list(action.argv), start_new_session=True)
+        except (OSError, GLib.Error) as error:
+            if hasattr(self.desktop, 'settings'):
+                self.desktop.settings.error(str(error))
+
+    def _clear_recent(self, key, app):
+        self.recent.clear_for_app(key, app)
+        if self.menu:
+            self.refresh_menu()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.refresh_menu()
+
     def menu_items(self, key, context=True, overflow=()):
         if key == MORE:
             choices = []
             for hidden in overflow:
+                if is_folder_key(hidden):
+                    choices.append((hidden, self.title(hidden), lambda k=hidden: self.open_folder_stack(k)))
+                    continue
                 rows = self.window_items(hidden)
                 if rows:
                     choices.extend((identity, self.title(hidden) + '   ' + label, action)
@@ -875,6 +1137,19 @@ class Launcher:
                 elif hidden in self._pinned_keys():
                     choices.append((hidden, self.title(hidden), lambda k=hidden: self.activate_app(k)))
             return choices
+        if is_folder_key(key):
+            path = folder_path_from_key(key)
+            if not path:
+                return []
+            sort_mode = self.pins.folder_sort(path)
+            return [
+                ('stack-open', 'Open in Files', lambda p=path: open_folder_in_files(self.desktop, p)),
+                ('stack-sort-recent', ('✓   ' if sort_mode == 'recent' else '    ') + 'Sort by Recent',
+                 lambda p=path: self.set_folder_sort(p, 'recent')),
+                ('stack-sort-name', ('✓   ' if sort_mode == 'name' else '    ') + 'Sort by Name',
+                 lambda p=path: self.set_folder_sort(p, 'name')),
+                ('stack-remove', 'Remove from Dock', lambda p=path: self.unpin_folder(p)),
+            ]
         choices = self.window_items(key)
         if not context:
             return choices
@@ -885,11 +1160,28 @@ class Launcher:
         if not windows and activity and act is not None:
             choices.append(('show-activity', 'Show Activity', lambda k=key: act.show_app(k)))
         if key != SETTINGS and app:
+            seen_labels = {label.strip().casefold() for _, label, _ in choices}
             if not windows:
                 choices.append(('open', 'Open', lambda: self.launch(key)))
-            elif hasattr(app, 'list_actions') and 'new-window' in app.list_actions():
-                choices.append(('new', 'New Window', lambda: app.launch_action(
-                    'new-window', Gdk.Display.get_default().get_app_launch_context())))
+                seen_labels.add('open')
+            if hasattr(self.catalog, 'desktop_actions'):
+                quick_actions = self.catalog.desktop_actions(key)
+            else:
+                quick_actions = parse_desktop_actions(app)
+            for dact in quick_actions:
+                norm_label = dact.name.strip().casefold()
+                if norm_label in seen_labels:
+                    continue
+                seen_labels.add(norm_label)
+                choices.append((f'action:{dact.id}', dact.name,
+                                lambda a=app, act_obj=dact: self._launch_desktop_action(a, act_obj)))
+            recents = self.recent.recent_for_app(key, app, limit=MAX_RECENT_FILES)
+            for rf in recents:
+                choices.append((f'recent:{rf.path}', rf.label,
+                                lambda p=rf.path: open_item_default(self.desktop, p)))
+            if recents:
+                choices.append(('recent-clear', 'Clear Recent',
+                                lambda k=key, a=app: self._clear_recent(k, a)))
             choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
         if windows:
             ids = [w['id'] for w in windows]
@@ -910,30 +1202,90 @@ class Launcher:
             self.close_menu()
             return
         rows = menu.rows
-        existing = {item.identity: item for item in rows.get_children()}
         selected = rows.get_selected_row()
-        for index, (identity, title, action) in enumerate(choices):
-            item = existing.pop(identity, None)
-            if not item:
-                item = Gtk.ListBoxRow()
-                item.identity = identity
-                label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
-                item.add(label)
-                rows.insert(item, index)
+        selected_id = getattr(selected, 'identity', None) if selected is not None else None
+        for child in rows.get_children():
+            child.destroy()
+
+        def _group_of(ident):
+            if ident.startswith('window:'):
+                return 'window'
+            if ident.startswith('action:'):
+                return 'action'
+            if ident.startswith('recent:') or ident == 'recent-clear':
+                return 'recent'
+            if ident.startswith('stack-'):
+                return 'stack'
+            return 'app'
+
+        prev_group = None
+        first_selectable = None
+        restore_row = None
+        height_px = 18
+        for identity, title, action in choices:
+            grp = _group_of(identity)
+            if prev_group is not None and grp != prev_group:
+                sep_row = Gtk.ListBoxRow()
+                sep_row.set_selectable(False)
+                sep_row.set_activatable(False)
+                sep_row.set_can_focus(False)
+                sep_row.get_style_context().add_class('dock-menu-sep')
+                sep_row.identity = None
+                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                sep_row.add(sep)
+                rows.add(sep_row)
+                height_px += 11
+            if grp == 'recent' and prev_group != 'recent':
+                hdr = Gtk.ListBoxRow()
+                hdr.set_selectable(False)
+                hdr.set_activatable(False)
+                hdr.set_can_focus(False)
+                hdr.get_style_context().add_class('dock-menu-hdr')
+                hdr.identity = None
+                hdr_lbl = Gtk.Label(label='Recent Files', xalign=0)
+                hdr.add(hdr_lbl)
+                rows.add(hdr)
+                height_px += 24
+            item = Gtk.ListBoxRow()
+            item.identity = identity
             item.action = action
-            item.get_child().set_text(title)
+            item.get_style_context().add_class('dock-menu-item')
+            if identity.startswith('recent:'):
+                hbox = Gtk.Box(spacing=8)
+                kind = classify_file(identity[len('recent:'):])
+                pal = self.desktop.settings.appearance.effective_palette() if hasattr(self.desktop, 'settings') else {}
+                muted_rgb = tuple(c / 255.0 for c in pal.get('fg_secondary', (89, 103, 130)))
+                glyph = Gtk.DrawingArea()
+                glyph.set_size_request(16, 16)
+                glyph.set_valign(Gtk.Align.CENTER)
+                glyph.connect('draw', lambda _w, ctx, k=kind, col=muted_rgb: (draw_kind_glyph(ctx, k, 0, 0, 16, col), False)[1])
+                hbox.pack_start(glyph, False, False, 0)
+                label = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+                hbox.pack_start(label, True, True, 0)
+                item.add(hbox)
+            else:
+                label = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+                item.add(label)
             item.get_accessible().set_name(title)
-        for item in existing.values():
-            item.destroy()
-        menu.card.set_size_request(menu.width, min(menu.limit, len(choices)*36+12))
+            rows.add(item)
+            height_px += 35
+            if first_selectable is None:
+                first_selectable = item
+            if selected_id and identity == selected_id:
+                restore_row = item
+            prev_group = grp
+
+        menu.card.set_size_request(menu.width, min(menu.limit, height_px))
         menu.show_all()
-        if not selected or selected in existing.values():
-            first = rows.get_row_at_index(0)
-            rows.select_row(first)
-            first.grab_focus()
+        target_row = restore_row or first_selectable
+        if target_row is not None:
+            rows.select_row(target_row)
+            target_row.grab_focus()
 
     def popup(self, view, key, context=True):
+        self.close_stack()
         self.close_menu()
+        self._ensure_menu_css()
         anchor = view.buttons.get(key) or view.buttons.get(MORE) or view.buttons[GRID]
         bounds = view.monitor.get_geometry()
         menu = self.menu = self.surface('dock-menu', Layer.Layer.OVERLAY, [
@@ -966,7 +1318,9 @@ class Launcher:
             return False
 
         def activate(_, row):
-            action = row.action
+            action = getattr(row, 'action', None)
+            if action is None:
+                return
             self.close_menu()
             action()
 
@@ -1005,10 +1359,14 @@ class Launcher:
     def invoke(self, view, key, context=False):
         Layer.set_keyboard_mode(view.dock, Layer.KeyboardMode.NONE)
         if key == GRID:
+            self.close_stack()
             self.toggle(target=view.monitor)
         elif context or key == MORE:
             self.popup(view, key)
+        elif is_folder_key(key):
+            self.open_folder_stack(key, view)
         else:
+            self.close_stack()
             self.activate_app(key, view)
         return True
 
@@ -1019,6 +1377,8 @@ class Launcher:
         image = self.art(key, size, area.get_scale_factor())
         ctx.set_source_surface(image, (w-size)/2, (h-size)/2)
         ctx.paint()
+        if is_folder_key(key):
+            return
         palette = self.desktop.settings.appearance.effective_palette()
         draw_status(ctx, w, h, *self.status(key), palette['fg_primary'], palette['accent_outline'])
         activity = getattr(self, '_activity_by_key', {}).get(key)
@@ -1050,8 +1410,49 @@ class Launcher:
             button.destroy()
         view.buttons.clear()
         size = self.desktop.preferences.size
+        trailing = [*self._transient_order, *self._folder_keys()]
         keys, transient, view.overflow = dock_layout(view.monitor.get_geometry().width, size,
-                                                    self._pinned_keys(), self._transient_order)
+                                                    self._pinned_keys(), trailing)
+        uri_targets = [Gtk.TargetEntry.new('text/uri-list', Gtk.TargetFlags(0), 0)]
+
+        def _extract_paths(data):
+            paths = []
+            for uri in (data.get_uris() or ()):
+                norm = normalize_folder_path(uri)
+                if norm:
+                    paths.append(norm)
+            return paths
+
+        def _bind_folder_drop(button, dest_key):
+            dest_path = folder_path_from_key(dest_key)
+            if not dest_path:
+                return
+            button.drag_dest_set(Gtk.DestDefaults.ALL, uri_targets, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+            button.connect('drag-motion', lambda w, *_: (w.get_style_context().add_class('drop-slot'), True)[1])
+            button.connect('drag-leave', lambda w, *_: w.get_style_context().remove_class('drop-slot'))
+
+            def _received(w, context, _x, _y, data, _info, _ts):
+                w.get_style_context().remove_class('drop-slot')
+                paths = _extract_paths(data)
+                move = bool(context.get_selected_action() == Gdk.DragAction.MOVE)
+                if paths:
+                    self.drop_on_folder(dest_path, paths, move=move)
+
+            button.connect('drag-data-received', _received)
+
+        def _bind_pin_zone_drop(widget):
+            widget.drag_dest_set(Gtk.DestDefaults.ALL, uri_targets, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+            widget.connect('drag-motion', lambda w, *_: (w.get_style_context().add_class('drop-slot'), True)[1])
+            widget.connect('drag-leave', lambda w, *_: w.get_style_context().remove_class('drop-slot'))
+
+            def _received(w, _context, _x, _y, data, _info, _ts):
+                w.get_style_context().remove_class('drop-slot')
+                for path in _extract_paths(data):
+                    if os.path.isdir(path):
+                        self.pin_folder(path)
+
+            widget.connect('drag-data-received', _received)
+
         def add(key, parent=dock):
             button = Gtk.Button()
             self.name_button(button, key)
@@ -1061,6 +1462,8 @@ class Launcher:
             button.add(area)
             button.connect('clicked', lambda _: self.invoke(view, key))
             button.connect('button-press-event', lambda _, e: e.button == 3 and self.invoke(view, key, True))
+            if is_folder_key(key):
+                _bind_folder_drop(button, key)
             parent.add(button)
             view.buttons[key] = area
             return button
@@ -1078,12 +1481,14 @@ class Launcher:
             sep.get_style_context().add_class('dock-sep')
             sep.set_valign(Gtk.Align.CENTER)
             sep.set_size_request(2, size-8)
+            _bind_pin_zone_drop(sep)
             dock.add(sep)
             for key in transient:
                 add(key)
         if view.overflow:
             add(MORE)
-        add(SETTINGS)
+        settings_btn = add(SETTINGS)
+        _bind_pin_zone_drop(settings_btn)
         view.dock.show_all()
         view.dock.resize(1, 1)
         if Layer.get_keyboard_mode(view.dock) == Layer.KeyboardMode.EXCLUSIVE:

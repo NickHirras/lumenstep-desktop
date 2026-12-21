@@ -12,11 +12,13 @@ The grid at the left of the dock opens the same view.
 - Press **Super+F9** to focus the Dock. Left and Right move between apps. Home and End reach All Apps and System Settings. Press Enter to open, Up or Shift+F10 for actions, and Esc to cancel. The keyboard also reveals a hidden Dock.
 - A line under an app means it has open windows. The active app has a longer line. The number counts multiple windows, including minimized ones. Selecting the app opens a list in creation order. A check marks the active window. Pick a name to restore that window alone. For native apps with several windows, look in the app’s Window menu for the same names.
 - Running apps without a pin appear after the divider. On narrow screens, **More Apps** lists the remaining apps and windows before System Settings. The default Dock reserves 72 logical units. Dodge reserves none.
+- **Pinned Folder Stacks.** Pin any local folder from **Files** (**Pin to Dock** / **Remove from Dock** on a folder or via the **File** menu) or by dragging a folder onto the Dock's trailing stack zone before **System Settings**. Click or press `Return` on a stack to open its `320`-unit **Folder Stack Popover** (up to 12 items, **Recent / Name** sort, **`Space`** Quick Look preview, `Return`/click to open, drag-out into apps, and **Open in Files**). Drop files onto a stack to copy or move them using safe **`Keep Both`** numbering with zero silent overwrite. Secondary-click a stack for **Open in Files**, **Sort by Recent / Name**, and **Remove from Dock**.
+- **Quick Actions & Recent Files.** Secondary-clicking any app in the Dock displays its parsed `.desktop` `[Desktop Action ...]` verbs (localized, `Exec` field-code sanitized, `OnlyShowIn`/`NotShowIn` respected, deduplicated against built-in actions) and up to **5 verified local Recent Files** from `~/.local/share/recently-used.xbel` (excluding private, hidden, Trash and temp files) with **Clear Recent**.
 
-The first layout uses installed favorites. Changes are saved as an ordered list of desktop file IDs in
+The first layout uses installed favorites. Changes are saved as an ordered list of desktop file IDs (or `{"apps": [...], "folders": [{"path": "...", "sort": "recent"|"name"}]}` when folders are pinned; legacy `"folder:///abs/path"` entries in a list are migrated automatically) in
 `$XDG_CONFIG_HOME/lumenstep/dock.json` (normally `~/.config/lumenstep/dock.json`).
-An empty list is valid. Missing apps stay out of view and regain their positions when reinstalled.
-To restore defaults, move that file aside while logged out. Nested and disposable previews use a sample catalog. Their pin changes last only for the session.
+An empty list is valid. Missing apps stay out of view and regain their positions when reinstalled. The running shell watches `dock.json` live so pins toggled in **Files** appear immediately.
+To restore defaults, move that file aside while logged out. Nested and disposable previews use a sample catalog. Their app pin changes last only for the session unless `LUMEN_PERSONAL=1` is set.
 
 ## Integration
 
@@ -52,4 +54,5 @@ a preferred application. Use **System Settings → Default Apps** for the types 
 
 To add a packaged application, update `login/app-entries.py` and `login/app_icons.py` alongside its
 package definition. Run `/usr/bin/python3 -B desktop/test_launcher.py` with Python GI, GMenu 3 and
-desktop-file-utils installed. The tests use temporary XDG locations and package roots.
+desktop-file-utils installed, and `bash desktop/dock-stacks-test` to verify pinned folder stacks,
+Desktop Actions and recent files across both GTK and AppKit shells. The tests use temporary XDG locations and package roots.

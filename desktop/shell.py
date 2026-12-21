@@ -605,6 +605,8 @@ class Desktop:
                 self.launcher.window.hide()
             if hasattr(self, 'launcher') and self.launcher.menu and Layer.get_monitor(self.launcher.menu) == monitor:
                 self.launcher.close_menu()
+            if hasattr(self, 'launcher') and getattr(self.launcher, 'stack_popover', None) and Layer.get_monitor(self.launcher.stack_popover.window) == monitor:
+                self.launcher.close_stack()
             if getattr(self, 'clock_popover', None) and self.clock_popover.window and Layer.get_monitor(self.clock_popover.window) == monitor:
                 self.clock_popover.hide()
             if getattr(self, 'workspaces', None) and self.workspaces.window and Layer.get_monitor(self.workspaces.window) == monitor:
@@ -637,6 +639,8 @@ class Desktop:
             self.privacy.sync_appearance()
         if getattr(self, 'activities', None):
             self.activities.sync_appearance()
+        if hasattr(self, 'launcher'):
+            self.launcher.sync_appearance()
         self.settings.bluetooth_controls.sync_appearance()
         self.settings.network_controls.sync_appearance()
 
@@ -706,6 +710,8 @@ class Desktop:
             self.privacy.shutdown()
         if getattr(self, 'activities', None):
             self.activities.shutdown()
+        if hasattr(self, 'launcher'):
+            self.launcher.shutdown()
         self.settings.bluetooth_controls.hide()
         self.settings.network_controls.hide()
         self.settings.bluetooth_service.shutdown()
@@ -779,6 +785,8 @@ class Desktop:
             self.workspaces.hide()
         if getattr(self, 'privacy', None):
             self.privacy.hide()
+        if hasattr(self, 'launcher'):
+            self.launcher.close_stack()
         self.settings.bluetooth_controls.hide()
         self.settings.network_controls.hide()
         self.menu=Gtk.Menu()
