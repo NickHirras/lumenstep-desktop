@@ -14,6 +14,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk
 
+from actions_broker import ActionsBroker
 from input_devices import write
 from notification_ui import SPATIAL_FAST, Spring, reduced_motion
 
@@ -65,6 +66,8 @@ class Clipboard:
         self.desktop = desktop
         self.trigger = out / 'show-clipboard'
         self.qi_trigger = out / 'show-quick-insert'
+        self.actions_trigger = out / 'show-actions'
+        self.actions = ActionsBroker(desktop, root, out, theme, personal)
         runtime = Path(os.getenv('LUMEN_RUN') or os.environ['XDG_RUNTIME_DIR'])
         self.qi_runtime = runtime
         self.qi_lock_path = runtime / 'locked'
@@ -201,6 +204,7 @@ class Clipboard:
         self.available = False
 
     def shutdown(self):
+        self.actions.shutdown()
         self.dismiss_quick_insert()
         self.qi_recents.clear()
         if self._clasp_timer:
@@ -441,11 +445,18 @@ class Clipboard:
             except OSError:
                 return
             self.show_quick_insert()
+        elif name == self.actions_trigger.name:
+            try:
+                self.actions_trigger.unlink()
+            except OSError:
+                return
+            self.actions.show()
 
     def _qi_lock_changed(self, monitor, file, other, event):
         if file.get_basename() == 'locked' and self.qi_lock_path.exists():
             self.qi_recents.clear()
             self.dismiss_quick_insert()
+            self.actions.on_lock()
 
     def dismiss_quick_insert(self):
         if self.qi_watch:

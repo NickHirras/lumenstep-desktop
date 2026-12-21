@@ -1,6 +1,6 @@
 # LumenStep Actions
 
-Part of the [LumenStep HIG](README.md). This is the target for the shell and participating apps. The [menu bridge](../../desktop/LumenMenus.m) already exports commands and some shortcuts. Selection offers, provider permissions and the searchable interface require implementation.
+Part of the [LumenStep HIG](README.md). This is the design standard for the shell and participating apps. The [menu bridge](../../desktop/LumenMenus.m), [broker](../../desktop/actions_broker.py) and [Actions UI](../../desktop/LumenActions.m) implement command search, local typed selection services, privacy gating, and opt-in online transfer review.
 
 **Select a date in Mail, press Super+/ and choose New Event…** Calendar opens an editable draft with the date filled in. The message stays where it was. Calendar receives neither the sender nor the rest of the email. No invitation is sent. The same path works offline with intelligence features off.
 

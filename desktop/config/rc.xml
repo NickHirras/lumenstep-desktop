@@ -28,6 +28,7 @@
     <keybind key="Print"><action name="Execute" command="/usr/lib/lumenstep/show-capture"/></keybind>
     <keybind key="W-v"><action name="Execute" command="/usr/lib/lumenstep/show-notifications clipboard"/></keybind>
     <keybind key="W-period"><action name="Execute" command="/usr/lib/lumenstep/show-notifications quick-insert"/></keybind>
+    <keybind key="W-slash"><action name="Execute" command="/usr/lib/lumenstep/show-notifications actions"/></keybind>
     <keybind key="A-i"><action name="Execute" command="/usr/lib/lumenstep/show-notifications quick-insert"/></keybind>
     <keybind key="W-n"><action name="Execute" command="/usr/lib/lumenstep/show-notifications"/></keybind>
     <keybind key="W-F10"><action name="Execute" command="/usr/lib/lumenstep/show-notifications focus-panel"/></keybind>
@@ -167,6 +168,9 @@
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenMail" title="Local - *">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenActions" title="Actions">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="ProjectCenter" title="* — ProjectCenter">

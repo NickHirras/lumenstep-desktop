@@ -31,9 +31,19 @@ class GlobalMenu:
             self.monitor = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.current = None
+        self.generation = 0
+        self.listeners = []
         self.registrar = Registrar(self.bus, self.refresh)
         # The GTK module can publish its properties after the first focus event.
         GLib.timeout_add(250, self.refresh)
+
+    def add_listener(self, callback):
+        if callback not in self.listeners:
+            self.listeners.append(callback)
+
+    def remove_listener(self, callback):
+        if callback in self.listeners:
+            self.listeners.remove(callback)
 
     def focus_changed(self, monitor, file, other, event):
         if file.get_path() == self.snapshot:
@@ -61,6 +71,8 @@ class GlobalMenu:
             if len(fields) not in (3, 9) or not fields[0].startswith('wl-'):
                 return None
             surface, identity = fields[:2]
+            if identity == 'LumenActions':
+                return ('LUMEN_ACTIONS_BORROW',)
             name = self.names.get(identity)
             if not name and self.resolver is not None:
                 name = self.resolver.display_name(identity)
@@ -109,15 +121,22 @@ class GlobalMenu:
             active = self.active()
         except error.BadWindow:
             active = None
+        if active == ('LUMEN_ACTIONS_BORROW',) and self.current is not None:
+            return True
+        if active == ('LUMEN_ACTIONS_BORROW',):
+            active = None
         # A keyboard-interactive panel layer temporarily clears toplevel
         # focus. Preserve the existing command owner until focus returns.
         if active is None and self.borrowed_focus and self.borrowed_focus():
             return True
         if active == self.current:
             return True
+        self.generation += 1
         self.current = active
         for view in self.views:
             view.present(active)
+        for listener in list(self.listeners):
+            listener(active, self.generation)
         return True
 
     def attach(self, box):

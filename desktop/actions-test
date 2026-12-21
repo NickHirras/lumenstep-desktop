@@ -1,0 +1,225 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only disposable test profiles and private headless seats.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/actions
+mkdir -p "$out"
+run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gid=1000
+    --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro" -v "$out:/out")
+"${run[@]}" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" \
+    -v "$PWD/editor:/work/editor:ro" -v "$PWD/calendar:/work/calendar:ro" \
+    -v "$PWD/wayland:/work/wayland:ro" -v "$out:/work/build" "$image" nice -n 15 bash -ec '
+    cp -r /opt/LumenMenus.bundle /out/
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
+        desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+    make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+    bash desktop/build-shell /out/LumenShell.app
+    bash desktop/build-settings /out/LumenSettings.app
+    bash editor/build.sh
+    LUMEN_CALENDAR_OUT=/out/calendar bash calendar/build.sh
+    bash desktop/build-clipboard /out/LumenClipboard.app
+    bash desktop/build-quick-insert /out/LumenQuickInsert.app
+    bash desktop/build-actions /out/LumenActions.app
+
+    cat >/tmp/secure-probe.m <<"EOF"
+#import <AppKit/AppKit.h>
+@interface PrivateWindow : NSWindow { BOOL isPriv; }
+- (void)setLumenPriv:(BOOL)flag;
+@end
+@implementation PrivateWindow
+- (void)setLumenPriv:(BOOL)flag { isPriv = flag; }
+- (BOOL)lumenPrivate { return isPriv; }
+@end
+@interface ProbeApp : NSObject @end
+@implementation ProbeApp
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    BOOL privMode = NO;
+    for (NSString *arg in [[NSProcessInfo processInfo] arguments]) {
+        if ([arg isEqualToString:@"--private"]) privMode = YES;
+    }
+    NSRect r = NSMakeRect(0, 0, 380, 160);
+    PrivateWindow *w = [[PrivateWindow alloc] initWithContentRect:r
+        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [w setLumenPriv:privMode];
+    [w setTitle:privMode ? @"Private Probe" : @"Secure Probe"];
+    if (privMode) {
+        NSTextView *tv = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 40, 340, 80)];
+        [tv setString:@"private 2026-12-24 secret"];
+        [tv setSelectedRange:NSMakeRange(8, 10)];
+        [[w contentView] addSubview:tv];
+        [w makeFirstResponder:tv];
+    } else {
+        NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(20, 56, 340, 32)];
+        [field setStringValue:@"secret123"];
+        [[w contentView] addSubview:field];
+        [w makeFirstResponder:field];
+    }
+    NSMenu *main = [[NSMenu alloc] initWithTitle:@"SecureProbe"];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"SecureProbe"];
+    [app addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+    [main setSubmenu:app forItem:[main addItemWithTitle:@"SecureProbe" action:NULL keyEquivalent:@""]];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [main setSubmenu:edit forItem:[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""]];
+    [NSApp setMainMenu:main];
+    [w center];
+    [w makeKeyAndOrderFront:nil];
+}
+@end
+int main(int argc, char **argv) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    [NSApp setDelegate:[ProbeApp new]];
+    [NSApp run];
+    [pool drain];
+    return 0;
+}
+EOF
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/secure-probe /tmp/secure-probe.m $(gnustep-config --gui-libs)
+
+    cat >/tmp/standalone-probe.m <<"EOF"
+#import <AppKit/AppKit.h>
+#include <stdio.h>
+@interface StandaloneApp : NSObject {
+    NSWindow *w;
+    NSTextField *status;
+}
+@end
+@implementation StandaloneApp
+- (void)doExport:(id)sender {
+    [status setStringValue:@"EXPORTED_OK"];
+    FILE *f = fopen("/tmp/standalone-exported", "w");
+    if (f) { fputs("EXPORTED_OK\n", f); fclose(f); }
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 140)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [w setTitle:@"Standalone Probe"];
+    status = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 50, 320, 30)];
+    [status setEditable:NO];
+    [status setStringValue:@"READY"];
+    [[w contentView] addSubview:status];
+    NSMenu *main = [[NSMenu alloc] initWithTitle:@"Standalone"];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"Standalone"];
+    [app addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+    [main setSubmenu:app forItem:[main addItemWithTitle:@"Standalone" action:NULL keyEquivalent:@""]];
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+    NSMenuItem *exp = [file addItemWithTitle:@"Export…" action:@selector(doExport:) keyEquivalent:@"e"];
+    [exp setTarget:self];
+    [exp setKeyEquivalentModifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [main setSubmenu:file forItem:[main addItemWithTitle:@"File" action:NULL keyEquivalent:@""]];
+    [NSApp setMainMenu:main];
+    [w center];
+    [w makeKeyAndOrderFront:nil];
+}
+@end
+int main(int argc, char **argv) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    [NSApp setDelegate:[StandaloneApp new]];
+    [NSApp run];
+    [pool drain];
+    return 0;
+}
+EOF
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/standalone-probe /tmp/standalone-probe.m $(gnustep-config --gui-libs)
+
+    cat >/tmp/dynamic-probe.m <<"EOF"
+#import <AppKit/AppKit.h>
+#include <signal.h>
+#include <stdio.h>
+static id gDelegate = nil;
+static void handleUsr1(int sig) {
+    (void)sig;
+    if (gDelegate) [gDelegate performSelectorOnMainThread:@selector(replaceItem) withObject:nil waitUntilDone:NO];
+}
+@interface DynamicApp : NSObject {
+    NSWindow *w;
+    NSMenu *ops;
+    NSMenuItem *dyn;
+    BOOL replaced;
+}
+- (void)replaceItem;
+@end
+@implementation DynamicApp
+- (void)origAction:(id)sender {
+    FILE *f = fopen("/tmp/dynamic-action-log", "a");
+    if (f) { fputs("ORIG\n", f); fclose(f); }
+}
+- (void)newAction:(id)sender {
+    FILE *f = fopen("/tmp/dynamic-action-log", "a");
+    if (f) { fputs("NEW\n", f); fclose(f); }
+}
+- (void)replaceItem {
+    if (replaced) return;
+    replaced = YES;
+    [ops removeItem:dyn];
+    NSMenuItem *next = [ops addItemWithTitle:@"Replaced Action" action:@selector(newAction:) keyEquivalent:@""];
+    [next setTarget:self];
+    dyn = next;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    gDelegate = self;
+    signal(SIGUSR1, handleUsr1);
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 140)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [w setTitle:@"Dynamic Probe"];
+    NSMenu *main = [[NSMenu alloc] initWithTitle:@"DynamicProbe"];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"DynamicProbe"];
+    [app addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+    [main setSubmenu:app forItem:[main addItemWithTitle:@"DynamicProbe" action:NULL keyEquivalent:@""]];
+    ops = [[NSMenu alloc] initWithTitle:@"Operations"];
+    dyn = [ops addItemWithTitle:@"Original Action" action:@selector(origAction:) keyEquivalent:@""];
+    [dyn setTarget:self];
+    [main setSubmenu:ops forItem:[main addItemWithTitle:@"Operations" action:NULL keyEquivalent:@""]];
+    [NSApp setMainMenu:main];
+    [w center];
+    [w makeKeyAndOrderFront:nil];
+}
+@end
+int main(int argc, char **argv) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    [NSApp setDelegate:[DynamicApp new]];
+    [NSApp run];
+    [pool drain];
+    return 0;
+}
+EOF
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/dynamic-probe /tmp/dynamic-probe.m $(gnustep-config --gui-libs)
+    rm -f /tmp/secure-probe.m /tmp/standalone-probe.m /tmp/dynamic-probe.m'
+
+for renderer in ${LUMEN_ACTIONS_RENDERERS:-gtk appkit}; do
+    echo "=== Running LumenStep Actions tests ($renderer) ==="
+    "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+    -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" \
+    -v "$out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
+    -v "$out/LumenActions.app:/opt/LumenActions.app:ro" \
+    -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+    -v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" \
+    -v "$out/calendar/LumenCalendar.app:/opt/LumenCalendar.app:ro" \
+    -v "$PWD/calendar/start:/calendar/start:ro" \
+    -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e LUMEN_ACTIONS_TEST=1 -e LUMEN_REDUCED_MOTION=YES "$image" nice -n 15 dbus-run-session -- bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/.config/gtk-3.0" "$HOME/Pictures" "$HOME/GNUstep/Library/LumenCalendar/Stores"
+        printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
+        cp -r /desktop/config /tmp/config
+        python3 /desktop/decorations.py
+        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
+        export WAYLAND_DISPLAY=wayland-0
+        for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+        wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+        source /desktop/toolkit-env
+        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+        export PYTHONPATH=/desktop
+        python3 -u -B /desktop/test_actions.py -v'
+done

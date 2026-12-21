@@ -186,3 +186,6 @@ COPY desktop/LumenQuickInsert.m desktop/build-quick-insert desktop/
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-color-emoji && \
     rm -rf /var/lib/apt/lists/* && fc-cache -f && \
     bash desktop/build-quick-insert && chmod -R a+rX /opt/LumenQuickInsert.app
+
+COPY desktop/LumenActions.m desktop/build-actions desktop/actions_broker.py desktop/
+RUN bash desktop/build-actions && chmod -R a+rX /opt/LumenActions.app

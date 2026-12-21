@@ -6,6 +6,7 @@ case ${1:-} in
     '') name=show-notifications ;;
     clipboard) name=show-clipboard ;;
     quick-insert) name=show-quick-insert ;;
+    actions) name=show-actions ;;
     focus-panel) name=focus-panel ;;
     *) exit 2 ;;
 esac

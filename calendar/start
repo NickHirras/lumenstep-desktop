@@ -13,7 +13,7 @@ caller_pwd="${LUMEN_CALLER_PWD:-$PWD}"
 resolve_open_arg() {
     local item="$1"
     case "$item" in
-        [Ff][Ii][Ll][Ee]://*|/*) printf '%s' "$item" ;;
+        [Ff][Ii][Ll][Ee]://*|lumen-calendar-draft:*|/*) printf '%s' "$item" ;;
         *) printf '%s/%s' "${caller_pwd%/}" "$item" ;;
     esac
 }

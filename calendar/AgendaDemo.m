@@ -3715,7 +3715,56 @@ static NSString *agendaPathFromURI(NSString *raw) {
     return NO;
 }
 
+- (void)presentPrefilledNewEventOnDay:(NSCalendarDate *)day minute:(NSInteger)minute {
+    if ([LMReview activeIn:[self window]] || !day) return;
+    [self selectDay:day event:nil];
+    AgendaEventEditor *editor=[[[AgendaEventEditor alloc] initWithSurface:self item:nil day:day minute:minute draft:nil] autorelease];
+    [eventEditors addObject:editor];
+    [editor show];
+}
+
+- (BOOL)openDraftURIs:(NSArray *)urls {
+    if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
+    BOOL opened=NO;
+    for (id item in urls) {
+        if (![item isKindOfClass:[NSString class]]) continue;
+        NSString *s=[item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![[s lowercaseString] hasPrefix:@"lumen-calendar-draft:"]) continue;
+        NSRange q=[s rangeOfString:@"?"];
+        if (q.location==NSNotFound) continue;
+        NSString *query=[s substringFromIndex:q.location+1];
+        NSString *dateStr=nil;
+        NSInteger minute=-1;
+        for (NSString *pair in [query componentsSeparatedByString:@"&"]) {
+            NSRange eq=[pair rangeOfString:@"="];
+            if (eq.location==NSNotFound) continue;
+            NSString *k=[[pair substringToIndex:eq.location] lowercaseString];
+            NSString *v=[pair substringFromIndex:eq.location+1];
+            if ([k isEqualToString:@"date"]) {
+                dateStr=v;
+            } else if ([k isEqualToString:@"minute"] && [v length]>0 && [v length]<=4) {
+                BOOL digitsOnly=YES;
+                for (NSUInteger i=0;i<[v length];i++) {
+                    unichar ch=[v characterAtIndex:i];
+                    if (ch<'0' || ch>'9') { digitsOnly=NO; break; }
+                }
+                if (digitsOnly) {
+                    NSInteger m=[v integerValue];
+                    if (m>=0 && m<1440) minute=m;
+                }
+            }
+        }
+        NSCalendarDate *day=dateStr?parseDay(dateStr):nil;
+        if (day) {
+            [self presentPrefilledNewEventOnDay:day minute:minute];
+            opened=YES;
+        }
+    }
+    return opened;
+}
+
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    if ([self openDraftURIs:urls]) return YES;
     return [self importICSURLs:urls];
 }
 
@@ -6002,9 +6051,14 @@ static NSString *liveFieldString(NSTextField *field) {
             end=LMInZone([start addTimeInterval:dur*60],[self zone]);
         }
     } else {
-        NSInteger minute=seedMinute>=0?seedMinute:(getenv("LUMEN_CALENDAR_TEST_DATE")?10*60:(NSInteger)([[NSCalendarDate calendarDate] hourOfDay]*60+60));
-        if (minute>=23*60) minute=23*60;
-        minute=(minute/30)*30;
+        NSInteger minute;
+        if (seedMinute>=0) {
+            minute=MIN(23*60+55,seedMinute);
+        } else {
+            minute=getenv("LUMEN_CALENDAR_TEST_DATE")?10*60:(NSInteger)([[NSCalendarDate calendarDate] hourOfDay]*60+60);
+            if (minute>=23*60) minute=23*60;
+            minute=(minute/30)*30;
+        }
         start=atDate(seedDay,[seedDay dayOfMonth],(int)(minute/60),(int)(minute%60));
         end=[start dateByAddingYears:0 months:0 days:0 hours:1 minutes:0 seconds:0];
     }
@@ -6558,7 +6612,7 @@ static NSString *liveFieldString(NSTextField *field) {
         NSMutableArray *items=[NSMutableArray array];
         for (NSString *line in [raw componentsSeparatedByString:@"\n"])
             if ([line length]) [items addObject:line];
-        if ([items count]) [surface importICSURLs:items];
+        if ([items count]) [surface lumenOpenURLs:items action:nil options:nil];
     }
 }
 

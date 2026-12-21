@@ -17,7 +17,11 @@ def label(text):
 
 
 def shortcut(keys):
-    names = {'Control': 'Ctrl', 'Return': 'Enter', 'space': 'Space'}
+    names = {
+        'Control': 'Ctrl', 'Return': 'Enter', 'space': 'Space',
+        'period': '.', 'slash': '/', 'BackSpace': 'Backspace',
+        'Escape': 'Esc', 'Page_Up': 'PgUp', 'Page_Down': 'PgDn',
+    }
     return '+'.join(names.get(k, k.upper() if len(k) == 1 else k) for k in keys if isinstance(k, str))
 
 

@@ -12,6 +12,7 @@
 #include <libdbusmenu-glib/menuitem.h>
 
 #include <unistd.h>
+#include <ctype.h>
 #include <objc/runtime.h>
 #import "../kit/LumenKit.h"
 
@@ -28,16 +29,56 @@
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 @end
 
+@interface NSObject (LumenReviewCheck)
++ (id)activeIn:(NSWindow *)window;
+@end
+
 // Dispatch the original menu item through AppKit, including responder-chain
 // actions. Don't rely on an old index after a dynamic submenu changes.
 static void activateItem(DbusmenuMenuitem *wire, guint time, gpointer data) {
     NSMenuItem *item=(NSMenuItem *)data;
+    NSWindow *kw=[NSApp keyWindow] ?: [NSApp mainWindow];
+    Class review=NSClassFromString(@"LMReview");
+    if (kw && review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:kw])
+        return;
     NSMenu *menu=[item menu];
     [menu update];
     NSInteger idx=[menu indexOfItem:item];
     if (menu && idx>=0 && [item isEnabled]) [menu performActionForItemAtIndex:idx];
 }
 static void releaseItem(gpointer data) { [(id)data release]; }
+
+static const char *nonprintingShortcutName(unichar ch) {
+    switch (ch) {
+        case '\r': case '\n': case 3: return "Return";
+        case '\t': return "Tab";
+        case 27: return "Escape";
+        case ' ': return "space";
+        case 0x7f: case 0x08: return "BackSpace";
+        case NSDeleteFunctionKey: return "Delete";
+        case NSLeftArrowFunctionKey: return "Left";
+        case NSRightArrowFunctionKey: return "Right";
+        case NSUpArrowFunctionKey: return "Up";
+        case NSDownArrowFunctionKey: return "Down";
+        case NSHomeFunctionKey: return "Home";
+        case NSEndFunctionKey: return "End";
+        case NSPageUpFunctionKey: return "Page_Up";
+        case NSPageDownFunctionKey: return "Page_Down";
+        case NSF1FunctionKey: return "F1";
+        case NSF2FunctionKey: return "F2";
+        case NSF3FunctionKey: return "F3";
+        case NSF4FunctionKey: return "F4";
+        case NSF5FunctionKey: return "F5";
+        case NSF6FunctionKey: return "F6";
+        case NSF7FunctionKey: return "F7";
+        case NSF8FunctionKey: return "F8";
+        case NSF9FunctionKey: return "F9";
+        case NSF10FunctionKey: return "F10";
+        case NSF11FunctionKey: return "F11";
+        case NSF12FunctionKey: return "F12";
+        default: return NULL;
+    }
+}
 
 // The Wayland backend maps Control to AppKit Command.
 static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
@@ -55,17 +96,53 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
             g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
         return;
     }
+    if (sel_isEqual([item action], @selector(lumenShowActions:))) {
+        const char *keys[] = {"Super", "slash", NULL};
+        GVariant *combo = g_variant_new_strv(keys, 2);
+        dbusmenu_menuitem_property_set_variant(wire, "shortcut",
+            g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
+        return;
+    }
     NSString *key=[item keyEquivalent];
-    if ([key length]!=1 || [key characterAtIndex:0]<33 || [key characterAtIndex:0]>126) return;
+    if ([key length]!=1) return;
+    unichar ch=[key characterAtIndex:0];
+    const char *special=nonprintingShortcutName(ch);
+    if (!special && (ch<33 || ch>126)) return;
     NSUInteger flags=[item keyEquivalentModifierMask];
     const char *keys[5];
     int n=0;
     if (flags & NSControlKeyMask) keys[n++]="Control";
     if (flags & NSCommandKeyMask) keys[n++]=[GSCurrentServer() respondsToSelector:@selector(publishMenuService:path:forWindow:)] ? "Control" : "Alt";
-    if ((flags & NSShiftKeyMask) || ![key isEqual:[key lowercaseString]]) keys[n++]="Shift";
-    keys[n++]=[[key lowercaseString] UTF8String];
+    if ((flags & NSShiftKeyMask) || (!special && ![key isEqual:[key lowercaseString]])) keys[n++]="Shift";
+    keys[n++]=special ?: [[key lowercaseString] UTF8String];
     GVariant *combo=g_variant_new_strv(keys,n);
     dbusmenu_menuitem_property_set_variant(wire,"shortcut",g_variant_new_array(G_VARIANT_TYPE("as"),&combo,1));
+}
+
+static NSString *shortcutLabelForItem(NSMenuItem *item) {
+    if (sel_isEqual([item action], @selector(lumenPasteFromHistory:))) return @"Super+V";
+    if (sel_isEqual([item action], @selector(lumenQuickInsert:))) return @"Super+.";
+    if (sel_isEqual([item action], @selector(lumenShowActions:))) return @"Super+/";
+    NSString *key=[item keyEquivalent];
+    if ([key length]!=1) return @"";
+    unichar ch=[key characterAtIndex:0];
+    const char *special=nonprintingShortcutName(ch);
+    if (!special && (ch<33 || ch>126)) return @"";
+    NSMutableArray *parts=[NSMutableArray array];
+    NSUInteger flags=[item keyEquivalentModifierMask];
+    if (flags & (NSControlKeyMask|NSCommandKeyMask)) [parts addObject:@"Ctrl"];
+    if (flags & NSAlternateKeyMask) [parts addObject:@"Alt"];
+    if ((flags & NSShiftKeyMask) || (!special && ![key isEqual:[key lowercaseString]])) [parts addObject:@"Shift"];
+    if (special) {
+        if (!strcmp(special, "Return")) [parts addObject:@"Enter"];
+        else if (!strcmp(special, "space")) [parts addObject:@"Space"];
+        else if (!strcmp(special, "BackSpace")) [parts addObject:@"Backspace"];
+        else if (!strcmp(special, "Escape")) [parts addObject:@"Esc"];
+        else [parts addObject:[NSString stringWithUTF8String:special]];
+    } else {
+        [parts addObject:[[key lowercaseString] uppercaseString]];
+    }
+    return [parts componentsJoinedByString:@"+"];
 }
 
 // Only accept a one-shot selection from the installed seat helper. An
@@ -75,15 +152,70 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
 - (id)lumenInsertionIdentity;
 - (BOOL)lumenPrivate;
 - (void)lumenQuickInsert:(id)sender;
+- (void)lumenShowActions:(id)sender;
 @end
 
-static BOOL privateEditor(NSTextView *view) {
-    if (![view isKindOfClass:[NSTextView class]]) return NO;
+@interface NSObject (LumenSelectionDocument)
+- (BOOL)lumenSelectableDocument;
+- (BOOL)lumenPrivate;
+@end
+
+@interface NSApplication (LumenActionsCommand)
+- (void)lumenShowActions:(id)sender;
+@end
+
+static BOOL privateEditor(id view) {
+    if (!view) return NO;
     if ([view isKindOfClass:NSClassFromString(@"NSSecureTextView")] ||
-        [[view delegate] isKindOfClass:[NSSecureTextField class]] ||
+        [view isKindOfClass:[NSSecureTextField class]] ||
+        ([view respondsToSelector:@selector(delegate)] && [[view delegate] isKindOfClass:[NSSecureTextField class]]) ||
         ([view respondsToSelector:@selector(lumenPrivate)] && [view lumenPrivate])) return YES;
-    for (NSView *v=view; v; v=[v superview])
-        if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
+    if ([view isKindOfClass:[NSView class]]) {
+        for (NSView *v=view; v; v=[v superview]) {
+            if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
+            if ([v respondsToSelector:@selector(lumenPrivate)] && [v lumenPrivate]) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL privateSelectionContext(NSWindow *window, id view) {
+    if (privateEditor(view)) return YES;
+    NSWindow *w = window ?: ([view isKindOfClass:[NSView class]] ? [view window] : nil) ?: [NSApp keyWindow] ?: [NSApp mainWindow];
+    if (w) {
+        if ([w respondsToSelector:@selector(lumenPrivate)] && [w lumenPrivate]) return YES;
+        NSString *title = [w title] ?: @"";
+        if ([title rangeOfString:@"(Private)" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [title rangeOfString:@"Private Browsing" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [title rangeOfString:@"Incognito" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    }
+    id appDel = [NSApp delegate];
+    if (appDel && [appDel respondsToSelector:@selector(lumenPrivate)] && [appDel lumenPrivate]) return YES;
+    return NO;
+}
+
+static id unwrapSelectionResponder(id responder) {
+    if ([responder isKindOfClass:[NSTextField class]]) {
+        NSText *ed = [(NSTextField *)responder currentEditor];
+        if (ed) return ed;
+    }
+    return responder;
+}
+
+static BOOL hasEligibleSelection(id rawView) {
+    id view = unwrapSelectionResponder(rawView);
+    if (!view) return NO;
+    NSWindow *w = [view isKindOfClass:[NSView class]] ? [view window] : nil;
+    if (privateSelectionContext(w, view)) return NO;
+    if ([view isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)view;
+        return [tv selectedRange].length > 0 && ![tv hasMarkedText];
+    }
+    if ([view respondsToSelector:@selector(lumenSelectableDocument)] &&
+        [view lumenSelectableDocument] &&
+        [view respondsToSelector:@selector(selectedRange)]) {
+        return [view selectedRange].length > 0;
+    }
     return NO;
 }
 
@@ -91,6 +223,298 @@ static BOOL acceptsHistory(NSTextView *view) {
     return [view isKindOfClass:[NSTextView class]] && [view isEditable] &&
            ![view hasMarkedText] && !privateEditor(view);
 }
+
+// Standalone in-process Actions menu search when no desktop shell is running.
+static int actionMatchRank(NSString *query, NSString *label, NSString *path, NSString *sc) {
+    if (![query length]) return 0;
+    NSString *q = [query lowercaseString];
+    NSString *l = [(label ?: @"") lowercaseString];
+    NSString *p = [(path ?: @"") lowercaseString];
+    NSString *s = [(sc ?: @"") lowercaseString];
+    if ([l isEqualToString:q] || [s isEqualToString:q]) return 0;
+    NSArray *words = [l componentsSeparatedByCharactersInSet:
+        [[NSCharacterSet alphanumericCharacterSet] invertedSet]];
+    for (NSString *w in words) {
+        if ([w length] && [w hasPrefix:q]) return 1;
+    }
+    NSArray *pwords = [p componentsSeparatedByCharactersInSet:
+        [[NSCharacterSet alphanumericCharacterSet] invertedSet]];
+    for (NSString *w in pwords) {
+        if ([w length] && [w hasPrefix:q]) return 1;
+    }
+    if ([l rangeOfString:q].location != NSNotFound ||
+        [p rangeOfString:q].location != NSNotFound ||
+        [s rangeOfString:q].location != NSNotFound) return 2;
+    return -1;
+}
+
+@interface LMStandaloneActionEntry : NSObject {
+@public
+    NSMenuItem *item;
+    NSString *label;
+    NSString *path;
+    NSString *shortcut;
+    BOOL enabled;
+    NSInteger rank;
+    NSUInteger order;
+}
+@end
+@implementation LMStandaloneActionEntry
+- (void)dealloc {
+    [item release]; [label release]; [path release]; [shortcut release];
+    [super dealloc];
+}
+@end
+
+static NSComparisonResult compareStandaloneEntries(id a, id b, void *ctx) {
+    LMStandaloneActionEntry *ea = a, *eb = b;
+    if (ea->rank != eb->rank) return ea->rank < eb->rank ? NSOrderedAscending : NSOrderedDescending;
+    if (ea->order != eb->order) return ea->order < eb->order ? NSOrderedAscending : NSOrderedDescending;
+    return NSOrderedSame;
+}
+
+@interface LMStandaloneActionsController : NSObject <NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSWindowDelegate> {
+    NSPanel *panel;
+    NSTextField *search;
+    NSScrollView *scroll;
+    NSTableView *table;
+    NSButton *clearBtn;
+    NSTextField *emptyLabel;
+    NSMutableArray *allEntries;
+    NSMutableArray *filtered;
+    NSInteger highlighted;
+    NSWindow *originWindow;
+    NSResponder *originResponder;
+}
+- (void)show;
+- (void)closeAndRestore;
+@end
+
+static LMStandaloneActionsController *activeStandaloneActions = nil;
+
+@implementation LMStandaloneActionsController
+- (void)collectMenu:(NSMenu *)menu path:(NSString *)prefix {
+    [menu update];
+    for (NSMenuItem *item in [menu itemArray]) {
+        if ([item isSeparatorItem] || sel_isEqual([item action], @selector(lumenShowActions:))) continue;
+        NSString *title = [item title] ?: @"";
+        NSString *fullPath = [prefix length] ? [NSString stringWithFormat:@"%@ → %@", prefix, title] : title;
+        if ([item submenu]) {
+            [self collectMenu:[item submenu] path:fullPath];
+        } else if ([title length]) {
+            LMStandaloneActionEntry *e = [LMStandaloneActionEntry new];
+            e->item = [item retain];
+            e->label = [title copy];
+            e->path = [prefix copy];
+            e->shortcut = [shortcutLabelForItem(item) copy];
+            e->enabled = [item isEnabled];
+            e->order = [allEntries count];
+            [allEntries addObject:e];
+            [e release];
+        }
+    }
+}
+- (void)reloadQuery {
+    NSString *q = [[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    [filtered removeAllObjects];
+    for (LMStandaloneActionEntry *e in allEntries) {
+        int r = actionMatchRank(q, e->label, e->path, e->shortcut);
+        if (r >= 0) {
+            e->rank = r;
+            [filtered addObject:e];
+        }
+    }
+    if ([q length]) [filtered sortUsingFunction:compareStandaloneEntries context:NULL];
+    highlighted = -1;
+    if ([q length]) {
+        for (NSUInteger i = 0; i < [filtered count]; i++) {
+            LMStandaloneActionEntry *e = [filtered objectAtIndex:i];
+            if (e->enabled) { highlighted = (NSInteger)i; break; }
+        }
+    }
+    [table reloadData];
+    if (highlighted >= 0) {
+        [table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)highlighted] byExtendingSelection:NO];
+        [table scrollRowToVisible:highlighted];
+    } else {
+        [table deselectAll:nil];
+    }
+    BOOL empty = ([filtered count] == 0);
+    [scroll setHidden:empty];
+    [emptyLabel setHidden:!empty];
+    [clearBtn setHidden:!empty];
+}
+- (void)clearSearch:(id)sender {
+    [search setStringValue:@""];
+    [self reloadQuery];
+    [panel makeFirstResponder:search];
+}
+- (void)activateHighlighted {
+    if (highlighted < 0 || (NSUInteger)highlighted >= [filtered count]) return;
+    LMStandaloneActionEntry *e = [[filtered objectAtIndex:(NSUInteger)highlighted] retain];
+    if (!e->enabled) { [e release]; return; }
+    [self closeAndRestore];
+    NSMenu *menu = [e->item menu];
+    [menu update];
+    NSInteger idx = [menu indexOfItem:e->item];
+    if (menu && idx >= 0 && [e->item isEnabled]) [menu performActionForItemAtIndex:idx];
+    [e release];
+}
+- (void)closeAndRestore {
+    if (activeStandaloneActions == self) activeStandaloneActions = nil;
+    NSWindow *w = [originWindow retain];
+    NSResponder *r = [originResponder retain];
+    [panel orderOut:nil];
+    if (w) {
+        [w makeKeyAndOrderFront:nil];
+        if (r) [w makeFirstResponder:r];
+    }
+    [w release];
+    [r release];
+    [panel autorelease]; panel = nil;
+    [self autorelease];
+}
+- (void)show {
+    originWindow = [[NSApp keyWindow] ?: [NSApp mainWindow] retain];
+    originResponder = [[originWindow firstResponder] retain];
+    allEntries = [NSMutableArray new];
+    filtered = [NSMutableArray new];
+    if ([NSApp mainMenu]) [self collectMenu:[NSApp mainMenu] path:@""];
+    LMPalette p = LMPaletteCurrent();
+    panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 400)
+        styleMask:NSTitledWindowMask | NSClosableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [panel setTitle:@"Actions"];
+    [panel setDelegate:self];
+    [panel setBackgroundColor:LMRawColor(p.windowBg)];
+    NSView *cv = [panel contentView];
+    search = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 354, 296, 32)] autorelease];
+    [[search cell] setPlaceholderString:@"Find an action"];
+    [search setFont:LMFont(13, NO)];
+    [search setDelegate:self];
+    [cv addSubview:search];
+
+    scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(12, 12, 296, 330)] autorelease];
+    [scroll setHasVerticalScroller:YES];
+    [scroll setBorderType:NSBezelBorder];
+    table = [[[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 296, 330)] autorelease];
+    NSTableColumn *col = [[[NSTableColumn alloc] initWithIdentifier:@"action"] autorelease];
+    [col setWidth:276];
+    [table addTableColumn:col];
+    [table setHeaderView:nil];
+    [table setRowHeight:38];
+    [table setDataSource:self];
+    [table setDelegate:self];
+    [table setTarget:self];
+    [table setDoubleAction:@selector(tableDoubleClicked:)];
+    [scroll setDocumentView:table];
+    [cv addSubview:scroll];
+
+    emptyLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(20, 200, 280, 24)] autorelease];
+    [emptyLabel setStringValue:@"No matching actions"];
+    [emptyLabel setEditable:NO]; [emptyLabel setBezeled:NO]; [emptyLabel setDrawsBackground:NO];
+    [emptyLabel setAlignment:NSCenterTextAlignment];
+    [emptyLabel setTextColor:LMRawColor(p.muted)];
+    [cv addSubview:emptyLabel];
+
+    clearBtn = [[[NSButton alloc] initWithFrame:NSMakeRect(100, 158, 120, 32)] autorelease];
+    [clearBtn setTitle:@"Clear Search"];
+    [clearBtn setTarget:self]; [clearBtn setAction:@selector(clearSearch:)];
+    [cv addSubview:clearBtn];
+
+    [self reloadQuery];
+    activeStandaloneActions = self;
+    [panel center];
+    [panel makeKeyAndOrderFront:nil];
+    [panel makeFirstResponder:search];
+}
+- (void)tableDoubleClicked:(id)sender {
+    NSInteger r = [table clickedRow];
+    if (r >= 0 && (NSUInteger)r < [filtered count] && ((LMStandaloneActionEntry *)[filtered objectAtIndex:(NSUInteger)r])->enabled) {
+        highlighted = r;
+        [self activateHighlighted];
+    }
+}
+- (void)controlTextDidChange:(NSNotification *)note { [self reloadQuery]; }
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)tv doCommandBySelector:(SEL)cmd {
+    if (sel_isEqual(cmd, @selector(cancelOperation:))) {
+        [self closeAndRestore];
+        return YES;
+    }
+    if (sel_isEqual(cmd, @selector(insertNewline:))) {
+        if (![tv hasMarkedText]) [self activateHighlighted];
+        return YES;
+    }
+    if (sel_isEqual(cmd, @selector(moveDown:))) {
+        for (NSInteger i = highlighted + 1; i < (NSInteger)[filtered count]; i++) {
+            if (((LMStandaloneActionEntry *)[filtered objectAtIndex:(NSUInteger)i])->enabled) {
+                highlighted = i;
+                [table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)i] byExtendingSelection:NO];
+                [table scrollRowToVisible:i];
+                break;
+            }
+        }
+        return YES;
+    }
+    if (sel_isEqual(cmd, @selector(moveUp:))) {
+        NSInteger start = highlighted >= 0 ? highlighted - 1 : (NSInteger)[filtered count] - 1;
+        for (NSInteger i = start; i >= 0; i--) {
+            if (((LMStandaloneActionEntry *)[filtered objectAtIndex:(NSUInteger)i])->enabled) {
+                highlighted = i;
+                [table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)i] byExtendingSelection:NO];
+                [table scrollRowToVisible:i];
+                break;
+            }
+        }
+        return YES;
+    }
+    return NO;
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tv { return (NSInteger)[filtered count]; }
+- (id)tableView:(NSTableView *)tv objectValueForTableColumn:(NSTableColumn *)col row:(NSInteger)row {
+    LMStandaloneActionEntry *e = [filtered objectAtIndex:(NSUInteger)row];
+    NSMutableString *s = [NSMutableString stringWithString:e->label];
+    if ([e->path length]) [s appendFormat:@"  (%@)", e->path];
+    if ([e->shortcut length]) [s appendFormat:@"  %@", e->shortcut];
+    if (!e->enabled) [s appendString:@" — Unavailable"];
+    return s;
+}
+- (BOOL)tableView:(NSTableView *)tv shouldSelectRow:(NSInteger)row {
+    if (row < 0 || (NSUInteger)row >= [filtered count]) return NO;
+    BOOL ok = ((LMStandaloneActionEntry *)[filtered objectAtIndex:(NSUInteger)row])->enabled;
+    if (ok) highlighted = row;
+    return ok;
+}
+- (void)windowWillClose:(NSNotification *)note {
+    if (activeStandaloneActions == self) [self closeAndRestore];
+}
+- (void)dealloc {
+    [allEntries release]; [filtered release];
+    [originWindow release]; [originResponder release];
+    [super dealloc];
+}
+@end
+
+@implementation NSApplication (LumenActionsCommand)
+- (void)lumenShowActions:(id)sender {
+    BOOL shellPresent = (getenv("LUMEN_DESKTOP") || getenv("LUMEN_SESSION")) &&
+                        !getenv("LUMEN_ACTIONS_STANDALONE");
+    if (shellPresent) {
+        const char *out = getenv("LUMEN_OUT") ?: "/out";
+        char *request = g_build_filename(out, "show-actions", NULL);
+        int fd = open(request, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK, 0600);
+        if (fd >= 0) close(fd);
+        g_free(request);
+        return;
+    }
+    if (activeStandaloneActions) {
+        [activeStandaloneActions closeAndRestore];
+        return;
+    }
+    LMStandaloneActionsController *ctrl = [[LMStandaloneActionsController alloc] init];
+    [ctrl show];
+}
+@end
 
 @implementation NSTextView (HistoryCommand)
 - (void)lumenPasteFromHistory:(id)sender {
@@ -110,6 +534,9 @@ static BOOL acceptsHistory(NSTextView *view) {
         if (fd >= 0) close(fd);
         g_free(request);
     }
+}
+- (void)lumenShowActions:(id)sender {
+    [NSApp lumenShowActions:sender];
 }
 @end
 
@@ -262,20 +689,457 @@ static void registerQuickInsert(void) {
     g_unix_fd_add(fd,G_IO_IN,captureQuickInsert,NULL);
 }
 
+// ============================================================================
+// Private Selection Discovery & Revision-Bound Handle Socket (LumenActions)
+// ============================================================================
+
+@interface LMActionSelection : NSObject {
+@public
+    int fd;
+    guint sourceId;
+    NSWindow *window;
+    id view;
+    id delegate;
+    id identity;
+    NSRange range;
+    uint64_t revision;
+    NSString *originalText;
+    BOOL editable;
+    BOOL isDocumentView;
+    BOOL consumed;
+    BOOL invalidated;
+}
+- (void)closeChannel;
+@end
+
+@implementation LMActionSelection
+- (void)closeChannel {
+    if (sourceId) { g_source_remove(sourceId); sourceId = 0; }
+    if (fd >= 0) { close(fd); fd = -1; }
+}
+- (void)dealloc {
+    [self closeChannel];
+    [window release]; [view release]; [identity release]; [originalText release];
+    [super dealloc];
+}
+@end
+
+static NSMutableArray *activeActionSelections = nil;
+
+static void sendJSONOnFD(int fd, NSDictionary *dict) {
+    if (fd < 0 || !dict) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:NULL];
+    if (data && [data length] && [data length] < 65500) {
+        send(fd, [data bytes], [data length], MSG_NOSIGNAL);
+    }
+}
+
+static BOOL matchRegex(NSString *text, NSString *pattern) {
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern
+        options:NSRegularExpressionCaseInsensitive error:NULL];
+    if (!re) return NO;
+    return [re firstMatchInString:text options:0 range:NSMakeRange(0, [text length])] != nil;
+}
+
+static NSArray *classifySelectionTypes(NSString *raw) {
+    NSMutableArray *types = [NSMutableArray arrayWithObject:@"text"];
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![trimmed length]) return types;
+
+    // Email address
+    if ([trimmed length] <= 254 &&
+        [trimmed rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location == NSNotFound &&
+        matchRegex(trimmed, @"^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$")) {
+        [types addObject:@"email"];
+    }
+
+    // Date or time
+    if ([trimmed length] <= 80) {
+        NSString *monthPat = @"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+        NSString *timeOpt = @"(?:[T ]+(?:at\\s+)?\\d{1,2}(?::\\d{2})?(?:\\s*(?:am|pm))?)?";
+        BOOL isDate =
+            matchRegex(trimmed, [NSString stringWithFormat:@"^\\d{4}-\\d{2}-\\d{2}%@$", timeOpt]) ||
+            matchRegex(trimmed, [NSString stringWithFormat:@"^\\d{1,2}/\\d{1,2}/\\d{4}%@$", timeOpt]) ||
+            matchRegex(trimmed, [NSString stringWithFormat:@"^%@\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s*\\d{4})?%@$", monthPat, timeOpt]) ||
+            matchRegex(trimmed, [NSString stringWithFormat:@"^\\d{1,2}(?:st|nd|rd|th)?\\s+%@(?:,?\\s*\\d{4})?%@$", monthPat, timeOpt]) ||
+            matchRegex(trimmed, [NSString stringWithFormat:@"^(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)%@$", timeOpt]);
+        if (isDate) [types addObject:@"date"];
+    }
+
+    // Terminal / compiler / runtime error excerpt
+    if (matchRegex(trimmed, @"(?:\\berror:|\\bfatal:|undefined reference|traceback \\(most recent call last\\)|segmentation fault|\\bexception:|\\bassertionerror|\\bsyntaxerror|\\btypeerror|\\bnameerror|command not found|:\\d+:\\d+:|\\bline\\s+\\d+)")) {
+        [types addObject:@"terminal_error"];
+    }
+
+    // Single word or short 1-3 word phrase
+    if ([trimmed length] <= 48 &&
+        [trimmed rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location == NSNotFound &&
+        ![types containsObject:@"email"] &&
+        ![types containsObject:@"date"] &&
+        ![types containsObject:@"terminal_error"] &&
+        matchRegex(trimmed, @"^[A-Za-z][A-Za-z'\\-]*(?:\\s+[A-Za-z][A-Za-z'\\-]*){0,2}$")) {
+        [types addObject:@"word"];
+    }
+
+    return types;
+}
+
+static NSString *extractDocumentSelection(id view) {
+    if (!view || ![view respondsToSelector:@selector(lumenSelectableDocument)] ||
+        ![view lumenSelectableDocument]) return nil;
+    Ivar ivar = class_getInstanceVariable([view class], "selection");
+    if (!ivar) return nil;
+    id val = object_getIvar(view, ivar);
+    return [val isKindOfClass:[NSString class]] ? (NSString *)val : nil;
+}
+
+static NSUInteger countLines(NSString *text) {
+    NSUInteger len = [text length];
+    if (!len) return 0;
+    NSUInteger lines = 0;
+    for (NSUInteger i = 0; i < len; lines++) {
+        i = NSMaxRange([text lineRangeForRange:NSMakeRange(i, 0)]);
+    }
+    return lines;
+}
+
+static BOOL revalidateActionSelection(LMActionSelection *sel, BOOL requireEditable, NSString **outReason) {
+    if (!sel || sel->consumed || sel->invalidated) {
+        if (outReason) *outReason = @"The selection changed or is no longer active.";
+        return NO;
+    }
+    if (privateSelectionContext(sel->window, sel->view)) {
+        if (outReason) *outReason = @"Protected fields cannot be accessed by selection services.";
+        return NO;
+    }
+    if (![sel->window isVisible]) {
+        if (outReason) *outReason = @"The original window is no longer available.";
+        return NO;
+    }
+    Class review = NSClassFromString(@"LMReview");
+    if (review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:sel->window]) {
+        if (outReason) *outReason = @"A review dialog is open in the original window.";
+        return NO;
+    }
+    if (textRevision != sel->revision) {
+        if (outReason) *outReason = @"The source text changed before the result could be applied. Your edits were kept.";
+        return NO;
+    }
+    if ([sel->view window] != sel->window) {
+        if (outReason) *outReason = @"The original text view was detached.";
+        return NO;
+    }
+    id fr = unwrapSelectionResponder([sel->window firstResponder]);
+    if (fr != sel->view) {
+        if (outReason) *outReason = @"The active field or tab changed before the result could be applied.";
+        return NO;
+    }
+    if (sel->isDocumentView) {
+        NSString *current = extractDocumentSelection(sel->view);
+        if (!current || ![current isEqualToString:sel->originalText]) {
+            if (outReason) *outReason = @"The document selection changed.";
+            return NO;
+        }
+        if (requireEditable) {
+            if (outReason) *outReason = @"This selection is read-only.";
+            return NO;
+        }
+        return YES;
+    }
+    NSTextView *tv = sel->view;
+    if (![tv isKindOfClass:[NSTextView class]] || [tv delegate] != sel->delegate) {
+        if (outReason) *outReason = @"The source editor changed.";
+        return NO;
+    }
+    if (sel->identity && (![tv respondsToSelector:@selector(lumenInsertionIdentity)] ||
+                          ![sel->identity isEqual:[tv lumenInsertionIdentity]])) {
+        if (outReason) *outReason = @"The active document tab changed before the result could be applied.";
+        return NO;
+    }
+    if (!NSEqualRanges(sel->range, [tv selectedRange])) {
+        if (outReason) *outReason = @"The selection changed before the result could be applied.";
+        return NO;
+    }
+    NSString *full = [tv string] ?: @"";
+    if (NSMaxRange(sel->range) > [full length] ||
+        ![[full substringWithRange:sel->range] isEqualToString:sel->originalText]) {
+        if (outReason) *outReason = @"The source text changed before the result could be applied. Your edits were kept.";
+        return NO;
+    }
+    if (requireEditable && !acceptsHistory(tv)) {
+        if (outReason) *outReason = @"The target field is no longer editable.";
+        return NO;
+    }
+    return YES;
+}
+
+static void invalidateTrackedSelections(BOOL forceAll, NSWindow *closingWindow) {
+    if (!activeActionSelections) return;
+    for (LMActionSelection *sel in [[activeActionSelections copy] autorelease]) {
+        if (sel->consumed || sel->invalidated) continue;
+        BOOL stale = forceAll || (closingWindow && sel->window == closingWindow) ||
+                     (textRevision != sel->revision);
+        if (!stale && sel->view && [sel->view window] == sel->window) {
+            if (!sel->isDocumentView) {
+                NSTextView *tv = sel->view;
+                if (!NSEqualRanges(sel->range, [tv selectedRange])) stale = YES;
+                else {
+                    NSString *full = [tv string] ?: @"";
+                    if (NSMaxRange(sel->range) > [full length] ||
+                        ![[full substringWithRange:sel->range] isEqualToString:sel->originalText])
+                        stale = YES;
+                }
+            }
+        }
+        if (stale) {
+            sel->invalidated = YES;
+            if (sel->fd >= 0) {
+                sendJSONOnFD(sel->fd, [NSDictionary dictionaryWithObject:@"invalidated" forKey:@"event"]);
+            }
+        }
+    }
+}
+
+static gboolean handleActionSelectionRequest(int fd, GIOCondition flags, gpointer context) {
+    LMActionSelection *sel = context;
+    char buf[65536];
+    ssize_t n = (flags & G_IO_IN) ? recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT) : 0;
+    if (n <= 0 || (flags & (G_IO_HUP | G_IO_ERR))) {
+        sel->sourceId = 0;
+        [sel closeChannel];
+        [activeActionSelections removeObjectIdenticalTo:sel];
+        [sel release];
+        return G_SOURCE_REMOVE;
+    }
+    buf[n] = '\0';
+    NSData *data = [NSData dataWithBytes:buf length:(NSUInteger)n];
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![obj isKindOfClass:[NSDictionary class]]) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"ok",
+            @"Invalid selection request.", @"reason", nil]);
+        return G_SOURCE_CONTINUE;
+    }
+    NSDictionary *req = obj;
+    NSString *op = [req objectForKey:@"op"];
+    if (![op isKindOfClass:[NSString class]]) return G_SOURCE_CONTINUE;
+
+    if ([op isEqualToString:@"peek"] || [op isEqualToString:@"consume"]) {
+        NSString *reason = nil;
+        if (!revalidateActionSelection(sel, NO, &reason)) {
+            sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                reason ?: @"Selection unavailable.", @"reason", nil]);
+            if ([op isEqualToString:@"consume"]) goto finish;
+            return G_SOURCE_CONTINUE;
+        }
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            sel->originalText ?: @"", @"text",
+            [NSNumber numberWithUnsignedLongLong:sel->revision], @"revision", nil]);
+        if ([op isEqualToString:@"consume"]) {
+            sel->consumed = YES;
+            goto finish;
+        }
+        return G_SOURCE_CONTINUE;
+    }
+
+    if ([op isEqualToString:@"replace"]) {
+        id revObj = [req objectForKey:@"revision"];
+        uint64_t reqRev = [revObj isKindOfClass:[NSNumber class]] ? [revObj unsignedLongLongValue] : UINT64_MAX;
+        NSString *replacement = [req objectForKey:@"text"];
+        NSString *reason = nil;
+        if (reqRev != sel->revision) {
+            reason = @"The source text changed before the result could be applied. Your edits were kept.";
+            sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok", reason, @"reason", nil]);
+            goto finish;
+        }
+        if (![replacement isKindOfClass:[NSString class]]) {
+            sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"Invalid replacement text.", @"reason", nil]);
+            goto finish;
+        }
+        if (!revalidateActionSelection(sel, YES, &reason)) {
+            sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                reason ?: @"The source text changed before the result could be applied. Your edits were kept.",
+                @"reason", nil]);
+            goto finish;
+        }
+        NSTextView *tv = sel->view;
+        [tv breakUndoCoalescing];
+        [tv insertText:replacement];
+        [tv breakUndoCoalescing];
+        sel->consumed = YES;
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
+        goto finish;
+    }
+
+    sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"ok",
+        @"Unsupported request.", @"reason", nil]);
+    return G_SOURCE_CONTINUE;
+
+finish:
+    sel->sourceId = 0;
+    [sel closeChannel];
+    [activeActionSelections removeObjectIdenticalTo:sel];
+    [sel release];
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean captureActions(int listener, GIOCondition flags, gpointer unused) {
+    int fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0) return G_SOURCE_CONTINUE;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    char path[64];
+    struct stat actual, expected;
+    const char *binary = getenv("LUMEN_INSTALLED")
+        ? "/usr/lib/lumenstep/opt/LumenActions.app/LumenActions"
+        : "/opt/LumenActions.app/LumenActions";
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) || peer.uid != getuid()) goto reject;
+    snprintf(path, sizeof(path), "/proc/%d/exe", peer.pid);
+    if (stat(path, &actual) || stat(binary, &expected) ||
+        actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino) goto reject;
+
+    NSWindow *window = [NSApp keyWindow] ?: [NSApp mainWindow];
+    id responder = unwrapSelectionResponder([window firstResponder]);
+    if (privateSelectionContext(window, responder)) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"protected",
+            [NSArray array], @"types",
+            [NSNumber numberWithInt:0], @"count",
+            [NSNumber numberWithBool:NO], @"editable", nil]);
+        goto reject;
+    }
+
+    BOOL isDoc = NO;
+    BOOL editable = NO;
+    NSRange range = NSMakeRange(0, 0);
+    NSString *selected = nil;
+    id identity = nil;
+    int anchor[4] = {0, 0, 0, 0};
+
+    if ([responder isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)responder;
+        if (![tv hasMarkedText]) {
+            range = [tv selectedRange];
+            NSString *full = [tv string] ?: @"";
+            if (range.length > 0 && NSMaxRange(range) <= [full length]) {
+                selected = [full substringWithRange:range];
+                editable = [tv isEditable];
+                if ([tv respondsToSelector:@selector(lumenInsertionIdentity)]) {
+                    identity = [tv lumenInsertionIdentity];
+                    if (!identity) selected = nil;
+                }
+                NSLayoutManager *layout = [tv layoutManager];
+                NSTextContainer *container = [tv textContainer];
+                if (selected && layout && container) {
+                    NSUInteger caret = MIN(range.location, [full length]);
+                    NSRect r = [layout insertionPointRectForCharacterIndex:caret inTextContainer:container];
+                    NSPoint origin = [tv textContainerOrigin];
+                    r = NSOffsetRect(r, origin.x, origin.y);
+                    NSRect wr = [tv convertRect:r toView:nil];
+                    anchor[0] = (int)lround(NSMinX(wr));
+                    anchor[1] = (int)lround(NSMinY(wr));
+                    anchor[2] = (int)lround(NSWidth(wr));
+                    anchor[3] = (int)lround(NSHeight(wr));
+                }
+            }
+        }
+    } else if (responder && [responder respondsToSelector:@selector(lumenSelectableDocument)] &&
+               [responder lumenSelectableDocument]) {
+        selected = extractDocumentSelection(responder);
+        if ([selected length]) {
+            isDoc = YES;
+            editable = NO;
+            range = NSMakeRange(0, [selected length]);
+        }
+    }
+
+    const char *utf8 = selected ? [selected UTF8String] : NULL;
+    if (!selected || ![selected length] || !utf8 || strlen(utf8) > 32768) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"protected",
+            [NSArray array], @"types",
+            [NSNumber numberWithInt:0], @"count",
+            [NSNumber numberWithBool:NO], @"editable", nil]);
+        goto reject;
+    }
+
+    if (!activeActionSelections) activeActionSelections = [NSMutableArray new];
+    LMActionSelection *sel = [LMActionSelection new];
+    sel->fd = fd;
+    sel->window = [window retain];
+    sel->view = [responder retain];
+    sel->delegate = [responder respondsToSelector:@selector(delegate)] ? [responder delegate] : nil;
+    sel->identity = [identity retain];
+    sel->range = range;
+    sel->revision = textRevision;
+    sel->originalText = [selected copy];
+    sel->editable = editable;
+    sel->isDocumentView = isDoc;
+    [activeActionSelections addObject:sel];
+
+    NSArray *types = classifySelectionTypes(selected);
+    NSDictionary *meta = [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"protected",
+        types, @"types",
+        [NSNumber numberWithInt:1], @"count",
+        [NSNumber numberWithBool:editable], @"editable",
+        [NSNumber numberWithUnsignedLongLong:sel->revision], @"revision",
+        [NSNumber numberWithUnsignedInteger:[selected length]], @"char_count",
+        [NSNumber numberWithUnsignedInteger:countLines(selected)], @"line_count",
+        [NSArray arrayWithObjects:
+            [NSNumber numberWithInt:anchor[0]],
+            [NSNumber numberWithInt:anchor[1]],
+            [NSNumber numberWithInt:anchor[2]],
+            [NSNumber numberWithInt:anchor[3]], nil], @"anchor", nil];
+    sendJSONOnFD(fd, meta);
+    sel->sourceId = g_unix_fd_add(fd, G_IO_IN | G_IO_HUP | G_IO_ERR, handleActionSelectionRequest, sel);
+    return G_SOURCE_CONTINUE;
+
+reject:
+    close(fd);
+    return G_SOURCE_CONTINUE;
+}
+
+static void registerActions(void) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    int n = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "lumen-actions-%d", getpid());
+    if (bind(fd, (void *)&addr, offsetof(struct sockaddr_un, sun_path) + 1 + n) || listen(fd, 4)) {
+        close(fd);
+        return;
+    }
+    g_unix_fd_add(fd, G_IO_IN, captureActions, NULL);
+}
+
 static IMP origAddMenuIMP, origActivateIMP, origPaneDrawRectIMP;
 
-static NSTextView *lmTextMenuEditor(id self) {
+static id lmTextMenuEditor(id self) {
     Ivar ivar = class_getInstanceVariable([self class], "editor");
-    id ed = ivar ? object_getIvar(self, ivar) : nil;
-    return [ed isKindOfClass:[NSTextView class]] ? (NSTextView *)ed : nil;
+    return ivar ? object_getIvar(self, ivar) : nil;
+}
+
+static BOOL menuHasAction(NSMenu *menu, SEL action) {
+    for (NSMenuItem *it in [menu itemArray]) {
+        if (sel_isEqual([it action], action)) return YES;
+    }
+    return NO;
 }
 
 static id lmQuickInsertAddMenu(id self, SEL _cmd, NSMenu *menu, NSArray *commands, NSPoint point) {
-    NSTextView *editor = lmTextMenuEditor(self);
-    if (!editor) {
-        id fr = [[NSApp keyWindow] firstResponder];
-        if ([fr isKindOfClass:[NSTextView class]]) editor = (NSTextView *)fr;
+    id rawTarget = lmTextMenuEditor(self);
+    if (!rawTarget) {
+        rawTarget = [[NSApp keyWindow] firstResponder];
     }
+    NSTextView *editor = [rawTarget isKindOfClass:[NSTextView class]] ? (NSTextView *)rawTarget : nil;
+    BOOL offerActions = hasEligibleSelection(rawTarget);
     if (menu && [menu indexOfItemWithTarget:nil andAction:@selector(lumenQuickInsert:)] < 0) {
         NSInteger histIdx = -1;
         for (NSInteger i = 0; i < [menu numberOfItems]; i++) {
@@ -296,23 +1160,47 @@ static id lmQuickInsertAddMenu(id self, SEL _cmd, NSMenu *menu, NSArray *command
             [menu insertItem:qi atIndex:histIdx + 1];
         }
     }
+    if (menu && offerActions && !menuHasAction(menu, @selector(lumenShowActions:))) {
+        if ([menu numberOfItems] > 0 && ![[menu itemAtIndex:[menu numberOfItems] - 1] isSeparatorItem]) {
+            [menu addItem:[NSMenuItem separatorItem]];
+        }
+        NSMenuItem *act = [[[NSMenuItem alloc] initWithTitle:@"Actions…"
+            action:@selector(lumenShowActions:) keyEquivalent:@""] autorelease];
+        [act setTarget:NSApp];
+        [act setEnabled:YES];
+        [menu addItem:act];
+    }
     NSArray *patchedCommands = commands;
     if (commands) {
         NSInteger histIdx = -1;
         BOOL hasQI = NO;
+        BOOL hasAct = NO;
         for (NSUInteger i = 0; i < [commands count]; i++) {
             NSMenuItem *it = [commands objectAtIndex:i];
-            if (sel_isEqual([it action], @selector(lumenQuickInsert:))) { hasQI = YES; break; }
-            if (sel_isEqual([it action], @selector(lumenPasteFromHistory:))) histIdx = (NSInteger)i;
+            if (sel_isEqual([it action], @selector(lumenQuickInsert:))) hasQI = YES;
+            if (sel_isEqual([it action], @selector(lumenShowActions:))) hasAct = YES;
+            if (histIdx < 0 && sel_isEqual([it action], @selector(lumenPasteFromHistory:))) histIdx = (NSInteger)i;
         }
+        NSMutableArray *mut = nil;
         if (!hasQI && histIdx >= 0) {
-            NSMutableArray *mut = [[commands mutableCopy] autorelease];
+            mut = [[commands mutableCopy] autorelease];
             NSMenuItem *qi = [[[NSMenuItem alloc] initWithTitle:@"Quick Insert…"
                 action:@selector(lumenQuickInsert:) keyEquivalent:@""] autorelease];
             [qi setEnabled:acceptsHistory(editor)];
             [mut insertObject:qi atIndex:(NSUInteger)(histIdx + 1)];
-            patchedCommands = mut;
         }
+        if (offerActions && !hasAct) {
+            if (!mut) mut = [[commands mutableCopy] autorelease];
+            if ([mut count] > 0 && ![[mut lastObject] isSeparatorItem]) {
+                [mut addObject:[NSMenuItem separatorItem]];
+            }
+            NSMenuItem *act = [[[NSMenuItem alloc] initWithTitle:@"Actions…"
+                action:@selector(lumenShowActions:) keyEquivalent:@""] autorelease];
+            [act setTarget:NSApp];
+            [act setEnabled:YES];
+            [mut addObject:act];
+        }
+        if (mut) patchedCommands = mut;
     }
     typedef id (*AddMenuFn)(id, SEL, NSMenu *, NSArray *, NSPoint);
     return ((AddMenuFn)origAddMenuIMP)(self, _cmd, menu, patchedCommands, point);
@@ -323,14 +1211,23 @@ static void lmQuickInsertActivate(id self, SEL _cmd, id pane, BOOL keyboard) {
         NSArray *sel = [pane performSelector:@selector(accessibilitySelectedChildren)];
         if ([sel count] == 1) {
             NSMenuItem *item = [sel objectAtIndex:0];
-            if ([item isKindOfClass:[NSMenuItem class]] && [item isEnabled] &&
-                sel_isEqual([item action], @selector(lumenQuickInsert:)) && ![item menu]) {
-                NSTextView *editor = lmTextMenuEditor(self);
-                if ([self respondsToSelector:@selector(dismiss:)]) {
-                    [self performSelector:@selector(dismiss:) withObject:nil];
+            if ([item isKindOfClass:[NSMenuItem class]] && [item isEnabled] && ![item menu]) {
+                if (sel_isEqual([item action], @selector(lumenQuickInsert:))) {
+                    id raw = lmTextMenuEditor(self);
+                    NSTextView *editor = [raw isKindOfClass:[NSTextView class]] ? (NSTextView *)raw : nil;
+                    if ([self respondsToSelector:@selector(dismiss:)]) {
+                        [self performSelector:@selector(dismiss:) withObject:nil];
+                    }
+                    if (editor && acceptsHistory(editor)) [editor lumenQuickInsert:nil];
+                    return;
                 }
-                if (editor && acceptsHistory(editor)) [editor lumenQuickInsert:nil];
-                return;
+                if (sel_isEqual([item action], @selector(lumenShowActions:))) {
+                    if ([self respondsToSelector:@selector(dismiss:)]) {
+                        [self performSelector:@selector(dismiss:) withObject:nil];
+                    }
+                    [NSApp lumenShowActions:nil];
+                    return;
+                }
             }
         }
     }
@@ -356,12 +1253,15 @@ static void lmQuickInsertPaneDrawRect(id self, SEL _cmd, NSRect dirty) {
     NSRectClip(NSInsetRect([(NSView *)self bounds], 0, 4));
     for (NSInteger i = 0; i < (NSInteger)[items count]; i++) {
         NSMenuItem *item = [items objectAtIndex:(NSUInteger)i];
-        if (![item isKindOfClass:[NSMenuItem class]] ||
-            !sel_isEqual([item action], @selector(lumenQuickInsert:))) continue;
+        if (![item isKindOfClass:[NSMenuItem class]]) continue;
+        NSString *badge = nil;
+        if (sel_isEqual([item action], @selector(lumenQuickInsert:))) badge = @"Super+.";
+        else if (sel_isEqual([item action], @selector(lumenShowActions:))) badge = @"Super+/";
+        if (!badge) continue;
         CGFloat y = rowY(self, @selector(rowY:), i);
         BOOL hot = (item == selectedItem) && [item isEnabled];
         unsigned int scColor = hot ? p.ink : ([item isEnabled] ? p.muted : p.disabledText);
-        LMDrawLabel(@"Super+.", NSMakeRect(w - 72, y + 8, 66, LMTypeCaptionSize + 6),
+        LMDrawLabel(badge, NSMakeRect(w - 72, y + 8, 66, LMTypeCaptionSize + 6),
                     LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), LMRawColor(scColor));
     }
     [NSGraphicsContext restoreGraphicsState];
@@ -384,6 +1284,30 @@ static void installQuickInsertContextMenus(void) {
 }
 
 static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
+    if (menu == [NSApp mainMenu]) {
+        NSMenu *helpMenu = nil;
+        for (NSMenuItem *top in [menu itemArray]) {
+            if ([[top title] isEqualToString:@"Help"] && [top submenu]) {
+                helpMenu = [top submenu];
+                break;
+            }
+        }
+        if (!helpMenu) {
+            helpMenu = [[[NSMenu alloc] initWithTitle:@"Help"] autorelease];
+            NSMenuItem *helpContainer = [[[NSMenuItem alloc] initWithTitle:@"Help" action:NULL keyEquivalent:@""] autorelease];
+            [helpContainer setSubmenu:helpMenu];
+            [menu addItem:helpContainer];
+        }
+        if (!menuHasAction(helpMenu, @selector(lumenShowActions:))) {
+            NSMenuItem *act = [[[NSMenuItem alloc] initWithTitle:@"Actions…"
+                action:@selector(lumenShowActions:) keyEquivalent:@""] autorelease];
+            [act setTarget:NSApp];
+            [helpMenu insertItem:act atIndex:0];
+            if ([helpMenu numberOfItems] > 1) {
+                [helpMenu insertItem:[NSMenuItem separatorItem] atIndex:1];
+            }
+        }
+    }
     if ([[menu title] isEqual:@"Edit"] && [menu indexOfItemWithTarget:nil andAction:@selector(lumenPasteFromHistory:)]<0) {
         for (NSMenuItem *item in [menu itemArray]) {
             if (sel_isEqual([item action], @selector(paste:))) {
@@ -415,6 +1339,9 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
         GList *removed=dbusmenu_menuitem_take_children(parent);
         g_list_free_full(removed,g_object_unref);
     }
+    NSWindow *activeWin = [NSApp keyWindow] ?: [NSApp mainWindow];
+    Class review = NSClassFromString(@"LMReview");
+    BOOL sheetOpen = activeWin && review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:activeWin];
     link=dbusmenu_menuitem_get_children(parent);
     for (NSMenuItem *item in items) {
         DbusmenuMenuitem *wire;
@@ -435,7 +1362,9 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
             BOOL enabled=[item isEnabled];
             if (sel_isEqual([item action], @selector(lumenPasteFromHistory:)) ||
                 sel_isEqual([item action], @selector(lumenQuickInsert:)))
-                enabled=acceptsHistory((id)[[NSApp keyWindow] firstResponder]);
+                enabled=acceptsHistory((id)[activeWin firstResponder]);
+            else if (sel_isEqual([item action], @selector(lumenShowActions:)))
+                enabled=![NSApp modalWindow] && !sheetOpen;
             dbusmenu_menuitem_property_set_bool(wire,"enabled",enabled);
             if ([item submenu]) {
                 dbusmenu_menuitem_property_set(wire,"children-display","submenu");
@@ -726,12 +1655,14 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 + (void)start {
     static LumenMenus *bridge;
     if (bridge) return;
+    if ([[[NSProcessInfo processInfo] processName] isEqualToString:@"LumenActions"]) return;
     bridge=[self new];
     bridge->bus=g_bus_get_sync(G_BUS_TYPE_SESSION,NULL,NULL);
     if (!bridge->bus) return;
     registerSession(bridge->bus);
     registerHistory();
     registerQuickInsert();
+    registerActions();
     installQuickInsertContextMenus();
     [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(willTerminate:)
         name:NSApplicationWillTerminateNotification object:nil];
@@ -792,25 +1723,49 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     [self unregisterApplication];
 }
 - (void)focusChanged:(NSNotification *)notice { keyboardFocus=[[notice object] integerValue]; }
-- (void)changedSelection:(NSNotification *)notice { textRevision++; }
+- (void)changedSelection:(NSNotification *)notice {
+    textRevision++;
+    invalidateTrackedSelections(NO, nil);
+}
 - (void)edited:(NSNotification *)notice {
     editRevision++;
-    if (![[notice name] isEqual:NSWindowDidBecomeKeyNotification]) textRevision++;
+    if ([[notice name] isEqual:NSWindowWillCloseNotification]) {
+        textRevision++;
+        invalidateTrackedSelections(NO, [notice object]);
+    } else if ([[notice name] isEqual:NSWindowDidBecomeKeyNotification]) {
+        NSWindow *w = [notice object];
+        if (activeActionSelections) {
+            for (LMActionSelection *sel in [[activeActionSelections copy] autorelease]) {
+                if (!sel->consumed && !sel->invalidated && sel->window != w) {
+                    sel->invalidated = YES;
+                    if (sel->fd >= 0) {
+                        sendJSONOnFD(sel->fd, [NSDictionary dictionaryWithObject:@"invalidated" forKey:@"event"]);
+                    }
+                }
+            }
+        }
+    } else {
+        textRevision++;
+        invalidateTrackedSelections(NO, nil);
+    }
 }
 - (void)pump:(NSTimer *)timer {
     installQuickInsertContextMenus();
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
     NSWindow *window=[NSApp keyWindow];
-    if (!window || ![NSApp mainMenu]) return;
+    if (![NSApp mainMenu]) return;
     GSDisplayServer *display=GSCurrentServer();
     if ([display respondsToSelector:@selector(publishMenuService:path:forWindow:)]) {
         if (++ticks%5) return;
         syncMenu([NSApp mainMenu],root);
-        NSString *service=[NSString stringWithUTF8String:g_dbus_connection_get_unique_name(bus)];
-        [display publishMenuService:service path:@MENU_PATH forWindow:(int)[window windowNumber]];
+        if (window) {
+            NSString *service=[NSString stringWithUTF8String:g_dbus_connection_get_unique_name(bus)];
+            [display publishMenuService:service path:@MENU_PATH forWindow:(int)[window windowNumber]];
+        }
         return;
     }
+    if (!window) return;
     unsigned int xid=(unsigned int)(uintptr_t)[window windowRef];
     if (!xid || (registered==xid && ++ticks%10)) return;
     syncMenu([NSApp mainMenu],root);
