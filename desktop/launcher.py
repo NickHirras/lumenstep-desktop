@@ -1491,7 +1491,6 @@ class Launcher:
             if recents:
                 choices.append(('recent-clear', 'Clear Recent',
                                 lambda k=key, a=app: self._clear_recent(k, a)))
-            choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
         tp = getattr(self.desktop, 'tile_pairs', None)
         if key != SETTINGS and tp is not None and (app or windows):
             partner = tp.active_half_partner(exclude_key=key)
@@ -1513,6 +1512,8 @@ class Launcher:
                     f'Pin Tile Pair to Dock: {pair_name}',
                     lambda g=gid: tp.pin_live_group(g),
                 ))
+        if key != SETTINGS and app:
+            choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
         if windows:
             ids = [w['id'] for w in windows]
             choices.append(('close', 'Close All' if len(ids) > 1 else 'Close',

@@ -265,7 +265,7 @@ def check():
             def dock_visible():
                 # In a maximized window this strip is otherwise a flat background.
                 time.sleep(.5)
-                ppm = subprocess.check_output(['grim','-g','700,965 200x20','-t','ppm','-'])
+                ppm = subprocess.check_output(['grim','-g','700,974 200x16','-t','ppm','-'])
                 pixels = ppm.split(b'\n',3)[-1]
                 return len(set(pixels)) > 30
             activate('dock visibility', 'space', 'Down', 'Return')
@@ -357,14 +357,14 @@ def check():
             def compact_click(x, y):
                 click(round(x * 1600 / 1024), round(y * 1000 / 540))
             move('140 630')
-            for _ in range(9):
+            for _ in range(12):
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'scrolled.png')], check=True)
             compact_click(90,440)  # Last row after scrolling to the bottom
             assert (OUT/'settings-page').read_text() == 'Users'
-            for _ in range(9):
+            for _ in range(12):
                 move('scroll-up')
-            compact_click(90,283)  # Input Devices near the top
+            compact_click(90,355)  # Input Devices near the top
             assert (OUT/'settings-page').read_text() == 'Input Devices'
             activate('tap to click')
             move('900 630')
