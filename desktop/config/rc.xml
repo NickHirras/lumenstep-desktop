@@ -53,6 +53,20 @@
     <keybind key="W-z"><action name="ArrangeWindows"/></keybind>
     <keybind key="W-S-p"><action name="CyclePipCorner"/></keybind>
     <keybind key="W-S-t"><action name="TogglePipTuck"/></keybind>
+    <keybind key="C-W-Left"><action name="GoToWorkspace" to="prev"/></keybind>
+    <keybind key="C-W-Right"><action name="GoToWorkspace" to="next" create="yes"/></keybind>
+    <keybind key="C-W-n"><action name="CreateWorkspace"/></keybind>
+    <keybind key="C-W-w"><action name="ToggleWorkspacePopover"/></keybind>
+    <keybind key="C-W-1"><action name="GoToWorkspace" to="1"/></keybind>
+    <keybind key="C-W-2"><action name="GoToWorkspace" to="2"/></keybind>
+    <keybind key="C-W-3"><action name="GoToWorkspace" to="3"/></keybind>
+    <keybind key="C-W-4"><action name="GoToWorkspace" to="4"/></keybind>
+    <keybind key="C-W-5"><action name="GoToWorkspace" to="5"/></keybind>
+    <keybind key="C-W-6"><action name="GoToWorkspace" to="6"/></keybind>
+    <keybind key="C-W-7"><action name="GoToWorkspace" to="7"/></keybind>
+    <keybind key="C-W-8"><action name="GoToWorkspace" to="8"/></keybind>
+    <keybind key="C-W-S-Left"><action name="SendToWorkspace" to="prev" follow="yes"/></keybind>
+    <keybind key="C-W-S-Right"><action name="SendToWorkspace" to="next" create="yes" follow="yes"/></keybind>
     <keybind key="A-space"><action name="ShowMenu" menu="client-menu"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>
@@ -164,5 +178,5 @@
       <mousebind button="Right" action="Press"><action name="ShowMenu" menu="root-menu"/></mousebind>
     </context>
   </mouse>
-  <desktops number="1"/>
+  <desktops number="1" prefix="Desk" popupTime="0"/>
 </labwc_config>

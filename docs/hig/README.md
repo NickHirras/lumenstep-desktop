@@ -6,7 +6,7 @@ Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow
 
 This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. Adoption is ongoing for the shared window list, clipboard history, app scrolling, desktop power commands and recovery requirements. Version 1.10 defines [window tiling and groups](tiling.md). Version 1.9 specifies [interruptible motion](#motion-has-a-destination) for shared controls. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
-[Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Window tiling](tiling.md) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
+[Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Window tiling](tiling.md) · [Workspaces](tiling.md#workspaces-virtual-desktops) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
 **Native app chapters**
 

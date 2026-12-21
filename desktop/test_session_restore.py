@@ -433,6 +433,49 @@ class RestoreTests(unittest.TestCase):
             self.assertIn('/work', json.dumps(state))
             self.assertFalse(session.app_layout('Terminal', 43))
 
+    @patch.object(session.GLib, 'timeout_add_seconds')
+    def test_multi_workspace_snapshot_and_restore(self, timer):
+        # Single default workspace keeps snapshot unchanged (no workspace keys).
+        self.desktop.workspaces = Mock()
+        self.desktop.workspaces.snapshot_state.return_value = {
+            'active': 0, 'workspaces': [{'name': 'Desk 1'}],
+        }
+        plain = self.workspace.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX, workspace=0)])
+        self.assertNotIn('workspaces', plain)
+        self.assertNotIn('workspace', plain['windows'][0])
+
+        # Multi-workspace named snapshot persists names, active desk and per-window assignment.
+        self.desktop.workspaces.snapshot_state.return_value = {
+            'active': 1, 'workspaces': [{'name': 'Desk 1'}, {'name': 'Studio'}],
+        }
+        windows = [
+            dict(app_id='LumenEditor', id=10, placement=BOX, workspace=0),
+            dict(app_id='GWorkspace', id=20, placement=BOX, workspace=1, omnipresent=False),
+        ]
+        saved = self.workspace.snapshot(windows)
+        self.assertEqual(saved['workspaces'], {'names': ['Desk 1', 'Studio'], 'active': 1})
+        self.assertEqual([w['workspace'] for w in saved['windows']], [0, 1])
+        self.assertTrue(saved['windows'][1]['front'])
+
+        self.workspace.restore(saved)
+        self.desktop.workspaces.restore_workspaces.assert_called_once_with(['Desk 1', 'Studio'], 1)
+        self.desktop.switcher.live_windows = windows
+        self.workspace.place()
+        commands = [c.args[0] for c in self.desktop.switcher.send_command.call_args_list]
+        self.assertEqual(commands[0], 'move_view_workspace 10 0')
+        self.assertTrue(commands[1].startswith('restore_view 10 '))
+        self.assertEqual(commands[2], 'move_view_workspace 20 1')
+        self.assertTrue(commands[3].startswith('restore_view 20 '))
+        self.assertEqual(commands[4], 'switch_workspace 1')
+
+    def test_invalid_workspaces_ignored(self):
+        for bad in (None, [], {}, {'names': []}, {'names': ['x'] * 9}, {'names': [123]}):
+            self.assertIsNone(session.valid_workspaces(bad))
+        self.assertEqual(
+            session.valid_workspaces({'names': ['Desk 1', '  Code\n '], 'active': 99}),
+            {'names': ['Desk 1', 'Code'], 'active': 0},
+        )
+
 
 class NativeDialogTests(unittest.TestCase):
     def setUp(self):

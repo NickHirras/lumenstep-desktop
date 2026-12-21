@@ -125,7 +125,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *network, *battery, *clockButton;
+    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *network, *battery, *clockButton, *workspaceButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -133,9 +133,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSString *selection, *pulsedKey, *lastCueText;
     NSMutableDictionary *icons;
     LayerWindow *tip;
-    LMSpring starSpring, bellSwing, indicatorPulse;
+    LMSpring starSpring, bellSwing, indicatorPulse, wsSlide;
     NSTimeInterval animRequested;
-    BOOL popup, keyboardSelection, starReady;
+    BOOL popup, keyboardSelection, starReady, wsSlideReady;
 }
 - (id)initFor:(NativePanel *)panel menu:(NSDictionary *)item;
 - (void)update:(NSDictionary *)model;
@@ -177,9 +177,12 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [clockButton setLabel:@"Date and time, open calendar"];
+        workspaceButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [workspaceButton setHidden:YES];
         [self addSubview:network];
         [self addSubview:battery];
         [self addSubview:clockButton];
+        [self addSubview:workspaceButton];
         status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:status];
     }
@@ -404,16 +407,80 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
     }
+    BOOL hasWorkspaces = NO;
+    NSDictionary *ws = [state objectForKey:@"workspaces"];
+    if (!popup && ws && number(ws, @"visible") && number(ws, @"count") > 1) {
+        int wsCount = number(ws, @"count");
+        int wsActive = MAX(0, MIN(wsCount - 1, number(ws, @"active")));
+        NSString *wsText = compact
+            ? [NSString stringWithFormat:@"%d/%d", wsActive + 1, wsCount]
+            : ([ws objectForKey:@"name"] ?: [NSString stringWithFormat:@"Desk %d", wsActive + 1]);
+        NSDictionary *wsFont = shellFont(12, YES, ink);
+        CGFloat textAvail = MIN(96.0, ceil([wsText sizeWithAttributes:wsFont].width));
+        CGFloat dotsW = wsCount * 9.0 + 5.0;
+        CGFloat pillW = MAX(60.0, MIN(192.0, 9.0 + dotsW + 8.0 + textAvail + 10.0));
+        if (end - pillW - 6.0 >= 60.0) {
+            hasWorkspaces = YES;
+            end -= pillW + 4.0;
+            NSRect hitRect = NSMakeRect(end, 0, pillW, 36);
+            NSRect pillRect = NSMakeRect(end + 0.5, 5.5, pillW - 1.0, 25.0);
+            NSDictionary *wsItem = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"workspaces", @"key",
+                @"Workspaces (Ctrl+Super+W)", @"hint", nil];
+            [self addHit:wsItem rect:hitRect depth:0];
+            [workspaceButton setFrame:hitRect];
+            [workspaceButton setLabel:[ws objectForKey:@"accessibleLabel"] ?: @"Workspaces"];
+
+            NSTimeInterval now = LMMotionNow();
+            BOOL instant = !wsSlideReady || LMReducedMotion() || number(ws, @"reducedMotion");
+            if (!wsSlideReady || wsSlide.destination != (double)wsActive || instant) {
+                LMSpringTargetSpatial(&wsSlide, (double)wsActive, now,
+                    LMSpringSpatialDefault, 0.005, instant);
+                wsSlideReady = YES;
+            }
+            if (LMSpringAdvance(&wsSlide, now)) LMRequestFrame(self, &animRequested);
+
+            BOOL wsOpen = number(state, @"workspacesOpen");
+            BOOL wsHover = [self highlight:wsItem depth:0];
+            NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pillRect
+                                                                     xRadius:LMRadiusControl
+                                                                     yRadius:LMRadiusControl];
+            [[ink colorWithAlphaComponent:wsOpen ? 0.24 : (wsHover ? 0.19 : 0.11)] setFill];
+            [pillPath fill];
+            [[ink colorWithAlphaComponent:wsOpen ? 0.30 : 0.18] setStroke];
+            [pillPath setLineWidth:1.0];
+            [pillPath stroke];
+
+            double pos = (LMReducedMotion() || number(ws, @"reducedMotion"))
+                ? (double)wsActive : MAX(0.0, MIN((double)(wsCount - 1), wsSlide.value));
+            CGFloat dotX = end + 9.0;
+            CGFloat dotY = 15.5;
+            for (int wi = 0; wi < wsCount; ++wi) {
+                double proximity = MAX(0.0, 1.0 - fabs(pos - (double)wi));
+                CGFloat dw = (CGFloat)(5.0 + 9.0 * proximity);
+                [[ink colorWithAlphaComponent:0.42 + 0.58 * proximity] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(dotX, dotY, dw, 5.0)
+                                                 xRadius:2.5 yRadius:2.5] fill];
+                dotX += dw + 4.0;
+            }
+            CGFloat labelX = dotX + 4.0;
+            shellText(wsText, NSMakeRect(labelX, 0, MAX(12.0, end + pillW - labelX - 8.0), 36), wsFont);
+            end -= 4.0;
+        }
+    }
     BOOL visibilityChanged = ([camera isHidden] == hasCamera) ||
         ([captureMic isHidden] == hasCaptureMic) ||
         ([captureCam isHidden] == hasCaptureCam) ||
         ([clipboardButton isHidden] == hasClipboard) ||
-        ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery);
+        ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
+        ([workspaceButton isHidden] == hasWorkspaces);
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
     [clipboardButton setHidden:!hasClipboard];
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
+    [workspaceButton setHidden:!hasWorkspaces];
+    if (!hasWorkspaces) [workspaceButton setFrame:NSZeroRect];
     if (visibilityChanged)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
@@ -825,6 +892,459 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)dealloc {
     [bars release];
     [model release];
+    [super dealloc];
+}
+@end
+
+// Dynamic Virtual Desktops (Workspaces) Temporary-plane popover for the AppKit shell.
+@interface WorkspaceControls : NSObject {
+    LayerWindow *window;
+    int serial;
+}
+- (void)receive:(NSDictionary *)message;
+- (void)close:(NSString *)action;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@interface WorkspaceCard : NSView {
+    WorkspaceControls *owner;
+    NSDictionary *state;
+    NSRect card, addRect;
+    NSRect rowRects[8], editRects[8], removeRects[8];
+    int focusedRow, hoveredRow, renamingIndex;
+    NSMutableString *draftName;
+    LMSpring revealSpring;
+    NSTimeInterval animRequested;
+    BOOL revealReady;
+}
+- (id)initWithWorkspaceOwner:(WorkspaceControls *)controls;
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation WorkspaceControls
+- (void)close:(NSString *)action {
+    if (!window) return;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"workspaceControls", @"kind",
+        action, @"action",
+        [NSNumber numberWithInt:serial], @"serial", nil]);
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && ![walls objectForKey:[window output]]) [self close:@"dismiss"];
+}
+- (void)receive:(NSDictionary *)message {
+    int next = number(message, @"serial");
+    if (!number(message, @"present")) { [self close:@"dismiss"]; return; }
+    if (window && serial == next) {
+        [(WorkspaceCard *)[window contentView] update:message];
+        return;
+    }
+    [self close:@"dismiss"];
+    serial = next;
+    NSString *output = [message objectForKey:@"output"];
+    if (![[GSCurrentServer() desktopOutputs] containsObject:output]) return;
+    WorkspaceCard *view = [[WorkspaceCard alloc] initWithWorkspaceOwner:self];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-menu"
+        layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [window setKeyboardActive:YES];
+    [window makeKeyWindow];
+    [window setAcceptsMouseMovedEvents:YES];
+    [window makeFirstResponder:view];
+    [view release];
+}
+@end
+
+@implementation WorkspaceCard
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityLabel { return @"Workspaces"; }
+
+- (id)initWithWorkspaceOwner:(WorkspaceControls *)controls {
+    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    owner = controls;
+    focusedRow = 0;
+    hoveredRow = -1;
+    renamingIndex = -1;
+    draftName = [NSMutableString new];
+    return self;
+}
+
+- (void)sendAction:(NSString *)action index:(int)idx name:(NSString *)name {
+    NSMutableDictionary *msg = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"workspaceControls", @"kind",
+        action, @"action",
+        [NSNumber numberWithInt:number(state, @"serial")], @"serial",
+        [NSNumber numberWithInt:idx], @"index", nil];
+    if (name) [msg setObject:name forKey:@"name"];
+    sendEvent(msg);
+}
+
+- (void)place {
+    NSArray *items = [state objectForKey:@"workspaces"];
+    int count = (int)MIN(8, [items count]);
+    CGFloat w = MIN(300, MAX(240, NSWidth([self bounds]) - 24));
+    CGFloat anchor = [state objectForKey:@"x"] ? number(state, @"x") : (NSWidth([self bounds]) - w / 2 - 12);
+    CGFloat x = MAX(12, MIN(NSWidth([self bounds]) - w - 12, round(anchor - w / 2)));
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    CGFloat slide = reduced ? 0.0 : (CGFloat)((1.0 - revealSpring.value) * -8.0);
+    CGFloat y = LMSizePanel + 6 + slide;
+    CGFloat inner = w - 24;
+    CGFloat top = y + 12 + 24;
+    BOOL canRemove = count > 1;
+    for (int i = 0; i < count; ++i) {
+        rowRects[i] = NSMakeRect(x + 12, top, inner, 34);
+        CGFloat right = NSMaxX(rowRects[i]) - 4;
+        if (canRemove) {
+            removeRects[i] = NSMakeRect(right - 26, top + 4, 26, 26);
+            right -= 28;
+        } else {
+            removeRects[i] = NSZeroRect;
+        }
+        editRects[i] = NSMakeRect(right - 26, top + 4, 26, 26);
+        top += 38;
+    }
+    top += 9;
+    addRect = NSMakeRect(x + 12, top, inner, 32);
+    top += 44;
+    card = NSMakeRect(x, y, w, top - y);
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)size { [self place]; }
+
+- (void)update:(NSDictionary *)message {
+    int prevRename = renamingIndex;
+    [state release];
+    state = [message retain];
+    NSArray *items = [state objectForKey:@"workspaces"];
+    int count = (int)MIN(8, [items count]);
+    if (prevRename >= count) renamingIndex = -1;
+    int reqFocus = number(state, @"focusedRow");
+    if (!revealReady) {
+        focusedRow = MAX(0, MIN(count, reqFocus));
+        BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+        LMSpringTargetSpatial(&revealSpring, 1.0, LMMotionNow(),
+            LMSpringSpatialDefault, 0.004, reduced);
+        if (!reduced) {
+            revealSpring.value = 0.0;
+            revealSpring.velocity = 0.0;
+        }
+        revealReady = YES;
+    } else {
+        focusedRow = MAX(0, MIN(count, focusedRow));
+    }
+    [self place];
+    [self setNeedsDisplay:YES];
+}
+
+- (BOOL)consumeLayerEvent:(NSEvent *)event {
+    NSEventType type = [event type];
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSArray *items = [state objectForKey:@"workspaces"];
+    int count = (int)MIN(8, [items count]);
+    BOOL canCreate = number(state, @"canCreate");
+    BOOL canRemove = count > 1;
+
+    if (type == NSLeftMouseDown || type == NSRightMouseDown) {
+        if (!NSPointInRect(pt, card)) {
+            [owner close:@"dismiss"];
+            return YES;
+        }
+        if (type == NSRightMouseDown) return YES;
+        for (int i = 0; i < count; ++i) {
+            if (canRemove && NSPointInRect(pt, removeRects[i])) {
+                renamingIndex = -1;
+                [self sendAction:@"remove" index:i name:nil];
+                return YES;
+            }
+            if (NSPointInRect(pt, editRects[i])) {
+                renamingIndex = i;
+                focusedRow = i;
+                [draftName setString:[[items objectAtIndex:i] objectForKey:@"name"] ?: @""];
+                [self setNeedsDisplay:YES];
+                return YES;
+            }
+            if (NSPointInRect(pt, rowRects[i])) {
+                if (renamingIndex != i) {
+                    renamingIndex = -1;
+                    [self sendAction:@"switch" index:i name:nil];
+                    [owner close:@"dismiss"];
+                }
+                return YES;
+            }
+        }
+        if (canCreate && NSPointInRect(pt, addRect)) {
+            renamingIndex = -1;
+            [self sendAction:@"create" index:count name:nil];
+            return YES;
+        }
+        return YES;
+    }
+    if (type == NSMouseMoved) {
+        int nextHover = -1;
+        for (int i = 0; i < count; ++i) {
+            if (NSPointInRect(pt, rowRects[i])) { nextHover = i; break; }
+        }
+        if (nextHover == -1 && canCreate && NSPointInRect(pt, addRect)) nextHover = count;
+        if (nextHover != hoveredRow) {
+            hoveredRow = nextHover;
+            [self setNeedsDisplay:YES];
+        }
+        return YES;
+    }
+    if (type == NSKeyDown) {
+        NSString *chars = [event characters];
+        NSString *raw = [event charactersIgnoringModifiers];
+        if (![raw length]) return NO;
+        unichar key = [raw characterAtIndex:0];
+        if (renamingIndex >= 0) {
+            if (key == 27) {
+                renamingIndex = -1;
+                [self setNeedsDisplay:YES];
+                return YES;
+            }
+            if (key == 13 || key == 10 || key == NSEnterCharacter) {
+                NSString *clean = [draftName stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                int target = renamingIndex;
+                renamingIndex = -1;
+                if ([clean length]) [self sendAction:@"rename" index:target name:clean];
+                [self setNeedsDisplay:YES];
+                return YES;
+            }
+            if (key == 0x7f || key == NSBackspaceCharacter || key == NSDeleteCharacter) {
+                if ([draftName length] > 0)
+                    [draftName deleteCharactersInRange:NSMakeRange([draftName length] - 1, 1)];
+                [self setNeedsDisplay:YES];
+                return YES;
+            }
+            if ([chars length] > 0 && [draftName length] < 32) {
+                unichar ch = [chars characterAtIndex:0];
+                if (ch >= 0x20 && ch != 0x7f) {
+                    [draftName appendString:chars];
+                    [self setNeedsDisplay:YES];
+                }
+            }
+            return YES;
+        }
+        if (key == 27) {
+            [owner close:@"dismiss"];
+            return YES;
+        }
+        int maxRow = canCreate ? count : count - 1;
+        if (key == NSDownArrowFunctionKey) {
+            focusedRow = (focusedRow + 1) % (maxRow + 1);
+            [self setNeedsDisplay:YES];
+            return YES;
+        }
+        if (key == NSUpArrowFunctionKey) {
+            focusedRow = (focusedRow + maxRow) % (maxRow + 1);
+            [self setNeedsDisplay:YES];
+            return YES;
+        }
+        if (key == 13 || key == 10 || key == NSEnterCharacter) {
+            if (focusedRow == count && canCreate) {
+                [self sendAction:@"create" index:count name:nil];
+            } else if (focusedRow < count) {
+                [self sendAction:@"switch" index:focusedRow name:nil];
+                [owner close:@"dismiss"];
+            }
+            return YES;
+        }
+        if ((key == NSF2FunctionKey || key == 'r' || key == 'R') && focusedRow < count) {
+            renamingIndex = focusedRow;
+            [draftName setString:[[items objectAtIndex:focusedRow] objectForKey:@"name"] ?: @""];
+            [self setNeedsDisplay:YES];
+            return YES;
+        }
+        if ((key == NSDeleteFunctionKey || key == 0x7f) && canRemove && focusedRow < count) {
+            [self sendAction:@"remove" index:focusedRow name:nil];
+            return YES;
+        }
+        if (key >= '1' && key <= '8') {
+            int target = key - '1';
+            if (target < count) {
+                [self sendAction:@"switch" index:target name:nil];
+                [owner close:@"dismiss"];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    if (reduced) {
+        revealSpring.value = 1.0;
+        revealSpring.end = 0.0;
+    } else if (LMSpringAdvance(&revealSpring, now)) {
+        LMRequestFrame(self, &animRequested);
+    }
+    [self place];
+    double alpha = reduced ? 1.0 : lmClamp01(revealSpring.value);
+    LMPalette pal = LMPaletteCurrent();
+
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card
+                                                         xRadius:LMRadiusOverlay
+                                                         yRadius:LMRadiusOverlay];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:(pal.dark ? 0.42 : 0.18) * alpha]];
+    [shadow setShadowOffset:NSMakeSize(0, -12)];
+    [shadow setShadowBlurRadius:32];
+    [shadow set];
+    [[LMColorSurfaceBg() colorWithAlphaComponent:alpha] setFill];
+    [body fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setStroke];
+    [body setLineWidth:LMStrokeRule];
+    [body stroke];
+
+    NSColor *ink = [LMRawColor(pal.ink) colorWithAlphaComponent:alpha];
+    NSColor *muted = [LMRawColor(pal.muted) colorWithAlphaComponent:alpha];
+    NSColor *accentSoft = [LMRawColor(pal.accentSoft) colorWithAlphaComponent:alpha];
+    NSColor *accentBorder = [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha];
+    NSColor *accentFill = [LMRawColor(pal.accentFill) colorWithAlphaComponent:alpha];
+    NSColor *accentText = [LMRawColor(pal.accentText) colorWithAlphaComponent:alpha];
+    NSColor *hoverFill = [ink colorWithAlphaComponent:(pal.dark ? 0.09 : 0.06) * alpha];
+
+    // Header
+    CGFloat left = NSMinX(card) + 12;
+    CGFloat inner = NSWidth(card) - 24;
+    CGFloat hy = NSMinY(card) + 10;
+    shellText(@"Workspaces", NSMakeRect(left, hy, inner - 60, 22), shellFont(13, YES, ink));
+    NSString *meta = [NSString stringWithFormat:@"%d of %d",
+        number(state, @"count"), number(state, @"max") ?: 8];
+    CGFloat mw = ceil([meta sizeWithAttributes:shellFont(12, NO, muted)].width);
+    shellText(meta, NSMakeRect(left + inner - mw, hy, mw + 2, 22), shellFont(12, NO, muted));
+
+    // Rows
+    NSArray *items = [state objectForKey:@"workspaces"];
+    int count = (int)MIN(8, [items count]);
+    BOOL canRemove = count > 1;
+    for (int i = 0; i < count; ++i) {
+        NSDictionary *ws = [items objectAtIndex:i];
+        NSRect r = rowRects[i];
+        BOOL active = number(ws, @"active");
+        BOOL focused = (i == focusedRow);
+        BOOL hovered = (i == hoveredRow);
+        NSBezierPath *rp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
+                                                           xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        if (active) {
+            [accentSoft setFill];
+            [rp fill];
+            [accentBorder setStroke];
+            [rp setLineWidth:1.0];
+            [rp stroke];
+        } else if (hovered) {
+            [hoverFill setFill];
+            [rp fill];
+        }
+        if (focused && !active) {
+            [accentBorder setStroke];
+            [rp setLineWidth:2.0];
+            [rp stroke];
+        }
+
+        // Ordinal chip
+        NSRect ord = NSMakeRect(NSMinX(r) + 6, NSMinY(r) + 6, 22, 22);
+        NSBezierPath *op = [NSBezierPath bezierPathWithRoundedRect:ord xRadius:6 yRadius:6];
+        [(active ? accentFill : hoverFill) setFill];
+        [op fill];
+        NSString *ordText = [NSString stringWithFormat:@"%d", i + 1];
+        NSDictionary *ordFont = shellFont(11, YES, active ? [NSColor whiteColor] : muted);
+        NSSize os = [ordText sizeWithAttributes:ordFont];
+        [ordText drawAtPoint:NSMakePoint(round(NSMidX(ord) - os.width / 2),
+                                         round(NSMidY(ord) - os.height / 2))
+              withAttributes:ordFont];
+
+        CGFloat nameX = NSMaxX(ord) + 8;
+        CGFloat nameRight = NSMinX(editRects[i]) - 4;
+        if (renamingIndex == i) {
+            NSRect field = NSMakeRect(nameX, NSMinY(r) + 4, MAX(40, nameRight - nameX), 26);
+            NSBezierPath *fp = [NSBezierPath bezierPathWithRoundedRect:field xRadius:6 yRadius:6];
+            [LMColorSurfaceBg() setFill];
+            [fp fill];
+            [accentBorder setStroke];
+            [fp setLineWidth:1.5];
+            [fp stroke];
+            NSString *shown = [draftName stringByAppendingString:@"|"];
+            shellText(shown, NSInsetRect(field, 6, 0), shellFont(13, NO, ink));
+        } else {
+            int wc = number(ws, @"windows");
+            NSString *badge = wc == 0 ? @"Empty" : [NSString stringWithFormat:@"%d", wc];
+            NSDictionary *bf = shellFont(11, NO, muted);
+            CGFloat bw = ceil([badge sizeWithAttributes:bf].width) + 12;
+            NSRect br = NSMakeRect(nameRight - bw, NSMinY(r) + 8, bw, 18);
+            [[ink colorWithAlphaComponent:(pal.dark ? 0.14 : 0.08) * alpha] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:br xRadius:6 yRadius:6] fill];
+            NSSize bs = [badge sizeWithAttributes:bf];
+            [badge drawAtPoint:NSMakePoint(round(NSMidX(br) - bs.width / 2),
+                                           round(NSMidY(br) - bs.height / 2))
+                withAttributes:bf];
+            shellText([ws objectForKey:@"name"] ?: @"",
+                NSMakeRect(nameX, NSMinY(r), MAX(20, NSMinX(br) - nameX - 6), 34),
+                shellFont(13, YES, active ? accentText : ink));
+        }
+
+        // Rename button glyph
+        NSRect er = editRects[i];
+        NSDictionary *ef = shellFont(12, NO, muted);
+        NSSize es = [@"✎" sizeWithAttributes:ef];
+        [@"✎" drawAtPoint:NSMakePoint(round(NSMidX(er) - es.width / 2),
+                                      round(NSMidY(er) - es.height / 2))
+           withAttributes:ef];
+
+        // Remove button glyph
+        if (canRemove) {
+            NSRect rr = removeRects[i];
+            NSDictionary *rf = shellFont(14, NO, muted);
+            NSSize rs = [@"×" sizeWithAttributes:rf];
+            [@"×" drawAtPoint:NSMakePoint(round(NSMidX(rr) - rs.width / 2),
+                                          round(NSMidY(rr) - rs.height / 2))
+               withAttributes:rf];
+        }
+    }
+
+    // Divider
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
+    NSRectFill(NSMakeRect(left, NSMinY(addRect) - 6, inner, 1));
+
+    // + New Workspace button
+    BOOL canCreate = number(state, @"canCreate");
+    NSBezierPath *ap = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(addRect, 0.5, 0.5)
+                                                       xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    if (hoveredRow == count && canCreate) {
+        [hoverFill setFill];
+        [ap fill];
+    }
+    [(focusedRow == count ? accentBorder : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
+    [ap setLineWidth:(focusedRow == count ? 2.0 : 1.0)];
+    [ap stroke];
+    NSColor *addInk = [ink colorWithAlphaComponent:canCreate ? alpha : alpha * 0.46];
+    NSString *addHint = @"Ctrl+Super+N";
+    NSDictionary *hintFont = shellFont(11, NO, muted);
+    CGFloat hintW = ceil([addHint sizeWithAttributes:hintFont].width) + 2;
+    shellText(@"+ New Workspace", NSMakeRect(NSMinX(addRect) + 10, NSMinY(addRect), 160, 32),
+              shellFont(13, YES, addInk));
+    shellText(addHint, NSMakeRect(NSMaxX(addRect) - hintW - 10, NSMinY(addRect), hintW, 32),
+              hintFont);
+
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (void)dealloc {
+    [draftName release];
+    [state release];
     [super dealloc];
 }
 @end

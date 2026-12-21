@@ -253,6 +253,8 @@ class NativeLayers:
             self.controls.dispatch(message)
         elif kind == 'calendarControls':
             self.desktop.clock_popover.dispatch_native(message)
+        elif kind == 'workspaceControls':
+            self.desktop.workspaces.dispatch_native(message)
         elif kind.startswith('dialog'):
             self.dialogs.dispatch(message)
         elif kind == 'size':
@@ -377,6 +379,9 @@ class NativeLayers:
         popover = getattr(self.desktop, 'clock_popover', None)
         if popover is not None and getattr(popover, 'native_output', None) is not None:
             popover.native_output = None
+        ws_ctrl = getattr(self.desktop, 'workspaces', None)
+        if ws_ctrl is not None and getattr(ws_ctrl, 'native_output', None) is not None:
+            ws_ctrl.native_output = None
         power_controls = getattr(getattr(self.desktop, 'settings', None), 'power_controls', None)
         if power_controls is not None:
             power_controls.output = None

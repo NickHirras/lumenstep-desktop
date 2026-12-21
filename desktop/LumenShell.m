@@ -384,6 +384,7 @@ static double animationTime(void) {
     NativeControls *controls;
     PowerControls *power;
     CalendarControls *calendar;
+    WorkspaceControls *workspaces;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -466,6 +467,7 @@ static double animationTime(void) {
     [controls syncOutputs:walls];
     [power syncOutputs:walls];
     [calendar syncOutputs:walls];
+    [workspaces syncOutputs:walls];
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
@@ -527,6 +529,7 @@ static double animationTime(void) {
         [controls close:@"dismiss"];
         [power close:@"dismiss"];
         [calendar close:@"dismiss"];
+        [workspaces close:@"dismiss"];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
     } else if ([kind isEqual:@"powerControls"]) {
@@ -534,6 +537,7 @@ static double animationTime(void) {
             [panel close];
             [controls close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [workspaces close:@"dismiss"];
         }
         if (!power) power = [PowerControls new];
         [power receive:message];
@@ -542,14 +546,25 @@ static double animationTime(void) {
             [panel close];
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
+            [workspaces close:@"dismiss"];
         }
         if (!calendar) calendar = [CalendarControls new];
         [calendar receive:message];
+    } else if ([kind isEqual:@"workspaceControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+        }
+        if (!workspaces) workspaces = [WorkspaceControls new];
+        [workspaces receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [workspaces close:@"dismiss"];
         }
         [controls receive:message];
     } else if ([kind hasPrefix:@"dialog"]) {

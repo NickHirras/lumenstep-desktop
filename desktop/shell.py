@@ -31,6 +31,7 @@ from file_manager import FileManagerBridge
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
+from workspaces import WorkspaceController
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -313,6 +314,8 @@ class MonitorView:
             else:
                 context.remove_class('compact')
             self.update_clock(rect.width)
+            if hasattr(desktop, 'workspaces'):
+                desktop.workspaces.sync_view(self)
 
         button = LogoButton('✦  LumenStep')
         button.set_name('logo')
@@ -346,6 +349,7 @@ class MonitorView:
         desktop.capture.attach(bar)
         desktop.clipboard.attach(bar)
         desktop.tray.attach(bar)
+        desktop.workspaces.attach(self, bar)
         if not desktop.layers:
             self.panel.show_all()
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
@@ -471,6 +475,7 @@ class Desktop:
         self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(self.settings)
         self.clock_popover = CalendarPopover(self, surface)
+        self.workspaces = WorkspaceController(self, surface)
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
@@ -588,6 +593,8 @@ class Desktop:
                 self.launcher.close_menu()
             if getattr(self, 'clock_popover', None) and self.clock_popover.window and Layer.get_monitor(self.clock_popover.window) == monitor:
                 self.clock_popover.hide()
+            if getattr(self, 'workspaces', None) and self.workspaces.window and Layer.get_monitor(self.workspaces.window) == monitor:
+                self.workspaces.hide()
             self.notifications.gaps.pop(monitor, None)
             if self.notifications.panel_focus == view.panel:
                 self.notifications.release_panel()
@@ -604,6 +611,8 @@ class Desktop:
         appearance = self.settings.appearance
         appearance.set_mode('light' if appearance.effective_scheme() == 'dark' else 'dark')
         self.settings.publish()
+        if getattr(self, 'workspaces', None):
+            self.workspaces.sync_appearance()
 
     def _running_windows(self, ident):
         target = (ident or '').strip().casefold()
@@ -665,6 +674,8 @@ class Desktop:
     def end_session(self):
         if getattr(self, 'clock_popover', None):
             self.clock_popover.hide()
+        if getattr(self, 'workspaces', None):
+            self.workspaces.shutdown()
         self.clipboard.shutdown()
         self.capture.shutdown()
         self.switcher.shutdown()
@@ -681,6 +692,7 @@ class Desktop:
         if 'Activity Monitor' in PROGRAMS:
             choices.append(('Activity Monitor     Ctrl+Shift+Esc', self.open_activity))
         choices.append(('All Apps', self.launcher.toggle))
+        choices.append(('New Workspace     Ctrl+Super+N', self.workspaces.create))
         choices.append((None, None))
         choices.append((None, self.toggle_scheme))
         choices.append((None, None))
@@ -730,6 +742,8 @@ class Desktop:
     def show_menu(self, button, choices):
         if getattr(self, 'clock_popover', None):
             self.clock_popover.hide()
+        if getattr(self, 'workspaces', None):
+            self.workspaces.hide()
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         if button.get_name() == 'logo':

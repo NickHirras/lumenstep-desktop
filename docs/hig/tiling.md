@@ -89,11 +89,54 @@ Picture-in-Picture (PiP) windows and compact media mini-surfaces (such as **Watc
 * **Keyboard and accessibility.** Provide non-drag routes in the `Alt+Space` client menu (**Move to Next Corner**, **Tuck to Edge** / **Untuck from Edge**) and compositor keybinds (`Super+Shift+P` to cycle corner, `Super+Shift+T` to toggle tuck). Participating native PiP apps expose keyboard- and AT-SPI-accessible controls (`Ctrl+Shift+P` in Watch, Play/Pause, Mute, Return to Full Window, and Close) and follow [Purposeful Lifetime](README.md#purposeful-lifetime).
 * **Displays and work-area changes.** Recompute pinned corner and tucked edge coordinates cleanly on output resize, scale, rotation, or panel and dock exclusive-zone changes.
 
+## Workspaces (Virtual Desktops)
+
+**Start calm with one desk. Expand when work splits.** A fresh login begins with a single workspace (`Desk 1`) and zero workspace clutter in the top panel. When two or more workspaces exist (up to 8), a compact collapsible **Workspace Pill** appears in both the GTK and AppKit panels.
+
+### Calm default and dynamic expansion
+
+* Reach a second workspace anytime via **✦ → New Workspace**, **Ctrl+Super+N**, **Ctrl+Super+Right** (which creates a trailing workspace at one desk or when advancing past a non-empty last desk up to 8), **Ctrl+Super+W**, **Ctrl+Super+Shift+Right**, or **Alt+Space → Move to Workspace → New Workspace**.
+* Hide the top-panel **Workspace Pill** while only 1 workspace exists. Reveal it automatically at 2–8 workspaces, showing indicator dots (with an elongated active pill gliding on `spatialDefault`, `0 ms` under **Reduce Motion**) plus the active workspace name. On narrow outputs (`≤ 1152` logical units), collapse the label to `2/3`.
+* Expose an accessible name following `"Workspaces, Desk 2 of 3"` for default names and `"Workspaces, <Name> (<n> of <total>)"` for custom-named workspaces.
+
+### Workspace popover
+
+Clicking the **Workspace Pill** or pressing **Ctrl+Super+W** opens a compact Temporary-plane popover (`LMRadiusOverlay = 12`, max width `300`, `spatialDefault` reveal, `0 ms` under **Reduce Motion**) anchored below the pill and clamped inside the output:
+
+* Lists every workspace with its ordinal chip, display name (or inline editable name field such as `Code`, `Design` or `Studio`), and window count badge (`2`, `Empty`).
+* Offers inline rename (`F2` or the pencil control), **+ New Workspace** (disabled at 8), and a trailing non-destructive remove (`×`) button on workspaces whenever 2 or more exist.
+* Supports full keyboard navigation: **Up** / **Down** move selection, **Return** switches/creates/commits rename, **F2** (or **R**) starts inline rename, **Delete** removes the highlighted workspace when 2+ exist, **1**–**8** jump directly, and **Escape** cancels rename first or dismisses the popover.
+* Dismiss on outside click, anchor/output loss, or opening another panel popover. Respect Light, Dark and tinted appearances live.
+
+### Zero-data-loss workspace removal
+
+**Removing a workspace never closes or kills open windows.** Every window assigned to a removed workspace migrates cleanly to the adjacent surviving workspace (preferring the previous desk, otherwise the next desk). Intact tile groups stay tiled when the surviving workspace has no conflicting tiles on the same output; any conflicting group floats cleanly to its natural frames with reachable headers.
+
+### Keyboard and window movement
+
+| Input | Result |
+| --- | --- |
+| Ctrl+Super+Left / Ctrl+Super+Right | Switch to the previous / next workspace (no wrap; `Right` auto-creates a trailing desk at 1 desk or past a non-empty last desk, up to 8) |
+| Ctrl+Super+1 .. 8 | Jump directly to workspace 1–8 |
+| Ctrl+Super+N | Create a new workspace (up to 8) and switch to it |
+| Ctrl+Super+W | Toggle the Workspace Popover |
+| Ctrl+Super+Shift+Left / Ctrl+Super+Shift+Right | Move the focused window to the previous / next workspace (creating a trailing desk on `Right` up to 8) and follow it |
+| Alt+Space → Move to Workspace | Open submenu with **Previous Workspace**, **Next Workspace** and **New Workspace** |
+
+* **Automatic split unpairing.** Moving one member of a tiled group to another workspace automatically untiles that window to its natural floating frame so it lands cleanly on the destination desk while leaving remaining siblings valid and intact on the source workspace.
+* **Alt+Tab and Dock scoping.** **Alt+Tab** lists windows on the active workspace. Dock running indicators and click-to-focus span all workspaces and jump to a window’s workspace when selected.
+
+### Omnipresent Picture-in-Picture and session restore
+
+* Always-on-top Picture-in-Picture surfaces (**Now Playing**, **Watch — Picture in Picture**, browser PiP) follow the user across workspaces by default (`visible_on_all_workspaces`). **Alt+Space → Pin to This Workspace** (or moving the PiP explicitly to another desk) pins it to a single workspace; **Show on All Workspaces** restores omnipresent tracking.
+* When session restore is enabled, `desktop/session_restore.py` persists custom workspace names, the active workspace index and per-window workspace assignments across restarts/logins while leaving single-workspace default snapshots unchanged.
+
 ## Acceptance tests
 
 | Exercise | Required result |
 | --- | --- |
 | Map a PiP window (Watch PiP, Now Playing or browser PiP), perform a slow short drag, a fast fling past midpoint, drag past an outer horizontal edge and click the peek handle, cycle corners and tuck via keyboard, resize the output and repeat under Reduce Motion | Opens at the bottom-trailing corner with a 16-unit work-area margin, `always-on-top` and 12-unit rounding on all four corners. Velocity projection (`position + 0.14 × velocity`) snaps cleanly to the projected corner on `spatialDefault`. Over-drag leaves a 28-unit rounded peek strip and clicking or untucking restores the corner. Keyboard routes work without dragging, resize recomputes margins cleanly, and Reduce Motion settles in 0 ms |
+| Start with 1 workspace, create Desk 2 via `✦ → New Workspace` or `Ctrl+Super+N`, switch with `Ctrl+Super+Left/Right/1/2`, rename to `Studio`, move one half of a tiled pair across desks, switch desks with a PiP window open, remove occupied `Studio`, restore session, and repeat under Reduce Motion with AT-SPI in both GTK and AppKit shells | Pill is hidden at 1 desk and appears at 2–8 desks with `"Workspaces, Desk 2 of 3"` AT-SPI label. Switching and renaming work via pointer and keyboard and survive theme reload. Moving one tiled window untiles it cleanly while leaving siblings valid. PiP follows across desks unless pinned. Removing an occupied desk migrates every window to the neighbor with zero windows closed. Session restore round-trips names, active desk and window assignments. Reduce Motion settles in 0 ms |
 | Use a native header, compositor frame and a client-owned GTK or Qt header in both session modes. Repeat with a managed XWayland client in mixed mode | Keyboard and header drags agree. Client chrome stays intact. A single click still maximizes and Alt+Arrow reaches the app. |
 | Cross a monitor seam quickly, then dwell. Visit the top, a corner and a disabled target. Cancel before placement, then after placing one member | Rapid crossing is free. Preview and final edges match. The first Escape restores the move and the second scenario keeps the tile. |
 | Use 1,001 units, 125% scale, a reserved panel and conflicting minima. Change a minimum while the palette is open | No seams, overlap, clipped controls, silent eviction or stale placement. |

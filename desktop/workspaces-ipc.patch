@@ -1,0 +1,588 @@
+--- a/include/workspaces.h
++++ b/include/workspaces.h
+@@ -3,6 +3,7 @@
+ #define LABWC_WORKSPACES_H
+ 
+ #include <stdbool.h>
++#include <stdint.h>
+ #include <wayland-util.h>
+ #include <wayland-server-core.h>
+ 
+@@ -19,6 +20,7 @@
+ 			      */
+ 	struct server *server;
+ 
++	uint32_t lumen_id;
+ 	char *name;
+ 	struct wlr_scene_tree *tree;
+ 
+@@ -46,4 +48,19 @@
+ 	bool wrap);
+ void workspaces_reconfigure(struct server *server);
+ 
++struct view;
++void lumen_workspaces_init(struct server *server);
++void lumen_workspaces_finish(struct server *server);
++void lumen_workspaces_publish(struct server *server);
++void lumen_workspaces_toggle_popover(struct server *server);
++int lumen_workspace_count(struct server *server);
++int lumen_workspace_index(struct server *server, struct workspace *target);
++struct workspace *lumen_workspace_at(struct server *server, int index);
++struct workspace *lumen_workspace_create(struct server *server, const char *name, bool switch_to);
++bool lumen_workspace_rename(struct server *server, struct workspace *ws, const char *name);
++bool lumen_workspace_remove(struct server *server, struct workspace *ws);
++void lumen_workspace_go(struct server *server, const char *to, bool create);
++void lumen_workspace_send(struct server *server, struct view *view, const char *to, bool create, bool follow);
++bool lumen_view_move_to_workspace_safe(struct view *view, struct workspace *target, bool follow, bool preserve_tile);
++
+ #endif /* LABWC_WORKSPACES_H */
+--- a/include/view.h
++++ b/include/view.h
+@@ -633,6 +633,7 @@
+ bool tile_drop(struct view *view);
+ bool tile_pointer(struct server *server, struct view *view, bool maximize, int button);
+ void tile_reset(void);
++void tile_clear_undo(struct workspace *ws);
+ void tile_destroy(struct view *view);
+ bool tile_member_key(struct server *server, uint32_t sym);
+ void tile_focus(struct view *view);
+--- a/src/arrange.h
++++ b/src/arrange.h
+@@ -20,10 +20,10 @@
+ }
+ 
+ static bool
+-eligible(struct view *v)
++eligible_any_workspace(struct view *v)
+ {
+ 	if (!v || !v->mapped || v->minimized || v->fullscreen || v->unresponsive || v->pip.enabled
+-			|| v->workspace != v->server->workspaces.current || v != view_get_root(v)
++			|| v != view_get_root(v)
+ 			|| view_contains_window_type(v, NET_WM_WINDOW_TYPE_DIALOG)
+ 			|| view_has_strut_partial(v) || v->visible_on_all_workspaces
+ 			|| window_rules_get_property(v, "fixedPosition") == LAB_PROP_TRUE) return false;
+@@ -39,6 +39,12 @@
+ }
+ 
+ static bool
++eligible(struct view *v)
++{
++	return v && v->workspace == v->server->workspaces.current && eligible_any_workspace(v);
++}
++
++static bool
+ same_group(struct view *a, struct view *b)
+ {
+ 	return a->tile.group && a->tile.group == b->tile.group
+@@ -180,7 +186,7 @@
+ 	struct tile t = {0};
+ 	unsigned label;
+ 	if (sscanf(args, "%u %d %d %d %d %d", &label, &t.layout, &t.cell,
+-			&t.cut[0], &t.cut[1], &t.cut[2]) != 6 || !label || !eligible(v)
++			&t.cut[0], &t.cut[1], &t.cut[2]) != 6 || !label || !eligible_any_workspace(v)
+ 			|| t.layout < 0 || t.layout >= FULL || t.cell < 0
+ 			|| t.cell >= layouts[t.layout].count) return false;
+ 	for (int i = 0; i < 3; ++i)
+@@ -363,6 +369,14 @@
+ }
+ 
+ void
++tile_clear_undo(struct workspace *ws)
++{
++	if (ws && ws->tile_undo) {
++		ws->tile_undo->n = 0;
++	}
++}
++
++void
+ tile_reset(void)
+ {
+ 	dismiss();
+--- a/src/pip-cursor.h
++++ b/src/pip-cursor.h
+@@ -193,7 +193,7 @@
+ 			"\"animating\":%s,\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,"
+ 			"\"target_x\":%d,\"target_y\":%d,"
+ 			"\"peek_x\":%d,\"peek_y\":%d,\"peek_w\":%d,\"peek_h\":%d,"
+-			"\"always_on_top\":%s,\"radius\":%d}",
++			"\"always_on_top\":%s,\"visible_on_all_workspaces\":%s,\"workspace\":%d,\"radius\":%d}",
+ 			lumen_pip_corner_name(v->pip.corner),
+ 			v->pip.tucked ? "true" : "false",
+ 			edge,
+@@ -203,6 +203,8 @@
+ 			v->pip.peek_box.x, v->pip.peek_box.y,
+ 			v->pip.peek_box.width, v->pip.peek_box.height,
+ 			view_is_always_on_top(v) ? "true" : "false",
++			v->visible_on_all_workspaces ? "true" : "false",
++			lumen_workspace_index(server, v->workspace),
+ 			lumen_view_present_radius(v));
+ 		ok = ok && k > 0 && lumen_buf_add(&buf, &len, &cap, item, (size_t)k);
+ 	}
+@@ -1113,6 +1115,7 @@
+ 		view_set_ssd_mode(view, LAB_SSD_MODE_BORDER);
+ 	}
+ 	if (!was_enabled) {
++		view->visible_on_all_workspaces = true;
+ 		struct output *out = lumen_pip_output(view);
+ 		if (out) {
+ 			view_set_output(view, out);
+--- a/src/view.c
++++ b/src/view.c
+@@ -229,12 +229,16 @@
+ 	}
+ 	if (criteria & LAB_VIEW_CRITERIA_CURRENT_WORKSPACE) {
+ 		/*
+-		 * Always-on-top views are always on the current desktop and are
+-		 * special in that they live in a different tree.
++		 * Always-on-top views live in a separate scene tree.
++		 * Omnipresent PiP follows across desks; pinned PiP belongs to its workspace.
+ 		 */
+ 		struct server *server = view->server;
+-		if (view->scene_tree->node.parent != server->workspaces.current->tree
+-				&& !view_is_always_on_top(view)) {
++		if (view_is_always_on_top(view)) {
++			if (view->pip.enabled && !view->visible_on_all_workspaces
++					&& view->workspace != server->workspaces.current) {
++				return false;
++			}
++		} else if (view->scene_tree->node.parent != server->workspaces.current->tree) {
+ 			return false;
+ 		}
+ 	}
+@@ -1665,7 +1669,16 @@
+ {
+ 	assert(view);
+ 	view->visible_on_all_workspaces = !view->visible_on_all_workspaces;
++	if (!view->visible_on_all_workspaces && view->server->workspaces.current) {
++		view->workspace = view->server->workspaces.current;
++	}
++	if (view_is_always_on_top(view) && view->scene_tree) {
++		wlr_scene_node_set_enabled(&view->scene_tree->node,
++			view->mapped && !view->minimized);
++	}
+ 	ssd_update_geometry(view->ssd);
++	lumen_workspaces_publish(view->server);
++	lumen_pip_cursor_publish_state(view->server);
+ }
+ 
+ void
+@@ -1675,8 +1688,15 @@
+ 	assert(workspace);
+ 	if (view->workspace != workspace) {
+ 		view->workspace = workspace;
+-		wlr_scene_node_reparent(&view->scene_tree->node,
+-			workspace->tree);
++		if (view_is_always_on_top(view) && view->scene_tree) {
++			wlr_scene_node_set_enabled(&view->scene_tree->node,
++				view->mapped && !view->minimized
++				&& (view->visible_on_all_workspaces
++					|| workspace == view->server->workspaces.current));
++		} else if (!view_is_always_on_bottom(view) && view->scene_tree) {
++			wlr_scene_node_reparent(&view->scene_tree->node,
++				workspace->tree);
++		}
+ 	}
+ }
+ 
+@@ -2701,6 +2721,7 @@
+ 	osd_on_view_destroy(view);
+ 	lumen_unresponsive_on_view_destroy(view);
+ 	undecorate(view);
++	lumen_workspaces_publish(server);
+ 
+ 	/*
+ 	 * The layer-shell top-layer is disabled when an application is running
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -6,6 +6,7 @@
+ #include "foreign-toplevel.h"
+ #include "labwc.h"
+ #include "view.h"
++#include "workspaces.h"
+ #include "view-impl-common.h"
+ #include "window-rules.h"
+ 
+@@ -56,6 +57,8 @@
+ 	 */
+ 	desktop_update_top_layer_visibility(view->server);
+ 
++	lumen_workspaces_publish(view->server);
++
+ 	wlr_log(WLR_DEBUG, "[map] identifier=%s, title=%s",
+ 		view_get_string_prop(view, "app_id"),
+ 		view_get_string_prop(view, "title"));
+@@ -74,6 +77,7 @@
+ 	if (view == server->last_raised_view) {
+ 		server->last_raised_view = NULL;
+ 	}
++	lumen_workspaces_publish(server);
+ }
+ 
+ static bool
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -69,7 +69,8 @@
+ 	 * Switch workspace if necessary to make the view visible
+ 	 * (unnecessary for "always on {top,bottom}" views).
+ 	 */
+-	if (!view_is_always_on_top(view) && !view_is_always_on_bottom(view)) {
++	if ((!view_is_always_on_top(view) && !view_is_always_on_bottom(view))
++			|| (view->pip.enabled && !view->visible_on_all_workspaces)) {
+ 		workspaces_switch_to(view->workspace, /*update_focus*/ false);
+ 	}
+ 
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -21,6 +21,12 @@
+ #include "workspaces.h"
+ #include "xwayland.h"
++#include "layers.h"
++#include "osd.h"
++#include "ssd.h"
+ 
++static uint32_t lumen_ws_alloc_id(void);
++static void lumen_ws_record_switch(struct server *server, int from_idx, int to_idx);
++
+ #define COSMIC_WORKSPACES_VERSION 1
+ #define EXT_WORKSPACES_VERSION 1
+ 
+@@ -201,6 +204,7 @@
+ add_workspace(struct server *server, const char *name)
+ {
+ 	struct workspace *workspace = znew(*workspace);
++	workspace->lumen_id = lumen_ws_alloc_id();
+ 	workspace->server = server;
+ 	workspace->name = xstrdup(name);
+ 	workspace->tree = wlr_scene_tree_create(server->view_tree);
+@@ -341,6 +345,9 @@
+ 		return;
+ 	}
+ 
++	int prev_idx = lumen_workspace_index(server, server->workspaces.current);
++	int next_idx = lumen_workspace_index(server, target);
++
+ 	/* Disable the old workspace */
+ 	wlr_scene_node_set_enabled(
+ 		&server->workspaces.current->tree->node, false);
+@@ -350,13 +357,21 @@
+ 	lab_ext_workspace_set_active(
+ 		server->workspaces.current->ext_workspace, false);
+ 
+-	/* Move Omnipresent views to new workspace */
++	/* Move omnipresent views and update pinned PiP visibility across desks */
+ 	struct view *view;
+-	enum lab_view_criteria criteria =
+-		LAB_VIEW_CRITERIA_CURRENT_WORKSPACE;
+-	for_each_view_reverse(view, &server->views, criteria) {
++	wl_list_for_each_reverse(view, &server->views, link) {
+ 		if (view->visible_on_all_workspaces) {
+-			view_move_to_workspace(view, target);
++			view->workspace = target;
++			if (!view_is_always_on_top(view)
++					&& !view_is_always_on_bottom(view) && view->scene_tree) {
++				wlr_scene_node_reparent(&view->scene_tree->node, target->tree);
++			} else if (view_is_always_on_top(view) && view->scene_tree) {
++				wlr_scene_node_set_enabled(&view->scene_tree->node,
++					view->mapped && !view->minimized);
++			}
++		} else if (view->pip.enabled && view_is_always_on_top(view) && view->scene_tree) {
++			wlr_scene_node_set_enabled(&view->scene_tree->node,
++				view->mapped && !view->minimized && view->workspace == target);
+ 		}
+ 	}
+ 
+@@ -369,21 +384,16 @@
+ 	/* Make sure new views will spawn on the new workspace */
+ 	tile_reset();
+ 	server->workspaces.current = target;
++	lumen_ws_record_switch(server, prev_idx, next_idx);
+ 
+ 	/*
+ 	 * Make sure we are focusing what the user sees. Only refocus if
+-	 * the focus is not already on an omnipresent or always-on-top view.
+-	 *
+-	 * TODO: Decouple always-on-top views from the omnipresent state.
+-	 *       One option for that would be to create a new scene tree
+-	 *       as child of every workspace tree and then reparent a-o-t
+-	 *       windows to that one. Combined with adjusting the condition
+-	 *       below that should take care of the issue.
++	 * the focus is not already on an omnipresent or non-PiP always-on-top view.
+ 	 */
+ 	if (update_focus) {
+ 		struct view *view = server->active_view;
+ 		if (!view || (!view->visible_on_all_workspaces
+-				&& !view_is_always_on_top(view))) {
++				&& (!view_is_always_on_top(view) || view->pip.enabled))) {
+ 			desktop_focus_topmost_view(server);
+ 		}
+ 	}
+@@ -406,6 +416,10 @@
+ 
+ 	lab_cosmic_workspace_set_active(target->cosmic_workspace, true);
+ 	lab_ext_workspace_set_active(target->ext_workspace, true);
++	lumen_workspaces_publish(server);
++	lumen_switcher_publish_windows(server);
++	lumen_windows_publish(server);
++	lumen_pip_cursor_publish_state(server);
+ }
+ 
+ void
+@@ -480,6 +494,10 @@
+ void
+ workspaces_reconfigure(struct server *server)
+ {
++	if (getenv("LUMEN_SESSION") && !wl_list_empty(&server->workspaces.all)) {
++		lumen_workspaces_publish(server);
++		return;
++	}
+ 	/*
+ 	 * Compare actual workspace list with the new desired configuration to:
+ 	 *   - Update names
+@@ -561,3 +579,5 @@
+ 	}
+ 	assert(wl_list_empty(&server->workspaces.all));
+ }
++
++#include "workspaces-ipc.h"
+--- a/src/action.c
++++ b/src/action.c
+@@ -109,6 +109,10 @@
+ 	ACTION_TYPE_MOVE_RELATIVE,
+ 	ACTION_TYPE_SEND_TO_DESKTOP,
+ 	ACTION_TYPE_GO_TO_DESKTOP,
++	ACTION_TYPE_GO_TO_WORKSPACE,
++	ACTION_TYPE_SEND_TO_WORKSPACE,
++	ACTION_TYPE_CREATE_WORKSPACE,
++	ACTION_TYPE_TOGGLE_WORKSPACE_POPOVER,
+ 	ACTION_TYPE_TOGGLE_SNAP_TO_REGION,
+ 	ACTION_TYPE_SNAP_TO_REGION,
+ 	ACTION_TYPE_UNSNAP,
+@@ -182,6 +186,10 @@
+ 	"MoveRelative",
+ 	"SendToDesktop",
+ 	"GoToDesktop",
++	"GoToWorkspace",
++	"SendToWorkspace",
++	"CreateWorkspace",
++	"ToggleWorkspacePopover",
+ 	"ToggleSnapToRegion",
+ 	"SnapToRegion",
+ 	"UnSnap",
+@@ -452,6 +460,22 @@
+ 			goto cleanup;
+ 		}
+ 		break;
++	case ACTION_TYPE_SEND_TO_WORKSPACE:
++		if (!strcmp(argument, "follow")) {
++			action_arg_add_bool(action, argument, parse_bool(content, true));
++			goto cleanup;
++		}
++		/* Falls through to GoToWorkspace */
++	case ACTION_TYPE_GO_TO_WORKSPACE:
++		if (!strcmp(argument, "to")) {
++			action_arg_add_str(action, argument, content);
++			goto cleanup;
++		}
++		if (!strcmp(argument, "create")) {
++			action_arg_add_bool(action, argument, parse_bool(content, false));
++			goto cleanup;
++		}
++		break;
+ 	case ACTION_TYPE_TOGGLE_SNAP_TO_REGION:
+ 	case ACTION_TYPE_SNAP_TO_REGION:
+ 		if (!strcmp(argument, "region")) {
+@@ -596,6 +620,8 @@
+ 		break;
+ 	case ACTION_TYPE_GO_TO_DESKTOP:
+ 	case ACTION_TYPE_SEND_TO_DESKTOP:
++	case ACTION_TYPE_GO_TO_WORKSPACE:
++	case ACTION_TYPE_SEND_TO_WORKSPACE:
+ 		arg_name = "to";
+ 		break;
+ 	case ACTION_TYPE_TOGGLE_SNAP_TO_REGION:
+@@ -1203,20 +1229,29 @@
+ 					break;
+ 				}
+ 				if (action->type == ACTION_TYPE_SEND_TO_DESKTOP) {
+-					view_move_to_workspace(view, target);
+ 					follow = action_get_bool(action, "follow", true);
+-
+-					/* Ensure that the focus is not on another desktop */
+-					if (!follow && server->active_view == view) {
+-						desktop_focus_topmost_view(server);
+-					}
+-				}
+-				if (follow) {
++					lumen_view_move_to_workspace_safe(view, target, follow, false);
++				} else if (follow) {
+ 					workspaces_switch_to(target,
+ 						/*update_focus*/ true);
+ 				}
+ 			}
+ 			break;
++		case ACTION_TYPE_GO_TO_WORKSPACE:
++			lumen_workspace_go(server, action_get_str(action, "to", NULL),
++				action_get_bool(action, "create", false));
++			break;
++		case ACTION_TYPE_SEND_TO_WORKSPACE:
++			lumen_workspace_send(server, view, action_get_str(action, "to", NULL),
++				action_get_bool(action, "create", false),
++				action_get_bool(action, "follow", true));
++			break;
++		case ACTION_TYPE_CREATE_WORKSPACE:
++			lumen_workspace_create(server, NULL, true);
++			break;
++		case ACTION_TYPE_TOGGLE_WORKSPACE_POPOVER:
++			lumen_workspaces_toggle_popover(server);
++			break;
+ 		case ACTION_TYPE_MOVE_TO_OUTPUT:
+ 			if (!view) {
+ 				break;
+--- a/src/menu/menu.c
++++ b/src/menu/menu.c
+@@ -1420,10 +1420,64 @@
+ 	if (menu->triggered_by_view && !strcmp(menu->id, "client-menu")) {
+ 		struct menuitem *item, *tmp_item;
+ 		wl_list_for_each_safe(item, tmp_item, &menu->menuitems, link) {
+-			if (item->id && !strcmp(item->id, "lumen-pip-dynamic")) {
++			if (item->id && (!strcmp(item->id, "lumen-pip-dynamic")
++					|| !strcmp(item->id, "lumen-ws-dynamic"))) {
+ 				item_destroy(item);
+ 			}
+ 		}
++		/* Dynamic Move to Workspace submenu + PiP workspace pin toggle */
++		struct menu *ws_menu = menu_get_by_id(menu->server, "lumen-ws-submenu");
++		if (!ws_menu) {
++			current_menu = NULL;
++			ws_menu = menu_create(menu->server, "lumen-ws-submenu", "");
++		}
++		wl_list_for_each_safe(item, tmp_item, &ws_menu->menuitems, link) {
++			item_destroy(item);
++		}
++		ws_menu->size.height = 0;
++		int ws_count = lumen_workspace_count(menu->server);
++		int ws_idx = lumen_workspace_index(menu->server, menu->server->workspaces.current);
++		struct { const char *label; const char *to; bool enabled; } ws_entries[3] = {
++			{ "Previous Workspace", "prev", ws_idx > 0 },
++			{ "Next Workspace", "next", ws_idx + 1 < ws_count },
++			{ "New Workspace", "new", ws_count < 8 },
++		};
++		for (int wi = 0; wi < 3; wi++) {
++			struct menuitem *wi_item = item_create(ws_menu, ws_entries[wi].label, false);
++			wi_item->selectable = ws_entries[wi].enabled;
++			struct action *wa = action_create("SendToWorkspace");
++			if (wa) {
++				action_arg_add_str(wa, "to", ws_entries[wi].to);
++				action_arg_from_xml_node(wa, "follow", "yes");
++				wl_list_append(&wi_item->actions, &wa->link);
++			}
++		}
++		menu_update_scene(ws_menu);
++		struct wl_list *insert_before = &menu->menuitems;
++		wl_list_for_each(item, &menu->menuitems, link) {
++			if (item->type == LAB_MENU_ITEM && item->text
++					&& !strcmp(item->text, "Always on Top")) {
++				insert_before = &item->link;
++				break;
++			}
++		}
++		struct menuitem *ws_parent = item_create(menu, "Move to Workspace", true);
++		ws_parent->id = xstrdup("lumen-ws-dynamic");
++		ws_parent->submenu = ws_menu;
++		wl_list_remove(&ws_parent->link);
++		wl_list_insert(insert_before->prev, &ws_parent->link);
++		if (menu->triggered_by_view->pip.enabled) {
++			const char *pin_label = menu->triggered_by_view->visible_on_all_workspaces
++				? "Pin to This Workspace" : "Show on All Workspaces";
++			struct menuitem *pin_item = item_create(menu, pin_label, false);
++			pin_item->id = xstrdup("lumen-ws-dynamic");
++			struct action *pin_act = action_create("ToggleOmnipresent");
++			if (pin_act) {
++				wl_list_append(&pin_item->actions, &pin_act->link);
++			}
++			wl_list_remove(&pin_item->link);
++			wl_list_insert(insert_before->prev, &pin_item->link);
++		}
+ 		if (menu->triggered_by_view->pip.enabled) {
+ 			struct menuitem *sep = separator_create(menu, NULL);
+ 			sep->id = xstrdup("lumen-pip-dynamic");
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -440,7 +440,8 @@
+ 	}
+ 	struct wl_array views;
+ 	wl_array_init(&views);
+-	view_array_append(server, &views, rc.window_switcher.criteria);
++	view_array_append(server, &views,
++		rc.window_switcher.criteria & ~LAB_VIEW_CRITERIA_CURRENT_WORKSPACE);
+ 
+ 	struct buf b = BUF_INIT;
+ 	buf_add_fmt(&b, "{\"type\":\"%s\",\"windows\":[", session ? "session" : "windows");
+@@ -473,6 +474,9 @@
+ 		if (session) {
+ 			session_append_geometry(&b, v);
+ 		}
++		buf_add_fmt(&b, ",\"workspace\":%d,\"omnipresent\":%s",
++			lumen_workspace_index(server, v->workspace),
++			v->visible_on_all_workspaces ? "true" : "false");
+ 		buf_add(&b, ",\"title\":");
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
+ 		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
+@@ -655,6 +659,21 @@
+ 		publish_windows(server, true);
+ 		return;
+ 	}
++	if (sscanf(line, "move_view_workspace %llu %d", &view_id, &index) == 2) {
++		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
++		struct workspace *ws = lumen_workspace_at(server, index);
++		if (v && ws) {
++			lumen_view_move_to_workspace_safe(v, ws, false, true);
++		}
++		return;
++	}
++	if (sscanf(line, "switch_workspace %d", &index) == 1) {
++		struct workspace *ws = lumen_workspace_at(server, index);
++		if (ws) {
++			workspaces_switch_to(ws, true);
++		}
++		return;
++	}
+ 	if (sscanf(line, "restore_view %llu %n", &view_id, &offset) == 1 && offset) {
+ 		session_restore_view(lumen_switcher_find_view_by_id(server, view_id), line + offset);
+ 		lumen_switcher_schedule_publish(server);
+--- a/src/server.c
++++ b/src/server.c
+@@ -698,6 +698,7 @@
+ 
+ 	layers_init(server);
+ 	lumen_switcher_init(server);
++	lumen_workspaces_init(server);
+ 	lumen_unresponsive_init(server);
+ 
+ 	/* These get cleaned up automatically on display destroy */
+@@ -757,6 +758,7 @@
+ 		wl_event_source_remove(sighup_source);
+ 	}
+ 	lumen_unresponsive_finish(server);
++	lumen_workspaces_finish(server);
+ 	lumen_switcher_finish(server);
+ 	wl_display_destroy_clients(server->wl_display);
+ 	wlr_backend_destroy(server->backend);
+--- a/src/output.c
++++ b/src/output.c
+@@ -31,6 +31,7 @@
+ #include "protocols/ext-workspace.h"
+ #include "regions.h"
+ #include "view.h"
++#include "workspaces.h"
+ #include "xwayland.h"
+ 
+ bool
+@@ -139,6 +140,7 @@
+ 	lumen_dock_update(output);
+ 	lumen_windows_publish(output->server);
+ 	lumen_switcher_publish_windows(output->server);
++	lumen_workspaces_publish(output->server);
+ 	if (output->gamma_lut_changed) {
+ 		/*
+ 		 * We are not mixing the gamma state with

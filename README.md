@@ -281,6 +281,15 @@ The compositor fits the outer frames between the panel and dock. If a display sh
 
 The [arrangement guidelines](docs/hig/tiling.md) cover the interaction and geometry rules. With the desktop image and theme built, run `bash desktop/arrange-test`, `bash desktop/arrange-ui-test` and `bash desktop/beside-test`. Set `LUMEN_TEST_IMAGE` to use a private desktop image. These tests use disposable headless sessions. The UI test writes captures under `build/arrange-*` and checks screen reader focus when Orca and Xvfb are installed.
 
+### Workspaces
+
+Fresh sessions start calmly with one workspace (`Desk 1`) and hide the top-panel indicator until a second workspace exists (up to 8). Create or visit another workspace via **✦ → New Workspace**, **Ctrl+Super+N**, **Ctrl+Super+Right**, or **Alt+Space → Move to Workspace → New Workspace**.
+
+* **Workspace Pill & Popover.** Once 2–8 workspaces exist, both the GTK and AppKit top panels show a collapsible **Workspace Pill** with indicator dots and the active desk name (collapsing to `2/3` on compact widths). Click it or press **Ctrl+Super+W** to jump between desks, rename a desk inline (`F2`), add a desk (**+ New Workspace**), or remove one (**×**).
+* **Zero-data-loss removal.** Removing a workspace never closes open windows. Windows migrate cleanly to the adjacent surviving workspace, keeping non-conflicting tile groups intact and floating conflicting tiles to their natural frames.
+* **Keyboard & window movement.** Use **Ctrl+Super+Left/Right** to switch desks, **Ctrl+Super+1..8** to jump directly, **Ctrl+Super+Shift+Left/Right** to move the focused window and follow it, or **Alt+Space → Move to Workspace**. Moving one half of a tiled pair automatically untiles it while keeping remaining siblings valid.
+* **PiP & session restore.** Always-on-top Picture-in-Picture windows follow you across workspaces by default unless pinned via **Alt+Space → Pin to This Workspace**. Session restore preserves custom workspace names, active desk and per-window workspace assignments. Run `bash desktop/workspaces-test` to verify both shells, compositor modes, Reduce Motion, AT-SPI labels and session round-trips.
+
 ### Session controls
 
 Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper and **✦ → End Nested Session** to quit. All changes inside this disposable desktop are lost on exit. The launcher shares the parent Wayland socket with the trusted container and disables networking. It leaves the host desktop and login configuration alone.

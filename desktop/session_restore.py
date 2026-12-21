@@ -175,6 +175,28 @@ def valid_tile(value):
             and value[0] > 0)
 
 
+def valid_workspace_index(value, count):
+    return type(value) is int and 0 <= value < count
+
+
+def valid_workspaces(value):
+    if not isinstance(value, dict):
+        return None
+    names = value.get('names')
+    active = value.get('active', 0)
+    if (not isinstance(names, list) or not (1 <= len(names) <= 8)
+            or not all(isinstance(n, str) for n in names)):
+        return None
+    cleaned = [
+        ''.join(ch for ch in n if ord(ch) >= 0x20 and ord(ch) != 0x7f).strip()[:32]
+        or f'Desk {i + 1}'
+        for i, n in enumerate(names)
+    ]
+    if not valid_workspace_index(active, len(cleaned)):
+        active = 0
+    return {'names': cleaned, 'active': active}
+
+
 class Workspace:
     def __init__(self, desktop, programs, path=STATE):
         self.desktop = desktop
@@ -197,6 +219,7 @@ class Workspace:
         self.prompt_apps = ()
         self.prompt_dialog = None
         self.prompt_hidden = False
+        self.saved_workspaces = None
 
     def _should_checkpoint(self):
         prefs = getattr(self.desktop, 'preferences', None)
@@ -540,10 +563,27 @@ class Workspace:
         result = dict(version=1, windows=[], terminal=[])
         processes = {}
         groups = {}
+        ws_ctrl = getattr(self.desktop, 'workspaces', None)
+        ws_state = ws_ctrl.snapshot_state() if ws_ctrl is not None and hasattr(ws_ctrl, 'snapshot_state') else None
+        ws_names = []
+        ws_active = 0
+        if isinstance(ws_state, dict) and isinstance(ws_state.get('workspaces'), list) and ws_state['workspaces']:
+            ws_names = [str(w.get('name') or f'Desk {i + 1}') for i, w in enumerate(ws_state['workspaces'][:8])]
+            ws_active = int(ws_state.get('active', 0)) if 0 <= int(ws_state.get('active', 0)) < len(ws_names) else 0
+        save_ws = bool(ws_names) and (len(ws_names) > 1 or ws_names != ['Desk 1'] or ws_active != 0)
+        if save_ws:
+            result['workspaces'] = {'names': ws_names, 'active': ws_active}
         counts = Counter(self.identify(w) for w in windows)
         # labwc lists the front window first. Save in creation order to
         # match multi-window clients even when their focus order changes.
-        front = next((w for w in windows if not w.get('minimized') and self.identify(w)), None)
+        front = None
+        if save_ws:
+            front = next(
+                (w for w in windows if not w.get('minimized') and self.identify(w) and w.get('workspace', 0) == ws_active),
+                None,
+            )
+        if front is None:
+            front = next((w for w in windows if not w.get('minimized') and self.identify(w)), None)
         for win in sorted(windows, key=lambda w: w.get('id', 0)):
             key = self.identify(win)
             if not key or win.get('unresponsive'):
@@ -558,9 +598,14 @@ class Workspace:
                 if not processes[pid]:
                     continue
             placement = win.get('return_placement') or win.get('placement')
-            result['windows'].append(dict(app=key, placement=placement, front=win is front,
-                                          minimized=bool(win.get('minimized')),
-                                          maximized=bool(win.get('maximized'))))
+            entry = dict(app=key, placement=placement, front=win is front,
+                         minimized=bool(win.get('minimized')),
+                         maximized=bool(win.get('maximized')))
+            if save_ws and valid_workspace_index(win.get('workspace'), len(ws_names)):
+                entry['workspace'] = int(win['workspace'])
+            if save_ws and win.get('omnipresent') is True:
+                entry['omnipresent'] = True
+            result['windows'].append(entry)
             tile = win.get('tile')
             if counts[key] == 1 and valid_tile(tile) and valid_placement(placement):
                 # Group labels are local to this snapshot. Never persist a live ID.
@@ -570,6 +615,11 @@ class Workspace:
 
     def restore(self, state):
         catalog = self.launcher.catalog.apps if self.launcher else {}
+        self.saved_workspaces = valid_workspaces(state.get('workspaces'))
+        if self.saved_workspaces is not None:
+            ws_ctrl = getattr(self.desktop, 'workspaces', None)
+            if ws_ctrl is not None and hasattr(ws_ctrl, 'restore_workspaces'):
+                ws_ctrl.restore_workspaces(self.saved_workspaces['names'], self.saved_workspaces['active'])
         for win in state['windows']:
             if not isinstance(win, dict) or not isinstance(win.get('app'), str):
                 continue
@@ -629,6 +679,9 @@ class Workspace:
                 del self.pending[key]
             if saved.get('front') is True and not saved.get('minimized'):
                 self.front = wid
+            if (self.saved_workspaces is not None
+                    and valid_workspace_index(saved.get('workspace'), len(self.saved_workspaces['names']))):
+                self.switcher.send_command(f"move_view_workspace {wid} {saved['workspace']}")
             box = saved.get('placement')
             if valid_placement(box):
                 args = [wid, *box, int(saved.get('maximized') is True), int(saved.get('minimized') is True)]
@@ -636,6 +689,8 @@ class Workspace:
                     args.extend(saved['tile'])
                 self.switcher.send_command('restore_view ' + ' '.join(map(str, args)))
         if not self.pending:
+            if self.saved_workspaces is not None:
+                self.switcher.send_command(f"switch_workspace {self.saved_workspaces['active']}")
             # Avoid taking focus from an unrelated app started during login.
             if self.front and all(w['id'] in self.seen for w in windows if w.get('focused')):
                 self.switcher.focus_view(self.front)
@@ -646,6 +701,7 @@ class Workspace:
             GLib.source_remove(self.scheduled)
             self.scheduled = None
         self.front = None
+        self.saved_workspaces = None
         self.pending.clear()
         self.switcher.remove_windows_listener(self.schedule)
         return False
