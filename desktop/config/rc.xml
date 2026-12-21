@@ -51,6 +51,8 @@
     <keybind key="XF86AudioPrev" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-prev"/></keybind>
     <keybind key="XF86Display"><action name="Execute" command="/usr/lib/lumenstep/media-key display-settings"/></keybind>
     <keybind key="W-z"><action name="ArrangeWindows"/></keybind>
+    <keybind key="W-S-p"><action name="CyclePipCorner"/></keybind>
+    <keybind key="W-S-t"><action name="TogglePipTuck"/></keybind>
     <keybind key="A-space"><action name="ShowMenu" menu="client-menu"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>
@@ -70,7 +72,7 @@
     </windowRule>
     <windowRule identifier="LumenNowPlaying" title="Now Playing">
       <action name="SetDecorations" decorations="border"/>
-      <action name="ToggleAlwaysOnTop"/>
+      <action name="SetPip" enabled="yes"/>
     </windowRule>
     <windowRule identifier="LumenListen" title="Connect to Library">
       <action name="SetDecorations" decorations="border"/>
@@ -78,8 +80,20 @@
     <windowRule identifier="LumenListen" title="Listen">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenWatch" title="Watch — Picture in Picture">
+      <action name="SetDecorations" decorations="border"/>
+      <action name="SetPip" enabled="yes"/>
+    </windowRule>
     <windowRule identifier="LumenWatch" title="Watch*">
       <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule title="Picture-in-Picture">
+      <action name="SetDecorations" decorations="border"/>
+      <action name="SetPip" enabled="yes"/>
+    </windowRule>
+    <windowRule title="Picture in picture">
+      <action name="SetDecorations" decorations="border"/>
+      <action name="SetPip" enabled="yes"/>
     </windowRule>
     <windowRule identifier="LumenWatch" title="Watch Activity">
       <action name="SetDecorations" decorations="border"/>

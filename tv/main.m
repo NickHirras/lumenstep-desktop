@@ -118,6 +118,8 @@
       keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"Full Screen" action:@selector(toggleFullScreen:) target:controller
       keyEquivalent:@"F" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:viewMenu title:@"Picture in Picture" action:@selector(togglePictureInPicture:) target:controller
+      keyEquivalent:@"P" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:viewMenu title:@"Expand Program Guide" action:@selector(expandGuideSplit:) target:controller
       keyEquivalent:@"}" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
@@ -309,6 +311,10 @@
                 }
                 if (k == ']' || k == '}') {
                     [del->controller expandGuideSplit:self];
+                    return;
+                }
+                if ((k == 'p' || k == 'P') && ![event isARepeat]) {
+                    [del->controller togglePictureInPicture:self];
                     return;
                 }
             }

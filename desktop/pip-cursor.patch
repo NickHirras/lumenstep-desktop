@@ -1,0 +1,397 @@
+--- a/include/view.h	2026-12-20 21:49:34.017760057 -0600
++++ b/include/view.h	2026-12-20 22:00:57.523629203 -0600
+@@ -173,6 +173,35 @@
+ 	bool active;
+ };
+ 
++enum lumen_pip_corner {
++	LUMEN_PIP_TOP_LEFT = 0,
++	LUMEN_PIP_TOP_RIGHT = 1,
++	LUMEN_PIP_BOTTOM_RIGHT = 2,
++	LUMEN_PIP_BOTTOM_LEFT = 3,
++};
++
++struct lumen_pip_sample {
++	int64_t t_ns;
++	int x, y;
++};
++
++struct lumen_pip {
++	bool enabled;
++	bool placed;
++	bool tucked;
++	bool animating;
++	bool peek_dark;
++	int tuck_side; /* -1 left, +1 right, 0 none */
++	enum lumen_pip_corner corner;
++	int target_x, target_y;
++	int last_w, last_h;
++	struct wlr_box peek_box;
++	struct wlr_scene_buffer *peek_handle;
++	struct lumen_spring sx, sy;
++	struct lumen_pip_sample vel_samples[16];
++	int vel_head, vel_count;
++};
++
+ struct view {
+ 	struct server *server;
+ 	enum view_type type;
+@@ -245,6 +274,7 @@
+ 		struct wlr_scene_buffer *snapshot;
+ 		struct lumen_spring x, y, w, h, radius, fade;
+ 	} anim;
++	struct lumen_pip pip;
+ 	struct tile tile, displaced_tile;
+ 	unsigned restore_group;
+ 	struct lumen_placement displaced;
+@@ -640,6 +670,29 @@
+ void lumen_view_anim_cancel(struct view *view);
+ void lumen_view_anim_on_moved(struct view *view);
+ void lumen_views_anim_tick(struct output *output);
++bool lumen_cursor_shake_active(void);
++void lumen_cursor_shake_motion(struct seat *seat, double dx, double dy);
++void lumen_cursor_shake_cancel(struct seat *seat, bool restore_image);
++void lumen_cursor_shake_on_server_cursor(struct seat *seat, const char *name);
++bool lumen_cursor_shake_on_shape(struct seat *seat, const char *shape_name);
++bool lumen_cursor_shake_on_surface(struct seat *seat, struct wlr_surface *surface,
++	int32_t hot_x, int32_t hot_y);
++void lumen_cursor_shake_finish(void);
++void lumen_pip_set_enabled(struct view *view, bool enabled);
++void lumen_pip_check_title(struct view *view);
++void lumen_pip_on_grab(struct view *view);
++void lumen_pip_on_move(struct view *view);
++void lumen_pip_on_drop(struct view *view);
++void lumen_pip_on_moved(struct view *view);
++void lumen_pip_on_resize_finish(struct view *view);
++void lumen_pip_on_layout_change(struct view *view);
++void lumen_pip_on_unmap(struct view *view);
++void lumen_pip_on_destroy(struct view *view);
++void lumen_pip_cycle_corner(struct server *server, struct view *hint);
++void lumen_pip_toggle_tuck(struct server *server, struct view *hint);
++bool lumen_pip_handle_button_press(struct seat *seat, uint32_t button);
++void lumen_pip_cursor_tick(struct output *output);
++void lumen_pip_cursor_publish_state(struct server *server);
+ void view_invalidate_last_layout_geometry(struct view *view);
+ void view_adjust_for_layout_change(struct view *view);
+ void view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_windows);
+--- a/src/action.c	2026-12-20 21:49:34.012719090 -0600
++++ b/src/action.c	2026-12-20 22:00:57.524115173 -0600
+@@ -75,6 +75,9 @@
+ 	ACTION_TYPE_DIVIDER,
+ 	ACTION_TYPE_UNTILE,
+ 	ACTION_TYPE_UNDO_ARRANGEMENT,
++	ACTION_TYPE_SET_PIP,
++	ACTION_TYPE_CYCLE_PIP_CORNER,
++	ACTION_TYPE_TOGGLE_PIP_TUCK,
+ 	ACTION_TYPE_TOGGLE_SNAP_TO_EDGE,
+ 	ACTION_TYPE_SNAP_TO_EDGE,
+ 	ACTION_TYPE_GROW_TO_EDGE,
+@@ -145,6 +148,9 @@
+ 	"ResizeDivider",
+ 	"Untile",
+ 	"UndoArrangement",
++	"SetPip",
++	"CyclePipCorner",
++	"TogglePipTuck",
+ 	"ToggleSnapToEdge",
+ 	"SnapToEdge",
+ 	"GrowToEdge",
+@@ -388,6 +394,12 @@
+ 			goto cleanup;
+ 		}
+ 		break;
++	case ACTION_TYPE_SET_PIP:
++		if (!strcasecmp(argument, "enabled")) {
++			action_arg_add_bool(action, argument, parse_bool(content, true));
++			goto cleanup;
++		}
++		break;
+ 	case ACTION_TYPE_SET_DECORATIONS:
+ 		if (!strcmp(argument, "decorations")) {
+ 			enum ssd_mode mode = ssd_mode_parse(content);
+@@ -904,6 +916,17 @@
+ 		case ACTION_TYPE_UNDO_ARRANGEMENT:
+ 			if (view) tile_action(view, action->type - ACTION_TYPE_ARRANGE);
+ 			break;
++		case ACTION_TYPE_SET_PIP:
++			if (view) {
++				lumen_pip_set_enabled(view, action_get_bool(action, "enabled", true));
++			}
++			break;
++		case ACTION_TYPE_CYCLE_PIP_CORNER:
++			lumen_pip_cycle_corner(server, view);
++			break;
++		case ACTION_TYPE_TOGGLE_PIP_TUCK:
++			lumen_pip_toggle_tuck(server, view);
++			break;
+ 		case ACTION_TYPE_CLOSE:
+ 			if (view) {
+ 				view_close(view);
+--- a/src/arrange.h	2026-12-20 21:49:34.018892214 -0600
++++ b/src/arrange.h	2026-12-20 22:00:57.524623386 -0600
+@@ -22,7 +22,7 @@
+ static bool
+ eligible(struct view *v)
+ {
+-	if (!v || !v->mapped || v->minimized || v->fullscreen || v->unresponsive
++	if (!v || !v->mapped || v->minimized || v->fullscreen || v->unresponsive || v->pip.enabled
+ 			|| v->workspace != v->server->workspaces.current || v != view_get_root(v)
+ 			|| view_contains_window_type(v, NET_WM_WINDOW_TYPE_DIALOG)
+ 			|| view_has_strut_partial(v) || v->visible_on_all_workspaces
+--- a/src/input/cursor.c	2026-12-20 21:49:34.012997774 -0600
++++ b/src/input/cursor.c	2026-12-20 22:00:57.525647998 -0600
+@@ -191,7 +191,10 @@
+ 		 * hardware cursor on the output that it's currently on and
+ 		 * continue to do so as the cursor moves between outputs.
+ 		 */
+-
++		if (lumen_cursor_shake_on_surface(seat, event->surface,
++				event->hotspot_x, event->hotspot_y)) {
++			return;
++		}
+ 		wlr_cursor_set_surface(seat->cursor, event->surface,
+ 			event->hotspot_x, event->hotspot_y);
+ 	}
+@@ -229,6 +232,9 @@
+ 	}
+ 
+ 	wlr_log(WLR_DEBUG, "set xcursor to shape %s", shape_name);
++	if (lumen_cursor_shake_on_shape(seat, shape_name)) {
++		return;
++	}
+ 	wlr_cursor_set_xcursor(seat->cursor, seat->xcursor_manager, shape_name);
+ }
+ 
+@@ -260,6 +266,12 @@
+ 	int x = server->grab_box.x + (server->seat.cursor->x - server->grab_x);
+ 	int y = server->grab_box.y + (server->seat.cursor->y - server->grab_y);
+ 
++	if (view->pip.enabled) {
++		view_move(view, x, y);
++		lumen_pip_on_move(view);
++		return;
++	}
++
+ 	/* Apply resistance for maximized/tiled view */
+ 	bool needs_untile = resistance_unsnap_apply(view, &x, &y);
+ 	if (needs_untile) {
+@@ -369,7 +381,8 @@
+ 		return;
+ 	}
+ 
+-	if (seat->cursor_visible) {
++	lumen_cursor_shake_on_server_cursor(seat, cursor_names[cursor]);
++	if (seat->cursor_visible && !lumen_cursor_shake_active()) {
+ 		wlr_cursor_set_xcursor(seat->cursor, seat->xcursor_manager,
+ 			cursor_names[cursor]);
+ 	}
+@@ -393,6 +406,7 @@
+ 	enum lab_cursors cursor = seat->server_cursor;
+ 
+ 	if (!seat->cursor_visible) {
++		lumen_cursor_shake_cancel(seat, false);
+ 		wlr_cursor_unset_image(seat->cursor);
+ 		return;
+ 	}
+@@ -865,6 +879,7 @@
+ preprocess_cursor_motion(struct seat *seat, struct wlr_pointer *pointer,
+ 		uint32_t time_msec, double dx, double dy)
+ {
++	lumen_cursor_shake_motion(seat, dx, dy);
+ 	if (cursor_locked(seat, pointer)) {
+ 		return;
+ 	}
+@@ -1067,6 +1082,12 @@
+ 	struct server *server = seat->server;
+ 	struct cursor_context ctx = get_cursor_context(server);
+ 
++	lumen_cursor_shake_cancel(seat, true);
++	if (lumen_pip_handle_button_press(seat, button)) {
++		lab_set_add(&seat->bound_buttons, button);
++		return false;
++	}
++
+ 	/* Used on next button release to check if it can close menu or select menu item */
+ 	press_msec = time_msec;
+ 	if (tile_pointer(server, ctx.view, ctx.type == LAB_SSD_BUTTON_MAXIMIZE, button)) {
+@@ -1591,6 +1612,7 @@
+ 
+ void cursor_finish(struct seat *seat)
+ {
++	lumen_cursor_shake_finish();
+ 	/* TODO: either clean up all the listeners or none of them */
+ 
+ 	wl_list_remove(&seat->cursor_motion.link);
+--- a/src/interactive.c	2026-12-20 21:49:34.018038621 -0600
++++ b/src/interactive.c	2026-12-20 22:00:57.525854153 -0600
+@@ -135,7 +135,11 @@
+ 		return;
+ 	}
+ 
++	lumen_cursor_shake_cancel(seat, true);
+ 	lumen_view_anim_cancel(view);
++	if (mode == LAB_INPUT_STATE_MOVE && view->pip.enabled) {
++		lumen_pip_on_grab(view);
++	}
+ 	view->displaced.width = 0;
+ 	server->grabbed_view = view;
+ 	/* Remember view and cursor positions at start of move/resize */
+@@ -268,10 +272,14 @@
+ 
+ 	if (view->server->input_mode == LAB_INPUT_STATE_MOVE) {
+ 		view->server->lumen_finishing_grab = true;
+-		if (!tile_drop(view) && !snap_to_region(view)) {
++		if (view->pip.enabled) {
++			lumen_pip_on_drop(view);
++		} else if (!tile_drop(view) && !snap_to_region(view)) {
+ 			snap_to_edge(view);
+ 		}
+ 		view->server->lumen_finishing_grab = false;
++	} else if (view->server->input_mode == LAB_INPUT_STATE_RESIZE && view->pip.enabled) {
++		lumen_pip_on_resize_finish(view);
+ 	}
+ 
+ 	interactive_cancel(view);
+--- a/src/menu/menu.c	2026-12-20 21:49:34.013829305 -0600
++++ b/src/menu/menu.c	2026-12-20 22:00:57.526105184 -0600
+@@ -1418,7 +1418,38 @@
+ 	assert(!menu->server->menu_current);
+ 
+ 	if (menu->triggered_by_view && !strcmp(menu->id, "client-menu")) {
+-		struct menuitem *item;
++		struct menuitem *item, *tmp_item;
++		wl_list_for_each_safe(item, tmp_item, &menu->menuitems, link) {
++			if (item->id && !strcmp(item->id, "lumen-pip-dynamic")) {
++				item_destroy(item);
++			}
++		}
++		if (menu->triggered_by_view->pip.enabled) {
++			struct menuitem *sep = separator_create(menu, NULL);
++			sep->id = xstrdup("lumen-pip-dynamic");
++			wl_list_remove(&sep->link);
++			wl_list_insert(&menu->menuitems, &sep->link);
++
++			const char *tuck_label = menu->triggered_by_view->pip.tucked
++				? "Untuck from Edge" : "Tuck to Edge";
++			struct menuitem *tuck = item_create(menu, tuck_label, false);
++			tuck->id = xstrdup("lumen-pip-dynamic");
++			struct action *tuck_act = action_create("TogglePipTuck");
++			if (tuck_act) {
++				wl_list_append(&tuck->actions, &tuck_act->link);
++			}
++			wl_list_remove(&tuck->link);
++			wl_list_insert(&menu->menuitems, &tuck->link);
++
++			struct menuitem *cycle = item_create(menu, "Move to Next Corner", false);
++			cycle->id = xstrdup("lumen-pip-dynamic");
++			struct action *cycle_act = action_create("CyclePipCorner");
++			if (cycle_act) {
++				wl_list_append(&cycle->actions, &cycle_act->link);
++			}
++			wl_list_remove(&cycle->link);
++			wl_list_insert(&menu->menuitems, &cycle->link);
++		}
+ 		wl_list_for_each(item, &menu->menuitems, link) {
+ 			if (item->type != LAB_MENU_ITEM) continue;
+ 			if (!strcmp(item->text, "No layout fits this window")) {
+@@ -1426,6 +1457,10 @@
+ 				item->text = xstrdup("Arrange Windows…");
+ 			}
+ 			item->selectable = tile_available(menu->triggered_by_view, item->text);
++			if (menu->triggered_by_view->pip.enabled
++					&& !strcmp(item->text, "Maximize / Restore")) {
++				item->selectable = false;
++			}
+ 			if (!item->selectable && !strcmp(item->text, "Arrange Windows…")) {
+ 				free(item->text);
+ 				item->text = xstrdup("No layout fits this window");
+--- a/src/output.c	2026-12-20 21:49:34.018303758 -0600
++++ b/src/output.c	2026-12-20 22:00:57.526252275 -0600
+@@ -135,6 +135,7 @@
+ 	}
+ 
+ 	lumen_views_anim_tick(output);
++	lumen_pip_cursor_tick(output);
+ 	lumen_dock_update(output);
+ 	lumen_windows_publish(output->server);
+ 	lumen_switcher_publish_windows(output->server);
+--- a/src/view-impl-common.c	2026-12-20 21:49:34.018469756 -0600
++++ b/src/view-impl-common.c	2026-12-20 22:00:57.526349531 -0600
+@@ -64,6 +64,7 @@
+ void
+ view_impl_unmap(struct view *view)
+ {
++	lumen_pip_on_unmap(view);
+ 	lumen_view_anim_cancel(view);
+ 	struct server *server = view->server;
+ 	if (view == server->active_view
+--- a/src/view.c	2026-12-20 21:49:34.018625283 -0600
++++ b/src/view.c	2026-12-20 22:00:57.527456982 -0600
+@@ -601,6 +601,9 @@
+ 	}
+ 	wlr_scene_node_set_position(&view->scene_tree->node,
+ 		view->current.x, view->current.y);
++	if (view->pip.enabled) {
++		lumen_pip_on_moved(view);
++	}
+ 	/*
+ 	 * Only floating views change output when moved. Non-floating
+ 	 * views (maximized/tiled/fullscreen) are tied to a particular
+@@ -1483,6 +1486,10 @@
+ 		return;
+ 	}
+ 
++	if (view->pip.enabled && axis != VIEW_AXIS_NONE) {
++		return;
++	}
++
+ 	if (axis != VIEW_AXIS_NONE) {
+ 		struct view_size_hints hints = view_get_size_hints(view);
+ 		if (hints.min_width > 0 && hints.min_width == hints.max_width
+@@ -1720,7 +1727,12 @@
+ lumen_unified_header(struct wlr_surface *surface)
+ {
+ 	struct view *view = view_from_wlr_surface(surface);
+-	return view && view_get_ssd_mode(view) == LAB_SSD_MODE_BORDER;
++	if (!view) {
++		return false;
++	}
++	enum ssd_mode mode = view_get_ssd_mode(view);
++	return mode == LAB_SSD_MODE_BORDER
++		|| (view->pip.enabled && mode != LAB_SSD_MODE_FULL);
+ }
+ 
+ void
+@@ -1915,6 +1927,11 @@
+ {
+ 	assert(view);
+ 	lumen_view_anim_cancel(view);
++	if (view->pip.enabled) {
++		lumen_pip_on_layout_change(view);
++		view_update_outputs(view);
++		return;
++	}
+ 
+ 	bool is_floating = view_is_floating(view);
+ 	bool use_natural = false;
+@@ -2475,6 +2492,7 @@
+ view_update_title(struct view *view)
+ {
+ 	assert(view);
++	lumen_pip_check_title(view);
+ 	ssd_update_title(view->ssd);
+ 	wl_signal_emit_mutable(&view->events.new_title, NULL);
+ }
+@@ -2624,6 +2642,7 @@
+ view_destroy(struct view *view)
+ {
+ 	assert(view);
++	lumen_pip_on_destroy(view);
+ 	lumen_view_anim_cancel(view);
+ 	free(view->lumen_icon_stem);
+ 	view->lumen_icon_stem = NULL;
+@@ -2851,3 +2870,4 @@
+ }
+ 
+ #include "window-spring.h"
++#include "pip-cursor.h"

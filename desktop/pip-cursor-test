@@ -1,0 +1,82 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Automated headless Wayland verification for Shake-to-Locate Cursor &
+# Magnetic 4-Corner Picture-in-Picture across both labwc-native and labwc-xwayland.
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    mode=${2:-native}
+    out=/out
+    trap 'if [[ -n ${shell_pid:-} ]]; then kill "$shell_pid" 2>/dev/null || true; fi; "$COMPOSITOR" --exit' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export PATH="/opt/lumen:$PATH"
+    export LUMEN_TV_SEED_M3U=/tmp/lumen-tv-demo/channels.m3u
+    export LUMEN_TV_AUDIO_SINK=null
+    export LUMEN_TV_ALLOW_LOCALHOST=1
+    export LUMEN_TV_STATE_DIR=/tmp/pip-watch-state
+    export LUMEN_TV_RECORDINGS_DIR=/tmp/pip-watch-rec
+    mkdir -p "$LUMEN_TV_STATE_DIR" "$LUMEN_TV_RECORDINGS_DIR" /tmp/lumen-tv-demo
+    /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0
+    if [[ $mode == native ]]; then
+        LUMEN_SHELL_RESTART=1 python3 -u /desktop/shell.py >"$out/shell.log" 2>&1 &
+        shell_pid=$!
+        for _ in $(seq 1 50); do
+            [[ -e "$out/ready" ]] && break
+            sleep .1
+        done
+    else
+        echo "light 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+    fi
+    python3 -Bu /desktop/test_pip_cursor.py "$mode" | tee "$out/pip-cursor.log"
+    touch "$out/passed"
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-test-w13}
+root_out=$PWD/build/pip-cursor
+mkdir -p "$root_out"
+
+for mode in native xwayland; do
+    out=$root_out/$mode
+    mkdir -p "$out"
+    rm -f "$out/passed" "$out/ready"
+    flags=()
+    if [[ $mode == native ]]; then
+        flags+=(--security-opt mask=/usr/bin/Xwayland)
+    fi
+    podman run --rm --init --network=none \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        "${flags[@]}" \
+        -e HOME=/home/lumen \
+        -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman \
+        -e WLR_BACKENDS=headless \
+        -e WLR_HEADLESS_OUTPUTS=1 \
+        -e COMPOSITOR="/opt/lumen/labwc-$mode" \
+        -e LUMEN_SESSION=1 \
+        -e LUMEN_PIP_TEST=1 \
+        -e NO_AT_BRIDGE=1 \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/tv:/work/tv:ro" \
+        -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$out:/out" \
+        -v "$root_out:/shots" \
+        "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            if [[ "'"$mode"'" == xwayland ]]; then
+                sed -i "/<theme>/i<margin top=\"36\" bottom=\"72\"/>" /tmp/config/rc.xml
+            fi
+            python3 /work/tv/seed_fixtures.py /tmp/lumen-tv-demo >/dev/null
+            LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- "$COMPOSITOR" -C /tmp/config \
+                -S "bash /desktop/pip-cursor-test session '"$mode"'" 2>/out/labwc.log
+        '
+    test -f "$out/passed" || { tail -40 "$out/labwc.log"; exit 1; }
+    echo "=== pip-cursor-test ($mode) PASSED ==="
+done
+
+ls -la "$root_out"/*.png

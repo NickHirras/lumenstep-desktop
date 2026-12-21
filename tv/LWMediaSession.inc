@@ -210,7 +210,8 @@ static void LWPublishMediaSession(LWMediaSession *session, LWWatchController *c)
 static BOOL LWTrayShouldBeActive(LWWatchController *c) {
     if (!c) return NO;
     BOOL mainVisible = (c->mainWindow != nil && [c->mainWindow isVisible]);
-    if (mainVisible) return NO;
+    BOOL pipVisible = (c->pipWindow != nil && [c->pipWindow isVisible]);
+    if (mainVisible || pipVisible) return NO;
     return ([c->engine isPlaying] || [c->engine isPaused] ||
             [c->engine isConnecting] || [c->recorder isRecording]);
 }

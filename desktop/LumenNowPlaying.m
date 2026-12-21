@@ -6,9 +6,16 @@
 #import "../kit/LumenMenu.h"
 #include <sys/socket.h>
 
+@interface GSDisplayServer (LumenNowPlayingPip)
+- (void)moveToplevel:(int)win;
+- (void)showWindowMenu:(int)win atPoint:(NSPoint)point;
+@end
+
 @class NowPlaying, NowPlayingArtwork;
 @interface NowPlayingSurface : NSView {
     NowPlaying *owner;
+    NSPoint dragStart;
+    BOOL draggingWindow;
 }
 - (void)setOwner:(NowPlaying *)next;
 @end
@@ -28,6 +35,33 @@
 @end
 @implementation NowPlayingSurface
 - (void)setOwner:(NowPlaying *)next { owner=next; }
+- (void)mouseDown:(NSEvent *)event {
+    dragStart = [event locationInWindow];
+    draggingWindow = NO;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (draggingWindow) return;
+    NSPoint p = [event locationInWindow];
+    if (hypot(p.x - dragStart.x, p.y - dragStart.y) >= LMDragThreshold) {
+        draggingWindow = YES;
+        GSDisplayServer *server = GSCurrentServer();
+        if ([server respondsToSelector:@selector(moveToplevel:)]) {
+            [server moveToplevel:(int)[[self window] windowNumber]];
+        }
+    }
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    draggingWindow = NO;
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    GSDisplayServer *server = GSCurrentServer();
+    if ([server respondsToSelector:@selector(showWindowMenu:atPoint:)]) {
+        [server showWindowMenu:(int)[[self window] windowNumber] atPoint:[event locationInWindow]];
+    } else {
+        [super rightMouseDown:event];
+    }
+}
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
     [owner layoutControls];

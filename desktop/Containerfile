@@ -52,8 +52,8 @@ WORKDIR /native
 COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
 COPY desktop/arrange.h src/
 COPY desktop/arrange.patch /tmp/
-COPY desktop/session-windows.h desktop/beside.h desktop/window-spring.h desktop/protocols/beside.xml src/
-COPY desktop/session-windows.patch desktop/beside.patch desktop/window-spring.patch /tmp/
+COPY desktop/session-windows.h desktop/beside.h desktop/window-spring.h desktop/pip-cursor.h desktop/protocols/beside.xml src/
+COPY desktop/session-windows.patch desktop/beside.patch desktop/window-spring.patch desktop/pip-cursor.patch /tmp/
 COPY desktop/input.patch desktop/unified.patch desktop/dock.patch desktop/windows.patch desktop/switcher.patch desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev libxml2-dev libpango1.0-dev libpng-dev && \
     curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o labwc.tar.gz && \
@@ -61,7 +61,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev lib
     tar xzf labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && patch -p1 < /tmp/windows.patch && patch -p1 < /tmp/switcher.patch && patch -p1 < /tmp/unresponsive.patch && patch -p1 < /tmp/dock-windows.patch && patch -p1 < /tmp/frames.patch && patch -p1 < /tmp/session-windows.patch && \
     wayland-scanner server-header src/beside.xml src/beside-server.h && \
-    wayland-scanner private-code src/beside.xml src/beside-code.c && patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && patch -p1 < /tmp/window-spring.patch && \
+    wayland-scanner private-code src/beside.xml src/beside-code.c && patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && patch -p1 < /tmp/window-spring.patch && patch -p1 < /tmp/pip-cursor.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 6 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \

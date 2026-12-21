@@ -572,6 +572,8 @@ Use **Inter** for UI and **DejaVu Sans Mono** for code and Terminal. The [Debian
 
 **Cursors** use one high-contrast Xcursor family with a dark core, white keyline and transparent surround. Default 24 logical units, user-scalable with 24/32/48/64/96 raster sizes and standard aliases. Match compositor and client scale. Keep the arrow hotspot on its tip, I-beam on its center, hand on its fingertip and resize cursor on the boundary. Use pointer hand for links, arrow for buttons, I-beam for selectable text, open/closed hand for panning and directional resize on splitters. Use progress only while input still works, wait only over a blocked surface. Never hide the pointer during a wait.
 
+**Shake to locate cursor.** Rapidly shaking the pointer back and forth (**≥ 3 direction reversals within 450 ms** covering at least 220 logical units total with strokes ≥ 24 logical units) temporarily magnifies the compositor cursor smoothly up to **`2.5×–3.0×`** (default **`2.75×`**) driven by **`spatialFast`** spring physics (`ω = 38 s⁻¹`, `ζ = 0.72`). Keep **hotspot alignment exact** throughout magnification and decay by scaling the hotspot proportionally to the rendered cursor buffer and selecting high-resolution Xcursor rasters. Once shaking stops (after a brief ~200 ms hold), decay smoothly back to **`1.0×`** within **~600 ms** without shrinking below `1.0×`. **Never trigger**—and immediately cancel back to `1.0×` if active—while any mouse button is pressed, during drag-and-drop, during active interactive window move or resize, under active pointer constraints or a locked pointer (games and 3D viewports), while the cursor is hidden or the session is locked, or when **Reduce Motion** is active. Never hijack a cursor shake to open an assistant, search field, or popup.
+
 **Rejected** — A display face, multicolor toolbar icons and animated cursors each compete with document hierarchy. Save illustration for app identity.
 
 ## 8. Input and accessibility
@@ -821,6 +823,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Alternate GNUstep, GTK, Qt and XWayland windows. Kill the exporter during a menu operation | Exactly one frame each. No action reaches a stale owner. Native commands remain reachable. A missing tray or portal never strands work |
 | Zoom a marked point ten steps in and out at 1.25×. Repeat on a wrapped paragraph | Within one logical unit before boundary clamping on canvas. Same character remains under the pointer after reflow |
 | Check light, dark, black/white custom seeds, reduced motion, high contrast, RTL and Orca | Contrast floors hold. No moving transitions in reduced motion. Every action is named, reachable, visibly focused and cancellable where applicable |
+| Shake the pointer back and forth (≥ 3 reversals in 450 ms), then repeat during a button drag, interactive window move, pointer lock and under Reduce Motion | Cursor magnifies smoothly to 2.5×–3.0× via `spatialFast` with exact proportional hotspot alignment and returns smoothly to 1.0× within ~600 ms after stopping. All suppressed states stay at 1.0× and never open an assistant or popup |
 
 ### App walkthroughs
 

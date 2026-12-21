@@ -3357,3 +3357,71 @@ static NSUInteger LWProgramLowerBoundStart(NSArray *progs, NSTimeInterval ts) {
 }
 
 @end
+
+// ---- LWPipSession ----
+
+const CGFloat LWPipDefaultWidth = 384.0;
+const CGFloat LWPipDefaultHeight = 216.0;
+const CGFloat LWPipMinWidth = 288.0;
+const CGFloat LWPipMinHeight = 162.0;
+const CGFloat LWPipMaxWidth = 768.0;
+const CGFloat LWPipMaxHeight = 432.0;
+NSString *const LWPipWindowTitle = @"Watch — Picture in Picture";
+
+@implementation LWPipSession
+- (id)init {
+    if ((self = [super init])) {
+        active = NO;
+        currentSize = NSMakeSize(LWPipDefaultWidth, LWPipDefaultHeight);
+    }
+    return self;
+}
+
+- (BOOL)isActive { return active; }
+- (NSString *)windowTitle { return LWPipWindowTitle; }
+- (NSString *)toggleActionAccessibilityLabel {
+    return active ? @"Return to Full Window" : @"Enter Picture in Picture";
+}
+- (NSSize)defaultSize { return NSMakeSize(LWPipDefaultWidth, LWPipDefaultHeight); }
+- (NSSize)minSize { return NSMakeSize(LWPipMinWidth, LWPipMinHeight); }
+- (NSSize)maxSize { return NSMakeSize(LWPipMaxWidth, LWPipMaxHeight); }
+- (NSSize)currentSize { return currentSize; }
+
+- (NSSize)fittedSizeForProposedSize:(NSSize)proposed {
+    const CGFloat aspect = 16.0 / 9.0;
+    CGFloat w = proposed.width;
+    if (w <= 0.0 && proposed.height > 0.0) {
+        w = proposed.height * aspect;
+    } else if (w <= 0.0) {
+        w = LWPipDefaultWidth;
+    }
+    if (w < LWPipMinWidth) w = LWPipMinWidth;
+    if (w > LWPipMaxWidth) w = LWPipMaxWidth;
+    CGFloat h = round(w / aspect);
+    if (h < LWPipMinHeight) {
+        h = LWPipMinHeight;
+        w = LWPipMinWidth;
+    } else if (h > LWPipMaxHeight) {
+        h = LWPipMaxHeight;
+        w = LWPipMaxWidth;
+    }
+    currentSize = NSMakeSize(round(w), h);
+    return currentSize;
+}
+
+- (void)enterPip {
+    active = YES;
+}
+
+- (void)returnToFullWindow {
+    active = NO;
+}
+
+- (void)closePipWithActivePlayback:(BOOL)hasActivePlayback
+                shouldStopPlayback:(BOOL *)shouldStopOut {
+    active = NO;
+    if (shouldStopOut) {
+        *shouldStopOut = hasActivePlayback;
+    }
+}
+@end

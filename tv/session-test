@@ -177,6 +177,15 @@ shot edit-source
 key Escape
 sleep .3
 
+# Toggle Picture in Picture (Ctrl+Shift+P), verify floating PiP window, then return
+ctrl_shift p
+sleep .6
+wlrctl toplevel list | tee "$OUT/pip-toplevels.log" | grep -q '^LumenWatch: Watch — Picture in Picture'
+shot pip
+ctrl_shift p
+sleep .5
+wlrctl toplevel list state:active | grep -q '^LumenWatch:'
+
 # Restart playback at 0:00 so the short local fixture clip stays actively streaming in background
 gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
     --object-path /org/mpris/MediaPlayer2 \

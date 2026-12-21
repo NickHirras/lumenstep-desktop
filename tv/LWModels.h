@@ -382,3 +382,31 @@ typedef enum {
 - (NSDictionary *)checkpointDictionary;
 - (void)restoreFromCheckpointDictionary:(NSDictionary *)dict;
 @end
+
+// ---- Picture-in-Picture State & Geometry Contract ----
+
+extern const CGFloat LWPipDefaultWidth;
+extern const CGFloat LWPipDefaultHeight;
+extern const CGFloat LWPipMinWidth;
+extern const CGFloat LWPipMinHeight;
+extern const CGFloat LWPipMaxWidth;
+extern const CGFloat LWPipMaxHeight;
+extern NSString *const LWPipWindowTitle;
+
+@interface LWPipSession : NSObject {
+    BOOL active;
+    NSSize currentSize;
+}
+- (BOOL)isActive;
+- (NSString *)windowTitle;
+- (NSString *)toggleActionAccessibilityLabel;
+- (NSSize)defaultSize;
+- (NSSize)minSize;
+- (NSSize)maxSize;
+- (NSSize)currentSize;
+- (NSSize)fittedSizeForProposedSize:(NSSize)proposed;
+- (void)enterPip;
+- (void)returnToFullWindow;
+- (void)closePipWithActivePlayback:(BOOL)hasActivePlayback
+                shouldStopPlayback:(BOOL *)shouldStopOut;
+@end

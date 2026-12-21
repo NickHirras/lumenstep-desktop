@@ -42,7 +42,9 @@ typedef enum {
     LMCheckpoint *checkpoint;
 
     LMDocumentWindow *mainWindow;
+    LMWindow *pipWindow;
     LMWindow *activityWindow;
+    LWPipSession *pipSession;
     LMActivity *playActivity;
     LMActivity *recordActivity;
     void *mprisSession;
@@ -51,6 +53,7 @@ typedef enum {
     LWAspectMode aspectMode;
     BOOL theatreMode;
     BOOL fullScreenMode;
+    BOOL pipMode;
     BOOL prefersSidebar;
     LMPane compactPane;
     CGFloat savedNavWidth;
@@ -112,6 +115,10 @@ typedef enum {
 - (void)toggleSidebar:(id)sender;
 - (void)toggleTheatreMode:(id)sender;
 - (void)toggleFullScreen:(id)sender;
+- (void)togglePictureInPicture:(id)sender;
+- (void)enterPictureInPicture:(id)sender;
+- (void)exitPictureInPicture:(id)sender;
+- (BOOL)isInPictureInPicture;
 - (void)cycleAspectMode:(id)sender;
 - (void)expandGuideSplit:(id)sender;
 - (void)shrinkGuideSplit:(id)sender;

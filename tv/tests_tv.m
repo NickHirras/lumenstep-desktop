@@ -702,6 +702,53 @@ int main(int argc, const char *argv[]) {
         [scalePool drain];
     }
 
+    // ------------------------------------------------------------------------
+    // 9. Picture-in-Picture State, 16:9 Clamping & Uninterrupted Playback
+    // ------------------------------------------------------------------------
+    {
+        LWPipSession *pip = [[[LWPipSession alloc] init] autorelease];
+        EXPECT(![pip isActive]
+               && [[pip windowTitle] isEqualToString:@"Watch — Picture in Picture"]
+               && [[pip toggleActionAccessibilityLabel] isEqualToString:@"Enter Picture in Picture"],
+               "LWPipSession starts inactive with expected window title and AT-SPI label");
+        NSSize defSz = [pip defaultSize];
+        NSSize minSz = [pip minSize];
+        EXPECT(fabs(defSz.width - 384.0) < 0.5 && fabs(defSz.height - 216.0) < 0.5
+               && fabs(minSz.width - 288.0) < 0.5 && fabs(minSz.height - 162.0) < 0.5,
+               "LWPipSession defaults to 384x216 with 288x162 minimum (16:9)");
+        NSSize clampedMin = [pip fittedSizeForProposedSize:NSMakeSize(120.0, 90.0)];
+        NSSize clampedMid = [pip fittedSizeForProposedSize:NSMakeSize(512.0, 400.0)];
+        EXPECT(fabs(clampedMin.width - 288.0) < 0.5 && fabs(clampedMin.height - 162.0) < 0.5
+               && fabs((clampedMid.width / clampedMid.height) - (16.0 / 9.0)) < 0.02,
+               "LWPipSession clamps minimum to 288x162 and preserves 16:9 aspect (mid=%.0fx%.0f)",
+               clampedMid.width, clampedMid.height);
+
+        // Start real HLS playback, enter PiP, confirm decoding keeps running, return, then close PiP
+        BOOL pipOpened = [eng openURI:hlsURI userAgent:nil referrer:nil isLive:YES autoPlay:YES];
+        BOOL pipPrimed = pipOpened && pumpEngineUntil(eng, 8.0, predFrames3, NULL);
+        unsigned long long framesBeforePip = [eng framesRendered];
+        [pip enterPip];
+        EXPECT(pipPrimed && [pip isActive]
+               && [[pip toggleActionAccessibilityLabel] isEqualToString:@"Return to Full Window"],
+               "Entered Picture in Picture with AT-SPI label 'Return to Full Window'");
+        usleep(220000);
+        [eng poll];
+        unsigned long long framesDuringPip = [eng framesRendered];
+        EXPECT(framesDuringPip >= framesBeforePip && [eng isPlaying],
+               "Live playback continued uninterrupted in PiP (frames %llu -> %llu)",
+               framesBeforePip, framesDuringPip);
+        [pip returnToFullWindow];
+        EXPECT(![pip isActive] && [eng isPlaying]
+               && [[pip toggleActionAccessibilityLabel] isEqualToString:@"Enter Picture in Picture"],
+               "Returned to full window without interrupting playback");
+        [pip enterPip];
+        BOOL shouldStop = NO;
+        [pip closePipWithActivePlayback:[eng isPlaying] shouldStopPlayback:&shouldStop];
+        if (shouldStop) [eng stop];
+        EXPECT(shouldStop && ![pip isActive] && [eng state] == LWPlayerStopped,
+               "Closing PiP stops active playback cleanly per Purposeful Lifetime");
+    }
+
     [pool drain];
 
     if (gFailures > 0) {

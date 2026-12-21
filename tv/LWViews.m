@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Lumen Watch (IPTV) — HIG Views, Transport, Stage, Recordings, Source Sheet, and Main Controller.
 #import "LWViews.h"
+#import <GNUstepGUI/GSDisplayServer.h>
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenBar.inc"
@@ -93,6 +94,15 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 @interface NSWindow (LWFullScreenSupport)
 - (void)toggleFullScreen:(id)sender;
 @end
+
+@interface GSDisplayServer (LWPipWindowSupport)
+- (void)moveToplevel:(int)win;
+- (void)showWindowMenu:(int)win atPoint:(NSPoint)point;
+@end
+
+@class LWPipIconButton;
+@class LWPipContentView;
+@class LWPipWindow;
 
 // ---- Custom Flipped Container & Window ----
 
@@ -196,9 +206,41 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMBarButton *ccBtn;
     LMBarButton *recordBtn;
     LMBarButton *theatreBtn;
+    LWPipIconButton *pipBtn;
 }
 - (void)refreshState;
 - (void)syncClockAndSliderOnly;
+@end
+
+// ---- Picture-in-Picture Icon Button & Floating Window ----
+
+@interface LWPipIconButton : LMBarButton {
+@public
+    BOOL returning;
+}
+- (void)setReturning:(BOOL)flag;
+@end
+
+@interface LWPipWindow : LMWindow {
+@public
+    LWWatchController *controller; // non-owning
+}
+@end
+
+@interface LWPipContentView : NSView {
+@public
+    LWWatchController *controller; // non-owning
+    LMTransportButton *playBtn;
+    LMBarButton *muteBtn;
+    LWPipIconButton *returnBtn;
+    LMBarButton *closeBtn;
+    NSTextField *titleLabel;
+    NSPoint dragStart;
+    BOOL draggingWindow;
+}
+- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl;
+- (void)refreshState;
+- (void)layoutControls;
 @end
 
 // ---- Now & Next EPG Schedule Card ----
@@ -1573,6 +1615,13 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [theatreBtn setOutlined:YES];
         [self addSubview:theatreBtn];
 
+        pipBtn = [[[LWPipIconButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [pipBtn setTarget:ctrl];
+        [pipBtn setAction:@selector(togglePictureInPicture:)];
+        [pipBtn setOutlined:YES];
+        [pipBtn setToolTip:@"Picture in Picture (Ctrl+Shift+P)"];
+        [self addSubview:pipBtn];
+
         [self refreshState];
     }
     return self;
@@ -1589,11 +1638,19 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [nextBtn setFrame:NSMakeRect(x, y, 32.0, 32.0)]; x += 38.0;
 
     CGFloat rx = w - LMSpace2;
-    BOOL showTheatre = (!compactMini && w >= 480.0);
-    BOOL showRecord = (w >= 430.0);
-    BOOL showTracks = (!compactMini && w >= 520.0);
-    BOOL showVol = (w >= 560.0);
-    BOOL showMute = (w >= 380.0);
+    BOOL showPip = (!compactMini && w >= 440.0);
+    BOOL showTheatre = (!compactMini && w >= 516.0);
+    BOOL showRecord = (w >= 470.0);
+    BOOL showTracks = (!compactMini && w >= 560.0);
+    BOOL showVol = (w >= 610.0);
+    BOOL showMute = (w >= 390.0);
+
+    [pipBtn setHidden:!showPip];
+    if (showPip) {
+        rx -= 32.0;
+        [pipBtn setFrame:NSMakeRect(rx, y, 32.0, 32.0)];
+        rx -= LMSpace1;
+    }
 
     [theatreBtn setHidden:!showTheatre];
     if (showTheatre) {
@@ -1715,6 +1772,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     [theatreBtn configure:@"Theatre mode" label:controller->theatreMode ? @"Exit" : @"Theatre"
                  selected:controller->theatreMode palette:p];
+    if (pipBtn) {
+        BOOL inPip = [controller isInPictureInPicture];
+        [pipBtn setReturning:inPip];
+        [pipBtn configure:[controller->pipSession toggleActionAccessibilityLabel]
+                    label:@""
+                 selected:inPip
+                  palette:p];
+    }
     [self layoutSubviews];
     [self setNeedsDisplay:YES];
 }
@@ -1754,6 +1819,363 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [LMRawColor(p.border) setFill];
     NSRectFill(NSMakeRect(0.0, 0.0, NSWidth(b), 1.0));
     NSRectFill(NSMakeRect(0.0, NSHeight(b) - 1.0, NSWidth(b), 1.0));
+}
+@end
+
+// =====================================================================
+// Picture-in-Picture Icon Button, Floating Window & Content View
+// =====================================================================
+
+@implementation LWPipIconButton
+- (void)setReturning:(BOOL)flag {
+    if (returning == flag) return;
+    returning = flag;
+    [self setToolTip:flag ? @"Return to Full Window (Ctrl+Shift+P)" : @"Enter Picture in Picture (Ctrl+Shift+P)"];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSString *)accessibilityLabel {
+    return returning ? @"Return to Full Window" : @"Enter Picture in Picture";
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    CGFloat side = 18.0;
+    NSRect box = NSMakeRect(round(NSMidX(b) - side * 0.5),
+                            round(NSMidY(b) - side * 0.5), side, side);
+    CGFloat s = side / 20.0;
+    NSColor *ink = [self isEnabled] ? LMRawColor(p.ink) : LMRawColor(p.muted);
+    NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:
+        NSMakeRect(NSMinX(box) + 2.0 * s, NSMinY(box) + 3.5 * s, 16.0 * s, 13.0 * s)
+        xRadius:2.0 * s yRadius:2.0 * s];
+    [frame setLineWidth:LMStrokeIcon * s];
+    [ink setStroke];
+    [frame stroke];
+
+    if (returning) {
+        // Inner-to-outer arrow symbolizing return to full window
+        NSBezierPath *arr = [NSBezierPath bezierPath];
+        [arr setLineWidth:LMStrokeIcon * s];
+        [arr setLineCapStyle:NSRoundLineCapStyle];
+        [arr setLineJoinStyle:NSRoundLineJoinStyle];
+        [arr moveToPoint:NSMakePoint(NSMinX(box) + 12.5 * s, NSMinY(box) + 12.0 * s)];
+        [arr lineToPoint:NSMakePoint(NSMinX(box) + 7.5 * s, NSMinY(box) + 7.0 * s)];
+        [arr moveToPoint:NSMakePoint(NSMinX(box) + 7.5 * s, NSMinY(box) + 11.2 * s)];
+        [arr lineToPoint:NSMakePoint(NSMinX(box) + 7.5 * s, NSMinY(box) + 7.0 * s)];
+        [arr lineToPoint:NSMakePoint(NSMinX(box) + 11.7 * s, NSMinY(box) + 7.0 * s)];
+        [arr stroke];
+    } else {
+        // Filled lower-trailing inset representing the floating PiP surface
+        NSRect inset = NSMakeRect(NSMinX(box) + 10.0 * s, NSMinY(box) + 9.5 * s, 6.0 * s, 4.8 * s);
+        NSBezierPath *pip = [NSBezierPath bezierPathWithRoundedRect:inset xRadius:1.0 * s yRadius:1.0 * s];
+        [LMRawColor(p.accentText) setFill];
+        [pip fill];
+    }
+}
+@end
+
+@implementation LWPipWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown && controller) {
+        NSString *chars = [event charactersIgnoringModifiers];
+        unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
+        NSUInteger mods = [event modifierFlags];
+        if (k == 27) {
+            [controller exitPictureInPicture:self];
+            return;
+        }
+        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) &&
+            [[chars lowercaseString] isEqualToString:@"w"]) {
+            [self performClose:self];
+            return;
+        }
+        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) &&
+            [[chars lowercaseString] isEqualToString:@"q"]) {
+            [NSApp terminate:self];
+            return;
+        }
+        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) && (mods & NSShiftKeyMask) &&
+            [[chars lowercaseString] isEqualToString:@"p"] && ![event isARepeat]) {
+            [controller exitPictureInPicture:self];
+            return;
+        }
+        if (k == ' ' && ![[self firstResponder] isKindOfClass:[NSButton class]] && ![event isARepeat]) {
+            [controller togglePlayPause:self];
+            return;
+        }
+        if (!(mods & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask)) &&
+            (k == 'm' || k == 'M') && ![event isARepeat]) {
+            [controller toggleMute:self];
+            return;
+        }
+        if (k == '\t' || k == NSBackTabCharacter) {
+            if ((mods & NSShiftKeyMask) || k == NSBackTabCharacter) [self selectPreviousKeyView:nil];
+            else [self selectNextKeyView:nil];
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
+@implementation LWPipContentView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl {
+    if ((self = [super initWithFrame:frame])) {
+        controller = ctrl;
+
+        playBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [playBtn setSymbol:LMTransportPause name:@"Pause"];
+        [playBtn setTarget:ctrl];
+        [playBtn setAction:@selector(togglePlayPause:)];
+        [self addSubview:playBtn];
+
+        muteBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [muteBtn setOutlined:YES];
+        [muteBtn setTarget:ctrl];
+        [muteBtn setAction:@selector(toggleMute:)];
+        [self addSubview:muteBtn];
+
+        titleLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [titleLabel setEditable:NO];
+        [titleLabel setSelectable:NO];
+        [titleLabel setBezeled:NO];
+        [titleLabel setDrawsBackground:NO];
+        [titleLabel setFont:LMFont(LMTypeCaptionSize, YES)];
+        [[titleLabel cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+        [self addSubview:titleLabel];
+
+        returnBtn = [[[LWPipIconButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [returnBtn setOutlined:YES];
+        [returnBtn setReturning:YES];
+        [returnBtn setTarget:ctrl];
+        [returnBtn setAction:@selector(exitPictureInPicture:)];
+        [self addSubview:returnBtn];
+
+        closeBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [closeBtn setOutlined:YES];
+        [closeBtn setIcon:LMIconClose];
+        [closeBtn setTarget:ctrl];
+        [closeBtn setAction:@selector(closePipWindowAction:)];
+        [self addSubview:closeBtn];
+
+        [playBtn setNextKeyView:muteBtn];
+        [muteBtn setNextKeyView:returnBtn];
+        [returnBtn setNextKeyView:closeBtn];
+        [closeBtn setNextKeyView:playBtn];
+
+        [self refreshState];
+    }
+    return self;
+}
+
+- (CGFloat)barHeight { return 40.0; }
+
+- (void)layoutControls {
+    NSRect b = [self bounds];
+    CGFloat w = NSWidth(b);
+    CGFloat bh = [self barHeight];
+    CGFloat by = NSHeight(b) - bh + round((bh - 32.0) * 0.5);
+
+    CGFloat lx = LMSpace2;
+    [playBtn setFrame:NSMakeRect(lx, by, 32.0, 32.0)];
+    lx += 36.0;
+    CGFloat muteW = (w >= 340.0) ? 58.0 : 48.0;
+    [muteBtn setFrame:NSMakeRect(lx, by, muteW, 32.0)];
+    lx += muteW + LMSpace2;
+
+    CGFloat rx = w - LMSpace2;
+    rx -= 32.0;
+    [closeBtn setFrame:NSMakeRect(rx, by, 32.0, 32.0)];
+    rx -= (LMSpace1 + 32.0);
+    [returnBtn setFrame:NSMakeRect(rx, by, 32.0, 32.0)];
+    rx -= LMSpace2;
+
+    CGFloat availTitle = rx - lx;
+    if (availTitle >= 48.0) {
+        [titleLabel setHidden:NO];
+        [titleLabel setFrame:NSMakeRect(lx, NSHeight(b) - bh + round((bh - 18.0) * 0.5), availTitle, 18.0)];
+    } else {
+        [titleLabel setHidden:YES];
+    }
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+    (void)oldSize;
+    [self layoutControls];
+}
+
+- (void)refreshState {
+    if (!controller) return;
+    LMPalette p = LMPaletteCurrent();
+    LWStreamEngine *engine = controller->engine;
+    BOOL playing = ([engine isPlaying] || [engine isConnecting]);
+    [playBtn setSymbol:playing ? LMTransportPause : LMTransportPlay
+                  name:playing ? @"Pause" : @"Play"];
+    [playBtn setEnabled:([controller playingChannel] != nil || [controller playingRecording] != nil || [controller selectedChannel] != nil)];
+
+    BOOL muted = [engine isMuted];
+    [muteBtn configure:muted ? @"Unmute" : @"Mute"
+                 label:muted ? @"Muted" : @"Mute"
+              selected:muted
+               palette:p];
+
+    [returnBtn setReturning:YES];
+    [returnBtn configure:@"Return to Full Window" label:@"" selected:NO palette:p];
+    [closeBtn configure:@"Close Picture in Picture" label:@"" selected:NO palette:p];
+
+    LWChannel *ch = [controller playingChannel];
+    LWRecording *rec = ch ? nil : [controller playingRecording];
+    NSString *lbl = [[ch name] length] ? [ch name]
+        : ([[rec programTitle] length] ? [rec programTitle] : ([rec channelName] ?: @"Watch"));
+    [titleLabel setStringValue:lbl];
+    [titleLabel setTextColor:LMRawColor(p.ink)];
+    [titleLabel setToolTip:lbl];
+
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    dragStart = [event locationInWindow];
+    draggingWindow = NO;
+    if (p.y < NSHeight([self bounds]) - [self barHeight] && [event clickCount] == 2) {
+        [controller exitPictureInPicture:self];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (draggingWindow) return;
+    NSPoint p = [event locationInWindow];
+    if (hypot(p.x - dragStart.x, p.y - dragStart.y) >= LMDragThreshold) {
+        draggingWindow = YES;
+        GSDisplayServer *server = GSCurrentServer();
+        if ([server respondsToSelector:@selector(moveToplevel:)]) {
+            [server moveToplevel:(int)[[self window] windowNumber]];
+        }
+    }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    draggingWindow = NO;
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    GSDisplayServer *server = GSCurrentServer();
+    if ([server respondsToSelector:@selector(showWindowMenu:atPoint:)]) {
+        [server showWindowMenu:(int)[[self window] windowNumber] atPoint:[event locationInWindow]];
+    }
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    NSRect b = [self bounds];
+    CGFloat bh = [self barHeight];
+    NSRect stage = NSMakeRect(0.0, 0.0, NSWidth(b), MAX(0.0, NSHeight(b) - bh));
+    [[NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:1.0] setFill];
+    NSRectFill(stage);
+
+    if (controller) {
+        LWStreamEngine *engine = controller->engine;
+        LWPlayerState st = [engine state];
+        NSBitmapImageRep *frame = [engine currentFrame];
+        if (frame && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
+            NSSize imgSz = NSMakeSize([frame pixelsWide], [frame pixelsHigh]);
+            if (imgSz.width <= 0.0) imgSz = [frame size];
+            double imgAspect = imgSz.height > 0.0 ? (imgSz.width / imgSz.height) : (16.0 / 9.0);
+            double boxAspect = NSHeight(stage) > 0.0 ? (NSWidth(stage) / NSHeight(stage)) : (16.0 / 9.0);
+            double dw, dh;
+            if (boxAspect > imgAspect) {
+                dh = NSHeight(stage);
+                dw = dh * imgAspect;
+            } else {
+                dw = NSWidth(stage);
+                dh = dw / imgAspect;
+            }
+            NSRect dst = NSMakeRect(round(NSMidX(stage) - dw * 0.5),
+                                    round(NSMidY(stage) - dh * 0.5),
+                                    round(dw), round(dh));
+            [NSGraphicsContext saveGraphicsState];
+            NSRectClip(stage);
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            [xf translateXBy:0.0 yBy:NSMinY(dst) + NSMaxY(dst)];
+            [xf scaleXBy:1.0 yBy:-1.0];
+            [xf concat];
+            [frame drawInRect:dst];
+            [NSGraphicsContext restoreGraphicsState];
+        } else {
+            NSMutableParagraphStyle *cp = [[[NSMutableParagraphStyle alloc] init] autorelease];
+            [cp setAlignment:NSCenterTextAlignment];
+            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(LMTypeLabelSize, YES), NSFontAttributeName,
+                [NSColor colorWithCalibratedWhite:0.90 alpha:1.0], NSForegroundColorAttributeName,
+                cp, NSParagraphStyleAttributeName, nil];
+            NSString *msg = [engine isConnecting] ? @"Connecting…" : @"Ready for Picture in Picture";
+            [msg drawInRect:NSMakeRect(16.0, round(NSMidY(stage) - 10.0), NSWidth(stage) - 32.0, 22.0)
+             withAttributes:attrs];
+        }
+
+        // Compact top-left live badge
+        if (st == LWPlayerPlaying || st == LWPlayerPaused) {
+            NSString *badge = [engine isLiveStream] ? @"LIVE" : @"DVR";
+            NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(10.0, YES), NSFontAttributeName,
+                [NSColor whiteColor], NSForegroundColorAttributeName, nil];
+            NSSize pSz = [badge sizeWithAttributes:pAttrs];
+            NSRect pr = NSMakeRect(10.0, 10.0, ceil(pSz.width) + 22.0, 20.0);
+            [[NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:0.78] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:pr xRadius:10.0 yRadius:10.0] fill];
+            NSColor *dot = [engine isLiveStream]
+                ? (st == LWPlayerPlaying
+                    ? [NSColor colorWithCalibratedRed:0x22/255.0 green:0xc5/255.0 blue:0x5e/255.0 alpha:1.0]
+                    : [NSColor colorWithCalibratedRed:0xf5/255.0 green:0x9e/255.0 blue:0x0b/255.0 alpha:1.0])
+                : [NSColor colorWithCalibratedRed:0x60/255.0 green:0xa5/255.0 blue:0xfa/255.0 alpha:1.0];
+            [dot setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMinX(pr) + 7.0, NSMinY(pr) + 6.5, 7.0, 7.0)] fill];
+            [badge drawAtPoint:NSMakePoint(NSMinX(pr) + 17.0, round(NSMinY(pr) + (20.0 - pSz.height) * 0.5))
+                withAttributes:pAttrs];
+        }
+
+        // Closed captions plate above the control bar
+        NSString *subText = [engine currentSubtitleText];
+        if ([subText length] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
+            CGFloat maxW = MAX(100.0, NSWidth(stage) - 24.0);
+            NSMutableParagraphStyle *sp = [[[NSMutableParagraphStyle alloc] init] autorelease];
+            [sp setAlignment:NSCenterTextAlignment];
+            [sp setLineBreakMode:NSLineBreakByWordWrapping];
+            NSDictionary *sAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
+                [NSColor whiteColor], NSForegroundColorAttributeName,
+                sp, NSParagraphStyleAttributeName, nil];
+            NSRect m = [subText boundingRectWithSize:NSMakeSize(maxW - 16.0, 60.0)
+                                             options:NSStringDrawingUsesLineFragmentOrigin
+                                          attributes:sAttrs];
+            CGFloat pw = MIN(maxW, ceil(NSWidth(m)) + 18.0);
+            CGFloat ph = ceil(NSHeight(m)) + 8.0;
+            NSRect pl = NSMakeRect(round((NSWidth(stage) - pw) * 0.5),
+                                   MAX(34.0, NSHeight(stage) - ph - 8.0), pw, ph);
+            [[NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:0.90] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:pl xRadius:6.0 yRadius:6.0] fill];
+            [subText drawInRect:NSInsetRect(pl, 9.0, 4.0) withAttributes:sAttrs];
+        }
+    }
+
+    // Opaque raised control bar plate
+    LMPalette p = LMPaletteCurrent();
+    NSRect bar = NSMakeRect(0.0, NSHeight(b) - bh, NSWidth(b), bh);
+    [LMRawColor(p.headerBg) setFill];
+    NSRectFill(bar);
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0.0, NSMinY(bar), NSWidth(b), 1.0));
 }
 @end
 
@@ -2959,6 +3381,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         }
         engine = [[LWStreamEngine alloc] init];
         recorder = [[LWStreamRecorder alloc] init];
+        pipSession = [[LWPipSession alloc] init];
         checkpoint = [[LMCheckpoint alloc] initWithPath:[stateDirectory stringByAppendingPathComponent:@"watch.plist"]
                                               byteLimit:64 * 1024 * 1024];
 
@@ -3017,6 +3440,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     [activityWindow setDelegate:nil];
     [activityWindow release];
+    [pipWindow setDelegate:nil];
+    [pipWindow release];
+    [pipSession release];
     [mainWindow setDelegate:nil];
     [mainWindow release];
     [super dealloc];
@@ -3320,9 +3746,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (void)raisePlayer:(id)sender {
     (void)sender;
+    if (pipMode && pipWindow) {
+        [self exitPictureInPicture:sender];
+        return;
+    }
     [self buildMainWindowIfNeeded];
     if ([mainWindow isMiniaturized]) [mainWindow deminiaturize:nil];
     [mainWindow makeKeyAndOrderFront:nil];
+    [[LMLifetime shared] openWindow:mainWindow];
     [NSApp activateIgnoringOtherApps:YES];
     if (activityWindow && [activityWindow isVisible]) {
         [activityWindow close];
@@ -3381,6 +3812,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->sourceSheet syncTheme];
     [root->directorySheet syncTheme];
     [root->toastView setNeedsDisplay:YES];
+    if (pipWindow) {
+        LWPipContentView *pv = (LWPipContentView *)[pipWindow contentView];
+        if ([pv isKindOfClass:[LWPipContentView class]]) [pv refreshState];
+    }
     if (activityWindow) [[self activityContentView] refresh];
     if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
     [root setNeedsDisplay:YES];
@@ -3755,6 +4190,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->epgCard refreshState];
     if (activityWindow && [activityWindow isVisible]) {
         [[self activityContentView] refresh];
+    }
+    if (pipWindow && [pipWindow isVisible]) {
+        LWPipContentView *pv = (LWPipContentView *)[pipWindow contentView];
+        if ([pv isKindOfClass:[LWPipContentView class]]) [pv refreshState];
     }
     LMPalette p = LMPaletteCurrent();
     BOOL isRec = [recorder isRecording];
@@ -4196,6 +4635,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         if (root && root->videoStage && ![root->videoStage isHidden]) {
             [root->videoStage setNeedsDisplay:YES];
         }
+        if (pipMode && pipWindow && [pipWindow isVisible]) {
+            [[pipWindow contentView] setNeedsDisplay:YES];
+        }
     }
 
     if (ev & LWEnginePollState) {
@@ -4274,7 +4716,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
 
-    if (!playing && !recording && ![mainWindow isVisible]) {
+    if (!playing && !recording && ![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
         if (activityWindow && [activityWindow isVisible]) {
             [activityWindow close];
             [[LMLifetime shared] retireWindow:activityWindow];
@@ -4286,7 +4728,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)syncBackgroundTrayAfterClose {
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
     LWPumpMediaSession((LWMediaSession *)mprisSession);
-    if (![mainWindow isVisible] &&
+    if (![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible]) &&
         ([recorder isRecording] || [engine isPlaying] || [engine isConnecting]) &&
         !LWTrayHasHost((LWMediaSession *)mprisSession)) {
         // Fallback only on non-LumenStep desktops with no StatusNotifierWatcher tray host.
@@ -4339,7 +4781,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     LWActivityView *av = [self activityContentView];
     if (av) [av refresh];
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
-    if (![mainWindow isVisible]) {
+    if (![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
         if (activityWindow && [activityWindow isVisible]) {
             [activityWindow close];
             [[LMLifetime shared] retireWindow:activityWindow];
@@ -4348,7 +4790,27 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
 }
 
+- (NSSize)windowWillResize:(NSWindow *)sender toSize:(NSSize)frameSize {
+    if (sender == pipWindow && pipSession) {
+        return [pipSession fittedSizeForProposedSize:frameSize];
+    }
+    return frameSize;
+}
+
 - (BOOL)windowShouldClose:(id)sender {
+    if (sender == pipWindow) {
+        BOOL hasActive = ([engine isPlaying] || [engine isConnecting] || [engine isPaused]);
+        BOOL shouldStop = NO;
+        [pipSession closePipWithActivePlayback:hasActive shouldStopPlayback:&shouldStop];
+        pipMode = NO;
+        if (shouldStop) {
+            [self stopPlayback:nil];
+        }
+        [self flushCheckpointSilently];
+        [[LMLifetime shared] retireWindow:pipWindow];
+        [self updateLifetimeActivities];
+        return YES;
+    }
     if (sender == mainWindow) {
         LWRootView *root = [self rootView];
         if (root && root->sourceSheet && ![root->sourceSheet isHidden]) {
@@ -4480,6 +4942,98 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
     [self syncAppearance];
     [self layoutViews];
+}
+
+// ---- Picture in Picture Mode ----
+
+- (BOOL)isInPictureInPicture {
+    return pipMode && [pipSession isActive];
+}
+
+- (void)closePipWindowAction:(id)sender {
+    (void)sender;
+    if (pipWindow) {
+        [pipWindow performClose:sender];
+    }
+}
+
+- (void)buildPipWindowIfNeeded {
+    if (pipWindow) return;
+    NSSize defSz = [pipSession defaultSize];
+    NSRect frame = NSMakeRect(0.0, 0.0, defSz.width, defSz.height);
+    LWPipWindow *win = [[LWPipWindow alloc] initWithContentRect:frame
+                                                      styleMask:(NSTitledWindowMask | NSClosableWindowMask |
+                                                                 NSMiniaturizableWindowMask | NSResizableWindowMask)
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+    win->controller = self;
+    [win setTitle:[pipSession windowTitle]];
+    [win setLevel:NSFloatingWindowLevel];
+    [win setReleasedWhenClosed:NO];
+    [win setContentMinSize:[pipSession minSize]];
+    [win setContentMaxSize:[pipSession maxSize]];
+    [win setContentAspectRatio:NSMakeSize(16.0, 9.0)];
+    [win setDelegate:self];
+    LWPipContentView *content = [[[LWPipContentView alloc] initWithFrame:frame controller:self] autorelease];
+    [win setContentView:content];
+    [win recalculateKeyViewLoop];
+    pipWindow = win;
+}
+
+- (void)enterPictureInPicture:(id)sender {
+    (void)sender;
+    if (pipMode && pipWindow && [pipWindow isVisible]) {
+        [pipWindow makeKeyAndOrderFront:nil];
+        return;
+    }
+    if ([engine state] == LWPlayerStopped && ![engine isConnecting]) {
+        LWChannel *sel = [self selectedChannel];
+        if (sel) [self playChannel:sel];
+    }
+    if (fullScreenMode) {
+        fullScreenMode = NO;
+        if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) {
+            [mainWindow toggleFullScreen:nil];
+        }
+    }
+    theatreMode = NO;
+    [self buildPipWindowIfNeeded];
+    [pipSession enterPip];
+    pipMode = YES;
+    LWPipContentView *pv = (LWPipContentView *)[pipWindow contentView];
+    if ([pv isKindOfClass:[LWPipContentView class]]) [pv refreshState];
+    [pipWindow makeKeyAndOrderFront:nil];
+    [[LMLifetime shared] openWindow:pipWindow];
+    if (mainWindow) {
+        [mainWindow orderOut:nil];
+        [[LMLifetime shared] retireWindow:mainWindow];
+    }
+    [self updateTransportAndEPG];
+    [self updateLifetimeActivities];
+}
+
+- (void)exitPictureInPicture:(id)sender {
+    (void)sender;
+    if (!pipMode && !(pipWindow && [pipWindow isVisible])) return;
+    [pipSession returnToFullWindow];
+    pipMode = NO;
+    [self buildMainWindowIfNeeded];
+    if ([mainWindow isMiniaturized]) [mainWindow deminiaturize:nil];
+    [mainWindow makeKeyAndOrderFront:nil];
+    [[LMLifetime shared] openWindow:mainWindow];
+    [NSApp activateIgnoringOtherApps:YES];
+    if (pipWindow) {
+        [pipWindow orderOut:nil];
+        [[LMLifetime shared] retireWindow:pipWindow];
+    }
+    [self layoutViews];
+    [self updateTransportAndEPG];
+    [self updateLifetimeActivities];
+}
+
+- (void)togglePictureInPicture:(id)sender {
+    if ([self isInPictureInPicture]) [self exitPictureInPicture:sender];
+    else [self enterPictureInPicture:sender];
 }
 
 - (void)cycleAspectMode:(id)sender {
@@ -5057,6 +5611,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     }
     if (sel_isEqual(a, @selector(copyStreamAddress:))) {
         return (([self playingChannel] ?: [self selectedChannel]) != nil);
+    }
+    if (sel_isEqual(a, @selector(togglePictureInPicture:))) {
+        [item setTitle:[self isInPictureInPicture]
+            ? @"Return to Full Window"
+            : @"Picture in Picture"];
+        return YES;
     }
     if (sel_isEqual(a, @selector(expandGuideSplit:)) ||
         sel_isEqual(a, @selector(shrinkGuideSplit:)) ||

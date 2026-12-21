@@ -78,10 +78,22 @@ Keep groups on one output and workspace. Recompute boundaries from fractions whe
 
 Follow [session restoration](README.md#shell-responsibilities). Persist group geometry only with eligible windows, scoped opaque IDs and restore enabled. Skip ambiguous matches. Never save titles, thumbnails or live handles. A shell restart reads the compositor's live groups without repositioning them.
 
+## Picture-in-Picture and floating mini surfaces
+
+Picture-in-Picture (PiP) windows and compact media mini-surfaces (such as **Watch — Picture in Picture**, **Now Playing**, and browser PiP windows) stay visible beside ongoing work without competing with tiled layouts.
+
+* **Layering, margins and corners.** Float above normal application windows on the `always-on-top` utility layer without stealing keyboard focus on automatic updates. Respect panel, dock and exclusive-zone reservations with a **`16`-unit (`LMSpace4`)** margin from work-area edges, and round all four corners with the **`12`-unit (`LMRadiusWindow`)** window radius. Exclude PiP windows from tiling groups, **Arrange Windows…**, and Maximize.
+* **Initial placement.** Place newly mapped PiP windows in the **bottom-trailing** work-area corner (`bottom-right` in LTR, `bottom-left` in RTL) inset by `16` units, falling back to the next free corner (`top-trailing`, `bottom-leading`, `top-leading`) when another untucked PiP window already occupies it.
+* **Magnetic 4-corner snap and velocity projection.** Dragging tracks the pointer 1:1 with no tiling overlays. On release, project the window center via **`position + 0.14 × velocity`** (estimated from recent ~80 ms motion samples) to the nearest of the output's 4 work-area corners and glide smoothly to rest using **`spatialDefault`** (`ω = 28 s⁻¹`, `ζ = 0.78`), settling in **`0 ms`** under **Reduce Motion**. Grabbing mid-glide cancels the spring immediately.
+* **Edge tuck and peek.** Dragging a PiP window past the left or right outer output edge (or invoking **Tuck to Edge** from `Alt+Space` or keyboard shortcut) tucks the window off-screen leaving a visible **`28`-unit** rounded peek handle strip inside the work area with a directional chevron cue. Clicking the peek strip or invoking **Untuck from Edge** springs the window back to its corner (`0 ms` under **Reduce Motion**).
+* **Keyboard and accessibility.** Provide non-drag routes in the `Alt+Space` client menu (**Move to Next Corner**, **Tuck to Edge** / **Untuck from Edge**) and compositor keybinds (`Super+Shift+P` to cycle corner, `Super+Shift+T` to toggle tuck). Participating native PiP apps expose keyboard- and AT-SPI-accessible controls (`Ctrl+Shift+P` in Watch, Play/Pause, Mute, Return to Full Window, and Close) and follow [Purposeful Lifetime](README.md#purposeful-lifetime).
+* **Displays and work-area changes.** Recompute pinned corner and tucked edge coordinates cleanly on output resize, scale, rotation, or panel and dock exclusive-zone changes.
+
 ## Acceptance tests
 
 | Exercise | Required result |
 | --- | --- |
+| Map a PiP window (Watch PiP, Now Playing or browser PiP), perform a slow short drag, a fast fling past midpoint, drag past an outer horizontal edge and click the peek handle, cycle corners and tuck via keyboard, resize the output and repeat under Reduce Motion | Opens at the bottom-trailing corner with a 16-unit work-area margin, `always-on-top` and 12-unit rounding on all four corners. Velocity projection (`position + 0.14 × velocity`) snaps cleanly to the projected corner on `spatialDefault`. Over-drag leaves a 28-unit rounded peek strip and clicking or untucking restores the corner. Keyboard routes work without dragging, resize recomputes margins cleanly, and Reduce Motion settles in 0 ms |
 | Use a native header, compositor frame and a client-owned GTK or Qt header in both session modes. Repeat with a managed XWayland client in mixed mode | Keyboard and header drags agree. Client chrome stays intact. A single click still maximizes and Alt+Arrow reaches the app. |
 | Cross a monitor seam quickly, then dwell. Visit the top, a corner and a disabled target. Cancel before placement, then after placing one member | Rapid crossing is free. Preview and final edges match. The first Escape restores the move and the second scenario keeps the tile. |
 | Use 1,001 units, 125% scale, a reserved panel and conflicting minima. Change a minimum while the palette is open | No seams, overlap, clipped controls, silent eviction or stale placement. |
