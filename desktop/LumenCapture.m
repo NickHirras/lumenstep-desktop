@@ -428,13 +428,10 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         @"No audio output detected", @"deviceAudioLabel",
         @"No microphone", @"micAudioLabel",
         @"No webcam detected", @"webcamLabel",
-        [NSArray arrayWithObject:@"No audio output"], @"deviceAudioChoices",
         [NSArray arrayWithObject:@"No microphone"], @"micAudioChoices",
         [NSArray arrayWithObject:@"No webcam detected"], @"webcamChoices",
-        [NSNumber numberWithInt:0], @"deviceAudioIndex",
         [NSNumber numberWithInt:0], @"micAudioIndex",
         [NSNumber numberWithInt:0], @"webcamIndex",
-        [NSNumber numberWithBool:NO], @"deviceAudioChoicesAvailable",
         [NSNumber numberWithBool:NO], @"micAudioChoicesAvailable",
         [NSNumber numberWithBool:NO], @"webcamChoicesAvailable",
         [NSNumber numberWithBool:NO], @"micMuted",
@@ -644,9 +641,13 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [fileModePane addSubview:still];
     [fileModePane addSubview:movie];
     [self button:@"sound" title:@"Shutter sound" in:still check:YES];
-    NSArray *labels = [NSArray arrayWithObjects:@"Device audio", @"Microphone", @"Webcam", nil];
+    NSArray *labels = [NSArray arrayWithObjects:@"System audio", @"Microphone", @"Webcam", nil];
     for (int i = 0; i < 3; i++) {
         [self button:[self inputKey:i] title:[labels objectAtIndex:i] in:movie check:YES];
+        if (i == 0) {
+            inputChoices[i] = nil;
+            continue;
+        }
         inputChoices[i] = [[[LMChoice alloc] initWithFrame:NSZeroRect] autorelease];
         [inputChoices[i] setTarget:self];
         [inputChoices[i] setAction:@selector(controlAction:)];
@@ -936,7 +937,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [[controls objectForKey:@"sound"] setFrame:NSMakeRect(0, 2, split, LMSizeControl)];
     CGFloat checkW = 144, choiceX = 148, choiceW = MAX(120, w - choiceX);
     CGFloat rowY[3] = {0, 42, 104};
-    for (int i = 0; i < 3; i++) {
+    [[controls objectForKey:[self inputKey:0]] setFrame:NSMakeRect(0, rowY[0] + 2, split, LMSizeControl)];
+    for (int i = 1; i < 3; i++) {
         [[controls objectForKey:[self inputKey:i]] setFrame:NSMakeRect(0, rowY[i] + 2, checkW, LMSizeControl)];
         [inputChoices[i] setFrame:NSMakeRect(choiceX, rowY[i], choiceW, h)];
     }
@@ -988,7 +990,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         [self send:sender == windows ? @"windowIndex" : @"outputIndex" value:[NSNumber numberWithInteger:idx]];
         return;
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 1; i < 3; i++) {
         if (sender == inputChoices[i]) {
             NSString *key = [[self inputKey:i] stringByAppendingString:@"Index"];
             [self send:key value:[NSNumber numberWithInteger:[sender indexOfSelectedItem]]];
@@ -1296,7 +1298,11 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         NSString *key = i < 3 ? [self inputKey:i] : i == 3 ? @"pointer" : i == 4 ? @"clipboard" : @"sound";
         NSButton *box = [controls objectForKey:key];
         BOOL available = i == 3 || i == 5 || number(state, [key stringByAppendingString:@"Available"]);
-        if (i < 3) {
+        if (i == 0) {
+            [box setEnabled:rec && available];
+            [box setState:available && number(state, key) ? NSOnState : NSOffState];
+            [box setToolTip:text(state, @"deviceAudioLabel")];
+        } else if (i < 3) {
             NSString *choicesKey = [key stringByAppendingString:@"Choices"];
             NSString *choicesAvailKey = [key stringByAppendingString:@"ChoicesAvailable"];
             NSArray *choices = field(state, choicesKey);
@@ -1394,9 +1400,11 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
             NSControl *item = [controls objectForKey:key];
             if ([key isEqual:@"sound"]) {
                 if (!rec && [item isEnabled]) [order addObject:item];
-            } else if ([key isEqual:@"deviceAudio"] || [key isEqual:@"micAudio"] || [key isEqual:@"webcam"]) {
+            } else if ([key isEqual:@"deviceAudio"]) {
+                if (rec && [item isEnabled]) [order addObject:item];
+            } else if ([key isEqual:@"micAudio"] || [key isEqual:@"webcam"]) {
                 if (rec) {
-                    int idx = [key isEqual:@"deviceAudio"] ? 0 : [key isEqual:@"micAudio"] ? 1 : 2;
+                    int idx = [key isEqual:@"micAudio"] ? 1 : 2;
                     if ([item isEnabled]) [order addObject:item];
                     if ([inputChoices[idx] isEnabled]) [order addObject:inputChoices[idx]];
                     if (idx == 1 && ![unmuteButton isHidden] && [unmuteButton isEnabled]) [order addObject:unmuteButton];

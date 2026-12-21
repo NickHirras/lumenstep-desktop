@@ -180,10 +180,12 @@ class CaptureUnitTests(unittest.TestCase):
         self.assertIn('+hybrid_fragmented', c)
         self.assertIn('scale=800:600,format=yuv420p[vout]', c[c.index('-filter_complex') + 1])
 
-        # Device audio + mic audio -> amix
+        # System audio (@DEFAULT_MONITOR@) + mic audio -> amix
         c2 = capture.build_ffmpeg_command(
-            '/tmp/v.mp4', width=1280, height=720, device_audio='sink.monitor', mic_audio='mic.in'
+            '/tmp/v.mp4', width=1280, height=720,
+            device_audio=capture.DEFAULT_AUDIO_MONITOR, mic_audio='mic.in',
         )
+        self.assertIn('@DEFAULT_MONITOR@', c2)
         fc2 = c2[c2.index('-filter_complex') + 1]
         self.assertIn('amix=inputs=2', fc2)
         self.assertIn('-c:a', c2)
@@ -219,14 +221,20 @@ class CaptureUnitTests(unittest.TestCase):
             preview = capture.load_preferences(False, cfg)
             self.assertEqual(preview['mode'], 'screen')
             self.assertEqual(preview['delay'], 0)
-            self.assertEqual(preview['deviceAudioSource'], '')
+            self.assertNotIn('deviceAudioSource', preview)
             self.assertEqual(preview['micAudioSource'], '')
             self.assertEqual(preview['webcamDevice'], '')
             self.assertEqual(preview['webcamWidth'], 240)
             self.assertEqual(preview['webcamPos'], [1.0, 1.0])
 
+            # Legacy deviceAudioSource in saved config is ignored and cleaned out on save
+            raw_legacy = json.loads(cfg.read_text(encoding='utf-8'))
+            raw_legacy['deviceAudioSource'] = 'hdmi.monitor'
+            cfg.write_text(json.dumps(raw_legacy), encoding='utf-8')
+            migrated = capture.load_preferences(True, cfg)
+            self.assertNotIn('deviceAudioSource', migrated)
+
             prefs.update(
-                deviceAudioSource='hdmi.monitor',
                 micAudioSource='usb.mic',
                 webcamDevice='/dev/video2',
                 webcamWidth=336,
@@ -234,7 +242,7 @@ class CaptureUnitTests(unittest.TestCase):
             )
             capture.save_preferences(True, prefs, cfg)
             reloaded = capture.load_preferences(True, cfg)
-            self.assertEqual(reloaded['deviceAudioSource'], 'hdmi.monitor')
+            self.assertNotIn('deviceAudioSource', json.loads(cfg.read_text(encoding='utf-8')))
             self.assertEqual(reloaded['micAudioSource'], 'usb.mic')
             self.assertEqual(reloaded['webcamDevice'], '/dev/video2')
             self.assertEqual(reloaded['webcamWidth'], 336)
@@ -247,7 +255,7 @@ class CaptureUnitTests(unittest.TestCase):
         service.prefs = dict(
             kind='recording', mode='screen', delay=0,
             deviceAudio=True, micAudio=True, webcam=True,
-            deviceAudioSource='', micAudioSource='usb.mic', webcamDevice='/dev/video2',
+            micAudioSource='usb.mic', webcamDevice='/dev/video2',
         )
         service.audio = dict(
             device_id='builtin.monitor', device_label='Built-in Audio',
@@ -271,9 +279,12 @@ class CaptureUnitTests(unittest.TestCase):
         service.error = False
         service.publish = Mock()
 
-        dev_grp = service._resolve_device_group('deviceAudio')
-        self.assertEqual(dev_grp['index'], 0)
-        self.assertEqual(dev_grp['choices'][0], 'Default (Built-in Audio)')
+        dev_avail, dev_tip = service._system_audio_status()
+        self.assertTrue(dev_avail)
+        self.assertEqual(dev_tip, 'Captures active output (Built-in Audio)')
+        enabled = service._enabled_inputs(service.audio, service._active_webcam())
+        self.assertEqual(enabled['deviceAudio'], capture.DEFAULT_AUDIO_MONITOR)
+        self.assertEqual(service._system_audio_status({'device_id': None}), (False, 'No audio output detected'))
         mic_grp = service._resolve_device_group('micAudio')
         self.assertEqual(mic_grp['index'], 2)
         self.assertEqual(mic_grp['resolved'], 'usb.mic')
@@ -360,6 +371,7 @@ class CaptureUnitTests(unittest.TestCase):
         service.prefs = dict(deviceAudio=True, webcam=False, micAudio=True, pointer=False)
         service.audio = dict(device_id='speakers.monitor', mic_id='headset')
         service.inputs = service._enabled_inputs(service.audio, None)
+        self.assertEqual(service.inputs['deviceAudio'], capture.DEFAULT_AUDIO_MONITOR)
         service.outputs = []
         service.stopped = False
         tmp = tempfile.TemporaryDirectory()
@@ -374,6 +386,7 @@ class CaptureUnitTests(unittest.TestCase):
         service.pool = Mock()
         future = service.pool.submit.return_value
         future.exception.return_value = None
+        # 1. Default microphone changed during countdown -> must reject
         future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, mic_id='other'), [])
         with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
                 patch('capture.GLib') as glib:
@@ -382,6 +395,56 @@ class CaptureUnitTests(unittest.TestCase):
             future.add_done_callback.call_args.args[0](future)
         service._failed.assert_called_once()
         service._launch_recording.assert_not_called()
+
+        # 2. Default output switched during countdown (e.g. speakers -> headphones) -> follows seamlessly via @DEFAULT_MONITOR@
+        service._failed.reset_mock()
+        service._launch_recording.reset_mock()
+        future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, device_id='headphones.monitor'), [])
+        with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
+                patch('capture.GLib') as glib:
+            glib.idle_add.side_effect = lambda callback, *args: callback(*args)
+            service._start_recording(None, 'Display')
+            future.add_done_callback.call_args.args[0](future)
+        service._failed.assert_not_called()
+        service._launch_recording.assert_called_once()
+
+        # 3. All audio outputs vanished during countdown -> must reject rather than record silently
+        service._failed.reset_mock()
+        service._launch_recording.reset_mock()
+        future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, device_id=None), [])
+        with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
+                patch('capture.GLib') as glib:
+            glib.idle_add.side_effect = lambda callback, *args: callback(*args)
+            service._start_recording(None, 'Display')
+            future.add_done_callback.call_args.args[0](future)
+        service._failed.assert_called_once()
+        service._launch_recording.assert_not_called()
+
+    def test_sync_recording_monitor_output_moves_only_monitor_stream(self):
+        sources = [
+            {'index': 1, 'name': 'builtin.monitor', 'monitor_of_sink': '0'},
+            {'index': 2, 'name': 'hdmi.monitor', 'monitor_of_sink': '1'},
+            {'index': 3, 'name': 'usb_mic', 'monitor_of_sink': 'n/a'},
+        ]
+        source_outputs = [
+            {'index': 10, 'source': 1, 'properties': {'application.process.id': '4242'}},
+            {'index': 11, 'source': 3, 'properties': {'application.process.id': '4242'}},
+            {'index': 12, 'source': 1, 'properties': {'application.process.id': '9999'}},
+        ]
+        with patch('capture.shutil.which', return_value='pactl'), \
+                patch('capture.subprocess.check_output', side_effect=['hdmi\n', json.dumps(sources), json.dumps(source_outputs)]), \
+                patch('capture.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run_mock:
+            self.assertTrue(capture.sync_recording_monitor_output(4242))
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0], ['pactl', 'move-source-output', '10', 'hdmi.monitor'])
+
+        # Already on target monitor (e.g. PipeWire auto-migrated @DEFAULT_MONITOR@) -> no-op
+        source_outputs[0]['source'] = 2
+        with patch('capture.shutil.which', return_value='pactl'), \
+                patch('capture.subprocess.check_output', side_effect=['hdmi\n', json.dumps(sources), json.dumps(source_outputs)]), \
+                patch('capture.subprocess.run') as run_mock2:
+            self.assertFalse(capture.sync_recording_monitor_output(4242))
+            run_mock2.assert_not_called()
 
     def test_window_loss_does_not_capture_another_window(self):
         service = capture.Capture.__new__(capture.Capture)

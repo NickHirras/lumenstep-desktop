@@ -282,7 +282,7 @@ echo up >&3
 sleep 0.5
 grim /out/capture-webcam-moved.png
 
-# Start recording with live webcam + device audio + mic
+# Start recording with live webcam + system audio (@DEFAULT_MONITOR@) + mic
 read -r sx sy < <(python3 -c "
 import json, os
 w = next(x for x in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows')) if x['app_id']=='LumenCapture')
@@ -301,6 +301,41 @@ test "$seen_rec2" -eq 1
 sleep 1.4
 grim /out/capture-recording-presenter.png
 
+# Verify @DEFAULT_MONITOR@ starts on builtin.monitor, then follows a mid-recording
+# output switch to hdmi.monitor without dropping or muting system audio!
+python3 - <<'PY'
+import json, subprocess, time
+
+def active_ffmpeg_sources():
+    srcs = {s['index']: s['name'] for s in json.loads(subprocess.check_output(['pactl', '--format=json', 'list', 'sources'], text=True))}
+    outs = json.loads(subprocess.check_output(['pactl', '--format=json', 'list', 'source-outputs'], text=True))
+    return [
+        (srcs.get(o.get('source'), ''), bool(o.get('mute')))
+        for o in outs
+        if (o.get('properties') or {}).get('application.process.binary') == 'ffmpeg'
+    ]
+
+before = {}
+for _ in range(40):
+    before = dict(active_ffmpeg_sources())
+    if 'builtin.monitor' in before and 'usb_mic' in before:
+        break
+    time.sleep(0.1)
+assert 'builtin.monitor' in before, f'Expected ffmpeg on builtin.monitor before switch, got {before}'
+assert 'usb_mic' in before, f'Expected ffmpeg on usb_mic, got {before}'
+
+subprocess.run(['pactl', 'set-default-sink', 'hdmi'], check=True)
+switched = False
+after = {}
+for _ in range(30):
+    after = dict(active_ffmpeg_sources())
+    if 'hdmi.monitor' in after and 'builtin.monitor' not in after:
+        switched = True
+        break
+    time.sleep(0.1)
+assert switched, f'Expected @DEFAULT_MONITOR@ stream to follow switch to hdmi.monitor, got {after}'
+PY
+
 # Find leftmost red stop pixel in panel to locate mic & cam presenter buttons
 read -r stop_x stop_left stop_y < <(python3 -c "
 from PIL import Image
@@ -310,12 +345,30 @@ pts = [(x, y) for y in range(4, 32) for x in range(1040, 1420)
 assert len(pts) > 40, f'Expected red stop pixels, found {len(pts)}'
 print(sum(p[0] for p in pts)//len(pts), min(p[0] for p in pts), sum(p[1] for p in pts)//len(pts))
 ")
-# Click mic toggle (left of cam toggle) -> mutes recording mic, then unmutes
+# Click mic toggle (left of cam toggle) -> mutes recording mic while keeping system audio unmuted, then unmutes
 click "$((stop_left - 62))" "$stop_y"
 sleep 0.5
+python3 - <<'PY'
+import json, subprocess, time
+states = {}
+for _ in range(25):
+    srcs = {s['index']: s['name'] for s in json.loads(subprocess.check_output(['pactl', '--format=json', 'list', 'sources'], text=True))}
+    outs = json.loads(subprocess.check_output(['pactl', '--format=json', 'list', 'source-outputs'], text=True))
+    states = {
+        srcs.get(o.get('source'), ''): bool(o.get('mute'))
+        for o in outs
+        if (o.get('properties') or {}).get('application.process.binary') == 'ffmpeg'
+    }
+    if states.get('usb_mic') is True:
+        break
+    time.sleep(0.1)
+assert states.get('usb_mic') is True, f'Expected usb_mic muted, got {states}'
+assert states.get('hdmi.monitor') is False, f'Expected hdmi.monitor unmuted while mic is muted, got {states}'
+PY
 grim /out/capture-recording-mic-muted.png
 click "$((stop_left - 62))" "$stop_y"
 sleep 0.3
+pactl set-default-sink builtin >/dev/null || true
 # Click cam toggle (immediately left of stop button) -> hides webcam card
 click "$((stop_left - 24))" "$stop_y"
 sleep 0.6

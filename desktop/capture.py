@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover
 VALID_MODES = ('selection', 'window', 'screen')
 VALID_KINDS = ('screenshot', 'recording', 'inspect')
 VALID_DELAYS = (0, 3, 5, 10)
+DEFAULT_AUDIO_MONITOR = '@DEFAULT_MONITOR@'
 CONFIG_FILE = Path.home() / '.config/lumenstep-capture.json'
 INSPECT_MAX_IMAGE_BYTES = 16 * 1024 * 1024
 INSPECT_HEX_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
@@ -915,6 +916,76 @@ def discover_audio_sources() -> dict:
     return info
 
 
+def sync_recording_monitor_output(ff_pid: int, *, env=None) -> bool:
+    """Keep `ff_pid`'s monitor capture stream on the active default sink.
+
+    PipeWire (`pipewire-pulse`) migrates `@DEFAULT_MONITOR@` automatically,
+    whereas classic PulseAudio pins `@DEFAULT_MONITOR@` at stream creation when
+    a default microphone is set. Moving only monitor `source-output` streams
+    makes mid-recording output switches seamless on both servers without
+    disturbing microphone capture.
+    """
+    if not ff_pid or not shutil.which('pactl'):
+        return False
+    run_env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1') if env is None else env
+    try:
+        default_sink = subprocess.check_output(
+            ['pactl', 'get-default-sink'],
+            text=True, timeout=2, stderr=subprocess.DEVNULL, env=run_env,
+        ).strip()
+        if not default_sink:
+            return False
+        raw_sources = subprocess.check_output(
+            ['pactl', '--format=json', 'list', 'sources'],
+            text=True, timeout=3, stderr=subprocess.DEVNULL, env=run_env,
+        )
+        raw_outputs = subprocess.check_output(
+            ['pactl', '--format=json', 'list', 'source-outputs'],
+            text=True, timeout=3, stderr=subprocess.DEVNULL, env=run_env,
+        )
+        sources = json.loads(raw_sources)
+        outputs = json.loads(raw_outputs)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+    target_name = f'{default_sink}.monitor'
+    src_by_idx: dict[int, dict] = {}
+    target_exists = False
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        idx = src.get('index')
+        if type(idx) is int:
+            src_by_idx[idx] = src
+        if src.get('name') == target_name and media.is_monitor(src):
+            target_exists = True
+    if not target_exists:
+        return False
+
+    moved = False
+    for item in outputs:
+        if not isinstance(item, dict):
+            continue
+        props = item.get('properties') or {}
+        if str(props.get('application.process.id') or '') != str(ff_pid):
+            continue
+        cur_src = src_by_idx.get(item.get('source'))
+        if cur_src is None or not media.is_monitor(cur_src):
+            continue
+        if cur_src.get('name') == target_name:
+            continue
+        so_idx = item.get('index')
+        if type(so_idx) is int:
+            res = subprocess.run(
+                ['pactl', 'move-source-output', str(so_idx), target_name],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=2, env=run_env, check=False,
+            )
+            if res.returncode == 0:
+                moved = True
+    return moved
+
+
 def ffmpeg_hybrid_movflags(ffmpeg_bin: str = 'ffmpeg') -> str:
     """Return FFmpeg movflags for crash-safe Hybrid MP4 (FFmpeg 7.1+ hybrid_fragmented)."""
     global _HYBRID_FLAGS_CACHE
@@ -1245,7 +1316,6 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         'deviceAudio': False,
         'micAudio': False,
         'webcam': False,
-        'deviceAudioSource': '',
         'micAudioSource': '',
         'webcamDevice': '',
         'webcamWidth': 240,
@@ -1269,7 +1339,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
     for key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'webcam'):
         if isinstance(data.get(key), bool):
             defaults[key] = data[key]
-    for key in ('deviceAudioSource', 'micAudioSource', 'webcamDevice'):
+    for key in ('micAudioSource', 'webcamDevice'):
         val = data.get(key)
         if isinstance(val, str):
             defaults[key] = val.strip()
@@ -1305,7 +1375,6 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
             'deviceAudio': bool(prefs['deviceAudio']),
             'micAudio': bool(prefs['micAudio']),
             'webcam': bool(prefs['webcam']),
-            'deviceAudioSource': str(prefs.get('deviceAudioSource') or ''),
             'micAudioSource': str(prefs.get('micAudioSource') or ''),
             'webcamDevice': str(prefs.get('webcamDevice') or ''),
             'webcamWidth': max(WEBCAM_MIN_WIDTH, min(WEBCAM_MAX_WIDTH, int(prefs.get('webcamWidth', 240)))),
@@ -2371,6 +2440,7 @@ class Capture:
         self.overlay = None
         self.screencopy_proc = None
         self.ffmpeg_proc = None
+        self.audio_follow_proc = None
         self.active_record_path: Path | None = None
         self.pool = ThreadPoolExecutor(max_workers=1)
 
@@ -2992,24 +3062,27 @@ class Capture:
         self.prefs['webcamPos'] = [max(0.0, min(1.0, float(pos[0]))), max(0.0, min(1.0, float(pos[1])))]
         save_preferences(self.personal, self.prefs)
 
+    def _system_audio_status(self, audio=None) -> tuple[bool, str]:
+        audio = self.audio if audio is None else audio
+        if audio.get('device_id'):
+            label = audio.get('device_label') or ''
+            tip = f'Captures active output ({label})' if label else 'Captures active audio output'
+            return True, tip
+        if self.checking_audio:
+            return False, 'Checking…'
+        return False, 'No audio output detected'
+
     def _resolve_device_group(self, kind: str, audio=None, webcams=None) -> dict:
         audio = self.audio if audio is None else audio
         webcams = self.webcams if webcams is None else webcams
-        if kind == 'deviceAudio':
-            entries = [d for d in (audio.get('devices') or []) if d.get('available', True)]
-            override = self.prefs.get('deviceAudioSource') or ''
-            default_id = audio.get('device_id')
-            default_label = audio.get('device_label') or ''
-            empty_label = 'No audio output'
-            id_key = 'id'
-        elif kind == 'micAudio':
+        if kind == 'micAudio':
             entries = [d for d in (audio.get('mics') or []) if d.get('available', True)]
             override = self.prefs.get('micAudioSource') or ''
             default_id = audio.get('mic_id')
             default_label = audio.get('mic_label') or ''
             empty_label = 'No microphone'
             id_key = 'id'
-        else:
+        elif kind == 'webcam':
             entries = list(webcams or [])
             override = self.prefs.get('webcamDevice') or ''
             if override and not any(d.get('device') == override for d in entries) and media.is_ir_webcam_device(override):
@@ -3019,6 +3092,9 @@ class Capture:
             default_label = default_cam['name'] if default_cam else ''
             empty_label = 'No webcam detected'
             id_key = 'device'
+
+        else:
+            raise ValueError(f'Unsupported device selector group: {kind}')
 
         if kind != 'webcam' and self.checking_audio and not entries and not override:
             return dict(
@@ -3286,6 +3362,25 @@ class Capture:
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, timeout=3, env=env, check=False,
                 )
+            resolved_mic_idx = mic_idx
+            monitor_indices: set[int] = set()
+            if resolved_mic_idx is None:
+                try:
+                    raw_src = subprocess.check_output(
+                        ['pactl', '--format=json', 'list', 'sources'],
+                        text=True, timeout=3, stderr=subprocess.DEVNULL, env=env,
+                    )
+                    for src in json.loads(raw_src):
+                        if not isinstance(src, dict):
+                            continue
+                        idx = src.get('index')
+                        if type(idx) is int:
+                            if media.is_monitor(src):
+                                monitor_indices.add(idx)
+                            elif src.get('name') == mic_id:
+                                resolved_mic_idx = idx
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    pass
             try:
                 raw = subprocess.check_output(
                     ['pactl', '--format=json', 'list', 'source-outputs'],
@@ -3302,7 +3397,9 @@ class Capture:
                 if pid != str(ff_pid):
                     continue
                 src_idx = item.get('source')
-                if mic_idx is not None and src_idx != mic_idx:
+                if src_idx in monitor_indices:
+                    continue
+                if resolved_mic_idx is not None and src_idx != resolved_mic_idx:
                     continue
                 so_idx = item.get('index')
                 if type(so_idx) is int:
@@ -3342,7 +3439,7 @@ class Capture:
         if self.selected_region:
             rx, ry, rw, rh = self.selected_region
             region_text = f'{rw} × {rh} at ({rx}, {ry})'
-        dev_group = self._resolve_device_group('deviceAudio')
+        dev_available, dev_label = self._system_audio_status()
         mic_group = self._resolve_device_group('micAudio')
         cam_group = self._resolve_device_group('webcam')
         mic_muted = self._effective_mic_muted()
@@ -3383,11 +3480,8 @@ class Capture:
             'windowIndex': win_index,
             'outputs': out_names or ['No display available'],
             'outputIndex': out_index,
-            'deviceAudioAvailable': bool(dev_group['resolved']),
-            'deviceAudioLabel': dev_group['label'],
-            'deviceAudioChoices': dev_group['choices'],
-            'deviceAudioIndex': dev_group['index'],
-            'deviceAudioChoicesAvailable': dev_group['choices_available'],
+            'deviceAudioAvailable': dev_available,
+            'deviceAudioLabel': dev_label,
             'micAudioAvailable': bool(mic_group['resolved']),
             'micAudioLabel': mic_group['label'],
             'micAudioChoices': mic_group['choices'],
@@ -3491,9 +3585,9 @@ class Capture:
             self.status_note = 'Cleared inspection result.'
             self.publish()
             return
-        elif key in ('deviceAudioIndex', 'micAudioIndex', 'webcamIndex') and type(value) is int:
+        elif key in ('micAudioIndex', 'webcamIndex') and type(value) is int:
             kind_key = key[:-5]
-            pref_key = {'deviceAudio': 'deviceAudioSource', 'micAudio': 'micAudioSource', 'webcam': 'webcamDevice'}[kind_key]
+            pref_key = {'micAudio': 'micAudioSource', 'webcam': 'webcamDevice'}[kind_key]
             id_key = 'device' if kind_key == 'webcam' else 'id'
             group = self._resolve_device_group(kind_key)
             if value == 0:
@@ -3632,15 +3726,8 @@ class Capture:
     def _enabled_inputs(self, audio, camera):
         result = {}
         if self.prefs.get('deviceAudio'):
-            override = self.prefs.get('deviceAudioSource') or ''
-            if override:
-                found = next(
-                    (d['id'] for d in (audio.get('devices') or []) if d['id'] == override and d.get('available', True)),
-                    None,
-                )
-                result['deviceAudio'] = found
-            elif audio.get('device_id'):
-                result['deviceAudio'] = audio['device_id']
+            if audio.get('device_id'):
+                result['deviceAudio'] = DEFAULT_AUDIO_MONITOR
         if self.prefs.get('micAudio'):
             override = self.prefs.get('micAudioSource') or ''
             if override:
@@ -3667,7 +3754,6 @@ class Capture:
                 self.publish()
                 return
             for kind_key, noun in (
-                ('deviceAudio', 'audio output'),
                 ('micAudio', 'microphone'),
                 ('webcam', 'webcam'),
             ):
@@ -4377,10 +4463,67 @@ class Capture:
             return
 
         self.active_record_path = out_path
+        if device_audio == DEFAULT_AUDIO_MONITOR:
+            self._start_audio_output_follower(self.ffmpeg_proc)
         self._starting_capture = False
         self._set_state('recording', 0)
         self._sync_live_previews()
         GLib.timeout_add(400, self._watch_recording)
+
+    def _stop_audio_output_follower(self):
+        proc = getattr(self, 'audio_follow_proc', None)
+        self.audio_follow_proc = None
+        if proc:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def _start_audio_output_follower(self, ff_proc):
+        self._stop_audio_output_follower()
+        if ff_proc is None or not shutil.which('pactl'):
+            return
+        env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')
+        try:
+            sub = subprocess.Popen(
+                ['pactl', 'subscribe'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
+        except OSError:
+            return
+        self.audio_follow_proc = sub
+        ff_pid = ff_proc.pid
+
+        def reader():
+            try:
+                assert sub.stdout is not None
+                for line in sub.stdout:
+                    if self.audio_follow_proc is not sub or ff_proc.poll() is not None:
+                        break
+                    if 'on server' in line or 'on source-output' in line or 'on sink' in line:
+                        sync_recording_monitor_output(ff_pid, env=env)
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    if sub.poll() is None:
+                        sub.kill()
+                except OSError:
+                    pass
+
+        threading.Thread(target=reader, name='lumen-capture-audio-follow', daemon=True).start()
 
     def _watch_recording(self):
         if self.state != 'recording':
@@ -4397,6 +4540,7 @@ class Capture:
         return True
 
     def _cleanup_recording_procs(self):
+        self._stop_audio_output_follower()
         sc = self.screencopy_proc
         ff = self.ffmpeg_proc
         self.screencopy_proc = None
@@ -4427,6 +4571,7 @@ class Capture:
             print(f'Capture stop_recording called (state={self.state})', flush=True)
         if self.state != 'recording':
             return
+        self._stop_audio_output_follower()
         if self.screencopy_proc and self.screencopy_proc.poll() is None:
             try:
                 self.screencopy_proc.send_signal(signal.SIGINT)

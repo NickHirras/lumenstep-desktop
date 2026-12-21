@@ -1,6 +1,6 @@
 # Capture from Terminal
 
-Run `lumen-capture` inside the LumenStep session you want to capture. It uses the [panel capture service](hig/capture.md) and your screenshot and recording folders. It never changes the choices in the utility. Commands start without a delay or shutter sound. Device audio, microphone and webcam are always off. Add `--pointer` to include the pointer or `--copy` to also copy the PNG image or MP4 file.
+Run `lumen-capture` inside the LumenStep session you want to capture. It uses the [panel capture service](hig/capture.md) and your screenshot and recording folders. It never changes the choices in the utility. Commands start without a delay or shutter sound. System audio, microphone and webcam are always off. Add `--pointer` to include the pointer or `--copy` to also copy the PNG image or MP4 file.
 
 ```sh
 lumen-capture outputs
