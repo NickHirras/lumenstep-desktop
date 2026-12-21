@@ -1,0 +1,366 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Hermetic regression test for Calendar's two-tier Location suggestions:
+# - Tier 1 instant local completions (saved Calendar places + LumenContacts addresses)
+# - First-use post-typing opt-in card (Never / Once / Always) with zero premature HTTP calls
+# - Tier 2 single post-typing Photon GeoJSON lookup with offline zone1970.tab coordinate bias
+# - Keyboard navigation, Escape dismissal, 1-step Ctrl+Z undo, non-blocking Save, Light & Dark themes
+set -euo pipefail
+
+if [[ "${1:-}" != "--inner" && "${1:-}" != "--xvfb" ]]; then
+    root="$(cd "$(dirname "$0")/.." && pwd)"
+    image="${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}"
+    if [[ ! -f "$root/build/Lumen.theme/Lumen" ]]; then
+        (cd "$root" && ./lumen build)
+    fi
+    out_dir="${LUMEN_CALENDAR_LOC_OUT:-$root/build/calendar/locations}"
+    mkdir -p "$out_dir"
+    theme_mount=(-v "$root/build/Lumen.theme:/work/build/Lumen.theme:ro")
+    exec podman run --rm --init --network=none \
+        --tz=America/Chicago -e TZ=America/Chicago \
+        -v "$root/calendar:/src/calendar:ro" \
+        -v "$root/kit:/src/kit:ro" \
+        -v "$out_dir:/out" \
+        "${theme_mount[@]}" \
+        "$image" bash /src/calendar/test-locations --inner
+fi
+
+if [[ "${1:-}" == "--inner" ]]; then
+    export TZ=America/Chicago
+    mkdir -p /tmp/LumenCalendar.app/Resources /tmp/cal-rt \
+        "$HOME/GNUstep/Library/LumenCalendar/Stores" \
+        "$HOME/GNUstep/Library/LumenContacts"
+    chmod 700 "$HOME/GNUstep/Library/LumenCalendar" "$HOME/GNUstep/Library/LumenCalendar/Stores" \
+        "$HOME/GNUstep/Library/LumenContacts"
+
+    cat > "$HOME/GNUstep/Library/LumenContacts/AddressBook.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>people</key>
+    <array>
+        <dict>
+            <key>UID</key><string>contact-vet-1</string>
+            <key>FirstName</key><string>Sarah</string>
+            <key>LastName</key><string>Patel</string>
+            <key>Organization</key><string>Bayside Vet Clinic</string>
+            <key>Address</key>
+            <array>
+                <dict>
+                    <key>Label</key><string>Work</string>
+                    <key>Value</key>
+                    <dict>
+                        <key>Street</key><string>410 Harbor Blvd</string>
+                        <key>City</key><string>Destin</string>
+                        <key>State</key><string>FL</string>
+                        <key>ZIP</key><string>32541</string>
+                    </dict>
+                </dict>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
+PLIST
+
+    printf '%s\n' '{ NSExecutable = LumenCalendar; NSPrincipalClass = NSApplication; ApplicationName = "Calendar"; }' \
+        > /tmp/LumenCalendar.app/Resources/Info-gnustep.plist
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -Wno-unused-function -I/src/calendar -I/src/kit -MF /dev/null \
+        -o /tmp/LumenCalendar.app/LumenCalendar /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
+
+    export XDG_RUNTIME_DIR=/tmp/cal-rt
+    printf 'light 4263eb 0\n' > "$XDG_RUNTIME_DIR/lumen-appearance"
+    xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /src/calendar/test-locations --xvfb
+    exit $?
+fi
+
+theme_path=/work/build/Lumen.theme
+if [[ ! -f "$theme_path/Lumen" ]]; then
+    theme_path=/theme/Lumen.theme
+fi
+
+set_appearance() {
+    printf '%s 4263eb 0\n' "$1" > "$XDG_RUNTIME_DIR/lumen-appearance.tmp"
+    mv "$XDG_RUNTIME_DIR/lumen-appearance.tmp" "$XDG_RUNTIME_DIR/lumen-appearance"
+}
+
+find_win() {
+    local id
+    for _ in $(seq 1 80); do
+        id=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -1 || true)
+        if [[ -n "$id" ]]; then echo "$id"; return 0; fi
+        sleep .1
+    done
+    echo "Timed out waiting for window $1" >&2
+    return 1
+}
+
+wait_no_win() {
+    for _ in $(seq 1 30); do
+        if ! xdotool search --onlyvisible --name "$1" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep .1
+    done
+    echo "Window $1 did not close" >&2
+    return 1
+}
+
+# Start hermetic loopback mock Photon GeoJSON server
+req_log=/out/photon-requests.log
+rm -f "$req_log" /out/*.png /out/*.log
+touch "$req_log"
+
+python3 -u - "$req_log" >/out/photon-server.log 2>&1 <<'PY' &
+import json
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
+
+log_path = sys.argv[1]
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        params = parse_qs(parsed.query)
+        q = (params.get("q", [""])[0]).strip()
+        lat = params.get("lat", [""])[0]
+        lon = params.get("lon", [""])[0]
+        ua = self.headers.get("User-Agent", "")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"q": q, "lat": lat, "lon": lon, "ua": ua}) + "\n")
+
+        low = q.lower()
+        features = []
+        if "hospitcal" in low or "parkway" in low:
+            features = [
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "osm_id": 90101,
+                        "name": "Parkway Animal Hospital",
+                        "housenumber": "3123",
+                        "street": "Gulf Breeze Pkwy",
+                        "city": "Gulf Breeze",
+                        "state": "FL",
+                        "postcode": "32563",
+                        "country": "United States",
+                        "countrycode": "US",
+                    },
+                },
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "osm_id": 90102,
+                        "name": "Gulf Breeze Parkway Veterinary Care",
+                        "housenumber": "2840",
+                        "street": "Gulf Breeze Pkwy",
+                        "city": "Gulf Breeze",
+                        "state": "FL",
+                        "country": "United States",
+                        "countrycode": "US",
+                    },
+                },
+            ]
+        elif "harbor library" in low:
+            time.sleep(0.35)  # exercise >300 ms delayed LMLoadingIndicator
+            features = [
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "osm_id": 90201,
+                        "name": "Gulf Breeze Community Library",
+                        "housenumber": "1060",
+                        "street": "Shoreline Dr",
+                        "town": "Gulf Breeze",
+                        "state": "FL",
+                        "country": "United States",
+                        "countrycode": "US",
+                    },
+                }
+            ]
+        elif "gulf islands" in low:
+            features = [
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "osm_id": 90301,
+                        "name": "Gulf Islands National Seashore",
+                        "street": "1801 Gulf Breeze Pkwy",
+                        "city": "Gulf Breeze",
+                        "state": "FL",
+                        "country": "United States",
+                        "countrycode": "US",
+                    },
+                }
+            ]
+
+        body = json.dumps({"type": "FeatureCollection", "features": features}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("127.0.0.1", 18942), Handler).serve_forever()
+PY
+srv_pid=$!
+cal_pid=''
+trap 'kill -KILL "$srv_pid" ${cal_pid:+"$cal_pid"} 2>/dev/null || true' EXIT
+
+for _ in $(seq 1 30); do
+    if curl -fsS "http://127.0.0.1:18942/api?q=ping" >/dev/null 2>&1; then break; fi
+    sleep .05
+done
+> "$req_log"
+
+LUMEN_CALENDAR_TEST_DATE=1 \
+LUMEN_CALENDAR_PLACES_URL="http://127.0.0.1:18942/api" \
+LUMEN_CALENDAR_LOCATION_IDLE_MS=240 \
+/tmp/LumenCalendar.app/LumenCalendar -GSTheme "$theme_path" -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    -stores '(Studio,Personal,Travel)' -defaultStore Studio >/out/run.log 2>&1 &
+cal_pid=$!
+
+wclick() {
+    local target_win="$1" x="$2" y="$3"
+    xdotool mousemove --window "$target_win" "$x" "$y" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
+}
+
+win=$(find_win '^Calendar$')
+xdotool windowfocus "$win" sleep .35
+
+# 1. Open New event and exercise instant local suggestions (Calendar + Contacts) with zero HTTP calls
+xdotool key n sleep .45
+ed=$(find_win '^New event$')
+eval "$(xdotool getwindowgeometry --shell "$ed")"
+ed_off=$((HEIGHT - 412))
+xdotool windowfocus "$ed" type --delay 25 'Missy Vet Remove Wound Drain'
+# Click Location field: contentView (98, 202, 318, 26) -> center (220, 215 + ed_off)
+wclick "$ed" 220 $((215 + ed_off))
+xdotool type --delay 25 'Juniper'
+sleep .25
+import -window "$ed" /out/local-suggestions-light.png
+# Local matches exist while mode is Ask First -> zero HTTP requests
+test "$(wc -l < "$req_log")" -eq 0
+
+# Escape dismisses suggestions first without closing New event
+xdotool key Escape sleep .2
+xdotool search --onlyvisible --name '^New event$' >/dev/null
+
+# Match from LumenContacts AddressBook.plist
+xdotool key ctrl+a BackSpace sleep .1
+xdotool type --delay 25 'Bayside'
+sleep .25
+import -window "$ed" /out/contacts-suggestions-light.png
+xdotool key Down sleep .12 key Return sleep .25
+grep -q 'Calendar location suggestion applied (contacts)' /out/run.log
+test "$(wc -l < "$req_log")" -eq 0
+
+# 2. Type unfamiliar typo location ("Parkway Animal Hospitcal, Gulf Breeze, FL") and pause -> Opt-in prompt
+xdotool key ctrl+a BackSpace sleep .1
+xdotool type --delay 18 'Parkway Animal Hospitcal, Gulf Breeze, FL'
+sleep .5
+grep -q 'Calendar location online opt-in prompted' /out/run.log
+# Still zero HTTP calls before user consents!
+test "$(wc -l < "$req_log")" -eq 0
+import -window "$ed" /out/optin-prompt-light.png
+import -window root /out/calendar-modal-optin-light.png
+
+# Click "Once" button inside opt-in popover: popover at (98, 232), Once at (154, 66, 68, 28) -> (286, 312 + ed_off)
+wclick "$ed" 286 $((312 + ed_off))
+sleep .45
+grep -q 'Calendar online location mode: once' /out/run.log
+grep -q 'Calendar location online results: 2 shown' /out/run.log
+test "$(wc -l < "$req_log")" -eq 1
+python3 - "$req_log" <<'PY'
+import json, sys
+row = json.loads(open(sys.argv[1], encoding="utf-8").readline())
+assert row["q"] == "Parkway Animal Hospitcal, Gulf Breeze, FL", row
+assert row["lat"] == "41.8500" and row["lon"] == "-87.6500", row
+assert "LumenCalendar/" in row["ua"], row
+PY
+import -window "$ed" /out/online-suggestions-light.png
+import -window root /out/calendar-modal-online-light.png
+
+# 3. Highlight top online suggestion with Down (capture highlighted pill), accept with Return, test 1-step Ctrl+Z undo + Redo, then Save
+xdotool windowfocus "$ed" key Down sleep .15
+import -window "$ed" /out/online-highlighted-light.png
+xdotool key Return sleep .25
+grep -q 'Calendar location suggestion applied (online)' /out/run.log
+import -window "$ed" /out/accepted-online-light.png
+
+# Verify 1-step Ctrl+Z restores the exact typed typo string (checked via Drafts.plist flush),
+# then Ctrl+Shift+Z restores the accepted suggestion and Save commits it.
+xdotool key ctrl+z sleep .95
+grep -q 'Parkway Animal Hospitcal, Gulf Breeze, FL' "$HOME/GNUstep/Library/LumenCalendar/Drafts.plist"
+xdotool key ctrl+shift+z sleep .25
+xdotool key Return sleep .5
+wait_no_win '^New event$'
+grep -q 'Calendar local event created: Missy Vet Remove Wound Drain in Studio' /out/run.log
+grep -qa 'Parkway Animal Hospital\\, 3123 Gulf Breeze Pkwy\\, Gulf Breeze\\, FL' \
+    "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"
+
+# 4. Switch to Dark mode; verify "Once" left mode at Ask First, then choose "Always" and verify 1-click Save
+set_appearance dark
+sleep .45
+xdotool windowfocus "$win" key n sleep .45
+ed=$(find_win '^New event$')
+eval "$(xdotool getwindowgeometry --shell "$ed")"
+ed_off=$((HEIGHT - 412))
+xdotool windowfocus "$ed" type --delay 25 'Library book drop'
+wclick "$ed" 220 $((215 + ed_off))
+xdotool type --delay 22 'harbor library'
+sleep .5
+import -window "$ed" /out/optin-prompt-dark.png
+
+# Click "Always" button inside opt-in popover: popover at (98, 232), Always at (228, 66, 78, 28) -> (365, 312 + ed_off)
+wclick "$ed" 365 $((312 + ed_off))
+sleep .7
+grep -q 'Calendar online location mode: always' /out/run.log
+test "$(wc -l < "$req_log")" -eq 2
+import -window "$ed" /out/online-suggestions-dark.png
+import -window root /out/calendar-modal-online-dark.png
+
+# Click Save (376, 382 + ed_off) directly in ONE click while suggestion popover is open (must not swallow click)
+wclick "$ed" 376 $((382 + ed_off))
+sleep .4
+wait_no_win '^New event$'
+grep -q 'Calendar local event created: Library book drop in Studio' /out/run.log
+
+# 5. Verify LMAppointmentEditor ("Edit appointment") shares the saved "Always" preference and commits cleanly
+xdotool windowfocus "$win" sleep .2
+eval "$(xdotool getwindowgeometry --shell "$win")"
+win_off=$((HEIGHT > 790 ? 24 : 0))
+wclick "$win" 445 $((485 + win_off))
+xdotool key a sleep .5
+aped=$(find_win '^Edit appointment$')
+eval "$(xdotool getwindowgeometry --shell "$aped")"
+ap_off=$((HEIGHT - 409))
+# In LMAppointmentEditor (437x409, unflipped y from bottom): locationField is (96, 270, 321, 26)
+# -> from top of 409px contentView: y = 409 - 270 - 13 = 126 + ap_off, x = 220
+wclick "$aped" 220 $((126 + ap_off))
+xdotool key ctrl+a BackSpace sleep .1
+xdotool type --delay 22 'gulf islands'
+sleep .65
+test "$(wc -l < "$req_log")" -eq 3
+import -window "$aped" /out/appointment-suggestions-dark.png
+xdotool key Down sleep .12 key Return sleep .25
+# Save in Edit appointment at (378, 389 + ap_off)
+wclick "$aped" 378 $((389 + ap_off))
+sleep .4
+wait_no_win '^Edit appointment$'
+grep -qa 'Gulf Islands National Seashore\\, 1801 Gulf Breeze Pkwy\\, Gulf Breeze\\, FL' \
+    "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"
+
+if grep -Ei 'exception|unrecognized selector|segmentation' /out/run.log; then
+    cat /out/run.log >&2
+    exit 1
+fi
+echo 'Verified Calendar two-tier location suggestions (local Calendar + Contacts, opt-in Never/Once/Always, Photon GeoJSON + timezone bias, 1-step Undo, non-blocking Save, Light/Dark, both editors).'

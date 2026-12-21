@@ -1138,6 +1138,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSMutableArray *pendingOnlineDrafts;
     NSString *pendingDeleteItemKey;
     BOOL discardRecoveryOnQuit, closingMainWindow, restoredOnlineRangeFetch;
+    NSMenuItem *locationAskMenuItem, *locationAlwaysMenuItem, *locationNeverMenuItem;
 }
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
 - (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
@@ -1218,6 +1219,10 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)applicationWillTerminate;
 - (BOOL)prepareMainWindowClose;
 - (void)restoreSavedDrafts;
+- (void)setLocationSuggestionMenuAsk:(NSMenuItem *)askItem always:(NSMenuItem *)alwaysItem never:(NSMenuItem *)neverItem;
+- (void)menuLocationAsk:(id)sender;
+- (void)menuLocationAlways:(id)sender;
+- (void)menuLocationNever:(id)sender;
 - (BOOL)restorePendingOnlineDrafts;
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store;
 - (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
@@ -2075,13 +2080,84 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 }
 @end
 
-@interface AgendaEventEditor : NSObject {
+#include "AgendaLocations.inc"
+
+@interface AgendaEditorWindow : NSWindow {
+@public
+    AgendaLocationController *locationController;
+}
+@end
+
+@implementation AgendaEditorWindow
+- (void)sendEvent:(NSEvent *)event {
+    if (locationController) {
+        NSEventType type=[event type];
+        if (type==NSKeyDown && [locationController handleKeyDown:event]) return;
+        if (type==NSMouseMoved) {
+            [locationController updateHoverForEvent:event];
+        } else if ((type==NSLeftMouseDown || type==NSRightMouseDown) &&
+                   [locationController isPopoverVisible] &&
+                   ![locationController eventHitsPopoverOrField:event]) {
+            [locationController dismiss];
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
+@interface LMAppointmentPanel : NSPanel {
+@public
+    AgendaLocationController *locationController;
+}
+@end
+
+@implementation LMAppointmentPanel
+- (void)sendEvent:(NSEvent *)event {
+    if (locationController) {
+        NSEventType type=[event type];
+        if (type==NSKeyDown && [locationController handleKeyDown:event]) return;
+        if (type==NSMouseMoved) {
+            [locationController updateHoverForEvent:event];
+        } else if ((type==NSLeftMouseDown || type==NSRightMouseDown) &&
+                   [locationController isPopoverVisible] &&
+                   ![locationController eventHitsPopoverOrField:event]) {
+            [locationController dismiss];
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
+@interface LMAppointmentEditorView : NSView {
+@public
+    AgendaLocationController *locationController;
+}
+@end
+
+@implementation LMAppointmentEditorView
+- (void)drawRect:(NSRect)dirty {
+    [LMColorWindowBg() setFill];
+    NSRectFill(dirty);
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    id responder=[[self window] firstResponder];
+    if ([responder isKindOfClass:[LMChoiceMenu class]] || [responder isKindOfClass:[LMDatePicker class]]) {
+        [responder keyDown:event];
+        return YES;
+    }
+    if (locationController && [locationController handleKeyEquivalent:event]) return YES;
+    return [super performKeyEquivalent:event];
+}
+@end
+
+@interface AgendaEventEditor : NSObject <AgendaLocationOwner> {
     AgendaSurface *surface;
     AgendaItem *item;
     NSArray *targets;
     NSCalendarDate *seedDay;
     NSInteger seedMinute;
     NSWindow *window;
+    AgendaLocationController *locationController;
     NSTextField *titleField, *locationField, *startDayField, *endDayField, *messageLabel, *detailLabel;
     NSPopUpButton *calendarPop, *startHour, *startMinute, *startPeriod, *endHour, *endMinute, *endPeriod;
     NSButton *allDayButton;
@@ -2169,11 +2245,12 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 + (NSArray *)editAlarms:(NSArray *)initialAlarms parentWindow:(NSWindow *)parent;
 @end
 
-@interface LMAppointmentEditor : NSObject {
+@interface LMAppointmentEditor : NSObject <AgendaLocationOwner> {
     AgendaSurface *surface;
     LMCalEvent *event;
     NSCalendarDate *baseDay;
     NSWindow *window;
+    AgendaLocationController *locationController;
     LMBarField *titleField, *locationField, *untilField;
     NSPopUpButton *hourPop, *minutePop, *periodPop, *durationPop, *freqPop, *storePop;
     NSStepper *durationStepper;
@@ -2359,6 +2436,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(locationModeChanged:) name:AgendaLocationModeDidChangeNotification object:nil];
 
         // Online calendars exist only in an installed personal session.
         if ([LMAccountClient available]) {
@@ -2510,6 +2588,66 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     for (AgendaItem *ev in [self eventsOn:day])
         if ([ev allDay]) [list addObject:ev];
     return list;
+}
+
+- (NSArray *)localLocationCandidates {
+    NSMutableDictionary *counts=[NSMutableDictionary dictionary];
+    NSMutableDictionary *canonical=[NSMutableDictionary dictionary];
+    NSMutableDictionary *calNames=[NSMutableDictionary dictionary];
+
+    for (LMCalEvent *ev in [manager allEvents]) {
+        NSString *loc=agendaNormalizeWhitespace([ev location]);
+        if (![loc length]) continue;
+        NSString *key=[loc lowercaseString];
+        NSUInteger c=[[counts objectForKey:key] unsignedIntegerValue]+1;
+        [counts setObject:[NSNumber numberWithUnsignedInteger:c] forKey:key];
+        if (![canonical objectForKey:key]) {
+            [canonical setObject:loc forKey:key];
+            NSString *stName=[[ev store] description]?:@"";
+            if ([stName length]) [calNames setObject:stName forKey:key];
+        }
+    }
+
+    NSMutableSet *seenOnline=[NSMutableSet set];
+    for (AgendaCalendar *cal in [accounts calendars]) {
+        for (NSArray *dayList in [cal->byDay allValues]) {
+            for (AgendaItem *it in dayList) {
+                if (!it->itemKey || [seenOnline containsObject:it->itemKey]) continue;
+                [seenOnline addObject:it->itemKey];
+                NSString *loc=agendaNormalizeWhitespace([it location]);
+                if (![loc length]) continue;
+                NSString *key=[loc lowercaseString];
+                NSUInteger c=[[counts objectForKey:key] unsignedIntegerValue]+1;
+                [counts setObject:[NSNumber numberWithUnsignedInteger:c] forKey:key];
+                if (![canonical objectForKey:key]) {
+                    [canonical setObject:loc forKey:key];
+                    if ([cal->name length]) [calNames setObject:cal->name forKey:key];
+                }
+            }
+        }
+    }
+
+    NSMutableArray *out=[NSMutableArray arrayWithCapacity:[canonical count]];
+    NSUInteger idx=0;
+    for (NSString *key in canonical) {
+        NSString *full=[canonical objectForKey:key];
+        NSUInteger freq=[[counts objectForKey:key] unsignedIntegerValue];
+        NSString *title=full;
+        NSString *sub=[calNames objectForKey:key]?:@"Saved calendar place";
+        NSRange comma=[full rangeOfString:@","];
+        if (comma.location!=NSNotFound && comma.location>0 && comma.location+1<[full length]) {
+            NSString *head=agendaNormalizeWhitespace([full substringToIndex:comma.location]);
+            NSString *tail=agendaNormalizeWhitespace([full substringFromIndex:comma.location+1]);
+            if ([head length] && [tail length]) {
+                title=head;
+                sub=tail;
+            }
+        }
+        NSString *cid=[NSString stringWithFormat:@"cal:%lu",(unsigned long)idx++];
+        [out addObject:[AgendaLocationCandidate candidateWithID:cid title:title subtitle:sub
+            value:full source:AgendaLocationSourceCalendar frequency:freq]];
+    }
+    return out;
 }
 
 #include "AgendaRecovery.inc"
@@ -3899,6 +4037,25 @@ static NSString *agendaPathFromURI(NSString *raw) {
 - (void)setInspectorMenuItem:(NSMenuItem *)item { inspectorMenuItem = item; }
 - (void)setTrashMenu:(NSMenuItem *)item { trashMenu = item; [self updateTrash]; }
 
+- (void)refreshLocationSuggestionMenu {
+    AgendaOnlineLocationMode mode=agendaOnlineLocationMode();
+    [locationAskMenuItem setState:(mode==AgendaOnlineLocationAsk)?NSOnState:NSOffState];
+    [locationAlwaysMenuItem setState:(mode==AgendaOnlineLocationAlways)?NSOnState:NSOffState];
+    [locationNeverMenuItem setState:(mode==AgendaOnlineLocationNever)?NSOnState:NSOffState];
+}
+
+- (void)setLocationSuggestionMenuAsk:(NSMenuItem *)askItem always:(NSMenuItem *)alwaysItem never:(NSMenuItem *)neverItem {
+    locationAskMenuItem=askItem;
+    locationAlwaysMenuItem=alwaysItem;
+    locationNeverMenuItem=neverItem;
+    [self refreshLocationSuggestionMenu];
+}
+
+- (void)locationModeChanged:(NSNotification *)note { [self refreshLocationSuggestionMenu]; }
+- (void)menuLocationAsk:(id)sender { agendaSetOnlineLocationMode(AgendaOnlineLocationAsk); }
+- (void)menuLocationAlways:(id)sender { agendaSetOnlineLocationMode(AgendaOnlineLocationAlways); }
+- (void)menuLocationNever:(id)sender { agendaSetOnlineLocationMode(AgendaOnlineLocationNever); }
+
 - (void)openSelected:(id)sender { [self editSelected]; }
 - (void)editSeries:(id)sender {
     if ([[selectedEvent event] rrule]) [self presentAppointmentEditorFor:[selectedEvent event]];
@@ -5142,6 +5299,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [alarmsBtn configure:@"Alarms…" label:@"Alarms…" selected:NO palette:pal];
     [cancelBtn configure:@"Cancel" label:@"Cancel" selected:NO palette:pal];
     [saveBtn configure:@"Save" label:@"Save" selected:NO palette:pal];
+    [locationController applyTheme];
     [[window contentView] setNeedsDisplay:YES];
 }
 
@@ -5229,12 +5387,13 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         [localStores insertObject:[anEvent store] atIndex:0];
     }
 
-    window=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,437,409)
+    window=[[LMAppointmentPanel alloc] initWithContentRect:NSMakeRect(0,0,437,409)
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setTitle:anEvent?@"Edit appointment":@"New appointment"];
     [window setDelegate:(id)self];
-    NSView *content=[window contentView];
+    LMAppointmentEditorView *content=[[[LMAppointmentEditorView alloc] initWithFrame:NSMakeRect(0,0,437,409)] autorelease];
+    [window setContentView:content];
 
     struct { CGFloat y; NSString *text; } rowLabels[]={
         {375, @"Title"}, {341, @"Starts"}, {307, @"Duration"},
@@ -5248,6 +5407,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     }
 
     titleField=[self makeField:NSMakeRect(96,372,321,26) text:[anEvent summary] fontSize:13];
+    [titleField setDelegate:(id)self];
     [titleField setTarget:self]; [titleField setAction:@selector(save:)];
     [content addSubview:titleField];
 
@@ -5301,7 +5461,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [content addSubview:endLabel];
 
     locationField=[self makeField:NSMakeRect(96,270,321,26) text:[anEvent location] fontSize:13];
-    [locationField setTarget:self]; [locationField setAction:@selector(save:)];
+    [locationField setDelegate:(id)self];
     [content addSubview:locationField];
 
     freqPop=[self makePopUp:NSMakeRect(96,236,108,26) action:@selector(repeatChanged:)];
@@ -5320,6 +5480,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [content addSubview:untilCheck];
 
     untilField=[self makeField:NSMakeRect(280,236,137,26) text:@"" fontSize:12.5];
+    [untilField setDelegate:(id)self];
     [content addSubview:untilField];
 
     storePop=[self makePopUp:NSMakeRect(96,201,214,26) action:@selector(storeChanged:)];
@@ -5369,6 +5530,10 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [content addSubview:saveBtn];
 
     [self seedFromEvent];
+    locationController=[[AgendaLocationController alloc] initWithWindow:window field:locationField surface:owner owner:self];
+    ((LMAppointmentPanel *)window)->locationController=locationController;
+    content->locationController=locationController;
+    [locationController resetAcceptedToCurrent];
 
     NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
@@ -5379,6 +5544,8 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (window) ((LMAppointmentPanel *)window)->locationController=nil;
+    [locationController invalidate]; [locationController release]; locationController=nil;
     [window setDelegate:nil];
     [window makeFirstResponder:nil];
     [window endEditingFor:nil];
@@ -5442,11 +5609,35 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     }
 }
 
+- (NSString *)activeLocationZoneName { return [[NSTimeZone localTimeZone] name]; }
+- (void)locationSuggestionDidApply {}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    if ([note object]==locationField) [locationController textDidChange];
+    else [locationController dismiss];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    if ([note object]==locationField) {
+        NSInteger mov=[[[note userInfo] objectForKey:@"NSTextMovement"] integerValue];
+        [locationController textDidEndEditingWithMovement:mov];
+    }
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+    if (control==locationField && locationController) {
+        if ([locationController handleCommandSelector:commandSelector textView:textView]) return YES;
+    }
+    return NO;
+}
+
 - (void)cancel:(id)sender {
+    [locationController dismiss];
     [self close];
 }
 
 - (void)save:(id)sender {
+    [locationController dismiss];
     [window makeFirstResponder:nil];
     [window endEditingFor:nil];
 
@@ -5547,6 +5738,11 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     if ([note object]!=window) return;
     NSWindow *closing=window;
     window=nil;
+    ((LMAppointmentPanel *)closing)->locationController=nil;
+    if ([[closing contentView] isKindOfClass:[LMAppointmentEditorView class]])
+        ((LMAppointmentEditorView *)[closing contentView])->locationController=nil;
+    [locationController invalidate];
+    [titleField setDelegate:nil]; [locationField setDelegate:nil]; [untilField setDelegate:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [closing setDelegate:nil];
     [closing makeFirstResponder:nil];
@@ -5561,7 +5757,10 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 
 // ---- Event editor for online calendars (and local creation beside them) ----
 
-@interface AgendaEditorView : NSView
+@interface AgendaEditorView : NSView {
+@public
+    AgendaLocationController *locationController;
+}
 @end
 @implementation AgendaEditorView
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -5572,6 +5771,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         [responder keyDown:event];
         return YES;
     }
+    if (locationController && [locationController handleKeyEquivalent:event]) return YES;
     NSString *chars=[event charactersIgnoringModifiers];
     if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) &&
         !([event modifierFlags] & (NSAlternateKeyMask|NSShiftKeyMask)) &&
@@ -5685,12 +5885,12 @@ static NSString *liveFieldString(NSTextField *field) {
 
     BOOL hasDetail=[[event notes] length]>0;
     CGFloat height=hasDetail?464:412;
-    window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,height)
+    window=[[AgendaEditorWindow alloc] initWithContentRect:NSMakeRect(0,0,470,height)
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setTitle:!event?@"New event":readOnly?@"Event details":@"Edit event"];
     [window setDelegate:(id)self];
-    NSView *content=[[[AgendaEditorView alloc] initWithFrame:NSMakeRect(0,0,470,height)] autorelease];
+    AgendaEditorView *content=[[[AgendaEditorView alloc] initWithFrame:NSMakeRect(0,0,470,height)] autorelease];
     [window setContentView:content];
 
     NSString *names[]={@"Title",@"Calendar",@"",@"Starts",@"Ends",@"Location"};
@@ -5806,8 +6006,14 @@ static NSString *liveFieldString(NSTextField *field) {
     }
 
     [self seedControls];
+    if (!readOnly) {
+        locationController=[[AgendaLocationController alloc] initWithWindow:window field:locationField surface:owner owner:self];
+        ((AgendaEditorWindow *)window)->locationController=locationController;
+        content->locationController=locationController;
+    }
     initialFormState=[[self formValuesSnapshot] retain];
     if (draft && !readOnly) [self applyDraft:draft];
+    [locationController resetAcceptedToCurrent];
     [self applyTheme];
     NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
@@ -5818,6 +6024,8 @@ static NSString *liveFieldString(NSTextField *field) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (window) ((AgendaEditorWindow *)window)->locationController=nil;
+    [locationController invalidate]; [locationController release]; locationController=nil;
     [draftTimer invalidate]; [draftTimer release]; draftTimer=nil;
 #ifdef CALENDAR_DELIVERY_FIXTURE
     [savedInvitation release]; [remainingGuests release]; [guestResults release];
@@ -6109,6 +6317,7 @@ static NSString *liveFieldString(NSTextField *field) {
     for (NSPopUpButton *pop in [NSArray arrayWithObjects:zonePop,calendarPop,startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil])
         refreshPopUpChevron(pop);
     refreshSwitchButton(allDayButton,@"All day");
+    [locationController applyTheme];
     [[window contentView] setNeedsDisplay:YES];
 }
 
@@ -6143,6 +6352,10 @@ static NSString *liveFieldString(NSTextField *field) {
     if ([note object]!=window) return;
     NSWindow *closing=window;
     window=nil;
+    ((AgendaEditorWindow *)closing)->locationController=nil;
+    if ([[closing contentView] isKindOfClass:[AgendaEditorView class]])
+        ((AgendaEditorView *)[closing contentView])->locationController=nil;
+    [locationController invalidate];
     [draftTimer invalidate]; [draftTimer release]; draftTimer=nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [closing setDelegate:nil];
@@ -6218,6 +6431,7 @@ static NSString *liveFieldString(NSTextField *field) {
 - (void)cancel:(id)sender {
     if ([LMReview activeIn:window]) return;
     if (saving) return;
+    [locationController dismiss];
     discardingDraft=YES;
     [draftTimer invalidate]; [draftTimer release]; draftTimer=nil;
     if (!readOnly && ([self isDirty] || [surface hasSavedDraftForKey:draftKey])) {
@@ -6260,14 +6474,30 @@ static NSString *liveFieldString(NSTextField *field) {
     [self markDraftDirty];
 }
 
+- (NSString *)activeLocationZoneName { return [[self zone] name]; }
+- (void)locationSuggestionDidApply { [self markDraftDirty]; }
+
 - (void)controlTextDidChange:(NSNotification *)note {
+    if ([note object]==locationField) [locationController textDidChange];
+    else [locationController dismiss];
     [self markDraftDirty];
 }
 
 - (void)controlTextDidEndEditing:(NSNotification *)note {
     if ([note object]==startDayField) [self startChanged:nil];
     if ([note object]==endDayField) [self endChanged:nil];
+    if ([note object]==locationField) {
+        NSInteger mov=[[[note userInfo] objectForKey:@"NSTextMovement"] integerValue];
+        [locationController textDidEndEditingWithMovement:mov];
+    }
     [self markDraftDirty];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+    if (control==locationField && locationController) {
+        if ([locationController handleCommandSelector:commandSelector textView:textView]) return YES;
+    }
+    return NO;
 }
 
 - (void)setBusy:(BOOL)busy message:(NSString *)text failed:(BOOL)failed {
@@ -6323,6 +6553,7 @@ static NSString *liveFieldString(NSTextField *field) {
     CalendarLog(@"Calendar editor submitted");
     if (readOnly) { [self close]; return; }
     if (saving) return;
+    [locationController dismiss];
     NSString *title; NSCalendarDate *start, *end; BOOL allDay;
     NSString *problem=[self gather:&title start:&start end:&end allDay:&allDay];
     if (problem) { CalendarLog(@"Calendar validation: %@",problem); [self setBusy:NO message:problem failed:YES]; return; }
@@ -6404,6 +6635,7 @@ static NSString *liveFieldString(NSTextField *field) {
 
 - (void)remove:(id)sender {
     if (saving || !item || readOnly || [LMReview activeIn:window]) return;
+    [locationController dismiss];
     if (![item isOnline]) {
         NSString *heading=[NSString stringWithFormat:@"Move “%@” to Trash?",[item summary]?:@"Event"];
         LMReview *sheet=[LMReview presentIn:window header:0 title:heading
@@ -6521,6 +6753,14 @@ static NSString *liveFieldString(NSTextField *field) {
     [[eventMenu addItemWithTitle:@"Delete Event" action:@selector(deleteSelectedEvent:) keyEquivalent:@""] setTarget:owner];
     [eventMenu addItem:[NSMenuItem separatorItem]];
     [[eventMenu addItemWithTitle:@"Reminders…" action:@selector(toggleRemindersPopover:) keyEquivalent:@""] setTarget:owner];
+    NSMenuItem *locMenuRoot=(id)[eventMenu addItemWithTitle:@"Online Location Suggestions" action:NULL keyEquivalent:@""];
+    NSMenu *locMenu=[[[NSMenu alloc] initWithTitle:@"Online Location Suggestions"] autorelease];
+    [locMenuRoot setSubmenu:locMenu];
+    NSMenuItem *locAsk=(id)[locMenu addItemWithTitle:@"Ask First" action:@selector(menuLocationAsk:) keyEquivalent:@""];
+    NSMenuItem *locAlways=(id)[locMenu addItemWithTitle:@"Always Look Up Places" action:@selector(menuLocationAlways:) keyEquivalent:@""];
+    NSMenuItem *locNever=(id)[locMenu addItemWithTitle:@"Never (Local Only)" action:@selector(menuLocationNever:) keyEquivalent:@""];
+    [locAsk setTarget:owner]; [locAlways setTarget:owner]; [locNever setTarget:owner];
+    [owner setLocationSuggestionMenuAsk:locAsk always:locAlways never:locNever];
 
     NSMenuItem *winItem=(id)[main addItemWithTitle:@"Window" action:NULL keyEquivalent:@""];
     NSMenu *winMenu=[[[NSMenu alloc] initWithTitle:@"Window"] autorelease];

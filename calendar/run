@@ -30,8 +30,12 @@ if [[ $mode == test ]]; then
     mkdir -p "$out/dates"
     podman run "${args[@]}" --tz=America/Toronto -e TZ=America/Toronto -v "$out/dates:/out" "$image" \
         xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /demo/test-dates
-    exec podman run "${args[@]}" -v "$out:/out" "$image" \
+    podman run "${args[@]}" -v "$out:/out" "$image" \
         xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /demo/test
+    if podman image exists "${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}"; then
+        LUMEN_CALENDAR_LOC_OUT="$out/locations" bash "$PWD/calendar/test-locations"
+    fi
+    exit 0
 fi
 
 : "${DISPLAY:?Run from an X11 or XWayland session}"
