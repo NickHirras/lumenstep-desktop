@@ -109,7 +109,18 @@ class MediaLogicTests(unittest.TestCase):
                                     items[3]['name'] if len(args) == 2 else json.dumps(items))
         labels = media.audio_labels(items[::-1])
         self.assertEqual([labels[d['id']] for d in group['devices']],
-                         ['HDMI / DP 1', 'HDMI / DP 2', 'HDMI / DP 3', 'HDMI / DP 4 · Studio Display'])
+                         ['HDMI / DP 1', 'HDMI / DP 3', 'HDMI / DP 4 · Studio Display', 'HDMI / DP 2'])
+        self.assertFalse(group['devices'][-1]['available'])
+        self.assertEqual(
+            [d['label'] for d in media.sort_devices_for_display([
+                {'id': 'spk', 'label': 'Built-in Audio Speaker', 'available': True},
+                {'id': 'h4', 'label': 'HDMI / DP 4', 'available': False},
+                {'id': 'h3', 'label': 'HDMI / DP 3', 'available': False},
+                {'id': 'h2', 'label': 'HDMI / DP 2', 'available': False},
+                {'id': 'h1', 'label': 'HDMI / DP 1', 'available': True},
+            ], 'h1')],
+            ['Built-in Audio Speaker', 'HDMI / DP 1', 'HDMI / DP 2', 'HDMI / DP 3', 'HDMI / DP 4'],
+        )
         self.assertEqual(group['selected']['label'], labels[items[3]['name']])
         self.assertEqual(media.audio_request({'sink': group}, 'sink.volume', 39)[2], items[3]['name'])
         with self.assertRaises(ValueError):
@@ -422,6 +433,7 @@ class MediaPopoverWidgetTests(unittest.TestCase):
             'sink': {
                 'devices': [
                     {'id': 'spk', 'label': 'Speakers', 'volume': 60, 'mute': False},
+                    {'id': 'hdmi2', 'label': 'HDMI / DP 2', 'volume': 0, 'mute': False, 'available': False},
                     {'id': 'hp', 'label': 'Headphones', 'volume': 45, 'mute': False},
                 ],
                 'selected': {'id': 'spk', 'label': 'Speakers', 'volume': 60, 'mute': False},
@@ -474,9 +486,17 @@ class MediaPopoverWidgetTests(unittest.TestCase):
         self.assertEqual(pop.mute_buttons['source'].get_accessible().get_name(), 'Unmute input')
         self.assertEqual(events[-1], ('mute', 'source', True))
 
-        # Accordion device pickers + device selection
+        # Accordion device pickers + active-first sorting + Unplugged pill badge
         pop.output_picker.button.clicked()
         self.assertTrue(pop.output_picker.expanded)
+        out_rows = pop.output_picker.list_box.get_children()
+        self.assertEqual([r.device_id for r in out_rows], ['spk', 'hp', 'hdmi2'])
+        self.assertFalse(out_rows[2].get_sensitive())
+        self.assertTrue(out_rows[2].get_style_context().has_class('unplugged'))
+        self.assertTrue(out_rows[2].get_style_context().has_class('unplugged-first'))
+        self.assertEqual(out_rows[2].get_accessible().get_name(), 'HDMI / DP 2, Unplugged')
+        out_labels = [w.get_text() for w in out_rows[2].get_child().get_children() if isinstance(w, media.Gtk.Label)]
+        self.assertEqual(out_labels, ['HDMI / DP 2', 'Unplugged'])
         pop.input_picker.button.clicked()
         self.assertFalse(pop.output_picker.expanded)
         self.assertTrue(pop.input_picker.expanded)

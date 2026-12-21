@@ -10,6 +10,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GLib, Gtk
 
+import media
 from capture import (
     clamp_region_to_outputs,
     draw_recording_cam_icon,
@@ -84,10 +85,12 @@ def media_sections(data):
                                ('source', 'Input', 'No microphone'),
                                ('webcam', 'Webcam', 'No camera')):
         group = data.get(kind) or {}
-        devices = [dict(id=d['id'], label=d['label'], available=d.get('available', True))
-                   for d in group.get('devices', ())]
         selected = group.get('selected') or {}
-        result.append(dict(key=kind, title=title, devices=devices, selected=selected.get('id', ''),
+        selected_id = selected.get('id', '')
+        ordered = media.sort_devices_for_display(list(group.get('devices', ())), selected_id)
+        devices = [dict(id=d['id'], label=d['label'], available=d.get('available', True))
+                   for d in ordered]
+        result.append(dict(key=kind, title=title, devices=devices, selected=selected_id,
                            label=selected.get('label') or ('Choose device' if devices else empty),
                            instance=selected['index'] if type(selected.get('index')) is int else -1,
                            canTest=bool(group.get('can_test')), testing=bool(group.get('testing')),

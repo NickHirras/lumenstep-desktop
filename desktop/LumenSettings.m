@@ -3140,7 +3140,15 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         [self row:title detail:input ? @"No microphone available" : @"No output available"];
         return;
     }
-    [self choice:title key:[kind stringByAppendingString:@".device"] items:names index:index];
+    NSPopUpButton *popup=[self choice:title key:[kind stringByAppendingString:@".device"] items:names index:index];
+    [popup setAutoenablesItems:NO];
+    NSInteger rowIdx=0;
+    for (NSDictionary *device in field(group,@"devices")) {
+        BOOL avail = ![device objectForKey:@"available"] || number(device,@"available");
+        NSMenuItem *item = [popup itemAtIndex:rowIdx++];
+        [item setEnabled:avail];
+        [item setRepresentedObject:avail ? nil : @"Unplugged"];
+    }
     if (!current) { [self row:@"Default device" detail:@"Select a device above"]; return; }
     [self slider:input ? @"Input level" : @"Volume" key:[kind stringByAppendingString:@".volume"]
         min:0 max:100 value:number(current,@"volume")];

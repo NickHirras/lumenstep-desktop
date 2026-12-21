@@ -139,6 +139,24 @@ def parse_channel_map(raw) -> list[str]:
     return parts or ['front-left', 'front-right']
 
 
+def _natural_sort_key(text: str) -> list:
+    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r'(\d+)', text or '')]
+
+
+def sort_devices_for_display(devices: list[dict], selected_id: str | None = None) -> list[dict]:
+    """Keep available (and currently selected) routes at the top in stable order,
+    and group unplugged hardware ports below them sorted naturally by label."""
+    active: list[dict] = []
+    unplugged: list[dict] = []
+    for device in devices:
+        if device.get('available', True) or (selected_id and device.get('id') == selected_id):
+            active.append(device)
+        else:
+            unplugged.append(device)
+    unplugged.sort(key=lambda d: (_natural_sort_key(d.get('label') or ''), d.get('id') or ''))
+    return active + unplugged
+
+
 def audio_devices(kind: str, *, runner=command) -> dict:
     """List PulseAudio/PipeWire sinks or microphone sources (excluding monitors)."""
     if kind not in ('sink', 'source'):
@@ -163,6 +181,7 @@ def audio_devices(kind: str, *, runner=command) -> dict:
             entry['channel_map'] = parse_channel_map(item.get('channel_map'))
         available.append(entry)
     _distinguish(available)
+    available = sort_devices_for_display(available, default)
     selected = next((d for d in available if d['id'] == default), None)
     return dict(devices=available, selected=selected)
 
@@ -1049,9 +1068,9 @@ class _DevicePicker:
 
     def update(self, group: dict | None, *, fallback_icon: str | None = None):
         group = group or {}
-        devices = list(group.get('devices') or [])
         selected = group.get('selected')
         selected_id = selected['id'] if selected else None
+        devices = sort_devices_for_display(list(group.get('devices') or []), selected_id)
 
         if selected:
             self.label.set_text(selected['label'])
@@ -1086,24 +1105,40 @@ class _DevicePicker:
             self.list_box.remove(child)
             child.destroy()
 
+        saw_available = False
+        marked_separator = False
         for device in devices:
             active = device['id'] == selected_id
+            avail = device.get('available', True)
             item = Gtk.Button()
-            item.get_style_context().add_class('media-device-row')
+            ctx = item.get_style_context()
+            ctx.add_class('media-device-row')
             if active:
-                item.get_style_context().add_class('active')
+                ctx.add_class('active')
             item.device_id = device['id']
-            item.set_sensitive(device.get('available', True))
-            title = device['label'] if item.get_sensitive() else 'Offline · ' + device['label']
-            item.get_accessible().set_name(title + (', selected' if active else ''))
+            item.set_sensitive(avail)
+            if avail:
+                saw_available = True
+            else:
+                ctx.add_class('unplugged')
+                if saw_available and not marked_separator:
+                    ctx.add_class('unplugged-first')
+                    marked_separator = True
+            title = device['label']
+            acc_name = title + (', selected' if active else '') if avail else f'{title}, Unplugged'
+            item.get_accessible().set_name(acc_name)
             row_box = Gtk.Box(spacing=8)
             check = _symbolic_icon('object-select')
             check.set_opacity(1.0 if active else 0.0)
             name = Gtk.Label(label=title, xalign=0)
             name.set_ellipsize(Pango.EllipsizeMode.END)
-            name.set_max_width_chars(28)
+            name.set_max_width_chars(22 if not avail else 28)
             row_box.pack_start(check, False, False, 0)
             row_box.pack_start(name, True, True, 0)
+            if not avail:
+                badge = Gtk.Label(label='Unplugged')
+                badge.get_style_context().add_class('media-unplugged-pill')
+                row_box.pack_end(badge, False, False, 0)
             item.add(row_box)
             item.connect('clicked', lambda _, did=device['id']: self._choose(did))
             self.list_box.pack_start(item, False, False, 0)

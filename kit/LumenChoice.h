@@ -28,6 +28,19 @@
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)lumenBlocksScrollMomentum { return YES; }
+static BOOL lmChoiceEnabled(NSPopUpButton *b, NSInteger idx) {
+    return idx >= 0 && idx < [b numberOfItems] && [[b itemAtIndex:idx] isEnabled];
+}
+static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
+    NSInteger n = [b numberOfItems];
+    NSInteger cur = from;
+    for (NSInteger step = 0; step < n; step++) {
+        cur += dir;
+        if (cur < 0 || cur >= n) break;
+        if (lmChoiceEnabled(b, cur)) return cur;
+    }
+    return from;
+}
 - (void)open:(NSPopUpButton *)sender {
     button=[sender retain];
     NSView *root=[[sender window] contentView];
@@ -40,7 +53,10 @@
     NSInteger capacity=MAX(1,(NSInteger)(((up?above:below)-8)/31));
     count=MIN(MIN(11,capacity),[sender numberOfItems]);
     highlight=MAX(0,[sender indexOfSelectedItem]);
-    first=MAX(0,MIN(highlight-count/2,[sender numberOfItems]-count));
+    if (!lmChoiceEnabled(sender, highlight)) {
+        highlight = lmChoiceStep(sender, -1, 1);
+    }
+    first=MAX(0,MIN(MAX(0,highlight)-count/2,[sender numberOfItems]-count));
     CGFloat height=count*31+8;
     CGFloat width=MIN(MAX(NSWidth(r),88),NSWidth([self bounds])-16);
     CGFloat x=MAX(8,MIN(NSMinX(r),NSWidth([self bounds])-width-8));
@@ -50,15 +66,48 @@
 }
 - (void)dealloc { [button release]; [super dealloc]; }
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
     LMFill(NSInsetRect(box,-1,-1),0xc2ccdb,8);
     LMFill(box,0xffffff,7);
     for (NSInteger i=0;i<count;i++) {
         CGFloat top=NSMinY(box)+4+i*31;
         NSInteger index=first+i;
-        if (index==highlight) LMFill(NSMakeRect(box.origin.x+4,top,box.size.width-8,31),0xdceafd,5);
-        if (index==[button indexOfSelectedItem]) LMFill(NSMakeRect(box.origin.x+11,top+12,7,7),0x1766d8,3);
-        LMLabel([button itemTitleAtIndex:index],box.origin.x+25,top+7,box.size.width-43,13,
-                index==highlight,index==highlight ? 0x175da4 : 0x27364d);
+        NSMenuItem *item=[button itemAtIndex:index];
+        BOOL enabled=[item isEnabled];
+        if (!enabled && index>0 && [[button itemAtIndex:index-1] isEnabled]) {
+            [[LMColorBorder() colorWithAlphaComponent:0.85] setFill];
+            NSRectFill(NSMakeRect(box.origin.x+8,top,MAX(0.0,box.size.width-16),LMStrokeRule));
+        }
+        if (enabled && index==highlight)
+            LMFill(NSMakeRect(box.origin.x+4,top,box.size.width-8,31),0xdceafd,5);
+        if (index==[button indexOfSelectedItem])
+            LMFill(NSMakeRect(box.origin.x+11,top+12,7,7),0x1766d8,3);
+        CGFloat trailing=43.0;
+        id rep=[item representedObject];
+        if ([rep isKindOfClass:[NSString class]] && [(NSString *)rep length]) {
+            NSString *badge=(NSString *)rep;
+            NSDictionary *ba=[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(10.5,YES),NSFontAttributeName,
+                LMRawColor(p.disabledText),NSForegroundColorAttributeName,nil];
+            NSSize bs=[badge sizeWithAttributes:ba];
+            CGFloat pw=ceil(bs.width)+14.0, ph=18.0;
+            NSRect pr=NSMakeRect(NSMaxX(box)-10.0-pw,round(top+15.5-ph*0.5),pw,ph);
+            NSBezierPath *pill=[NSBezierPath bezierPathWithRoundedRect:pr xRadius:ph*0.5 yRadius:ph*0.5];
+            [[LMRawColor(p.ink) colorWithAlphaComponent:0.045] setFill]; [pill fill];
+            [[LMRawColor(p.outline) colorWithAlphaComponent:0.42] setStroke];
+            [pill setLineWidth:LMStrokeRule]; [pill stroke];
+            [badge drawAtPoint:NSMakePoint(round(NSMidX(pr)-bs.width*0.5),round(NSMidY(pr)-bs.height*0.5))
+                withAttributes:ba];
+            trailing=25.0+pw+18.0;
+        }
+        if (!enabled) {
+            LMDrawLabel([button itemTitleAtIndex:index],
+                        NSMakeRect(box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),19),
+                        LMFont(13,NO),LMRawColor(p.disabledText));
+        } else {
+            LMLabel([button itemTitleAtIndex:index],box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),13,
+                    index==highlight,index==highlight ? 0x175da4 : 0x27364d);
+        }
     }
     if ([button numberOfItems]>count) {
         CGFloat h=box.size.height*count/[button numberOfItems];
@@ -69,7 +118,7 @@
     [self retain];
     [[self window] makeFirstResponder:button];
     [self removeFromSuperview];
-    if (apply) {
+    if (apply && lmChoiceEnabled(button, highlight)) {
         [button selectItemAtIndex:highlight];
         [button sendAction:[button action] to:[button target]];
     }
@@ -78,12 +127,20 @@
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
     if (!NSPointInRect(p,NSInsetRect(box,0,4))) { [self finish:NO]; return; }
-    highlight=first+(NSInteger)((p.y-box.origin.y-4)/31);
+    NSInteger clicked=first+(NSInteger)((p.y-box.origin.y-4)/31);
+    if (clicked<0 || clicked>=[button numberOfItems]) { [self finish:NO]; return; }
+    if (!lmChoiceEnabled(button, clicked)) return;
+    highlight=clicked;
     [self finish:YES];
 }
 - (void)scrollWheel:(NSEvent *)event {
     first=MAX(0,MIN(first+([event deltaY]>0 ? -1 : 1),[button numberOfItems]-count));
     highlight=MAX(first,MIN(first+count-1,highlight));
+    if (!lmChoiceEnabled(button, highlight)) {
+        NSInteger next=lmChoiceStep(button, highlight, -1);
+        if (next<first || !lmChoiceEnabled(button, next)) next=lmChoiceStep(button, first-1, 1);
+        if (next>=first && next<first+count && lmChoiceEnabled(button, next)) highlight=next;
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)keyDown:(NSEvent *)event {
@@ -91,21 +148,26 @@
     if (![s length]) return;
     switch ([s characterAtIndex:0]) {
         case 27: [self finish:NO]; return;
-        case '\r': case '\n': [self finish:YES]; return;
-        case NSUpArrowFunctionKey: highlight--; break;
-        case NSDownArrowFunctionKey: highlight++; break;
-        case NSHomeFunctionKey: highlight=0; break;
-        case NSEndFunctionKey: highlight=[button numberOfItems]-1; break;
+        case '\r': case '\n':
+            if (lmChoiceEnabled(button, highlight)) [self finish:YES];
+            return;
+        case NSUpArrowFunctionKey: highlight=lmChoiceStep(button, highlight, -1); break;
+        case NSDownArrowFunctionKey: highlight=lmChoiceStep(button, highlight, 1); break;
+        case NSHomeFunctionKey: highlight=lmChoiceStep(button, -1, 1); break;
+        case NSEndFunctionKey: highlight=lmChoiceStep(button, [button numberOfItems], -1); break;
         default:
             for (NSInteger i=1;i<=[button numberOfItems];i++) {
-                NSInteger index=(highlight+i)%[button numberOfItems];
-                if ([[[button itemTitleAtIndex:index] lowercaseString] hasPrefix:[s lowercaseString]]) {
+                NSInteger index=(MAX(0,highlight)+i)%[button numberOfItems];
+                if (lmChoiceEnabled(button, index) &&
+                    [[[button itemTitleAtIndex:index] lowercaseString] hasPrefix:[s lowercaseString]]) {
                     highlight=index; break;
                 }
             }
     }
-    highlight=MAX(0,MIN(highlight,[button numberOfItems]-1));
-    first=MAX(highlight-count+1,MIN(first,highlight));
+    if (highlight >= 0) {
+        highlight=MAX(0,MIN(highlight,[button numberOfItems]-1));
+        first=MAX(highlight-count+1,MIN(first,highlight));
+    }
     [self setNeedsDisplay:YES];
 }
 @end

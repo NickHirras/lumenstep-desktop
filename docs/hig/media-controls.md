@@ -14,7 +14,7 @@ Bind a drag to its starting device and instance. Release commits once. Escape ca
 
 Open one list inline below its controls. Clip the rows at the moving edge and move adjoining controls with that edge. Keep text at its resting size. Reverse in place. Scroll a long list to the current route. Up and Down move focus, Return selects and Escape returns to the disclosure without a change.
 
-Lead with the active port and connected display when known. HDMI / DP numbers identify audio routes and need not match socket markings. Never infer a display from enumeration order. Give remaining collisions a short distinguishing prefix. Keep the full device ID as the command target. Keep disconnected ports visible and disabled. On hotplug retain focus by identity, cancel stale edits and refresh after failures. Never retry a failed edit on the next default.
+Lead with the active port and connected display when known. HDMI / DP numbers identify audio routes and need not match socket markings. Never infer a display from enumeration order. Give remaining collisions a short distinguishing prefix. Keep the full device ID as the command target. Sort available routes above disconnected hardware ports, separate the disconnected group with a subtle rule, dim disconnected rows to `disabledText` (`46%` ink) with no hover wash or focus stop, and mark each disconnected row with a trailing **Unplugged** capsule badge rather than mutating its device name. On hotplug retain focus by identity, cancel stale edits and refresh after failures. Never retry a failed edit on the next default.
 
 ## Test speakers and microphone
 

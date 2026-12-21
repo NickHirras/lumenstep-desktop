@@ -52,5 +52,34 @@ int main(void) {
     [win makeFirstResponder:field];
     [field selectText:nil];
     NSCAssert([[win fieldEditor:NO forObject:nil] delegate]==(id)field,@"Subsequent text field safely reuses fieldEditor");
+
+    LMPreferenceChoice *routes=[[[LMPreferenceChoice alloc] initWithFrame:NSMakeRect(20,40,260,30)] autorelease];
+    [[routes menu] setAutoenablesItems:NO];
+    [routes addItemsWithTitles:[NSArray arrayWithObjects:@"Built-in Audio Speaker",@"HDMI / DP 1",@"HDMI / DP 2",nil]];
+    [[routes itemAtIndex:2] setEnabled:NO];
+    [[routes itemAtIndex:2] setRepresentedObject:@"Unplugged"];
+    [routes selectItemAtIndex:0];
+    [page beginUpdates];
+    [page addRow:@"Output" controls:[NSArray arrayWithObject:routes]];
+    [page endUpdates];
+    [page fitWidth:640 minimumHeight:300 scale:1 rtl:NO];
+    LMChoiceMenu *menu=[[[LMChoiceMenu alloc] init] autorelease];
+    [menu open:routes];
+    NSCAssert([win firstResponder]==menu,@"Choice menu takes first responder");
+    unichar endKey=NSEndFunctionKey, enterKey='\r';
+    NSEvent *toEnd=[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:[win windowNumber] context:nil
+        characters:[NSString stringWithCharacters:&endKey length:1]
+        charactersIgnoringModifiers:[NSString stringWithCharacters:&endKey length:1]
+        isARepeat:NO keyCode:0];
+    [menu keyDown:toEnd];
+    [menu display];
+    NSEvent *commit=[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:[win windowNumber] context:nil
+        characters:[NSString stringWithCharacters:&enterKey length:1]
+        charactersIgnoringModifiers:[NSString stringWithCharacters:&enterKey length:1]
+        isARepeat:NO keyCode:0];
+    [menu keyDown:commit];
+    NSCAssert([routes indexOfSelectedItem]==1,@"Disabled Unplugged choice item is skipped by keyboard navigation");
     [pool drain]; return 0;
 }

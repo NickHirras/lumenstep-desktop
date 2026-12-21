@@ -1105,6 +1105,31 @@ popover button.media-device-row.active image {{
     color: {c['accent_fg']};
     font-weight: 600;
 }}
+popover button.media-device-row:disabled,
+popover button.media-device-row.unplugged {{
+    background: transparent;
+    border-color: transparent;
+    color: {c['disabled_fg']};
+}}
+popover button.media-device-row:disabled label,
+popover button.media-device-row.unplugged label {{
+    color: {c['disabled_fg']};
+}}
+popover button.media-device-row.unplugged-first {{
+    border-top: 1px solid {c['card_border']};
+    border-radius: 0 0 8px 8px;
+    margin-top: 3px;
+    padding-top: 7px;
+}}
+popover label.media-unplugged-pill {{
+    background: {c['btn_bg']};
+    color: {c['disabled_fg']};
+    border: 1px solid {c['card_border']};
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 600;
+}}
 popover scale trough {{
     background: {c['scale_trough']};
     border-radius: 4px;

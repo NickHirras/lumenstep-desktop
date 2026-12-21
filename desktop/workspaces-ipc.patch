@@ -184,7 +184,13 @@
  	}
  }
  
-@@ -2701,6 +2721,7 @@
+@@ -2697,10 +2717,13 @@
+ 		server->seat.nr_inhibited_keybind_views--;
+ 	}
+ 
++	view->mapped = false;
++	view->minimized = false;
+ 	tile_destroy(view);
  	osd_on_view_destroy(view);
  	lumen_unresponsive_on_view_destroy(view);
  	undecorate(view);

@@ -519,16 +519,27 @@ enum {
 @public
     NSString *device;
     int optionIndex;
+    BOOL separatorAbove;
 }
 @end
 @implementation MediaOption
 - (void)dealloc { [device release]; [super dealloc]; }
 - (BOOL)isDeviceOption { return YES; }
 - (BOOL)accessibilitySelected { return [self state] == NSOnState; }
+- (NSString *)accessibilityLabel {
+    NSString *t = [self title] ?: @"";
+    return [self isEnabled] ? t : [NSString stringWithFormat:@"%@, Unplugged", t];
+}
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
+    BOOL enabled = [self isEnabled];
     BOOL chosen = [self accessibilitySelected];
-    LMControlUpdate(&motion,self,[self isEnabled],over,held,[self state]==NSOnState);
+    LMPalette p = LMPaletteCurrent();
+    LMControlUpdate(&motion,self,enabled,over,held,[self state]==NSOnState);
+    if (separatorAbove) {
+        [[LMColorBorder() colorWithAlphaComponent:0.75] setFill];
+        NSRectFill(NSMakeRect(LMSpace3, 0, MAX(0.0, NSWidth(b) - 2 * LMSpace3), LMStrokeRule));
+    }
     if (chosen) {
         CGFloat radius = [self controlRadius];
         CGFloat scale = [self iconCompressionScale];
@@ -547,8 +558,35 @@ enum {
         [NSGraphicsContext restoreGraphicsState];
     }
     [super drawRect:dirty];
-    NSColor *ink = ![self isEnabled] ? LMColorMuted() : chosen ? LMColorAccentText() : LMColorInk();
-    mediaText([self title],NSMakeRect(LMSpace8,0,NSWidth(b)-LMSpace9,NSHeight(b)),LMTypeLabelSize,chosen,ink);
+    CGFloat trailingReserve = LMSpace9;
+    if (!enabled) {
+        NSString *badge = @"Unplugged";
+        NSColor *badgeFg = LMRawColor(p.disabledText);
+        NSDictionary *badgeAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(10.5, YES), NSFontAttributeName,
+            badgeFg, NSForegroundColorAttributeName, nil];
+        NSSize bs = [badge sizeWithAttributes:badgeAttrs];
+        CGFloat pillW = ceil(bs.width) + 14.0;
+        CGFloat pillH = 19.0;
+        NSRect pillRect = NSMakeRect(NSWidth(b) - LMSpace2 - pillW,
+                                     round(NSMidY(b) - pillH * 0.5),
+                                     pillW, pillH);
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:pillRect
+                                                             xRadius:pillH * 0.5
+                                                             yRadius:pillH * 0.5];
+        [[LMRawColor(p.ink) colorWithAlphaComponent:0.045] setFill];
+        [pill fill];
+        [[LMRawColor(p.outline) colorWithAlphaComponent:0.42] setStroke];
+        [pill setLineWidth:LMStrokeRule];
+        [pill stroke];
+        [badge drawAtPoint:NSMakePoint(round(NSMidX(pillRect) - bs.width * 0.5),
+                                       round(NSMidY(pillRect) - bs.height * 0.5))
+            withAttributes:badgeAttrs];
+        trailingReserve = LMSpace8 + pillW + LMSpace4;
+    }
+    NSColor *ink = !enabled ? LMRawColor(p.disabledText) : chosen ? LMColorAccentText() : LMColorInk();
+    mediaText([self title],NSMakeRect(LMSpace8,0,MAX(0.0,NSWidth(b)-trailingReserve),NSHeight(b)),
+              LMTypeLabelSize,chosen,ink);
 }
 @end
 
@@ -769,17 +807,23 @@ enum {
         [(NSButton *)rows[MIN(index*3+2,6)] setState:NSOnState];
         while ([[list subviews] count]) [[[list subviews] lastObject] removeFromSuperview];
         NSString *selected = [[self section:index] objectForKey:@"selected"];
+        BOOL sawAvailable = NO, markedSeparator = NO;
         for (NSDictionary *d in [self devices]) {
             MediaOption *option = [[MediaOption alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
             option->device = [[d objectForKey:@"id"] copy];
             option->optionIndex = count;
             [option setTag:kMediaOptionTagBase+count++];
             [option setState:[option->device isEqual:selected] ? NSOnState : NSOffState];
-            [option setEnabled:number(d,@"available")];
-            NSString *label = [d objectForKey:@"label"];
-            [option setTitle:[option isEnabled] ? label : [@"Offline · " stringByAppendingString:label]];
+            BOOL avail = number(d,@"available");
+            [option setEnabled:avail];
+            if (avail) sawAvailable = YES;
+            else if (sawAvailable && !markedSeparator) {
+                option->separatorAbove = YES;
+                markedSeparator = YES;
+            }
+            [option setTitle:[d objectForKey:@"label"]];
             [option setTarget:self]; [option setAction:@selector(activate:)];
-            if ([option isEnabled] && (!focus || [option->device isEqual:key ?: selected])) focus = option;
+            if (avail && (!focus || [option->device isEqual:key ?: selected])) focus = option;
             [list addSubview:option]; [option release];
         }
         first = focus ? MAX(0,focus->optionIndex+1-[self capacity]) : 0;
