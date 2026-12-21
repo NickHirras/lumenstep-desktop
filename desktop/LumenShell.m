@@ -415,6 +415,7 @@ static double animationTime(void) {
         [view continueMotionFrom:(Dock *)[current contentView]];
         [current setContentView:view];
         [current display];
+        LMAccessibilityCollectionDidChange(view);
         [view release];
         return;
     }
@@ -429,6 +430,7 @@ static double animationTime(void) {
     if (dock) {
         [dock setAcceptsMouseMovedEvents:YES];
         [docks setObject:dock forKey:name];
+        LMAccessibilityCollectionDidChange(view);
         [dock release];
     }
     [view release];

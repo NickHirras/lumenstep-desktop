@@ -150,6 +150,11 @@ def ease(curve, elapsed):
     return cubic(y1, y2, t)
 
 
+def _activities_controller(desktop):
+    act = getattr(desktop, 'activities', None)
+    return act if getattr(act, '_is_activities_controller', False) is True else None
+
+
 class Notifications(Store):
     def __init__(self, desktop, out, personal):
         profile = Path(os.getenv('XDG_CONFIG_HOME', Path.home()/'.config'))/'lumenstep-notifications.json'
@@ -206,17 +211,24 @@ class Notifications(Store):
         counts = self.counts()
         verb = 'needs' if counts[0] == 1 else 'need'
         groups = 'group' if counts[1] == 1 else 'groups'
+        act = _activities_controller(self.desktop)
+        live_count = len(act.items()) if act is not None else 0
         self.label = f'Notifications, {counts[0]} {verb} attention, {counts[1]} new {groups}'
+        if live_count > 0:
+            self.label += f', {live_count} live activit{"y" if live_count == 1 else "ies"}'
         swing = 0.0 if reduced_motion() else self._bell_swing.value
         self.image = bell(palette, counts, swing)
         for view in self.desktop.views.values():
             view.bell.get_child().set_from_surface(self.image)
             view.bell.get_accessible().set_name(self.label)
             view.bell.get_accessible().set_description('Show notifications (Super+N)')
+            if act is not None:
+                act.sync_view(view)
         if self.desktop.layers:
             self.desktop.layers.panel.redraw()
         if self.history:
             self.history.sync()
+            self.history.sync_activities()
         if self.known != self.names.keys():
             self.known = set(self.names)
             if self.desktop.settings.channel:
@@ -432,11 +444,18 @@ class Notifications(Store):
         if self.history:
             old, self.history = self.history, None
             old.close()
+            act = _activities_controller(self.desktop)
+            if act is not None:
+                act.sync_appearance()
 
-    def toggle(self, monitor=None):
+    def toggle(self, monitor=None, *, focus_activities=False):
         self.release_panel()
         self.ring_bell()
         if self.history:
+            if focus_activities and getattr(self.history, 'activity_rows', None):
+                self.history.set_activities_open(True)
+                self.history.activity_rows[0].main_btn.grab_focus()
+                return
             self.hide()
             return
         monitor = monitor or self.monitor()
@@ -445,7 +464,10 @@ class Notifications(Store):
         self.stop_cue()
         if self.desktop.layers:
             self.desktop.layers.send('panelDismiss')
-        self.history = History(self, monitor)
+        self.history = History(self, monitor, focus_activities=focus_activities)
+        act = _activities_controller(self.desktop)
+        if act is not None:
+            act.sync_appearance()
 
     def release_panel(self):
         if self.panel_focus:
@@ -920,12 +942,216 @@ class EmptyBellGlyph(Gtk.DrawingArea):
         return False
 
 
+class ActivityProgressBar(Gtk.DrawingArea):
+    """4px rounded linear progress bar for measurable live Activities."""
+    def __init__(self, history, progress=0.0):
+        super().__init__()
+        self.history = history
+        self.progress = max(0.0, min(1.0, float(progress)))
+        self.set_size_request(-1, 6)
+        self.set_hexpand(True)
+        self.connect('draw', self._draw)
+
+    def set_progress(self, progress):
+        self.progress = max(0.0, min(1.0, float(progress)))
+        self.queue_draw()
+
+    def _draw(self, widget, cr):
+        palette = self.history.store.desktop.settings.appearance.effective_palette()
+        w = float(widget.get_allocated_width())
+        h = float(widget.get_allocated_height())
+        track_h = 4.0
+        y = (h - track_h) * 0.5
+        r = track_h * 0.5
+        rounded_rect(cr, 0.0, y, max(4.0, w), track_h, r)
+        cr.set_source_rgba(*rgb(palette, 'fg_secondary'), 0.22)
+        cr.fill()
+        fill_w = max(track_h, w * self.progress) if self.progress > 0.005 else 0.0
+        if fill_w > 0.0:
+            rounded_rect(cr, 0.0, y, min(w, fill_w), track_h, r)
+            cr.set_source_rgb(*rgb(palette, 'accent'))
+            cr.fill()
+        return False
+
+
+def _tnum_label(text, style=''):
+    item = label(text, style)
+    attrs = Pango.AttrList()
+    attrs.insert(Pango.attr_font_features_new('tnum=1'))
+    item.set_attributes(attrs)
+    return item
+
+
+class ActivityRow:
+    """In-place updatable live operation card inside the Super+N Activities section."""
+    def __init__(self, history, item):
+        self.history = history
+        self.item = item
+        self.item_id = item.id
+        self.activities = _activities_controller(history.store.desktop)
+        self.wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.card.get_style_context().add_class('activity-card')
+        self.wrap.add(self.card)
+
+        self.main_btn = Gtk.Button()
+        self.main_btn.get_style_context().add_class('activity-main')
+        self.main_btn.is_activity_row = True
+        self.main_btn.activity_id = item.id
+        self.main_btn.connect('clicked', lambda *_: self.open_activity())
+        self.card.add(self.main_btn)
+
+        head = Gtk.Box(spacing=GAP)
+        icon_surf = history.store.desktop.switcher.resolver.icon_surface(
+            item.icon_key, item.app_name, 28, 2
+        )
+        self.icon_image = Gtk.Image.new_from_surface(icon_surf)
+        self.icon_image.set_valign(Gtk.Align.START)
+        head.add(self.icon_image)
+
+        lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        head.pack_start(lines, True, True, 0)
+        top = Gtk.Box(spacing=6)
+        self.app_label = label(item.app_name, 'app')
+        self.app_label.set_max_width_chars(18)
+        top.add(self.app_label)
+        self.badge_label = _tnum_label('', 'activity-pct')
+        self.badge_label.set_max_width_chars(-1)
+        top.pack_end(self.badge_label, False, False, 0)
+        lines.add(top)
+
+        self.title_label = label(item.label, 'activity-title')
+        lines.add(self.title_label)
+        self.status_label = label('', 'activity-meta')
+        self.status_label.set_no_show_all(True)
+        lines.add(self.status_label)
+        self.progress_bar = ActivityProgressBar(history, item.progress or 0.0)
+        self.progress_bar.set_no_show_all(True)
+        lines.add(self.progress_bar)
+        self.main_btn.add(head)
+
+        self.controls = Gtk.Box(spacing=2)
+        self.controls.get_style_context().add_class('activity-controls')
+        self.controls.set_no_show_all(True)
+        self.card.add(self.controls)
+
+        self._kind = None
+        self.prev_btn = self.play_btn = self.next_btn = self.cancel_btn = None
+        self.update(item)
+
+    def _build_controls(self, kind):
+        for child in self.controls.get_children():
+            child.destroy()
+        self.prev_btn = self.play_btn = self.next_btn = self.cancel_btn = None
+        self._kind = kind
+        if kind == 'playback':
+            self.controls.set_homogeneous(True)
+            self.prev_btn = button('Previous', lambda: self._mpris('previous'))
+            self.prev_btn.get_style_context().add_class('seg-first')
+            self.prev_btn.is_activity_control = True
+            self.play_btn = button('Pause', lambda: self._mpris('pause'))
+            self.play_btn.is_activity_control = True
+            self.next_btn = button('Next', lambda: self._mpris('next'))
+            self.next_btn.get_style_context().add_class('seg-last')
+            self.next_btn.is_activity_control = True
+            for btn in (self.prev_btn, self.play_btn, self.next_btn):
+                self.controls.add(btn)
+                btn.show_all()
+        else:
+            self.controls.set_homogeneous(False)
+            self.cancel_btn = button('Cancel', self._cancel)
+            self.cancel_btn.get_style_context().add_class('activity-cancel')
+            self.cancel_btn.is_activity_control = True
+            self.controls.pack_end(self.cancel_btn, False, False, 0)
+            self.cancel_btn.show_all()
+
+    def _mpris(self, action):
+        if self.activities is not None:
+            self.activities.mpris_action(self.item_id, action)
+
+    def _cancel(self):
+        if self.activities is not None and self.item.can_stop and not self.item.stopping:
+            self.activities.stop(self.item_id)
+
+    def open_activity(self):
+        if self.activities is not None and self.activities.show(self.item_id):
+            self.history.store.hide()
+
+    def update(self, item):
+        self.item = item
+        self.app_label.set_text(item.app_name)
+        self.title_label.set_text(item.label)
+        if item.status:
+            self.status_label.set_text(item.status)
+            self.status_label.show()
+        else:
+            self.status_label.hide()
+
+        if item.stopping:
+            badge_text = 'Stopping…'
+        elif item.measurable:
+            badge_text = f'{item.percent}%'
+        elif item.kind == 'playback':
+            badge_text = 'Playing'
+        else:
+            badge_text = 'Running'
+        self.badge_label.set_text(badge_text)
+
+        if item.measurable and item.progress is not None:
+            self.progress_bar.set_progress(item.progress)
+            self.progress_bar.show()
+        else:
+            self.progress_bar.hide()
+
+        acc_parts = [item.app_name, item.label]
+        if item.status:
+            acc_parts.append(item.status)
+        if item.measurable:
+            acc_parts.append(f'{item.percent} percent')
+        elif item.stopping:
+            acc_parts.append('Stopping')
+        elif item.kind == 'playback':
+            acc_parts.append('Playing')
+        self.main_btn.get_accessible().set_name(', '.join(acc_parts))
+
+        if self._kind != item.kind:
+            self._build_controls(item.kind)
+
+        if item.kind == 'playback':
+            self.controls.show()
+            self.prev_btn.set_sensitive(bool(item.can_prev))
+            playing = item.playback_status == 'Playing'
+            play_lbl = 'Pause' if playing else 'Play'
+            self.play_btn.get_child().set_text(play_lbl)
+            self.play_btn.get_accessible().set_name(play_lbl)
+            self.play_btn.set_sensitive(bool(item.can_pause if playing else item.can_play))
+            self.next_btn.set_sensitive(bool(item.can_next))
+        else:
+            show_ctrl = bool(item.can_stop or item.stopping)
+            self.controls.set_visible(show_ctrl)
+            if self.cancel_btn is not None:
+                text = 'Stopping…' if item.stopping else 'Cancel'
+                self.cancel_btn.get_child().set_text(text)
+                self.cancel_btn.get_accessible().set_name(f'{text} {item.label}')
+                self.cancel_btn.set_sensitive(bool(item.can_stop and not item.stopping))
+
+
 class History:
     """Snapshot grouping and focus stay put until the reader asks to refresh."""
-    def __init__(self, store, monitor):
+    def __init__(self, store, monitor, *, focus_activities=False):
         self.store, self.monitor = store, monitor
         self.redacted = store.private()
         self.rows = []
+        self.activity_rows = []
+        self.activity_widgets = {}
+        self.activities_open = True
+        self.focus_activities = bool(focus_activities)
+        self.activities_section = None
+        self.activities_header_btn = None
+        self.activities_count_lbl = None
+        self.activities_chevron = None
+        self.activities_revealer = None
+        self.activities_items_box = None
         self.sections = {}
         self.section_counts = {}
         self._open_timer = 0
@@ -1015,13 +1241,22 @@ class History:
         self.error.set_no_show_all(True)
         root.pack_start(self.error, False, False, 0)
         if self.redacted or not store.owned:
+            if not self.redacted and _activities_controller(store.desktop) is not None:
+                self._ensure_activities_section(root)
+                self.sync_activities(rebuild=True)
             text = ('Notifications are hidden during sharing or capture.' if self.redacted else
                     'Another notification service is handling alerts and history.')
             root.add(label(text, 'muted', True))
             self.refresh.set_sensitive(False)
             w.show_all()
+            if self.activities_section is not None:
+                self.activities_section.set_visible(bool(self.activity_rows))
             self._start_entrance()
-            self.dnd.grab_focus()
+            if self.focus_activities and self.activity_rows:
+                self.focus_activities = False
+                self.activity_rows[0].main_btn.grab_focus()
+            else:
+                self.dnd.grab_focus()
             return
 
         filters = Gtk.Box(spacing=GAP)
@@ -1266,6 +1501,31 @@ class History:
           #history button:disabled label,
           #history button:disabled image {{ color: {p['fg_disabled']}; }}
 
+          /* Live Activities section inside Super+N */
+          #history button.activity-section-header {{ background: transparent;
+            border-color: transparent; padding: 2px 4px; min-height: 24px; border-radius: 8px; }}
+          #history button.activity-section-header:hover {{ background: {p['btn_hover']}; }}
+          #history .activity-card {{ border-radius: 14px; border: 1px solid {unseen_bd};
+            padding: 6px; background: {p['card_bg']}; }}
+          #history .activity-card button.activity-main {{ background: transparent;
+            border-color: transparent; padding: 4px 6px; border-radius: 10px; }}
+          #history .activity-card button.activity-main:not(:disabled):hover {{
+            background: {p['btn_hover']}; }}
+          #history .activity-card label.activity-title {{ font-size: 13px; color: {p['fg_primary']}; }}
+          #history .activity-card label.activity-meta {{ font-size: 12px; color: {p['fg_secondary']}; }}
+          #history .activity-card label.activity-pct {{ font-size: 12px; font-weight: 600;
+            color: {p['accent_text_on_card']}; font-feature-settings: "tnum"; }}
+          #history .activity-card .activity-controls button {{ background: {p['btn_bg']};
+            border-color: {p['card_border']}; border-radius: 4px; min-height: 28px; padding: 0 10px; }}
+          #history .activity-card .activity-controls button.seg-first {{
+            border-top-left-radius: 10px; border-bottom-left-radius: 10px; }}
+          #history .activity-card .activity-controls button.seg-last {{
+            border-top-right-radius: 10px; border-bottom-right-radius: 10px; }}
+          #history .activity-card .activity-controls button.activity-cancel {{
+            border-radius: 10px; }}
+          #history .activity-card .activity-controls button label {{
+            font-size: 12px; font-weight: 600; }}
+
           #history :focus {{ outline: 2px solid {p['accent_outline']}; outline-offset: -2px; }}
         """.encode())
 
@@ -1293,15 +1553,129 @@ class History:
             self.populate()
         self.focus_first()
 
+    def _ensure_activities_section(self, container):
+        self.activities_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.activities_section.set_no_show_all(True)
+        self.activities_header_btn = Gtk.Button()
+        self.activities_header_btn.get_style_context().add_class('activity-section-header')
+        self.activities_header_btn.connect('clicked', lambda *_: self.set_activities_open(not self.activities_open))
+        hdr = Gtk.Box(spacing=6)
+        hdr.pack_start(tag('Activities', 'section'), False, False, 0)
+        self.activities_count_lbl = tag('', 'section-count')
+        hdr.pack_start(self.activities_count_lbl, False, False, 0)
+        hdr.pack_start(Gtk.Box(), True, True, 0)
+        self.activities_chevron = ChevronGlyph(self, open_=self.activities_open)
+        hdr.add(self.activities_chevron)
+        self.activities_header_btn.add(hdr)
+        hdr.show_all()
+        self.activities_section.add(self.activities_header_btn)
+        self.activities_revealer = SpringRevealer(initial_open=self.activities_open, history=self)
+        self.activities_items_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.activities_revealer.add(self.activities_items_box)
+        self.activities_section.add(self.activities_revealer)
+        self.activities_header_btn.show()
+        self.activities_revealer.show()
+        self.activities_items_box.show()
+        self.activity_widgets.clear()
+        self.activity_rows.clear()
+        container.add(self.activities_section)
+
+    def set_activities_open(self, open_):
+        open_ = bool(open_)
+        if self.activities_open == open_:
+            return
+        self.activities_open = open_
+        if self.activities_chevron is not None:
+            self.activities_chevron.set_open(open_)
+        if self.activities_revealer is not None:
+            self.activities_revealer.set_reveal_child(open_)
+        if self.activities_header_btn is not None:
+            self.activities_header_btn.get_accessible().notify_state_change(Atk.StateType.EXPANDED, open_)
+            count = len(self.activity_rows)
+            self.activities_header_btn.get_accessible().set_name(
+                f'Activities, {count} live, ' + ('collapse' if open_ else 'expand')
+            )
+
+    def _filtered_activities(self):
+        act = _activities_controller(self.store.desktop)
+        if act is None:
+            return []
+        source = self.sources.get_active_id() if hasattr(self, 'sources') else ''
+        words = self.search.get_text().casefold().split() if hasattr(self, 'search') else []
+        out = []
+        for item in act.items():
+            if source and source not in (item.app_id, item.app_key.removesuffix('.desktop'), item.app_key):
+                continue
+            if words:
+                hay = ' '.join((item.app_name, item.label, item.status)).casefold()
+                if not all(word in hay for word in words):
+                    continue
+            out.append(item)
+        return out
+
+    def sync_activities(self, rebuild=False):
+        if self._closing or self.window is None or self.redacted or self.activities_section is None:
+            return
+        live = self._filtered_activities()
+        live_ids = {it.id for it in live}
+        focus = self.window.get_focus() if self.window else None
+        focus_removed_idx = None
+
+        # Remove finished / filtered-out rows without breaking surviving focus.
+        for idx, row in enumerate(list(self.activity_rows)):
+            if rebuild or row.item_id not in live_ids:
+                if not rebuild and focus and focus.is_ancestor(row.wrap):
+                    focus_removed_idx = idx
+                self.activity_widgets.pop(row.item_id, None)
+                self.activity_rows.remove(row)
+                row.wrap.destroy()
+
+        # Update existing rows in place and append new arrivals in start order.
+        for item in live:
+            row = self.activity_widgets.get(item.id)
+            if row is not None:
+                row.update(item)
+            else:
+                row = ActivityRow(self, item)
+                self.activity_widgets[item.id] = row
+                self.activity_rows.append(row)
+                self.activities_items_box.add(row.wrap)
+                row.wrap.show_all()
+                row.update(item)
+
+        count = len(self.activity_rows)
+        self.activities_section.set_visible(count > 0)
+        if self.activities_count_lbl is not None:
+            self.activities_count_lbl.set_text(f'·  {count}' if count else '')
+        if self.activities_header_btn is not None:
+            self.activities_header_btn.get_accessible().set_name(
+                f'Activities, {count} live, ' + ('collapse' if self.activities_open else 'expand')
+            )
+        if focus_removed_idx is not None:
+            if self.activity_rows:
+                target_idx = min(focus_removed_idx, len(self.activity_rows) - 1)
+                self.activity_rows[target_idx].main_btn.grab_focus()
+            elif hasattr(self, 'items'):
+                self.focus_first()
+        if hasattr(self, 'empty'):
+            has_notifications = any(r.current() for r in self.rows)
+            self.empty.set_visible(not has_notifications and count == 0)
+
     def snapshot(self):
         self.items = [(e, e.section) for e in reversed(self.store.entries.values())]
         self.refresh.set_sensitive(False)
         current = self.sources.get_active_id()
+        source_names = {e.source: self.store.names.get(e.source, e.name) for e, _ in self.items}
+        act = _activities_controller(self.store.desktop)
+        if act is not None:
+            for item in act.items():
+                key = item.app_key.removesuffix('.desktop')
+                source_names.setdefault(key, item.app_name)
         with self.sources.handler_block(self.source_handler):
             self.sources.remove_all()
             self.sources.append('', 'All apps')
-            for source in sorted({e.source for e, _ in self.items}, key=self.store.names.get):
-                self.sources.append(source, self.store.names[source])
+            for source in sorted(source_names, key=lambda k: source_names[k].casefold()):
+                self.sources.append(source, source_names[source])
             if not current or not self.sources.set_active_id(current):
                 self.sources.set_active(0)
         self.populate()
@@ -1334,6 +1708,9 @@ class History:
                     continue
             sections[initial].setdefault(e.bundle, []).append(e)
         for section, groups in sections.items():
+            # Place collapsible Activities section directly between Needs attention and New.
+            if section == 'New':
+                self._ensure_activities_section(self.list)
             if not groups:
                 continue
             strip = Gtk.Box(spacing=6)
@@ -1383,6 +1760,7 @@ class History:
             self.empty.add(reset)
         self.list.add(self.empty)
         self.list.show_all()
+        self.sync_activities(rebuild=True)
         self.sync()
 
     def sync(self):
@@ -1410,7 +1788,7 @@ class History:
             if count_lbl := self.section_counts.get(section):
                 total = per_section.get(section, 0)
                 count_lbl.set_text(f'·  {total}' if total else '')
-        self.empty.set_visible(not active)
+        self.empty.set_visible(not active and not bool(self.activity_rows))
         earlier_total = per_section.get('Earlier', 0)
         can_mark = mark_eligible > 0
         can_clear = earlier_total > 0
@@ -1467,8 +1845,21 @@ class History:
             row.wrap.collapse_and_destroy()
 
     def focus_first(self):
+        if self.focus_activities and self.activity_rows:
+            self.focus_activities = False
+            self.set_activities_open(True)
+            self.activity_rows[0].main_btn.grab_focus()
+            return
+        self.focus_activities = False
         live_rows = [r for r in self.rows if r.current()]
-        (live_rows[0].header if live_rows else self.search).grab_focus()
+        if live_rows:
+            live_rows[0].header.grab_focus()
+        elif self.activity_rows and self.activities_open:
+            self.activity_rows[0].main_btn.grab_focus()
+        elif self.activity_rows and self.activities_header_btn is not None:
+            self.activities_header_btn.grab_focus()
+        elif hasattr(self, 'search'):
+            self.search.grab_focus()
 
     def regroup(self, selected=None, open_states=None, settled_bundles=None):
         # A local command may move a row, but never admit a concurrent arrival.
@@ -1500,11 +1891,36 @@ class History:
             return True
         rows = [r for r in self.rows if r.current()]
         row = next((r for r in rows if focus and focus.is_ancestor(r.box)), None)
-        if key in (Gdk.KEY_Up, Gdk.KEY_Down) and rows and (row or focus == self.search):
-            step = 1 if key == Gdk.KEY_Down else -1
-            index = rows.index(row)+step if row else (0 if step > 0 else len(rows)-1)
-            rows[max(0, min(index, len(rows)-1))].header.grab_focus()
-        elif row and key in (Gdk.KEY_Right, Gdk.KEY_Left) and (focus == row.header or key == Gdk.KEY_Left):
+        # Never let Delete touch live Activities or the Activities section header.
+        if key == Gdk.KEY_Delete and (
+            focus is self.activities_header_btn
+            or any(focus and focus.is_ancestor(ar.wrap) for ar in self.activity_rows)
+        ):
+            return True
+        if focus is self.activities_header_btn and key in (Gdk.KEY_Left, Gdk.KEY_Right):
+            self.set_activities_open(key == Gdk.KEY_Right)
+            return True
+        if key in (Gdk.KEY_Up, Gdk.KEY_Down):
+            nav = []
+            for r in rows:
+                if r.section == 'Needs attention':
+                    nav.append(r.header)
+            if self.activity_rows and self.activities_header_btn is not None:
+                nav.append(self.activities_header_btn)
+                if self.activities_open:
+                    nav.extend(ar.main_btn for ar in self.activity_rows)
+            for r in rows:
+                if r.section != 'Needs attention':
+                    nav.append(r.header)
+            if nav and (focus in nav or focus == self.search or any(focus and focus.is_ancestor(ar.wrap) for ar in self.activity_rows)):
+                step = 1 if key == Gdk.KEY_Down else -1
+                if focus in nav:
+                    idx = nav.index(focus) + step
+                else:
+                    idx = 0 if step > 0 else len(nav) - 1
+                nav[max(0, min(idx, len(nav) - 1))].grab_focus()
+                return True
+        if row and key in (Gdk.KEY_Right, Gdk.KEY_Left) and (focus == row.header or key == Gdk.KEY_Left):
             row.expand(key == Gdk.KEY_Right)
         elif row and focus == row.header and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             entries = row.current()

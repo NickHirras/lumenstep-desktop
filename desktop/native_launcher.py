@@ -5,6 +5,11 @@ from launcher import GRID, MORE, SETTINGS, animations, dock_layout
 from native_controls import artwork
 
 
+def _activities_controller(desktop):
+    act = getattr(desktop, 'activities', None)
+    return act if getattr(act, '_is_activities_controller', False) is True else None
+
+
 class NativeLauncher:
     def __init__(self, layers):
         self.layers = layers
@@ -41,8 +46,19 @@ class NativeLauncher:
         transient = self.apps._transient_order
         animate = animations()
         status = {key: self.apps.status(key) for key in [*pins, *transient, SETTINGS]}
+        act = _activities_controller(d)
+        act_summaries = {}
+        if act is not None:
+            for key in [*pins, *transient, SETTINGS]:
+                summary = act.dock_summary(key, status[key][0])
+                if summary is not None:
+                    act_summaries[key] = summary
+        act_sig = tuple(
+            (key, s['show_badge'], s['badge'], s['percent'], s['accessible'])
+            for key, s in sorted(act_summaries.items())
+        )
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
-                     tuple(transient), status, d.preferences.size, d.preferences.dodge,
+                     tuple(transient), status, act_sig, d.preferences.size, d.preferences.dodge,
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
@@ -58,10 +74,21 @@ class NativeLauncher:
             tiles = []
             for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS]:
                 count, active = status.get(key, (0, False))
-                tiles.append(dict(self.tile(key), count=count, active=active))
+                tile = dict(self.tile(key), count=count, active=active)
+                summary = act_summaries.get(key)
+                if summary is not None:
+                    if summary['show_badge']:
+                        tile['activityBadge'] = summary['badge']
+                    if summary['progress'] is not None:
+                        tile['activityProgress'] = round(float(summary['progress']), 4)
+                        tile['activityPercent'] = int(summary['percent'])
+                    if summary['accessible']:
+                        tile['activityLabel'] = summary['accessible']
+                tiles.append(tile)
             layouts[output] = dict(tiles=tiles, pinned=len(fixed), separated=bool(running))
         self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,
                          dodge=d.preferences.dodge, fill=palette['dock_fill'], border=palette['dock_rim'],
+                         cardBg=(*palette['card_bg'], 1),
                          ink=(*palette['fg_primary'], 1), accent=(*palette['accent_outline'], 1),
                          dark=palette['scheme'] == 'dark')
         self.signature = signature

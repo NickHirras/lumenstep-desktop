@@ -349,6 +349,12 @@ class NativePanel:
         priv_ctrl = getattr(self.desktop, 'privacy', None)
         priv_model = priv_ctrl.panel_model() if priv_ctrl is not None else dict(visible=False)
         priv_open = bool(priv_ctrl is not None and priv_ctrl.native_output)
+        act_ctrl = getattr(self.desktop, 'activities', None)
+        if getattr(act_ctrl, '_is_activities_controller', False) is True:
+            act_model = act_ctrl.panel_model()
+        else:
+            act_model = dict(visible=False)
+        act_open = bool(getattr(getattr(self.desktop, 'notifications', None), 'history', None))
         bt_ctrl = getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None)
         net_ctrl = getattr(getattr(self.desktop, 'settings', None), 'network_controls', None)
         bt_open = bool(bt_ctrl is not None and bt_ctrl.native_output)
@@ -367,6 +373,8 @@ class NativePanel:
                      workspacesOpen=ws_open,
                      privacy=priv_model,
                      privacyOpen=priv_open,
+                     activity=act_model,
+                     activityOpen=act_open,
                      bluetoothOpen=bt_open,
                      networkOpen=net_open,
                      indicators=indicators)
@@ -394,6 +402,16 @@ class NativePanel:
             monitor = self.desktop.switcher._resolve_monitor(message['output'])[0]
             if monitor:
                 self.desktop.notifications.gaps[monitor] = message['width']
+        elif kind == 'panelIndicator' and message['key'] == 'activity':
+            for attr in ('bluetooth_controls', 'network_controls'):
+                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+                if ctrl is not None:
+                    ctrl.hide()
+            if message['button'] == 1:
+                self.desktop.notifications.toggle(
+                    self.desktop.switcher._resolve_monitor(message['output'])[0],
+                    focus_activities=True,
+                )
         elif kind == 'panelIndicator' and message['key'] == 'notifications':
             for attr in ('bluetooth_controls', 'network_controls'):
                 ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)

@@ -1,6 +1,92 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // All distances are in logical points. Preserve position and velocity when
 // crossing more than one slot or reversing a drag before a frame finishes.
+static void drawDockPlayGlyph(CGFloat cx, CGFloat cy, NSColor *color) {
+    NSBezierPath *tri = [NSBezierPath bezierPath];
+    [tri moveToPoint:NSMakePoint(cx - 2.3, cy + 3.6)];
+    [tri lineToPoint:NSMakePoint(cx + 3.4, cy)];
+    [tri lineToPoint:NSMakePoint(cx - 2.3, cy - 3.6)];
+    [tri closePath];
+    [color setFill];
+    [tri fill];
+}
+
+static void drawDockGearGlyph(CGFloat cx, CGFloat cy, NSColor *color) {
+    const double outerR = 4.3, innerR = 3.0, holeR = 1.4;
+    const int teeth = 6;
+    const double step = (2.0 * M_PI) / teeth;
+    NSBezierPath *gear = [NSBezierPath bezierPath];
+    [gear setWindingRule:NSEvenOddWindingRule];
+    for (int i = 0; i < teeth; i++) {
+        double a0 = i * step;
+        double fracs[4] = {0.0, 0.22, 0.48, 0.70};
+        double rads[4] = {innerR, outerR, outerR, innerR};
+        for (int j = 0; j < 4; j++) {
+            double ang = M_PI_2 - (a0 + fracs[j] * step);
+            NSPoint pt = NSMakePoint(cx + rads[j] * cos(ang), cy + rads[j] * sin(ang));
+            if (i == 0 && j == 0) [gear moveToPoint:pt];
+            else [gear lineToPoint:pt];
+        }
+    }
+    [gear closePath];
+    [gear moveToPoint:NSMakePoint(cx + holeR, cy)];
+    [gear appendBezierPathWithOvalInRect:NSMakeRect(cx - holeR, cy - holeR, holeR * 2.0, holeR * 2.0)];
+    [color setFill];
+    [gear fill];
+}
+
+static void drawDockActivityBadge(NSRect iconRect, NSDictionary *item, NSColor *plateBg,
+                                  NSColor *inkColor, NSColor *accentColor) {
+    NSString *badge = [item objectForKey:@"activityBadge"];
+    if (![badge isKindOfClass:[NSString class]] || ![badge length]) return;
+    // Dock view is unflipped (y=0 at bottom): lower-leading corner is (minX, minY).
+    CGFloat r = (CGFloat)LMSizeDockActivityBadge * 0.5;
+    CGFloat cx = NSMinX(iconRect) + 7.0;
+    CGFloat cy = NSMinY(iconRect) + 7.0;
+
+    [[plateBg colorWithAlphaComponent:0.96] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - (r + 1.2), cy - (r + 1.2),
+                                                        (r + 1.2) * 2.0, (r + 1.2) * 2.0)] fill];
+    [[plateBg colorWithAlphaComponent:1.0] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - r, cy - r, r * 2.0, r * 2.0)] fill];
+
+    id progObj = [item objectForKey:@"activityProgress"];
+    if ([progObj isKindOfClass:[NSNumber class]]) {
+        double p = MAX(0.0, MIN(1.0, [progObj doubleValue]));
+        CGFloat ringR = r - 1.0;
+        NSBezierPath *track = [NSBezierPath bezierPathWithOvalInRect:
+            NSMakeRect(cx - ringR, cy - ringR, ringR * 2.0, ringR * 2.0)];
+        [track setLineWidth:2.0];
+        [[inkColor colorWithAlphaComponent:0.22] setStroke];
+        [track stroke];
+        if (p > 0.005) {
+            // Explicit parametric clockwise sweep starting at 12 o'clock (unflipped).
+            NSBezierPath *arc = [NSBezierPath bezierPath];
+            int segs = MAX(8, (int)ceil(p * 40.0));
+            for (int s = 0; s <= segs; s++) {
+                double ang = M_PI_2 - ((double)s / (double)segs) * (p * 2.0 * M_PI);
+                NSPoint pt = NSMakePoint(cx + ringR * cos(ang), cy + ringR * sin(ang));
+                if (s == 0) [arc moveToPoint:pt];
+                else [arc lineToPoint:pt];
+            }
+            [arc setLineWidth:2.0];
+            [arc setLineCapStyle:NSRoundLineCapStyle];
+            [accentColor setStroke];
+            [arc stroke];
+        }
+    } else {
+        CGFloat ringR = r - 0.5;
+        NSBezierPath *outline = [NSBezierPath bezierPathWithOvalInRect:
+            NSMakeRect(cx - ringR, cy - ringR, ringR * 2.0, ringR * 2.0)];
+        [outline setLineWidth:1.0];
+        [[inkColor colorWithAlphaComponent:0.30] setStroke];
+        [outline stroke];
+    }
+
+    if ([badge isEqualToString:@"playback"]) drawDockPlayGlyph(cx, cy, inkColor);
+    else drawDockGearGlyph(cx, cy, inkColor);
+}
+
 typedef struct {
     CGFloat x, velocity, target;
     LMSpring wash, press, lift, pill;
@@ -360,14 +446,18 @@ typedef struct {
     hover = [self hit:event];
     [self syncSlotSprings:NO];
 }
+- (void)lumenAccessibilityPanel {}
 - (NSString *)accessibilityLabel { return @"Dock"; }
 - (NSArray *)lumenAccessibilityItemIDs { return [[state objectForKey:@"tiles"] valueForKey:@"key"]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
     int count = number(item, @"count");
-    return [NSString stringWithFormat:@"%@%@%@", [item objectForKey:@"title"],
+    NSString *actLabel = [item objectForKey:@"activityLabel"];
+    return [NSString stringWithFormat:@"%@%@%@%@", [item objectForKey:@"title"],
         count ? [NSString stringWithFormat:@", %d window%@", count, count == 1 ? @"" : @"s"] : @"",
-        number(item, @"active") ? @", active" : @""];
+        number(item, @"active") ? @", active" : @"",
+        ([actLabel isKindOfClass:[NSString class]] && [actLabel length])
+            ? [NSString stringWithFormat:@", %@", actLabel] : @""];
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self slot:i]; }
 - (NSIndexSet *)lumenAccessibilitySelection {
@@ -491,6 +581,9 @@ typedef struct {
             labelBox.origin.x += floor((badgeW - [label sizeWithAttributes:font].width) * 0.5);
             shellText(label, labelBox, font);
         }
+        NSArray *cardBgValues = [state objectForKey:@"cardBg"] ?: [state objectForKey:@"fill"];
+        drawDockActivityBadge(iconRect, item, rgba(cardBgValues),
+            rgba([state objectForKey:@"ink"]), rgba([state objectForKey:@"accent"]));
     }
 }
 - (void)dealloc {

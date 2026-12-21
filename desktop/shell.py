@@ -33,6 +33,7 @@ from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
 from workspaces import WorkspaceController
 from privacy import PrivacyController
+from activities import ActivitiesController
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -317,6 +318,8 @@ class MonitorView:
             self.update_clock(rect.width)
             if hasattr(desktop, 'privacy'):
                 desktop.privacy.sync_view(self)
+            if hasattr(desktop, 'activities'):
+                desktop.activities.sync_view(self)
             if hasattr(desktop, 'workspaces'):
                 desktop.workspaces.sync_view(self)
 
@@ -357,6 +360,7 @@ class MonitorView:
         desktop.clipboard.attach(bar)
         desktop.tray.attach(bar)
         desktop.privacy.attach(self, bar)
+        desktop.activities.attach(self, bar)
         desktop.workspaces.attach(self, bar)
         if not desktop.layers:
             self.panel.show_all()
@@ -486,6 +490,7 @@ class Desktop:
         self.workspaces = WorkspaceController(self, surface)
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
+        self.activities = ActivitiesController(self)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
         self.activity_trigger = OUT / 'show-activity'
@@ -630,6 +635,8 @@ class Desktop:
             self.workspaces.sync_appearance()
         if getattr(self, 'privacy', None):
             self.privacy.sync_appearance()
+        if getattr(self, 'activities', None):
+            self.activities.sync_appearance()
         self.settings.bluetooth_controls.sync_appearance()
         self.settings.network_controls.sync_appearance()
 
@@ -697,6 +704,8 @@ class Desktop:
             self.workspaces.shutdown()
         if getattr(self, 'privacy', None):
             self.privacy.shutdown()
+        if getattr(self, 'activities', None):
+            self.activities.shutdown()
         self.settings.bluetooth_controls.hide()
         self.settings.network_controls.hide()
         self.settings.bluetooth_service.shutdown()

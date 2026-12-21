@@ -137,6 +137,86 @@ def _pill_capsule(ctx, x, y, w, h, rx):
     ctx.close_path()
 
 
+def _activities_controller(desktop):
+    act = getattr(desktop, 'activities', None)
+    return act if getattr(act, '_is_activities_controller', False) is True else None
+
+
+def draw_activity_badge(ctx, width, height, icon_size, activity, ink, accent, surface_bg, rtl=False):
+    """Draw the HIG 16-unit lower-leading activity badge and optional confirmed progress ring."""
+    if not activity or not activity.get('show_badge'):
+        return
+    r = 8.0  # LMSizeDockActivityBadge / 2
+    cx = (width - icon_size) * 0.5 + 7.0
+    if rtl:
+        cx = width - cx
+    cy = (height - icon_size) * 0.5 + icon_size - 7.0
+
+    # Contrasting outer halo + opaque circular plate.
+    ctx.save()
+    ctx.set_source_rgba(*(c / 255.0 for c in surface_bg), 0.96)
+    ctx.new_path()
+    ctx.arc(cx, cy, r + 1.2, 0.0, math.tau)
+    ctx.fill()
+
+    ctx.set_source_rgba(*(c / 255.0 for c in surface_bg), 1.0)
+    ctx.new_path()
+    ctx.arc(cx, cy, r, 0.0, math.tau)
+    ctx.fill()
+
+    progress = activity.get('progress')
+    if progress is not None:
+        ring_r = r - 1.0
+        p = max(0.0, min(1.0, float(progress)))
+        ctx.set_line_width(2.0)
+        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        ctx.set_source_rgba(*(c / 255.0 for c in ink), 0.22)
+        ctx.new_path()
+        ctx.arc(cx, cy, ring_r, 0.0, math.tau)
+        ctx.stroke()
+        if p > 0.005:
+            ctx.set_source_rgb(*(c / 255.0 for c in accent))
+            ctx.new_path()
+            ctx.arc(cx, cy, ring_r, -math.pi * 0.5, -math.pi * 0.5 + p * math.tau)
+            ctx.stroke()
+    else:
+        ctx.set_line_width(1.0)
+        ctx.set_source_rgba(*(c / 255.0 for c in ink), 0.30)
+        ctx.new_path()
+        ctx.arc(cx, cy, r - 0.5, 0.0, math.tau)
+        ctx.stroke()
+
+    ctx.set_source_rgb(*(c / 255.0 for c in ink))
+    if activity.get('badge') == 'playback':
+        ctx.new_path()
+        ctx.move_to(cx - 2.3, cy - 3.6)
+        ctx.line_to(cx + 3.4, cy)
+        ctx.line_to(cx - 2.3, cy + 3.6)
+        ctx.close_path()
+        ctx.fill()
+    else:
+        outer_r, inner_r, hole_r, teeth = 4.3, 3.0, 1.4, 6
+        step = math.tau / teeth
+        ctx.new_path()
+        for i in range(teeth):
+            a0 = i * step
+            for frac, rad in ((0.0, inner_r), (0.22, outer_r), (0.48, outer_r), (0.70, inner_r)):
+                ang = a0 + frac * step - math.pi * 0.5
+                px = cx + rad * math.cos(ang)
+                py = cy + rad * math.sin(ang)
+                if i == 0 and frac == 0.0:
+                    ctx.move_to(px, py)
+                else:
+                    ctx.line_to(px, py)
+        ctx.close_path()
+        ctx.new_sub_path()
+        ctx.arc_negative(cx, cy, hole_r, math.tau, 0.0)
+        ctx.close_path()
+        ctx.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        ctx.fill()
+    ctx.restore()
+
+
 def draw_status(ctx, width, height, count, active, ink, accent):
     if not count:
         return
@@ -313,6 +393,7 @@ class Launcher:
         self.columns = 5
         self._live_windows = []
         self._windows_by_key = {}
+        self._activity_by_key = {}
         self._transient_order = []
         self._transient_meta = {}
         self._dock_signature = None
@@ -425,12 +506,34 @@ class Launcher:
     def _sync_windows(self, *, rebuild: bool):
         keys = self._pinned_keys()
         old_running = self._windows_by_key
+        old_activity = getattr(self, '_activity_by_key', {})
         self._windows_by_key, self._transient_order, self._transient_meta = group_running_windows(
             self._live_windows, self.desktop.switcher.resolver, keys, self._transient_order, skip_keys=(SETTINGS,)
         )
+        act = _activities_controller(self.desktop)
+        new_activity = {}
+        if act is not None:
+            active_meta = act.active_app_meta()
+            for app_key, ameta in active_meta.items():
+                if app_key != SETTINGS and app_key not in keys and app_key not in self._transient_order:
+                    self._transient_order.append(app_key)
+                if app_key not in self._transient_meta:
+                    self._transient_meta[app_key] = {
+                        'desktop_key': ameta.get('desktop_key'),
+                        'app_info': self.catalog.apps.get(app_key),
+                        'app_id': ameta.get('app_id', ''),
+                        'icon_key': ameta.get('icon_key', ''),
+                        'instance': '',
+                        'title': ameta.get('app_name', ''),
+                    }
+            for app_key in [*keys, *self._transient_order, SETTINGS]:
+                summary = act.dock_summary(app_key, len(self._windows_by_key.get(app_key, ())))
+                if summary is not None:
+                    new_activity[app_key] = summary
+        self._activity_by_key = new_activity
         self.names.update(self._windows_by_key)
         new_running = self._windows_by_key
-        if self.desktop.layers and old_running != new_running:
+        if self.desktop.layers and (old_running != new_running or old_activity != new_activity):
             self.desktop.layers.panel.changed()
         if self.menu:
             self.refresh_menu()
@@ -454,8 +557,13 @@ class Launcher:
             self.dock()
             return
 
-        for key in old_running.keys() | new_running.keys():
-            if old_running.get(key) != new_running.get(key):
+        changed_keys = (
+            old_running.keys() | new_running.keys()
+            | old_activity.keys() | new_activity.keys()
+        )
+        for key in changed_keys:
+            if (old_running.get(key) != new_running.get(key)
+                    or old_activity.get(key) != new_activity.get(key)):
                 self.desktop.redraw_app(key)
                 for view in self.desktop.views.values():
                     if key in view.buttons:
@@ -657,6 +765,9 @@ class Launcher:
             self.popup(view, key, context=False)
         elif windows:
             self.desktop.switcher.focus_view(windows[0]['id'])
+        elif (act := _activities_controller(self.desktop)) is not None and key in getattr(self, '_activity_by_key', {}):
+            if not act.show_app(key) and key in self.catalog.apps:
+                self.launch(key)
         elif key == SETTINGS:
             self.desktop.settings.show()
         elif key in self.catalog.apps:
@@ -726,6 +837,9 @@ class Launcher:
             name += f'  ·  {count} window' + ('s' if count != 1 else '')
         if active:
             name += ', active'
+        activity = getattr(self, '_activity_by_key', {}).get(key)
+        if activity and activity.get('accessible'):
+            name += f'  ·  {activity["accessible"]}'
         button.set_tooltip_text(name)
         button.get_accessible().set_name(name)
 
@@ -766,6 +880,10 @@ class Launcher:
             return choices
         app = self.catalog.apps.get(key)
         windows = self._windows_by_key.get(key, ())
+        activity = getattr(self, '_activity_by_key', {}).get(key)
+        act = _activities_controller(self.desktop)
+        if not windows and activity and act is not None:
+            choices.append(('show-activity', 'Show Activity', lambda k=key: act.show_app(k)))
         if key != SETTINGS and app:
             if not windows:
                 choices.append(('open', 'Open', lambda: self.launch(key)))
@@ -903,6 +1021,14 @@ class Launcher:
         ctx.paint()
         palette = self.desktop.settings.appearance.effective_palette()
         draw_status(ctx, w, h, *self.status(key), palette['fg_primary'], palette['accent_outline'])
+        activity = getattr(self, '_activity_by_key', {}).get(key)
+        if activity:
+            surface_bg = palette.get('card_bg', palette.get('dock_fill', (255, 255, 255))[:3])
+            draw_activity_badge(
+                ctx, w, h, size, activity,
+                palette['fg_primary'], palette['accent_outline'], surface_bg,
+                rtl=(area.get_direction() == Gtk.TextDirection.RTL),
+            )
 
     def dock(self):
         if self.desktop.layers:

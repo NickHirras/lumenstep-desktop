@@ -132,6 +132,67 @@ static void drawPrivacyCapIcon(NSString *cap, CGFloat cx, CGFloat cy, CGFloat si
     else if ([cap isEqual:@"screen"]) drawPrivacyScreenIcon(cx, cy, size, strokeColor);
 }
 
+static void drawActivityPlayIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    CGFloat halfH = size * 0.46;
+    NSBezierPath *tri = [NSBezierPath bezierPath];
+    [tri moveToPoint:NSMakePoint(cx - size * 0.28, cy - halfH)];
+    [tri lineToPoint:NSMakePoint(cx + size * 0.40, cy)];
+    [tri lineToPoint:NSMakePoint(cx - size * 0.28, cy + halfH)];
+    [tri closePath];
+    [color setFill];
+    [tri fill];
+}
+
+static void drawActivityGearIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    double outerR = size * 0.48, innerR = size * 0.34, holeR = size * 0.16;
+    const int teeth = 6;
+    const double step = (2.0 * M_PI) / teeth;
+    NSBezierPath *gear = [NSBezierPath bezierPath];
+    [gear setWindingRule:NSEvenOddWindingRule];
+    for (int i = 0; i < teeth; i++) {
+        double a0 = i * step;
+        double fracs[4] = {0.0, 0.22, 0.48, 0.70};
+        double rads[4] = {innerR, outerR, outerR, innerR};
+        for (int j = 0; j < 4; j++) {
+            double ang = a0 + fracs[j] * step - M_PI_2;
+            NSPoint pt = NSMakePoint(cx + rads[j] * cos(ang), cy + rads[j] * sin(ang));
+            if (i == 0 && j == 0) [gear moveToPoint:pt];
+            else [gear lineToPoint:pt];
+        }
+    }
+    [gear closePath];
+    [gear appendBezierPathWithOvalInRect:NSMakeRect(cx - holeR, cy - holeR, holeR * 2.0, holeR * 2.0)];
+    [color setFill];
+    [gear fill];
+}
+
+static void drawActivityProgressRing(CGFloat cx, CGFloat cy, CGFloat radius, double progress,
+                                     NSColor *trackColor, NSColor *arcColor, NSColor *dotColor) {
+    double p = MAX(0.0, MIN(1.0, progress));
+    NSBezierPath *track = [NSBezierPath bezierPathWithOvalInRect:
+        NSMakeRect(cx - radius, cy - radius, radius * 2.0, radius * 2.0)];
+    [track setLineWidth:1.8];
+    [trackColor setStroke];
+    [track stroke];
+    if (p > 0.005) {
+        // PanelView is flipped (y increases downward): theta = -pi/2 + sweep goes clockwise from 12 o'clock.
+        NSBezierPath *arc = [NSBezierPath bezierPath];
+        int segs = MAX(8, (int)ceil(p * 32.0));
+        for (int s = 0; s <= segs; s++) {
+            double ang = -M_PI_2 + ((double)s / (double)segs) * (p * 2.0 * M_PI);
+            NSPoint pt = NSMakePoint(cx + radius * cos(ang), cy + radius * sin(ang));
+            if (s == 0) [arc moveToPoint:pt];
+            else [arc lineToPoint:pt];
+        }
+        [arc setLineWidth:1.8];
+        [arc setLineCapStyle:NSRoundLineCapStyle];
+        [arcColor setStroke];
+        [arc stroke];
+    }
+    [dotColor setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 1.7, cy - 1.7, 3.4, 3.4)] fill];
+}
+
 static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (index >= [items count]) return nil;
     NSMutableArray *rows = [NSMutableArray array];
@@ -209,7 +270,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *bluetooth, *network, *battery, *clockButton, *workspaceButton, *privacyButton;
+    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *bluetooth, *network, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -217,9 +278,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSString *selection, *pulsedKey, *lastCueText;
     NSMutableDictionary *icons;
     LayerWindow *tip;
-    LMSpring starSpring, bellSwing, indicatorPulse, wsSlide, privReveal;
+    LMSpring starSpring, bellSwing, indicatorPulse, wsSlide, privReveal, activityReveal;
     NSTimeInterval animRequested;
-    BOOL popup, keyboardSelection, starReady, wsSlideReady, privRevealReady;
+    BOOL popup, keyboardSelection, starReady, wsSlideReady, privRevealReady, activityRevealReady;
 }
 - (id)initFor:(NativePanel *)panel menu:(NSDictionary *)item;
 - (void)update:(NSDictionary *)model;
@@ -266,12 +327,15 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [workspaceButton setHidden:YES];
         privacyButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [privacyButton setHidden:YES];
+        activityButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [activityButton setHidden:YES];
         [self addSubview:bluetooth];
         [self addSubview:network];
         [self addSubview:battery];
         [self addSubview:clockButton];
         [self addSubview:workspaceButton];
         [self addSubview:privacyButton];
+        [self addSubview:activityButton];
         status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:status];
     }
@@ -301,7 +365,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         NSString *text = [item objectForKey:@"hint"] ?: [item objectForKey:@"title"];
         NSString *itemKey = [item objectForKey:@"key"];
         if (([itemKey isEqual:@"bluetooth"] && number(state, @"bluetoothOpen")) ||
-            ([itemKey isEqual:@"network"] && number(state, @"networkOpen"))) return;
+            ([itemKey isEqual:@"network"] && number(state, @"networkOpen")) ||
+            ([itemKey isEqual:@"activity"] && number(state, @"activityOpen"))) return;
         if (![text isKindOfClass:[NSString class]] || ![text length]) return;
         CGFloat width = [self bounds].size.width;
         PanelHint *hint = [[PanelHint alloc] initWithText:text maxWidth:width-8];
@@ -590,6 +655,103 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         privReveal.value = 0.0;
         privReveal.end = 0.0;
     }
+    BOOL hasActivity = NO;
+    NSDictionary *act = [state objectForKey:@"activity"];
+    if (!popup && act && number(act, @"visible")) {
+        NSString *actKind = [act objectForKey:@"kind"] ?: @"job";
+        NSString *prefix = compact ? ([act objectForKey:@"compactText"] ?: @"")
+                                   : ([act objectForKey:@"text"] ?: @"");
+        NSString *suffix = compact ? @"" : ([act objectForKey:@"suffix"] ?: @"");
+        NSDictionary *actFont = shellFont(12, YES, [ink colorWithAlphaComponent:0.98]);
+        CGFloat suffixW = [suffix length] ? ceil([suffix sizeWithAttributes:actFont].width) : 0.0;
+        CGFloat prefixW = [prefix length] ? ceil([prefix sizeWithAttributes:actFont].width) : 0.0;
+        CGFloat maxPillW = compact ? 116.0 : 216.0;
+        CGFloat pillW = MAX(compact ? 44.0 : 64.0, MIN(maxPillW, 8.0 + 18.0 + 6.0 + prefixW + suffixW + 10.0));
+        if (end - pillW - 6.0 >= 60.0) {
+            hasActivity = YES;
+            end -= pillW + 4.0;
+            NSRect hitRect = NSMakeRect(end, 0, pillW, 36);
+            NSRect pillRect = NSMakeRect(end + 0.5, 6.0, pillW - 1.0, 24.0);
+            NSString *accLabel = [act objectForKey:@"accessibleLabel"] ?: @"Live activity";
+            NSDictionary *actItem = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"activity", @"key",
+                accLabel, @"hint", nil];
+            [self addHit:actItem rect:hitRect depth:0];
+            [activityButton setFrame:hitRect];
+            [activityButton setLabel:accLabel];
+
+            NSTimeInterval now = LMMotionNow();
+            BOOL instant = !activityRevealReady || LMReducedMotion() || number(act, @"reducedMotion");
+            if (!activityRevealReady || activityReveal.destination != 1.0 || instant) {
+                LMSpringTargetSpatial(&activityReveal, 1.0, now,
+                    LMSpringSpatialFast, 0.005, instant);
+                if (!instant && !activityRevealReady) {
+                    activityReveal.value = 0.88;
+                    activityReveal.velocity = 0.0;
+                }
+                activityRevealReady = YES;
+            }
+            if (LMSpringAdvance(&activityReveal, now)) LMRequestFrame(self, &animRequested);
+
+            BOOL actOpen = number(state, @"activityOpen");
+            BOOL actHover = [self highlight:actItem depth:0];
+            NSColor *accentColor = [self color:@"accent"];
+            BOOL darkPanel = NO;
+            NSArray *pVals = [[state objectForKey:@"colors"] objectForKey:@"panel"];
+            if ([pVals count] >= 3) {
+                double lum = ([[pVals objectAtIndex:0] doubleValue]
+                            + [[pVals objectAtIndex:1] doubleValue]
+                            + [[pVals objectAtIndex:2] doubleValue]) / 3.0;
+                darkPanel = lum < 128.0;
+            }
+            double baseAlpha = darkPanel ? 0.28 : 0.18;
+            double fillAlpha = actOpen ? (baseAlpha + 0.14) : (actHover ? (baseAlpha + 0.08) : baseAlpha);
+
+            [NSGraphicsContext saveGraphicsState];
+            double sv = instant ? 1.0 : MAX(0.88, MIN(1.05, activityReveal.value));
+            if (fabs(sv - 1.0) > 1e-3) {
+                NSAffineTransform *xf = [NSAffineTransform transform];
+                [xf translateXBy:NSMidX(pillRect) yBy:NSMidY(pillRect)];
+                [xf scaleBy:(CGFloat)sv];
+                [xf translateXBy:-NSMidX(pillRect) yBy:-NSMidY(pillRect)];
+                [xf concat];
+            }
+            NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pillRect
+                                                                     xRadius:12.0 yRadius:12.0];
+            [[accentColor colorWithAlphaComponent:MIN(0.55, fillAlpha)] setFill];
+            [pillPath fill];
+            [[accentColor colorWithAlphaComponent:actOpen ? 0.78 : (darkPanel ? 0.58 : 0.52)] setStroke];
+            [pillPath setLineWidth:actOpen ? 1.2 : 1.0];
+            [pillPath stroke];
+
+            CGFloat cx = end + 14.5, cy = 18.0;
+            id progObj = [act objectForKey:@"progress"];
+            if ([actKind isEqualToString:@"progress"] && [progObj isKindOfClass:[NSNumber class]]) {
+                drawActivityProgressRing(cx, cy, 5.5, [progObj doubleValue],
+                    [ink colorWithAlphaComponent:0.24], accentColor, [ink colorWithAlphaComponent:0.92]);
+            } else if ([actKind isEqualToString:@"playback"]) {
+                drawActivityPlayIcon(cx, cy, 9.5, [ink colorWithAlphaComponent:0.95]);
+            } else {
+                drawActivityGearIcon(cx, cy, 10.5, [ink colorWithAlphaComponent:0.95]);
+            }
+
+            CGFloat tx = end + 25.0;
+            CGFloat avail = MAX(8.0, end + pillW - tx - 9.0);
+            CGFloat prefixAvail = MAX(8.0, avail - suffixW);
+            shellText(prefix, NSMakeRect(tx, 0, prefixAvail, 36), actFont);
+            if ([suffix length]) {
+                CGFloat shownPW = ceil([LMFit(prefix, prefixAvail, actFont) sizeWithAttributes:actFont].width);
+                shellText(suffix, NSMakeRect(tx + MIN(prefixAvail, shownPW), 0, suffixW + 2.0, 36), actFont);
+            }
+            [NSGraphicsContext restoreGraphicsState];
+            end -= 4.0;
+        }
+    }
+    if (!hasActivity && activityRevealReady) {
+        activityRevealReady = NO;
+        activityReveal.value = 0.0;
+        activityReveal.end = 0.0;
+    }
     BOOL hasWorkspaces = NO;
     NSDictionary *ws = [state objectForKey:@"workspaces"];
     if (!popup && ws && number(ws, @"visible") && number(ws, @"count") > 1) {
@@ -658,7 +820,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([bluetooth isHidden] == hasBluetooth) ||
         ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
         ([workspaceButton isHidden] == hasWorkspaces) ||
-        ([privacyButton isHidden] == hasPrivacy);
+        ([privacyButton isHidden] == hasPrivacy) ||
+        ([activityButton isHidden] == hasActivity);
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
@@ -669,6 +832,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (!hasWorkspaces) [workspaceButton setFrame:NSZeroRect];
     [privacyButton setHidden:!hasPrivacy];
     if (!hasPrivacy) [privacyButton setFrame:NSZeroRect];
+    [activityButton setHidden:!hasActivity];
+    if (!hasActivity) [activityButton setFrame:NSZeroRect];
     if (visibilityChanged)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
