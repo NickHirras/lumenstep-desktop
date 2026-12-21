@@ -457,6 +457,639 @@ enum { DialogCancel, DialogAccept };
 }
 @end
 
+@interface OverviewView : ShellDialog <LMAccessibleCollection> {
+    NSDictionary *layout;
+    NSArray *workspaces, *cards;
+    NSMutableArray *icons;
+    NSMutableString *query;
+    int activeWorkspace, selected;
+    int hoverCard, hoverClose, hoverPill, dropPill;
+    BOOL initialized, dark, newPillEnabled, dragging, dragActive;
+    int dragIndex;
+    unsigned long long dragViewId;
+    NSPoint dragStart, dragCurrent;
+    LMSpring reveal;
+    NSTimeInterval frameRequest;
+}
+@end
+
+static NSRect ovRect(NSArray *arr) {
+    if (!arr || [arr count] < 4) return NSZeroRect;
+    return NSMakeRect([[arr objectAtIndex:0] doubleValue], [[arr objectAtIndex:1] doubleValue],
+                      [[arr objectAtIndex:2] doubleValue], [[arr objectAtIndex:3] doubleValue]);
+}
+
+static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *stroke, CGFloat lw) {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:r yRadius:r];
+    if (fill) { [fill setFill]; [path fill]; }
+    if (stroke && lw > 0.0) { [stroke setStroke]; [path setLineWidth:lw]; [path stroke]; }
+}
+
+@implementation OverviewView
+- (id)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    query = [NSMutableString new];
+    icons = [NSMutableArray new];
+    hoverCard = hoverClose = hoverPill = dropPill = -1;
+    dragIndex = -1;
+    reveal.spec = LMSpringSpatialSlow;
+    reveal.quantum = 0.004;
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (void)sendOverview:(NSString *)action index:(int)index viewId:(unsigned long long)viewId
+              create:(BOOL)create extraQuery:(NSString *)extraQuery {
+    NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"dialog", @"kind",
+        [state objectForKey:@"name"] ?: @"overview", @"name",
+        [state objectForKey:@"serial"] ?: [NSNumber numberWithInt:0], @"serial",
+        action, @"action",
+        [NSNumber numberWithInt:index], @"index",
+        nil];
+    if (viewId) [ev setObject:[NSNumber numberWithUnsignedLongLong:viewId] forKey:@"view_id"];
+    if (create) [ev setObject:[NSNumber numberWithBool:YES] forKey:@"create"];
+    if (extraQuery) [ev setObject:extraQuery forKey:@"query"];
+    sendEvent(ev);
+}
+- (void)update:(NSDictionary *)message {
+    [super update:message];
+    [layout release];
+    layout = [[message objectForKey:@"layout"] retain];
+    [workspaces release];
+    workspaces = [[message objectForKey:@"workspaces"] retain];
+    [cards release];
+    cards = [[message objectForKey:@"cards"] retain];
+    [icons release];
+    icons = [NSMutableArray new];
+    for (NSDictionary *card in cards) {
+        NSImage *img = dialogImage(card);
+        [icons addObject:img ?: (id)[NSNull null]];
+    }
+    activeWorkspace = number(message, @"active_workspace");
+    selected = number(message, @"selected");
+    dark = number(message, @"dark") != 0;
+    newPillEnabled = number(layout, @"new_pill_enabled") != 0;
+    NSString *incomingQ = [message objectForKey:@"query"] ?: @"";
+    if (![query isEqualToString:incomingQ]) [query setString:incomingQ];
+    int nCards = (int)[cards count];
+    if (hoverCard >= nCards) hoverCard = -1;
+    if (hoverClose >= nCards) hoverClose = -1;
+    if (selected >= nCards) selected = MAX(0, nCards - 1);
+
+    BOOL reduced = LMReducedMotion() || number(message, @"reducedMotion") != 0;
+    if (!initialized) {
+        initialized = YES;
+        NSTimeInterval now = LMMotionNow();
+        if (number(message, @"animate") && !reduced) {
+            reveal.value = 0.0;
+            reveal.velocity = 0.0;
+            LMSpringTargetSpatial(&reveal, 1.0, now, LMSpringSpatialSlow, 0.004, NO);
+            LMRequestFrame(self, &frameRequest);
+        } else {
+            LMSpringTargetSpatial(&reveal, 1.0, now, LMSpringSpatialSlow, 0.004, YES);
+        }
+    } else if (reduced) {
+        LMSpringTargetSpatial(&reveal, 1.0, LMMotionNow(), LMSpringSpatialSlow, 0.004, YES);
+    }
+    LMAccessibilityCollectionDidChange(self);
+    [self setNeedsDisplay:YES];
+}
+- (int)hitPillPoint:(NSPoint)p {
+    NSArray *rects = [layout objectForKey:@"pill_rects"];
+    for (int i = 0; i < (int)[rects count]; i++) {
+        if (NSPointInRect(p, ovRect([rects objectAtIndex:i]))) return i;
+    }
+    if (newPillEnabled && NSPointInRect(p, ovRect([layout objectForKey:@"new_pill_rect"]))) return -2;
+    return -1;
+}
+- (int)hitClosePoint:(NSPoint)p {
+    NSArray *rects = [layout objectForKey:@"close_rects"];
+    for (int i = 0; i < (int)[rects count]; i++) {
+        if (NSPointInRect(p, ovRect([rects objectAtIndex:i]))) return i;
+    }
+    return -1;
+}
+- (int)hitCardPoint:(NSPoint)p {
+    NSArray *rects = [layout objectForKey:@"card_rects"];
+    for (int i = 0; i < (int)[rects count]; i++) {
+        if (NSPointInRect(p, ovRect([rects objectAtIndex:i]))) return i;
+    }
+    return -1;
+}
+- (void)sendQuery {
+    [self sendOverview:@"query" index:0 viewId:0 create:NO extraQuery:[[query copy] autorelease]];
+    [self setNeedsDisplay:YES];
+}
+- (void)selectIndex:(int)idx {
+    int n = (int)[cards count];
+    if (n <= 0) return;
+    selected = ((idx % n) + n) % n;
+    [self sendOverview:@"select" index:selected viewId:0 create:NO extraQuery:nil];
+    LMAccessibilityCollectionDidChange(self);
+    [self setNeedsDisplay:YES];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *raw = [event charactersIgnoringModifiers];
+    if (![raw length]) return;
+    unichar key = [raw characterAtIndex:0];
+    NSUInteger mods = [event modifierFlags];
+    BOOL ctrl = (mods & (NSControlKeyMask | NSCommandKeyMask)) ? YES : NO;
+    BOOL alt = (mods & NSAlternateKeyMask) ? YES : NO;
+    BOOL shift = (mods & NSShiftKeyMask) ? YES : NO;
+    int n = (int)[cards count];
+    int cols = MAX(1, number(layout, @"cols"));
+
+    if (key == 27) {
+        if (dragging) {
+            dragging = dragActive = NO;
+            dropPill = -1;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if ([query length]) {
+            [query setString:@""];
+            selected = 0;
+            [self sendQuery];
+            return;
+        }
+        [self sendOverview:@"cancel" index:0 viewId:0 create:NO extraQuery:nil];
+        return;
+    }
+    if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
+        if (selected >= 0 && selected < n) {
+            unsigned long long vid = [[[cards objectAtIndex:selected] objectForKey:@"id"] unsignedLongLongValue];
+            [self sendOverview:@"activate" index:selected viewId:vid create:NO extraQuery:nil];
+        }
+        return;
+    }
+    if (key == NSDeleteFunctionKey || (ctrl && [[raw lowercaseString] isEqual:@"w"])) {
+        if (![query length] && selected >= 0 && selected < n) {
+            unsigned long long vid = [[[cards objectAtIndex:selected] objectForKey:@"id"] unsignedLongLongValue];
+            [self sendOverview:@"close_view" index:selected viewId:vid create:NO extraQuery:nil];
+        }
+        return;
+    }
+    if (ctrl && [[raw lowercaseString] isEqual:@"u"]) {
+        if ([query length]) {
+            [query setString:@""];
+            selected = 0;
+            [self sendQuery];
+        }
+        return;
+    }
+    if (key == NSDeleteCharacter || key == NSBackspaceCharacter) {
+        if ([query length]) {
+            [query deleteCharactersInRange:[query rangeOfComposedCharacterSequenceAtIndex:[query length] - 1]];
+            selected = 0;
+            [self sendQuery];
+        }
+        return;
+    }
+    if (key == NSRightArrowFunctionKey || (key == NSTabCharacter && !shift)) {
+        [self selectIndex:selected + 1];
+        return;
+    }
+    if (key == NSLeftArrowFunctionKey || key == NSBackTabCharacter || (key == NSTabCharacter && shift)) {
+        [self selectIndex:selected - 1];
+        return;
+    }
+    if (key == NSDownArrowFunctionKey) {
+        if (selected + cols < n) [self selectIndex:selected + cols];
+        return;
+    }
+    if (key == NSUpArrowFunctionKey) {
+        if (selected - cols >= 0) [self selectIndex:selected - cols];
+        return;
+    }
+    if (!ctrl && !alt && key >= 32 && key < 0xf700 && key != 0x7f && [query length] < 64) {
+        NSString *ch = [event characters];
+        if ([ch length]) {
+            [query appendString:ch];
+            selected = 0;
+            [self sendQuery];
+        }
+    }
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int nextPill = [self hitPillPoint:p];
+    int nextClose = [self hitClosePoint:p];
+    int nextCard = nextClose >= 0 ? nextClose : [self hitCardPoint:p];
+    if (nextPill != hoverPill || nextClose != hoverClose || nextCard != hoverCard) {
+        hoverPill = nextPill;
+        hoverClose = nextClose;
+        hoverCard = nextCard;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (!dragging && (hoverPill != -1 || hoverClose != -1 || hoverCard != -1)) {
+        hoverPill = hoverClose = hoverCard = -1;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int pill = [self hitPillPoint:p];
+    if (pill == -2) {
+        [self sendOverview:@"create_workspace" index:0 viewId:0 create:YES extraQuery:nil];
+        return;
+    }
+    if (pill >= 0) {
+        [self sendOverview:@"switch_workspace" index:pill viewId:0 create:NO extraQuery:nil];
+        return;
+    }
+    if (NSPointInRect(p, ovRect([layout objectForKey:@"search_rect"]))) return;
+    int closeIdx = [self hitClosePoint:p];
+    if (closeIdx >= 0 && closeIdx < (int)[cards count]) {
+        unsigned long long vid = [[[cards objectAtIndex:closeIdx] objectForKey:@"id"] unsignedLongLongValue];
+        [self sendOverview:@"close_view" index:closeIdx viewId:vid create:NO extraQuery:nil];
+        return;
+    }
+    int cardIdx = [self hitCardPoint:p];
+    if (cardIdx >= 0 && cardIdx < (int)[cards count]) {
+        selected = cardIdx;
+        dragging = YES;
+        dragActive = NO;
+        dragIndex = cardIdx;
+        dragViewId = [[[cards objectAtIndex:cardIdx] objectForKey:@"id"] unsignedLongLongValue];
+        dragStart = dragCurrent = p;
+        dropPill = -1;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    [self sendOverview:@"cancel" index:0 viewId:0 create:NO extraQuery:nil];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!dragging) { [self mouseMoved:event]; return; }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    dragCurrent = p;
+    CGFloat dx = p.x - dragStart.x, dy = p.y - dragStart.y;
+    if (!dragActive && hypot(dx, dy) >= 6.0) dragActive = YES;
+    if (dragActive) dropPill = [self hitPillPoint:p];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!dragging) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    BOOL wasActive = dragActive;
+    int srcIdx = dragIndex;
+    unsigned long long vid = dragViewId;
+    dragging = dragActive = NO;
+    dropPill = -1;
+    if (wasActive) {
+        int target = [self hitPillPoint:p];
+        if (target == -2 && newPillEnabled) {
+            [self sendOverview:@"move_view" index:0 viewId:vid create:YES extraQuery:nil];
+        } else if (target >= 0) {
+            [self sendOverview:@"move_view" index:target viewId:vid create:NO extraQuery:nil];
+        }
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    int cardIdx = [self hitCardPoint:p];
+    if (cardIdx == srcIdx && cardIdx >= 0 && cardIdx < (int)[cards count]) {
+        [self sendOverview:@"activate" index:cardIdx viewId:vid create:NO extraQuery:nil];
+    } else {
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)drawBadge:(NSString *)text x:(CGFloat)x y:(CGFloat)y bg:(NSColor *)bg fg:(NSColor *)fg widthOut:(CGFloat *)wOut {
+    NSDictionary *attrs = [self attributes:fg size:10.5 bold:YES];
+    NSSize sz = [text sizeWithAttributes:attrs];
+    CGFloat bw = ceil(sz.width) + 12.0;
+    CGFloat bh = 18.0;
+    NSRect r = NSMakeRect(x, y, bw, bh);
+    ovFillStrokeRounded(r, 9.0, bg, nil, 0.0);
+    [text drawAtPoint:NSMakePoint(round(x + (bw - sz.width) * 0.5), round(y + (bh - sz.height) * 0.5))
+       withAttributes:attrs];
+    if (wOut) *wOut = bw;
+}
+- (void)drawCardAt:(NSRect)box closeRect:(NSRect)closeRect index:(int)i
+              item:(NSDictionary *)item selected:(BOOL)isSel hovered:(BOOL)isHov
+       closeHover:(BOOL)isCloseHov showClose:(BOOL)showClose alpha:(CGFloat)alpha {
+    NSColor *cardBg = [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.96 : 0.98) * alpha];
+    NSColor *border = [rgba([state objectForKey:@"border"]) colorWithAlphaComponent:0.90 * alpha];
+    NSColor *winBg = [(dark ? LMRawColor(0x171a21) : LMRawColor(0xf6f8fc)) colorWithAlphaComponent:(dark ? 0.88 : 0.96) * alpha];
+    NSColor *inkCol = [ink colorWithAlphaComponent:alpha];
+    NSColor *mutedCol = [muted colorWithAlphaComponent:alpha];
+    NSColor *accentCol = [accent colorWithAlphaComponent:alpha];
+
+    // Contact shadow
+    ovFillStrokeRounded(NSMakeRect(NSMinX(box) - 2, NSMinY(box) + 5, NSWidth(box) + 4, NSHeight(box) + 4),
+                        16.0, [LMRawColor(0x050a18) colorWithAlphaComponent:(dark ? 0.24 : 0.09) * alpha], nil, 0.0);
+    ovFillStrokeRounded(box, 14.0, cardBg,
+                        isSel ? accentCol : (isHov ? [accent colorWithAlphaComponent:0.55 * alpha] : border),
+                        isSel ? 2.4 : (isHov ? 1.5 : 1.0));
+
+    CGFloat headerH = 34.0;
+    CGFloat wellTop = NSMinY(box) + headerH + 6.0;
+    CGFloat wellH = MAX(48.0, NSHeight(box) - headerH - 52.0);
+    NSRect well = NSMakeRect(NSMinX(box) + 10.0, wellTop, NSWidth(box) - 20.0, wellH);
+    ovFillStrokeRounded(NSMakeRect(NSMinX(box) + 1, NSMinY(box) + 1, NSWidth(box) - 2, headerH),
+                        12.0, [ink colorWithAlphaComponent:(dark ? 0.045 : 0.03) * alpha], nil, 0.0);
+    ovFillStrokeRounded(well, 9.0, winBg, [border colorWithAlphaComponent:0.45 * alpha], 1.0);
+
+    // Subtle tonal window content lines
+    CGFloat ly = wellTop + 12.0;
+    NSColor *lineCol = [muted colorWithAlphaComponent:(dark ? 0.09 : 0.07) * alpha];
+    CGFloat fracs[3] = {0.42, 0.68, 0.54};
+    for (int k = 0; k < 3; k++) {
+        if (ly + 6.0 > wellTop + wellH - 8.0) break;
+        ovFillStrokeRounded(NSMakeRect(NSMinX(well) + 12.0, ly, (NSWidth(well) - 24.0) * fracs[k], 5.0),
+                            2.5, lineCol, nil, 0.0);
+        ly += 12.0;
+    }
+
+    // Centered app icon (respectFlipped:YES because OverviewView is flipped)
+    id img = (i >= 0 && i < (int)[icons count]) ? [icons objectAtIndex:i] : [NSNull null];
+    BOOL minimized = number(item, @"minimized") != 0;
+    CGFloat iconSz = MAX(36.0, MIN(58.0, round(MIN(NSWidth(box), wellH) * 0.52)));
+    if (img != [NSNull null]) {
+        NSRect ir = NSMakeRect(round(NSMidX(box) - iconSz * 0.5),
+                               round(wellTop + (wellH - iconSz) * 0.5), iconSz, iconSz);
+        [(NSImage *)img drawInRect:ir fromRect:NSZeroRect
+                         operation:NSCompositeSourceOver
+                          fraction:(minimized ? 0.56 : 1.0) * alpha
+                    respectFlipped:YES hints:nil];
+    }
+
+    // Badges
+    CGFloat bx = NSMinX(box) + 10.0, by = NSMinY(box) + 8.0, bw = 0.0;
+    if (number(item, @"fullscreen")) {
+        [self drawBadge:@"Full Screen" x:bx y:by
+                     bg:[accent colorWithAlphaComponent:(dark ? 0.30 : 0.16) * alpha]
+                     fg:accentCol widthOut:&bw];
+        bx += bw + 6.0;
+    } else if (minimized) {
+        [self drawBadge:@"Minimized" x:bx y:by
+                     bg:[LMRawColor(0xf2ad29) colorWithAlphaComponent:(dark ? 0.26 : 0.18) * alpha]
+                     fg:[LMRawColor(dark ? 0xfad16b : 0x945700) colorWithAlphaComponent:alpha] widthOut:&bw];
+        bx += bw + 6.0;
+    } else if (number(item, @"group_id") > 0) {
+        [self drawBadge:@"Tiled" x:bx y:by
+                     bg:[accent colorWithAlphaComponent:(dark ? 0.22 : 0.12) * alpha]
+                     fg:accentCol widthOut:&bw];
+        bx += bw + 6.0;
+    }
+    if (number(item, @"cross_workspace") && bx + 48.0 < NSMaxX(box) - 36.0) {
+        [self drawBadge:[item objectForKey:@"workspace_name"] ?: @"" x:bx y:by
+                     bg:[ink colorWithAlphaComponent:(dark ? 0.18 : 0.10) * alpha]
+                     fg:inkCol widthOut:&bw];
+    }
+
+    // Individual close button (hover/focus only)
+    if (showClose && !NSIsEmptyRect(closeRect)) {
+        ovFillStrokeRounded(closeRect, NSHeight(closeRect) * 0.5,
+                            isCloseHov ? [LMRawColor(0xd62e40) colorWithAlphaComponent:0.95 * alpha]
+                                       : [ink colorWithAlphaComponent:(dark ? 0.16 : 0.09) * alpha],
+                            nil, 0.0);
+        NSColor *xCol = isCloseHov ? [[NSColor whiteColor] colorWithAlphaComponent:alpha] : inkCol;
+        [xCol setStroke];
+        NSBezierPath *xp = [NSBezierPath bezierPath];
+        [xp setLineWidth:1.6];
+        [xp setLineCapStyle:NSRoundLineCapStyle];
+        CGFloat m = 7.5;
+        [xp moveToPoint:NSMakePoint(NSMinX(closeRect) + m, NSMinY(closeRect) + m)];
+        [xp lineToPoint:NSMakePoint(NSMaxX(closeRect) - m, NSMaxY(closeRect) - m)];
+        [xp moveToPoint:NSMakePoint(NSMaxX(closeRect) - m, NSMinY(closeRect) + m)];
+        [xp lineToPoint:NSMakePoint(NSMinX(closeRect) + m, NSMaxY(closeRect) - m)];
+        [xp stroke];
+    }
+
+    // Footer icon + title + subtitle
+    CGFloat footY = NSMaxY(box) - 41.0;
+    if (img != [NSNull null]) {
+        [(NSImage *)img drawInRect:NSMakeRect(NSMinX(box) + 12.0, footY + 6.0, 20.0, 20.0)
+                          fromRect:NSZeroRect operation:NSCompositeSourceOver
+                          fraction:alpha respectFlipped:YES hints:nil];
+    }
+    CGFloat tx = NSMinX(box) + 39.0, tw = MAX(40.0, NSWidth(box) - 50.0);
+    NSDictionary *tAttrs = [self attributes:inkCol size:12.5 bold:YES];
+    NSString *titleText = LMFit([item objectForKey:@"title"] ?: @"", tw, tAttrs);
+    [titleText drawAtPoint:NSMakePoint(tx, footY + 2.0) withAttributes:tAttrs];
+
+    NSString *subText = [item objectForKey:@"app_name"] ?: @"";
+    if (number(item, @"cross_workspace"))
+        subText = [NSString stringWithFormat:@"%@ · %@", subText, [item objectForKey:@"workspace_name"] ?: @""];
+    else if ([[item objectForKey:@"subtitle"] length])
+        subText = [NSString stringWithFormat:@"%@ · %@", subText, [item objectForKey:@"subtitle"]];
+    NSDictionary *sAttrs = [self attributes:mutedCol size:11.0 bold:NO];
+    [LMFit(subText, tw, sAttrs) drawAtPoint:NSMakePoint(tx, footY + 19.0) withAttributes:sAttrs];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!layout) return;
+    if (LMSpringAdvance(&reveal, LMMotionNow())) LMRequestFrame(self, &frameRequest);
+    CGFloat alpha = LMReducedMotion() ? 1.0 : MAX(0.01, MIN(1.0, reveal.value));
+    NSRect bounds = [self bounds];
+
+    NSColor *scrim = [(dark ? LMRawColor(0x0b0f18) : LMRawColor(0xe2e8f4))
+                      colorWithAlphaComponent:(dark ? 0.85 : 0.88) * alpha];
+    [scrim setFill];
+    NSRectFillUsingOperation(bounds, NSCompositeSourceOver);
+
+    // 1. Workspace Strip
+    NSRect strip = ovRect([layout objectForKey:@"strip_rect"]);
+    NSColor *surface = [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.90 : 0.92) * alpha];
+    NSColor *border = [rgba([state objectForKey:@"border"]) colorWithAlphaComponent:0.85 * alpha];
+    ovFillStrokeRounded(NSOffsetRect(strip, 0, 5), 16.0,
+                        [LMRawColor(0x050a18) colorWithAlphaComponent:(dark ? 0.34 : 0.11) * alpha], nil, 0.0);
+    ovFillStrokeRounded(strip, 16.0, surface, border, 1.0);
+
+    NSArray *pillRects = [layout objectForKey:@"pill_rects"];
+    for (int i = 0; i < (int)[pillRects count]; i++) {
+        NSRect pr = ovRect([pillRects objectAtIndex:i]);
+        NSDictionary *ws = (i < (int)[workspaces count]) ? [workspaces objectAtIndex:i] : nil;
+        BOOL isActive = (i == activeWorkspace);
+        BOOL isHover = (hoverPill == i);
+        BOOL isDrop = (dropPill == i);
+        NSColor *pFill = isDrop ? [accent colorWithAlphaComponent:(dark ? 0.34 : 0.22) * alpha]
+                       : isActive ? [accent colorWithAlphaComponent:(dark ? 0.24 : 0.15) * alpha]
+                       : isHover ? [ink colorWithAlphaComponent:(dark ? 0.11 : 0.06) * alpha]
+                       : [ink colorWithAlphaComponent:(dark ? 0.04 : 0.025) * alpha];
+        NSColor *pStroke = (isDrop || isActive) ? [accent colorWithAlphaComponent:(isDrop ? 0.98 : 0.88) * alpha]
+                                                : [border colorWithAlphaComponent:0.55 * alpha];
+        ovFillStrokeRounded(pr, 11.0, pFill, pStroke, isDrop ? 2.2 : (isActive ? 1.4 : 1.0));
+
+        NSRect chip = NSMakeRect(NSMinX(pr) + 8.0, NSMinY(pr) + (NSHeight(pr) - 20.0) * 0.5, 20.0, 20.0);
+        ovFillStrokeRounded(chip, 6.0,
+                            (isActive || isDrop) ? [accent colorWithAlphaComponent:0.96 * alpha]
+                                                 : [ink colorWithAlphaComponent:(dark ? 0.12 : 0.08) * alpha],
+                            nil, 0.0);
+        NSString *ord = [NSString stringWithFormat:@"%d", i + 1];
+        [self label:ord box:chip color:(isActive || isDrop) ? [[NSColor whiteColor] colorWithAlphaComponent:alpha]
+                                                            : [muted colorWithAlphaComponent:alpha] size:10.5 bold:YES];
+
+        NSString *wname = [ws objectForKey:@"name"] ?: [NSString stringWithFormat:@"Desk %d", i + 1];
+        CGFloat countSpace = NSWidth(pr) >= 88.0 ? 28.0 : 0.0;
+        NSDictionary *nAttrs = [self attributes:[(isActive || isDrop) ? ink : muted colorWithAlphaComponent:alpha] size:12.5 bold:YES];
+        NSString *fitName = LMFit(wname, MAX(20.0, NSWidth(pr) - 36.0 - countSpace), nAttrs);
+        NSSize nSz = [fitName sizeWithAttributes:nAttrs];
+        [fitName drawAtPoint:NSMakePoint(NSMinX(pr) + 33.0, round(NSMidY(pr) - nSz.height * 0.5))
+              withAttributes:nAttrs];
+
+        if (countSpace > 0.0) {
+            NSString *ct = [NSString stringWithFormat:@"%d", number(ws, @"windows")];
+            NSRect cb = NSMakeRect(NSMaxX(pr) - 25.0, NSMidY(pr) - 9.0, 18.0, 18.0);
+            ovFillStrokeRounded(cb, 9.0, [ink colorWithAlphaComponent:(dark ? 0.12 : 0.07) * alpha], nil, 0.0);
+            [self label:ct box:cb color:[muted colorWithAlphaComponent:alpha] size:10.5 bold:YES];
+        }
+    }
+
+    NSRect newRect = ovRect([layout objectForKey:@"new_pill_rect"]);
+    BOOL isNewDrop = (dropPill == -2) && newPillEnabled;
+    BOOL isNewHover = (hoverPill == -2) && newPillEnabled;
+    ovFillStrokeRounded(newRect, 11.0,
+                        isNewDrop ? [accent colorWithAlphaComponent:(dark ? 0.34 : 0.22) * alpha]
+                                  : [ink colorWithAlphaComponent:(isNewHover ? (dark ? 0.10 : 0.06) : 0.03) * alpha],
+                        isNewDrop ? [accent colorWithAlphaComponent:0.98 * alpha]
+                                  : [border colorWithAlphaComponent:(newPillEnabled ? 0.85 : 0.40) * alpha],
+                        isNewDrop ? 2.2 : 1.0);
+    [self label:NSWidth(newRect) >= 122.0 ? @"+ New Workspace" : @"+ Desk"
+            box:newRect
+          color:[(isNewDrop ? ink : muted) colorWithAlphaComponent:(newPillEnabled ? 0.95 : 0.45) * alpha]
+           size:12.0 bold:YES];
+
+    // 2. Search pill
+    NSRect search = ovRect([layout objectForKey:@"search_rect"]);
+    BOOL hasQ = [query length] > 0;
+    ovFillStrokeRounded(search, 12.0,
+                        [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.92 : 0.96) * alpha],
+                        hasQ ? [accent colorWithAlphaComponent:0.92 * alpha] : border,
+                        hasQ ? 1.5 : 1.0);
+    NSRect sIcon = NSMakeRect(NSMinX(search) + 12.0, round(NSMidY(search) - 8.5), 17.0, 17.0);
+    LMDrawIcon(LMIconSearch, sIcon, (hasQ ? accent : muted), NO);
+    NSString *displayQ = hasQ ? [query stringByAppendingString:@"|"] : @"Type to filter windows across workspaces…";
+    NSDictionary *qAttrs = [self attributes:[(hasQ ? ink : muted) colorWithAlphaComponent:(hasQ ? 0.98 : 0.78) * alpha] size:13.0 bold:NO];
+    NSString *fitQ = LMFit(displayQ, NSWidth(search) - (hasQ ? 120.0 : 50.0), qAttrs);
+    NSSize qSz = [fitQ sizeWithAttributes:qAttrs];
+    [fitQ drawAtPoint:NSMakePoint(NSMinX(search) + 36.0, round(NSMidY(search) - qSz.height * 0.5))
+       withAttributes:qAttrs];
+    if (hasQ) {
+        NSString *cnt = [NSString stringWithFormat:@"%d %@", (int)[cards count],
+                         [cards count] == 1 ? @"match" : @"matches"];
+        NSDictionary *cAttrs = [self attributes:[accent colorWithAlphaComponent:0.94 * alpha] size:11.0 bold:YES];
+        NSSize cSz = [cnt sizeWithAttributes:cAttrs];
+        [cnt drawAtPoint:NSMakePoint(NSMaxX(search) - cSz.width - 14.0, round(NSMidY(search) - cSz.height * 0.5))
+          withAttributes:cAttrs];
+    }
+
+    // 3. Tile-pair group boxes
+    for (NSDictionary *gb in [layout objectForKey:@"group_boxes"]) {
+        NSRect gr = NSMakeRect([[gb objectForKey:@"x"] doubleValue], [[gb objectForKey:@"y"] doubleValue],
+                               [[gb objectForKey:@"w"] doubleValue], [[gb objectForKey:@"h"] doubleValue]);
+        ovFillStrokeRounded(gr, 18.0,
+                            [accent colorWithAlphaComponent:(dark ? 0.09 : 0.06) * alpha],
+                            [accent colorWithAlphaComponent:(dark ? 0.48 : 0.36) * alpha], 1.2);
+        NSString *glabel = [gb objectForKey:@"label"] ?: @"Paired";
+        [glabel drawAtPoint:NSMakePoint(NSMinX(gr) + 14.0, NSMinY(gr) + 3.0)
+             withAttributes:[self attributes:[accent colorWithAlphaComponent:0.92 * alpha] size:10.5 bold:YES]];
+    }
+
+    // 4. Cards (NO Close All button anywhere)
+    NSArray *cardRects = [layout objectForKey:@"card_rects"];
+    NSArray *closeRects = [layout objectForKey:@"close_rects"];
+    if (![cards count]) {
+        NSRect grid = ovRect([layout objectForKey:@"grid_rect"]);
+        [self label:hasQ ? @"No matching windows" : @"No windows on this workspace"
+                box:grid color:[muted colorWithAlphaComponent:0.85 * alpha] size:16.0 bold:YES];
+    }
+    for (int i = 0; i < (int)[cards count]; i++) {
+        NSRect cr = ovRect([cardRects objectAtIndex:i]);
+        NSRect xr = ovRect([closeRects objectAtIndex:i]);
+        CGFloat cardAlpha = alpha * ((dragActive && dragIndex == i) ? 0.36 : 1.0);
+        BOOL showClose = (i == selected || i == hoverCard || i == hoverClose);
+        [self drawCardAt:cr closeRect:xr index:i item:[cards objectAtIndex:i]
+                selected:(i == selected) hovered:(i == hoverCard) closeHover:(i == hoverClose)
+               showClose:showClose alpha:cardAlpha];
+    }
+
+    // 5. Calm keyboard hint pill positioned cleanly above the dock
+    NSString *hint = @"Arrows / Tab  Navigate    Enter  Switch    Type  Filter    Drag to desk  Move    Delete  Close    Esc  Cancel";
+    NSDictionary *hAttrs = [self attributes:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
+    NSSize hSz = [hint sizeWithAttributes:hAttrs];
+    CGFloat hpW = ceil(hSz.width) + 28.0, hpH = 28.0;
+    NSRect hpRect = NSMakeRect(round((NSWidth(bounds) - hpW) * 0.5), NSHeight(bounds) - 114.0, hpW, hpH);
+    ovFillStrokeRounded(hpRect, 14.0,
+                        [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.88 : 0.90) * alpha],
+                        [border colorWithAlphaComponent:0.72 * alpha], 1.0);
+    [self label:hint box:hpRect color:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
+
+    // 6. Compact floating drag ghost positioned below pointer so drop pills stay visible
+    if (dragActive && dragIndex >= 0 && dragIndex < (int)[cards count]) {
+        NSRect src = ovRect([cardRects objectAtIndex:dragIndex]);
+        CGFloat gw = MAX(148.0, MIN(184.0, NSWidth(src) * 0.50));
+        CGFloat gh = MAX(98.0, MIN(124.0, NSHeight(src) * 0.50));
+        CGFloat gx = MAX(8.0, MIN(NSWidth(bounds) - gw - 8.0, dragCurrent.x - gw * 0.5));
+        CGFloat gy = MAX(8.0, MIN(NSHeight(bounds) - gh - 28.0, dragCurrent.y + 20.0));
+        NSRect ghost = NSMakeRect(gx, gy, gw, gh);
+        [self drawCardAt:ghost closeRect:NSZeroRect index:dragIndex item:[cards objectAtIndex:dragIndex]
+                selected:YES hovered:NO closeHover:NO showClose:NO alpha:0.95];
+        if (dropPill == -2 || dropPill >= 0) {
+            NSString *dest = dropPill == -2 ? @"Move to New Workspace"
+                : [NSString stringWithFormat:@"Move to %@",
+                    (dropPill < (int)[workspaces count]) ? ([[workspaces objectAtIndex:dropPill] objectForKey:@"name"] ?: @"Desk") : @"Desk"];
+            [self drawBadge:dest x:NSMinX(ghost) + 10.0 y:NSMinY(ghost) - 24.0
+                         bg:[accent colorWithAlphaComponent:0.97] fg:[NSColor whiteColor] widthOut:NULL];
+        }
+    }
+}
+- (NSString *)accessibilityLabel { return @"Spatial Overview"; }
+- (BOOL)lumenAccessibilityIsGrid { return YES; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (int i = 0; i < (int)[cards count]; i++) {
+        [ids addObject:[NSString stringWithFormat:@"overview-%llu",
+            [[[cards objectAtIndex:i] objectForKey:@"id"] unsignedLongLongValue]]];
+    }
+    return ids;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)index {
+    if (index >= [cards count]) return @"";
+    NSDictionary *item = [cards objectAtIndex:index];
+    NSMutableString *label = [NSMutableString stringWithFormat:@"%@, %@, %@",
+        [item objectForKey:@"title"] ?: @"",
+        [item objectForKey:@"app_name"] ?: @"",
+        [item objectForKey:@"workspace_name"] ?: @""];
+    if (number(item, @"fullscreen")) [label appendString:@", Full Screen"];
+    else if (number(item, @"minimized")) [label appendString:@", Minimized"];
+    else if (number(item, @"group_id") > 0) [label appendString:@", Tiled"];
+    return label;
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)index {
+    NSArray *rects = [layout objectForKey:@"card_rects"];
+    return index < [rects count] ? ovRect([rects objectAtIndex:index]) : NSZeroRect;
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    return [cards count] ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
+}
+- (NSUInteger)lumenAccessibilityFocusIndex { return [cards count] ? selected : NSNotFound; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)index {
+    if (index >= [cards count]) return NO;
+    [self selectIndex:(int)index];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)index {
+    if (index >= [cards count]) return NO;
+    unsigned long long vid = [[[cards objectAtIndex:index] objectForKey:@"id"] unsignedLongLongValue];
+    [self sendOverview:@"activate" index:(int)index viewId:vid create:NO extraQuery:nil];
+    return YES;
+}
+- (void)dealloc {
+    [layout release];
+    [workspaces release];
+    [cards release];
+    [icons release];
+    [query release];
+    [super dealloc];
+}
+@end
+
 @interface NativeDialogs : NSObject {
     NSMutableDictionary *windows;
     NSMutableDictionary *messages;
@@ -506,25 +1139,28 @@ enum { DialogCancel, DialogAccept };
     [messages setObject:message forKey:name];
     NSString *output = [message objectForKey:@"output"];
     if (![outputs containsObject:output]) output = [outputs firstObject];
+    BOOL overview = [name isEqual:@"overview"];
     BOOL switcher = [name isEqual:@"switcher"];
     BOOL force = [name isEqual:@"force"];
     BOOL restore = [name isEqual:@"restore"];
     NSSize size = NSMakeSize(number(message,@"width"),number(message,@"height"));
     LayerWindow *window = [windows objectForKey:name];
-    if (window && (![output isEqual:[window output]] || !NSEqualSizes([window frame].size,size))) {
+    if (window && (![output isEqual:[window output]] || (!overview && !NSEqualSizes([window frame].size,size)))) {
         [[windows objectForKey:name] close];
         [windows removeObjectForKey:name];
         window = nil;
     }
+    BOOL created = NO;
     if (window) {
         [(ShellDialog *)[window contentView] update:message];
     } else {
-        Class cls = switcher ? [SwitcherView class] : [PromptView class];
+        created = YES;
+        Class cls = overview ? [OverviewView class] : (switcher ? [SwitcherView class] : [PromptView class]);
         ShellDialog *view = [[cls alloc] initWithFrame:NSMakeRect(0,0,size.width,size.height)];
         [view update:message];
         window = [[LayerWindow alloc] initOn:output view:view
-            role:switcher ? @"lumenstep-switcher" : (restore ? @"lumenstep-session-restore" : @"lumenstep-dialog")
-            layer:restore ? Top : Overlay anchors:force ? 5 : 0 zone:-1 bottom:0];
+            role:overview ? @"lumenstep-overview" : (switcher ? @"lumenstep-switcher" : (restore ? @"lumenstep-session-restore" : @"lumenstep-dialog"))
+            layer:restore ? Top : Overlay anchors:overview ? AllEdges : (force ? 5 : 0) zone:-1 bottom:0];
         [view release];
         if (!window) {
             if (!force && !restore)
@@ -538,7 +1174,9 @@ enum { DialogCancel, DialogAccept };
         [window release];
     }
     if (force) [window setTop:number(message,@"top") left:number(message,@"left") keyboardOnDemand:YES];
-    else if (!switcher) {
+    else if (overview) {
+        if (created) [window setKeyboardActive:YES];
+    } else if (!switcher) {
         [window setKeyboardActive:YES];
     }
 }

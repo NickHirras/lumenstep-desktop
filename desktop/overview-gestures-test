@@ -1,0 +1,84 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Automated headless Wayland verification for Spatial Overview & Trackpad Gestures (W3.1):
+#   - Unit tests: filter_overview_windows, compute_overview_layout, draw_overview, test_switcher
+#   - Integration: native/gtk, native/appkit, xwayland/gtk, xwayland/appkit on 1600x1000
+#   - Light & Dark screenshots (grid + active cross-workspace search) for both GTK and AppKit
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    mode=${2:-native}
+    shell_ui=${3:-gtk}
+    out=/out
+    trap 'if [[ -n ${shell_pid:-} ]]; then kill "$shell_pid" 2>/dev/null || true; fi; "$COMPOSITOR" --exit' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_SHELL_UI="$shell_ui"
+    export PATH="/opt/lumen:$PATH"
+    export NO_AT_BRIDGE=0 GTK_A11Y=atspi
+    /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0
+    python3 -Bu /desktop/test_overview_gestures.py "$mode" "$shell_ui" | tee "$out/overview-gestures.log"
+    touch "$out/passed"
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-test-w31}
+root_out=$PWD/build/overview-gestures
+mkdir -p "$root_out"
+
+if [[ ! -d build/Lumen.theme ]]; then
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$PWD:/work" -w /work "$image" bash -ec 'make -s build/Lumen.theme/Lumen'
+fi
+
+echo "=== Running unit tests ==="
+podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 -e LUMEN_OUT=/shots \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" -v "$root_out:/shots" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+        cd /desktop
+        python3 -B test_overview_gestures.py unit
+        python3 -B test_switcher.py -v
+    '
+
+for combo in "native gtk" "native appkit" "xwayland gtk" "xwayland appkit"; do
+    read -r mode shell_ui <<< "$combo"
+    out=$root_out/${mode}-${shell_ui}
+    mkdir -p "$out"
+    rm -f "$out/passed" "$out/ready"
+    flags=()
+    if [[ $mode == native ]]; then
+        flags+=(--security-opt mask=/usr/bin/Xwayland)
+    fi
+    echo "=== Running overview-gestures-test ($mode / $shell_ui) ==="
+    podman run --rm --init --network=none \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        "${flags[@]}" \
+        -e HOME=/home/lumen \
+        -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman \
+        -e WLR_BACKENDS=headless \
+        -e WLR_HEADLESS_OUTPUTS=1 \
+        -e COMPOSITOR="/opt/lumen/labwc-$mode" \
+        -e LUMEN_SESSION=1 \
+        -e LUMEN_OVERVIEW_TEST=1 \
+        -e NO_AT_BRIDGE=0 \
+        -e GTK_A11Y=atspi \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$out:/out" \
+        -v "$root_out:/shots" \
+        "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 180 dbus-run-session -- "$COMPOSITOR" -C /tmp/config \
+                -S "bash /desktop/overview-gestures-test session '"$mode"' '"$shell_ui"'" 2>/out/labwc.log
+        '
+    test -f "$out/passed" || { tail -50 "$out/labwc.log"; exit 1; }
+    echo "=== overview-gestures-test ($mode / $shell_ui) PASSED ==="
+done
+
+ls -la "$root_out"/*.png

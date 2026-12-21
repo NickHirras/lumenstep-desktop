@@ -1,0 +1,193 @@
+--- a/include/workspaces.h
++++ b/include/workspaces.h
+@@ -63,4 +63,18 @@
+ void lumen_workspace_send(struct server *server, struct view *view, const char *to, bool create, bool follow);
+ bool lumen_view_move_to_workspace_safe(struct view *view, struct workspace *target, bool follow, bool preserve_tile);
+ 
++struct output;
++void lumen_overview_init(struct server *server);
++void lumen_overview_finish(struct server *server);
++bool lumen_overview_is_open(void);
++void lumen_overview_set_open(struct server *server, bool open);
++void lumen_overview_toggle(struct server *server);
++void lumen_overview_on_lock(struct server *server);
++void lumen_overview_on_workspace_switch(struct server *server);
++void lumen_overview_on_workspace_destroy(struct server *server, struct workspace *ws);
++bool lumen_gesture_swipe_begin(struct seat *seat, uint32_t time_msec, uint32_t fingers);
++bool lumen_gesture_swipe_update(struct seat *seat, uint32_t time_msec, uint32_t fingers, double dx, double dy);
++bool lumen_gesture_swipe_end(struct seat *seat, uint32_t time_msec, bool cancelled);
++void lumen_gesture_tick(struct output *output);
++
+ #endif /* LABWC_WORKSPACES_H */
+--- a/src/input/gestures.c
++++ b/src/input/gestures.c
+@@ -4,6 +4,7 @@
+ #include "input/gestures.h"
+ #include "labwc.h"
+ #include "idle.h"
++#include "workspaces.h"
+ 
+ static void
+ handle_pinch_begin(struct wl_listener *listener, void *data)
+@@ -54,6 +55,10 @@
+ 	idle_manager_notify_activity(seat->seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (lumen_gesture_swipe_begin(seat, event->time_msec, event->fingers)) {
++		return;
++	}
++
+ 	wlr_pointer_gestures_v1_send_swipe_begin(seat->pointer_gestures,
+ 		seat->seat, event->time_msec, event->fingers);
+ }
+@@ -67,6 +72,11 @@
+ 	idle_manager_notify_activity(seat->seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (lumen_gesture_swipe_update(seat, event->time_msec,
++			event->fingers, event->dx, event->dy)) {
++		return;
++	}
++
+ 	wlr_pointer_gestures_v1_send_swipe_update(seat->pointer_gestures,
+ 		seat->seat, event->time_msec, event->dx, event->dy);
+ }
+@@ -80,6 +90,10 @@
+ 	idle_manager_notify_activity(seat->seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (lumen_gesture_swipe_end(seat, event->time_msec, event->cancelled)) {
++		return;
++	}
++
+ 	wlr_pointer_gestures_v1_send_swipe_end(seat->pointer_gestures,
+ 		seat->seat, event->time_msec, event->cancelled);
+ }
+--- a/src/action.c
++++ b/src/action.c
+@@ -113,6 +113,7 @@
+ 	ACTION_TYPE_SEND_TO_WORKSPACE,
+ 	ACTION_TYPE_CREATE_WORKSPACE,
+ 	ACTION_TYPE_TOGGLE_WORKSPACE_POPOVER,
++	ACTION_TYPE_TOGGLE_OVERVIEW,
+ 	ACTION_TYPE_TOGGLE_SNAP_TO_REGION,
+ 	ACTION_TYPE_SNAP_TO_REGION,
+ 	ACTION_TYPE_UNSNAP,
+@@ -190,6 +191,7 @@
+ 	"SendToWorkspace",
+ 	"CreateWorkspace",
+ 	"ToggleWorkspacePopover",
++	"ToggleOverview",
+ 	"ToggleSnapToRegion",
+ 	"SnapToRegion",
+ 	"UnSnap",
+@@ -1252,6 +1254,9 @@
+ 		case ACTION_TYPE_TOGGLE_WORKSPACE_POPOVER:
+ 			lumen_workspaces_toggle_popover(server);
+ 			break;
++		case ACTION_TYPE_TOGGLE_OVERVIEW:
++			lumen_overview_toggle(server);
++			break;
+ 		case ACTION_TYPE_MOVE_TO_OUTPUT:
+ 			if (!view) {
+ 				break;
+--- a/src/server.c
++++ b/src/server.c
+@@ -699,6 +699,7 @@
+ 	layers_init(server);
+ 	lumen_switcher_init(server);
+ 	lumen_workspaces_init(server);
++	lumen_overview_init(server);
+ 	lumen_unresponsive_init(server);
+ 
+ 	/* These get cleaned up automatically on display destroy */
+@@ -758,6 +759,7 @@
+ 		wl_event_source_remove(sighup_source);
+ 	}
+ 	lumen_unresponsive_finish(server);
++	lumen_overview_finish(server);
+ 	lumen_workspaces_finish(server);
+ 	lumen_switcher_finish(server);
+ 	wl_display_destroy_clients(server->wl_display);
+--- a/src/output.c
++++ b/src/output.c
+@@ -137,6 +137,7 @@
+ 
+ 	lumen_views_anim_tick(output);
+ 	lumen_pip_cursor_tick(output);
++	lumen_gesture_tick(output);
+ 	lumen_dock_update(output);
+ 	lumen_windows_publish(output->server);
+ 	lumen_switcher_publish_windows(output->server);
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -4,6 +4,7 @@
+ #include "common/mem.h"
+ #include "labwc.h"
+ #include "view.h"
++#include "workspaces.h"
+ #include "node.h"
+ 
+ struct session_lock_output {
+@@ -350,6 +351,7 @@
+ 	wl_signal_add(&lock->events.destroy, &manager->lock_destroy);
+ 
+ 	tile_reset();
++	lumen_overview_on_lock(manager->server);
+ 	manager->locked = true;
+ 	manager->lock = lock;
+ 	wlr_session_lock_v1_send_locked(lock);
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -388,6 +388,7 @@
+ 	tile_reset();
+ 	server->workspaces.current = target;
+ 	lumen_ws_record_switch(server, prev_idx, next_idx);
++	lumen_overview_on_workspace_switch(server);
+ 
+ 	/*
+ 	 * Make sure we are focusing what the user sees. Only refocus if
+@@ -484,6 +485,7 @@
+ static void
+ destroy_workspace(struct workspace *workspace)
+ {
++	lumen_overview_on_workspace_destroy(workspace->server, workspace);
+ 	wlr_scene_node_destroy(&workspace->tree->node);
+ 	zfree(workspace->name);
+ 	wl_list_remove(&workspace->link);
+@@ -584,3 +586,4 @@
+ }
+ 
+ #include "workspaces-ipc.h"
++#include "overview-gestures.h"
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -187,6 +187,10 @@
+ 	/* The shell dismisses this popup when cycling starts. Restore normal
+ 	 * focus first so Escape returns to the app, and a quick commit need
+ 	 * not wait for the client's layer-shell round trip. */
++	if (lumen_overview_is_open()) {
++		lumen_overview_set_open(server, false);
++	}
++
+ 	struct wlr_layer_surface_v1 *layer = server->seat.focused_layer;
+ 	if (layer && !strcmp(layer->namespace, "lumenstep-menu")) {
+ 		seat_set_focus_layer(&server->seat, NULL);
+@@ -470,13 +474,14 @@
+ 			buf_add(&b, ",\"transient\":true");
+ 		}
+ 		if (v->tile.group)
+-			buf_add_fmt(&b, ",\"group_id\":%u,\"cell\":%d", v->tile.group, v->tile.cell);
++			buf_add_fmt(&b, ",\"group_id\":%u,\"cell\":%d,\"tile_layout\":%d", v->tile.group, v->tile.cell, v->tile.layout);
+ 		if (session) {
+ 			session_append_geometry(&b, v);
+ 		}
+-		buf_add_fmt(&b, ",\"workspace\":%d,\"omnipresent\":%s",
++		buf_add_fmt(&b, ",\"workspace\":%d,\"omnipresent\":%s,\"pip\":%s",
+ 			lumen_workspace_index(server, v->workspace),
+-			v->visible_on_all_workspaces ? "true" : "false");
++			v->visible_on_all_workspaces ? "true" : "false",
++			v->pip.enabled ? "true" : "false");
+ 		buf_add(&b, ",\"title\":");
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
+ 		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",

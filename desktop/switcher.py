@@ -1464,6 +1464,7 @@ class WindowSwitcher:
         self.area.show()
 
         self.arrangements = Arrangements(self, surface_factory)
+        self.overview = SpatialOverview(self, surface_factory)
         self._connect()
 
     def _socket_path(self) -> Path | None:
@@ -1516,6 +1517,8 @@ class WindowSwitcher:
         if self.reconnect_source is not None:
             GLib.source_remove(self.reconnect_source)
             self.reconnect_source = None
+        if getattr(self, 'overview', None) is not None:
+            self.overview.shutdown()
         self._hide_now()
         self._disconnect(reconnect=False)
 
@@ -1946,5 +1949,1707 @@ class WindowSwitcher:
             font_family=font_family,
             resolver=self.resolver,
             scale=scale,
+        )
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Spatial Overview (Super+Tab / 3-finger swipe up) — GTK & AppKit shared model
+# ---------------------------------------------------------------------------
+
+OVERVIEW_SPATIAL_SLOW = (24.0, 0.82)
+OVERVIEW_DRAG_THRESHOLD = 6.0
+OVERVIEW_MAX_WORKSPACES = 8
+
+
+def _overview_reduced_motion() -> bool:
+    env = os.environ.get('LUMEN_REDUCED_MOTION', '')
+    if env and env.lower() not in ('0', 'no', 'false'):
+        return True
+    rt = os.environ.get('XDG_RUNTIME_DIR')
+    if rt and (Path(rt) / 'lumen-reduced-motion').exists():
+        return True
+    settings = Gtk.Settings.get_default()
+    if settings is not None:
+        try:
+            if not settings.get_property('gtk-enable-animations'):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+class _OverviewSpring:
+    """Analytical damped harmonic oscillator for spatialSlow (omega=24, zeta=0.82)."""
+
+    def __init__(self, value: float = 0.0, spec: tuple[float, float] = OVERVIEW_SPATIAL_SLOW, quantum: float = 0.004):
+        self.value = float(value)
+        self.velocity = 0.0
+        self.destination = float(value)
+        self.omega, self.damping = float(spec[0]), float(spec[1])
+        self.quantum = float(quantum)
+        self.updated = time.monotonic()
+        self.active = False
+
+    def target(self, dest: float, *, reduced: bool = False) -> None:
+        now = time.monotonic()
+        if self.active:
+            self.advance(now)
+        self.destination = float(dest)
+        self.updated = now
+        if reduced:
+            self.value = self.destination
+            self.velocity = 0.0
+            self.active = False
+            return
+        self.active = (
+            abs(self.value - self.destination) >= self.quantum
+            or abs(self.velocity) >= self.quantum * max(10.0, self.omega)
+        )
+        if not self.active:
+            self.value = self.destination
+            self.velocity = 0.0
+
+    def advance(self, now: float | None = None) -> bool:
+        if not self.active:
+            return False
+        t_now = time.monotonic() if now is None else now
+        dt = max(0.0, min(0.1, t_now - self.updated))
+        self.updated = t_now
+        if dt == 0.0:
+            return True
+        w, z = self.omega, self.damping
+        x0 = self.value - self.destination
+        v0 = self.velocity
+        if z < 1.0 - 1e-6:
+            wd = w * math.sqrt(1.0 - z * z)
+            e = math.exp(-z * w * dt)
+            c = math.cos(wd * dt)
+            sn = math.sin(wd * dt)
+            c2 = (v0 + z * w * x0) / wd
+            x = e * (x0 * c + c2 * sn)
+            v = e * ((c2 * wd - z * w * x0) * c - (x0 * wd + z * w * c2) * sn)
+        elif z <= 1.0 + 1e-6:
+            e = math.exp(-w * dt)
+            c2 = v0 + w * x0
+            x = e * (x0 + c2 * dt)
+            v = e * (v0 - w * c2 * dt)
+        else:
+            root = math.sqrt(z * z - 1.0)
+            r1 = -w * (z - root)
+            r2 = -w * (z + root)
+            c2 = (v0 - r1 * x0) / (r2 - r1)
+            c1 = x0 - c2
+            x = c1 * math.exp(r1 * dt) + c2 * math.exp(r2 * dt)
+            v = c1 * r1 * math.exp(r1 * dt) + c2 * r2 * math.exp(r2 * dt)
+        self.value = self.destination + x
+        self.velocity = v
+        if abs(x) < self.quantum and abs(v) < self.quantum * max(10.0, w):
+            self.value = self.destination
+            self.velocity = 0.0
+            self.active = False
+        return self.active
+
+
+def _point_in_rect(px: float, py: float, r: list[float] | tuple[float, float, float, float]) -> bool:
+    return r[0] <= px <= r[0] + r[2] and r[1] <= py <= r[1] + r[3]
+
+
+def _overview_ws_name(workspaces: list[dict], index: int) -> str:
+    if 0 <= index < len(workspaces):
+        name = str(workspaces[index].get('name') or '').strip()
+        if name:
+            return name
+    return f'Desk {index + 1}'
+
+
+def filter_overview_windows(
+    windows: list[dict],
+    workspaces: list[dict],
+    *,
+    active_workspace: int,
+    query: str,
+    resolver: AppResolver,
+) -> list[dict]:
+    """Filter and group windows for Spatial Overview (active desk or cross-desk search)."""
+    q = (query or '').strip().casefold()
+    eligible: list[dict] = []
+    for raw_idx, w in enumerate(windows or ()):
+        if not isinstance(w, dict):
+            continue
+        if w.get('transient') or int(w.get('parent_id') or 0) != 0 or w.get('pip'):
+            continue
+        win_ws = int(w.get('workspace', 0))
+        omni = bool(w.get('omnipresent'))
+        app_id = str(w.get('app_id') or '')
+        instance = str(w.get('instance') or '')
+        title = str(w.get('title') or '')
+        app_name = resolver.display_name(app_id, title, instance)
+        subtitle = clean_window_subtitle(app_name, title, app_id)
+        if q:
+            hay = f'{title} {app_name} {app_id}'.casefold()
+            if q not in hay:
+                continue
+        elif win_ws != active_workspace and not omni:
+            continue
+        eligible.append({
+            'id': int(w.get('id') or 0),
+            'app_id': app_id,
+            'instance': instance,
+            'title': title or app_name,
+            'app_name': app_name,
+            'subtitle': subtitle,
+            'workspace': win_ws,
+            'workspace_name': _overview_ws_name(workspaces, win_ws),
+            'omnipresent': omni,
+            'cross_workspace': bool(q and win_ws != active_workspace and not omni),
+            'minimized': bool(w.get('minimized')),
+            'maximized': bool(w.get('maximized')),
+            'fullscreen': bool(w.get('fullscreen')),
+            'focused': bool(w.get('focused')),
+            'unresponsive': bool(w.get('unresponsive')),
+            'group_id': int(w.get('group_id') or 0),
+            'cell': int(w.get('cell') or 0),
+            'tile_layout': int(w.get('tile_layout') or 0),
+            '_order': raw_idx,
+        })
+
+    if q:
+        eligible.sort(key=lambda it: (0 if (it['workspace'] == active_workspace or it['omnipresent']) else 1,
+                                      it['workspace'], it['_order']))
+
+    # Keep tiled siblings sharing a non-zero group_id contiguous and sorted by cell.
+    ordered: list[dict] = []
+    seen_groups: dict[tuple[int, int], list[dict]] = {}
+    group_order: list[tuple[int, int] | dict] = []
+    for it in eligible:
+        gid = it['group_id']
+        if gid > 0:
+            key = (it['workspace'], gid)
+            if key not in seen_groups:
+                seen_groups[key] = []
+                group_order.append(key)
+            seen_groups[key].append(it)
+        else:
+            group_order.append(it)
+
+    for entry in group_order:
+        if isinstance(entry, tuple):
+            members = sorted(seen_groups[entry], key=lambda m: (m['cell'], m['_order']))
+            size = len(members)
+            for pos, m in enumerate(members):
+                m.pop('_order', None)
+                m['group_size'] = size
+                m['group_pos'] = pos
+                ordered.append(m)
+        else:
+            entry.pop('_order', None)
+            entry['group_size'] = 1
+            entry['group_pos'] = 0
+            ordered.append(entry)
+    return ordered
+
+
+def compute_overview_layout(
+    items: list[dict],
+    workspaces: list[dict],
+    monitor_w: int,
+    monitor_h: int,
+    *,
+    max_workspaces: int = OVERVIEW_MAX_WORKSPACES,
+) -> dict:
+    """Compute responsive geometry for the Workspace Strip, Search bar, and card grid."""
+    mw = max(640, int(monitor_w))
+    mh = max(480, int(monitor_h))
+
+    ws_list = list(workspaces or [{'index': 0, 'name': 'Desk 1', 'windows': len(items)}])
+    pill_h = 38.0
+    pill_gap = 10.0
+    strip_y = 48.0
+    strip_pad_x = 12.0
+
+    est_ws_widths = [max(108.0, min(184.0, 74.0 + len(_overview_ws_name(ws_list, i)) * 7.8))
+                     for i in range(len(ws_list))]
+    new_label_w = 148.0
+    max_strip_inner = max(280.0, mw - 96.0)
+    raw_total = sum(est_ws_widths) + new_label_w + pill_gap * len(ws_list)
+    scale_x = min(1.0, max_strip_inner / raw_total) if raw_total > 0 else 1.0
+    ws_widths = [max(68.0, w * scale_x) for w in est_ws_widths]
+    new_w = max(92.0, new_label_w * scale_x)
+
+    inner_w = sum(ws_widths) + new_w + pill_gap * len(ws_list)
+    strip_w = inner_w + 2.0 * strip_pad_x
+    strip_x = (mw - strip_w) / 2.0
+
+    pill_rects: list[list[float]] = []
+    cx = strip_x + strip_pad_x
+    for pw in ws_widths:
+        pill_rects.append([round(cx, 1), round(strip_y, 1), round(pw, 1), pill_h])
+        cx += pw + pill_gap
+    new_pill_rect = [round(cx, 1), round(strip_y, 1), round(new_w, 1), pill_h]
+    strip_rect = [round(strip_x, 1), round(strip_y - 6.0, 1), round(strip_w, 1), pill_h + 12.0]
+
+    search_w = min(460.0, max(260.0, mw - 96.0))
+    search_h = 40.0
+    search_rect = [round((mw - search_w) / 2.0, 1), 104.0, round(search_w, 1), search_h]
+
+    side_pad = max(48.0, round(mw * 0.055))
+    grid_top = 166.0
+    grid_bottom = mh - 128.0
+    grid_w = max(320.0, mw - 2.0 * side_pad)
+    grid_h = max(200.0, grid_bottom - grid_top)
+    grid_rect = [round(side_pad, 1), round(grid_top, 1), round(grid_w, 1), round(grid_h, 1)]
+
+    n = len(items)
+    if n == 0:
+        return {
+            'canvas_w': mw,
+            'canvas_h': mh,
+            'strip_rect': strip_rect,
+            'pill_rects': pill_rects,
+            'new_pill_rect': new_pill_rect,
+            'new_pill_enabled': len(ws_list) < max_workspaces,
+            'search_rect': search_rect,
+            'grid_rect': grid_rect,
+            'card_rects': [],
+            'close_rects': [],
+            'group_boxes': [],
+            'cols': 1,
+        }
+
+    # Build contiguous tile-pair runs so paired siblings stay together on one row.
+    runs: list[list[int]] = []
+    idx = 0
+    while idx < n:
+        gid = int(items[idx].get('group_id') or 0)
+        ws_i = int(items[idx].get('workspace') or 0)
+        if gid > 0:
+            run = [idx]
+            idx += 1
+            while (idx < n and int(items[idx].get('group_id') or 0) == gid
+                   and int(items[idx].get('workspace') or 0) == ws_i):
+                run.append(idx)
+                idx += 1
+            runs.append(run)
+        else:
+            runs.append([idx])
+            idx += 1
+
+    card_gap = 24.0
+    row_gap = 28.0
+    max_cols = min(4, max(1, int((grid_w + card_gap) // (220.0 + card_gap))))
+    if n == 1:
+        cols = 1
+    elif n == 2:
+        cols = min(2, max_cols)
+    elif n <= 4:
+        cols = min(2 if mw < 1180 else n, max_cols)
+    elif n <= 6:
+        cols = min(3, max_cols)
+    else:
+        cols = max_cols
+
+    def pack_rows(col_limit: int) -> list[list[int]]:
+        rows: list[list[int]] = []
+        cur: list[int] = []
+        for run in runs:
+            if len(run) <= col_limit:
+                if cur and len(cur) + len(run) > col_limit:
+                    rows.append(cur)
+                    cur = []
+                cur.extend(run)
+            else:
+                for item_idx in run:
+                    if len(cur) >= col_limit:
+                        rows.append(cur)
+                        cur = []
+                    cur.append(item_idx)
+        if cur:
+            rows.append(cur)
+        return rows
+
+    rows = pack_rows(cols)
+    num_rows = max(1, len(rows))
+    max_row_len = max(len(r) for r in rows)
+    avail_cw = (grid_w - (max_row_len - 1) * card_gap) / max_row_len
+    avail_ch = (grid_h - (num_rows - 1) * row_gap) / num_rows
+
+    card_w = min(380.0 if n <= 2 else 340.0, max(180.0, avail_cw))
+    card_h = min(250.0 if n <= 2 else 224.0, max(136.0, avail_ch))
+    # Maintain a pleasing ~1.48 card aspect ratio.
+    if card_w / card_h > 1.62:
+        card_w = card_h * 1.56
+    elif card_h / card_w > 0.78:
+        card_h = card_w * 0.70
+
+    total_grid_h = num_rows * card_h + (num_rows - 1) * row_gap
+    y0 = grid_top + max(0.0, (grid_h - total_grid_h) / 2.0)
+
+    card_rects: list[list[float]] = [[0.0, 0.0, 0.0, 0.0]] * n
+    close_rects: list[list[float]] = [[0.0, 0.0, 0.0, 0.0]] * n
+    group_boxes: list[dict] = []
+
+    for r_idx, row in enumerate(rows):
+        row_w = len(row) * card_w + (len(row) - 1) * card_gap
+        rx = grid_rect[0] + max(0.0, (grid_w - row_w) / 2.0)
+        ry = y0 + r_idx * (card_h + row_gap)
+        for pos, item_idx in enumerate(row):
+            cx_card = round(rx + pos * (card_w + card_gap), 1)
+            cy_card = round(ry, 1)
+            cw = round(card_w, 1)
+            ch = round(card_h, 1)
+            card_rects[item_idx] = [cx_card, cy_card, cw, ch]
+            close_rects[item_idx] = [round(cx_card + cw - 34.0, 1), round(cy_card + 9.0, 1), 24.0, 24.0]
+
+        # Emit shared visual container box for adjacent tiled siblings on the same row.
+        i = 0
+        while i < len(row):
+            idx_a = row[i]
+            gid = int(items[idx_a].get('group_id') or 0)
+            ws_a = int(items[idx_a].get('workspace') or 0)
+            if gid > 0:
+                j = i + 1
+                while (j < len(row)
+                       and int(items[row[j]].get('group_id') or 0) == gid
+                       and int(items[row[j]].get('workspace') or 0) == ws_a):
+                    j += 1
+                if j - i >= 2:
+                    r0 = card_rects[row[i]]
+                    rl = card_rects[row[j - 1]]
+                    pad = 10.0
+                    group_boxes.append({
+                        'x': round(r0[0] - pad, 1),
+                        'y': round(r0[1] - pad - 12.0, 1),
+                        'w': round((rl[0] + rl[2]) - r0[0] + 2.0 * pad, 1),
+                        'h': round(r0[3] + 2.0 * pad + 12.0, 1),
+                        'group_id': gid,
+                        'label': 'Paired' if (j - i) == 2 else 'Tiled Group',
+                    })
+                i = j
+            else:
+                i += 1
+
+    return {
+        'canvas_w': mw,
+        'canvas_h': mh,
+        'strip_rect': strip_rect,
+        'pill_rects': pill_rects,
+        'new_pill_rect': new_pill_rect,
+        'new_pill_enabled': len(ws_list) < max_workspaces,
+        'search_rect': search_rect,
+        'grid_rect': grid_rect,
+        'card_rects': card_rects,
+        'close_rects': close_rects,
+        'group_boxes': group_boxes,
+        'cols': max(1, max_row_len),
+    }
+
+
+def _draw_overview_badge(
+    ctx: cairo.Context,
+    text: str,
+    x: float,
+    y: float,
+    bg: tuple[float, float, float, float],
+    fg: tuple[float, float, float, float],
+    font_family: str,
+) -> float:
+    layout = PangoCairo.create_layout(ctx)
+    layout.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 10.5px'))
+    layout.set_text(text, -1)
+    _, ext = layout.get_pixel_extents()
+    bw = ext.width + 12.0
+    bh = 18.0
+    rounded_rect(ctx, x, y, bw, bh, bh / 2.0)
+    ctx.set_source_rgba(*bg)
+    ctx.fill()
+    ctx.set_source_rgba(*fg)
+    ctx.move_to(x + (bw - ext.width) / 2.0 - ext.x, y + (bh - ext.height) / 2.0 - ext.y)
+    PangoCairo.show_layout(ctx, layout)
+    return bw
+
+
+def draw_overview(
+    ctx: cairo.Context,
+    layout: dict,
+    items: list[dict],
+    workspaces: list[dict],
+    *,
+    active_workspace: int = 0,
+    selected: int = 0,
+    hover_card: int | None = None,
+    hover_close: int | None = None,
+    hover_pill: int | str | None = None,
+    drop_pill: int | str | None = None,
+    drag_state: dict | None = None,
+    query: str = '',
+    opacity: float = 1.0,
+    scale_factor: int = 1,
+    palette: dict,
+    font_family: str,
+    resolver: AppResolver,
+) -> None:
+    """Render Spatial Overview (Workspace Strip, Search bar, tile groups, window cards)."""
+    if opacity <= 0.005:
+        return
+    mw = float(layout['canvas_w'])
+    mh = float(layout['canvas_h'])
+    is_dark = palette.get('scheme') == 'dark'
+    tinted = bool(palette.get('tinted'))
+    accent_rgb = _rgb(palette.get('accent_outline') or palette.get('accent') or (66, 99, 235))
+    accent_fill = _rgb(palette.get('accent') or (66, 99, 235))
+    fg_primary = _rgb(palette.get('fg_primary') or ((232, 237, 246) if is_dark else (32, 43, 67)))
+    fg_secondary = _rgb(palette.get('fg_secondary') or ((184, 197, 219) if is_dark else (69, 82, 106)))
+    card_bg = _rgb(palette.get('card_bg') or ((36, 41, 53) if is_dark else (255, 255, 255)))
+    card_border = _rgb(palette.get('card_border') or ((55, 63, 82) if is_dark else (203, 210, 224)))
+    win_bg = _rgb(palette.get('window_bg') or ((23, 26, 33) if is_dark else (246, 248, 252)))
+
+    # 1. Backdrop scrim
+    if is_dark:
+        scrim = _mix((11, 15, 24), palette.get('window_bg', (23, 26, 33)), 0.55 if tinted else 0.25)
+        ctx.set_source_rgba(*_rgb(scrim), 0.85 * opacity)
+    else:
+        scrim = _mix((226, 232, 244), palette.get('window_bg', (246, 248, 252)), 0.55 if tinted else 0.30)
+        ctx.set_source_rgba(*_rgb(scrim), 0.88 * opacity)
+    ctx.rectangle(0, 0, mw, mh)
+    ctx.fill()
+
+    # Subtle reveal scale around screen center.
+    ctx.save()
+    pop = 0.965 + 0.035 * opacity
+    if pop < 0.999:
+        ctx.translate(mw / 2.0, mh / 2.0)
+        ctx.scale(pop, pop)
+        ctx.translate(-mw / 2.0, -mh / 2.0)
+
+    # 2. Top Workspace Strip container + live workspace pills
+    sx, sy, sw, sh = layout['strip_rect']
+    rounded_rect(ctx, sx, sy + 5.0, sw, sh, 16.0)
+    ctx.set_source_rgba(0.02, 0.04, 0.10, (0.34 if is_dark else 0.11) * opacity)
+    ctx.fill()
+    rounded_rect(ctx, sx, sy, sw, sh, 16.0)
+    ctx.set_source_rgba(*card_bg, (0.90 if is_dark else 0.92) * opacity)
+    ctx.fill_preserve()
+    ctx.set_source_rgba(*card_border, 0.85 * opacity)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    ws_list = list(workspaces or [{'index': 0, 'name': 'Desk 1', 'windows': len(items)}])
+    for i, rect in enumerate(layout['pill_rects']):
+        px, py, pw, ph = rect
+        is_active = (i == active_workspace)
+        is_hover = (hover_pill == i)
+        is_drop = (drop_pill == i)
+        rounded_rect(ctx, px, py, pw, ph, 11.0)
+        if is_drop:
+            ctx.set_source_rgba(*accent_fill, (0.34 if is_dark else 0.22) * opacity)
+        elif is_active:
+            ctx.set_source_rgba(*accent_fill, (0.24 if is_dark else 0.15) * opacity)
+        elif is_hover:
+            ctx.set_source_rgba(*fg_primary, (0.11 if is_dark else 0.06) * opacity)
+        else:
+            ctx.set_source_rgba(*fg_primary, (0.04 if is_dark else 0.025) * opacity)
+        ctx.fill_preserve()
+        if is_drop:
+            ctx.set_source_rgba(*accent_rgb, 0.98 * opacity)
+            ctx.set_line_width(2.2)
+        elif is_active:
+            ctx.set_source_rgba(*accent_rgb, 0.88 * opacity)
+            ctx.set_line_width(1.4)
+        else:
+            ctx.set_source_rgba(*card_border, 0.55 * opacity)
+            ctx.set_line_width(1.0)
+        ctx.stroke()
+
+        # Ordinal chip
+        chip_x, chip_y, chip_sz = px + 8.0, py + (ph - 20.0) / 2.0, 20.0
+        rounded_rect(ctx, chip_x, chip_y, chip_sz, chip_sz, 6.0)
+        if is_active or is_drop:
+            ctx.set_source_rgba(*accent_fill, 0.96 * opacity)
+            ctx.fill()
+            chip_fg = (1.0, 1.0, 1.0, 0.98 * opacity)
+        else:
+            ctx.set_source_rgba(*fg_primary, (0.12 if is_dark else 0.08) * opacity)
+            ctx.fill()
+            chip_fg = (*fg_secondary, 0.96 * opacity)
+        ol = PangoCairo.create_layout(ctx)
+        ol.set_font_description(Pango.FontDescription(f'{font_family} Bold 10.5px'))
+        ol.set_text(str(i + 1), -1)
+        _, oext = ol.get_pixel_extents()
+        ctx.set_source_rgba(*chip_fg)
+        ctx.move_to(chip_x + (chip_sz - oext.width) / 2.0 - oext.x,
+                    chip_y + (chip_sz - oext.height) / 2.0 - oext.y)
+        PangoCairo.show_layout(ctx, ol)
+
+        # Workspace name + optional count badge
+        name = _overview_ws_name(ws_list, i)
+        wcount = int(ws_list[i].get('windows', 0)) if i < len(ws_list) else 0
+        count_space = 26.0 if pw >= 88 else 0.0
+        nl = PangoCairo.create_layout(ctx)
+        nl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 12.5px'))
+        nl.set_ellipsize(Pango.EllipsizeMode.END)
+        nl.set_width(int(max(20.0, pw - 36.0 - count_space) * Pango.SCALE))
+        nl.set_text(name, -1)
+        _, next_ext = nl.get_pixel_extents()
+        ctx.set_source_rgba(*(fg_primary if (is_active or is_drop) else fg_secondary), 0.97 * opacity)
+        ctx.move_to(px + 33.0, py + (ph - next_ext.height) / 2.0 - next_ext.y)
+        PangoCairo.show_layout(ctx, nl)
+
+        if count_space > 0:
+            ct = str(wcount)
+            cl = PangoCairo.create_layout(ctx)
+            cl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 10.5px'))
+            cl.set_text(ct, -1)
+            _, cext = cl.get_pixel_extents()
+            bw = max(18.0, cext.width + 8.0)
+            bx = px + pw - bw - 7.0
+            by = py + (ph - 18.0) / 2.0
+            rounded_rect(ctx, bx, by, bw, 18.0, 9.0)
+            ctx.set_source_rgba(*fg_primary, (0.12 if is_dark else 0.07) * opacity)
+            ctx.fill()
+            ctx.set_source_rgba(*fg_secondary, 0.92 * opacity)
+            ctx.move_to(bx + (bw - cext.width) / 2.0 - cext.x,
+                        by + (18.0 - cext.height) / 2.0 - cext.y)
+            PangoCairo.show_layout(ctx, cl)
+
+    # + New Workspace pill
+    nx, ny, nw, nh = layout['new_pill_rect']
+    new_enabled = bool(layout.get('new_pill_enabled', True))
+    is_new_drop = (drop_pill == 'new') and new_enabled
+    is_new_hover = (hover_pill == 'new') and new_enabled
+    rounded_rect(ctx, nx, ny, nw, nh, 11.0)
+    if is_new_drop:
+        ctx.set_source_rgba(*accent_fill, (0.34 if is_dark else 0.22) * opacity)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(*accent_rgb, 0.98 * opacity)
+        ctx.set_line_width(2.2)
+    else:
+        ctx.set_source_rgba(*fg_primary, ((0.10 if is_dark else 0.06) if is_new_hover else 0.03) * opacity)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(*card_border, (0.85 if new_enabled else 0.40) * opacity)
+        ctx.set_line_width(1.0)
+    ctx.stroke()
+    add_text = '+ New Workspace' if nw >= 122 else '+ Desk'
+    al = PangoCairo.create_layout(ctx)
+    al.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 12px'))
+    al.set_text(add_text, -1)
+    _, aext = al.get_pixel_extents()
+    ctx.set_source_rgba(*(fg_primary if is_new_drop else fg_secondary), (0.95 if new_enabled else 0.45) * opacity)
+    ctx.move_to(nx + (nw - aext.width) / 2.0 - aext.x, ny + (nh - aext.height) / 2.0 - aext.y)
+    PangoCairo.show_layout(ctx, al)
+
+    # 3. Search / type-to-filter bar
+    fx, fy, fw, fh = layout['search_rect']
+    rounded_rect(ctx, fx, fy, fw, fh, 12.0)
+    ctx.set_source_rgba(*card_bg, (0.92 if is_dark else 0.96) * opacity)
+    ctx.fill_preserve()
+    ctx.set_source_rgba(*(accent_rgb if query else card_border), (0.92 if query else 0.85) * opacity)
+    ctx.set_line_width(1.5 if query else 1.0)
+    ctx.stroke()
+
+    # Crisp vector magnifying glass icon
+    ix, iy = fx + 19.0, fy + fh / 2.0
+    ctx.set_source_rgba(*(accent_rgb if query else fg_secondary), 0.92 * opacity)
+    ctx.set_line_width(1.75)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.new_sub_path()
+    ctx.arc(ix - 1.5, iy - 1.5, 5.5, 0, math.tau)
+    ctx.stroke()
+    ctx.move_to(ix + 2.6, iy + 2.6)
+    ctx.line_to(ix + 6.8, iy + 6.8)
+    ctx.stroke()
+
+    count_text = ''
+    if query:
+        count_text = '1 match' if len(items) == 1 else f'{len(items)} matches'
+    text_avail = fw - 44.0 - (76.0 if count_text else 14.0)
+    display_q = f'{query}│' if query else 'Type to filter windows across workspaces…'
+    sl = PangoCairo.create_layout(ctx)
+    sl.set_font_description(Pango.FontDescription(f'{font_family} 13px'))
+    sl.set_ellipsize(Pango.EllipsizeMode.END)
+    sl.set_width(int(max(60.0, text_avail) * Pango.SCALE))
+    sl.set_text(display_q, -1)
+    _, sext = sl.get_pixel_extents()
+    ctx.set_source_rgba(*(fg_primary if query else fg_secondary), (0.98 if query else 0.78) * opacity)
+    ctx.move_to(fx + 36.0, fy + (fh - sext.height) / 2.0 - sext.y)
+    PangoCairo.show_layout(ctx, sl)
+    if count_text:
+        ml = PangoCairo.create_layout(ctx)
+        ml.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 11px'))
+        ml.set_text(count_text, -1)
+        _, mext = ml.get_pixel_extents()
+        ctx.set_source_rgba(*accent_rgb, 0.94 * opacity)
+        ctx.move_to(fx + fw - mext.width - 14.0 - mext.x,
+                    fy + (fh - mext.height) / 2.0 - mext.y)
+        PangoCairo.show_layout(ctx, ml)
+
+    # 4. Tile-pair shared group containers
+    for gb in layout.get('group_boxes', ()):
+        gx, gy, gw, gh = gb['x'], gb['y'], gb['w'], gb['h']
+        rounded_rect(ctx, gx, gy, gw, gh, 18.0)
+        ctx.set_source_rgba(*accent_fill, (0.09 if is_dark else 0.06) * opacity)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(*accent_rgb, (0.48 if is_dark else 0.36) * opacity)
+        ctx.set_line_width(1.2)
+        ctx.stroke()
+        gl = PangoCairo.create_layout(ctx)
+        gl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 10.5px'))
+        gl.set_text(str(gb.get('label') or 'Paired'), -1)
+        ctx.set_source_rgba(*accent_rgb, 0.92 * opacity)
+        ctx.move_to(gx + 14.0, gy + 3.0)
+        PangoCairo.show_layout(ctx, gl)
+
+    # 5. Window cards (NO Close All button anywhere)
+    dragged_idx = drag_state.get('index') if (drag_state and drag_state.get('active')) else None
+    if not items:
+        el = PangoCairo.create_layout(ctx)
+        el.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 16px'))
+        el.set_text('No matching windows' if query else 'No windows on this workspace', -1)
+        _, eext = el.get_pixel_extents()
+        gx, gy, gw, gh = layout['grid_rect']
+        ctx.set_source_rgba(*fg_secondary, 0.85 * opacity)
+        ctx.move_to(gx + (gw - eext.width) / 2.0 - eext.x,
+                    gy + (gh - eext.height) / 2.0 - eext.y)
+        PangoCairo.show_layout(ctx, el)
+
+    for i, item in enumerate(items):
+        rect = layout['card_rects'][i]
+        card_alpha = opacity * (0.36 if dragged_idx == i else 1.0)
+        _draw_overview_card(
+            ctx, rect, layout['close_rects'][i], item,
+            selected=(i == selected),
+            hovered=(i == hover_card),
+            close_hovered=(i == hover_close),
+            show_close=(i == selected or i == hover_card or i == hover_close),
+            is_dark=is_dark,
+            opacity=card_alpha,
+            accent_rgb=accent_rgb,
+            accent_fill=accent_fill,
+            fg_primary=fg_primary,
+            fg_secondary=fg_secondary,
+            card_bg=card_bg,
+            card_border=card_border,
+            win_bg=win_bg,
+            font_family=font_family,
+            resolver=resolver,
+            scale_factor=scale_factor,
+        )
+
+    # 6. Bottom calm hint pill positioned cleanly above the dock
+    hint = 'Arrows / Tab  Navigate    Enter  Switch    Type  Filter    Drag to desk  Move    Delete  Close    Esc  Cancel'
+    hl = PangoCairo.create_layout(ctx)
+    hl.set_font_description(Pango.FontDescription(f'{font_family} 11.5px'))
+    hl.set_text(hint, -1)
+    _, hext = hl.get_pixel_extents()
+    hp_w = hext.width + 28.0
+    hp_h = 28.0
+    hp_x = (mw - hp_w) / 2.0
+    hp_y = mh - 114.0
+    rounded_rect(ctx, hp_x, hp_y, hp_w, hp_h, 14.0)
+    ctx.set_source_rgba(*card_bg, (0.88 if is_dark else 0.90) * opacity)
+    ctx.fill_preserve()
+    ctx.set_source_rgba(*card_border, 0.72 * opacity)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+    ctx.set_source_rgba(*fg_secondary, 0.94 * opacity)
+    ctx.move_to(hp_x + (hp_w - hext.width) / 2.0 - hext.x,
+                hp_y + (hp_h - hext.height) / 2.0 - hext.y)
+    PangoCairo.show_layout(ctx, hl)
+
+    ctx.restore()
+
+    # 7. Compact floating drag ghost positioned below pointer so drop pills remain visible
+    if dragged_idx is not None and 0 <= dragged_idx < len(items):
+        item = items[dragged_idx]
+        src_r = layout['card_rects'][dragged_idx]
+        gw = max(148.0, min(184.0, src_r[2] * 0.50))
+        gh = max(98.0, min(124.0, src_r[3] * 0.50))
+        gx = max(8.0, min(mw - gw - 8.0, float(drag_state.get('x', 0.0)) - gw / 2.0))
+        gy = max(8.0, min(mh - gh - 34.0, float(drag_state.get('y', 0.0)) + 26.0))
+        _draw_overview_card(
+            ctx, [gx, gy, gw, gh], [gx + gw - 30.0, gy + 8.0, 22.0, 22.0], item,
+            selected=True,
+            hovered=False,
+            close_hovered=False,
+            show_close=False,
+            is_dark=is_dark,
+            opacity=0.95,
+            accent_rgb=accent_rgb,
+            accent_fill=accent_fill,
+            fg_primary=fg_primary,
+            fg_secondary=fg_secondary,
+            card_bg=card_bg,
+            card_border=card_border,
+            win_bg=win_bg,
+            font_family=font_family,
+            resolver=resolver,
+            scale_factor=scale_factor,
+        )
+        if drop_pill is not None:
+            dest_label = 'Move to New Workspace' if drop_pill == 'new' else f'Move to {_overview_ws_name(ws_list, int(drop_pill))}'
+            _draw_overview_badge(
+                ctx, dest_label, gx + 10.0, gy + gh + 6.0,
+                (*accent_fill, 0.97), (1.0, 1.0, 1.0, 0.99), font_family,
+            )
+
+
+def _draw_overview_card(
+    ctx: cairo.Context,
+    rect: list[float],
+    close_rect: list[float],
+    item: dict,
+    *,
+    selected: bool,
+    hovered: bool,
+    close_hovered: bool,
+    show_close: bool,
+    is_dark: bool,
+    opacity: float,
+    accent_rgb: tuple[float, float, float],
+    accent_fill: tuple[float, float, float],
+    fg_primary: tuple[float, float, float],
+    fg_secondary: tuple[float, float, float],
+    card_bg: tuple[float, float, float],
+    card_border: tuple[float, float, float],
+    win_bg: tuple[float, float, float],
+    font_family: str,
+    resolver: AppResolver,
+    scale_factor: int,
+) -> None:
+    x, y, w, h = rect
+    r = 14.0
+    # Soft ambient contact shadow
+    for s in (10.0, 5.0):
+        rounded_rect(ctx, x - s * 0.25, y + s * 0.55, w + s * 0.5, h + s * 0.4, r + s * 0.25)
+        ctx.set_source_rgba(0.02, 0.04, 0.10, (0.16 if is_dark else 0.06) * opacity)
+        ctx.fill()
+
+    # Card surface
+    rounded_rect(ctx, x, y, w, h, r)
+    ctx.set_source_rgba(*card_bg, (0.96 if is_dark else 0.98) * opacity)
+    ctx.fill_preserve()
+    if selected:
+        ctx.set_source_rgba(*accent_rgb, 0.96 * opacity)
+        ctx.set_line_width(2.4)
+    elif hovered:
+        ctx.set_source_rgba(*accent_rgb, 0.55 * opacity)
+        ctx.set_line_width(1.5)
+    else:
+        ctx.set_source_rgba(*card_border, 0.90 * opacity)
+        ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    # Top mini window header strip
+    header_h = 34.0
+    ctx.save()
+    rounded_rect(ctx, x + 1.0, y + 1.0, w - 2.0, h - 2.0, r - 1.0)
+    ctx.clip()
+    ctx.set_source_rgba(*fg_primary, (0.045 if is_dark else 0.03) * opacity)
+    ctx.rectangle(x, y, w, header_h)
+    ctx.fill()
+
+    # Tonal preview well
+    well_top = y + header_h + 6.0
+    well_h = max(48.0, h - header_h - 52.0)
+    well_pad = 10.0
+    rounded_rect(ctx, x + well_pad, well_top, w - 2.0 * well_pad, well_h, 9.0)
+    ctx.set_source_rgba(*win_bg, (0.88 if is_dark else 0.96) * opacity)
+    ctx.fill_preserve()
+    ctx.set_source_rgba(*card_border, 0.45 * opacity)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    # Subtle decorative window content lines behind icon
+    line_y = well_top + 12.0
+    ctx.set_source_rgba(*fg_secondary, (0.09 if is_dark else 0.07) * opacity)
+    for frac in (0.42, 0.68, 0.54):
+        if line_y + 6.0 > well_top + well_h - 8.0:
+            break
+        rounded_rect(ctx, x + well_pad + 12.0, line_y, (w - 2.0 * well_pad - 24.0) * frac, 5.0, 2.5)
+        ctx.fill()
+        line_y += 12.0
+
+    # Centered app icon inside preview well
+    icon_sz = max(36, min(58, int(round(min(w, well_h) * 0.52))))
+    surf = resolver.icon_surface(item['app_id'], item['app_name'], icon_sz, scale_factor, item.get('instance', ''))
+    ctx.set_source_surface(surf, round(x + (w - icon_sz) / 2.0), round(well_top + (well_h - icon_sz) / 2.0))
+    ctx.paint_with_alpha((0.56 if item.get('minimized') else 1.0) * opacity)
+    ctx.restore()
+
+    # Header app name & badges (leave room for × close button on right when visible)
+    badge_x = x + 10.0
+    badge_y = y + 8.0
+    if item.get('fullscreen'):
+        badge_x += _draw_overview_badge(
+            ctx, 'Full Screen', badge_x, badge_y,
+            (*accent_fill, (0.30 if is_dark else 0.16) * opacity),
+            (*accent_rgb, 0.98 * opacity), font_family,
+        ) + 6.0
+    elif item.get('minimized'):
+        badge_x += _draw_overview_badge(
+            ctx, 'Minimized', badge_x, badge_y,
+            (0.95, 0.68, 0.16, (0.26 if is_dark else 0.18) * opacity),
+            (0.98, 0.82, 0.42, 0.96 * opacity) if is_dark else (0.58, 0.34, 0.0, 0.96 * opacity),
+            font_family,
+        ) + 6.0
+    elif item.get('group_id', 0) > 0:
+        badge_x += _draw_overview_badge(
+            ctx, 'Tiled', badge_x, badge_y,
+            (*accent_fill, (0.22 if is_dark else 0.12) * opacity),
+            (*accent_rgb, 0.94 * opacity), font_family,
+        ) + 6.0
+
+    if item.get('cross_workspace') and badge_x + 48.0 < x + w - 36.0:
+        _draw_overview_badge(
+            ctx, item.get('workspace_name') or f"Desk {item['workspace'] + 1}",
+            badge_x, badge_y,
+            (*fg_primary, (0.18 if is_dark else 0.10) * opacity),
+            (*fg_primary, 0.94 * opacity), font_family,
+        )
+
+    # Individual card close button (hover/focus only)
+    if show_close:
+        cx_c, cy_c, cw_c, ch_c = close_rect
+        rounded_rect(ctx, cx_c, cy_c, cw_c, ch_c, cw_c / 2.0)
+        if close_hovered:
+            ctx.set_source_rgba(0.84, 0.18, 0.25, 0.95 * opacity)
+            ctx.fill()
+            x_col = (1.0, 1.0, 1.0, 0.98 * opacity)
+        else:
+            ctx.set_source_rgba(*fg_primary, (0.16 if is_dark else 0.09) * opacity)
+            ctx.fill()
+            x_col = (*fg_primary, 0.90 * opacity)
+        ctx.set_source_rgba(*x_col)
+        ctx.set_line_width(1.6)
+        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        m = 7.5
+        ctx.move_to(cx_c + m, cy_c + m)
+        ctx.line_to(cx_c + cw_c - m, cy_c + ch_c - m)
+        ctx.move_to(cx_c + cw_c - m, cy_c + m)
+        ctx.line_to(cx_c + m, cy_c + ch_c - m)
+        ctx.stroke()
+
+    # Footer: mini icon + window title + app name subtitle
+    foot_y = y + h - 41.0
+    small_icon = resolver.icon_surface(item['app_id'], item['app_name'], 20, scale_factor, item.get('instance', ''))
+    ctx.set_source_surface(small_icon, round(x + 12.0), round(foot_y + 6.0))
+    ctx.paint_with_alpha(opacity)
+
+    tx = x + 39.0
+    tw = max(40.0, w - 50.0)
+    tl = PangoCairo.create_layout(ctx)
+    tl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 12.5px'))
+    tl.set_ellipsize(Pango.EllipsizeMode.END)
+    tl.set_width(int(tw * Pango.SCALE))
+    tl.set_text(item['title'], -1)
+    ctx.set_source_rgba(*fg_primary, 0.98 * opacity)
+    ctx.move_to(tx, foot_y + 1.0)
+    PangoCairo.show_layout(ctx, tl)
+
+    sub_text = item['app_name']
+    if item.get('cross_workspace'):
+        sub_text = f"{item['app_name']} · {item['workspace_name']}"
+    elif item.get('subtitle'):
+        sub_text = f"{item['app_name']} · {item['subtitle']}"
+    sub_l = PangoCairo.create_layout(ctx)
+    sub_l.set_font_description(Pango.FontDescription(f'{font_family} 11px'))
+    sub_l.set_ellipsize(Pango.EllipsizeMode.END)
+    sub_l.set_width(int(tw * Pango.SCALE))
+    sub_l.set_text(sub_text, -1)
+    ctx.set_source_rgba(*fg_secondary, 0.88 * opacity)
+    ctx.move_to(tx, foot_y + 18.0)
+    PangoCairo.show_layout(ctx, sub_l)
+
+
+class SpatialOverview:
+    """Connects to labwc's lumen-overview.sock and presents Overview in GTK or AppKit."""
+
+    def __init__(self, switcher: WindowSwitcher, surface_factory):
+        self.switcher = switcher
+        self.desktop = switcher.desktop
+        self.resolver = switcher.resolver
+        self.sock: socket.socket | None = None
+        self.io_watch: int | None = None
+        self.reconnect_source: int | None = None
+        self.rx_buf = b''
+
+        self.is_open = False
+        self.output_name = ''
+        self.active_workspace = 0
+        self.workspaces: list[dict] = [{'index': 0, 'name': 'Desk 1', 'windows': 0}]
+        self.items: list[dict] = []
+        self.layout: dict | None = None
+        self.query = ''
+        self.selected = 0
+        self.hover_card: int | None = None
+        self.hover_close: int | None = None
+        self.hover_pill: int | str | None = None
+        self.drop_pill: int | str | None = None
+        self.drag_state: dict | None = None
+        self.opacity_spring = _OverviewSpring(0.0, OVERVIEW_SPATIAL_SLOW, quantum=0.004)
+        self.anim_source: int | None = None
+        self._hooks_attached = False
+        self._wrapped_dialogs = None
+        self._wrapped_ws_sync = False
+        self._dark_signal_id = None
+        self._current_monitor = None
+        self._open_serial = 0
+        self._native_icons_cache: dict[tuple[str, str, int], str] = {}
+
+        # GTK overlay window
+        edge = Layer.Edge
+        self.window = surface_factory('overview', Layer.Layer.OVERLAY,
+                                      [edge.TOP, edge.BOTTOM, edge.LEFT, edge.RIGHT])
+        self.window.set_title('Spatial Overview')
+        self.window.get_accessible().set_name('Spatial Overview')
+        Layer.set_exclusive_zone(self.window, -1)
+        Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.EXCLUSIVE)
+        self.window.set_app_paintable(True)
+        self.window.set_decorated(False)
+        self.window.set_resizable(False)
+        self.window.connect('key-press-event', self._on_key_press)
+
+        self.overlay_box = Gtk.Overlay()
+        self.area = Gtk.DrawingArea()
+        self.area.add_events(
+            Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.BUTTON1_MOTION_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            | Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+        )
+        self.area.connect('draw', self._on_draw)
+        self.area.connect('motion-notify-event', self._on_motion)
+        self.area.connect('leave-notify-event', self._on_leave)
+        self.area.connect('button-press-event', self._on_button_press)
+        self.area.connect('button-release-event', self._on_button_release)
+        self.overlay_box.add(self.area)
+
+        from gi.repository import Atk
+        self.announcer = Gtk.Label()
+        self.announcer.get_accessible().set_role(Atk.Role.STATUSBAR)
+        self.announcer.set_halign(Gtk.Align.START)
+        self.announcer.set_valign(Gtk.Align.START)
+        self.announcer.set_opacity(0.0)
+        self.overlay_box.add_overlay(self.announcer)
+        self.overlay_box.set_overlay_pass_through(self.announcer, True)
+        self.window.add(self.overlay_box)
+        self.area.show()
+        self.announcer.show()
+        self.overlay_box.show()
+
+        self._connect()
+        GLib.idle_add(self._ensure_hooks)
+
+    def _socket_path(self) -> Path | None:
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        return Path(runtime) / 'lumen-overview.sock' if runtime else None
+
+    def _state_dump_path(self) -> Path | None:
+        if not (os.environ.get('LUMEN_SESSION_TEST') or os.environ.get('LUMEN_OVERVIEW_TEST')):
+            return None
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        return Path(runtime) / 'lumen-overview-ui.json' if runtime else None
+
+    def _write_ui_state(self) -> None:
+        path = self._state_dump_path()
+        if path is None:
+            return
+        pal, _ = self.switcher._current_appearance()
+        payload = {
+            'open': self.is_open,
+            'backend': 'appkit' if self.desktop.layers else 'gtk',
+            'output': self.output_name,
+            'active_workspace': self.active_workspace,
+            'query': self.query,
+            'selected': self.selected,
+            'scheme': pal.get('scheme', 'light'),
+            'reduced_motion': _overview_reduced_motion(),
+            'drag_active': bool(self.drag_state and self.drag_state.get('active')),
+            'drop_pill': self.drop_pill,
+            'workspaces': [
+                {'index': i, 'name': _overview_ws_name(self.workspaces, i), 'windows': int(ws.get('windows', 0))}
+                for i, ws in enumerate(self.workspaces)
+            ],
+            'items': [
+                {
+                    'id': it['id'],
+                    'title': it['title'],
+                    'app_id': it['app_id'],
+                    'app_name': it['app_name'],
+                    'workspace': it['workspace'],
+                    'workspace_name': it['workspace_name'],
+                    'cross_workspace': it['cross_workspace'],
+                    'group_id': it['group_id'],
+                    'group_size': it['group_size'],
+                    'fullscreen': it['fullscreen'],
+                    'minimized': it['minimized'],
+                }
+                for it in self.items
+            ],
+            'layout': self.layout,
+        }
+        tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+        try:
+            tmp.write_text(json.dumps(payload), encoding='utf-8')
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _ensure_hooks(self) -> bool:
+        if not self._hooks_attached:
+            ws = getattr(self.desktop, 'workspaces', None)
+            if ws is not None:
+                ws.add_listener(self._on_workspaces_changed)
+                self._sync_workspaces_from_controller(ws.snapshot_state())
+                if not self._wrapped_ws_sync and hasattr(ws, 'sync_appearance'):
+                    orig_sync = ws.sync_appearance
+
+                    def wrapped_sync(*args, **kwargs):
+                        res = orig_sync(*args, **kwargs)
+                        if self.is_open:
+                            self._refresh_view()
+                        return res
+
+                    ws.sync_appearance = wrapped_sync
+                    self._wrapped_ws_sync = True
+                self._hooks_attached = True
+            self.switcher.add_windows_listener(self._on_windows_changed)
+            settings = Gtk.Settings.get_default()
+            if settings is not None and self._dark_signal_id is None:
+                self._dark_signal_id = settings.connect(
+                    'notify::gtk-application-prefer-dark-theme',
+                    lambda *_: self.is_open and self._refresh_view(),
+                )
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None and getattr(layers, 'dialogs', None) is not self._wrapped_dialogs:
+            dialogs = layers.dialogs
+            orig_dispatch = dialogs.dispatch
+            orig_fallback = dialogs.fallback
+
+            def wrapped_dispatch(message):
+                if message.get('name') == 'overview':
+                    msg_serial = int(message.get('serial') or 0)
+                    if self.is_open and msg_serial >= self._open_serial:
+                        self.dispatch_native(message)
+                    return
+                return orig_dispatch(message)
+
+            def wrapped_fallback():
+                had_overview = 'overview' in dialogs.visible
+                orig_fallback()
+                if had_overview and self.is_open:
+                    self._present_gtk()
+
+            dialogs.dispatch = wrapped_dispatch
+            dialogs.fallback = wrapped_fallback
+            self._wrapped_dialogs = dialogs
+        return False
+
+    def _connect(self) -> bool:
+        self.reconnect_source = None
+        path = self._socket_path()
+        if path is None:
+            return False
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.setblocking(False)
+        try:
+            s.connect(str(path))
+        except OSError:
+            s.close()
+            self.reconnect_source = GLib.timeout_add(400, self._connect)
+            return False
+        self.sock = s
+        self.rx_buf = b''
+        self.io_watch = GLib.io_add_watch(
+            s.fileno(),
+            GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
+            self._on_socket_event,
+        )
+        return False
+
+    def _disconnect(self, reconnect: bool = True) -> None:
+        if self.io_watch is not None:
+            GLib.source_remove(self.io_watch)
+            self.io_watch = None
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        self.rx_buf = b''
+        if reconnect and self.reconnect_source is None:
+            self.reconnect_source = GLib.timeout_add(800, self._connect)
+
+    def shutdown(self) -> None:
+        if self.reconnect_source is not None:
+            GLib.source_remove(self.reconnect_source)
+            self.reconnect_source = None
+        self._hide_now()
+        self._disconnect(reconnect=False)
+
+    def send_cmd(self, payload: dict) -> bool:
+        if self.sock is None:
+            return False
+        try:
+            self.sock.sendall((json.dumps(payload, separators=(',', ':')) + '\n').encode('utf-8'))
+            return True
+        except OSError:
+            self._disconnect(reconnect=True)
+            return False
+
+    def _on_socket_event(self, _fd, condition) -> bool:
+        if self.sock is None:
+            return False
+        if condition & (GLib.IOCondition.HUP | GLib.IOCondition.ERR):
+            self._hide_now()
+            self._disconnect(reconnect=True)
+            return False
+        try:
+            chunk = self.sock.recv(16384)
+        except BlockingIOError:
+            return True
+        except OSError:
+            self._hide_now()
+            self._disconnect(reconnect=True)
+            return False
+        if not chunk:
+            self._hide_now()
+            self._disconnect(reconnect=True)
+            return False
+        self.rx_buf += chunk
+        while b'\n' in self.rx_buf:
+            raw_line, self.rx_buf = self.rx_buf.split(b'\n', 1)
+            if raw_line:
+                self._handle_line(raw_line)
+        return True
+
+    def _handle_line(self, raw_line: bytes) -> None:
+        try:
+            msg = json.loads(raw_line.decode('utf-8', 'replace'))
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        if msg.get('type') == 'overview':
+            self._handle_overview_msg(msg)
+
+    def _sync_workspaces_from_controller(self, state: dict) -> None:
+        ws_items = state.get('workspaces')
+        if isinstance(ws_items, list) and ws_items:
+            self.workspaces = [dict(w) for w in ws_items]
+        self.active_workspace = int(state.get('active', self.active_workspace))
+
+    def _on_workspaces_changed(self, state: dict) -> None:
+        self._sync_workspaces_from_controller(state)
+        if self.is_open:
+            self._rebuild_model(keep_selection_id=True)
+            self._refresh_view()
+
+    def _on_windows_changed(self, _windows: list[dict]) -> None:
+        if self.is_open:
+            self._rebuild_model(keep_selection_id=True)
+            self._refresh_view()
+
+    def _handle_overview_msg(self, msg: dict) -> None:
+        self._ensure_hooks()
+        want_open = bool(msg.get('open'))
+        self.output_name = str(msg.get('output') or self.output_name)
+        if 'active_workspace' in msg:
+            self.active_workspace = int(msg['active_workspace'])
+        if not want_open:
+            self._hide_now()
+            return
+
+        ws_ctrl = getattr(self.desktop, 'workspaces', None)
+        if ws_ctrl is not None:
+            self._sync_workspaces_from_controller(ws_ctrl.snapshot_state())
+        self.switcher.request_windows()
+        was_open = self.is_open
+        self.is_open = True
+        if not was_open:
+            self.query = ''
+            self.selected = 0
+            self.hover_card = self.hover_close = self.hover_pill = self.drop_pill = None
+            self.drag_state = None
+            if self.desktop.layers:
+                self.desktop.layers.send('panelDismiss')
+            self.switcher._hide_now()
+            if getattr(self.desktop, 'workspaces', None):
+                self.desktop.workspaces.hide()
+            if getattr(self.desktop, 'clock_popover', None):
+                self.desktop.clock_popover.hide()
+            if getattr(self.desktop, 'privacy', None):
+                self.desktop.privacy.hide()
+            self._rebuild_model(keep_selection_id=False)
+            self._present(initial=True)
+        else:
+            self._rebuild_model(keep_selection_id=True)
+            self._refresh_view()
+
+    def _resolve_monitor_size(self) -> tuple[object, int, int]:
+        mon, mon_w = self.switcher._resolve_monitor(self.output_name)
+        mon_h = mon.get_geometry().height if mon is not None else 900
+        if self.desktop.layers and self.output_name in self.desktop.layers.sizes:
+            mon_w, mon_h = self.desktop.layers.sizes[self.output_name]
+        return mon, int(mon_w), int(mon_h)
+
+    def _rebuild_model(self, *, keep_selection_id: bool) -> None:
+        prev_id = self.items[self.selected]['id'] if (keep_selection_id and 0 <= self.selected < len(self.items)) else None
+        self.items = filter_overview_windows(
+            self.switcher.live_windows,
+            self.workspaces,
+            active_workspace=self.active_workspace,
+            query=self.query,
+            resolver=self.resolver,
+        )
+        if prev_id is not None:
+            for idx, it in enumerate(self.items):
+                if it['id'] == prev_id:
+                    self.selected = idx
+                    break
+            else:
+                self.selected = min(self.selected, max(0, len(self.items) - 1))
+        else:
+            self.selected = 0
+        _, mon_w, mon_h = self._resolve_monitor_size()
+        self.layout = compute_overview_layout(
+            self.items, self.workspaces, mon_w, mon_h, max_workspaces=OVERVIEW_MAX_WORKSPACES,
+        )
+        self._announce()
+
+    def _announce(self) -> None:
+        n = len(self.items)
+        ws_name = _overview_ws_name(self.workspaces, self.active_workspace)
+        if self.query:
+            text = f"Spatial Overview, filter {self.query}, {n} matching {'window' if n == 1 else 'windows'}"
+        else:
+            text = f"Spatial Overview, {ws_name}, {n} {'window' if n == 1 else 'windows'}"
+        if 0 <= self.selected < n:
+            cur = self.items[self.selected]
+            text += f". Selected: {cur['title']}, {cur['app_name']}"
+            if cur.get('fullscreen'):
+                text += ', Full Screen'
+            elif cur.get('minimized'):
+                text += ', Minimized'
+            if cur.get('cross_workspace'):
+                text += f", on {cur['workspace_name']}"
+        self.announcer.get_accessible().set_name(text)
+        self.announcer.get_accessible().emit('visible-data-changed')
+
+    def _present(self, *, initial: bool = False) -> None:
+        if self.desktop.layers:
+            self._send_native(initial=initial)
+        else:
+            self._present_gtk()
+        self._write_ui_state()
+
+    def _present_gtk(self) -> None:
+        mon, mon_w, mon_h = self._resolve_monitor_size()
+        if mon is not None and mon is not self._current_monitor:
+            Layer.set_monitor(self.window, mon)
+            self._current_monitor = mon
+        self.area.set_size_request(mon_w, mon_h)
+        if not self.window.get_visible():
+            reduced = _overview_reduced_motion()
+            self.opacity_spring.value = 1.0 if reduced else 0.0
+            self.opacity_spring.velocity = 0.0
+            self.opacity_spring.target(1.0, reduced=reduced)
+            self.window.show()
+            if self.opacity_spring.active and self.anim_source is None:
+                self.anim_source = GLib.timeout_add(16, self._tick_anim)
+        self.area.queue_draw()
+
+    def _refresh_view(self) -> None:
+        if not self.is_open:
+            return
+        if self.desktop.layers:
+            self._send_native(initial=False)
+        elif self.window.get_visible():
+            self.area.queue_draw()
+        self._write_ui_state()
+
+    def _hide_now(self) -> None:
+        was_open = self.is_open
+        self.is_open = False
+        self.drag_state = None
+        self.drop_pill = None
+        if self.anim_source is not None:
+            GLib.source_remove(self.anim_source)
+            self.anim_source = None
+        if self.desktop.layers:
+            self.desktop.layers.dialogs.hide('overview')
+        if self.window.get_visible():
+            self.window.hide()
+        if was_open:
+            self._write_ui_state()
+
+    def _tick_anim(self) -> bool:
+        if not self.is_open or not self.window.get_visible():
+            self.anim_source = None
+            return False
+        if _overview_reduced_motion():
+            self.opacity_spring.target(1.0, reduced=True)
+            self.area.queue_draw()
+            self.anim_source = None
+            return False
+        moving = self.opacity_spring.advance()
+        self.area.queue_draw()
+        if not moving:
+            self.anim_source = None
+            return False
+        return True
+
+    def _send_native(self, *, initial: bool) -> None:
+        from native_controls import artwork
+        layers = self.desktop.layers
+        if layers is None or self.layout is None:
+            return
+        self._ensure_hooks()
+        out_name = self.output_name or next(iter(layers.sizes), '')
+        scale = layers.scales.get(out_name, 1)
+        cards = []
+        for it in self.items:
+            key = (it['app_id'], it.get('instance', ''), scale)
+            img_b64 = self._native_icons_cache.get(key)
+            if img_b64 is None:
+                surf = self.resolver.icon_surface(it['app_id'], it['app_name'], 56, scale, it.get('instance', ''))
+                img_b64 = artwork(surf)
+                if len(self._native_icons_cache) > 64:
+                    self._native_icons_cache.clear()
+                self._native_icons_cache[key] = img_b64
+            cards.append({
+                'id': it['id'],
+                'title': it['title'],
+                'app_id': it['app_id'],
+                'app_name': it['app_name'],
+                'subtitle': it['subtitle'],
+                'workspace': it['workspace'],
+                'workspace_name': it['workspace_name'],
+                'cross_workspace': it['cross_workspace'],
+                'minimized': it['minimized'],
+                'maximized': it['maximized'],
+                'fullscreen': it['fullscreen'],
+                'focused': it['focused'],
+                'group_id': it['group_id'],
+                'group_size': it['group_size'],
+                'image': img_b64,
+            })
+        ws_payload = [
+            {
+                'index': i,
+                'name': _overview_ws_name(self.workspaces, i),
+                'windows': int(ws.get('windows', 0)),
+                'active': (i == self.active_workspace),
+            }
+            for i, ws in enumerate(self.workspaces)
+        ]
+        layers.dialogs.show(
+            'overview',
+            output=out_name,
+            width=self.layout['canvas_w'],
+            height=self.layout['canvas_h'],
+            layout=self.layout,
+            workspaces=ws_payload,
+            active_workspace=self.active_workspace,
+            cards=cards,
+            selected=self.selected,
+            query=self.query,
+            animate=int(initial and not _overview_reduced_motion()),
+            reducedMotion=int(_overview_reduced_motion()),
+        )
+        if initial:
+            self._open_serial = int(layers.dialogs.visible.get('overview') or 0)
+
+    def dispatch_native(self, message: dict) -> None:
+        action = message.get('action')
+        index = int(message.get('index', 0) or 0)
+        if action == 'cancel':
+            self.send_cmd({'cmd': 'close', 'restore_focus': True})
+            self._hide_now()
+        elif action == 'activate':
+            target_id = int(message.get('view_id') or 0)
+            if not target_id and 0 <= index < len(self.items):
+                target_id = self.items[index]['id']
+            if target_id:
+                self.send_cmd({'cmd': 'activate', 'view_id': target_id})
+                self._hide_now()
+        elif action == 'close_view':
+            target_id = int(message.get('view_id') or 0)
+            if not target_id and 0 <= index < len(self.items):
+                target_id = self.items[index]['id']
+            if target_id:
+                self.send_cmd({'cmd': 'close_view', 'view_id': target_id})
+        elif action == 'switch_workspace':
+            self.send_cmd({'cmd': 'switch_workspace', 'index': index})
+        elif action == 'create_workspace':
+            self.send_cmd({'cmd': 'create_workspace', 'switch': True})
+        elif action == 'move_view':
+            target_id = int(message.get('view_id') or 0)
+            create = bool(message.get('create'))
+            if target_id:
+                payload = {'cmd': 'move_view', 'view_id': target_id, 'follow': False}
+                if create:
+                    payload['create'] = True
+                else:
+                    payload['workspace'] = index
+                self.send_cmd(payload)
+        elif action == 'query':
+            new_q = str(message.get('query') or '')[:64]
+            if new_q != self.query:
+                self.query = new_q
+                self.selected = 0
+                self._rebuild_model(keep_selection_id=False)
+                self._refresh_view()
+        elif action == 'select':
+            if 0 <= index < len(self.items) and index != self.selected:
+                self.selected = index
+                self._announce()
+                self._refresh_view()
+
+    # --- Shared hit-testing & navigation ---
+
+    def _hit_pill(self, x: float, y: float) -> int | str | None:
+        if not self.layout:
+            return None
+        for i, rect in enumerate(self.layout['pill_rects']):
+            if _point_in_rect(x, y, rect):
+                return i
+        if self.layout.get('new_pill_enabled') and _point_in_rect(x, y, self.layout['new_pill_rect']):
+            return 'new'
+        return None
+
+    def _hit_card_and_close(self, x: float, y: float) -> tuple[int | None, int | None]:
+        if not self.layout:
+            return None, None
+        for i, crect in enumerate(self.layout['close_rects']):
+            if _point_in_rect(x, y, crect):
+                return i, i
+        for i, rect in enumerate(self.layout['card_rects']):
+            if _point_in_rect(x, y, rect):
+                return i, None
+        return None, None
+
+    def _move_selection(self, delta: int) -> None:
+        n = len(self.items)
+        if n == 0:
+            return
+        self.selected = (self.selected + delta) % n
+        self._announce()
+        self._refresh_view()
+
+    # --- GTK event handlers ---
+
+    def _on_key_press(self, _widget, event) -> bool:
+        if not self.is_open:
+            return False
+        key = event.keyval
+        state = event.state
+        ctrl = bool(state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD4_MASK))
+        alt = bool(state & Gdk.ModifierType.MOD1_MASK)
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+
+        if key == Gdk.KEY_Escape:
+            if self.drag_state:
+                self.drag_state = None
+                self.drop_pill = None
+                self._refresh_view()
+                return True
+            if self.query:
+                self.query = ''
+                self.selected = 0
+                self._rebuild_model(keep_selection_id=False)
+                self._refresh_view()
+                return True
+            self.send_cmd({'cmd': 'close', 'restore_focus': True})
+            self._hide_now()
+            return True
+
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if 0 <= self.selected < len(self.items):
+                self.send_cmd({'cmd': 'activate', 'view_id': self.items[self.selected]['id']})
+                self._hide_now()
+            return True
+
+        if key in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete) or (ctrl and key in (Gdk.KEY_w, Gdk.KEY_W)):
+            if not self.query and 0 <= self.selected < len(self.items):
+                self.send_cmd({'cmd': 'close_view', 'view_id': self.items[self.selected]['id']})
+            return True
+
+        if ctrl and key in (Gdk.KEY_u, Gdk.KEY_U):
+            if self.query:
+                self.query = ''
+                self.selected = 0
+                self._rebuild_model(keep_selection_id=False)
+                self._refresh_view()
+            return True
+
+        if key == Gdk.KEY_BackSpace:
+            if self.query:
+                self.query = self.query[:-1]
+                self.selected = 0
+                self._rebuild_model(keep_selection_id=False)
+                self._refresh_view()
+            return True
+
+        cols = int((self.layout or {}).get('cols') or 1)
+        if key in (Gdk.KEY_Right, Gdk.KEY_Tab) and not shift:
+            self._move_selection(1)
+            return True
+        if key in (Gdk.KEY_Left, Gdk.KEY_ISO_Left_Tab) or (key == Gdk.KEY_Tab and shift):
+            self._move_selection(-1)
+            return True
+        if key == Gdk.KEY_Down:
+            if self.selected + cols < len(self.items):
+                self.selected += cols
+                self._announce()
+                self._refresh_view()
+            return True
+        if key == Gdk.KEY_Up:
+            if self.selected - cols >= 0:
+                self.selected -= cols
+                self._announce()
+                self._refresh_view()
+            return True
+
+        if not ctrl and not alt:
+            uni = Gdk.keyval_to_unicode(key)
+            if uni >= 32 and uni != 127 and len(self.query) < 64:
+                self.query += chr(uni)
+                self.selected = 0
+                self._rebuild_model(keep_selection_id=False)
+                self._refresh_view()
+                return True
+        return False
+
+    def _on_motion(self, _widget, event) -> bool:
+        if not self.is_open or not self.layout:
+            return False
+        x, y = float(event.x), float(event.y)
+        if self.drag_state is not None:
+            dx = x - self.drag_state['start_x']
+            dy = y - self.drag_state['start_y']
+            if not self.drag_state['active'] and math.hypot(dx, dy) >= OVERVIEW_DRAG_THRESHOLD:
+                self.drag_state['active'] = True
+            self.drag_state['x'] = x
+            self.drag_state['y'] = y
+            if self.drag_state['active']:
+                self.drop_pill = self._hit_pill(x, y)
+            self.area.queue_draw()
+            self._write_ui_state()
+            return True
+
+        pill = self._hit_pill(x, y)
+        card, close_idx = self._hit_card_and_close(x, y)
+        if pill != self.hover_pill or card != self.hover_card or close_idx != self.hover_close:
+            self.hover_pill = pill
+            self.hover_card = card
+            self.hover_close = close_idx
+            self.area.queue_draw()
+        return True
+
+    def _on_leave(self, _widget, _event) -> bool:
+        if self.drag_state is None and (self.hover_card is not None or self.hover_pill is not None or self.hover_close is not None):
+            self.hover_card = self.hover_close = self.hover_pill = None
+            self.area.queue_draw()
+        return True
+
+    def _on_button_press(self, _widget, event) -> bool:
+        if not self.is_open or not self.layout or event.button != 1:
+            return False
+        x, y = float(event.x), float(event.y)
+        pill = self._hit_pill(x, y)
+        if pill is not None:
+            if pill == 'new':
+                self.send_cmd({'cmd': 'create_workspace', 'switch': True})
+            else:
+                self.send_cmd({'cmd': 'switch_workspace', 'index': int(pill)})
+            return True
+
+        if _point_in_rect(x, y, self.layout['search_rect']):
+            return True
+
+        card, close_idx = self._hit_card_and_close(x, y)
+        if close_idx is not None and 0 <= close_idx < len(self.items):
+            self.send_cmd({'cmd': 'close_view', 'view_id': self.items[close_idx]['id']})
+            return True
+        if card is not None and 0 <= card < len(self.items):
+            self.selected = card
+            self.drag_state = {
+                'index': card,
+                'view_id': self.items[card]['id'],
+                'start_x': x,
+                'start_y': y,
+                'x': x,
+                'y': y,
+                'active': False,
+            }
+            self.drop_pill = None
+            self.area.queue_draw()
+            return True
+
+        # Empty scrim click closes Overview restoring prior focus.
+        self.send_cmd({'cmd': 'close', 'restore_focus': True})
+        self._hide_now()
+        return True
+
+    def _on_button_release(self, _widget, event) -> bool:
+        if not self.is_open or not self.layout or self.drag_state is None or event.button != 1:
+            return False
+        x, y = float(event.x), float(event.y)
+        drag = self.drag_state
+        self.drag_state = None
+        target_pill = self._hit_pill(x, y) if drag['active'] else None
+        self.drop_pill = None
+        if drag['active']:
+            # Only dropping onto a workspace pill (or + New Workspace) acts;
+            # upward flicks and empty-space drops cancel safely without closing!
+            if target_pill == 'new' and self.layout.get('new_pill_enabled'):
+                self.send_cmd({'cmd': 'move_view', 'view_id': drag['view_id'], 'create': True, 'follow': False})
+            elif isinstance(target_pill, int):
+                self.send_cmd({'cmd': 'move_view', 'view_id': drag['view_id'], 'workspace': target_pill, 'follow': False})
+            self.area.queue_draw()
+            self._write_ui_state()
+            return True
+
+        card, _ = self._hit_card_and_close(x, y)
+        if card == drag['index'] and 0 <= card < len(self.items):
+            self.send_cmd({'cmd': 'activate', 'view_id': drag['view_id']})
+            self._hide_now()
+        return True
+
+    def _on_draw(self, widget, ctx: cairo.Context) -> bool:
+        ctx.set_operator(cairo.OPERATOR_SOURCE)
+        ctx.set_source_rgba(0, 0, 0, 0)
+        ctx.paint()
+        ctx.set_operator(cairo.OPERATOR_OVER)
+        if not self.is_open or not self.layout:
+            return True
+        palette, font_family = self.switcher._current_appearance()
+        scale = widget.get_scale_factor() or 1
+        op = 1.0 if _overview_reduced_motion() else max(0.01, min(1.0, self.opacity_spring.value))
+        draw_overview(
+            ctx,
+            self.layout,
+            self.items,
+            self.workspaces,
+            active_workspace=self.active_workspace,
+            selected=self.selected,
+            hover_card=self.hover_card,
+            hover_close=self.hover_close,
+            hover_pill=self.hover_pill,
+            drop_pill=self.drop_pill,
+            drag_state=self.drag_state,
+            query=self.query,
+            opacity=op,
+            scale_factor=scale,
+            palette=palette,
+            font_family=font_family,
+            resolver=self.resolver,
         )
         return True
