@@ -12,6 +12,8 @@
 #include <libdbusmenu-glib/menuitem.h>
 
 #include <unistd.h>
+#include <objc/runtime.h>
+#import "../kit/LumenKit.h"
 
 #define MENU_PATH "/org/lumenstep/MenuBar"
 #define REGISTRAR "com.canonical.AppMenu.Registrar"
@@ -46,6 +48,13 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
             g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
         return;
     }
+    if (sel_isEqual([item action], @selector(lumenQuickInsert:))) {
+        const char *keys[] = {"Super", "period", NULL};
+        GVariant *combo = g_variant_new_strv(keys, 2);
+        dbusmenu_menuitem_property_set_variant(wire, "shortcut",
+            g_variant_new_array(G_VARIANT_TYPE("as"), &combo, 1));
+        return;
+    }
     NSString *key=[item keyEquivalent];
     if ([key length]!=1 || [key characterAtIndex:0]<33 || [key characterAtIndex:0]>126) return;
     NSUInteger flags=[item keyEquivalentModifierMask];
@@ -65,6 +74,7 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
 @interface NSTextView (HistoryDestination)
 - (id)lumenInsertionIdentity;
 - (BOOL)lumenPrivate;
+- (void)lumenQuickInsert:(id)sender;
 @end
 
 static BOOL privateEditor(NSTextView *view) {
@@ -87,6 +97,15 @@ static BOOL acceptsHistory(NSTextView *view) {
     if (acceptsHistory(self)) {
         const char *out = getenv("LUMEN_OUT") ?: "/out";
         char *request = g_build_filename(out, "show-clipboard", NULL);
+        int fd = open(request, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK, 0600);
+        if (fd >= 0) close(fd);
+        g_free(request);
+    }
+}
+- (void)lumenQuickInsert:(id)sender {
+    if (acceptsHistory(self)) {
+        const char *out = getenv("LUMEN_OUT") ?: "/out";
+        char *request = g_build_filename(out, "show-quick-insert", NULL);
         int fd = open(request, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK, 0600);
         if (fd >= 0) close(fd);
         g_free(request);
@@ -181,6 +200,189 @@ static void registerHistory(void) {
     g_unix_fd_add(fd,G_IO_IN,captureHistory,NULL);
 }
 
+static gboolean captureQuickInsert(int listener, GIOCondition flags, gpointer unused) {
+    int fd=accept4(listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
+    if (fd<0) return G_SOURCE_CONTINUE;
+    struct ucred peer;
+    socklen_t size=sizeof(peer);
+    char path[64];
+    struct stat actual, expected;
+    const char *binary=getenv("LUMEN_INSTALLED")
+        ? "/usr/lib/lumenstep/opt/LumenQuickInsert.app/LumenQuickInsert"
+        : "/opt/LumenQuickInsert.app/LumenQuickInsert";
+    if (getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) || peer.uid!=getuid()) goto reject;
+    snprintf(path,sizeof(path),"/proc/%d/exe",peer.pid);
+    if (stat(path,&actual) || stat(binary,&expected) ||
+        actual.st_dev!=expected.st_dev || actual.st_ino!=expected.st_ino) goto reject;
+    NSWindow *window=[NSApp keyWindow];
+    NSTextView *view=(id)[window firstResponder];
+    if (privateEditor(view)) { send(fd,"X",1,MSG_NOSIGNAL); goto reject; }
+    if (!acceptsHistory(view)) goto reject;
+    LMInsertion *request=[LMInsertion new];
+    request->window=[window retain];
+    request->view=[view retain];
+    request->delegate=[view delegate];
+    request->range=[view selectedRange];
+    request->revision=textRevision;
+    if ([view respondsToSelector:@selector(lumenInsertionIdentity)]) {
+        request->identity=[[view lumenInsertionIdentity] retain];
+        if (!request->identity) { [request release]; goto reject; }
+    }
+    int32_t reply[5] = { (int32_t)'P', 0, 0, 0, 0 };
+    NSLayoutManager *layout = [view layoutManager];
+    NSTextContainer *container = [view textContainer];
+    if (layout && container) {
+        NSUInteger caret = MIN(request->range.location, [[view string] length]);
+        NSRect r = [layout insertionPointRectForCharacterIndex:caret inTextContainer:container];
+        NSPoint origin = [view textContainerOrigin];
+        r = NSOffsetRect(r, origin.x, origin.y);
+        NSRect wr = [view convertRect:r toView:nil];
+        reply[1] = (int32_t)lround(NSMinX(wr));
+        reply[2] = (int32_t)lround(NSMinY(wr));
+        reply[3] = (int32_t)lround(NSWidth(wr));
+        reply[4] = (int32_t)lround(NSHeight(wr));
+    }
+    if (send(fd,reply,sizeof(reply),MSG_NOSIGNAL)!=sizeof(reply)) { [request release]; goto reject; }
+    g_unix_fd_add(fd,G_IO_IN|G_IO_HUP|G_IO_ERR,insertHistory,request);
+    return G_SOURCE_CONTINUE;
+reject:
+    close(fd);
+    return G_SOURCE_CONTINUE;
+}
+
+static void registerQuickInsert(void) {
+    int fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+    if (fd<0) return;
+    struct sockaddr_un addr={.sun_family=AF_UNIX};
+    int n=snprintf(addr.sun_path+1,sizeof(addr.sun_path)-1,"lumen-quick-insert-%d",getpid());
+    if (bind(fd,(void *)&addr,offsetof(struct sockaddr_un,sun_path)+1+n) || listen(fd,2)) {
+        close(fd);
+        return;
+    }
+    g_unix_fd_add(fd,G_IO_IN,captureQuickInsert,NULL);
+}
+
+static IMP origAddMenuIMP, origActivateIMP, origPaneDrawRectIMP;
+
+static NSTextView *lmTextMenuEditor(id self) {
+    Ivar ivar = class_getInstanceVariable([self class], "editor");
+    id ed = ivar ? object_getIvar(self, ivar) : nil;
+    return [ed isKindOfClass:[NSTextView class]] ? (NSTextView *)ed : nil;
+}
+
+static id lmQuickInsertAddMenu(id self, SEL _cmd, NSMenu *menu, NSArray *commands, NSPoint point) {
+    NSTextView *editor = lmTextMenuEditor(self);
+    if (!editor) {
+        id fr = [[NSApp keyWindow] firstResponder];
+        if ([fr isKindOfClass:[NSTextView class]]) editor = (NSTextView *)fr;
+    }
+    if (menu && [menu indexOfItemWithTarget:nil andAction:@selector(lumenQuickInsert:)] < 0) {
+        NSInteger histIdx = -1;
+        for (NSInteger i = 0; i < [menu numberOfItems]; i++) {
+            NSMenuItem *it = [menu itemAtIndex:i];
+            if (sel_isEqual([it action], @selector(lumenPasteFromHistory:))) {
+                histIdx = i;
+                break;
+            }
+            if (sel_isEqual([it action], @selector(lumenQuickInsert:))) {
+                histIdx = -2;
+                break;
+            }
+        }
+        if (histIdx >= 0) {
+            NSMenuItem *qi = [[[NSMenuItem alloc] initWithTitle:@"Quick Insert…"
+                action:@selector(lumenQuickInsert:) keyEquivalent:@""] autorelease];
+            [qi setEnabled:acceptsHistory(editor)];
+            [menu insertItem:qi atIndex:histIdx + 1];
+        }
+    }
+    NSArray *patchedCommands = commands;
+    if (commands) {
+        NSInteger histIdx = -1;
+        BOOL hasQI = NO;
+        for (NSUInteger i = 0; i < [commands count]; i++) {
+            NSMenuItem *it = [commands objectAtIndex:i];
+            if (sel_isEqual([it action], @selector(lumenQuickInsert:))) { hasQI = YES; break; }
+            if (sel_isEqual([it action], @selector(lumenPasteFromHistory:))) histIdx = (NSInteger)i;
+        }
+        if (!hasQI && histIdx >= 0) {
+            NSMutableArray *mut = [[commands mutableCopy] autorelease];
+            NSMenuItem *qi = [[[NSMenuItem alloc] initWithTitle:@"Quick Insert…"
+                action:@selector(lumenQuickInsert:) keyEquivalent:@""] autorelease];
+            [qi setEnabled:acceptsHistory(editor)];
+            [mut insertObject:qi atIndex:(NSUInteger)(histIdx + 1)];
+            patchedCommands = mut;
+        }
+    }
+    typedef id (*AddMenuFn)(id, SEL, NSMenu *, NSArray *, NSPoint);
+    return ((AddMenuFn)origAddMenuIMP)(self, _cmd, menu, patchedCommands, point);
+}
+
+static void lmQuickInsertActivate(id self, SEL _cmd, id pane, BOOL keyboard) {
+    if (pane && [pane respondsToSelector:@selector(accessibilitySelectedChildren)]) {
+        NSArray *sel = [pane performSelector:@selector(accessibilitySelectedChildren)];
+        if ([sel count] == 1) {
+            NSMenuItem *item = [sel objectAtIndex:0];
+            if ([item isKindOfClass:[NSMenuItem class]] && [item isEnabled] &&
+                sel_isEqual([item action], @selector(lumenQuickInsert:)) && ![item menu]) {
+                NSTextView *editor = lmTextMenuEditor(self);
+                if ([self respondsToSelector:@selector(dismiss:)]) {
+                    [self performSelector:@selector(dismiss:) withObject:nil];
+                }
+                if (editor && acceptsHistory(editor)) [editor lumenQuickInsert:nil];
+                return;
+            }
+        }
+    }
+    typedef void (*ActivateFn)(id, SEL, id, BOOL);
+    ((ActivateFn)origActivateIMP)(self, _cmd, pane, keyboard);
+}
+
+static void lmQuickInsertPaneDrawRect(id self, SEL _cmd, NSRect dirty) {
+    typedef void (*DrawFn)(id, SEL, NSRect);
+    ((DrawFn)origPaneDrawRectIMP)(self, _cmd, dirty);
+    if (![self respondsToSelector:@selector(accessibilityChildren)] ||
+        ![self respondsToSelector:@selector(rowY:)]) return;
+    NSArray *items = [self performSelector:@selector(accessibilityChildren)];
+    NSArray *selectedItems = [self respondsToSelector:@selector(accessibilitySelectedChildren)]
+        ? [self performSelector:@selector(accessibilitySelectedChildren)] : nil;
+    id selectedItem = [selectedItems count] ? [selectedItems objectAtIndex:0] : nil;
+    typedef CGFloat (*RowYFn)(id, SEL, NSInteger);
+    RowYFn rowY = (RowYFn)[self methodForSelector:@selector(rowY:)];
+    if (!rowY) return;
+    LMPalette p = LMPaletteCurrent();
+    CGFloat w = NSWidth([(NSView *)self bounds]);
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSInsetRect([(NSView *)self bounds], 0, 4));
+    for (NSInteger i = 0; i < (NSInteger)[items count]; i++) {
+        NSMenuItem *item = [items objectAtIndex:(NSUInteger)i];
+        if (![item isKindOfClass:[NSMenuItem class]] ||
+            !sel_isEqual([item action], @selector(lumenQuickInsert:))) continue;
+        CGFloat y = rowY(self, @selector(rowY:), i);
+        BOOL hot = (item == selectedItem) && [item isEnabled];
+        unsigned int scColor = hot ? p.ink : ([item isEnabled] ? p.muted : p.disabledText);
+        LMDrawLabel(@"Super+.", NSMakeRect(w - 72, y + 8, 66, LMTypeCaptionSize + 6),
+                    LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), LMRawColor(scColor));
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static void installQuickInsertContextMenus(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class menuClass = NSClassFromString(@"LMTextMenu");
+    Class paneClass = NSClassFromString(@"LMTextMenuPane");
+    if (!menuClass || !paneClass) return;
+    Method mAdd = class_getInstanceMethod(menuClass, @selector(addMenu:commands:at:));
+    Method mAct = class_getInstanceMethod(menuClass, @selector(activate:keyboard:));
+    Method mDraw = class_getInstanceMethod(paneClass, @selector(drawRect:));
+    if (!mAdd || !mAct || !mDraw) return;
+    origAddMenuIMP = method_setImplementation(mAdd, (IMP)lmQuickInsertAddMenu);
+    origActivateIMP = method_setImplementation(mAct, (IMP)lmQuickInsertActivate);
+    origPaneDrawRectIMP = method_setImplementation(mDraw, (IMP)lmQuickInsertPaneDrawRect);
+    installed = YES;
+}
+
 static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
     if ([[menu title] isEqual:@"Edit"] && [menu indexOfItemWithTarget:nil andAction:@selector(lumenPasteFromHistory:)]<0) {
         for (NSMenuItem *item in [menu itemArray]) {
@@ -189,6 +391,14 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
                             keyEquivalent:@"" atIndex:[menu indexOfItem:item]+1];
                 break;
             }
+        }
+    }
+    if ([[menu title] isEqual:@"Edit"] && [menu indexOfItemWithTarget:nil andAction:@selector(lumenQuickInsert:)]<0) {
+        NSInteger afterIdx = [menu indexOfItemWithTarget:nil andAction:@selector(lumenPasteFromHistory:)];
+        if (afterIdx < 0) afterIdx = [menu indexOfItemWithTarget:nil andAction:@selector(paste:)];
+        if (afterIdx >= 0) {
+            [menu insertItemWithTitle:@"Quick Insert…" action:@selector(lumenQuickInsert:)
+                        keyEquivalent:@"" atIndex:afterIdx+1];
         }
     }
     [menu update];
@@ -223,7 +433,8 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
             NSString *label=[[item title] stringByReplacingOccurrencesOfString:@"_" withString:@"__"];
             dbusmenu_menuitem_property_set(wire,"label",[label UTF8String]);
             BOOL enabled=[item isEnabled];
-            if (sel_isEqual([item action], @selector(lumenPasteFromHistory:)))
+            if (sel_isEqual([item action], @selector(lumenPasteFromHistory:)) ||
+                sel_isEqual([item action], @selector(lumenQuickInsert:)))
                 enabled=acceptsHistory((id)[[NSApp keyWindow] firstResponder]);
             dbusmenu_menuitem_property_set_bool(wire,"enabled",enabled);
             if ([item submenu]) {
@@ -520,6 +731,8 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     if (!bridge->bus) return;
     registerSession(bridge->bus);
     registerHistory();
+    registerQuickInsert();
+    installQuickInsertContextMenus();
     [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(willTerminate:)
         name:NSApplicationWillTerminateNotification object:nil];
     if ([NSApp isRunning]) {
@@ -585,6 +798,7 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     if (![[notice name] isEqual:NSWindowDidBecomeKeyNotification]) textRevision++;
 }
 - (void)pump:(NSTimer *)timer {
+    installQuickInsertContextMenus();
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
     NSWindow *window=[NSApp keyWindow];

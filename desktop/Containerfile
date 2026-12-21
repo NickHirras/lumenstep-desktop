@@ -181,3 +181,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatk-bridge2.
 COPY login/xdg-terminal-exec /opt/lumen/xdg-terminal-exec
 COPY login/lumenstep-xdg-terminals.list /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
 RUN chmod 755 /opt/lumen/xdg-terminal-exec && chmod 644 /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
+
+COPY desktop/LumenQuickInsert.m desktop/build-quick-insert desktop/
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-color-emoji && \
+    rm -rf /var/lib/apt/lists/* && fc-cache -f && \
+    bash desktop/build-quick-insert && chmod -R a+rX /opt/LumenQuickInsert.app

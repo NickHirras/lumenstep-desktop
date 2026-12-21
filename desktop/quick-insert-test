@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only disposable test profiles and private headless seats.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/quick-insert
+mkdir -p "$out"
+run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gid=1000
+    --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro" -v "$out:/out")
+"${run[@]}" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" \
+    -v "$PWD/editor:/work/editor:ro" -v "$PWD/wayland:/work/wayland:ro" \
+    -v "$out:/work/build" "$image" nice -n 15 bash -ec '
+    cp -r /opt/LumenMenus.bundle /out/
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
+        desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+    make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+    bash desktop/build-shell /out/LumenShell.app
+    bash desktop/build-settings /out/LumenSettings.app
+    bash editor/build.sh
+    bash desktop/build-clipboard /out/LumenClipboard.app
+    bash desktop/build-quick-insert /out/LumenQuickInsert.app
+    cat >/tmp/secure-probe.m <<"EOF"
+#import <AppKit/AppKit.h>
+@interface ProbeApp : NSObject @end
+@implementation ProbeApp
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    NSRect r = NSMakeRect(0, 0, 360, 140);
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:r
+        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [w setTitle:@"Secure Probe"];
+    NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(20, 50, 320, 32)];
+    [field setStringValue:@"secret123"];
+    [[w contentView] addSubview:field];
+    NSMenu *main = [[NSMenu alloc] initWithTitle:@"SecureProbe"];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"SecureProbe"];
+    [app addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+    [main setSubmenu:app forItem:[main addItemWithTitle:@"SecureProbe" action:NULL keyEquivalent:@""]];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [main setSubmenu:edit forItem:[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""]];
+    [NSApp setMainMenu:main];
+    [w center];
+    [w makeKeyAndOrderFront:nil];
+    [w makeFirstResponder:field];
+}
+@end
+int main(int argc, char **argv) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    [NSApp setDelegate:[ProbeApp new]];
+    [NSApp run];
+    [pool drain];
+    return 0;
+}
+EOF
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/secure-probe /tmp/secure-probe.m $(gnustep-config --gui-libs)
+    rm -f /tmp/secure-probe.m'
+
+for renderer in ${LUMEN_QUICK_INSERT_RENDERERS:-gtk appkit}; do
+    "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+    -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" \
+    -v "$out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
+    -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+    -v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" \
+    -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e LUMEN_QUICK_INSERT_TEST=1 -e LUMEN_REDUCED_MOTION=YES "$image" nice -n 15 dbus-run-session -- bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/Pictures" "$HOME/GNUstep/Library"
+        cp -r /desktop/config /tmp/config
+        python3 /desktop/decorations.py
+        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
+        export WAYLAND_DISPLAY=wayland-0
+        for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+        wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+        source /desktop/toolkit-env
+        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+        export PYTHONPATH=/desktop
+        python3 -u -B /desktop/test_quick_insert.py -v'
+done

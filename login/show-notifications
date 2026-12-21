@@ -5,6 +5,7 @@ out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
 case ${1:-} in
     '') name=show-notifications ;;
     clipboard) name=show-clipboard ;;
+    quick-insert) name=show-quick-insert ;;
     focus-panel) name=focus-panel ;;
     *) exit 2 ;;
 esac
