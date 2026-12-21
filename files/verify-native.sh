@@ -680,12 +680,145 @@ point 1599 999
 grim /out/verify-scrollbars-columns-vscrolled.png
 test "$(compare -metric AE /out/verify-scrollbars-columns-scrolled.png /out/verify-scrollbars-columns-vscrolled.png null: 2>&1 || test "$?" = 1)" -gt 5000
 
-# Return to List view and clean up disposable folders before cold-open checks.
+# Return to List view and clean up disposable folders before live-watch & per-folder checks.
 wtype -M ctrl -k 1 -m ctrl
 sleep .25
 rm -rf /tmp/Studio/ScrollBench
+sleep .25
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 echo "[PASS] Part 2j2: scrollbars in sidebar, list, grid and columns views"
+
+# 2j3. Live inotify auto-refresh, manual Refresh (Ctrl+R / F5), and per-folder view + sort memory
+mkdir -p /tmp/Studio/WatchVideos/Sub /tmp/Studio/FolderViews/{Downloads,Pictures,Docs}
+printf 'video-1' > '/tmp/Studio/WatchVideos/Screencast 01.mp4'
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/WatchVideos'
+wtype -k Return
+sleep .35
+grep -Fq 'Files: WatchVideos, 2 items' /out/Files.log
+point 1599 999
+grim /out/verify-autorefresh-before.png
+
+# Drop two new videos externally while Files sits untouched — verify live inotify auto-refresh
+printf 'video-2' > '/tmp/Studio/WatchVideos/Screencast 02.mp4'
+printf 'video-3' > '/tmp/Studio/WatchVideos/Screencast 03.mp4'
+watch_ok=0
+for _ in {1..30}; do
+    if grep -Fq 'Files: WatchVideos, 4 items' /out/Files.log; then watch_ok=1; break; fi
+    sleep .1
+done
+test "$watch_ok" -eq 1
+grep -Fq 'FilesWatch: refresh WatchVideos' /out/Files.log
+point 1599 999
+grim /out/verify-autorefresh-after.png
+test "$(compare -metric AE /out/verify-autorefresh-before.png /out/verify-autorefresh-after.png null: 2>&1 || test "$?" = 1)" -gt 3000
+
+# Manual Refresh via Ctrl+R and F5
+wtype -M ctrl -k r -m ctrl
+sleep .3
+grep -Fq 'FilesRefresh: WatchVideos' /out/Files.log
+refresh_before=$(grep -Fc 'FilesRefresh: WatchVideos' /out/Files.log)
+wtype -k F5
+sleep .3
+test "$(grep -Fc 'FilesRefresh: WatchVideos' /out/Files.log)" -gt "$refresh_before"
+
+# External deletion of the currently viewed subfolder navigates cleanly back to WatchVideos
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/WatchVideos/Sub'
+wtype -k Return
+sleep .35
+grep -Fq 'Files: Sub, 0 items' /out/Files.log
+rm -rf /tmp/Studio/WatchVideos/Sub
+parent_ok=0
+for _ in {1..30}; do
+    if grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: WatchVideos, 3 items'; then
+        parent_ok=1
+        break
+    fi
+    sleep .1
+done
+test "$parent_ok" -eq 1
+
+# Per-folder view mode + sort order memory within session:
+# Downloads -> List sorted by Date descending (newest first), Pictures -> Icons, Docs -> default List sorted by Name ascending
+touch -d '2026-12-20 09:00:00' '/tmp/Studio/FolderViews/Downloads/Alpha-Old.mp4'
+touch -d '2026-12-21 14:00:00' '/tmp/Studio/FolderViews/Downloads/Zulu-New.mp4'
+touch '/tmp/Studio/FolderViews/Pictures/Coast.png' '/tmp/Studio/FolderViews/Pictures/Dusk.png'
+touch '/tmp/Studio/FolderViews/Docs/Alpha-Report.md' '/tmp/Studio/FolderViews/Docs/Zulu-Notes.md'
+
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/FolderViews/Downloads'
+wtype -k Return
+sleep .35
+# Sort Downloads by Date descending via exported View -> Sort by Date twice
+bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
+mpath=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
+sort_date_id=$(gdbus call --session -d "$bus" -o "$mpath" -m com.canonical.dbusmenu.GetLayout -- 0 -1 '["label","enabled"]' | python3 -c '
+import re, sys
+s = sys.stdin.read()
+m = re.search(r"\((\d+),\s*\{[^}]*'\''label'\'':\s*<'\''Sort by Date'\''>[^}]*'\''enabled'\'':\s*<true>[^}]*\}", s)
+assert m, s
+print(m.group(1))
+')
+gdbus call --session -d "$bus" -o "$mpath" -m com.canonical.dbusmenu.Event -- "$sort_date_id" clicked '<int32 0>' 0 >/dev/null
+sleep .25
+gdbus call --session -d "$bus" -o "$mpath" -m com.canonical.dbusmenu.Event -- "$sort_date_id" clicked '<int32 0>' 0 >/dev/null
+sleep .3
+point 1599 999
+grim /out/verify-folderview-downloads-date.png
+
+# Customize Pictures to Icons (Grid) view
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/FolderViews/Pictures'
+wtype -k Return
+sleep .35
+wtype -M ctrl -k 2 -m ctrl
+sleep .3
+point 1599 999
+grim /out/verify-folderview-pictures-icons.png
+
+# Navigate to uncustomized Docs -> must automatically open in default List + Name ascending (Alpha-Report.md at row 0)
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/FolderViews/Docs'
+wtype -k Return
+sleep .35
+point 1599 999
+grim /out/verify-folderview-docs-default.png
+wtype -k Home
+sleep .2
+wtype -M ctrl -M shift -k c -m shift -m ctrl
+sleep .25
+grep -F 'FilesCopyPath:' /out/Files.log | tail -1 | grep -Fq '/tmp/Studio/FolderViews/Docs/Alpha-Report.md'
+
+# Return to Downloads -> must restore List + Date descending (Zulu-New.mp4 at row 0!)
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/FolderViews/Downloads'
+wtype -k Return
+sleep .35
+wtype -k Home
+sleep .2
+wtype -M ctrl -M shift -k c -m shift -m ctrl
+sleep .25
+grep -F 'FilesCopyPath:' /out/Files.log | tail -1 | grep -Fq '/tmp/Studio/FolderViews/Downloads/Zulu-New.mp4'
+
+# Return to Pictures -> must restore Icons view (matching pixels of Icons screenshot)
+wtype -M ctrl -k l -m ctrl
+sleep .2
+wtype -d 15 '/tmp/Studio/FolderViews/Pictures'
+wtype -k Return
+sleep .35
+point 1599 999
+grim /out/verify-folderview-pictures-restored.png
+
+rm -rf /tmp/Studio/WatchVideos /tmp/Studio/FolderViews
+if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
+echo "[PASS] Part 2j3: live inotify auto-refresh, manual Refresh (Ctrl+R / F5) and per-folder view/sort memory"
 
 # 2k. Cold-start CLI & LUMEN_FILES_OPEN: folder, file --select, --properties, and workspace boundary rejection
 stop_lumenfiles() {

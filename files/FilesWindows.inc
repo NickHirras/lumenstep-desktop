@@ -86,6 +86,7 @@
         [item setState:(i == (NSInteger)cur) ? NSOnState : NSOffState];
     }
     [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Refresh" action:@selector(reloadFolder:) keyEquivalent:@"r"] setTarget:self];
     BOOL inspOpen = NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector;
     [[menu addItemWithTitle:inspOpen ? @"Hide Inspector" : @"Show Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"] setTarget:self];
     [[menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"] setTarget:self];
@@ -615,13 +616,6 @@
         view->favoritePaths = [source->favoritePaths retain];
         view->showHidden = source->showHidden;
         view->inspectorVisible = source->inspectorVisible;
-        FilesTab *tab = [view activeTab];
-        FilesTab *srcTab = [source activeTab];
-        if (tab && srcTab) {
-            tab->viewMode = srcTab->viewMode;
-            tab->sortKey = srcTab->sortKey;
-            tab->sortAscending = srcTab->sortAscending;
-        }
         [view refresh];
     }
     [view->inspectorMotion setExpanded:NSWidth([view bounds]) >= 875 && view->inspectorVisible animated:NO];
@@ -933,8 +927,12 @@
 - (void)ownerClosing:(NSNotification *)note
 {
     if ([note object] != [self window]) return;
+    closingWindow = YES;
+    [self teardownDirectoryWatches];
     [self persistState];
+    [statusTimer invalidate]; statusTimer = nil;
     [driveTimer invalidate]; driveTimer = nil;
+    [continuityTimer invalidate]; continuityTimer = nil;
     [previewWindow close];
     remoteNavigation++;
     loadingDirectory = NO;

@@ -16,8 +16,247 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "FilesTypes.inc"
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
+
+static BOOL gFilesFolderViewsLoaded = NO;
+static FilesViewMode gFilesDefaultViewMode = ViewList;
+static FilesSortKey gFilesDefaultSortKey = SortByName;
+static BOOL gFilesDefaultSortAscending = YES;
+static NSMutableDictionary *gFilesFolderViewPrefs = nil;
+static const NSUInteger kFilesMaxSavedFolderViews = 500;
+
+static void lumenPruneDefaultMatchingFolderViews(void)
+{
+    if (!gFilesFolderViewPrefs) return;
+    NSArray *keys = [[gFilesFolderViewPrefs allKeys] copy];
+    for (NSString *k in keys) {
+        NSDictionary *d = [gFilesFolderViewPrefs objectForKey:k];
+        if (![d isKindOfClass:[NSDictionary class]]) {
+            [gFilesFolderViewPrefs removeObjectForKey:k];
+            continue;
+        }
+        int vm = [[d objectForKey:@"viewMode"] respondsToSelector:@selector(intValue)]
+            ? [[d objectForKey:@"viewMode"] intValue] : (int)gFilesDefaultViewMode;
+        int sk = [[d objectForKey:@"sortKey"] respondsToSelector:@selector(intValue)]
+            ? [[d objectForKey:@"sortKey"] intValue] : (int)gFilesDefaultSortKey;
+        BOOL sa = [[d objectForKey:@"sortAscending"] respondsToSelector:@selector(boolValue)]
+            ? [[d objectForKey:@"sortAscending"] boolValue] : gFilesDefaultSortAscending;
+        if (vm == (int)gFilesDefaultViewMode && sk == (int)gFilesDefaultSortKey && sa == gFilesDefaultSortAscending) {
+            [gFilesFolderViewPrefs removeObjectForKey:k];
+        }
+    }
+    [keys release];
+}
+
+static NSInteger compareFolderViewKeys(id a, id b, void *ctx)
+{
+    (void)ctx;
+    NSDictionary *da = [gFilesFolderViewPrefs objectForKey:a];
+    NSDictionary *db = [gFilesFolderViewPrefs objectForKey:b];
+    long long ta = [[da objectForKey:@"updatedAt"] respondsToSelector:@selector(longLongValue)]
+        ? [[da objectForKey:@"updatedAt"] longLongValue] : 0LL;
+    long long tb = [[db objectForKey:@"updatedAt"] respondsToSelector:@selector(longLongValue)]
+        ? [[db objectForKey:@"updatedAt"] longLongValue] : 0LL;
+    if (ta < tb) return NSOrderedAscending;
+    if (ta > tb) return NSOrderedDescending;
+    return [(NSString *)a compare:(NSString *)b];
+}
+
+static void lumenTrimFolderViewPrefs(void)
+{
+    if (!gFilesFolderViewPrefs || [gFilesFolderViewPrefs count] <= kFilesMaxSavedFolderViews) return;
+    NSArray *sortedKeys = [[gFilesFolderViewPrefs allKeys] sortedArrayUsingFunction:compareFolderViewKeys context:NULL];
+    NSUInteger dropCount = [gFilesFolderViewPrefs count] - kFilesMaxSavedFolderViews;
+    for (NSUInteger i = 0; i < dropCount && i < [sortedKeys count]; i++) {
+        [gFilesFolderViewPrefs removeObjectForKey:[sortedKeys objectAtIndex:i]];
+    }
+}
+
+static void lumenEnsureFolderViewsLoaded(BOOL persistent)
+{
+    if (!gFilesFolderViewPrefs) {
+        gFilesFolderViewPrefs = [[NSMutableDictionary alloc] init];
+    }
+    if (!persistent || gFilesFolderViewsLoaded) return;
+    gFilesFolderViewsLoaded = YES;
+
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray *savedTabs = [defaults arrayForKey:@"LumenFilesTabs"];
+    NSDictionary *fallbackDict = nil;
+    if ([defaults objectForKey:@"LumenFilesFolderViews"] == nil &&
+        [savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
+        NSInteger savedActiveIdx = [defaults integerForKey:@"LumenFilesActiveTab"];
+        if (savedActiveIdx < 0 || (NSUInteger)savedActiveIdx >= [savedTabs count]) savedActiveIdx = 0;
+        id candidate = [savedTabs objectAtIndex:(NSUInteger)savedActiveIdx];
+        if ([candidate isKindOfClass:[NSDictionary class]]) fallbackDict = (NSDictionary *)candidate;
+    }
+
+    if ([defaults objectForKey:@"LumenFilesViewMode"] != nil) {
+        int v = (int)[defaults integerForKey:@"LumenFilesViewMode"];
+        if (v >= ViewList && v <= ViewColumns) gFilesDefaultViewMode = (FilesViewMode)v;
+    } else if (fallbackDict) {
+        NSNumber *vm = [fallbackDict objectForKey:@"viewMode"];
+        if ([vm isKindOfClass:[NSNumber class]]) {
+            int v = [vm intValue];
+            if (v >= ViewList && v <= ViewColumns) gFilesDefaultViewMode = (FilesViewMode)v;
+        }
+    }
+    if ([defaults objectForKey:@"LumenFilesSortKey"] != nil) {
+        int s = (int)[defaults integerForKey:@"LumenFilesSortKey"];
+        if (s >= SortByName && s <= SortByGroup) gFilesDefaultSortKey = (FilesSortKey)s;
+    } else if (fallbackDict) {
+        NSNumber *sk = [fallbackDict objectForKey:@"sortKey"];
+        if ([sk isKindOfClass:[NSNumber class]]) {
+            int s = [sk intValue];
+            if (s >= SortByName && s <= SortByGroup) gFilesDefaultSortKey = (FilesSortKey)s;
+        }
+    }
+    if ([defaults objectForKey:@"LumenFilesSortAscending"] != nil) {
+        gFilesDefaultSortAscending = [defaults boolForKey:@"LumenFilesSortAscending"];
+    } else if (fallbackDict) {
+        NSNumber *sa = [fallbackDict objectForKey:@"sortAscending"];
+        if ([sa isKindOfClass:[NSNumber class]]) gFilesDefaultSortAscending = [sa boolValue];
+    }
+
+    NSDictionary *rawMap = [defaults dictionaryForKey:@"LumenFilesFolderViews"];
+    if ([rawMap isKindOfClass:[NSDictionary class]]) {
+        for (id rawKey in rawMap) {
+            if (![rawKey isKindOfClass:[NSString class]] || ![(NSString *)rawKey isAbsolutePath]) continue;
+            id rawVal = [rawMap objectForKey:rawKey];
+            if (![rawVal isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *d = (NSDictionary *)rawVal;
+            int vm = (int)gFilesDefaultViewMode;
+            if ([[d objectForKey:@"viewMode"] respondsToSelector:@selector(intValue)]) {
+                int cand = [[d objectForKey:@"viewMode"] intValue];
+                if (cand >= ViewList && cand <= ViewColumns) vm = cand;
+            }
+            int sk = (int)gFilesDefaultSortKey;
+            if ([[d objectForKey:@"sortKey"] respondsToSelector:@selector(intValue)]) {
+                int cand = [[d objectForKey:@"sortKey"] intValue];
+                if (cand >= SortByName && cand <= SortByGroup) sk = cand;
+            }
+            BOOL sa = [[d objectForKey:@"sortAscending"] respondsToSelector:@selector(boolValue)]
+                ? [[d objectForKey:@"sortAscending"] boolValue] : gFilesDefaultSortAscending;
+            long long ts = [[d objectForKey:@"updatedAt"] respondsToSelector:@selector(longLongValue)]
+                ? [[d objectForKey:@"updatedAt"] longLongValue] : 0LL;
+            NSString *normKey = [(NSString *)rawKey stringByStandardizingPath];
+            if (![normKey length]) continue;
+            [gFilesFolderViewPrefs setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithInt:vm], @"viewMode",
+                [NSNumber numberWithInt:sk], @"sortKey",
+                [NSNumber numberWithBool:sa], @"sortAscending",
+                [NSNumber numberWithLongLong:ts], @"updatedAt",
+                nil] forKey:normKey];
+        }
+        lumenPruneDefaultMatchingFolderViews();
+        lumenTrimFolderViewPrefs();
+    }
+}
+
+static void lumenSaveFolderViewPrefs(BOOL persistent)
+{
+    if (!persistent) return;
+    lumenEnsureFolderViewsLoaded(YES);
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setInteger:(NSInteger)gFilesDefaultViewMode forKey:@"LumenFilesViewMode"];
+    [defaults setInteger:(NSInteger)gFilesDefaultSortKey forKey:@"LumenFilesSortKey"];
+    [defaults setBool:gFilesDefaultSortAscending forKey:@"LumenFilesSortAscending"];
+    [defaults setObject:[NSDictionary dictionaryWithDictionary:gFilesFolderViewPrefs] forKey:@"LumenFilesFolderViews"];
+    [defaults synchronize];
+}
+
+static BOOL lumenLookupFolderView(NSString *folderPath, FilesViewMode *outMode, FilesSortKey *outSort, BOOL *outAsc)
+{
+    FilesViewMode vm = gFilesDefaultViewMode;
+    FilesSortKey sk = gFilesDefaultSortKey;
+    BOOL sa = gFilesDefaultSortAscending;
+    BOOL found = NO;
+
+    if ([folderPath length] && gFilesFolderViewPrefs) {
+        NSString *real = [folderPath stringByResolvingSymlinksInPath];
+        NSDictionary *d = [gFilesFolderViewPrefs objectForKey:real];
+        if (!d) d = [gFilesFolderViewPrefs objectForKey:[folderPath stringByStandardizingPath]];
+        if ([d isKindOfClass:[NSDictionary class]]) {
+            found = YES;
+            if ([[d objectForKey:@"viewMode"] respondsToSelector:@selector(intValue)]) {
+                int cand = [[d objectForKey:@"viewMode"] intValue];
+                if (cand >= ViewList && cand <= ViewColumns) vm = (FilesViewMode)cand;
+            }
+            if ([[d objectForKey:@"sortKey"] respondsToSelector:@selector(intValue)]) {
+                int cand = [[d objectForKey:@"sortKey"] intValue];
+                if (cand >= SortByName && cand <= SortByGroup) sk = (FilesSortKey)cand;
+            }
+            if ([[d objectForKey:@"sortAscending"] respondsToSelector:@selector(boolValue)]) {
+                sa = [[d objectForKey:@"sortAscending"] boolValue];
+            }
+        }
+    }
+    if (outMode) *outMode = vm;
+    if (outSort) *outSort = sk;
+    if (outAsc) *outAsc = sa;
+    return found;
+}
+
+static void lumenRecordFolderView(NSString *folderPath, FilesViewMode vm, FilesSortKey sk, BOOL sa)
+{
+    if (![folderPath length]) return;
+    if (!gFilesFolderViewPrefs) gFilesFolderViewPrefs = [[NSMutableDictionary alloc] init];
+    NSString *real = [folderPath stringByResolvingSymlinksInPath];
+    if (![real length]) real = [folderPath stringByStandardizingPath];
+    if (![real length]) return;
+
+    if (vm == gFilesDefaultViewMode && sk == gFilesDefaultSortKey && sa == gFilesDefaultSortAscending) {
+        [gFilesFolderViewPrefs removeObjectForKey:real];
+        return;
+    }
+    static long long monotonicSeq = 0;
+    long long stamp = (long long)time(NULL) * 1000LL + (++monotonicSeq % 1000LL);
+    [gFilesFolderViewPrefs setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInt:(int)vm], @"viewMode",
+        [NSNumber numberWithInt:(int)sk], @"sortKey",
+        [NSNumber numberWithBool:sa], @"sortAscending",
+        [NSNumber numberWithLongLong:stamp], @"updatedAt",
+        nil] forKey:real];
+    lumenTrimFolderViewPrefs();
+}
+
+static BOOL lumenMigrateFolderViewPaths(NSString *oldPath, NSString *newPath)
+{
+    if (!gFilesFolderViewPrefs || ![gFilesFolderViewPrefs count] || ![oldPath length] || ![newPath length]) return NO;
+    NSString *oldParent = [[oldPath stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *oldReal = [oldParent length]
+        ? [oldParent stringByAppendingPathComponent:[oldPath lastPathComponent]]
+        : [oldPath stringByStandardizingPath];
+    NSString *newReal = [newPath stringByResolvingSymlinksInPath];
+    if (![oldReal length] || ![newReal length] || [oldReal isEqual:newReal]) return NO;
+
+    NSString *oldPrefix = [oldReal stringByAppendingString:@"/"];
+    NSArray *keys = [[gFilesFolderViewPrefs allKeys] copy];
+    BOOL changed = NO;
+    for (NSString *k in keys) {
+        if ([k isEqual:oldReal]) {
+            id val = [[gFilesFolderViewPrefs objectForKey:k] retain];
+            [gFilesFolderViewPrefs removeObjectForKey:k];
+            [gFilesFolderViewPrefs setObject:val forKey:newReal];
+            [val release];
+            changed = YES;
+        } else if ([k hasPrefix:oldPrefix]) {
+            NSString *suffix = [k substringFromIndex:[oldReal length]];
+            NSString *mapped = [newReal stringByAppendingString:suffix];
+            id val = [[gFilesFolderViewPrefs objectForKey:k] retain];
+            [gFilesFolderViewPrefs removeObjectForKey:k];
+            [gFilesFolderViewPrefs setObject:val forKey:mapped];
+            [val release];
+            changed = YES;
+        }
+    }
+    [keys release];
+    lumenPruneDefaultMatchingFolderViews();
+    return changed;
+}
 
 static NSDictionary *continuityMounts;
 static NSDictionary *continuityPathToName;
@@ -616,7 +855,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (BOOL)cancelTabDrag;
 @end
 
-@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout>
+@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout, RunLoopEvents>
 {
     NSMutableArray *tabs;
     NSUInteger activeTabIndex;
@@ -742,9 +981,24 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSTimer *statusTimer;
     NSUInteger remoteNavigation;
     NSOperationQueue *directoryReads;
+
+    int watchFD;
+    BOOL watchRegistered;
+    BOOL closingWindow;
+    NSMutableDictionary *watchedPathsByWD;
+    NSMutableDictionary *watchDescriptorsByPath;
+    NSTimer *watchRefreshTimer;
+    BOOL pendingWatchRefresh;
+    BOOL forceInspectorReload;
+    NSUInteger prevSelectedCount;
 }
 - (id)initWithFrame:(NSRect)frame secondary:(BOOL)isSecondary;
 - (void)refresh;
+- (void)reloadFolder:(id)sender;
+- (void)syncDirectoryWatches;
+- (void)teardownDirectoryWatches;
+- (void)useCurrentViewAsDefault:(id)sender;
+- (void)resetCurrentFolderView:(id)sender;
 - (CGFloat)scrollLimit;
 - (void)showStatus:(NSString *)message;
 - (void)selectNodeAtIndex:(NSUInteger)idx extend:(BOOL)extend toggle:(BOOL)toggle;
@@ -1404,8 +1658,29 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return [self columnScrollLimitForNodes:colNodes] > 0.5 ? [NSScroller scrollerWidth] : 0;
 }
 
+- (void)applyFolderViewForPath:(NSString *)folderPath toTab:(FilesTab *)tab previousPath:(NSString *)prevPath previousMode:(FilesViewMode)prevMode
+{
+    if (!tab) return;
+    lumenEnsureFolderViewsLoaded([self shouldPersist]);
+    FilesViewMode vm = gFilesDefaultViewMode;
+    FilesSortKey sk = gFilesDefaultSortKey;
+    BOOL sa = gFilesDefaultSortAscending;
+    BOOL hasCustom = lumenLookupFolderView(folderPath, &vm, &sk, &sa);
+    if (!hasCustom && prevMode == ViewColumns && [prevPath length] && [folderPath length]) {
+        if (isDescendantOrSame(folderPath, prevPath) || isDescendantOrSame(prevPath, folderPath)) {
+            vm = ViewColumns;
+        }
+    }
+    tab->viewMode = vm;
+    tab->sortKey = sk;
+    tab->sortAscending = sa;
+}
+
 - (void)persistState
 {
+    if ([self shouldPersist]) {
+        lumenSaveFolderViewPrefs(YES);
+    }
     if (secondary || ![self shouldPersist]) return;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     [defaults setObject:[NSArray arrayWithArray:favoritePaths] forKey:@"LumenFilesFavorites"];
@@ -1413,12 +1688,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [defaults setBool:showTabBar forKey:@"LumenFilesShowTabBar"];
     [defaults setBool:showHidden forKey:@"LumenFilesShowHidden"];
     [defaults setBool:restoreTabs forKey:@"LumenFilesRestoreTabs"];
-    FilesTab *active = [self activeTab];
-    if (active) {
-        [defaults setInteger:(NSInteger)active->viewMode forKey:@"LumenFilesViewMode"];
-        [defaults setInteger:(NSInteger)active->sortKey forKey:@"LumenFilesSortKey"];
-        [defaults setBool:active->sortAscending forKey:@"LumenFilesSortAscending"];
-    }
+    [defaults setInteger:(NSInteger)gFilesDefaultViewMode forKey:@"LumenFilesViewMode"];
+    [defaults setInteger:(NSInteger)gFilesDefaultSortKey forKey:@"LumenFilesSortKey"];
+    [defaults setBool:gFilesDefaultSortAscending forKey:@"LumenFilesSortAscending"];
+    [defaults setObject:[NSDictionary dictionaryWithDictionary:(gFilesFolderViewPrefs ?: [NSDictionary dictionary])]
+                 forKey:@"LumenFilesFolderViews"];
     [defaults setInteger:(NSInteger)activeTabIndex forKey:@"LumenFilesActiveTab"];
     NSMutableArray *serializedTabs = [NSMutableArray array];
     NSMutableArray *navigation = [NSMutableArray array];
@@ -1467,46 +1741,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         showHidden = [defaults boolForKey:@"LumenFilesShowHidden"];
     }
 
+    lumenEnsureFolderViewsLoaded(YES);
     NSArray *savedTabs = [defaults arrayForKey:@"LumenFilesTabs"];
     FilesTab *initialTab = [self activeTab];
     if (initialTab) {
-        NSDictionary *fallbackDict = nil;
-        if ([savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
-            NSInteger savedActiveIdx = [defaults integerForKey:@"LumenFilesActiveTab"];
-            if (savedActiveIdx < 0 || (NSUInteger)savedActiveIdx >= [savedTabs count]) {
-                savedActiveIdx = 0;
-            }
-            id candidate = [savedTabs objectAtIndex:(NSUInteger)savedActiveIdx];
-            if ([candidate isKindOfClass:[NSDictionary class]]) {
-                fallbackDict = (NSDictionary *)candidate;
-            }
-        }
-        if ([defaults objectForKey:@"LumenFilesViewMode"] != nil) {
-            int v = (int)[defaults integerForKey:@"LumenFilesViewMode"];
-            if (v >= ViewList && v <= ViewColumns) initialTab->viewMode = (FilesViewMode)v;
-        } else if (fallbackDict) {
-            NSNumber *vm = [fallbackDict objectForKey:@"viewMode"];
-            if ([vm isKindOfClass:[NSNumber class]]) {
-                int v = [vm intValue];
-                if (v >= ViewList && v <= ViewColumns) initialTab->viewMode = (FilesViewMode)v;
-            }
-        }
-        if ([defaults objectForKey:@"LumenFilesSortKey"] != nil) {
-            int s = (int)[defaults integerForKey:@"LumenFilesSortKey"];
-            if (s >= SortByName && s <= SortByGroup) initialTab->sortKey = (FilesSortKey)s;
-        } else if (fallbackDict) {
-            NSNumber *sk = [fallbackDict objectForKey:@"sortKey"];
-            if ([sk isKindOfClass:[NSNumber class]]) {
-                int s = [sk intValue];
-                if (s >= SortByName && s <= SortByGroup) initialTab->sortKey = (FilesSortKey)s;
-            }
-        }
-        if ([defaults objectForKey:@"LumenFilesSortAscending"] != nil) {
-            initialTab->sortAscending = [defaults boolForKey:@"LumenFilesSortAscending"];
-        } else if (fallbackDict) {
-            NSNumber *sa = [fallbackDict objectForKey:@"sortAscending"];
-            if ([sa isKindOfClass:[NSNumber class]]) initialTab->sortAscending = [sa boolValue];
-        }
+        [self applyFolderViewForPath:initialTab->currentPath toTab:initialTab previousPath:nil previousMode:ViewList];
     }
 
     const char *token = getenv("LUMEN_FILES_LAYOUT");
@@ -1550,18 +1789,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                     tab->historyIndex = [index integerValue];
                 }
             }
-            NSNumber *vm = [d objectForKey:@"viewMode"];
-            if ([vm isKindOfClass:[NSNumber class]]) {
-                int v = [vm intValue];
-                if (v >= ViewList && v <= ViewColumns) tab->viewMode = (FilesViewMode)v;
+            [self applyFolderViewForPath:real toTab:tab previousPath:nil previousMode:ViewList];
+            FilesViewMode dummyM; FilesSortKey dummyK; BOOL dummyA;
+            if (!lumenLookupFolderView(real, &dummyM, &dummyK, &dummyA)) {
+                NSNumber *vm = [d objectForKey:@"viewMode"];
+                if ([vm isKindOfClass:[NSNumber class]] && [vm intValue] == ViewColumns) {
+                    tab->viewMode = ViewColumns;
+                }
             }
-            NSNumber *sk = [d objectForKey:@"sortKey"];
-            if ([sk isKindOfClass:[NSNumber class]]) {
-                int s = [sk intValue];
-                if (s >= SortByName && s <= SortByGroup) tab->sortKey = (FilesSortKey)s;
-            }
-            NSNumber *sa = [d objectForKey:@"sortAscending"];
-            if ([sa isKindOfClass:[NSNumber class]]) tab->sortAscending = [sa boolValue];
             if (i == (NSUInteger)savedActive) activeTabIndex = [restored count];
             [restored addObject:tab];
             if ([restored count] >= 8) break;
@@ -1589,8 +1824,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     LMAnnounce(self,message);
     [statusTimer invalidate];
-    [driveTimer invalidate];
-    [continuityTimer invalidate];
     statusTimer = nil;
     [message retain];
     [statusMessage release];
@@ -1681,7 +1914,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     self = [super initWithFrame:frame];
     if (!self) return nil;
+    watchFD = -1;
     secondary = isSecondary;
+    lumenEnsureFolderViewsLoaded([self shouldPersist]);
     inspectorVisible = YES;
     showTabBar = NO;
     showHidden = NO;
@@ -1697,6 +1932,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     tabs = [[NSMutableArray alloc] initWithObjects:
         [[[FilesTab alloc] initWithPath:documentsRoot()] autorelease], nil];
     activeTabIndex = 0;
+    [self applyFolderViewForPath:documentsRoot() toTab:[tabs objectAtIndex:0] previousPath:nil previousMode:ViewList];
     if (installedSession()) {
         updateDriveRoots();
         driveTimer = [NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(checkDrives:)
@@ -1928,6 +2164,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [nc addObserver:self selector:@selector(pathTextChanged:) name:NSControlTextDidChangeNotification object:pathField];
     [nc addObserver:self selector:@selector(renameTextChanged:) name:NSControlTextDidChangeNotification object:inlineEditField];
     [nc addObserver:self selector:@selector(filesChanged:) name:@"FilesMutationFinished" object:nil];
+    [nc addObserver:self selector:@selector(folderViewsChanged:) name:@"FilesFolderViewsChanged" object:nil];
     [nc addObserver:self selector:@selector(activityUpdated:) name:FilesActivityDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
@@ -1949,14 +2186,17 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)dealloc
 {
+    [self teardownDirectoryWatches];
+    [watchedPathsByWD release];
+    [watchDescriptorsByPath release];
     [inspectorMotion stop]; [inspectorMotion setLayoutDelegate:nil]; [inspectorMotion release];
     [listColumns release];
     [directoryReads release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (surfaceHoverTrack) [self removeTrackingRect:surfaceHoverTrack];
-    [statusTimer invalidate];
-    [driveTimer invalidate];
-    [continuityTimer invalidate];
+    [statusTimer invalidate]; statusTimer = nil;
+    [driveTimer invalidate]; driveTimer = nil;
+    [continuityTimer invalidate]; continuityTimer = nil;
     [statusMessage release];
     [tabs release];
     [favoritePaths release]; [dragFavorite release];
@@ -2238,7 +2478,226 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSLog(@"Files: %@, %lu items, query <%@>",
               displayPathName([self currentPath]), (unsigned long)[items count], query);
     }
+    [self syncDirectoryWatches];
     [self setNeedsDisplay:YES];
+}
+
+- (NSSet *)desiredWatchedDirectories
+{
+    NSMutableSet *set = [NSMutableSet set];
+    if (closingWindow) return set;
+    NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
+    if ([cur length] && isInsideRoot(cur) && !driveRoot(cur)) {
+        [set addObject:cur];
+    }
+    FilesTab *tab = [self activeTab];
+    if (tab && tab->viewMode == ViewColumns) {
+        for (NSString *cp in [self columnPaths]) {
+            NSString *real = [cp stringByResolvingSymlinksInPath];
+            if ([real length] && isInsideRoot(real) && !driveRoot(real)) {
+                [set addObject:real];
+            }
+        }
+    }
+    if (previewWindow && [previewWindow isVisible] && selection && [selection isDirectory]) {
+        NSString *selDir = [[selection path] stringByResolvingSymlinksInPath];
+        if ([selDir length] && isInsideRoot(selDir) && !driveRoot(selDir)) {
+            [set addObject:selDir];
+        }
+    }
+    return set;
+}
+
+- (void)teardownDirectoryWatches
+{
+    [watchRefreshTimer invalidate];
+    watchRefreshTimer = nil;
+    pendingWatchRefresh = NO;
+    if (watchFD >= 0) {
+        if (watchRegistered) {
+            [[NSRunLoop mainRunLoop] removeEvent:(void *)(intptr_t)watchFD
+                                            type:ET_RDESC
+                                         forMode:NSDefaultRunLoopMode
+                                             all:YES];
+            watchRegistered = NO;
+        }
+        close(watchFD);
+        watchFD = -1;
+    }
+    [watchedPathsByWD removeAllObjects];
+    [watchDescriptorsByPath removeAllObjects];
+}
+
+- (void)syncDirectoryWatches
+{
+    if (closingWindow) return;
+    NSSet *desired = [self desiredWatchedDirectories];
+    if (![desired count]) {
+        if (watchFD >= 0 && [watchDescriptorsByPath count]) {
+            for (NSString *p in [watchDescriptorsByPath allKeys]) {
+                NSNumber *wdNum = [watchDescriptorsByPath objectForKey:p];
+                if (wdNum) inotify_rm_watch(watchFD, [wdNum intValue]);
+            }
+            [watchedPathsByWD removeAllObjects];
+            [watchDescriptorsByPath removeAllObjects];
+        }
+        return;
+    }
+    if (watchFD < 0) {
+        watchFD = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (watchFD < 0) return;
+        if (!watchedPathsByWD) watchedPathsByWD = [NSMutableDictionary new];
+        if (!watchDescriptorsByPath) watchDescriptorsByPath = [NSMutableDictionary new];
+        [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)watchFD
+                                     type:ET_RDESC
+                                  watcher:self
+                                  forMode:NSDefaultRunLoopMode];
+        watchRegistered = YES;
+    }
+
+    NSArray *existing = [[watchDescriptorsByPath allKeys] copy];
+    for (NSString *p in existing) {
+        if (![desired containsObject:p]) {
+            NSNumber *wdNum = [watchDescriptorsByPath objectForKey:p];
+            if (wdNum) {
+                inotify_rm_watch(watchFD, [wdNum intValue]);
+                [watchedPathsByWD removeObjectForKey:wdNum];
+            }
+            [watchDescriptorsByPath removeObjectForKey:p];
+        }
+    }
+    [existing release];
+
+    uint32_t mask = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO |
+                    IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF |
+                    IN_DONT_FOLLOW | IN_ONLYDIR;
+    for (NSString *p in desired) {
+        if ([watchDescriptorsByPath objectForKey:p]) continue;
+        const char *cpath = [p fileSystemRepresentation];
+        if (!cpath) continue;
+        int wd = inotify_add_watch(watchFD, cpath, mask);
+        if (wd >= 0) {
+            NSNumber *wdNum = [NSNumber numberWithInt:wd];
+            NSString *prev = [watchedPathsByWD objectForKey:wdNum];
+            if (prev && ![prev isEqual:p]) [watchDescriptorsByPath removeObjectForKey:prev];
+            [watchedPathsByWD setObject:p forKey:wdNum];
+            [watchDescriptorsByPath setObject:wdNum forKey:p];
+        }
+    }
+}
+
+- (void)scheduleWatchRefreshWithDelay:(NSTimeInterval)delay
+{
+    if (closingWindow || watchRefreshTimer) return;
+    watchRefreshTimer = [NSTimer scheduledTimerWithTimeInterval:delay
+                                                         target:self
+                                                       selector:@selector(watchRefreshTick:)
+                                                       userInfo:nil
+                                                        repeats:NO];
+}
+
+- (void)watchRefreshTick:(NSTimer *)timer
+{
+    (void)timer;
+    watchRefreshTimer = nil;
+    if (closingWindow || loadingDirectory) return;
+    if (pathEditing || renamingPath != nil || dragArmed || ([self window] && [LMReview activeIn:[self window]])) {
+        pendingWatchRefresh = YES;
+        [self scheduleWatchRefreshWithDelay:0.25];
+        return;
+    }
+    pendingWatchRefresh = NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *cur = [self currentPath];
+    BOOL isDir = NO;
+    if ([cur length] && !driveRoot(cur) && (![fm fileExistsAtPath:cur isDirectory:&isDir] || !isDir)) {
+        NSString *fallback = [cur stringByDeletingLastPathComponent];
+        while ([fallback length] > 1 && isInsideRoot(fallback)) {
+            BOOL fbDir = NO;
+            if ([fm fileExistsAtPath:fallback isDirectory:&fbDir] && fbDir) break;
+            NSString *next = [fallback stringByDeletingLastPathComponent];
+            if ([next isEqual:fallback]) break;
+            fallback = next;
+        }
+        if (!isInsideRoot(fallback) || ![fm fileExistsAtPath:fallback isDirectory:&isDir] || !isDir) {
+            fallback = documentsRoot();
+        }
+        [self navigate:fallback record:YES];
+        return;
+    }
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesWatch: refresh %@", displayPathName(cur));
+    }
+    [self refresh];
+}
+
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode
+{
+    (void)extra;
+    (void)mode;
+    if (type != ET_RDESC || watchFD < 0 || (intptr_t)data != watchFD) return;
+    char buf[8192] __attribute__((aligned(__alignof__(struct inotify_event))));
+    BOOL shouldRefresh = NO;
+    for (;;) {
+        ssize_t n = read(watchFD, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        ssize_t off = 0;
+        while (off < n) {
+            struct inotify_event *ev = (struct inotify_event *)(buf + off);
+            off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+            if (ev->mask & IN_IGNORED) {
+                NSNumber *wdNum = [NSNumber numberWithInt:ev->wd];
+                NSString *p = [watchedPathsByWD objectForKey:wdNum];
+                if (p) [watchDescriptorsByPath removeObjectForKey:p];
+                [watchedPathsByWD removeObjectForKey:wdNum];
+                continue;
+            }
+            if (ev->mask & (IN_Q_OVERFLOW | IN_DELETE_SELF | IN_MOVE_SELF)) {
+                shouldRefresh = YES;
+                continue;
+            }
+            if (ev->len > 0 && ev->name[0] != '\0' && !showHidden && ev->name[0] == '.') {
+                continue;
+            }
+            if (ev->mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE | IN_ATTRIB)) {
+                shouldRefresh = YES;
+            }
+        }
+    }
+    if (shouldRefresh) {
+        [self scheduleWatchRefreshWithDelay:0.12];
+    }
+}
+
+- (void)reloadFolder:(id)sender
+{
+    (void)sender;
+    if (failedPath) {
+        [self navigate:failedPath record:NO];
+        return;
+    }
+    BOOL playingMedia = (previewWindow && [previewWindow isVisible] &&
+                         selection && ![selection isDirectory] && isMediaExtension(extension(selection)));
+    forceInspectorReload = !playingMedia;
+    [self refresh];
+    forceInspectorReload = NO;
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesRefresh: %@", displayPathName([self currentPath]));
+    }
+}
+
+- (void)folderViewsChanged:(NSNotification *)note
+{
+    if ([note object] == self) return;
+    FilesTab *tab = [self activeTab];
+    if (!tab) return;
+    [self applyFolderViewForPath:tab->currentPath toTab:tab previousPath:tab->currentPath previousMode:tab->viewMode];
+    [self refresh];
+    [self layoutControls];
 }
 
 - (void)appearanceChanged:(NSNotification *)note
@@ -2500,7 +2959,21 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSUInteger i = [collection focusIndex];
     FSNode *node = i < [items count] ? [items objectAtIndex:i] : nil;
     if (![self isNodeSelected:node]) node = [[self selectedNodes] firstObject];
+    NSUInteger selCount = [[collection selectedKeys] count];
+    BOOL sameSingleFile = (!forceInspectorReload &&
+                           selection != nil && node != nil && selCount <= 1 && prevSelectedCount <= 1 &&
+                           ![selection isDirectory] && ![node isDirectory] &&
+                           [[selection path] isEqual:[node path]] &&
+                           [selection fileSize] == [node fileSize] &&
+                           (([selection modificationDate] == nil && [node modificationDate] == nil) ||
+                            [[selection modificationDate] isEqualToDate:[node modificationDate]]));
+    prevSelectedCount = selCount;
     [node retain]; [selection release]; selection = node;
+    if (sameSingleFile) {
+        [self layoutControls];
+        [self collectionChanged];
+        return;
+    }
     [thumbnail release]; thumbnail = nil;
     [textSnippet release]; textSnippet = nil;
     textLineCount = 0;
@@ -2527,6 +3000,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
     }
     [self updateQuickLookIfVisible];
+    if ([self activeTab] && [self activeTab]->viewMode == ViewColumns) {
+        [self syncDirectoryWatches];
+    }
     [self layoutControls];
     [self collectionChanged];
 }
@@ -2690,6 +3166,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     FilesTab *tab = [self activeTab];
+    NSString *prevPath = tab ? [[tab->currentPath copy] autorelease] : nil;
+    FilesViewMode prevMode = tab ? tab->viewMode : ViewList;
     [self rememberVisit];
     if (tab) {
         if (record && ![real isEqual:tab->currentPath]) {
@@ -2705,11 +3183,29 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [tab->currentPath release];
         tab->currentPath = [real copy];
         if (!record) tab->historyIndex += pendingStep;
+        if (record) {
+            [self applyFolderViewForPath:real toTab:tab previousPath:prevPath previousMode:prevMode];
+        }
     }
     if ([[self window] firstResponder] != self && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]]) {
         [[self window] makeFirstResponder:self];
     }
-    [self restoreVisit:record ? nil : [tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]]];
+    NSDictionary *savedVisit = record ? nil : [tab->visits objectForKey:[NSNumber numberWithInteger:tab->historyIndex]];
+    [self restoreVisit:savedVisit];
+    if (!record && tab) {
+        FilesViewMode customMode;
+        FilesSortKey customSort;
+        BOOL customAsc;
+        if (lumenLookupFolderView(real, &customMode, &customSort, &customAsc)) {
+            if (tab->viewMode != customMode || tab->sortKey != customSort || tab->sortAscending != customAsc) {
+                tab->viewMode = customMode;
+                tab->sortKey = customSort;
+                tab->sortAscending = customAsc;
+                [self refresh];
+                [self ensureColumnVisible];
+            }
+        }
+    }
     [self persistState];
 }
 
@@ -2762,11 +3258,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     FilesTab *current = [self activeTab];
     FilesTab *created = [[[FilesTab alloc] initWithPath:real] autorelease];
-    if (current) {
-        created->viewMode = current->viewMode;
-        created->sortKey = current->sortKey;
-        created->sortAscending = current->sortAscending;
-    }
+    [self applyFolderViewForPath:real
+                           toTab:created
+                    previousPath:(current ? current->currentPath : nil)
+                    previousMode:(current ? current->viewMode : ViewList)];
     NSUInteger insertIdx = MIN([tabs count], activeTabIndex + 1);
     [self rememberVisit];
     remoteNavigation++;
@@ -2804,11 +3299,21 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([tabs count] <= 1 || idx >= [tabs count]) return;
     FilesTab *targetTab = [tabs objectAtIndex:idx];
     NSString *folder = [[targetTab->currentPath copy] autorelease];
+    FilesViewMode detachedMode = targetTab->viewMode;
+    FilesSortKey detachedSort = targetTab->sortKey;
+    BOOL detachedAsc = targetTab->sortAscending;
     FilesDemo *other = [FilesDemo createDocumentWindowWithSize:NSMakeSize(780, 645) template:self];
     if (!other) return;
     [self closeTabAtIndex:idx];
     [[other window] makeKeyAndOrderFront:self];
     [other navigate:folder record:YES];
+    FilesTab *otherTab = [other activeTab];
+    if (otherTab && (otherTab->viewMode != detachedMode || otherTab->sortKey != detachedSort || otherTab->sortAscending != detachedAsc)) {
+        otherTab->viewMode = detachedMode;
+        otherTab->sortKey = detachedSort;
+        otherTab->sortAscending = detachedAsc;
+        [other refresh];
+    }
 }
 
 - (void)moveTabLeft:(id)sender
@@ -4258,6 +4763,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
     [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
     [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+    [self addContextSeparatorTo:entries];
+    [self addContextItemTo:entries title:@"Refresh" shortcut:@"Ctrl+R" action:@selector(reloadFolder:) enabled:YES checked:NO destructive:NO];
     return entries;
 }
 
@@ -4529,6 +5036,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:YES];
         }
         [self addContextSeparatorTo:entries];
+        [self addContextItemTo:entries title:@"Refresh" shortcut:@"Ctrl+R" action:@selector(reloadFolder:) enabled:YES checked:NO destructive:NO];
         [self addContextItemTo:entries title:@"Select All" shortcut:@"Ctrl+A" action:@selector(selectAll:) enabled:([items count] > 0) checked:NO destructive:NO];
         contextTargetPath = [[self currentPath] copy];
         [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
@@ -5225,15 +5733,73 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 // --- Commands & Menus ---
 
+- (BOOL)currentTabDiffersFromDefaultView
+{
+    FilesTab *tab = [self activeTab];
+    if (!tab) return NO;
+    return (tab->viewMode != gFilesDefaultViewMode ||
+            tab->sortKey != gFilesDefaultSortKey ||
+            tab->sortAscending != gFilesDefaultSortAscending);
+}
+
+- (BOOL)currentFolderHasCustomView
+{
+    FilesViewMode vm; FilesSortKey sk; BOOL sa;
+    return [self currentTabDiffersFromDefaultView] ||
+           lumenLookupFolderView([self currentPath], &vm, &sk, &sa);
+}
+
+- (void)useCurrentViewAsDefault:(id)sender
+{
+    (void)sender;
+    FilesTab *tab = [self activeTab];
+    if (!tab) return;
+    gFilesDefaultViewMode = tab->viewMode;
+    gFilesDefaultSortKey = tab->sortKey;
+    gFilesDefaultSortAscending = tab->sortAscending;
+    lumenPruneDefaultMatchingFolderViews();
+    [self persistState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesFolderViewsChanged" object:self];
+    [self showStatus:@"Saved as default folder view"];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSString *vmName = (tab->viewMode == ViewColumns) ? @"columns" : (tab->viewMode == ViewGrid ? @"grid" : @"list");
+        NSLog(@"FilesDefaultView: view=%@ sort=%d asc=%d", vmName, (int)tab->sortKey, tab->sortAscending ? 1 : 0);
+    }
+}
+
+- (void)resetCurrentFolderView:(id)sender
+{
+    (void)sender;
+    FilesTab *tab = [self activeTab];
+    if (!tab) return;
+    NSString *real = [[self currentPath] stringByResolvingSymlinksInPath];
+    if ([real length]) [gFilesFolderViewPrefs removeObjectForKey:real];
+    tab->viewMode = gFilesDefaultViewMode;
+    tab->sortKey = gFilesDefaultSortKey;
+    tab->sortAscending = gFilesDefaultSortAscending;
+    tab->scrollOffset = 0;
+    [self refresh];
+    [self revealFocus];
+    [self persistState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesFolderViewsChanged" object:self];
+    [self showStatus:@"Restored default folder view"];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesFolderViewReset: %@", displayPathName([self currentPath]));
+    }
+}
+
 - (void)switchViewMode:(FilesViewMode)mode
 {
     FilesTab *tab = [self activeTab];
     if (!tab) return;
     tab->viewMode = mode;
     tab->scrollOffset = 0;
+    lumenRecordFolderView(tab->currentPath, tab->viewMode, tab->sortKey, tab->sortAscending);
+    [self syncDirectoryWatches];
     [self layoutControls];
     [self revealFocus];
     [self persistState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesFolderViewsChanged" object:self];
     if (getenv("LUMEN_FILES_TEST")) {
         NSString *name = (mode == ViewColumns) ? @"columns" : (mode == ViewGrid ? @"grid" : @"list");
         NSLog(@"FilesView: %@", name);
@@ -5279,9 +5845,11 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         tab->sortKey = key;
         tab->sortAscending = YES;
     }
+    lumenRecordFolderView(tab->currentPath, tab->viewMode, tab->sortKey, tab->sortAscending);
     [self refresh];
     [self revealFocus];
     [self persistState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesFolderViewsChanged" object:self];
     LMAnnounce(self,[self accessibilityLabel]);
 }
 
@@ -5398,6 +5966,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     pathContainer->focused = NO;
     [self layoutControls];
     if (focusSelf) [[self window] makeFirstResponder:self];
+    if (pendingWatchRefresh) {
+        pendingWatchRefresh = NO;
+        [self scheduleWatchRefreshWithDelay:0.05];
+    }
     [self setNeedsDisplay:YES];
 }
 
@@ -5747,6 +6319,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [inlineEditField setHidden:YES];
     if (focusSelf) [[self window] makeFirstResponder:self];
     [self rebuildKeyViewLoop];
+    if (pendingWatchRefresh) {
+        pendingWatchRefresh = NO;
+        [self scheduleWatchRefreshWithDelay:0.05];
+    }
     [self setNeedsDisplay:YES];
 }
 
@@ -5807,6 +6383,9 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (pinIdx != NSNotFound) {
         [favoritePaths replaceObjectAtIndex:pinIdx withObject:[newPath stringByResolvingSymlinksInPath]];
         [self saveFavorites];
+    }
+    if (lumenMigrateFolderViewPaths(oldPath, newPath)) {
+        [self persistState];
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesMutationFinished" object:self];
     NSString *newReal = [newPath stringByResolvingSymlinksInPath];
@@ -6121,6 +6700,15 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         FilesSortKey sk = tab ? tab->sortKey : SortByName;
         [item setState:([item tag] == (NSInteger)sk) ? NSOnState : NSOffState];
     }
+    if (sel_isEqual(action, @selector(useCurrentViewAsDefault:))) {
+        return [self currentTabDiffersFromDefaultView];
+    }
+    if (sel_isEqual(action, @selector(resetCurrentFolderView:))) {
+        return [self currentFolderHasCustomView];
+    }
+    if (sel_isEqual(action, @selector(reloadFolder:))) {
+        return !loadingDirectory;
+    }
     return YES;
 }
 
@@ -6185,6 +6773,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             [[menu addItemWithTitle:@"Sort by Name" action:@selector(setSortMode:) keyEquivalent:@""] setTag:0];
             [[menu addItemWithTitle:@"Sort by Kind" action:@selector(setSortMode:) keyEquivalent:@""] setTag:1];
             [[menu addItemWithTitle:@"Sort by Date" action:@selector(setSortMode:) keyEquivalent:@""] setTag:2];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Use as Default View" action:@selector(useCurrentViewAsDefault:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Reset Folder View" action:@selector(resetCurrentFolderView:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Refresh" action:@selector(reloadFolder:) keyEquivalent:@"r"];
             [menu addItem:[NSMenuItem separatorItem]];
             id columns = [menu addItemWithTitle:@"List Columns…" action:@selector(chooseColumns:) keyEquivalent:@"l"];
             [columns setKeyEquivalentModifierMask:NSCommandKeyMask|NSShiftKeyMask];
@@ -6256,6 +6848,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if ([chars length] == 1 && [chars characterAtIndex:0] == NSF6FunctionKey) {
         return [self cycleFocusRegionBackward:shifted];
     }
+    if ([chars length] == 1 && [chars characterAtIndex:0] == NSF5FunctionKey && !pathEditing && !renamingPath) {
+        [self reloadFolder:self];
+        return YES;
+    }
     if ([chars isEqual:@"\033"]) {
         if ([pathField currentEditor]) { [self endPathEditAndFocusSelf:YES]; return YES; }
         if ([inlineEditField currentEditor]) { [self endRenameAndFocusSelf:YES]; return YES; }
@@ -6277,6 +6873,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
         if (editingText) {
             NSTextView *ed = (NSTextView *)firstResp;
+            if (!shifted && !(mods & NSAlternateKeyMask) && [lower isEqual:@"r"] && !pathEditing && !renamingPath) {
+                [self reloadFolder:self];
+                return YES;
+            }
             if ([lower isEqual:@"c"] && shifted) { [self copyPath:self]; return YES; }
             if ([lower isEqual:@"c"]) { [ed copy:self]; return YES; }
             if ([lower isEqual:@"x"]) { [ed cut:self]; return YES; }
@@ -6297,6 +6897,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             return YES;
         }
         if (shifted && [lower isEqual:@"r"]) { [self retryFailed:self]; return YES; }
+        if (!shifted && !(mods & NSAlternateKeyMask) && [lower isEqual:@"r"]) { [self reloadFolder:self]; return YES; }
         if ((mods & NSAlternateKeyMask) && [lower isEqual:@"n"]) { [self openBeside:self]; return YES; }
         if ([lower isEqual:@"x"]) { [self cut:self]; return YES; }
         if ([lower isEqual:@"v"]) { [self paste:self]; return YES; }
@@ -6425,6 +7026,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
     if (c == NSF2FunctionKey) {
         [self beginRenameSelected:self];
+        return;
+    }
+    if (c == NSF5FunctionKey) {
+        [self reloadFolder:self];
         return;
     }
 

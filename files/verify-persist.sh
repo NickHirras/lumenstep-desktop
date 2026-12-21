@@ -67,7 +67,7 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     sleep .4
     grim /out/details.png
     click 1050 295 # Permissions
-    defaults read LumenFiles LumenFilesSortKey | grep -q ' 4'
+    defaults read LumenFiles LumenFilesFolderViews | grep -q 'sortKey = 4'
     # Resize Kind by dragging its trailing edge.
     point 755 295
     echo down >&3; sleep .1
@@ -79,7 +79,7 @@ if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
     native_launch
     sleep .8
     prefs | grep -q 'kind = 124'
-    defaults read LumenFiles LumenFilesSortKey | grep -q ' 4'
+    defaults read LumenFiles LumenFilesFolderViews | grep -q 'sortKey = 4'
     grim /out/restarted.png
     wtype -M ctrl -M shift -k l -m shift -m ctrl
     sleep .3
@@ -188,7 +188,8 @@ sleep .8
 if wlrctl toplevel list | grep -q '^LumenFiles:'; then exit 1; fi
 
 # Launch 2 (default restoreTabs=NO): must open at Documents (single tab), NOT Assets,
-# while preserving Columns view, hidden Inspector, and pinned Fieldwork.
+# keeping uncustomized Documents on the default List view while remembering Assets's Columns override,
+# hidden Inspector, and pinned Fieldwork.
 native_launch
 for _ in {1..60}; do
     if grep -Fq 'Files: Documents,' /out/Files.log; then break; fi
@@ -198,43 +199,68 @@ sleep .5
 point 1599 999
 grim /out/verify-persist-default.png
 
-grep -Fq 'FilesState: tabs=1 active=1 view=columns inspector=hidden restoreTabs=off' /out/Files.log
+grep -Fq 'FilesState: tabs=1 active=1 view=list inspector=hidden restoreTabs=off' /out/Files.log
 if grep -Fq 'Files: Assets,' /out/Files.log; then
     echo "Unexpected Assets restore when restoreTabs is off" >&2
     exit 1
 fi
 
-# Verify defaults persisted in GNUstep Defaults (including global view/sort and LumenFilesTabs for vm-check)
+# Verify defaults persisted in GNUstep Defaults (including global view/sort, per-folder overrides, and LumenFilesTabs for vm-check)
 grep -rq 'LumenFilesInspectorVisible' "$HOME/GNUstep/Defaults"
 grep -rq 'LumenFilesRestoreTabs' "$HOME/GNUstep/Defaults"
 grep -rq 'LumenFilesViewMode' "$HOME/GNUstep/Defaults"
 grep -rq 'LumenFilesSortKey' "$HOME/GNUstep/Defaults"
 grep -rq 'LumenFilesSortAscending' "$HOME/GNUstep/Defaults"
+grep -rq 'LumenFilesFolderViews' "$HOME/GNUstep/Defaults"
 grep -rq 'LumenFilesTabs' "$HOME/GNUstep/Defaults"
 grep -rq 'Fieldwork' "$HOME/GNUstep/Defaults"
+defaults read LumenFiles LumenFilesFolderViews | grep -Fq "$HOME/Documents/Assets"
 
-# Click Fieldwork at the end of Favorites to confirm it is live after restart
+# Click Fieldwork at the end of Favorites to confirm it is live after restart (and uncustomized -> List)
 click 320 419
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 
-# Enable opt-in View -> Restore Previous Tabs via the exported DBusMenu action
+# Click Assets in sidebar: must restore its saved per-folder Columns view!
+click 320 351
+sleep .35
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Assets,'
+
+# Promote Assets's Columns view to the global default via View -> Use as Default View,
+# verify Projects inherits Columns, override Projects to Grid and reset it via View -> Reset Folder View.
 for _ in {1..40}; do
     if grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then break; fi
     sleep .15
 done
 bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
 path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
-layout=$(gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.GetLayout -- 0 -1 '["label","type","enabled","toggle-type","toggle-state"]')
-restore_id=$(python3 -c '
+invoke_menu_label() {
+    local label=$1 layout item_id
+    layout=$(gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.GetLayout -- 0 -1 '["label","type","enabled","toggle-type","toggle-state"]')
+    item_id=$(python3 -c '
 import re, sys
-s = sys.argv[1]
-m = re.search(r"\((\d+),\s*\{[^}]*'\''label'\'':\s*<'\''Restore Previous Tabs'\''>[^}]*'\''enabled'\'':\s*<true>[^}]*\}", s)
-assert m, f"Restore Previous Tabs item not found or disabled in layout: {s}"
+s, want = sys.argv[1], sys.argv[2]
+m = re.search(r"\((\d+),\s*\{[^}]*'\''label'\'':\s*<'\''" + re.escape(want) + r"'\''>[^}]*'\''enabled'\'':\s*<true>[^}]*\}", s)
+assert m, f"{want} item not found or disabled in layout: {s}"
 print(m.group(1))
-' "$layout")
-gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.Event -- "$restore_id" clicked '<int32 0>' 0 >/dev/null
-sleep .35
+' "$layout" "$label")
+    gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.Event -- "$item_id" clicked '<int32 0>' 0 >/dev/null
+    sleep .35
+}
+invoke_menu_label 'Use as Default View'
+grep -Fq 'FilesDefaultView: view=columns sort=0 asc=1' /out/Files.log
+defaults read LumenFiles LumenFilesViewMode | grep -q ' 2'
+
+click 320 317   # Uncustomized Projects now inherits the new Columns default
+sleep .3
+wtype -M ctrl -k 2 -m ctrl  # Override Projects to Grid
+sleep .3
+defaults read LumenFiles LumenFilesFolderViews | grep -Fq "$HOME/Documents/Projects"
+invoke_menu_label 'Reset Folder View'
+grep -Fq 'FilesFolderViewReset: Projects' /out/Files.log
+
+# Enable opt-in View -> Restore Previous Tabs via the exported DBusMenu action
+invoke_menu_label 'Restore Previous Tabs'
 grep -Fq 'FilesRestoreTabs: on' /out/Files.log
 # Verify View -> Restore Previous Tabs now shows checked state
 layout_after=$(gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.GetLayout -- 0 -1 '["label","enabled","toggle-type","toggle-state"]')
