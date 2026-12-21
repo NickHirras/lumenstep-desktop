@@ -475,6 +475,9 @@ def _apply_self_corrections(text: str) -> str:
     return text.replace('\x00ACT\x00', 'actually')
 
 
+_DOTTED_ABBREV_RE = re.compile(r'\b([ap]\.m\.|e\.g\.|i\.e\.|u\.s\.|u\.k\.)', re.I)
+
+
 def _capitalize_and_punctuate_line(line: str) -> str:
     if not line.strip():
         return ''
@@ -487,9 +490,22 @@ def _capitalize_and_punctuate_line(line: str) -> str:
     if not body:
         return ''
 
-    # Clean punctuation spacing.
+    # Protect dotted abbreviations (e.g., "4 p.m.", "a.m.", "e.g.") from punctuation splitting.
+    saved_abbrevs: list[str] = []
+
+    def _stash_abbrev(match: re.Match) -> str:
+        token = match.group(1)
+        idx = len(saved_abbrevs)
+        saved_abbrevs.append(token.lower() if token[0].lower() in ('a', 'p', 'e', 'i') else token.upper())
+        return f'\x01ABBR{idx}\x01'
+
+    body = _DOTTED_ABBREV_RE.sub(_stash_abbrev, body)
+
+    # Clean punctuation spacing without breaking decimals (3.14), thousands (1,000) or times (10:30).
     body = re.sub(r'\s+([,.;:!?])', r'\1', body)
-    body = re.sub(r'([,.;:!?])(?=[A-Za-z0-9])', r'\1 ', body)
+    body = re.sub(r'([;!?])(?=[A-Za-z0-9])', r'\1 ', body)
+    body = re.sub(r'([,:])(?=[A-Za-z])', r'\1 ', body)
+    body = re.sub(r'(?<=[A-Za-z]{2})\.(?=[A-Z])', '. ', body)
     body = re.sub(r',{2,}', ',', body)
     body = re.sub(r'\.{2,}', '.', body)
     body = re.sub(r',\s*([.!?:;])', r'\1', body)
@@ -501,13 +517,28 @@ def _capitalize_and_punctuate_line(line: str) -> str:
     # Capitalize first letter of line and letters after terminal punctuation.
     chars = list(body)
     cap_next = True
+    in_token = False
     for idx, ch in enumerate(chars):
+        if ch == '\x01':
+            in_token = not in_token
+            if not in_token:
+                cap_next = False
+            continue
+        if in_token:
+            continue
         if cap_next and ch.isalpha():
             chars[idx] = ch.upper()
             cap_next = False
         elif ch in '.!?':
-            cap_next = True
+            # Do not treat decimal points (3.14) as sentence boundaries.
+            prev_digit = idx > 0 and chars[idx - 1].isdigit()
+            next_digit = idx + 1 < len(chars) and chars[idx + 1].isdigit()
+            if not (ch == '.' and prev_digit and next_digit):
+                cap_next = True
     body = ''.join(chars)
+
+    for idx, tok in enumerate(saved_abbrevs):
+        body = body.replace(f'\x01ABBR{idx}\x01', tok)
 
     # Smart terminal punctuation for ordinary prose lines (skip list items, ellipses & colon headings).
     if not prefix and body[-1] not in '.!?:;…':
@@ -915,6 +946,43 @@ def _verify_private_wav(wav_path: Path) -> None:
             raise ValueError('Unexpected dictation buffer format')
 
 
+def wav_has_speech_energy(
+    wav_path: Path,
+    *,
+    min_duration_sec: float = 0.16,
+    min_raw_rms: float = 0.0045,
+) -> bool:
+    """Return True when a 16-bit PCM WAV contains minimal speech energy (blocks silence hallucinations)."""
+    try:
+        with wave.open(str(wav_path), 'rb') as wf:
+            rate = max(1, wf.getframerate())
+            if wf.getnframes() < int(rate * min_duration_sec):
+                return False
+            chunk_frames = max(160, int(rate * 0.04))
+            active_chunks = 0
+            while True:
+                raw = wf.readframes(chunk_frames)
+                if not raw:
+                    break
+                usable = len(raw) & ~1
+                if usable <= 0:
+                    continue
+                samples = array.array('h')
+                samples.frombytes(raw[:usable])
+                if sys.byteorder != 'little':
+                    samples.byteswap()
+                acc = 0
+                for s in samples:
+                    acc += s * s
+                if math.sqrt(acc / len(samples)) / 32768.0 >= min_raw_rms:
+                    active_chunks += 1
+                    if active_chunks >= 2:
+                        return True
+    except (OSError, wave.Error):
+        return False
+    return False
+
+
 def transcribe_wav(
     wav_path: Path,
     backend_info: dict,
@@ -927,6 +995,9 @@ def transcribe_wav(
     """Transcribe a private 0600 WAV file using the selected local backend (never logs text)."""
     _verify_private_wav(wav_path)
     kind = backend_info.get('backend')
+    if kind in ('whisper_vulkan', 'faster_whisper') and run_fn is subprocess.run:
+        if not wav_has_speech_energy(wav_path):
+            return ''
     if kind == 'whisper_vulkan':
         cfg = backend_info.get('config') or {}
         use_gpu = bool(cfg.get('use_gpu', True))

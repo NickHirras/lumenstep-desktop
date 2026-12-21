@@ -156,6 +156,14 @@ class DictationUnitTests(unittest.TestCase):
                 'first paragraph new paragraph second paragraph',
                 'First paragraph.\n\nSecond paragraph.',
             ),
+            (
+                'Meet on Tuesday no wait Wednesday at 4 p.m.',
+                'Meet on Wednesday at 4 p.m.',
+            ),
+            (
+                'version 3.14 ships at 10:30 a.m. tomorrow',
+                'Version 3.14 ships at 10:30 a.m. tomorrow.',
+            ),
         )
         for raw, expected in cases:
             with self.subTest(raw=raw):
