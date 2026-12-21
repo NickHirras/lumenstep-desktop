@@ -1,0 +1,61 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Automated headless Wayland verification for LumenCapture offline Inspect mode (W2.3).
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    out=/out
+    trap '/opt/lumen/labwc-native --exit' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export PATH="/opt/lumen:$PATH"
+    /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0
+    python3 -Bu /desktop/test_capture_ocr.py session | tee "$out/capture-ocr.log"
+    touch "$out/passed"
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-test-w23}
+out=$PWD/build/capture-ocr
+mkdir -p "$out"
+rm -f "$out/passed" "$out/labwc.log" "$out/capture-ocr.log"
+
+if [[ ! -d build/Lumen.theme ]]; then
+    ./lumen build
+fi
+
+echo "=== Running Inspect unit tests ($image) ==="
+podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -v "$PWD/desktop:/desktop:ro" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+        python3 -B /desktop/test_capture_ocr.py unit
+    '
+
+echo "=== Running Inspect headless Wayland session test ($image) ==="
+podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen \
+    -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman \
+    -e WLR_BACKENDS=headless \
+    -e WLR_HEADLESS_OUTPUTS=1 \
+    -e LUMEN_SESSION=1 \
+    -e LUMEN_OUT=/out \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out:/out" \
+    -v "$out:/shots" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config" "$HOME/Pictures" "$HOME/Videos"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /desktop/capture-ocr-test session" 2>/out/labwc.log
+    '
+
+test -f "$out/passed" || { tail -40 "$out/labwc.log"; exit 1; }
+echo "=== capture-ocr-test PASSED ==="
+ls -la "$out"/*.png

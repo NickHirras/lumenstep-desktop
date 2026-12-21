@@ -7,6 +7,8 @@ lumen-capture outputs
 lumen-capture pick-color
 lumen-capture screenshot --output eDP-1 --copy
 lumen-capture screenshot --region 40 80 640 360
+lumen-capture inspect --window LumenEditor --json
+lumen-capture inspect --region 40,80,640,360 --copy
 lumen-capture record --output eDP-1 --pointer --duration 15
 lumen-capture status --json
 ```
@@ -14,12 +16,13 @@ lumen-capture status --json
 Use the connector name from **outputs**. Each line gives the name followed by X, Y, width and height in logical desktop coordinates. Positions can be negative. With fractional scaling the saved image can have more pixels than logical units.
 
 * **pick-color** opens the screen sampler. Click a point, or use the arrow keys and Enter. It prints a color such as `#1766D8` without saving a file or changing the clipboard. Escape or a secondary click cancels. JSON output contains `color` on success or `"cancelled": true` on cancellation.
+* **inspect** analyzes a display (`--output NAME`), visible window (`--window ID`, matching `active`, stacking index, switcher ID, `app_id` or title) or rectangle (`--region X,Y,W,H` or `--region X Y WIDTH HEIGHT`) **100% locally offline** via `tesseract`, `zbarimg` and Pillow without saving files to `~/Pictures` or making network requests. Plain-text output prints recognized text, falling back to decoded code payloads and then `dominant_hex`. With `--json`, it outputs `{"text", "codes": [{"type", "data", "is_url"}], "dominant_hex", "width", "height"}`. Add `--copy` to copy the extracted text (or first code payload, or `dominant_hex`) to the clipboard. Missing windows, disconnected outputs or invalid regions fail without falling back to the full desktop.
 * **screenshot** saves a PNG. Without a target it includes all displays.
 * **record** saves an MP4. On a single display you can omit the target. With several displays choose one using `--output NAME` or a rectangle inside one display using `--region X Y WIDTH HEIGHT`. Both dimensions must be at least two. `--duration` takes a positive number of seconds up to 86400. Omit it to record until stopped.
 * **Stop** with Ctrl+C in the recording terminal, `lumen-capture stop` in another terminal, the panel's stop square or Print Screen. The terminal waits for finalization. Locking the session or losing the recording client stops capture too.
-* **status** reports `idle`, `dialog`, `picking`, `pending`, `countdown`, `capturing`, `recording` or `saving`. A second capture fails if the seat is busy. Close the utility before starting a command.
+* **status** reports `idle`, `dialog`, `picking`, `pending`, `countdown`, `capturing`, `inspecting`, `recording` or `saving`. A second capture fails if the seat is busy. Close the utility before starting a command.
 
-A successful screenshot, recording or stop writes one absolute path to standard output. Diagnostics go to standard error. Use `--json` before or after a command to receive one JSON object with `path`, `state`, `outputs` or `error`. A saved file with a clipboard failure has both `path` and `error`. Exit status is 0 on success, 1 on a service or capture failure and 2 for invalid command syntax. Canceling a color pick exits with 130.
+A successful screenshot, recording or stop writes one absolute path to standard output. Diagnostics go to standard error. Use `--json` before or after a command to receive one JSON object with `path`, `state`, `outputs`, `text`/`codes`/`dominant_hex`/`width`/`height` (for `inspect`) or `error`. A saved file with a clipboard failure has both `path` and `error`. Exit status is 0 on success, 1 on a service or capture failure and 2 for invalid command syntax. Canceling a color pick exits with 130.
 
 ```sh
 if image=$(lumen-capture screenshot --region 0 0 320 240); then

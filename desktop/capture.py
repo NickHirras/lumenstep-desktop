@@ -2,6 +2,8 @@
 """Screenshot and screencast service bridge, panel indicator and overlays."""
 from __future__ import annotations
 
+from collections import Counter
+import colorsys
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime
@@ -10,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
@@ -19,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 import media
 from capture_cli import CaptureServer
@@ -38,9 +42,11 @@ except ImportError:  # pragma: no cover
     cairo = None
 
 VALID_MODES = ('selection', 'window', 'screen')
-VALID_KINDS = ('screenshot', 'recording')
+VALID_KINDS = ('screenshot', 'recording', 'inspect')
 VALID_DELAYS = (0, 3, 5, 10)
 CONFIG_FILE = Path.home() / '.config/lumenstep-capture.json'
+INSPECT_MAX_IMAGE_BYTES = 16 * 1024 * 1024
+INSPECT_HEX_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
 
 _HYBRID_FLAGS_CACHE: str | None = None
 
@@ -330,6 +336,525 @@ def sample_color(region, outputs):
     if not re.fullmatch(rb'P6\s+1\s+1\s+255\s...', data, re.DOTALL):
         raise ValueError('Expected one RGB pixel')
     return '#' + data[-3:].hex().upper()
+
+
+def is_safe_http_url(value: str) -> bool:
+    """Allow only clean http:// and https:// URLs with no control chars or whitespace."""
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch.isspace() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ('http', 'https') and bool(parts.netloc)
+
+
+def normalize_ocr_text(raw: str) -> str:
+    """Clean Tesseract output while preserving readable line structure."""
+    if not raw:
+        return ''
+    cleaned = raw.replace('\x0c', '').replace('\r\n', '\n').replace('\r', '\n')
+    lines = [line.rstrip(' \t') for line in cleaned.split('\n')]
+    collapsed: list[str] = []
+    blank_run = 0
+    for line in lines:
+        if not line.strip():
+            blank_run += 1
+            if blank_run <= 1 and collapsed:
+                collapsed.append('')
+        else:
+            blank_run = 0
+            collapsed.append(line)
+    while collapsed and not collapsed[-1].strip():
+        collapsed.pop()
+    return '\n'.join(collapsed).strip('\n')
+
+
+def extract_lookup_term(text: str) -> str:
+    """Extract a concise search term from selected or recognized OCR text."""
+    if not isinstance(text, str):
+        return ''
+    s = text.strip()
+    if not s:
+        return ''
+    first_line = next((ln.strip() for ln in s.splitlines() if ln.strip()), '')
+    if not first_line:
+        return ''
+    tokens = first_line.split()
+    candidate = tokens[0] if len(s.splitlines()) > 1 or len(tokens) > 3 else first_line
+    candidate = candidate.strip('.,;:!?"\'()[]{}<>`~')
+    if not candidate:
+        candidate = first_line.strip('.,;:!?"\'()[]{}<>`~')
+    return candidate[:64].strip()
+
+
+def create_private_temp_png(runtime_dir: Path) -> Path:
+    """Atomically create a 0600 temporary PNG placeholder inside `runtime_dir`."""
+    runtime_dir = Path(runtime_dir)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    for _ in range(16):
+        path = runtime_dir / f'.lumen-inspect-{os.urandom(8).hex()}.png'
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            return path
+        except FileExistsError:
+            continue
+    raise OSError(errno.EEXIST, 'Could not allocate private inspect buffer')
+
+
+def _read_exact(stream, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _capture_single_screencopy_png(
+    dest_path: Path,
+    *,
+    helper_path: Path,
+    region: tuple[int, int, int, int] | None,
+    output_name: str | None,
+    timeout: float = 6.0,
+) -> bool:
+    """Capture one cursor-free frame using `lumen-screencopy` directly into `dest_path` (0600)."""
+    from PIL import Image
+
+    probe_cmd = build_screencopy_command(
+        helper_path, pointer=False, fps=10, region=region, output_name=output_name, probe=True
+    )
+    probe_raw = subprocess.check_output(
+        probe_cmd, text=True, timeout=timeout, stderr=subprocess.DEVNULL
+    ).strip()
+    w_s, h_s, pixfmt = probe_raw.split()
+    w, h = int(w_s), int(h_s)
+    if w < 1 or h < 1 or w > 16384 or h > 16384 or w * h > 24_000_000:
+        return False
+    raw_modes = {
+        'bgr0': ('RGBA', 'BGRX'),
+        'rgb0': ('RGBA', 'RGBX'),
+        'abgr': ('RGBA', 'ABGR'),
+        'argb': ('RGBA', 'ARGB'),
+    }
+    if pixfmt not in raw_modes:
+        return False
+    cap_cmd = build_screencopy_command(
+        helper_path, pointer=False, fps=10, region=region, output_name=output_name, probe=False
+    )
+    expected = w * h * 4
+    proc = subprocess.Popen(
+        cap_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert proc.stdout is not None
+        raw = _read_exact(proc.stdout, expected)
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.send_signal(signal.SIGINT)
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait(timeout=2)
+        if proc.stdout:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    if len(raw) != expected:
+        return False
+    _, raw_mode = raw_modes[pixfmt]
+    if raw_mode in ('BGRX', 'RGBX'):
+        img = Image.frombytes('RGB', (w, h), raw, 'raw', raw_mode)
+    elif raw_mode == 'ABGR':
+        # memory bytes: [pad/a, b, g, r] -> swap into RGB
+        img = Image.frombytes('RGBA', (w, h), raw, 'raw', 'RGBA')
+        _, b, g, r = img.split()
+        img = Image.merge('RGB', (r, g, b))
+    else:
+        # memory bytes: [pad/a, r, g, b]
+        img = Image.frombytes('RGBA', (w, h), raw, 'raw', 'RGBA')
+        _, r, g, b = img.split()
+        img = Image.merge('RGB', (r, g, b))
+    fd = os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as out:
+        img.save(out, format='PNG')
+    os.chmod(dest_path, 0o600)
+    return dest_path.is_file() and dest_path.stat().st_size > 0
+
+
+def capture_inspect_png(
+    dest_path: Path,
+    *,
+    mode: str,
+    region: tuple[int, int, int, int] | None,
+    output_name: str | None,
+    outputs: list[dict] | None,
+    helper_path: Path | None = None,
+    timeout: float = 10.0,
+) -> None:
+    """Capture a private cursor-free PNG for offline inspection, never touching ~/Pictures."""
+    dest_path = Path(dest_path)
+    single_output = output_name
+    can_use_screencopy = False
+    if helper_path is not None and Path(helper_path).is_file() and os.access(helper_path, os.X_OK):
+        if region is None:
+            can_use_screencopy = bool(single_output or (outputs and len(outputs) == 1))
+            if not single_output and outputs and len(outputs) == 1:
+                single_output = outputs[0]['name']
+        elif outputs:
+            rx, ry, rw, rh = region
+            corners = [(px, py) for px in (rx, rx + rw - 1) for py in (ry, ry + rh - 1)]
+            host = next(
+                (o for o in outputs if all(
+                    o['x'] <= px < o['x'] + o['width'] and o['y'] <= py < o['y'] + o['height']
+                    for px, py in corners
+                )),
+                None,
+            )
+            if host is not None:
+                single_output = host['name']
+                can_use_screencopy = True
+
+    if can_use_screencopy:
+        try:
+            if _capture_single_screencopy_png(
+                dest_path,
+                helper_path=Path(helper_path),
+                region=region,
+                output_name=single_output,
+                timeout=min(timeout, 6.0),
+            ):
+                return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+
+    cmd = build_grim_command(
+        dest_path, mode=mode, pointer=False, region=region, output_name=output_name
+    )
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0 or not dest_path.is_file() or dest_path.stat().st_size == 0:
+        raise RuntimeError((res.stderr or 'Screen capture failed.').strip())
+    os.chmod(dest_path, 0o600)
+
+
+def extract_image_colors(image_path: Path) -> dict:
+    """Return image dimensions, center pixel hex, and exact dominant RGB hex swatch."""
+    from PIL import Image
+
+    with Image.open(image_path) as src:
+        rgb = src.convert('RGB')
+        width, height = rgb.size
+        cx, cy = max(0, width // 2), max(0, height // 2)
+        cr, cg, cb = rgb.getpixel((cx, cy))
+        center_hex = f'#{cr:02X}{cg:02X}{cb:02X}'
+        sample = rgb
+        max_dim = max(width, height)
+        if max_dim > 160:
+            scale = 160.0 / max_dim
+            sw = max(1, int(round(width * scale)))
+            sh = max(1, int(round(height * scale)))
+            resample = getattr(Image, 'Resampling', Image).NEAREST
+            sample = rgb.resize((sw, sh), resample)
+        pixels = list(sample.getdata())
+
+    total = len(pixels)
+    if not total:
+        return {'width': width, 'height': height, 'center_hex': center_hex, 'dominant_hex': center_hex}
+
+    exact_counts: Counter[tuple[int, int, int]] = Counter(pixels)
+    bucket_counts: Counter[tuple[int, int, int]] = Counter()
+    bucket_exact: dict[tuple[int, int, int], Counter[tuple[int, int, int]]] = {}
+    for px in pixels:
+        r, g, b = px
+        key = (r >> 4, g >> 4, b >> 4)
+        bucket_counts[key] += 1
+        bucket_exact.setdefault(key, Counter())[px] += 1
+
+    chromatic_buckets = []
+    min_chromatic = max(1, math.ceil(total * 0.04))
+    for key, count in bucket_counts.items():
+        if count < min_chromatic:
+            continue
+        rep_r, rep_g, rep_b = bucket_exact[key].most_common(1)[0][0]
+        _, sat, val = colorsys.rgb_to_hsv(rep_r / 255.0, rep_g / 255.0, rep_b / 255.0)
+        if sat >= 0.25 and val >= 0.15:
+            chromatic_buckets.append((count, (rep_r, rep_g, rep_b)))
+
+    if chromatic_buckets:
+        chromatic_buckets.sort(key=lambda item: item[0], reverse=True)
+        dr, dg, db = chromatic_buckets[0][1]
+    else:
+        dr, dg, db = exact_counts.most_common(1)[0][0]
+    dominant_hex = f'#{dr:02X}{dg:02X}{db:02X}'
+    return {
+        'width': width,
+        'height': height,
+        'center_hex': center_hex,
+        'dominant_hex': dominant_hex,
+    }
+
+
+def _run_tesseract(image_path: Path, psm: int, timeout: float) -> str:
+    env = dict(os.environ, LC_ALL='C.UTF-8', OMP_THREAD_LIMIT='2')
+    res = subprocess.run(
+        ['tesseract', str(image_path), 'stdout', '-l', 'eng', '--psm', str(psm), '--oem', '1'],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env,
+    )
+    if res.returncode != 0:
+        return ''
+    return normalize_ocr_text(res.stdout)
+
+
+def extract_ocr_text(image_path: Path, *, timeout: float = 12.0) -> str:
+    """Run local offline Tesseract OCR on `image_path` with dark-mode and scale normalization."""
+    if not shutil.which('tesseract'):
+        return ''
+    from PIL import Image, ImageOps, ImageStat
+
+    image_path = Path(image_path)
+    prep_path = create_private_temp_png(image_path.parent)
+    try:
+        with Image.open(image_path) as src:
+            gray = src.convert('L')
+            w, h = gray.size
+            if min(w, h) < 900 and max(w, h) < 1800:
+                factor = min(2.0, 2400.0 / max(1, max(w, h)))
+                if factor > 1.05:
+                    nw = max(1, int(round(w * factor)))
+                    nh = max(1, int(round(h * factor)))
+                    resample = getattr(Image, 'Resampling', Image).LANCZOS
+                    gray = gray.resize((nw, nh), resample)
+            mean_luma = ImageStat.Stat(gray).mean[0]
+            if mean_luma < 96.0:
+                gray = ImageOps.invert(gray)
+            gray = ImageOps.expand(gray, border=16, fill=255)
+            fd = os.open(prep_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as out:
+                gray.save(out, format='PNG')
+        text = _run_tesseract(prep_path, 3, timeout)
+        if not text:
+            text = _run_tesseract(prep_path, 6, timeout)
+        # Tesseract often inserts blank lines between spaced UI headings/rows;
+        # compact pure single-line spacing so recognized cards read cleanly.
+        if '\n\n' in text:
+            blocks = [b for b in text.split('\n\n') if b.strip()]
+            if blocks and all('\n' not in b.strip() and len(b.strip()) <= 80 for b in blocks):
+                text = '\n'.join(b.strip() for b in blocks)
+        return text
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ''
+    finally:
+        prep_path.unlink(missing_ok=True)
+
+
+def _parse_zbar_xml(xml_text: str) -> list[dict]:
+    if not xml_text or not xml_text.strip():
+        return []
+    try:
+        from defusedxml import ElementTree as ET
+    except ImportError:  # pragma: no cover - fallback when defusedxml unavailable
+        from xml.etree import ElementTree as ET
+    try:
+        root = ET.fromstring(xml_text)
+    except Exception:
+        return []
+    seen: set[tuple[str, str]] = set()
+    codes: list[dict] = []
+    for elem in root.iter():
+        tag = elem.tag.split('}')[-1]
+        if tag != 'symbol':
+            continue
+        sym_type = str(elem.attrib.get('type') or 'CODE').strip() or 'CODE'
+        data_el = next((c for c in elem if c.tag.split('}')[-1] == 'data'), None)
+        payload = (data_el.text or '').strip() if data_el is not None else ''
+        if not payload or (sym_type, payload) in seen:
+            continue
+        seen.add((sym_type, payload))
+        codes.append({
+            'type': sym_type,
+            'data': payload,
+            'is_url': is_safe_http_url(payload),
+        })
+    return codes
+
+
+def _run_zbarimg(image_path: Path, timeout: float) -> list[dict]:
+    res = subprocess.run(
+        ['zbarimg', '--quiet', '--xml', str(image_path)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if res.returncode == 4:
+        return []
+    if res.returncode not in (0,):
+        return []
+    return _parse_zbar_xml(res.stdout)
+
+
+def extract_barcodes(image_path: Path, *, timeout: float = 8.0) -> list[dict]:
+    """Decode QR codes and barcodes locally using `zbarimg`."""
+    if not shutil.which('zbarimg'):
+        return []
+    image_path = Path(image_path)
+    try:
+        codes = _run_zbarimg(image_path, timeout)
+        if codes:
+            return codes
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    # Retry once with a quiet white margin (and gentle upscale for tiny crops).
+    from PIL import Image, ImageOps
+
+    padded_path = create_private_temp_png(image_path.parent)
+    try:
+        with Image.open(image_path) as src:
+            rgb = src.convert('RGB')
+            w, h = rgb.size
+            if min(w, h) < 400:
+                resample = getattr(Image, 'Resampling', Image).NEAREST
+                rgb = rgb.resize((w * 2, h * 2), resample)
+            rgb = ImageOps.expand(rgb, border=24, fill=(255, 255, 255))
+            fd = os.open(padded_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as out:
+                rgb.save(out, format='PNG')
+        return _run_zbarimg(padded_path, timeout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    finally:
+        padded_path.unlink(missing_ok=True)
+
+
+def inspect_summary_announcement(result: dict) -> str:
+    """Build a concise screen-reader and status summary for an Inspect result."""
+    text_val = str(result.get('text') or '')
+    line_count = sum(1 for line in text_val.splitlines() if line.strip())
+    codes = result.get('codes') or []
+    code_count = len(codes)
+    parts = []
+    if line_count:
+        noun = 'line' if line_count == 1 else 'lines'
+        parts.append(f'{line_count} {noun} of text')
+    if code_count:
+        all_qr = all(str(c.get('type') or '').upper().startswith('QR') for c in codes)
+        if all_qr:
+            noun = 'QR code' if code_count == 1 else 'QR codes'
+        else:
+            noun = 'code' if code_count == 1 else 'codes'
+        parts.append(f'{code_count} {noun}')
+    if parts:
+        return 'Recognized ' + ' and '.join(parts)
+    dom = result.get('dominant_hex') or ''
+    if dom:
+        return f'No text or codes detected. Dominant color {dom}'
+    return 'No text or codes detected'
+
+
+def inspect_image(image_path: Path, *, ocr_timeout: float = 12.0, qr_timeout: float = 8.0) -> dict:
+    """Run 100% offline color, OCR and QR/barcode inspection on `image_path`."""
+    image_path = Path(image_path)
+    colors = extract_image_colors(image_path)
+    text = extract_ocr_text(image_path, timeout=ocr_timeout)
+    codes = extract_barcodes(image_path, timeout=qr_timeout)
+    result = {
+        'text': text,
+        'codes': codes,
+        'dominant_hex': colors['dominant_hex'],
+        'center_hex': colors['center_hex'],
+        'width': colors['width'],
+        'height': colors['height'],
+    }
+    result['summary'] = inspect_summary_announcement(result)
+    return result
+
+
+def resolve_window_target(
+    window_id: str,
+    windows: list[dict],
+    switcher_windows: list[dict] | None = None,
+) -> dict | None:
+    """Resolve a visible window by 'active', switcher ID, index, app_id, title or label."""
+    if not isinstance(window_id, str) or not windows:
+        return None
+    token = window_id.strip()
+    if not token:
+        return None
+    low = token.lower()
+    if low in ('active', 'focused'):
+        return next((w for w in windows if w.get('active')), windows[0] if windows else None)
+    if token.isdigit():
+        num = int(token)
+        if switcher_windows:
+            sw = next((w for w in switcher_windows if int(w.get('id', -1)) == num), None)
+            if sw is not None:
+                matched = match_window(windows, {
+                    'app_id': sw.get('app_id', ''),
+                    'title': sw.get('title', ''),
+                    'x': sw.get('x', 0),
+                    'y': sw.get('y', 0),
+                    'width': sw.get('width', 0),
+                    'height': sw.get('height', 0),
+                })
+                if matched is not None:
+                    return matched
+        if 0 <= num < len(windows):
+            return windows[num]
+    for field in ('app_id', 'title', 'label'):
+        hit = next((w for w in windows if str(w.get(field) or '').lower() == low), None)
+        if hit is not None:
+            return hit
+    return None
+
+
+def copy_text_to_clipboard(text: str, *, timeout: float = 5.0) -> bool:
+    """Publish UTF-8 text via wl-copy without keeping stdout/stderr pipes open."""
+    wl_copy = '/usr/bin/wl-copy' if os.access('/usr/bin/wl-copy', os.X_OK) else shutil.which('wl-copy')
+    if not wl_copy or not isinstance(text, str) or not text:
+        return False
+    try:
+        subprocess.run(
+            [wl_copy, '--type', 'text/plain;charset=utf-8'],
+            input=text.encode('utf-8'),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=True,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def copy_png_bytes_to_clipboard(data: bytes, *, timeout: float = 8.0) -> bool:
+    """Publish PNG image bytes via wl-copy without keeping stdout/stderr pipes open."""
+    wl_copy = '/usr/bin/wl-copy' if os.access('/usr/bin/wl-copy', os.X_OK) else shutil.which('wl-copy')
+    if not wl_copy or not data:
+        return False
+    try:
+        subprocess.run(
+            [wl_copy, '--type', 'image/png'],
+            input=data,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=True,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def discover_audio_sources() -> dict:
@@ -716,6 +1241,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         'kind': 'screenshot',
         'pointer': True, 'sound': True,
         'clipboard': True,
+        'inspectAutoCopy': False,
         'deviceAudio': False,
         'micAudio': False,
         'webcam': False,
@@ -740,7 +1266,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         defaults['mode'] = data['mode']
     if data.get('kind') in VALID_KINDS:
         defaults['kind'] = data['kind']
-    for key in ('pointer', 'sound', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
+    for key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'webcam'):
         if isinstance(data.get(key), bool):
             defaults[key] = data[key]
     for key in ('deviceAudioSource', 'micAudioSource', 'webcamDevice'):
@@ -775,6 +1301,7 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
             'pointer': bool(prefs['pointer']),
             'sound': bool(prefs['sound']),
             'clipboard': bool(prefs['clipboard']),
+            'inspectAutoCopy': bool(prefs.get('inspectAutoCopy', False)),
             'deviceAudio': bool(prefs['deviceAudio']),
             'micAudio': bool(prefs['micAudio']),
             'webcam': bool(prefs['webcam']),
@@ -1820,6 +2347,10 @@ class Capture:
         self.status_note = ''
         self.last_saved = ''
         self.last_identity = None
+        self.last_inspect: dict | None = None
+        self.last_inspect_png: bytes | None = None
+        self.inspect_seq = 0
+        self._inspect_gen = 0
         self.copy_error = ''
 
         self._starting_capture = False
@@ -1875,12 +2406,27 @@ class Capture:
     def locked(self):
         return self.lock_path().exists()
 
+    def _clear_inspect_state(self, *, publish: bool = False):
+        had = self.last_inspect is not None or self.last_inspect_png is not None
+        self.last_inspect = None
+        self.last_inspect_png = None
+        self._inspect_gen += 1
+        if had:
+            self.inspect_seq += 1
+        if publish and self.channel:
+            self.publish()
+
     def _lock_changed(self, monitor, file, other, event):
         if event == Gio.FileMonitorEvent.CREATED or self.locked():
             self._starting_capture = False
+            self._clear_inspect_state(publish=True)
             self._sync_live_previews()
             if self.state == 'recording':
                 self.stop_recording()
+            elif self.state == 'inspecting':
+                self.status_note = ''
+                self.error = False
+                self._set_state('idle')
             elif self.preparing or self.pending_timer or self.state == 'countdown' or (
                     self.overlay and self.overlay.mode == 'color'):
                 self.on_trigger()
@@ -1992,6 +2538,8 @@ class Capture:
             return 'countdown', 'Cancel', f'{verb} in {self.countdown_left} s · Cancel (Print Screen)'
         if self.state == 'saving':
             return 'idle', 'Saving…', 'Saving recording'
+        if self.state == 'inspecting':
+            return 'capturing', 'Inspecting…', 'Inspecting screen offline'
         if self.state == 'capturing':
             return 'capturing', '', 'Taking screenshot'
         if self.preparing:
@@ -2272,7 +2820,7 @@ class Capture:
 
     def on_trigger(self):
         """Handle app tray icon press or Print Screen key press."""
-        if self.state in ('capturing', 'saving'):
+        if self.state in ('capturing', 'inspecting', 'saving'):
             # The file may be visible while its clipboard owner is starting.
             # Remember a request to review it, never launch a second capture.
             self.reopen = True
@@ -2779,7 +3327,7 @@ class Capture:
                     win_index = i
                     break
         out_names = [o['label'] for o in self.outputs]
-        if self.prefs['kind'] == 'screenshot' and len(out_names) > 1:
+        if self.prefs['kind'] in ('screenshot', 'inspect') and len(out_names) > 1:
             out_names.insert(0, 'All displays')
         out_index = 0
         if self.selected_output:
@@ -2805,7 +3353,14 @@ class Capture:
             'pointer': bool(self.prefs['pointer']),
             'sound': bool(self.prefs['sound']),
             'clipboard': bool(self.prefs['clipboard']),
+            'inspectAutoCopy': bool(self.prefs.get('inspectAutoCopy', False)),
             'clipboardAvailable': bool(shutil.which('wl-copy')),
+            'tesseractAvailable': bool(shutil.which('tesseract')),
+            'zbarAvailable': bool(shutil.which('zbarimg')),
+            'inspecting': self.state == 'inspecting',
+            'inspectSeq': self.inspect_seq,
+            'inspectHasImage': bool(self.last_inspect_png),
+            'inspect': self.last_inspect,
             'deviceAudio': bool(self.prefs['deviceAudio']),
             'micAudio': bool(self.prefs['micAudio']),
             'webcam': bool(self.prefs['webcam']),
@@ -2852,6 +3407,13 @@ class Capture:
         if channel is not self.channel or not isinstance(message, list) or len(message) != 2:
             return
         key, value = message
+        if key == 'cancel' and self.state == 'inspecting':
+            self._inspect_gen += 1
+            self.status_note = 'Inspection cancelled.'
+            self.error = False
+            self._set_state('idle')
+            self.close_dialog()
+            return
         if self.state != 'idle':
             return
         if self.error:
@@ -2870,9 +3432,51 @@ class Capture:
         elif key == 'kind' and value in VALID_KINDS:
             self.prefs['kind'] = value
             save_preferences(self.personal, self.prefs)
-        elif key in ('pointer', 'sound', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
+        elif key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'webcam'):
             self.prefs[key] = bool(value)
             save_preferences(self.personal, self.prefs)
+        elif key == 'inspectCopyText':
+            payload = value if isinstance(value, str) and value else (self.last_inspect or {}).get('text', '')
+            self._copy_inspect_text(payload, 'Recognized text copied.', 'Nothing to copy.')
+            return
+        elif key == 'inspectCopyHex':
+            hex_val = value if isinstance(value, str) and INSPECT_HEX_RE.match(value) else (self.last_inspect or {}).get('dominant_hex', '')
+            self._copy_inspect_text(hex_val.upper() if hex_val else '', f'Copied {hex_val.upper()}.', 'No color swatch to copy.')
+            return
+        elif key == 'inspectCopyCode':
+            codes = (self.last_inspect or {}).get('codes') or []
+            if type(value) is int and 0 <= value < len(codes):
+                entry = codes[value]
+                label = 'Link copied.' if entry.get('is_url') else 'Code copied.'
+                self._copy_inspect_text(entry.get('data', ''), label, 'No code to copy.')
+            return
+        elif key == 'inspectOpenLink':
+            codes = (self.last_inspect or {}).get('codes') or []
+            if type(value) is int and 0 <= value < len(codes):
+                self._open_inspect_link(str(codes[value].get('data') or ''))
+            return
+        elif key == 'inspectLookup':
+            raw = value if isinstance(value, str) and value.strip() else (self.last_inspect or {}).get('text', '')
+            self._lookup_inspect_term(raw)
+            return
+        elif key == 'inspectOpenEditor':
+            raw = value if isinstance(value, str) and value else (self.last_inspect or {}).get('text', '')
+            self._open_inspect_in_editor(raw)
+            return
+        elif key == 'inspectSamplePixel':
+            self._sample_inspect_pixel()
+            return
+        elif key == 'inspectCopyImage':
+            self._copy_inspect_image()
+            return
+        elif key == 'inspectSaveImage':
+            self._save_inspect_image()
+            return
+        elif key == 'inspectClear':
+            self._clear_inspect_state(publish=False)
+            self.status_note = 'Cleared inspection result.'
+            self.publish()
+            return
         elif key in ('deviceAudioIndex', 'micAudioIndex', 'webcamIndex') and type(value) is int:
             kind_key = key[:-5]
             pref_key = {'deviceAudio': 'deviceAudioSource', 'micAudio': 'micAudioSource', 'webcam': 'webcamDevice'}[kind_key]
@@ -3154,6 +3758,8 @@ class Capture:
         try:
             if self.prefs['kind'] == 'screenshot':
                 self._take_screenshot(region, output)
+            elif self.prefs['kind'] == 'inspect':
+                self._run_inspect(region, output)
             else:
                 self._start_recording(region, output)
         except OSError:
@@ -3192,6 +3798,414 @@ class Capture:
                 self._failed('Screenshot failed. Check the target and save folder.')
             else:
                 self._saved(future.result())
+
+        self.pool.submit(worker).add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def _copy_inspect_text(self, text: str, ok_note: str, empty_note: str):
+        if not text:
+            self.status_note = empty_note
+            self.publish()
+            return
+        seq = self.inspect_seq
+
+        def done(future):
+            if self.inspect_seq != seq or self.locked():
+                return
+            ok = not future.exception() and bool(future.result())
+            self.error = not ok
+            self.status_note = ok_note if ok else 'Could not copy. Check that wl-copy is available.'
+            self.publish()
+
+        self.pool.submit(copy_text_to_clipboard, text).add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def _copy_inspect_image(self):
+        png_bytes = self.last_inspect_png
+        if not png_bytes:
+            self.status_note = 'No inspected image to copy.'
+            self.publish()
+            return
+        seq = self.inspect_seq
+
+        def done(future):
+            if self.inspect_seq != seq or self.locked():
+                return
+            ok = not future.exception() and bool(future.result())
+            self.error = not ok
+            self.status_note = 'Inspected image copied.' if ok else 'Could not copy image.'
+            self.publish()
+
+        self.pool.submit(copy_png_bytes_to_clipboard, png_bytes).add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def _save_inspect_image(self):
+        png_bytes = self.last_inspect_png
+        if not png_bytes or self.locked():
+            self.status_note = 'No inspected image to save.'
+            self.publish()
+            return
+        try:
+            target_dir = Path(self.prefs['picturesDir'])
+            target_dir.mkdir(parents=True, exist_ok=True)
+            out_path = unique_capture_path(target_dir, 'screenshot')
+            part = out_path.with_name('.' + out_path.name + '.' + os.urandom(8).hex() + '.part')
+            fd = os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(png_bytes)
+                publish_screenshot(part, out_path)
+            except Exception:
+                part.unlink(missing_ok=True)
+                raise
+            self.last_saved = str(out_path)
+            self.last_identity = self._identity(out_path)
+            self.error = False
+            self.status_note = f'Saved {out_path.name}'
+        except OSError:
+            self.error = True
+            self.status_note = 'Cannot write to the save folder. Choose another folder.'
+        self.publish()
+
+    def _open_inspect_link(self, url: str):
+        if self.locked():
+            return
+        if not is_safe_http_url(url):
+            self.error = True
+            self.status_note = 'Blocked unsafe link scheme. Only http and https links can be opened.'
+            self.publish()
+            return
+        opener = None
+        for candidate in (self.root / 'bin/xdg-open', Path('/usr/lib/lumenstep/bin/xdg-open')):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                opener = [str(candidate), '--', url]
+                break
+        if opener is None and shutil.which('gio'):
+            opener = ['gio', 'open', '--', url]
+        elif opener is None and shutil.which('xdg-open'):
+            opener = ['xdg-open', url]
+        if opener is None:
+            self.error = True
+            self.status_note = 'No web browser available to open this link.'
+            self.publish()
+            return
+        try:
+            subprocess.Popen(
+                opener,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.error = False
+            self.status_note = 'Opened link in browser.'
+        except OSError:
+            self.error = True
+            self.status_note = 'Could not open link in browser.'
+        self.publish()
+
+    def _lookup_inspect_term(self, raw_text: str):
+        term = extract_lookup_term(raw_text)
+        if not term:
+            self.status_note = 'Select a word or recognize text first.'
+            self.publish()
+            return
+        binary = self.root / 'opt/LumenDictionary.app/LumenDictionary'
+        if not binary.is_file():
+            binary = Path('/opt/LumenDictionary.app/LumenDictionary')
+        if not binary.is_file():
+            self.error = True
+            self.status_note = 'Dictionary is not installed.'
+            self.publish()
+            return
+        try:
+            xdg_cfg = os.getenv('XDG_CONFIG_HOME')
+            cfg_base = Path(xdg_cfg) if xdg_cfg else Path.home() / '.config'
+            src_plist = cfg_base / 'lumenstep/dictionary.plist'
+            state_data: dict = {}
+            if src_plist.is_file():
+                try:
+                    loaded = plistlib.loads(src_plist.read_bytes())
+                    if isinstance(loaded, dict):
+                        for k in ('history', 'favorites'):
+                            if isinstance(loaded.get(k), list):
+                                state_data[k] = loaded[k]
+                except (OSError, ValueError, plistlib.InvalidFileException):
+                    pass
+            state_data['reading'] = {'word': term, 'query': term, 'source': 'all', 'tab': 0}
+            lookup_path = self.runtime / 'lumen-dict-lookup.plist'
+            fd = os.open(lookup_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as out:
+                plistlib.dump(state_data, out, fmt=plistlib.FMT_XML)
+            env = dict(os.environ, LUMEN_DICT_STATE=str(lookup_path))
+            if self.installed:
+                env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+            subprocess.Popen(
+                [str(binary), '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
+                 '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+                 '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.close_dialog()
+        except OSError:
+            self.error = True
+            self.status_note = 'Could not launch Dictionary.'
+            self.publish()
+
+    def _open_inspect_in_editor(self, raw_text: str):
+        if not raw_text:
+            self.status_note = 'No recognized text to open.'
+            self.publish()
+            return
+        try:
+            stamp = datetime.now().strftime('%Y-%m-%d %H-%M-%S')
+            target = self.runtime / f'Inspect {stamp}.txt'
+            fd = os.open(target, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                out.write(raw_text)
+            if hasattr(self.desktop, 'open'):
+                try:
+                    self.desktop.open('Editor', args=[str(target)])
+                    self.close_dialog()
+                    return
+                except Exception:
+                    pass
+            binary = self.root / 'opt/LumenEditor.app/LumenEditor'
+            if not binary.is_file():
+                binary = Path('/opt/LumenEditor.app/LumenEditor')
+            if not binary.is_file():
+                self.error = True
+                self.status_note = 'Editor is not installed.'
+                self.publish()
+                return
+            env = dict(os.environ)
+            if self.installed:
+                env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+            subprocess.Popen(
+                [str(binary), str(target), '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
+                 '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+                 '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.close_dialog()
+        except OSError:
+            self.error = True
+            self.status_note = 'Could not open text in Editor.'
+            self.publish()
+
+    def _sample_inspect_pixel(self):
+        if self.locked() or not self.outputs:
+            self._failed('No display found to sample.')
+            return
+        outputs = list(self.outputs)
+        self.close_dialog()
+
+        def open_sampler():
+            self._set_state('picking')
+
+            def ready(future):
+                if self.stopped or self.preparing is not future:
+                    return False
+                self.preparing = None
+                if not self.locked():
+                    if future.exception():
+                        self.error = True
+                        self.status_note = 'Could not sample this display. Try again.'
+                    else:
+                        hex_val = future.result()
+                        if self.last_inspect is None:
+                            self.last_inspect = {
+                                'text': '',
+                                'codes': [],
+                                'dominant_hex': hex_val,
+                                'center_hex': hex_val,
+                                'width': 1,
+                                'height': 1,
+                                'summary': f'Sampled color {hex_val}',
+                            }
+                            self.inspect_seq += 1
+                        else:
+                            updated = dict(self.last_inspect)
+                            updated['dominant_hex'] = hex_val
+                            updated['center_hex'] = hex_val
+                            updated['summary'] = f'Sampled color {hex_val}'
+                            self.last_inspect = updated
+                        self.error = False
+                        self.status_note = f'Sampled color {hex_val}'
+                if self.overlay is not None:
+                    self.overlay._finish(None)
+                else:
+                    self._set_state('idle')
+                    self.show_dialog()
+                return False
+
+            def picked(region):
+                if self.stopped:
+                    return
+                if region is None:
+                    self.overlay = None
+                    if self.pending_timer:
+                        GLib.source_remove(self.pending_timer)
+                        self.pending_timer = 0
+                    if self.preparing:
+                        self.preparing.cancel()
+                        self.preparing = None
+                    self._set_state('idle')
+                    if not self.locked():
+                        self.show_dialog()
+                    return
+                if self.state != 'picking' or self.locked():
+                    if self.overlay is not None:
+                        self.overlay._finish(None)
+                    return
+
+                def read_pixel():
+                    if self.locked():
+                        if self.overlay is not None:
+                            self.overlay._finish(None)
+                        return
+                    self.preparing = self.pool.submit(sample_color, region, outputs)
+                    self.preparing.add_done_callback(lambda f: GLib.idle_add(ready, f))
+
+                self._after_unmap(80, read_pixel)
+
+            self._open_picker('color', [], outputs, picked)
+            return False
+
+        self._after_unmap(140, open_sampler)
+
+    def _run_inspect(self, region, output_name):
+        gen = self._inspect_gen + 1
+        self._inspect_gen = gen
+        mode = self.prefs['mode']
+        outputs = list(self.outputs)
+        helper = self._helper_binary()
+        auto_copy = bool(self.prefs.get('inspectAutoCopy', False))
+        self._set_state('capturing')
+
+        def enter_inspecting():
+            if gen != self._inspect_gen or self.stopped or self.locked():
+                return False
+            self._set_state('inspecting')
+            self.status_note = 'Analyzing selection offline…'
+            self.error = False
+            self.show_dialog()
+            return False
+
+        def worker():
+            tmp_path = create_private_temp_png(self.runtime)
+            try:
+                capture_inspect_png(
+                    tmp_path,
+                    mode=mode,
+                    region=region,
+                    output_name=output_name,
+                    outputs=outputs,
+                    helper_path=helper,
+                )
+                raw_size = tmp_path.stat().st_size
+                png_bytes = tmp_path.read_bytes() if raw_size <= INSPECT_MAX_IMAGE_BYTES else None
+                GLib.idle_add(enter_inspecting)
+                result = inspect_image(tmp_path)
+                copied_note = ''
+                copy_failed = False
+                if auto_copy and result.get('text'):
+                    if copy_text_to_clipboard(result['text']):
+                        copied_note = ' · Text copied.'
+                    else:
+                        copied_note = ' · Could not copy text.'
+                        copy_failed = True
+                return result, png_bytes, copied_note, copy_failed
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+        def done(future):
+            if gen != self._inspect_gen or self.stopped:
+                return
+            if self.locked():
+                self._clear_inspect_state(publish=False)
+                self._set_state('idle')
+                return
+            if future.exception():
+                self._failed('Inspect failed. Check the target and try again.')
+                self.show_dialog()
+                return
+            result, png_bytes, copied_note, copy_failed = future.result()
+            self.last_inspect = result
+            self.last_inspect_png = png_bytes
+            self.inspect_seq += 1
+            self.selected_region = None
+            self.selected_window = None
+            self.error = copy_failed
+            self.status_note = result['summary'] + copied_note
+            self._set_state('idle')
+            if not self.channel:
+                self.show_dialog()
+            else:
+                self.publish()
+
+        self.pool.submit(worker).add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def run_cli_inspect(self, *, mode: str, region, output_name, outputs, copy: bool, on_done):
+        """Run offline inspection for `lumen-capture inspect` without touching UI prefs or ~/Pictures."""
+        if self.stopped or self.locked():
+            on_done({'error': 'Session locked. Unlock before using capture.'})
+            return
+        if alerts := getattr(self.desktop, 'notifications', None):
+            alerts.stop_cue()
+            alerts.hide()
+            if Gdk is not None and Gdk.Display.get_default() is not None:
+                Gdk.Display.get_default().sync()
+        gen = self._inspect_gen + 1
+        self._inspect_gen = gen
+        helper = self._helper_binary()
+        self._set_state('capturing')
+
+        def enter_inspecting():
+            if gen == self._inspect_gen and self.state == 'capturing' and not self.stopped and not self.locked():
+                self._set_state('inspecting')
+            return False
+
+        def worker():
+            tmp_path = create_private_temp_png(self.runtime)
+            try:
+                capture_inspect_png(
+                    tmp_path,
+                    mode=mode,
+                    region=region,
+                    output_name=output_name,
+                    outputs=outputs,
+                    helper_path=helper,
+                )
+                GLib.idle_add(enter_inspecting)
+                result = inspect_image(tmp_path)
+                reply = {
+                    'text': result['text'],
+                    'codes': result['codes'],
+                    'dominant_hex': result['dominant_hex'],
+                    'width': result['width'],
+                    'height': result['height'],
+                }
+                if copy:
+                    to_copy = result['text'] or (result['codes'][0]['data'] if result['codes'] else result['dominant_hex'])
+                    if to_copy and not copy_text_to_clipboard(to_copy):
+                        reply['error'] = 'Inspected, but could not copy to clipboard.'
+                return reply
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+        def done(future):
+            if gen != self._inspect_gen:
+                return
+            self._set_state('idle')
+            if self.locked():
+                on_done({'error': 'Session locked. Unlock before using capture.'})
+            elif future.exception():
+                on_done({'error': f'Inspect failed. {future.exception()}'})
+            else:
+                on_done(future.result())
 
         self.pool.submit(worker).add_done_callback(lambda f: GLib.idle_add(done, f))
 
@@ -3412,4 +4426,5 @@ class Capture:
         if self.webcam_stage is not None:
             self.webcam_stage.stop()
             self.webcam_stage = None
+        self._clear_inspect_state(publish=False)
         self.close_dialog()
