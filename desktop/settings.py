@@ -34,7 +34,7 @@ DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14, bluetooth=15)
+             about=14, bluetooth=15, continuity=16)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -64,6 +64,8 @@ def setting_page(key):
         return PAGES['lock']
     if key.startswith('bluetooth'):
         return PAGES['bluetooth']
+    if key.startswith('continuity'):
+        return PAGES['continuity']
     if is_default_setting_key(key):
         return PAGES['defaults']
     return PAGES['network']
@@ -232,6 +234,8 @@ class Settings:
         self.network = self.indicator(bar, self.network_symbol, 'Network', self.open_network)
         self.network.connect('button-press-event', self.network_press)
         self._bt_active_page = False
+        self.continuity_service = None
+        self._continuity_timer = 0
         bt_enabled = bool((PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
                           or os.getenv('LUMEN_BLUEZ_BUS', '').strip().lower() == 'session')
         self.bluetooth_service = bluetooth.BluetoothService(
@@ -377,6 +381,44 @@ class Settings:
     def _on_bluetooth_pairing(self, req):
         if req and self.channel:
             self.publish(PAGES['bluetooth'])
+            if self.process and self.process.poll() is None:
+                subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
+        elif self.channel:
+            self.publish()
+
+    def attach_continuity(self, service):
+        self.continuity_service = service
+        self._sync_continuity_timer()
+
+    def _sync_continuity_timer(self):
+        svc = getattr(self, 'continuity_service', None)
+        need = bool(self.channel and svc is not None and svc.visibility == 'everyone')
+        if need and not getattr(self, '_continuity_timer', 0):
+            self._continuity_timer = GLib.timeout_add_seconds(1, self._tick_continuity_ui)
+        elif not need and getattr(self, '_continuity_timer', 0):
+            GLib.source_remove(self._continuity_timer)
+            self._continuity_timer = 0
+
+    def _tick_continuity_ui(self):
+        svc = getattr(self, 'continuity_service', None)
+        if not self.channel or svc is None or svc.visibility != 'everyone':
+            self._continuity_timer = 0
+            return False
+        svc.check_timers()
+        self.publish()
+        return True
+
+    def on_continuity_changed(self):
+        net = getattr(self, 'network_controls', None)
+        if net is not None:
+            net.on_status_updated()
+        self._sync_continuity_timer()
+        if self.channel:
+            self.publish()
+
+    def on_continuity_pairing(self, req):
+        if req and self.channel:
+            self.publish(PAGES['continuity'])
             if self.process and self.process.poll() is None:
                 subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
         elif self.channel:
@@ -806,6 +848,9 @@ class Settings:
         if self.channel is channel:
             self.channel = self.last = None
             self.revealed_serial = ''
+            if getattr(self, '_continuity_timer', 0):
+                GLib.source_remove(self._continuity_timer)
+                self._continuity_timer = 0
             if getattr(self, '_bt_active_page', False):
                 self._bt_active_page = False
                 bt_svc = getattr(self, 'bluetooth_service', None)
@@ -1043,6 +1088,7 @@ class Settings:
                     joinModes=[wifi.join_mode(sec, active) for (_, sec), (active, _, _) in self.networks],
                     saved=[name for name, _ in self.saved],
                     bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
+                    continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()))
         if page is not None:
             data['page'] = page
@@ -1192,6 +1238,10 @@ class Settings:
             return {key: int(self.battery_saver.auto_saver)}
         if key == 'bluetooth.power' and self.bluetooth_service.state.get('present'):
             return {key: int(bool(self.bluetooth_service.state.get('powered')))}
+        if key == 'continuity.enabled' and getattr(self, 'continuity_service', None) is not None:
+            return {key: int(bool(self.continuity_service.enabled))}
+        if key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
+            return {key: self.continuity_service.visibility}
         if key in ('size', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
@@ -1248,6 +1298,14 @@ class Settings:
             if value not in (0, 1, False, True):
                 raise ValueError()
             self.bluetooth_service.set_powered(bool(value))
+        elif key == 'continuity.enabled' and getattr(self, 'continuity_service', None) is not None:
+            if value not in (0, 1, False, True):
+                raise ValueError()
+            self.continuity_service.set_enabled(bool(value))
+        elif key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
+            from continuity import VISIBILITY_MODES
+            mode = VISIBILITY_MODES[value] if type(value) is int and 0 <= value < len(VISIBILITY_MODES) else value
+            self.continuity_service.set_visibility(mode)
         elif key == 'mode':
             a.set_mode(A.VALID_MODES[value])
         elif key == 'schedule':
@@ -1421,6 +1479,31 @@ class Settings:
                 accepted = bool(value[1])
                 secret = str(value[2]) if len(value) >= 3 and value[2] is not None else ''
                 self.bluetooth_service.reply_pairing(req_id, accepted, secret=secret)
+                return
+            elif key.startswith('continuity.') and getattr(self, 'continuity_service', None) is not None:
+                svc = self.continuity_service
+                if key == 'continuity.scan':
+                    svc.set_scanning(bool(value))
+                elif key == 'continuity.pair' and isinstance(value, str):
+                    svc.pair_nearby_device(value)
+                elif key == 'continuity.pairing.reply' and isinstance(value, list) and len(value) >= 2:
+                    svc.reply_pairing(int(value[0]), bool(value[1]))
+                elif key == 'continuity.unpair' and isinstance(value, str):
+                    svc.unpair_device(value)
+                elif key == 'continuity.storage' and isinstance(value, list) and len(value) >= 2:
+                    svc.set_storage_mounted(str(value[0]), bool(value[1]))
+                elif key == 'continuity.hotspot' and isinstance(value, list) and len(value) >= 2:
+                    svc.toggle_phone_hotspot(str(value[0]), bool(value[1]))
+                elif key == 'continuity.drop.accept' and isinstance(value, str):
+                    svc.accept_drop(value)
+                elif key == 'continuity.drop.decline' and isinstance(value, str):
+                    svc.decline_drop(value)
+                elif key == 'continuity.drop.cancel' and isinstance(value, str):
+                    svc.cancel_transfer(value)
+                elif key == 'continuity.handoff.accept' and isinstance(value, str):
+                    svc.accept_handoff(value, desktop=self.desktop)
+                elif key == 'continuity.handoff.dismiss' and isinstance(value, str):
+                    svc.dismiss_handoff(value)
                 return
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)

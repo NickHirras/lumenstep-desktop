@@ -60,3 +60,9 @@ Nested personal sessions use their own Documents folder. The offline demo starts
 In an installed personal session, enable **Drive** for a Google account in **System Settings → Online Accounts**. A second browser sign-in authorizes rclone. Use the address shown on the account card. Each Drive appears separately in Locations with its email address. The desktop manages the mounts, so you can leave personal rclone configurations alone.
 
 Search filters the open folder. Select a file to inspect its metadata, then open it or press Space to download its content. Supported Google document shortcuts open in the browser. Saves upload in the background. Check important transfers online before disconnecting. Resolve duplicate names in the same folder in the web interface. See [Online Accounts](../google/README.md) for permissions, storage and recovery.
+
+## Continuity & Paired Phone Storage
+
+When **System Settings → Continuity** is enabled in a personal session and a paired phone exposes shared storage (via KDE Connect `sftp` or the Continuity bridge under `$XDG_RUNTIME_DIR/lumenstep-continuity/mounts/<device>`), Files lists **`<Phone Name>`** under **Locations** so photos and downloads can be browsed and previewed with `Space` Quick Look. Disconnecting or unpairing the device removes the location immediately and returns open views to Home.
+
+Secondary-click selected files (or use **File → Send to Device…**) to send files to an online paired peer via **Send to Device → `<Peer Name>`**, or open Continuity settings via **Send to Nearby Device…**. Preview and demo sessions keep Continuity isolated.

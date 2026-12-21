@@ -16,6 +16,202 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "FilesTypes.inc"
+#include <sys/socket.h>
+#include <sys/un.h>
+
+static NSDictionary *continuityMounts;
+static NSDictionary *continuityPathToName;
+
+static NSString *continuityBaseDir(void)
+{
+    const char *explicitDir = getenv("LUMEN_CONTINUITY_DIR");
+    if (explicitDir && explicitDir[0] == '/') {
+        return [NSString stringWithUTF8String:explicitDir];
+    }
+    if (!installedSession() && !getenv("LUMEN_PERSONAL") && !getenv("LUMEN_CONTINUITY_TEST")) {
+        return nil;
+    }
+    const char *run = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+    if (!run || run[0] != '/') return nil;
+    return [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumenstep-continuity"];
+}
+
+static BOOL updateContinuityMounts(void)
+{
+    NSString *base = continuityBaseDir();
+    NSMutableDictionary *next = [NSMutableDictionary dictionary];
+    if (base) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *mountsJson = [base stringByAppendingPathComponent:@"mounts.json"];
+        NSData *data = [NSData dataWithContentsOfFile:mountsJson];
+        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+        if ([parsed isKindOfClass:[NSDictionary class]]) {
+            for (NSString *label in parsed) {
+                id rawPath = [parsed objectForKey:label];
+                if (![label isKindOfClass:[NSString class]] || ![label length]) continue;
+                if (![rawPath isKindOfClass:[NSString class]] || ![rawPath hasPrefix:@"/"]) continue;
+                NSString *real = [rawPath stringByResolvingSymlinksInPath];
+                BOOL isDir = NO;
+                if ([fm fileExistsAtPath:real isDirectory:&isDir] && isDir) {
+                    [next setObject:real forKey:label];
+                }
+            }
+        }
+    }
+    if ((continuityMounts && [continuityMounts isEqual:next]) || (!continuityMounts && ![next count])) {
+        return NO;
+    }
+    [continuityMounts release];
+    continuityMounts = [next copy];
+    NSMutableDictionary *rev = [NSMutableDictionary dictionary];
+    for (NSString *label in continuityMounts) {
+        [rev setObject:label forKey:[continuityMounts objectForKey:label]];
+    }
+    [continuityPathToName release];
+    continuityPathToName = [rev copy];
+    return YES;
+}
+
+static NSString *continuityMountRoot(NSString *path)
+{
+    if (![path length] || ![continuityMounts count]) return nil;
+    NSString *real = [path stringByResolvingSymlinksInPath];
+    for (NSString *root in [continuityMounts allValues]) {
+        if ([real isEqual:root] || [real hasPrefix:[root stringByAppendingString:@"/"]]) {
+            return root;
+        }
+    }
+    return nil;
+}
+
+static NSString *continuityMountName(NSString *rootPath)
+{
+    if (![rootPath length] || ![continuityPathToName count]) return nil;
+    return [continuityPathToName objectForKey:[rootPath stringByResolvingSymlinksInPath]];
+}
+
+static NSArray *lumenFavoritesWithContinuity(void)
+{
+    NSArray *base = favorites();
+    if (![continuityMounts count]) return base;
+    NSMutableArray *merged = [NSMutableArray arrayWithArray:base];
+    for (NSString *label in [[continuityMounts allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+        if (![merged containsObject:label]) [merged addObject:label];
+    }
+    return merged;
+}
+
+static NSString *lumenFavoritePathWithContinuity(NSString *name)
+{
+    NSString *mountPath = [continuityMounts objectForKey:name];
+    if (mountPath) return mountPath;
+    return favoritePath(name);
+}
+
+static BOOL lumenIsInsideRoot(NSString *path)
+{
+    if (isInsideRoot(path)) return YES;
+    return continuityMountRoot(path) != nil;
+}
+
+static BOOL lumenIsStrictlyInsideRoot(NSString *path)
+{
+    if (isStrictlyInsideRoot(path)) return YES;
+    if (![path length]) return NO;
+    NSString *root = continuityMountRoot(path);
+    if (!root) return NO;
+    NSString *real = [path stringByResolvingSymlinksInPath];
+    return [real hasPrefix:[root stringByAppendingString:@"/"]];
+}
+
+static NSArray *lumenContinuityPeers(void)
+{
+    NSString *base = continuityBaseDir();
+    if (!base) return [NSArray array];
+    NSString *peersPath = [base stringByAppendingPathComponent:@"peers.json"];
+    NSData *data = [NSData dataWithContentsOfFile:peersPath];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    if (![parsed isKindOfClass:[NSArray class]]) return [NSArray array];
+    NSMutableArray *out = [NSMutableArray array];
+    for (id item in parsed) {
+        if ([item isKindOfClass:[NSDictionary class]] && [item objectForKey:@"id"] && [item objectForKey:@"name"]) {
+            [out addObject:item];
+        }
+    }
+    return out;
+}
+
+static BOOL lumenContinuitySendRequest(NSDictionary *req)
+{
+    NSString *base = continuityBaseDir();
+    if (!base) return NO;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:req options:0 error:NULL];
+    if (!json) return NO;
+    NSMutableData *packet = [NSMutableData dataWithData:json];
+    [packet appendBytes:"\n" length:1];
+
+    NSString *sockPath = [base stringByAppendingPathComponent:@"control.sock"];
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        const char *cpath = [sockPath fileSystemRepresentation];
+        if (strlen(cpath) < sizeof(addr.sun_path)) {
+            strncpy(addr.sun_path, cpath, sizeof(addr.sun_path) - 1);
+            if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                const uint8_t *buf = [packet bytes];
+                size_t rem = [packet length];
+                BOOL sent = YES;
+                while (rem > 0) {
+                    ssize_t n = write(fd, buf, rem);
+                    if (n < 0) { if (errno == EINTR) continue; sent = NO; break; }
+                    buf += n; rem -= (size_t)n;
+                }
+                close(fd);
+                if (sent) return YES;
+            }
+        }
+        close(fd);
+    }
+
+    // Fallback: atomic outbox drop request polled by ContinuityService.
+    NSString *outbox = [base stringByAppendingPathComponent:@"outbox"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm createDirectoryAtPath:outbox withIntermediateDirectories:YES attributes:nil error:NULL]) return NO;
+    static unsigned long dropSeq = 0;
+    NSString *finalPath = [outbox stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"drop-%d-%lu.json", (int)getpid(), ++dropSeq]];
+    NSString *tmpPath = [outbox stringByAppendingPathComponent:
+        [NSString stringWithFormat:@".drop-%d-%lu.tmp", (int)getpid(), dropSeq]];
+    int ofd = open([tmpPath fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (ofd < 0) return NO;
+    ssize_t wrote = write(ofd, [packet bytes], [packet length]);
+    int ok = (wrote == (ssize_t)[packet length]) && (fsync(ofd) == 0);
+    close(ofd);
+    if (!ok || rename([tmpPath fileSystemRepresentation], [finalPath fileSystemRepresentation]) != 0) {
+        unlink([tmpPath fileSystemRepresentation]);
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL lumenContinuityOpenSettings(void)
+{
+    if (lumenContinuitySendRequest([NSDictionary dictionaryWithObject:@"open_settings" forKey:@"action"])) {
+        return YES;
+    }
+    const char *out = getenv("LUMEN_OUT") ?: getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+    if (!out || out[0] != '/') return NO;
+    NSString *path = [[NSString stringWithUTF8String:out] stringByAppendingPathComponent:@"show-settings"];
+    return [@"continuity\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+#define favorites lumenFavoritesWithContinuity
+#define favoritePath lumenFavoritePathWithContinuity
+#define isInsideRoot lumenIsInsideRoot
+#define isStrictlyInsideRoot lumenIsStrictlyInsideRoot
+
 #import "FilesAssociations.inc"
 #import "FilesTransfer.inc"
 #import "FilesActivity.inc"
@@ -450,6 +646,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     BOOL secondary;
     BOOL loadingDirectory;
     NSTimer *driveTimer;
+    NSTimer *continuityTimer;
     NSImage *thumbnail;
     NSString *textSnippet;
     NSUInteger textLineCount;
@@ -654,6 +851,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)favoritesChanged:(NSNotification *)note;
 - (void)drawDropOutline:(NSRect)rect radius:(CGFloat)radius;
 - (NSArray *)locationNames;
+- (NSArray *)selectedNodes;
 - (NSString *)favoriteName:(NSString *)path;
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
 - (NSMenu *)locationContextMenu;
@@ -1391,6 +1589,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     LMAnnounce(self,message);
     [statusTimer invalidate];
+    [driveTimer invalidate];
+    [continuityTimer invalidate];
     statusTimer = nil;
     [message retain];
     [statusMessage release];
@@ -1500,6 +1700,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (installedSession()) {
         updateDriveRoots();
         driveTimer = [NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(checkDrives:)
+            userInfo:nil repeats:YES];
+    }
+    if (continuityBaseDir()) {
+        updateContinuityMounts();
+        continuityTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(checkContinuity:)
             userInfo:nil repeats:YES];
     }
     if (!secondary) [self loadPersistedState];
@@ -1750,6 +1955,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (surfaceHoverTrack) [self removeTrackingRect:surfaceHoverTrack];
     [statusTimer invalidate];
+    [driveTimer invalidate];
+    [continuityTimer invalidate];
     [statusMessage release];
     [tabs release];
     [favoritePaths release]; [dragFavorite release];
@@ -1917,6 +2124,62 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [self collectRecursiveMatchesInPath:[node path] query:query into:results depth:depth + 1];
         }
     }
+}
+
+- (void)checkContinuity:(NSTimer *)timer
+{
+    if (!continuityBaseDir()) { [timer invalidate]; continuityTimer = nil; return; }
+    BOOL wasMount = continuityMountRoot([self currentPath]) != nil;
+    if (updateContinuityMounts()) {
+        if (wasMount && !continuityMountRoot([self currentPath])) {
+            [self navigate:documentsRoot() record:YES];
+            [self showStatus:@"Device storage disconnected"];
+        }
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)sendSelectedToDevice:(NSMenuItem *)sender
+{
+    NSDictionary *peer = [sender representedObject];
+    if (![peer isKindOfClass:[NSDictionary class]]) return;
+    NSString *peerId = [peer objectForKey:@"id"];
+    NSString *peerName = [peer objectForKey:@"name"] ?: peerId;
+    NSMutableArray *paths = [NSMutableArray array];
+    for (FSNode *n in [self selectedNodes]) {
+        if (![n isLink] && ![n isDirectory]) [paths addObject:[[n path] stringByResolvingSymlinksInPath]];
+    }
+    if (![paths count]) {
+        [self showStatus:@"Select one or more regular files to send"];
+        return;
+    }
+    NSDictionary *req = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"send_files", @"action",
+        peerId, @"peer_id",
+        paths, @"paths",
+        nil];
+    if (lumenContinuitySendRequest(req)) {
+        [self showStatus:[NSString stringWithFormat:@"Sending %lu item%@ to %@",
+            (unsigned long)[paths count], [paths count] == 1 ? @"" : @"s", peerName]];
+        if (getenv("LUMEN_FILES_TEST")) {
+            NSLog(@"FilesContinuity: send %lu to %@", (unsigned long)[paths count], peerName);
+        }
+    } else {
+        [self showStatus:@"Continuity service is unavailable"];
+    }
+}
+
+- (void)sendSelectedToNearbyDevice:(id)sender
+{
+    (void)sender;
+    NSArray *peers = lumenContinuityPeers();
+    if (![peers count]) {
+        lumenContinuityOpenSettings();
+        [self showStatus:@"Open System Settings → Continuity to pair a device"];
+        return;
+    }
+    lumenContinuityOpenSettings();
+    [self showStatus:@"Choose a nearby device in System Settings → Continuity"];
 }
 
 - (void)checkDrives:(NSTimer *)timer
@@ -2926,7 +3189,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     NSMutableArray *chain = [NSMutableArray array];
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-    NSString *root = driveRoot(cur) ?: navigationRoot();
+    NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
     FilesTab *tab = [self activeTab];
     if (tab && [tab->searchQuery length] > 0) {
         [chain addObject:cur];
@@ -2993,10 +3256,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSMakeRect([self navigationWidth], y, MAX(0, width - [self navigationWidth]), Footer), rtl);
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
     NSString *remote = driveRoot(cur);
-    NSString *root = remote ?: navigationRoot();
+    NSString *phoneRoot = remote ? nil : continuityMountRoot(cur);
+    NSString *root = remote ?: phoneRoot ?: navigationRoot();
     NSMutableArray *allParts = [NSMutableArray array];
+    NSString *rootLabel = remote ? displayPathName(remote) : (phoneRoot ? continuityMountName(phoneRoot) : [root lastPathComponent]);
     [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-        remote ? displayPathName(remote) : [root lastPathComponent], @"name", root, @"path", nil]];
+        rootLabel, @"name", root, @"path", nil]];
     if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
         NSString *rel = [cur substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
         NSString *accum = root;
@@ -3605,7 +3870,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSRectFill(NSMakeRect(NSMinX(footerBand), y, NSWidth(footerBand), LMStrokeRule));
 
     NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 13, y + 4, 24, Footer - 8), rtl);
-    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:(driveRoot([self currentPath]) ?: navigationRoot())] &&
+    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())] &&
         NSIntersectsRect(rootIconRect, dropTargetRect)) {
         [self drawDropOutline:rootIconRect radius:5];
     }
@@ -4228,6 +4493,26 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
 
         [self addContextSeparatorTo:entries];
+        if (!inTrash && selCount > 0 && continuityBaseDir()) {
+            NSMenu *sendMenu = [[[NSMenu alloc] initWithTitle:@"Send to Device"] autorelease];
+            [sendMenu setAutoenablesItems:NO];
+            NSArray *peers = lumenContinuityPeers();
+            for (NSDictionary *peer in peers) {
+                NSString *pName = [peer objectForKey:@"name"] ?: @"Device";
+                NSMenuItem *pi = [sendMenu addItemWithTitle:pName action:@selector(sendSelectedToDevice:) keyEquivalent:@""];
+                [pi setTarget:self];
+                [pi setRepresentedObject:peer];
+                [pi setEnabled:[[peer objectForKey:@"online"] boolValue]];
+            }
+            if ([peers count]) [sendMenu addItem:[NSMenuItem separatorItem]];
+            NSMenuItem *nearbyItem = [sendMenu addItemWithTitle:@"Send to Nearby Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
+            [nearbyItem setTarget:self];
+            [nearbyItem setEnabled:YES];
+            NSMenuItem *sendRoot = [entries addItemWithTitle:@"Send to Device" action:NULL keyEquivalent:@""];
+            [sendRoot setSubmenu:sendMenu];
+            [sendRoot setEnabled:YES];
+            [self addContextSeparatorTo:entries];
+        }
         if (inTrash) {
             [self addContextItemTo:entries title:@"Restore from Trash" shortcut:@"" action:@selector(restoreSelectedFromTrash:) enabled:anyModifiable checked:NO destructive:NO];
         } else {
@@ -4463,7 +4748,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSMakeRect([self navigationWidth], h - Footer, MAX(0, w - [self navigationWidth]), Footer), rtl);
         NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 12, h - Footer + 4, 26, Footer - 8), rtl);
         if (NSPointInRect(p, rootIconRect)) {
-            NSString *dest = driveRoot([self currentPath]) ?: navigationRoot();
+            NSString *dest = driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot();
             if ([self canDropPaths:paths intoDirectory:dest]) {
                 dropTargetKind = DropTargetFolder;
                 dropTargetPath = [dest copy];
@@ -5048,7 +5333,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     if (sender != upButton) [upButton acknowledgePress];
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-    NSString *root = driveRoot(cur) ?: navigationRoot();
+    NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
     if (![cur length] || [cur isEqual:root]) return;
     NSString *parent = [cur stringByDeletingLastPathComponent];
     if (![parent length] || [parent isEqual:cur] || !isInsideRoot(parent)) return;
@@ -5772,7 +6057,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
     if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
     if (sel_isEqual(action, @selector(goUp:))) {
-        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: navigationRoot())];
+        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
+    }
+    if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
+        return hasSel && !inTrash && continuityBaseDir() != nil;
     }
     if (sel_isEqual(action, @selector(openSelected:))) return singleSel;
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
@@ -5881,6 +6169,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Send to Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move Favorite Up" action:@selector(raiseCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move Favorite Down" action:@selector(lowerCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Restore Default Favorites" action:@selector(restoreFavorites:) keyEquivalent:@""];

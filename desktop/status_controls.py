@@ -1438,6 +1438,27 @@ class NetworkControls(_ConnectivityPopoverBase):
         self._vpns = [dict(v) for v in fix.get('vpns') or ()]
         return True
 
+    def _continuity_service(self):
+        svc = getattr(self.settings, 'continuity_service', None)
+        if getattr(svc, '_is_continuity_service', False) is True:
+            return svc
+        desktop = getattr(self.settings, 'desktop', None)
+        svc = getattr(desktop, 'continuity', None) if desktop is not None else None
+        return svc if getattr(svc, '_is_continuity_service', False) is True else None
+
+    def _phone_hotspot_state(self):
+        svc = self._continuity_service()
+        if svc is not None:
+            hs = svc.phone_hotspot()
+            if isinstance(hs, dict) and hs.get('available'):
+                return dict(hs)
+        fix = load_network_fixture()
+        if isinstance(fix, dict) and isinstance(fix.get('phoneHotspot'), dict):
+            hs = fix['phoneHotspot']
+            if hs.get('available'):
+                return dict(hs)
+        return None
+
     def popover_state(self):
         data = getattr(self.settings, 'data', {}) or {}
         if load_network_fixture() is not None and not self._networks and not self._vpns:
@@ -1464,6 +1485,7 @@ class NetworkControls(_ConnectivityPopoverBase):
             busy=bool(self._busy),
             connectingSsid=str(self._connecting_ssid or ''),
             networks=networks[:6],
+            phoneHotspot=self._phone_hotspot_state(),
             vpns=vpns,
             error=str(self._error or ''),
             reducedMotion=self._is_reduced(),
@@ -1631,6 +1653,21 @@ class NetworkControls(_ConnectivityPopoverBase):
 
         self.settings.pool.submit(run).add_done_callback(lambda task: GLib.idle_add(finish, task))
 
+    def toggle_phone_hotspot(self, device_id, connect):
+        want = bool(connect)
+        self._error = ''
+        svc = self._continuity_service()
+        if svc is not None and svc.phone_hotspot() is not None:
+            if not svc.toggle_phone_hotspot(device_id, want):
+                self._error = 'Could not update Phone Hotspot.'
+            self._push_update()
+            return
+        fix = load_network_fixture()
+        if isinstance(fix, dict) and isinstance(fix.get('phoneHotspot'), dict):
+            fix['phoneHotspot']['connected'] = want
+            _save_network_fixture(fix)
+            self._push_update()
+
     def toggle_vpn(self, uuid, active):
         want = bool(active)
         self._error = ''
@@ -1688,6 +1725,8 @@ class NetworkControls(_ConnectivityPopoverBase):
             if entry is not None:
                 pw = message.get('password')
                 self.connect_wifi(entry, password=pw if isinstance(pw, str) and pw else None)
+        elif action == 'toggleHotspot':
+            self.toggle_phone_hotspot(message.get('deviceId'), bool(message.get('connect')))
         elif action == 'toggleVpn':
             self.toggle_vpn(message.get('uuid'), bool(message.get('active')))
         elif action == 'openSettings':
@@ -1884,6 +1923,62 @@ class NetworkControls(_ConnectivityPopoverBase):
                 prompt_box.pack_start(actions, False, False, 0)
                 self._focusables.extend((entry_w, cancel_b, join_b))
                 self.content.pack_start(prompt_box, False, False, 0)
+
+        # Phone Hotspot section (from paired Continuity phone)
+        hotspot = st.get('phoneHotspot')
+        if isinstance(hotspot, dict) and hotspot.get('available'):
+            div_hs = Gtk.Box()
+            div_hs.get_style_context().add_class('conn-divider')
+            self.content.pack_start(div_hs, False, False, 1)
+
+            h_sec = Gtk.Label(label='PHONE HOTSPOT', xalign=0)
+            h_sec.get_style_context().add_class('conn-section')
+            self.content.pack_start(h_sec, False, False, 0)
+
+            h_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            h_row.get_style_context().add_class('conn-row')
+            h_icon = Gtk.DrawingArea()
+            h_icon.set_size_request(22, 22)
+            h_icon.set_valign(Gtk.Align.CENTER)
+            h_conn = bool(hotspot.get('connected'))
+            h_fg = _rgb01(pal['accent_outline'] if h_conn else pal['fg_secondary'], 1.0)
+            h_icon.connect('draw', lambda _a, ctx, _fg=h_fg: (_draw_bt_category_icon(ctx, 'phone', 11.0, 11.0, 15.0, _fg), True)[1])
+            h_row.pack_start(h_icon, False, False, 0)
+
+            h_info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            h_info.set_valign(Gtk.Align.CENTER)
+            h_name_str = str(hotspot.get('name') or 'Phone')
+            h_name = Gtk.Label(label=h_name_str, xalign=0)
+            h_name.set_ellipsize(Pango.EllipsizeMode.END)
+            h_name.get_style_context().add_class('conn-name')
+            h_info.pack_start(h_name, False, False, 0)
+            parts = []
+            bat = hotspot.get('battery')
+            if isinstance(bat, int) and 0 <= bat <= 100:
+                parts.append(f'{bat}%')
+            net_type = str(hotspot.get('networkType') or '').strip()
+            if net_type:
+                parts.append(net_type)
+            if h_conn:
+                parts.append('Connected')
+            h_sub_str = ' · '.join(parts) if parts else ('Connected' if h_conn else 'Available')
+            h_sub = Gtk.Label(label=h_sub_str, xalign=0)
+            h_sub.get_style_context().add_class('conn-meta')
+            h_info.pack_start(h_sub, False, False, 0)
+            h_row.pack_start(h_info, True, True, 0)
+
+            h_verb = 'Disconnect' if h_conn else 'Connect Hotspot'
+            h_btn = Gtk.Button(label=h_verb)
+            h_btn.set_valign(Gtk.Align.CENTER)
+            h_btn.get_style_context().add_class('conn-btn')
+            if not h_conn:
+                h_btn.get_style_context().add_class('conn-primary')
+            h_btn.get_accessible().set_name(f'Phone Hotspot: {h_name_str}, {h_sub_str}, {h_verb}')
+            h_id = str(hotspot.get('deviceId') or '')
+            h_btn.connect('clicked', lambda *_b, d=h_id, c=(not h_conn): self.toggle_phone_hotspot(d, c))
+            h_row.pack_end(h_btn, False, False, 0)
+            self._focusables.append(h_btn)
+            self.content.pack_start(h_row, False, False, 0)
 
         # VPN / WireGuard section
         if st['vpns']:

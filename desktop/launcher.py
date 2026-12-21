@@ -162,6 +162,51 @@ def _activities_controller(desktop):
     return act if getattr(act, '_is_activities_controller', False) is True else None
 
 
+def _continuity_service(desktop):
+    svc = getattr(desktop, 'continuity', None)
+    return svc if getattr(svc, '_is_continuity_service', False) is True else None
+
+
+def _draw_phone_glyph(ctx, cx, cy, size, rgba):
+    s = size / 14.0
+    ctx.save()
+    ctx.set_source_rgba(*rgba)
+    ctx.set_line_width(max(1.1, 1.35 * s))
+    ctx.set_line_cap(1)
+    ctx.set_line_join(1)
+    _pill_capsule(ctx, cx - 3.2 * s, cy - 5.2 * s, 6.4 * s, 10.4 * s, 1.4 * s)
+    ctx.stroke()
+    ctx.move_to(cx - 1.1 * s, cy + 3.2 * s)
+    ctx.line_to(cx + 1.1 * s, cy + 3.2 * s)
+    ctx.stroke()
+    ctx.restore()
+
+
+def draw_handoff_badge(ctx, width, height, icon_size, ink, accent, surface_bg, rtl=False):
+    """Draw a calm 16-unit upper-leading Continuity handoff badge (no overlap with count or activity)."""
+    r = 8.0
+    cx = (width - icon_size) * 0.5 + 7.0
+    if rtl:
+        cx = width - cx
+    cy = (height - icon_size) * 0.5 + 7.0
+    ctx.save()
+    ctx.set_source_rgba(*(c / 255.0 for c in surface_bg), 0.96)
+    ctx.new_path()
+    ctx.arc(cx, cy, r + 1.2, 0.0, math.tau)
+    ctx.fill()
+    ctx.set_source_rgba(*(c / 255.0 for c in surface_bg), 1.0)
+    ctx.new_path()
+    ctx.arc(cx, cy, r, 0.0, math.tau)
+    ctx.fill()
+    ctx.set_line_width(1.4)
+    ctx.set_source_rgb(*(c / 255.0 for c in accent))
+    ctx.new_path()
+    ctx.arc(cx, cy, r - 0.7, 0.0, math.tau)
+    ctx.stroke()
+    _draw_phone_glyph(ctx, cx, cy, 9.5, (*(c / 255.0 for c in accent), 1.0))
+    ctx.restore()
+
+
 def draw_activity_badge(ctx, width, height, icon_size, activity, ink, accent, surface_bg, rtl=False):
     """Draw the HIG 16-unit lower-leading activity badge and optional confirmed progress ring."""
     if not activity or not activity.get('show_badge'):
@@ -422,6 +467,7 @@ class Launcher:
         self._live_windows = []
         self._windows_by_key = {}
         self._activity_by_key = {}
+        self._handoff_by_key = {}
         self._transient_order = []
         self._transient_meta = {}
         self._dock_signature = None
@@ -729,6 +775,7 @@ class Launcher:
         keys = self._pinned_keys()
         old_running = self._windows_by_key
         old_activity = getattr(self, '_activity_by_key', {})
+        old_handoff = getattr(self, '_handoff_by_key', {})
         self._windows_by_key, self._transient_order, self._transient_meta = group_running_windows(
             self._live_windows, self.desktop.switcher.resolver, keys, self._transient_order, skip_keys=(SETTINGS,)
         )
@@ -753,9 +800,27 @@ class Launcher:
                 if summary is not None:
                     new_activity[app_key] = summary
         self._activity_by_key = new_activity
+        cont = _continuity_service(self.desktop)
+        new_handoff = cont.dock_handoff_map() if cont is not None else {}
+        for app_key, offers in new_handoff.items():
+            if not offers or app_key == SETTINGS:
+                continue
+            if app_key not in keys and app_key not in self._transient_order:
+                self._transient_order.append(app_key)
+            if app_key not in self._transient_meta:
+                first = offers[0]
+                self._transient_meta[app_key] = {
+                    'desktop_key': app_key if app_key.endswith('.desktop') else None,
+                    'app_info': self.catalog.apps.get(app_key),
+                    'app_id': first.get('app_id', ''),
+                    'icon_key': '',
+                    'instance': '',
+                    'title': first.get('app_name', ''),
+                }
+        self._handoff_by_key = new_handoff
         self.names.update(self._windows_by_key)
         new_running = self._windows_by_key
-        if self.desktop.layers and (old_running != new_running or old_activity != new_activity):
+        if self.desktop.layers and (old_running != new_running or old_activity != new_activity or old_handoff != new_handoff):
             self.desktop.layers.panel.changed()
         if self.menu:
             self.refresh_menu()
@@ -763,9 +828,14 @@ class Launcher:
             self.desktop.layers.launcher.refresh_menu()
         folder_keys = self._folder_keys()
         folder_sigs = tuple(self._folder_snapshot(fk).signature for fk in folder_keys)
+        handoff_sig = tuple(
+            (k, tuple((o['offer_id'], o['source_name'], o.get('title', '')) for o in v))
+            for k, v in sorted(new_handoff.items())
+        )
         sig = (
             tuple(keys),
             folder_sigs,
+            handoff_sig,
             tuple(
                 (
                     k,
@@ -785,10 +855,12 @@ class Launcher:
         changed_keys = (
             old_running.keys() | new_running.keys()
             | old_activity.keys() | new_activity.keys()
+            | old_handoff.keys() | new_handoff.keys()
         )
         for key in changed_keys:
             if (old_running.get(key) != new_running.get(key)
-                    or old_activity.get(key) != new_activity.get(key)):
+                    or old_activity.get(key) != new_activity.get(key)
+                    or old_handoff.get(key) != new_handoff.get(key)):
                 self.desktop.redraw_app(key)
                 for view in self.desktop.views.values():
                     if key in view.buttons:
@@ -1077,6 +1149,9 @@ class Launcher:
         activity = getattr(self, '_activity_by_key', {}).get(key)
         if activity and activity.get('accessible'):
             name += f'  ·  {activity["accessible"]}'
+        handoffs = getattr(self, '_handoff_by_key', {}).get(key)
+        if handoffs:
+            name += f'  ·  Continue from {handoffs[0]["source_name"]}'
         button.set_tooltip_text(name)
         button.get_accessible().set_name(name)
 
@@ -1123,6 +1198,33 @@ class Launcher:
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh_menu()
 
+    def _accept_handoff(self, offer_id):
+        cont = _continuity_service(self.desktop)
+        if cont is None:
+            return
+        try:
+            cont.accept_handoff(offer_id, desktop=self.desktop)
+        except ValueError as err:
+            if hasattr(self.desktop, 'settings'):
+                self.desktop.settings.error(str(err))
+
+    def _dismiss_handoff(self, offer_id):
+        cont = _continuity_service(self.desktop)
+        if cont is not None:
+            cont.dismiss_handoff(offer_id)
+
+    def _handoff_menu_entries(self, key):
+        offers = getattr(self, '_handoff_by_key', {}).get(key) or ()
+        entries = []
+        for offer in offers:
+            oid = offer['offer_id']
+            src = offer['source_name']
+            title = offer.get('title', '')
+            label = f'Continue from {src} · {title}' if title else f'Continue from {src}'
+            entries.append((f'handoff:{oid}', label, lambda o=oid: self._accept_handoff(o)))
+            entries.append((f'handoff-dismiss:{oid}', 'Dismiss Handoff', lambda o=oid: self._dismiss_handoff(o)))
+        return entries
+
     def menu_items(self, key, context=True, overflow=()):
         if key == MORE:
             choices = []
@@ -1130,6 +1232,9 @@ class Launcher:
                 if is_folder_key(hidden):
                     choices.append((hidden, self.title(hidden), lambda k=hidden: self.open_folder_stack(k)))
                     continue
+                ho_entries = self._handoff_menu_entries(hidden)
+                if ho_entries:
+                    choices.extend(ho_entries)
                 rows = self.window_items(hidden)
                 if rows:
                     choices.extend((identity, self.title(hidden) + '   ' + label, action)
@@ -1150,7 +1255,8 @@ class Launcher:
                  lambda p=path: self.set_folder_sort(p, 'name')),
                 ('stack-remove', 'Remove from Dock', lambda p=path: self.unpin_folder(p)),
             ]
-        choices = self.window_items(key)
+        choices = self._handoff_menu_entries(key)
+        choices.extend(self.window_items(key))
         if not context:
             return choices
         app = self.catalog.apps.get(key)
@@ -1208,6 +1314,8 @@ class Launcher:
             child.destroy()
 
         def _group_of(ident):
+            if ident.startswith('handoff:') or ident.startswith('handoff-dismiss:'):
+                return 'handoff'
             if ident.startswith('window:'):
                 return 'window'
             if ident.startswith('action:'):
@@ -1235,6 +1343,17 @@ class Launcher:
                 sep_row.add(sep)
                 rows.add(sep_row)
                 height_px += 11
+            if grp == 'handoff' and prev_group != 'handoff':
+                hdr = Gtk.ListBoxRow()
+                hdr.set_selectable(False)
+                hdr.set_activatable(False)
+                hdr.set_can_focus(False)
+                hdr.get_style_context().add_class('dock-menu-hdr')
+                hdr.identity = None
+                hdr_lbl = Gtk.Label(label='Continuity', xalign=0)
+                hdr.add(hdr_lbl)
+                rows.add(hdr)
+                height_px += 24
             if grp == 'recent' and prev_group != 'recent':
                 hdr = Gtk.ListBoxRow()
                 hdr.set_selectable(False)
@@ -1250,7 +1369,24 @@ class Launcher:
             item.identity = identity
             item.action = action
             item.get_style_context().add_class('dock-menu-item')
-            if identity.startswith('recent:'):
+            if identity.startswith('handoff:'):
+                hbox = Gtk.Box(spacing=8)
+                pal = self.desktop.settings.appearance.effective_palette() if hasattr(self.desktop, 'settings') else {}
+                acc_rgb = tuple(c / 255.0 for c in pal.get('accent_outline', (66, 99, 235)))
+                glyph = Gtk.DrawingArea()
+                glyph.set_size_request(16, 16)
+                glyph.set_valign(Gtk.Align.CENTER)
+                def _draw_ho_glyph(_w, ctx, _row=item, _acc=acc_rgb):
+                    sel = _row.is_selected() or bool(_row.get_state_flags() & Gtk.StateFlags.SELECTED)
+                    rgba = (1.0, 1.0, 1.0, 1.0) if sel else (*_acc, 1.0)
+                    _draw_phone_glyph(ctx, 8, 8, 13.0, rgba)
+                    return False
+                glyph.connect('draw', _draw_ho_glyph)
+                hbox.pack_start(glyph, False, False, 0)
+                label = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+                hbox.pack_start(label, True, True, 0)
+                item.add(hbox)
+            elif identity.startswith('recent:'):
                 hbox = Gtk.Box(spacing=8)
                 kind = classify_file(identity[len('recent:'):])
                 pal = self.desktop.settings.appearance.effective_palette() if hasattr(self.desktop, 'settings') else {}
@@ -1386,6 +1522,13 @@ class Launcher:
             surface_bg = palette.get('card_bg', palette.get('dock_fill', (255, 255, 255))[:3])
             draw_activity_badge(
                 ctx, w, h, size, activity,
+                palette['fg_primary'], palette['accent_outline'], surface_bg,
+                rtl=(area.get_direction() == Gtk.TextDirection.RTL),
+            )
+        if getattr(self, '_handoff_by_key', {}).get(key):
+            surface_bg = palette.get('card_bg', palette.get('dock_fill', (255, 255, 255))[:3])
+            draw_handoff_badge(
+                ctx, w, h, size,
                 palette['fg_primary'], palette['accent_outline'], surface_bg,
                 rtl=(area.get_direction() == Gtk.TextDirection.RTL),
             )

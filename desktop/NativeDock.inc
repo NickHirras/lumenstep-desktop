@@ -87,6 +87,41 @@ static void drawDockActivityBadge(NSRect iconRect, NSDictionary *item, NSColor *
     else drawDockGearGlyph(cx, cy, inkColor);
 }
 
+static void drawDockPhoneGlyph(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    CGFloat s = size / 14.0;
+    [color setStroke];
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:
+        NSMakeRect(cx - 3.2 * s, cy - 5.2 * s, 6.4 * s, 10.4 * s) xRadius:1.4 * s yRadius:1.4 * s];
+    [body setLineWidth:MAX(1.1, 1.35 * s)];
+    [body stroke];
+    NSBezierPath *bar = [NSBezierPath bezierPath];
+    [bar setLineWidth:MAX(1.1, 1.35 * s)];
+    [bar setLineCapStyle:NSRoundLineCapStyle];
+    [bar moveToPoint:NSMakePoint(cx - 1.1 * s, cy - 3.2 * s)];
+    [bar lineToPoint:NSMakePoint(cx + 1.1 * s, cy - 3.2 * s)];
+    [bar stroke];
+}
+
+static void drawDockHandoffBadge(NSRect iconRect, NSDictionary *item, NSColor *plateBg,
+                                 NSColor *accentColor) {
+    if (!number(item, @"handoffBadge")) return;
+    // Dock view is unflipped (y=0 at bottom): upper-leading corner is (minX, maxY).
+    CGFloat r = (CGFloat)LMSizeDockActivityBadge * 0.5;
+    CGFloat cx = NSMinX(iconRect) + 7.0;
+    CGFloat cy = NSMaxY(iconRect) - 7.0;
+    [[plateBg colorWithAlphaComponent:0.96] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - (r + 1.2), cy - (r + 1.2),
+                                                        (r + 1.2) * 2.0, (r + 1.2) * 2.0)] fill];
+    [[plateBg colorWithAlphaComponent:1.0] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - r, cy - r, r * 2.0, r * 2.0)] fill];
+    NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:
+        NSMakeRect(cx - (r - 0.7), cy - (r - 0.7), (r - 0.7) * 2.0, (r - 0.7) * 2.0)];
+    [ring setLineWidth:1.4];
+    [accentColor setStroke];
+    [ring stroke];
+    drawDockPhoneGlyph(cx, cy, 9.5, accentColor);
+}
+
 typedef struct {
     CGFloat x, velocity, target;
     LMSpring wash, press, lift, pill;
@@ -546,11 +581,14 @@ typedef struct {
     if ([explicit isKindOfClass:[NSString class]] && [explicit length]) return explicit;
     int count = number(item, @"count");
     NSString *actLabel = [item objectForKey:@"activityLabel"];
-    return [NSString stringWithFormat:@"%@%@%@%@", [item objectForKey:@"title"],
+    NSString *hoLabel = [item objectForKey:@"handoffLabel"];
+    return [NSString stringWithFormat:@"%@%@%@%@%@", [item objectForKey:@"title"],
         count ? [NSString stringWithFormat:@", %d window%@", count, count == 1 ? @"" : @"s"] : @"",
         number(item, @"active") ? @", active" : @"",
         ([actLabel isKindOfClass:[NSString class]] && [actLabel length])
-            ? [NSString stringWithFormat:@", %@", actLabel] : @""];
+            ? [NSString stringWithFormat:@", %@", actLabel] : @"",
+        ([hoLabel isKindOfClass:[NSString class]] && [hoLabel length])
+            ? [NSString stringWithFormat:@", %@", hoLabel] : @""];
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self slot:i]; }
 - (NSIndexSet *)lumenAccessibilitySelection {
@@ -691,6 +729,7 @@ typedef struct {
         NSArray *cardBgValues = [state objectForKey:@"cardBg"] ?: [state objectForKey:@"fill"];
         drawDockActivityBadge(iconRect, item, rgba(cardBgValues),
             rgba([state objectForKey:@"ink"]), rgba([state objectForKey:@"accent"]));
+        drawDockHandoffBadge(iconRect, item, rgba(cardBgValues), rgba([state objectForKey:@"accent"]));
     }
 }
 - (void)dealloc {
@@ -708,6 +747,7 @@ typedef struct {
 // ---------------------------------------------------------------------------
 
 static NSString *dockMenuGroupOf(NSString *key) {
+    if ([key hasPrefix:@"handoff:"] || [key hasPrefix:@"handoff-dismiss:"]) return @"handoff";
     if ([key hasPrefix:@"window:"]) return @"window";
     if ([key hasPrefix:@"action:"]) return @"action";
     if ([key hasPrefix:@"recent:"] || [key isEqual:@"recent-clear"]) return @"recent";
@@ -788,6 +828,12 @@ static LMIcon dockIconForPath(NSString *path) {
             [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
                 @"sep", @"kind", [NSNumber numberWithDouble:y], @"y", [NSNumber numberWithDouble:9.0], @"h", nil]];
             y += 9.0;
+        }
+        if ([grp isEqual:@"handoff"] && ![prevGrp isEqual:@"handoff"]) {
+            [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"hdr", @"kind", @"Continuity", @"title",
+                [NSNumber numberWithDouble:y], @"y", [NSNumber numberWithDouble:22.0], @"h", nil]];
+            y += 22.0;
         }
         if ([grp isEqual:@"recent"] && ![prevGrp isEqual:@"recent"]) {
             [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -945,7 +991,10 @@ static LMIcon dockIconForPath(NSString *path) {
         NSString *key = [entry objectForKey:@"key"] ?: @"";
         NSString *title = [entry objectForKey:@"title"] ?: @"";
         CGFloat textLead = 10.0;
-        if ([key hasPrefix:@"recent:"]) {
+        if ([key hasPrefix:@"handoff:"]) {
+            drawDockPhoneGlyph(NSMinX(r) + 18, NSMidY(r), 13.0, accent);
+            textLead = 32.0;
+        } else if ([key hasPrefix:@"recent:"]) {
             NSString *path = [key substringFromIndex:[@"recent:" length]];
             LMDrawIcon(dockIconForPath(path), NSMakeRect(NSMinX(r) + 10, round(NSMidY(r) - 8), 16, 16),
                        isSel ? accent : muted, NO);

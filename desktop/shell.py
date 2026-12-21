@@ -34,6 +34,7 @@ from clock_calendar import CalendarPopover
 from workspaces import WorkspaceController
 from privacy import PrivacyController
 from activities import ActivitiesController
+from continuity import ContinuityService
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -491,6 +492,14 @@ class Desktop:
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
         self.activities = ActivitiesController(self)
+        self.continuity = ContinuityService(
+            desktop=self,
+            personal=PERSONAL,
+            seat=SEAT,
+            on_change=self._on_continuity_changed,
+            on_pairing=self._on_continuity_pairing,
+        )
+        self.settings.attach_continuity(self.continuity)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
         self.activity_trigger = OUT / 'show-activity'
@@ -701,6 +710,16 @@ class Desktop:
     def logout(self):
         self.leaving.request(self.leaving.logout_action)
 
+    def _on_continuity_changed(self):
+        self.settings.on_continuity_changed()
+        if hasattr(self, 'launcher'):
+            self.launcher._sync_windows(rebuild=False)
+        if self.layers:
+            self.layers.dock()
+
+    def _on_continuity_pairing(self, req):
+        self.settings.on_continuity_pairing(req)
+
     def end_session(self):
         if getattr(self, 'clock_popover', None):
             self.clock_popover.hide()
@@ -708,6 +727,8 @@ class Desktop:
             self.workspaces.shutdown()
         if getattr(self, 'privacy', None):
             self.privacy.shutdown()
+        if getattr(self, 'continuity', None):
+            self.continuity.shutdown()
         if getattr(self, 'activities', None):
             self.activities.shutdown()
         if hasattr(self, 'launcher'):
@@ -870,6 +891,8 @@ class Desktop:
 
     def tick(self):
         self.clipboard.sync_appearance()
+        if getattr(self, 'continuity', None):
+            self.continuity.check_timers()
         if self.layers:
             self.layers.tick()
         for view in self.views.values():

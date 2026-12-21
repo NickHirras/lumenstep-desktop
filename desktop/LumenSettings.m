@@ -39,6 +39,8 @@ static const SettingsPage settingsPages[] = {
      @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet vpn wireguard"},
     {15, Hardware, @"Bluetooth", @"Pair and manage Bluetooth devices",
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
+    {16, Hardware, @"Continuity", @"Share files, hand off work and connect your phone",
+     @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone"},
     {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
@@ -88,6 +90,10 @@ static const Destination destinations[]={
     {15,@"bluetooth.power",@"Enable Bluetooth",@"bluetooth power radio adapter wireless"},
     {15,@"bluetooth.myDevices",@"Paired devices",@"bluetooth headphones earbuds mouse keyboard speaker connected battery forget disconnect"},
     {15,@"bluetooth.scan",@"Scan for Bluetooth devices",@"bluetooth pair nearby discover search add device"},
+    {16,@"continuity.enabled",@"Enable Continuity",@"continuity phone handoff quick share nearby send device"},
+    {16,@"continuity.visibility",@"Visible to",@"continuity quick share nearby everyone hidden paired devices 10 minutes countdown"},
+    {16,@"continuity.paired",@"Paired continuity devices",@"continuity phone storage mount hotspot pixel android unpair battery"},
+    {16,@"continuity.nearby",@"Nearby continuity devices",@"continuity pair quick share discover scan nearby"},
     {1,@"sink.device",@"Output device",@"audio speakers headphones"},
     {1,@"sink.volume",@"Volume",@"output level"},
     {1,@"sink.mute",@"Mute sound",@"speakers output"},
@@ -283,6 +289,13 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path lineToPoint:NSMakePoint(10.0,2.0)];
             [path lineToPoint:NSMakePoint(15.5,6.2)];
             [path lineToPoint:NSMakePoint(4.5,13.8)];
+            break;
+        case 16:
+            // Overlapping laptop and phone glyph representing cross-device continuity.
+            [path appendBezierPathWithRoundedRect:NSMakeRect(1.5,3.5,11.5,9.0) xRadius:1.6 yRadius:1.6];
+            drawCategoryLine(0.8,14.5,11.0,14.5,ink,1.6);
+            [path appendBezierPathWithRoundedRect:NSMakeRect(11.5,7.0,7.0,11.0) xRadius:1.4 yRadius:1.4];
+            drawCategoryLine(14.0,16.0,16.0,16.0,ink,1.5);
             break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
@@ -1158,9 +1171,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     [devName drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl) withAttributes:nameAttrs];
 
     NSString *op=text(device,@"operation");
-    NSString *subText=connecting ?
+    NSString *customSub=text(device,@"subtitle");
+    NSString *subText=[customSub length] ? customSub : (connecting ?
         ([op isEqual:@"disconnect"] ? @"Disconnecting…" : ([op isEqual:@"pair"] ? @"Pairing…" : @"Connecting…")) :
-        connected ? @"Connected" : (isNearby ? ([text(device,@"categoryLabel") length] ? [text(device,@"categoryLabel") stringByAppendingString:@" · Ready to pair"] : @"Ready to pair") : @"Not connected");
+        connected ? @"Connected" : (isNearby ? ([text(device,@"categoryLabel") length] ? [text(device,@"categoryLabel") stringByAppendingString:@" · Ready to pair"] : @"Ready to pair") : @"Not connected"));
     NSColor *subColor=(connected || connecting) ? LMRawColor(p.accentText) : LMRawColor(p.muted);
     NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
         subFont, NSFontAttributeName, subColor, NSForegroundColorAttributeName, nil];
@@ -1209,9 +1223,11 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     SystemStorageBar *aboutStorageBar;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
     NSMutableArray *btRows;
+    NSMutableArray *continuityRows;
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
     int lastPairingId;
+    NSString *lastPairingSource;
 
 }
 - (NSString *)message;
@@ -1900,11 +1916,11 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     BOOL accept=(sender==pairBtn);
     NSString *secret=(accept && pinField) ? ([pinField stringValue] ?: @"") : @"";
     if (pinField) [pinField setStringValue:@""];
-    NSArray *payload=[NSArray arrayWithObjects:
-        [NSNumber numberWithInt:number(request,@"id")],
-        [NSNumber numberWithBool:accept],
-        secret,nil];
-    [owner send:@"bluetooth.pairing.reply" value:payload];
+    BOOL isContinuity=[text(request,@"source") isEqual:@"continuity"];
+    NSArray *payload=isContinuity
+        ? [NSArray arrayWithObjects:[NSNumber numberWithInt:number(request,@"id")],[NSNumber numberWithBool:accept],nil]
+        : [NSArray arrayWithObjects:[NSNumber numberWithInt:number(request,@"id")],[NSNumber numberWithBool:accept],secret,nil];
+    [owner send:isContinuity ? @"continuity.pairing.reply" : @"bluetooth.pairing.reply" value:payload];
 }
 - (void)keyDown:(NSEvent *)event {
     NSString *key=[event charactersIgnoringModifiers];
@@ -1953,7 +1969,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 
     CGFloat pad=20;
     CGFloat x=NSMinX(box)+pad, inner=NSWidth(box)-pad*2, y=NSMinY(box)+pad;
-    drawCategory(15,x,y+2,p.accentText);
+    drawCategory([text(request,@"source") isEqual:@"continuity"] ? 16 : 15,x,y+2,p.accentText);
     NSString *title=[NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")];
     LMLabel(title,x+30,y,inner-30,16,YES,p.ink);
     NSString *desc=[self needsInput] ?
@@ -2112,11 +2128,13 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         }
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
             (page==15 && (number(field(state,@"bluetooth"),@"busy") || number(field(state,@"bluetooth"),@"discovering"))) ||
+            (page==16 && (number(field(state,@"continuity"),@"busy") || number(field(state,@"continuity"),@"scanning"))) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
             (page==14 && number(field(state,@"about"),@"busy"));
         if (pageBusy) {
             [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
+                page==16 ? @"Scanning for nearby devices" :
                 page==9 ? @"Updating accounts" : page==14 ? @"Loading system information" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
@@ -2157,6 +2175,11 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
                 if ([view isKindOfClass:[BluetoothDeviceRow class]])
                     btRow->height=[view preferredHeightForWidth:fw scale:scale];
             }
+            for (LMPreferenceRow *cRow in continuityRows) {
+                BluetoothDeviceRow *view=[cRow->controls firstObject];
+                if ([view isKindOfClass:[BluetoothDeviceRow class]])
+                    cRow->height=[view preferredHeightForWidth:fw scale:scale];
+            }
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
@@ -2193,6 +2216,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
     btRows=[NSMutableArray new];
+    continuityRows=[NSMutableArray new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2252,6 +2276,18 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
                 ?: [controls objectForKey:[@"bluetooth.connect." stringByAppendingString:p]];
         }
         if (!v) v=[controls objectForKey:@"bluetooth.power"];
+    }
+    if (!v && d && [d->key isEqual:@"continuity.paired"]) {
+        NSDictionary *first=[field(field(state,@"continuity"),@"pairedDevices") firstObject];
+        if (first) {
+            NSString *pid=text(first,@"id");
+            v=[controls objectForKey:[@"continuity.storage." stringByAppendingString:pid]]
+                ?: [controls objectForKey:[@"continuity.unpair." stringByAppendingString:pid]];
+        }
+        if (!v) v=[controls objectForKey:@"continuity.enabled"];
+    }
+    if (!v && d && [d->key isEqual:@"continuity.nearby"]) {
+        v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
     return v;
 }
@@ -2499,20 +2535,25 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             [sheet removeFromSuperview]; sheet=nil;
         }
         NSDictionary *btReq=field(field(next,@"bluetooth"),@"pairingRequest");
-        if (btReq && [btReq count]) {
-            int rid=number(btReq,@"id");
-            if (!pairingSheet || rid!=lastPairingId) {
+        NSDictionary *contReq=field(field(next,@"continuity"),@"pairingRequest");
+        NSDictionary *activeReq=(contReq && [contReq count]) ? contReq : ((btReq && [btReq count]) ? btReq : nil);
+        NSString *activeSource=(contReq && [contReq count]) ? @"continuity" : @"bluetooth";
+        if (activeReq) {
+            int rid=number(activeReq,@"id");
+            if (!pairingSheet || rid!=lastPairingId || ![activeSource isEqual:lastPairingSource]) {
                 if (pairingSheet) { [pairingSheet removeFromSuperview]; pairingSheet=nil; }
                 lastPairingId=rid;
+                [lastPairingSource release]; lastPairingSource=[activeSource copy];
                 pairingSheet=[[[BluetoothPairingSheet alloc] initWithFrame:NSZeroRect] autorelease];
-                [pairingSheet present:self request:btReq];
+                [pairingSheet present:self request:activeReq];
             } else {
-                [pairingSheet update:btReq];
+                [pairingSheet update:activeReq];
             }
         } else if (pairingSheet) {
             [[self window] makeFirstResponder:nil];
             [pairingSheet removeFromSuperview]; pairingSheet=nil;
             lastPairingId=0;
+            [lastPairingSource release]; lastPairingSource=nil;
         }
         BOOL select=field(next,@"page")!=nil;
         if (select) {
@@ -2580,6 +2621,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         } else if ([key isEqual:@"forget"]) {
             if ([value isEqual:field(state,@"saved")]) [self send:key value:[decision objectAtIndex:1]];
         } else if ([key isEqual:@"bluetooth.forget"]) {
+            [self send:key value:value];
+        } else if ([key isEqual:@"continuity.unpair"]) {
             [self send:key value:value];
         } else [self send:key value:nil];
     }
@@ -2701,6 +2744,54 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
               reason:[NSString stringWithFormat:@"Remove “%@” from your paired devices? You will need to pair it again to reconnect.",devName]
              confirm:@"Forget"
              request:[NSArray arrayWithObjects:@"bluetooth.forget",devPath,nil]];
+        return;
+    }
+    if ([key isEqual:@"continuity.scan"]) {
+        BOOL scanning=number(field(state,@"continuity"),@"scanning");
+        [self send:@"continuity.scan" value:[NSNumber numberWithBool:!scanning]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.pair."]) {
+        [self send:@"continuity.pair" value:[key substringFromIndex:16]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.storage."]) {
+        NSString *devId=[key substringFromIndex:19];
+        BOOL mounted=NO;
+        for (NSDictionary *dev in field(field(state,@"continuity"),@"pairedDevices"))
+            if ([text(dev,@"id") isEqual:devId]) { mounted=number(dev,@"storageMounted"); break; }
+        [self send:@"continuity.storage" value:[NSArray arrayWithObjects:devId,[NSNumber numberWithBool:!mounted],nil]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.unpair."]) {
+        NSString *devId=[key substringFromIndex:18];
+        NSString *devName=@"this device";
+        for (NSDictionary *dev in field(field(state,@"continuity"),@"pairedDevices"))
+            if ([text(dev,@"id") isEqual:devId]) { devName=text(dev,@"name"); break; }
+        [self review:@"Unpair device?"
+              reason:[NSString stringWithFormat:@"Unpair “%@”? Active handoff offers, file transfers, phone hotspot and mounted storage for this device will stop immediately.",devName]
+             confirm:@"Unpair"
+             request:[NSArray arrayWithObjects:@"continuity.unpair",devId,nil]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.drop.accept."]) {
+        [self send:@"continuity.drop.accept" value:[key substringFromIndex:23]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.drop.decline."]) {
+        [self send:@"continuity.drop.decline" value:[key substringFromIndex:24]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.drop.cancel."]) {
+        [self send:@"continuity.drop.cancel" value:[key substringFromIndex:23]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.handoff.accept."]) {
+        [self send:@"continuity.handoff.accept" value:[key substringFromIndex:26]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.handoff.dismiss."]) {
+        [self send:@"continuity.handoff.dismiss" value:[key substringFromIndex:27]];
         return;
     }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
@@ -3427,6 +3518,132 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         }
     }
 }
+- (void)continuityPage {
+    NSDictionary *cont=field(state,@"continuity");
+    BOOL enabled=number(cont,@"enabled");
+    BOOL isolated=number(cont,@"isolated");
+    BOOL scanning=number(cont,@"scanning");
+    [self check:@"Enable Continuity" key:@"continuity.enabled" on:enabled];
+    if (isolated) {
+        [self help:@"Preview and demo sessions keep Continuity isolated from your paired devices and personal files."];
+    }
+    if (!enabled) {
+        [self help:@"Turn on Continuity to send files to nearby devices, hand off open work from your phone, browse paired phone storage in Files, or use Phone Hotspot from the Network popover."];
+        return;
+    }
+
+    NSString *vis=text(cont,@"visibility");
+    NSInteger visIdx=number(cont,@"visibilityIndex");
+    if (visIdx<0 || visIdx>2) visIdx=0;
+    [self choice:@"Visible to" key:@"continuity.visibility"
+           items:words(@"Hidden|Paired Devices|Everyone for 10 Minutes") index:(int)visIdx];
+    if ([vis isEqual:@"everyone"]) {
+        NSString *countdown=[text(cont,@"visibilityCountdown") length] ? text(cont,@"visibilityCountdown") : @"10:00";
+        [self row:@"Temporary visibility"
+           detail:[NSString stringWithFormat:@"Visible to everyone · Reverts in %@",countdown]];
+    }
+    if ([vis isEqual:@"hidden"]) {
+        [self help:@"Outbound only. Other devices cannot send files to this computer."];
+    } else if ([vis isEqual:@"everyone"]) {
+        [self help:@"Nearby devices can offer files for 10 minutes. Automatically reverts to Paired Devices when the timer ends or the screen locks."];
+    } else {
+        [self help:@"Only authenticated paired devices can send files or hand off work to this computer."];
+    }
+
+    NSArray *drops=field(cont,@"pendingDrops");
+    NSArray *transfers=field(cont,@"activeTransfers");
+    NSArray *handoffs=field(cont,@"pendingHandoffs");
+    if ([drops count] || [transfers count] || [handoffs count]) {
+        [self heading:@"Incoming & Active"];
+        for (NSDictionary *d in drops) {
+            NSString *oid=text(d,@"offer_id");
+            NSString *label=[NSString stringWithFormat:@"%@ · %@ (%@)",text(d,@"source_name"),text(d,@"filename"),text(d,@"sizeLabel")];
+            NSButton *accept=[self button:@"Accept" key:[@"continuity.drop.accept." stringByAppendingString:oid]];
+            NSButton *decline=[self button:@"Decline" key:[@"continuity.drop.decline." stringByAppendingString:oid]];
+            LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObjects:accept,decline,nil]];
+            r->gap=LMSpace2; r->stacked=YES;
+        }
+        for (NSDictionary *tx in transfers) {
+            NSString *oid=text(tx,@"offer_id");
+            NSString *label=[NSString stringWithFormat:@"%@ · %@ · %d%%",
+                [text(tx,@"direction") isEqual:@"outgoing"] ? @"Sending" : @"Receiving",
+                text(tx,@"filename"),number(tx,@"percent")];
+            NSButton *cancel=[self button:@"Cancel" key:[@"continuity.drop.cancel." stringByAppendingString:oid]];
+            LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObject:cancel]];
+            r->gap=LMSpace2; r->stacked=YES;
+        }
+        for (NSDictionary *ho in handoffs) {
+            NSString *oid=text(ho,@"offer_id");
+            NSString *ttl=[text(ho,@"ttlLabel") length] ? text(ho,@"ttlLabel") : @"05:00";
+            NSString *label=[NSString stringWithFormat:@"Continue from %@ · %@ (%@)",
+                text(ho,@"source_name"),text(ho,@"app_name"),ttl];
+            NSButton *go=[self button:@"Continue" key:[@"continuity.handoff.accept." stringByAppendingString:oid]];
+            NSButton *dismiss=[self button:@"Dismiss" key:[@"continuity.handoff.dismiss." stringByAppendingString:oid]];
+            LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObjects:go,dismiss,nil]];
+            r->gap=LMSpace2; r->stacked=YES;
+        }
+    }
+
+    [self heading:@"Paired Devices"];
+    NSArray *paired=field(cont,@"pairedDevices");
+    if (![paired count]) {
+        [self help:@"No paired devices yet. Scan below to pair a phone or laptop with a 6-digit verification code."];
+    } else {
+        for (NSDictionary *dev in paired) {
+            NSString *devId=text(dev,@"id");
+            BOOL online=number(dev,@"online");
+            BOOL mounted=number(dev,@"storageMounted");
+            NSString *netType=text(dev,@"networkType");
+            NSString *subText=online ?
+                (mounted ? ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Storage mounted",netType] : @"Online · Storage mounted")
+                         : ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Hotspot ready",netType] : @"Online"))
+                : @"Offline";
+            NSMutableDictionary *rowDict=[NSMutableDictionary dictionaryWithDictionary:dev];
+            [rowDict setObject:[NSNumber numberWithBool:online] forKey:@"connected"];
+            [rowDict setObject:[NSNumber numberWithBool:NO] forKey:@"connecting"];
+            [rowDict setObject:subText forKey:@"subtitle"];
+            NSString *sKey=[@"continuity.storage." stringByAppendingString:devId];
+            NSString *uKey=[@"continuity.unpair." stringByAppendingString:devId];
+            NSButton *sBtn=[self button:mounted ? @"Unmount" : @"Mount Storage" key:sKey];
+            NSButton *uBtn=[self button:@"Unpair…" key:uKey];
+            [sBtn setToolTip:[NSString stringWithFormat:@"%@ %@ storage in Files",mounted ? @"Unmount" : @"Mount",text(dev,@"name")]];
+            [uBtn setToolTip:[NSString stringWithFormat:@"Unpair %@",text(dev,@"name")]];
+            NSString *rowKey=[@"cont.row." stringByAppendingString:devId];
+            BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
+            if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
+                rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextControls setObject:rowView forKey:rowKey];
+            [rowView configure:rowDict primary:sBtn secondary:uBtn nearby:NO scale:scale rtl:rtl];
+            LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->gap=LMSpace2;
+            [continuityRows addObject:row];
+        }
+    }
+
+    [self heading:@"Nearby Devices"];
+    NSButton *scanBtn=[self button:scanning ? @"Stop Scanning" : @"Scan for Devices" key:@"continuity.scan"];
+    [self buttons:[NSArray arrayWithObject:scanBtn]];
+    NSArray *nearby=field(cont,@"nearbyDevices");
+    if (![nearby count]) {
+        [self help:scanning ? @"Looking for nearby LumenStep or KDE Connect devices…" : @"Make sure your other device is unlocked and visible to pair."];
+    } else {
+        for (NSDictionary *dev in nearby) {
+            NSString *devId=text(dev,@"id");
+            NSString *pKey=[@"continuity.pair." stringByAppendingString:devId];
+            NSButton *pBtn=[self button:@"Pair" key:pKey];
+            [pBtn setToolTip:[NSString stringWithFormat:@"Pair with %@",text(dev,@"name")]];
+            NSString *rowKey=[@"cont.nearby." stringByAppendingString:devId];
+            BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
+            if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
+                rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextControls setObject:rowView forKey:rowKey];
+            [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
+            LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->gap=LMSpace2;
+            [continuityRows addObject:row];
+        }
+    }
+}
 - (void)render {
     if (!state) return;
     scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
@@ -3442,6 +3659,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (page!=14 || !visibleCount) aboutNote=nil;
     aboutHeroRow=nil; aboutStorageRow=nil;
     [btRows removeAllObjects];
+    [continuityRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     id focus=[[[[self window] firstResponder] retain] autorelease];
     if ([focus isKindOfClass:[NSText class]]) focus=[[[(NSText *)focus delegate] retain] autorelease];
@@ -3678,6 +3896,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         }
         case 14: [self aboutPage]; break;
         case 15: [self bluetoothPage]; break;
+        case 16: [self continuityPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -3742,6 +3961,12 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (page==15) {
         NSString *btErr=text(field(state,@"bluetooth"),@"error");
         if ([btErr length]) return btErr;
+    }
+    if (page==16) {
+        NSString *cErr=text(field(state,@"continuity"),@"error");
+        if ([cErr length]) return cErr;
+        NSString *cNote=text(field(state,@"continuity"),@"note");
+        if ([cNote length]) return cNote;
     }
     if (page==9) {
         NSDictionary *online=field(state,@"online");

@@ -593,15 +593,17 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
     NetworkControls *owner;
     NSDictionary *state;
     NSRect card, wifiSwitchRect, footerRect, promptBoxRect, promptCancelRect, promptJoinRect;
+    NSRect hotspotRowRect, hotspotBtnRect;
     NSRect netRects[6], vpnSwitchRects[8];
-    NSString *netSsids[6], *netBssids[6], *vpnUuids[8];
-    BOOL netSaved[6], netConnected[6], vpnActive[8];
+    NSString *netSsids[6], *netBssids[6], *vpnUuids[8], *hotspotDeviceId;
+    BOOL netSaved[6], netConnected[6], vpnActive[8], hasHotspot, hotspotConnected, hotspotConnecting;
     NSString *netModes[6];
     int netCount, vpnCount, focusedStop, hoveredStop;
     BOOL prompting;
     NSString *promptSsid, *promptBssid;
     NSSecureTextField *pwField;
     LMSpring revealSpring, wifiSpring, vpnSprings[8];
+    double spinPhase;
     NSTimeInterval animRequested;
     BOOL revealReady, wifiReady, vpnReady[8];
 }
@@ -667,6 +669,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
     [pwField release];
     for (int i = 0; i < 6; i++) { [netSsids[i] release]; [netBssids[i] release]; [netModes[i] release]; }
     for (int i = 0; i < 8; i++) [vpnUuids[i] release];
+    [hotspotDeviceId release];
     [promptSsid release]; [promptBssid release];
     [state release];
     [super dealloc];
@@ -682,6 +685,9 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
 - (void)place {
     for (int i = 0; i < 6; i++) { [netSsids[i] release]; netSsids[i] = nil; [netBssids[i] release]; netBssids[i] = nil; [netModes[i] release]; netModes[i] = nil; }
     for (int i = 0; i < 8; i++) { [vpnUuids[i] release]; vpnUuids[i] = nil; }
+    [hotspotDeviceId release]; hotspotDeviceId = nil;
+    hasHotspot = NO; hotspotConnected = NO; hotspotConnecting = NO;
+    hotspotRowRect = NSZeroRect; hotspotBtnRect = NSZeroRect;
     netCount = 0; vpnCount = 0;
 
     CGFloat w = MIN(LMSizePopover, MAX(240, NSWidth([self bounds]) - 24));
@@ -731,6 +737,19 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         [pwField setHidden:YES];
     }
 
+    NSDictionary *hs = [state objectForKey:@"phoneHotspot"];
+    if ([hs isKindOfClass:[NSDictionary class]] && number(hs, @"available")) {
+        hasHotspot = YES;
+        hotspotConnected = number(hs, @"connected");
+        hotspotConnecting = number(hs, @"connecting");
+        hotspotDeviceId = [[hs objectForKey:@"deviceId"] copy];
+        top += 1 + 8 + 18;
+        hotspotRowRect = NSMakeRect(left, top, inner, 44);
+        CGFloat bw = hotspotConnected ? 84.0 : 114.0;
+        hotspotBtnRect = NSMakeRect(left + inner - bw - 2, top + 8, bw, 28);
+        top += 48;
+    }
+
     NSArray *vpns = [state objectForKey:@"vpns"];
     if ([vpns count]) {
         top += 1 + 8 + 18;
@@ -749,7 +768,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
     footerRect = NSMakeRect(left, top, inner, 32);
     top += 32 + 12;
     card = NSMakeRect(x, y, w, top - y);
-    int totalStops = (wifiHw ? 1 : 0) + netCount + vpnCount + 1;
+    int totalStops = (wifiHw ? 1 : 0) + netCount + (hasHotspot ? 1 : 0) + vpnCount + 1;
     if (focusedStop >= totalStops) focusedStop = totalStops - 1;
     if (focusedStop < 0) focusedStop = 0;
 }
@@ -826,6 +845,19 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         return;
     }
     idx -= netCount;
+    if (hasHotspot) {
+        if (idx == 0) {
+            if (!hotspotConnecting) {
+                sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+                    @"networkControls", @"kind", @"toggleHotspot", @"action",
+                    [NSNumber numberWithInt:number(state, @"serial")], @"serial",
+                    hotspotDeviceId ?: @"", @"deviceId",
+                    [NSNumber numberWithBool:!hotspotConnected], @"connect", nil]);
+            }
+            return;
+        }
+        idx--;
+    }
     if (idx < vpnCount) {
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
             @"networkControls", @"kind", @"toggleVpn", @"action",
@@ -840,7 +872,8 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
     NSEventType type = [event type];
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     BOOL wifiHw = number(state, @"wifiHardware");
-    int totalStops = (wifiHw ? 1 : 0) + netCount + vpnCount + 1;
+    int hsCount = hasHotspot ? 1 : 0;
+    int totalStops = (wifiHw ? 1 : 0) + netCount + hsCount + vpnCount + 1;
     if (type == NSLeftMouseDown || type == NSRightMouseDown) {
         if (!NSPointInRect(pt, card)) { [self clearPrompt]; [owner close:@"dismiss"]; return YES; }
         if (type == NSRightMouseDown) return YES;
@@ -854,9 +887,14 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         for (int i = 0; i < netCount; i++) {
             if (NSPointInRect(pt, netRects[i])) { focusedStop = base + i; [self activateStop:focusedStop]; return YES; }
         }
+        if (hasHotspot && (NSPointInRect(pt, hotspotBtnRect) || NSPointInRect(pt, hotspotRowRect))) {
+            focusedStop = base + netCount;
+            [self activateStop:focusedStop];
+            return YES;
+        }
         for (int i = 0; i < vpnCount; i++) {
             NSRect rowHit = NSMakeRect(NSMinX(card) + 12, NSMinY(vpnSwitchRects[i]) - 6, NSWidth(card) - 24, 36);
-            if (NSPointInRect(pt, rowHit)) { focusedStop = base + netCount + i; [self activateStop:focusedStop]; return YES; }
+            if (NSPointInRect(pt, rowHit)) { focusedStop = base + netCount + hsCount + i; [self activateStop:focusedStop]; return YES; }
         }
         if (NSPointInRect(pt, footerRect)) { focusedStop = totalStops - 1; [self activateStop:focusedStop]; return YES; }
         return YES;
@@ -865,6 +903,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         int h = -1, base = wifiHw ? 1 : 0;
         if (wifiHw && NSPointInRect(pt, wifiSwitchRect)) h = 0;
         else if (NSPointInRect(pt, footerRect)) h = totalStops - 1;
+        else if (hasHotspot && NSPointInRect(pt, hotspotRowRect)) h = base + netCount;
         else {
             for (int i = 0; i < netCount; i++)
                 if (NSPointInRect(pt, netRects[i])) { h = base + i; break; }
@@ -916,6 +955,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         anim |= LMSpringAdvance(&revealSpring, now);
         anim |= LMSpringAdvance(&wifiSpring, now);
         for (int i = 0; i < vpnCount; i++) anim |= LMSpringAdvance(&vpnSprings[i], now);
+        if (hotspotConnecting) { spinPhase = fmod(spinPhase + 0.18, M_PI * 2.0); anim = YES; }
     }
     if (anim) LMRequestFrame(self, &animRequested);
     [self place];
@@ -924,7 +964,8 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
     BOOL wifiHw = number(state, @"wifiHardware");
     BOOL wifiOn = number(state, @"wireless");
     int base = wifiHw ? 1 : 0;
-    int totalStops = base + netCount + vpnCount + 1;
+    int hsCount = hasHotspot ? 1 : 0;
+    int totalStops = base + netCount + hsCount + vpnCount + 1;
 
     NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card xRadius:14 yRadius:14];
     [NSGraphicsContext saveGraphicsState];
@@ -1015,6 +1056,54 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         top += 6;
     }
 
+    if (hasHotspot) {
+        NSDictionary *hs = [state objectForKey:@"phoneHotspot"];
+        [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
+        NSRectFill(NSMakeRect(left, top, inner, 1));
+        top += 9;
+        shellText(@"PHONE HOTSPOT", NSMakeRect(left, top, inner, 16), shellFont(11, YES, muted));
+        top += 18;
+        NSRect rr = hotspotRowRect;
+        NSRect br = hotspotBtnRect;
+        int hsStop = base + netCount;
+        if (hoveredStop == hsStop) {
+            [hoverFill setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:8 yRadius:8] fill];
+        }
+        connDrawBtCategory(@"phone", NSMinX(rr) + 13, NSMidY(rr), 15.0, hotspotConnected ? accentText : muted);
+        CGFloat textW = MAX(32, NSMinX(br) - (NSMinX(rr) + 30) - 8);
+        shellText([hs objectForKey:@"name"] ?: @"Phone", NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 4, textW, 17), shellFont(13, YES, ink));
+        id batObj = [hs objectForKey:@"battery"];
+        NSMutableArray *parts = [NSMutableArray array];
+        if (batObj && batObj != [NSNull null]) [parts addObject:[NSString stringWithFormat:@"%d%%", MAX(0, MIN(100, [batObj intValue]))]];
+        NSString *nt = [hs objectForKey:@"networkType"];
+        if ([nt isKindOfClass:[NSString class]] && [nt length]) [parts addObject:nt];
+        if (hotspotConnected) [parts addObject:@"Connected"];
+        NSString *subTxt = [parts count] ? [parts componentsJoinedByString:@" · "] : (hotspotConnected ? @"Connected" : @"Available");
+        connDrawTabular(subTxt, NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 22, textW, 16), LMFont(11, NO), hotspotConnected ? accentText : muted, NO);
+
+        if (hotspotConnecting) {
+            connDrawClover(NSMidX(br), NSMidY(br), 15.0, spinPhase, reduced, accentText);
+        } else {
+            NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(br, 0.5, 0.5) xRadius:8 yRadius:8];
+            if (!hotspotConnected) {
+                [[LMRawColor(pal.accentFill) colorWithAlphaComponent:alpha] setFill];
+                [bp fill];
+            }
+            NSColor *bStroke = (focusedStop == hsStop) ? [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha]
+                : (hotspotConnected ? [LMRawColor(pal.border) colorWithAlphaComponent:alpha] : [LMRawColor(pal.accentFill) colorWithAlphaComponent:alpha]);
+            [bStroke setStroke];
+            [bp setLineWidth:(focusedStop == hsStop) ? 2.0 : 1.0];
+            [bp stroke];
+            NSString *verb = hotspotConnected ? @"Disconnect" : @"Connect Hotspot";
+            NSColor *vColor = hotspotConnected ? ink : [[NSColor whiteColor] colorWithAlphaComponent:alpha];
+            NSDictionary *vf = shellFont(11.5, YES, vColor);
+            NSSize vs = [verb sizeWithAttributes:vf];
+            [verb drawAtPoint:NSMakePoint(round(NSMidX(br) - vs.width * 0.5), round(NSMidY(br) - vs.height * 0.5)) withAttributes:vf];
+        }
+        top += 48;
+    }
+
     NSArray *vpns = [state objectForKey:@"vpns"];
     if (vpnCount) {
         [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
@@ -1029,7 +1118,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
             shellText([v objectForKey:@"name"] ?: @"VPN", NSMakeRect(left + 30, top + 4, inner - 76, 17), shellFont(13, YES, ink));
             NSString *vt = [NSString stringWithFormat:@"%@ · %@", [v objectForKey:@"type"] ?: @"VPN", on ? @"Connected" : @"Off"];
             shellText(vt, NSMakeRect(left + 30, top + 21, inner - 76, 15), shellFont(11, NO, on ? accentText : muted));
-            connDrawSwitch(vpnSwitchRects[i], vpnSprings[i].value, YES, focusedStop == base + netCount + i, &pal, alpha);
+            connDrawSwitch(vpnSwitchRects[i], vpnSprings[i].value, YES, focusedStop == base + netCount + hsCount + i, &pal, alpha);
             top += 42;
         }
         top += 4;
