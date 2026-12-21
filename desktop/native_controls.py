@@ -91,6 +91,7 @@ def media_sections(data):
                            label=selected.get('label') or ('Choose device' if devices else empty),
                            instance=selected['index'] if type(selected.get('index')) is int else -1,
                            canTest=bool(group.get('can_test')), testing=bool(group.get('testing')),
+                           testStage=str(group.get('test_stage') or ''),
                            available=selected.get('available', True), error=group.get('error', ''),
                            volume=selected.get('volume', 0), mute=bool(selected.get('mute'))))
     return result
@@ -144,9 +145,16 @@ class NativeControls:
     def start_pick(self, mode, windows, outputs, done):
         return NativePick(self, mode, windows, outputs, done)
 
+    def _stop_media_tests(self):
+        settings = self.desktop.settings
+        settings.stop_microphone()
+        stop_out = getattr(settings, 'stop_output', None)
+        if callable(stop_out):
+            stop_out()
+
     def fallback(self):
         self.output = None
-        self.desktop.settings.stop_microphone()
+        self._stop_media_tests()
         if self.pick:
             self.pick._finish(None)
 
@@ -190,7 +198,7 @@ class NativeControls:
             return
         if self.output not in self.layers.sizes:
             self.output = None
-            self.desktop.settings.stop_microphone()
+            self._stop_media_tests()
             return
         sections = media_sections(self.desktop.settings.data)
         if sections != self.sections:
@@ -216,7 +224,7 @@ class NativeControls:
             return
         if key == 'sound':
             if button == 1:
-                settings.stop_microphone()
+                self._stop_media_tests()
                 self.serial += 1
                 self.output = message['output']
                 self.anchor = message['x']
@@ -268,7 +276,7 @@ class NativeControls:
         action = message['action']
         if action in ('dismiss', 'settings', 'playing'):
             self.output = None
-            settings.stop_microphone()
+            self._stop_media_tests()
             if action == 'playing':
                 self.desktop.media_keys.playing.show()
             elif action == 'settings':
@@ -288,12 +296,16 @@ class NativeControls:
             return
         if not device or not group['selected'].get('available', True):
             return
-        if action in ('test', 'stopTest') and kind == 'source':
+        if action in ('test', 'stopTest') and kind in ('sink', 'source'):
+            stop_fn = settings.stop_output if kind == 'sink' else settings.stop_microphone
+            start_fn = settings.test_output if kind == 'sink' else settings.test_microphone
+            raw_idx = group['selected'].get('index')
+            expected = raw_idx if type(raw_idx) is int else -1
             if action == 'stopTest':
-                settings.stop_microphone()
+                stop_fn()
             elif (group.get('can_test') and not group.get('testing')
-                  and message.get('value') == group['selected'].get('index')):
-                settings.test_microphone()
+                  and message.get('value') == expected):
+                start_fn()
             return
         value = message['value']
         if action == 'volume' and type(value) is int and 0 <= value <= 100:

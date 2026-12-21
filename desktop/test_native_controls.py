@@ -124,19 +124,35 @@ class ControlTests(unittest.TestCase):
         self.controls.tick()
         self.assertIsNone(self.controls.output)
 
-    def test_microphone_test_requires_current_instance_and_stops_on_dismiss(self):
+    def test_microphone_and_speaker_tests_require_current_instance_and_stop_on_dismiss(self):
         self.mic['index'] = 32
         self.settings.data['source']['can_test'] = True
+        spk = dict(id='spk', label='Speakers', volume=70, mute=False, index=11)
+        self.settings.data['sink'] = dict(selected=spk, devices=[spk], can_test=True,
+                                          testing=False, test_stage='Left')
         self.indicator('sound')
+        self.assertEqual(self.layers.send.call_args.kwargs['sections'][0]['testStage'], 'Left')
         self.settings.stop_microphone.reset_mock()
+        self.settings.stop_output.reset_mock()
         message = dict(kind='mediaControls', action='test', key='source', device='mic', serial=1, value=32)
         self.controls.dispatch(dict(message, device='removed'))
         self.controls.dispatch(dict(message, value=31))
         self.settings.test_microphone.assert_not_called()
         self.controls.dispatch(message)
         self.settings.test_microphone.assert_called_once()
+
+        spk_msg = dict(kind='mediaControls', action='test', key='sink', device='spk', serial=1, value=11)
+        self.controls.dispatch(dict(spk_msg, device='removed'))
+        self.controls.dispatch(dict(spk_msg, value=99))
+        self.settings.test_output.assert_not_called()
+        self.controls.dispatch(spk_msg)
+        self.settings.test_output.assert_called_once()
+        self.controls.dispatch(dict(spk_msg, action='stopTest'))
+        self.settings.stop_output.assert_called_once()
+
         self.controls.dispatch(dict(message, action='dismiss'))
         self.settings.stop_microphone.assert_called_once()
+        self.assertEqual(self.settings.stop_output.call_count, 2)
         self.controls.dispatch(message)
         self.settings.test_microphone.assert_called_once()
 

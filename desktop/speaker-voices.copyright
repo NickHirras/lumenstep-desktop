@@ -1,0 +1,10 @@
+desktop/speaker-voices.oga contains 48 kHz mono Ogg Vorbis spoken channel
+identification prompts ("Left", "Right", "Front left", "Front center",
+"Front right", "Side right", "Rear right", "Rear center", "Rear left",
+"Side left", "Subwoofer", and "All speakers") generated for LumenStep Desktop
+using the open-weights Kokoro-82M v1.0 text-to-speech model (voice af_heart).
+
+Model: https://huggingface.co/hexgrad/Kokoro-82M
+ONNX runtime weights: https://github.com/thewh1teagle/kokoro-onnx
+Model and generated voice stems license: Apache License 2.0
+https://www.apache.org/licenses/LICENSE-2.0

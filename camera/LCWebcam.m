@@ -3,6 +3,7 @@
 // Hardware devices are NEVER probed or opened until the user explicitly activates webcam mode.
 
 #import "LCWebcam.h"
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libv4l2.h>
@@ -60,6 +61,43 @@ static NSString *preferredWebcamPath(void) {
     return nil;
 }
 
+static BOOL containsIRWord(NSString *text) {
+    if (![text length]) return NO;
+    const char *s = [text UTF8String];
+    if (!s) return NO;
+    for (const char *p = s; *p; p++) {
+        BOOL boundaryBefore = (p == s) || !isalnum((unsigned char)p[-1]);
+        if (!boundaryBefore) continue;
+        if (strncasecmp(p, "infrared", 8) == 0 && !isalnum((unsigned char)p[8])) return YES;
+        if (strncasecmp(p, "ir", 2) == 0 && !isalnum((unsigned char)p[2])) return YES;
+    }
+    return NO;
+}
+
+static BOOL isEligibleWebcamDevice(NSString *devPath) {
+    NSString *node = [devPath lastPathComponent];
+    if (![node hasPrefix:@"video"]) return NO;
+    NSString *sysDir = [@"/sys/class/video4linux" stringByAppendingPathComponent:node];
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:sysDir isDirectory:&isDir] || !isDir) {
+        return YES;
+    }
+    NSString *idxText = [[NSString stringWithContentsOfFile:[sysDir stringByAppendingPathComponent:@"index"]
+                                                   encoding:NSUTF8StringEncoding error:NULL]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([idxText length] && [idxText integerValue] != 0) return NO;
+
+    NSString *ifaceText = [NSString stringWithContentsOfFile:
+        [[sysDir stringByAppendingPathComponent:@"device"] stringByAppendingPathComponent:@"interface"]
+        encoding:NSUTF8StringEncoding error:NULL];
+    if (containsIRWord(ifaceText)) return NO;
+
+    NSString *nameText = [NSString stringWithContentsOfFile:[sysDir stringByAppendingPathComponent:@"name"]
+                                                   encoding:NSUTF8StringEncoding error:NULL];
+    if (containsIRWord(nameText)) return NO;
+    return YES;
+}
+
 - (BOOL)activateWithUserConsentError:(NSString **)errorOut {
     if (active && deviceFd >= 0) return YES;
 
@@ -73,10 +111,12 @@ static NSString *preferredWebcamPath(void) {
 
     NSMutableArray *candidates = [NSMutableArray array];
     NSString *preferred = preferredWebcamPath();
-    if (preferred) [candidates addObject:preferred];
-    for (int idx = 0; idx < 4; idx++) {
+    if (preferred && isEligibleWebcamDevice(preferred)) [candidates addObject:preferred];
+    for (int idx = 0; idx < 16; idx++) {
         NSString *path = [NSString stringWithFormat:@"/dev/video%d", idx];
-        if (![candidates containsObject:path]) [candidates addObject:path];
+        if (![candidates containsObject:path] && isEligibleWebcamDevice(path)) {
+            [candidates addObject:path];
+        }
     }
 
     for (NSString *candidate in candidates) {

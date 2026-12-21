@@ -205,18 +205,29 @@ class MediaLogicTests(unittest.TestCase):
             dev = Path(tmp) / 'dev'
             sysfs.mkdir()
             dev.mkdir()
-            for name, label in (
-                ('video0', 'Integrated IR Camera: Integrate'),
-                ('video2', 'Integrated Camera: Integrated C'),
-                ('video10', 'OBS Virtual Camera'),
+            for name, label, iface in (
+                ('video0', 'Integrated IR Camera: Integrate', 'Integrated IR Camera'),
+                ('video2', 'Integrated Camera: Integrated C', 'Integrated Camera'),
+                ('video4', 'Lenovo Performance Camera: Leno', 'Lenovo Performance RGB Camera'),
+                ('video6', 'Lenovo Performance Camera: Leno', 'Lenovo Performance IR Camera'),
+                ('video10', 'OBS Virtual Camera', None),
             ):
                 d = sysfs / name
                 d.mkdir()
                 (d / 'name').write_text(label + '\n', encoding='utf-8')
                 (d / 'index').write_text('0\n', encoding='utf-8')
+                if iface:
+                    (d / 'device').mkdir()
+                    (d / 'device' / 'interface').write_text(iface + '\n', encoding='utf-8')
                 (dev / name).write_text('', encoding='utf-8')
+            self.assertTrue(media.is_ir_webcam_device('/dev/video0', sysfs))
+            self.assertTrue(media.is_ir_webcam_device('/dev/video6', sysfs))
+            self.assertFalse(media.is_ir_webcam_device('/dev/video4', sysfs))
             found = media.discover_webcams(sysfs, dev_root=dev, env={})
-            self.assertEqual([c['name'] for c in found], ['Integrated Camera', 'OBS Virtual Camera'])
+            self.assertEqual(
+                [c['name'] for c in found],
+                ['Integrated Camera', 'Lenovo Performance Camera', 'OBS Virtual Camera'],
+            )
 
         mon = {
             'name': 'alsa_output.pci.analog-stereo.monitor',
@@ -305,6 +316,79 @@ class MediaLogicTests(unittest.TestCase):
         self.assertIn('Input: Muted (USB Mic)', tip)
         self.assertIn('Webcam: HD Webcam', tip)
 
+    def test_output_feedback_and_multichannel_speaker_tour_isolation(self):
+        import array
+        import io
+        import math
+        import wave
+
+        self.assertEqual(media.parse_channel_map(None), ['front-left', 'front-right'])
+        self.assertEqual(
+            media.parse_channel_map('front-left,front-right,rear-left,rear-right'),
+            ['front-left', 'front-right', 'rear-left', 'rear-right'],
+        )
+
+        for kind in ('volume', 'device'):
+            data = media.build_output_feedback_wav(kind)
+            with wave.open(io.BytesIO(data), 'rb') as wf:
+                self.assertEqual(wf.getnchannels(), 2)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertGreater(wf.getnframes(), 1000)
+
+        mono_plan = media.build_speaker_test_plan(['mono'])
+        self.assertEqual([s['label'] for s in mono_plan], ['All speakers'])
+
+        stereo_wav, stereo_plan = media.build_speaker_test_wav(['front-left', 'front-right'])
+        self.assertEqual([s['label'] for s in stereo_plan], ['Left', 'Right', 'All speakers'])
+        with wave.open(io.BytesIO(stereo_wav), 'rb') as wf:
+            self.assertEqual(wf.getnchannels(), 2)
+            sr = wf.getframerate()
+            n_frames = wf.getnframes()
+            pcm = array.array('h')
+            pcm.frombytes(wf.readframes(n_frames))
+        for step in stereo_plan:
+            f0 = int(round(step['start'] * sr))
+            f1 = min(n_frames, int(round((step['start'] + step['duration']) * sr)))
+            for ch in range(2):
+                acc = sum((pcm[i * 2 + ch] / 32768.0) ** 2 for i in range(f0, f1))
+                rms = math.sqrt(acc / max(1, f1 - f0))
+                if ch in step['channels']:
+                    self.assertGreater(rms, 0.04)
+                else:
+                    self.assertEqual(rms, 0.0)
+
+        s51_map = ['front-left', 'front-right', 'front-center', 'lfe', 'rear-left', 'rear-right']
+        s51_plan = media.build_speaker_test_plan(s51_map)
+        self.assertEqual(
+            [s['label'] for s in s51_plan],
+            ['Front left', 'Front center', 'Front right', 'Rear right', 'Rear left', 'Subwoofer', 'All speakers'],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path, cached_plan = media.ensure_speaker_test_wav(tmp, ['front-left', 'front-right'])
+            self.assertTrue(wav_path.is_file())
+            self.assertEqual([s['label'] for s in cached_plan], ['Left', 'Right', 'All speakers'])
+            fb_path = media.ensure_output_feedback_wav(tmp, 'device')
+            self.assertTrue(fb_path.is_file())
+
+        cmd_pa = media.output_playback_command(
+            'alsa_output.hdmi', '/tmp/t.wav',
+            channel_map=['front-left', 'front-right'],
+            which=lambda b: '/usr/bin/paplay' if b == 'paplay' else None,
+        )
+        self.assertIn('--device=alsa_output.hdmi', cmd_pa)
+        self.assertIn('--channel-map=front-left,front-right', cmd_pa)
+
+        cmd_pw = media.output_playback_command(
+            'alsa_output.hdmi', '/tmp/t.wav',
+            channel_map=['front-left', 'front-right'],
+            which=lambda b: '/usr/bin/pw-play' if b == 'pw-play' else None,
+        )
+        self.assertIn('--target=alsa_output.hdmi', cmd_pw)
+        self.assertIsNone(
+            media.output_playback_command('alsa_output.hdmi', '/tmp/t.wav', which=lambda _: None)
+        )
+
 
 @unittest.skipIf(media.Gtk is None or not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')), 'No graphical display')
 class MediaPopoverWidgetTests(unittest.TestCase):
@@ -320,6 +404,7 @@ class MediaPopoverWidgetTests(unittest.TestCase):
             on_mute=lambda k, m: events.append(('mute', k, m)),
             on_device=lambda k, d: events.append(('dev', k, d)),
             on_settings=lambda: events.append(('settings',)),
+            on_test_output=lambda: events.append(('test_output',)),
             on_playing=lambda: events.append(('playing',)),
         )
 
@@ -363,6 +448,20 @@ class MediaPopoverWidgetTests(unittest.TestCase):
         self.assertEqual(pop.mute_buttons['source'].get_accessible().get_name(), 'Mute input')
 
         # Toggle output mute -> Unmute, then back -> Mute
+        sample['sink']['can_test'] = True
+        pop.update(sample)
+        self.assertTrue(pop.output_test_row.get_visible())
+        self.assertEqual(pop.output_test_button.get_label(), 'Test speakers')
+        pop.output_test_button.clicked()
+        self.assertEqual(events[-1], ('test_output',))
+        sample['sink']['testing'] = True
+        sample['sink']['test_stage'] = 'Left'
+        pop.update(sample)
+        self.assertEqual(pop.output_test_button.get_label(), 'Stop test · Left')
+        sample['sink']['testing'] = False
+        sample['sink'].pop('test_stage', None)
+        pop.update(sample)
+
         pop.output_mute_btn.clicked()
         self.assertEqual(pop.mute_buttons['sink'].get_accessible().get_name(), 'Unmute output')
         self.assertEqual(events[-1], ('mute', 'sink', True))

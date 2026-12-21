@@ -507,11 +507,8 @@ def discover_camera_nodes(
                 continue
         except OSError:
             pass
-        try:
-            raw_name = (entry / 'name').read_text(encoding='utf-8').strip()
-        except OSError:
-            raw_name = entry.name
-        if media.is_ir_camera(raw_name):
+        raw_name = media._read_sysfs_text(entry / 'name') or entry.name
+        if media.is_ir_webcam_node(entry):
             continue
         dev_path = str(dev_dir / entry.name)
         nodes[dev_path] = media.clean_webcam_name(raw_name) or entry.name

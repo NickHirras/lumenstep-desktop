@@ -97,6 +97,7 @@ static const Destination destinations[]={
     {1,@"sink.device",@"Output device",@"audio speakers headphones"},
     {1,@"sink.volume",@"Volume",@"output level"},
     {1,@"sink.mute",@"Mute sound",@"speakers output"},
+    {1,@"sink.test",@"Test speakers",@"test sound output speakers left right surround jingle audio"},
     {1,@"source.device",@"Input device",@"microphone mic"},
     {1,@"source.volume",@"Input level",@"microphone mic volume"},
     {1,@"source.mute",@"Mute microphone",@"mic input"},
@@ -3145,6 +3146,15 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         min:0 max:100 value:number(current,@"volume")];
     [self check:input ? @"Mute microphone" : @"Mute sound" key:[kind stringByAppendingString:@".mute"]
         on:number(current,@"mute")];
+    if (!input && number(group,@"can_test")) {
+        BOOL testing=number(group,@"testing");
+        NSString *stage=text(group,@"test_stage");
+        NSString *btnTitle=!testing ? @"Test speakers" :
+            ([stage length] ? [NSString stringWithFormat:@"Stop test · %@",stage] : @"Stop test");
+        NSButton *testBtn=[self button:btnTitle key:@"sink.test"];
+        [testBtn setEnabled:testing || (number(current,@"available") && !number(current,@"mute"))];
+        [self buttons:[NSArray arrayWithObject:testBtn]];
+    }
 }
 - (void)webcam {
     NSDictionary *group=field(state,@"webcam"), *current=field(group,@"selected");

@@ -8,7 +8,7 @@ Give each audio route a separate mute target, device disclosure and graduated sl
 
 Use [LMLevelSlider](../../kit/LumenTransport.h) for a percentage with one-point precision. The thumb follows the pointer exactly. Its grip grows by one track thickness on press and settles on release. Keyboard and external changes update the number immediately and retarget the [shared spring](README.md#one-action-one-moving-detail) from its current position and velocity. Start a new device at its own value. Stop requesting frames at rest. Reduced motion places everything directly.
 
-Bind a drag to its starting device and instance. Release commits once. Escape cancels the preview. Left and Right change one point, Home and End reach the limits and typing a percentage followed by Return commits the exact setting. Expose the name, range, value and increment actions through AT-SPI.
+Bind a drag to its starting device and instance. Release commits once. Escape cancels the preview. Left and Right change one point, Home and End reach the limits and typing a percentage followed by Return commits the exact setting. Expose the name, range, value and increment actions through AT-SPI. Committing a non-zero output volume change or selecting a different unmuted output plays a brief confirmation chime pinned to that output unless a speaker tour is already playing or the session is locked.
 
 ## Switch devices
 
@@ -16,9 +16,12 @@ Open one list inline below its controls. Clip the rows at the moving edge and mo
 
 Lead with the active port and connected display when known. HDMI / DP numbers identify audio routes and need not match socket markings. Never infer a display from enumeration order. Give remaining collisions a short distinguishing prefix. Keep the full device ID as the command target. Keep disconnected ports visible and disabled. On hotplug retain focus by identity, cancel stale edits and refresh after failures. Never retry a failed edit on the next default.
 
-## Test a microphone
+## Test speakers and microphone
 
-Opening the panel reads metadata only. Exclude playback monitors. The camera chooser never opens a video device. Only **Test microphone** starts sampling, with the selected, unmuted microphone pinned for that check. Offer **Stop test** in the same place. Stop on dismissal, mute, input change, disconnect, lock, error or timeout. Never record to disk, play back, change gain or unmute for a test.
+Opening the panel reads metadata only. Exclude playback monitors and infrared biometric camera interfaces (including composite UVC functions whose 31-byte V4L2 card name truncates the `IR` suffix). The camera chooser never opens a video device.
+
+* **Test speakers.** Offer **Test speakers** below the output level slider (and in **System Settings → Sound**) when the selected output is available and unmuted. Walk through the output's actual channel layout—**Left → Right → All speakers** on stereo, or **Front left → Front center → Front right → … → Subwoofer → All speakers** on surround—combining isolated per-channel musical motifs with spoken channel identification, ending with a full-stage musical cadence across all channels. Show the active channel inline (**Stop test · Left**, **Stop test · Right**, **Stop test · All speakers**) with zero layout shift. Stop immediately on **Stop test**, panel dismissal, mute, output change, disconnect, lock or completion. Never unmute or change gain for a test.
+* **Test microphone.** Only **Test microphone** starts sampling, with the selected, unmuted microphone pinned for that check. Offer **Stop test** in the same place. Stop on dismissal, mute, input change, disconnect, lock, error or timeout. Never record to disk, play back, change gain or unmute for a test.
 
 The percentage describes configured gain. Show measured signal separately, only during the test. Use [LMPeakMeter](../../kit/LumenTransport.h) with linear, normalized peak observations. Rise immediately, decay a full scale in 650 ms and hold the peak marker for 450 ms before decay. With reduced motion show the sampled level directly. Reset when measurement ends. Keep missing data distinct from silence and avoid announcing each sample.
 
@@ -36,4 +39,4 @@ Close the window on lock and suppress identifying feedback. Offer a persistent c
 * Present four Radeon outputs, including one unavailable port, alongside a USB device. The first words distinguish all routes. Reorder them during selection and check the committed ID.
 * Drag, reverse and release. Repeat while changing the default. Check for one write in the first case and none in the second. Try typing 64, muting, adjusting, unmuting and handling a failed write.
 * Use the keyboard and AT-SPI in both appearances and at 2× with 480 logical units of height. Check that selection, focus, status and settings remain reachable with reduced motion.
-* With a private sound server verify no new stream on open. Test a known signal, mute, lock, remove the source and close the panel in separate runs. Confirm no surviving stream and no transfer to another input.
+* With a private sound server verify no new stream on open. Exercise **Test speakers** across stereo and surround channel maps, verifying zero bleed into inactive channels, live channel labels, and immediate stop on mute, output change, lock and dismissal. Test a known microphone signal, mute, lock, remove the source and close the panel in separate runs. Confirm no surviving stream and no transfer to another input or output.

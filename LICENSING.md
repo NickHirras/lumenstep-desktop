@@ -14,7 +14,7 @@ The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1
 
 The shell package includes a privately built Vulkan-enabled `whisper-cli` binary from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 under the MIT license, with its upstream notice installed in `/usr/share/doc/lumenstep-shell/whisper.cpp.copyright`.
 
-The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright).
+The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright). The [speaker channel voiceover prompts](desktop/speaker-voices.oga) are synthesized with the open-weights Kokoro-82M v1.0 model under Apache-2.0. See the [attribution notice](desktop/speaker-voices.copyright).
 
 ## What we build
 

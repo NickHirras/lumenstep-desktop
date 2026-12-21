@@ -2,15 +2,22 @@
 """Media device discovery, audio/webcam state, and top-panel Media Controls popover."""
 from __future__ import annotations
 
+import array
+import ctypes
+from functools import lru_cache
+import hashlib
+import io
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
+import wave
 
 try:
     import gi
@@ -121,6 +128,17 @@ def audio_labels(items: list[dict]) -> dict[str, str]:
     return {d['id']: d['label'] for d in audio_entries(items)}
 
 
+def parse_channel_map(raw) -> list[str]:
+    """Normalize a PulseAudio/PipeWire channel_map string or sequence."""
+    if isinstance(raw, str):
+        parts = [p.strip().lower() for p in re.split(r'[,\s]+', raw) if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        parts = [str(p).strip().lower() for p in raw if str(p).strip()]
+    else:
+        parts = []
+    return parts or ['front-left', 'front-right']
+
+
 def audio_devices(kind: str, *, runner=command) -> dict:
     """List PulseAudio/PipeWire sinks or microphone sources (excluding monitors)."""
     if kind not in ('sink', 'source'):
@@ -134,13 +152,16 @@ def audio_devices(kind: str, *, runner=command) -> dict:
         vol_map = item.get('volume') or {}
         raw_vol = max((v.get('value', 0) for v in vol_map.values()), default=0)
         percent = max(0, min(100, round(raw_vol * 100 / 65536)))
-        available.append(dict(
+        entry = dict(
             id=name,
             **_route(item),
             index=item.get('index'),
             volume=percent,
             mute=bool(item.get('mute')),
-        ))
+        )
+        if kind == 'sink':
+            entry['channel_map'] = parse_channel_map(item.get('channel_map'))
+        available.append(entry)
     _distinguish(available)
     selected = next((d for d in available if d['id'] == default), None)
     return dict(devices=available, selected=selected)
@@ -181,9 +202,51 @@ def clean_webcam_name(raw: str) -> str:
     return text
 
 
+def _read_sysfs_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding='utf-8', errors='replace').strip()
+    except OSError:
+        return ''
+
+
 def is_ir_camera(name: str) -> bool:
     """Identify biometric infrared sensors that should not be selected as webcams."""
     return bool(re.search(r'\b(?:IR|Infrared)\b', name or '', re.IGNORECASE))
+
+
+def is_ir_webcam_node(entry: Path) -> bool:
+    """Passively detect infrared V4L2 nodes, including composite UVC interfaces
+    whose 31-byte V4L2 card `name` truncates the function suffix."""
+    interface_name = _read_sysfs_text(entry / 'device' / 'interface')
+    if interface_name and is_ir_camera(interface_name):
+        return True
+    raw_name = _read_sysfs_text(entry / 'name')
+    if is_ir_camera(raw_name):
+        return True
+    if not interface_name:
+        dev_link = entry / 'device'
+        try:
+            if dev_link.is_symlink():
+                usb_product = _read_sysfs_text(dev_link.resolve().parent / 'product')
+                if is_ir_camera(usb_product):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def is_ir_webcam_device(
+    device_path: str,
+    sysfs_root: str | Path = '/sys/class/video4linux',
+) -> bool:
+    """Return True if a `/dev/videoN` path corresponds to an infrared V4L2 node."""
+    if not isinstance(device_path, str) or not device_path.startswith('/'):
+        return False
+    node = Path(device_path).name
+    if not re.fullmatch(r'video\d+', node):
+        return False
+    entry = Path(sysfs_root) / node
+    return entry.is_dir() and is_ir_webcam_node(entry)
 
 
 def discover_webcams(
@@ -240,13 +303,19 @@ def discover_webcams(
                 continue
         except OSError:
             pass
-        try:
-            raw_name = (entry / 'name').read_text(encoding='utf-8').strip()
-        except OSError:
-            raw_name = entry.name
-        if is_ir_camera(raw_name):
+        raw_name = _read_sysfs_text(entry / 'name') or entry.name
+        if is_ir_webcam_node(entry):
             continue
         name = clean_webcam_name(raw_name)
+        if len(raw_name) >= 31 and ': ' not in raw_name:
+            dev_link = entry / 'device'
+            try:
+                if dev_link.is_symlink():
+                    usb_product = _read_sysfs_text(dev_link.resolve().parent / 'product')
+                    if usb_product and usb_product.casefold().startswith(raw_name.casefold()):
+                        name = usb_product
+            except OSError:
+                pass
         raw_found.append({'device': str(dev), 'node': entry.name, 'name': name or entry.name})
 
     # Disambiguate identical hardware names (e.g. dual USB cameras) cleanly.
@@ -364,6 +433,478 @@ def apply_pipewire_default_webcam(device_path: str, *, runner=command, which=shu
             except (OSError, subprocess.SubprocessError):
                 return False
     return False
+
+
+# ---------------------------------------------------------------------------
+# Output notification chimes and multi-channel musical + voiceover speaker test
+# ---------------------------------------------------------------------------
+
+SPEAKER_SAMPLE_RATE = 48000
+SPEAKER_STEP_DURATION = 1.42
+SPEAKER_FINALE_DURATION = 2.28
+
+_VOICE_OFFSETS: dict[str, tuple[int, int]] = {
+    'left': (0, 27654),
+    'right': (31494, 59856),
+    'front-left': (63696, 101748),
+    'front-center': (105588, 148806),
+    'front-right': (152646, 191728),
+    'side-right': (195568, 235596),
+    'rear-right': (239436, 278714),
+    'rear-center': (282554, 325028),
+    'rear-left': (328868, 367080),
+    'side-left': (370920, 413060),
+    'lfe': (416900, 455162),
+    'all': (459002, 503896),
+}
+
+_SURROUND_TOUR: tuple[tuple[str, str], ...] = (
+    ('front-left', 'Front left'),
+    ('front-center', 'Front center'),
+    ('front-right', 'Front right'),
+    ('side-right', 'Side right'),
+    ('rear-right', 'Rear right'),
+    ('rear-center', 'Rear center'),
+    ('rear-left', 'Rear left'),
+    ('side-left', 'Side left'),
+    ('lfe', 'Subwoofer'),
+)
+
+_STEP_CHORDS: tuple[tuple[float, float, float], ...] = (
+    (261.63, 392.00, 659.25),  # Cmaj (C4, G4, E5)
+    (349.23, 523.25, 880.00),  # Fmaj (F4, C5, A5)
+    (293.66, 440.00, 739.99),  # Dmaj (D4, A4, F#5)
+    (329.63, 493.88, 783.99),  # Em7  (E4, B4, G5)
+    (392.00, 587.33, 987.77),  # Gmaj (G4, D5, B5)
+    (440.00, 659.25, 1046.50), # Am7  (A4, E5, C6)
+    (349.23, 523.25, 783.99),  # Fadd9(F4, C5, G5)
+    (293.66, 440.00, 659.25),  # Dadd9(D4, A4, E5)
+)
+
+
+class _SfInfo(ctypes.Structure):
+    _fields_ = [
+        ('frames', ctypes.c_int64),
+        ('samplerate', ctypes.c_int),
+        ('channels', ctypes.c_int),
+        ('format', ctypes.c_int),
+        ('sections', ctypes.c_int),
+        ('seekable', ctypes.c_int),
+    ]
+
+
+@lru_cache(maxsize=2)
+def _load_voice_bank(voice_path: str | None = None) -> tuple[int, memoryview] | None:
+    """Decode desktop/speaker-voices.oga once via libsndfile.so.1."""
+    path = Path(voice_path) if voice_path else Path(__file__).with_name('speaker-voices.oga')
+    if not path.is_file():
+        return None
+    try:
+        sf = ctypes.CDLL('libsndfile.so.1')
+        sf.sf_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(_SfInfo)]
+        sf.sf_open.restype = ctypes.c_void_p
+        sf.sf_readf_float.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int64]
+        sf.sf_readf_float.restype = ctypes.c_int64
+        sf.sf_close.argtypes = [ctypes.c_void_p]
+        sf.sf_close.restype = ctypes.c_int
+
+        info = _SfInfo()
+        handle = sf.sf_open(str(path).encode('utf-8'), 0x10, ctypes.byref(info))
+        if not handle:
+            return None
+        try:
+            total = max(0, int(info.frames)) * max(1, int(info.channels))
+            if total <= 0 or info.channels != 1:
+                return None
+            buf = (ctypes.c_float * total)()
+            read = int(sf.sf_readf_float(handle, buf, int(info.frames)))
+        finally:
+            sf.sf_close(handle)
+        if read <= 0:
+            return None
+        arr = array.array('f', bytes(buf))
+        if len(arr) > read:
+            del arr[read:]
+        return int(info.samplerate), memoryview(arr)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _voice_clip(key: str, sample_rate: int = SPEAKER_SAMPLE_RATE, *, voice_path: str | None = None) -> array.array:
+    span = _VOICE_OFFSETS.get(key)
+    bank = _load_voice_bank(voice_path)
+    if not span or not bank:
+        return array.array('f')
+    bank_sr, view = bank
+    start, end = span
+    if start < 0 or end > len(view) or start >= end:
+        return array.array('f')
+    clip = array.array('f', view[start:end])
+    if bank_sr == sample_rate:
+        return clip
+    out_len = max(1, int(round(len(clip) * sample_rate / bank_sr)))
+    ratio = (len(clip) - 1) / max(1, out_len - 1)
+    out = array.array('f', [0.0]) * out_len
+    for i in range(out_len):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        nxt = min(len(clip) - 1, idx + 1)
+        out[i] = clip[idx] * (1.0 - frac) + clip[nxt] * frac
+    return out
+
+
+def _add_bell_note(
+    buf: array.array,
+    sample_rate: int,
+    start_s: float,
+    dur_s: float,
+    freq: float,
+    amp: float,
+    *,
+    decay: float = 3.8,
+    warmth: float = 0.24,
+) -> None:
+    """Synthesize one warm Rhodes/marimba note into mono float buffer using a fast 2D phasor."""
+    n_total = len(buf)
+    i0 = max(0, int(round(start_s * sample_rate)))
+    n = min(n_total - i0, int(round(dur_s * sample_rate)))
+    if n <= 4 or freq <= 0.0 or amp <= 0.0:
+        return
+    attack = max(4, int(round(0.008 * sample_rate)))
+    release = max(8, int(round(0.028 * sample_rate)))
+    w1 = math.tau * freq / sample_rate
+    c1, s1 = math.cos(w1), math.sin(w1)
+    c2, s2 = math.cos(2.0 * w1), math.sin(2.0 * w1)
+    c3, s3 = math.cos(3.0 * w1), math.sin(3.0 * w1)
+    r1, im1 = 1.0, 0.0
+    r2, im2 = 1.0, 0.0
+    r3, im3 = 1.0, 0.0
+    d1 = math.exp(-decay / sample_rate)
+    d2 = math.exp(-(decay * 2.1) / sample_rate)
+    d3 = math.exp(-(decay * 3.4) / sample_rate)
+    e1 = 1.0
+    e2 = warmth
+    e3 = warmth * 0.30
+    pi_over_att = math.pi / attack
+    inv_rel = 1.0 / release
+    rel_start = n - release
+
+    for k in range(n):
+        sample = e1 * im1 + e2 * im2 + e3 * im3
+        if k < attack:
+            sample *= 0.5 * (1.0 - math.cos(pi_over_att * k))
+        if k >= rel_start:
+            sample *= (n - k) * inv_rel
+        buf[i0 + k] += amp * sample
+        r1, im1 = r1 * c1 - im1 * s1, r1 * s1 + im1 * c1
+        r2, im2 = r2 * c2 - im2 * s2, r2 * s2 + im2 * c2
+        r3, im3 = r3 * c3 - im3 * s3, r3 * s3 + im3 * c3
+        e1 *= d1
+        e2 *= d2
+        e3 *= d3
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f'.{path.stem}-', suffix=path.suffix)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.replace(tmp_name, path)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def sys_byteorder_big() -> bool:
+    return struct.pack('=h', 1) != struct.pack('<h', 1)
+
+
+def build_output_feedback_wav(kind: str = 'volume', sample_rate: int = SPEAKER_SAMPLE_RATE) -> bytes:
+    """Synthesize a crisp notification blip for volume changes or output switching."""
+    device_switch = (kind == 'device')
+    duration = 0.44 if device_switch else 0.17
+    frames = max(1, int(round(duration * sample_rate)))
+    left = array.array('f', [0.0]) * frames
+    right = array.array('f', [0.0]) * frames
+
+    if device_switch:
+        # 40 ms silent wake-up lead-in for HDMI/DP & USB DACs, then warm D5 -> A5 fifth.
+        _add_bell_note(left, sample_rate, 0.040, 0.22, 587.33, 0.34, decay=11.0, warmth=0.22)
+        _add_bell_note(right, sample_rate, 0.040, 0.22, 587.33, 0.26, decay=11.0, warmth=0.22)
+        _add_bell_note(left, sample_rate, 0.150, 0.28, 739.99, 0.16, decay=9.5, warmth=0.18)
+        _add_bell_note(right, sample_rate, 0.150, 0.28, 739.99, 0.16, decay=9.5, warmth=0.18)
+        _add_bell_note(left, sample_rate, 0.150, 0.28, 880.00, 0.26, decay=8.5, warmth=0.20)
+        _add_bell_note(right, sample_rate, 0.150, 0.28, 880.00, 0.34, decay=8.5, warmth=0.20)
+    else:
+        # Tactile, subtle glass/marimba droplet at G5 + soft D6 harmonic.
+        _add_bell_note(left, sample_rate, 0.005, 0.16, 783.99, 0.32, decay=22.0, warmth=0.20)
+        _add_bell_note(right, sample_rate, 0.006, 0.16, 783.99, 0.32, decay=22.0, warmth=0.20)
+        _add_bell_note(left, sample_rate, 0.005, 0.12, 1174.66, 0.10, decay=30.0, warmth=0.10)
+        _add_bell_note(right, sample_rate, 0.006, 0.12, 1174.66, 0.10, decay=30.0, warmth=0.10)
+
+    pcm = array.array('h', [0]) * (frames * 2)
+    for i in range(frames):
+        lv = max(-0.92, min(0.92, left[i]))
+        rv = max(-0.92, min(0.92, right[i]))
+        pcm[i * 2] = int(round(lv * 32767.0))
+        pcm[i * 2 + 1] = int(round(rv * 32767.0))
+    if sys_byteorder_big():
+        pcm.byteswap()
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return out.getvalue()
+
+
+def ensure_output_feedback_wav(runtime_dir: str | Path, kind: str = 'volume') -> Path:
+    tag = 'device' if kind == 'device' else 'volume'
+    wav_path = Path(runtime_dir) / f'output-feedback-{tag}.wav'
+    if not wav_path.is_file():
+        _atomic_write_bytes(wav_path, build_output_feedback_wav(tag))
+    return wav_path
+
+
+def build_speaker_test_plan(channel_map=None) -> list[dict]:
+    """Build the ordered spatial speaker tour for a sink's channel_map."""
+    channels = parse_channel_map(channel_map)
+    n_ch = len(channels)
+    raw_steps: list[tuple[str, str, list[int], float]] = []
+
+    if n_ch == 1:
+        raw_steps.append(('all', 'All speakers', [0], SPEAKER_FINALE_DURATION))
+    elif channels == ['front-left', 'front-right']:
+        raw_steps.append(('left', 'Left', [0], SPEAKER_STEP_DURATION))
+        raw_steps.append(('right', 'Right', [1], SPEAKER_STEP_DURATION))
+        raw_steps.append(('all', 'All speakers', [0, 1], SPEAKER_FINALE_DURATION))
+    else:
+        visited: set[int] = set()
+        for ch_name, label in _SURROUND_TOUR:
+            matches = [idx for idx, c in enumerate(channels) if c == ch_name]
+            if matches:
+                visited.update(matches)
+                raw_steps.append((ch_name, label, matches, SPEAKER_STEP_DURATION))
+        for idx, ch_name in enumerate(channels):
+            if idx not in visited:
+                pretty = ch_name.replace('-', ' ').capitalize()
+                raw_steps.append(('', pretty, [idx], SPEAKER_STEP_DURATION))
+        raw_steps.append(('all', 'All speakers', list(range(n_ch)), SPEAKER_FINALE_DURATION))
+
+    cursor = 0.0
+    plan: list[dict] = []
+    for voice_key, label, target_channels, dur in raw_steps:
+        plan.append({
+            'voice_key': voice_key,
+            'label': label,
+            'channels': target_channels,
+            'start': round(cursor, 4),
+            'duration': dur,
+        })
+        cursor += dur
+    return plan
+
+
+def _mix_voice_with_ducking(
+    bed: array.array,
+    voice: array.array,
+    sample_rate: int,
+    voice_start_s: float,
+    *,
+    voice_gain: float = 0.80,
+    duck_gain: float = 0.36,
+) -> None:
+    """Sidechain-duck a mono musical bed smoothly while adding a mono voiceover clip."""
+    if not voice:
+        return
+    v_start = max(0, int(round(voice_start_s * sample_rate)))
+    v_len = min(len(voice), max(0, len(bed) - v_start))
+    if v_len <= 0:
+        return
+    ramp = max(1, int(round(0.045 * sample_rate)))
+    d_start = max(0, v_start - ramp)
+    d_end = min(len(bed), v_start + v_len + ramp)
+    for idx in range(d_start, d_end):
+        if idx < v_start:
+            frac = (v_start - idx) / ramp
+            g = duck_gain + (1.0 - duck_gain) * frac
+        elif idx >= v_start + v_len:
+            frac = (idx - (v_start + v_len)) / ramp
+            g = duck_gain + (1.0 - duck_gain) * frac
+        else:
+            g = duck_gain
+        bed[idx] *= g
+    for k in range(v_len):
+        bed[v_start + k] += voice[k] * voice_gain
+
+
+def build_speaker_test_wav(
+    channel_map=None,
+    sample_rate: int = SPEAKER_SAMPLE_RATE,
+    *,
+    voice_path: str | None = None,
+) -> tuple[bytes, list[dict]]:
+    """Render an N-channel WAV walking through each speaker with warm music + voiceover."""
+    channels = parse_channel_map(channel_map)
+    n_ch = len(channels)
+    plan = build_speaker_test_plan(channels)
+    total_dur = sum(step['duration'] for step in plan)
+    total_frames = max(1, int(round(total_dur * sample_rate)))
+    ch_buffers = [array.array('f', [0.0]) * total_frames for _ in range(n_ch)]
+
+    for step_idx, step in enumerate(plan):
+        frame0 = int(round(step['start'] * sample_rate))
+        n_frames = min(total_frames - frame0, int(round(step['duration'] * sample_rate)))
+        if n_frames <= 0:
+            continue
+        voice = _voice_clip(step['voice_key'], sample_rate, voice_path=voice_path)
+
+        if step['voice_key'] == 'all':
+            full_range = [i for i, c in enumerate(channels) if c != 'lfe'] or list(range(n_ch))
+            left_set = {i for i in full_range if 'left' in channels[i]}
+            right_set = {i for i in full_range if 'right' in channels[i]}
+
+            base_bed = array.array('f', [0.0]) * n_frames
+            _add_bell_note(base_bed, sample_rate, 0.04, 1.25, 261.63, 0.20, decay=2.2, warmth=0.22)
+            _add_bell_note(base_bed, sample_rate, 0.06, 1.25, 392.00, 0.18, decay=2.2, warmth=0.20)
+            _add_bell_note(base_bed, sample_rate, 0.08, 1.25, 493.88, 0.13, decay=2.5, warmth=0.18)
+            _add_bell_note(base_bed, sample_rate, 1.38, 0.86, 261.63, 0.22, decay=2.6, warmth=0.22)
+            _add_bell_note(base_bed, sample_rate, 1.38, 0.86, 392.00, 0.20, decay=2.6, warmth=0.20)
+            _add_bell_note(base_bed, sample_rate, 1.38, 0.86, 659.25, 0.19, decay=3.0, warmth=0.18)
+            _add_bell_note(base_bed, sample_rate, 1.44, 0.80, 1046.50, 0.22, decay=3.4, warmth=0.16)
+            _mix_voice_with_ducking(base_bed, voice, sample_rate, 0.10, voice_gain=0.76, duck_gain=0.40)
+
+            left_extra = array.array('f', [0.0]) * n_frames
+            right_extra = array.array('f', [0.0]) * n_frames
+            center_extra = array.array('f', [0.0]) * n_frames
+            _add_bell_note(left_extra, sample_rate, 0.94, 0.72, 523.25, 0.24, decay=4.2, warmth=0.22)
+            _add_bell_note(right_extra, sample_rate, 1.09, 0.68, 659.25, 0.24, decay=4.2, warmth=0.22)
+            _add_bell_note(left_extra, sample_rate, 1.24, 0.64, 783.99, 0.18, decay=4.2, warmth=0.20)
+            _add_bell_note(right_extra, sample_rate, 1.24, 0.64, 783.99, 0.22, decay=4.2, warmth=0.20)
+            _add_bell_note(center_extra, sample_rate, 0.94, 0.72, 523.25, 0.16, decay=4.2, warmth=0.20)
+            _add_bell_note(center_extra, sample_rate, 1.09, 0.68, 659.25, 0.16, decay=4.2, warmth=0.20)
+            _add_bell_note(center_extra, sample_rate, 1.24, 0.64, 783.99, 0.20, decay=4.2, warmth=0.20)
+
+            scale = 1.0 if len(full_range) <= 2 else max(0.62, 1.15 / math.sqrt(len(full_range)))
+            for ch in full_range:
+                dst = ch_buffers[ch]
+                extra = left_extra if ch in left_set else right_extra if ch in right_set else center_extra
+                for k in range(n_frames):
+                    dst[frame0 + k] += (base_bed[k] + extra[k]) * scale
+
+            for ch, ch_name in enumerate(channels):
+                if ch_name == 'lfe':
+                    lfe_bed = array.array('f', [0.0]) * n_frames
+                    _add_bell_note(lfe_bed, sample_rate, 0.06, 1.10, 65.41, 0.34, decay=2.0, warmth=0.30)
+                    _add_bell_note(lfe_bed, sample_rate, 1.38, 0.84, 65.41, 0.42, decay=2.4, warmth=0.30)
+                    dst = ch_buffers[ch]
+                    for k in range(n_frames):
+                        dst[frame0 + k] += lfe_bed[k]
+        elif step['voice_key'] == 'lfe':
+            mono = array.array('f', [0.0]) * n_frames
+            _add_bell_note(mono, sample_rate, 0.04, 0.65, 55.00, 0.46, decay=2.2, warmth=0.38)
+            _add_bell_note(mono, sample_rate, 0.56, 0.80, 65.41, 0.50, decay=2.0, warmth=0.35)
+            _mix_voice_with_ducking(mono, voice, sample_rate, 0.18, voice_gain=0.78, duck_gain=0.52)
+            for ch in step['channels']:
+                dst = ch_buffers[ch]
+                for k in range(n_frames):
+                    dst[frame0 + k] += mono[k]
+        else:
+            f1, f2, f3 = _STEP_CHORDS[step_idx % len(_STEP_CHORDS)]
+            mono = array.array('f', [0.0]) * n_frames
+            _add_bell_note(mono, sample_rate, 0.03, 1.24, f1, 0.24, decay=2.4, warmth=0.25)
+            _add_bell_note(mono, sample_rate, 0.09, 1.18, f2, 0.22, decay=2.6, warmth=0.22)
+            _add_bell_note(mono, sample_rate, 0.16, 0.96, f3, 0.25, decay=3.4, warmth=0.18)
+            _add_bell_note(mono, sample_rate, 0.98, 0.38, f3, 0.16, decay=5.0, warmth=0.16)
+            _mix_voice_with_ducking(mono, voice, sample_rate, 0.22, voice_gain=0.82, duck_gain=0.34)
+            for ch in step['channels']:
+                dst = ch_buffers[ch]
+                for k in range(n_frames):
+                    dst[frame0 + k] += mono[k]
+
+    pcm = array.array('h', [0]) * (total_frames * n_ch)
+    for ch in range(n_ch):
+        src = ch_buffers[ch]
+        for i in range(total_frames):
+            val = src[i]
+            if val:
+                if val > 0.93:
+                    val = 0.93
+                elif val < -0.93:
+                    val = -0.93
+                pcm[i * n_ch + ch] = int(round(val * 32767.0))
+    if sys_byteorder_big():
+        pcm.byteswap()
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as wf:
+        wf.setnchannels(n_ch)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return out.getvalue(), plan
+
+
+def ensure_speaker_test_wav(runtime_dir: str | Path, channel_map=None) -> tuple[Path, list[dict]]:
+    channels = parse_channel_map(channel_map)
+    plan = build_speaker_test_plan(channels)
+    digest = hashlib.sha1(','.join(channels).encode('utf-8')).hexdigest()[:10]
+    wav_path = Path(runtime_dir) / f'speaker-test-{len(channels)}ch-{digest}.wav'
+    if not wav_path.is_file():
+        data, plan = build_speaker_test_wav(channels)
+        _atomic_write_bytes(wav_path, data)
+    return wav_path, plan
+
+
+def output_test_player(*, which=shutil.which) -> tuple[str, str] | None:
+    """Return `(kind, binary)` for a sink-pinned audio player (`paplay` or `pw-play`)."""
+    for player in ('paplay', 'pw-play'):
+        binary = which(player)
+        if binary:
+            return player, binary
+    return None
+
+
+def output_playback_command(
+    sink_id: str,
+    wav_path: str | Path,
+    *,
+    channel_map=None,
+    stream_name: str = 'Test Speakers',
+    which=shutil.which,
+) -> list[str] | None:
+    """Build a sink-pinned command line for `paplay` or `pw-play` (never unpinned ALSA)."""
+    if not sink_id:
+        return None
+    found = output_test_player(which=which)
+    if not found:
+        return None
+    player, binary = found
+    channels = parse_channel_map(channel_map) if channel_map else None
+    if player == 'paplay':
+        cmd = [
+            binary,
+            '--client-name=LumenStep Sound',
+            f'--stream-name={stream_name}',
+            f'--device={sink_id}',
+        ]
+        if channels:
+            cmd.append(f"--channel-map={','.join(channels)}")
+        cmd.append(str(wav_path))
+        return cmd
+    cmd = [
+        binary,
+        '--media-role=Test',
+        f'--target={sink_id}',
+    ]
+    if channels:
+        cmd.extend(['--channels', str(len(channels)), '--channel-map', ','.join(channels)])
+    cmd.append(str(wav_path))
+    return cmd
 
 
 def volume_icon_name(volume, muted: bool, *, kind: str = 'sink') -> str:
@@ -575,7 +1116,18 @@ class _DevicePicker:
 class MediaPopover:
     """Top-panel Media Controls popover: Output, Input, and Webcam selection + volume & mute."""
 
-    def __init__(self, anchor, *, on_volume, on_mute, on_device, on_settings, on_test=None, on_playing=None):
+    def __init__(
+        self,
+        anchor,
+        *,
+        on_volume,
+        on_mute,
+        on_device,
+        on_settings,
+        on_test=None,
+        on_test_output=None,
+        on_playing=None,
+    ):
         self.anchor = anchor
         self.on_volume = on_volume
         self.on_mute = on_mute
@@ -611,6 +1163,18 @@ class MediaPopover:
             mute_icon='audio-volume-high',
             empty_text='No output available',
         )
+
+        self.output_test_row = Gtk.Box(spacing=8)
+        self.output_test_button = Gtk.Button(label='Test speakers')
+        self.output_test_button.get_style_context().add_class('media-test-btn')
+        self.output_test_button.connect('clicked', lambda *_: on_test_output and on_test_output())
+        self.output_test_button.set_tooltip_text(
+            'Plays a musical voiceover tour across each speaker channel.'
+        )
+        self.output_test_row.pack_start(self.output_test_button, True, True, 0)
+        self.output_test_row.show_all()
+        self.output_test_row.set_no_show_all(True)
+        root.pack_start(self.output_test_row, False, False, 0)
 
         root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
@@ -915,6 +1479,16 @@ class MediaPopover:
                 self.pickers[kind].update(group)
 
             cam_group = data.get('webcam') or {}
+            sink = data.get('sink') or {}
+            sink_testing = bool(sink.get('testing'))
+            sink_stage = (sink.get('test_stage') or '').strip()
+            sink_run_label = f'Stop test · {sink_stage}' if sink_stage else 'Stop test'
+            self.output_test_row.set_visible(bool(sink.get('can_test')))
+            self.output_test_button.set_label(sink_run_label if sink_testing else 'Test speakers')
+            self.output_test_button.set_sensitive(
+                sink_testing or (self.output_scale.get_sensitive() and not self.muted_state['sink'])
+            )
+
             source = data.get('source') or {}
             testing = bool(source.get('testing'))
             self.test_row.set_visible(bool(source.get('can_test')))

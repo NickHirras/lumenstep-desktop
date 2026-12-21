@@ -986,7 +986,7 @@ class MediaKeys:
 
         new_vol, new_muted = step_volume(vol, muted, delta)
         self._apply_optimistic_sink(new_vol, new_muted)
-        self._enqueue_audio_cmd(sink=(target, new_vol, new_muted))
+        self._enqueue_audio_cmd(sink=(target, new_vol, new_muted, True))
         self._show_osd(OsdState(
             icon=volume_icon_name(new_vol, new_muted, kind='sink'),
             title='Volume',
@@ -1012,7 +1012,7 @@ class MediaKeys:
 
         new_muted = not muted
         self._apply_optimistic_sink(vol, new_muted)
-        self._enqueue_audio_cmd(sink=(target, vol, new_muted))
+        self._enqueue_audio_cmd(sink=(target, vol, new_muted, False))
         self._show_osd(OsdState(
             icon=volume_icon_name(vol, new_muted, kind='sink'),
             title='Volume',
@@ -1049,8 +1049,12 @@ class MediaKeys:
                     muted=True,
                 ))
                 return
-            _, new_vol, new_muted = result
+            target_id, new_vol, new_muted = result
             self._apply_optimistic_sink(new_vol, new_muted)
+            if delta is not None and not new_muted and new_vol > 0:
+                play_fb = getattr(self.settings, 'play_output_feedback', None)
+                if callable(play_fb):
+                    play_fb('volume', sink_id=target_id, volume=new_vol, muted=new_muted)
             self._show_osd(OsdState(
                 icon=volume_icon_name(new_vol, new_muted, kind='sink'),
                 title='Volume',
@@ -1183,11 +1187,13 @@ class MediaKeys:
         self._audio_inflight = True
 
         def work():
+            sink_ok = False
             if sink_cmd is not None:
-                target, vol, muted = sink_cmd
+                target, vol, muted = sink_cmd[:3]
                 try:
                     self._audio_runner('pactl', 'set-sink-mute', target, '1' if muted else '0')
                     self._audio_runner('pactl', 'set-sink-volume', target, f'{vol}%')
+                    sink_ok = True
                 except (OSError, subprocess.SubprocessError):
                     pass
             if mic_cmd is not None:
@@ -1196,12 +1202,20 @@ class MediaKeys:
                     self._audio_runner('pactl', 'set-source-mute', target, '1' if muted else '0')
                 except (OSError, subprocess.SubprocessError):
                     pass
+            return sink_ok
 
-        def finish(_fut):
+        def finish(fut):
+            sink_ok = not fut.exception() and bool(fut.result())
             if self._pending_sink_cmd is not None or self._pending_mic_cmd is not None:
                 self._flush_audio()
             else:
                 self._audio_inflight = False
+                if sink_ok and sink_cmd is not None and len(sink_cmd) >= 4 and sink_cmd[3]:
+                    target, vol, muted, _ = sink_cmd
+                    if not muted and vol > 0:
+                        play_fb = getattr(self.settings, 'play_output_feedback', None)
+                        if callable(play_fb):
+                            play_fb('volume', sink_id=target, volume=vol, muted=muted)
                 self.settings.refresh_once()
 
         fut = self._pool.submit(work)

@@ -344,16 +344,34 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
 
 // The layer owns the pointer grab, but the actual controls remain present
 // for AppKit focus and the AT-SPI bridge, with the same frames and actions.
+enum {
+    kMediaRowOutputMute = 0,
+    kMediaRowOutputLevel = 1,
+    kMediaRowOutputRoute = 2,
+    kMediaRowInputMute = 3,
+    kMediaRowInputLevel = 4,
+    kMediaRowInputRoute = 5,
+    kMediaRowWebcamRoute = 6,
+    kMediaRowSettings = 7,
+    kMediaRowInputTest = 8,
+    kMediaRowNowPlaying = 9,
+    kMediaRowOutputTest = 10,
+    kMediaRowCount = 11,
+    kMediaOptionTagBase = 100
+};
+
 @interface MediaButton : NSButton {
 @public
     BOOL over, held;
     LMControlMotion motion;
 }
+- (BOOL)isDeviceOption;
 - (CGFloat)controlRadius;
 - (CGFloat)iconCompressionScale;
 @end
 @implementation MediaButton
 - (BOOL)isFlipped { return YES; }
+- (BOOL)isDeviceOption { return NO; }
 - (BOOL)acceptsFirstResponder { return [self isEnabled]; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
@@ -373,17 +391,18 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
     BOOL enabled = [self isEnabled];
+    BOOL option = [self isDeviceOption];
     LMPalette p = LMPaletteCurrent();
     LMControlUpdate(&motion,self,enabled,over,held,[self state]==NSOnState);
     NSInteger tag = [self tag];
     CGFloat press = MAX(0.0, motion.press.value);
     CGFloat scale = [self iconCompressionScale];
     BOOL focused = [[self window] firstResponder] == self;
-    if (tag == 9 || tag == 7) {
+    if (!option && (tag == kMediaRowNowPlaying || tag == kMediaRowSettings)) {
         NSRect pill = NSInsetRect(b, 1, 2);
         CGFloat pillR = LMInterpolateRadius(NSHeight(pill) * 0.5, LMRadiusControl, MIN(1.25, press));
         NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:pillR yRadius:pillR];
-        BOOL tonal = (tag == 9);
+        BOOL tonal = (tag == kMediaRowNowPlaying);
         [(enabled ? (tonal ? LMColorAccentSoft() : LMRawColor(p.controlBg))
                   : LMRawColor(p.disabledButtonBg)) setFill];
         [pillPath fill];
@@ -426,7 +445,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     CGFloat radius = [self controlRadius];
     NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
         xRadius:radius yRadius:radius];
-    if (tag == 8) {
+    if (!option && (tag == kMediaRowInputTest || tag == kMediaRowOutputTest)) {
         [(enabled ? LMColorAccentSoft() : LMRawColor(p.disabledButtonBg)) setFill];
         [body fill];
         if (motion.wash.value > 0.0) {
@@ -451,7 +470,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     if (focused) {
         [LMColorAccentText() set]; [body setLineWidth:LMStrokeFocus]; [body stroke];
     }
-    if (tag == 0 || tag == 3) {
+    if (!option && (tag == kMediaRowOutputMute || tag == kMediaRowInputMute)) {
         BOOL muted = [self state] == NSOnState;
         NSColor *ink = !enabled ? LMColorMuted() : muted ? LMRawColor(p.critical) : LMColorAccentText();
         NSRect chip = NSInsetRect(b, 4, 4);
@@ -497,11 +516,14 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
 @end
 
 @interface MediaOption : MediaButton {
-@public NSString *device;
+@public
+    NSString *device;
+    int optionIndex;
 }
 @end
 @implementation MediaOption
 - (void)dealloc { [device release]; [super dealloc]; }
+- (BOOL)isDeviceOption { return YES; }
 - (BOOL)accessibilitySelected { return [self state] == NSOnState; }
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
@@ -544,7 +566,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     NativeControls *owner;
     NSArray *sections;
     int serial, anchor, picker, first;
-    NSControl *rows[10];
+    NSControl *rows[kMediaRowCount];
     LMPeakMeter *meter;
     MediaList *list;
     MediaButton *hover, *pressed;
@@ -606,17 +628,20 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     self = [super initWithFrame:NSMakeRect(0,0,2,2)];
     owner = controller;
     picker = -1;
-    for (int i=0; i<10; i++) {
-        Class cls = i==1 || i==4 ? [LMLevelSlider class] :
-            i==2 || i==5 || i==6 ? [MediaRoute class] : [MediaButton class];
+    for (int i=0; i<kMediaRowCount; i++) {
+        Class cls = i==kMediaRowOutputLevel || i==kMediaRowInputLevel ? [LMLevelSlider class] :
+            i==kMediaRowOutputRoute || i==kMediaRowInputRoute || i==kMediaRowWebcamRoute ? [MediaRoute class] : [MediaButton class];
         NSControl *row = [[cls alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
         [row setTarget:self]; [row setAction:@selector(activate:)]; [row setTag:i];
         [self addSubview:row]; rows[i] = row; [row release];
     }
-    [(NSButton *)rows[9] setTitle:@"Now Playing"];
-    [(NSButton *)rows[7] setTitle:@"Settings…"];
+    [(NSButton *)rows[kMediaRowNowPlaying] setTitle:@"Now Playing"];
+    [(NSButton *)rows[kMediaRowSettings] setTitle:@"Settings…"];
+    [rows[kMediaRowOutputTest] setHidden:YES];
+    [rows[kMediaRowInputTest] setHidden:YES];
     meter = [[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [meter setToolTip:@"Microphone signal"];
+    [meter setHidden:YES];
     [self addSubview:meter]; [meter release];
     list = [[MediaList alloc] initWithFrame:NSZeroRect];
     [self addSubview:list]; [list release];
@@ -647,9 +672,12 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
             CGFloat railHeight = compact ? LMSizeTarget : LMSizeRow;
             [rows[3*i+1] setFrame:NSMakeRect(x,y,w,railHeight)];
             y += railHeight;
-            if (i == 1 && ![rows[8] isHidden]) {
+            if (i == 0 && ![rows[kMediaRowOutputTest] isHidden]) {
+                [rows[kMediaRowOutputTest] setFrame:NSMakeRect(x,y,w,LMSizeTarget)];
+                y += LMSizeTarget;
+            } else if (i == 1 && ![rows[kMediaRowInputTest] isHidden]) {
                 CGFloat testWidth = [meter isHidden] ? w : LMSizeHeader*2+LMSpace3;
-                [rows[8] setFrame:NSMakeRect(x,y,testWidth,LMSizeTarget)];
+                [rows[kMediaRowInputTest] setFrame:NSMakeRect(x,y,testWidth,LMSizeTarget)];
                 if (![meter isHidden])
                     [meter setFrame:NSMakeRect(x+testWidth+LMSpace2,y,w-testWidth-LMSpace4,LMSizeTarget)];
                 y += LMSizeTarget;
@@ -744,7 +772,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         for (NSDictionary *d in [self devices]) {
             MediaOption *option = [[MediaOption alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
             option->device = [[d objectForKey:@"id"] copy];
-            [option setTag:9+count++];
+            option->optionIndex = count;
+            [option setTag:kMediaOptionTagBase+count++];
             [option setState:[option->device isEqual:selected] ? NSOnState : NSOffState];
             [option setEnabled:number(d,@"available")];
             NSString *label = [d objectForKey:@"label"];
@@ -753,7 +782,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
             if ([option isEnabled] && (!focus || [option->device isEqual:key ?: selected])) focus = option;
             [list addSubview:option]; [option release];
         }
-        first = MAX(0,(int)[focus tag]-8-[self capacity]);
+        first = focus ? MAX(0,focus->optionIndex+1-[self capacity]) : 0;
     }
     for (int i=0; i<3; i++)
         LMSpringTargetSpatial(&reveal[i], i==index ? MIN([self capacity],count)*LMSizeRow : 0,
@@ -784,12 +813,20 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         NSString *status = [error length] ? error : !number(group,@"available") ? @"Offline" : muted ? @"Muted" : nil;
         [route setToolTip:status ? [NSString stringWithFormat:@"%@ · %@",title,status] : title];
         if (i == 2) continue;
-        if (i == 1) {
+        if (i == 0) {
             BOOL testing = number(group,@"testing");
-            [rows[8] setHidden:!number(group,@"canTest")];
-            [rows[8] setToolTip:testing ? @"Microphone test running" : @"Measures signal for up to 9 seconds. Nothing is saved or played."];
-            [rows[8] setEnabled:testing || (enabled && !muted)];
-            [(NSButton *)rows[8] setTitle:testing ? @"Stop test" : @"Test microphone"];
+            NSString *stage = [group objectForKey:@"testStage"];
+            NSString *runLabel = [stage length] ? [NSString stringWithFormat:@"Stop test · %@", stage] : @"Stop test";
+            [rows[kMediaRowOutputTest] setHidden:!number(group,@"canTest")];
+            [rows[kMediaRowOutputTest] setToolTip:testing ? @"Speaker test playing" : @"Plays a musical voiceover tour across each speaker channel."];
+            [rows[kMediaRowOutputTest] setEnabled:testing || (enabled && !muted)];
+            [(NSButton *)rows[kMediaRowOutputTest] setTitle:testing ? runLabel : @"Test speakers"];
+        } else if (i == 1) {
+            BOOL testing = number(group,@"testing");
+            [rows[kMediaRowInputTest] setHidden:!number(group,@"canTest")];
+            [rows[kMediaRowInputTest] setToolTip:testing ? @"Microphone test running" : @"Measures signal for up to 9 seconds. Nothing is saved or played."];
+            [rows[kMediaRowInputTest] setEnabled:testing || (enabled && !muted)];
+            [(NSButton *)rows[kMediaRowInputTest] setTitle:testing ? @"Stop test" : @"Test microphone"];
             if (!testing) [meter reset];
             [meter setHidden:!testing];
         }
@@ -810,19 +847,24 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     [self arrange];
 }
 - (void)activate:(NSControl *)sender {
-    if (![sender isEnabled] || (sender==rows[8] && [sender isHidden])) return;
+    if (![sender isEnabled] ||
+        ((sender==rows[kMediaRowInputTest] || sender==rows[kMediaRowOutputTest]) && [sender isHidden])) return;
     int tag = [sender tag], i = tag/3;
-    if (sender == rows[9]) [owner close:@"playing"];
-    else if (sender == rows[8]) {
+    if (sender == rows[kMediaRowNowPlaying]) [owner close:@"playing"];
+    else if (sender == rows[kMediaRowOutputTest]) {
+        NSDictionary *sink = [self section:0];
+        [self send:number(sink,@"testing") ? @"stopTest" : @"test" section:0
+            device:[sink objectForKey:@"selected"] value:[sink objectForKey:@"instance"]];
+    } else if (sender == rows[kMediaRowInputTest]) {
         NSDictionary *source = [self section:1];
         [self send:number(source,@"testing") ? @"stopTest" : @"test" section:1
             device:[source objectForKey:@"selected"] value:[source objectForKey:@"instance"]];
-    } else if (tag >= 9) {
+    } else if ([sender isKindOfClass:[MediaOption class]]) {
         if (picker < 0 || [sender superview]!=list) return;
         [self send:@"device" section:picker device:((MediaOption *)sender)->device value:nil];
         [self showPicker:-1 focusing:nil];
-    } else if (tag == 7) [owner close:@"settings"];
-    else if (tag == 6 || tag%3 == 2) [self showPicker:picker==i ? -1 : i focusing:nil];
+    } else if (sender == rows[kMediaRowSettings]) [owner close:@"settings"];
+    else if (tag == kMediaRowWebcamRoute || tag%3 == 2) [self showPicker:picker==i ? -1 : i focusing:nil];
     else {
         NSDictionary *group = [self section:i];
         NSString *key = [group objectForKey:@"selected"];
@@ -842,7 +884,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         for (NSControl *option in [list subviews])
             if ([option isEnabled] && ![option isHidden] && NSPointInRect(point,[option frame])) return option;
     }
-    for (int i=0; i<10; i++)
+    for (int i=0; i<kMediaRowCount; i++)
         if (![rows[i] isHidden] && [rows[i] isEnabled] && NSPointInRect(p,[rows[i] frame])) return rows[i];
     return nil;
 }
@@ -902,12 +944,16 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
             int dir = c==NSUpArrowFunctionKey || c==NSBackTabCharacter ||
                 (c=='\t' && ([event modifierFlags]&NSShiftKeyMask)) ? -1 : 1;
             NSArray *options = [list subviews];
-            int order[] = {0,1,2,3,4,8,5,6,9,7};
-            int count = picker<0 ? 10 : (int)[options count];
+            int order[] = {
+                kMediaRowOutputMute, kMediaRowOutputLevel, kMediaRowOutputTest, kMediaRowOutputRoute,
+                kMediaRowInputMute, kMediaRowInputLevel, kMediaRowInputTest, kMediaRowInputRoute,
+                kMediaRowWebcamRoute, kMediaRowNowPlaying, kMediaRowSettings
+            };
+            int count = picker<0 ? kMediaRowCount : (int)[options count];
             int index = -1;
             if (picker<0) {
                 for (int j=0; j<count; j++) if (rows[order[j]]==target) index = j;
-            } else if ([target isKindOfClass:[MediaOption class]]) index = [target tag]-9;
+            } else if ([target isKindOfClass:[MediaOption class]]) index = ((MediaOption *)target)->optionIndex;
             if (index<0 || index>=count) index = dir<0 ? 0 : -1;
             for (int attempt=0; attempt<count; attempt++) {
                 index = (index+dir+count)%count;

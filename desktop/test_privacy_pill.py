@@ -113,17 +113,24 @@ class PrivacyUnitTests(unittest.TestCase):
         sysfs = self.root / 'video4linux'
         dev = self.root / 'dev'
         proc = self.root / 'proc'
-        for name, label, idx in (
-            ('video0', 'Integrated Camera: Integrated C', '0'),
-            ('video1', 'Integrated Camera: Integrated C', '1'),  # metadata node
-            ('video2', 'Integrated IR Camera', '0'),              # IR sensor
+        for name, label, idx, iface in (
+            ('video0', 'Integrated Camera: Integrated C', '0', 'Integrated Camera'),
+            ('video1', 'Integrated Camera: Integrated C', '1', 'Integrated Camera'),  # metadata node
+            ('video2', 'Integrated IR Camera', '0', 'Integrated IR Camera'),          # IR sensor
+            ('video4', 'Lenovo Performance Camera: Leno', '0', 'Lenovo Performance RGB Camera'),
+            ('video6', 'Lenovo Performance Camera: Leno', '0', 'Lenovo Performance IR Camera'),
         ):
             d = sysfs / name
             d.mkdir(parents=True)
             (d / 'name').write_text(label + '\n', encoding='utf-8')
             (d / 'index').write_text(idx + '\n', encoding='utf-8')
+            (d / 'device').mkdir()
+            (d / 'device' / 'interface').write_text(iface + '\n', encoding='utf-8')
         nodes = privacy.discover_camera_nodes(sysfs, dev)
-        self.assertEqual(nodes, {str(dev / 'video0'): 'Integrated Camera'})
+        self.assertEqual(nodes, {
+            str(dev / 'video0'): 'Integrated Camera',
+            str(dev / 'video4'): 'Lenovo Performance Camera',
+        })
 
         # Fake PID 300 holding video0 and PID 301 holding IR video2
         p300 = proc / '300'

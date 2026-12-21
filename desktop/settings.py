@@ -221,6 +221,10 @@ class Settings:
         self.level_writes = {}
         self.mic_test = None
         self.mic_timer = 0
+        self.output_test = None
+        self.output_timer = 0
+        self.feedback_proc = None
+        self._last_feedback_at = 0.0
         self.pending = self.updating = False
         self.revision = 0
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
@@ -257,6 +261,7 @@ class Settings:
             on_mute=self.set_media_mute,
             on_device=self.set_media_device,
             on_test=self.test_microphone,
+            on_test_output=self.test_output,
             on_settings=lambda: self.show(1),
             on_playing=lambda: self.desktop.media_keys.playing.show(),
         )
@@ -265,8 +270,8 @@ class Settings:
         self.popover.connect('closed', self._restore_panel_keyboard)
         self.popover.connect('hide', self._restore_panel_keyboard)
         self.popover.connect('unmap', self._restore_panel_keyboard)
-        self.popover.connect('closed', lambda *_: self.stop_microphone())
-        self.popover.connect('hide', lambda *_: self.stop_microphone())
+        self.popover.connect('closed', lambda *_: (self.stop_microphone(), self.stop_output()))
+        self.popover.connect('hide', lambda *_: (self.stop_microphone(), self.stop_output()))
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh)
 
@@ -485,6 +490,9 @@ class Settings:
             self.error(str(error))
 
     def lock(self):
+        self.stop_microphone()
+        self.stop_output()
+        self._stop_feedback_proc()
         self.request(b'lock')
 
     def error(self, text):
@@ -510,6 +518,181 @@ class Settings:
         layers = getattr(self.desktop, 'layers', None)
         if layers:
             layers.controls.tick()
+
+    def _stop_feedback_proc(self):
+        proc = getattr(self, 'feedback_proc', None)
+        if not proc:
+            return
+        self.feedback_proc = None
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+        pool = getattr(self, 'pool', None)
+        if pool is not None:
+            pool.submit(proc.wait)
+
+    def play_output_feedback(self, kind='volume', *, sink_id=None, volume=None, muted=None):
+        """Play a short notification sound when output volume or device changes."""
+        if not AUDIO or getattr(self, 'output_test', None) is not None or (RUNTIME / 'locked').exists():
+            return False
+        sink = (getattr(self, 'data', None) or {}).get('sink') or {}
+        selected = sink.get('selected') or {}
+        target = sink_id or selected.get('id')
+        if not target:
+            return False
+        is_muted = selected.get('mute', False) if muted is None else bool(muted)
+        vol = selected.get('volume', 0) if volume is None else volume
+        if is_muted or (vol is not None and vol <= 0):
+            return False
+        if target == selected.get('id') and not selected.get('available', True):
+            return False
+        now = time.monotonic()
+        if kind != 'device' and (now - getattr(self, '_last_feedback_at', 0.0)) < 0.055:
+            return False
+        self._last_feedback_at = now
+        try:
+            wav_path = media.ensure_output_feedback_wav(RUNTIME, kind)
+        except OSError:
+            return False
+        cmd = media.output_playback_command(
+            target, wav_path, stream_name='Volume Change' if kind != 'device' else 'Output Selected'
+        )
+        if not cmd:
+            return False
+        self._stop_feedback_proc()
+        try:
+            self.feedback_proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            self.feedback_proc = None
+            return False
+
+    def stop_output(self, error=''):
+        current = getattr(self, 'output_test', None)
+        if not current:
+            return
+        process = current[0]
+        self.output_test = None
+        timer = getattr(self, 'output_timer', 0)
+        if timer:
+            GLib.source_remove(timer)
+            self.output_timer = 0
+        if process is not None:
+            try:
+                if process.poll() is None:
+                    process.kill()
+            except OSError:
+                pass
+            pool = getattr(self, 'pool', None)
+            if pool is not None:
+                pool.submit(process.wait)
+        sink = (getattr(self, 'data', None) or {}).get('sink', {})
+        sink.pop('testing', None)
+        sink.pop('test_stage', None)
+        if error:
+            sink['error'] = error
+        self.publish_media()
+        if getattr(self, 'channel', None):
+            self.publish()
+
+    def test_output(self):
+        if getattr(self, 'output_test', None):
+            self.stop_output()
+            return
+        sink = (self.data or {}).get('sink') or {}
+        device = sink.get('selected') or {}
+        if (not AUDIO or not sink.get('can_test') or device.get('mute', True)
+                or not device.get('available', True) or (RUNTIME / 'locked').exists()):
+            return
+        self._stop_feedback_proc()
+        sink_id = device['id']
+        sink_index = device.get('index')
+        channels = media.parse_channel_map(device.get('channel_map'))
+        plan = media.build_speaker_test_plan(channels)
+        token = object()
+        self.output_test = (None, sink_id, sink_index, 0.0, plan, token)
+        sink['testing'] = True
+        sink['test_stage'] = plan[0]['label'] if plan else ''
+        sink.pop('error', None)
+        self.publish_media()
+        if getattr(self, 'channel', None):
+            self.publish()
+
+        def start_playback(wav_path, build_err):
+            cur = getattr(self, 'output_test', None)
+            if not cur or cur[5] is not token:
+                return False
+            if build_err or not wav_path or (RUNTIME / 'locked').exists():
+                self.stop_output('' if (RUNTIME / 'locked').exists() else 'Test unavailable')
+                return False
+            cmd = media.output_playback_command(
+                sink_id, wav_path, channel_map=channels, stream_name='Test Speakers'
+            )
+            if not cmd:
+                self.stop_output('Test unavailable')
+                return False
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                self.stop_output('Test unavailable')
+                return False
+            started_at = time.monotonic()
+            total_dur = sum(step['duration'] for step in plan)
+            deadline = started_at + total_dur + 3.0
+            self.output_test = (process, sink_id, sink_index, started_at, plan, token)
+
+            def watch_output():
+                live = getattr(self, 'output_test', None)
+                if not live or live[5] is not token:
+                    self.output_timer = 0
+                    return False
+                if (RUNTIME / 'locked').exists():
+                    self.output_timer = 0
+                    self.stop_output()
+                    return False
+                rc = process.poll()
+                now = time.monotonic()
+                if rc is not None or now >= deadline:
+                    self.output_timer = 0
+                    self.stop_output('' if (rc == 0 or now >= deadline) else 'Test stopped · Check output')
+                    return False
+                elapsed = max(0.0, now - started_at)
+                stage = plan[0]['label'] if plan else ''
+                for step in plan:
+                    if elapsed >= step['start']:
+                        stage = step['label']
+                cur_sink = (self.data or {}).get('sink') or {}
+                if stage and cur_sink.get('test_stage') != stage:
+                    cur_sink['test_stage'] = stage
+                    self.publish_media()
+                    if getattr(self, 'channel', None):
+                        self.publish()
+                return True
+
+            self.output_timer = GLib.timeout_add(60, watch_output)
+            return False
+
+        def prepare():
+            try:
+                wav_path, _ = media.ensure_speaker_test_wav(RUNTIME, channels)
+            except OSError as err:
+                GLib.idle_add(start_playback, None, err)
+            else:
+                GLib.idle_add(start_playback, wav_path, None)
+
+        threading.Thread(target=prepare, daemon=True).start()
 
     def stop_microphone(self, error=''):
         if not self.mic_test:
@@ -586,6 +769,10 @@ class Settings:
         if kind == 'source' and action in ('mute', 'device'):
             self.stop_microphone()
         group = self.data[kind]
+        prev_id = (group.get('selected') or {}).get('id')
+        if kind == 'sink' and ((action == 'device' and value != prev_id) or (action == 'mute' and value)):
+            self.stop_output()
+            self._stop_feedback_proc()
         group.pop('error', None)
         self.media_errors.pop(kind, None)
         if action == 'device':
@@ -600,12 +787,27 @@ class Settings:
             self.data.update(input_volume=current['volume'], input_mute=current['mute'])
         self.sound.set_tooltip_text(media.format_tooltip(self.data))
         self.publish_media()
+        if getattr(self, 'channel', None):
+            self.publish()
+
+        target_id = current['id']
+        target_vol = current.get('volume', 0)
+        target_mute = bool(current.get('mute'))
 
         def finish(success):
             if not success:
                 self.media_errors[kind] = 'Change failed · Try again'
             else:
                 self.media_errors.pop(kind, None)
+                if kind == 'sink':
+                    if action == 'device' and target_id != prev_id:
+                        self.play_output_feedback(
+                            'device', sink_id=target_id, volume=target_vol, muted=target_mute
+                        )
+                    elif action == 'volume':
+                        self.play_output_feedback(
+                            'volume', sink_id=target_id, volume=target_vol, muted=target_mute
+                        )
             self.refresh_once()
 
         def run():
@@ -682,6 +884,22 @@ class Settings:
         if revision != self.revision:
             return self.refresh_once()
         self.updating = True
+        sink = data.get('sink') or {}
+        sink_device = sink.get('selected') or {}
+        sink['can_test'] = bool(
+            AUDIO and sink_device.get('id') and media.output_test_player() is not None
+        )
+        cur_out = getattr(self, 'output_test', None)
+        if cur_out:
+            if (cur_out[1:3] != (sink_device.get('id'), sink_device.get('index'))
+                    or sink_device.get('mute', True) or not sink_device.get('available', True)):
+                self.stop_output()
+            else:
+                sink['testing'] = True
+                prev_sink = (self.data or {}).get('sink') or {}
+                sink['test_stage'] = prev_sink.get('test_stage') or (
+                    cur_out[4][0]['label'] if cur_out[4] else ''
+                )
         source = data.get('source') or {}
         device = source.get('selected') or {}
         source['can_test'] = (AUDIO and type(device.get('index')) is int
@@ -1482,10 +1700,19 @@ class Settings:
                 return
             elif key == 'suspend' and SEAT and PERSONAL:
                 self.request(b'suspend')
+            elif key == 'sink.test' and AUDIO:
+                self.test_output()
+                return
             elif key.startswith(('sink.', 'source.')) and AUDIO:
-                if key in ('source.device', 'source.mute'):
-                    self.stop_microphone()
-                return self.change(*audio_request(self.data, key, value))
+                audio_request(self.data, key, value)
+                kind, action = key.split('.', 1)
+                if action == 'device':
+                    self.set_media_device(kind, value)
+                elif action == 'volume':
+                    self.set_media_volume(kind, int(round(value)))
+                else:
+                    self.set_media_mute(kind, bool(value))
+                return
             elif key == 'webcam.device':
                 return self.select_webcam(value)
             elif key == 'editor' and NM and self.data.get('editor'):

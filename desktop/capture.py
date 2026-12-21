@@ -3011,6 +3011,8 @@ class Capture:
         else:
             entries = list(webcams or [])
             override = self.prefs.get('webcamDevice') or ''
+            if override and not any(d.get('device') == override for d in entries) and media.is_ir_webcam_device(override):
+                override = ''
             default_cam = self._active_webcam() if webcams is None else media.select_preferred_webcam(webcams, None)
             default_id = default_cam['device'] if default_cam else None
             default_label = default_cam['name'] if default_cam else ''

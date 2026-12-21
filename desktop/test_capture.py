@@ -316,6 +316,21 @@ class CaptureUnitTests(unittest.TestCase):
         cmd_cam = capture.webcam_ffmpeg_command('/dev/video2', retry_no_size=True)
         self.assertNotIn('-video_size', cmd_cam)
 
+        # If a previously saved webcamDevice points to a filtered infrared node,
+        # _resolve_device_group falls back cleanly to Default instead of Unavailable.
+        service = capture.Capture.__new__(capture.Capture)
+        service.prefs = {'webcamDevice': '/dev/video6'}
+        service.audio = {}
+        service.checking_audio = False
+        rgb_cam = {'device': '/dev/video4', 'name': 'Lenovo Performance Camera', 'label': 'Lenovo Performance Camera'}
+        service.webcams = [rgb_cam]
+        service._active_webcam = lambda: rgb_cam
+        with patch('capture.media.is_ir_webcam_device', side_effect=lambda p: p == '/dev/video6'):
+            resolved = service._resolve_device_group('webcam')
+        self.assertFalse(resolved['missing_override'])
+        self.assertEqual(resolved['index'], 0)
+        self.assertEqual(resolved['resolved'], rgb_cam)
+
     def test_shared_microphone_names(self):
         devices = [dict(name=f'alsa_input.long-card-name.{n}', description='USB Mic',
                         monitor_of_sink='4294967295') for n in [2, 1]]
