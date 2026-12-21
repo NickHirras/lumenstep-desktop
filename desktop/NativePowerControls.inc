@@ -38,9 +38,11 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         charging = [explicitCharging boolValue];
     } else {
         BOOL notCharging = [summary rangeOfString:@"Not charging" options:NSCaseInsensitiveSearch].location != NSNotFound;
-        BOOL discharging = [summary rangeOfString:@"Discharging" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        BOOL discharging = [summary rangeOfString:@"Discharging" options:NSCaseInsensitiveSearch].location != NSNotFound
+            || [summary rangeOfString:@" left" options:NSCaseInsensitiveSearch].location != NSNotFound;
         charging = (!notCharging && !discharging &&
-                    [summary rangeOfString:@"Charging" options:NSCaseInsensitiveSearch].location != NSNotFound)
+                    ([summary rangeOfString:@"Charging" options:NSCaseInsensitiveSearch].location != NSNotFound
+                     || [summary rangeOfString:@"until full" options:NSCaseInsensitiveSearch].location != NSNotFound))
             || [summary rangeOfString:@"Full" options:NSCaseInsensitiveSearch].location != NSNotFound
             || ([source rangeOfString:@"Plugged in" options:NSCaseInsensitiveSearch].location != NSNotFound &&
                 !notCharging && !discharging);
@@ -181,6 +183,10 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     CGFloat y = LMSizePanel+LMSpace2;
     CGFloat left = x+LMSpace4, inner = w-2*LMSpace4;
     CGFloat top = y+LMSpace3;
+    NSFont *headingFont = LMFont(LMTypeHeadingSize, YES);
+    CGFloat summaryWidth = [[summary stringValue] sizeWithAttributes:
+        [NSDictionary dictionaryWithObject:headingFont forKey:NSFontAttributeName]].width;
+    [summary setFont:summaryWidth > inner ? LMFont(LMTypeLabelSize, YES) : headingFont];
     [source setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
     top += LMTypeLabelHeight;
     [summary setFrame:NSMakeRect(left,top,inner,LMTypeHeadingHeight)];
@@ -218,7 +224,6 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     hasBatteryPercent = parseBatteryGauge(state, &batteryPercent, &batteryCharging);
     [source setStringValue:[state objectForKey:@"source"] ?: @""]; [source setTextColor:LMColorMuted()];
     [summary setStringValue:[state objectForKey:@"summary"] ?: @""]; [summary setTextColor:LMColorInk()];
-    [summary setFont:LMFont([[summary stringValue] length]>27 ? LMTypeLabelSize : LMTypeHeadingSize,YES)];
     [modeLabel setTextColor:LMColorInk()];
     NSArray *profiles = [state objectForKey:@"profiles"];
     NSArray *labels = [state objectForKey:@"profileLabels"];

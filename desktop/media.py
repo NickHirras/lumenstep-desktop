@@ -877,6 +877,9 @@ class MediaPopover:
 
     def popup(self):
         self.anchor.set_has_tooltip(False)
+        display = self.anchor.get_display()
+        if display is not None:
+            Gtk.Tooltip.trigger_tooltip_query(display)
         self.popover.show_all()
         monitor = self.anchor.get_display().get_monitor_at_window(self.anchor.get_window())
         if monitor:

@@ -126,6 +126,104 @@ class SysfsReadTests(unittest.TestCase):
         self.assertEqual(bat['status'], 'Charging')
         self.assertEqual(bat['capacity'], 40)
 
+    def test_time_estimates_sysfs_energy_charge_and_thresholds(self):
+        # Energy-based discharging: 30 Wh / 24 W = 1.25 hr = 1 hr 15 min.
+        _write(self.sysfs / 'class/power_supply/BAT0/type', 'Battery\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/status', 'Discharging\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/energy_now', '30000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/energy_full', '40000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/power_now', '24000000\n')
+        bat = power.read_battery(self.sysfs)
+        self.assertEqual(bat['time_to_empty'], 4500)
+        self.assertIsNone(bat['time_to_full'])
+        self.assertEqual(power.format_battery(bat), '75% · 1 hr 15 min left')
+
+        # Energy-based charging with 80% end threshold: (32 - 20) Wh / 14.4 W = 50 min.
+        _write(self.sysfs / 'class/power_supply/BAT0/status', 'Charging\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/energy_now', '20000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/power_now', '14400000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/charge_control_end_threshold', '80\n')
+        bat = power.read_battery(self.sysfs)
+        self.assertEqual(bat['time_to_full'], 3000)
+        self.assertEqual(power.format_battery(bat), '50% · 50 min until full')
+
+        # Charge-based battery with signed current_now / current_avg preference.
+        for name in ('energy_now', 'energy_full', 'power_now', 'charge_control_end_threshold'):
+            (self.sysfs / f'class/power_supply/BAT0/{name}').unlink()
+        _write(self.sysfs / 'class/power_supply/BAT0/status', 'Discharging\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/charge_now', '1500000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/charge_full', '3000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/current_now', '-3000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/current_avg', '-2000000\n')
+        bat = power.read_battery(self.sysfs)
+        self.assertEqual(bat['time_to_empty'], 2700)
+        self.assertEqual(power.format_battery(bat), '50% · 45 min left')
+
+    def test_upower_display_device_and_rate_smoothing(self):
+        _write(self.sysfs / 'class/power_supply/BAT0/type', 'Battery\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/status', 'Discharging\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/energy_now', '30000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/energy_full', '40000000\n')
+        _write(self.sysfs / 'class/power_supply/BAT0/power_now', '60000000\n')
+
+        bus = mock.Mock()
+        bus.call_sync.return_value = GLib.Variant(
+            '(a{sv})',
+            ({
+                'State': GLib.Variant('u', 2),
+                'TimeToEmpty': GLib.Variant('x', 5100),
+                'TimeToFull': GLib.Variant('x', 0),
+            },),
+        )
+        bat = power.read_battery(self.sysfs, bus=bus)
+        self.assertEqual(bat['time_to_empty'], 5100)
+        self.assertEqual(power.format_battery(bat), '75% · 1 hr 25 min left')
+
+        # Unsettled UPower (TimeToEmpty == 0) falls back to sysfs; zero draw falls back to state label.
+        bus.call_sync.return_value = GLib.Variant(
+            '(a{sv})',
+            ({'State': GLib.Variant('u', 2), 'TimeToEmpty': GLib.Variant('x', 0)},),
+        )
+        _write(self.sysfs / 'class/power_supply/BAT0/power_now', '0\n')
+        bat = power.read_battery(self.sysfs, bus=bus)
+        self.assertIsNone(bat['time_to_empty'])
+        self.assertEqual(power.format_battery(bat), '75% · Discharging')
+
+        # EMA smoothing keeps consecutive polls steady and resets on plug/unplug transitions.
+        history = {}
+        r1 = power.smooth_battery_rate(history, 'BAT0', 'Discharging', 10000, 10.0)
+        r2 = power.smooth_battery_rate(history, 'BAT0', 'Discharging', 20000, 14.0)
+        self.assertEqual(r1, 10000)
+        self.assertEqual(r2, 13500)
+        r3 = power.smooth_battery_rate(history, 'BAT0', 'Charging', 30000, 18.0)
+        self.assertEqual(r3, 30000)
+
+    def test_duration_rounding_and_sanity_clamps(self):
+        self.assertEqual(power.format_battery_duration(45 * 60), '45 min')
+        self.assertEqual(power.format_battery_duration(61 * 60), '1 hr')
+        self.assertEqual(power.format_battery_duration(74 * 60), '1 hr 15 min')
+        self.assertEqual(power.format_battery_duration(119 * 60), '2 hr')
+        self.assertIsNone(power.format_battery_duration(0))
+        self.assertIsNone(power.format_battery_duration(30 * 3600))
+
+        # Bogus <60s spike at 75% is omitted, while <60s near empty/full clamps to 1 min.
+        self.assertEqual(
+            power.format_battery({'present': True, 'capacity': 75, 'status': 'Discharging', 'time_to_empty': 25}),
+            '75% · Discharging',
+        )
+        self.assertEqual(
+            power.format_battery({'present': True, 'capacity': 3, 'status': 'Discharging', 'time_to_empty': 25}),
+            '3% · 1 min left',
+        )
+        self.assertEqual(
+            power.format_battery({'present': True, 'capacity': 98, 'status': 'Charging', 'time_to_full': 25}),
+            '98% · 1 min until full',
+        )
+        self.assertEqual(
+            power.format_battery({'present': True, 'capacity': 75, 'status': 'Discharging', 'time_to_empty': 30 * 3600}),
+            '75% · Discharging',
+        )
+
     def test_first_sorted_backlight_device(self):
         _write(self.sysfs / 'class/backlight/intel_backlight/brightness', '900\n')
         _write(self.sysfs / 'class/backlight/intel_backlight/max_brightness', '1000\n')

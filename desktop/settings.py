@@ -242,6 +242,9 @@ class Settings:
                 image = source.get_image()
                 button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
                 button.set_tooltip_text(source.get_tooltip_text())
+                if ((self.popover.get_visible() and self.media_popover.anchor == button)
+                        or (self.power_controls.popup is not None and self.power_controls.popup.anchor == button)):
+                    button.set_has_tooltip(False)
                 button.set_visible(source.get_visible())
             ids = [source.connect('notify::' + prop, sync)
                    for prop in ('image', 'tooltip-text', 'visible')]
@@ -585,6 +588,8 @@ class Settings:
         if self.battery_saver.saver_active and not battery.get('ac_online') and battery.get('status') not in ('Charging', 'Full'):
             tip += ' · Battery Saver'
         self.battery.set_tooltip_text(tip)
+        if self.power_controls.popup is not None:
+            self.power_controls.popup.anchor.set_has_tooltip(False)
         self.power_controls.update(state, profiles=self.power_profiles,
                                    saver_active=self.battery_saver.saver_active)
         if battery['present']:

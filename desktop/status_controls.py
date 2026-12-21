@@ -152,6 +152,8 @@ class PowerControls:
             summary=summary,
             capacity=battery.get('capacity'),
             charging=battery.get('status') in ('Charging', 'Full'),
+            timeToEmpty=battery.get('time_to_empty'),
+            timeToFull=battery.get('time_to_full'),
             saverActive=bool(saver_active),
             device=light.get('device', ''),
             brightness=light.get('percent', 0),
@@ -163,6 +165,7 @@ class PowerControls:
         )
         if self.popup:
             if battery['present']:
+                self.popup.anchor.set_has_tooltip(False)
                 self.popup.update(self.state)
             else:
                 self.popup.close()
@@ -260,7 +263,7 @@ class PowerPopover:
         self.source.get_style_context().add_class('note')
         self.summary = Gtk.Label(xalign=0)
         self.summary.set_line_wrap(True)
-        self.summary.set_max_width_chars(28)
+        self.summary.set_max_width_chars(32)
         self.mode_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.mode_section.set_no_show_all(True)
         self.mode_label = Gtk.Label(label='Power mode', xalign=0)
@@ -367,6 +370,9 @@ class PowerPopover:
 
     def show(self):
         self.anchor.set_has_tooltip(False)
+        display = self.anchor.get_display()
+        if display is not None:
+            Gtk.Tooltip.trigger_tooltip_query(display)
         Layer.set_keyboard_mode(self.panel, Layer.KeyboardMode.EXCLUSIVE)
         self.panel.queue_draw()
         self.view.show_all()

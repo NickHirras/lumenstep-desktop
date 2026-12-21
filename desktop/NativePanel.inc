@@ -750,7 +750,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     bars = [NSMutableDictionary new];
     return self;
 }
+- (void)hideHints {
+    for (LayerWindow *bar in [bars allValues]) [(PanelView *)[bar contentView] hideHint];
+}
 - (void)close {
+    [self hideHints];
     if (!popup) return;
     systemOpen = NO;
     [(PanelView *)[popup contentView] dismiss];

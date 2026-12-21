@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import time
 import wave
 import cairo
 import gi
@@ -59,6 +60,13 @@ POWER_PROFILE_ENDPOINTS = (
     ('org.freedesktop.UPower.PowerProfiles', '/org/freedesktop/UPower/PowerProfiles'),
     ('net.hadess.PowerProfiles', '/net/hadess/PowerProfiles'),
 )
+UPOWER_DISPLAY_DEVICE = (
+    'org.freedesktop.UPower',
+    '/org/freedesktop/UPower/devices/DisplayDevice',
+    'org.freedesktop.UPower.Device',
+)
+MAX_BATTERY_ESTIMATE_SECONDS = 24 * 3600
+_RATE_HISTORY = {}
 _CSS_SCREENS = set()
 _STYLE_DATA = b"""
 #bar button.indicator > label,
@@ -134,11 +142,103 @@ def _button(text, action):
     return widget
 
 
-def read_battery(sysfs=SYS_ROOT):
-    """Read system battery and AC adapter state from sysfs (read-only)."""
-    supply_dir = Path(sysfs) / 'class' / 'power_supply'
+def _read_positive_magnitude(path):
+    value = _read_int(path)
+    if value is None or value == 0:
+        return None
+    return abs(value)
+
+
+def smooth_battery_rate(history, key, status, rate, now_mono, *, alpha=0.35, max_gap=60.0):
+    """Smooth live sysfs power/current readings across polls without blending status transitions."""
+    if rate is None or rate <= 0:
+        return None
+    prev = history.get(key)
+    if prev is not None:
+        prev_rate, prev_status, prev_ts = prev
+        if prev_status == status and 0 <= (now_mono - prev_ts) <= max_gap:
+            smoothed = max(1, round(prev_rate * (1.0 - alpha) + rate * alpha))
+        else:
+            smoothed = rate
+    else:
+        smoothed = rate
+    history[key] = (smoothed, status, now_mono)
+    return smoothed
+
+
+def _sanitize_estimate_seconds(seconds, *, status=None, capacity=None):
+    if (seconds is None or isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float)) or not math.isfinite(seconds)):
+        return None
+    sec = int(round(seconds))
+    if sec <= 0 or sec > MAX_BATTERY_ESTIMATE_SECONDS:
+        return None
+    if sec < 60:
+        if status == 'Discharging' and capacity is not None and capacity > 5:
+            return None
+        if status == 'Charging' and capacity is not None and capacity < 95:
+            return None
+        sec = 60
+    return sec
+
+
+def format_battery_duration(seconds):
+    """Format an estimated battery duration calmly ('45 min', '1 hr', '1 hr 15 min')."""
+    if (seconds is None or isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float)) or not math.isfinite(seconds)):
+        return None
+    if seconds <= 0 or seconds > MAX_BATTERY_ESTIMATE_SECONDS:
+        return None
+    minutes = max(1, round(seconds / 60))
+    if minutes >= 60:
+        minutes = max(60, round(minutes / 5) * 5)
+    if minutes > (MAX_BATTERY_ESTIMATE_SECONDS // 60):
+        return None
+    hours, rem = divmod(minutes, 60)
+    if hours <= 0:
+        return f'{rem} min'
+    if rem == 0:
+        return f'{hours} hr'
+    return f'{hours} hr {rem} min'
+
+
+def read_upower_display_device(*, bus=None, enabled=True):
+    """Query UPower's smoothed DisplayDevice estimate without auto-starting an absent service."""
+    if not enabled:
+        return None
+    try:
+        conn = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except GLib.Error:
+        return None
+    service, obj_path, iface = UPOWER_DISPLAY_DEVICE
+    try:
+        reply = conn.call_sync(
+            service, obj_path, 'org.freedesktop.DBus.Properties', 'GetAll',
+            GLib.Variant('(s)', (iface,)), GLib.VariantType.new('(a{sv})'),
+            Gio.DBusCallFlags.NO_AUTO_START, 500, None,
+        )
+        props = reply.unpack()[0]
+    except (GLib.Error, TypeError, ValueError, IndexError):
+        return None
+    if not isinstance(props, dict):
+        return None
+    raw_state = props.get('State')
+    state = raw_state if isinstance(raw_state, int) and not isinstance(raw_state, bool) else None
+    raw_tte = props.get('TimeToEmpty')
+    tte = raw_tte if isinstance(raw_tte, int) and not isinstance(raw_tte, bool) and raw_tte > 0 else None
+    raw_ttf = props.get('TimeToFull')
+    ttf = raw_ttf if isinstance(raw_ttf, int) and not isinstance(raw_ttf, bool) and raw_ttf > 0 else None
+    return {'state': state, 'time_to_empty': tte, 'time_to_full': ttf}
+
+
+def read_battery(sysfs=SYS_ROOT, *, bus=None, upower=None):
+    """Read system battery and AC adapter state from sysfs (read-only), with optional UPower smoothing."""
+    sysfs_path = Path(sysfs)
+    is_live_sysfs = (sysfs_path == Path('/sys'))
+    supply_dir = sysfs_path / 'class' / 'power_supply'
     batteries = []
     ac_states = []
+    now_mono = time.monotonic()
     try:
         entries = sorted(supply_dir.iterdir(), key=lambda p: p.name)
     except OSError:
@@ -162,16 +262,43 @@ def read_battery(sysfs=SYS_ROOT):
                 now = _read_int(entry / 'charge_now')
                 full = _read_int(entry / 'charge_full')
                 unit = 'charge'
-            if cap is None and now is not None and full is not None and full > 0:
+            valid_qty = (now is not None and full is not None and now >= 0 and full > 0)
+            if cap is None and valid_qty:
                 cap = round(now * 100 / full)
             if cap is not None:
                 cap = max(0, min(100, cap))
+            raw_rate = None
+            if status in ('Charging', 'Discharging'):
+                if unit == 'energy':
+                    raw_rate = (_read_positive_magnitude(entry / 'power_avg')
+                                or _read_positive_magnitude(entry / 'power_now'))
+                    if raw_rate is None:
+                        cur = (_read_positive_magnitude(entry / 'current_avg')
+                               or _read_positive_magnitude(entry / 'current_now'))
+                        volt = _read_positive_magnitude(entry / 'voltage_now')
+                        if cur and volt:
+                            raw_rate = round(cur * volt / 1_000_000) or None
+                else:
+                    raw_rate = (_read_positive_magnitude(entry / 'current_avg')
+                                or _read_positive_magnitude(entry / 'current_now'))
+            rate = (smooth_battery_rate(_RATE_HISTORY, entry.name, status, raw_rate, now_mono)
+                    if is_live_sysfs else raw_rate)
+            target_full = full if valid_qty else None
+            if target_full is not None:
+                stop_pct = (_read_int(entry / 'charge_control_end_threshold')
+                            or _read_int(entry / 'charge_stop_threshold'))
+                if stop_pct is not None and 1 <= stop_pct < 100:
+                    threshold_full = round(target_full * stop_pct / 100)
+                    if now < threshold_full:
+                        target_full = threshold_full
             batteries.append({
                 'name': entry.name,
                 'status': status,
                 'capacity': cap,
-                'now': now if (now is not None and full is not None and full > 0) else None,
-                'full': full if (now is not None and full is not None and full > 0) else None,
+                'now': now if valid_qty else None,
+                'full': full if valid_qty else None,
+                'target_full': target_full,
+                'rate': rate,
                 'unit': unit,
             })
         elif kind == 'Mains':
@@ -181,7 +308,10 @@ def read_battery(sysfs=SYS_ROOT):
 
     ac_online = any(ac_states) if ac_states else None
     if not batteries:
-        return {'present': False, 'capacity': None, 'status': 'None', 'ac_online': ac_online}
+        return {
+            'present': False, 'capacity': None, 'status': 'None', 'ac_online': ac_online,
+            'time_to_empty': None, 'time_to_full': None,
+        }
 
     statuses = [b['status'] for b in batteries]
     if 'Charging' in statuses:
@@ -204,7 +334,49 @@ def read_battery(sysfs=SYS_ROOT):
         caps = [b['capacity'] for b in batteries if b['capacity'] is not None]
         capacity = max(0, min(100, round(sum(caps) / len(caps)))) if caps else None
 
-    return {'present': True, 'capacity': capacity, 'status': status, 'ac_online': ac_online}
+    time_to_empty = None
+    time_to_full = None
+    use_upower = (bus is not None or is_live_sysfs) if upower is None else bool(upower)
+    if status in ('Charging', 'Discharging') and use_upower:
+        up = read_upower_display_device(bus=bus, enabled=True)
+        if up is not None:
+            if status == 'Discharging' and up['state'] in (2, None) and up['time_to_empty']:
+                time_to_empty = _sanitize_estimate_seconds(
+                    up['time_to_empty'], status=status, capacity=capacity,
+                )
+            elif status == 'Charging' and up['state'] in (1, None) and up['time_to_full']:
+                time_to_full = _sanitize_estimate_seconds(
+                    up['time_to_full'], status=status, capacity=capacity,
+                )
+
+    if len(units) == 1 and all(b['full'] is not None for b in batteries):
+        if status == 'Discharging' and time_to_empty is None:
+            total_now = sum(b['now'] for b in batteries if b['now'] is not None)
+            total_rate = sum(b['rate'] for b in batteries if b['status'] == 'Discharging' and b['rate'])
+            if total_now > 0 and total_rate > 0:
+                time_to_empty = _sanitize_estimate_seconds(
+                    total_now * 3600 / total_rate, status=status, capacity=capacity,
+                )
+        elif status == 'Charging' and time_to_full is None:
+            remaining = sum(
+                max(0, b['target_full'] - b['now'])
+                for b in batteries
+                if b['now'] is not None and b['target_full'] is not None and b['status'] != 'Full'
+            )
+            total_rate = sum(b['rate'] for b in batteries if b['status'] == 'Charging' and b['rate'])
+            if remaining > 0 and total_rate > 0:
+                time_to_full = _sanitize_estimate_seconds(
+                    remaining * 3600 / total_rate, status=status, capacity=capacity,
+                )
+
+    return {
+        'present': True,
+        'capacity': capacity,
+        'status': status,
+        'ac_online': ac_online,
+        'time_to_empty': time_to_empty,
+        'time_to_full': time_to_full,
+    }
 
 
 def read_backlight(sysfs=SYS_ROOT):
@@ -343,8 +515,18 @@ def format_battery(battery):
     status = battery.get('status') or 'Unknown'
     pct = f'{capacity}%' if capacity is not None else 'Unknown level'
     if status == 'Charging':
+        duration = format_battery_duration(
+            _sanitize_estimate_seconds(battery.get('time_to_full'), status='Charging', capacity=capacity)
+        )
+        if duration:
+            return f'{pct} · {duration} until full'
         return f'{pct} · Charging'
     if status == 'Discharging':
+        duration = format_battery_duration(
+            _sanitize_estimate_seconds(battery.get('time_to_empty'), status='Discharging', capacity=capacity)
+        )
+        if duration:
+            return f'{pct} · {duration} left'
         return f'{pct} · Discharging'
     if status == 'Full':
         return f'{pct} · Full'

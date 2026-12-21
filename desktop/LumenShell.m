@@ -531,6 +531,7 @@ static double animationTime(void) {
         [panel receive:message];
     } else if ([kind isEqual:@"powerControls"]) {
         if (number(message, @"present")) {
+            [panel close];
             [controls close:@"dismiss"];
             [calendar close:@"dismiss"];
         }
@@ -546,6 +547,7 @@ static double animationTime(void) {
         [calendar receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
+            [panel hideHints];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
         }

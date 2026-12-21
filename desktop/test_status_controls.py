@@ -167,6 +167,28 @@ class PowerTests(unittest.TestCase):
                                                serial=1, profile='invalid'))
         self.settings.set_power_mode.assert_not_called()
 
+    def test_time_estimate_summary_and_open_popover_tooltip_suppression(self):
+        self.state['battery']['time_to_empty'] = 4500
+        self.controls.update(self.state)
+        sent = self.layers.send.call_args.kwargs
+        self.assertEqual(sent['summary'], '68% · 1 hr 15 min left')
+        self.assertEqual(sent['timeToEmpty'], 4500)
+
+        # Simulate an active GTK PowerPopover anchor receiving periodic tooltip refreshes.
+        anchor = Gtk.Button()
+        anchor.set_tooltip_text('Power · 68% · 1 hr 15 min left')
+        self.assertTrue(anchor.get_has_tooltip())
+        popup = Mock(anchor=anchor)
+        anchor.set_has_tooltip(False)
+        self.controls.popup = popup
+        try:
+            anchor.set_tooltip_text('Power · 67% · 1 hr 10 min left')
+            self.controls.update(self.state)
+            self.assertFalse(anchor.get_has_tooltip())
+        finally:
+            self.controls.popup = None
+            anchor.destroy()
+
 
 if __name__ == '__main__':
     unittest.main()
