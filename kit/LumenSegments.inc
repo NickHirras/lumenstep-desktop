@@ -10,6 +10,10 @@
 - (void)drawLabel:(NSButton *)item ink:(NSColor *)ink press:(CGFloat)press;
 @end
 
+@interface LMSegments (LMFitting)
+- (NSSize)fittingSize;
+@end
+
 @implementation LMSegmentButton
 - (void)keyDown:(NSEvent *)event {
     NSString *s = [event charactersIgnoringModifiers];
@@ -112,25 +116,59 @@
     stacked = above;
     [self setNeedsDisplay:YES];
 }
+- (NSSize)fittingSize {
+    NSUInteger count = [[self subviews] count];
+    if (!count) return NSMakeSize(0, LMSizeTarget);
+    CGFloat maxSegW = LMSizeTarget;
+    CGFloat maxH = LMSizeTarget;
+    CGFloat lead = symbol && !stacked ? symbol + LMSpace2 : 0;
+    CGFloat top = symbol && stacked ? symbol + LMSpace1 : 0;
+    for (NSButton *btn in [self subviews]) {
+        NSString *title = [btn title] ?: @"";
+        CGFloat pt = [[btn font] pointSize] > 0 ? [[btn font] pointSize] : (CGFloat)LMTypeActionSize;
+        CGFloat textW = [title length] ? LMStableTextWidth(title, pt, LMTypeSemiBoldWeight) : 0;
+        CGFloat segW = MAX(lead + textW, stacked ? symbol : 0) + 2.0 * LMSpace3;
+        if (segW > maxSegW) maxSegW = segW;
+        CGFloat lineH = ceil([LMFontWeight(pt, LMTypeSemiBoldWeight) defaultLineHeightForFont]);
+        CGFloat segH = top + lineH + LMSpace2;
+        if (segH > maxH) maxH = segH;
+    }
+    return NSMakeSize(maxSegW * (CGFloat)count, maxH);
+}
 - (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {}
 - (void)drawLabel:(NSButton *)item ink:(NSColor *)ink press:(CGFloat)press {
     NSRect box = [item bounds];
     BOOL chosen = [item tag] == selected;
+    CGFloat pt = [[item font] pointSize] > 0 ? [[item font] pointSize] : (CGFloat)LMTypeActionSize;
+    int weight = [item isKindOfClass:[LMBarButton class]]
+        ? [(LMBarButton *)item effectiveFontWeight]
+        : (chosen ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont([[item font] pointSize],chosen),NSFontAttributeName,ink,NSForegroundColorAttributeName,nil];
+        LMFontWeight(pt, weight), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
     CGFloat lead = symbol && !stacked ? symbol+LMSpace2 : 0;
     CGFloat top = symbol && stacked ? symbol+LMSpace1 : 0;
-    NSString *title = LMFit([item title],MAX(0,NSWidth(box)-lead-LMSpace3),attrs);
+    CGFloat availW = MAX(0, NSWidth(box) - lead - LMSpace3);
+    NSString *title = LMFit([item title] ?: @"", availW, attrs);
     NSSize size = [title sizeWithAttributes:attrs];
-    CGFloat x = round(NSMidX(box)-(size.width+lead)/2);
     CGFloat y = round(NSMidY(box)-(size.height+top)/2);
-    if (symbol) {
-        NSRect r = NSMakeRect(stacked ? (NSWidth(box)-symbol)/2 : x,
-                              stacked ? y : (NSHeight(box)-symbol)/2,symbol,symbol);
-        CGFloat inset = symbol * LMSpringCompression * press / 2;
-        [self drawSymbolAtIndex:[item tag] inRect:NSInsetRect(r,inset,inset) color:ink];
+    if (symbol && !stacked) {
+        CGFloat stableW = MIN(availW, LMStableTextWidth([item title] ?: @"", pt, LMTypeSemiBoldWeight));
+        CGFloat slotW = MAX(size.width, stableW);
+        CGFloat x = round(NSMidX(box) - (slotW + lead) / 2.0);
+        NSRect r = NSMakeRect(x, (NSHeight(box) - symbol) / 2.0, symbol, symbol);
+        CGFloat inset = symbol * LMSpringCompression * press / 2.0;
+        [self drawSymbolAtIndex:[item tag] inRect:NSInsetRect(r, inset, inset) color:ink];
+        CGFloat textOffset = round((slotW - size.width) / 2.0);
+        [title drawAtPoint:NSMakePoint(x + lead + textOffset, y + top) withAttributes:attrs];
+        return;
     }
-    [title drawAtPoint:NSMakePoint(x+lead,y+top) withAttributes:attrs];
+    CGFloat x = round(NSMidX(box) - size.width / 2.0);
+    if (symbol) {
+        NSRect r = NSMakeRect((NSWidth(box) - symbol) / 2.0, y, symbol, symbol);
+        CGFloat inset = symbol * LMSpringCompression * press / 2.0;
+        [self drawSymbolAtIndex:[item tag] inRect:NSInsetRect(r, inset, inset) color:ink];
+    }
+    [title drawAtPoint:NSMakePoint(x, y + top) withAttributes:attrs];
 }
 - (void)drawRect:(NSRect)dirtyRect {
     LMPalette p = LMPaletteCurrent();

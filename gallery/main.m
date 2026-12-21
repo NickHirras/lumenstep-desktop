@@ -8,6 +8,7 @@
 #import "../kit/LumenReader.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 
@@ -264,6 +265,119 @@ static Card *card(NSView *v,NSString *s,int x,int y,int w,int h) {
     label(b,s,21,19,w-42,LMTypeHeadingSize,YES,ink);
     return b;
 }
+
+static NSArray *items(NSString *s);
+@interface TypographySpecimen : Card {
+    LMButtonGroup *jitterGroup;
+    LMSegments *jitterSegs;
+}
+- (void)build;
+@end
+@implementation TypographySpecimen
+- (void)build {
+    sampleFrame=[self frame];
+    label(self,@"Typography & optical hierarchy",21,19,738,LMTypeHeadingSize,YES,ink);
+    jitterGroup=[[[LMButtonGroup alloc] initWithFrame:R(426,80,330,LMSizeControl)
+        labels:items(@"Bold|Italic|Mono|Code") target:nil action:NULL] autorelease];
+    [jitterGroup setGroupLabel:@"Zero-jitter formatting toggles"];
+    [jitterGroup setOutlined:YES];
+    [jitterGroup setToggleable:YES];
+    [jitterGroup setEqualWidths:NO];
+    [jitterGroup setFont:LMFontWeight(LMTypeActionSize,LMTypeRegularWeight)];
+    [jitterGroup setSelected:YES atIndex:0];
+    [jitterGroup setSelected:YES atIndex:2];
+    [self addSubview:jitterGroup];
+
+    jitterSegs=[[[LMSegments alloc] initWithFrame:R(426,120,330,LMSizeControl)
+        labels:items(@"Day|Week|Month") target:nil action:NULL] autorelease];
+    [jitterSegs setSegmentFont:LMFontWeight(LMTypeActionSize,LMTypeRegularWeight)];
+    [jitterSegs setSelectedIndex:1];
+    [self addSubview:jitterSegs];
+}
+- (void)fitSample:(NSRect)rect {
+    [self setFrame:rect];
+    CGFloat w=NSWidth(rect);
+    BOOL wide=(w>=620);
+    if (wide) {
+        CGFloat rightX=floor(w*0.546);
+        CGFloat rightW=MAX(200,w-rightX-24);
+        [jitterGroup setFrame:R(rightX,80,rightW,LMSizeControl)];
+        [jitterSegs setFrame:R(rightX,120,rightW,LMSizeControl)];
+    } else {
+        CGFloat inner=MAX(180,w-48);
+        [jitterGroup setFrame:R(24,296,inner,LMSizeControl)];
+        [jitterSegs setFrame:R(24,336,inner,LMSizeControl)];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    [super drawRect:dirty];
+    CGFloat w=NSWidth([self bounds]);
+    BOOL wide=(w>=620);
+    NSDictionary *capAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeCaptionSize,LMTypeSemiBoldWeight),NSFontAttributeName,
+        color(muted),NSForegroundColorAttributeName,nil];
+    NSDictionary *dispAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeDisplaySize,LMTypeSemiBoldWeight),NSFontAttributeName,
+        color(ink),NSForegroundColorAttributeName,nil];
+    NSDictionary *titleAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeTitleSize,LMTypeSemiBoldWeight),NSFontAttributeName,
+        color(ink),NSForegroundColorAttributeName,nil];
+    NSDictionary *metaAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeCaptionSize,LMTypeRegularWeight),NSFontAttributeName,
+        color(muted),NSForegroundColorAttributeName,nil];
+    NSDictionary *w400=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeLabelSize,LMTypeRegularWeight),NSFontAttributeName,
+        color(ink),NSForegroundColorAttributeName,nil];
+    NSDictionary *w500=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeLabelSize,LMTypeMediumWeight),NSFontAttributeName,
+        color(navInk),NSForegroundColorAttributeName,nil];
+    NSDictionary *w600=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeLabelSize,LMTypeSemiBoldWeight),NSFontAttributeName,
+        color(accent),NSForegroundColorAttributeName,nil];
+    NSDictionary *numLarge=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeTitleSize,LMTypeSemiBoldWeight),NSFontAttributeName,
+        color(ink),NSForegroundColorAttributeName,nil];
+    NSDictionary *numPct=[NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeActionSize,LMTypeSemiBoldWeight),NSFontAttributeName,
+        color(accent),NSForegroundColorAttributeName,nil];
+
+    [@"OPTICAL DISPLAY (≥ 20 pt · Inter Display)" drawAtPoint:P(24,58) withAttributes:capAttrs];
+    [@"Aa 52" drawAtPoint:P(24,74) withAttributes:dispAttrs];
+    if (wide) [@"52 / 64 · SemiBold" drawAtPoint:P(204,104) withAttributes:metaAttrs];
+    [@"Title 24 · Inter Display" drawAtPoint:P(24,142) withAttributes:titleAttrs];
+    [@"UI WEIGHT RAMP (< 20 pt · Inter)" drawAtPoint:P(24,186) withAttributes:capAttrs];
+    [@"400 Regular · Resting labels and body text" drawAtPoint:P(24,208) withAttributes:w400];
+    [@"500 Medium · Hover and subtle emphasis" drawAtPoint:P(24,232) withAttributes:w500];
+    [@"600 SemiBold · Active tabs and primary actions" drawAtPoint:P(24,256) withAttributes:w600];
+
+    CGFloat rightX=wide?floor(w*0.546):24;
+    CGFloat rightW=wide?MAX(200,w-rightX-24):MAX(180,w-48);
+    CGFloat zY=wide?58:276;
+    CGFloat numY=wide?166:380;
+    if (wide) fill(R(rightX-20,60,LMStrokeRule,210),0,line);
+
+    [@"ZERO-JITTER SELECTION (0.0 pt shift)" drawAtPoint:P(rightX,zY) withAttributes:capAttrs];
+    [@"TABULAR LIVE NUMERALS (Uniform 0–9)" drawAtPoint:P(rightX,numY) withAttributes:capAttrs];
+
+    NSRect wellRect=R(rightX,numY+22,rightW,82);
+    fill(wellRect,LMRadiusControl,well);
+    CGFloat pad=14;
+    CGFloat row1Y=NSMinY(wellRect)+9;
+    CGFloat row2Y=NSMinY(wellRect)+47;
+    [@"ELAPSED" drawAtPoint:P(NSMinX(wellRect)+pad,row1Y+9) withAttributes:capAttrs];
+    [@"TOTAL" drawAtPoint:P(NSMinX(wellRect)+pad,row2Y+9) withAttributes:capAttrs];
+    CGFloat numX=NSMinX(wellRect)+pad+80;
+    LMDrawTabularString(@"11:11.1",P(numX,row1Y),numLarge);
+    LMDrawTabularString(@"88:88.8",P(numX,row2Y),numLarge);
+    CGFloat trailX=NSMaxX(wellRect)-pad;
+    NSSize p11=LMMeasureTabularString(@"11%",numPct);
+    NSSize p88=LMMeasureTabularString(@"88%",numPct);
+    LMDrawTabularString(@"11%",P(trailX-ceil(p11.width),row1Y+7),numPct);
+    LMDrawTabularString(@"88%",P(trailX-ceil(p88.width),row2Y+7),numPct);
+    fill(R(NSMinX(wellRect)+pad,NSMinY(wellRect)+41,NSWidth(wellRect)-2*pad,LMStrokeRule),0,line);
+}
+@end
 static NSTextField *field(NSView *v, Class cls, NSString *s, NSRect r) {
     NSTextField *t=add(v,cls,r);
     [t setFont:font(15,NO)]; [t setStringValue:s];
@@ -391,7 +505,23 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
 }
 - (void)windowDidBecomeKey:(NSNotification *)note { [library setNeedsDisplay:YES]; }
 - (void)windowDidResignKey:(NSNotification *)note { [library setNeedsDisplay:YES]; }
-- (void)windowDidResize:(NSNotification *)note { [self reflow]; }
+- (void)adjustTallPage {
+    if (!page || sample || !scrollPage) return;
+    CGFloat bottom=716;
+    for (NSView *v in [page subviews])
+        if ([v isKindOfClass:[Card class]])
+            bottom=MAX(bottom,NSMaxY([v frame])+LMSpace6);
+    if (bottom<=716) return;
+    BOOL vertical=NSHeight([scrollPage bounds])<bottom;
+    if (vertical!=[scrollPage hasVerticalScroller]) {
+        [scrollPage setHasVerticalScroller:vertical];
+        [scrollPage tile];
+    }
+    CGFloat width=[scrollPage contentSize].width;
+    if (NSHeight([page frame])<bottom)
+        [page setFrameSize:NSMakeSize(MAX(width,NSWidth([page frame])),bottom)];
+}
+- (void)windowDidResize:(NSNotification *)note { [self reflow]; [self adjustTallPage]; }
 - (BOOL)windowShouldClose:(id)sender {
     if (!review) return YES;
     [review cancel:self];
@@ -411,9 +541,11 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     recolorLabels(root);
     for (NSView *v in [page subviews]) {
         if ([v isKindOfClass:[PaletteGroup class]]) [(PaletteGroup *)v refresh];
+        else if ([v isKindOfClass:[TypographySpecimen class]]) [v setNeedsDisplay:YES];
         for (NSView *sub in [v subviews]) {
             if ([sub isKindOfClass:[LMSplitButton class]]) [(LMSplitButton *)sub refreshAppearance];
             else if ([sub isKindOfClass:[LMButtonGroup class]]) [(LMButtonGroup *)sub refreshAppearance];
+            else if ([sub isKindOfClass:[LMSegments class]]) [sub setNeedsDisplay:YES];
         }
     }
     [root setNeedsDisplay:YES];
@@ -604,19 +736,21 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     splitStatus=label(b,@"Active: Bold, Code",22,220,332,13,NO,accent);
 }
 - (void)moreText {
-    Card *b=card(page,@"Search & suggestions",39,120,380,252);
+    TypographySpecimen *spec=add(page,[TypographySpecimen class],R(39,120,780,288));
+    [spec build];
+    Card *b=card(page,@"Search & suggestions",39,424,380,252);
     label(b,@"Search field",22,60,300,13,YES,muted);
     field(b,[NSSearchField class],@"Lumen",R(24,86,332,35));
     label(b,@"Combo box",22,144,300,13,YES,muted);
     NSComboBox *combo=(id)field(b,[NSComboBox class],@"Inter",R(24,170,332,35));
     [combo addItemsWithObjectValues:items(@"Inter|DejaVu Sans|DejaVu Serif|Monospace")];
-    b=card(page,@"Text view",39,392,380,280);
+    b=card(page,@"Text view",39,692,380,280);
     NSScrollView *sc=scroll(b,R(24,62,332,190));
     NSTextView *text=[[[NSTextView alloc] initWithFrame:(NSRect){NSZeroPoint,[sc contentSize]}] autorelease];
     [text setTextContainerInset:NSMakeSize(8,9)]; [text setFont:font(15,NO)];
     [text setString:@"The quick brown fox jumps over the lazy dog.\n\nEdit this paragraph, select a word or paste a few lines of your own."];
     [text setAllowsUndo:YES]; [sc setDocumentView:text];
-    b=card(page,@"Field states",439,392,380,280);
+    b=card(page,@"Field states",439,692,380,280);
     NSTextField *empty=field(b,[NSTextField class],@"",R(24,66,332,35));
     [[empty cell] setPlaceholderString:@"Type something here…"];
     [field(b,[NSTextField class],@"Read only — select to copy",R(24,126,332,35)) setEditable:NO];
@@ -817,7 +951,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     subtitle=label(page,[sub objectAtIndex:current],37,73,630,LMTypeLabelSize,NO,muted);
     reset=button(page,@"Reset",R(731,44,89,34),self,@selector(show:));
     if (!current || current==1) [self actions:card(page,@"Buttons & switches",39,120,380,252)];
-    if (!current || current==2) [self fields:card(page,@"Text fields",439,120,380,252)];
+    if (!current || current==2) [self fields:card(page,@"Text fields",439,current==2?424:120,380,252)];
     if (!current || current==3) [self choices:card(page,@"Selection",39,392,380,280)];
     if (!current || current==4) [self meters:card(page,@"Sliders & progress",439,392,380,280)];
 
@@ -846,6 +980,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
             break;
     }
     [self reflow];
+    [self adjustTallPage];
     [page scrollPoint:NSZeroPoint];
     [root setNeedsDisplay:YES];
     if (getenv("LUMEN_TEST")) NSLog(@"Page %ld %@", (long)current,[[GSTheme theme] name]);

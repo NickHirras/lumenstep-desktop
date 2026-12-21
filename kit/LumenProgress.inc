@@ -596,7 +596,11 @@ static void lmDrawCircularArc(NSPoint center, CGFloat radius, CGFloat stroke,
 }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
+    if (![message length] || NSWidth([self bounds]) < 1) return;
     LMPalette p = LMPaletteCurrent();
-    LMLabel(message,0,0,NSWidth([self bounds]),LMTypeLabelSize,NO,failure ? p.critical : p.mutedStrong);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeLabelSize, LMTypeRegularWeight), NSFontAttributeName,
+        LMRawColor(failure ? p.critical : p.mutedStrong), NSForegroundColorAttributeName, nil];
+    LMDrawTabularString(LMFitTabular(message, NSWidth([self bounds]), attrs), NSMakePoint(0, 0), attrs);
 }
 @end

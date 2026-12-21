@@ -37,7 +37,9 @@
     if (resultTitle) {
         CGFloat width = NSWidth(box)-2*LMSpace2;
         CGFloat y = (NSHeight(box)-LMTypeLabelHeight-LMTypeCaptionHeight)/2;
-        LMLabel(resultTitle,LMSpace2,y,width,LMTypeLabelSize,marked,marked ? palette.accentText : palette.ink);
+        LMDrawLabel(resultTitle, NSMakeRect(LMSpace2, y, width, LMTypeLabelSize + 6),
+                    LMFontWeight(LMTypeLabelSize, [self effectiveFontWeight]),
+                    LMRawColor(marked ? palette.accentText : palette.ink));
         LMLabel(resultDetail,LMSpace2,y+LMTypeLabelHeight,width,LMTypeCaptionSize,NO,palette.mutedStrong);
         return;
     }

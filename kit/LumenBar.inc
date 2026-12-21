@@ -160,6 +160,22 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
 - (BOOL)resignFirstResponder { held = NO; [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)isPressed { return held || [[self cell] isHighlighted]; }
 - (double)pressProgress { return motion.initialized ? MAX(0.0, motion.press.value) : 0.0; }
+- (int)effectiveFontWeight {
+    if (primary || marked || menuOpen) return LMTypeSemiBoldWeight;
+    if ([self isEnabled] && (hover || held || [[self cell] isHighlighted])) return LMTypeMediumWeight;
+    return LMTypeRegularWeight;
+}
+- (NSSize)fittingSize {
+    NSString *title = [self title] ?: @"";
+    CGFloat pt = [[self font] pointSize] > 0 ? [[self font] pointSize] : (CGFloat)LMTypeActionSize;
+    CGFloat iconW = (barIcon >= 0) ? (LMSizeIcon + ([title length] ? LMSpace2 : 0)) : 0;
+    CGFloat textW = [title length] ? LMStableTextWidth(title, pt, LMTypeSemiBoldWeight) : 0;
+    CGFloat pad = [title length] ? 2.0 * LMSpace3 : 0.0;
+    return NSMakeSize(MAX((CGFloat)LMSizeTarget, iconW + textW + pad), (CGFloat)LMSizeTarget);
+}
+- (void)sizeToFit {
+    [self setFrameSize:[self fittingSize]];
+}
 - (BOOL)lmDrawsSelectedStroke { return NO; }
 - (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
     BOOL activeState = marked || menuOpen;
@@ -308,22 +324,27 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
         LMDrawAnimatedIcon((LMIcon)barIcon, iconBox, LMRawColor(ink), rtl, symState, symPulse);
         return;
     }
-    NSFont *font = marked ? LMFont([[self font] pointSize],YES) : [self font];
+    CGFloat pt = [[self font] pointSize] > 0 ? [[self font] pointSize] : (CGFloat)LMTypeActionSize;
+    NSFont *font = LMFontWeight(pt, [self effectiveFontWeight]);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
         LMRawColor(ink),NSForegroundColorAttributeName,nil];
     CGFloat iconReserve = barIcon >= 0 ? LMSizeIcon + LMSpace2 : 0;
-    NSString *s = LMFit(title,MAX(0,NSWidth(box)-iconReserve-LMSpace1),attrs);
+    CGFloat availW = MAX(0,NSWidth(box)-iconReserve-LMSpace1);
+    NSString *s = LMFit(title,availW,attrs);
     NSSize size = [s sizeWithAttributes:attrs];
-    CGFloat totalW = iconReserve + size.width;
-    CGFloat startX = tab ? NSMinX(box) : round(NSMidX(box)-totalW/2.0);
     if (barIcon >= 0) {
+        CGFloat stableW = MIN(availW, LMStableTextWidth(title, pt, LMTypeSemiBoldWeight));
+        CGFloat slotW = MAX(size.width, stableW);
+        CGFloat startX = tab ? NSMinX(box) : round(NSMidX(box)-(iconReserve+slotW)/2.0);
+        CGFloat textOffset = tab ? 0.0 : round((slotW - size.width) / 2.0);
         NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box)-LMSizeIcon/2.0, LMSizeIcon, LMSizeIcon), rtl);
         CGFloat inset = LMSizeIcon * (1.0 - iconScale) / 2.0;
         LMDrawAnimatedIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(ink), rtl, symState, symPulse);
-        NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve, round(NSMidY(box)-size.height/2.0), size.width, size.height), rtl);
+        NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve + textOffset, round(NSMidY(box)-size.height/2.0), size.width, size.height), rtl);
         [s drawAtPoint:labelRect.origin withAttributes:attrs];
         return;
     }
+    CGFloat startX = tab ? NSMinX(box) : round(NSMidX(box)-size.width/2.0);
     [s drawAtPoint:NSMakePoint(startX, round(NSMidY(box)-size.height/2.0)) withAttributes:attrs];
 }
 @end
@@ -768,10 +789,9 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
 - (NSSize)fittingSize {
     CGFloat minTarget = touchTarget ? (CGFloat)LMSizeTouchTarget : (CGFloat)LMSizeTarget;
     NSString *t = [primaryButton title] ?: @"";
-    NSFont *font = [primaryButton font] ?: LMFont(LMTypeActionSize, NO);
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    CGFloat pt = [[primaryButton font] pointSize] > 0 ? [[primaryButton font] pointSize] : (CGFloat)LMTypeActionSize;
     CGFloat iconW = ([primaryButton icon] >= 0) ? (LMSizeIcon + ([t length] ? LMSpace2 : 0)) : 0;
-    CGFloat textW = [t length] ? ceil([t sizeWithAttributes:attrs].width) : 0;
+    CGFloat textW = [t length] ? LMStableTextWidth(t, pt, LMTypeSemiBoldWeight) : 0;
     CGFloat primaryW = MAX(minTarget, iconW + textW + 2 * LMSpace3);
     return NSMakeSize(primaryW + LMSizeGroupGap + minTarget, minTarget);
 }
@@ -1087,9 +1107,9 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
     NSString *title = [btn title] ?: @"";
     if (![title length]) return minTarget;
     NSFont *font = [btn font] ?: groupFont ?: LMFont(LMTypeActionSize, NO);
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    CGFloat pt = [font pointSize] > 0 ? [font pointSize] : (CGFloat)LMTypeActionSize;
     CGFloat iconW = ([btn icon] >= 0) ? (LMSizeIcon + LMSpace2) : 0;
-    CGFloat textW = ceil([title sizeWithAttributes:attrs].width);
+    CGFloat textW = LMStableTextWidth(title, pt, LMTypeSemiBoldWeight);
     return MAX(minTarget, iconW + textW + 2 * LMSpace3);
 }
 - (void)viewDidMoveToSuperview {

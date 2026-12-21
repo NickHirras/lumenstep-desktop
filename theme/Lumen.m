@@ -444,7 +444,7 @@ static void markViewTreeNeedsDisplay(NSView *view) {
     }
     NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
     [style setLineBreakMode:NSLineBreakByTruncatingMiddle];
-    NSFont *font = [NSFont systemFontOfSize:13];
+    NSFont *font = LMFontWeight(13, selected ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
         rgb(ink),NSForegroundColorAttributeName,style,NSParagraphStyleAttributeName,nil];
     CGFloat h = [font defaultLineHeightForFont];
@@ -524,7 +524,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     LMPalette p = LMPaletteCurrent();
     BOOL selected = [self isHighlighted] || [self state] == NSOnState;
     if (selected) selection(NSInsetRect(frame,2,1), view, p.controlBg, &p);
-    NSFont *font = [NSFont systemFontOfSize:13];
+    NSFont *font = LMFontWeight(13, selected ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
     NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
     [style setLineBreakMode:NSLineBreakByTruncatingTail];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
@@ -700,7 +700,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
         [cell setImagePosition:NSNoImage];
         [cell setTitle:label];
         [cell setAlternateTitle:label];
-        [cell setFont:[NSFont systemFontOfSize:13]];
+        [cell setFont:LMFontWeight(13, LMTypeRegularWeight)];
     }
     [_pickerMatrix setIntercellSpacing:NSMakeSize(5,0)];
     [_pickerMatrix setFrame:R(10,y-38,w-20,30)];
@@ -1156,9 +1156,12 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
             NSString *shortcut = history ? @"Super+V" :
                 [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
             right = history ? 72 : (shift ? 98 : 64);
-            LMLabel(shortcut, w-right, y+8, right-6, 12, NO, selected ? p.ink : [item isEnabled] ? p.muted : p.disabledText);
+            unsigned int scColor = selected ? p.ink : [item isEnabled] ? p.muted : p.disabledText;
+            LMDrawLabel(shortcut, R(w-right, y+8, right-6, LMTypeCaptionSize+6),
+                        LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), rgb(scColor));
         }
-        LMLabel([item title], left, y+6, w-left-right, 14, NO, color);
+        LMDrawLabel([item title], R(left, y+6, w-left-right, 14+6),
+                    LMFontWeight(14, selected ? LMTypeMediumWeight : LMTypeRegularWeight), rgb(color));
         y += LMMenuRow;
     }
     [NSGraphicsContext restoreGraphicsState];
@@ -1485,9 +1488,33 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 
 // Loading the theme explicitly after GNUstep has already activated it can
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
-static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
+static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground, fieldSetFont;
+static IMP segmentedDrawSegment;
 static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow, textShouldDrawInsertionPoint;
 static IMP scrollViewWheel, scrollViewSetDoc;
+
+static BOOL lmIsLumenUIFont(NSFont *font) {
+    if (!font) return YES;
+    NSString *name = [font fontName];
+    NSString *family = [font familyName];
+    if ([name hasPrefix:@"Inter"] || [family hasPrefix:@"Inter"]) return YES;
+    NSFont *sys = [NSFont systemFontOfSize:[font pointSize] > 0 ? [font pointSize] : (CGFloat)LMTypeActionSize];
+    return sys && family && [family isEqual:[sys familyName]];
+}
+
+static int lmFontWeightFromFont(NSFont *font) {
+    if (!font) return LMTypeRegularWeight;
+    NSString *name = [font fontName] ?: @"";
+    if ([name rangeOfString:@"SemiBold" options:NSCaseInsensitiveSearch].location != NSNotFound)
+        return LMTypeSemiBoldWeight;
+    if ([name rangeOfString:@"Bold" options:NSCaseInsensitiveSearch].location != NSNotFound)
+        return LMTypeBoldWeight;
+    if ([name rangeOfString:@"Medium" options:NSCaseInsensitiveSearch].location != NSNotFound)
+        return LMTypeMediumWeight;
+    if (([[NSFontManager sharedFontManager] traitsOfFont:font] & NSBoldFontMask) != 0)
+        return LMTypeSemiBoldWeight;
+    return LMTypeRegularWeight;
+}
 @implementation LumenTheme
 - (void)lumenOpenMenuFrom:(NSView *)source {
     NSWindow *window = [source window];
@@ -1523,6 +1550,8 @@ static IMP scrollViewWheel, scrollViewSetDoc;
     textPaste = [NSTextView instanceMethodForSelector:@selector(paste:)];
     scrollViewWheel = [NSScrollView instanceMethodForSelector:@selector(scrollWheel:)];
     scrollViewSetDoc = [NSScrollView instanceMethodForSelector:@selector(setDocumentView:)];
+    fieldSetFont = [NSTextFieldCell instanceMethodForSelector:@selector(setFont:)];
+    segmentedDrawSegment = [NSSegmentedCell instanceMethodForSelector:@selector(drawSegment:inFrame:withView:)];
 }
 
 - (BOOL)_overrideNSTextViewMethod_shouldDrawInsertionPoint {
@@ -2033,8 +2062,15 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
     if ([cell isMemberOfClass:[NSButtonCell class]] &&
         ([cell isBordered] || [cell image] == [NSImage imageNamed:@"NSSwitch"] ||
          [cell image] == [NSImage imageNamed:@"NSRadioButton"])) {
-        if ([cell isBordered] && [cell imagePosition] == NSNoImage)
-            size.width = MAX(size.width, ceil([[cell attributedTitle] size].width) + 2*LMSpace3);
+        if ([cell isBordered] && [cell imagePosition] == NSNoImage) {
+            NSAttributedString *attrTitle = [cell attributedTitle];
+            NSFont *baseFont = [cell font] ?: LMFont(LMTypeActionSize, NO);
+            CGFloat pt = [baseFont pointSize] > 0 ? [baseFont pointSize] : (CGFloat)LMTypeActionSize;
+            CGFloat w = ceil([attrTitle size].width);
+            if (lmIsLumenUIFont(baseFont) && [[attrTitle string] length])
+                w = MAX(w, LMStableTextWidth([attrTitle string], pt, LMTypeSemiBoldWeight));
+            size.width = MAX(size.width, w + 2*LMSpace3);
+        }
         if ([cell imagePosition] == NSImageLeft || [cell imagePosition] == NSImageRight)
             size.width += LMSpace2 - GSCellTextImageXDist;
         size.width = MAX(size.width, LMSizeTarget);
@@ -2048,12 +2084,34 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
                                          inView:(NSView *)view {
     NSButtonCell *cell = (id)self;
     BOOL primary = primaryButton(cell, view);
-    if ([title length] && (primary || ![cell isEnabled] || ([cell isHighlighted] && [cell isBordered]))) {
-        LMPalette p = LMPaletteCurrent();
-        unsigned ink = ![cell isEnabled] ? p.disabledText : primary ? p.onAccent : p.ink;
-        NSMutableAttributedString *copy = [[title mutableCopy] autorelease];
-        [copy addAttribute:NSForegroundColorAttributeName value:rgb(ink) range:NSMakeRange(0, [copy length])];
-        title = copy;
+    BOOL borderedPush = [cell isBordered] && ![cell isKindOfClass:[NSPopUpButtonCell class]];
+    BOOL selected = [cell isEnabled] && !primary && borderedPush && [cell state] != NSOffState
+        && [(NSButtonCell *)cell showsStateBy];
+    BOOL hovered = [view isKindOfClass:[NSButton class]] && [cell isEnabled] && borderedPush
+        && [view lmPointerInside];
+    if ([title length]) {
+        NSMutableAttributedString *copy = nil;
+        NSFont *baseFont = [title attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] ?: [cell font];
+        if (borderedPush && lmIsLumenUIFont(baseFont)) {
+            CGFloat pt = baseFont && [baseFont pointSize] > 0 ? [baseFont pointSize] : (CGFloat)LMTypeActionSize;
+            int baseW = lmFontWeightFromFont(baseFont);
+            int targetW = (primary || selected) ? MAX(baseW, LMTypeSemiBoldWeight)
+                : (hovered ? MAX(baseW, LMTypeMediumWeight) : baseW);
+            NSFont *resolved = LMFontWeight(pt, targetW);
+            if (resolved && ![resolved isEqual:baseFont]) {
+                copy = [[title mutableCopy] autorelease];
+                [copy addAttribute:NSFontAttributeName value:resolved range:NSMakeRange(0, [copy length])];
+            }
+        }
+        if (primary || selected || ![cell isEnabled] || ([cell isHighlighted] && [cell isBordered])) {
+            LMPalette p = LMPaletteCurrent();
+            unsigned ink = ![cell isEnabled] ? p.disabledText
+                : primary ? p.onAccent
+                : selected ? p.accentText : p.ink;
+            if (!copy) copy = [[title mutableCopy] autorelease];
+            [copy addAttribute:NSForegroundColorAttributeName value:rgb(ink) range:NSMakeRange(0, [copy length])];
+        }
+        if (copy) title = copy;
     }
     if ([cell image] && ([cell imagePosition] == NSImageLeft || [cell imagePosition] == NSImageRight)) {
         CGFloat space = MIN(LMSpace2-GSCellTextImageXDist, MAX(0, NSWidth(frame)-ceil([title size].width)));
@@ -2165,6 +2223,16 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     IMP base = [NSControl instanceMethodForSelector:@selector(willRemoveSubview:)];
     ((void(*)(id, SEL, id))base)(self, @selector(willRemoveSubview:), child);
     [(NSTextField *)self setNeedsDisplay:YES];
+}
+
+// Upgrade Lumen UI text labels at >= LMTypeOpticalDisplayMin (20 pt) to Inter Display.
+- (void)_overrideNSTextFieldCellMethod_setFont:(NSFont *)font {
+    if (font && [font pointSize] >= (CGFloat)LMTypeOpticalDisplayMin &&
+        lmIsLumenUIFont(font) && ![[font familyName] isEqual:@"Inter Display"]) {
+        NSFont *display = LMFontWeight([font pointSize], lmFontWeightFromFont(font));
+        if (display) font = display;
+    }
+    ((void(*)(id, SEL, id))fieldSetFont)(self, @selector(setFont:), font);
 }
 
 // AppKit fills a square inset after drawing the bezel. Clip that fill to
@@ -2285,6 +2353,44 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     tx = MIN(NSMaxX(b) - 1 - tw, MAX(NSMinX(b) + 1, tx));
     pillOpt(R(round(tx), NSMinY(b)+inset, tw, thumb), thumb/2,
             e ? (s || !p.dark ? p.onAccent : p.canvas) : p.controlBg, 0);
+}
+
+- (void)_overrideNSSegmentedCellMethod_drawSegment:(NSInteger)segment inFrame:(NSRect)r withView:(NSView *)v {
+    NSSegmentedCell *cell = (id)self;
+    if ([cell imageForSegment:segment]) {
+        ((void(*)(id, SEL, NSInteger, NSRect, id))segmentedDrawSegment)(
+            cell, @selector(drawSegment:inFrame:withView:), segment, r, v);
+        return;
+    }
+    // Let GNUstep's implementation update private segment hit-test frames without painting its stock label.
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSZeroRect);
+    ((void(*)(id, SEL, NSInteger, NSRect, id))segmentedDrawSegment)(
+        cell, @selector(drawSegment:inFrame:withView:), segment, r, v);
+    [NSGraphicsContext restoreGraphicsState];
+
+    BOOL enabled = [cell isEnabled] && [cell isEnabledForSegment:segment];
+    BOOL selected = [cell isSelectedForSegment:segment];
+    BOOL focused = [[v window] isKeyWindow] && [[v window] firstResponder] == v;
+    GSThemeControlState state = !enabled ? GSThemeDisabledState
+        : (selected ? (focused ? GSThemeSelectedFirstResponderState : GSThemeSelectedState) : GSThemeNormalState);
+    [[GSTheme theme] drawSegmentedControlSegment:cell withFrame:r inView:v
+        style:[cell segmentStyle] state:state
+        roundedLeft:(segment == 0) roundedRight:(segment == [cell segmentCount] - 1)];
+    NSString *label = [cell labelForSegment:segment];
+    if (![label length]) return;
+    LMPalette p = LMPaletteCurrent();
+    NSFont *baseFont = [cell font] ?: LMFont(LMTypeActionSize, NO);
+    CGFloat pt = [baseFont pointSize] > 0 ? [baseFont pointSize] : (CGFloat)LMTypeActionSize;
+    int weight = selected ? LMTypeSemiBoldWeight : LMTypeRegularWeight;
+    NSFont *resolved = lmIsLumenUIFont(baseFont) ? LMFontWeight(pt, weight) : baseFont;
+    unsigned ink = !enabled ? p.disabledText : (selected ? p.accentText : p.ink);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        resolved, NSFontAttributeName, rgb(ink), NSForegroundColorAttributeName, nil];
+    NSString *fitted = LMFit(label, MAX(0, NSWidth(r) - LMSpace2), attrs);
+    NSSize sz = [fitted sizeWithAttributes:attrs];
+    [fitted drawAtPoint:NSMakePoint(round(NSMidX(r) - sz.width * 0.5), round(NSMidY(r) - sz.height * 0.5))
+         withAttributes:attrs];
 }
 
 - (void)drawSegmentedControlSegment:(NSCell *)cell withFrame:(NSRect)r inView:(NSView *)v
@@ -2541,8 +2647,16 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
 }
 
 - (void)drawTabViewRect:(NSRect)r inView:(NSView *)v withItems:(NSArray *)items selectedItem:(NSTabViewItem *)selected {
+    NSFont *baseFont = [(NSTabView *)v font] ?: LMFont(LMTypeActionSize, NO);
+    CGFloat pt = [baseFont pointSize] > 0 ? [baseFont pointSize] : (CGFloat)LMTypeActionSize;
+    BOOL useLumen = lmIsLumenUIFont(baseFont);
     CGFloat needed = 0;
-    for (NSTabViewItem *item in items) needed += [item sizeOfLabel:NO].width + 24;
+    for (NSTabViewItem *item in items) {
+        CGFloat lw = useLumen
+            ? MAX([item sizeOfLabel:NO].width, LMStableTextWidth([item label], pt, LMTypeSemiBoldWeight))
+            : [item sizeOfLabel:NO].width;
+        needed += lw + 24;
+    }
     if ([(NSTabView *)v tabViewType] != NSTopTabsBezelBorder || needed > NSWidth([v bounds])) {
         [super drawTabViewRect:r inView:v withItems:items selectedItem:selected]; return;
     }
@@ -2550,9 +2664,24 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     pillOpt([v bounds], 8, p.controlBg, p.border);
     CGFloat x = 0;
     for (NSTabViewItem *item in items) {
-        CGFloat width = [item sizeOfLabel:NO].width + 24;
-        if (item == selected) pillOpt(R(x + 2, 2, width - 4, 28), 6, p.accentSoft, 0);
-        [item drawLabel:NO inRect:R(x + 12, 0, width - 12, 32)];
+        CGFloat lw = useLumen
+            ? MAX([item sizeOfLabel:NO].width, LMStableTextWidth([item label], pt, LMTypeSemiBoldWeight))
+            : [item sizeOfLabel:NO].width;
+        CGFloat width = lw + 24;
+        BOOL isSel = (item == selected);
+        if (isSel) pillOpt(R(x + 2, 2, width - 4, 28), 6, p.accentSoft, 0);
+        if (useLumen) {
+            NSFont *font = LMFontWeight(pt, isSel ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
+            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                font, NSFontAttributeName,
+                rgb(isSel ? p.accentText : p.ink), NSForegroundColorAttributeName, nil];
+            NSString *lbl = LMFit([item label] ?: @"", MAX(0, width - 12), attrs);
+            NSSize sz = [lbl sizeWithAttributes:attrs];
+            [lbl drawAtPoint:NSMakePoint(round(x + (width - sz.width) * 0.5), round((32 - sz.height) * 0.5))
+              withAttributes:attrs];
+        } else {
+            [item drawLabel:NO inRect:R(x + 12, 0, width - 12, 32)];
+        }
         x += width;
     }
 }

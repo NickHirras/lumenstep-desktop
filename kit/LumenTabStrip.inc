@@ -938,7 +938,9 @@ void LMDrawTabLabel(NSString *rawTitle, NSRect textRect, CGFloat restingWidth,
     unsigned inkHex = !enabled ? palette.disabledText : (marked ? palette.accentText : palette.mutedStrong);
     NSRect textRect = LMLogicalRect(box,
         NSMakeRect(leadSlot, 0.0, MAX(0.0, NSWidth(box) - leadSlot - closeReserve), NSHeight(box)), rtl);
-    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
+    int weight = marked ? LMTypeSemiBoldWeight
+        : (enabled && (slotHover || down) ? LMTypeMediumWeight : LMTypeRegularWeight);
+    NSFont *font = LMFontWeight([[self font] pointSize], weight);
     NSColor *inkColor = LMRawColor(inkHex);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName,
@@ -1122,9 +1124,9 @@ void LMDrawTabLabel(NSString *rawTitle, NSRect textRect, CGFloat restingWidth,
     CGFloat side = MAX((CGFloat)LMSizeTarget, ceil(LMTypeActionHeight * s) + (CGFloat)LMSpace2);
     if (!overflowing) return side;
     NSString *countStr = [NSString stringWithFormat:@"%lu", (unsigned long)tabCount];
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeCaptionSize * s, YES)
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFontWeight(LMTypeCaptionSize * s, LMTypeSemiBoldWeight)
                                                       forKey:NSFontAttributeName];
-    CGFloat textW = ceil([countStr sizeWithAttributes:attrs].width);
+    CGFloat textW = ceil(LMMeasureTabularString(countStr, attrs).width);
     CGFloat chevronW = round(12.0 * s);
     return MAX(side, textW + chevronW + LMSpace1 + 2.0 * LMSpace2);
 }
@@ -1156,17 +1158,17 @@ void LMDrawTabLabel(NSString *rawTitle, NSRect textRect, CGFloat restingWidth,
     BOOL activeState = marked || menuOpen;
     unsigned ink = !enabled ? palette.disabledText : (activeState ? palette.accentText : palette.ink);
     NSString *countStr = [NSString stringWithFormat:@"%lu", (unsigned long)tabCount];
-    NSFont *font = LMFont(LMTypeCaptionSize * textScale, YES);
+    NSFont *font = LMFontWeight(LMTypeCaptionSize * textScale, LMTypeSemiBoldWeight);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName, LMRawColor(ink), NSForegroundColorAttributeName, nil];
-    NSSize textSize = [countStr sizeWithAttributes:attrs];
+    NSSize textSize = LMMeasureTabularString(countStr, attrs);
     CGFloat chevronSide = round(12.0 * textScale);
     CGFloat gap = 2.0;
     CGFloat totalW = textSize.width + gap + chevronSide;
     CGFloat startX = round(NSMidX(box) - totalW * 0.5);
     NSRect textRect = LMLogicalRect(box,
         NSMakeRect(startX, round(NSMidY(box) - textSize.height * 0.5), textSize.width, textSize.height), rtl);
-    [countStr drawAtPoint:textRect.origin withAttributes:attrs];
+    LMDrawTabularString(countStr, textRect.origin, attrs);
     CGFloat drawSide = chevronSide * iconScale;
     NSRect chevronSlot = LMLogicalRect(box,
         NSMakeRect(startX + textSize.width + gap, round(NSMidY(box) - chevronSide * 0.5), chevronSide, chevronSide), rtl);

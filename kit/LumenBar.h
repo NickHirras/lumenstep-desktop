@@ -36,6 +36,8 @@
 - (void)acknowledgePress;
 - (BOOL)isPressed;
 - (double)pressProgress;
+- (int)effectiveFontWeight;
+- (NSSize)fittingSize;
 - (BOOL)lmDrawsSelectedStroke;
 - (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl;
 - (NSString *)accessibilityRole;

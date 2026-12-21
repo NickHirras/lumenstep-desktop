@@ -700,9 +700,177 @@ static inline NSColor *LMColor(int hex) {
     return LMRawColor(LMMapDirectColorHexForPalette(hex, &p));
 }
 
+enum {
+    LMTypeOpticalDisplayMin = LMSizeOpticalDisplayMin,
+    LMTypeRegularWeight = LMTypeLabelWeight,
+    LMTypeSemiBoldWeight = LMTypeActionWeight,
+    LMTypeBoldWeight = 700
+};
+
+static inline NSFont *lmFirstFontWithNames(NSString *const *names, size_t count, CGFloat size) {
+    for (size_t i = 0; i < count; i++) {
+        NSFont *font = [NSFont fontWithName:names[i] size:size];
+        if (font) return font;
+    }
+    return nil;
+}
+
+static inline NSFont *LMFontWeight(CGFloat size, int weight) {
+    CGFloat pt = size > 0.0 ? size : (CGFloat)LMTypeLabelSize;
+    BOOL display = (pt >= (CGFloat)LMTypeOpticalDisplayMin);
+    NSFont *font = nil;
+    if (weight >= 650) {
+        if (display) {
+            NSString *const names[] = { @"InterDisplay-Bold", @"Inter-Bold", @"InterDisplay-SemiBold", @"Inter-SemiBold" };
+            font = lmFirstFontWithNames(names, 4, pt);
+        } else {
+            NSString *const names[] = { @"Inter-Bold", @"Inter-SemiBold" };
+            font = lmFirstFontWithNames(names, 2, pt);
+        }
+        return font ?: [NSFont boldSystemFontOfSize:pt];
+    }
+    if (weight >= 550) {
+        if (display) {
+            NSString *const names[] = { @"InterDisplay-SemiBold", @"Inter-SemiBold", @"Inter-Bold" };
+            font = lmFirstFontWithNames(names, 3, pt);
+        } else {
+            NSString *const names[] = { @"Inter-SemiBold", @"Inter-Bold" };
+            font = lmFirstFontWithNames(names, 2, pt);
+        }
+        return font ?: [NSFont boldSystemFontOfSize:pt];
+    }
+    if (weight >= 450) {
+        if (display) {
+            NSString *const names[] = { @"InterDisplay-Medium", @"Inter-Medium", @"InterDisplay-Regular", @"Inter-Regular", @"Inter" };
+            font = lmFirstFontWithNames(names, 5, pt);
+        } else {
+            NSString *const names[] = { @"Inter-Medium", @"Inter-Regular", @"Inter" };
+            font = lmFirstFontWithNames(names, 3, pt);
+        }
+        return font ?: [NSFont systemFontOfSize:pt];
+    }
+    if (display) {
+        NSString *const names[] = { @"InterDisplay-Regular", @"Inter-Regular", @"Inter" };
+        font = lmFirstFontWithNames(names, 3, pt);
+    } else {
+        NSString *const names[] = { @"Inter-Regular", @"Inter" };
+        font = lmFirstFontWithNames(names, 2, pt);
+    }
+    return font ?: [NSFont systemFontOfSize:pt];
+}
+
 static inline NSFont *LMFont(CGFloat size, BOOL bold) {
-    NSFont *font = [NSFont fontWithName:bold ? @"Inter-SemiBold" : @"Inter" size:size];
-    return font ?: (bold ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size]);
+    return LMFontWeight(size, bold ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
+}
+
+// Reserve horizontal label width using the maximum reachable font weight so
+// hover, press, and selection weight shifts cause 0.0 units of layout shift.
+static inline CGFloat LMStableTextWidth(NSString *text, CGFloat size, int maxWeight) {
+    if (![text length]) return 0.0;
+    static const int weights[] = { LMTypeRegularWeight, LMTypeMediumWeight, LMTypeSemiBoldWeight, LMTypeBoldWeight };
+    int cap = MAX(LMTypeRegularWeight, maxWeight);
+    CGFloat widest = 0.0;
+    for (size_t i = 0; i < sizeof(weights) / sizeof(weights[0]); i++) {
+        if (weights[i] > cap) break;
+        NSFont *font = LMFontWeight(size, weights[i]);
+        NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+        CGFloat w = ceil([text sizeWithAttributes:attrs].width);
+        if (w > widest) widest = w;
+    }
+    return widest;
+}
+
+static inline CGFloat LMTabularDigitAdvance(NSFont *font) {
+    NSFont *resolved = font ?: LMFont(LMTypeLabelSize, NO);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:resolved forKey:NSFontAttributeName];
+    CGFloat maxW = 0.0;
+    for (unichar d = '0'; d <= '9'; d++) {
+        NSString *digit = [NSString stringWithCharacters:&d length:1];
+        CGFloat w = [digit sizeWithAttributes:attrs].width;
+        if (w > maxW) maxW = w;
+    }
+    return ceil(maxW);
+}
+
+static inline BOOL lmIsASCIIDigitRange(NSString *text, NSRange r) {
+    if (r.length != 1) return NO;
+    unichar c = [text characterAtIndex:r.location];
+    return c >= '0' && c <= '9';
+}
+
+// Measure live numeric strings with ASCII digits on a uniform tabular cell advance
+// while keeping natural kerning across non-digit runs (colons, units, prose).
+static inline NSSize LMMeasureTabularString(NSString *text, NSDictionary *attrs) {
+    if (![text length]) return NSZeroSize;
+    NSFont *font = [attrs objectForKey:NSFontAttributeName] ?: LMFont(LMTypeLabelSize, NO);
+    CGFloat digitAdv = LMTabularDigitAdvance(font);
+    CGFloat width = 0.0;
+    NSUInteger len = [text length];
+    NSUInteger idx = 0;
+    while (idx < len) {
+        NSRange seq = [text rangeOfComposedCharacterSequenceAtIndex:idx];
+        if (lmIsASCIIDigitRange(text, seq)) {
+            width += digitAdv;
+            idx = NSMaxRange(seq);
+            continue;
+        }
+        NSUInteger runStart = idx;
+        idx = NSMaxRange(seq);
+        while (idx < len) {
+            NSRange next = [text rangeOfComposedCharacterSequenceAtIndex:idx];
+            if (lmIsASCIIDigitRange(text, next)) break;
+            idx = NSMaxRange(next);
+        }
+        NSString *run = [text substringWithRange:NSMakeRange(runStart, idx - runStart)];
+        width += [run sizeWithAttributes:attrs].width;
+    }
+    CGFloat height = [text sizeWithAttributes:attrs].height;
+    if (height <= 0.0) height = [font defaultLineHeightForFont];
+    return NSMakeSize(width, height);
+}
+
+static inline void LMDrawTabularString(NSString *text, NSPoint point, NSDictionary *attrs) {
+    if (![text length]) return;
+    NSFont *font = [attrs objectForKey:NSFontAttributeName] ?: LMFont(LMTypeLabelSize, NO);
+    CGFloat digitAdv = LMTabularDigitAdvance(font);
+    CGFloat x = point.x;
+    NSUInteger len = [text length];
+    NSUInteger idx = 0;
+    while (idx < len) {
+        NSRange seq = [text rangeOfComposedCharacterSequenceAtIndex:idx];
+        if (lmIsASCIIDigitRange(text, seq)) {
+            NSString *digit = [text substringWithRange:seq];
+            CGFloat dw = [digit sizeWithAttributes:attrs].width;
+            [digit drawAtPoint:NSMakePoint(x + floor((digitAdv - dw) * 0.5), point.y) withAttributes:attrs];
+            x += digitAdv;
+            idx = NSMaxRange(seq);
+            continue;
+        }
+        NSUInteger runStart = idx;
+        idx = NSMaxRange(seq);
+        while (idx < len) {
+            NSRange next = [text rangeOfComposedCharacterSequenceAtIndex:idx];
+            if (lmIsASCIIDigitRange(text, next)) break;
+            idx = NSMaxRange(next);
+        }
+        NSString *run = [text substringWithRange:NSMakeRange(runStart, idx - runStart)];
+        [run drawAtPoint:NSMakePoint(x, point.y) withAttributes:attrs];
+        x += [run sizeWithAttributes:attrs].width;
+    }
+}
+
+static inline NSString *LMFitTabular(NSString *s, CGFloat width, NSDictionary *attrs) {
+    if (LMMeasureTabularString(s, attrs).width <= width) return s;
+    CGFloat remaining = width - LMMeasureTabularString(@"…", attrs).width;
+    if (remaining < 0) return @"";
+    NSUInteger low = 0, high = [s length];
+    while (low < high) {
+        NSUInteger mid = low + (high - low + 1) / 2;
+        NSUInteger end = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:mid - 1]);
+        if (LMMeasureTabularString([s substringToIndex:end], attrs).width <= remaining) low = end;
+        else high = mid - 1;
+    }
+    return [[s substringToIndex:low] stringByAppendingString:@"…"];
 }
 
 static inline void LMFill(NSRect r, int hex, CGFloat radius) {

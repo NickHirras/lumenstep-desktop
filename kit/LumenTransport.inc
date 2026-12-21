@@ -9,6 +9,16 @@ static NSString *LMPlaybackClock(double seconds) {
     return [NSString stringWithFormat:@"%ld:%02ld",n/60,n%60];
 }
 
+static inline NSSize LMMeasurePlaybackClock(double seconds, NSFont *font) {
+    NSFont *resolved = font ?: LMFont(LMTypeCaptionSize, NO);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:resolved forKey:NSFontAttributeName];
+    return LMMeasureTabularString(LMPlaybackClock(seconds), attrs);
+}
+
+static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictionary *attrs) {
+    LMDrawTabularString(LMPlaybackClock(seconds), point, attrs);
+}
+
 @implementation LMTransportSlider
 @end
 
@@ -262,17 +272,19 @@ static NSString *LMPlaybackClock(double seconds) {
     }
     NSString *label = enabled ? [NSString stringWithFormat:@"%ld%%",
         (long)(digits>0 ? draft : [self integerValue])] : @"–";
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeActionSize,YES),
-        NSFontAttributeName, digits ? LMColorAccentText() : (enabled ? LMColorInk() : LMColorMuted()),
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(LMTypeActionSize, LMTypeSemiBoldWeight), NSFontAttributeName,
+        digits ? LMColorAccentText() : (enabled ? LMColorInk() : LMColorMuted()),
         NSForegroundColorAttributeName, nil];
-    NSSize size = [label sizeWithAttributes:attrs];
+    NSSize size = LMMeasureTabularString(label, attrs);
     if (digits) {
         [LMColorAccentSoft() set];
         NSRect field = NSMakeRect(NSMaxX(r)+LMSpace4,y-LMSpace3,LMSpace9,LMSpace6);
         [[NSBezierPath bezierPathWithRoundedRect:field xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
     }
-    [label drawAtPoint:NSMakePoint(NSMaxX([self bounds])-LMSpace2-ceil(size.width),round(y-size.height/2))
-         withAttributes:attrs];
+    LMDrawTabularString(label,
+        NSMakePoint(NSMaxX([self bounds])-LMSpace2-ceil(size.width), round(y-size.height/2)),
+        attrs);
     if ([[self window] firstResponder] == self) {
         NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds],1,1)
             xRadius:LMRadiusControl yRadius:LMRadiusControl];
