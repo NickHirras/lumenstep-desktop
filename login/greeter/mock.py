@@ -38,7 +38,7 @@ with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
     server.listen()
     server.settimeout(5)
-    for case in ("invalid", "normal", "fresh"):
+    for case in ("invalid", "normal", "preview"):
         invalid = case == "invalid"
         app = subprocess.Popen([program, '-GSBackend', 'libgnustep-wayland',
                                 '-GSTheme', os.environ['ROOT'] + '/work/build/Lumen.theme', '-GSSuppressAppIcon', 'YES'])
@@ -47,11 +47,12 @@ with socket.socket(socket.AF_UNIX) as server:
         with conn, conn.makefile('rb') as stream:
             if not invalid:
                 submit('')  # Empty usernames must stay local.
-            if case == "fresh":
+            if case == "preview":
                 time.sleep(.3)
                 subprocess.run(['wtype','-s','150','-d','40','fixture','-s','150'], check=True)
                 # Two headless 1280×720 outputs. Pick the primary session
-                # field with the pointer, then choose the third row by key.
+                # field with the pointer, then press Down twice to verify the
+                # retired third option is absent and Preview stays selected.
                 subprocess.run(['wlrctl', 'pointer', 'move', '-4000', '-4000'], check=True)
                 subprocess.run(['wlrctl','pointer','move','660','368'],check=True)
                 subprocess.run(['wlrctl','pointer','click'],check=True)
@@ -60,7 +61,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 assert request('create_session') == {'username': 'fixture'}
                 reply('success')
                 cmd = request('start_session')['cmd']
-                assert cmd == ['/usr/bin/lumenstep-session', '--start-fresh'], cmd
+                assert cmd == ['/usr/bin/lumenstep-session', '--preview'], cmd
                 reply('success')
                 assert app.wait(4) == 0
                 continue
@@ -98,4 +99,4 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             assert app.wait(4) == 0
 (home / 'passed').touch()
-print('Verified greeter framing, Escape, rejection, retry, prompts, normal and one-time fresh session handoff')
+print('Verified greeter framing, Escape, rejection, retry, prompts, normal and preview session handoff')

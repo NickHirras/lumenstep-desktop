@@ -19,11 +19,11 @@ The normal login runs trusted applications directly on Debian. Open **All Apps �
 
 ### Reopen apps at login
 
-New personal profiles reopen the previous workspace immediately. The first login starts empty. Choose **System Settings → Desktop & Dock → When I log in** to change this. Existing choices, including **Automatic** and individual apps, stay in effect. Log Out never changes the preference.
+New personal profiles save open apps automatically and ask whether to reopen them when you sign back in. The first login starts empty. When a previous session has open apps, a centered **Welcome back** card previews those apps on the desktop with **Restore** focused (`Enter`) and **Start Fresh** (`Esc`). Launching another app or opening **All Apps** or **System Settings** dismisses the card and starts fresh.
 
-To skip both the workspace and the startup app once, choose **Start fresh this time** from the greeter’s session menu after choosing your account. Signing in retires that workspace snapshot. Canceling authentication or changing accounts clears the one-time choice.
+Choose **System Settings → Desktop & Dock → When I log in** to switch between **Ask to restore previous session** (the default), **Always restore previous session** (reopens immediately without prompting), **Start with an empty desktop**, **Automatic** or an individual startup app. Log Out never changes the preference, and choosing **Start Fresh** never deletes per-app drafts.
 
-With **Restore my previous session** enabled, LumenStep checks the workspace every 30 seconds and writes a private checkpoint when it changes. A normal logout saves the final layout. After a crash or power loss, the next login uses the last complete checkpoint. Switching to another startup choice deletes the checkpoint.
+With either restore option enabled, LumenStep checks the workspace every 30 seconds and writes a private checkpoint when it changes. A normal logout saves the final layout. After a crash or power loss, the next login uses the last complete checkpoint. Switching away from session restore deletes the checkpoint.
 
 Save your work regularly. A checkpoint records which apps to reopen and where to put them. Each recognized app launches once. Files restores its tabs and recent folder navigation, Editor uses its own draft recovery, Mail remembers the selected mailbox, and [Terminal](../terminal/README.md#keep-a-session-running) restores its local layout. Browsers and other registered applications decide which documents, tabs and windows to reopen. The shell skips transient dialogs, unresponsive windows, Lumen Camera, the capture tool and password terminals.
 
@@ -31,7 +31,7 @@ The desktop matches returning windows by app. It scales positions and sizes to t
 
 If you unplug or disable a monitor, its windows move to an available display. When the same monitor returns on the same connector, its windows move back, even if the resolution or monitor layout changed. Moving or resizing a displaced window cancels its return. This works during a session with any startup choice. A saved session also remembers the missing monitor so you can reconnect it after login.
 
-The private, unencrypted snapshot in `$XDG_STATE_HOME/lumenstep/session.json` (normally `~/.local/state/lumenstep/session.json`) can include app identifiers, display and window geometry, folder paths and local Terminal session IDs. The shell consumes it before launching apps. It stores no window titles, shell commands or terminal output. Preview ignores it. Run `bash desktop/restore-test` after building the desktop to exercise logout, crash recovery, changed displays, monitor reconnection and the bypass in isolated containers.
+The private, unencrypted snapshot in `$XDG_STATE_HOME/lumenstep/session.json` (normally `~/.local/state/lumenstep/session.json`) can include app identifiers, display and window geometry, folder paths and local Terminal session IDs. The shell unlinks it before launching restored apps. It stores no window titles, shell commands or terminal output. Preview ignores it. Run `bash desktop/restore-test` after building the desktop to exercise logout, the login prompt, immediate restore, crash recovery, changed displays and monitor reconnection in isolated containers.
 
 ### Shell crash recovery
 

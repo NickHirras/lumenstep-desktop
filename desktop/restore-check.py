@@ -15,8 +15,6 @@ assert os.environ.get('WLR_BACKENDS') == 'headless' and Path.home() == Path('/ho
 shell.GLib.set_prgname("LumenStep")
 if phase == 'crash':
     shell.session_restore.CHECKPOINT_SECONDS = 2
-if phase == 'skip':
-    os.environ['LUMEN_START_FRESH'] = '1'
 desktop = shell.Desktop()
 
 
@@ -101,7 +99,11 @@ if phase == 'crash':
     os._exit(0)  # No logout or shell shutdown hooks.
 elif phase == 'recover':
     wait(.8)
-    assert not STATE.exists()
+    assert STATE.exists() and desktop.workspace.prompt_state is not None
+    assert not desktop.switcher.live_windows
+    capture('recovery-prompt')
+    keys('-k', 'Return')
+    wait(1, lambda: not STATE.exists() and desktop.workspace.prompt_state is None)
     capture('recovery')
     wait(6)
     away = snapshot()
@@ -201,12 +203,24 @@ elif phase == 'save':
     Path('/out/state.json').write_bytes(STATE.read_bytes())
 else:
     wait(.8)
-    assert not STATE.exists()
     if phase == 'skip':
-        assert 'LUMEN_START_FRESH' not in os.environ
-        wait(3)
+        assert STATE.exists() and desktop.workspace.prompt_state is not None
+        assert not desktop.switcher.live_windows
+        keys('-k', 'Escape')
+        wait(1, lambda: not STATE.exists() and desktop.workspace.prompt_state is None)
+        assert desktop.workspace.timer is not None
+        wait(2)
         assert not desktop.switcher.live_windows
     else:
+        if phase == 'restore':
+            assert STATE.exists() and desktop.workspace.prompt_state is not None
+            assert not desktop.switcher.live_windows
+            capture('welcome-back')
+            keys('-k', 'Return')
+            wait(1, lambda: not STATE.exists() and desktop.workspace.prompt_state is None)
+        else:
+            # Always restore previous session consumes and launches immediately.
+            assert not STATE.exists() and desktop.workspace.prompt_state is None
         capture('launch')
         wait(6)
         windows = snapshot()

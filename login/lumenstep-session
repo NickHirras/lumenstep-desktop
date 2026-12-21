@@ -10,10 +10,9 @@ if (( EUID == 0 )) || [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR || ! -
 fi
 previous_theme=
 previous_button_layout=
-unset LUMEN_POWER_FD LUMEN_START_FRESH LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE LUMEN_LOGS
+unset LUMEN_POWER_FD LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE LUMEN_LOGS
 case ${1:-} in
     '') export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 ;;
-    --start-fresh) export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_START_FRESH=1 ;;
     --preview) ;;
     *) exit 2 ;;
 esac

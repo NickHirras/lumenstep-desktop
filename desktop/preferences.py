@@ -8,7 +8,11 @@ from gi.repository import Gio, GLib
 from catalog import STOCK
 
 PROFILE = Path.home() / '.config/lumenstep-desktop.json'
-RESTORE = 'Restore my previous session'
+ASK_RESTORE = 'Ask to restore previous session'
+ALWAYS_RESTORE = 'Always restore previous session'
+LEGACY_RESTORE = 'Restore my previous session'
+RESTORE = ASK_RESTORE
+RESTORE_MODES = (ASK_RESTORE, ALWAYS_RESTORE)
 SIZES = {'Small': 32, 'Medium': 40, 'Large': 52}
 
 # Broken or bare X11 stock GNUstep desktop entries suppressed by catalog.py.
@@ -200,11 +204,13 @@ def load(personal, programs):
                 app = data.get('startup')
                 if app == 'TextEdit':
                     app = 'Editor'
+                elif app == LEGACY_RESTORE:
+                    app = ASK_RESTORE
                 return (size if size in SIZES.values() else 40,
-                        app if isinstance(app, str) and app in (*programs, 'None', RESTORE) else 'Automatic',
+                        app if isinstance(app, str) and app in (*programs, 'None', *RESTORE_MODES) else 'Automatic',
                         data.get('dodge') is True)
         except FileNotFoundError:
-            return 40, RESTORE, False
+            return 40, ASK_RESTORE, False
         except (ValueError, OSError):
             pass
     return 40, 'Automatic', False
@@ -214,7 +220,7 @@ class Preferences:
     def __init__(self, desktop, personal, programs):
         self.desktop, self.personal = desktop, personal
         self.size, self.startup, self.dodge = load(personal, programs)
-        self.startups = ['Automatic', 'None', RESTORE, *programs]
+        self.startups = [ASK_RESTORE, ALWAYS_RESTORE, 'None', 'Automatic', *programs]
         self.choices = {}
         self.companions = {}
         self.sections = {'common': [], 'protocols': [], 'types': [], 'hasCustom': False}

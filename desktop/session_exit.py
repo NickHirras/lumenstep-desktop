@@ -12,7 +12,7 @@ gi.require_version("GtkLayerShell", "0.1")
 
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer
 
-from preferences import RESTORE
+from preferences import RESTORE_MODES
 import session_restore
 
 VERBS = {
@@ -183,6 +183,9 @@ class SessionExit:
         self.later(lambda: has_unmanaged_windows(windows), finish)
 
     def _present_ask(self, status, unmanaged):
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.set_prompt_visible(False)
         title, verb = VERBS[self.pending]
         if unmanaged:
             if status.get('shared'):
@@ -191,7 +194,7 @@ class SessionExit:
                 body = 'Open apps will close. Native drafts are saved automatically; save work in other apps first.'
         elif status.get('shared'):
             body = 'Other sessions are active. Everyone will be signed out.'
-        elif self.personal and self.desktop.preferences.startup == RESTORE:
+        elif self.personal and self.desktop.preferences.startup in RESTORE_MODES:
             body = 'Open apps will close. Your workspace and unsaved drafts will be ready when you return.'
         else:
             body = 'Open apps will close. Unsaved drafts in native apps are saved automatically.'
@@ -255,6 +258,9 @@ class SessionExit:
         if not accepted or not self.pending:
             self.pending = None
             self.review = None
+            workspace = getattr(self.desktop, 'workspace', None)
+            if workspace is not None:
+                workspace.set_prompt_visible(True)
         elif self.review:
             target, self.review = self.review, None
             self.pending = None
@@ -302,13 +308,19 @@ class SessionExit:
             return self.ask(self.status)
         workspace = self.desktop.workspace
         try:
-            if self.desktop.preferences.startup == RESTORE:
+            if self.desktop.preferences.startup in RESTORE_MODES:
                 workspace.stop_checkpoints()
-                session_restore.save(workspace.snapshot(windows), workspace.path)
+                snap = workspace.snapshot(windows)
+                pending_prompt = isinstance(getattr(workspace, 'prompt_state', None), dict)
+                close_prompt = getattr(workspace, 'close_prompt', None)
+                if callable(close_prompt):
+                    close_prompt(discard_saved=False)
+                if not (pending_prompt and not snap['windows']):
+                    session_restore.save(snap, workspace.path)
             else:
                 workspace.forget()
         except (OSError, ValueError, TypeError, RecursionError) as error:
-            if self.desktop.preferences.startup == RESTORE:
+            if self.desktop.preferences.startup in RESTORE_MODES:
                 workspace.start_checkpoints()
             # Retry repeats preparation and validation, including any edits
             # made while the disk was unavailable. Never retry a power call.
@@ -328,12 +340,16 @@ class SessionExit:
             else:
                 # Only logind ends the session. No logout fallback.
                 self.pending = None
-                if self.personal and self.desktop.preferences.startup == RESTORE:
+                if self.personal and self.desktop.preferences.startup in RESTORE_MODES:
                     self.desktop.workspace.start_checkpoints()
         self.later(lambda: self.power(action, revision), finished)
 
     def error(self, message):
         self.pending = None
-        if self.personal and self.desktop.preferences.startup == RESTORE:
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.set_prompt_visible(True)
+        if (self.personal and self.desktop.preferences.startup in RESTORE_MODES
+                and not isinstance(getattr(workspace, 'prompt_state', None), dict)):
             self.desktop.workspace.start_checkpoints()
         self.desktop.settings.error(message)

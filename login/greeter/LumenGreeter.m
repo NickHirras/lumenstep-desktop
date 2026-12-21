@@ -870,7 +870,6 @@ static NSString *formattedGreeterClock(void) {
     session = [self place:[LMChoice new] rect:NSZeroRect action:NULL];
     [session addItemWithTitle:@"LumenStep"];
     [session addItemWithTitle:@"LumenStep (Preview)"];
-    [session addItemWithTitle:@"Start fresh this time"];
 
     layout = [self place:[LMChoice new] rect:NSZeroRect action:@selector(changeLayout:)];
     NSString *system = [NSString stringWithUTF8String:getenv("XKB_DEFAULT_LAYOUT") ?: "us"];
@@ -928,7 +927,6 @@ static NSString *formattedGreeterClock(void) {
 }
 
 - (void)reset:(NSString *)message {
-    if ([session indexOfSelectedItem] == 2) [session selectItemAtIndex:0];
     phase = Choose; entry = nil; deadline = 0; pendingPower = nil; promptHeight = 24.0;
     [prompt release]; prompt = nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
@@ -1032,8 +1030,6 @@ static NSString *formattedGreeterClock(void) {
         if (phase != Creating && phase != Answering) _exit(1);
         NSArray *cmd = [session indexOfSelectedItem] == 1 ?
             [NSArray arrayWithObjects:@"/usr/bin/lumenstep-session", @"--preview", nil] :
-            [session indexOfSelectedItem] == 2 ?
-            [NSArray arrayWithObjects:@"/usr/bin/lumenstep-session", @"--start-fresh", nil] :
             [NSArray arrayWithObject:@"/usr/bin/lumenstep-session"];
         NSArray *env = [NSArray arrayWithObjects:@"XDG_SESSION_TYPE=wayland", @"XDG_CURRENT_DESKTOP=LumenStep", nil];
         [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"start_session", @"type", cmd, @"cmd", env, @"env", nil]

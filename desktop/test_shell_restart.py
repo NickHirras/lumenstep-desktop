@@ -57,6 +57,13 @@ class ShellRestartFlagTests(unittest.TestCase):
                 startup_pref='None', programs=programs, welcome_exists=True,
             )
         )
+        for restore_pref in (shell.ASK_RESTORE, shell.ALWAYS_RESTORE):
+            self.assertIsNone(
+                shell.choose_startup_app(
+                    restart=False, test=False, lumen_open=None, personal=True,
+                    startup_pref=restore_pref, programs=programs, welcome_exists=True,
+                )
+            )
         self.assertEqual(
             shell.choose_startup_app(
                 restart=False, test=False, lumen_open=None, personal=True,

@@ -8,10 +8,14 @@ mkdir -p "$out"
 profile=$(mktemp -d)
 trap 'rm -rf "$profile"' EXIT
 mkdir -p "$profile"/{Documents/Projects,.config,GNUstep/Library}
-echo '{"startup":"Restore my previous session"}' > "$profile/.config/lumenstep-desktop.json"
 for phase in save restore resized skip crash recover; do
     outputs=1
     if [[ $phase == save || $phase == crash || $phase == recover ]]; then outputs=2; fi
+    if [[ $phase == resized ]]; then
+        echo '{"startup":"Always restore previous session"}' > "$profile/.config/lumenstep-desktop.json"
+    else
+        echo '{"startup":"Ask to restore previous session"}' > "$profile/.config/lumenstep-desktop.json"
+    fi
     if [[ $phase == skip || $phase == resized ]]; then cp "$out/state.json" "$profile/.local/state/lumenstep/session.json"; fi
     podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \

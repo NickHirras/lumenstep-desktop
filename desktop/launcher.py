@@ -493,6 +493,9 @@ class Launcher:
         if not self.focus_request.exists():
             return
         self.focus_request.unlink(missing_ok=True)
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.skip_prompt()
         self.close_menu()
         if self.desktop.layers:
             layers = self.desktop.layers
@@ -504,6 +507,9 @@ class Launcher:
             view.buttons[GRID].get_parent().grab_focus()
 
     def toggle(self, *_, target=None):
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.skip_prompt()
         self.close_menu()
         if self.desktop.layers:
             return self.desktop.layers.launcher.toggle(self.active_output())
@@ -629,6 +635,9 @@ class Launcher:
         app = self.catalog.apps.get(key)
         if app is None:
             return
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.skip_prompt()
         self.window.hide()
         try:
             if key in self.catalog.native:

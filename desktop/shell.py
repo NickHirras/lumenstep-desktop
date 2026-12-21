@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
 from capture import Capture
-from preferences import Preferences, RESTORE
+from preferences import Preferences, ASK_RESTORE, ALWAYS_RESTORE, RESTORE_MODES
 import session_restore
 from session_exit import SessionExit
 from switcher import WindowSwitcher
@@ -510,25 +510,29 @@ class Desktop:
         if TEST:
             GLib.timeout_add(600, self.exercise)
         else:
-            state = None
             if PERSONAL:
-                recover = self.preferences.startup == RESTORE
-                if not self.restart:
-                    if os.environ.pop('LUMEN_START_FRESH', None) == '1':
-                        try:
-                            self.workspace.forget()
-                        except OSError as error:
-                            self.settings.error(f'Could not retire the old workspace. {error}')
-                        if recover:
-                            self.workspace.start_checkpoints()
+                mode = self.preferences.startup
+                if self.restart:
+                    if mode in RESTORE_MODES:
+                        self.workspace.start_checkpoints()
+                    return
+                if os.getenv('LUMEN_OPEN') not in PROGRAMS:
+                    if mode == ALWAYS_RESTORE:
+                        state = session_restore.consume(recover=True)
+                        self.workspace.start_checkpoints()
+                        if state is not None and state['windows']:
+                            self.workspace.restore(state)
                         return
-                    state = session_restore.consume(recover=recover) if recover else None
-                if recover:
+                    if mode == ASK_RESTORE:
+                        state = session_restore.peek(recover=True)
+                        if state is not None and self.workspace.offer_restore(state):
+                            return
+                        session_restore.discard(self.workspace.path)
+                        self.workspace.start_checkpoints()
+                        return
+                elif mode in RESTORE_MODES:
+                    session_restore.discard(self.workspace.path)
                     self.workspace.start_checkpoints()
-            if state is not None and os.getenv('LUMEN_OPEN') not in PROGRAMS:
-                if state['windows']:
-                    self.workspace.restore(state)
-                return
             startup_app = choose_startup_app(
                 restart=self.restart,
                 test=TEST,
@@ -650,7 +654,7 @@ class Desktop:
 
     def startup_changed(self):
         if PERSONAL and not TEST:
-            if self.preferences.startup == RESTORE:
+            if self.preferences.startup in RESTORE_MODES:
                 self.workspace.start_checkpoints()
             else:
                 self.workspace.forget()
@@ -818,6 +822,10 @@ class Desktop:
         return True
 
     def open(self, name, *, restore_env=None, args=None, startup_id=''):
+        if restore_env is None:
+            workspace = getattr(self, 'workspace', None)
+            if workspace is not None:
+                workspace.skip_prompt()
         ident,argv=PROGRAMS[name]
         if TEST and name == 'Calendar':
             argv = ['env', 'LUMEN_CALENDAR_TEST_DATE=1', *argv]

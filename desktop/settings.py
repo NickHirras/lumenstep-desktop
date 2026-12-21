@@ -17,7 +17,7 @@ import input_devices
 import user_profile
 import system_info
 from online_accounts import OnlineAccounts
-from preferences import RESTORE, SIZES, is_default_setting_key
+from preferences import RESTORE_MODES, SIZES, is_default_setting_key
 from session_restore import CHECKPOINT_SECONDS
 import appearance as A
 import threading
@@ -616,6 +616,9 @@ class Settings:
             self.online.refresh()
         if page == PAGES['about']:
             self.refresh_system_info()
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.skip_prompt()
         if self.channel and self.process.poll() is None:
             self.publish(page)
             subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
@@ -848,6 +851,9 @@ class Settings:
         history = getattr(self.desktop, "clipboard", None)
         if history is not None:
             history.sync_appearance()
+        workspace = getattr(self.desktop, "workspace", None)
+        if workspace is not None:
+            workspace.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences
@@ -894,7 +900,7 @@ class Settings:
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge),
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
-                    checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup == RESTORE else 0,
+                    checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup in RESTORE_MODES else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
                     networkBusy=self.network_busy, canScan=wifi.can_scan(self.data),
                     networks=[f'{name}   {level}%   {sec if sec not in ("", "--") else "Open"}'

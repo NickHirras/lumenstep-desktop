@@ -8,10 +8,11 @@ hangs again or a different window takes its place in the switcher.
 from collections import Counter
 from dataclasses import asdict
 
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk
 
 from native_controls import artwork
 from arrangements import group_icon
+from session_restore import MAX_PROMPT_ICONS, PROMPT_ICON_SIZE
 from switcher import clean_window_subtitle, short_tile_label
 from unresponsive import ICON_SIZE
 
@@ -32,7 +33,7 @@ class NativeDialogs:
         self.layers.send('dialog', name=name, serial=self.serial, font=appearance.state['font_family'],
                          surface=(*p['card_bg'], .96), border=(*p['card_border'], .8),
                          ink=(*p['fg_primary'], 1), muted=(*p['fg_secondary'], 1),
-                         accent=(*p['accent'], 1), **fields)
+                         accent=(*p['accent'], 1), dark=int(p.get('scheme') == 'dark'), **fields)
 
     def hide(self, name):
         if self.visible.pop(name, None) is not None:
@@ -83,6 +84,25 @@ class NativeDialogs:
             self.show('logout', width=460, height=218, title=title, body=body, primary=primary,
                       output=window.get('output') or '')
 
+    def offer_restore(self, title, body, apps, *, primary='Restore', secondary='Start Fresh'):
+        display = Gdk.Display.get_default()
+        mon_scale = display.get_monitor(0).get_scale_factor() if display and display.get_n_monitors() else 1
+        scale = max(self.layers.scales.values(), default=max(1, mon_scale))
+        limit = MAX_PROMPT_ICONS if len(apps) <= MAX_PROMPT_ICONS else MAX_PROMPT_ICONS - 1
+        more = max(0, len(apps) - limit)
+        resolver = self.desktop.switcher.resolver
+        items = [
+            dict(
+                label=label,
+                count=int(count),
+                image=artwork(resolver.icon_surface(app_id, label, PROMPT_ICON_SIZE, scale)),
+            )
+            for _, app_id, label, count in apps[:limit]
+        ]
+        output = next(iter(self.layers.sizes), '')
+        self.show('restore', width=460, height=278, title=title, body=body,
+                  primary=primary, secondary=secondary, items=items, more=more, output=output)
+
     def dispatch(self, message):
         name, action = message.get('name'), message.get('action')
         if name not in self.visible or message.get('serial') != self.visible[name]:
@@ -106,10 +126,15 @@ class NativeDialogs:
         elif name == 'logout' and action in ('primary', 'cancel'):
             self.hide(name)
             self.desktop.leaving.answer(action == 'primary')
+        elif name == 'restore' and action in ('primary', 'cancel'):
+            self.hide(name)
+            self.desktop.workspace.answer_prompt(action == 'primary')
 
     def fallback(self):
         if 'logout' in self.visible:
             self.desktop.leaving.answer(False)
+        if 'restore' in self.visible:
+            self.desktop.workspace.present_gtk_prompt()
         if 'switcher' in self.visible:
             self.desktop.switcher._reveal()
         if 'force' in self.visible:

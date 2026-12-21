@@ -9,7 +9,7 @@ gpbs --no-fork >/out/pasteboard.log 2>&1 &
 wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
 wtype -s 100000 &
 exec 3> >(python3 /desktop/pointer.py)
-LUMEN_PERSONAL=1 LUMEN_START_FRESH=1 python3 -u /desktop/shell.py >/out/shell.log 2>&1 &
+LUMEN_PERSONAL=1 python3 -u /desktop/shell.py >/out/shell.log 2>&1 &
 shell_pid=$!
 python3 -u /work/reader/server.py 18766 >/out/http.log 2>&1 &
 sleep 1.5

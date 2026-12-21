@@ -23,6 +23,9 @@ class RestoreTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.desktop = Mock()
+        self.desktop.layers = None
+        self.desktop.views = {}
+        self.desktop.preferences.startup = preferences.ASK_RESTORE
         self.desktop.switcher.live_windows = []
         self.desktop.switcher.resolver = AppResolver()
         self.desktop.launcher.catalog.apps = {'org.example.browser.desktop': SimpleNamespace(get_executable=lambda: 'other')}
@@ -61,16 +64,96 @@ class RestoreTests(unittest.TestCase):
         self.assertTrue(commands[0].endswith(' 1 0 0 3000000 4000000 3000000'))
         self.assertFalse(session.valid_tile([1, 0, 0, 3, 4, '5\nclose_view 1']))
 
-    def test_fresh_default_preserves_explicit_automatic(self):
+    def test_fresh_default_preserves_explicit_automatic_and_migrates_legacy_restore(self):
         with patch.object(preferences, 'PROFILE', self.root / 'desktop.json'):
             prefs = preferences.Preferences(self.desktop, True, PROGRAMS)
-            self.assertEqual(prefs.startup, preferences.RESTORE)
+            self.assertEqual(prefs.startup, preferences.ASK_RESTORE)
+            preferences.PROFILE.write_text('{"startup":"Restore my previous session"}')
+            self.assertEqual(preferences.load(True, PROGRAMS)[1], preferences.ASK_RESTORE)
             preferences.PROFILE.write_text('{"startup":"Automatic"}')
             self.assertEqual(preferences.load(True, PROGRAMS)[1], 'Automatic')
-            prefs.update('startup', prefs.startups.index(preferences.RESTORE))
+            prefs.update('startup', prefs.startups.index(preferences.ALWAYS_RESTORE))
             self.desktop.startup_changed.assert_called_once()
-            self.assertEqual(preferences.load(True, PROGRAMS), (40, preferences.RESTORE, False))
+            self.assertEqual(preferences.load(True, PROGRAMS), (40, preferences.ALWAYS_RESTORE, False))
             self.assertEqual(preferences.load(False, PROGRAMS)[1], 'Automatic')
+
+    def test_peek_validates_without_consuming_until_answered(self):
+        state = self.workspace.snapshot([
+            dict(app_id='LumenEditor', id=1, placement=BOX),
+            dict(app_id='LumenTerminal', id=2, pid=42, placement=BOX),
+        ])
+        session.save(state, self.path)
+        self.assertEqual(session.peek(self.path), state)
+        self.assertTrue(self.path.exists())
+        for bad in ('{', '[]', '{"version":2,"windows":[]}'):
+            self.path.write_text(bad)
+            self.assertIsNone(session.peek(self.path))
+            self.assertFalse(self.path.exists())
+
+    def test_format_restore_summary_variants(self):
+        self.assertEqual(session.format_restore_summary([]), '')
+        self.assertEqual(
+            session.format_restore_summary([('Editor', 1)]),
+            'Reopen Editor from your previous session?',
+        )
+        self.assertEqual(
+            session.format_restore_summary([('Terminal', 2)]),
+            'Reopen Terminal (2 windows) from your previous session?',
+        )
+        self.assertEqual(
+            session.format_restore_summary([('Editor', 1), ('Files', 1)]),
+            'Reopen Editor and Files from your previous session?',
+        )
+        self.assertEqual(
+            session.format_restore_summary([('Editor', 1), ('Files', 1), ('Terminal', 2)]),
+            'Reopen Editor, Files, and Terminal (2) from your previous session?',
+        )
+        self.assertEqual(
+            session.format_restore_summary([('Editor', 1), ('Files', 1), ('Terminal', 2), ('Browser', 1)]),
+            'Reopen Editor, Files, Terminal (2), and 1 other app?',
+        )
+
+    @patch.object(session.GLib, 'source_remove')
+    @patch.object(session.GLib, 'timeout_add_seconds', return_value=77)
+    def test_welcome_back_prompt_accept_skip_and_window_dismiss(self, timer, remove):
+        state = self.workspace.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX)])
+        self.assertFalse(self.workspace.offer_restore({'version': 1, 'windows': [{'app': 'Camera'}]}))
+
+        # Accept ('Restore') unlinks the snapshot first, restores apps, and starts checkpoints.
+        session.save(state, self.path)
+        with patch.object(self.workspace, '_present_gtk_prompt') as show_gtk:
+            self.assertTrue(self.workspace.offer_restore(state))
+            show_gtk.assert_called_once()
+        self.assertTrue(self.path.exists())
+        self.assertIsNone(self.workspace.timer)
+        self.workspace.answer_prompt(True)
+        self.assertFalse(self.path.exists())
+        self.desktop.open.assert_called_once_with('Editor', restore_env={})
+        self.assertIsNotNone(self.workspace.timer)
+        self.workspace.stop_checkpoints()
+        self.workspace.finish()
+        self.desktop.open.reset_mock()
+
+        # Start Fresh ('Escape') retires the snapshot without opening saved windows.
+        session.save(state, self.path)
+        with patch.object(self.workspace, '_present_gtk_prompt'):
+            self.assertTrue(self.workspace.offer_restore(state))
+        self.workspace.answer_prompt(False)
+        self.assertFalse(self.path.exists())
+        self.desktop.open.assert_not_called()
+        self.assertIsNotNone(self.workspace.timer)
+        self.workspace.stop_checkpoints()
+
+        # Launching a live window while the card is waiting dismisses as Start Fresh.
+        session.save(state, self.path)
+        with patch.object(self.workspace, '_present_gtk_prompt'):
+            self.assertTrue(self.workspace.offer_restore(state))
+        self.workspace._watch_prompt_windows([{'id': 9, 'app_id': 'GWorkspace', 'transient': True}])
+        self.assertIsNotNone(self.workspace.prompt_state)
+        self.workspace._watch_prompt_windows([{'id': 10, 'app_id': 'GWorkspace'}])
+        self.assertIsNone(self.workspace.prompt_state)
+        self.assertFalse(self.path.exists())
+        self.desktop.open.assert_not_called()
 
     def test_periodic_recovery(self):
         windows = [dict(app_id='LumenEditor', placement=BOX, title='private')]
@@ -130,7 +213,7 @@ class RestoreTests(unittest.TestCase):
         desktop.switcher.live_windows = []
         desktop.workspace = self.workspace
         leave = SessionExit(desktop, True, True, False)
-        for pref in (preferences.RESTORE, 'None', 'Automatic'):
+        for pref in (preferences.ASK_RESTORE, preferences.ALWAYS_RESTORE, 'None', 'Automatic'):
             desktop.preferences.startup = pref
             leave.request('logout')
             leave.answer(False)
@@ -140,8 +223,19 @@ class RestoreTests(unittest.TestCase):
             desktop.end_session.assert_called_once()
             desktop.end_session.reset_mock()
             leave.pending = None
-            self.assertEqual(self.workspace.path.exists(), pref == preferences.RESTORE)
+            self.assertEqual(self.workspace.path.exists(), pref in preferences.RESTORE_MODES)
+            self.workspace.forget()
             desktop.preferences.update.assert_not_called()
+
+        # Logging out before answering Welcome back with no new windows keeps the pending snapshot.
+        saved = self.workspace.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX)])
+        session.save(saved, self.path)
+        desktop.preferences.startup = preferences.ASK_RESTORE
+        with patch.object(self.workspace, '_present_gtk_prompt'):
+            self.assertTrue(self.workspace.offer_restore(saved))
+        leave.request('logout')
+        leave.commit([])
+        self.assertEqual(session.peek(self.path), saved)
 
     def test_checkpoint_failure_allows_cancel_or_fresh_preparation(self):
         from session_exit import SessionExit
@@ -373,6 +467,22 @@ class NativeDialogTests(unittest.TestCase):
             self.dialogs.dispatch(dict(name='logout', serial=serial, action='primary'))
             self.desktop.leaving.answer.assert_called_once_with(decision == 'primary')
             self.desktop.leaving.answer.reset_mock()
+
+    def test_native_restore_prompt_dispatch_and_fallback(self):
+        self.layers.sizes = {'HEADLESS-1': (1600, 1000)}
+        self.layers.scales = {'HEADLESS-1': 2}
+        self.desktop.switcher.resolver = AppResolver()
+        apps = [('Editor', 'LumenEditor', 'Editor', 1), ('Terminal', 'LumenTerminal', 'Terminal', 2)]
+        for decision in ('primary', 'cancel'):
+            self.dialogs.offer_restore('Welcome back', 'Reopen Editor and Terminal (2)?', apps)
+            serial = self.dialogs.serial
+            self.dialogs.dispatch(dict(name='restore', serial=serial, action=decision))
+            self.dialogs.dispatch(dict(name='restore', serial=serial, action='primary'))
+            self.desktop.workspace.answer_prompt.assert_called_once_with(decision == 'primary')
+            self.desktop.workspace.answer_prompt.reset_mock()
+        self.dialogs.offer_restore('Welcome back', 'Reopen Editor?', apps[:1])
+        self.dialogs.fallback()
+        self.desktop.workspace.present_gtk_prompt.assert_called_once()
 
 
 

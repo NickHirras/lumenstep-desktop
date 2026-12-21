@@ -400,6 +400,9 @@ class NativeLayers:
         print('AppKit layers restarted after sleep/wake interruption', flush=True)
         self.panel.refresh()
         self.dock()
+        workspace = getattr(self.desktop, 'workspace', None)
+        if workspace is not None:
+            workspace.sync_appearance()
         return False
 
     def _on_helper_failed(self, gen=None):
