@@ -7,6 +7,7 @@ case ${1:-} in
     clipboard) name=show-clipboard ;;
     quick-insert) name=show-quick-insert ;;
     actions) name=show-actions ;;
+    dictation) name=toggle-dictation ;;
     focus-panel) name=focus-panel ;;
     *) exit 2 ;;
 esac

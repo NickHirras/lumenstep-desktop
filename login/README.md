@@ -64,11 +64,11 @@ Both shells use the same settings, app catalog and dock pins. The login environm
 
 ## Capture and Clipboard History
 
-Press **Print Screen** to take a screenshot or make a recording. Open it again to edit, copy or reveal the last capture. With automatic copying enabled, screenshots copy as images and recordings as file references you can paste into Files. The full desktop includes Preview for image markup and Files for Reveal. Minimal installs can add `lumenstep-preview` and `lumenstep-files` separately.
+Press **Print Screen** to take a screenshot, make a recording, or inspect on-screen text, QR codes and colors offline (`lumen-capture inspect`). Open it again to edit, copy or reveal the last capture. With automatic copying enabled, screenshots copy as images and recordings as file references you can paste into Files. The full desktop includes Preview for image markup and Files for Reveal. Minimal installs can add `lumenstep-preview` and `lumenstep-files` separately.
 
 For scripts, [lumen-capture](../docs/capture-cli.md) uses the same session and save folders. Run `lumen-capture outputs` to list displays. Add `--copy` to a capture command to place the result on the clipboard. Commands leave your interactive choices alone.
 
-Press **Super+V** (or click the top-panel clipboard icon once enabled) to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 text, PNG and JPEG copies in memory across screen locks and shell restarts and clears on logout (or on lock when **Clear when screen locks** is enabled). Turn off **Remember Images** or **Show in top panel** in **System Settings → Clipboard** as needed. File lists and copies marked sensitive stay out. Unmarked passwords can still appear.
+Press **Super+V** (or click the top-panel clipboard icon once enabled) to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 text, PNG and JPEG copies in memory across screen locks and shell restarts and clears on logout (or on lock when **Clear when screen locks** is enabled). Turn off **Remember Images** or **Show in top panel** in **System Settings → Clipboard** as needed. File lists and copies marked sensitive stay out. Unmarked passwords can still appear. Press **Super+.** (or **Alt+I**) for caret-anchored **Quick Insert** (inline math and conversions, symbols, emoji and recent captures) even while Clipboard History is off, and press **Super+/** for [LumenStep Actions](../docs/hig/actions.md).
 
 ## Online Accounts
 

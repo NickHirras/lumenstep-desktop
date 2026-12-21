@@ -30,6 +30,8 @@
     <keybind key="W-period"><action name="Execute" command="/usr/lib/lumenstep/show-notifications quick-insert"/></keybind>
     <keybind key="W-slash"><action name="Execute" command="/usr/lib/lumenstep/show-notifications actions"/></keybind>
     <keybind key="A-i"><action name="Execute" command="/usr/lib/lumenstep/show-notifications quick-insert"/></keybind>
+    <keybind key="W-d"><action name="Execute" command="/usr/lib/lumenstep/show-notifications dictation"/></keybind>
+    <keybind key="A-d"><action name="Execute" command="/usr/lib/lumenstep/show-notifications dictation"/></keybind>
     <keybind key="W-n"><action name="Execute" command="/usr/lib/lumenstep/show-notifications"/></keybind>
     <keybind key="W-F10"><action name="Execute" command="/usr/lib/lumenstep/show-notifications focus-panel"/></keybind>
     <keybind key="W-F9"><action name="Execute" command="/usr/lib/lumenstep/show-apps focus-dock"/></keybind>

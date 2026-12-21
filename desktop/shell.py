@@ -757,6 +757,8 @@ class Desktop:
             self.launcher.shutdown()
         self.settings.bluetooth_controls.hide()
         self.settings.network_controls.hide()
+        self.clipboard.dismiss_quick_insert()
+        self.clipboard.actions.dismiss()
         self.settings.bluetooth_service.shutdown()
         self.clipboard.shutdown()
         self.capture.shutdown()
@@ -768,6 +770,7 @@ class Desktop:
     def build_system_menu(self):
         self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show()),
+                   ('Actions…     Super+/', self.clipboard.actions.show),
                    ('Clipboard History…     Super+V', self.clipboard.show)]
         if INSTALLED and self.accounts_hub.is_file():
             choices.append(('Online Accounts…', self.online_accounts))
@@ -832,6 +835,8 @@ class Desktop:
             self.launcher.close_stack()
         self.settings.bluetooth_controls.hide()
         self.settings.network_controls.hide()
+        self.clipboard.dismiss_quick_insert()
+        self.clipboard.actions.dismiss()
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         if button.get_name() == 'logo':

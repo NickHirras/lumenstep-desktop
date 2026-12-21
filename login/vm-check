@@ -357,7 +357,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 23 18
-    click 100 183
+    click 100 250
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     click 710 960

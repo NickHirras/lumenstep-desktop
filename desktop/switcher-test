@@ -91,7 +91,7 @@ expect_active LumenCalendar
 # 7. Switch to Dark mode via the LumenStep menu and capture Dark switcher.
 click 32 18
 sleep 0.25
-click 100 192
+click 100 250
 sleep 0.6
 
 # Open switcher and click the rightmost tile (LumenEditor or last open window) with the mouse!
