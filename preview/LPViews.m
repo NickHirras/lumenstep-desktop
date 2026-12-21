@@ -2587,9 +2587,15 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
     // --- Header toolbar controls (positioned cleanly in layoutMainWindow) ---
     sidebarBtn   = makePillBtn(surface, @"", NSMakeRect(0, 14, 32, 30), LPBtnSecondary, LPGlyphSidebar, self, @selector(toggleSidebar:));
-    zoomOutBtn   = makePillBtn(surface, @"", NSMakeRect(0, 14, 28, 30), LPBtnSecondary, LPGlyphZoomOut, self, @selector(zoomOut:));
-    zoomLabelBtn = makePillBtn(surface, @"100%", NSMakeRect(0, 14, 52, 30), LPBtnSecondary, LPGlyphNone, self, @selector(zoomActualSize:));
-    zoomInBtn    = makePillBtn(surface, @"", NSMakeRect(0, 14, 28, 30), LPBtnSecondary, LPGlyphZoomIn, self, @selector(zoomIn:));
+    zoomGroup = [[[LMButtonGroup alloc] initWithFrame:NSMakeRect(0, 14, 124, LMSizeTarget)] autorelease];
+    [zoomGroup setOutlined:YES];
+    [zoomGroup setEqualWidths:NO];
+    [zoomGroup setGroupLabel:@"Zoom controls"];
+    [zoomGroup setFont:LMFont(12.5, NO)];
+    zoomOutBtn   = [zoomGroup addItemWithTitle:@"" icon:LMIconMinus command:@"Zoom out (Ctrl+-)" target:self action:@selector(zoomOut:)];
+    zoomLabelBtn = [zoomGroup addItemWithTitle:@"100%" icon:-1 command:@"Actual size (Ctrl+0)" target:self action:@selector(zoomActualSize:)];
+    zoomInBtn    = [zoomGroup addItemWithTitle:@"" icon:LMIconPlus command:@"Zoom in (Ctrl+=)" target:self action:@selector(zoomIn:)];
+    [surface addSubview:zoomGroup];
     fitBtn       = makePillBtn(surface, @"Fit", NSMakeRect(0, 14, 48, 30), LPBtnSecondary, LPGlyphFit, self, @selector(zoomToFit:));
     rotLeftBtn   = makePillBtn(surface, @"", NSMakeRect(0, 14, 30, 30), LPBtnSecondary, LPGlyphRotateLeft, self, @selector(rotateLeft:));
     rotRightBtn  = makePillBtn(surface, @"", NSMakeRect(0, 14, 30, 30), LPBtnSecondary, LPGlyphRotateRight, self, @selector(rotateRight:));
@@ -2609,7 +2615,15 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     inspectorBtn  = makePillBtn(surface, @"", NSMakeRect(0, 14, 32, 30), LPBtnSecondary, LPGlyphInspector, self, @selector(toggleInspector:));
     copyImageBtn = makePillBtn(surface, @"Copy Image", NSZeroRect, LPBtnSecondary, LPGlyphNone, self, @selector(copyPageTextAction:));
     [copyImageBtn setToolTip:@"Copy image with edits (Ctrl+C)"];
-    exportBtn     = makePillBtn(surface, @"Export", NSMakeRect(0, 14, 76, 30), LPBtnPrimary, LPGlyphExport, self, @selector(exportDocumentPanel:));
+    exportBtn = [[[LMSplitButton alloc] initWithFrame:NSMakeRect(0, 14, 118, LMSizeTarget)
+        title:@"Export" target:self action:@selector(exportDocumentPanel:)] autorelease];
+    [exportBtn setIcon:LMIconUp];
+    [exportBtn setPrimary:YES];
+    [exportBtn setFont:LMFont(12.5, YES)];
+    [exportBtn setPrimaryLabel:@"Export document (Ctrl+E)"];
+    [exportBtn setMenuLabel:@"More export and save actions"];
+    [exportBtn setMenuProvider:self];
+    [surface addSubview:exportBtn];
     openBtn       = makePillBtn(surface, @"Open", NSMakeRect(0, 14, 68, 30), LPBtnSecondary, LPGlyphOpen, self, @selector(openDocumentPanel:));
 
     // --- Markup sub-bar controls ---
@@ -2735,7 +2749,6 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [cropBtn setToolTip:@"Crop page or image (Ctrl+K)"];
     [markupBtn setToolTip:@"Markup toolbar (Ctrl+Shift+A)"];
     [inspectorBtn setToolTip:@"Inspector (Ctrl+I)"];
-    [exportBtn setToolTip:@"Export document (Ctrl+E)"];
     [moreBtn setToolTip:@"More commands"];
     [searchPrevBtn setToolTip:@"Previous match (Ctrl+Shift+G)"];
     [searchNextBtn setToolTip:@"Next match (Ctrl+G)"];
@@ -3099,6 +3112,26 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [self computeFitZoomForSpace:[canvasScroll contentSize] widthOnly:widthOnly];
 }
 
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)split {
+    if (split != exportBtn) return nil;
+    BOOL canExport = (document != nil && !operation);
+    BOOL isPDF = (document && [document kind] == LPDocumentKindPDF);
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Export Options"] autorelease];
+    NSMenuItem *exp = [menu addItemWithTitle:@"Export…" action:@selector(exportDocumentPanel:) keyEquivalent:@"e"];
+    [exp setTarget:self]; [exp setEnabled:canExport];
+    NSMenuItem *saveCopy = [menu addItemWithTitle:@"Save a Copy…" action:@selector(saveCopyAction:) keyEquivalent:@"s"];
+    [saveCopy setTarget:self]; [saveCopy setEnabled:canExport];
+    NSMenuItem *savePDF = [menu addItemWithTitle:@"Save as PDF…" action:@selector(saveAsPDFAction:) keyEquivalent:@"S"];
+    [savePDF setTarget:self]; [savePDF setEnabled:canExport];
+    NSMenuItem *savePNG = [menu addItemWithTitle:@"Export Current Page as PNG…" action:@selector(exportCurrentPagePNG:) keyEquivalent:@""];
+    [savePNG setTarget:self]; [savePNG setEnabled:canExport];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *copyItem = [menu addItemWithTitle:(isPDF ? @"Copy Page Text" : @"Copy Image with Edits")
+                                           action:@selector(copyPageTextAction:) keyEquivalent:@"c"];
+    [copyItem setTarget:self]; [copyItem setEnabled:canExport];
+    return menu;
+}
+
 - (void)showMore:(id)sender {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"More"] autorelease];
     for (NSMenuItem *section in [[NSApp mainMenu] itemArray]) {
@@ -3151,22 +3184,26 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     sidebarVisible = isPDF && sideRequested && (sidebarOverlay || w >= kSidebarW + LMLayoutDetailMin);
     if (inspectorVisible && w < kSidebarW+kInspectorW+LMLayoutDetailMin) sidebarVisible = NO;
 
+    [zoomLabelBtn setHidden:!medium];
+    [exportBtn setTitle:wide ? @"Export" : @""];
     // Compact widths keep common commands and expose every group under More.
-    NSArray *buttons = [NSArray arrayWithObjects:openBtn,sidebarBtn,zoomOutBtn,zoomLabelBtn,zoomInBtn,
+    NSArray *buttons = [NSArray arrayWithObjects:openBtn,sidebarBtn,zoomGroup,
         fitBtn,rotLeftBtn,rotRightBtn,cropBtn,markupBtn,copyImageBtn,inspectorBtn,exportBtn,moreBtn,nil];
-    CGFloat widths[] = {wide?82:32,isPDF && medium?32:0,32,medium?56:0,32,medium?64:32,
-        medium?32:0,medium?32:0,medium?76:0,medium?92:0,!isPDF && w>=810?108:0,32,wide?94:32,medium?0:54};
+    CGFloat widths[] = {wide?82:32,isPDF && medium?32:0,medium?124:66,medium?64:(w>=400?32:0),
+        medium?32:0,medium?32:0,medium?76:0,medium?92:0,!isPDF && w>=810?108:0,32,wide?118:66,medium?0:54};
     CGFloat leadingToolbarEnd = x;
     for (NSUInteger i=0;i<[buttons count];i++) {
-        NSButton *button = [buttons objectAtIndex:i];
+        NSView *button = [buttons objectAtIndex:i];
         BOOL show = widths[i] && (hasDoc || button==openBtn);
         [button setHidden:!show];
         if (!show) continue;
         if (button==inspectorBtn) {
             leadingToolbarEnd = x;
-            x = w - (wide ? 142 : medium ? 80 : 142);
+            x = w - (wide ? 166 : medium ? 114 : 176);
         }
         [button setFrame:LMLogicalRect(b, NSMakeRect(x, y, widths[i], LMSizeTarget), rtl)];
+        if (button == zoomGroup) [zoomGroup layoutItems];
+        else if (button == exportBtn) [exportBtn layoutSegments];
         x += widths[i] + LMSpace2;
     }
 
@@ -3188,7 +3225,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         [searchField setHidden:NO];
         [searchPrevBtn setHidden:NO];
         [searchNextBtn setHidden:NO];
-        CGFloat right = w - 150;
+        CGFloat right = w - 174;
         CGFloat top = LMSizeHeader + 8;
         CGFloat sw = MIN(248, MAX(124, right - 80 - leadingToolbarEnd));
         [searchField setFrame:LMLogicalRect(b, NSMakeRect(right - 80 - sw, top, sw, 32), rtl)];
@@ -3364,10 +3401,8 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [toolSelectionMark setHidden:![self markupBarVisible] && [markupBarView currentHeight] == 0];
     [sidebarBtn setEnabled:isPDF];
     [sidebarBtn setActiveState:sidebarVisible && hasDoc];
-    [zoomOutBtn setEnabled:hasDoc];
-    [zoomLabelBtn setEnabled:hasDoc];
+    [zoomGroup setEnabled:hasDoc];
     [zoomLabelBtn setTitle:[NSString stringWithFormat:@"%d%%", (int)llround(zoomScale * 100.0)]];
-    [zoomInBtn setEnabled:hasDoc];
     [fitBtn setEnabled:hasDoc];
     [rotLeftBtn setEnabled:hasDoc];
     [rotRightBtn setEnabled:hasDoc];
@@ -4137,7 +4172,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
             ([searchField superview] == surface ? (id)searchField : (id)[NSNull null]),
             ([searchPrevBtn superview] == surface ? (id)searchPrevBtn : (id)[NSNull null]),
             ([searchNextBtn superview] == surface ? (id)searchNextBtn : (id)[NSNull null]),
-            inspectorBtn, exportBtn, moreBtn, nil];
+            inspectorBtn, [exportBtn primaryButton], [exportBtn menuButton], moreBtn, nil];
         NSView *toolbarHead = nil;
         for (id item in barBtns) {
             if (item == [NSNull null]) continue;
@@ -4236,7 +4271,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         case 'q': [NSApp terminate:nil]; break;
         case 'o': [openBtn acknowledge]; [self openDocumentPanel:nil]; break;
         case 's': if (shift) [self saveAsPDFAction:nil]; else [self saveCopyAction:nil]; break;
-        case 'e': [exportBtn acknowledge]; [self exportDocumentPanel:nil]; break;
+        case 'e': [exportBtn acknowledgePress]; [self exportDocumentPanel:nil]; break;
         case 'i': [inspectorBtn acknowledge]; [self toggleInspector:nil]; break;
         case '1': [sidebarBtn acknowledge]; [self toggleSidebar:nil]; break;
         case 'f': [self focusSearch:nil]; break;
@@ -4250,9 +4285,9 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         case 'k': [cropBtn acknowledge]; [self toggleCropMode:nil]; [window makeFirstResponder:canvasView]; break;
         case 'l': [rotLeftBtn acknowledge]; [self rotateLeft:nil]; break;
         case 'r': [rotRightBtn acknowledge]; [self rotateRight:nil]; break;
-        case '=': case '+': [zoomInBtn acknowledge]; [self zoomIn:nil]; break;
-        case '-': [zoomOutBtn acknowledge]; [self zoomOut:nil]; break;
-        case '0': [zoomLabelBtn acknowledge]; [self zoomActualSize:nil]; break;
+        case '=': case '+': [zoomInBtn acknowledgePress]; [self zoomIn:nil]; break;
+        case '-': [zoomOutBtn acknowledgePress]; [self zoomOut:nil]; break;
+        case '0': [zoomLabelBtn acknowledgePress]; [self zoomActualSize:nil]; break;
         case '9': [fitBtn acknowledge]; [self zoomToFit:nil]; break;
         default: return NO;
     }

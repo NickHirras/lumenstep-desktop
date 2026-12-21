@@ -191,7 +191,7 @@ typedef enum {
 - (void)layoutControls;
 @end
 
-@interface LPWindowController : NSObject <NSWindowDelegate> {
+@interface LPWindowController : NSObject <NSWindowDelegate, LMSplitButtonMenuProvider> {
 @private
     GSTheme *lumenTheme;
     NSWindow *window;
@@ -199,9 +199,10 @@ typedef enum {
 
     // Header toolbar controls
     LPPillButton *sidebarBtn;
-    LPPillButton *zoomOutBtn;
-    LPPillButton *zoomLabelBtn;
-    LPPillButton *zoomInBtn;
+    LMButtonGroup *zoomGroup;
+    LMBarButton *zoomOutBtn;
+    LMBarButton *zoomLabelBtn;
+    LMBarButton *zoomInBtn;
     LPPillButton *fitBtn;
     LPPillButton *rotLeftBtn;
     LPPillButton *rotRightBtn;
@@ -211,7 +212,8 @@ typedef enum {
     LPPillButton *searchPrevBtn;
     LPPillButton *searchNextBtn;
     LPPillButton *inspectorBtn;
-    LPPillButton *exportBtn, *copyImageBtn;
+    LMSplitButton *exportBtn;
+    LPPillButton *copyImageBtn;
     LPPillButton *openBtn;
 
     // Sub-bar spring disclosure containers

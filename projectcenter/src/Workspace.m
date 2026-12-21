@@ -385,12 +385,11 @@ void LPCOpenExternal(NSString *path) {
     [host setHidden:NO];
     [self addSubview:host];
 
-    runButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    runButton=[[[LMSplitButton alloc] initWithFrame:NSZeroRect title:@"Run" target:self action:@selector(run:)] autorelease];
     [runButton setIcon:LMIconPlay];
     [runButton setPrimary:YES];
     [runButton setFont:LMFont(13,YES)];
-    [runButton setTarget:self];
-    [runButton setAction:@selector(run:)];
+    [runButton setMenuProvider:self];
     [self addSubview:runButton];
 
     stopButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -399,13 +398,6 @@ void LPCOpenExternal(NSString *path) {
     [stopButton setTarget:self];
     [stopButton setAction:@selector(stop:)];
     [self addSubview:stopButton];
-
-    buildButton=[[[LPCBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [buildButton setCustomIcon:IconBuild];
-    [buildButton setOutlined:YES];
-    [buildButton setTarget:self];
-    [buildButton setAction:@selector(build:)];
-    [self addSubview:buildButton];
 
     designButton=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [designButton setOutlined:YES];
@@ -580,16 +572,30 @@ void LPCOpenExternal(NSString *path) {
     [LPCManager() showProjectInspector:self];
 }
 
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)split {
+    if (split!=runButton) return nil;
+    BOOL busy=(phase==PhaseBuilding || phase==PhaseCleaning);
+    BOOL runnable=(phase!=PhaseDebugging && [project isExecutable]);
+    NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Build and Run"] autorelease];
+    NSMenuItem *runItem=[menu addItemWithTitle:@"Run" action:@selector(run:) keyEquivalent:@"r"];
+    [runItem setTarget:self]; [runItem setEnabled:runnable && !busy];
+    NSMenuItem *buildItem=[menu addItemWithTitle:@"Build" action:@selector(build:) keyEquivalent:@"b"];
+    [buildItem setTarget:self]; [buildItem setEnabled:!busy];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *cleanItem=[menu addItemWithTitle:@"Clean" action:@selector(clean:) keyEquivalent:@""];
+    [cleanItem setTarget:self]; [cleanItem setEnabled:!busy];
+    return menu;
+}
+
 - (void)updateToolbarState {
     LMPalette p=LMPaletteCurrent();
     BOOL busy=(phase==PhaseBuilding || phase==PhaseCleaning);
     BOOL runnable=(phase!=PhaseDebugging && [project isExecutable]);
-    [runButton setEnabled:runnable && !busy];
-    [runButton configure:@"Save, build and run (Ctrl+R)" label:@"Run" selected:NO palette:p];
+    [runButton setPrimaryEnabled:runnable && !busy];
+    [runButton setMenuEnabled:!busy];
+    [runButton configure:@"Save, build and run (Ctrl+R)" label:@"Run" menuLabel:@"Build and run options" palette:p];
     [stopButton setEnabled:phase!=PhaseIdle];
     [stopButton configure:@"Stop (Ctrl+.)" label:@"" selected:NO palette:p];
-    [buildButton setEnabled:!busy];
-    [buildButton configure:@"Build (Ctrl+B)" label:@"" selected:NO palette:p];
     [designButton configure:@"Open interface in Interface Builder (Ctrl+Shift+D)" label:@"Design" selected:NO palette:p];
     [searchButton configure:@"Find in project (Ctrl+Shift+F)" label:@""
                    selected:panelOpen && [panel tab]==PanelSearch palette:p];
@@ -666,9 +672,8 @@ void LPCOpenExternal(NSString *path) {
     CGFloat y=floor((Toolbar-LMSizeControl)/2.0);
     CGFloat size=LMSizeControl;
     CGFloat leadX=MAX(Rail+14,LMHeaderLeadingInset()+140);
-    NSRect runRect=NSMakeRect(leadX,y,86,size);
+    NSRect runRect=NSMakeRect(leadX,y,112,size);
     NSRect stopRect=NSMakeRect(NSMaxX(runRect)+LMSpace2,y,size,size);
-    NSRect buildRect=NSMakeRect(NSMaxX(stopRect)+LMSpace2,y,size,size);
 
     CGFloat trailLimit=w-LMHeaderControlsInset()-LMSizeDragMin;
     NSRect infoRect=NSMakeRect(trailLimit-size,y,size,size);
@@ -676,13 +681,13 @@ void LPCOpenExternal(NSString *path) {
     NSRect searchRect=NSMakeRect(NSMinX(panelRect)-4-size,y,size,size);
 
     [runButton setFrame:LMLogicalRect(fullBounds,runRect,rtl)];
+    [runButton layoutSegments];
     [stopButton setFrame:LMLogicalRect(fullBounds,stopRect,rtl)];
-    [buildButton setFrame:LMLogicalRect(fullBounds,buildRect,rtl)];
     [searchButton setFrame:LMLogicalRect(fullBounds,searchRect,rtl)];
     [panelButton setFrame:LMLogicalRect(fullBounds,panelRect,rtl)];
     [infoButton setFrame:LMLogicalRect(fullBounds,infoRect,rtl)];
 
-    CGFloat left=NSMaxX(buildRect)+LMSpace3, right=NSMinX(searchRect)-LMSpace3;
+    CGFloat left=NSMaxX(stopRect)+LMSpace3, right=NSMinX(searchRect)-LMSpace3;
     BOOL showDesign=[self designPath]!=nil && (right-left)>250;
     [designButton setHidden:!showDesign];
     if (showDesign) {
@@ -1253,7 +1258,7 @@ void LPCOpenExternal(NSString *path) {
     return YES;
 }
 - (void)build:(id)sender {
-    if (sender && sender!=buildButton) [buildButton acknowledgePress];
+    if (sender && sender!=[runButton primaryButton]) [runButton acknowledgePress];
     if (phase!=PhaseIdle || ![self prepare]) return;
     if (sender) runAfterBuild=NO;
     [[project projectBuilder] componentView];
@@ -1271,7 +1276,7 @@ void LPCOpenExternal(NSString *path) {
     if (phase==PhaseIdle) [self completeActivity];
 }
 - (void)run:(id)sender {
-    if (sender && sender!=runButton) [runButton acknowledgePress];
+    if (sender && sender!=[runButton primaryButton]) [runButton acknowledgePress];
     if ((phase!=PhaseIdle && phase!=PhaseRunning) || ![project isExecutable]) return;
     if (phase==PhaseRunning) { runAfterStop=YES; [self stop:nil]; return; }
     runAfterBuild=YES;

@@ -53,6 +53,7 @@ enum {
     LMSizeRow = 36,
     LMSizeMessageRow = 72,
     LMSizeControl = 32,
+    LMSizeGroupGap = 2,
     LMSizeDividerHit = 8,
     LMSizeSheet = 440,
     LMSizeFileSheet = 720,

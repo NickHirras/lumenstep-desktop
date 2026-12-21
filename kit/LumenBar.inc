@@ -25,10 +25,41 @@
 }
 @end
 
+static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
+    CGFloat x0 = NSMinX(r), x1 = NSMaxX(r), y0 = NSMinY(r), y1 = NSMaxY(r);
+    CGFloat cap = MIN(NSWidth(r), NSHeight(r)) * 0.5;
+    tl = MAX(0, MIN(cap, tl));
+    tr = MAX(0, MIN(cap, tr));
+    br = MAX(0, MIN(cap, br));
+    bl = MAX(0, MIN(cap, bl));
+    const CGFloat k = 0.55228475;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(x0 + tl, y0)];
+    [path lineToPoint:NSMakePoint(x1 - tr, y0)];
+    if (tr > 0) [path curveToPoint:NSMakePoint(x1, y0 + tr)
+        controlPoint1:NSMakePoint(x1 - tr + tr * k, y0)
+        controlPoint2:NSMakePoint(x1, y0 + tr - tr * k)];
+    [path lineToPoint:NSMakePoint(x1, y1 - br)];
+    if (br > 0) [path curveToPoint:NSMakePoint(x1 - br, y1)
+        controlPoint1:NSMakePoint(x1, y1 - br + br * k)
+        controlPoint2:NSMakePoint(x1 - br + br * k, y1)];
+    [path lineToPoint:NSMakePoint(x0 + bl, y1)];
+    if (bl > 0) [path curveToPoint:NSMakePoint(x0, y1 - bl)
+        controlPoint1:NSMakePoint(x0 + bl - bl * k, y1)
+        controlPoint2:NSMakePoint(x0, y1 - bl + bl * k)];
+    [path lineToPoint:NSMakePoint(x0, y0 + tl)];
+    if (tl > 0) [path curveToPoint:NSMakePoint(x0 + tl, y0)
+        controlPoint1:NSMakePoint(x0, y0 + tl - tl * k)
+        controlPoint2:NSMakePoint(x0 + tl - tl * k, y0)];
+    [path closePath];
+    return path;
+}
+
 @implementation LMBarButton
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         barIcon = -1;
+        palette = LMPaletteCurrent();
         [self setBordered:NO];
         [self setButtonType:NSMomentaryChangeButton];
         [self setFont:LMFont(LMTypeActionSize,NO)];
@@ -36,9 +67,17 @@
     return self;
 }
 - (void)dealloc {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [command release];
     [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && tracking) {
+        [self removeTrackingRect:tracking];
+        tracking = 0;
+    }
+    [super viewWillMoveToWindow:newWindow];
 }
 - (void)configure:(NSString *)name label:(NSString *)label selected:(BOOL)selected palette:(LMPalette)colors {
     if (![name isEqual:command]) { [command release]; command = [name copy]; [self setToolTip:name]; }
@@ -119,7 +158,19 @@
 - (BOOL)acceptsFirstResponder { return [self isEnabled]; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { held = NO; [self setNeedsDisplay:YES]; return YES; }
-- (NSString *)accessibilityLabel { return [self toolTip] ?: command; }
+- (BOOL)isPressed { return held || [[self cell] isHighlighted]; }
+- (double)pressProgress { return motion.initialized ? MAX(0.0, motion.press.value) : 0.0; }
+- (BOOL)lmDrawsSelectedStroke { return NO; }
+- (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
+    BOOL activeState = marked || menuOpen;
+    CGFloat press = MAX(0, motion.press.value);
+    CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    *tl = *tr = *br = *bl = radius;
+}
+- (NSString *)accessibilityRole { return NSAccessibilityButtonRole; }
+- (NSString *)accessibilityLabel { return [self toolTip] ?: command ?: [self title]; }
 - (BOOL)accessibilitySelected { return marked; }
 - (BOOL)accessibilityPerformPress {
     if (![self isEnabled] || [self isHiddenOrHasHiddenAncestor]) return NO;
@@ -176,20 +227,32 @@
 }
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect box = [self bounds];
+    if (palette.ink == 0 && palette.controlBg == 0 && palette.accentFill == 0)
+        palette = LMPaletteCurrent();
     BOOL enabled = [self isEnabled];
     BOOL activeState = marked || menuOpen;
     LMControlUpdate(&motion,self,enabled,hover,held || [[self cell] isHighlighted],activeState);
     if (LMSpringAdvance(&symbolPulse, LMMotionNow())) LMRequestFrame(self, &motion.requested);
     NSRect face = NSInsetRect(box,LMStrokeFocus,LMStrokeFocus);
     CGFloat press = MAX(0, motion.press.value);
-    CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
-    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+    CGFloat tl = LMRadiusControl, tr = LMRadiusControl, br = LMRadiusControl, bl = LMRadiusControl;
+    [self lmCornerRadiiTopLeft:&tl topRight:&tr bottomRight:&br bottomLeft:&bl];
+    BOOL uniform = (fabs(tl - tr) < 0.01 && fabs(tl - br) < 0.01 && fabs(tl - bl) < 0.01);
+    NSBezierPath *path = uniform
+        ? [NSBezierPath bezierPathWithRoundedRect:face xRadius:tl yRadius:tl]
+        : LMAsymmetricRoundedRect(face, tl, tr, br, bl);
     BOOL fillSelected = activeState && !hideSelectedBg;
-    if (primary && enabled) {
-        [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
-        [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    if (primary) {
+        if (enabled) {
+            [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
+            double darken = menuOpen ? MAX(motion.wash.value, LMOpacityPressed) : motion.wash.value;
+            if (darken > 0.0) {
+                [[[NSColor blackColor] colorWithAlphaComponent:darken] set]; [path fill];
+            }
+        } else {
+            [LMRawColor(palette.disabledButtonBg) set]; [path fill];
+            [LMRawColor(palette.disabledButtonBorder) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+        }
     } else {
         if (barOutlined && !fillSelected) {
             [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) set]; [path fill];
@@ -203,15 +266,23 @@
             unsigned washHex = barDestructive ? palette.critical : palette.ink;
             [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
         }
-        if (barOutlined && !fillSelected) {
+        if (fillSelected && [self lmDrawsSelectedStroke]) {
+            unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
+                (barDestructive ? palette.critical : palette.accentBorder);
+            [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+        } else if (barOutlined && !fillSelected) {
             unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
                 (barDestructive ? LMMixHex(palette.outline, palette.critical, 0.35) : palette.outline);
             [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
         }
     }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
-        if (primary) path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,1,1)
-            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        if (primary) {
+            NSRect ringRect = NSInsetRect(box, 1, 1);
+            path = uniform
+                ? [NSBezierPath bezierPathWithRoundedRect:ringRect xRadius:tl yRadius:tl]
+                : LMAsymmetricRoundedRect(ringRect, tl, tr, br, bl);
+        }
         [LMRawColor(primary ? palette.ink : (barDestructive ? palette.critical : palette.accentText)) set];
         [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
@@ -390,5 +461,706 @@
         [LMRawColor(lmMarkPalette.accentText) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:cue xRadius:LMStrokeRule yRadius:LMStrokeRule] fill];
     }
+}
+@end
+
+// ============================================================================
+// LMSplitButton
+// ============================================================================
+
+@interface LMSplitSegmentButton : LMBarButton {
+@public
+    LMSplitButton *splitOwner; // non-owning
+    BOOL isMenuSegment;
+}
+@end
+
+@implementation LMSplitSegmentButton
+- (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
+    BOOL rtl = LMViewIsRTL(splitOwner ?: (NSView *)self);
+    CGFloat press = MAX(0.0, motion.press.value);
+    if (!isMenuSegment) {
+        CGFloat outerR = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, press);
+        CGFloat innerR = (CGFloat)LMRadiusGroupInner;
+        if (rtl) { *tr = *br = outerR; *tl = *bl = innerR; }
+        else { *tl = *bl = outerR; *tr = *br = innerR; }
+    } else {
+        double openT = motion.initialized ? MAX(0.0, motion.thumb.value) : (menuOpen ? 1.0 : 0.0);
+        CGFloat restOuter = LMInterpolateRadius(LMRadiusControl, LMRadiusControlSelected, openT);
+        CGFloat restInner = LMInterpolateRadius(LMRadiusGroupInner, LMRadiusControlSelected, openT);
+        CGFloat pressOuter = LMInterpolateRadius(LMRadiusControlPressed, LMRadiusControl, openT);
+        CGFloat pressInner = LMInterpolateRadius(LMRadiusGroupInner, LMRadiusControl, openT);
+        CGFloat outerR = LMInterpolateRadius(restOuter, pressOuter, press);
+        CGFloat innerR = LMInterpolateRadius(restInner, pressInner, press);
+        if (rtl) { *tr = *br = innerR; *tl = *bl = outerR; }
+        else { *tl = *bl = innerR; *tr = *br = outerR; }
+    }
+}
+- (BOOL)lmDrawsSelectedStroke {
+    return isMenuSegment && menuOpen && !primary;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    NSUInteger flags = [event modifierFlags];
+    BOOL alt = (flags & NSAlternateKeyMask) != 0;
+    BOOL mods = (flags & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask)) != 0;
+    BOOL rtl = LMViewIsRTL(splitOwner ?: (NSView *)self);
+    if (!isMenuSegment) {
+        if (c == NSF4FunctionKey || (c == NSDownArrowFunctionKey && (alt || (!mods && [splitOwner opensMenuOnDownArrow])))) {
+            if (![event isARepeat]) [splitOwner openMenu:self];
+            return;
+        }
+        BOOL towardMenu = (!rtl && c == NSRightArrowFunctionKey) || (rtl && c == NSLeftArrowFunctionKey);
+        if (towardMenu && [[splitOwner menuButton] isEnabled]) {
+            [[self window] makeFirstResponder:[splitOwner menuButton]];
+            return;
+        }
+    } else {
+        if (c == NSF4FunctionKey || c == NSDownArrowFunctionKey) {
+            if (![event isARepeat]) [splitOwner openMenu:self];
+            return;
+        }
+        BOOL towardPrimary = (!rtl && c == NSLeftArrowFunctionKey) || (rtl && c == NSRightArrowFunctionKey);
+        if (towardPrimary && [[splitOwner primaryButton] isEnabled]) {
+            [[self window] makeFirstResponder:[splitOwner primaryButton]];
+            return;
+        }
+    }
+    [super keyDown:event];
+}
+@end
+
+// Separate subclass so only the disclosure trigger exposes accessibilityExpanded
+// (ATK_STATE_EXPANDABLE / ATK_STATE_EXPANDED) to AT-SPI clients.
+@interface LMSplitMenuButton : LMSplitSegmentButton
+@end
+
+@implementation LMSplitMenuButton
+- (BOOL)accessibilityExpanded { return menuOpen; }
+- (NSRect)lumenContextMenuAnchor {
+    return splitOwner ? [self convertRect:[splitOwner bounds] fromView:splitOwner] : [self bounds];
+}
+@end
+
+@interface LMSplitButton (LMInternal)
+- (void)applyStyleAndPalette;
+- (NSMenu *)lmResolveMenu;
+- (void)lmTriggerMenu:(id)sender;
+@end
+
+@implementation LMSplitButton
+- (id)initWithFrame:(NSRect)frame {
+    return [self initWithFrame:frame title:@"" target:nil action:NULL];
+}
+- (id)initWithFrame:(NSRect)frame title:(NSString *)title target:(id)target action:(SEL)action {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    outlinedStyle = YES;
+    menuLabel = [@"More options" copy];
+
+    LMSplitSegmentButton *lead = [[[LMSplitSegmentButton alloc] initWithFrame:NSZeroRect] autorelease];
+    lead->splitOwner = self;
+    lead->isMenuSegment = NO;
+    [lead setOutlined:YES];
+    [lead setTitle:title ?: @""];
+    [lead setToolTip:title ?: @""];
+    [lead setTarget:target];
+    [lead setAction:action];
+    primaryButton = [lead retain];
+    [self addSubview:primaryButton];
+
+    LMSplitMenuButton *trail = [[[LMSplitMenuButton alloc] initWithFrame:NSZeroRect] autorelease];
+    trail->splitOwner = self;
+    trail->isMenuSegment = YES;
+    [trail setOutlined:YES];
+    [trail setIcon:LMIconChevronDown];
+    [trail setTitle:@""];
+    [trail setToolTip:menuLabel];
+    [trail setTarget:self];
+    [trail setAction:@selector(lmTriggerMenu:)];
+    menuButton = [trail retain];
+    [self addSubview:menuButton];
+
+    [self applyStyleAndPalette];
+    [self layoutSegments];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(lmAppearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(lmAppearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(lmAppearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (primaryButton) ((LMSplitSegmentButton *)primaryButton)->splitOwner = nil;
+    if (menuButton) ((LMSplitSegmentButton *)menuButton)->splitOwner = nil;
+    [primaryButton release];
+    [menuButton release];
+    [attachedMenu release];
+    [menuLabel release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (void)lmAppearanceChanged:(NSNotification *)note {
+    if (!hasCustomPalette) [self refreshAppearance];
+}
+- (void)applyStyleAndPalette {
+    LMPalette p = hasCustomPalette ? customPalette : LMPaletteCurrent();
+    for (LMBarButton *btn in [NSArray arrayWithObjects:primaryButton, menuButton, nil]) {
+        [btn setPrimary:primaryStyle];
+        [btn setTonal:tonalStyle];
+        [btn setOutlined:outlinedStyle];
+        [btn setDestructive:destructiveStyle];
+        NSString *tip = (btn == primaryButton) ? ([primaryButton command] ?: [primaryButton toolTip] ?: [primaryButton title] ?: @"")
+                                               : (menuLabel ?: @"More options");
+        NSString *lbl = (btn == primaryButton) ? ([primaryButton title] ?: @"") : @"";
+        BOOL sel = (btn == menuButton) ? [menuButton isMenuOpen] : NO;
+        [btn configure:tip label:lbl selected:sel palette:p];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (LMBarButton *)primaryButton { return primaryButton; }
+- (LMBarButton *)menuButton { return menuButton; }
+- (void)setTitle:(NSString *)title {
+    NSString *clean = title ?: @"";
+    [primaryButton setTitle:clean];
+    if (![primaryButton command] && [clean length]) [primaryButton setToolTip:clean];
+    [primaryButton setNeedsDisplay:YES];
+}
+- (NSString *)title { return [primaryButton title] ?: @""; }
+- (void)setPrimaryLabel:(NSString *)label {
+    NSString *clean = label ?: @"";
+    LMPalette p = hasCustomPalette ? customPalette : LMPaletteCurrent();
+    [primaryButton configure:clean label:[primaryButton title] ?: @"" selected:NO palette:p];
+}
+- (void)setIcon:(NSInteger)symbol { [primaryButton setIcon:symbol]; }
+- (NSInteger)icon { return [primaryButton icon]; }
+- (void)setTarget:(id)target { [primaryButton setTarget:target]; }
+- (void)setAction:(SEL)action { [primaryButton setAction:action]; }
+- (void)setAttachedMenu:(NSMenu *)menu {
+    if (attachedMenu == menu) return;
+    [attachedMenu release];
+    attachedMenu = [menu retain];
+}
+- (NSMenu *)attachedMenu { return attachedMenu; }
+- (void)setMenuProvider:(id<LMSplitButtonMenuProvider>)provider { menuProvider = provider; }
+- (id<LMSplitButtonMenuProvider>)menuProvider { return menuProvider; }
+- (void)setMenuLabel:(NSString *)label {
+    NSString *next = label ?: @"More options";
+    if ([menuLabel isEqual:next]) return;
+    [menuLabel release];
+    menuLabel = [next copy];
+    LMPalette p = hasCustomPalette ? customPalette : LMPaletteCurrent();
+    [menuButton configure:menuLabel label:@"" selected:[menuButton isMenuOpen] palette:p];
+}
+- (NSString *)menuLabel { return menuLabel; }
+- (void)setOpensMenuOnDownArrow:(BOOL)flag { opensMenuOnDownArrow = flag; }
+- (BOOL)opensMenuOnDownArrow { return opensMenuOnDownArrow; }
+- (void)setTouchTarget:(BOOL)touch {
+    if (touchTarget == touch) return;
+    touchTarget = touch;
+    [self layoutSegments];
+}
+- (BOOL)isTouchTarget { return touchTarget; }
+- (void)setPrimary:(BOOL)flag {
+    primaryStyle = flag;
+    if (flag) { tonalStyle = NO; outlinedStyle = NO; }
+    else if (!tonalStyle && !outlinedStyle) outlinedStyle = YES;
+    [self applyStyleAndPalette];
+}
+- (BOOL)isPrimary { return primaryStyle; }
+- (void)setTonal:(BOOL)flag {
+    tonalStyle = flag;
+    if (flag) { primaryStyle = NO; outlinedStyle = NO; }
+    else if (!primaryStyle && !outlinedStyle) outlinedStyle = YES;
+    [self applyStyleAndPalette];
+}
+- (BOOL)isTonal { return tonalStyle; }
+- (void)setOutlined:(BOOL)flag {
+    outlinedStyle = flag;
+    if (flag) { primaryStyle = NO; tonalStyle = NO; }
+    [self applyStyleAndPalette];
+}
+- (BOOL)isOutlined { return outlinedStyle; }
+- (void)setDestructive:(BOOL)flag { destructiveStyle = flag; [self applyStyleAndPalette]; }
+- (BOOL)isDestructive { return destructiveStyle; }
+- (void)setFont:(NSFont *)font {
+    if (!font) return;
+    [primaryButton setFont:font];
+    [menuButton setFont:font];
+    [primaryButton setNeedsDisplay:YES];
+}
+- (void)setEnabled:(BOOL)flag {
+    [primaryButton setEnabled:flag];
+    [menuButton setEnabled:flag];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isEnabled { return [primaryButton isEnabled] || [menuButton isEnabled]; }
+- (void)setPrimaryEnabled:(BOOL)flag { [primaryButton setEnabled:flag]; [primaryButton setNeedsDisplay:YES]; }
+- (BOOL)isPrimaryEnabled { return [primaryButton isEnabled]; }
+- (void)setMenuEnabled:(BOOL)flag { [menuButton setEnabled:flag]; [menuButton setNeedsDisplay:YES]; }
+- (BOOL)isMenuEnabled { return [menuButton isEnabled]; }
+- (void)configure:(NSString *)name label:(NSString *)label menuLabel:(NSString *)menuName palette:(LMPalette)colors {
+    hasCustomPalette = YES;
+    customPalette = colors;
+    if (menuName && ![menuLabel isEqual:menuName]) {
+        [menuLabel release];
+        menuLabel = [menuName copy];
+    }
+    [primaryButton configure:(name ?: label ?: @"") label:(label ?: @"") selected:NO palette:colors];
+    [menuButton configure:(menuLabel ?: @"More options") label:@"" selected:[menuButton isMenuOpen] palette:colors];
+    [self setNeedsDisplay:YES];
+}
+- (void)refreshAppearance {
+    hasCustomPalette = NO;
+    [self applyStyleAndPalette];
+}
+- (void)acknowledgePress {
+    [primaryButton acknowledgePress];
+}
+- (NSMenu *)lmResolveMenu {
+    NSMenu *menu = nil;
+    if (menuProvider && [menuProvider respondsToSelector:@selector(menuForSplitButton:)])
+        menu = [menuProvider menuForSplitButton:self];
+    if (!menu) menu = attachedMenu;
+    return menu;
+}
+- (void)lmTriggerMenu:(id)sender {
+    [self openMenu:sender];
+}
+- (BOOL)openMenu:(id)sender {
+    if (![menuButton isEnabled] || [self isHiddenOrHasHiddenAncestor]) return NO;
+    NSMenu *menu = [self lmResolveMenu];
+    if (!menu || ![menu numberOfItems]) return NO;
+    [menu update];
+    [menuButton showMenu:menu];
+    return YES;
+}
+- (BOOL)isMenuOpen { return [menuButton isMenuOpen]; }
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutSegments];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    [self layoutSegments];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutSegments];
+}
+- (void)viewDidMoveToSuperview {
+    [super viewDidMoveToSuperview];
+    [self layoutSegments];
+}
+- (void)layoutSegments {
+    NSRect bounds = [self bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    CGFloat gap = (CGFloat)LMSizeGroupGap;
+    CGFloat minTrigger = touchTarget ? (CGFloat)LMSizeTouchTarget : (CGFloat)LMSizeTarget;
+    CGFloat triggerW = (w >= minTrigger + gap + LMSizeTarget)
+        ? minTrigger
+        : MIN(minTrigger, floor(MAX(0.0, w - gap) * 0.45));
+    CGFloat primaryW = MAX(0.0, w - gap - triggerW);
+    BOOL rtl = LMViewIsRTL(self);
+    [primaryButton setFrame:LMLogicalRect(bounds, NSMakeRect(0, 0, primaryW, h), rtl)];
+    [menuButton setFrame:LMLogicalRect(bounds, NSMakeRect(primaryW + gap, 0, triggerW, h), rtl)];
+}
+- (NSSize)fittingSize {
+    CGFloat minTarget = touchTarget ? (CGFloat)LMSizeTouchTarget : (CGFloat)LMSizeTarget;
+    NSString *t = [primaryButton title] ?: @"";
+    NSFont *font = [primaryButton font] ?: LMFont(LMTypeActionSize, NO);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    CGFloat iconW = ([primaryButton icon] >= 0) ? (LMSizeIcon + ([t length] ? LMSpace2 : 0)) : 0;
+    CGFloat textW = [t length] ? ceil([t sizeWithAttributes:attrs].width) : 0;
+    CGFloat primaryW = MAX(minTarget, iconW + textW + 2 * LMSpace3);
+    return NSMakeSize(primaryW + LMSizeGroupGap + minTarget, minTarget);
+}
+- (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel {
+    NSString *lbl = [primaryButton accessibilityLabel];
+    return [lbl length] ? lbl : @"Split button";
+}
+- (NSArray *)accessibilityChildren {
+    return [NSArray arrayWithObjects:primaryButton, menuButton, nil];
+}
+@end
+
+// ============================================================================
+// LMButtonGroup
+// ============================================================================
+
+@interface LMGroupButton : LMBarButton {
+@public
+    LMButtonGroup *groupOwner; // non-owning
+    id itemTarget;             // non-owning
+    SEL itemAction;
+}
+@end
+
+@implementation LMGroupButton
+- (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
+    NSUInteger visIndex = 0, visCount = 0;
+    BOOL found = NO;
+    if (groupOwner) {
+        for (LMBarButton *candidate in [groupOwner buttons]) {
+            if ([candidate isHidden]) continue;
+            if (candidate == self) { visIndex = visCount; found = YES; }
+            visCount++;
+        }
+    }
+    if (!found || visCount <= 1) {
+        [super lmCornerRadiiTopLeft:tl topRight:tr bottomRight:br bottomLeft:bl];
+        return;
+    }
+    BOOL isLeadingCap = (visIndex == 0);
+    BOOL isTrailingCap = (visIndex + 1 == visCount);
+    BOOL rtl = LMViewIsRTL(groupOwner ?: (NSView *)self);
+    BOOL outerLeft = rtl ? isTrailingCap : isLeadingCap;
+    BOOL outerRight = rtl ? isLeadingCap : isTrailingCap;
+    CGFloat outerRest = [groupOwner pillEndcaps]
+        ? MAX((CGFloat)LMRadiusControl, NSHeight([self bounds]) * 0.5 - LMStrokeFocus)
+        : (CGFloat)LMRadiusControl;
+    CGFloat press = MAX(0.0, motion.press.value);
+    double selT = motion.initialized ? MAX(0.0, motion.thumb.value) : (marked ? 1.0 : 0.0);
+
+    CGFloat leftRest = outerLeft ? outerRest : (CGFloat)LMRadiusGroupInner;
+    CGFloat leftBase = LMInterpolateRadius(leftRest, LMRadiusControlSelected, selT);
+    CGFloat leftPress = LMInterpolateRadius(outerLeft ? (CGFloat)LMRadiusControlPressed : 3.0,
+                                            (CGFloat)LMRadiusControl, selT);
+    CGFloat leftR = LMInterpolateRadius(leftBase, leftPress, press);
+
+    CGFloat rightRest = outerRight ? outerRest : (CGFloat)LMRadiusGroupInner;
+    CGFloat rightBase = LMInterpolateRadius(rightRest, LMRadiusControlSelected, selT);
+    CGFloat rightPress = LMInterpolateRadius(outerRight ? (CGFloat)LMRadiusControlPressed : 3.0,
+                                             (CGFloat)LMRadiusControl, selT);
+    CGFloat rightR = LMInterpolateRadius(rightBase, rightPress, press);
+
+    *tl = *bl = leftR;
+    *tr = *br = rightR;
+}
+- (BOOL)lmDrawsSelectedStroke { return YES; }
+- (void)keyDown:(NSEvent *)event {
+    if (!groupOwner) { [super keyDown:event]; return; }
+    NSString *s = [event charactersIgnoringModifiers];
+    unichar c = [s length] ? [s characterAtIndex:0] : 0;
+    BOOL rtl = LMViewIsRTL(groupOwner);
+    NSArray *all = [groupOwner buttons];
+    NSUInteger count = [all count];
+    NSUInteger current = [all indexOfObjectIdenticalTo:self];
+    if (current == NSNotFound) { [super keyDown:event]; return; }
+    if (c == NSHomeFunctionKey || c == NSEndFunctionKey) {
+        BOOL fromEnd = (c == NSEndFunctionKey);
+        for (NSUInteger i = 0; i < count; i++) {
+            NSUInteger idx = fromEnd ? (count - 1 - i) : i;
+            LMBarButton *btn = [all objectAtIndex:idx];
+            if (![btn isHidden] && [btn isEnabled]) {
+                [[self window] makeFirstResponder:btn];
+                return;
+            }
+        }
+        return;
+    }
+    NSInteger delta = 0;
+    if (c == NSLeftArrowFunctionKey) delta = rtl ? 1 : -1;
+    else if (c == NSRightArrowFunctionKey) delta = rtl ? -1 : 1;
+    else if (c == NSUpArrowFunctionKey) delta = -1;
+    else if (c == NSDownArrowFunctionKey) delta = 1;
+    if (!delta) { [super keyDown:event]; return; }
+    for (NSUInteger step = 1; step < count; step++) {
+        NSInteger next = ((NSInteger)current + delta * (NSInteger)step) % (NSInteger)count;
+        if (next < 0) next += (NSInteger)count;
+        LMBarButton *btn = [all objectAtIndex:(NSUInteger)next];
+        if (![btn isHidden] && [btn isEnabled]) {
+            [[self window] makeFirstResponder:btn];
+            return;
+        }
+    }
+}
+@end
+
+@implementation LMButtonGroup
+- (id)initWithFrame:(NSRect)frame {
+    return [self initWithFrame:frame labels:nil target:nil action:NULL];
+}
+- (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)tgt action:(SEL)act {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    items = [NSMutableArray new];
+    target = tgt;
+    action = act;
+    outlinedStyle = YES;
+    equalWidths = YES;
+    activatedIndex = -1;
+    groupFont = [LMFont(LMTypeActionSize, NO) retain];
+    for (NSString *label in labels) {
+        [self addItemWithTitle:label icon:-1 command:label target:nil action:NULL];
+    }
+    [self layoutItems];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(lmAppearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(lmAppearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [nc addObserver:self selector:@selector(lmAppearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    for (LMGroupButton *btn in items) btn->groupOwner = nil;
+    [items release];
+    [groupLabel release];
+    [groupFont release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (void)lmAppearanceChanged:(NSNotification *)note {
+    if (!hasCustomPalette) [self refreshAppearance];
+}
+- (void)applyStyleToButton:(LMGroupButton *)btn {
+    LMPalette p = hasCustomPalette ? customPalette : LMPaletteCurrent();
+    [btn setPrimary:primaryStyle];
+    [btn setTonal:tonalStyle];
+    [btn setOutlined:outlinedStyle];
+    [btn setFont:groupFont];
+    NSString *tip = [btn command] ?: [btn toolTip] ?: [btn title] ?: @"";
+    BOOL sel = ([btn state] == NSOnState);
+    [btn configure:tip label:[btn title] ?: @"" selected:sel palette:p];
+}
+- (LMBarButton *)addItemWithTitle:(NSString *)title icon:(NSInteger)symbol command:(NSString *)cmd target:(id)itemTarget action:(SEL)itemAction {
+    LMGroupButton *btn = [[[LMGroupButton alloc] initWithFrame:NSZeroRect] autorelease];
+    btn->groupOwner = self;
+    btn->itemTarget = itemTarget;
+    btn->itemAction = itemAction;
+    [btn setTag:(NSInteger)[items count]];
+    [btn setTitle:title ?: @""];
+    if (symbol >= 0) [btn setIcon:symbol];
+    [btn setTarget:self];
+    [btn setAction:@selector(lmItemActivated:)];
+    NSString *tip = cmd ?: title ?: @"";
+    LMPalette p = hasCustomPalette ? customPalette : LMPaletteCurrent();
+    [btn configure:tip label:title ?: @"" selected:NO palette:p];
+    [items addObject:btn];
+    [self addSubview:btn];
+    [self applyStyleToButton:btn];
+    [self layoutItems];
+    return btn;
+}
+- (void)lmItemActivated:(id)sender {
+    NSUInteger idx = [items indexOfObjectIdenticalTo:sender];
+    if (idx == NSNotFound) return;
+    LMGroupButton *btn = [items objectAtIndex:idx];
+    if (![btn isEnabled] || [btn isHidden]) return;
+    activatedIndex = (NSInteger)idx;
+    if (toggleable) {
+        [self setSelected:![self isSelectedAtIndex:idx] atIndex:idx];
+    }
+    if (btn->itemAction) {
+        [NSApp sendAction:btn->itemAction to:btn->itemTarget from:btn];
+    } else if (action) {
+        [NSApp sendAction:action to:target from:self];
+    }
+}
+- (NSUInteger)itemCount { return [items count]; }
+- (NSArray *)buttons { return [[items copy] autorelease]; }
+- (LMBarButton *)buttonAtIndex:(NSUInteger)index {
+    return index < [items count] ? [items objectAtIndex:index] : nil;
+}
+- (NSUInteger)indexOfButton:(LMBarButton *)button {
+    return [items indexOfObjectIdenticalTo:button];
+}
+- (NSInteger)activatedIndex { return activatedIndex; }
+- (void)setToggleable:(BOOL)flag {
+    toggleable = flag;
+    if (!flag) {
+        for (NSUInteger i = 0; i < [items count]; i++) [self setSelected:NO atIndex:i];
+    }
+}
+- (BOOL)isToggleable { return toggleable; }
+- (void)setSelected:(BOOL)selected atIndex:(NSUInteger)index {
+    if (index >= [items count]) return;
+    LMGroupButton *btn = [items objectAtIndex:index];
+    [btn setState:selected ? NSOnState : NSOffState];
+    LMPalette p = hasCustomPalette ? customPalette : LMPaletteCurrent();
+    [btn configure:([btn command] ?: [btn toolTip] ?: [btn title] ?: @"")
+             label:([btn title] ?: @"") selected:selected palette:p];
+    [btn setNeedsDisplay:YES];
+}
+- (BOOL)isSelectedAtIndex:(NSUInteger)index {
+    if (index >= [items count]) return NO;
+    return [[items objectAtIndex:index] accessibilitySelected];
+}
+- (NSIndexSet *)selectedIndexes {
+    NSMutableIndexSet *set = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        if ([self isSelectedAtIndex:i]) [set addIndex:i];
+    }
+    return set;
+}
+- (void)setEnabled:(BOOL)enabled atIndex:(NSUInteger)index {
+    if (index >= [items count]) return;
+    [[items objectAtIndex:index] setEnabled:enabled];
+    [[items objectAtIndex:index] setNeedsDisplay:YES];
+}
+- (BOOL)isEnabledAtIndex:(NSUInteger)index {
+    return index < [items count] && [[items objectAtIndex:index] isEnabled];
+}
+- (void)setEnabled:(BOOL)flag {
+    for (LMBarButton *btn in items) [btn setEnabled:flag];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isEnabled {
+    for (LMBarButton *btn in items) if ([btn isEnabled]) return YES;
+    return NO;
+}
+- (void)setPrimary:(BOOL)flag {
+    primaryStyle = flag;
+    if (flag) { tonalStyle = NO; outlinedStyle = NO; }
+    else if (!tonalStyle && !outlinedStyle) outlinedStyle = YES;
+    for (LMGroupButton *btn in items) [self applyStyleToButton:btn];
+}
+- (BOOL)isPrimary { return primaryStyle; }
+- (void)setTonal:(BOOL)flag {
+    tonalStyle = flag;
+    if (flag) { primaryStyle = NO; outlinedStyle = NO; }
+    else if (!primaryStyle && !outlinedStyle) outlinedStyle = YES;
+    for (LMGroupButton *btn in items) [self applyStyleToButton:btn];
+}
+- (BOOL)isTonal { return tonalStyle; }
+- (void)setOutlined:(BOOL)flag {
+    outlinedStyle = flag;
+    if (flag) { primaryStyle = NO; tonalStyle = NO; }
+    for (LMGroupButton *btn in items) [self applyStyleToButton:btn];
+}
+- (BOOL)isOutlined { return outlinedStyle; }
+- (void)setEqualWidths:(BOOL)flag {
+    if (equalWidths == flag) return;
+    equalWidths = flag;
+    [self layoutItems];
+}
+- (BOOL)equalWidths { return equalWidths; }
+- (void)setTouchTarget:(BOOL)touch {
+    if (touchTarget == touch) return;
+    touchTarget = touch;
+    [self layoutItems];
+}
+- (BOOL)isTouchTarget { return touchTarget; }
+- (void)setPillEndcaps:(BOOL)pill {
+    if (pillEndcaps == pill) return;
+    pillEndcaps = pill;
+    for (LMBarButton *btn in items) [btn setNeedsDisplay:YES];
+}
+- (BOOL)pillEndcaps { return pillEndcaps; }
+- (void)setFont:(NSFont *)font {
+    if (!font || [groupFont isEqual:font]) return;
+    [groupFont release];
+    groupFont = [font retain];
+    for (LMGroupButton *btn in items) {
+        [btn setFont:groupFont];
+        [btn setNeedsDisplay:YES];
+    }
+}
+- (void)setGroupLabel:(NSString *)label {
+    if ([groupLabel isEqual:label]) return;
+    [groupLabel release];
+    groupLabel = [label copy];
+}
+- (void)setPalette:(LMPalette)colors {
+    hasCustomPalette = YES;
+    customPalette = colors;
+    for (LMGroupButton *btn in items) [self applyStyleToButton:btn];
+}
+- (void)refreshAppearance {
+    hasCustomPalette = NO;
+    for (LMGroupButton *btn in items) [self applyStyleToButton:btn];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutItems];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    [self layoutItems];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutItems];
+}
+- (CGFloat)lmNaturalWidthForButton:(LMBarButton *)btn {
+    CGFloat minTarget = touchTarget ? (CGFloat)LMSizeTouchTarget : (CGFloat)LMSizeTarget;
+    NSString *title = [btn title] ?: @"";
+    if (![title length]) return minTarget;
+    NSFont *font = [btn font] ?: groupFont ?: LMFont(LMTypeActionSize, NO);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    CGFloat iconW = ([btn icon] >= 0) ? (LMSizeIcon + LMSpace2) : 0;
+    CGFloat textW = ceil([title sizeWithAttributes:attrs].width);
+    return MAX(minTarget, iconW + textW + 2 * LMSpace3);
+}
+- (void)viewDidMoveToSuperview {
+    [super viewDidMoveToSuperview];
+    [self layoutItems];
+}
+- (void)layoutItems {
+    NSMutableArray *vis = [NSMutableArray array];
+    for (LMBarButton *btn in items) if (![btn isHidden]) [vis addObject:btn];
+    NSUInteger count = [vis count];
+    if (!count) return;
+    NSRect bounds = [self bounds];
+    CGFloat totalW = NSWidth(bounds), totalH = NSHeight(bounds);
+    CGFloat gap = (CGFloat)LMSizeGroupGap;
+    CGFloat totalGaps = (count > 1) ? (CGFloat)(count - 1) * gap : 0.0;
+    CGFloat avail = MAX(0.0, totalW - totalGaps);
+    BOOL rtl = LMViewIsRTL(self);
+    if (equalWidths) {
+        CGFloat slotW = avail / (CGFloat)count;
+        for (NSUInteger i = 0; i < count; i++) {
+            CGFloat x0 = round(slotW * (CGFloat)i);
+            CGFloat x1 = round(slotW * (CGFloat)(i + 1));
+            CGFloat x = x0 + (CGFloat)i * gap;
+            NSRect logical = NSMakeRect(x, 0, MAX(0.0, x1 - x0), totalH);
+            [[vis objectAtIndex:i] setFrame:LMLogicalRect(bounds, logical, rtl)];
+            [[vis objectAtIndex:i] setNeedsDisplay:YES];
+        }
+    } else {
+        CGFloat sum = 0.0;
+        CGFloat *natural = malloc(sizeof(CGFloat) * count);
+        if (!natural) return;
+        for (NSUInteger i = 0; i < count; i++) {
+            natural[i] = [self lmNaturalWidthForButton:[vis objectAtIndex:i]];
+            sum += natural[i];
+        }
+        CGFloat scale = (sum > 0.0 && avail > 0.0) ? (avail / sum) : 0.0;
+        CGFloat cursor = 0.0;
+        for (NSUInteger i = 0; i < count; i++) {
+            CGFloat w = (i + 1 == count)
+                ? MAX(0.0, avail - cursor)
+                : round(natural[i] * scale);
+            CGFloat x = cursor + (CGFloat)i * gap;
+            NSRect logical = NSMakeRect(x, 0, w, totalH);
+            [[vis objectAtIndex:i] setFrame:LMLogicalRect(bounds, logical, rtl)];
+            [[vis objectAtIndex:i] setNeedsDisplay:YES];
+            cursor += w;
+        }
+        free(natural);
+    }
+}
+- (NSSize)fittingSize {
+    CGFloat minTarget = touchTarget ? (CGFloat)LMSizeTouchTarget : (CGFloat)LMSizeTarget;
+    NSUInteger count = 0;
+    CGFloat sum = 0.0, maxItem = 0.0;
+    for (LMBarButton *btn in items) {
+        if ([btn isHidden]) continue;
+        CGFloat w = [self lmNaturalWidthForButton:btn];
+        sum += w;
+        if (w > maxItem) maxItem = w;
+        count++;
+    }
+    if (!count) return NSMakeSize(0, minTarget);
+    CGFloat gapTotal = (CGFloat)(count - 1) * (CGFloat)LMSizeGroupGap;
+    CGFloat totalW = equalWidths ? (maxItem * (CGFloat)count + gapTotal) : (sum + gapTotal);
+    return NSMakeSize(totalW, minTarget);
+}
+- (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel { return [groupLabel length] ? groupLabel : @"Button group"; }
+- (NSArray *)accessibilityChildren {
+    NSMutableArray *vis = [NSMutableArray array];
+    for (LMBarButton *btn in items) if (![btn isHidden]) [vis addObject:btn];
+    return vis;
 }
 @end

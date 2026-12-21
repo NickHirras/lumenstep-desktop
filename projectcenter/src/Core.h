@@ -177,7 +177,7 @@ typedef enum { PanelIssues, PanelBuild, PanelOutput, PanelSearch, PanelCount } P
 
 typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebugging } Phase;
 
-@interface LPCWorkspace : NSView <LMFormDelegate, LMTransitionLayout> {
+@interface LPCWorkspace : NSView <LMFormDelegate, LMTransitionLayout, LMSplitButtonMenuProvider> {
     PCProject *project;
     PCProjectWindow *owner;
     NSView *host;
@@ -191,7 +191,8 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
     NSMutableArray *issues;
     NSArray *matches, *symbols;
     NSView *preview;
-    LPCBarButton *runButton, *stopButton, *buildButton, *panelButton, *infoButton;
+    LMSplitButton *runButton;
+    LPCBarButton *stopButton, *panelButton, *infoButton;
     LMBarButton *designButton, *searchButton;
     LPCStatusPill *statusPill;
     LMProgress *activityProgress;

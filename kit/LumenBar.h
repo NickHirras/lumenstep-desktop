@@ -34,9 +34,141 @@
 - (double)symbolProgress;
 - (double)symbolPulseProgress;
 - (void)acknowledgePress;
+- (BOOL)isPressed;
+- (double)pressProgress;
+- (BOOL)lmDrawsSelectedStroke;
+- (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl;
+- (NSString *)accessibilityRole;
 - (BOOL)accessibilityPerformPress;
 - (void)setTabDirty:(BOOL)modified;
 - (void)showMenu:(NSMenu *)menu;
+@end
+
+@class LMSplitButton;
+@protocol LMSplitButtonMenuProvider <NSObject>
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)splitButton;
+@end
+
+// Connected verb action + chevron menu disclosure trigger (LMSizeGroupGap = 2,
+// LMRadiusGroupInner = 4 inner corners, LMRadiusControlSelected = 12 latched open).
+@interface LMSplitButton : NSView {
+    LMBarButton *primaryButton;
+    LMBarButton *menuButton;
+    NSMenu *attachedMenu;
+    id<LMSplitButtonMenuProvider> menuProvider;
+    NSString *menuLabel;
+    BOOL opensMenuOnDownArrow;
+    BOOL touchTarget;
+    BOOL hasCustomPalette;
+    BOOL primaryStyle;
+    BOOL tonalStyle;
+    BOOL outlinedStyle;
+    BOOL destructiveStyle;
+    LMPalette customPalette;
+}
+- (id)initWithFrame:(NSRect)frame title:(NSString *)title target:(id)target action:(SEL)action;
+- (LMBarButton *)primaryButton;
+- (LMBarButton *)menuButton;
+- (void)setTitle:(NSString *)title;
+- (NSString *)title;
+- (void)setPrimaryLabel:(NSString *)label;
+- (void)setIcon:(NSInteger)symbol;
+- (NSInteger)icon;
+- (void)setTarget:(id)target;
+- (void)setAction:(SEL)action;
+- (void)setAttachedMenu:(NSMenu *)menu;
+- (NSMenu *)attachedMenu;
+- (void)setMenuProvider:(id<LMSplitButtonMenuProvider>)provider;
+- (id<LMSplitButtonMenuProvider>)menuProvider;
+- (void)setMenuLabel:(NSString *)label;
+- (NSString *)menuLabel;
+- (void)setOpensMenuOnDownArrow:(BOOL)flag;
+- (BOOL)opensMenuOnDownArrow;
+- (void)setTouchTarget:(BOOL)touch;
+- (BOOL)isTouchTarget;
+- (void)setPrimary:(BOOL)flag;
+- (BOOL)isPrimary;
+- (void)setTonal:(BOOL)flag;
+- (BOOL)isTonal;
+- (void)setOutlined:(BOOL)flag;
+- (BOOL)isOutlined;
+- (void)setDestructive:(BOOL)flag;
+- (BOOL)isDestructive;
+- (void)setFont:(NSFont *)font;
+- (void)setEnabled:(BOOL)flag;
+- (BOOL)isEnabled;
+- (void)setPrimaryEnabled:(BOOL)flag;
+- (BOOL)isPrimaryEnabled;
+- (void)setMenuEnabled:(BOOL)flag;
+- (BOOL)isMenuEnabled;
+- (void)configure:(NSString *)name label:(NSString *)label menuLabel:(NSString *)menuName palette:(LMPalette)colors;
+- (void)refreshAppearance;
+- (void)acknowledgePress;
+- (BOOL)openMenu:(id)sender;
+- (BOOL)isMenuOpen;
+- (void)layoutSegments;
+- (NSSize)fittingSize;
+- (NSString *)accessibilityRole;
+- (NSString *)accessibilityLabel;
+- (NSArray *)accessibilityChildren;
+@end
+
+// Connected capsule cluster of related actions or independent multi-toggles.
+// Distinct from mutually-exclusive LMSegments.
+@interface LMButtonGroup : NSView {
+    NSMutableArray *items;
+    id target;
+    SEL action;
+    NSString *groupLabel;
+    NSFont *groupFont;
+    NSInteger activatedIndex;
+    BOOL toggleable;
+    BOOL primaryStyle;
+    BOOL tonalStyle;
+    BOOL outlinedStyle;
+    BOOL equalWidths;
+    BOOL touchTarget;
+    BOOL pillEndcaps;
+    BOOL hasCustomPalette;
+    LMPalette customPalette;
+}
+- (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action;
+- (LMBarButton *)addItemWithTitle:(NSString *)title icon:(NSInteger)symbol command:(NSString *)command target:(id)itemTarget action:(SEL)itemAction;
+- (NSUInteger)itemCount;
+- (NSArray *)buttons;
+- (LMBarButton *)buttonAtIndex:(NSUInteger)index;
+- (NSUInteger)indexOfButton:(LMBarButton *)button;
+- (NSInteger)activatedIndex;
+- (void)setToggleable:(BOOL)flag;
+- (BOOL)isToggleable;
+- (void)setSelected:(BOOL)selected atIndex:(NSUInteger)index;
+- (BOOL)isSelectedAtIndex:(NSUInteger)index;
+- (NSIndexSet *)selectedIndexes;
+- (void)setEnabled:(BOOL)enabled atIndex:(NSUInteger)index;
+- (BOOL)isEnabledAtIndex:(NSUInteger)index;
+- (void)setEnabled:(BOOL)flag;
+- (BOOL)isEnabled;
+- (void)setPrimary:(BOOL)flag;
+- (BOOL)isPrimary;
+- (void)setTonal:(BOOL)flag;
+- (BOOL)isTonal;
+- (void)setOutlined:(BOOL)flag;
+- (BOOL)isOutlined;
+- (void)setEqualWidths:(BOOL)flag;
+- (BOOL)equalWidths;
+- (void)setTouchTarget:(BOOL)touch;
+- (BOOL)isTouchTarget;
+- (void)setPillEndcaps:(BOOL)pill;
+- (BOOL)pillEndcaps;
+- (void)setFont:(NSFont *)font;
+- (void)setGroupLabel:(NSString *)label;
+- (void)setPalette:(LMPalette)colors;
+- (void)refreshAppearance;
+- (void)layoutItems;
+- (NSSize)fittingSize;
+- (NSString *)accessibilityRole;
+- (NSString *)accessibilityLabel;
+- (NSArray *)accessibilityChildren;
 @end
 
 @interface LMBarField : NSTextField

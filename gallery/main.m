@@ -195,7 +195,7 @@ static void icon(int i,int x,int y,Role c) {
         NSView *v=[views objectAtIndex:i];
         NSRect r=[[originals objectAtIndex:i] rectValue];
         if (NSWidth(r)>=300 || ([v isKindOfClass:[NSSlider class]] && NSWidth(r)>200)) r.size.width+=delta;
-        else if ((![v isKindOfClass:[NSButton class]] || !sel_isEqual([(NSButton *)v action],@selector(clicked:))) && NSMaxX(r)>NSWidth(sampleFrame)-70 && NSWidth(r)<120) r.origin.x+=delta;
+        else if ((![v isKindOfClass:[NSButton class]] || !sel_isEqual([(NSButton *)v action],@selector(clicked:))) && ![v isKindOfClass:[LMSplitButton class]] && ![v isKindOfClass:[LMButtonGroup class]] && NSMaxX(r)>NSWidth(sampleFrame)-70 && NSWidth(r)<120) r.origin.x+=delta;
         else if (NSWidth(r)==155 || NSWidth(r)==170 || NSWidth(r)==144) {
             r.size.width+=delta/2;
             if (NSMinX(r)>150) r.origin.x+=delta/2;
@@ -316,7 +316,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     NSInteger current;
     CGFloat header;
     BOOL showingLibrary, layingOut;
-    NSTextField *heading, *subtitle, *status, *percent, *quantity;
+    NSTextField *heading, *subtitle, *status, *splitStatus, *percent, *quantity;
     NSButton *reset, *back;
     NSProgressIndicator *progress;
     LMProgress *wavyMeter, *ringMeter;
@@ -409,8 +409,13 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
 }
 - (void)appearanceChanged:(NSNotification *)note {
     recolorLabels(root);
-    for (NSView *v in [page subviews]) if ([v isKindOfClass:[PaletteGroup class]])
-        [(PaletteGroup *)v refresh];
+    for (NSView *v in [page subviews]) {
+        if ([v isKindOfClass:[PaletteGroup class]]) [(PaletteGroup *)v refresh];
+        for (NSView *sub in [v subviews]) {
+            if ([sub isKindOfClass:[LMSplitButton class]]) [(LMSplitButton *)sub refreshAppearance];
+            else if ([sub isKindOfClass:[LMButtonGroup class]]) [(LMButtonGroup *)sub refreshAppearance];
+        }
+    }
     [root setNeedsDisplay:YES];
 }
 - (void)changeTheme:(NSSwitch *)sender {
@@ -485,6 +490,37 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     [stepper setMinValue:1]; [stepper setMaxValue:99]; [stepper setIntValue:3];
     [stepper setTarget:self]; [stepper setAction:@selector(step:)];
 }
+- (void)splitAction:(id)sender {
+    NSString *name = [sender isKindOfClass:[NSMenuItem class]] ? [(NSMenuItem *)sender title] :
+                     ([sender isKindOfClass:[NSButton class]] ? [(NSButton *)sender title] : @"Split");
+    if (getenv("LUMEN_TEST")) NSLog(@"Split %@", name);
+    [splitStatus setStringValue:[NSString stringWithFormat:@"Split action: %@", name]];
+}
+- (void)groupChanged:(LMButtonGroup *)group {
+    NSInteger idx = [group activatedIndex];
+    NSString *name = (idx >= 0) ? [[group buttonAtIndex:(NSUInteger)idx] title] : @"";
+    if ([group isToggleable]) {
+        NSMutableArray *active = [NSMutableArray array];
+        NSIndexSet *sel = [group selectedIndexes];
+        for (NSUInteger i = [sel firstIndex]; i != NSNotFound; i = [sel indexGreaterThanIndex:i]) {
+            [active addObject:[[group buttonAtIndex:i] title]];
+        }
+        NSString *summary = [active count] ? [active componentsJoinedByString:@", "] : @"None";
+        if (getenv("LUMEN_TEST")) NSLog(@"Group toggles: %@", summary);
+        [splitStatus setStringValue:[NSString stringWithFormat:@"Active: %@", summary]];
+    } else {
+        if (getenv("LUMEN_TEST")) NSLog(@"Group action: %@", name);
+        [splitStatus setStringValue:[NSString stringWithFormat:@"Action: %@", name]];
+    }
+}
+- (NSMenu *)makeSplitMenu:(NSString *)title items:(NSString *)list {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:title] autorelease];
+    for (NSString *labelText in items(list)) {
+        NSMenuItem *item = [menu addItemWithTitle:labelText action:@selector(splitAction:) keyEquivalent:@""];
+        [item setTarget:self];
+    }
+    return menu;
+}
 - (void)moreButtons {
     Card *b=card(page,@"Button types",439,120,380,252);
     NSButton *lock=button(b,@"Toggle",R(24,64,144,36),nil,NULL);
@@ -496,20 +532,76 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     [img setImagePosition:NSImageOnly];
     label(b,@"Image button",80,133,200,14,NO,ink);
     label(b,@"Disabled switch",22,193,210,14,NO,muted); [toggle(b,314,189,YES) setEnabled:NO];
-    b=card(page,@"Checkboxes",39,392,380,280);
-    choice(b,@"Unchecked",24,67,NO,NO);
-    choice(b,@"Checked",24,116,NO,YES);
-    NSButton *mixed=choice(b,@"Mixed state",24,165,NO,NO);
+
+    b=card(page,@"Checkboxes & radios",39,392,380,280);
+    NSButton *cb0=choice(b,@"Unchecked",24,67,NO,NO); [cb0 setFrameSize:NSMakeSize(160,28)];
+    NSButton *cb1=choice(b,@"Checked",24,116,NO,YES); [cb1 setFrameSize:NSMakeSize(160,28)];
+    NSButton *mixed=choice(b,@"Mixed state",24,165,NO,NO); [mixed setFrameSize:NSMakeSize(160,28)];
     [mixed setAllowsMixedState:YES]; [mixed setState:NSMixedState];
-    [choice(b,@"Disabled",24,214,NO,NO) setEnabled:NO];
-    b=card(page,@"Radio matrix",439,392,380,280);
+    NSButton *cb3=choice(b,@"Disabled",24,214,NO,NO); [cb3 setFrameSize:NSMakeSize(160,28)]; [cb3 setEnabled:NO];
     NSButtonCell *c=[[[NSButtonCell alloc] init] autorelease]; [c setButtonType:NSRadioButton];
-    [c setFont:font(15,NO)];
-    NSMatrix *m=[[[NSMatrix alloc] initWithFrame:R(24,65,310,170) mode:NSRadioModeMatrix
+    [c setFont:font(14,NO)];
+    NSMatrix *m=[[[NSMatrix alloc] initWithFrame:R(198,65,160,176) mode:NSRadioModeMatrix
         prototype:c numberOfRows:4 numberOfColumns:1] autorelease];
-    [m setCellSize:NSMakeSize(310,37)];
-    for (int i=0;i<4;i++) [[m cellAtRow:i column:0] setTitle:[items(@"Automatic|Always|Only on Wi-Fi|Never") objectAtIndex:i]];
+    [m setCellSize:NSMakeSize(160,40)];
+    for (int i=0;i<4;i++) [[m cellAtRow:i column:0] setTitle:[items(@"Automatic|Always|On Wi-Fi|Never") objectAtIndex:i]];
     [m selectCellAtRow:0 column:0]; [b addSubview:m];
+
+    b=card(page,@"Split & connected buttons",439,392,380,280);
+    LMSplitButton *runSplit=add(b,[LMSplitButton class],R(24,60,108,LMSizeControl));
+    [runSplit setTitle:@"Run"];
+    [runSplit setIcon:LMIconPlay];
+    [runSplit setPrimary:YES];
+    [runSplit setTarget:self]; [runSplit setAction:@selector(splitAction:)];
+    [runSplit setPrimaryLabel:@"Run project"];
+    [runSplit setMenuLabel:@"Build and run options"];
+    [runSplit setAttachedMenu:[self makeSplitMenu:@"Run Options" items:@"Run|Build|Clean"]];
+    [runSplit setFont:font(13,YES)];
+
+    LMSplitButton *exportSplit=add(b,[LMSplitButton class],R(142,60,104,LMSizeControl));
+    [exportSplit setTitle:@"Export"];
+    [exportSplit setOutlined:YES];
+    [exportSplit setTarget:self]; [exportSplit setAction:@selector(splitAction:)];
+    [exportSplit setPrimaryLabel:@"Export document"];
+    [exportSplit setMenuLabel:@"Export options"];
+    [exportSplit setAttachedMenu:[self makeSplitMenu:@"Export Options" items:@"Export PDF…|Save a Copy…|Export PNG…"]];
+    [exportSplit setFont:font(13,NO)];
+
+    LMSplitButton *replySplit=add(b,[LMSplitButton class],R(256,60,96,LMSizeControl));
+    [replySplit setTitle:@"Reply"];
+    [replySplit setTonal:YES];
+    [replySplit setTarget:self]; [replySplit setAction:@selector(splitAction:)];
+    [replySplit setPrimaryLabel:@"Reply"];
+    [replySplit setMenuLabel:@"Reply options"];
+    [replySplit setAttachedMenu:[self makeSplitMenu:@"Reply Options" items:@"Reply|Reply All|Forward"]];
+    [replySplit setFont:font(13,NO)];
+
+    label(b,@"Connected formatting toggles",22,104,332,12,YES,muted);
+    LMButtonGroup *fmt=[[[LMButtonGroup alloc] initWithFrame:R(24,128,332,LMSizeControl)
+        labels:items(@"Bold|Italic|Underline|Code") target:self action:@selector(groupChanged:)] autorelease];
+    [fmt setGroupLabel:@"Formatting toggles"];
+    [fmt setOutlined:YES];
+    [fmt setToggleable:YES];
+    [fmt setFont:font(13,NO)];
+    [fmt setSelected:YES atIndex:0];
+    [fmt setSelected:YES atIndex:3];
+    [b addSubview:fmt];
+
+    LMButtonGroup *acts=[[[LMButtonGroup alloc] initWithFrame:R(24,174,332,LMSizeControl)
+        labels:nil target:self action:@selector(groupChanged:)] autorelease];
+    [acts setGroupLabel:@"Connected actions"];
+    [acts setTonal:YES];
+    [acts setToggleable:NO];
+    [acts setEqualWidths:YES];
+    [acts setFont:font(12.5,NO)];
+    [acts addItemWithTitle:@"Undo" icon:LMIconUndo command:@"Undo" target:nil action:NULL];
+    [acts addItemWithTitle:@"Redo" icon:LMIconRedo command:@"Redo" target:nil action:NULL];
+    [acts addItemWithTitle:@"Copy" icon:LMIconCopy command:@"Copy" target:nil action:NULL];
+    [acts addItemWithTitle:@"Locked" icon:-1 command:@"Locked" target:nil action:NULL];
+    [acts setEnabled:NO atIndex:3];
+    [b addSubview:acts];
+
+    splitStatus=label(b,@"Active: Bold, Code",22,220,332,13,NO,accent);
 }
 - (void)moreText {
     Card *b=card(page,@"Search & suggestions",39,120,380,252);
@@ -711,7 +803,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         else if ([v isKindOfClass:[LMProgress class]]) [(LMProgress *)v setActive:NO];
         else if ([v isKindOfClass:[LMLoadingIndicator class]]) [(LMLoadingIndicator *)v setActive:NO];
     }
-    wavyMeter=nil; ringMeter=nil; progress=nil;
+    wavyMeter=nil; ringMeter=nil; progress=nil; splitStatus=nil;
     form=nil; reader=nil; sample=nil;
     showingLibrary=NO;
     for (NSView *v in [library subviews]) if ([v isKindOfClass:[SidebarButton class]]) {

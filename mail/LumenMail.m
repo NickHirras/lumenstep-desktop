@@ -419,7 +419,7 @@ typedef enum { LMPageMailboxes = 0, LMPageMessages, LMPageMessage } LMPage;
 static NSString *const LMOutboxSource = @"local:outbox";
 static NSString *const LMDraftsSource = @"local:drafts";
 
-@interface LMMailController : NSObject {
+@interface LMMailController : NSObject <LMSplitButtonMenuProvider> {
     LMAccountClient *client;
     LMailMboxStore *localStore;
     BOOL demoLoggedInitial;
@@ -447,8 +447,9 @@ static NSString *const LMDraftsSource = @"local:drafts";
     BOOL previousHTML, previousPictures;
     NSScrollView *sidebarScroll, *listScroll, *bodyScroll;
     NSSearchField *searchField;
-    LMPill *composeBtn, *refreshBtn, *mailboxesBtn, *backBtn, *replyBtn, *forwardBtn, *readBtn, *starBtn,
+    LMPill *composeBtn, *refreshBtn, *mailboxesBtn, *backBtn, *readBtn, *starBtn,
            *prevBtn, *nextBtn, *localBtn, *accountsBtn, *emptyBtn, *bannerBtn, *bannerDismiss, *editDraftBtn, *discardDraftBtn;
+    LMSplitButton *replySplit;
 
     NSRect sidebarRect, listRect, readerRect;
     BOOL showSidebar, showList, showReader;
@@ -544,6 +545,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)layoutAll;
 - (void)composeMessage:(id)sender;
 - (void)replyToMessage:(id)sender;
+- (void)replyAllToMessage:(id)sender;
 - (void)forwardMessage:(id)sender;
 - (void)toggleRead:(id)sender;
 - (void)toggleStar:(id)sender;
@@ -2717,8 +2719,14 @@ static NSString *LMResolveSeedDirectory(void) {
     refreshBtn = [self pill:@"" style:LMPillSecondary glyph:LMGRefresh action:@selector(refreshMail:)];
     mailboxesBtn = [self pill:@"Folders" style:LMPillGhost glyph:LMGSidebar action:@selector(showMailboxes:)];
     backBtn = [self pill:@"Messages" style:LMPillGhost glyph:LMGBack action:@selector(showMessages:)];
-    replyBtn = [self pill:@"Reply" style:LMPillSecondary glyph:LMGReply action:@selector(replyToMessage:)];
-    forwardBtn = [self pill:@"Forward" style:LMPillSecondary glyph:LMGForward action:@selector(forwardMessage:)];
+    replySplit = [[[LMSplitButton alloc] initWithFrame:NSZeroRect title:@"Reply" target:self action:@selector(replyToMessage:)] autorelease];
+    [replySplit setIcon:LMIconUndo];
+    [replySplit setOutlined:YES];
+    [replySplit setFont:LMFont(12.5, NO)];
+    [replySplit setPrimaryLabel:@"Reply (Ctrl+R)"];
+    [replySplit setMenuLabel:@"More reply and forward actions"];
+    [replySplit setMenuProvider:self];
+    [surface addSubview:replySplit];
     readBtn = [self pill:@"Mark Unread" style:LMPillSecondary glyph:LMGMail action:@selector(toggleRead:)];
     starBtn = [self pill:@"Star" style:LMPillSecondary glyph:LMGStar action:@selector(toggleStar:)];
     prevBtn = [self pill:@"" style:LMPillGhost glyph:LMGPrev action:@selector(selectPreviousMessage:)];
@@ -2737,8 +2745,6 @@ static NSString *LMResolveSeedDirectory(void) {
     [refreshBtn setToolTip:@"Get New Mail"];
     [prevBtn setToolTip:@"Previous Message"];
     [nextBtn setToolTip:@"Next Message"];
-    [replyBtn setToolTip:@"Reply"];
-    [forwardBtn setToolTip:@"Forward"];
     [searchField setToolTip:@"Search this mailbox"];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Mail"];
     readingPanel = [[[LMReadingPanel alloc] initWithController:self] autorelease];
@@ -3015,7 +3021,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     // Reader
     BOOL showMessage = showReader && selectedRow != nil;
     BOOL draftView = [self isDraftView];
-    NSArray *toolbar = [NSArray arrayWithObjects:backBtn, replyBtn, forwardBtn, readBtn, starBtn, prevBtn, nextBtn, editDraftBtn, discardDraftBtn, nil];
+    NSArray *toolbar = [NSArray arrayWithObjects:backBtn, replySplit, readBtn, starBtn, prevBtn, nextBtn, editDraftBtn, discardDraftBtn, nil];
     BOOL waiting = showMessage && (bodyLoading || (layoutJob && ![selectedRow objectForKey:@"layoutReady"]));
     if (waiting != waitingForBody) {
         waitingForBody = waiting;
@@ -3045,12 +3051,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [discardDraftBtn setTitle:right-left >= 248 ? @"Discard" : @""];
             LMPlace(discardDraftBtn,NSMakeRect(left+editWidth+8,ty,MIN(100,right-left-editWidth-8),LMSizeControl), YES);
         } else {
-            CGFloat rw1 = titles ? 86 : 34, fw = titles ? 104 : 34;
-            [replyBtn setTitle:titles ? @"Reply" : @""];
-            [forwardBtn setTitle:titles ? @"Forward" : @""];
-            LMPlace(replyBtn, NSMakeRect(left, ty, rw1, LMSizeControl), YES);
-            LMPlace(forwardBtn, NSMakeRect(left + rw1 + 8, ty, fw, LMSizeControl), YES);
-            left += rw1 + fw + 16;
+            CGFloat rw1 = titles ? 116 : 68;
+            [replySplit setTitle:titles ? @"Reply" : @""];
+            LMPlace(replySplit, NSMakeRect(left, ty, rw1, LMSizeControl), YES);
+            [replySplit layoutSegments];
+            left += rw1 + 8;
             if (right-left >= 160) {
                 LMPlace(nextBtn, NSMakeRect(right-34,ty,34,LMSizeControl),YES);
                 LMPlace(prevBtn, NSMakeRect(right-70,ty,34,LMSizeControl),YES);
@@ -3072,8 +3077,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [starBtn setEnabled:canWrite];
             [readBtn setEnabled:canWrite];
             BOOL bodyReady = !bodyLoading && !bodyError;
-            [replyBtn setEnabled:bodyReady];
-            [forwardBtn setEnabled:bodyReady];
+            [replySplit setEnabled:bodyReady];
         }
         if (rtl) for (NSView *control in toolbar) if (![control isHidden])
             [control setFrame:LMLogicalRect(readerRect,[control frame],YES)];
@@ -4227,8 +4231,22 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     return a;
 }
 
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)split {
+    if (split != replySplit) return nil;
+    BOOL bodyReady = selectedRow != nil && !bodyLoading && !bodyError && ![self isDraftView];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Reply Options"] autorelease];
+    NSMenuItem *r = [menu addItemWithTitle:@"Reply" action:@selector(replyToMessage:) keyEquivalent:@"r"];
+    [r setTarget:self]; [r setEnabled:bodyReady];
+    NSMenuItem *ra = [menu addItemWithTitle:@"Reply All" action:@selector(replyAllToMessage:) keyEquivalent:@"R"];
+    [ra setTarget:self]; [ra setEnabled:bodyReady];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *fwd = [menu addItemWithTitle:@"Forward" action:@selector(forwardMessage:) keyEquivalent:@"f"];
+    [fwd setTarget:self]; [fwd setEnabled:bodyReady];
+    return menu;
+}
+
 - (void)replyToMessage:(id)sender {
-    if (sender != replyBtn) [replyBtn acknowledgePress];
+    if (sender != [replySplit primaryButton]) [replySplit acknowledgePress];
     if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) return;
     NSString *address = [self replyAddress];
     if (!address) { [self showBanner:@"This message has no address to reply to." kind:1]; return; }
@@ -4240,8 +4258,40 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         LMailReplySubject(LMailString([selectedRow objectForKey:@"title"])), @"subject", body, @"body", nil] focusBody:YES how:@"reply"];
 }
 
+- (void)replyAllToMessage:(id)sender {
+    if (sender != [replySplit primaryButton]) [replySplit acknowledgePress];
+    if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) return;
+    NSString *address = [self replyAddress];
+    if (!address) { [self showBanner:@"This message has no address to reply to." kind:1]; return; }
+    NSString *account = LMailString([source objectForKey:@"account"]);
+    NSString *from = [self inboxSourceForAccount:account] ?: [self defaultSenderSourceId];
+    NSString *selfAddr = [account lowercaseString];
+    NSString *primaryLower = [address lowercaseString];
+    NSMutableArray *ccList = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet setWithObject:primaryLower];
+    if ([selfAddr length]) [seen addObject:selfAddr];
+    for (NSString *field in [NSArray arrayWithObjects:@"to", @"cc", nil]) {
+        NSString *raw = LMailString([selectedRow objectForKey:field]);
+        for (NSString *part in [raw componentsSeparatedByString:@","]) {
+            NSString *problem = nil;
+            NSString *parsed = LMailRecipient([part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]], &problem);
+            if (![parsed length]) continue;
+            NSString *lower = [parsed lowercaseString];
+            if ([seen containsObject:lower]) continue;
+            [seen addObject:lower];
+            [ccList addObject:parsed];
+        }
+    }
+    NSString *body = LMailQuote(LMailString([selectedRow objectForKey:@"detail"]), LMailString([selectedRow objectForKey:@"subtitle"]),
+                                LMailString([selectedRow objectForKey:@"date"]));
+    NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithObjectsAndKeys:from ?: @"", @"source", address, @"to",
+        LMailReplySubject(LMailString([selectedRow objectForKey:@"title"])), @"subject", body, @"body", nil];
+    if ([ccList count]) [draft setObject:[ccList componentsJoinedByString:@", "] forKey:@"cc"];
+    [self openComposerWithDraft:draft focusBody:YES how:@"reply-all"];
+}
+
 - (void)forwardMessage:(id)sender {
-    if (sender != forwardBtn) [forwardBtn acknowledgePress];
+    if (sender != [replySplit primaryButton]) [replySplit acknowledgePress];
     if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) return;
     NSString *account = LMailString([source objectForKey:@"account"]);
     NSString *from = [self inboxSourceForAccount:account] ?: [self defaultSenderSourceId];
@@ -4516,7 +4566,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (sel_isEqual(a,@selector(saveAttachments:))) return message && [[selectedRow objectForKey:@"attachments"] count] > 0;
     if (sel_isEqual(a,@selector(undoDiscard:))) return [discarded count] > 0;
     if (sel_isEqual(a,@selector(composeMessage:))) return YES;
-    if (sel_isEqual(a,@selector(replyToMessage:)) || sel_isEqual(a,@selector(forwardMessage:))) return message && !bodyLoading && !bodyError;
+    if (sel_isEqual(a,@selector(replyToMessage:)) || sel_isEqual(a,@selector(replyAllToMessage:)) || sel_isEqual(a,@selector(forwardMessage:))) return message && !bodyLoading && !bodyError;
     if (sel_isEqual(a,@selector(toggleRead:)) || sel_isEqual(a,@selector(toggleStar:)))
         return message && ![self sourceReadonly] && !LMailBool([selectedRow objectForKey:@"restricted"]);
     if (sel_isEqual(a,@selector(selectNextMessage:))) return ready && ([nextBtn isEnabled] || hasMore);
@@ -4634,6 +4684,7 @@ static void LMQuitSignal(int sig) {
     [[main addItemWithTitle:@"Message" action:NULL keyEquivalent:@""] setSubmenu:msg];
     [self item:@"Save Attachments" in:msg action:@selector(saveAttachments:) target:controller key:@"" mask:0];
     [self item:@"Reply" in:msg action:@selector(replyToMessage:) target:controller key:@"r" mask:cmd];
+    [self item:@"Reply All" in:msg action:@selector(replyAllToMessage:) target:controller key:@"R" mask:cmdShift];
     [self item:@"Forward" in:msg action:@selector(forwardMessage:) target:controller key:@"F" mask:cmdShift];
     [msg addItem:[NSMenuItem separatorItem]];
     [self item:@"Mark Read or Unread" in:msg action:@selector(toggleRead:) target:controller key:@"U" mask:cmdShift];

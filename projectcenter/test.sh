@@ -109,8 +109,8 @@ grep -q gnustep-wayland "/proc/$child/maps" || fail "the sample does not use the
 shot running 1.5
 pass "Run builds the fixed project and opens the edited application"
 # The sample window has the focus, so use the toolbar.
-click 532 132
-click 532 132
+click 558 132
+click 558 132
 wait_for 10 "the sample to stop" gone Tidewatch
 pass "Stop ends the application"
 
