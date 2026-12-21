@@ -105,5 +105,6 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == v0.7.1-1 ]]; then notes=(--notes-file ../docs/release-0.7.1.md); fi
           if [[ "$GITHUB_REF_NAME" == v0.7.2-1 || "$GITHUB_REF_NAME" == v0.7.2-2 ]]; then notes=(--notes-file ../docs/release-0.7.2.md); fi
           if [[ "$GITHUB_REF_NAME" == v0.7.3-1 ]]; then notes=(--notes-file ../docs/release-0.7.3.md); fi
+          if [[ "$GITHUB_REF_NAME" == v0.8.0-1 ]]; then notes=(--notes-file ../docs/release-0.8.md); fi
           gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" \
             --title "LumenStep $GITHUB_REF_NAME" *.tar.gz SHA256SUMS
