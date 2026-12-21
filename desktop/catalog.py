@@ -176,7 +176,7 @@ class Pins:
         self.watch_path = Path(GLib.get_user_config_dir()) / 'lumenstep/dock.json'
         self.path = self.watch_path if persistent else None
         self._defaults = list(defaults)
-        self.order = list(defaults)
+        self.order = list(self._defaults)
         self.folders = []
         self.pairs = []
         self._has_explicit_apps = False

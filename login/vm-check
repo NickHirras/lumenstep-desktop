@@ -306,7 +306,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep .8
     click 900 325
     click 1000 509
-    click 645 598
+    click 645 610
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     test -s "$profile/.config/lumenstep-appearance.json"
     guest wlrctl toplevel close state:active

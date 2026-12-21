@@ -309,6 +309,15 @@ lumen_destroy_snapshot(struct lumen_view_anim *a)
 	}
 }
 
+static inline struct wlr_xdg_surface *
+lumen_try_xdg_surface_from_view(struct view *view)
+{
+	if (!view || view->type != LAB_XDG_SHELL_VIEW || !view->surface) {
+		return NULL;
+	}
+	return wlr_xdg_surface_try_from_wlr_surface(view->surface);
+}
+
 static void
 lumen_restore_content_scale(struct view *view)
 {
@@ -318,7 +327,7 @@ lumen_restore_content_scale(struct view *view)
 	struct wlr_scene_tree *surf_tree = NULL;
 	lumen_find_surface_buffer(view->content_tree, view->surface, 0, &surf_tree);
 	if (surf_tree && view->type == LAB_XDG_SHELL_VIEW) {
-		struct wlr_xdg_surface *xdg = xdg_surface_from_view(view);
+		struct wlr_xdg_surface *xdg = lumen_try_xdg_surface_from_view(view);
 		if (xdg) {
 			struct wlr_box geo = {0};
 			wlr_xdg_surface_get_geometry(xdg, &geo);
@@ -344,7 +353,7 @@ lumen_view_anim_apply(struct view *view)
 		.height = view->current.height,
 	};
 	if (view->type == LAB_XDG_SHELL_VIEW) {
-		struct wlr_xdg_surface *xdg = xdg_surface_from_view(view);
+		struct wlr_xdg_surface *xdg = lumen_try_xdg_surface_from_view(view);
 		if (xdg) {
 			wlr_xdg_surface_get_geometry(xdg, &geo);
 		}
@@ -461,7 +470,7 @@ lumen_view_anim_arm(struct view *view)
 	if (main_buf && main_buf->buffer) {
 		a->armed_buffer = wlr_buffer_lock(main_buf->buffer);
 		if (view->type == LAB_XDG_SHELL_VIEW) {
-			struct wlr_xdg_surface *xdg = xdg_surface_from_view(view);
+			struct wlr_xdg_surface *xdg = lumen_try_xdg_surface_from_view(view);
 			struct wlr_box geo = {0};
 			if (xdg) {
 				wlr_xdg_surface_get_geometry(xdg, &geo);

@@ -873,6 +873,8 @@ dock_file.write_text(json.dumps({{
 pins_def = Pins(['default.desktop'])
 assert pins_def.order == ['default.desktop']
 assert len(pins_def.pairs) == 1 and pins_def.pairs[0]['id'] == p1['id']
+pins_non_persist = Pins((k for k in ['a.desktop', 'b.desktop']), persistent=False)
+assert pins_non_persist.order == ['a.desktop', 'b.desktop']
 """], cwd=HERE, env=dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp,
                          DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
 

@@ -473,8 +473,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [super dealloc];
 }
 
-- (void)appearanceChanged:(NSNotification *)note {
-    (void)note;
+- (void)appearanceChanged:(NSNotification *)notification {
+    (void)notification;
     LMAppearanceRefresh();
     LMPalette p = LMPaletteCurrent();
     if ([self window]) [[self window] setBackgroundColor:LMRawColor(p.windowBg)];

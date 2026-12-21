@@ -163,14 +163,14 @@ PY
     point 580 350
     echo rdown >&3; sleep .08; echo rup >&3; sleep .35
     grim -g '330,260 700x565' /out/editor-context.png
-    point 720 610
+    point 720 570
     sleep .25
     grim -g '330,230 930x600' /out/editor-cascade.png
     # Cross Markdown diagonally to a Lines command. Both the parent and
     # child should be highlighted even after the normal hover delay.
-    echo "767 644" >&3; sleep .16; echo "868 676" >&3; sleep .35
+    echo "767 602" >&3; sleep .16; echo "868 634" >&3; sleep .35
     grim -g '330,230 930x600' /out/editor-diagonal.png
-    point 720 644
+    point 720 602
     sleep .25
     grim -g '330,230 930x600' /out/editor-markdown.png
     python3 - <<'PY'
@@ -178,14 +178,14 @@ from PIL import Image
 def colors(name):
     image = Image.open('/out/editor-' + name + '.png')
     # Sample row padding to avoid text and the pointer.
-    return [image.getpixel(p) for p in ((264,382), (264,414), (510,446))]
+    return [image.getpixel(p) for p in ((264,340), (264,372), (510,404))]
 lines, plain, _ = colors('cascade')
 assert lines != plain
 assert colors('diagonal') == [lines, plain, lines]
 assert colors('markdown') == [plain, lines, plain]
 PY
     wtype -s 100 -k Escape -s 90
-    click 640 476
+    click 640 402
     timeout 3 wl-paste -n | grep 'The light before sunrise'
     # Enter the Lines submenu from the keyboard and invoke Duplicate Lines.
     wtype -s 100 -M shift -k F10 -m shift -k l -k Right -k Return

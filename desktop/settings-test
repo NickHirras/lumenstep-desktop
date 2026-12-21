@@ -24,7 +24,7 @@ grim /out/settings-defaults.png
 # Clearing the query restores the page from before the first search.
 wtype -k Escape -s 250
 grep -Fx 'Network' /out/settings-page
-wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
+wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
 sleep .5
 grep -Fx 'Desktop & Dock' /out/settings-page
 wtype -k Up
@@ -67,7 +67,7 @@ wtype -M ctrl -k z -m ctrl -s 350
 grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
 click 900 325
 click 1000 509
-click 645 598
+click 645 610
 point 1599 999
 grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
 grim /out/settings-dark.png

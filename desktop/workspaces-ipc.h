@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <wlr/types/wlr_xdg_shell.h>
 #include "common/buf.h"
 #include "tile-geometry.h"
 
@@ -203,6 +204,18 @@ lumen_workspace_by_id(struct server *server, uint32_t id)
 	return NULL;
 }
 
+static bool
+lumen_ws_view_alive(struct view *v)
+{
+	if (!v || (!v->mapped && !v->minimized)) {
+		return false;
+	}
+	if (v->type == LAB_XDG_SHELL_VIEW) {
+		return v->surface && wlr_xdg_surface_try_from_wlr_surface(v->surface) != NULL;
+	}
+	return v->surface != NULL || v->mapped;
+}
+
 static int
 lumen_workspace_window_count(struct server *server, struct workspace *ws,
 		int *out_tiled)
@@ -211,7 +224,7 @@ lumen_workspace_window_count(struct server *server, struct workspace *ws,
 	int tiled = 0;
 	struct view *v;
 	wl_list_for_each(v, &server->views, link) {
-		if ((!v->mapped && !v->minimized) || v->workspace != ws
+		if (!lumen_ws_view_alive(v) || v->workspace != ws
 				|| v->visible_on_all_workspaces
 				|| v != view_get_root(v)
 				|| view_contains_window_type(v, NET_WM_WINDOW_TYPE_DIALOG)
@@ -372,7 +385,8 @@ lumen_ws_write_state_file(const char *data, size_t len)
 void
 lumen_workspaces_publish(struct server *server)
 {
-	if (!server || !getenv("LUMEN_SESSION") || wl_list_empty(&server->workspaces.all)) {
+	if (!server || !g_ws.server || !getenv("LUMEN_SESSION")
+			|| wl_list_empty(&server->workspaces.all)) {
 		return;
 	}
 	struct buf b = BUF_INIT;
@@ -483,7 +497,7 @@ lumen_ws_view_conflicts_on(struct server *server, struct view *m,
 	struct view *other;
 	wl_list_for_each(other, &server->views, link) {
 		if (other == m || other->workspace != target || other->output != m->output
-				|| (!other->mapped && !other->minimized)) {
+				|| !lumen_ws_view_alive(other)) {
 			continue;
 		}
 		struct wlr_box overlap;
@@ -536,7 +550,7 @@ lumen_workspace_remove(struct server *server, struct workspace *ws)
 	struct view *v;
 	wl_list_for_each(v, &server->views, link) {
 		if (v->workspace != ws || !v->tile.group || v->visible_on_all_workspaces
-				|| (!v->mapped && !v->minimized)) {
+				|| !lumen_ws_view_alive(v)) {
 			continue;
 		}
 		int gi = -1;
@@ -986,7 +1000,7 @@ lumen_ws_find_view(struct server *server, uint64_t view_id)
 	}
 	struct view *v;
 	wl_list_for_each(v, &server->views, link) {
-		if (v->lumen_id == view_id && (v->mapped || v->minimized)) {
+		if (v->lumen_id == view_id && lumen_ws_view_alive(v)) {
 			return v;
 		}
 	}
