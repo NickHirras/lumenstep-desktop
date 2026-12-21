@@ -15,6 +15,7 @@ from dock_stacks import (
     scan_folder_stack,
 )
 from native_controls import artwork
+from tile_pairs import is_pair_key, pair_accessible_label, pair_id_from_key
 
 
 def _activities_controller(desktop):
@@ -55,6 +56,14 @@ class NativeLauncher:
                 return list(res)
         return []
 
+    def _pair_keys(self):
+        fn = getattr(self.apps, '_pair_keys', None)
+        if callable(fn):
+            res = fn()
+            if isinstance(res, (list, tuple)):
+                return list(res)
+        return []
+
     def _folder_snapshot(self, key):
         fn = getattr(self.apps, '_folder_snapshot', None)
         if callable(fn):
@@ -66,6 +75,23 @@ class NativeLauncher:
 
     def tile(self, key):
         scale = max(self.layers.scales.values(), default=1)
+        if is_pair_key(key):
+            pair = self.apps.pins.get_pair(pair_id_from_key(key))
+            scheme = self.desktop.settings.appearance.effective_scheme()
+            pair_sig = (
+                pair['name'], pair['layout'], tuple(pair['cuts']),
+                tuple((m['app'], m['cell']) for m in pair['members']),
+                scheme,
+            ) if pair else None
+            identity = (key, scale, pair_sig)
+            if identity not in self.images:
+                if len(self.images) >= 128:
+                    self.images.clear()
+                self.images[identity] = artwork(self.apps.art(key, 52, scale))
+            tile = dict(key=key, title=self.apps.title(key), image=self.images[identity], isPair=True)
+            if pair is not None:
+                tile['accessibleLabel'] = pair_accessible_label(pair)
+            return tile
         if is_folder_key(key):
             snap = self._folder_snapshot(key)
             identity = (key, scale, snap.signature if snap else None)
@@ -91,12 +117,24 @@ class NativeLauncher:
         appearance = d.settings.appearance
         pins = self.keys()
         transient = self.apps._transient_order
+        pair_keys = self._pair_keys()
+        tp = getattr(self.desktop, 'tile_pairs', None)
+        pair_sigs = tuple(
+            (
+                pk,
+                (p := self.apps.pins.get_pair(pair_id_from_key(pk))) and p['name'],
+                p and p['layout'],
+                p and tuple(p['cuts']),
+                p and tuple((m['app'], m['cell']) for m in p['members']),
+            )
+            for pk in pair_keys
+        )
         folder_keys = self._folder_keys()
         folder_sigs = tuple(
             (fk, getattr(self._folder_snapshot(fk), 'signature', None)) for fk in folder_keys
         )
         animate = animations()
-        status = {key: self.apps.status(key) for key in [*pins, *transient, SETTINGS]}
+        status = {key: self.apps.status(key) for key in [*pins, *transient, *pair_keys, SETTINGS]}
         act = _activities_controller(d)
         act_summaries = {}
         if act is not None:
@@ -115,7 +153,7 @@ class NativeLauncher:
             for k, v in sorted(handoffs.items())
         )
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
-                     tuple(transient), folder_sigs, status, act_sig, handoff_sig, d.preferences.size, d.preferences.dodge,
+                     tuple(transient), pair_sigs, folder_sigs, status, act_sig, handoff_sig, d.preferences.size, d.preferences.dodge,
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
@@ -125,7 +163,7 @@ class NativeLauncher:
             self.images.pop((key, scale), None)
         layouts = {}
         self.overflow.clear()
-        trailing = [*transient, *folder_keys]
+        trailing = [*transient, *pair_keys, *folder_keys]
         for output, (width, _) in self.layers.sizes.items():
             fixed, running, overflow = dock_layout(width, d.preferences.size, pins, trailing)
             self.overflow[output] = overflow
@@ -311,6 +349,11 @@ class NativeLauncher:
         elif kind == 'activate':
             if key == GRID:
                 self.toggle(message['output'])
+            elif is_pair_key(key):
+                self.close_stack()
+                tp = getattr(self.desktop, 'tile_pairs', None)
+                if tp is not None:
+                    tp.activate_pair(pair_id_from_key(key), output_name=message.get('output'))
             elif is_folder_key(key):
                 self.open_stack(key, message)
             elif key == MORE or self.apps.status(key)[0] > 1:
@@ -318,6 +361,22 @@ class NativeLauncher:
             else:
                 self.close_stack()
                 self.apps.activate_app(key)
+        elif kind == 'launcherTileDrag':
+            self._dispatch_tile_drag(message)
+        elif kind == 'launcherTileOpen':
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if tp is not None and key in self.apps.catalog.apps:
+                self.search = None
+                tp.open_app_tiled(
+                    key,
+                    int(message.get('layout', 0)),
+                    int(message.get('cell', 0)),
+                    output_name=message.get('output'),
+                )
+        elif kind == 'launcherPairRename':
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if tp is not None and message.get('action') == 'save':
+                tp.rename_pair(message.get('pairId'), message.get('name', ''))
         elif kind == 'launcherContext':
             self.menu(key, message)
         elif kind == 'launcherAction' and message['generation'] == self.generation:
@@ -361,6 +420,41 @@ class NativeLauncher:
                     index = pins.index(key) + message['direction']
                     if 0 <= index < len(pins):
                         self.change(key, pins[index])
+
+    def _dispatch_tile_drag(self, message):
+        tp = getattr(self.desktop, 'tile_pairs', None)
+        if tp is None:
+            return
+        phase = message.get('phase')
+        if phase == 'cancel':
+            tp.cancel_drag()
+            return
+        out = message.get('output') or next(iter(self.layers.sizes), None)
+        ow, oh = self.layers.sizes.get(out, (1280, 800))
+        source = message.get('source', 'dock')
+        dock_rect = None
+        if source == 'dock':
+            dock_w = float(message.get('dockWidth', 0))
+            dock_h = float(message.get('dockHeight', 0))
+            dx = float(message.get('dockX', 0))
+            dy_from_bottom = float(message.get('dockY', 0))
+            dock_left = (ow - dock_w) * 0.5
+            dock_top = oh - dock_h - 8.0
+            dock_rect = (dock_left, dock_top, dock_w, dock_h)
+            x = dock_left + dx
+            y = oh - 8.0 - dy_from_bottom
+        else:
+            x = float(message.get('x', -1))
+            y = float(message.get('y', -1))
+        key = message.get('key')
+        if phase == 'move':
+            if tp._drag is None and key and key in self.apps.catalog.apps:
+                tp.start_drag(key, output_name=out, source=source, dock_rect=dock_rect)
+            tp.update_drag(x, y, output_name=out, dock_rect=dock_rect)
+        elif phase == 'drop':
+            if source == 'launcher':
+                self.search = None
+            tp.commit_drag(x, y)
 
     def _dispatch_stack(self, message):
         action = message.get('action')

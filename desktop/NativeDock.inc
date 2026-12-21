@@ -133,7 +133,7 @@ typedef struct {
     NSMutableArray *images;
     int size, pitch, pinned, hover, pressed, gapIndex, focus;
     NSPoint start;
-    BOOL dragging;
+    BOOL dragging, tileDragging;
     DockMotion *motion;
     NSTimer *timer;
     double lastFrame;
@@ -226,7 +226,14 @@ typedef struct {
     if (!window) {
         [timer invalidate];
         timer = nil;
-        if (dragging) [(LayerWindow *)[self window] setKeyboardActive:NO];
+        if (tileDragging) {
+            tileDragging = NO;
+            sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+                @"launcherTileDrag", @"kind", @"dock", @"source", @"cancel", @"phase", nil]);
+            [(LayerWindow *)[self window] setKeyboardActive:NO];
+        } else if (dragging) {
+            [(LayerWindow *)[self window] setKeyboardActive:NO];
+        }
     }
     [super viewWillMoveToWindow:window];
 }
@@ -284,6 +291,35 @@ typedef struct {
     if (i < 0 || i >= (int)[images count]) return NO;
     NSString *key = [self keyAt:i];
     return [key isKindOfClass:[NSString class]] && [key hasPrefix:@"folder:"];
+}
+- (BOOL)isPairAt:(int)i {
+    if (i < 0 || i >= (int)[images count]) return NO;
+    NSString *key = [self keyAt:i];
+    return [key isKindOfClass:[NSString class]] && [key hasPrefix:@"pair:"];
+}
+- (BOOL)isTileDraggableAt:(int)i {
+    if (i < 1 || i >= (int)[images count]) return NO;
+    NSString *key = [self keyAt:i];
+    if (![key isKindOfClass:[NSString class]]) return NO;
+    if ([key isEqual:@":apps"] || [key isEqual:@":more"] ||
+        [key isEqual:@"org.lumenstep.settings.desktop"] ||
+        [key hasPrefix:@"folder:"] || [key hasPrefix:@"pair:"]) return NO;
+    return YES;
+}
+- (void)sendTileDrag:(NSString *)phase point:(NSPoint)p {
+    LayerWindow *window = (LayerWindow *)[self window];
+    NSRect b = [self bounds];
+    NSString *key = (pressed >= 0 && pressed < (int)[images count]) ? [self keyAt:pressed] : @"";
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"launcherTileDrag", @"kind",
+        @"dock", @"source",
+        phase, @"phase",
+        key, @"key",
+        [window output] ?: @"", @"output",
+        [NSNumber numberWithDouble:p.x], @"dockX",
+        [NSNumber numberWithDouble:p.y], @"dockY",
+        [NSNumber numberWithDouble:NSWidth(b)], @"dockWidth",
+        [NSNumber numberWithDouble:NSHeight(b)], @"dockHeight", nil]);
 }
 - (NSArray *)draggedPathsFromInfo:(id<NSDraggingInfo>)sender {
     id raw = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
@@ -513,8 +549,26 @@ typedef struct {
     [self animate];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (pressed < 1 || pressed >= pinned) return;
+    if (pressed < 1 || pressed >= (int)[images count]) return;
     NSPoint p = [event locationInWindow];
+    if (tileDragging) {
+        [self sendTileDrag:@"move" point:p];
+        return;
+    }
+    if ([self isTileDraggableAt:pressed] && p.y > NSHeight([self bounds]) + 14.0 &&
+        hypot(p.x - start.x, p.y - start.y) >= 8.0) {
+        if (dragging) {
+            dragging = NO;
+            [self moveGap:-1];
+        }
+        tileDragging = YES;
+        focus = hover = -1;
+        [(LayerWindow *)[self window] setKeyboardActive:YES];
+        [self sendTileDrag:@"move" point:p];
+        [self syncSlotSprings:NO];
+        return;
+    }
+    if (pressed >= pinned) return;
     if (!dragging) {
         if (hypot(p.x-start.x, p.y-start.y) < 5) return;
         dragging = YES;
@@ -544,6 +598,16 @@ typedef struct {
     NSString *s = [event charactersIgnoringModifiers];
     if (![s length]) return;
     unichar key = [s characterAtIndex:0];
+    if (tileDragging) {
+        if (key == 27) {
+            tileDragging = NO;
+            [self sendTileDrag:@"cancel" point:NSZeroPoint];
+            [(LayerWindow *)[self window] setKeyboardActive:NO];
+            gapIndex = pressed = -1;
+            [self syncSlotSprings:NO];
+        }
+        return;
+    }
     if (dragging) { if (key == 27) [self finishDrag:-1]; return; }
     if (focus < 0) return;
     int n = [images count];
@@ -566,6 +630,15 @@ typedef struct {
     }
 }
 - (void)mouseUp:(NSEvent *)event {
+    if (tileDragging) {
+        NSPoint p = [event locationInWindow];
+        tileDragging = NO;
+        [self sendTileDrag:@"drop" point:p];
+        [(LayerWindow *)[self window] setKeyboardActive:NO];
+        gapIndex = pressed = -1;
+        [self syncSlotSprings:NO];
+        return;
+    }
     if (dragging) [self finishDrag:[self target:event]];
     else if (pressed >= 0 && pressed == [self hit:event]) [self invoke:pressed context:NO];
     pressed = -1;
@@ -751,6 +824,8 @@ static NSString *dockMenuGroupOf(NSString *key) {
     if ([key hasPrefix:@"window:"]) return @"window";
     if ([key hasPrefix:@"action:"]) return @"action";
     if ([key hasPrefix:@"recent:"] || [key isEqual:@"recent-clear"]) return @"recent";
+    if ([key hasPrefix:@"tile-"]) return @"tile";
+    if ([key hasPrefix:@"pair-"]) return @"pair";
     if ([key hasPrefix:@"stack-"]) return @"stack";
     return @"app";
 }
@@ -838,6 +913,12 @@ static LMIcon dockIconForPath(NSString *path) {
         if ([grp isEqual:@"recent"] && ![prevGrp isEqual:@"recent"]) {
             [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
                 @"hdr", @"kind", @"Recent Files", @"title",
+                [NSNumber numberWithDouble:y], @"y", [NSNumber numberWithDouble:22.0], @"h", nil]];
+            y += 22.0;
+        }
+        if ([grp isEqual:@"tile"] && ![prevGrp isEqual:@"tile"]) {
+            [entries addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"hdr", @"kind", @"Tile Window", @"title",
                 [NSNumber numberWithDouble:y], @"y", [NSNumber numberWithDouble:22.0], @"h", nil]];
             y += 22.0;
         }
@@ -1623,6 +1704,184 @@ static LMIcon dockIconForPath(NSString *path) {
             [NSNumber numberWithInt:serial], @"serial", nil]);
         return;
     }
+    [window setAcceptsMouseMovedEvents:YES];
+    [window setKeyboardActive:YES];
+    [window makeKeyWindow];
+    [window makeFirstResponder:view];
+}
+@end
+
+// ---------------------------------------------------------------------------
+// AppKit Tile Pair Rename Dialog
+// ---------------------------------------------------------------------------
+
+@interface PairRenameController : NSObject {
+    LayerWindow *window;
+}
+- (void)close;
+- (void)receive:(NSDictionary *)message;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@interface PairRenameView : NSView {
+    PairRenameController *owner;
+    NSDictionary *state;
+    NSMutableString *draft;
+    int hoverBtn;
+}
+- (id)initWithOwner:(PairRenameController *)controller;
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation PairRenameView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithOwner:(PairRenameController *)controller {
+    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    owner = controller;
+    draft = [NSMutableString new];
+    hoverBtn = -1;
+    return self;
+}
+- (void)update:(NSDictionary *)message {
+    [state release];
+    state = [message retain];
+    [draft setString:[message objectForKey:@"name"] ?: @""];
+    [self setNeedsDisplay:YES];
+}
+- (NSRect)cardRect {
+    NSRect b = [self bounds];
+    CGFloat w = MIN(360.0, MAX(240.0, NSWidth(b) - 32.0));
+    CGFloat h = 150.0;
+    return NSMakeRect(round((NSWidth(b) - w) * 0.5), round((NSHeight(b) - h) * 0.5), w, h);
+}
+- (NSRect)cancelRect {
+    NSRect c = [self cardRect];
+    return NSMakeRect(NSMaxX(c) - 178.0, NSMaxY(c) - 48.0, 78.0, 32.0);
+}
+- (NSRect)saveRect {
+    NSRect c = [self cardRect];
+    return NSMakeRect(NSMaxX(c) - 92.0, NSMaxY(c) - 48.0, 74.0, 32.0);
+}
+- (void)save {
+    NSString *trimmed = [draft stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed length]) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherPairRename", @"kind",
+            @"save", @"action",
+            [state objectForKey:@"pairId"] ?: @"", @"pairId",
+            trimmed, @"name", nil]);
+    }
+    [owner close];
+}
+- (void)cancel {
+    [owner close];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length]) return;
+    unichar key = [s characterAtIndex:0];
+    BOOL ctrl = ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) != 0;
+    if (key == 27) {
+        [self cancel];
+    } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
+        [self save];
+    } else if (key == NSDeleteCharacter || key == NSBackspaceCharacter) {
+        if ([draft length]) {
+            [draft deleteCharactersInRange:[draft rangeOfComposedCharacterSequenceAtIndex:[draft length] - 1]];
+            [self setNeedsDisplay:YES];
+        }
+    } else if (ctrl && [[s lowercaseString] isEqual:@"u"]) {
+        [draft setString:@""];
+        [self setNeedsDisplay:YES];
+    } else if (!ctrl && key >= 32 && key < 0xf700 && key != 0x7f && [draft length] < 80) {
+        NSString *ch = [event characters];
+        if ([ch length]) {
+            [draft appendString:ch];
+            [self setNeedsDisplay:YES];
+        }
+    }
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int next = NSPointInRect(p, [self saveRect]) ? 1 : (NSPointInRect(p, [self cancelRect]) ? 0 : -1);
+    if (next != hoverBtn) { hoverBtn = next; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (NSPointInRect(p, [self saveRect])) { [self save]; return; }
+    if (NSPointInRect(p, [self cancelRect]) || !NSPointInRect(p, [self cardRect])) { [self cancel]; return; }
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    BOOL dark = number(state, @"dark") != 0;
+    [[LMRawColor(0x09132b) colorWithAlphaComponent:dark ? 0.44 : 0.28] setFill];
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+    NSRect c = [self cardRect];
+    NSColor *bg = rgba([state objectForKey:@"bg"]);
+    NSColor *cardBg = rgba([state objectForKey:@"cardBg"]);
+    NSColor *border = rgba([state objectForKey:@"border"]);
+    NSColor *ink = rgba([state objectForKey:@"ink"]);
+    NSColor *accent = rgba([state objectForKey:@"accent"]);
+    NSColor *accentFg = rgba([state objectForKey:@"accentFg"]);
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:c xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [bg setFill];
+    [plate fill];
+    [border setStroke];
+    [plate setLineWidth:LMStrokeRule];
+    [plate stroke];
+    shellText(@"Rename Tile Pair", NSMakeRect(NSMinX(c) + 18, NSMinY(c) + 16, NSWidth(c) - 36, 22), shellFont(15, YES, ink));
+    NSRect field = NSMakeRect(NSMinX(c) + 18, NSMinY(c) + 50, NSWidth(c) - 36, 36);
+    NSBezierPath *fp = [NSBezierPath bezierPathWithRoundedRect:field xRadius:8 yRadius:8];
+    [cardBg setFill];
+    [fp fill];
+    [accent setStroke];
+    [fp setLineWidth:1.4];
+    [fp stroke];
+    shellText([draft stringByAppendingString:@"|"], NSMakeRect(NSMinX(field) + 10, NSMinY(field), NSWidth(field) - 20, NSHeight(field)), shellFont(13.5, NO, ink));
+    NSRect cb = [self cancelRect], sb = [self saveRect];
+    NSBezierPath *cp = [NSBezierPath bezierPathWithRoundedRect:cb xRadius:8 yRadius:8];
+    [(hoverBtn == 0 ? [ink colorWithAlphaComponent:0.12] : cardBg) setFill];
+    [cp fill];
+    [border setStroke];
+    [cp stroke];
+    NSDictionary *cf = shellFont(13, YES, ink);
+    shellText(@"Cancel", NSMakeRect(round(NSMidX(cb) - [@"Cancel" sizeWithAttributes:cf].width * 0.5), NSMinY(cb), 60, NSHeight(cb)), cf);
+    NSBezierPath *sp = [NSBezierPath bezierPathWithRoundedRect:sb xRadius:8 yRadius:8];
+    [accent setFill];
+    [sp fill];
+    NSDictionary *sf = shellFont(13, YES, accentFg);
+    shellText(@"Save", NSMakeRect(round(NSMidX(sb) - [@"Save" sizeWithAttributes:sf].width * 0.5), NSMinY(sb), 50, NSHeight(sb)), sf);
+}
+- (void)dealloc {
+    [draft release];
+    [state release];
+    [super dealloc];
+}
+@end
+
+@implementation PairRenameController
+- (void)close {
+    if (!window) return;
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && [window output] && ![walls objectForKey:[window output]]) [self close];
+}
+- (void)receive:(NSDictionary *)message {
+    if (!number(message, @"show")) { [self close]; return; }
+    [self close];
+    id output = [message objectForKey:@"output"];
+    PairRenameView *view = [[PairRenameView alloc] initWithOwner:self];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output == [NSNull null] ? nil : output view:view
+        role:@"lumenstep-pair-rename" layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [view release];
+    if (!window) return;
     [window setAcceptsMouseMovedEvents:YES];
     [window setKeyboardActive:YES];
     [window makeKeyWindow];

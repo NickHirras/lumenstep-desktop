@@ -383,6 +383,7 @@ static double animationTime(void) {
     NativeLauncher *launcher;
     DockContextMenu *dockMenu;
     DockStackController *dockStack;
+    PairRenameController *pairRename;
     NativePanel *panel;
     NativeControls *controls;
     PowerControls *power;
@@ -474,6 +475,7 @@ static double animationTime(void) {
     [launcher syncOutputs:walls];
     [dockMenu syncOutputs:walls];
     [dockStack syncOutputs:walls];
+    [pairRename syncOutputs:walls];
     [panel syncOutputs:walls];
     [controls syncOutputs:walls];
     [power syncOutputs:walls];
@@ -557,9 +559,18 @@ static double animationTime(void) {
             for (LayerWindow *dock in [docks allValues]) [(Dock *)[dock contentView] releaseFocus];
         }
         [dockMenu receive:message];
+    } else if ([kind isEqual:@"launcherPairRename"]) {
+        if (number(message, @"show")) {
+            [launcher close];
+            [dockMenu close];
+            [dockStack close:YES];
+            for (LayerWindow *dock in [docks allValues]) [(Dock *)[dock contentView] releaseFocus];
+        }
+        [pairRename receive:message];
     } else if ([kind isEqual:@"launcherHide"]) {
         [launcher close];
         [dockMenu close];
+        [pairRename close];
     } else if ([kind hasPrefix:@"launcher"]) {
         if (number(message, @"show")) {
             [dockMenu close];
@@ -570,6 +581,7 @@ static double animationTime(void) {
     } else if ([kind isEqual:@"panelDismiss"]) {
         [dockMenu close];
         [dockStack close:YES];
+        [pairRename close];
         [panel close];
         [controls close:@"dismiss"];
         [power close:@"dismiss"];
@@ -724,6 +736,7 @@ static double animationTime(void) {
     launcher = [NativeLauncher new];
     dockMenu = [DockContextMenu new];
     dockStack = [DockStackController new];
+    pairRename = [PairRenameController new];
     panel = [NativePanel new];
     controls = [NativeControls new];
     dialogs = [NativeDialogs new];

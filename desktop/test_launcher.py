@@ -808,6 +808,74 @@ finally:
                          XDG_DATA_HOME=tmp + '/data', XDG_CURRENT_DESKTOP='LumenStep',
                          DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
 
+    def test_tile_pairs_dock_json_persistence(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, '-B', '-c', f"""
+import json
+from pathlib import Path
+from catalog import Pins
+
+cfg = Path({tmp!r}) / 'lumenstep'
+cfg.mkdir(parents=True)
+dock_file = cfg / 'dock.json'
+
+# 1. Fresh legacy list -> zero pairs, exact backward-compatible serialization.
+dock_file.write_text(json.dumps(['org.lumenstep.editor.desktop', 'org.lumenstep.terminal.desktop']))
+pins = Pins(['default.desktop'])
+assert pins.pairs == []
+assert pins.order == ['org.lumenstep.editor.desktop', 'org.lumenstep.terminal.desktop']
+
+# 2. Pin pair with custom 60/40 cut -> persists cleanly under "pairs" alongside "apps".
+p1 = pins.pin_pair(
+    'Editor + Terminal', 0, [3600000, 4000000, 3000000],
+    [{{'app': 'org.lumenstep.textedit.desktop', 'cell': 0}},
+     {{'app': 'org.lumenstep.terminal.desktop', 'cell': 1}}],
+)
+assert p1 is not None and p1['members'][0]['app'] == 'org.lumenstep.editor.desktop'
+data = json.loads(dock_file.read_text())
+assert data['apps'] == ['org.lumenstep.editor.desktop', 'org.lumenstep.terminal.desktop']
+assert len(data['pairs']) == 1 and data['pairs'][0]['cuts'] == [3600000, 4000000, 3000000]
+
+# 3. Re-pinning same apps/cells updates ratio in place without duplicating.
+p1_upd = pins.pin_pair(
+    'Editor + Terminal', 0, [4200000, 4000000, 3000000],
+    [{{'app': 'org.lumenstep.editor.desktop', 'cell': 0}},
+     {{'app': 'org.lumenstep.terminal.desktop', 'cell': 1}}],
+)
+assert p1_upd['id'] == p1['id'] and len(pins.pairs) == 1
+assert pins.get_pair(p1['id'])['cuts'][0] == 4200000
+
+# 4. Pin second pair, rename, reorder, reload, and ignore malformed entries.
+p2 = pins.pin_pair(
+    'Files + Mail', 0, [3000000, 4000000, 3000000],
+    [{{'app': 'org.lumenstep.files.desktop', 'cell': 0}},
+     {{'app': 'org.lumenstep.mail.desktop', 'cell': 1}}],
+)
+assert pins.rename_pair(p1['id'], 'Coding Split') is True
+assert pins.reorder_pair(p2['id'], p1['id']) is True
+reloaded = Pins(['default.desktop'])
+assert [p['id'] for p in reloaded.pairs] == [p2['id'], p1['id']]
+assert reloaded.get_pair(p1['id'])['name'] == 'Coding Split'
+
+# 5. Removing last pair returns cleanly to legacy list when explicit apps and no folders.
+assert pins.unpin_pair(p1['id']) is True
+assert pins.unpin_pair(p2['id']) is True
+assert json.loads(dock_file.read_text()) == ['org.lumenstep.editor.desktop', 'org.lumenstep.terminal.desktop']
+
+# 6. Pairs-only dock.json keeps default apps and filters malformed entries.
+dock_file.write_text(json.dumps({{
+    'pairs': [
+        data['pairs'][0],
+        {{'id': 'bad-layout', 'layout': 8, 'members': [{{'app': 'a', 'cell': 0}}, {{'app': 'b', 'cell': 1}}]}},
+        {{'id': 'dup-cell', 'layout': 0, 'members': [{{'app': 'a', 'cell': 0}}, {{'app': 'b', 'cell': 0}}]}},
+    ]
+}}))
+pins_def = Pins(['default.desktop'])
+assert pins_def.order == ['default.desktop']
+assert len(pins_def.pairs) == 1 and pins_def.pairs[0]['id'] == p1['id']
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp,
+                         DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -612,7 +612,9 @@ class AppResolver:
             return None, None
         aid_cf = ident.casefold()
 
-        # 1. Explicit LumenStep built-in mapping and exact desktop file IDs.
+        # 1. Explicit desktop key, LumenStep built-in mapping and exact desktop file IDs.
+        if ident in apps:
+            return ident, apps[ident]
         mapped = self._desktop_map_cf.get(aid_cf)
         if mapped and mapped in apps:
             return mapped, apps[mapped]
@@ -723,6 +725,11 @@ class AppResolver:
             return BUILTIN_APPS[app_id][0]
         if app_id and app_id.casefold() in self._builtin_cf:
             return self._builtin_cf[app_id.casefold()][1][0]
+        catalog_apps = self._catalog_apps()
+        if app_id in catalog_apps:
+            cat_name = catalog_apps[app_id].get_display_name()
+            if cat_name:
+                return cat_name
         info = self._find_desktop_app(app_id, instance)
         if info:
             name = info.get_display_name()
@@ -992,6 +999,10 @@ class AppResolver:
             builtin_key = BUILTIN_APPS[app_id][1]
         elif app_id and app_id.casefold() in self._builtin_cf:
             builtin_key = self._builtin_cf[app_id.casefold()][1][1]
+        elif info is not None:
+            wm_cf = _desktop_wm_class(info).casefold()
+            if wm_cf in self._builtin_cf:
+                builtin_key = self._builtin_cf[wm_cf][1][1]
 
         if builtin_key in ('Store', 'Files', 'Calendar', 'Contacts', 'Mail', 'Controls'):
             px = size * scale
@@ -2157,6 +2168,7 @@ def compute_overview_layout(
     monitor_h: int,
     *,
     max_workspaces: int = OVERVIEW_MAX_WORKSPACES,
+    tile_pairs=None,
 ) -> dict:
     """Compute responsive geometry for the Workspace Strip, Search bar, and card grid."""
     mw = max(640, int(monitor_w))
@@ -2317,13 +2329,27 @@ def compute_overview_layout(
                     r0 = card_rects[row[i]]
                     rl = card_rects[row[j - 1]]
                     pad = 10.0
+                    gx = round(r0[0] - pad, 1)
+                    gy = round(r0[1] - pad - 26.0, 1)
+                    gw = round((rl[0] + rl[2]) - r0[0] + 2.0 * pad, 1)
+                    gh = round(r0[3] + 2.0 * pad + 26.0, 1)
+                    is_pinned = False
+                    if tile_pairs is not None and hasattr(tile_pairs, 'is_live_group_pinned'):
+                        try:
+                            is_pinned = bool(tile_pairs.is_live_group_pinned(gid, workspace=ws_a))
+                        except Exception:
+                            is_pinned = False
                     group_boxes.append({
-                        'x': round(r0[0] - pad, 1),
-                        'y': round(r0[1] - pad - 12.0, 1),
-                        'w': round((rl[0] + rl[2]) - r0[0] + 2.0 * pad, 1),
-                        'h': round(r0[3] + 2.0 * pad + 12.0, 1),
+                        'x': gx,
+                        'y': gy,
+                        'w': gw,
+                        'h': gh,
                         'group_id': gid,
+                        'workspace': ws_a,
                         'label': 'Paired' if (j - i) == 2 else 'Tiled Group',
+                        'pinned': is_pinned,
+                        'pin_label': 'Pinned ✓' if is_pinned else 'Pin Pair',
+                        'pin_rect': [round(gx + gw - 88.0, 1), round(gy + 4.0, 1), 78.0, 22.0],
                     })
                 i = j
             else:
@@ -2380,6 +2406,7 @@ def draw_overview(
     hover_card: int | None = None,
     hover_close: int | None = None,
     hover_pill: int | str | None = None,
+    hover_pin_group: int | None = None,
     drop_pill: int | str | None = None,
     drag_state: dict | None = None,
     query: str = '',
@@ -2593,11 +2620,44 @@ def draw_overview(
         ctx.set_line_width(1.2)
         ctx.stroke()
         gl = PangoCairo.create_layout(ctx)
-        gl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 10.5px'))
+        gl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 11px'))
         gl.set_text(str(gb.get('label') or 'Paired'), -1)
-        ctx.set_source_rgba(*accent_rgb, 0.92 * opacity)
-        ctx.move_to(gx + 14.0, gy + 3.0)
+        _, gext = gl.get_pixel_extents()
+        ctx.set_source_rgba(*accent_rgb, 0.94 * opacity)
+        ctx.move_to(gx + 14.0, gy + (30.0 - gext.height) / 2.0 - gext.y)
         PangoCairo.show_layout(ctx, gl)
+        pin_rect = gb.get('pin_rect')
+        if pin_rect and len(pin_rect) == 4:
+            bx, by, bw, bh = pin_rect
+            gid = int(gb.get('group_id') or 0)
+            is_pinned = bool(gb.get('pinned'))
+            is_pin_hov = (hover_pin_group == gid)
+            rounded_rect(ctx, bx, by, bw, bh, bh / 2.0)
+            if is_pinned:
+                ctx.set_source_rgba(*accent_fill, (0.28 if is_dark else 0.16) * opacity)
+                ctx.fill_preserve()
+                ctx.set_source_rgba(*accent_rgb, 0.65 * opacity)
+            elif is_pin_hov:
+                ctx.set_source_rgba(*accent_fill, 0.96 * opacity)
+                ctx.fill_preserve()
+                ctx.set_source_rgba(*accent_rgb, 0.98 * opacity)
+            else:
+                ctx.set_source_rgba(*card_bg, (0.86 if is_dark else 0.92) * opacity)
+                ctx.fill_preserve()
+                ctx.set_source_rgba(*accent_rgb, (0.62 if is_dark else 0.48) * opacity)
+            ctx.set_line_width(1.0)
+            ctx.stroke()
+            pl = PangoCairo.create_layout(ctx)
+            pl.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 10.5px'))
+            pl.set_text(str(gb.get('pin_label') or 'Pin Pair'), -1)
+            _, pext = pl.get_pixel_extents()
+            if is_pin_hov and not is_pinned:
+                ctx.set_source_rgba(1.0, 1.0, 1.0, 0.98 * opacity)
+            else:
+                ctx.set_source_rgba(*accent_rgb, 0.96 * opacity)
+            ctx.move_to(bx + (bw - pext.width) / 2.0 - pext.x,
+                        by + (bh - pext.height) / 2.0 - pext.y)
+            PangoCairo.show_layout(ctx, pl)
 
     # 5. Window cards (NO Close All button anywhere)
     dragged_idx = drag_state.get('index') if (drag_state and drag_state.get('active')) else None
@@ -2884,6 +2944,7 @@ class SpatialOverview:
         self.hover_card: int | None = None
         self.hover_close: int | None = None
         self.hover_pill: int | str | None = None
+        self.hover_pin_group: int | None = None
         self.drop_pill: int | str | None = None
         self.drag_state: dict | None = None
         self.opacity_spring = _OverviewSpring(0.0, OVERVIEW_SPATIAL_SLOW, quantum=0.004)
@@ -3175,7 +3236,7 @@ class SpatialOverview:
         if not was_open:
             self.query = ''
             self.selected = 0
-            self.hover_card = self.hover_close = self.hover_pill = self.drop_pill = None
+            self.hover_card = self.hover_close = self.hover_pill = self.hover_pin_group = self.drop_pill = None
             self.drag_state = None
             if self.desktop.layers:
                 self.desktop.layers.send('panelDismiss')
@@ -3219,7 +3280,9 @@ class SpatialOverview:
             self.selected = 0
         _, mon_w, mon_h = self._resolve_monitor_size()
         self.layout = compute_overview_layout(
-            self.items, self.workspaces, mon_w, mon_h, max_workspaces=OVERVIEW_MAX_WORKSPACES,
+            self.items, self.workspaces, mon_w, mon_h,
+            max_workspaces=OVERVIEW_MAX_WORKSPACES,
+            tile_pairs=getattr(self.desktop, 'tile_pairs', None),
         )
         self._announce()
 
@@ -3411,8 +3474,30 @@ class SpatialOverview:
                 self.selected = index
                 self._announce()
                 self._refresh_view()
+        elif action == 'pin_pair':
+            if index > 0:
+                self._pin_group(index)
 
     # --- Shared hit-testing & navigation ---
+
+    def _hit_pin_group(self, x: float, y: float) -> tuple[int, int] | None:
+        if not self.layout:
+            return None
+        for gb in self.layout.get('group_boxes', ()):
+            pin_rect = gb.get('pin_rect')
+            if pin_rect and _point_in_rect(x, y, pin_rect):
+                return int(gb['group_id']), int(gb.get('workspace', self.active_workspace))
+        return None
+
+    def _pin_group(self, group_id: int, workspace: int | None = None) -> None:
+        tp = getattr(self.desktop, 'tile_pairs', None)
+        if tp is None:
+            return
+        tp.pin_live_group(
+            int(group_id),
+            workspace=workspace,
+            on_done=lambda _saved: self._rebuild_model(keep_selection_id=True) or self._refresh_view(),
+        )
 
     def _hit_pill(self, x: float, y: float) -> int | str | None:
         if not self.layout:
@@ -3481,6 +3566,13 @@ class SpatialOverview:
                 self.send_cmd({'cmd': 'close_view', 'view_id': self.items[self.selected]['id']})
             return True
 
+        if ctrl and key in (Gdk.KEY_p, Gdk.KEY_P):
+            if 0 <= self.selected < len(self.items):
+                cur = self.items[self.selected]
+                if int(cur.get('group_id') or 0) > 0 and int(cur.get('group_size') or 1) >= 2:
+                    self._pin_group(int(cur['group_id']), workspace=int(cur.get('workspace', self.active_workspace)))
+                    return True
+
         if ctrl and key in (Gdk.KEY_u, Gdk.KEY_U):
             if self.query:
                 self.query = ''
@@ -3545,17 +3637,22 @@ class SpatialOverview:
             return True
 
         pill = self._hit_pill(x, y)
+        pin_hit = self._hit_pin_group(x, y)
+        pin_gid = pin_hit[0] if pin_hit is not None else None
         card, close_idx = self._hit_card_and_close(x, y)
-        if pill != self.hover_pill or card != self.hover_card or close_idx != self.hover_close:
+        if (pill != self.hover_pill or card != self.hover_card
+                or close_idx != self.hover_close or pin_gid != self.hover_pin_group):
             self.hover_pill = pill
+            self.hover_pin_group = pin_gid
             self.hover_card = card
             self.hover_close = close_idx
             self.area.queue_draw()
         return True
 
     def _on_leave(self, _widget, _event) -> bool:
-        if self.drag_state is None and (self.hover_card is not None or self.hover_pill is not None or self.hover_close is not None):
-            self.hover_card = self.hover_close = self.hover_pill = None
+        if self.drag_state is None and (self.hover_card is not None or self.hover_pill is not None
+                                        or self.hover_close is not None or self.hover_pin_group is not None):
+            self.hover_card = self.hover_close = self.hover_pill = self.hover_pin_group = None
             self.area.queue_draw()
         return True
 
@@ -3569,6 +3666,11 @@ class SpatialOverview:
                 self.send_cmd({'cmd': 'create_workspace', 'switch': True})
             else:
                 self.send_cmd({'cmd': 'switch_workspace', 'index': int(pill)})
+            return True
+
+        pin_hit = self._hit_pin_group(x, y)
+        if pin_hit is not None:
+            self._pin_group(pin_hit[0], workspace=pin_hit[1])
             return True
 
         if _point_in_rect(x, y, self.layout['search_rect']):
@@ -3643,6 +3745,7 @@ class SpatialOverview:
             hover_card=self.hover_card,
             hover_close=self.hover_close,
             hover_pill=self.hover_pill,
+            hover_pin_group=self.hover_pin_group,
             drop_pill=self.drop_pill,
             drag_state=self.drag_state,
             query=self.query,

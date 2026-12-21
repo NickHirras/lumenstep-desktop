@@ -16,7 +16,8 @@
     NSMutableArray *icons;
     int selected, start, group, sequence;
     int hoverRow, pressedRow, tilePressIndex;
-    BOOL context, hoverPin, pressedPin, hoverCategory, pressedCategory;
+    BOOL context, hoverPin, pressedPin, hoverCategory, pressedCategory, tileDragging;
+    NSPoint dragStart, dragCurrent;
     int pendingAction;
     LMControlMotion pinMotion, categoryMotion;
     LMSpring tilePress;
@@ -192,12 +193,45 @@
     if (![s length]) return;
     unichar key = [s characterAtIndex:0];
     BOOL ctrl = [event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask) ? YES : NO;
-    if (key == 27) [self dismiss];
+    if (key == 27) {
+        if (tileDragging) {
+            tileDragging = NO;
+            pressedRow = -1;
+            sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+                @"launcherTileDrag", @"kind",
+                @"launcher", @"source",
+                @"cancel", @"phase", nil]);
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        [self dismiss];
+    }
     else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) [self activate:NO];
     else if (key == NSTabCharacter) [self move:([event modifierFlags]&NSShiftKeyMask) ? -1 : 1];
     else if (key == NSDownArrowFunctionKey) [self move:[self columns]];
     else if (key == NSUpArrowFunctionKey) [self move:-[self columns]];
     else if (context) return;
+    else if (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask) && ![self waitingForRows] && selected < [self visibleCount]) {
+        NSDictionary *item = [[state objectForKey:@"rows"] objectAtIndex:selected];
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherContext", @"kind",
+            [item objectForKey:@"key"], @"key",
+            [(LayerWindow *)[self window] output] ?: @"", @"output",
+            [NSNumber numberWithDouble:0], @"offset",
+            [NSNumber numberWithDouble:80], @"bottom", nil]);
+    }
+    else if (([event modifierFlags]&NSAlternateKeyMask) && (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey) && ![self waitingForRows] && selected < [self visibleCount]) {
+        NSDictionary *item = [[state objectForKey:@"rows"] objectAtIndex:selected];
+        if (!number(item, @"fixed")) {
+            sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+                @"launcherTileOpen", @"kind",
+                [item objectForKey:@"key"], @"key",
+                [NSNumber numberWithInt:0], @"layout",
+                [NSNumber numberWithInt:key == NSLeftArrowFunctionKey ? 0 : 1], @"cell",
+                [(LayerWindow *)[self window] output] ?: @"", @"output", nil]);
+            [owner close];
+        }
+    }
     else if (key == NSPageUpFunctionKey || key == NSPageDownFunctionKey)
         [self move:key == NSPageDownFunctionKey ? [self capacity] : -[self capacity]];
     else if (ctrl && (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
@@ -265,12 +299,32 @@
         [self setNeedsDisplay:YES];
     }
 }
-- (void)rightMouseDown:(NSEvent *)event { [self dismiss]; }
+- (void)rightMouseDown:(NSEvent *)event {
+    if (!context) {
+        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+        for (int i = 0; i < [self visibleCount]; i++) {
+            if (NSPointInRect(p, [self row:i])) {
+                selected = i;
+                NSDictionary *item = [self item:i];
+                sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+                    @"launcherContext", @"kind",
+                    [item objectForKey:@"key"], @"key",
+                    [(LayerWindow *)[self window] output] ?: @"", @"output",
+                    [NSNumber numberWithDouble:0], @"offset",
+                    [NSNumber numberWithDouble:80], @"bottom", nil]);
+                return;
+            }
+        }
+    }
+    [self dismiss];
+}
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSRect card = [self card];
     if (!NSPointInRect(p, card)) { [self dismiss]; return; }
     [self updateHoverAtPoint:p];
+    dragStart = dragCurrent = p;
+    tileDragging = NO;
     pressedPin = pressedCategory = NO;
     if (!context && NSPointInRect(p, [self pinRect])) {
         pressedPin = YES;
@@ -294,10 +348,48 @@
     [self setPressedTile:-1];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    [self updateHoverAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!context && pressedRow >= 0 && pressedRow < [self visibleCount]) {
+        NSDictionary *item = [self item:pressedRow];
+        if (!number(item, @"fixed")) {
+            if (!tileDragging && hypot(p.x - dragStart.x, p.y - dragStart.y) >= 8.0 && !NSPointInRect(p, [self card])) {
+                tileDragging = YES;
+            }
+            if (tileDragging) {
+                dragCurrent = p;
+                sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+                    @"launcherTileDrag", @"kind",
+                    @"launcher", @"source",
+                    @"move", @"phase",
+                    [item objectForKey:@"key"], @"key",
+                    [(LayerWindow *)[self window] output] ?: @"", @"output",
+                    [NSNumber numberWithDouble:p.x], @"x",
+                    [NSNumber numberWithDouble:p.y], @"y", nil]);
+                [self setNeedsDisplay:YES];
+                return;
+            }
+        }
+    }
+    [self updateHoverAtPoint:p];
 }
 - (void)mouseUp:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (tileDragging) {
+        NSString *dragKey = (pressedRow >= 0 && pressedRow < [self visibleCount])
+            ? [[self item:pressedRow] objectForKey:@"key"] : @"";
+        tileDragging = NO;
+        pressedRow = -1;
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherTileDrag", @"kind",
+            @"launcher", @"source",
+            @"drop", @"phase",
+            dragKey, @"key",
+            [(LayerWindow *)[self window] output] ?: @"", @"output",
+            [NSNumber numberWithDouble:p.x], @"x",
+            [NSNumber numberWithDouble:p.y], @"y", nil]);
+        [owner close];
+        return;
+    }
     NSRect card = [self card];
     BOOL wasPin = pressedPin, wasCat = pressedCategory;
     int wasRow = pressedRow;
@@ -322,6 +414,12 @@
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty, NSCompositeClear);
     if (!state) return;
+    if (tileDragging && pressedRow >= 0 && pressedRow < (int)[icons count]) {
+        NSRect iconBox = NSMakeRect(round(dragCurrent.x - 24.0), round(dragCurrent.y - 24.0), 48.0, 48.0);
+        [(NSImage *)[icons objectAtIndex:pressedRow] drawInRect:iconBox
+            fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:0.92 respectFlipped:YES hints:nil];
+        return;
+    }
     LMPalette pal = LMPaletteCurrent();
     NSColor *ink = LMColorInk();
     NSColor *muted = LMColorMuted();

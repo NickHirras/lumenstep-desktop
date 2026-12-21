@@ -9,7 +9,16 @@ import subprocess
 
 import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
+from arrangements import group_icon
 from catalog import Catalog, Pins
+from tile_pairs import (
+    LAYOUT_PAIR,
+    cell_norm_box,
+    is_pair_key,
+    pair_accessible_label,
+    pair_id_from_key,
+    pair_key,
+)
 from dock_stacks import (
     DockStackPopover,
     MAX_RECENT_FILES,
@@ -318,10 +327,12 @@ def draw_status(ctx, width, height, count, active, ink, accent):
 class PinnedApps(Gtk.Box):
     """Move the source button as a placeholder while keeping the saved order intact."""
 
-    def __init__(self, keys, change, spacing):
+    def __init__(self, keys, change, spacing, *, on_drag_begin=None, on_drag_end=None):
         super().__init__(spacing=spacing, homogeneous=True)
         self.keys = keys
         self.change = change
+        self._on_drag_begin = on_drag_begin
+        self._on_drag_end = on_drag_end
         self.preview = None
         self.drift = {}
         self.ticking = False
@@ -336,7 +347,12 @@ class PinnedApps(Gtk.Box):
         button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, self.targets, Gdk.DragAction.MOVE)
         button.connect('drag-data-get', lambda w, c, d, *_: d.set(d.get_target(), 8, key.encode()))
         button.connect('drag-begin', self.lift)
-        button.connect('drag-end', self.reset)
+        button.connect('drag-end', self._ended)
+
+    def _ended(self, button, *_):
+        self.reset()
+        if self._on_drag_end is not None:
+            self._on_drag_end(button.key)
 
     def lift(self, button, context):
         # Use the button's actual artwork (including the running mark) at
@@ -349,6 +365,8 @@ class PinnedApps(Gtk.Box):
         child.draw(cairo.Context(surface))
         surface.set_device_offset(-width*scale//2, -(height//2+5)*scale)
         Gtk.drag_set_icon_surface(context, surface)
+        if self._on_drag_begin is not None:
+            self._on_drag_begin(button.key)
 
     def slot(self, x):
         # Use fixed slots so moving a button under the pointer can't change the target.
@@ -460,6 +478,11 @@ class Launcher:
         self._folder_snapshots = {}
         self._dock_file_monitor = None
         self._menu_css = None
+        self._drag_catcher = None
+        self._tile_drag_committed = False
+        self._tile_app_targets = [
+            Gtk.TargetEntry.new('application/x-lumenstep-tile-app', Gtk.TargetFlags.SAME_APP, 1),
+        ]
         self.names = WindowNames()
         desktop.global_menu.window_items = self.app_windows
         self.menu = None
@@ -575,6 +598,91 @@ class Launcher:
 
     def _folder_keys(self):
         return [folder_key(p) for p in self.pins.folder_paths()]
+
+    def _pair_keys(self):
+        return [pair_key(p['id']) for p in getattr(self.pins, 'pairs', ())]
+
+    def _start_tile_drag_catcher(self, key, view, *, source='dock'):
+        tp = getattr(self.desktop, 'tile_pairs', None)
+        if tp is None or view is None or is_pair_key(key) or is_folder_key(key) or key in (GRID, MORE, SETTINGS):
+            return
+        self._stop_tile_drag_catcher(cancel=True)
+        self._tile_drag_committed = False
+        geo = view.monitor.get_geometry()
+        ow, oh = int(geo.width), int(geo.height)
+        out_name = next(
+            (o.name for o in (self.desktop.settings.displays._applied_outputs or self.desktop.settings.displays.live_outputs)
+             if o.enabled and (o.x, o.y) == (geo.x, geo.y)),
+            None,
+        ) or self.active_output() or ''
+        dock_rect = None
+        if source == 'dock':
+            dw = max(1, view.dock.get_allocated_width())
+            dh = max(1, view.dock.get_allocated_height())
+            dock_rect = ((ow - dw) // 2, oh - dh - 8, dw, dh)
+        else:
+            self.window.hide()
+        catcher = self.surface('tile-drag', Layer.Layer.OVERLAY, [
+            Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT])
+        Layer.set_monitor(catcher, view.monitor)
+        Layer.set_exclusive_zone(catcher, -1)
+        Layer.set_keyboard_mode(catcher, Layer.KeyboardMode.EXCLUSIVE)
+        catcher.set_app_paintable(True)
+        targets = [
+            Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0),
+            Gtk.TargetEntry.new('application/x-lumenstep-tile-app', Gtk.TargetFlags.SAME_APP, 1),
+        ]
+        catcher.drag_dest_set(Gtk.DestDefaults(0), targets, Gdk.DragAction.MOVE | Gdk.DragAction.COPY)
+
+        def _apply_shape(win):
+            if source == 'dock' and dock_rect is not None:
+                region = cairo.Region(cairo.RectangleInt(0, 0, ow, oh))
+                dx, dy, dw, dh = dock_rect
+                region.subtract(cairo.Region(cairo.RectangleInt(int(dx), int(dy), int(dw), int(dh))))
+                win.input_shape_combine_region(region)
+                if win.get_window() is not None:
+                    win.get_window().input_shape_combine_region(region, 0, 0)
+
+        def _motion(_w, context, x, y, timestamp):
+            tp.update_drag(x, y, output_name=out_name, dock_rect=dock_rect)
+            Gdk.drag_status(context, Gdk.DragAction.COPY, timestamp)
+            return True
+
+        def _leave(_w, *_):
+            tp.update_drag(-1, -1, output_name=out_name, dock_rect=dock_rect)
+
+        def _drop(_w, context, x, y, timestamp):
+            self._tile_drag_committed = True
+            ok = tp.commit_drag(x, y)
+            Gtk.drag_finish(context, ok, False, timestamp)
+            self._stop_tile_drag_catcher(cancel=False)
+            return True
+
+        def _key(_w, event):
+            if event.keyval == Gdk.KEY_Escape:
+                self._stop_tile_drag_catcher(cancel=True)
+                return True
+            return False
+
+        catcher.connect('realize', _apply_shape)
+        catcher.connect('map', _apply_shape)
+        catcher.connect('drag-motion', _motion)
+        catcher.connect('drag-leave', _leave)
+        catcher.connect('drag-drop', _drop)
+        catcher.connect('key-press-event', _key)
+        self._drag_catcher = catcher
+        tp.start_drag(key, output_name=out_name, source=source, dock_rect=dock_rect)
+        catcher.show_all()
+
+    def _stop_tile_drag_catcher(self, *, cancel=True):
+        catcher, self._drag_catcher = self._drag_catcher, None
+        if catcher is not None:
+            catcher.destroy()
+        if cancel:
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if tp is not None and not self._tile_drag_committed:
+                tp.cancel_drag()
+        self._tile_drag_committed = False
 
     def _folder_snapshot(self, key):
         path = folder_path_from_key(key)
@@ -722,6 +830,7 @@ class Launcher:
             self.desktop.layers.launcher.refresh_stack()
 
     def shutdown(self):
+        self._stop_tile_drag_catcher(cancel=True)
         self.close_menu()
         self.close_stack()
         if self._dock_file_monitor is not None:
@@ -828,12 +937,24 @@ class Launcher:
             self.desktop.layers.launcher.refresh_menu()
         folder_keys = self._folder_keys()
         folder_sigs = tuple(self._folder_snapshot(fk).signature for fk in folder_keys)
+        tp = getattr(self.desktop, 'tile_pairs', None)
+        pair_entries = list(getattr(self.pins, 'pairs', ()))
+        pair_sigs = tuple(
+            (
+                p['id'], p['name'], p['layout'], tuple(p['cuts']),
+                tuple((m['app'], m['cell']) for m in p['members']),
+                bool(tp and tp.live_group_for_pair(p)),
+                bool(tp and (lg := tp.live_group_for_pair(p)) and lg[2]),
+            )
+            for p in pair_entries
+        )
         handoff_sig = tuple(
             (k, tuple((o['offer_id'], o['source_name'], o.get('title', '')) for o in v))
             for k, v in sorted(new_handoff.items())
         )
         sig = (
             tuple(keys),
+            pair_sigs,
             folder_sigs,
             handoff_sig,
             tuple(
@@ -954,13 +1075,25 @@ class Launcher:
             row.set_size_request(-1, 96)
             title = self.title(key)
             stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
-            stack.add(Gtk.Image.new_from_surface(self.art(key, 44, self.window.get_scale_factor())))
+            icon_surf = self.art(key, 44, self.window.get_scale_factor())
+            stack.add(Gtk.Image.new_from_surface(icon_surf))
             name = Gtk.Label(label=title, ellipsize=Pango.EllipsizeMode.END)
             name.set_max_width_chars(1)
             stack.add(name)
             row.add(stack)
             row.set_tooltip_text(title)
             row.get_accessible().set_name(title)
+            if key != SETTINGS:
+                row.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, self._tile_app_targets, Gdk.DragAction.COPY)
+                row.connect('drag-data-get', lambda _w, _c, d, _i, _t, k=key: d.set(d.get_target(), 8, k.encode()))
+                row.connect('drag-begin', lambda _w, ctx, k=key, surf=icon_surf: (
+                    Gtk.drag_set_icon_surface(ctx, surf),
+                    self._start_tile_drag_catcher(k, self.desktop.views.get(Layer.get_monitor(self.window)), source='launcher'),
+                ))
+                row.connect('drag-end', lambda *_: self._stop_tile_drag_catcher(cancel=True))
+                row.connect('button-press-event', lambda _w, e, k=key: (
+                    e.button == 3 and self._open_launcher_context(k)
+                ))
             self.rows.add(row)
         self.rows.show_all()
         self.scroll.set_visible(bool(keys))
@@ -995,15 +1128,33 @@ class Launcher:
             self.selection_changed()
             self.search.grab_focus()
 
+    def _open_launcher_context(self, key):
+        view = self.desktop.views.get(Layer.get_monitor(self.window)) or self.desktop.views.get(self.target())
+        self.window.hide()
+        if view is not None:
+            self.popup(view, key, context=True)
+        return True
+
     def key(self, _, event):
         key = event.keyval
         row = self.selected()
         ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+        alt = event.state & Gdk.ModifierType.MOD1_MASK
+        shift = event.state & Gdk.ModifierType.SHIFT_MASK
         if key == Gdk.KEY_Escape:
             self.window.hide()
+        elif alt and key in (Gdk.KEY_Left, Gdk.KEY_Right) and row and row.key != SETTINGS:
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if tp is not None:
+                self.window.hide()
+                tp.open_app_tiled(row.key, LAYOUT_PAIR, 0 if key == Gdk.KEY_Left else 1)
+                return True
+            return False
+        elif (key == Gdk.KEY_Menu or (key == Gdk.KEY_F10 and shift)) and row:
+            return self._open_launcher_context(row.key)
         elif ctrl and key in (Gdk.KEY_Left, Gdk.KEY_Right):
             direction = 1 if key == Gdk.KEY_Right else -1
-            if event.state & Gdk.ModifierType.SHIFT_MASK:
+            if shift:
                 pins = self._pinned_keys()
                 if row and row.key in pins:
                     index = pins.index(row.key) + direction
@@ -1096,6 +1247,9 @@ class Launcher:
             return 'More Apps'
         if key == SETTINGS:
             return 'System Settings'
+        if is_pair_key(key):
+            pair = self.pins.get_pair(pair_id_from_key(key))
+            return pair['name'] if pair else 'Tile Pair'
         if is_folder_key(key):
             return folder_display_name(folder_path_from_key(key) or key)
         if key in self.catalog.apps:
@@ -1105,6 +1259,15 @@ class Launcher:
             meta.get('app_id', ''), meta.get('title', ''), meta.get('instance', ''))
 
     def art(self, key, size, scale):
+        if is_pair_key(key):
+            pair = self.pins.get_pair(pair_id_from_key(key))
+            palette = self.desktop.settings.appearance.effective_palette()
+            if pair is not None:
+                group = [
+                    {'app': m['app'], 'cell': cell_norm_box(pair['layout'], m['cell'], pair['cuts'])}
+                    for m in pair['members']
+                ]
+                return group_icon(self.desktop.switcher.resolver, group, size, scale, palette=palette)
         if is_folder_key(key):
             snap = self._folder_snapshots.get(key) or self._folder_snapshot(key)
             palette = self.desktop.settings.appearance.effective_palette()
@@ -1128,10 +1291,24 @@ class Launcher:
         return resolver.icon_surface(ident, self.title(key), size, scale, meta.get('instance', ''))
 
     def status(self, key):
+        if is_pair_key(key):
+            pair = self.pins.get_pair(pair_id_from_key(key))
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if pair is not None and tp is not None:
+                live = tp.live_group_for_pair(pair)
+                if live is not None:
+                    return 1, bool(live[2])
+            return 0, False
         windows = self._windows_by_key.get(key, ())
         return len(windows), any(w.get('focused') for w in windows)
 
     def name_button(self, button, key):
+        if is_pair_key(key):
+            pair = self.pins.get_pair(pair_id_from_key(key))
+            name = pair_accessible_label(pair) if pair else 'Tile pair'
+            button.set_tooltip_text(name)
+            button.get_accessible().set_name(name)
+            return
         if is_folder_key(key):
             snap = self._folder_snapshots.get(key) or self._folder_snapshot(key)
             name = folder_accessible_label(snap)
@@ -1229,6 +1406,11 @@ class Launcher:
         if key == MORE:
             choices = []
             for hidden in overflow:
+                if is_pair_key(hidden):
+                    pid = pair_id_from_key(hidden)
+                    choices.append((hidden, self.title(hidden),
+                                    lambda p=pid: self.desktop.tile_pairs.activate_pair(p)))
+                    continue
                 if is_folder_key(hidden):
                     choices.append((hidden, self.title(hidden), lambda k=hidden: self.open_folder_stack(k)))
                     continue
@@ -1242,6 +1424,27 @@ class Launcher:
                 elif hidden in self._pinned_keys():
                     choices.append((hidden, self.title(hidden), lambda k=hidden: self.activate_app(k)))
             return choices
+        if is_pair_key(key):
+            pid = pair_id_from_key(key)
+            pair = self.pins.get_pair(pid)
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if not pair or tp is None:
+                return []
+            all_pairs = list(getattr(self.pins, 'pairs', ()))
+            ids = [p['id'] for p in all_pairs]
+            idx = ids.index(pid) if pid in ids else -1
+            items = [
+                ('pair-open', f'Open {pair["name"]}', lambda p=pid: tp.activate_pair(p)),
+                ('pair-rename', 'Rename Tile Pair…', lambda p=pid: tp.prompt_rename_pair(p)),
+            ]
+            if idx > 0:
+                prev_id = ids[idx - 1]
+                items.append(('pair-move-left', 'Move Left', lambda a=pid, b=prev_id: tp.reorder_pair(a, b)))
+            if 0 <= idx < len(ids) - 1:
+                next_id = ids[idx + 1]
+                items.append(('pair-move-right', 'Move Right', lambda a=pid, b=next_id: tp.reorder_pair(a, b)))
+            items.append(('pair-remove', 'Remove Tile Pair from Dock', lambda p=pid: tp.unpin_pair(p)))
+            return items
         if is_folder_key(key):
             path = folder_path_from_key(key)
             if not path:
@@ -1289,6 +1492,27 @@ class Launcher:
                 choices.append(('recent-clear', 'Clear Recent',
                                 lambda k=key, a=app: self._clear_recent(k, a)))
             choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
+        tp = getattr(self.desktop, 'tile_pairs', None)
+        if key != SETTINGS and tp is not None and (app or windows):
+            partner = tp.active_half_partner(exclude_key=key)
+            if partner is not None:
+                choices.append((
+                    'tile-pair-beside',
+                    f'Pair Beside Active Window ({partner["app_name"]})',
+                    lambda k=key, p=partner: tp.pair_beside_active(k, p),
+                ))
+            choices.append(('tile-left', 'Open Tiled · Left Half',
+                            lambda k=key: tp.open_app_tiled(k, LAYOUT_PAIR, 0)))
+            choices.append(('tile-right', 'Open Tiled · Right Half',
+                            lambda k=key: tp.open_app_tiled(k, LAYOUT_PAIR, 1)))
+            pin_cand = tp.pin_candidate_for_app(key)
+            if pin_cand is not None:
+                gid, pair_name, _ = pin_cand
+                choices.append((
+                    'tile-pin-pair',
+                    f'Pin Tile Pair to Dock: {pair_name}',
+                    lambda g=gid: tp.pin_live_group(g),
+                ))
         if windows:
             ids = [w['id'] for w in windows]
             choices.append(('close', 'Close All' if len(ids) > 1 else 'Close',
@@ -1322,6 +1546,10 @@ class Launcher:
                 return 'action'
             if ident.startswith('recent:') or ident == 'recent-clear':
                 return 'recent'
+            if ident.startswith('tile-'):
+                return 'tile'
+            if ident.startswith('pair-'):
+                return 'pair'
             if ident.startswith('stack-'):
                 return 'stack'
             return 'app'
@@ -1362,6 +1590,17 @@ class Launcher:
                 hdr.get_style_context().add_class('dock-menu-hdr')
                 hdr.identity = None
                 hdr_lbl = Gtk.Label(label='Recent Files', xalign=0)
+                hdr.add(hdr_lbl)
+                rows.add(hdr)
+                height_px += 24
+            if grp == 'tile' and prev_group != 'tile':
+                hdr = Gtk.ListBoxRow()
+                hdr.set_selectable(False)
+                hdr.set_activatable(False)
+                hdr.set_can_focus(False)
+                hdr.get_style_context().add_class('dock-menu-hdr')
+                hdr.identity = None
+                hdr_lbl = Gtk.Label(label='Tile Window', xalign=0)
                 hdr.add(hdr_lbl)
                 rows.add(hdr)
                 height_px += 24
@@ -1499,6 +1738,11 @@ class Launcher:
             self.toggle(target=view.monitor)
         elif context or key == MORE:
             self.popup(view, key)
+        elif is_pair_key(key):
+            self.close_stack()
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if tp is not None:
+                tp.activate_pair(pair_id_from_key(key))
         elif is_folder_key(key):
             self.open_folder_stack(key, view)
         else:
@@ -1553,7 +1797,7 @@ class Launcher:
             button.destroy()
         view.buttons.clear()
         size = self.desktop.preferences.size
-        trailing = [*self._transient_order, *self._folder_keys()]
+        trailing = [*self._transient_order, *self._pair_keys(), *self._folder_keys()]
         keys, transient, view.overflow = dock_layout(view.monitor.get_geometry().width, size,
                                                     self._pinned_keys(), trailing)
         uri_targets = [Gtk.TargetEntry.new('text/uri-list', Gtk.TargetFlags(0), 0)]
@@ -1613,7 +1857,11 @@ class Launcher:
 
         add(GRID)
         if keys:
-            pins = PinnedApps(keys, self.change, 0)
+            pins = PinnedApps(
+                keys, self.change, 0,
+                on_drag_begin=lambda k, v=view: self._start_tile_drag_catcher(k, v, source='dock'),
+                on_drag_end=lambda _k: self._stop_tile_drag_catcher(cancel=True),
+            )
             dock.add(pins)
             for key in keys:
                 pins.bind_pin(add(key, pins), key)
@@ -1627,7 +1875,12 @@ class Launcher:
             _bind_pin_zone_drop(sep)
             dock.add(sep)
             for key in transient:
-                add(key)
+                btn = add(key)
+                if not is_pair_key(key) and not is_folder_key(key):
+                    btn.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, self._tile_app_targets, Gdk.DragAction.COPY)
+                    btn.connect('drag-data-get', lambda _w, _c, d, _i, _t, k=key: d.set(d.get_target(), 8, k.encode()))
+                    btn.connect('drag-begin', lambda _w, _c, k=key, v=view: self._start_tile_drag_catcher(k, v, source='dock'))
+                    btn.connect('drag-end', lambda *_: self._stop_tile_drag_catcher(cancel=True))
         if view.overflow:
             add(MORE)
         settings_btn = add(SETTINGS)

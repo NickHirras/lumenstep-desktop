@@ -463,7 +463,7 @@ enum { DialogCancel, DialogAccept };
     NSMutableArray *icons;
     NSMutableString *query;
     int activeWorkspace, selected;
-    int hoverCard, hoverClose, hoverPill, dropPill;
+    int hoverCard, hoverClose, hoverPill, hoverPinGroup, dropPill;
     BOOL initialized, dark, newPillEnabled, dragging, dragActive;
     int dragIndex;
     unsigned long long dragViewId;
@@ -490,7 +490,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     self = [super initWithFrame:frame];
     query = [NSMutableString new];
     icons = [NSMutableArray new];
-    hoverCard = hoverClose = hoverPill = dropPill = -1;
+    hoverCard = hoverClose = hoverPill = hoverPinGroup = dropPill = -1;
     dragIndex = -1;
     reveal.spec = LMSpringSpatialSlow;
     reveal.quantum = 0.004;
@@ -562,6 +562,14 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     if (newPillEnabled && NSPointInRect(p, ovRect([layout objectForKey:@"new_pill_rect"]))) return -2;
     return -1;
 }
+- (int)hitPinGroupPoint:(NSPoint)p {
+    NSArray *boxes = [layout objectForKey:@"group_boxes"];
+    for (int i = 0; i < (int)[boxes count]; i++) {
+        NSDictionary *gb = [boxes objectAtIndex:i];
+        if (NSPointInRect(p, ovRect([gb objectForKey:@"pin_rect"]))) return number(gb, @"group_id");
+    }
+    return -1;
+}
 - (int)hitClosePoint:(NSPoint)p {
     NSArray *rects = [layout objectForKey:@"close_rects"];
     for (int i = 0; i < (int)[rects count]; i++) {
@@ -629,6 +637,17 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         }
         return;
     }
+    if (ctrl && [[raw lowercaseString] isEqual:@"p"]) {
+        if (selected >= 0 && selected < n) {
+            NSDictionary *cur = [cards objectAtIndex:selected];
+            int gid = number(cur, @"group_id");
+            if (gid > 0 && number(cur, @"group_size") >= 2) {
+                [self sendOverview:@"pin_pair" index:gid viewId:0 create:NO extraQuery:nil];
+                return;
+            }
+        }
+        return;
+    }
     if (ctrl && [[raw lowercaseString] isEqual:@"u"]) {
         if ([query length]) {
             [query setString:@""];
@@ -673,18 +692,20 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
 - (void)mouseMoved:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     int nextPill = [self hitPillPoint:p];
+    int nextPin = [self hitPinGroupPoint:p];
     int nextClose = [self hitClosePoint:p];
     int nextCard = nextClose >= 0 ? nextClose : [self hitCardPoint:p];
-    if (nextPill != hoverPill || nextClose != hoverClose || nextCard != hoverCard) {
+    if (nextPill != hoverPill || nextPin != hoverPinGroup || nextClose != hoverClose || nextCard != hoverCard) {
         hoverPill = nextPill;
+        hoverPinGroup = nextPin;
         hoverClose = nextClose;
         hoverCard = nextCard;
         [self setNeedsDisplay:YES];
     }
 }
 - (void)mouseExited:(NSEvent *)event {
-    if (!dragging && (hoverPill != -1 || hoverClose != -1 || hoverCard != -1)) {
-        hoverPill = hoverClose = hoverCard = -1;
+    if (!dragging && (hoverPill != -1 || hoverPinGroup != -1 || hoverClose != -1 || hoverCard != -1)) {
+        hoverPill = hoverPinGroup = hoverClose = hoverCard = -1;
         [self setNeedsDisplay:YES];
     }
 }
@@ -697,6 +718,11 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     }
     if (pill >= 0) {
         [self sendOverview:@"switch_workspace" index:pill viewId:0 create:NO extraQuery:nil];
+        return;
+    }
+    int pinGid = [self hitPinGroupPoint:p];
+    if (pinGid > 0) {
+        [self sendOverview:@"pin_pair" index:pinGid viewId:0 create:NO extraQuery:nil];
         return;
     }
     if (NSPointInRect(p, ovRect([layout objectForKey:@"search_rect"]))) return;
@@ -983,8 +1009,27 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
                             [accent colorWithAlphaComponent:(dark ? 0.09 : 0.06) * alpha],
                             [accent colorWithAlphaComponent:(dark ? 0.48 : 0.36) * alpha], 1.2);
         NSString *glabel = [gb objectForKey:@"label"] ?: @"Paired";
-        [glabel drawAtPoint:NSMakePoint(NSMinX(gr) + 14.0, NSMinY(gr) + 3.0)
-             withAttributes:[self attributes:[accent colorWithAlphaComponent:0.92 * alpha] size:10.5 bold:YES]];
+        NSDictionary *gAttrs = [self attributes:[accent colorWithAlphaComponent:0.94 * alpha] size:11.0 bold:YES];
+        NSSize gSz = [glabel sizeWithAttributes:gAttrs];
+        [glabel drawAtPoint:NSMakePoint(NSMinX(gr) + 14.0, round(NSMinY(gr) + (30.0 - gSz.height) * 0.5))
+             withAttributes:gAttrs];
+        NSRect pinR = ovRect([gb objectForKey:@"pin_rect"]);
+        if (!NSIsEmptyRect(pinR)) {
+            int gid = number(gb, @"group_id");
+            BOOL isPinned = number(gb, @"pinned") != 0;
+            BOOL isPinHov = (hoverPinGroup == gid);
+            NSColor *pBg = isPinned ? [accent colorWithAlphaComponent:(dark ? 0.28 : 0.16) * alpha]
+                         : isPinHov ? [accent colorWithAlphaComponent:0.96 * alpha]
+                         : [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.86 : 0.92) * alpha];
+            NSColor *pFg = (isPinHov && !isPinned) ? [[NSColor whiteColor] colorWithAlphaComponent:alpha]
+                                                   : [accent colorWithAlphaComponent:0.96 * alpha];
+            NSColor *pBorder = isPinned ? [accent colorWithAlphaComponent:0.65 * alpha]
+                             : isPinHov ? [accent colorWithAlphaComponent:0.98 * alpha]
+                             : [accent colorWithAlphaComponent:(dark ? 0.62 : 0.48) * alpha];
+            ovFillStrokeRounded(pinR, NSHeight(pinR) * 0.5, pBg, pBorder, 1.0);
+            [self label:[gb objectForKey:@"pin_label"] ?: @"Pin Pair"
+                    box:pinR color:pFg size:10.5 bold:YES];
+        }
     }
 
     // 4. Cards (NO Close All button anywhere)

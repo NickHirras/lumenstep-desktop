@@ -535,9 +535,11 @@ class Desktop:
         for i in range(display.get_n_monitors()):
             self.monitor_added(display, display.get_monitor(i))
         from launcher import Launcher
+        from tile_pairs import TilePairsController
         defaults = [f'org.lumenstep.{name.lower()}.desktop' for name in DOCK]
         native = {f'org.lumenstep.{application_package(name)}.desktop': name for name in PROGRAMS}
         self.launcher = Launcher(self, surface, OUT, defaults, native, None if INSTALLED else PROGRAMS)
+        self.tile_pairs = TilePairsController(self)
         self.launcher.dock()
         self.workspace = session_restore.Workspace(self, PROGRAMS)
         self.tick()
@@ -624,6 +626,8 @@ class Desktop:
                 self.launcher.close_menu()
             if hasattr(self, 'launcher') and getattr(self.launcher, 'stack_popover', None) and Layer.get_monitor(self.launcher.stack_popover.window) == monitor:
                 self.launcher.close_stack()
+            if getattr(self, 'tile_pairs', None):
+                self.tile_pairs.cancel_drag()
             if getattr(self, 'clock_popover', None) and self.clock_popover.window and Layer.get_monitor(self.clock_popover.window) == monitor:
                 self.clock_popover.hide()
             if getattr(self, 'workspaces', None) and self.workspaces.window and Layer.get_monitor(self.workspaces.window) == monitor:
@@ -662,6 +666,8 @@ class Desktop:
             self.activities.sync_appearance()
         if hasattr(self, 'launcher'):
             self.launcher.sync_appearance()
+        if getattr(self, 'tile_pairs', None):
+            self.tile_pairs.sync_appearance()
         self.settings.bluetooth_controls.sync_appearance()
         self.settings.network_controls.sync_appearance()
 
@@ -745,6 +751,8 @@ class Desktop:
             self.continuity.shutdown()
         if getattr(self, 'activities', None):
             self.activities.shutdown()
+        if getattr(self, 'tile_pairs', None):
+            self.tile_pairs.shutdown()
         if hasattr(self, 'launcher'):
             self.launcher.shutdown()
         self.settings.bluetooth_controls.hide()
