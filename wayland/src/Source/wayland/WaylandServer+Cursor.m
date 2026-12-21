@@ -110,7 +110,16 @@ pointer_handle_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
 {
   WaylandConfig *wlconfig = data;
 
-  struct window *window = surface ? wl_surface_get_user_data(surface) : NULL;
+  if (!surface)
+    {
+      WLScrollCancel(wlconfig);
+      wlconfig->pointer.focus = NULL;
+      wlconfig->pointer.serial = serial;
+      wlconfig->event_serial = serial;
+      return;
+    }
+
+  struct window *window = wl_surface_get_user_data(surface);
 
   if (!window || window->ignoreMouse)
     {

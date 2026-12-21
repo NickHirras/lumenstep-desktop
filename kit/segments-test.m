@@ -51,8 +51,27 @@ int main(void) {
     [more configure:@"More" label:@"" selected:NO palette:pal];
     [[window contentView] addSubview:more];
     [more display];
+    // Regression: a press tracked in NSEventTrackingRunLoopMode that opens a
+    // menu on mouseUp and returns immediately to NSDefaultRunLoopMode (within
+    // LMRequestFrame's 1/120s coalesce window, with zero subsequent mouse
+    // motion) must still advance its symbol spring in NSDefaultRunLoopMode.
+    [window orderFront:nil];
+    NSDate *warm = [NSDate dateWithTimeIntervalSinceNow:0.04];
+    while ([warm timeIntervalSinceNow] > 0)
+        [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:warm inMode:NSDefaultRunLoopMode dequeue:YES];
+    [more acknowledgePress];
+    NSTimer *trackingPaint = [NSTimer timerWithTimeInterval:0 target:more
+        selector:@selector(display) userInfo:nil repeats:NO];
+    [[NSRunLoop currentRunLoop] addTimer:trackingPaint forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] runMode:NSEventTrackingRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
     [more lumenMenuSetOpen:YES];
-    [more display];
+    [window displayIfNeeded];
+    assert([more symbolProgress] < 0.2);
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.22];
+    while ([deadline timeIntervalSinceNow] > 0)
+        [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:deadline inMode:NSDefaultRunLoopMode dequeue:YES];
+    assert([more symbolProgress] > 0.9);
 
     LMBarButton *copyBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(72,0,32,32)];
     [copyBtn setIcon:LMIconCopy];

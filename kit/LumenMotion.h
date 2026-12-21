@@ -217,12 +217,7 @@ static inline void LMMarkTarget(LMMarkSpring *mark, BOOL right, NSTimeInterval n
     LMMarkEdges(mark, right, right, now, instant);
 }
 
-// Views request one redraw at a time. Run while AppKit tracks a press as
-// well as in the ordinary event loop. No timer runs on a resting surface.
-static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
-    double now = LMMotionNow();
-    if (now - *requested < 1.0/120) return;
-    *requested = now;
+static inline void lmScheduleFrameTimer(NSView *view, NSRunLoop *loop, NSString *mode) {
     SEL redraw = @selector(setNeedsDisplay:);
     NSInvocation *call = [NSInvocation invocationWithMethodSignature:[view methodSignatureForSelector:redraw]];
     BOOL yes = YES;
@@ -230,14 +225,27 @@ static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
     [call setSelector:redraw];
     [call setArgument:&yes atIndex:2];
     [call retainArguments];
-    NSTimer *timer = [NSTimer timerWithTimeInterval:1.0/60 invocation:call repeats:NO];
+    [loop addTimer:[NSTimer timerWithTimeInterval:1.0/60 invocation:call repeats:NO] forMode:mode];
+}
+
+// Views request one redraw at a time. Run while AppKit tracks a press as
+// well as in the ordinary event loop. No timer runs on a resting surface.
+static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
+    double now = LMMotionNow();
+    if (now - *requested < 1.0/120) return;
+    *requested = now;
     NSRunLoop *loop = [NSRunLoop currentRunLoop];
-    // GNUstep retains expired timers in dormant modes. Schedule only in
-    // the mode doing the drawing. A mode change redraws on release.
+    // GNUstep retains expired timers in dormant modes, and adding one NSTimer
+    // instance to a second mode unlinks it from the first. Never touch
+    // tracking/modal modes from default mode; when drawing inside mouse
+    // tracking, schedule a distinct fallback timer in NSDefaultRunLoopMode so
+    // returning on mouseUp within the 1/120s window never strands the spring.
     NSString *mode = [loop currentMode];
     if (![mode isEqual:NSEventTrackingRunLoopMode] && ![mode isEqual:NSModalPanelRunLoopMode])
         mode = NSDefaultRunLoopMode;
-    [loop addTimer:timer forMode:mode];
+    lmScheduleFrameTimer(view, loop, mode);
+    if ([mode isEqual:NSEventTrackingRunLoopMode])
+        lmScheduleFrameTimer(view, loop, NSDefaultRunLoopMode);
 }
 
 // For a custom segmented control. Draw behind the stationary glyphs. Supply

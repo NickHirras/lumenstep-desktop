@@ -80,6 +80,29 @@ source /desktop/native-apps-test
     sleep .5
     native_launch Gallery
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    sleep .35
+    # Opening, closing, and re-opening a top-bar menu without moving the pointer
+    # must register every click in both GTK and AppKit shell renderers.
+    star_x=26
+    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then star_x=22; fi
+    point "$star_x" 18
+    grim -g '0,40 180x140' /out/panel-menu-closed-0.png
+    echo down >&3; sleep .06; echo up >&3; sleep .35
+    grim -g '0,40 180x140' /out/panel-menu-open-1.png
+    echo down >&3; sleep .06; echo up >&3; sleep .35
+    grim -g '0,40 180x140' /out/panel-menu-closed-2.png
+    echo down >&3; sleep .06; echo up >&3; sleep .35
+    grim -g '0,40 180x140' /out/panel-menu-open-3.png
+    python3 - <<'PY'
+from PIL import Image
+samples = [Image.open(f'/out/panel-menu-{name}.png').getpixel((80, 60))
+           for name in ('closed-0', 'open-1', 'closed-2', 'open-3')]
+assert samples[0][2] > samples[0][0] + 40, samples
+assert min(samples[1][:3]) > 235, samples
+assert samples[2][2] > samples[2][0] + 40, samples
+assert min(samples[3][:3]) > 235, samples
+PY
+    wtype -k Escape -s 350
     # Super+F10 must take keyboard focus before Return can activate a client.
     wtype -M logo -k F10 -m logo -s 650 -k l -s 250 -k Return -s 550
     grim /out/session-review.png

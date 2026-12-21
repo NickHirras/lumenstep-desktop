@@ -182,12 +182,28 @@ class MenuTest(unittest.TestCase):
 
         self.assertNotEqual(cam_bytes(0.0), cam_bytes(0.8))
 
-        star = Spring(0.0, SPATIAL_FAST)
+        star = Spring(0.0, (24.0, 0.82), quantum=0.003)
         star.target(1.0, now=10.0, reduced=False)
         self.assertTrue(star.active)
-        star.advance(10.04)
-        self.assertGreater(star.value, 0.0)
-        self.assertLess(star.value, 1.2)
+        # Even if initial menu popup setup stalls >33ms, the step clamp keeps
+        # the first visible clockwise opening frame near 1/60s rather than 90 deg.
+        now = 10.08
+        if star.active and now - star.updated > 1.0 / 30.0:
+            star.updated = now - 1.0 / 60.0
+        star.advance(now)
+        self.assertGreater(star.value, 0.03)
+        self.assertLess(star.value, 0.35)
+        # Subsequent 60 Hz steps advance monotonically clockwise toward +90 deg
+        # and reverse counterclockwise back toward 0 deg on close.
+        prev = star.value
+        star.advance(now + 1.0 / 60.0)
+        self.assertGreater(star.value, prev)
+        star.advance(now + 0.30)
+        self.assertAlmostEqual(star.value, 1.0, places=2)
+        star.target(0.0, now=now + 0.30, reduced=False)
+        star.advance(now + 0.30 + 1.0 / 60.0)
+        self.assertLess(star.value, 0.97)
+        self.assertGreater(star.value, 0.5)
         old = os.environ.get('LUMEN_REDUCED_MOTION')
         try:
             os.environ['LUMEN_REDUCED_MOTION'] = '1'

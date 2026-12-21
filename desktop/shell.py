@@ -189,12 +189,15 @@ def control(*args):
     GLib.child_watch_add(proc.pid, lambda pid,status: setattr(proc,'returncode',os.waitstatus_to_exitcode(status)))
 
 
+_STAR_SPRING = (24.0, 0.82)
+
+
 class LogoButton(Gtk.Button):
-    """Vector 4-point Lumen star button with 90-deg spatialFast rotation when open."""
+    """Vector 4-point Lumen star button with 90-deg clockwise/counterclockwise turn."""
     def __init__(self, label='✦  LumenStep'):
         super().__init__()
         self._raw_label = ''
-        self._star_spring = Spring(0.0, SPATIAL_FAST, quantum=0.004)
+        self._star_spring = Spring(0.0, _STAR_SPRING, quantum=0.003)
         self._star_timer = 0
         box = Gtk.Box(spacing=0)
         self.star_area = Gtk.DrawingArea()
@@ -230,7 +233,7 @@ class LogoButton(Gtk.Button):
 
     def set_menu_open(self, open_state):
         dest = 1.0 if open_state else 0.0
-        self._star_spring.target(dest, spec=SPATIAL_FAST, reduced=reduced_motion())
+        self._star_spring.target(dest, spec=_STAR_SPRING, reduced=reduced_motion())
         self.star_area.queue_draw()
         if self._star_spring.active and not self._star_timer:
             self._star_timer = GLib.timeout_add(16, self._tick_star)
@@ -241,7 +244,10 @@ class LogoButton(Gtk.Button):
             self._star_timer = 0
             self.star_area.queue_draw()
             return False
-        moving = self._star_spring.advance()
+        now = GLib.get_monotonic_time() * 1e-6
+        if self._star_spring.active and now - self._star_spring.updated > 1.0 / 30.0:
+            self._star_spring.updated = now - 1.0 / 60.0
+        moving = self._star_spring.advance(now)
         self.star_area.queue_draw()
         if not moving:
             self._star_timer = 0

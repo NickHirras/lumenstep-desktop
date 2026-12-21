@@ -22,8 +22,8 @@ static void panelAction(NSDictionary *item, NSString *event) {
                [item objectForKey:@"id"], @"id", nil]);
 }
 
-// Draw the four-point logo even on fonts without dingbats, rotating 90 deg with
-// a subtle sparkle bloom when the system menu latches open.
+// Draw the four-point logo even on fonts without dingbats, rotating 90 deg
+// clockwise when the system menu opens and counterclockwise as it closes.
 static void panelStar(CGFloat x, NSColor *ink, double progress) {
     NSBezierPath *star = [NSBezierPath bezierPath];
     [star moveToPoint:NSMakePoint(0, -8)];
@@ -301,9 +301,15 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         NSTimeInterval now = LMMotionNow();
         double starDest = (owner && owner->systemOpen) ? 1.0 : 0.0;
         if (!starReady || starSpring.destination != starDest) {
-            LMSpringTargetSpec(&starSpring, starDest, now, LMSpringSpatialFast, !starReady || LMReducedMotion());
+            LMSpringTargetSpatial(&starSpring, starDest, now, LMSpringSpatialSlow, 0.003,
+                !starReady || LMReducedMotion());
             starReady = YES;
         }
+        // Allocating the full-screen menu overlay on HiDPI outputs can span a
+        // couple of frames; cap the step so the clockwise opening turn is
+        // never skipped straight to its 90-deg resting symmetry.
+        if (starSpring.end && now - starSpring.updated > 1.0 / 30.0)
+            starSpring.updated = now - 1.0 / 60.0;
         BOOL moving = LMSpringAdvance(&starSpring, now);
         moving |= LMSpringAdvance(&bellSwing, now);
         moving |= LMSpringAdvance(&indicatorPulse, now);

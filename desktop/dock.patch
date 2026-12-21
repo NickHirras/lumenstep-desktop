@@ -49,6 +49,21 @@
  	/* Otherwise, find view under the pointer and send the event along */
  	struct cursor_context ctx = get_cursor_context(server);
  	struct seat *seat = &server->seat;
+@@ -1163,6 +1170,14 @@
+ 		return true;
+ 	}
+ 
++	if (server->input_mode == LAB_INPUT_STATE_PASSTHROUGH
++			&& seat->seat->pointer_state.button_count == 0) {
++		struct cursor_context ctx = get_cursor_context(server);
++		if (ctx.surface != seat->seat->pointer_state.focused_surface) {
++			cursor_update_focus(server);
++		}
++	}
++
+ 	return false;
+ }
+ 
 --- a/src/output.c
 +++ b/src/output.c
 @@ -134,6 +134,7 @@
@@ -218,7 +233,25 @@
  	}
  	/* Process keyboard-interactivity change */
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_KEYBOARD_INTERACTIVITY) {
-@@ -354,34 +469,80 @@
+@@ -318,12 +433,16 @@
+ 	struct lab_layer_surface *layer = wl_container_of(listener, layer, unmap);
+ 	struct wlr_layer_surface_v1 *layer_surface =
+ 		layer->scene_layer_surface->layer_surface;
++	layer->mapped = false;
+ 	if (layer_surface->output) {
+ 		output_update_usable_area(layer_surface->output->data);
+ 	}
+ 	struct seat *seat = &layer->server->seat;
+ 	if (seat->focused_layer == layer_surface) {
+ 		try_to_focus_next_layer_or_toplevel(layer->server);
+ 	}
++	if (seat->seat->pointer_state.button_count == 0) {
++		cursor_update_focus(layer->server);
++	}
+ }
+ 
+ static void
+@@ -354,34 +473,80 @@
  }
  
  static void
