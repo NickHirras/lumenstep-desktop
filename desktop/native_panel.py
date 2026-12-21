@@ -272,9 +272,11 @@ class NativePanel:
         clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         ws_open = bool(getattr(getattr(self.desktop, 'workspaces', None), 'native_output', None))
         priv_open = bool(getattr(getattr(self.desktop, 'privacy', None), 'native_output', None))
+        bt_open = bool(getattr(getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None), 'native_output', None))
+        net_open = bool(getattr(getattr(getattr(self.desktop, 'settings', None), 'network_controls', None), 'native_output', None))
         if (not self.popup and not self.layers.controls.output
                 and not self.desktop.settings.power_controls.output and not clock_open and not ws_open
-                and not priv_open):
+                and not priv_open and not bt_open and not net_open):
             self.set_focus(self.global_menu.current)
 
     def set_focus(self, active):
@@ -321,9 +323,11 @@ class NativePanel:
         clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         ws_open = bool(getattr(getattr(self.desktop, 'workspaces', None), 'native_output', None))
         priv_open = bool(getattr(getattr(self.desktop, 'privacy', None), 'native_output', None))
+        bt_open = bool(getattr(getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None), 'native_output', None))
+        net_open = bool(getattr(getattr(getattr(self.desktop, 'settings', None), 'network_controls', None), 'native_output', None))
         if (self.global_menu.current != self.current and not self.popup
                 and not self.desktop.settings.power_controls.output and not clock_open and not ws_open
-                and not priv_open):
+                and not priv_open and not bt_open and not net_open):
             self.present(self.global_menu.current)
         if not self.pending:
             self.refresh()
@@ -345,6 +349,17 @@ class NativePanel:
         priv_ctrl = getattr(self.desktop, 'privacy', None)
         priv_model = priv_ctrl.panel_model() if priv_ctrl is not None else dict(visible=False)
         priv_open = bool(priv_ctrl is not None and priv_ctrl.native_output)
+        bt_ctrl = getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None)
+        net_ctrl = getattr(getattr(self.desktop, 'settings', None), 'network_controls', None)
+        bt_open = bool(bt_ctrl is not None and bt_ctrl.native_output)
+        net_open = bool(net_ctrl is not None and net_ctrl.native_output)
+        indicators = self.layers.controls.indicators()
+        bt_button = getattr(getattr(self.desktop, 'settings', None), 'bluetooth', None)
+        if bt_button is not None and bt_button.get_visible():
+            from native_controls import indicator as make_indicator
+            bt_item = make_indicator('bluetooth', bt_button)
+            net_idx = next((i for i, it in enumerate(indicators) if it.get('key') == 'network'), len(indicators))
+            indicators.insert(net_idx, bt_item)
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
                      calendarOpen=clock_open,
@@ -352,7 +367,9 @@ class NativePanel:
                      workspacesOpen=ws_open,
                      privacy=priv_model,
                      privacyOpen=priv_open,
-                     indicators=self.layers.controls.indicators())
+                     bluetoothOpen=bt_open,
+                     networkOpen=net_open,
+                     indicators=indicators)
         from native_controls import artwork
         alerts = self.desktop.notifications
         if hasattr(alerts, 'image'):
@@ -378,9 +395,17 @@ class NativePanel:
             if monitor:
                 self.desktop.notifications.gaps[monitor] = message['width']
         elif kind == 'panelIndicator' and message['key'] == 'notifications':
+            for attr in ('bluetooth_controls', 'network_controls'):
+                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+                if ctrl is not None:
+                    ctrl.hide()
             if message['button'] == 1:
                 self.desktop.notifications.toggle(self.desktop.switcher._resolve_monitor(message['output'])[0])
         elif kind == 'panelIndicator' and message['key'] == 'clock':
+            for attr in ('bluetooth_controls', 'network_controls'):
+                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+                if ctrl is not None:
+                    ctrl.hide()
             popover = getattr(self.desktop, 'clock_popover', None)
             if message['button'] == 1 and popover is not None:
                 popover.toggle_native(self.layers, message['output'], message['x'])
@@ -389,6 +414,10 @@ class NativePanel:
                     popover.hide()
                 self.desktop.open('Calendar')
         elif kind == 'panelIndicator' and message['key'] == 'privacy':
+            for attr in ('bluetooth_controls', 'network_controls'):
+                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+                if ctrl is not None:
+                    ctrl.hide()
             priv_ctrl = getattr(self.desktop, 'privacy', None)
             if priv_ctrl is not None:
                 if message['button'] == 1:
@@ -396,6 +425,10 @@ class NativePanel:
                 elif message['button'] == 3:
                     priv_ctrl.open_sound_settings()
         elif kind == 'panelIndicator' and message['key'] == 'workspaces':
+            for attr in ('bluetooth_controls', 'network_controls'):
+                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+                if ctrl is not None:
+                    ctrl.hide()
             ws_ctrl = getattr(self.desktop, 'workspaces', None)
             if ws_ctrl is not None:
                 if message['button'] == 1:
@@ -404,7 +437,27 @@ class NativePanel:
                     ws_ctrl.switch_relative(-1)
                 elif message['button'] == 5:
                     ws_ctrl.switch_relative(1)
+        elif kind == 'panelIndicator' and message['key'] == 'bluetooth':
+            bt_ctrl = getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None)
+            if message['button'] == 1 and bt_ctrl is not None:
+                bt_ctrl.toggle_native(self.layers, message['output'], message['x'])
+            elif message['button'] in (1, 3):
+                if bt_ctrl is not None:
+                    bt_ctrl.hide()
+                self.desktop.settings.show('bluetooth')
+        elif kind == 'panelIndicator' and message['key'] == 'network':
+            net_ctrl = getattr(getattr(self.desktop, 'settings', None), 'network_controls', None)
+            if message['button'] == 1 and net_ctrl is not None:
+                net_ctrl.toggle_native(self.layers, message['output'], message['x'])
+            elif message['button'] in (1, 3):
+                if net_ctrl is not None:
+                    net_ctrl.hide()
+                self.desktop.settings.show(0)
         elif kind == 'panelIndicator':
+            for attr in ('bluetooth_controls', 'network_controls'):
+                ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+                if ctrl is not None:
+                    ctrl.hide()
             source = self.layers.controls.dispatch(message)
             if source:
                 self.tray.stop()

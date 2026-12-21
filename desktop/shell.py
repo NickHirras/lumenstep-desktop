@@ -336,7 +336,11 @@ class MonitorView:
         self.clock.add(self.clock_label)
         self.clock.get_accessible().set_name('Date and time, open calendar')
         self.clock.set_tooltip_text('Open Calendar & Agenda (right-click to launch Calendar)')
-        self.clock.connect('clicked', lambda btn: desktop.clock_popover.toggle(self.monitor, btn))
+        self.clock.connect('clicked', lambda btn: (
+            desktop.settings.bluetooth_controls.hide(),
+            desktop.settings.network_controls.hide(),
+            desktop.clock_popover.toggle(self.monitor, btn),
+        ))
         def clock_button_press(_widget, event):
             if event.button == 3:
                 desktop.clock_popover.hide()
@@ -602,6 +606,10 @@ class Desktop:
                 self.workspaces.hide()
             if getattr(self, 'privacy', None) and self.privacy.window and Layer.get_monitor(self.privacy.window) == monitor:
                 self.privacy.hide()
+            if self.settings.bluetooth_controls.window and Layer.get_monitor(self.settings.bluetooth_controls.window) == monitor:
+                self.settings.bluetooth_controls.hide()
+            if self.settings.network_controls.window and Layer.get_monitor(self.settings.network_controls.window) == monitor:
+                self.settings.network_controls.hide()
             self.notifications.gaps.pop(monitor, None)
             if self.notifications.panel_focus == view.panel:
                 self.notifications.release_panel()
@@ -622,6 +630,8 @@ class Desktop:
             self.workspaces.sync_appearance()
         if getattr(self, 'privacy', None):
             self.privacy.sync_appearance()
+        self.settings.bluetooth_controls.sync_appearance()
+        self.settings.network_controls.sync_appearance()
 
     def _running_windows(self, ident):
         target = (ident or '').strip().casefold()
@@ -687,6 +697,9 @@ class Desktop:
             self.workspaces.shutdown()
         if getattr(self, 'privacy', None):
             self.privacy.shutdown()
+        self.settings.bluetooth_controls.hide()
+        self.settings.network_controls.hide()
+        self.settings.bluetooth_service.shutdown()
         self.clipboard.shutdown()
         self.capture.shutdown()
         self.switcher.shutdown()
@@ -757,6 +770,8 @@ class Desktop:
             self.workspaces.hide()
         if getattr(self, 'privacy', None):
             self.privacy.hide()
+        self.settings.bluetooth_controls.hide()
+        self.settings.network_controls.hide()
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         if button.get_name() == 'logo':

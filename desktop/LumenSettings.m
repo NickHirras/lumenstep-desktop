@@ -36,7 +36,9 @@ typedef struct {
 
 static const SettingsPage settingsPages[] = {
     {0, Hardware, @"Network", @"Connections and internet access",
-     @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet"},
+     @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet vpn wireguard"},
+    {15, Hardware, @"Bluetooth", @"Pair and manage Bluetooth devices",
+     @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
     {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
@@ -83,6 +85,9 @@ static const Destination destinations[]={
     {0,@"scan",@"Scan for Wi-Fi",@"nearby wifi join password"},
     {0,@"saved",@"Saved networks",@"connect forget"},
     {0,@"editor",@"Manage connections",@"ethernet profiles"},
+    {15,@"bluetooth.power",@"Enable Bluetooth",@"bluetooth power radio adapter wireless"},
+    {15,@"bluetooth.myDevices",@"Paired devices",@"bluetooth headphones earbuds mouse keyboard speaker connected battery forget disconnect"},
+    {15,@"bluetooth.scan",@"Scan for Bluetooth devices",@"bluetooth pair nearby discover search add device"},
     {1,@"sink.device",@"Output device",@"audio speakers headphones"},
     {1,@"sink.volume",@"Volume",@"output level"},
     {1,@"sink.mute",@"Mute sound",@"speakers output"},
@@ -270,6 +275,15 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path appendBezierPathWithOvalInRect:NSMakeRect(2,2,16,16)];
             drawCategoryFill(NSMakeRect(9,5.5,2,2),ink,1);
             drawCategoryLine(10,10,10,14.5,ink,1.8); break;
+        case 15:
+            [path setLineJoinStyle:NSRoundLineJoinStyle];
+            [path moveToPoint:NSMakePoint(4.5,6.2)];
+            [path lineToPoint:NSMakePoint(15.5,13.8)];
+            [path lineToPoint:NSMakePoint(10.0,18.0)];
+            [path lineToPoint:NSMakePoint(10.0,2.0)];
+            [path lineToPoint:NSMakePoint(15.5,6.2)];
+            [path lineToPoint:NSMakePoint(4.5,13.8)];
+            break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
 }
@@ -910,12 +924,252 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 
     CGFloat subY=barY+8+LMSpace2;
     CGFloat subH=aboutTextHeight(summary,capFont,innerW);
-    aboutDrawWrapped(summary,NSMakeRect(pad,subY,innerW,subH+2),capFont,LMRawColor(p.muted),
+    NSRect subYRect=NSMakeRect(pad,subY,innerW,subH+2);
+    aboutDrawWrapped(summary,subYRect,capFont,LMRawColor(p.muted),
         rtl ? NSRightTextAlignment : NSLeftTextAlignment);
 }
 @end
 
+// Vector Bluetooth device category glyph drawn crisply inside `box`.
+static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color) {
+    CGFloat side=MIN(NSWidth(box),NSHeight(box));
+    CGFloat s=side/16.0;
+    CGFloat cx=NSMidX(box), cy=NSMidY(box);
+    [NSGraphicsContext saveGraphicsState];
+    [color setStroke];
+    [color setFill];
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    [path setLineWidth:MAX(1.2,1.5*s)];
+    [path setLineCapStyle:NSRoundLineCapStyle];
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    if ([cat isEqual:@"headphones"]) {
+        [path appendBezierPathWithArcWithCenter:NSMakePoint(cx,cy-0.5*s) radius:5.0*s startAngle:180 endAngle:360];
+        [path stroke];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-6.1*s,cy-0.5*s,2.7*s,5.6*s) xRadius:1.2*s yRadius:1.2*s] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx+3.4*s,cy-0.5*s,2.7*s,5.6*s) xRadius:1.2*s yRadius:1.2*s] fill];
+    } else if ([cat isEqual:@"speaker"]) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-4.6*s,cy-6.0*s,9.2*s,12.0*s) xRadius:1.8*s yRadius:1.8*s] stroke];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx-1.3*s,cy-3.8*s,2.6*s,2.6*s)] fill];
+        [path appendBezierPathWithOvalInRect:NSMakeRect(cx-2.5*s,cy-0.2*s,5.0*s,5.0*s)];
+        [path stroke];
+    } else if ([cat isEqual:@"keyboard"]) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-6.4*s,cy-4.0*s,12.8*s,8.0*s) xRadius:1.5*s yRadius:1.5*s] stroke];
+        CGFloat kxs[]={-3.8,-1.3,1.3,3.8};
+        for (int i=0;i<4;i++)
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx+kxs[i]*s-0.7*s,cy-2.0*s,1.4*s,1.4*s)] fill];
+        [path moveToPoint:NSMakePoint(cx-3.4*s,cy+1.8*s)];
+        [path lineToPoint:NSMakePoint(cx+3.4*s,cy+1.8*s)];
+        [path stroke];
+    } else if ([cat isEqual:@"mouse"]) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-3.9*s,cy-5.8*s,7.8*s,11.6*s) xRadius:3.9*s yRadius:3.9*s] stroke];
+        [path moveToPoint:NSMakePoint(cx,cy-3.5*s)];
+        [path lineToPoint:NSMakePoint(cx,cy-0.8*s)];
+        [path stroke];
+    } else if ([cat isEqual:@"phone"]) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-3.7*s,cy-6.0*s,7.4*s,12.0*s) xRadius:1.4*s yRadius:1.4*s] stroke];
+        [path moveToPoint:NSMakePoint(cx-1.2*s,cy+3.7*s)];
+        [path lineToPoint:NSMakePoint(cx+1.2*s,cy+3.7*s)];
+        [path stroke];
+    } else if ([cat isEqual:@"computer"]) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-5.8*s,cy-4.6*s,11.6*s,7.4*s) xRadius:1.3*s yRadius:1.3*s] stroke];
+        [path moveToPoint:NSMakePoint(cx-6.8*s,cy+4.6*s)];
+        [path lineToPoint:NSMakePoint(cx+6.8*s,cy+4.6*s)];
+        [path stroke];
+    } else {
+        [path moveToPoint:NSMakePoint(cx-3.6*s,cy-3.0*s)];
+        [path lineToPoint:NSMakePoint(cx+3.6*s,cy+3.0*s)];
+        [path lineToPoint:NSMakePoint(cx,cy+5.8*s)];
+        [path lineToPoint:NSMakePoint(cx,cy-5.8*s)];
+        [path lineToPoint:NSMakePoint(cx+3.6*s,cy-3.0*s)];
+        [path lineToPoint:NSMakePoint(cx-3.6*s,cy+3.0*s)];
+        [path stroke];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@interface BluetoothDeviceRow : NSView {
+    NSDictionary *device;
+    NSButton *primaryBtn, *secondaryBtn;
+    LMLoadingIndicator *spinner;
+    CGFloat textScale;
+    BOOL rtl, isNearby;
+}
+- (void)configure:(NSDictionary *)dev primary:(NSButton *)pBtn secondary:(NSButton *)sBtn
+           nearby:(BOOL)nearby scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+- (void)layoutControls;
+@end
+
+@implementation BluetoothDeviceRow
+- (BOOL)isFlipped { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        spinner=[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)];
+        [spinner setActive:NO];
+        [self addSubview:spinner];
+    }
+    return self;
+}
+- (void)dealloc {
+    [spinner release];
+    [device release];
+    [super dealloc];
+}
+- (void)configure:(NSDictionary *)dev primary:(NSButton *)pBtn secondary:(NSButton *)sBtn
+           nearby:(BOOL)nearby scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [device release]; device=[dev retain];
+    primaryBtn=pBtn; secondaryBtn=sBtn;
+    isNearby=nearby; textScale=MAX(1.0,s); rtl=rightToLeft;
+    if (primaryBtn && [primaryBtn superview]!=self) [self addSubview:primaryBtn];
+    if (secondaryBtn && [secondaryBtn superview]!=self) [self addSubview:secondaryBtn];
+    for (NSView *sub in [[[self subviews] copy] autorelease]) {
+        if (sub!=spinner && sub!=primaryBtn && sub!=secondaryBtn) [sub removeFromSuperview];
+    }
+    BOOL connecting=number(dev,@"connecting");
+    if (connecting) {
+        [spinner setLabel:text(dev,@"name")];
+        [spinner setWorkingDelayed:YES];
+    } else {
+        [spinner setWorkingDelayed:NO];
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    if (width<440) return ceil(96.0*sc);
+    return ceil(60.0*sc);
+}
+- (void)layoutControls {
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    if (w<10) return;
+    BOOL compact=(w<440);
+    BOOL connecting=number(device,@"connecting");
+    CGFloat pad=LMSpace3;
+    CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
+    CGFloat pW=primaryBtn ? MAX(78.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[primaryBtn title]])+LMSpace6) : 0;
+    CGFloat sW=secondaryBtn ? MAX(72.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
+    if (compact) {
+        CGFloat by=h-pad-btnH;
+        CGFloat bx=pad;
+        if (connecting) {
+            [spinner setFrame:LMLogicalRect(b,NSMakeRect(bx,by+floor((btnH-LMSizeLoading)/2),LMSizeLoading,LMSizeLoading),rtl)];
+            bx+=LMSizeLoading+LMSpace2;
+        }
+        CGFloat rem=MAX(60,w-bx-pad);
+        if (primaryBtn && secondaryBtn) {
+            CGFloat half=floor((rem-LMSpace2)/2);
+            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(bx,by,half,btnH),rtl)];
+            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(bx+half+LMSpace2,by,rem-half-LMSpace2,btnH),rtl)];
+        } else if (primaryBtn) {
+            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(bx,by,rem,btnH),rtl)];
+        }
+    } else {
+        CGFloat by=floor((h-btnH)/2);
+        CGFloat right=w-pad;
+        if (secondaryBtn) {
+            right-=sW;
+            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,sW,btnH),rtl)];
+            right-=LMSpace2;
+        }
+        if (primaryBtn) {
+            right-=pW;
+            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,pW,btnH),rtl)];
+            right-=LMSpace2;
+        }
+        if (connecting) {
+            right-=LMSizeLoading;
+            [spinner setFrame:LMLogicalRect(b,NSMakeRect(right,floor((h-LMSizeLoading)/2),LMSizeLoading,LMSizeLoading),rtl)];
+        }
+    }
+    [primaryBtn setHidden:connecting];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutControls];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutControls];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    BOOL compact=(w<440);
+    BOOL connected=number(device,@"connected");
+    BOOL connecting=number(device,@"connecting");
+    NSRect card=NSInsetRect(b,0.5,0.5);
+    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(connected ? LMMixHex(p.controlBg,p.accentFill,p.dark ? 0.12 : 0.05) : p.controlBg) setFill];
+    [bg fill];
+    [LMRawColor(connected ? p.accentBorder : p.border) setStroke];
+    [bg setLineWidth:LMStrokeRule];
+    [bg stroke];
+
+    CGFloat pad=LMSpace3;
+    CGFloat chipSize=34.0;
+    CGFloat headerH=compact ? 50.0*textScale : h;
+    NSRect chip=LMLogicalRect(b,NSMakeRect(pad,floor((headerH-chipSize)/2),chipSize,chipSize),rtl);
+    NSBezierPath *chipPath=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:9 yRadius:9];
+    [LMRawColor(connected ? p.accentSoft : p.surfaceAltBg) setFill];
+    [chipPath fill];
+    drawBluetoothCategoryIcon(text(device,@"category"),NSInsetRect(chip,7,7),
+        LMRawColor(connected ? p.accentText : p.muted));
+
+    CGFloat reserveRight=pad;
+    if (!compact) {
+        if (secondaryBtn) reserveRight+=MAX(72.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[secondaryBtn title]])+LMSpace6)+LMSpace2;
+        if (primaryBtn) reserveRight+=MAX(78.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[primaryBtn title]])+LMSpace6)+LMSpace2;
+        if (connecting) reserveRight+=LMSizeLoading+LMSpace2;
+    }
+
+    // Optional tabular battery percentage pill (e.g. "85%")
+    id batVal=field(device,@"battery");
+    CGFloat pillW=0;
+    if (batVal!=nil) {
+        int bat=MAX(0,MIN(100,[batVal intValue]));
+        NSString *batStr=[NSString stringWithFormat:@"%d%%",bat];
+        NSDictionary *batAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeCaptionSize*textScale,YES), NSFontAttributeName,
+            LMRawColor(bat<=20 ? p.warning : p.muted), NSForegroundColorAttributeName, nil];
+        NSSize bsz=LMMeasureTabularString(batStr,batAttrs);
+        pillW=ceil(bsz.width)+14.0;
+        CGFloat pillH=ceil(bsz.height)+4.0;
+        CGFloat px=w-reserveRight-pillW;
+        NSRect pr=LMLogicalRect(b,NSMakeRect(px,floor((headerH-pillH)/2),pillW,pillH),rtl);
+        [LMRawColor(bat<=20 ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pr xRadius:pillH/2 yRadius:pillH/2] fill];
+        LMDrawTabularString(batStr,NSMakePoint(NSMinX(pr)+7.0,NSMinY(pr)+2.0),batAttrs);
+        reserveRight+=pillW+LMSpace2;
+    }
+
+    CGFloat tx=pad+chipSize+LMSpace3;
+    CGFloat tw=MAX(40,w-tx-reserveRight);
+    NSFont *nameFont=LMFont(LMTypeLabelSize*textScale,YES);
+    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
+    CGFloat nameH=ceil([nameFont defaultLineHeightForFont]);
+    CGFloat subH=ceil([subFont defaultLineHeightForFont]);
+    CGFloat ty=floor((headerH-(nameH+subH+2))/2);
+    NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    NSString *devName=LMFit(text(device,@"name"),tw,nameAttrs);
+    [devName drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl) withAttributes:nameAttrs];
+
+    NSString *op=text(device,@"operation");
+    NSString *subText=connecting ?
+        ([op isEqual:@"disconnect"] ? @"Disconnecting…" : ([op isEqual:@"pair"] ? @"Pairing…" : @"Connecting…")) :
+        connected ? @"Connected" : (isNearby ? ([text(device,@"categoryLabel") length] ? [text(device,@"categoryLabel") stringByAppendingString:@" · Ready to pair"] : @"Ready to pair") : @"Not connected");
+    NSColor *subColor=(connected || connecting) ? LMRawColor(p.accentText) : LMRawColor(p.muted);
+    NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        subFont, NSFontAttributeName, subColor, NSForegroundColorAttributeName, nil];
+    [LMFit(subText,tw,subAttrs) drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty+nameH+2,tw,subH+2),rtl) withAttributes:subAttrs];
+}
+@end
+
 @class DisplaySheet;
+@class BluetoothPairingSheet;
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
     NSArray *colors;
@@ -954,7 +1208,10 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
+    NSMutableArray *btRows;
     DisplaySheet *sheet;
+    BluetoothPairingSheet *pairingSheet;
+    int lastPairingId;
 
 }
 - (NSString *)message;
@@ -967,6 +1224,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 - (void)goBack:(id)sender;
 - (void)applyUpdates;
 - (DisplaySheet *)displaySheet;
+- (BluetoothPairingSheet *)bluetoothPairingSheet;
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (BOOL)canReverse:(NSString *)key;
@@ -1538,6 +1796,196 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 }
 @end
 
+// Owner-bound Confirm Pairing Code / PIN sheet for BlueZ Agent1 requests.
+@interface BluetoothPairingSheet : NSView <NSTextFieldDelegate> {
+    SettingsView *owner;
+    NSDictionary *request;
+    NSButton *cancelBtn, *pairBtn;
+    NSTextField *pinField;
+    CGFloat offset;
+    LMSpring travel, scrim;
+    NSTimeInterval requested;
+    BOOL resolved, pairFocused;
+}
+- (void)present:(SettingsView *)view request:(NSDictionary *)req;
+- (void)update:(NSDictionary *)req;
+@end
+
+@implementation BluetoothPairingSheet
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [request release];
+    [super dealloc];
+}
+- (void)removeFromSuperview {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [super removeFromSuperview];
+}
+- (BOOL)needsInput {
+    NSString *kind=text(request,@"kind");
+    return [kind isEqual:@"pin"] || [kind isEqual:@"passkey"];
+}
+- (NSRect)cardRect {
+    CGFloat w=MIN(420,MAX(280,NSWidth([self bounds])-32));
+    CGFloat x=floor((NSWidth([self bounds])-w)/2);
+    BOOL hasCode=[text(request,@"displayCode") length]>0;
+    CGFloat h=([self needsInput] ? 218 : (hasCode ? 232 : 176));
+    return NSMakeRect(x,offset,w,h);
+}
+- (void)positionControls {
+    NSRect box=[self cardRect];
+    CGFloat pad=20;
+    CGFloat inner=NSWidth(box)-pad*2;
+    CGFloat by=NSMaxY(box)-pad-34;
+    CGFloat btnW=floor((inner-10)/2);
+    [cancelBtn setFrame:NSMakeRect(NSMinX(box)+pad,by,btnW,34)];
+    [pairBtn setFrame:NSMakeRect(NSMinX(box)+pad+btnW+10,by,btnW,34)];
+    if (pinField) {
+        [pinField setFrame:NSMakeRect(NSMinX(box)+pad,NSMinY(box)+122,inner,32)];
+    }
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [self positionControls];
+    [self setNeedsDisplay:YES];
+}
+- (void)present:(SettingsView *)view request:(NSDictionary *)req {
+    owner=view;
+    request=[req retain];
+    NSView *root=[[view window] contentView];
+    [self setFrame:[root bounds]];
+    [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    [root addSubview:self];
+    cancelBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    pairBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [cancelBtn setTitle:@"Cancel"];
+    BOOL displayOnly=[text(req,@"kind") isEqual:@"display"];
+    [pairBtn setTitle:displayOnly ? @"Done" : @"Pair"];
+    [cancelBtn setTarget:self]; [cancelBtn setAction:@selector(resolve:)];
+    [pairBtn setTarget:self]; [pairBtn setAction:@selector(resolve:)];
+    [self addSubview:cancelBtn];
+    if (!displayOnly) [self addSubview:pairBtn];
+    if ([self needsInput]) {
+        pinField=[[[NSSecureTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [[pinField cell] setPlaceholderString:[text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code"];
+        [pinField setDelegate:self];
+        [self addSubview:pinField];
+        pairFocused=YES;
+        [[self window] makeFirstResponder:pinField];
+    } else {
+        // Safe default on passkey confirmation: Cancel holds focus first.
+        pairFocused=NO;
+        [[self window] makeFirstResponder:self];
+    }
+    NSTimeInterval now=LMMotionNow();
+    BOOL reduced=LMReducedMotion();
+    travel=(LMSpring){.value=-220,.destination=-220};
+    scrim=(LMSpring){.value=0,.destination=0};
+    LMSpringTargetSpatial(&travel,0,now,LMSpringSpatialDefault,0.25,reduced);
+    LMSpringTargetSpec(&scrim,1,now,LMSpringEffectsDefault,reduced);
+    offset=travel.value;
+    [self positionControls];
+    [self setNeedsDisplay:YES];
+}
+- (void)update:(NSDictionary *)req {
+    [request release];
+    request=[req retain];
+    [self positionControls];
+    [self setNeedsDisplay:YES];
+}
+- (void)resolve:(id)sender {
+    if (resolved) return;
+    resolved=YES;
+    BOOL accept=(sender==pairBtn);
+    NSString *secret=(accept && pinField) ? ([pinField stringValue] ?: @"") : @"";
+    if (pinField) [pinField setStringValue:@""];
+    NSArray *payload=[NSArray arrayWithObjects:
+        [NSNumber numberWithInt:number(request,@"id")],
+        [NSNumber numberWithBool:accept],
+        secret,nil];
+    [owner send:@"bluetooth.pairing.reply" value:payload];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key=[event charactersIgnoringModifiers];
+    if (![key length]) return;
+    unichar ch=[key characterAtIndex:0];
+    if (ch==27) { [self resolve:cancelBtn]; return; }
+    if (ch=='\t' || ch==NSBackTabCharacter) {
+        pairFocused=!pairFocused;
+        if ([self needsInput] && pinField) {
+            [[self window] makeFirstResponder:pairFocused ? (NSView *)pinField : self];
+        }
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (ch==' ' || ch=='\r' || ch=='\n' || ch==NSEnterCharacter) {
+        [self resolve:pairFocused ? pairBtn : cancelBtn];
+    }
+}
+- (void)scrollWheel:(NSEvent *)event {}
+- (void)mouseDown:(NSEvent *)event {}
+- (void)drawRect:(NSRect)dirty {
+    NSTimeInterval now=LMMotionNow();
+    BOOL moving=LMSpringAdvance(&travel,now);
+    moving|=LMSpringAdvance(&scrim,now);
+    if (offset!=travel.value) { offset=travel.value; [self positionControls]; }
+    if (moving) LMRequestFrame(self,&requested);
+    LMPalette p=LMPaletteCurrent();
+    CGFloat alpha=(p.dark ? LMOpacityScrimDark : LMOpacityScrimLight)*MAX(0.0,MIN(1.0,scrim.value));
+    [[NSColor colorWithCalibratedWhite:0 alpha:alpha] setFill];
+    NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
+
+    NSRect box=[self cardRect];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:0.28]];
+    [shadow setShadowOffset:NSMakeSize(0,-6)];
+    [shadow setShadowBlurRadius:20];
+    [shadow set];
+    [LMColorSurfaceBg() setFill];
+    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [plate fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [LMColorBorder() setStroke];
+    [plate setLineWidth:LMStrokeRule];
+    [plate stroke];
+
+    CGFloat pad=20;
+    CGFloat x=NSMinX(box)+pad, inner=NSWidth(box)-pad*2, y=NSMinY(box)+pad;
+    drawCategory(15,x,y+2,p.accentText);
+    NSString *title=[NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")];
+    LMLabel(title,x+30,y,inner-30,16,YES,p.ink);
+    NSString *desc=[self needsInput] ?
+        @"Enter the pairing code shown on the device." :
+        @"Confirm that this code matches the one displayed on your device.";
+    aboutDrawWrapped(desc,NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),LMRawColor(p.muted),NSLeftTextAlignment);
+
+    NSString *code=text(request,@"displayCode");
+    if ([code length] && ![self needsInput]) {
+        NSRect codePlate=NSMakeRect(x,y+74,inner,68);
+        NSBezierPath *cp=[NSBezierPath bezierPathWithRoundedRect:codePlate xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(p.surfaceAltBg) setFill];
+        [cp fill];
+        [LMRawColor(p.border) setStroke];
+        [cp stroke];
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(32,700), NSFontAttributeName,
+            LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+        NSSize sz=LMMeasureTabularString(code,attrs);
+        LMDrawTabularString(code,NSMakePoint(round(NSMidX(codePlate)-sz.width/2),round(NSMidY(codePlate)-sz.height/2)),attrs);
+    }
+
+    NSButton *focusedBtn=pairFocused ? pairBtn : cancelBtn;
+    if (focusedBtn && [focusedBtn superview]) {
+        [LMColorAccent() setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect([focusedBtn frame],-2,-2) xRadius:9 yRadius:9];
+        [ring setLineWidth:2];
+        [ring stroke];
+    }
+}
+@end
+
 @interface SettingsWindow : LMUtilityWindow
 @end
 @implementation SettingsWindow
@@ -1577,6 +2025,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         [super sendEvent:event]; return;
     }
     if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
+    BluetoothPairingSheet *btSheet=[(SettingsView *)[self contentView] bluetoothPairingSheet];
+    if (btSheet && [event type]==NSKeyDown) { [btSheet keyDown:event]; return; }
     DisplaySheet *sheet=[(SettingsView *)[self contentView] displaySheet];
     if (sheet && [event type]==NSKeyDown) { [sheet keyDown:event]; return; }
     if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
@@ -1593,8 +2043,9 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 @end
 
 @implementation SettingsView
-- (BOOL)canReverse:(NSString *)key { return !sheet && !decision && number(state,key); }
+- (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
+- (BluetoothPairingSheet *)bluetoothPairingSheet { return pairingSheet; }
 - (NSString *)wallpaper { return text(state,@"wallpaper"); }
 - (BOOL)isFlipped { return YES; }
 - (LMScrollView *)pane:(NSView *)document {
@@ -1660,12 +2111,13 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             top=NSMaxY([back frame]);
         }
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
+            (page==15 && (number(field(state,@"bluetooth"),@"busy") || number(field(state,@"bluetooth"),@"discovering"))) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
             (page==14 && number(field(state,@"about"),@"busy"));
         if (pageBusy) {
-            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==9 ? @"Updating accounts" :
-                page==14 ? @"Loading system information" : @"Saving profile"];
+            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
+                page==9 ? @"Updating accounts" : page==14 ? @"Loading system information" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
             [busyIndicator setWorkingDelayed:NO];
@@ -1700,6 +2152,11 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             CGFloat fw=LMFormWidth(cw,LMPageInset(cw));
             if (aboutHeroRow) aboutHeroRow->height=[aboutHero preferredHeightForWidth:fw scale:scale];
             if (aboutStorageRow) aboutStorageRow->height=[aboutStorageBar preferredHeightForWidth:fw scale:scale];
+            for (LMPreferenceRow *btRow in btRows) {
+                BluetoothDeviceRow *view=[btRow->controls firstObject];
+                if ([view isKindOfClass:[BluetoothDeviceRow class]])
+                    btRow->height=[view preferredHeightForWidth:fw scale:scale];
+            }
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
@@ -1735,6 +2192,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     arrangement=[DisplayArrangement new];
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
+    btRows=[NSMutableArray new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -1767,7 +2225,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
         [self send:@"accounts.refresh" value:nil];
 }
 - (void)search {
-    if (sheet || decision) return;
+    if (sheet || pairingSheet || decision) return;
     detail=NO; [self layoutPanes];
     [[self window] makeFirstResponder:search]; [search selectText:nil];
 }
@@ -1785,6 +2243,15 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if (!v && d && [d->key isEqual:@"delivery"]) {
         NSDictionary *first=[field(field(state,@"notifications"),@"apps") firstObject];
         if (first) return [controls objectForKey:[@"delivery." stringByAppendingString:text(first,@"id")]];
+    }
+    if (!v && d && [d->key isEqual:@"bluetooth.myDevices"]) {
+        NSDictionary *first=[field(field(state,@"bluetooth"),@"myDevices") firstObject];
+        if (first) {
+            NSString *p=text(first,@"path");
+            v=[controls objectForKey:[@"bluetooth.disconnect." stringByAppendingString:p]]
+                ?: [controls objectForKey:[@"bluetooth.connect." stringByAppendingString:p]];
+        }
+        if (!v) v=[controls objectForKey:@"bluetooth.power"];
     }
     return v;
 }
@@ -1869,7 +2336,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [self filterForSearchChange:YES]; [self search];
 }
 - (void)goBack:(id)sender {
-    if (sheet || decision) return;
+    if (sheet || pairingSheet || decision) return;
     if (browsing) { browsing=NO; [self render]; [self focusControl:[controls objectForKey:@"browse"]]; return; }
     detail=NO; [self layoutPanes]; [self revealSelection];
     if (filtering || !visibleCount) [self search];
@@ -2031,6 +2498,22 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             [[self window] makeFirstResponder:nil];
             [sheet removeFromSuperview]; sheet=nil;
         }
+        NSDictionary *btReq=field(field(next,@"bluetooth"),@"pairingRequest");
+        if (btReq && [btReq count]) {
+            int rid=number(btReq,@"id");
+            if (!pairingSheet || rid!=lastPairingId) {
+                if (pairingSheet) { [pairingSheet removeFromSuperview]; pairingSheet=nil; }
+                lastPairingId=rid;
+                pairingSheet=[[[BluetoothPairingSheet alloc] initWithFrame:NSZeroRect] autorelease];
+                [pairingSheet present:self request:btReq];
+            } else {
+                [pairingSheet update:btReq];
+            }
+        } else if (pairingSheet) {
+            [[self window] makeFirstResponder:nil];
+            [pairingSheet removeFromSuperview]; pairingSheet=nil;
+            lastPairingId=0;
+        }
         BOOL select=field(next,@"page")!=nil;
         if (select) {
             if ([search currentEditor] || [[[self window] firstResponder] isKindOfClass:[NSText class]]) {
@@ -2076,6 +2559,12 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     }
 }
 - (BOOL)windowShouldClose:(id)sender {
+    if (pairingSheet) {
+        [pairingSheet keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:[[self window] windowNumber] context:nil characters:@"\033"
+            charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:0]];
+        return NO;
+    }
     LMReview *review=[LMReview activeIn:[self window]];
     if (review) { [review cancel:self]; return NO; }
     [accentPanel close];
@@ -2090,6 +2579,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
                 if ([field(account,@"id") isEqual:value]) { [self send:key value:value]; break; }
         } else if ([key isEqual:@"forget"]) {
             if ([value isEqual:field(state,@"saved")]) [self send:key value:[decision objectAtIndex:1]];
+        } else if ([key isEqual:@"bluetooth.forget"]) {
+            [self send:key value:value];
         } else [self send:key value:nil];
     }
     [decision release]; decision=nil;
@@ -2182,6 +2673,34 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if ([key isEqual:@"about.refresh"] || [key isEqual:@"about.serial"]) {
         aboutNote=nil;
         [self send:key value:nil];
+        return;
+    }
+    if ([key isEqual:@"bluetooth.scan"]) {
+        BOOL scanning=number(field(state,@"bluetooth"),@"discovering");
+        [self send:@"bluetooth.scan" value:[NSNumber numberWithBool:!scanning]];
+        return;
+    }
+    if ([key hasPrefix:@"bluetooth.connect."]) {
+        [self send:@"bluetooth.connect" value:[key substringFromIndex:18]];
+        return;
+    }
+    if ([key hasPrefix:@"bluetooth.disconnect."]) {
+        [self send:@"bluetooth.disconnect" value:[key substringFromIndex:21]];
+        return;
+    }
+    if ([key hasPrefix:@"bluetooth.pair."]) {
+        [self send:@"bluetooth.pair" value:[key substringFromIndex:15]];
+        return;
+    }
+    if ([key hasPrefix:@"bluetooth.forget."]) {
+        NSString *devPath=[key substringFromIndex:17];
+        NSString *devName=@"this device";
+        for (NSDictionary *dev in field(field(state,@"bluetooth"),@"myDevices"))
+            if ([text(dev,@"path") isEqual:devPath]) { devName=text(dev,@"name"); break; }
+        [self review:@"Forget Bluetooth device?"
+              reason:[NSString stringWithFormat:@"Remove “%@” from your paired devices? You will need to pair it again to reconnect.",devName]
+             confirm:@"Forget"
+             request:[NSArray arrayWithObjects:@"bluetooth.forget",devPath,nil]];
         return;
     }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
@@ -2837,6 +3356,77 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if ([text(info,@"hostname") length]) [self row:@"Hostname" detail:text(info,@"hostname")];
     if ([text(info,@"uptime") length]) [self row:@"Uptime" detail:text(info,@"uptime")];
 }
+- (void)bluetoothPage {
+    NSDictionary *bt=field(state,@"bluetooth");
+    BOOL present=number(bt,@"present");
+    BOOL powered=number(bt,@"powered");
+    BOOL discovering=number(bt,@"discovering");
+    if (!present) {
+        [self help:@"No Bluetooth adapter detected on this computer."];
+        return;
+    }
+    [self check:@"Enable Bluetooth" key:@"bluetooth.power" on:powered];
+    NSString *adapterName=[text(bt,@"name") length] ? text(bt,@"name") : @"Bluetooth";
+    NSString *adapterDetail=powered ?
+        (number(bt,@"discoverable") ? [adapterName stringByAppendingString:@" · Discoverable while this page is open"] :
+         [adapterName stringByAppendingString:@" · On"]) :
+        [adapterName stringByAppendingString:@" · Off"];
+    [self row:@"Adapter" detail:adapterDetail];
+    if (!powered) {
+        [self help:@"Turn on Bluetooth to connect to paired devices or pair nearby accessories."];
+        return;
+    }
+
+    [self heading:@"My Devices"];
+    NSArray *mine=field(bt,@"myDevices");
+    if (![mine count]) {
+        [self help:@"No paired devices yet. Scan below to add headphones, speakers, keyboards, or mice."];
+    } else {
+        for (NSDictionary *dev in mine) {
+            NSString *devPath=text(dev,@"path");
+            BOOL isConn=number(dev,@"connected");
+            NSString *pKey=[NSString stringWithFormat:@"bluetooth.%@.%@",isConn ? @"disconnect" : @"connect",devPath];
+            NSString *fKey=[NSString stringWithFormat:@"bluetooth.forget.%@",devPath];
+            NSButton *pBtn=[self button:isConn ? @"Disconnect" : @"Connect" key:pKey];
+            NSButton *fBtn=[self button:@"Forget…" key:fKey];
+            [pBtn setToolTip:[NSString stringWithFormat:@"%@ %@",isConn ? @"Disconnect" : @"Connect",text(dev,@"name")]];
+            [fBtn setToolTip:[NSString stringWithFormat:@"Forget %@",text(dev,@"name")]];
+            NSString *rowKey=[@"bt.row." stringByAppendingString:devPath];
+            BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
+            if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
+                rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextControls setObject:rowView forKey:rowKey];
+            [rowView configure:dev primary:pBtn secondary:fBtn nearby:NO scale:scale rtl:rtl];
+            LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->gap=LMSpace2;
+            [btRows addObject:row];
+        }
+    }
+
+    [self heading:@"Nearby Devices"];
+    NSButton *scanBtn=[self button:discovering ? @"Stop Scanning" : @"Scan for Devices" key:@"bluetooth.scan"];
+    [self buttons:[NSArray arrayWithObject:scanBtn]];
+    NSArray *nearby=field(bt,@"nearby");
+    if (![nearby count]) {
+        [self help:discovering ? @"Looking for nearby Bluetooth devices…" : @"Put your accessory in pairing mode, then scan to discover it."];
+    } else {
+        for (NSDictionary *dev in nearby) {
+            NSString *devPath=text(dev,@"path");
+            NSString *pKey=[NSString stringWithFormat:@"bluetooth.pair.%@",devPath];
+            NSButton *pBtn=[self button:@"Pair" key:pKey];
+            [pBtn setToolTip:[NSString stringWithFormat:@"Pair %@",text(dev,@"name")]];
+            NSString *rowKey=[@"bt.nearby." stringByAppendingString:devPath];
+            BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
+            if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
+                rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextControls setObject:rowView forKey:rowKey];
+            [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
+            LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->gap=LMSpace2;
+            [btRows addObject:row];
+        }
+    }
+}
 - (void)render {
     if (!state) return;
     scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
@@ -2851,6 +3441,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
     if (page!=14 || !visibleCount) aboutNote=nil;
     aboutHeroRow=nil; aboutStorageRow=nil;
+    [btRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     id focus=[[[[self window] firstResponder] retain] autorelease];
     if ([focus isKindOfClass:[NSText class]]) focus=[[[(NSText *)focus delegate] retain] autorelease];
@@ -2894,6 +3485,8 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if (changed) [form scrollPoint:NSZeroPoint];
     if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
     if (visibleCount && page==14 && lastPage!=14 && !number(field(state,@"about"),@"busy")) [self send:@"about.refresh" value:nil];
+    if (visibleCount && page==15 && lastPage!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:YES]];
+    else if (lastPage==15 && page!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:NO]];
     lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)buildPage {
@@ -3084,6 +3677,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
             break;
         }
         case 14: [self aboutPage]; break;
+        case 15: [self bluetoothPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -3145,6 +3739,10 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     if (!visibleCount) return @"";
     if (page==4 && appearanceError) return appearanceError;
     if (page==14 && [aboutNote length]) return aboutNote;
+    if (page==15) {
+        NSString *btErr=text(field(state,@"bluetooth"),@"error");
+        if ([btErr length]) return btErr;
+    }
     if (page==9) {
         NSDictionary *online=field(state,@"online");
         if ([formError length]) return formError;

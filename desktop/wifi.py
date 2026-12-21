@@ -110,6 +110,144 @@ def join(address, password):
     return nm('--ask', 'device', 'wifi', 'connect', address, 'private', 'yes', password=password)
 
 
+def signal_bars(strength):
+    """Map a 0..100 Wi-Fi signal percentage to 0..4 discrete bars."""
+    try:
+        value = int(strength)
+    except (TypeError, ValueError):
+        return 0
+    if value <= 0:
+        return 0
+    if value <= 25:
+        return 1
+    if value <= 50:
+        return 2
+    if value <= 75:
+        return 3
+    return 4
+
+
+def signal_icon_name(strength):
+    names = ('none', 'weak', 'ok', 'good', 'excellent')
+    return 'network-wireless-signal-' + names[signal_bars(strength)]
+
+
+def vpn_profiles(query=None):
+    """Return configured VPN and WireGuard profiles sorted active-first."""
+    try:
+        output = (query or nm)('-f', 'UUID,TYPE,NAME,STATE,DEVICE', 'connection', 'show')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    profiles = []
+    for line in output.splitlines():
+        values = fields(line)
+        if len(values) < 4:
+            continue
+        uuid, kind, name, state = values[:4]
+        if kind not in ('vpn', 'wireguard') or not uuid or not name:
+            continue
+        state_lc = state.strip().lower()
+        profiles.append(dict(
+            uuid=uuid,
+            name=name,
+            type='WireGuard' if kind == 'wireguard' else 'VPN',
+            active=state_lc == 'activated',
+            activating=state_lc in ('activating', 'deactivating'),
+        ))
+    profiles.sort(key=lambda item: (not item['active'], item['name'].casefold()))
+    return profiles
+
+
+def toggle_vpn(uuid, active):
+    """Bring a VPN/WireGuard profile up or down by validated UUID."""
+    if not isinstance(uuid, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', uuid):
+        raise ValueError('Invalid VPN profile identifier')
+    return nm('connection', 'up' if active else 'down', 'uuid', uuid)
+
+
+def quick_wifi_networks(*, rescan=False, nearby_rows=None, saved_rows=None):
+    """Return a deduplicated, ranked list of Wi-Fi networks for quick popovers."""
+    if nearby_rows is None:
+        args = ('-f', 'IN-USE,BSSID,SIGNAL,SECURITY,SSID', 'device', 'wifi', 'list')
+        if rescan:
+            args = (*args, '--rescan', 'yes')
+        else:
+            args = (*args, '--rescan', 'no')
+        nearby_rows = nm(*args)
+    if saved_rows is None:
+        saved_rows = nm('-f', 'UUID,TYPE,NAME', 'connection', 'show')
+
+    saved_by_name = {}
+    for line in saved_rows.splitlines():
+        values = fields(line)
+        if len(values) == 3 and values[1] in ('802-11-wireless', 'wifi') and values[2]:
+            saved_by_name.setdefault(values[2], values[0])
+
+    aps = {}
+    for line in nearby_rows.splitlines():
+        values = fields(line)
+        if len(values) != 5:
+            continue
+        mark, address, strength, security, name = values
+        if not name or not strength.isdigit() or not re.fullmatch(r'(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}', address):
+            continue
+        sec_clean = '' if security in ('', '--') else security
+        key = (name, sec_clean)
+        candidate = (mark == '*', int(strength), address)
+        if key not in aps or candidate > aps[key]:
+            aps[key] = candidate
+
+    items = []
+    for (name, sec_clean), (connected, strength, address) in aps.items():
+        uuid = saved_by_name.get(name, '')
+        items.append(dict(
+            ssid=name,
+            bssid=address,
+            signal=strength,
+            bars=signal_bars(strength),
+            security=sec_clean or 'Open',
+            secured=bool(sec_clean),
+            connected=connected,
+            saved=bool(uuid),
+            uuid=uuid,
+            joinMode=join_mode(sec_clean, connected),
+        ))
+    items.sort(key=lambda item: (not item['connected'], not item['saved'], -item['signal'], item['ssid'].casefold()))
+    return items[:10]
+
+
+def connect_quick(entry, password=None):
+    """Connect to a saved, open, or WPA-personal Wi-Fi entry without logging secrets."""
+    if not isinstance(entry, dict):
+        raise ValueError('Invalid Wi-Fi entry')
+    uuid = entry.get('uuid') or ''
+    mode = entry.get('joinMode') or join_mode(entry.get('security', ''), bool(entry.get('connected')))
+    if uuid and password is None:
+        if not re.fullmatch(r'[A-Za-z0-9._-]+', uuid):
+            raise ValueError('Invalid saved network identifier')
+        return nm('connection', 'up', 'uuid', uuid)
+    bssid = entry.get('bssid') or ''
+    if not re.fullmatch(r'(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}', bssid):
+        raise ValueError('Invalid network address')
+    if mode == 'open':
+        return join(bssid, None)
+    if mode == 'password':
+        if not isinstance(password, str) or not password or any(c in password for c in '\r\n\0'):
+            raise ValueError('Enter a valid Wi-Fi password')
+        return join(bssid, password)
+    raise ValueError('Use Network Settings for this security type')
+
+
+def redact_error(error, secret=None):
+    """Return a safe user-facing error string that never leaks passphrases or raw stderr."""
+    if isinstance(error, ValueError):
+        text = str(error) or 'Invalid network request.'
+        if secret and secret in text:
+            return 'Invalid credentials.'
+        return text
+    return 'NetworkManager could not complete the request. Check Wi-Fi, credentials and access.'
+
+
 class Picker:
     def __init__(self, parent, refresh):
         self.refresh = refresh

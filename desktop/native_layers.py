@@ -257,6 +257,10 @@ class NativeLayers:
             self.desktop.workspaces.dispatch_native(message)
         elif kind == 'privacyControls':
             self.desktop.privacy.dispatch_native(message)
+        elif kind == 'bluetoothControls':
+            self.desktop.settings.bluetooth_controls.dispatch_native(message)
+        elif kind == 'networkControls':
+            self.desktop.settings.network_controls.dispatch_native(message)
         elif kind.startswith('dialog'):
             self.dialogs.dispatch(message)
         elif kind == 'size':
@@ -390,6 +394,10 @@ class NativeLayers:
         power_controls = getattr(getattr(self.desktop, 'settings', None), 'power_controls', None)
         if power_controls is not None:
             power_controls.output = None
+        for attr in ('bluetooth_controls', 'network_controls'):
+            ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
+            if ctrl is not None:
+                ctrl.native_output = None
 
     def _attempt_recover(self):
         if self.desktop.layers is not self:

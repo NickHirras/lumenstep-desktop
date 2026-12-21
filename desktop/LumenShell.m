@@ -374,6 +374,7 @@ static double animationTime(void) {
 #include "NativeControls.inc"
 #include "NativePowerControls.inc"
 #include "NativeCalendar.inc"
+#include "NativeConnectivity.inc"
 #include "NativePanel.inc"
 #include "NativeLauncher.inc"
 #include "NativeDialogs.inc"
@@ -384,6 +385,8 @@ static double animationTime(void) {
     NativeControls *controls;
     PowerControls *power;
     CalendarControls *calendar;
+    BluetoothControls *bluetooth;
+    NetworkControls *network;
     WorkspaceControls *workspaces;
     PrivacyControls *privacy;
     NativeDialogs *dialogs;
@@ -468,6 +471,8 @@ static double animationTime(void) {
     [controls syncOutputs:walls];
     [power syncOutputs:walls];
     [calendar syncOutputs:walls];
+    [bluetooth syncOutputs:walls];
+    [network syncOutputs:walls];
     [workspaces syncOutputs:walls];
     [privacy syncOutputs:walls];
     [dialogs syncOutputs:walls];
@@ -531,6 +536,8 @@ static double animationTime(void) {
         [controls close:@"dismiss"];
         [power close:@"dismiss"];
         [calendar close:@"dismiss"];
+        [bluetooth close:@"dismiss"];
+        [network close:@"dismiss"];
         [workspaces close:@"dismiss"];
         [privacy close:@"dismiss"];
     } else if ([kind hasPrefix:@"panel"]) {
@@ -540,6 +547,8 @@ static double animationTime(void) {
             [panel close];
             [controls close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -550,17 +559,45 @@ static double animationTime(void) {
             [panel close];
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
         if (!calendar) calendar = [CalendarControls new];
         [calendar receive:message];
+    } else if ([kind isEqual:@"bluetoothControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+            [network close:@"dismiss"];
+            [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
+        }
+        if (!bluetooth) bluetooth = [BluetoothControls new];
+        [bluetooth receive:message];
+    } else if ([kind isEqual:@"networkControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
+        }
+        if (!network) network = [NetworkControls new];
+        [network receive:message];
     } else if ([kind isEqual:@"workspaceControls"]) {
         if (number(message, @"present")) {
             [panel close];
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
         if (!workspaces) workspaces = [WorkspaceControls new];
@@ -571,6 +608,8 @@ static double animationTime(void) {
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
         }
         if (!privacy) privacy = [PrivacyControls new];
@@ -580,6 +619,8 @@ static double animationTime(void) {
             [panel hideHints];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }

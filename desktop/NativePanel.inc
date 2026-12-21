@@ -209,7 +209,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *network, *battery, *clockButton, *workspaceButton, *privacyButton;
+    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *bluetooth, *network, *battery, *clockButton, *workspaceButton, *privacyButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -257,6 +257,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:captureMic];
         [self addSubview:captureCam];
         [self addSubview:clipboardButton];
+        bluetooth = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -265,6 +266,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [workspaceButton setHidden:YES];
         privacyButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [privacyButton setHidden:YES];
+        [self addSubview:bluetooth];
         [self addSubview:network];
         [self addSubview:battery];
         [self addSubview:clockButton];
@@ -297,6 +299,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         NSDictionary *item = [hit objectForKey:@"item"];
         if (![[item objectForKey:@"key"] isEqual:selection]) continue;
         NSString *text = [item objectForKey:@"hint"] ?: [item objectForKey:@"title"];
+        NSString *itemKey = [item objectForKey:@"key"];
+        if (([itemKey isEqual:@"bluetooth"] && number(state, @"bluetoothOpen")) ||
+            ([itemKey isEqual:@"network"] && number(state, @"networkOpen"))) return;
         if (![text isKindOfClass:[NSString class]] || ![text length]) return;
         CGFloat width = [self bounds].size.width;
         PanelHint *hint = [[PanelHint alloc] initWithText:text maxWidth:width-8];
@@ -426,7 +431,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     }
     BOOL hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasClipboard = NO;
-    BOOL hasNetwork = NO, hasBattery = NO;
+    BOOL hasBluetooth = NO, hasNetwork = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
@@ -439,7 +444,10 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         if ([path count] && [[[path objectAtIndex:0] objectForKey:@"tray"] isEqual:[item objectForKey:@"key"]])
             start = end;
         if (popup) continue;
-        if ([self highlight:item depth:0]) shellRound(NSInsetRect(rect,0,2),hover);
+        NSString *key = [item objectForKey:@"key"];
+        BOOL itemOpen = ([key isEqual:@"bluetooth"] && number(state, @"bluetoothOpen")) ||
+                        ([key isEqual:@"network"] && number(state, @"networkOpen"));
+        if ([self highlight:item depth:0] || itemOpen) shellRound(NSInsetRect(rect,0,2),hover);
         NSString *data = [item objectForKey:@"image"];
         if (!data) continue;
         NSImage *icon = [icons objectForKey:data];
@@ -449,8 +457,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [png release];
             if (icon) [icons setObject:icon forKey:data];
         }
-        NSString *key = [item objectForKey:@"key"];
         PanelButton *button = [key isEqual:@"notifications"] ? bell :
+            [key isEqual:@"bluetooth"] ? bluetooth :
             [key isEqual:@"network"] ? network : [key isEqual:@"battery"] ? battery :
             [key isEqual:@"capture"] ? camera :
             [key isEqual:@"captureMic"] ? captureMic :
@@ -461,6 +469,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             hasCaptureMic |= button == captureMic;
             hasCaptureCam |= button == captureCam;
             hasClipboard |= button == clipboardButton;
+            hasBluetooth |= button == bluetooth;
             hasNetwork |= button == network;
             hasBattery |= button == battery;
             [button setFrame:rect];
@@ -646,6 +655,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([captureMic isHidden] == hasCaptureMic) ||
         ([captureCam isHidden] == hasCaptureCam) ||
         ([clipboardButton isHidden] == hasClipboard) ||
+        ([bluetooth isHidden] == hasBluetooth) ||
         ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
         ([workspaceButton isHidden] == hasWorkspaces) ||
         ([privacyButton isHidden] == hasPrivacy);
@@ -653,6 +663,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
     [clipboardButton setHidden:!hasClipboard];
+    [bluetooth setHidden:!hasBluetooth];
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
     [workspaceButton setHidden:!hasWorkspaces];
     if (!hasWorkspaces) [workspaceButton setFrame:NSZeroRect];

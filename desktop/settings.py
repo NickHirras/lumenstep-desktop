@@ -12,6 +12,7 @@ import displays as D
 import media
 import power
 import wifi
+import bluetooth
 import status_controls
 import input_devices
 import user_profile
@@ -33,7 +34,7 @@ DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14)
+             about=14, bluetooth=15)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -61,6 +62,8 @@ def setting_page(key):
         return PAGES['power']
     if key in ('idle', 'lock'):
         return PAGES['lock']
+    if key.startswith('bluetooth'):
+        return PAGES['bluetooth']
     if is_default_setting_key(key):
         return PAGES['defaults']
     return PAGES['network']
@@ -98,9 +101,26 @@ def status(selected_webcam=None):
                 data['ip'] = sock.getsockname()[0]
         except OSError:
             pass
-    data.update(manager=False, editor=bool(NM and shutil.which('nm-connection-editor')))
-    if NM:
+    data.update(manager=False, editor=bool(NM and shutil.which('nm-connection-editor')), vpns=[])
+    fixture = status_controls.load_network_fixture()
+    if fixture is not None:
+        data.update(
+            manager=bool(fixture.get('manager', True)),
+            device=fixture.get('device', ''),
+            deviceType=fixture.get('deviceType', 'wifi'),
+            connection=fixture.get('connection', ''),
+            ip=fixture.get('ip', ''),
+            gateway=fixture.get('gateway', ''),
+            internet=fixture.get('internet', 'Full'),
+            wifiHardware=bool(fixture.get('wifiHardware', True)),
+            wireless=bool(fixture.get('wireless', True)),
+            wifiAllowed=bool(fixture.get('wifiAllowed', True)),
+            vpns=[dict(v) for v in fixture.get('vpns') or ()],
+        )
+    elif NM:
         wifi.read_status(data, command)
+        if data.get('manager'):
+            data['vpns'] = wifi.vpn_profiles()
     if AUDIO:
         for kind in ('sink', 'source'):
             try:
@@ -211,6 +231,20 @@ class Settings:
         self.network_symbol = 'network-offline'
         self.network = self.indicator(bar, self.network_symbol, 'Network', self.open_network)
         self.network.connect('button-press-event', self.network_press)
+        self._bt_active_page = False
+        bt_enabled = bool((PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
+                          or os.getenv('LUMEN_BLUEZ_BUS', '').strip().lower() == 'session')
+        self.bluetooth_service = bluetooth.BluetoothService(
+            enabled=bt_enabled,
+            on_change=self._on_bluetooth_changed,
+            on_pairing=self._on_bluetooth_pairing,
+        )
+        self.bluetooth_controls = status_controls.BluetoothControls(self)
+        self.network_controls = status_controls.NetworkControls(self)
+        self.bluetooth = self.indicator(bar, 'bluetooth-disabled', 'Bluetooth', self.open_bluetooth)
+        self.bluetooth.set_no_show_all(True)
+        self.bluetooth.connect('button-press-event', self.bluetooth_press)
+        self._sync_bluetooth_indicator(self.bluetooth_service.state)
         self.media_popover = media.MediaPopover(
             self.sound,
             on_volume=self.set_media_volume,
@@ -242,8 +276,11 @@ class Settings:
                 image = source.get_image()
                 button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
                 button.set_tooltip_text(source.get_tooltip_text())
+                button.get_accessible().set_name(source.get_accessible().get_name())
                 if ((self.popover.get_visible() and self.media_popover.anchor == button)
-                        or (self.power_controls.popup is not None and self.power_controls.popup.anchor == button)):
+                        or (self.power_controls.popup is not None and self.power_controls.popup.anchor == button)
+                        or (self.bluetooth_controls._anchor == button)
+                        or (self.network_controls._anchor == button)):
                     button.set_has_tooltip(False)
                 button.set_visible(source.get_visible())
             ids = [source.connect('notify::' + prop, sync)
@@ -268,12 +305,33 @@ class Settings:
         sound.connect('scroll-event', self.scroll)
         network = copy_indicator(self.network, self.open_network)
         network.connect('button-press-event', self.network_press)
+        bt = copy_indicator(self.bluetooth, self.open_bluetooth)
+        bt.connect('button-press-event', self.bluetooth_press)
+
+    def _monitor_for_anchor(self, anchor):
+        views = getattr(self.desktop, 'views', None) or {}
+        if anchor is not None:
+            toplevel = anchor.get_toplevel()
+            for monitor, view in views.items():
+                if view.panel is toplevel:
+                    return monitor
+        return next(iter(views), None)
 
     def open_network(self, anchor=None):
-        if self.network_applet:
-            status_controls.open_network(self, anchor or self.network)
+        btn = anchor or self.network
+        monitor = self._monitor_for_anchor(btn)
+        if monitor is not None:
+            self.network_controls.toggle(monitor, anchor=btn)
         else:
-            self.show()
+            self.show(0)
+
+    def open_bluetooth(self, anchor=None):
+        btn = anchor or self.bluetooth
+        monitor = self._monitor_for_anchor(btn)
+        if monitor is not None and self.bluetooth_service.state.get('present'):
+            self.bluetooth_controls.toggle(monitor, anchor=btn)
+        else:
+            self.show(PAGES['bluetooth'])
 
     def power_press(self, widget, event):
         if event.button == 3:
@@ -283,9 +341,46 @@ class Settings:
 
     def network_press(self, widget, event):
         if event.button == 3:
-            self.show()
+            self.network_controls.hide()
+            self.show(0)
             return True
         return False
+
+    def bluetooth_press(self, widget, event):
+        if event.button == 3:
+            self.bluetooth_controls.hide()
+            self.show(PAGES['bluetooth'])
+            return True
+        return False
+
+    def _sync_bluetooth_indicator(self, bt_state):
+        present = bool(bt_state and bt_state.get('present'))
+        self.bluetooth.set_visible(present)
+        if present:
+            sym = bluetooth.panel_icon_name(bt_state) or 'bluetooth-disabled'
+            self.bluetooth.set_image(icon(sym))
+            self.bluetooth.set_tooltip_text(bluetooth.format_tooltip(bt_state))
+            self.bluetooth.get_accessible().set_name(bluetooth.format_accessible_label(bt_state))
+        else:
+            self.bluetooth.set_tooltip_text('Bluetooth unavailable')
+            self.bluetooth.get_accessible().set_name('Bluetooth unavailable')
+
+    def _on_bluetooth_changed(self, bt_state):
+        self._sync_bluetooth_indicator(bt_state)
+        self.bluetooth_controls.on_state_changed(bt_state)
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.panel.redraw()
+        if self.channel:
+            self.publish()
+
+    def _on_bluetooth_pairing(self, req):
+        if req and self.channel:
+            self.publish(PAGES['bluetooth'])
+            if self.process and self.process.poll() is None:
+                subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
+        elif self.channel:
+            self.publish()
 
     def set_network_applet(self, applet, symbol=None):
         if self.network_applet and applet is not self.network_applet:
@@ -309,6 +404,12 @@ class Settings:
         return b
 
     def quick_sound(self, anchor=None):
+        bt = getattr(self, 'bluetooth_controls', None)
+        if bt is not None:
+            bt.hide()
+        net = getattr(self, 'network_controls', None)
+        if net is not None:
+            net.hide()
         if anchor and anchor != self.media_popover.anchor:
             self._restore_panel_keyboard()
             self.media_popover.anchor = anchor
@@ -561,7 +662,11 @@ class Settings:
         symbol = 'network-wireless' if data.get('deviceType') == 'wifi' or dev.startswith('wl') else 'network-wired'
         self.network_symbol = symbol if dev else 'network-offline'
         self.network.set_image(icon(self.applet_symbol or self.network_symbol))
-        self.network.set_tooltip_text(' · '.join(filter(None, ('Network', title, status_controls.connection_detail(data)))))
+        net_detail = status_controls.connection_detail(data)
+        self.network.set_tooltip_text(' · '.join(filter(None, ('Network', title, net_detail))))
+        self.network.get_accessible().set_name(' · '.join(filter(None, ('Network', title, net_detail))))
+        self.network_controls.on_status_updated()
+        self._sync_bluetooth_indicator(self.bluetooth_service.state)
         volume = data['volume']
         self.sound.set_image(icon(media.volume_icon_name(volume, data['mute'], kind='sink')))
         self.sound.set_tooltip_text(media.format_tooltip(data))
@@ -611,11 +716,27 @@ class Settings:
         if isinstance(page, str):
             page = PAGES.get(page.strip().lower(), 0)
         self.popover.popdown()
+        bt = getattr(self, 'bluetooth_controls', None)
+        if bt is not None:
+            bt.hide()
+        net = getattr(self, 'network_controls', None)
+        if net is not None:
+            net.hide()
         self._restore_panel_keyboard()
         if page == PAGES['accounts']:
             self.online.refresh()
         if page == PAGES['about']:
             self.refresh_system_info()
+        bt_svc = getattr(self, 'bluetooth_service', None)
+        if bt_svc is not None:
+            if page == PAGES['bluetooth']:
+                self._bt_active_page = True
+                bt_svc.refresh()
+                if bt_svc.state.get('powered'):
+                    bt_svc.set_discoverable(True)
+            elif getattr(self, '_bt_active_page', False):
+                self._bt_active_page = False
+                bt_svc.leave_settings_page()
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.skip_prompt()
@@ -685,6 +806,11 @@ class Settings:
         if self.channel is channel:
             self.channel = self.last = None
             self.revealed_serial = ''
+            if getattr(self, '_bt_active_page', False):
+                self._bt_active_page = False
+                bt_svc = getattr(self, 'bluetooth_service', None)
+                if bt_svc is not None:
+                    bt_svc.leave_settings_page()
             self.displays._on_window_closing()
             self.displays.reset()
             self.process.poll()
@@ -857,6 +983,12 @@ class Settings:
         privacy = getattr(self.desktop, "privacy", None)
         if privacy is not None:
             privacy.sync_appearance()
+        bt = getattr(self, 'bluetooth_controls', None)
+        if bt is not None:
+            bt.sync_appearance()
+        net = getattr(self, 'network_controls', None)
+        if net is not None:
+            net.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences
@@ -909,7 +1041,9 @@ class Settings:
                     networks=[f'{name}   {level}%   {sec if sec not in ("", "--") else "Open"}'
                               for (name, sec), (_, level, _) in self.networks],
                     joinModes=[wifi.join_mode(sec, active) for (_, sec), (active, _, _) in self.networks],
-                    saved=[name for name, _ in self.saved])
+                    saved=[name for name, _ in self.saved],
+                    bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
+                    vpns=list(self.data.get('vpns') or ()))
         if page is not None:
             data['page'] = page
         payload = json.dumps(data).encode() + b'\n'
@@ -1056,6 +1190,8 @@ class Settings:
             return {key: idle_index()}
         if key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
             return {key: int(self.battery_saver.auto_saver)}
+        if key == 'bluetooth.power' and self.bluetooth_service.state.get('present'):
+            return {key: int(bool(self.bluetooth_service.state.get('powered')))}
         if key in ('size', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
@@ -1108,6 +1244,10 @@ class Settings:
                                        saver_active=self.battery_saver.saver_active)
             if can_power:
                 GLib.timeout_add(450, self.refresh_once)
+        elif key == 'bluetooth.power' and self.bluetooth_service.state.get('present'):
+            if value not in (0, 1, False, True):
+                raise ValueError()
+            self.bluetooth_service.set_powered(bool(value))
         elif key == 'mode':
             a.set_mode(A.VALID_MODES[value])
         elif key == 'schedule':
@@ -1244,6 +1384,44 @@ class Settings:
                 subprocess.Popen(['nm-connection-editor'])
             elif key in ('wireless', 'scan', 'saved', 'join', 'connect', 'forget') and NM:
                 self.wireless_task(key, value)
+            elif key == 'network.vpn' and isinstance(value, list) and len(value) == 2:
+                self.network_controls.toggle_vpn(value[0], bool(value[1]))
+                return
+            elif key == 'bluetooth.pageActive':
+                active = bool(value)
+                self._bt_active_page = active
+                if active:
+                    self.bluetooth_service.refresh()
+                    if self.bluetooth_service.state.get('powered'):
+                        self.bluetooth_service.set_discoverable(True)
+                else:
+                    self.bluetooth_service.leave_settings_page()
+                return
+            elif key == 'bluetooth.scan':
+                want = bool(value) if isinstance(value, (bool, int)) else not bool(self.bluetooth_service.state.get('discovering'))
+                if want:
+                    self.bluetooth_service.start_discovery()
+                else:
+                    self.bluetooth_service.stop_discovery()
+                return
+            elif key == 'bluetooth.connect' and isinstance(value, str):
+                self.bluetooth_service.connect_device(value)
+                return
+            elif key == 'bluetooth.disconnect' and isinstance(value, str):
+                self.bluetooth_service.disconnect_device(value)
+                return
+            elif key == 'bluetooth.pair' and isinstance(value, str):
+                self.bluetooth_service.pair_device(value)
+                return
+            elif key == 'bluetooth.forget' and isinstance(value, str):
+                self.bluetooth_service.forget_device(value)
+                return
+            elif key == 'bluetooth.pairing.reply' and isinstance(value, list) and len(value) >= 2:
+                req_id = int(value[0])
+                accepted = bool(value[1])
+                secret = str(value[2]) if len(value) >= 3 and value[2] is not None else ''
+                self.bluetooth_service.reply_pairing(req_id, accepted, secret=secret)
+                return
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)
             elif key.startswith('display.'):
