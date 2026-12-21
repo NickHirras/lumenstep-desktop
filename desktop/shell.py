@@ -613,7 +613,7 @@ class Desktop:
         if monitor in self.views:
             return
         view = self.views[monitor] = MonitorView(self, monitor)
-        self.settings.displays.connection_changed()
+        self.settings.displays.connection_changed(hotplug=True)
         if hasattr(self, 'launcher'):
             self.launcher.build_dock(view)
 
@@ -644,7 +644,7 @@ class Desktop:
             if self.notifications.panel_focus == view.panel:
                 self.notifications.release_panel()
             view.destroy()
-            self.settings.displays.connection_changed()
+            self.settings.displays.connection_changed(hotplug=True)
 
     def configure_dock(self):
         if self.layers:

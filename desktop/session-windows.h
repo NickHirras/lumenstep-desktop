@@ -1,18 +1,62 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Included by labwc's private shell bridge in osd.c. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#include <strings.h>
+#ifndef LUMEN_SESSION_OUTPUT_ID_TEST_ONLY
 #include "common/macros.h"
 #include "ssd.h"
+#endif
 
-/* Stable across layout, mode and scale changes. Keep arbitrary output
- * strings out of the line-oriented command protocol. */
+static bool
+session_is_internal_name(const char *name)
+{
+	if (!name) {
+		return false;
+	}
+	return !strncasecmp(name, "eDP-", 4) || !strcasecmp(name, "eDP")
+		|| !strncasecmp(name, "LVDS-", 5) || !strcasecmp(name, "LVDS")
+		|| !strncasecmp(name, "DSI-", 4) || !strcasecmp(name, "DSI");
+}
+
+static bool
+session_same_edid(const struct wlr_output *a, const struct wlr_output *b)
+{
+	const char *amk = a->make ? a->make : "", *bmk = b->make ? b->make : "";
+	const char *amd = a->model ? a->model : "", *bmd = b->model ? b->model : "";
+	const char *asr = a->serial ? a->serial : "", *bsr = b->serial ? b->serial : "";
+	return session_is_internal_name(a->name) == session_is_internal_name(b->name)
+		&& !strcmp(amk, bmk) && !strcmp(amd, bmd) && !strcmp(asr, bsr);
+}
+
+/* Stable across layout, mode, scale and DP-MST dock connector changes when
+ * EDID uniquely identifies the display. Falls back to connector name for
+ * virtual/headless outputs or twin monitors sharing identical EDID fields. */
 static unsigned
 session_output_id(struct output *out)
 {
 	struct wlr_output *w = out->wlr_output;
-	const char *parts[] = { w->name, w->make, w->model, w->serial };
+	const char *make = w->make ? w->make : "";
+	const char *model = w->model ? w->model : "";
+	const char *serial = w->serial ? w->serial : "";
+	bool unique_edid = *make || *model || *serial;
+	if (unique_edid && out->server) {
+		struct output *other;
+		wl_list_for_each(other, &out->server->outputs, link) {
+			if (other != out && session_same_edid(w, other->wlr_output)) {
+				unique_edid = false;
+				break;
+			}
+		}
+	}
+	const char *first = unique_edid
+		? (session_is_internal_name(w->name) ? "internal" : "external")
+		: (w->name ? w->name : "");
+	const char *parts[] = { first, make, model, serial };
 	unsigned hash = 2166136261u;
 	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
-		const unsigned char *p = (const unsigned char *)(parts[i] ? parts[i] : "");
+		const unsigned char *p = (const unsigned char *)parts[i];
 		do {
 			hash = (hash ^ *p) * 16777619u;
 		} while (*p++);
@@ -20,6 +64,7 @@ session_output_id(struct output *out)
 	return hash;
 }
 
+#ifndef LUMEN_SESSION_OUTPUT_ID_TEST_ONLY
 static void
 session_append_geometry(struct buf *b, struct view *v)
 {
@@ -192,3 +237,4 @@ session_restore_view(struct view *v, const char *args)
 		v->displaced = p;
 	}
 }
+#endif /* !LUMEN_SESSION_OUTPUT_ID_TEST_ONLY */

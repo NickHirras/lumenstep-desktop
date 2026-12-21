@@ -1620,6 +1620,8 @@ class Outputs(D.DisplaysPane):
     def _apply_queried_outputs(self, outputs, revision, **kwargs):
         if self._confirming:
             return
+        if self._last_topology is None and outputs:
+            self._last_topology = D.topology_signature(outputs)
         if not D.outputs_equivalent(outputs, self.live_outputs) or D.hardware_signature(outputs) != D.hardware_signature(self.live_outputs):
             had_draft = self.has_unsaved_changes()
             self.live_outputs = outputs
@@ -1628,13 +1630,16 @@ class Outputs(D.DisplaysPane):
             self.message = 'Displays changed. Review the current arrangement.' if had_draft else ''
         self.changed()
 
-    def connection_changed(self):
+    def connection_changed(self, hotplug=False):
         if self._debounce_id:
             GLib.source_remove(self._debounce_id)
-        self._debounce_id = GLib.timeout_add(250, self.check_connection)
+        delay = 100 if hotplug else 250
+        self._debounce_id = GLib.timeout_add(delay, self.check_connection)
 
     def check_connection(self):
         self._debounce_id = 0
+        if self._applying:
+            return False
         if self._confirming:
             try:
                 live = self.backend.query()
@@ -1643,8 +1648,19 @@ class Outputs(D.DisplaysPane):
             if not self._matches_preview(self._applied_outputs, live):
                 self._revert_changes(reason='Display connection changed. Review the new arrangement.')
                 self.changed()
-        else:
-            self.refresh()
+            return False
+        if self.personal and self.backend.is_available():
+            try:
+                live = self.backend.query()
+            except D.DisplayError:
+                live = None
+            if live:
+                if self._last_topology is not None and D.topology_signature(live) != self._last_topology:
+                    if self.restore(live=live, quiet=True):
+                        return False
+                self._apply_queried_outputs(live, self._revision)
+                return False
+        self.refresh()
         return False
 
     def _begin_confirmation(self):

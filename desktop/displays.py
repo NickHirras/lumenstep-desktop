@@ -41,6 +41,11 @@ __all__ = [
     'scale_to_numerator',
     'validate_scale_num',
     'format_scale_percent',
+    'is_internal_connector',
+    'device_key',
+    'topology_signature',
+    'profile_key',
+    'find_compatible_mode',
     'WlrRandrBackend',
     'DisplayConfigStore',
     'RollbackWatchdog',
@@ -305,6 +310,10 @@ class DisplayOutput:
             self.serial or '',
             self.description or '',
         )
+
+    def device_identity(self) -> tuple[str, str, str, str]:
+        """Port-independent hardware identity from EDID (falls back to connector when absent)."""
+        return _edid_device_identity(self.name, self.make, self.model, self.serial)
 
     def display_title(self) -> str:
         parts = [p.strip() for p in (self.make, self.model) if p and p.strip()]
@@ -621,6 +630,39 @@ def find_matching_mode(output: DisplayOutput, target: DisplayMode | None) -> Dis
     return best
 
 
+def find_compatible_mode(
+    output: DisplayOutput,
+    target: DisplayMode | None,
+) -> tuple[DisplayMode | None, bool]:
+    """Return `(supported_mode, kept_resolution)` for `target` on `output`.
+
+    Prefers an exact `(width, height, refresh)` match, then falls back to the
+    best supported refresh rate at the same `(width, height)` (for example when
+    a USB-C dock or HDMI cable caps DP bandwidth to 60 Hz), and finally to
+    `output.preferred_mode()` if that resolution is unavailable.
+    """
+    if not output.modes:
+        return target, True
+    if target is None:
+        return output.preferred_mode(), False
+    exact = find_matching_mode(output, target)
+    if exact is not None:
+        return exact, True
+    same_res = [m for m in output.modes if m.width == target.width and m.height == target.height]
+    if same_res:
+        if target.refresh > 0:
+            not_above = [m for m in same_res if m.refresh <= target.refresh + REFRESH_TOLERANCE_HZ]
+            pool = not_above if not_above else same_res
+            chosen = min(
+                pool,
+                key=lambda m: (abs(target.refresh - m.refresh), not m.preferred, -m.refresh),
+            )
+        else:
+            chosen = min(same_res, key=lambda m: (not m.preferred, -m.refresh))
+        return chosen, True
+    return output.preferred_mode(), False
+
+
 def validate_configuration(
     desired: list[DisplayOutput],
     live: list[DisplayOutput] | None = None,
@@ -761,16 +803,79 @@ def outputs_equivalent(a: list[DisplayOutput], b: list[DisplayOutput]) -> bool:
     return True
 
 
+_INTERNAL_CONNECTOR_HEADS = ('edp', 'lvds', 'dsi')
+
+
+def is_internal_connector(name: str | None) -> bool:
+    """Return True when `name` denotes a built-in laptop/tablet panel connector."""
+    if not isinstance(name, str) or not name:
+        return False
+    head = name.strip().lower().split('-', 1)[0]
+    return head in _INTERNAL_CONNECTOR_HEADS
+
+
+def _natural_connector_key(name: str | None) -> tuple:
+    """Natural sort key for connector names (e.g. DP-2 < DP-10)."""
+    text = (name or '').strip()
+    if not text:
+        return ()
+    parts: list[tuple[int, int | str]] = []
+    buf = ''
+    is_num: bool | None = None
+    for ch in text:
+        cur_num = ch.isdigit()
+        if is_num is not None and cur_num != is_num:
+            parts.append((0, int(buf)) if is_num else (1, buf))
+            buf = ''
+        buf += ch
+        is_num = cur_num
+    if buf:
+        parts.append((0, int(buf)) if is_num else (1, buf))
+    return tuple(parts)
+
+
+def _edid_device_identity(
+    name: str | None,
+    make: str | None,
+    model: str | None,
+    serial: str | None,
+) -> tuple[str, str, str, str]:
+    mk = (make or '').strip()
+    md = (model or '').strip()
+    sr = (serial or '').strip()
+    if mk or md or sr:
+        kind = 'internal' if is_internal_connector(name) else 'external'
+        return (kind, mk, md, sr)
+    return ('connector', (name or '').strip(), '', '')
+
+
+def _hash_identity(payload_obj) -> str:
+    payload = json.dumps(payload_obj, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
+    return hashlib.sha256(payload).hexdigest()[:24]
+
+
+def device_key(output: DisplayOutput) -> str:
+    """Stable port-independent hash key identifying a single physical display."""
+    return _hash_identity(output.device_identity())
+
+
 def hardware_signature(outputs: list[DisplayOutput]) -> tuple[tuple[str, str, str, str, str], ...]:
-    """Deterministic identity tuple of currently connected monitors."""
+    """Deterministic connector + EDID tuple of currently connected monitors."""
     return tuple(sorted(o.identity() for o in outputs))
 
 
+def topology_signature(outputs: list[DisplayOutput]) -> tuple[tuple[str, str, str, str], ...]:
+    """Port-independent sorted device-identity tuple for the connected monitor set."""
+    return tuple(sorted(o.device_identity() for o in outputs))
+
+
+def _legacy_profile_key(outputs: list[DisplayOutput]) -> str:
+    return _hash_identity(hardware_signature(outputs))
+
+
 def profile_key(outputs: list[DisplayOutput]) -> str:
-    """Stable hash key uniquely identifying the exact connected monitor set."""
-    sig = hardware_signature(outputs)
-    payload = json.dumps(sig, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
-    return hashlib.sha256(payload).hexdigest()[:24]
+    """Stable port-independent hash key identifying the connected monitor set."""
+    return _hash_identity(topology_signature(outputs))
 
 
 # ---------------------------------------------------------------------------
@@ -1201,40 +1306,153 @@ def default_config_path() -> Path:
     return root / 'lumenstep-displays.json'
 
 
+def _entry_device_identity(entry: dict) -> tuple[str, str, str, str] | None:
+    if not isinstance(entry, dict):
+        return None
+    raw_id = entry.get('device_identity')
+    if (
+        isinstance(raw_id, list)
+        and len(raw_id) == 4
+        and all(isinstance(part, str) for part in raw_id)
+        and raw_id[0] in ('internal', 'external', 'connector')
+    ):
+        return (raw_id[0], raw_id[1], raw_id[2], raw_id[3])
+    name = entry.get('name')
+    make = entry.get('make')
+    model = entry.get('model')
+    serial = entry.get('serial')
+    if not any(isinstance(v, str) and v.strip() for v in (name, make, model, serial)):
+        return None
+    return _edid_device_identity(
+        name if isinstance(name, str) else '',
+        make if isinstance(make, str) else None,
+        model if isinstance(model, str) else None,
+        serial if isinstance(serial, str) else None,
+    )
+
+
+def _parse_saved_mode(raw_mode) -> DisplayMode | None:
+    if raw_mode is None:
+        return None
+    if not isinstance(raw_mode, dict):
+        raise ValueError('Invalid saved mode')
+    w = raw_mode.get('width')
+    h = raw_mode.get('height')
+    r = raw_mode.get('refresh', 0.0)
+    if not (_is_real_int(w) and _is_real_int(h) and _is_real_number(r)):
+        raise ValueError('Invalid saved mode fields')
+    return validate_mode(DisplayMode(int(w), int(h), float(r)))
+
+
+def _parse_saved_scale_num(entry: dict) -> int:
+    if 'scale_num' in entry:
+        return validate_scale_num(entry.get('scale_num'))
+    return scale_to_numerator(entry.get('scale'))
+
+
+def _pair_entries_to_live(
+    monitors: list[dict],
+    live: list[DisplayOutput],
+) -> list[tuple[dict, DisplayOutput]] | None:
+    """Bijectively pair saved monitor dicts to `live` outputs by EDID device identity.
+
+    Matches across DP-MST / USB-C dock connector renumbering (e.g. DP-5 -> DP-6)
+    while using exact connector names and natural connector ordering as deterministic
+    tiebreakers when multiple identical serial-less monitors are attached simultaneously.
+    """
+    if len(monitors) != len(live):
+        return None
+    saved_groups: dict[tuple[str, str, str, str], list[dict]] = {}
+    for entry in monitors:
+        dev_id = _entry_device_identity(entry)
+        if dev_id is None:
+            return None
+        saved_groups.setdefault(dev_id, []).append(entry)
+
+    live_groups: dict[tuple[str, str, str, str], list[DisplayOutput]] = {}
+    for hw in live:
+        live_groups.setdefault(hw.device_identity(), []).append(hw)
+
+    if set(saved_groups) != set(live_groups):
+        return None
+
+    paired_by_live_name: dict[str, tuple[dict, DisplayOutput]] = {}
+    for dev_id, entries in saved_groups.items():
+        hws = live_groups[dev_id]
+        if len(entries) != len(hws):
+            return None
+        if len(entries) == 1:
+            paired_by_live_name[hws[0].name] = (entries[0], hws[0])
+            continue
+        remaining_entries = list(entries)
+        remaining_hws = list(hws)
+        hw_by_name = {h.name: h for h in remaining_hws}
+        matched_entries: list[dict] = []
+        for entry in remaining_entries:
+            ename = entry.get('name')
+            if isinstance(ename, str) and ename in hw_by_name:
+                hw = hw_by_name.pop(ename)
+                paired_by_live_name[hw.name] = (entry, hw)
+                remaining_hws.remove(hw)
+                matched_entries.append(entry)
+        for entry in matched_entries:
+            remaining_entries.remove(entry)
+        remaining_entries.sort(key=lambda e: _natural_connector_key(
+            e.get('name') if isinstance(e.get('name'), str) else '',
+        ))
+        remaining_hws.sort(key=lambda h: _natural_connector_key(h.name))
+        for entry, hw in zip(remaining_entries, remaining_hws):
+            paired_by_live_name[hw.name] = (entry, hw)
+
+    if len(paired_by_live_name) != len(live):
+        return None
+    return [paired_by_live_name[hw.name] for hw in live]
+
+
 class DisplayConfigStore:
-    """Stores confirmed supported display profiles keyed by connected monitors."""
+    """Stores confirmed display topologies and per-device preferences by EDID identity."""
 
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_config_path()
 
     def load_raw(self) -> dict:
+        empty = {'version': CONFIG_VERSION, 'profiles': {}, 'devices': {}}
         try:
             text = self.path.read_text(encoding='utf-8')
             data = json.loads(text)
         except (OSError, ValueError):
-            return {'version': CONFIG_VERSION, 'profiles': {}}
+            return empty
         if not isinstance(data, dict) or data.get('version') != CONFIG_VERSION:
-            return {'version': CONFIG_VERSION, 'profiles': {}}
+            return empty
         profiles = data.get('profiles')
         if not isinstance(profiles, dict):
-            return {'version': CONFIG_VERSION, 'profiles': {}}
-        return {'version': CONFIG_VERSION, 'profiles': dict(profiles)}
+            return empty
+        devices = data.get('devices')
+        clean_devices = dict(devices) if isinstance(devices, dict) else {}
+        return {
+            'version': CONFIG_VERSION,
+            'profiles': dict(profiles),
+            'devices': clean_devices,
+        }
 
     def save_confirmed(
         self,
         confirmed: list[DisplayOutput],
         live: list[DisplayOutput],
     ) -> str:
-        """Persist a confirmed, validated configuration atomically."""
+        """Persist confirmed topology arrangement and per-device settings atomically."""
         validated = validate_configuration(confirmed, live, require_supported_modes=True)
         # Ensure we store the live hardware identity fields alongside confirmed settings.
         live_by_name = {o.name: o for o in live}
         if set(live_by_name) != {o.name for o in validated}:
             raise DisplayError('Confirmed configuration does not match connected displays.')
 
+        data = self.load_raw()
         entries = []
         for out in sorted(validated, key=lambda o: o.name):
             hw = live_by_name[out.name]
+            dev_id = hw.device_identity()
+            dev_hash = _hash_identity(dev_id)
             mode = out.active_mode()
             entry = {
                 'name': hw.name,
@@ -1242,6 +1460,8 @@ class DisplayConfigStore:
                 'model': hw.model,
                 'serial': hw.serial,
                 'description': hw.description,
+                'device_id': dev_hash,
+                'device_identity': list(dev_id),
                 'enabled': bool(out.enabled),
                 'position': {'x': int(out.x), 'y': int(out.y)},
                 'scale': out.scale,
@@ -1250,9 +1470,24 @@ class DisplayConfigStore:
                 'mode': mode.to_dict() if (out.enabled and mode is not None) else None,
             }
             entries.append(entry)
+            # Only update per-device preferences from enabled outputs so disabling
+            # a panel in clamshell/docked mode never overwrites its standalone scale.
+            if out.enabled:
+                data['devices'][dev_hash] = {
+                    'device_identity': list(dev_id),
+                    'make': hw.make,
+                    'model': hw.model,
+                    'serial': hw.serial,
+                    'scale': out.scale,
+                    'scale_num': validate_scale_num(out.scale_num),
+                    'transform': validate_transform(out.transform),
+                    'mode': mode.to_dict() if mode is not None else None,
+                }
 
         key = profile_key(live)
-        data = self.load_raw()
+        legacy_key = _legacy_profile_key(live)
+        if legacy_key != key:
+            data['profiles'].pop(legacy_key, None)
         data['profiles'][key] = {
             'monitors': entries,
         }
@@ -1281,99 +1516,274 @@ class DisplayConfigStore:
                 pass
             raise
 
-    def match_for_live(self, live: list[DisplayOutput]) -> list[DisplayOutput] | None:
-        """Return a validated desired configuration matching `live`, or None if unsafe/missing."""
-        if not live:
-            return None
-        data = self.load_raw()
-        key = profile_key(live)
-        profile = data['profiles'].get(key)
-        if not isinstance(profile, dict):
-            return None
-        monitors = profile.get('monitors')
-        if not isinstance(monitors, list) or len(monitors) != len(live):
-            return None
+    @staticmethod
+    def _candidate_profiles(profiles: dict, live: list[DisplayOutput]) -> list[dict]:
+        candidates: list[dict] = []
+        seen_ids: set[int] = set()
+        for k in (profile_key(live), _legacy_profile_key(live)):
+            prof = profiles.get(k)
+            if isinstance(prof, dict) and id(prof) not in seen_ids:
+                seen_ids.add(id(prof))
+                candidates.append(prof)
+        target_sig = topology_signature(live)
+        for prof in profiles.values():
+            if not isinstance(prof, dict) or id(prof) in seen_ids:
+                continue
+            mons = prof.get('monitors')
+            if not isinstance(mons, list) or len(mons) != len(live):
+                continue
+            entry_ids = [_entry_device_identity(m) for m in mons]
+            if any(eid is None for eid in entry_ids):
+                continue
+            if tuple(sorted(entry_ids)) == target_sig:
+                seen_ids.add(id(prof))
+                candidates.append(prof)
+        return candidates
 
-        live_by_name = {o.name: o for o in live}
-        desired: list[DisplayOutput] = []
-        seen: set[str] = set()
-
-        for entry in monitors:
-            if not isinstance(entry, dict):
-                return None
-            name = entry.get('name')
-            if not isinstance(name, str) or name not in live_by_name or name in seen:
-                return None
-            seen.add(name)
-            hw = live_by_name[name]
-
-            # Strictly verify monitor identity fields match connected hardware.
-            saved_id = (
-                name,
-                entry.get('make') or '',
-                entry.get('model') or '',
-                entry.get('serial') or '',
-                entry.get('description') or '',
-            )
-            if saved_id != hw.identity():
-                return None
-
+    @staticmethod
+    def _apply_saved_output_fields(
+        hw: DisplayOutput,
+        entry: dict,
+        *,
+        include_position: bool,
+    ) -> tuple[DisplayOutput, bool] | None:
+        out = hw.clone()
+        if include_position:
             enabled = entry.get('enabled')
             if not isinstance(enabled, bool):
                 return None
-
-            out = hw.clone()
             out.enabled = enabled
             if not enabled:
-                desired.append(out)
-                continue
-
+                return out, True
             pos = entry.get('position')
             if not isinstance(pos, dict):
                 return None
             try:
                 out.x = validate_coord(pos.get('x'))
                 out.y = validate_coord(pos.get('y'))
-                if 'scale_num' in entry:
-                    out.scale_num = validate_scale_num(entry.get('scale_num'))
-                else:
-                    out.scale_num = scale_to_numerator(entry.get('scale'))
-                out.transform = validate_transform(entry.get('transform', 'normal'))
             except ValueError:
                 return None
-
-            saved_mode = entry.get('mode')
-            if saved_mode is not None:
-                if not isinstance(saved_mode, dict):
-                    return None
-                w = saved_mode.get('width')
-                h = saved_mode.get('height')
-                r = saved_mode.get('refresh', 0.0)
-                if not (_is_real_int(w) and _is_real_int(h) and _is_real_number(r)):
-                    return None
-                try:
-                    target_mode = validate_mode(DisplayMode(int(w), int(h), float(r)))
-                except ValueError:
-                    return None
-                if hw.modes:
-                    matched = find_matching_mode(hw, target_mode)
-                    if matched is None:
-                        return None
-                    out.current_mode = matched
-                else:
-                    out.current_mode = target_mode
-            else:
-                out.current_mode = hw.preferred_mode()
-
-            desired.append(out)
-
-        if len(desired) != len(live):
+        try:
+            saved_scale_num = _parse_saved_scale_num(entry)
+            out.transform = validate_transform(entry.get('transform', 'normal'))
+            target_mode = _parse_saved_mode(entry.get('mode'))
+        except ValueError:
             return None
 
+        matched_mode, kept_resolution = find_compatible_mode(hw, target_mode)
+        if hw.modes and matched_mode is None:
+            return None
+        out.current_mode = matched_mode
+        out.scale_num = saved_scale_num
+        if not kept_resolution and target_mode is not None:
+            out.scale_num = closest_valid_scale_num(out, saved_scale_num)
+        elif hw.modes:
+            lw, lh = out.logical_size()
+            if max(lw, lh) < MIN_LOGICAL_WIDTH or min(lw, lh) < MIN_LOGICAL_HEIGHT:
+                out.scale_num = closest_valid_scale_num(out, saved_scale_num)
+        return out, kept_resolution
+
+    def _match_profile_for_live(
+        self,
+        data: dict,
+        live: list[DisplayOutput],
+        *,
+        candidates: list[dict] | None = None,
+    ) -> list[DisplayOutput] | None:
+        pool = candidates if candidates is not None else self._candidate_profiles(data['profiles'], live)
+        for profile in pool:
+            monitors = profile.get('monitors')
+            if not isinstance(monitors, list):
+                continue
+            pairs = _pair_entries_to_live(monitors, live)
+            if pairs is None:
+                continue
+            desired: list[DisplayOutput] = []
+            needs_repack = False
+            ok = True
+            for entry, hw in pairs:
+                parsed = self._apply_saved_output_fields(hw, entry, include_position=True)
+                if parsed is None:
+                    ok = False
+                    break
+                out, kept_res = parsed
+                if out.enabled and not kept_res and entry.get('mode') is not None:
+                    needs_repack = True
+                desired.append(out)
+            if not ok or len(desired) != len(live):
+                continue
+            enabled = [o for o in desired if o.enabled]
+            if not enabled:
+                continue
+            has_overlap = any(
+                _rects_overlap(a.x, a.y, *a.logical_size(), b.x, b.y, *b.logical_size())
+                for i, a in enumerate(enabled)
+                for b in enabled[:i]
+            )
+            if needs_repack or has_overlap:
+                repack_monitors(desired)
+            try:
+                return validate_configuration(desired, live, require_supported_modes=True)
+            except DisplayError:
+                continue
+        return None
+
+    @staticmethod
+    def _known_devices_map(data: dict) -> dict[tuple[str, str, str, str], dict]:
+        known: dict[tuple[str, str, str, str], dict] = {}
+        # Backfill from legacy v1 profiles so pre-existing configs provide
+        # per-device scaling/mode fallback immediately before the next save.
+        for prof in data['profiles'].values():
+            if not isinstance(prof, dict):
+                continue
+            mons = prof.get('monitors')
+            if not isinstance(mons, list):
+                continue
+            for entry in mons:
+                if not isinstance(entry, dict) or not entry.get('enabled'):
+                    continue
+                dev_id = _entry_device_identity(entry)
+                if dev_id is not None:
+                    known[dev_id] = entry
+        for entry in data['devices'].values():
+            dev_id = _entry_device_identity(entry)
+            if dev_id is not None:
+                known[dev_id] = entry
+        return known
+
+    @staticmethod
+    def _seed_subset_positions(data: dict, desired: list[DisplayOutput]) -> None:
+        """Preserve saved relative ordering when `desired` is a superset of a saved layout."""
+        enabled = [o for o in desired if o.enabled]
+        if len(enabled) < 2:
+            return
+        live_by_dev: dict[tuple[str, str, str, str], list[DisplayOutput]] = {}
+        for out in enabled:
+            live_by_dev.setdefault(out.device_identity(), []).append(out)
+
+        best_pairs: list[tuple[dict, DisplayOutput]] = []
+        best_rank = (0, 0)
+        for prof in data['profiles'].values():
+            if not isinstance(prof, dict):
+                continue
+            mons = prof.get('monitors')
+            if not isinstance(mons, list):
+                continue
+            enabled_entries = [m for m in mons if isinstance(m, dict) and m.get('enabled') is True]
+            if len(enabled_entries) < 2 or len(enabled_entries) >= len(enabled):
+                continue
+            grouped: dict[tuple[str, str, str, str], list[dict]] = {}
+            valid_entries = True
+            for entry in enabled_entries:
+                dev_id = _entry_device_identity(entry)
+                pos = entry.get('position')
+                if dev_id is None or dev_id not in live_by_dev or not isinstance(pos, dict):
+                    valid_entries = False
+                    break
+                try:
+                    validate_coord(pos.get('x'))
+                    validate_coord(pos.get('y'))
+                except ValueError:
+                    valid_entries = False
+                    break
+                grouped.setdefault(dev_id, []).append(entry)
+            if not valid_entries or any(len(ents) > len(live_by_dev[d]) for d, ents in grouped.items()):
+                continue
+            candidate_pairs: list[tuple[dict, DisplayOutput]] = []
+            for dev_id, ents in grouped.items():
+                cands = sorted(live_by_dev[dev_id], key=lambda h: _natural_connector_key(h.name))
+                ents_sorted = sorted(
+                    ents,
+                    key=lambda e: _natural_connector_key(
+                        e.get('name') if isinstance(e.get('name'), str) else '',
+                    ),
+                )
+                for entry, out in zip(ents_sorted, cands):
+                    candidate_pairs.append((entry, out))
+            rank = (len(candidate_pairs), -len(mons))
+            if rank > best_rank:
+                best_rank = rank
+                best_pairs = candidate_pairs
+
+        if not best_pairs:
+            return
+
+        seeded_names: set[str] = set()
+        for entry, out in best_pairs:
+            pos = entry['position']
+            out.x = int(pos['x'])
+            out.y = int(pos['y'])
+            seeded_names.add(out.name)
+
+        seeded = [o for o in enabled if o.name in seeded_names]
+        max_right = max(o.x + o.logical_size()[0] for o in seeded)
+        min_y = min(o.y for o in seeded)
+        cursor_x = max_right
+        for out in sorted(
+            (o for o in enabled if o.name not in seeded_names),
+            key=lambda o: (o.x, o.y, _natural_connector_key(o.name)),
+        ):
+            out.x = cursor_x
+            out.y = min_y
+            cursor_x += out.logical_size()[0]
+
+    def _match_devices_for_live(self, data: dict, live: list[DisplayOutput]) -> list[DisplayOutput] | None:
+        known = self._known_devices_map(data)
+        if not known:
+            return None
+        if not any(hw.device_identity() in known for hw in live):
+            return None
+
+        desired: list[DisplayOutput] = []
+        matched_any = False
+        for hw in live:
+            dev_entry = known.get(hw.device_identity())
+            if dev_entry is None:
+                desired.append(hw.clone())
+                continue
+            parsed = self._apply_saved_output_fields(hw, dev_entry, include_position=False)
+            if parsed is None:
+                desired.append(hw.clone())
+                continue
+            out, _ = parsed
+            # Ensure a newly connected or lone display has an active mode when enabled.
+            if len(live) == 1:
+                out.enabled = True
+            if out.enabled and out.current_mode is None:
+                out.current_mode = hw.preferred_mode()
+            desired.append(out)
+            matched_any = True
+
+        if not matched_any:
+            return None
+        if not any(o.enabled for o in desired):
+            desired[0].enabled = True
+            if desired[0].current_mode is None:
+                desired[0].current_mode = desired[0].preferred_mode()
+
+        self._seed_subset_positions(data, desired)
+        anchor = next(
+            (o.name for o in sorted(
+                (o for o in desired if o.enabled),
+                key=lambda o: (o.x, o.y, _natural_connector_key(o.name)),
+            )),
+            None,
+        )
+        repack_monitors(desired, anchor_name=anchor)
         try:
             return validate_configuration(desired, live, require_supported_modes=True)
         except DisplayError:
             return None
+
+    def match_for_live(self, live: list[DisplayOutput]) -> list[DisplayOutput] | None:
+        """Return a validated desired configuration matching `live`, or None if unknown/unsafe."""
+        if not live:
+            return None
+        data = self.load_raw()
+        candidates = self._candidate_profiles(data['profiles'], live)
+        if candidates:
+            return self._match_profile_for_live(data, live, candidates=candidates)
+        return self._match_devices_for_live(data, live)
 
 
 # ---------------------------------------------------------------------------
@@ -1848,6 +2258,7 @@ class DisplaysPane:
         self.live_outputs: list[DisplayOutput] = []
         self.draft_outputs: list[DisplayOutput] = []
         self.selected_name: str | None = None
+        self._last_topology: tuple[tuple[str, str, str, str], ...] | None = None
 
         # Confirmation & rollback state
         self._confirming = False
@@ -2075,8 +2486,19 @@ class DisplaysPane:
 
     def _debounced_refresh(self) -> bool:
         self._debounce_id = 0
-        if not self._destroyed and not self._applying and not self._confirming:
-            self.refresh()
+        if self._destroyed or self._applying or self._confirming:
+            return False
+        if self.personal and self._last_topology is not None and self.backend.is_available():
+            try:
+                live = self.backend.query()
+            except DisplayError:
+                live = None
+            if live:
+                if topology_signature(live) != self._last_topology and self.restore(live=live, quiet=True):
+                    return False
+                self._apply_queried_outputs(live, self._revision, user_initiated=False)
+                return False
+        self.refresh()
         return False
 
     def _on_poll_tick(self) -> bool:
@@ -2140,51 +2562,84 @@ class DisplaysPane:
         self._apply_queried_outputs(outputs, revision, user_initiated=user_initiated)
         return False
 
-    def restore(self) -> bool:
-        """Restore a confirmed saved profile matching current connected monitors.
+    def restore(
+        self,
+        *,
+        live: list[DisplayOutput] | None = None,
+        quiet: bool = False,
+    ) -> bool:
+        """Restore confirmed saved layout or per-device preferences matching connected monitors.
 
-        Intended to be called once on personal login. No-op when `personal` is False
-        or when connected hardware does not match a valid supported profile.
+        Called on personal login and automatically on monitor/dock hotplug.
+        No-op when `personal` is False or when connected hardware has no saved settings.
         """
-        if not self.personal:
+        if not self.personal or self._applying or self._confirming:
             return False
         if not self.backend.is_available():
             return False
-        try:
-            live = self.backend.query()
-        except DisplayError:
-            return False
+        if live is None:
+            try:
+                live = self.backend.query()
+            except DisplayError:
+                return False
         if not live:
             return False
 
+        topo = topology_signature(live)
         desired = self.store.match_for_live(live)
         if desired is None:
+            self._last_topology = topo
+            if not self._destroyed and not self.live_outputs:
+                self._apply_queried_outputs(live, self._revision, user_initiated=False)
             return False
         if outputs_equivalent(live, desired):
+            self._last_topology = topo
+            if not self._destroyed:
+                self._apply_queried_outputs(live, self._revision, user_initiated=False)
             return True
 
+        self._applying = True
         try:
-            self.backend.dryrun(desired, live)
-            self._arm_rollback(live, 5 * getattr(self.backend, 'timeout', 5) + 2)
-        except (DisplayError, OSError) as exc:
-            self._show_banner(f'Could not start display restore: {exc}', error=True)
-            return False
-        try:
-            self.backend.apply(desired, live)
-            refreshed = self.backend.query()
-            if not self._matches_preview(desired, refreshed):
-                raise DisplayError('Connected displays changed during restore.')
-        except DisplayError as exc:
-            restored = self._execute_rollback_backend(live)
+            try:
+                self.backend.dryrun(desired, live)
+                self._arm_rollback(live, 5 * getattr(self.backend, 'timeout', 5) + 2)
+            except (DisplayError, OSError) as exc:
+                try:
+                    if topology_signature(self.backend.query()) == topo:
+                        self._last_topology = topo
+                except DisplayError:
+                    pass
+                if not quiet:
+                    self._show_banner(f'Could not start display restore: {exc}', error=True)
+                return False
+            try:
+                self.backend.apply(desired, live)
+                refreshed = self.backend.query()
+                if not self._matches_preview(desired, refreshed):
+                    raise DisplayError('Connected displays changed during restore.')
+            except DisplayError as exc:
+                restored = self._execute_rollback_backend(live)
+                if self._watchdog:
+                    if restored:
+                        self._watchdog.disarm()
+                    else:
+                        self._watchdog.trigger_rollback()
+                try:
+                    cur = self.backend.query()
+                    if topology_signature(cur) == topo:
+                        self._last_topology = topo
+                    if not self._destroyed:
+                        self._apply_queried_outputs(cur, self._revision, user_initiated=False)
+                except DisplayError:
+                    pass
+                if not quiet:
+                    self._show_banner(f'Could not restore saved display settings: {exc}', error=True)
+                return False
             if self._watchdog:
-                if restored:
-                    self._watchdog.disarm()
-                else:
-                    self._watchdog.trigger_rollback()
-            self._show_banner(f'Could not restore saved display settings: {exc}', error=True)
-            return False
-        if self._watchdog:
-            self._watchdog.disarm()
+                self._watchdog.disarm()
+            self._last_topology = topology_signature(refreshed)
+        finally:
+            self._applying = False
         if not self._destroyed:
             self._apply_queried_outputs(refreshed, self._revision, user_initiated=False)
         return True
@@ -2253,6 +2708,9 @@ class DisplaysPane:
             self._show_banner('No connected displays reported by wlr-randr.', error=True)
             self._set_unavailable_state()
             return
+
+        if self._last_topology is None:
+            self._last_topology = topology_signature(outputs)
 
         if live_changed or not self.draft_outputs or not had_unsaved:
             self.draft_outputs = [o.clone() for o in outputs]
@@ -2728,6 +3186,7 @@ class DisplaysPane:
 
         self.live_outputs = [o.clone() for o in current_live]
         self.draft_outputs = [o.clone() for o in current_live]
+        self._last_topology = topology_signature(current_live)
 
         if self.personal:
             try:

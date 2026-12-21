@@ -586,17 +586,42 @@ class TestPersistenceAndHardwareSafety(unittest.TestCase):
         self.assertEqual(by_legacy['HDMI-A-1'].scale_num, 200)
 
     def test_changed_edid_does_not_match(self):
-        self.store.save_confirmed(self.live, self.live)
+        desired = [o.clone() for o in self.live]
+        desired[0].scale = 2.0
+        desired[1].scale = 1.25
+        self.store.save_confirmed(desired, self.live)
+
+        # Completely different monitors match neither topology nor per-device store.
+        both_new = [o.clone() for o in self.live]
+        both_new[0].serial = 'DIFFERENT-1'
+        both_new[1].serial = 'DIFFERENT-2'
+        self.assertIsNone(self.store.match_for_live(both_new))
+
+        # Replacing only DP-1's monitor never applies ABC123's 200% scale to the new
+        # serial, while HDMI-A-1 (still XYZ789) retains its saved 125% per-device scale.
         swapped = [o.clone() for o in self.live]
         swapped[0].serial = 'DIFFERENT-SERIAL'
-        self.assertIsNone(self.store.match_for_live(swapped))
+        swapped[0].scale = 1.0
+        matched = self.store.match_for_live(swapped)
+        self.assertIsNotNone(matched)
+        by_name = {o.name: o for o in matched}
+        self.assertEqual(by_name['DP-1'].scale, 1.0)
+        self.assertEqual(by_name['HDMI-A-1'].scale, 1.25)
 
     def test_unplugged_monitor_does_not_match_dual_profile(self):
         self.store.save_confirmed(self.live, self.live)
+        # Unplugging HDMI-A-1 falls back to DP-1's per-device preference (150%) at (0, 0)
+        # even if the compositor initialized DP-1 back at 100%.
         single = [self.live[0].clone()]
-        self.assertIsNone(self.store.match_for_live(single))
+        single[0].scale = 1.0
+        single[0].x = 640
+        fallback_single = self.store.match_for_live(single)
+        self.assertIsNotNone(fallback_single)
+        self.assertEqual(len(fallback_single), 1)
+        self.assertEqual(fallback_single[0].scale, 1.5)
+        self.assertEqual((fallback_single[0].x, fallback_single[0].y), (0, 0))
 
-        # Saving single-monitor profile keeps BOTH profiles safely separated
+        # Saving an explicit single-monitor profile keeps single & dual topologies separated.
         single_custom = [self.live[0].clone()]
         single_custom[0].scale = 1.75
         self.store.save_confirmed(single_custom, single)
@@ -606,15 +631,294 @@ class TestPersistenceAndHardwareSafety(unittest.TestCase):
         self.assertEqual(matched_single[0].scale, 1.75)
         self.assertEqual({o.name: o.scale for o in matched_dual}['DP-1'], 1.5)
 
-    def test_unsupported_saved_mode_rejected_on_cable_downgrade(self):
+    def test_unsupported_saved_mode_falls_back_safely_on_cable_or_dock_downgrade(self):
         desired = [o.clone() for o in self.live]
+        desired[0].scale = 2.0
         desired[1].current_mode = desired[1].modes[0]  # 1920x1080@143.998
+        D.move_monitor_direction('HDMI-A-1', 'left', desired)
         self.store.save_confirmed(desired, self.live)
 
-        # Simulate HDMI cable downgrade: 144Hz mode is no longer advertised
+        # Simulate USB-C dock / HDMI cable downgrade: 144Hz mode is no longer advertised,
+        # and compositor defaulted outputs to 100% with DP-1 on the left.
         downgraded = [o.clone() for o in self.live]
+        downgraded[0].scale = 1.0
+        downgraded[0].x, downgraded[1].x = 0, 3840
         downgraded[1].modes = [m for m in downgraded[1].modes if m.refresh < 100]
-        self.assertIsNone(self.store.match_for_live(downgraded))
+        matched = self.store.match_for_live(downgraded)
+        self.assertIsNotNone(matched)
+        by_name = {o.name: o for o in matched}
+        # Never returns the unsupported 144Hz mode; falls back to 60Hz at 1920x1080
+        # while preserving both the left/right arrangement and DP-1's 200% scale!
+        self.assertAlmostEqual(by_name['HDMI-A-1'].current_mode.refresh, 60.0)
+        self.assertEqual((by_name['HDMI-A-1'].x, by_name['HDMI-A-1'].y), (0, 0))
+        self.assertEqual((by_name['DP-1'].x, by_name['DP-1'].y), (1920, 0))
+        self.assertEqual(by_name['DP-1'].scale, 2.0)
+
+    def test_dock_mst_connector_renumbering_preserves_layout_and_scale(self):
+        laptop = D.DisplayOutput(
+            name='eDP-1',
+            description='BOE 0x0A5E (eDP-1)',
+            make='BOE',
+            model='0x0A5E',
+            serial=None,
+            enabled=True,
+            modes=[D.DisplayMode(1920, 1200, 60.0, preferred=True, current=True)],
+            current_mode=D.DisplayMode(1920, 1200, 60.0, preferred=True, current=True),
+            x=0,
+            y=0,
+            scale_num=120,
+        )
+        dock_dp5 = self.live[0].clone()
+        dock_dp5.name = 'DP-5'
+        dock_dp5.description = 'Dell Inc. DELL U2723QE ABC123 (DP-5)'
+        dock_dp5.x = 1920
+        dock_dp5.scale_num = 120
+        live_initial = [laptop, dock_dp5]
+
+        # User arranges external Dell on the LEFT at 150% scale, laptop on the RIGHT at 125%.
+        configured = [o.clone() for o in live_initial]
+        configured[0].scale_num = 150  # 125% -> 1536x960
+        configured[1].scale_num = 180  # 150% -> 2560x1440
+        D.move_monitor_direction('DP-5', 'left', configured)
+        self.assertEqual((configured[1].x, configured[0].x), (0, 2560))
+        self.store.save_confirmed(configured, live_initial)
+
+        # Dock reconnects on a different USB-C port / MST connector DP-6;
+        # compositor defaults laptop to left (0, 0) and external DP-6 to right at 100% scale.
+        laptop_default = laptop.clone()
+        laptop_default.x = 0
+        laptop_default.scale_num = 120
+        dock_dp6 = dock_dp5.clone()
+        dock_dp6.name = 'DP-6'
+        dock_dp6.description = 'Dell Inc. DELL U2723QE ABC123 (DP-6)'
+        dock_dp6.x = 1920
+        dock_dp6.scale_num = 120
+
+        matched = self.store.match_for_live([laptop_default, dock_dp6])
+        self.assertIsNotNone(matched)
+        by_name = {o.name: o for o in matched}
+        self.assertEqual(by_name['DP-6'].scale_num, 180)
+        self.assertEqual((by_name['DP-6'].x, by_name['DP-6'].y), (0, 0))
+        self.assertEqual(by_name['eDP-1'].scale_num, 150)
+        self.assertEqual((by_name['eDP-1'].x, by_name['eDP-1'].y), (2560, 0))
+
+    def test_legacy_v1_profile_matches_changed_connector_and_three_monitor_superset(self):
+        laptop = D.DisplayOutput(
+            name='eDP-1',
+            description='BOE 0x0A5E (eDP-1)',
+            make='BOE',
+            model='0x0A5E',
+            serial=None,
+            enabled=True,
+            modes=[D.DisplayMode(1920, 1200, 60.0, preferred=True, current=True)],
+            current_mode=D.DisplayMode(1920, 1200, 60.0, preferred=True, current=True),
+            x=2560,
+            y=0,
+            scale_num=120,
+        )
+        ext = self.live[0].clone()
+        ext.name = 'DP-5'
+        ext.description = 'Dell Inc. DELL U2723QE ABC123 (DP-5)'
+        ext.x = 0
+        ext.y = 0
+        ext.scale_num = 180
+
+        # Craft a pre-upgrade v1 file (connector-hashed profile key, no `devices` table).
+        legacy_key = D._legacy_profile_key([laptop, ext])
+        legacy_doc = {
+            'version': 1,
+            'profiles': {
+                legacy_key: {
+                    'monitors': [
+                        {
+                            'name': 'DP-5',
+                            'make': ext.make,
+                            'model': ext.model,
+                            'serial': ext.serial,
+                            'description': ext.description,
+                            'enabled': True,
+                            'position': {'x': 0, 'y': 0},
+                            'scale': 1.5,
+                            'scale_num': 180,
+                            'transform': 'normal',
+                            'mode': ext.current_mode.to_dict(),
+                        },
+                        {
+                            'name': 'eDP-1',
+                            'make': laptop.make,
+                            'model': laptop.model,
+                            'serial': laptop.serial,
+                            'description': laptop.description,
+                            'enabled': True,
+                            'position': {'x': 2560, 'y': 0},
+                            'scale': 1.0,
+                            'scale_num': 120,
+                            'transform': 'normal',
+                            'mode': laptop.current_mode.to_dict(),
+                        },
+                    ],
+                },
+            },
+        }
+        self.cfg.write_text(json.dumps(legacy_doc), encoding='utf-8')
+
+        # 1. Reconnecting on DP-7 matches the legacy v1 profile immediately.
+        ext_dp7 = ext.clone()
+        ext_dp7.name = 'DP-7'
+        ext_dp7.description = 'Dell Inc. DELL U2723QE ABC123 (DP-7)'
+        ext_dp7.x = 1920
+        ext_dp7.scale_num = 120
+        laptop_def = laptop.clone()
+        laptop_def.x = 0
+        matched = self.store.match_for_live([laptop_def, ext_dp7])
+        self.assertIsNotNone(matched)
+        by_name = {o.name: o for o in matched}
+        self.assertEqual(by_name['DP-7'].scale_num, 180)
+        self.assertEqual(by_name['DP-7'].x, 0)
+        self.assertEqual(by_name['eDP-1'].x, 2560)
+
+        # 2. Adding a brand-new 3rd projector keeps DP-7 at 150% on the left of eDP-1
+        #    and packs the projector cleanly on the right.
+        projector = self.live[1].clone()
+        projector.serial = 'PROJ-999'
+        projector.x = 5760
+        projector.scale_num = 120
+        matched_three = self.store.match_for_live([laptop_def, ext_dp7, projector])
+        self.assertIsNotNone(matched_three)
+        by_three = {o.name: o for o in matched_three}
+        self.assertEqual(by_three['DP-7'].scale_num, 180)
+        self.assertEqual(by_three['DP-7'].x, 0)
+        self.assertEqual(by_three['eDP-1'].x, 2560)
+        self.assertEqual(by_three['HDMI-A-1'].x, 2560 + 1920)
+
+    def test_disabled_panel_in_docked_profile_preserves_per_device_scale(self):
+        # First confirm dual setup with DP-1 at 200% and HDMI-A-1 at 125%.
+        both_on = [o.clone() for o in self.live]
+        both_on[0].scale_num = 240
+        both_on[1].scale_num = 150
+        self.store.save_confirmed(both_on, self.live)
+
+        # Next confirm clamshell/single-active setup with DP-1 disabled (wlr-randr reports scale 1.0).
+        dp_off = [o.clone() for o in self.live]
+        dp_off[0].enabled = False
+        dp_off[0].scale_num = 120
+        dp_off[1].x, dp_off[1].y = 0, 0
+        dp_off[1].scale_num = 150
+        self.store.save_confirmed(dp_off, self.live)
+
+        # When HDMI-A-1 is unplugged so only DP-1 remains, DP-1 re-enables at its saved 200% scale!
+        lone_dp = [self.live[0].clone()]
+        lone_dp[0].scale_num = 120
+        matched_lone = self.store.match_for_live(lone_dp)
+        self.assertIsNotNone(matched_lone)
+        self.assertTrue(matched_lone[0].enabled)
+        self.assertEqual(matched_lone[0].scale_num, 240)
+
+    def test_twin_serialless_monitors_pair_deterministically_across_mst_renumber(self):
+        def twin(name: str, x: int) -> D.DisplayOutput:
+            mode = D.DisplayMode(1920, 1080, 60.0, preferred=True, current=True)
+            return D.DisplayOutput(
+                name=name,
+                description=f'Dell Inc. DELL P2419H ({name})',
+                make='Dell Inc.',
+                model='DELL P2419H',
+                serial=None,
+                enabled=True,
+                modes=[mode],
+                current_mode=mode,
+                x=x,
+                y=0,
+                scale_num=120,
+            )
+
+        live_initial = [twin('DP-5', 0), twin('DP-6', 1920)]
+        desired = [o.clone() for o in live_initial]
+        desired[0].transform = '90'  # 1080x1920 on left
+        desired[1].x = 1080          # 1920x1080 on right
+        self.store.save_confirmed(desired, live_initial)
+
+        # MST renumbers DP-5, DP-6 -> DP-8, DP-10 (verify natural numeric sort DP-8 < DP-10!)
+        live_renumbered = [twin('DP-10', 1920), twin('DP-8', 0)]
+        matched = self.store.match_for_live(live_renumbered)
+        self.assertIsNotNone(matched)
+        by_name = {o.name: o for o in matched}
+        self.assertEqual(by_name['DP-8'].transform, '90')
+        self.assertEqual(by_name['DP-8'].x, 0)
+        self.assertEqual(by_name['DP-10'].transform, 'normal')
+        self.assertEqual(by_name['DP-10'].x, 1080)
+
+    def test_compositor_session_output_id_dock_and_twin_contract(self):
+        import shutil as _shutil
+        cc = _shutil.which('cc')
+        if not cc:
+            self.skipTest('C compiler unavailable')
+        header = DESKTOP_DIR / 'session-windows.h'
+        c_src = Path(self.tmp.name) / 'check_output_id.c'
+        exe = Path(self.tmp.name) / 'check_output_id'
+        c_src.write_text(r"""
+#include <assert.h>
+#include <stddef.h>
+struct wl_list { struct wl_list *prev; struct wl_list *next; };
+static void list_init(struct wl_list *l) { l->prev = l; l->next = l; }
+static void list_insert(struct wl_list *l, struct wl_list *e) {
+    e->prev = l; e->next = l->next; l->next = e; e->next->prev = e;
+}
+#define wl_container_of(ptr, sample, member) \
+    (__typeof__(sample))((char *)(ptr) - offsetof(__typeof__(*sample), member))
+#define wl_list_for_each(pos, head, member) \
+    for (pos = wl_container_of((head)->next, pos, member); \
+         &pos->member != (head); \
+         pos = wl_container_of(pos->member.next, pos, member))
+struct wlr_output { const char *name, *make, *model, *serial; };
+struct server { struct wl_list outputs; };
+struct output { struct server *server; struct wlr_output *wlr_output; struct wl_list link; };
+#define LUMEN_SESSION_OUTPUT_ID_TEST_ONLY 1
+#include "session-windows.h"
+
+int main(void) {
+    struct server srv;
+    list_init(&srv.outputs);
+    struct wlr_output w_edp = {"eDP-1", "BOE", "0x0A5E", NULL};
+    struct wlr_output w_dp5 = {"DP-5", "Dell Inc.", "DELL U2723QE", "ABC123"};
+    struct output o_edp = {&srv, &w_edp, {0}}, o_dp = {&srv, &w_dp5, {0}};
+    list_insert(&srv.outputs, &o_edp.link);
+    list_insert(&srv.outputs, &o_dp.link);
+
+    unsigned id_edp = session_output_id(&o_edp);
+    unsigned id_dp5 = session_output_id(&o_dp);
+    assert(id_edp != id_dp5);
+
+    /* Dock reconnects same monitor on DP-6 -> identical session_output_id! */
+    w_dp5.name = "DP-6";
+    assert(session_output_id(&o_dp) == id_dp5);
+
+    /* Single serial-less external monitor also survives DP-5 -> DP-7. */
+    struct wlr_output w_noser = {"DP-5", "Dell Inc.", "DELL P2419H", NULL};
+    o_dp.wlr_output = &w_noser;
+    unsigned id_noser = session_output_id(&o_dp);
+    w_noser.name = "DP-7";
+    assert(session_output_id(&o_dp) == id_noser);
+
+    /* Two identical serial-less monitors attached simultaneously stay distinct. */
+    struct wlr_output w_twin2 = {"DP-8", "Dell Inc.", "DELL P2419H", NULL};
+    struct output o_twin2 = {&srv, &w_twin2, {0}};
+    list_insert(&srv.outputs, &o_twin2.link);
+    assert(session_output_id(&o_dp) != session_output_id(&o_twin2));
+
+    /* Headless / virtual outputs without EDID stay distinct by connector name. */
+    struct server hsrv;
+    list_init(&hsrv.outputs);
+    struct wlr_output wh1 = {"HEADLESS-1", NULL, NULL, NULL};
+    struct wlr_output wh2 = {"HEADLESS-2", NULL, NULL, NULL};
+    struct output oh1 = {&hsrv, &wh1, {0}}, oh2 = {&hsrv, &wh2, {0}};
+    list_insert(&hsrv.outputs, &oh1.link);
+    list_insert(&hsrv.outputs, &oh2.link);
+    assert(session_output_id(&oh1) != session_output_id(&oh2));
+    return 0;
+}
+""", encoding='utf-8')
+        subprocess.run([cc, '-Wall', '-Wextra', '-Werror', f'-I{header.parent}', str(c_src), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
 
     def test_corrupt_or_all_off_saved_file_rejected(self):
         self.cfg.write_text('{corrupt json!!!', encoding='utf-8')
@@ -1083,6 +1387,89 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         bridge.edit('select', 1)
         self.assertEqual(bridge.snapshot()['scale_nums'], [120, 150, 160, 180, 200])
 
+    def test_hotplug_connection_changed_auto_restores_arrangement_and_scale(self):
+        import settings as S
+
+        laptop_mode = D.DisplayMode(1920, 1200, 60.0, preferred=True, current=True)
+        laptop = D.DisplayOutput(
+            name='eDP-1',
+            description='BOE 0x0A5E (eDP-1)',
+            make='BOE',
+            model='0x0A5E',
+            serial=None,
+            enabled=True,
+            modes=[laptop_mode],
+            current_mode=laptop_mode,
+            x=0,
+            y=0,
+            scale_num=150,  # 125% -> 1536x960
+        )
+        ext_dp5 = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)[0]
+        ext_dp5.name = 'DP-5'
+        ext_dp5.description = 'Dell Inc. DELL U2723QE ABC123 (DP-5)'
+        ext_dp5.x = 0
+        ext_dp5.y = 0
+        ext_dp5.scale_num = 180  # 150% -> 2560x1440
+
+        # Pre-save user's docked setup: Dell on LEFT (0, 0) at 150%, laptop on RIGHT (2560, 0) at 125%.
+        docked_saved = [laptop.clone(), ext_dp5.clone()]
+        docked_saved[0].x = 2560
+        store = D.DisplayConfigStore(self.cfg)
+        store.save_confirmed(docked_saved, docked_saved)
+
+        # 1. Start session undocked with only laptop connected at raw 100% scale.
+        laptop_raw = laptop.clone()
+        laptop_raw.scale_num = 120
+        backend = FakeBackend([laptop_raw])
+        notifications = []
+        bridge = S.Outputs(
+            None,
+            None,
+            True,
+            backend=backend,
+            config_path=self.cfg,
+            confirm_seconds=2,
+            poll_interval_ms=0,
+            use_watchdog=False,
+        )
+        bridge.changed = lambda: notifications.append(bridge.snapshot())
+        self.assertTrue(bridge.restore())
+        self.assertEqual(backend.outputs[0].scale_num, 150)
+
+        # 2. Hotplug dock on MST connector DP-6! Compositor defaults laptop to (0, 0) left
+        #    and DP-6 to (1536, 0) right at 100% scale.
+        ext_dp6_raw = ext_dp5.clone()
+        ext_dp6_raw.name = 'DP-6'
+        ext_dp6_raw.description = 'Dell Inc. DELL U2723QE ABC123 (DP-6)'
+        ext_dp6_raw.x = 1536
+        ext_dp6_raw.scale_num = 120
+        laptop_left = backend.outputs[0].clone()
+        laptop_left.x = 0
+        backend.outputs = [laptop_left, ext_dp6_raw]
+
+        bridge.connection_changed(hotplug=True)
+        _pump_gtk(0.22)
+
+        self.assertFalse(bridge._confirming)
+        by_name = {o.name: o for o in backend.outputs}
+        self.assertEqual(by_name['DP-6'].scale_num, 180)
+        self.assertEqual((by_name['DP-6'].x, by_name['DP-6'].y), (0, 0))
+        self.assertEqual(by_name['eDP-1'].scale_num, 150)
+        self.assertEqual((by_name['eDP-1'].x, by_name['eDP-1'].y), (2560, 0))
+
+        # 3. Unplug dock -> automatically restores standalone laptop at (0, 0) and 125% scale.
+        laptop_after_unplug = laptop.clone()
+        laptop_after_unplug.x = 0
+        laptop_after_unplug.scale_num = 120
+        backend.outputs = [laptop_after_unplug]
+        bridge.connection_changed(hotplug=True)
+        _pump_gtk(0.22)
+
+        self.assertEqual(len(backend.outputs), 1)
+        self.assertEqual(backend.outputs[0].scale_num, 150)
+        self.assertEqual((backend.outputs[0].x, backend.outputs[0].y), (0, 0))
+        self.assertTrue(notifications)
+
 
 # ---------------------------------------------------------------------------
 # Real Headless labwc + wlr-randr Integration Tests (inside Podman only)
@@ -1133,6 +1520,54 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
             self.assertTrue(bridge._confirming, bridge.message)
             self.assertTrue(bridge.confirm_changes(), bridge.message)
             self.assertEqual(bridge.get_draft_output('HEADLESS-2').enabled, enabled)
+
+    def test_real_hotplug_topology_change_restores_layout_and_scale_in_labwc(self):
+        import settings
+        self._reset_labwc_outputs(mode1='1920x1200', mode2='3840x2160')
+        bridge = settings.Outputs(
+            None,
+            None,
+            True,
+            backend=self.backend,
+            config_path=self.cfg,
+            confirm_seconds=2,
+            poll_interval_ms=0,
+        )
+        bridge.changed = lambda: None
+        bridge.refresh(sync=True)
+
+        # User arranges HEADLESS-2 (4K external) on the LEFT at 150% scale (2560x1440),
+        # and HEADLESS-1 (laptop) on the RIGHT at 125% scale (1536x960), then confirms.
+        idx_h1 = next(i for i, o in enumerate(bridge.draft_outputs) if o.name == 'HEADLESS-1')
+        bridge.edit('select', idx_h1)
+        scale_125 = bridge.snapshot()['scale_nums'].index(150)
+        bridge.edit('scale', scale_125)
+
+        idx_h2 = next(i for i, o in enumerate(bridge.draft_outputs) if o.name == 'HEADLESS-2')
+        bridge.edit('select', idx_h2)
+        scale_150 = bridge.snapshot()['scale_nums'].index(180)
+        bridge.edit('scale', scale_150)
+        bridge.edit('move', 'left')
+        bridge.edit('apply', '')
+        self.assertTrue(bridge._confirming, bridge.message)
+        self.assertTrue(bridge.confirm_changes(), bridge.message)
+
+        # Simulate starting undocked (only HEADLESS-1 visible), then hotplugging HEADLESS-2
+        # where labwc initialized HEADLESS-1 on left at 100% and HEADLESS-2 on right at 100%!
+        self._reset_labwc_outputs(mode1='1920x1200', mode2='3840x2160')
+        bridge._last_topology = (('connector', 'HEADLESS-1', '', ''),)
+        bridge.connection_changed(hotplug=True)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _pump_gtk(0.05)
+            live = {o.name: o for o in self.backend.query()}
+            if live['HEADLESS-2'].scale_num == 180 and live['HEADLESS-2'].x == 0:
+                break
+        live = {o.name: o for o in self.backend.query()}
+        self.assertEqual(live['HEADLESS-2'].scale_num, 180)
+        self.assertEqual((live['HEADLESS-2'].x, live['HEADLESS-2'].y), (0, 0))
+        self.assertEqual(live['HEADLESS-1'].scale_num, 150)
+        self.assertEqual((live['HEADLESS-1'].x, live['HEADLESS-1'].y), (2560, 0))
 
     def test_real_apply_revert_timeout_confirm_restore_and_external_detection(self):
         pane = D.DisplaysPane(

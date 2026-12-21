@@ -41,7 +41,7 @@ class MonitorViewTest(unittest.TestCase):
                 for window in (view.wall, view.panel, view.dock):
                     self.assertEqual(shell.Layer.get_monitor(window), monitor)
                 self.assertTrue(view.buttons)
-                self.assertTrue(view.clock.get_text())
+                self.assertTrue(view.clock_label.get_text())
                 self.assertLessEqual(view.dock.get_allocated_width(), monitor.get_geometry().width)
 
         check(2)
