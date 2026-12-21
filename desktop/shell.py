@@ -190,7 +190,7 @@ def control(*args):
     # Keep GTK dispatching events while labwc waits for the window's resize.
     if TEST:
         print("Window command", *args)
-    proc = subprocess.Popen(['wlrctl','toplevel', *args])
+    proc = subprocess.Popen(['wlrctl','toplevel', *args], stdin=subprocess.DEVNULL)
     GLib.child_watch_add(proc.pid, lambda pid,status: setattr(proc,'returncode',os.waitstatus_to_exitcode(status)))
 
 
@@ -584,7 +584,7 @@ class Desktop:
                 GLib.timeout_add(500, self.open, startup_app)
 
     def start_applet(self):
-        subprocess.Popen(['nm-applet', '--indicator'])
+        subprocess.Popen(['nm-applet', '--indicator'], stdin=subprocess.DEVNULL)
         return False
 
     def monitor_for_output(self, name):
@@ -982,7 +982,8 @@ class Desktop:
                 env = dict(env or os.environ, **restore_env)
             if startup_id:
                 env = dict(env or os.environ, XDG_ACTIVATION_TOKEN=startup_id)
-            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=subprocess.STDOUT)
             if name not in self.apps or self.apps[name].poll() is not None:
                 self.apps[name] = proc
         self.redraw_app(name)

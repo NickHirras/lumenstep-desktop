@@ -56,7 +56,13 @@
     StoreTransactionPreview *localPreview, *pending;
 
     LMActivity *job;
-    BOOL canceling, applying, showProgress, inspecting, needsReload, recovering, quitPending;
+    BOOL canceling, cancelingAuth, applying, showProgress, inspecting, needsReload, recovering, quitPending;
+    StoreTxPhase txPhase;
+    NSInteger txCompleted, txTotal;
+    NSString *txStep, *txLockHolder, *txLiveOutput;
+    NSTimeInterval txStartedAt, txLastUpdateAt;
+    NSTimer *txPulseTimer;
+    NSDictionary *recoveryRecord;
     NSArray *launchCommand;
     NSString *outcome, *diagnostic;
     LMCheckpoint *checkpoint;
@@ -90,6 +96,8 @@
 - (void)showActivity:(id)sender;
 - (void)updateStatus;
 - (void)updatePage;
+- (void)renderLiveTransactionOnPage;
+- (void)reconcileRecoveryWithCatalog;
 - (void)applySearchNow;
 - (void)showReview:(StoreTransactionPreview *)preview;
 - (BOOL)canNavigate;

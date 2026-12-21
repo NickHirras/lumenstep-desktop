@@ -161,7 +161,7 @@ def supervise(
 
             try:
                 fd = child_env.get('LUMEN_POWER_FD')
-                proc = subprocess.Popen(list(command), env=child_env,
+                proc = subprocess.Popen(list(command), stdin=subprocess.DEVNULL, env=child_env,
                                         pass_fds=(int(fd),) if fd else ())
             except OSError as exc:
                 _log(f'failed to launch shell ({exc})', stderr=err, out_dir=out_dir)

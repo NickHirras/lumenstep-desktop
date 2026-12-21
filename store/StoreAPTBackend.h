@@ -4,6 +4,15 @@
 
 @class StoreAPTBackend;
 
+typedef enum {
+    StoreTxPhaseNone = 0,
+    StoreTxPhaseAuthorizing,
+    StoreTxPhaseVerifying,
+    StoreTxPhaseWaitingLock,
+    StoreTxPhaseDownloading,
+    StoreTxPhaseApplying
+} StoreTxPhase;
+
 @protocol StoreAPTBackendDelegate <NSObject>
 - (void)backend:(StoreAPTBackend *)backend didLoadCatalog:(NSDictionary *)catalog;
 - (void)backend:(StoreAPTBackend *)backend didFailCatalog:(NSString *)error;
@@ -19,6 +28,9 @@
 - (void)backend:(StoreAPTBackend *)backend didPreparePreview:(StoreTransactionPreview *)preview;
 - (void)backend:(StoreAPTBackend *)backend didFinishTransaction:(StoreTransactionPreview *)preview
          status:(int)exitCode output:(NSString *)output;
+@optional
+- (void)backend:(StoreAPTBackend *)backend didUpdateTransaction:(StoreTransactionPreview *)preview
+           info:(NSDictionary *)info;
 @end
 
 @interface StoreAPTBackend : NSObject {
@@ -26,12 +38,27 @@
     NSString *helperPath;
     NSString *cacheDir;
     BOOL allowFileRepos;
+    NSLock *txLock;
+    NSTask *activeTxTask;
+    BOOL activeTxHelperStarted;
+    BOOL activeTxCommitted;
+    BOOL activeTxAuthCanceled;
+    BOOL lastTxHelperStarted;
+    BOOL lastTxCommitted;
+    BOOL lastTxAuthCanceled;
 }
++ (BOOL)parseTelemetryLine:(NSString *)rawLine intoState:(NSMutableDictionary *)state;
 - (id)initWithDelegate:(id <StoreAPTBackendDelegate>)del;
 - (BOOL)allowFileRepos;
 - (NSString *)helperPath;
 - (NSString *)fwupdmgrPath;
 - (BOOL)isFwupdInstalled;
+- (BOOL)requiresPolkitAuthorization;
+- (BOOL)canCancelPendingAuthorization;
+- (BOOL)cancelPendingAuthorization;
+- (BOOL)didLastTransactionStartHelper;
+- (BOOL)didLastTransactionStartCommit;
+- (BOOL)wasLastTransactionCanceledBeforeAuth;
 - (void)loadCatalogAsync;
 - (void)loadFirmwareAsync;
 - (void)loadDetailsForPackageAsync:(NSString *)pkgName generation:(NSInteger)gen;

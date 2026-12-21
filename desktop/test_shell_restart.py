@@ -140,6 +140,7 @@ class ShellRestartWindowReuseTests(unittest.TestCase):
                 result = shell.Desktop.open(stub, 'Files')
             self.assertFalse(result)
             popen.assert_called_once()
+            self.assertEqual(popen.call_args.kwargs.get('stdin'), shell.subprocess.DEVNULL)
             self.assertIs(stub.apps['Files'], fake_proc)
 
     def test_online_accounts_opens_embedded_settings(self) -> None:

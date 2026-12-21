@@ -3,9 +3,57 @@
 // simulations. Never invoke the helper, pkexec, or a network service here.
 #import "StoreViews.m"
 
-@interface ProbeBackend : StoreAPTBackend
+@interface ProbeBackend : StoreAPTBackend {
+    BOOL mockPolkitWaiting;
+    BOOL mockAuthCanceled;
+}
 @end
 @implementation ProbeBackend
+- (BOOL)requiresPolkitAuthorization {
+    const char *polkit = getenv("LUMEN_PROBE_POLKIT_WAIT");
+    return (polkit && polkit[0] == '1') ? YES : [super requiresPolkitAuthorization];
+}
+- (BOOL)canCancelPendingAuthorization {
+    return mockPolkitWaiting && !mockAuthCanceled;
+}
+- (BOOL)cancelPendingAuthorization {
+    if (!mockPolkitWaiting || mockAuthCanceled) return NO;
+    mockAuthCanceled = YES;
+    mockPolkitWaiting = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    return YES;
+}
+- (BOOL)didLastTransactionStartHelper {
+    const char *polkit = getenv("LUMEN_PROBE_POLKIT_WAIT");
+    return (polkit && polkit[0] == '1') ? NO : YES;
+}
+- (BOOL)didLastTransactionStartCommit {
+    const char *polkit = getenv("LUMEN_PROBE_POLKIT_WAIT");
+    return (polkit && polkit[0] == '1') ? NO : YES;
+}
+- (BOOL)wasLastTransactionCanceledBeforeAuth {
+    return mockAuthCanceled;
+}
+- (void)emitMockApplyingProgress:(StoreTransactionPreview *)tx {
+    if ([self respondsToSelector:@selector(deliverTransactionUpdate:)]) {
+        NSDictionary *snap = [NSDictionary dictionaryWithObjectsAndKeys:
+            tx, @"preview",
+            [NSNumber numberWithInt:StoreTxPhaseApplying], @"phase",
+            [NSNumber numberWithBool:YES], @"helperStarted",
+            [NSNumber numberWithBool:YES], @"committed",
+            [NSNumber numberWithInteger:65], @"completed",
+            [NSNumber numberWithInteger:100], @"total",
+            [NSString stringWithFormat:@"Unpacking %@ (1.0)", [tx targetName] ?: @"package"], @"step",
+            @"Selecting previously unselected package lumen-fieldwork.\n"
+            @"Preparing to unpack .../fieldwork.deb ...\n"
+            @"Unpacking lumen-fieldwork (1.0) ...", @"liveOutput",
+            nil];
+        [self performSelector:@selector(deliverTransactionUpdate:) withObject:snap];
+    }
+}
+- (void)completeCanceledAuth:(StoreTransactionPreview *)tx {
+    [delegate backend:self didFinishTransaction:tx status:126 output:@"Error executing command as another user: Request dismissed"];
+}
 - (void)complete:(StoreTransactionPreview *)tx {
     NSString *action = [tx action];
     if ([action isEqual:@"install-pkg"] && [[tx targetName] isEqual:@"fwupd"]) {
@@ -38,8 +86,17 @@
 }
 - (void)executeTransactionAsync:(StoreTransactionPreview *)tx {
     NSLog(@"mock dispatch %@",[tx action]);
+    const char *polkit = getenv("LUMEN_PROBE_POLKIT_WAIT");
+    if (polkit && polkit[0] == '1') {
+        mockPolkitWaiting = YES;
+        mockAuthCanceled = NO;
+        return;
+    }
     NSTimeInterval delay = ([[tx action] hasPrefix:@"fwupd-"] ||
         ([[tx action] isEqual:@"install-pkg"] && [[tx targetName] isEqual:@"fwupd"])) ? 0.6 : 3.0;
+    if (delay >= 2.0) {
+        [self performSelector:@selector(emitMockApplyingProgress:) withObject:tx afterDelay:0.15];
+    }
     [self performSelector:@selector(complete:) withObject:tx afterDelay:delay];
 }
 - (void)checkTransactionAsync:(StoreTransactionPreview *)tx {
@@ -58,6 +115,33 @@
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { return [self requestQuit]; }
 - (void)backend:(StoreAPTBackend *)b didLoadCatalog:(NSDictionary *)catalog {
     [super backend:b didLoadCatalog:catalog];
+    NSCAssert(fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0,
+              @"Standard descriptors 0..2 guaranteed open before GNUstep thread pipe");
+
+    // Verify telemetry parser handles stages, lock contention, APT Status-Fd and fwupd progress.
+    NSMutableDictionary *tState = [NSMutableDictionary dictionary];
+    NSCAssert([StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:STAGE:verifying\n" intoState:tState], @"Stage marker hidden");
+    NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseVerifying &&
+              [[tState objectForKey:@"helperStarted"] boolValue], @"Verifying state");
+    NSCAssert([StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:LOCK:4242:apt-get\n" intoState:tState], @"Lock marker hidden");
+    NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseWaitingLock &&
+              [[tState objectForKey:@"lockHolder"] isEqual:@"apt-get (PID 4242)"], @"Lock holder parsed");
+    NSCAssert([StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:APT_STATUS:dlstatus:1:42.4:Retrieving file 3 of 8\n" intoState:tState],
+              @"APT dlstatus hidden");
+    NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseDownloading &&
+              [[tState objectForKey:@"completed"] integerValue] == 42 &&
+              [[tState objectForKey:@"total"] integerValue] == 100 &&
+              [[tState objectForKey:@"step"] isEqual:@"Retrieving file 3 of 8"], @"Download telemetry");
+    NSCAssert([StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:APT_STATUS:pmstatus:gjs:87.6:Configuring gjs (1.90.1-1)\n" intoState:tState],
+              @"APT pmstatus hidden");
+    NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseApplying &&
+              [[tState objectForKey:@"completed"] integerValue] == 88 &&
+              [[tState objectForKey:@"step"] isEqual:@"Configuring gjs (1.90.1-1)"], @"Apply telemetry");
+    NSCAssert(![StoreAPTBackend parseTelemetryLine:@"Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 9102 (apt-get)\n"
+                                         intoState:tState], @"Human lock line kept in log");
+    NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseWaitingLock &&
+              [[tState objectForKey:@"lockHolder"] rangeOfString:@"9102"].location != NSNotFound, @"Human lock parsed");
+
     NSCAssert([[navigation lumenAccessibilityItemIDs] count]==categoryCount,@"Navigation snapshot");
     NSCAssert([[navigation lumenAccessibilityLabelAtIndex:1] hasPrefix:@"Installed"],@"Installed name");
     NSCAssert([[navigation lumenAccessibilityLabelAtIndex:3] hasPrefix:@"Firmware"],@"Firmware name");
@@ -147,8 +231,14 @@
     NSCAssert([[[LMLifetime shared] activities] count]==1 && [job canStop]==canStop,@"Activity registration");
     NSLog(@"probe activity %@ canStop=%d",title,canStop);
 }
+- (void)cancelJob:(LMActivity *)sender {
+    [super cancelJob:sender];
+    if (cancelingAuth && [backend isKindOfClass:[ProbeBackend class]]) {
+        [(ProbeBackend *)backend performSelector:@selector(completeCanceledAuth:) withObject:pending afterDelay:0.05];
+    }
+}
 - (void)finishJob {
-    BOOL stopped = canceling;
+    BOOL stopped = canceling || cancelingAuth;
     [super finishJob];
     NSCAssert(![[[LMLifetime shared] activities] count],@"Activity retired");
     if (stopped) NSLog(@"probe canceled");

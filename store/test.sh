@@ -144,9 +144,29 @@ if "$helper" install-pkg lumen-repo-widget "stale plan" 2>>helper-tests.log; the
 else
     test "$?" = 42
 fi
-"$helper" install-pkg lumen-repo-widget "$(review_plan install lumen-repo-widget)"$'\n' >>helper-tests.log 2>&1
+
+# Regression test: helper + real apt-get install MUST NOT strip O_NONBLOCK from an inherited
+# non-blocking pipe on fd 0, and MUST emit structured @@LUMEN_STORE:STAGE/APT_STATUS telemetry.
+WidgetPlan="$(review_plan install lumen-repo-widget)"$'\n'
+python3 - "$helper" "$WidgetPlan" <<'PYTEST'
+import fcntl, os, subprocess, sys
+helper, plan = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+fcntl.fcntl(r, fcntl.F_SETFL, os.O_NONBLOCK)
+res = subprocess.run([helper, "install-pkg", "lumen-repo-widget", plan],
+                     stdin=r, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+flags_after = fcntl.fcntl(r, fcntl.F_GETFL)
+os.close(r)
+os.close(w)
+assert res.returncode == 0, f"helper install failed: {res.returncode}\n{res.stderr}"
+assert (flags_after & os.O_NONBLOCK) != 0, f"O_NONBLOCK was stripped from inherited stdin pipe! flags={oct(flags_after)}"
+assert "@@LUMEN_STORE:STAGE:verifying" in res.stderr, f"missing verifying stage:\n{res.stderr}"
+assert "@@LUMEN_STORE:STAGE:committing" in res.stderr, f"missing committing stage:\n{res.stderr}"
+assert "@@LUMEN_STORE:APT_STATUS:pmstatus:" in res.stderr, f"missing APT_STATUS pmstatus telemetry:\n{res.stderr}"
+PYTEST
+cat >>helper-tests.log <<<"Verified O_NONBLOCK preservation and APT_STATUS telemetry on install-pkg."
 dpkg-query -W -f='${Status}\n' lumen-repo-widget | grep -Fq 'install ok installed'
-"$helper" remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' >>helper-tests.log 2>&1
+"$helper" remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' 0<&- >>helper-tests.log 2>&1
 ! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
 # Firmware helper security & argument-injection checks (with disposable container mock /usr/bin/fwupdmgr)

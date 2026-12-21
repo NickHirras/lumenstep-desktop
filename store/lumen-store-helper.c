@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +164,76 @@ static bool parse_components(const char *csv, char *out, size_t out_size) {
     return count > 0;
 }
 
+static void emit_stage(const char *stage) {
+    fprintf(stderr, "@@LUMEN_STORE:STAGE:%s\n", stage);
+    fflush(stderr);
+}
+
+static void report_apt_locks(void) {
+    static const char *const locks[] = {
+        "/var/lib/dpkg/lock-frontend",
+        "/var/lib/dpkg/lock",
+        "/var/lib/apt/lists/lock",
+        NULL
+    };
+    for (int i = 0; locks[i] != NULL; i++) {
+        int fd = open(locks[i], O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct flock fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        if (fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK && fl.l_pid > 0) {
+            char proc_path[64];
+            char comm[64] = "apt";
+            snprintf(proc_path, sizeof(proc_path), "/proc/%ld/comm", (long)fl.l_pid);
+            int cfd = open(proc_path, O_RDONLY | O_CLOEXEC);
+            if (cfd >= 0) {
+                ssize_t n = read(cfd, comm, sizeof(comm) - 1);
+                close(cfd);
+                if (n > 0) {
+                    comm[n] = '\0';
+                    for (ssize_t k = 0; k < n; k++) {
+                        unsigned char ch = (unsigned char)comm[k];
+                        if (ch < 0x20 || ch >= 0x7f || ch == ':') {
+                            comm[k] = '\0';
+                            break;
+                        }
+                    }
+                }
+            }
+            fprintf(stderr, "@@LUMEN_STORE:LOCK:%ld:%s\n",
+                    (long)fl.l_pid, comm[0] ? comm : "apt");
+            fflush(stderr);
+            close(fd);
+            return;
+        }
+        close(fd);
+    }
+}
+
+static void ensure_standard_fds(void) {
+    for (int fd = 0; fd <= 2; fd++) {
+        if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
+            int null_fd = open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY);
+            if (null_fd < 0) _exit(126);
+            if (null_fd != fd) {
+                if (dup2(null_fd, fd) < 0) _exit(126);
+                close(null_fd);
+            }
+        }
+    }
+}
+
+static void redirect_stdin_devnull(void) {
+    int null_fd = open("/dev/null", O_RDONLY);
+    if (null_fd < 0) _exit(126);
+    if (null_fd != STDIN_FILENO) {
+        if (dup2(null_fd, STDIN_FILENO) < 0) _exit(126);
+        close(null_fd);
+    }
+}
+
 static int run_exec(const char *path, char *const argv[], int stdout_fd) {
     pid_t pid = fork();
     if (pid < 0) {
@@ -171,13 +242,110 @@ static int run_exec(const char *path, char *const argv[], int stdout_fd) {
     }
     if (pid == 0) {
         if (stdout_fd >= 0) {
-            if (dup2(stdout_fd, STDOUT_FILENO) < 0) _exit(126);
-            close(stdout_fd);
+            if (stdout_fd != STDOUT_FILENO) {
+                if (dup2(stdout_fd, STDOUT_FILENO) < 0) _exit(126);
+                close(stdout_fd);
+            }
         }
+        redirect_stdin_devnull();
         execve(path, argv, SAFE_ENV);
         fprintf(stderr, "execve(%s) failed: %s\n", path, strerror(errno));
         _exit(127);
     }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 127;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
+static int run_apt_with_status(char *const base_argv[]) {
+    char *apt_argv[24];
+    size_t out = 0;
+    apt_argv[out++] = base_argv[0];
+    apt_argv[out++] = "-o";
+    apt_argv[out++] = "APT::Status-Fd=3";
+    apt_argv[out++] = "-o";
+    apt_argv[out++] = "DPkg::Lock::Timeout=30";
+    for (size_t i = 1; base_argv[i] != NULL; i++) {
+        if (out + 1 >= sizeof(apt_argv) / sizeof(apt_argv[0])) return 2;
+        apt_argv[out++] = base_argv[i];
+    }
+    apt_argv[out] = NULL;
+
+    report_apt_locks();
+    int status_pipe[2];
+    if (pipe2(status_pipe, O_CLOEXEC) != 0) {
+        return run_exec(base_argv[0], base_argv, -1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        return 127;
+    }
+    if (pid == 0) {
+        redirect_stdin_devnull();
+        close(status_pipe[0]);
+        if (status_pipe[1] == 3) {
+            if (fcntl(3, F_SETFD, 0) < 0) _exit(126);
+        } else {
+            if (dup2(status_pipe[1], 3) < 0) _exit(126);
+            close(status_pipe[1]);
+        }
+        execve(apt_argv[0], apt_argv, SAFE_ENV);
+        fprintf(stderr, "execve(%s) failed: %s\n", apt_argv[0], strerror(errno));
+        _exit(127);
+    }
+    close(status_pipe[1]);
+
+    char line_buf[1024];
+    size_t line_len = 0;
+    bool saw_status = false;
+    struct pollfd pfd = { .fd = status_pipe[0], .events = POLLIN };
+    for (;;) {
+        int pr = poll(&pfd, 1, saw_status ? -1 : 1500);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            report_apt_locks();
+            continue;
+        }
+        char chunk[512];
+        ssize_t n = read(status_pipe[0], chunk, sizeof(chunk));
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        saw_status = true;
+        for (ssize_t i = 0; i < n; i++) {
+            char c = chunk[i];
+            if (c == '\r') continue;
+            if (c == '\n') {
+                line_buf[line_len] = '\0';
+                if (line_len > 0) {
+                    fprintf(stderr, "@@LUMEN_STORE:APT_STATUS:%s\n", line_buf);
+                    fflush(stderr);
+                }
+                line_len = 0;
+            } else if (line_len + 1 < sizeof(line_buf)) {
+                line_buf[line_len++] = c;
+            }
+        }
+    }
+    if (line_len > 0) {
+        line_buf[line_len] = '\0';
+        fprintf(stderr, "@@LUMEN_STORE:APT_STATUS:%s\n", line_buf);
+        fflush(stderr);
+    }
+    close(status_pipe[0]);
+
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return 127;
@@ -205,7 +373,7 @@ static bool verify_keyring_file(const char *path, bool *is_armored) {
     *is_armored = (strstr(head, "-----BEGIN PGP PUBLIC KEY BLOCK-----") != NULL);
 
     int pipefd[2];
-    if (pipe(pipefd) != 0) return false;
+    if (pipe2(pipefd, O_CLOEXEC) != 0) return false;
     char *argv[] = {
         "/usr/bin/gpg", "--batch", "--no-tty", "--show-keys", "--with-colons", (char *)path, NULL
     };
@@ -216,8 +384,9 @@ static bool verify_keyring_file(const char *path, bool *is_armored) {
         return false;
     }
     if (pid == 0) {
+        redirect_stdin_devnull();
         close(pipefd[0]);
-        dup2(pipefd[1], STDOUT_FILENO);
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
         close(pipefd[1]);
         execve("/usr/bin/gpg", argv, SAFE_ENV);
         _exit(127);
@@ -303,6 +472,7 @@ static bool install_keyring(const char *src_path, bool is_armored, const char *d
 }
 
 static int run_apt_update(void) {
+    emit_stage("refreshing");
     char *argv[] = {
         "/usr/bin/apt-get",
         "-o", "Acquire::AllowInsecureRepositories=false",
@@ -312,7 +482,7 @@ static int run_apt_update(void) {
         "update",
         NULL
     };
-    return run_exec("/usr/bin/apt-get", argv, -1);
+    return run_apt_with_status(argv);
 }
 
 // Compare under the helper's clean environment after authentication. Only
@@ -409,8 +579,9 @@ static int apply_plan(const char *action, const char *target, const char *plan) 
     struct package_args args;
     if (!package_arguments(&args, action, target, plan) ||
         !matches_review(args.argv, plan, false)) return stale();
+    emit_stage("committing");
     args.argv[1] = "-y";
-    return run_exec(args.argv[0], args.argv, -1);
+    return run_apt_with_status(args.argv);
 }
 
 static int cmd_install_deb(const char *raw_path, const char *plan) {
@@ -490,6 +661,7 @@ static int cmd_add_repo(const char *id, const char *uri, const char *suite,
     int sw = snprintf(sources_tmp, sizeof(sources_tmp), "%s.tmp.%ld", sources_dest, (long)getpid());
     if (sw < 0 || (size_t)sw >= sizeof(sources_tmp)) return 1;
 
+    emit_stage("committing");
     if (!install_keyring(keyring_real, is_armored, keyring_dest)) {
         return 1;
     }
@@ -553,6 +725,7 @@ static int cmd_remove_repo(const char *id, const char *digest) {
     snprintf(sources_dest, sizeof(sources_dest), "%s/lumen-store-%s.sources", SOURCES_DIR, id);
 
     if (!matches_file(sources_dest, digest)) return stale();
+    emit_stage("committing");
     if (unlink(sources_dest) != 0) {
         fprintf(stderr, "Store-managed repository '%s' not found: %s\n", id, strerror(errno));
         return 1;
@@ -919,6 +1092,9 @@ static int cmd_fwupd_refresh(void) {
         fprintf(stderr, "fwupdmgr is not installed. Install the fwupd package first.\n");
         return 127;
     }
+    emit_stage("committing");
+    fprintf(stderr, "@@LUMEN_STORE:PROGRESS:0:0:Downloading signed LVFS firmware metadata...\n");
+    fflush(stderr);
     char *argv[] = {
         FWUPDMGR_PATH,
         "--json",
@@ -958,6 +1134,10 @@ static int cmd_fwupd_update_one(const char *device_id, const char *current_ver, 
         !fwupd_plan_matches_updates(live, live_count, &expected, 1, false)) {
         return stale();
     }
+    emit_stage("committing");
+    fprintf(stderr, "@@LUMEN_STORE:PROGRESS:0:1:Writing firmware %s (%s -> %s)\n",
+            device_id, current_ver, target_ver);
+    fflush(stderr);
     char *argv[] = {
         FWUPDMGR_PATH,
         "-y",
@@ -986,12 +1166,17 @@ static int cmd_fwupd_update_all(const char *plan) {
     struct fwupd_update_item live[MAX_FWUPD_DEVICES];
     size_t live_count = 0;
     if (!query_live_fwupd_updates(live, MAX_FWUPD_DEVICES, &live_count) ||
-        !fwupd_plan_matches_updates(live, live_count, planned, planned_count, true)) {
+        !fwupd_plan_matches_updates(live, MAX_FWUPD_DEVICES < live_count ? MAX_FWUPD_DEVICES : live_count, planned, planned_count, true)) {
         return stale();
     }
+    emit_stage("committing");
     size_t succeeded = 0;
     int first_error = 0;
     for (size_t i = 0; i < planned_count; i++) {
+        fprintf(stderr, "@@LUMEN_STORE:PROGRESS:%zu:%zu:Updating device %zu of %zu (%s -> %s)\n",
+                i, planned_count, i + 1, planned_count,
+                planned[i].current_version, planned[i].target_version);
+        fflush(stderr);
         char *argv[] = {
             FWUPDMGR_PATH,
             "-y",
@@ -1020,6 +1205,7 @@ static int cmd_fwupd_update_all(const char *plan) {
 }
 
 int main(int argc, char **argv) {
+    ensure_standard_fds();
     if (argc < 2) {
         fprintf(stderr, "Usage: lumen-store-helper <check-policy|refresh|install-pkg|remove-pkg|upgrade-pkg|install-deb|add-repo|remove-repo|fwupd-refresh|fwupd-update|fwupd-update-all> ...\n");
         return 2;
@@ -1034,6 +1220,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "lumen-store-helper requires administrator privileges via Polkit (pkexec).\n");
         return 126;
     }
+    emit_stage("verifying");
     if (strcmp(cmd, "refresh") == 0 && argc == 2) {
         return run_apt_update();
     }

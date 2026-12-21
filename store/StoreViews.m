@@ -116,6 +116,36 @@ static NSArray *launchArguments(StorePackage *pkg) {
     return [fm isExecutableFileAtPath:path] ? [NSArray arrayWithObject:path] : nil;
 }
 
+static NSArray *activityMonitorLaunchArguments(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *scripts = [NSArray arrayWithObjects:
+        @"/usr/lib/lumenstep/work/activity/start-installed",
+        @"/work/activity/start",
+        nil];
+    for (NSString *script in scripts) {
+        if ([fm isExecutableFileAtPath:script]) {
+            return [NSArray arrayWithObjects:@"/bin/bash", script, nil];
+        }
+    }
+    NSArray *bins = [NSArray arrayWithObjects:
+        @"/usr/lib/lumenstep/opt/LumenActivity.app/LumenActivity",
+        @"/opt/LumenActivity.app/LumenActivity",
+        nil];
+    for (NSString *bin in bins) {
+        if ([fm isExecutableFileAtPath:bin]) {
+            return [NSArray arrayWithObject:bin];
+        }
+    }
+    return nil;
+}
+
+static NSString *formatElapsedClock(NSTimeInterval elapsed) {
+    NSInteger secs = (NSInteger)floor(MAX(0.0, elapsed));
+    NSInteger mins = secs / 60;
+    NSInteger rem = secs % 60;
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)mins, (long)rem];
+}
+
 // Monograms identify packages, including those without desktop entries.
 // Supports tactile 6% press compression and squircle corner morphing (12 -> 8).
 static void drawPackageBadge(StorePackage *pkg, NSRect r, CGFloat press) {
@@ -1518,6 +1548,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [searchTimer invalidate];
+    [txPulseTimer invalidate];
+    [txPulseTimer release];
     [pageTransition setLayoutDelegate:nil];
     [pageTransition stop];
     [pageTransition release];
@@ -1530,6 +1562,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [detailPackage release]; [detailScreenshots release]; [screenshotStatus release];
     [startupLocalDeb release]; [startupPackage release]; [startupView release];
     [localPreview release]; [pending release];
+    [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
     [super dealloc];
 }
@@ -1786,6 +1819,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSDictionary *record = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path]
         options:NSPropertyListImmutable format:NULL error:NULL];
     if ([record isKindOfClass:[NSDictionary class]] && [[record objectForKey:@"issue"] isKindOfClass:[NSString class]]) {
+        recoveryRecord = [record retain];
         outcome = [[record objectForKey:@"issue"] copy];
         failed = needsReload = YES;
     }
@@ -2139,6 +2173,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page action:@"Choose Another File…" selector:@selector(openLocal:) key:@"local"
                     icon:LMIconFolder primary:NO destructive:NO];
             [page endActions];
+            [self renderLiveTransactionOnPage];
         } else {
             BOOL canUpgradeOrInstall = ![pkg isInstalled] || [pkg isUpgradable];
             [page beginActions];
@@ -2157,6 +2192,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                          icon:LMIconTrash primary:NO destructive:YES] setEnabled:enabled];
             }
             [page endActions];
+            [self renderLiveTransactionOnPage];
         }
         [page line:@"description" text:[pkg fullDescription]];
         if (!local) {
@@ -2190,6 +2226,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page line:@"meta" text:@"APT reads software from these sources. Only sources added by Store can be removed here."];
         [[page action:@"Add Repository…" selector:@selector(addSource:) key:@"add"
                  icon:LMIconPlus primary:YES destructive:NO] setEnabled:enabled || (!loading && [self canNavigate])];
+        [self renderLiveTransactionOnPage];
         for (StoreRepository *repo in repositories) {
             NSString *rid = [repo repoId];
             NSUInteger index = [repositories indexOfObjectIdenticalTo:repo];
@@ -2222,6 +2259,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [[page action:@"Review Install fwupd…" selector:@selector(installFwupd:) key:@"fwupd.install"
                      icon:LMIconDown primary:YES destructive:NO] setEnabled:canInstallFwupd];
             [page endActions];
+            [self renderLiveTransactionOnPage];
             if (catalogLoaded && ![packagesByName objectForKey:@"fwupd"]) {
                 [page line:@"meta" text:@"The fwupd package was not found in the local APT catalog. Reload or check Repositories."];
             }
@@ -2248,6 +2286,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                          icon:LMIconUp primary:YES destructive:NO] setEnabled:fwActionEnabled];
             }
             [page endActions];
+            [self renderLiveTransactionOnPage];
 
             if (firmwareRebootPending) {
                 [page line:@"trust" text:@"A firmware update was staged. Restart your computer on AC power to finish applying it."];
@@ -2566,8 +2605,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         recovering = NO;
         if ([self saveIssue:nil]) {
             needsReload = failed = NO;
+            replace(&recoveryRecord, nil);
             replace(&outcome, @"Catalog reloaded. Check installed versions before requesting another review.");
         } else [self recordFailure:@"Could not update recovery state. Check free space and reload." details:nil];
+    } else if (needsReload && failed) {
+        [self reconcileRecoveryWithCatalog];
     }
     if (detailPackage && ![[detailPackage localDebPath] length]) {
         StorePackage *updated = [packagesByName objectForKey:[detailPackage name]];
@@ -2758,7 +2800,275 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 // --- StoreAPTBackendDelegate ---
 
 // One foreground plan or submitted transaction. A read can be canceled up to
-// the main-thread handoff. Never kill dpkg or assume an interrupted apply failed.
+// the main-thread handoff. While pkexec is still awaiting Polkit authorization
+// (before lumen-store-helper starts), the user may safely cancel. Never kill
+// dpkg or assume an interrupted post-commit apply failed.
+- (void)startTxPulseTimer {
+    [txPulseTimer invalidate];
+    [txPulseTimer release];
+    txPulseTimer = [[NSTimer timerWithTimeInterval:1.0
+                                            target:self
+                                          selector:@selector(txPulseTick:)
+                                          userInfo:nil
+                                           repeats:YES] retain];
+    [[NSRunLoop mainRunLoop] addTimer:txPulseTimer forMode:NSDefaultRunLoopMode];
+    [[NSRunLoop mainRunLoop] addTimer:txPulseTimer forMode:NSEventTrackingRunLoopMode];
+}
+- (void)stopTxPulseTimer {
+    [txPulseTimer invalidate];
+    [txPulseTimer release];
+    txPulseTimer = nil;
+}
+- (void)txPulseTick:(NSTimer *)timer {
+    (void)timer;
+    if (!job || !applying) {
+        [self stopTxPulseTimer];
+        return;
+    }
+    if (![pageScroll isHidden]) [self updatePage];
+    [self updateStatus];
+}
+- (void)transitionJobLabel:(NSString *)label canStop:(BOOL)safe {
+    if (!job) {
+        [self beginJob:label canStop:safe];
+        return;
+    }
+    LMActivity *oldJob = job;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress:) object:oldJob];
+    LMActivity *nextJob = [LMActivity begin:label owner:self show:@selector(reopen:) stop:safe ? @selector(cancelJob:) : NULL];
+    [nextJob setAppIdentifier:@"org.lumenstep.store"];
+    if (txTotal > 0) [nextJob setProgressCompleted:txCompleted total:txTotal];
+    job = nextJob;
+    [oldJob finish];
+    [self layoutMainWindow];
+}
+- (void)reconcileRecoveryWithCatalog {
+    NSString *rawIssue = [recoveryRecord objectForKey:@"issue"] ?: outcome ?: @"";
+    if ([rawIssue rangeOfString:@"Outcome unknown"].location == NSNotFound) return;
+    NSString *action = [recoveryRecord objectForKey:@"action"] ?: @"";
+    NSString *target = [recoveryRecord objectForKey:@"target"] ?: @"";
+    NSString *title = [recoveryRecord objectForKey:@"title"] ?: @"";
+    if (![target length]) {
+        NSRange dot = [rawIssue rangeOfString:@" · "];
+        NSString *head = (dot.location != NSNotFound) ? [rawIssue substringToIndex:dot.location] : rawIssue;
+        if (![title length]) title = head;
+        if ([head hasPrefix:@"Install local package "]) {
+            action = @"install-deb";
+            target = [head substringFromIndex:22];
+        } else if ([head hasPrefix:@"Install "]) {
+            action = @"install-pkg";
+            target = [head substringFromIndex:8];
+        } else if ([head hasPrefix:@"Update "]) {
+            action = @"upgrade-pkg";
+            target = [head substringFromIndex:7];
+        } else if ([head hasPrefix:@"Remove "]) {
+            action = @"remove-pkg";
+            target = [head substringFromIndex:7];
+        }
+    }
+    if (![StoreValidators isValidPackageName:target]) return;
+    StorePackage *pkg = [packagesByName objectForKey:target];
+    NSString *label = [title length] ? title : F(@"Change %@", target);
+    if ([action isEqual:@"remove-pkg"]) {
+        if (!pkg || ![pkg isInstalled]) {
+            replace(&outcome, F(@"%@ · Verified removed in dpkg. Click Reload Catalog to clear and continue.", label));
+        } else {
+            replace(&outcome, F(@"%@ · %@ (%@) is still installed. Click Reload Catalog to clear and continue.",
+                                label, target, [pkg installedVersion]));
+        }
+    } else {
+        if (pkg && [pkg isInstalled]) {
+            replace(&outcome, F(@"%@ · Verified installed (%@) in dpkg. Click Reload Catalog to clear and continue.",
+                                label, [pkg installedVersion]));
+        } else {
+            replace(&outcome, F(@"%@ · %@ is not installed in dpkg. Click Reload Catalog to clear and continue.",
+                                label, target));
+        }
+    }
+}
+- (NSString *)liveTransactionHeading {
+    NSTimeInterval now = LMMotionNow();
+    NSString *clock = formatElapsedClock(txStartedAt > 0 ? (now - txStartedAt) : 0);
+    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
+    if (cancelingAuth) return F(@"Canceling authorization · %@", clock);
+    switch (txPhase) {
+        case StoreTxPhaseAuthorizing:
+            return F(@"Waiting for administrator password · %@", clock);
+        case StoreTxPhaseWaitingLock:
+            return F(@"Waiting for package lock · %@", clock);
+        case StoreTxPhaseVerifying:
+            return F(@"Verifying reviewed plan · %@", clock);
+        case StoreTxPhaseDownloading:
+            if (txTotal > 0) return F(@"Downloading packages · %ld%% (%@)", (long)txCompleted, clock);
+            return F(@"Downloading packages · %@", clock);
+        case StoreTxPhaseApplying:
+        default:
+            if (fwJob) {
+                if (txTotal > 1) return F(@"Updating device firmware · %ld of %ld (%@)",
+                                          (long)txCompleted, (long)txTotal, clock);
+                return F(@"Updating device firmware · %@", clock);
+            }
+            if (txTotal > 0) return F(@"Applying changes in APT · %ld%% (%@)", (long)txCompleted, clock);
+            return F(@"Applying changes in APT · %@", clock);
+    }
+}
+- (NSString *)liveApplyingSummary {
+    NSString *title = [pending title] ?: @"Transaction";
+    NSTimeInterval now = LMMotionNow();
+    NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
+    NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
+    NSString *clock = formatElapsedClock(elapsed);
+    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
+    if (cancelingAuth) return F(@"%@ · Canceling authorization…", title);
+    switch (txPhase) {
+        case StoreTxPhaseAuthorizing:
+            if (elapsed >= 12.0) {
+                return F(@"%@ · Waiting for password dialog (%@) — check behind windows or Cancel", title, clock);
+            }
+            return F(@"%@ · Waiting for administrator password… (%@)", title, clock);
+        case StoreTxPhaseWaitingLock:
+            return F(@"%@ · Waiting for APT lock held by %@… (%@)",
+                     title, [txLockHolder length] ? txLockHolder : @"another package manager", clock);
+        case StoreTxPhaseVerifying:
+            return F(@"%@ · Authorized — verifying reviewed plan…", title);
+        case StoreTxPhaseDownloading:
+            if (txTotal > 0 && [txStep length]) {
+                return F(@"%@ · Downloading %ld%% — %@", title, (long)txCompleted, txStep);
+            }
+            return F(@"%@ · Downloading packages… (%@)", title, clock);
+        case StoreTxPhaseApplying:
+        default: {
+            NSString *core = nil;
+            if (fwJob) {
+                core = [txStep length] ? F(@"%@ · %@", title, txStep)
+                                       : F(@"%@ · Writing firmware…", title);
+            } else if (txTotal > 0 && [txStep length]) {
+                core = F(@"%@ · %ld%% — %@", title, (long)txCompleted, txStep);
+            } else if ([txStep length]) {
+                core = F(@"%@ · %@", title, txStep);
+            } else {
+                core = F(@"%@ · Applying changes in APT…", title);
+            }
+            if (quiet >= 15.0) {
+                return F(@"%@ (%@ — open Activity for live log)", core, clock);
+            }
+            return core;
+        }
+    }
+}
+- (NSString *)liveTransactionGuidance {
+    NSTimeInterval now = LMMotionNow();
+    NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
+    NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
+    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
+    if (cancelingAuth) {
+        return @"Stopping the pending authorization request before any privileged command runs.";
+    }
+    switch (txPhase) {
+        case StoreTxPhaseAuthorizing:
+            return elapsed >= 12.0
+                ? @"No response from the Polkit authentication dialog yet. Look behind open windows for the password prompt, or click Cancel to abort safely — no changes have started."
+                : @"Enter your administrator password in the system authentication dialog. Nothing has been modified yet; you can click Cancel while at the prompt.";
+        case StoreTxPhaseWaitingLock:
+            return F(@"%@ currently holds the Debian package database lock. Store will continue automatically if it finishes within 30 seconds, or you can inspect running processes in Activity Monitor.",
+                     [txLockHolder length] ? txLockHolder : @"Another package manager");
+        case StoreTxPhaseVerifying:
+            return @"Administrator authorization succeeded. Re-verifying the exact reviewed package versions and checksums under a clean root environment before committing.";
+        case StoreTxPhaseDownloading:
+            return F(@"%@\nOpen Activity to follow live APT download lines.",
+                     [txStep length] ? txStep : @"Downloading signed packages from your configured repositories.");
+        case StoreTxPhaseApplying:
+        default:
+            if (fwJob) {
+                return F(@"%@\nDo not turn off or unplug your computer while device firmware is being written.",
+                         [txStep length] ? txStep : @"Applying reviewed firmware update via fwupdmgr.");
+            }
+            if (quiet >= 15.0) {
+                return F(@"%@\nNo new output for %@ (system triggers such as man-db, initramfs, or DKMS can take a moment). Open Live Output or Activity Monitor to inspect apt-get / dpkg.",
+                         [txStep length] ? F(@"Current step: %@", txStep) : @"APT is running package scripts.",
+                         formatElapsedClock(quiet));
+            }
+            return F(@"%@\nLet dpkg finish so system package state stays consistent. Open Live Output to watch every step.",
+                     [txStep length] ? F(@"Current step: %@", txStep) : @"Unpacking and configuring packages with dpkg.");
+    }
+}
+- (NSString *)livePipelineText {
+    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
+    BOOL repoJob = [[pending action] isEqual:@"add-repo"] || [[pending action] isEqual:@"remove-repo"];
+    NSString *s2 = (txPhase == StoreTxPhaseAuthorizing)
+        ? @"●  2. Administrator authorization (waiting for Polkit password)"
+        : @"✓  2. Administrator authorization confirmed";
+    if (fwJob) {
+        NSString *s3 = (txPhase < StoreTxPhaseApplying)
+            ? @"○  3. Write signed firmware via fwupdmgr"
+            : F(@"●  3. %@", [txStep length] ? txStep : @"Writing firmware via fwupdmgr");
+        return F(@"✓  1. Reviewed firmware plan verified\n%@\n%@", s2, s3);
+    }
+    if (repoJob) {
+        NSString *s3 = (txPhase < StoreTxPhaseDownloading)
+            ? @"○  3. Update keyring, source file & refresh APT indexes"
+            : F(@"●  3. %@", [txStep length] ? txStep : @"Refreshing signed APT indexes");
+        return F(@"✓  1. Reviewed repository & OpenPGP key verified\n%@\n%@", s2, s3);
+    }
+    NSString *s3 = nil;
+    NSString *s4 = nil;
+    if (txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseVerifying) {
+        s3 = @"○  3. Download & verify package archives";
+        s4 = @"○  4. Unpack & configure packages (dpkg)";
+    } else if (txPhase == StoreTxPhaseWaitingLock) {
+        s3 = F(@"●  3. Waiting for package lock (%@)", [txLockHolder length] ? txLockHolder : @"apt/dpkg");
+        s4 = @"○  4. Unpack & configure packages (dpkg)";
+    } else if (txPhase == StoreTxPhaseDownloading) {
+        s3 = txTotal > 0 ? F(@"●  3. Downloading packages (%ld%% · %@)", (long)txCompleted, txStep ?: @"active")
+                         : F(@"●  3. %@", [txStep length] ? txStep : @"Downloading packages");
+        s4 = @"○  4. Unpack & configure packages (dpkg)";
+    } else {
+        s3 = @"✓  3. Package archives verified";
+        s4 = txTotal > 0 ? F(@"●  4. %@ (%ld%%)", [txStep length] ? txStep : @"Configuring packages", (long)txCompleted)
+                         : F(@"●  4. %@", [txStep length] ? txStep : @"Unpacking & configuring packages");
+    }
+    return F(@"✓  1. Reviewed APT plan verified\n%@\n%@\n%@", s2, s3, s4);
+}
+- (void)renderLiveTransactionOnPage {
+    if (!job || !applying) return;
+    [page infoCard:@"live-tx"
+             title:[self liveTransactionHeading]
+              body:[self liveTransactionGuidance]
+            accent:YES];
+    [page beginActions];
+    [page action:@"View Live Output…" selector:@selector(showActivity:) key:@"live.activity"
+            icon:LMIconDocument primary:NO destructive:NO];
+    if ([job canStop]) {
+        [page action:@"Cancel" selector:@selector(stop:) key:@"live.cancel"
+                icon:LMIconClose primary:NO destructive:YES];
+    }
+    NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, LMMotionNow() - txLastUpdateAt) : 0.0;
+    if ((txPhase == StoreTxPhaseWaitingLock || quiet >= 15.0) && [activityMonitorLaunchArguments() count]) {
+        [page action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"live.monitor"
+                icon:LMIconForward primary:NO destructive:NO];
+    }
+    [page endActions];
+}
+- (void)openActivityMonitor:(id)sender {
+    (void)sender;
+    NSArray *args = activityMonitorLaunchArguments();
+    if (![args count]) return;
+    @try {
+        [NSTask launchedTaskWithLaunchPath:[args firstObject]
+                                 arguments:[args subarrayWithRange:NSMakeRange(1, [args count] - 1)]];
+    } @catch (NSException *error) {
+        (void)error;
+    }
+}
+- (void)copyTransactionLog:(id)sender {
+    (void)sender;
+    NSString *text = (job && [txLiveOutput length]) ? txLiveOutput : diagnostic;
+    if (![text length]) return;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:text forType:NSStringPboardType];
+    LMAnnounce(status, @"Copied transaction log to clipboard.");
+}
 - (void)revealProgress:(LMActivity *)activity {
     if (activity != job) return;
     showProgress = YES;
@@ -2768,16 +3078,24 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)beginJob:(NSString *)label canStop:(BOOL)safe {
     NSAssert(!job, @"Concurrent Store transaction");
     job = [LMActivity begin:label owner:self show:@selector(reopen:) stop:safe ? @selector(cancelJob:) : NULL];
+    [job setAppIdentifier:@"org.lumenstep.store"];
     if (applying) showProgress = YES;
     else [self performSelector:@selector(revealProgress:) withObject:job afterDelay:LMTimeActivityDelay / 1000.0];
     [self layoutMainWindow];
     LMAnnounce(status, label);
 }
 - (void)finishJob {
+    [self stopTxPulseTimer];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress:) object:job];
     LMActivity *done = job;
     job = nil;
-    showProgress = canceling = applying = inspecting = NO;
+    showProgress = canceling = cancelingAuth = applying = inspecting = NO;
+    txPhase = StoreTxPhaseNone;
+    txCompleted = txTotal = 0;
+    txStartedAt = txLastUpdateAt = 0;
+    replace(&txStep, nil);
+    replace(&txLockHolder, nil);
+    replace(&txLiveOutput, nil);
     [done finish];
     [self layoutMainWindow];
     if (quitPending) {
@@ -2786,7 +3104,17 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (void)cancelJob:(LMActivity *)sender {
-    if (sender != job || applying || canceling) return;
+    if (sender != job || canceling || cancelingAuth) return;
+    if (applying) {
+        if ([backend cancelPendingAuthorization]) {
+            cancelingAuth = YES;
+            [self layoutMainWindow];
+        } else {
+            [sender stopFailed];
+            [self layoutMainWindow];
+        }
+        return;
+    }
     canceling = YES;
     [self layoutMainWindow];
 }
@@ -2808,23 +3136,40 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
 - (void)updateStatus {
     LMPalette p = LMPaletteCurrent();
-    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
-    NSString *summary = job ? (canceling ? @"Canceling…" : [job label]) :
+    NSString *liveJobSummary = nil;
+    if (job) {
+        if (applying) liveJobSummary = [self liveApplyingSummary];
+        else if (canceling) liveJobSummary = @"Canceling…";
+        else liveJobSummary = [job label];
+        [job setStatusText:liveJobSummary];
+    }
+    NSString *summary = job ? liveJobSummary :
         loading ? @"Reading local APT indexes…" :
         (firmwareLoading && activeCategory == StoreCategoryFirmware) ? @"Checking firmware devices…" :
         catalogError ?: outcome ?:
         (getenv("LUMEN_STORE_PREVIEW") ? @"Preview only · No system changes" :
          geteuid() == 0 ? @"Running as root · Changes apply here" : @"System packages · Administrator approval required");
-    [status setTextColor:!job && (failed || catalogError) ? LMRawColor(p.critical) : LMRawColor(p.muted)];
+    BOOL warnIdleAuth = (job && applying && txPhase == StoreTxPhaseAuthorizing &&
+                         txStartedAt > 0 && (LMMotionNow() - txStartedAt) >= 12.0);
+    BOOL warnLock = (job && applying && txPhase == StoreTxPhaseWaitingLock);
+    unsigned statusHex = (!job && (failed || catalogError)) ? p.critical :
+        ((warnIdleAuth || warnLock) ? p.warning : p.muted);
+    [status setTextColor:LMRawColor(statusHex)];
     [status setToolTip:summary];
     [status setStringValue:LMFit(summary, MAX(1, NSWidth([status frame]) - LMSpace2),
         [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName])];
     [cancel setHidden:![job canStop]];
 
     BOOL barActive = (job && showProgress) || (loading && catalogProgressVisible);
-    NSUInteger doneUnits = (job && applying) ? 1 : 0;
-    NSUInteger totalUnits = (job && (applying || (pending != nil && !inspecting))) ? 2 : 0;
-    BOOL waveWorking = barActive && !canceling;
+    BOOL awaitingExternal = (job && applying &&
+        (txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseWaitingLock));
+    NSUInteger doneUnits = 0;
+    NSUInteger totalUnits = 0;
+    if (job && applying && !awaitingExternal && txTotal > 0) {
+        doneUnits = (NSUInteger)MAX(0, MIN(txCompleted, txTotal));
+        totalUnits = (NSUInteger)txTotal;
+    }
+    BOOL waveWorking = barActive && !canceling && !cancelingAuth && !awaitingExternal;
     for (LMProgress *indicator in [NSArray arrayWithObjects:progress, activityProgress, nil]) {
         [indicator setCompleted:doneUnits total:totalUnits label:summary];
         [indicator setWorking:waveWorking];
@@ -2833,22 +3178,53 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
     if (![activityWindow isVisible]) return;
     [activityPage begin:self scale:scale settle:0.0 rtl:rtl];
-    [activityPage line:@"title" text:job ? @"In progress" : failed || catalogError ? @"Needs attention" : @"Store activity"];
+    NSString *actTitle = @"Store activity";
+    if (job) {
+        actTitle = applying ? [self liveTransactionHeading] : (canceling ? @"Canceling check" : @"Checking package plan");
+    } else if (failed || catalogError) {
+        actTitle = @"Needs attention";
+    }
+    [activityPage line:@"title" text:actTitle];
     [activityPage line:@"meta" text:summary];
     if (job) {
-        [activityPage line:@"pending" text:applying ?
-            (fwJob ?
-                @"1 of 2 confirmed · Firmware plan verified. Waiting for authorization or fwupd. Do not turn off the computer while firmware is being written." :
-                @"1 of 2 confirmed · Plan verified. Waiting for authorization or APT. Cancel in the authorization prompt if available. Once APT starts, let it finish.") :
-            canceling ? @"1 pending · Waiting for the check to finish." : @"1 pending · Read-only check"];
+        if (applying) {
+            [activityPage infoCard:@"pipeline"
+                             title:@"Transaction stages"
+                              body:[self livePipelineText]
+                            accent:YES];
+            [activityPage infoCard:@"guidance"
+                             title:(txPhase == StoreTxPhaseAuthorizing) ? @"Action needed" :
+                                   (txPhase == StoreTxPhaseWaitingLock) ? @"Package database locked" : @"What is happening"
+                              body:[self liveTransactionGuidance]
+                            accent:(txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseWaitingLock)];
+        } else {
+            [activityPage line:@"pending" text:canceling
+                ? @"Waiting for the read-only check to finish so no changes are sent."
+                : @"Running a read-only dependency and signature check."];
+        }
         [activityPage beginActions];
         if ([job canStop]) {
             [activityPage action:@"Cancel" selector:@selector(stop:) key:@"stop"
                             icon:LMIconClose primary:NO destructive:YES];
         }
+        if (applying && [txLiveOutput length]) {
+            [activityPage action:@"Copy Live Log" selector:@selector(copyTransactionLog:) key:@"copylog"
+                            icon:LMIconCopy primary:NO destructive:NO];
+        }
+        if (applying && [activityMonitorLaunchArguments() count]) {
+            [activityPage action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"monitor"
+                            icon:LMIconForward primary:NO destructive:NO];
+        }
         [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
                         icon:-1 primary:NO destructive:NO];
         [activityPage endActions];
+        if (applying) {
+            [activityPage section:@"Live output"];
+            [activityPage codeBlock:@"log" text:[txLiveOutput length] ? txLiveOutput :
+                (txPhase == StoreTxPhaseAuthorizing
+                    ? @"Waiting for Polkit authentication before starting lumen-store-helper…"
+                    : @"Waiting for output from lumen-store-helper…")];
+        }
     } else {
         if (catalogError && outcome) [activityPage line:@"issue" text:outcome];
         [activityPage beginActions];
@@ -2856,13 +3232,21 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [[activityPage action:@"Reload Catalog" selector:@selector(recover:) key:@"recover"
                              icon:-1 primary:YES destructive:NO] setEnabled:!loading];
         }
+        if ([diagnostic length]) {
+            [activityPage action:@"Copy Log" selector:@selector(copyTransactionLog:) key:@"copylog"
+                            icon:LMIconCopy primary:NO destructive:NO];
+        }
+        if (failed && [activityMonitorLaunchArguments() count]) {
+            [activityPage action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"monitor"
+                            icon:LMIconForward primary:NO destructive:NO];
+        }
         [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
                         icon:-1 primary:NO destructive:NO];
         [activityPage endActions];
         if (failed || catalogError) {
             [activityPage line:@"help" text:needsReload ?
-                @"Verify Installed and Repositories. If APT was interrupted, ask your administrator to check package state. Reload before a new review." :
-                @"Check the details below. Correct the source or package and request a new review."];
+                @"Verify Installed and Repositories. If APT was interrupted, ask your administrator to check package state (for example dpkg --audit). Reload Catalog before starting a new review." :
+                @"No packages were modified. Check the details below, then return to Store when ready."];
         }
         if ([diagnostic length]) {
             [activityPage section:@"Details"];
@@ -3192,15 +3576,26 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self beginJob:@"Rechecking the reviewed changes…" canStop:YES];
     [backend checkTransactionAsync:pending];
 }
+- (BOOL)saveCheckpointForPreview:(StoreTransactionPreview *)preview issue:(NSString *)issue {
+    if (!issue) {
+        replace(&recoveryRecord, nil);
+        return [checkpoint flush:[NSDictionary dictionary]];
+    }
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithObject:issue forKey:@"issue"];
+    if ([[preview action] length]) [dict setObject:[preview action] forKey:@"action"];
+    if ([[preview targetName] length]) [dict setObject:[preview targetName] forKey:@"target"];
+    if ([[preview title] length]) [dict setObject:[preview title] forKey:@"title"];
+    replace(&recoveryRecord, dict);
+    return [checkpoint flush:dict];
+}
 - (BOOL)saveIssue:(NSString *)issue {
-    return [checkpoint flush:issue ? [NSDictionary dictionaryWithObject:issue forKey:@"issue"] :
-        [NSDictionary dictionary]];
+    return [self saveCheckpointForPreview:pending issue:issue];
 }
 - (void)backend:(StoreAPTBackend *)b checked:(StoreTransactionPreview *)preview current:(BOOL)current {
     if (pending != preview || !job || applying || [self discardCanceled]) return;
     [self finishJob];
     NSString *uncertain = F(@"%@ · Outcome unknown. Verify the system before starting a new review.", [preview title]);
-    if (!current || ![self saveIssue:uncertain]) {
+    if (!current || ![self saveCheckpointForPreview:preview issue:uncertain]) {
         replace(&pending, nil);
         needsReload = YES;
         [self recordFailure:current ? @"Could not save recovery state. Check free space and reload. Nothing was sent." :
@@ -3209,9 +3604,41 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         return;
     }
     applying = YES;
-    BOOL isFwupdAction = [[preview action] hasPrefix:@"fwupd-"];
-    [self beginJob:F(@"%@ · Authorization or %@ pending", [preview title], isFwupdAction ? @"fwupd" : @"APT") canStop:NO];
+    cancelingAuth = NO;
+    BOOL usesPolkit = [backend requiresPolkitAuthorization];
+    txPhase = usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying;
+    txCompleted = txTotal = 0;
+    txStartedAt = txLastUpdateAt = LMMotionNow();
+    replace(&txStep, usesPolkit ? @"Waiting for administrator password…" : @"Verifying reviewed package plan…");
+    replace(&txLockHolder, nil);
+    replace(&txLiveOutput, nil);
+    [self startTxPulseTimer];
+    [self beginJob:[self liveApplyingSummary] canStop:usesPolkit];
     [backend executeTransactionAsync:preview];
+}
+- (void)backend:(StoreAPTBackend *)b didUpdateTransaction:(StoreTransactionPreview *)preview
+           info:(NSDictionary *)info {
+    if (!applying || preview != pending || !job) return;
+    txLastUpdateAt = LMMotionNow();
+    if ([info objectForKey:@"phase"]) txPhase = [[info objectForKey:@"phase"] intValue];
+    if ([info objectForKey:@"completed"]) txCompleted = [[info objectForKey:@"completed"] integerValue];
+    if ([info objectForKey:@"total"]) txTotal = [[info objectForKey:@"total"] integerValue];
+    if ([info objectForKey:@"step"]) replace(&txStep, [info objectForKey:@"step"]);
+    replace(&txLockHolder, [info objectForKey:@"lockHolder"]);
+    if ([info objectForKey:@"liveOutput"]) replace(&txLiveOutput, [info objectForKey:@"liveOutput"]);
+
+    BOOL helperStarted = [[info objectForKey:@"helperStarted"] boolValue];
+    if (helperStarted && [job canStop]) {
+        cancelingAuth = NO;
+        [self transitionJobLabel:[self liveApplyingSummary] canStop:NO];
+    }
+    if (txTotal > 0 && txPhase != StoreTxPhaseAuthorizing && txPhase != StoreTxPhaseWaitingLock) {
+        [job setProgressCompleted:txCompleted total:txTotal];
+    } else {
+        [job setProgressCompleted:0 total:0];
+    }
+    if (![pageScroll isHidden]) [self updatePage];
+    [self updateStatus];
 }
 - (void)backend:(StoreAPTBackend *)b didFinishTransaction:(StoreTransactionPreview *)preview
          status:(int)code output:(NSString *)output {
@@ -3222,19 +3649,64 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     BOOL stagedReboot = (!code && ([action isEqual:@"fwupd-update"] || [action isEqual:@"fwupd-update-all"]) &&
                          [preview firmwareNeedsReboot]);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d", action, code);
+
+    BOOL helperStarted = [backend didLastTransactionStartHelper];
+    BOOL commitStarted = [backend didLastTransactionStartCommit];
+    BOOL usesPolkit = [backend requiresPolkitAuthorization];
+    NSString *lowOut = [(output ?: @"") lowercaseString];
+    BOOL promptDismissed = usesPolkit && !helperStarted && code != 0 &&
+        ([lowOut rangeOfString:@"dismissed"].location != NSNotFound ||
+         [lowOut rangeOfString:@"canceled"].location != NSNotFound ||
+         [lowOut rangeOfString:@"cancelled"].location != NSNotFound);
+    if ((cancelingAuth && !helperStarted) || [backend wasLastTransactionCanceledBeforeAuth] || promptDismissed) {
+        [self saveCheckpointForPreview:nil issue:nil];
+        failed = needsReload = NO;
+        replace(&outcome, @"Canceled before authorization. No system changes were made.");
+        replace(&diagnostic, output);
+        replace(&pending, nil);
+        [self finishJob];
+        LMAnnounce(status, outcome);
+        return;
+    }
+    if (usesPolkit && !helperStarted && code != 0) {
+        [self saveCheckpointForPreview:nil issue:nil];
+        failed = YES;
+        needsReload = NO;
+        replace(&outcome, @"Administrator authorization failed or no authentication agent responded. No changes were made.");
+        replace(&diagnostic, output);
+        replace(&pending, nil);
+        [self finishJob];
+        LMAnnounce(status, outcome);
+        [self showActivity:nil];
+        return;
+    }
+
     NSString *message = nil;
     if (!code) {
         message = stagedReboot
             ? F(@"%@ · Completed (restart required to finish applying firmware)", [preview title])
             : F(@"%@ · Completed", [preview title]);
     }
-    else if (code == STORE_STALE) message = @"The reviewed plan changed. Reload and review again.";
-    else if (code == 126 && geteuid() != 0) message = @"Authorization canceled or unavailable. Check the log, then reload.";
-    else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound)
+    else if (code == STORE_STALE) {
+        message = @"The reviewed plan changed before changes were applied. Reload Catalog and review again.";
+    }
+    else if (code == 126 && geteuid() != 0) {
+        message = @"Authorization canceled or unavailable. Check the log, then reload.";
+    }
+    else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound) {
         message = @"Repository removed. The APT refresh failed. Check the log and refresh APT.";
-    else message = F(@"%@ · Outcome uncertain. Check the log and installed state before continuing.", [preview title]);
+    }
+    else if ([lowOut rangeOfString:@"could not get lock"].location != NSNotFound) {
+        message = F(@"%@ · Package database remained locked by another process. Let it finish, then Reload Catalog.", [preview title]);
+    }
+    else if (helperStarted && !commitStarted) {
+        message = F(@"%@ · Stopped during verification before APT made changes. Check Details and Reload Catalog.", [preview title]);
+    }
+    else {
+        message = F(@"%@ · Failed or interrupted. Check Details and installed state before continuing.", [preview title]);
+    }
     failed = needsReload = code != 0;
-    if (![self saveIssue:failed ? message : nil]) {
+    if (![self saveCheckpointForPreview:preview issue:failed ? message : nil]) {
         message = F(@"%@ Recovery status could not be saved.", message);
         failed = YES;
     }

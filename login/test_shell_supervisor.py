@@ -94,6 +94,27 @@ raise SystemExit(0)
         self.assertEqual(log_file.read_text().splitlines(), ['NONE'])
         self.assertEqual(err.getvalue(), '')
 
+    def test_supervised_child_receives_valid_devnull_stdin_on_fd_zero(self) -> None:
+        log_file = self.tmp / 'stdin_fd.txt'
+        script = _write_script(self.tmp, 'check_stdin.py', f"""
+import os
+from pathlib import Path
+st = os.fstat(0)
+devnull = os.stat(os.devnull)
+Path({str(log_file)!r}).write_text(f'{{st.st_rdev == devnull.st_rdev}}\\n')
+""")
+        # Simulate labwc spawning supervisor with fd 0 closed in a child probe.
+        probe = _write_script(self.tmp, 'closed_stdin_probe.py', f"""
+import os, sys
+sys.path.insert(0, {str(LOGIN_DIR)!r})
+import shell_supervisor as sup
+os.close(0)
+raise SystemExit(sup.supervise([{str(script)!r}], env={self._base_env()!r}, install_signals=False))
+""")
+        completed = subprocess.run([sys.executable, str(probe)], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(log_file.read_text().strip(), 'True')
+
     def test_abnormal_exit_restarts_with_restart_flag_and_preserves_diagnostics(self) -> None:
         log_file = self.tmp / 'runs.txt'
         script = _write_script(self.tmp, 'crash_once.py', f"""

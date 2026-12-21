@@ -323,6 +323,24 @@ key alt+w
 closed
 test "$(grep -c 'mock dispatch' "$log")" = 1
 
+# Launch with stdin (fd 0) explicitly closed to verify Store never assigns fd 0 to
+# GNUstep's NSThread perform wakeup pipe and never deadlocks after child execution,
+# and test canceling a pending Polkit authorization prompt cleanly without lockout.
+LUMEN_PROBE_POLKIT_WAIT=1 start authcancel ./StoreProbe \
+    -GSTheme "$LUMEN_STORE_THEME" -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    -LocalDeb /tmp/fieldwork.deb 0<&-
+await_log 'local-deb pkg=lumen-fieldwork ok=1'
+review
+key Tab space
+await_log 'mock dispatch install-deb'
+snap auth-pending
+click 934 753
+await_log 'probe canceled'
+key alt+w
+closed
+
 # Firmware Flow (b3): Firmware error recovery via Activity -> Reload clears recovery state.
 LUMEN_STORE_FWUPDMGR=/tmp/mock-fwupdmgr LUMEN_PROBE_FWUPD_STATUS=1 LUMEN_PROBE_FWUPD_STATE=/tmp/fwupd-applied probe fwerror -View firmware
 await_log 'firmware-loaded installed=1 devices=3 updates=1'

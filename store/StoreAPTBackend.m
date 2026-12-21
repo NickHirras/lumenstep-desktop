@@ -1,11 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "StoreAPTBackend.h"
 #import "StorePlan.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
+
+// Guarantee standard file descriptors 0..2 are occupied before GNUstep
+// initializes NSThread's performSelectorOnMainThread wakeup pipe. If a session
+// launcher leaves fd 0 closed, pipe() would otherwise assign fd 0 to GNUstep's
+// internal non-blocking pipe, where any child inheriting stdin (such as
+// libapt-pkg's SetNonBlock(0, true)) could strip O_NONBLOCK and deadlock main.
+__attribute__((constructor))
+static void storeEnsureStandardDescriptors(void) {
+    for (int fd = 0; fd <= 2; fd++) {
+        if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
+            int nullFd = open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY);
+            if (nullFd >= 0 && nullFd != fd) {
+                dup2(nullFd, fd);
+                close(nullFd);
+            }
+        }
+    }
+}
 
 @interface StoreTaskResult : NSObject {
     int status;
@@ -64,6 +85,7 @@
     NSPipe *errPipe = [NSPipe pipe];
     [task setLaunchPath:path];
     [task setArguments:args ?: [NSArray array]];
+    [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
     [task setStandardOutput:outPipe];
     [task setStandardError:errPipe];
     NSMutableDictionary *env = [NSMutableDictionary dictionaryWithDictionary:[[NSProcessInfo processInfo] environment]];
@@ -413,10 +435,12 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     struct stat st;
     allowFileRepos = (lstat("/etc/lumen-store/allow-file-repos", &st) == 0 &&
                       S_ISREG(st.st_mode) && st.st_uid == 0 && (st.st_mode & 0022) == 0);
+    txLock = [[NSLock alloc] init];
     return self;
 }
 
 - (void)dealloc {
+    [txLock release];
     [helperPath release];
     [cacheDir release];
     [super dealloc];
@@ -424,6 +448,38 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
 
 - (BOOL)allowFileRepos { return allowFileRepos; }
 - (NSString *)helperPath { return helperPath; }
+
+- (BOOL)requiresPolkitAuthorization {
+    return geteuid() != 0 && getenv("LUMEN_STORE_PREVIEW") == NULL;
+}
+
+- (BOOL)canCancelPendingAuthorization {
+    BOOL canCancel = NO;
+    [txLock lock];
+    canCancel = (activeTxTask != nil && !activeTxHelperStarted && !activeTxAuthCanceled);
+    [txLock unlock];
+    return canCancel;
+}
+
+- (BOOL)cancelPendingAuthorization {
+    NSTask *toTerminate = nil;
+    [txLock lock];
+    if (activeTxTask != nil && !activeTxHelperStarted && !activeTxAuthCanceled) {
+        activeTxAuthCanceled = YES;
+        toTerminate = [[activeTxTask retain] autorelease];
+    }
+    [txLock unlock];
+    if (!toTerminate) return NO;
+    NS_DURING
+        [toTerminate terminate];
+    NS_HANDLER
+    NS_ENDHANDLER
+    return YES;
+}
+
+- (BOOL)didLastTransactionStartHelper { return lastTxHelperStarted; }
+- (BOOL)didLastTransactionStartCommit { return lastTxCommitted; }
+- (BOOL)wasLastTransactionCanceledBeforeAuth { return lastTxAuthCanceled && !lastTxHelperStarted; }
 
 - (NSString *)fwupdmgrPath {
     if (getenv("LUMEN_STORE_TEST")) {
@@ -1613,7 +1669,210 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     [delegate backend:self checked:[result firstObject] current:[[result lastObject] boolValue]];
 }
 
-// --- Privileged Execution (Scoped Helper Boundary) ---
+// --- Privileged Execution (Scoped Helper Boundary with Live Telemetry) ---
+
+static double monotonicSecondsNow(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (double)tv.tv_sec + (double)tv.tv_usec / 1e6;
+}
+
+// Parse one line from lumen-store-helper or APT/dpkg output.
+// Returns YES if rawLine is an internal @@LUMEN_STORE: control marker that
+// should be omitted from the human-facing transaction log.
++ (BOOL)parseTelemetryLine:(NSString *)rawLine intoState:(NSMutableDictionary *)state {
+    if (![rawLine length] || !state) return NO;
+    NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    if ([line hasPrefix:@"@@LUMEN_STORE:"]) {
+        NSString *payload = [line substringFromIndex:14];
+        [state setObject:[NSNumber numberWithBool:YES] forKey:@"helperStarted"];
+        if ([payload hasPrefix:@"STAGE:"]) {
+            NSString *stage = [payload substringFromIndex:6];
+            if ([stage isEqual:@"verifying"]) {
+                [state setObject:[NSNumber numberWithInt:StoreTxPhaseVerifying] forKey:@"phase"];
+                [state setObject:@"Rechecking reviewed package plan…" forKey:@"step"];
+                [state removeObjectForKey:@"lockHolder"];
+            } else if ([stage isEqual:@"committing"]) {
+                [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
+                StoreTxPhase cur = [[state objectForKey:@"phase"] intValue];
+                if (cur < StoreTxPhaseDownloading) {
+                    [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
+                }
+                if (![[state objectForKey:@"step"] length] ||
+                    [[state objectForKey:@"step"] hasPrefix:@"Rechecking"]) {
+                    [state setObject:@"Starting package manager…" forKey:@"step"];
+                }
+            } else if ([stage isEqual:@"refreshing"]) {
+                [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
+                [state setObject:[NSNumber numberWithInt:StoreTxPhaseDownloading] forKey:@"phase"];
+                [state setObject:@"Refreshing signed APT package indexes…" forKey:@"step"];
+                [state removeObjectForKey:@"lockHolder"];
+            }
+            return YES;
+        }
+        if ([payload hasPrefix:@"LOCK:"]) {
+            NSString *rest = [payload substringFromIndex:5];
+            NSRange sep = [rest rangeOfString:@":"];
+            NSString *pidStr = (sep.location != NSNotFound) ? [rest substringToIndex:sep.location] : rest;
+            NSString *comm = (sep.location != NSNotFound) ? [rest substringFromIndex:sep.location + 1] : @"apt";
+            NSString *holder = ([pidStr length] && [comm length])
+                ? [NSString stringWithFormat:@"%@ (PID %@)", comm, pidStr]
+                : ([comm length] ? comm : @"another package manager");
+            [state setObject:holder forKey:@"lockHolder"];
+            [state setObject:[NSNumber numberWithInt:StoreTxPhaseWaitingLock] forKey:@"phase"];
+            [state setObject:[NSString stringWithFormat:@"Waiting for package lock held by %@", holder]
+                      forKey:@"step"];
+            return YES;
+        }
+        if ([payload hasPrefix:@"APT_STATUS:"]) {
+            [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
+            [state removeObjectForKey:@"lockHolder"];
+            NSString *aptLine = [payload substringFromIndex:11];
+            // Format: <kind>:<pkg_or_id>:<percent>:<human_message>
+            NSArray *parts = [aptLine componentsSeparatedByString:@":"];
+            if ([parts count] >= 4) {
+                NSString *kind = [parts objectAtIndex:0];
+                double pct = [[parts objectAtIndex:2] doubleValue];
+                NSInteger clamped = (NSInteger)llround(pct < 0.0 ? 0.0 : (pct > 100.0 ? 100.0 : pct));
+                NSString *msg = trimWhitespace([[parts subarrayWithRange:NSMakeRange(3, [parts count] - 3)]
+                    componentsJoinedByString:@":"]);
+                if ([kind isEqual:@"dlstatus"]) {
+                    [state setObject:[NSNumber numberWithInt:StoreTxPhaseDownloading] forKey:@"phase"];
+                    [state setObject:[NSNumber numberWithInteger:clamped] forKey:@"completed"];
+                    [state setObject:[NSNumber numberWithInteger:100] forKey:@"total"];
+                    if ([msg length]) [state setObject:msg forKey:@"step"];
+                } else if ([kind isEqual:@"pmstatus"] || [kind isEqual:@"pmconffile"]) {
+                    [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
+                    [state setObject:[NSNumber numberWithInteger:clamped] forKey:@"completed"];
+                    [state setObject:[NSNumber numberWithInteger:100] forKey:@"total"];
+                    if ([msg length]) [state setObject:msg forKey:@"step"];
+                } else if ([kind isEqual:@"pmerror"]) {
+                    [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
+                    if ([msg length]) [state setObject:msg forKey:@"step"];
+                }
+            }
+            return YES;
+        }
+        if ([payload hasPrefix:@"PROGRESS:"]) {
+            [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
+            [state removeObjectForKey:@"lockHolder"];
+            NSString *rest = [payload substringFromIndex:9];
+            NSArray *parts = [rest componentsSeparatedByString:@":"];
+            if ([parts count] >= 3) {
+                NSInteger done = [[parts objectAtIndex:0] integerValue];
+                NSInteger tot = [[parts objectAtIndex:1] integerValue];
+                NSString *msg = trimWhitespace([[parts subarrayWithRange:NSMakeRange(2, [parts count] - 2)]
+                    componentsJoinedByString:@":"]);
+                [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
+                [state setObject:[NSNumber numberWithInteger:MAX(0, done)] forKey:@"completed"];
+                [state setObject:[NSNumber numberWithInteger:MAX(0, tot)] forKey:@"total"];
+                if ([msg length]) [state setObject:msg forKey:@"step"];
+            }
+            return YES;
+        }
+        return YES;
+    }
+
+    NSString *trimmed = trimWhitespace(line);
+    if (![trimmed length]) return NO;
+
+    // Detect APT's own human-readable lock wait notice if another process grabbed the lock mid-flight.
+    if ([trimmed rangeOfString:@"Waiting for cache lock:"].location != NSNotFound ||
+        [trimmed rangeOfString:@"Could not get lock "].location != NSNotFound) {
+        NSString *holder = @"another package manager";
+        NSRange held = [trimmed rangeOfString:@"held by process "];
+        if (held.location != NSNotFound) {
+            NSString *tail = trimWhitespace([trimmed substringFromIndex:NSMaxRange(held)]);
+            if ([tail hasSuffix:@"."]) tail = [tail substringToIndex:[tail length] - 1];
+            if ([tail length]) holder = [NSString stringWithFormat:@"PID %@", tail];
+        }
+        [state setObject:holder forKey:@"lockHolder"];
+        [state setObject:[NSNumber numberWithInt:StoreTxPhaseWaitingLock] forKey:@"phase"];
+        [state setObject:[NSString stringWithFormat:@"Waiting for package lock held by %@", holder]
+                  forKey:@"step"];
+        return NO;
+    }
+
+    // Fallback human-readable step extraction from apt-get / dpkg / fwupdmgr stdout.
+    if ([trimmed hasPrefix:@"Get:"]) {
+        [state removeObjectForKey:@"lockHolder"];
+        if ([[state objectForKey:@"phase"] intValue] != StoreTxPhaseApplying) {
+            [state setObject:[NSNumber numberWithInt:StoreTxPhaseDownloading] forKey:@"phase"];
+        }
+        if (![[state objectForKey:@"total"] integerValue]) {
+            [state setObject:trimmed forKey:@"step"];
+        }
+    } else if ([trimmed hasPrefix:@"Unpacking "] ||
+               [trimmed hasPrefix:@"Preparing to unpack "] ||
+               [trimmed hasPrefix:@"Setting up "] ||
+               [trimmed hasPrefix:@"Removing "] ||
+               [trimmed hasPrefix:@"Purging "] ||
+               [trimmed hasPrefix:@"Processing triggers for "] ||
+               [trimmed hasPrefix:@"Validating signed repository "] ||
+               [trimmed hasPrefix:@"Updated firmware "]) {
+        [state removeObjectForKey:@"lockHolder"];
+        [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
+        if (![[state objectForKey:@"total"] integerValue]) {
+            [state setObject:trimmed forKey:@"step"];
+        }
+    }
+    return NO;
+}
+
+static void consumeStreamLines(NSMutableData *pendingBytes,
+                               NSMutableArray *logLines,
+                               NSMutableString *fullOutput,
+                               NSMutableDictionary *telemetryState,
+                               BOOL flushRemainder,
+                               BOOL *outStateChanged,
+                               BOOL *outLogChanged) {
+    for (;;) {
+        const char *bytes = (const char *)[pendingBytes bytes];
+        NSUInteger len = [pendingBytes length];
+        if (len == 0) break;
+        const char *nl = memchr(bytes, '\n', len);
+        NSUInteger take = 0;
+        NSUInteger consume = 0;
+        if (nl) {
+            take = (NSUInteger)(nl - bytes);
+            consume = take + 1;
+        } else if (flushRemainder) {
+            take = len;
+            consume = len;
+        } else {
+            break;
+        }
+        NSString *line = nil;
+        if (take > 0) {
+            NSUInteger cleanLen = take;
+            if (bytes[cleanLen - 1] == '\r') cleanLen--;
+            line = [[[NSString alloc] initWithBytes:bytes length:cleanLen encoding:NSUTF8StringEncoding] autorelease];
+            if (!line) {
+                line = [[[NSString alloc] initWithBytes:bytes length:cleanLen encoding:NSISOLatin1StringEncoding] autorelease];
+            }
+        } else {
+            line = @"";
+        }
+        [pendingBytes replaceBytesInRange:NSMakeRange(0, consume) withBytes:NULL length:0];
+
+        NSDictionary *before = [[telemetryState copy] autorelease];
+        BOOL isControl = [StoreAPTBackend parseTelemetryLine:line intoState:telemetryState];
+        if (![before isEqualToDictionary:telemetryState] && outStateChanged) {
+            *outStateChanged = YES;
+        }
+        if (!isControl) {
+            if ([fullOutput length] > 0) [fullOutput appendString:@"\n"];
+            [fullOutput appendString:line ?: @""];
+            if ([line length] > 0) {
+                [logLines addObject:line];
+                if ([logLines count] > 80) {
+                    [logLines removeObjectsInRange:NSMakeRange(0, [logLines count] - 80)];
+                }
+                if (outLogChanged) *outLogChanged = YES;
+            }
+        }
+    }
+}
 
 - (void)executeTransactionAsync:(StoreTransactionPreview *)preview {
     [NSThread detachNewThreadSelector:@selector(executeTransactionWorker:)
@@ -1666,6 +1925,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     }
     NSString *execPath = nil;
     NSMutableArray *execArgs = [NSMutableArray array];
+    BOOL usesPolkit = NO;
 
     // Privilege boundary:
     // 1. Inside a disposable container already running as UID 0, invoke scoped helper directly.
@@ -1680,18 +1940,159 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         execPath = @"/usr/bin/pkexec";
         [execArgs addObject:helperPath];
         [execArgs addObjectsFromArray:helperArgs];
+        usesPolkit = YES;
     }
+
+    [txLock lock];
+    activeTxTask = nil;
+    activeTxHelperStarted = !usesPolkit;
+    activeTxCommitted = !usesPolkit;
+    activeTxAuthCanceled = NO;
+    lastTxHelperStarted = NO;
+    lastTxCommitted = NO;
+    lastTxAuthCanceled = NO;
+    [txLock unlock];
 
     int exitCode = 126;
     NSString *output = nil;
-    if (!execPath) {
+    if (!execPath || ![[NSFileManager defaultManager] isExecutableFileAtPath:execPath]) {
         output = @"Administrator privilege boundary unavailable: Polkit (pkexec) is required to run lumen-store-helper.";
     } else {
-        StoreTaskResult *res = [StoreTaskResult runExecutable:execPath arguments:execArgs];
-        exitCode = [res status];
-        output = [res combinedOutput];
+        NSTask *task = [[[NSTask alloc] init] autorelease];
+        NSPipe *outPipe = [NSPipe pipe];
+        NSPipe *errPipe = [NSPipe pipe];
+        [task setLaunchPath:execPath];
+        [task setArguments:execArgs];
+        [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
+        [task setStandardOutput:outPipe];
+        [task setStandardError:errPipe];
+        NSMutableDictionary *env = [NSMutableDictionary dictionaryWithDictionary:[[NSProcessInfo processInfo] environment]];
+        [env setObject:@"C.UTF-8" forKey:@"LC_ALL"];
+        [env setObject:@"C.UTF-8" forKey:@"LANG"];
+        [env setObject:@"noninteractive" forKey:@"DEBIAN_FRONTEND"];
+        [task setEnvironment:env];
+
+        NSMutableDictionary *telemetry = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithInt:usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying], @"phase",
+            [NSNumber numberWithBool:!usesPolkit], @"helperStarted",
+            [NSNumber numberWithBool:NO], @"committed",
+            [NSNumber numberWithInteger:0], @"completed",
+            [NSNumber numberWithInteger:0], @"total",
+            usesPolkit ? @"Waiting for administrator password…" : @"Verifying reviewed package plan…", @"step",
+            nil];
+        NSMutableData *outPending = [NSMutableData data];
+        NSMutableData *errPending = [NSMutableData data];
+        NSMutableArray *recentLines = [NSMutableArray array];
+        NSMutableString *cleanOutput = [NSMutableString string];
+
+        NS_DURING
+            [task launch];
+            [txLock lock];
+            activeTxTask = [task retain];
+            [txLock unlock];
+
+            int outFd = [[outPipe fileHandleForReading] fileDescriptor];
+            int errFd = [[errPipe fileHandleForReading] fileDescriptor];
+            BOOL outOpen = YES, errOpen = YES;
+            char chunk[16384];
+            StoreTxPhase lastDeliveredPhase = [[telemetry objectForKey:@"phase"] intValue];
+            double lastDeliverAt = 0.0;
+
+            while (outOpen || errOpen) {
+                fd_set rfds;
+                FD_ZERO(&rfds);
+                int maxfd = -1;
+                if (outOpen) { FD_SET(outFd, &rfds); if (outFd > maxfd) maxfd = outFd; }
+                if (errOpen) { FD_SET(errFd, &rfds); if (errFd > maxfd) maxfd = errFd; }
+                struct timeval tv = { .tv_sec = 0, .tv_usec = 250000 };
+                int ready = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+                if (ready < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                BOOL stateChanged = NO, logChanged = NO;
+                if (ready > 0 && outOpen && FD_ISSET(outFd, &rfds)) {
+                    ssize_t n = read(outFd, chunk, sizeof(chunk));
+                    if (n > 0) {
+                        [outPending appendBytes:chunk length:(NSUInteger)n];
+                        consumeStreamLines(outPending, recentLines, cleanOutput, telemetry, NO,
+                                           &stateChanged, &logChanged);
+                    } else {
+                        outOpen = NO;
+                    }
+                }
+                if (ready > 0 && errOpen && FD_ISSET(errFd, &rfds)) {
+                    ssize_t n = read(errFd, chunk, sizeof(chunk));
+                    if (n > 0) {
+                        [errPending appendBytes:chunk length:(NSUInteger)n];
+                        consumeStreamLines(errPending, recentLines, cleanOutput, telemetry, NO,
+                                           &stateChanged, &logChanged);
+                    } else {
+                        errOpen = NO;
+                    }
+                }
+
+                BOOL helperNow = [[telemetry objectForKey:@"helperStarted"] boolValue];
+                BOOL committedNow = [[telemetry objectForKey:@"committed"] boolValue];
+                if (helperNow || committedNow) {
+                    [txLock lock];
+                    if (helperNow) activeTxHelperStarted = YES;
+                    if (committedNow) activeTxCommitted = YES;
+                    [txLock unlock];
+                }
+
+                StoreTxPhase curPhase = [[telemetry objectForKey:@"phase"] intValue];
+                double now = monotonicSecondsNow();
+                if ((stateChanged || logChanged) &&
+                    (curPhase != lastDeliveredPhase || (now - lastDeliverAt) >= 0.10)) {
+                    lastDeliveredPhase = curPhase;
+                    lastDeliverAt = now;
+                    NSMutableDictionary *snap = [NSMutableDictionary dictionaryWithDictionary:telemetry];
+                    [snap setObject:preview forKey:@"preview"];
+                    [snap setObject:[recentLines componentsJoinedByString:@"\n"] forKey:@"liveOutput"];
+                    [self performSelectorOnMainThread:@selector(deliverTransactionUpdate:)
+                                           withObject:snap
+                                        waitUntilDone:NO];
+                }
+            }
+
+            BOOL tailState = NO, tailLog = NO;
+            consumeStreamLines(outPending, recentLines, cleanOutput, telemetry, YES, &tailState, &tailLog);
+            consumeStreamLines(errPending, recentLines, cleanOutput, telemetry, YES, &tailState, &tailLog);
+            if (tailState || tailLog) {
+                NSMutableDictionary *snap = [NSMutableDictionary dictionaryWithDictionary:telemetry];
+                [snap setObject:preview forKey:@"preview"];
+                [snap setObject:[recentLines componentsJoinedByString:@"\n"] forKey:@"liveOutput"];
+                [self performSelectorOnMainThread:@selector(deliverTransactionUpdate:)
+                                       withObject:snap
+                                    waitUntilDone:NO];
+            }
+
+            [task waitUntilExit];
+            exitCode = ([task terminationReason] == NSTaskTerminationReasonUncaughtSignal)
+                ? (128 + [task terminationStatus])
+                : [task terminationStatus];
+            output = [[cleanOutput copy] autorelease];
+        NS_HANDLER
+            output = [NSString stringWithFormat:@"Failed to run %@: %@", execPath, [localException reason]];
+            exitCode = 127;
+        NS_ENDHANDLER
+
+        [txLock lock];
+        lastTxHelperStarted = [[telemetry objectForKey:@"helperStarted"] boolValue];
+        lastTxCommitted = [[telemetry objectForKey:@"committed"] boolValue];
+        lastTxAuthCanceled = activeTxAuthCanceled;
+        [activeTxTask release];
+        activeTxTask = nil;
+        activeTxHelperStarted = NO;
+        activeTxCommitted = NO;
+        activeTxAuthCanceled = NO;
+        [txLock unlock];
+
         if (![output length]) {
-            output = (exitCode == 0) ? @"Transaction completed successfully." : @"Transaction failed or was cancelled.";
+            if (exitCode == 0) output = @"Transaction completed successfully.";
+            else if (lastTxAuthCanceled && !lastTxHelperStarted) output = @"Canceled before administrator authorization.";
+            else output = @"Transaction failed or was canceled.";
         }
     }
 
@@ -1702,6 +2103,14 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         nil];
     [self performSelectorOnMainThread:@selector(deliverTransactionResult:) withObject:payload waitUntilDone:NO];
     [pool drain];
+}
+
+- (void)deliverTransactionUpdate:(NSDictionary *)payload {
+    if ([delegate respondsToSelector:@selector(backend:didUpdateTransaction:info:)]) {
+        [delegate backend:self
+     didUpdateTransaction:[payload objectForKey:@"preview"]
+                     info:payload];
+    }
 }
 
 - (void)deliverTransactionResult:(NSDictionary *)payload {

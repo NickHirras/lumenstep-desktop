@@ -22,7 +22,7 @@ def _is_installed():
 
 
 def start(children, *args):
-    child = subprocess.Popen(args)
+    child = subprocess.Popen(args, stdin=subprocess.DEVNULL)
     children.append(child)
     return child
 
@@ -81,7 +81,8 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
                 server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 with client:
                     fd = client.fileno()
-                    shell = subprocess.Popen(cmd, env=dict(os.environ, LUMEN_POWER_FD=str(fd)),
+                    shell = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                             env=dict(os.environ, LUMEN_POWER_FD=str(fd)),
                                              pass_fds=(fd,))
                     children.append(shell)
                 threading.Thread(target=seat_power.serve, args=(server, lock), daemon=True).start()
