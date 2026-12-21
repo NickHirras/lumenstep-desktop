@@ -1188,3 +1188,246 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     [super dealloc];
 }
 @end
+
+// Floating On-Device Voice Dictation waveform pill (AppKit shell).
+@interface DictationPillView : NSView {
+    NSDictionary *state;
+    int serial;
+    int hoverBtn;   // -1 none, 0 cancel, 1 done
+    int pressedBtn;
+}
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation DictationPillView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    hoverBtn = pressedBtn = -1;
+    return self;
+}
+- (void)update:(NSDictionary *)message {
+    [state release];
+    state = [message retain];
+    serial = number(message, @"serial");
+    [self setNeedsDisplay:YES];
+}
+- (NSRect)pillFrame {
+    CGFloat bw = 440.0, bh = 84.0;
+    return NSMakeRect(round((NSWidth([self bounds]) - bw) * 0.5), 6.0, bw, bh);
+}
+- (NSRect)cancelRect {
+    NSRect pf = [self pillFrame];
+    CGFloat doneW = 64.0, cancelW = 68.0, btnH = 28.0;
+    return NSMakeRect(NSMaxX(pf) - 14.0 - doneW - 8.0 - cancelW, NSMinY(pf) + 11.0, cancelW, btnH);
+}
+- (NSRect)doneRect {
+    NSRect pf = [self pillFrame];
+    CGFloat doneW = 64.0, btnH = 28.0;
+    return NSMakeRect(NSMaxX(pf) - 14.0 - doneW, NSMinY(pf) + 11.0, doneW, btnH);
+}
+- (int)hitButton:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (NSPointInRect(p, [self cancelRect])) return 0;
+    if (number(state, @"canDone") && NSPointInRect(p, [self doneRect])) return 1;
+    return -1;
+}
+- (void)respond:(NSString *)action {
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"dictationPill", @"kind",
+        [NSNumber numberWithInt:serial], @"serial",
+        action, @"action", nil]);
+}
+- (void)mouseMoved:(NSEvent *)event {
+    int nxt = [self hitButton:event];
+    if (nxt != hoverBtn) { hoverBtn = nxt; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoverBtn != -1) { hoverBtn = -1; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseDown:(NSEvent *)event {
+    pressedBtn = [self hitButton:event];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event {
+    int target = [self hitButton:event];
+    int was = pressedBtn;
+    pressedBtn = -1;
+    [self setNeedsDisplay:YES];
+    if (target == 0 && was == 0) [self respond:@"cancel"];
+    else if (target == 1 && was == 1) [self respond:@"commit"];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if (![chars length]) return;
+    unichar key = [chars characterAtIndex:0];
+    if (key == 27) [self respond:@"cancel"];
+    else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) [self respond:@"commit"];
+}
+- (NSString *)accessibilityLabel {
+    return [state objectForKey:@"accessibleLabel"] ?: @"Voice Dictation";
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    NSRect pf = [self pillFrame];
+    CGFloat radius = 18.0;
+    BOOL dark = number(state, @"dark") != 0;
+    NSString *mode = [state objectForKey:@"state"] ?: @"listening";
+    BOOL isMuted = [mode isEqual:@"muted"];
+    BOOL isRefining = [mode isEqual:@"refining"];
+
+    for (int i = 6; i > 0; i--) {
+        NSRect sh = NSMakeRect(NSMinX(pf) - i * 0.9, NSMinY(pf) + i * 1.15, NSWidth(pf) + i * 1.8, NSHeight(pf) + i * 0.9);
+        dialogBox(sh, radius + i * 0.7, [LMRawColor(0x08142a) colorWithAlphaComponent:(dark ? 0.045 : 0.025) * (7 - i) / 6.0]);
+    }
+
+    NSColor *surface = rgba([state objectForKey:@"surface"]);
+    NSColor *border = rgba([state objectForKey:@"border"]);
+    NSColor *ink = rgba([state objectForKey:@"ink"]);
+    NSColor *muted = rgba([state objectForKey:@"muted"]);
+    NSColor *accent = rgba([state objectForKey:@"accent"]);
+    NSColor *success = [state objectForKey:@"success"] ? rgba([state objectForKey:@"success"]) : LMRawColor(dark ? 0x73dead : 0x126944);
+    NSColor *warning = [state objectForKey:@"warning"] ? rgba([state objectForKey:@"warning"]) : LMRawColor(dark ? 0xffcb80 : 0x854600);
+    NSColor *stateCol = isMuted ? warning : (isRefining ? accent : success);
+
+    NSBezierPath *body = dialogBox(NSInsetRect(pf, 0.5, 0.5), radius, surface);
+    [border setStroke];
+    [body setLineWidth:1.0];
+    [body stroke];
+
+    // 7-bar live waveform well
+    NSRect well = NSMakeRect(NSMinX(pf) + 14.0, NSMinY(pf) + 11.0, 52.0, 28.0);
+    dialogBox(well, 9.0, [stateCol colorWithAlphaComponent:dark ? 0.16 : 0.12]);
+    NSArray *levels = [state objectForKey:@"levels"];
+    CGFloat barW = 3.2, barGap = 3.3;
+    int barCount = 7;
+    CGFloat bx0 = NSMinX(well) + (NSWidth(well) - (barCount * barW + (barCount - 1) * barGap)) * 0.5;
+    for (int i = 0; i < barCount; i++) {
+        double amp = (levels && i < (int)[levels count]) ? [[levels objectAtIndex:i] doubleValue] : 0.12;
+        amp = MAX(0.12, MIN(1.0, amp));
+        CGFloat bh = MAX(4.0, amp * 19.0);
+        CGFloat by = NSMinY(well) + (NSHeight(well) - bh) * 0.5;
+        dialogBox(NSMakeRect(bx0 + i * (barW + barGap), by, barW, bh), barW * 0.5,
+                  [stateCol colorWithAlphaComponent:[mode isEqual:@"listening"] ? 0.96 : 0.60]);
+    }
+
+    // Status dot & label
+    CGFloat dotX = NSMaxX(well) + 13.0;
+    CGFloat midY = NSMinY(pf) + 25.0;
+    [stateCol setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dotX - 3.6, midY - 3.6, 7.2, 7.2)] fill];
+
+    NSString *family = [state objectForKey:@"font"] ?: @"Inter";
+    NSFont *boldFont = [NSFont fontWithName:family size:13.0] ?: LMFont(13.0, YES);
+    boldFont = [[NSFontManager sharedFontManager] convertFont:boldFont toHaveTrait:NSBoldFontMask];
+    NSFont *regFont = [NSFont fontWithName:family size:12.5] ?: LMFont(12.5, NO);
+    NSFont *btnFont = [NSFont fontWithName:family size:12.0] ?: LMFont(12.0, YES);
+    btnFont = [[NSFontManager sharedFontManager] convertFont:btnFont toHaveTrait:NSBoldFontMask];
+
+    NSString *statusLabel = [state objectForKey:@"statusLabel"] ?: @"Listening…";
+    NSDictionary *sAttrs = [NSDictionary dictionaryWithObjectsAndKeys:boldFont, NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+    NSString *fitStatus = LMFit(statusLabel, 134.0, sAttrs);
+    NSSize sSz = [fitStatus sizeWithAttributes:sAttrs];
+    [fitStatus drawAtPoint:NSMakePoint(dotX + 9.0, round(midY - sSz.height * 0.5)) withAttributes:sAttrs];
+
+    // Tabular elapsed seconds
+    NSRect cancelR = [self cancelRect];
+    NSRect doneR = [self doneRect];
+    NSString *elapsedText = [state objectForKey:@"elapsedText"] ?: @"0:00";
+    NSDictionary *tAttrs = [NSDictionary dictionaryWithObjectsAndKeys:regFont, NSFontAttributeName, muted, NSForegroundColorAttributeName, nil];
+    NSSize tSz = LMMeasureTabularString(elapsedText, tAttrs);
+    LMDrawTabularString(elapsedText, NSMakePoint(round(NSMinX(cancelR) - 10.0 - tSz.width), round(midY - tSz.height * 0.5)), tAttrs);
+
+    // Cancel button
+    CGFloat cAlpha = (pressedBtn == 0) ? 0.16 : ((hoverBtn == 0) ? 0.11 : (dark ? 0.10 : 0.06));
+    NSBezierPath *cPath = dialogBox(cancelR, 8.0, [ink colorWithAlphaComponent:cAlpha]);
+    [[border colorWithAlphaComponent:0.72] setStroke];
+    [cPath setLineWidth:1.0];
+    [cPath stroke];
+    NSDictionary *cAttrs = [NSDictionary dictionaryWithObjectsAndKeys:btnFont, NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+    NSSize cSz = [@"Cancel" sizeWithAttributes:cAttrs];
+    [@"Cancel" drawAtPoint:NSMakePoint(round(NSMidX(cancelR) - cSz.width * 0.5), round(NSMidY(cancelR) - cSz.height * 0.5)) withAttributes:cAttrs];
+
+    // Done button
+    BOOL canDone = number(state, @"canDone") != 0;
+    NSColor *dFill = canDone
+        ? (pressedBtn == 1 ? [accent blendedColorWithFraction:0.14 ofColor:[NSColor blackColor]]
+           : (hoverBtn == 1 ? [accent blendedColorWithFraction:0.07 ofColor:[NSColor blackColor]] : accent))
+        : [ink colorWithAlphaComponent:0.08];
+    dialogBox(doneR, 8.0, dFill ?: accent);
+    NSColor *dInk = canDone ? [NSColor whiteColor] : [muted colorWithAlphaComponent:0.52];
+    NSDictionary *dAttrs = [NSDictionary dictionaryWithObjectsAndKeys:btnFont, NSFontAttributeName, dInk, NSForegroundColorAttributeName, nil];
+    NSSize dSz = [@"Done" sizeWithAttributes:dAttrs];
+    [@"Done" drawAtPoint:NSMakePoint(round(NSMidX(doneR) - dSz.width * 0.5), round(NSMidY(doneR) - dSz.height * 0.5)) withAttributes:dAttrs];
+
+    // Hairline divider + preview text
+    [[ink colorWithAlphaComponent:0.10] setFill];
+    NSRectFill(NSMakeRect(NSMinX(pf) + 14.0, NSMinY(pf) + 48.5, NSWidth(pf) - 28.0, 1.0));
+    NSString *preview = [[state objectForKey:@"preview"] ?: @"" stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    if ([preview length]) {
+        NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:regFont, NSFontAttributeName, isMuted ? warning : muted, NSForegroundColorAttributeName, nil];
+        NSString *fitPreview = LMFit(preview, NSWidth(pf) - 32.0, pAttrs);
+        NSSize pSz = [fitPreview sizeWithAttributes:pAttrs];
+        [fitPreview drawAtPoint:NSMakePoint(NSMinX(pf) + 16.0, round(NSMinY(pf) + 66.0 - pSz.height * 0.5)) withAttributes:pAttrs];
+    }
+}
+- (void)dealloc {
+    [state release];
+    [super dealloc];
+}
+@end
+
+@interface DictationPillController : NSObject {
+    LayerWindow *window;
+    int serial;
+}
+- (void)receive:(NSDictionary *)message;
+- (void)hide;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@implementation DictationPillController
+- (void)hide {
+    if (!window) return;
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && ![walls objectForKey:[window output]]) [self hide];
+}
+- (void)receive:(NSDictionary *)message {
+    if (!number(message, @"present")) {
+        [self hide];
+        return;
+    }
+    int nextSerial = number(message, @"serial");
+    NSString *output = [message objectForKey:@"output"];
+    NSArray *live = [GSCurrentServer() desktopOutputs];
+    if (![live count]) return;
+    if (!output || ![live containsObject:output]) output = [live firstObject];
+    if (window && serial == nextSerial && [output isEqual:[window output]]) {
+        [(DictationPillView *)[window contentView] update:message];
+        return;
+    }
+    [self hide];
+    serial = nextSerial;
+    NSSize size = NSMakeSize(MAX(200, number(message, @"width") ?: 464), MAX(72, number(message, @"height") ?: 108));
+    DictationPillView *view = [[DictationPillView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-dictation"
+        layer:Overlay anchors:BottomEdge zone:-1 bottom:92];
+    if (window) {
+        [window setAcceptsMouseMovedEvents:YES];
+        [window setTop:-1 left:0 keyboardOnDemand:YES];
+    }
+    [view release];
+}
+- (void)dealloc {
+    [self hide];
+    [super dealloc];
+}
+@end

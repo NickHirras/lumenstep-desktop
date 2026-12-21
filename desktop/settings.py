@@ -52,6 +52,8 @@ def setting_page(key):
         return PAGES['sound']
     if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about'):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
+    if prefix == 'dictation':
+        return PAGES['input']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
@@ -756,7 +758,8 @@ class Settings:
 
     def show(self, page=0):
         if isinstance(page, str):
-            page = PAGES.get(page.strip().lower(), 0)
+            norm = page.strip().lower()
+            page = PAGES['input'] if norm == 'dictation' else PAGES.get(norm, 0)
         self.popover.popdown()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
@@ -1028,6 +1031,9 @@ class Settings:
         privacy = getattr(self.desktop, "privacy", None)
         if privacy is not None:
             privacy.sync_appearance()
+        dictation = getattr(self.desktop, "dictation", None)
+        if dictation is not None:
+            dictation.sync_appearance()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
             bt.sync_appearance()
@@ -1049,6 +1055,7 @@ class Settings:
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
+                    dictation=dictation.snapshot() if dictation is not None else {},
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
                     defaultSections=prefs.sections,
@@ -1252,6 +1259,16 @@ class Settings:
             if key == 'input.layout':
                 result['input.second'] = snapshot['second']
             return result
+        if key in ('dictation.enabled', 'dictation.cleanSpeech', 'dictation.model'):
+            dictation = getattr(self.desktop, 'dictation', None)
+            if dictation is None:
+                return None
+            snap = dictation.snapshot()
+            if key == 'dictation.enabled':
+                return {key: int(bool(snap['enabled']))}
+            if key == 'dictation.cleanSpeech':
+                return {key: int(bool(snap['cleanSpeech']))}
+            return {key: snap['modelIndex']}
         if key == 'notifications':
             prefs = self.notification_preferences()
             if not prefs or not isinstance(value, list) or len(value) != 2:
@@ -1274,6 +1291,21 @@ class Settings:
         a = self.appearance
         if key.startswith('input.') and self.inputs:
             self.note = self.inputs.change(key[6:], value)
+        elif key == 'dictation.enabled':
+            dictation = getattr(self.desktop, 'dictation', None)
+            if dictation is None or value not in (0, 1, False, True):
+                raise ValueError()
+            dictation.set_enabled(bool(value))
+        elif key == 'dictation.cleanSpeech':
+            dictation = getattr(self.desktop, 'dictation', None)
+            if dictation is None or value not in (0, 1, False, True):
+                raise ValueError()
+            dictation.set_clean_speech(bool(value))
+        elif key == 'dictation.model':
+            dictation = getattr(self.desktop, 'dictation', None)
+            if dictation is None:
+                raise ValueError()
+            dictation.set_model(value)
         elif key == 'notifications':
             self.set_notification(value)
         elif key == 'idle' and SEAT and PERSONAL:
@@ -1414,6 +1446,18 @@ class Settings:
                 self.desktop.clipboard.set_clear_on_lock(value)
             elif key == 'clipboard.show':
                 self.desktop.clipboard.show()
+            elif key == 'dictation.prepare':
+                dictation = getattr(self.desktop, 'dictation', None)
+                if dictation is not None:
+                    dictation.prepare_model()
+            elif key == 'dictation.cancelPrepare':
+                dictation = getattr(self.desktop, 'dictation', None)
+                if dictation is not None:
+                    dictation.cancel_prepare()
+            elif key == 'dictation.toggle':
+                dictation = getattr(self.desktop, 'dictation', None)
+                if dictation is not None:
+                    dictation.toggle()
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:

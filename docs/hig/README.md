@@ -17,7 +17,7 @@ This is the target for new and existing native apps, the compositor and both she
 * [Protect the work](safety.md) · [Undo](safety.md#undo-and-redo) · [Trash](safety.md#trash-and-permanent-loss) · [Version history](safety.md#version-history) · [Offline edits](safety.md#working-through-an-outage) · [Retries](safety.md#respect-the-service)
 * [Shared workflows](workflows.md) · [Jobs and retries](workflows.md#jobs-and-partial-completion) · [File commands](workflows.md#open-save-and-export) · [Print](workflows.md#print) · [Permissions](workflows.md#accounts-and-permissions) · [Outbox](workflows.md#outbox-and-delivery)
 
-**Interaction reference** · [Close and Quit](#purposeful-lifetime) · [Activities](#activities) · [Notifications](#desktop-notifications) · [History and grouping](#notification-history) · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [Clipboard history](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
+**Interaction reference** · [Close and Quit](#purposeful-lifetime) · [Activities](#activities) · [Notifications](#desktop-notifications) · [History and grouping](#notification-history) · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [Clipboard history](#clipboard-history) · [Voice dictation](#on-device-voice-dictation) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
 
 ## 1. Principles and motion
 
@@ -626,6 +626,7 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
 | Shell | Super+N | Toggle Notifications and [Activities](#activities) |
 | Shell | Super+V | Open Clipboard History |
+| Shell | Alt+D / Super+D | Toggle opt-in [On-Device Voice Dictation](#on-device-voice-dictation) when enabled in Settings |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
 | Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
 | Window | Super+Z | Toggle [Arrange Windows…](tiling.md) for the focused window |
@@ -699,6 +700,23 @@ Use the system multi-click interval. A drag over a link selects text. Follow the
 * One trusted session service observes eligible offers. Only the shell renders the list. Apps receive the selected item only on explicit user action. Do not enable history for a seat without the required clipboard access.
 
 **Rejected** — Persistent automatic collection on disk would make copying a password an invisible storage decision. Showing or hiding a panel icon on clipboard non-emptiness shifts neighboring targets on the first copy while failing to help before history is enabled.
+
+### On-Device Voice Dictation
+
+Inspired by Googlebook OS's *Rambler*, **On-Device Voice Dictation** turns explicit push-to-talk speech into clean punctuated prose strictly locally with zero cloud requests, no background wake-word listening and zero retention of spoken audio or text.
+
+* **Opt-in only.** Dictation starts **Off** in **System Settings → Input Devices → Dictation** (searchable via `Ctrl+F` with keywords `"dictation voice speech whisper microphone rambler typing"`). No microphone stream is ever opened until dictation is enabled and explicitly triggered with **Alt+D** / **Super+D** or the user-authenticated `$XDG_RUNTIME_DIR/lumen-dictation.sock` (`$LUMEN_OUT/toggle-dictation`) control path.
+* **Hardware privacy integration.** While listening, dictation records from the default PulseAudio/PipeWire input source into a private `0600` WAV buffer inside `$XDG_RUNTIME_DIR/lumen-dictation/`—automatically lighting up the top-panel green **Hardware Privacy Pill** (`Voice Dictation using Microphone`). The microphone stream closes and the temporary audio buffer is unlinked immediately on commit (**Done** / **Return**), cancel (**Escape**), focus loss, error or screen lock. Spoken audio and dictated text are never logged, persisted to disk or passed through command-line arguments.
+* **Hardware-conscious local engines.** Prefer Vulkan GPU `whisper-cli` (`whisper.cpp`) with quantized GGML models (`ggml-large-v3-turbo-q5_0.bin`, `ggml-medium.en-q8_0.bin` or `ggml-small.en-q8_0.bin` under `~/.local/share/lumenstep/whisper/`). Otherwise use `faster-whisper` strictly on physical cores with `cpu_threads=8`, `compute_type="int8"`, `vad_filter=True` and `nice -n 15`. Model downloads are explicit user actions in personal online sessions, reported in [Activities](#activities), verified by SHA-256 and blocked offline or in Preview/demo sessions.
+* **On-device prose cleanup (`Clean up speech`).** Enabled by default (turn off to commit raw unedited transcripts). Before commit, the local prose refiner:
+  * Strips conversational fillers and vocal hesitations (`"um"`, `"uh"`, `"er"`, `"like, you know"`, `"sort of"`) and repeated word stutters (`"the the"` → `"the"`).
+  * Resolves natural mid-sentence self-corrections (`"meet on Tuesday, no wait, Wednesday"` → `"Meet on Wednesday."`, `"at 3 PM, actually 4 PM"` → `"At 4 PM."`, and `"scratch that"` clause removal).
+  * Formats spoken structural cues (`"new line"`, `"new paragraph"`, `"bullet point …"` → `- `, `"action item …"` → `- [ ] `) and applies sentence capitalization and smart punctuation without requiring users to speak `"period"` or `"comma"` for every pause, while still honoring explicit `"comma"`, `"period"`, `"colon"`, `"semicolon"`, `"question mark"` and `"exclamation point"`.
+* **Floating dictation pill.** Centered above the Dock in both GTK and AppKit shells as a compact, non-focus-stealing raised overlay (`440 × 84` inside its shadow frame, `ON_DEMAND` keyboard mode so focused text fields keep their caret until **Return** or **Escape** acts on the pill). It renders a 7-bar live audio waveform driven by real microphone RMS peaks (`0 ms` stationary level indicator under Reduce Motion), tabular elapsed seconds (`0:08`), a status indicator and label (`Listening…`, `Refining…` or `Microphone muted`), a live partial/cleaned preview line, **`Done` (`Return`)** and **`Cancel` (`Escape`)**, and AT-SPI accessible status. Committed text is delivered via direct Wayland text input (`wtype -` over stdin) or safe clipboard fallback (`wl-copy` over stdin) when direct typing is unavailable.
+
+**Acceptance.** Triggering **Alt+D** / **Super+D** while disabled opens no microphone stream. Enabling dictation in **System Settings → Input Devices → Dictation** and triggering it opens a private `0600` buffer, shows the floating waveform pill and lights the top-panel green **Hardware Privacy Pill**. Speaking `"um uh meet on Tuesday, no wait, Wednesday"` with **Clean up speech** on commits `"Meet on Wednesday."`, closes the mic stream, unlinks the WAV immediately and transitions the Privacy Pill cleanly to **Recently used**. **Escape**, focus loss, error and screen lock each stop capture and unlink the buffer without committing text; muting the microphone shows **Microphone muted**; **Reduce Motion** settles waveform bars in `0 ms`.
+
+**Rejected** — Always-on wake words or cloud speech APIs violate LumenStep's explicit-invocation and zero-cloud privacy contracts. Logging transcripts or passing dictated text via process `argv` exposes private speech to process lists and session logs.
 
 ### Drag and drop
 
@@ -861,6 +879,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Zoom a marked point ten steps in and out at 1.25×. Repeat on a wrapped paragraph | Within one logical unit before boundary clamping on canvas. Same character remains under the pointer after reflow |
 | Check light, dark, black/white custom seeds, reduced motion, high contrast, RTL and Orca | Contrast floors hold. No moving transitions in reduced motion. Every action is named, reachable, visibly focused and cancellable where applicable |
 | Shake the pointer back and forth (≥ 3 reversals in 450 ms), then repeat during a button drag, interactive window move, pointer lock and under Reduce Motion | Cursor magnifies smoothly to 2.5×–3.0× via `spatialFast` with exact proportional hotspot alignment and returns smoothly to 1.0× within ~600 ms after stopping. All suppressed states stay at 1.0× and never open an assistant or popup |
+| Trigger **On-Device Voice Dictation** while disabled, enable it in **System Settings → Input Devices → Dictation**, capture speech containing fillers, a self-correction and bullet cues, then test **Escape**, muted mic, focus loss, screen lock and Reduce Motion across GTK and AppKit shells | Disabled state opens no mic stream. Active capture lights the green **Hardware Privacy Pill**, shows the floating 7-bar waveform pill with tabular timer, delivers cleaned prose over stdin, stops the mic and unlinks the `0600` WAV immediately on every exit path, shows **Microphone muted** when muted, and renders stationary `0 ms` bars under Reduce Motion |
 
 ### App walkthroughs
 

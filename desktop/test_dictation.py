@@ -1,0 +1,749 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit, Settings UI, and dual-shell Wayland tests for On-Device Voice Dictation (W4.3)."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+import wave
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import dictation
+
+
+class DictationUnitTests(unittest.TestCase):
+    def test_z16_backend_priority_and_faster_whisper_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp) / 'whisper'
+            wdir.mkdir()
+            small_bin = wdir / 'ggml-small.en-q8_0.bin'
+            small_bin.write_bytes(b'quantized-ggml-fixture')
+            med_bin = wdir / 'ggml-medium.en-q8_0.bin'
+            med_bin.write_bytes(b'quantized-ggml-medium')
+
+            # 1. whisper-cli Vulkan wins when binary + quantized model exist
+            info = dictation.discover_backend(
+                'small.en',
+                whisper_dir=wdir,
+                which_fn=lambda name: '/usr/local/bin/whisper-cli' if name == 'whisper-cli' else None,
+                find_spec_fn=lambda _name: object(),
+                env={},
+            )
+            self.assertEqual(info['backend'], 'whisper_vulkan')
+            self.assertEqual(info['label'], 'whisper.cpp (Vulkan)')
+            self.assertTrue(info['ready'])
+            self.assertEqual(info['model_path'], str(small_bin))
+
+            cmd = dictation.build_whisper_cli_command(info['binary'], info['model_path'], '/tmp/a.wav')
+            self.assertEqual(cmd[0], '/usr/local/bin/whisper-cli')
+            self.assertIn('-t', cmd)
+            self.assertEqual(cmd[cmd.index('-t') + 1], '8')
+
+            # Selecting distil-medium.en prefers medium quantized model
+            med_info = dictation.discover_backend(
+                'distil-medium.en',
+                whisper_dir=wdir,
+                which_fn=lambda name: '/usr/local/bin/whisper-cli' if name == 'whisper-cli' else None,
+                find_spec_fn=lambda _name: None,
+                env={},
+            )
+            self.assertEqual(med_info['model_path'], str(med_bin))
+
+            # 2. faster-whisper fallback strictly enforces z16 rules
+            fw = dictation.discover_backend(
+                'small.en',
+                whisper_dir=wdir,
+                which_fn=lambda _name: None,
+                find_spec_fn=lambda _name: object(),
+                env={},
+            )
+            self.assertEqual(fw['backend'], 'faster_whisper')
+            self.assertEqual(fw['label'], 'faster-whisper (int8 · 8 threads)')
+            cfg = fw['config']
+            self.assertEqual(cfg['cpu_threads'], 8)
+            self.assertEqual(cfg['compute_type'], 'int8')
+            self.assertTrue(cfg['vad_filter'])
+            self.assertEqual(cfg['nice'], 15)
+            fw_cmd = dictation.build_faster_whisper_command('/tmp/a.wav', 'small.en')
+            self.assertEqual(fw_cmd[:3], ['nice', '-n', '15'])
+            parsed_cfg = json.loads(fw_cmd[6])
+            self.assertEqual(parsed_cfg['cpu_threads'], 8)
+            self.assertEqual(parsed_cfg['compute_type'], 'int8')
+            self.assertTrue(parsed_cfg['vad_filter'])
+
+            # 3. Neither available -> Model required
+            none_info = dictation.discover_backend(
+                'small.en',
+                whisper_dir=Path(tmp) / 'empty',
+                which_fn=lambda _name: None,
+                find_spec_fn=lambda _name: None,
+                env={},
+            )
+            self.assertEqual(none_info['backend'], 'unavailable')
+            self.assertEqual(none_info['label'], 'Model required')
+            self.assertFalse(none_info['ready'])
+
+    def test_rambler_prose_refiner_cases(self):
+        cases = (
+            (
+                'um uh so the the release',
+                'So the release.',
+            ),
+            (
+                'ship on Thursday, no wait, Friday afternoon',
+                'Ship on Friday afternoon.',
+            ),
+            (
+                'meet on Tuesday, no wait, Wednesday',
+                'Meet on Wednesday.',
+            ),
+            (
+                'at 3 PM, actually 4 PM',
+                'At 4 PM.',
+            ),
+            (
+                'Send the draft to Bob, scratch that, send it to Alice',
+                'Send it to Alice.',
+            ),
+            (
+                'First note. Delete this part, scratch that',
+                'First note.',
+            ),
+            (
+                'agenda colon bullet point design review bullet point ship packages',
+                'Agenda:\n- Design review\n- Ship packages',
+            ),
+            (
+                'action item review logs action item ship update',
+                '- [ ] Review logs\n- [ ] Ship update',
+            ),
+            (
+                'hello comma world exclamation point',
+                'Hello, world!',
+            ),
+            (
+                'um, like, you know, I I think we should ship sort of early',
+                'I think we should ship early.',
+            ),
+            (
+                'are you ready for the review',
+                'Are you ready for the review?',
+            ),
+            (
+                'book a flight to Boston, no wait, Chicago',
+                'Book a flight to Chicago.',
+            ),
+            (
+                'we need 5 copies, actually 10 copies',
+                'We need 10 copies.',
+            ),
+            (
+                'I like tea and it looks like rain',
+                'I like tea and it looks like rain.',
+            ),
+            (
+                'first paragraph new paragraph second paragraph',
+                'First paragraph.\n\nSecond paragraph.',
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(dictation.refine_prose(raw, clean_speech=True), expected)
+
+        raw_uncleaned = 'um uh so the the release'
+        self.assertEqual(dictation.refine_prose(raw_uncleaned, clean_speech=False), raw_uncleaned)
+
+    def test_private_wav_rms_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = Path(tmp)
+            wav_path, fd = dictation.create_private_wav(rt)
+            try:
+                self.assertEqual((wav_path.parent.stat().st_mode & 0o777), 0o700)
+                self.assertEqual((wav_path.stat().st_mode & 0o777), 0o600)
+                samples = struct.pack('<' + 'h' * 160, *([0, 12000, -12000, 6000] * 40))
+                os.write(fd, samples)
+                dictation.finalize_wav_header(fd, len(samples))
+            finally:
+                os.close(fd)
+
+            rms = dictation.pcm16_rms(samples)
+            self.assertGreater(rms, 0.3)
+            self.assertLessEqual(rms, 1.0)
+            self.assertEqual(dictation.pcm16_rms(b'\x00' * 160), 0.0)
+
+            with wave.open(str(wav_path), 'rb') as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getframerate(), 16000)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertEqual(wf.getnframes(), 160)
+
+            # Verify test backend accepts 0600 WAV and rejects world-readable WAV
+            os.chmod(wav_path, 0o644)
+            with self.assertRaises(PermissionError):
+                dictation.transcribe_wav(
+                    wav_path,
+                    {'backend': 'test'},
+                    fixture={'raw_text': 'secret speech'},
+                )
+            os.chmod(wav_path, 0o600)
+            self.assertEqual(
+                dictation.transcribe_wav(
+                    wav_path,
+                    {'backend': 'test'},
+                    fixture={'raw_text': 'um hello'},
+                ),
+                'um hello',
+            )
+            dictation.cleanup_wav(wav_path)
+            self.assertFalse(wav_path.exists())
+
+    def test_waveform_bars_reduced_motion_and_normal(self):
+        quiet = dictation.update_waveform_bars([0.9] * 7, 0.0, reduced_motion=True)
+        loud = dictation.update_waveform_bars([0.12] * 7, 0.85, reduced_motion=True)
+        self.assertEqual(len(quiet), 7)
+        self.assertEqual(quiet, [0.12] * 7)  # 0 ms instant snap!
+        self.assertGreater(loud[3], 0.8)     # center peak snaps immediately!
+        # Same input produces identical stationary bars regardless of phase
+        self.assertEqual(
+            loud,
+            dictation.update_waveform_bars([0.12] * 7, 0.85, reduced_motion=True, phase=1.7),
+        )
+        # Normal motion eases smoothly rather than snapping all the way to 0.12 in one step
+        smooth = dictation.update_waveform_bars([0.9] * 7, 0.0, reduced_motion=False)
+        self.assertGreater(smooth[3], 0.5)
+
+    def test_model_installer_offline_block_sha256_and_activities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp) / 'whisper'
+            fake_bytes = b'fake-whisper-model-bytes' * 12
+            good_sha = hashlib.sha256(fake_bytes).hexdigest()
+
+            class FakeResp(io.BytesIO):
+                def __init__(self, data):
+                    super().__init__(data)
+                    self.headers = {'Content-Length': str(len(data))}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    self.close()
+
+            # Preview/demo session blocked
+            preview = dictation.ModelInstaller(whisper_dir=wdir, personal=False)
+            self.assertFalse(preview.can_prepare())
+            with self.assertRaises(RuntimeError):
+                preview.install_sync('small.en', expected_sha256=good_sha)
+
+            # Personal session offline blocked
+            offline_inst = dictation.ModelInstaller(whisper_dir=wdir, personal=True)
+            self.assertFalse(offline_inst.can_prepare(offline=True))
+            with self.assertRaises(RuntimeError):
+                offline_inst.install_sync('small.en', offline=True, expected_sha256=good_sha)
+
+            # Bad SHA-256 deletes temp file and leaves no destination file
+            acts = MagicMock()
+            bad_inst = dictation.ModelInstaller(
+                whisper_dir=wdir,
+                personal=True,
+                activities=acts,
+                opener=lambda _url, timeout=30: FakeResp(fake_bytes),
+            )
+            with self.assertRaises(ValueError):
+                bad_inst.install_sync('small.en', expected_sha256='0' * 64, url='https://example.invalid/m.bin')
+            self.assertEqual(list(wdir.glob('*')), [])
+            acts.upsert.assert_called()
+            acts.finish.assert_called_once()
+
+            # Good SHA-256 atomically installs model file
+            good_inst = dictation.ModelInstaller(
+                whisper_dir=wdir,
+                personal=True,
+                activities=acts,
+                opener=lambda _url, timeout=30: FakeResp(fake_bytes),
+            )
+            dest = good_inst.install_sync('small.en', expected_sha256=good_sha, url='https://example.invalid/m.bin')
+            self.assertEqual(dest.read_bytes(), fake_bytes)
+            self.assertIn('ready offline', good_inst.status)
+
+    def test_deliver_text_uses_stdin_never_argv(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return MagicMock(returncode=0)
+
+        secret = 'Meet on Wednesday.'
+        # Primary: wtype - with stdin
+        res = dictation.deliver_text(
+            secret,
+            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
+            run_fn=fake_run,
+            env={},
+        )
+        self.assertEqual(res, 'typed')
+        self.assertEqual(calls[0][0], ['/usr/bin/wtype', '-'])
+        self.assertNotIn(secret, ' '.join(calls[0][0]))
+        self.assertEqual(calls[0][1]['input'], secret.encode('utf-8'))
+
+        # Fallback: wl-copy with stdin when wtype missing
+        calls.clear()
+        res = dictation.deliver_text(
+            secret,
+            which_fn=lambda name: '/usr/bin/wl-copy' if name == 'wl-copy' else None,
+            run_fn=fake_run,
+            env={},
+        )
+        self.assertEqual(res, 'clipboard')
+        self.assertEqual(calls[0][0], ['/usr/bin/wl-copy', '--type', 'text/plain;charset=utf-8'])
+        self.assertEqual(calls[0][1]['input'], secret.encode('utf-8'))
+
+    def test_opt_in_default_and_command_privacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = Path(tmp) / 'rt'
+            out = Path(tmp) / 'out'
+            rt.mkdir()
+            out.mkdir()
+            desktop = MagicMock(layers=None, switcher=None, privacy=None, settings=None, activities=None)
+            with patch.object(dictation, 'GLib', None):
+                ctrl = dictation.DictationController(
+                    desktop,
+                    out_dir=out,
+                    runtime_dir=rt,
+                    pref_path=rt / 'prefs.json',
+                    whisper_dir=rt / 'whisper',
+                    personal=False,
+                )
+                self.assertFalse(ctrl.config.enabled)
+                self.assertTrue(ctrl.config.clean_speech)
+                self.assertFalse(ctrl.start())
+                self.assertEqual(ctrl.state, 'idle')
+                status = ctrl.handle_command('status')
+                self.assertTrue(status['ok'])
+                self.assertNotIn('preview', status)
+                self.assertNotIn('wav', json.dumps(status).lower())
+
+
+def _sample_inputs_state() -> dict:
+    return {
+        'layout': 1,
+        'layoutNames': ['System default', 'English (US)', 'English (UK)'],
+        'second': 0,
+        'secondNames': ['None', 'English (US)', 'English (UK)'],
+        'compose': 0,
+        'composeNames': ['System default', 'Menu', 'Right Control'],
+        'repeatRate': 25,
+        'repeatDelay': 600,
+        'mouse.speed': 50,
+        'mouse.accelProfile': 1,
+        'mouse.leftHanded': 0,
+        'mouse.naturalScroll': 0,
+        'pad.speed': 50,
+        'pad.leftHanded': 0,
+        'pad.naturalScroll': 0,
+        'pad.scrollMethod': 0,
+        'pad.clickMethod': 0,
+        'pad.tap': 1,
+        'pad.disableWhileTyping': 1,
+        'pad.sendEventsMode': 0,
+        'stick.speed': 50,
+        'stick.accelProfile': 1,
+    }
+
+
+def _sample_dictation_state(**overrides) -> dict:
+    base = {
+        'enabled': False,
+        'cleanSpeech': True,
+        'model': 'small.en',
+        'modelIndex': 0,
+        'modelNames': ['Small English (Fast)', 'Distil-Medium English'],
+        'shortcut': 'Alt+D / Super+D',
+        'engineLabel': 'whisper.cpp (Vulkan)',
+        'engineKind': 'whisper_vulkan',
+        'modelReady': True,
+        'canPrepare': True,
+        'downloading': False,
+        'downloadProgress': 0.0,
+        'modelStatus': 'Small English (Fast) verified and ready offline.',
+        'state': 'idle',
+        'error': '',
+        'note': '',
+    }
+    base.update(overrides)
+    return base
+
+
+def _run_settings_ui(app: str, theme: str, out: str) -> None:
+    class Driver:
+        def __init__(self):
+            self.mine, theirs = socket.socketpair()
+            env = dict(os.environ, LUMEN_SESSION_TEST='1', LUMEN_OUT=out)
+            self.process = subprocess.Popen(
+                [app + '/LumenSettings', '-GSTheme', theme, '-GSSuppressAppIcon', 'YES'],
+                stdin=theirs, env=env,
+            )
+            theirs.close()
+            self.mine.settimeout(0.2)
+            self.buffer = b''
+            self.window = None
+
+        def send(self, payload):
+            self.mine.sendall(json.dumps(payload).encode() + b'\n')
+
+        def messages(self, wait=0.7):
+            found = []
+            end = time.time() + wait
+            while time.time() < end:
+                try:
+                    chunk = self.mine.recv(65536)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    raise AssertionError('Settings closed its channel unexpectedly')
+                self.buffer += chunk
+                while b'\n' in self.buffer:
+                    line, self.buffer = self.buffer.split(b'\n', 1)
+                    found.append(json.loads(line))
+            return found
+
+        def xdo(self, *args):
+            return subprocess.run(['xdotool', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        def find(self):
+            self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^System Settings$').split()[0]
+            self.xdo('windowfocus', self.window, 'sleep', '.4')
+
+        def key(self, name):
+            self.xdo('key', '--clearmodifiers', name)
+            time.sleep(0.25)
+
+        def type(self, text):
+            self.xdo('type', '--delay', '35', '--clearmodifiers', text)
+            time.sleep(0.25)
+
+        def shot(self, name):
+            time.sleep(0.45)
+            subprocess.run(['import', '-window', self.window, f'{out}/{name}.png'], check=True)
+
+        def appearance(self, mode):
+            with open(os.environ['XDG_RUNTIME_DIR'] + '/lumen-appearance', 'w') as f:
+                f.write(f'{mode} 4263EB 0\n')
+            time.sleep(0.9)
+
+    def expect(msgs, key):
+        for m in msgs:
+            if m[0] == key:
+                return m
+        raise AssertionError(f'{key!r} not found in {msgs!r}')
+
+    d = Driver()
+    try:
+        d.find()
+        d.xdo('windowmove', d.window, '20', '20', 'windowsize', d.window, '900', '740', 'sleep', '.4')
+        payload = lambda st, **kw: dict(
+            accounts=0, personal=1, seat=1, manager=0,
+            inputs=_sample_inputs_state(), dictation=st, note='', **kw,
+        )
+
+        # 1. Start on Network, search "dictation" via Ctrl+F -> opens Input Devices -> Dictation tab!
+        d.appearance('light')
+        d.send(payload(_sample_dictation_state(), page=0))
+        d.messages(0.4)
+        d.key('ctrl+f')
+        d.type('dictation')
+        d.key('Return')
+        time.sleep(0.4)
+        assert Path(out, 'settings-page').read_text().strip() == 'Input Devices'
+        d.shot('settings-dictation-light')
+
+        # 2. Toggle Enable Voice Dictation with Space
+        d.key('space')
+        msg = expect(d.messages(), 'dictation.enabled')
+        assert msg[1] == 1, msg
+
+        # 3. Search "Clean up speech" -> toggle off with Space
+        d.send(payload(_sample_dictation_state(enabled=True)))
+        d.messages(0.2)
+        d.key('ctrl+f')
+        d.type('clean up speech')
+        d.key('Return')
+        d.key('space')
+        msg = expect(d.messages(), 'dictation.cleanSpeech')
+        assert msg[1] == 0, msg
+
+        # 4. Search "Speech engine" -> verifies routing to Dictation tab
+        d.send(payload(_sample_dictation_state(enabled=True, cleanSpeech=True)))
+        d.messages(0.2)
+        d.key('ctrl+f')
+        d.type('speech engine')
+        d.key('Return')
+        time.sleep(0.3)
+        assert Path(out, 'settings-page').read_text().strip() == 'Input Devices'
+
+        # 5. Dark mode capture
+        d.appearance('dark')
+        d.send(payload(_sample_dictation_state(enabled=True, cleanSpeech=True)))
+        d.messages(0.3)
+        d.shot('settings-dictation-dark')
+
+        # 6. Compact 320px capture
+        d.appearance('light')
+        d.send(payload(_sample_dictation_state(enabled=True, cleanSpeech=True)))
+        d.xdo('windowsize', d.window, '320', '720', 'sleep', '.5')
+        d.shot('settings-dictation-compact-320')
+
+        print('Verified System Settings -> Input Devices -> Dictation (Light, Dark, Ctrl+F search, toggles, compact 320px)')
+    finally:
+        d.process.terminate()
+
+
+def _run_shell_integration(shell_ui: str) -> None:
+    import gi
+    gi.require_version('Gdk', '3.0')
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gtk
+
+    import shell
+
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    out_dir = Path(os.environ['LUMEN_OUT'])
+    shots_dir = Path('/shots')
+    capture_file = out_dir / 'committed-text.txt'
+    fixture_path = runtime / dictation.TEST_HOOK_FILENAME
+
+    os.environ['LUMEN_RUN'] = str(runtime)
+    os.environ['LUMEN_DICTATION_TEST'] = '1'
+    os.environ['LUMEN_DICTATION_CAPTURE_FILE'] = str(capture_file)
+
+    sample_raw = 'um uh meet on Tuesday, no wait, Wednesday at 3 PM, actually 4 PM'
+    sample_partial = 'um uh meet on Tuesday, no wait, Wednesday…'
+    fixture_path.write_text(json.dumps({
+        'engineLabel': 'whisper.cpp (Vulkan)',
+        'partial_text': sample_partial,
+        'raw_text': sample_raw,
+        'delayMs': 120,
+    }), encoding='utf-8')
+
+    def pump(seconds: float = 0.0, cond=None):
+        deadline = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            if cond is not None and cond():
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        if cond is not None:
+            raise AssertionError(
+                f'[{shell_ui}] Timed out; dict={desktop.dictation.state}, '
+                f'privacy={desktop.privacy.snapshot()}'
+            )
+
+    def send_sock(cmd: str) -> dict:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(str(desktop.dictation.socket_path))
+        s.setblocking(False)
+        try:
+            s.sendall((cmd + '\n').encode('utf-8'))
+            buf = b''
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                try:
+                    chunk = s.recv(4096)
+                except BlockingIOError:
+                    time.sleep(0.01)
+                    continue
+                if not chunk:
+                    break
+                buf += chunk
+                if b'\n' in buf:
+                    return json.loads(buf.split(b'\n', 1)[0].decode('utf-8'))
+            raise AssertionError(f'Timed out waiting for socket reply to {cmd!r}')
+        finally:
+            s.close()
+
+    def capture(filename: str):
+        subprocess.run(['grim', '-o', 'HEADLESS-1', str(shots_dir / filename)], check=True)
+
+    def list_wavs() -> list[Path]:
+        wdir = runtime / dictation.WAV_DIR_NAME
+        return list(wdir.glob('*.wav')) if wdir.is_dir() else []
+
+    with patch.object(shell, 'choose_startup_app', return_value=None):
+        desktop = shell.Desktop()
+
+    try:
+        if shell_ui == 'appkit':
+            pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
+        else:
+            assert desktop.layers is None
+            pump(0.6)
+
+        # 1. Opt-in Off default: trigger file does NOT open mic or show pill
+        assert desktop.dictation.config.enabled is False
+        (out_dir / dictation.TRIGGER_FILENAME).touch()
+        pump(0.6)
+        assert desktop.dictation.state == 'idle'
+        assert not desktop.dictation.is_open()
+        assert list_wavs() == []
+        print(f'[{shell_ui}] 1. Opt-in Off default verified (no mic stream, no pill)')
+
+        # 2. Enable dictation and trigger via $LUMEN_OUT/toggle-dictation
+        desktop.dictation.set_enabled(True)
+        (out_dir / dictation.TRIGGER_FILENAME).touch()
+        pump(3.0, lambda: desktop.dictation.state == 'listening' and desktop.dictation.is_open())
+
+        # Verify private 0600 WAV buffer exists
+        wavs = list_wavs()
+        assert len(wavs) == 1, wavs
+        assert (wavs[0].stat().st_mode & 0o777) == 0o600, oct(wavs[0].stat().st_mode)
+
+        # Verify green Hardware Privacy Pill lights up in the top panel!
+        desktop.privacy.refresh_now()
+        pump(4.0, lambda: 'mic' in desktop.privacy.snapshot()['active_caps'])
+        priv_snap = desktop.privacy.snapshot()
+        assert priv_snap['mode'] == 'active', priv_snap
+        assert 'Voice Dictation' in priv_snap['accessible_label'], priv_snap
+
+        # Allow a couple waveform frames so bars look lively for screenshots
+        pump(0.55)
+        if desktop.settings.appearance.effective_scheme() == 'dark':
+            desktop.toggle_scheme()
+            pump(0.45)
+        desktop.dictation.sync_appearance()
+        desktop.privacy.sync_appearance()
+        pump(0.4)
+        capture(f'{shell_ui}-dictation-pill-light.png')
+
+        desktop.toggle_scheme()
+        pump(0.55)
+        desktop.dictation.sync_appearance()
+        desktop.privacy.sync_appearance()
+        pump(0.4)
+        capture(f'{shell_ui}-dictation-pill-dark.png')
+
+        # Return to light mode
+        desktop.toggle_scheme()
+        pump(0.35)
+        print(f'[{shell_ui}] 2. Floating waveform pill + green Privacy Pill verified (Light & Dark screenshots captured)')
+
+        # 3. Commit via control socket -> verify Rambler cleaned prose, mic stop, WAV unlink, Privacy Pill -> recent
+        status = send_sock('status')
+        assert status['ok'] and status['state'] == 'listening'
+        assert 'Wednesday' not in json.dumps(status)  # never leaks spoken text!
+        send_sock('commit')
+        pump(4.0, lambda: desktop.dictation.state == 'idle' and capture_file.is_file())
+        committed = capture_file.read_text(encoding='utf-8')
+        assert committed == 'Meet on Wednesday at 4 PM.', repr(committed)
+        assert list_wavs() == [], f'WAV buffer leaked: {list_wavs()}'
+        assert not desktop.dictation.is_open()
+        pump(3.0, lambda: 'mic' not in desktop.privacy.snapshot()['active_caps'])
+        assert desktop.privacy.snapshot()['mode'] == 'recent'
+        capture_file.unlink(missing_ok=True)
+        print(f'[{shell_ui}] 3. Commit pipeline verified: cleaned prose delivered, WAV unlinked, Privacy Pill -> recent')
+
+        # 4. Escape cancel -> stops mic, unlinks WAV, commits nothing
+        send_sock('start')
+        pump(2.0, lambda: desktop.dictation.state == 'listening')
+        assert len(list_wavs()) == 1
+        send_sock('cancel')
+        pump(2.0, lambda: desktop.dictation.state == 'idle')
+        assert list_wavs() == []
+        assert not capture_file.exists()
+        assert not desktop.dictation.is_open()
+        print(f'[{shell_ui}] 4. Cancel path verified (WAV deleted, nothing committed)')
+
+        # 5. Muted-microphone warning state via real pactl set-source-mute
+        subprocess.run(['pactl', 'set-source-mute', 'virtual_mic', '1'], check=True)
+        try:
+            send_sock('start')
+            pump(2.0, lambda: desktop.dictation.state == 'muted' and desktop.dictation.is_open())
+            assert desktop.dictation.pill_payload()['statusLabel'] == 'Microphone muted'
+            assert list_wavs() == []
+            send_sock('cancel')
+            pump(1.5, lambda: desktop.dictation.state == 'idle')
+        finally:
+            subprocess.run(['pactl', 'set-source-mute', 'virtual_mic', '0'], check=True)
+        print(f'[{shell_ui}] 5. Muted-microphone warning state verified')
+
+        # 6. Screen-lock immediate abort
+        lock_file = runtime / 'locked'
+        send_sock('start')
+        pump(2.0, lambda: desktop.dictation.state == 'listening')
+        assert len(list_wavs()) == 1
+        lock_file.touch()
+        try:
+            pump(2.0, lambda: desktop.dictation.state == 'idle')
+            assert list_wavs() == []
+            assert not capture_file.exists()
+            assert not desktop.dictation.is_open()
+            assert not desktop.dictation.start()  # refuses while locked
+        finally:
+            lock_file.unlink(missing_ok=True)
+        print(f'[{shell_ui}] 6. Screen-lock immediate abort verified')
+
+        # 7. Focus-loss abort
+        send_sock('start')
+        pump(2.0, lambda: desktop.dictation.state == 'listening')
+        desktop.dictation._focused_window_id = 101
+        desktop.dictation.on_focus_changed(202)
+        pump(1.5, lambda: desktop.dictation.state == 'idle')
+        assert list_wavs() == []
+        assert not capture_file.exists()
+        print(f'[{shell_ui}] 7. Focus-loss abort verified')
+
+        # 8. Reduce Motion (0 ms stationary waveform bars)
+        os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
+        try:
+            assert desktop.dictation.is_reduced_motion() is True
+            desktop.dictation.bars = [0.12] * dictation.WAVEFORM_BARS
+            bars_a = dictation.update_waveform_bars([0.12] * 7, 0.72, reduced_motion=True, phase=0.0)
+            bars_b = dictation.update_waveform_bars([0.95] * 7, 0.72, reduced_motion=True, phase=2.3)
+            assert bars_a == bars_b
+            send_sock('start')
+            pump(1.5, lambda: desktop.dictation.state == 'listening')
+            assert desktop.dictation.pill_payload()['reducedMotion'] is True
+            send_sock('cancel')
+            pump(1.5, lambda: desktop.dictation.state == 'idle')
+        finally:
+            os.environ.pop('LUMEN_REDUCED_MOTION', None)
+        print(f'[{shell_ui}] 8. Reduce Motion (0 ms) verified')
+
+        if shell_ui == 'appkit':
+            assert desktop.layers is not None, 'AppKit layers dropped!'
+    finally:
+        fixture_path.unlink(missing_ok=True)
+        (runtime / 'locked').unlink(missing_ok=True)
+        desktop.dictation.shutdown()
+        desktop.privacy.shutdown()
+        if desktop.layers:
+            desktop.layers.stop()
+
+
+if __name__ == '__main__':
+    mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
+    if mode == 'unit':
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(DictationUnitTests)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        raise SystemExit(0 if res.wasSuccessful() else 1)
+    if mode == 'settings':
+        _run_settings_ui(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif mode == 'shell':
+        _run_shell_integration(sys.argv[2])
+    else:
+        raise SystemExit(f'Unknown mode: {mode}')

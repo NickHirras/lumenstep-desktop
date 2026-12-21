@@ -45,8 +45,8 @@ static const SettingsPage settingsPages[] = {
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
      @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable apply changes reset"},
-    {10, Hardware, @"Input Devices", @"Set keyboard and pointer preferences for supported devices",
-     @""},
+    {10, Hardware, @"Input Devices", @"Set keyboard, pointer and on-device voice dictation preferences",
+     @"keyboard mouse touchpad pointing stick trackpoint dictation voice speech whisper microphone rambler typing"},
 
     {4, Personalization, @"Theme & Colors", @"Choose your colors and schedule light and dark modes",
      @"appearance light dark mode automatic schedule set start times accent custom hex colours apply tint window surfaces restore defaults"},
@@ -124,6 +124,9 @@ static const Destination destinations[]={
     {10,@"input.pad.sendEventsMode",@"Disable with mouse",@"touchpad connected",2},
     {10,@"input.stick.speed",@"Pointing stick speed",@"trackpoint pointer",3},
     {10,@"input.stick.accelProfile",@"Stick acceleration",@"trackpoint pointing pointer",3},
+    {10,@"dictation.enabled",@"Voice dictation",@"dictation voice speech whisper microphone rambler typing",4},
+    {10,@"dictation.cleanSpeech",@"Clean up speech",@"dictation voice speech rambler filler stutter self correction prose punctuation",4},
+    {10,@"dictation.engine",@"Speech engine",@"dictation voice speech whisper vulkan faster-whisper offline model",4},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
     {4,@"light",@"Start times",@"automatic schedule light dark"},
     {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
@@ -2289,6 +2292,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (!v && d && [d->key isEqual:@"continuity.nearby"]) {
         v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
+    if (!v && d && [d->key isEqual:@"dictation.engine"]) {
+        v=[controls objectForKey:@"dictation.model"]
+            ?: ([controls objectForKey:@"dictation.prepare"] ?: [controls objectForKey:@"dictation.enabled"]);
+    }
     return v;
 }
 - (BOOL)select:(NSUInteger)i open:(BOOL)open {
@@ -2325,13 +2332,14 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     for (int pass=0;pass<(filtering ? 3 : 1);pass++) for (int i=0;i<PageCount;i++) {
         const SettingsPage *item=settingsPages+i;
         if (item->page==9 && !number(state,@"accounts")) continue;
-        if (item->page==10 && ![field(state,@"inputs") count]) continue;
+        if (item->page==10 && ![field(state,@"inputs") count] && ![field(state,@"dictation") count]) continue;
         BOOL title=matchesSearch(terms,item->title,nil);
         if (pass==1) {
             if (title) continue;
             for (int j=0;j<MatchCount;j++) {
                 const Destination *d=destinations+j;
                 if (item->page!=d->page) continue;
+                if (item->page==10 && ![field(state,@"inputs") count] && d->tab!=4) continue;
                 NSString *name=[NSString stringWithFormat:@"%@ %@",d->name,item->title];
                 if (!matchesSearch(terms,name,d->aliases)) continue;
                 if (!changed && prior==d) selected=visibleCount;
@@ -2794,6 +2802,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         [self send:@"continuity.handoff.dismiss" value:[key substringFromIndex:27]];
         return;
     }
+    if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"]) {
+        [self send:key value:nil];
+        return;
+    }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
     if ([key isEqual:@"browse"]) {
         browsing=detail=YES; [self send:@"gallery.open" value:@""];
@@ -2980,10 +2992,53 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     NSButton *b=[self button:@"Change in Terminal…" key:@"user.password"];
     [b setEnabled:enabled]; [form addRow:@"Password" controls:[NSArray arrayWithObject:b]];
 }
+- (void)dictationTab {
+    NSDictionary *dict=field(state,@"dictation");
+    BOOL enabled=number(dict,@"enabled");
+    BOOL clean=dict ? ([dict objectForKey:@"cleanSpeech"] ? number(dict,@"cleanSpeech") : YES) : YES;
+    [self check:@"Enable Voice Dictation" key:@"dictation.enabled" on:enabled];
+    [self help:@"Off by default. Audio is captured locally into a private 0600 buffer only while listening and deleted immediately on commit, cancel, focus loss or screen lock."];
+    [self check:@"Clean up filler words and corrections" key:@"dictation.cleanSpeech" on:clean];
+    [self help:@"Removes fillers (\"um\", \"uh\"), stutters and self-corrections (\"no wait\", \"scratch that\"), and formats spoken bullets and punctuation on-device."];
+    NSString *shortcut=[text(dict,@"shortcut") length] ? text(dict,@"shortcut") : @"Alt+D / Super+D";
+    [self row:@"Shortcut" detail:shortcut];
+
+    [self heading:@"On-device speech engine"];
+    NSString *engineLabel=[text(dict,@"engineLabel") length] ? text(dict,@"engineLabel") : @"Model required";
+    [self row:@"Engine" detail:engineLabel];
+    NSArray *modelNames=[field(dict,@"modelNames") count] ? field(dict,@"modelNames") : words(@"Small English (Fast)|Distil-Medium English");
+    int modelIdx=number(dict,@"modelIndex");
+    if (modelIdx<0 || modelIdx>=(int)[modelNames count]) modelIdx=0;
+    [self choice:@"Speech model" key:@"dictation.model" items:modelNames index:modelIdx];
+    BOOL downloading=number(dict,@"downloading");
+    BOOL ready=number(dict,@"modelReady");
+    BOOL canPrepare=number(dict,@"canPrepare");
+    if (downloading) {
+        [self buttons:[NSArray arrayWithObject:[self button:@"Cancel Model Download" key:@"dictation.cancelPrepare"]]];
+    } else {
+        NSButton *prep=[self button:@"Prepare Offline Model…" key:@"dictation.prepare"];
+        [prep setEnabled:!ready && canPrepare];
+        [prep setToolTip:ready ? @"A local speech model is already ready" : (canPrepare ? @"Download and SHA-256 verify a local quantized Whisper model" : @"Available only in online personal sessions")];
+        [self buttons:[NSArray arrayWithObject:prep]];
+    }
+    NSString *modelStatus=text(dict,@"modelStatus");
+    if ([modelStatus length]) [self help:modelStatus];
+    else if (!ready && !canPrepare) [self help:@"Offline and preview sessions cannot download speech models."];
+}
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
-    NSArray *tabs=words(@"Keyboard|Mouse|Touchpad|Pointing Stick");
+    BOOL hasInputs=[field(d,@"layoutNames") count]>0;
+    if (!hasInputs) {
+        [self dictationTab];
+        return;
+    }
+    if (tab<0 || tab>4) tab=0;
+    NSArray *tabs=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
     [self choice:@"Device" key:@"tab" items:tabs index:tab];
+    if (tab==4) {
+        [self dictationTab];
+        return;
+    }
     if (!tab) {
         [self choice:@"Primary layout" key:@"input.layout" items:field(d,@"layoutNames") index:number(d,@"layout")];
         [self choice:@"Second layout" key:@"input.second" items:field(d,@"secondNames") index:number(d,@"second")];
@@ -3961,6 +4016,12 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (page==15) {
         NSString *btErr=text(field(state,@"bluetooth"),@"error");
         if ([btErr length]) return btErr;
+    }
+    if (page==10) {
+        NSString *dErr=text(field(state,@"dictation"),@"error");
+        if ([dErr length]) return dErr;
+        NSString *dNote=text(field(state,@"dictation"),@"note");
+        if ([dNote length]) return dNote;
     }
     if (page==16) {
         NSString *cErr=text(field(state,@"continuity"),@"error");

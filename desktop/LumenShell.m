@@ -391,6 +391,7 @@ static double animationTime(void) {
     NetworkControls *network;
     WorkspaceControls *workspaces;
     PrivacyControls *privacy;
+    DictationPillController *dictation;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -481,6 +482,7 @@ static double animationTime(void) {
     [network syncOutputs:walls];
     [workspaces syncOutputs:walls];
     [privacy syncOutputs:walls];
+    [dictation syncOutputs:walls];
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
@@ -650,6 +652,9 @@ static double animationTime(void) {
         }
         if (!privacy) privacy = [PrivacyControls new];
         [privacy receive:message];
+    } else if ([kind isEqual:@"dictationPill"]) {
+        if (!dictation) dictation = [DictationPillController new];
+        [dictation receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];

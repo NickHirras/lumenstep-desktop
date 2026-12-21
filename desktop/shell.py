@@ -35,6 +35,7 @@ from workspaces import WorkspaceController
 from privacy import PrivacyController
 from activities import ActivitiesController
 from continuity import ContinuityService
+from dictation import DictationController
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -492,6 +493,13 @@ class Desktop:
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
         self.activities = ActivitiesController(self)
+        self.dictation = DictationController(
+            self,
+            surface,
+            out_dir=OUT,
+            personal=PERSONAL,
+            on_change=lambda: self.settings.publish() if self.settings.channel else None,
+        )
         self.continuity = ContinuityService(
             desktop=self,
             personal=PERSONAL,
@@ -622,6 +630,8 @@ class Desktop:
                 self.workspaces.hide()
             if getattr(self, 'privacy', None) and self.privacy.window and Layer.get_monitor(self.privacy.window) == monitor:
                 self.privacy.hide()
+            if getattr(self, 'dictation', None):
+                self.dictation.on_monitor_removed(monitor)
             if self.settings.bluetooth_controls.window and Layer.get_monitor(self.settings.bluetooth_controls.window) == monitor:
                 self.settings.bluetooth_controls.hide()
             if self.settings.network_controls.window and Layer.get_monitor(self.settings.network_controls.window) == monitor:
@@ -646,6 +656,8 @@ class Desktop:
             self.workspaces.sync_appearance()
         if getattr(self, 'privacy', None):
             self.privacy.sync_appearance()
+        if getattr(self, 'dictation', None):
+            self.dictation.sync_appearance()
         if getattr(self, 'activities', None):
             self.activities.sync_appearance()
         if hasattr(self, 'launcher'):
@@ -727,6 +739,8 @@ class Desktop:
             self.workspaces.shutdown()
         if getattr(self, 'privacy', None):
             self.privacy.shutdown()
+        if getattr(self, 'dictation', None):
+            self.dictation.shutdown()
         if getattr(self, 'continuity', None):
             self.continuity.shutdown()
         if getattr(self, 'activities', None):
@@ -891,6 +905,8 @@ class Desktop:
 
     def tick(self):
         self.clipboard.sync_appearance()
+        if getattr(self, 'dictation', None):
+            self.dictation.check_health()
         if getattr(self, 'continuity', None):
             self.continuity.check_timers()
         if self.layers:
