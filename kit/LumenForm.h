@@ -58,7 +58,7 @@
     id target;
     SEL action;
     CGFloat textScale;
-    BOOL touch, rtl, confirmed, dismissed, choseSave, safeDefault;
+    BOOL touch, rtl, confirmed, dismissed, choseSave, safeDefault, constructive;
     NSImage *departure;
     LMSpring travel, scrim;
     CGFloat departFrom;
@@ -79,6 +79,8 @@
 - (void)offerSave:(NSString *)title;
 // For a non-destructive alternative such as Keep Both. Escape still cancels.
 - (void)offerSafeDefault:(NSString *)title;
+// Render the confirm verb in standard ink instead of danger red while keeping Cancel as default.
+- (void)setConstructive:(BOOL)flag;
 // Spotlight a target subview (such as one split pane) while dimming siblings.
 - (void)setHighlightView:(NSView *)view;
 - (NSView *)highlightView;

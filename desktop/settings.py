@@ -34,7 +34,7 @@ DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14, bluetooth=15, continuity=16)
+             about=14, bluetooth=15, continuity=16, actions=17, ai=17)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -54,6 +54,8 @@ def setting_page(key):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if prefix == 'dictation':
         return PAGES['input']
+    if prefix in ('ai', 'actions'):
+        return PAGES['actions']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
@@ -1278,6 +1280,13 @@ class Settings:
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
+                    ai=self.desktop.ai.snapshot() if getattr(self.desktop, 'ai', None) is not None else {},
+                    actionsProviders=(
+                        history.actions.providers_snapshot()
+                        if (history is not None and getattr(history, 'actions', None) is not None
+                            and hasattr(history.actions, 'providers_snapshot'))
+                        else []
+                    ),
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
                     defaultSections=prefs.sections,
@@ -1493,6 +1502,25 @@ class Settings:
             if key == 'dictation.cleanSpeech':
                 return {key: int(bool(snap['cleanSpeech']))}
             return {key: snap['modelIndex']}
+        if key in ('ai.enabled', 'ai.dictationPolish', 'ai.actionsEnabled',
+                   'ai.quickInsertWrite', 'ai.inspectSummarize', 'ai.model'):
+            ai = getattr(self.desktop, 'ai', None)
+            if ai is None:
+                return None
+            snap = ai.snapshot()
+            if key == 'ai.model':
+                return {key: snap['modelIndex']}
+            field_key = key.split('.', 1)[1]
+            return {key: int(bool(snap[field_key]))}
+        if key == 'actions.provider':
+            history = getattr(self.desktop, 'clipboard', None)
+            broker = getattr(history, 'actions', None) if history is not None else None
+            if broker is None or not isinstance(value, list) or len(value) != 2:
+                raise ValueError()
+            pid = str(value[0])
+            if pid not in broker.registry.declarations:
+                raise ValueError()
+            return {key: [pid, int(bool(broker.registry.is_enabled(pid)))]}
         if key == 'notifications':
             prefs = self.notification_preferences()
             if not prefs or not isinstance(value, list) or len(value) != 2:
@@ -1530,6 +1558,28 @@ class Settings:
             if dictation is None:
                 raise ValueError()
             dictation.set_model(value)
+        elif key == 'ai.enabled':
+            ai = getattr(self.desktop, 'ai', None)
+            if ai is None or value not in (0, 1, False, True):
+                raise ValueError()
+            ai.set_enabled(bool(value))
+        elif key in ('ai.dictationPolish', 'ai.actionsEnabled', 'ai.quickInsertWrite', 'ai.inspectSummarize'):
+            ai = getattr(self.desktop, 'ai', None)
+            if ai is None or value not in (0, 1, False, True):
+                raise ValueError()
+            ai.set_feature(key.split('.', 1)[1], bool(value))
+        elif key == 'ai.model':
+            ai = getattr(self.desktop, 'ai', None)
+            if ai is None:
+                raise ValueError()
+            ai.set_model(value)
+        elif key == 'actions.provider':
+            history = getattr(self.desktop, 'clipboard', None)
+            broker = getattr(history, 'actions', None) if history is not None else None
+            if broker is None or not isinstance(value, list) or len(value) != 2:
+                raise ValueError()
+            pid, flag = str(value[0]), bool(value[1])
+            broker.set_provider_enabled(pid, flag, persist=PERSONAL)
         elif key == 'notifications':
             self.set_notification(value)
         elif key == 'idle' and SEAT and PERSONAL:
@@ -1682,6 +1732,22 @@ class Settings:
                 dictation = getattr(self.desktop, 'dictation', None)
                 if dictation is not None:
                     dictation.toggle()
+            elif key == 'ai.prepare':
+                ai = getattr(self.desktop, 'ai', None)
+                if ai is not None:
+                    ai.prepare_model()
+            elif key == 'ai.cancelPrepare':
+                ai = getattr(self.desktop, 'ai', None)
+                if ai is not None:
+                    ai.cancel_prepare()
+            elif key == 'ai.unload':
+                ai = getattr(self.desktop, 'ai', None)
+                if ai is not None:
+                    ai.unload_memory()
+            elif key == 'ai.removeModel':
+                ai = getattr(self.desktop, 'ai', None)
+                if ai is not None:
+                    ai.remove_selected_model()
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:

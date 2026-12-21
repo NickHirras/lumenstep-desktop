@@ -360,10 +360,15 @@ _INLINE_DELETE_LINE_RE = re.compile(
     r'(?:[,.;:!?]*\s+|\A)(?:(?:delete|erase)\s+last\s+line|clear\s+line)\b[\s,.:;]*',
     re.I,
 )
+_POLISH_TRAILING_RE = re.compile(
+    r'(?:[,.;:!?\u2014-]*\s+|\A)(?:please\s+)?(?:polish\s+that|clean\s+that\s+up|proofread\s+that)\b[\s,.!?:;]*$',
+    re.I,
+)
 _LEADING_SESSION_EDIT_RE = re.compile(
     r'^\s*(?:(?:oh|no|wait)[,\s]+)?(?:'
     r'scratch\s+that|never\s+mind|forget\s+that|delete\s+that|undo\s+that'
     r'|(?:delete|erase)\s+last\s+(?:word|line)|clear\s+line'
+    r'|(?:please\s+)?(?:polish\s+that|clean\s+that\s+up|proofread\s+that)'
     r'|no[\s,]+wait|oh[\s,]+wait|wait[\s,]+no|i\s+mean|make\s+that|actually(?=\s*[,:]|\s+\S)'
     r')\b',
     re.I,
@@ -801,6 +806,18 @@ def clean_whisper_raw_output(raw_text: str) -> str:
     cleaned = _NON_SPEECH_TAG_RE.sub(' ', cleaned)
     lines = [re.sub(r'[ \t]{2,}', ' ', ln).strip() for ln in cleaned.replace('\r\n', '\n').replace('\r', '\n').split('\n')]
     return '\n'.join(ln for ln in lines if ln).strip()
+
+
+def extract_polish_request(raw_text: str) -> tuple[str, bool]:
+    """Strip a trailing spoken 'polish that' / 'clean that up' command if present."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return '', False
+    cleaned = _strip_fillers(clean_whisper_raw_output(raw_text)).strip()
+    m = _POLISH_TRAILING_RE.search(cleaned)
+    if not m:
+        return raw_text, False
+    kept = cleaned[:m.start()].rstrip(' ,;:')
+    return kept, True
 
 
 def refine_prose(raw_text: str, clean_speech: bool = True, *, streaming: bool = False) -> str:
@@ -2949,6 +2966,9 @@ class DictationController:
 
         backend = self._backend_info()
         clean_speech = bool(self.config.clean_speech)
+        ai_ctrl = getattr(self.desktop, 'ai', None)
+        ai_polish_ready = bool(ai_ctrl is not None and hasattr(ai_ctrl, 'is_feature_ready') and ai_ctrl.is_feature_ready('dictation'))
+        saved_unsealed_raw = self._unsealed_context_raw
         self.state = 'refining'
         self.preview = self._active_utterance_text.strip() or 'Finishing…'
         self._refresh_pill()
@@ -2982,78 +3002,112 @@ class DictationController:
             if self.is_locked():
                 self.abort(reason='locked')
                 return False
+            explicit_polish = False
             if not err:
                 combined_raw = (
                     self._prepare_raw_with_cross_pause_edits(raw_text)
                     if (clean_speech and had_streamed and raw_text)
-                    else (f'{self._unsealed_context_raw}, {raw_text}' if (self._unsealed_context_raw and raw_text) else (raw_text or self._unsealed_context_raw))
+                    else (f'{saved_unsealed_raw}, {raw_text}' if (saved_unsealed_raw and raw_text) else (raw_text or saved_unsealed_raw))
                 )
+                if ai_polish_ready and combined_raw:
+                    combined_raw, explicit_polish = extract_polish_request(combined_raw)
                 refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=False) if combined_raw else ''
             else:
                 refined = ''
-            self._stop_tick()
-            plain_return = self._focused_prefers_plain_return()
-            target_win = self._focused_window_id
-            self._focused_window_id = None
-            self.state = 'idle'
-            self.bars = [0.12] * WAVEFORM_BARS
-            self._hide_pill()
-            self._schedule_idle_unload(180)
-            if Gdk is not None:
-                disp = Gdk.Display.get_default()
-                if disp is not None:
-                    disp.flush()
-            switcher = getattr(self.desktop, 'switcher', None)
-            if isinstance(target_win, int) and switcher is not None and hasattr(switcher, 'focus_view'):
-                switcher.focus_view(target_win)
 
-            def _complete_delivery():
-                if self._stopped or self.is_locked():
+            def finalize_delivery(final_prose: str):
+                if self._stopped or session_seq != self._session_seq:
                     return False
-                if err:
-                    self._last_error = err
-                else:
-                    if had_streamed and self._stream_supported:
-                        final_target = self._format_utterance_with_sep(refined) if refined else ''
-                        bs, ins = compute_stream_patch(self._active_utterance_text, final_target)
-                        if bs > 0 or ins:
-                            apply_stream_patch(
-                                bs,
-                                ins,
-                                prefer_plain_return=plain_return,
-                                on_patch=lambda b, s: self.patch_history.append((b, s)),
+                if self.is_locked():
+                    self.abort(reason='locked')
+                    return False
+                self._stop_tick()
+                plain_return = self._focused_prefers_plain_return()
+                target_win = self._focused_window_id
+                self._focused_window_id = None
+                self.state = 'idle'
+                self.bars = [0.12] * WAVEFORM_BARS
+                self._hide_pill()
+                self._schedule_idle_unload(180)
+                if Gdk is not None:
+                    disp = Gdk.Display.get_default()
+                    if disp is not None:
+                        disp.flush()
+                switcher = getattr(self.desktop, 'switcher', None)
+                if isinstance(target_win, int) and switcher is not None and hasattr(switcher, 'focus_view'):
+                    switcher.focus_view(target_win)
+
+                def _complete_delivery():
+                    if self._stopped or self.is_locked():
+                        return False
+                    if err:
+                        self._last_error = err
+                    else:
+                        if had_streamed and self._stream_supported:
+                            final_target = self._format_utterance_with_sep(final_prose) if final_prose else ''
+                            bs, ins = compute_stream_patch(self._active_utterance_text, final_target)
+                            if bs > 0 or ins:
+                                apply_stream_patch(
+                                    bs,
+                                    ins,
+                                    prefer_plain_return=plain_return,
+                                    on_patch=lambda b, s: self.patch_history.append((b, s)),
+                                )
+                            full_text = self._sealed_prefix + final_target
+                            if full_text:
+                                if callable(self.on_commit):
+                                    self.on_commit(full_text)
+                                if test_mode_enabled():
+                                    cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
+                                    if cap:
+                                        _atomic_write_private(Path(cap), full_text.encode('utf-8'), 0o600)
+                            self._last_note = ''
+                        elif final_prose:
+                            delivery = deliver_text(final_prose, on_commit=self.on_commit)
+                            self._last_note = (
+                                'Copied dictated text. Press Ctrl+V to paste.'
+                                if delivery == 'clipboard'
+                                else ''
                             )
-                        full_text = self._sealed_prefix + final_target
-                        if full_text:
-                            if callable(self.on_commit):
-                                self.on_commit(full_text)
-                            if test_mode_enabled():
-                                cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
-                                if cap:
-                                    _atomic_write_private(Path(cap), full_text.encode('utf-8'), 0o600)
-                        self._last_note = ''
-                    elif refined:
-                        delivery = deliver_text(refined, on_commit=self.on_commit)
-                        self._last_note = (
-                            'Copied dictated text. Press Ctrl+V to paste.'
-                            if delivery == 'clipboard'
-                            else ''
-                        )
-                self._sealed_prefix = ''
-                self._utterance_history = []
-                self._unsealed_context_raw = ''
-                self._active_utterance_text = ''
-                self._prev_stream_refined = ''
-                self._utterance_sep = ''
-                self._notify_privacy()
-                self._emit_settings_change()
+                    self._sealed_prefix = ''
+                    self._utterance_history = []
+                    self._unsealed_context_raw = ''
+                    self._active_utterance_text = ''
+                    self._prev_stream_refined = ''
+                    self._utterance_sep = ''
+                    self._notify_privacy()
+                    self._emit_settings_change()
+                    return False
+
+                if not err and (final_prose or had_streamed) and GLib is not None and not test_mode_enabled():
+                    GLib.timeout_add(35 if had_streamed else 65, _complete_delivery)
+                else:
+                    _complete_delivery()
                 return False
 
-            if not err and (refined or had_streamed) and GLib is not None and not test_mode_enabled():
-                GLib.timeout_add(35 if had_streamed else 65, _complete_delivery)
-            else:
-                _complete_delivery()
-            return False
+            should_ai_polish = (
+                not err
+                and ai_polish_ready
+                and ai_ctrl is not None
+                and bool(refined and refined.strip())
+                and (explicit_polish or (clean_speech and len(refined.split()) >= 6))
+            )
+            if should_ai_polish:
+                self.preview = 'Polishing on this device…'
+                self._refresh_pill()
+
+                def on_ai_done(ok: bool, ai_out: str):
+                    chosen = refined
+                    if ok and isinstance(ai_out, str):
+                        cand = ai_out.strip()
+                        if cand and (0.35 <= len(cand) / max(1, len(refined)) <= 2.4):
+                            chosen = cand
+                    finalize_delivery(chosen)
+
+                ai_ctrl.submit_task('polish_dictation', refined, on_ai_done, timeout=4.5)
+                return False
+
+            return finalize_delivery(refined)
 
         fut = self._pool.submit(work)
         if GLib is not None:

@@ -1590,6 +1590,26 @@ static int gOutW = 0, gOutH = 0;
 static NSString *gPicturesDir = nil;
 static NSMutableArray *gRecents = nil;
 static NSString *gLockPath = nil;
+static BOOL gAIWriteReady = NO;
+
+static NSString *qiExtractWritePrompt(NSString *rawQuery) {
+    if (!gAIWriteReady || ![rawQuery length]) return nil;
+    NSString *trimmed = [rawQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed hasPrefix:@"?"]) {
+        NSString *p = [[trimmed substringFromIndex:1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        return [p length] ? p : nil;
+    }
+    NSString *low = [trimmed lowercaseString];
+    if ([low hasPrefix:@"write:"]) {
+        NSString *p = [[trimmed substringFromIndex:6] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        return [p length] ? p : nil;
+    }
+    if ([low hasPrefix:@"draft:"]) {
+        NSString *p = [[trimmed substringFromIndex:6] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        return [p length] ? p : nil;
+    }
+    return nil;
+}
 
 static NSString *qiJSONString(NSDictionary *dict, NSString *key) {
     id v = [dict objectForKey:key];
@@ -1697,6 +1717,9 @@ static void qiConnectTarget(int pid) {
 @interface QuickCalcCard : NSView {
 @public
     BOOL selected;
+    BOOL isAIDraft;
+    BOOL aiDraftPending;
+    BOOL aiDraftReady;
     NSString *expr;
     NSString *value;
     NSString *detail;
@@ -1713,6 +1736,7 @@ static void qiConnectTarget(int pid) {
 - (BOOL)isFlipped { return YES; }
 - (NSString *)accessibilityRole { return NSAccessibilityButtonRole; }
 - (NSString *)accessibilityLabel {
+    if (isAIDraft) return [value length] ? [NSString stringWithFormat:@"Help Me Write: %@", value] : @"Help Me Write";
     return [value length] ? [NSString stringWithFormat:@"= %@", value] : @"";
 }
 - (BOOL)accessibilityPerformPress {
@@ -1734,24 +1758,38 @@ static void qiConnectTarget(int pid) {
     [path setLineWidth:selected ? LMStrokeFocus : LMStrokeRule];
     [path stroke];
 
-    NSString *hint = gInsertMode == 'P' ? @"Enter · Shift+Enter" : @"Enter to Copy";
+    NSString *hint = isAIDraft
+        ? (aiDraftPending ? @"On this device…" : (aiDraftReady ? (gInsertMode == 'P' ? @"Enter to Insert" : @"Enter to Copy") : @"Enter to Draft"))
+        : (gInsertMode == 'P' ? @"Enter · Shift+Enter" : @"Enter to Copy");
     NSDictionary *hintAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFontWeight(11, LMTypeMediumWeight), NSFontAttributeName,
         LMRawColor(selected ? p.accentText : p.muted), NSForegroundColorAttributeName, nil];
     CGFloat hw = ceil([hint sizeWithAttributes:hintAttrs].width) + 12.0;
-    NSRect pill = NSMakeRect(NSMaxX(card) - hw - LMSpace3, 21.0, hw, 22.0);
+    NSRect pill = NSMakeRect(NSMaxX(card) - hw - LMSpace3, isAIDraft ? 10.0 : 21.0, hw, 22.0);
     CGFloat textMaxW = MAX(60.0, NSMinX(pill) - LMSpace4 - LMSpace2);
 
-    NSString *display = [NSString stringWithFormat:@"= %@", value];
-    NSDictionary *valAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFontWeight(22, LMTypeSemiBoldWeight), NSFontAttributeName,
-        LMRawColor(selected ? p.accentText : p.ink), NSForegroundColorAttributeName, nil];
-    NSString *fitted = LMFitTabular(display, textMaxW, valAttrs);
-    LMDrawTabularString(fitted, NSMakePoint(LMSpace4, 10.0), valAttrs);
+    if (isAIDraft) {
+        LMDrawLabel(@"Help Me Write · Gemma On this device",
+                    NSMakeRect(LMSpace4, 8.0, textMaxW, LMTypeCaptionHeight + 2),
+                    LMFontWeight(11, LMTypeSemiBoldWeight),
+                    LMRawColor(selected ? p.accentText : p.mutedStrong));
+        NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(LMTypeLabelSize, aiDraftReady ? LMTypeRegularWeight : LMTypeMediumWeight), NSFontAttributeName,
+            LMRawColor(aiDraftReady ? p.ink : p.muted), NSForegroundColorAttributeName, nil];
+        [value drawInRect:NSMakeRect(LMSpace4, 28.0, NSWidth(card) - 2 * LMSpace4, MAX(24.0, NSHeight(card) - 36.0))
+           withAttributes:bodyAttrs];
+    } else {
+        NSString *display = [NSString stringWithFormat:@"= %@", value];
+        NSDictionary *valAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(22, LMTypeSemiBoldWeight), NSFontAttributeName,
+            LMRawColor(selected ? p.accentText : p.ink), NSForegroundColorAttributeName, nil];
+        NSString *fitted = LMFitTabular(display, textMaxW, valAttrs);
+        LMDrawTabularString(fitted, NSMakePoint(LMSpace4, 10.0), valAttrs);
 
-    NSString *sub = [detail length] ? [NSString stringWithFormat:@"%@   ·   %@", expr ?: @"", detail] : (expr ?: @"");
-    LMDrawLabel(sub, NSMakeRect(LMSpace4, 40.0, textMaxW, LMTypeCaptionHeight + 2),
-                LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), LMRawColor(p.muted));
+        NSString *sub = [detail length] ? [NSString stringWithFormat:@"%@   ·   %@", expr ?: @"", detail] : (expr ?: @"");
+        LMDrawLabel(sub, NSMakeRect(LMSpace4, 40.0, textMaxW, LMTypeCaptionHeight + 2),
+                    LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), LMRawColor(p.muted));
+    }
 
     NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:6 yRadius:6];
     [LMRawColor(selected ? p.controlBg : p.surfaceAltBg) setFill];
@@ -1803,12 +1841,18 @@ enum {
     NSArray *captures;
     QICalcResult calc;
     BOOL calcSelected;
+    NSString *aiPrompt;
+    NSString *aiDraftText;
+    NSString *aiDraftError;
+    BOOL aiDraftPending;
+    int aiReqId;
     QIMode mode;
     BOOL committing;
     BOOL copiedFeedback;
     NSTimer *lockTimer;
 }
 - (void)layoutUI;
+- (void)syncAICard;
 - (void)refreshAppearance:(NSNotification *)note;
 - (void)updateQuery;
 - (void)selectionChanged;
@@ -2067,6 +2111,7 @@ enum {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [lockTimer invalidate]; [lockTimer release];
     [captures release];
+    [aiPrompt release]; [aiDraftText release]; [aiDraftError release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -2074,6 +2119,57 @@ enum {
     if (gLockPath && access([gLockPath fileSystemRepresentation], F_OK) == 0) {
         if (gDestFD >= 0) { close(gDestFD); gDestFD = -1; }
         _exit(0);
+    }
+    if (aiDraftPending && !committing) {
+        char buf[65536];
+        ssize_t n = recv(0, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+        if (n > 0) {
+            buf[n] = '\0';
+            id obj = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:buf length:(NSUInteger)n]
+                                                     options:0 error:NULL];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *msg = obj;
+                if ([[msg objectForKey:@"op"] isEqualToString:@"ai_draft_reply"] &&
+                    [[msg objectForKey:@"req_id"] intValue] == aiReqId) {
+                    aiDraftPending = NO;
+                    if ([[msg objectForKey:@"ok"] boolValue]) {
+                        [aiDraftText release];
+                        aiDraftText = [[msg objectForKey:@"text"] copy];
+                        [aiDraftError release];
+                        aiDraftError = nil;
+                    } else {
+                        [aiDraftText release];
+                        aiDraftText = nil;
+                        [aiDraftError release];
+                        aiDraftError = [[msg objectForKey:@"error"] copy] ?: [@"Draft failed." retain];
+                    }
+                    [self syncAICard];
+                    [self layoutUI];
+                    [self selectionChanged];
+                }
+            }
+        }
+    }
+}
+- (void)syncAICard {
+    if ([aiPrompt length]) {
+        calcCard->isAIDraft = YES;
+        calcCard->aiDraftPending = aiDraftPending;
+        calcCard->aiDraftReady = ([aiDraftText length] > 0);
+        [calcCard->expr release];
+        calcCard->expr = [aiPrompt copy];
+        [calcCard->value release];
+        if (aiDraftPending) calcCard->value = [@"Drafting locally with Gemma…" retain];
+        else if ([aiDraftText length]) calcCard->value = [aiDraftText copy];
+        else if ([aiDraftError length]) calcCard->value = [aiDraftError copy];
+        else calcCard->value = [[NSString stringWithFormat:@"“%@” — Press Enter to draft", aiPrompt] retain];
+        [calcCard->detail release];
+        calcCard->detail = nil;
+        [calcCard setNeedsDisplay:YES];
+    } else {
+        calcCard->isAIDraft = NO;
+        calcCard->aiDraftPending = NO;
+        calcCard->aiDraftReady = NO;
     }
 }
 - (void)drawRect:(NSRect)dirty {
@@ -2113,10 +2209,11 @@ enum {
     [search setFrame:NSMakeRect(pad, pad, colW, 34)];
     [segments setFrame:NSMakeRect(pad, 54, colW, 32)];
     CGFloat y = 94;
-    if (calc.matched) {
+    if (calc.matched || [aiPrompt length]) {
         [calcCard setHidden:NO];
-        [calcCard setFrame:NSMakeRect(pad, y, colW, 64)];
-        y += 72;
+        CGFloat cardH = [aiPrompt length] ? ([aiDraftText length] ? 116 : 74) : 64;
+        [calcCard setFrame:NSMakeRect(pad, y, colW, cardH)];
+        y += cardH + 8;
     } else {
         [calcCard setHidden:YES];
     }
@@ -2168,25 +2265,32 @@ enum {
 - (void)selectionChanged {
     if (copiedFeedback) return;
     LMPalette p = LMPaletteCurrent();
-    BOOL hasCalc = calc.matched && calcSelected;
-    QIDisplayItem *sel = (!hasCalc && results->current < [results->items count])
+    BOOL hasAI = ([aiPrompt length] > 0) && calcSelected;
+    BOOL hasCalc = !hasAI && calc.matched && calcSelected;
+    QIDisplayItem *sel = (!hasAI && !hasCalc && results->current < [results->items count])
         ? [results->items objectAtIndex:results->current] : nil;
     BOOL isCap = sel && sel->kind == QIItemCapture && sel->capture;
-    BOOL enabled = hasCalc || (sel != nil);
+    BOOL enabled = hasAI ? !aiDraftPending : (hasCalc || (sel != nil));
 
-    NSString *primTitle = isCap ? (gInsertMode == 'P' ? @"Insert Link" : @"Copy Image")
-                                : (gInsertMode == 'P' ? @"Insert" : @"Copy");
+    NSString *primTitle = hasAI
+        ? (aiDraftPending ? @"Drafting…" : ([aiDraftText length] ? (gInsertMode == 'P' ? @"Insert" : @"Copy") : @"Draft"))
+        : (isCap ? (gInsertMode == 'P' ? @"Insert Link" : @"Copy Image")
+                 : (gInsertMode == 'P' ? @"Insert" : @"Copy"));
     NSString *altTitle = isCap ? (gInsertMode == 'P' ? @"Copy Image" : @"Copy Link")
                                : @"Copy";
     [primaryButton configure:primTitle label:primTitle selected:NO palette:p];
     [primaryButton setEnabled:enabled];
     [altButton configure:altTitle label:altTitle selected:NO palette:p];
-    [altButton setEnabled:enabled];
+    [altButton setEnabled:hasAI ? ([aiDraftText length] > 0 && !aiDraftPending) : enabled];
 
     NSString *status = @"";
     if (gInsertMode == 'X') {
         status = @"Protected field — Copy only";
         [statusLabel setTextColor:LMRawColor(p.warning)];
+    } else if (hasAI) {
+        status = aiDraftPending ? @"Generating locally on this device…"
+               : ([aiDraftText length] ? @"Ready — Enter inserts draft" : @"Gemma · On this device");
+        [statusLabel setTextColor:LMRawColor(p.accentText)];
     } else if (hasCalc) {
         status = [NSString stringWithFormat:@"= %s", calc.value];
         [statusLabel setTextColor:LMRawColor(p.accentText)];
@@ -2200,7 +2304,8 @@ enum {
         status = @"No verified PNG captures found";
         [statusLabel setTextColor:LMRawColor(p.muted)];
     } else {
-        status = @"Try “em dash”, “rocket”, or 72 F to C";
+        status = gAIWriteReady ? @"Try “em dash”, 72 F to C, or “? 3-item agenda”"
+                               : @"Try “em dash”, “rocket”, or 72 F to C";
         [statusLabel setTextColor:LMRawColor(p.muted)];
     }
     [statusLabel setStringValue:status];
@@ -2210,14 +2315,32 @@ enum {
 - (void)updateQuery {
     copiedFeedback = NO;
     NSString *query = [search stringValue] ?: @"";
-    calc = LMEvaluateQuickInsert(query);
-    [calcCard->expr release]; [calcCard->value release]; [calcCard->detail release];
-    calcCard->expr = calc.matched ? [[NSString stringWithUTF8String:query ? [query UTF8String] : ""] copy] : nil;
-    calcCard->value = calc.matched ? [[NSString stringWithUTF8String:calc.value] copy] : nil;
-    calcCard->detail = calc.matched ? [[NSString stringWithUTF8String:calc.detail] copy] : nil;
-    calcSelected = calc.matched;
-    calcCard->selected = calcSelected;
-    results->suppressSelection = calcSelected;
+    NSString *extractedPrompt = qiExtractWritePrompt(query);
+    if (![extractedPrompt isEqualToString:aiPrompt]) {
+        [aiPrompt release];
+        aiPrompt = [extractedPrompt copy];
+        [aiDraftText release]; aiDraftText = nil;
+        [aiDraftError release]; aiDraftError = nil;
+        aiDraftPending = NO;
+        aiReqId++;
+    }
+    if ([aiPrompt length]) {
+        memset(&calc, 0, sizeof(calc));
+        [self syncAICard];
+        calcSelected = YES;
+        calcCard->selected = YES;
+        results->suppressSelection = YES;
+    } else {
+        calc = LMEvaluateQuickInsert(query);
+        [self syncAICard];
+        [calcCard->expr release]; [calcCard->value release]; [calcCard->detail release];
+        calcCard->expr = calc.matched ? [[NSString stringWithUTF8String:query ? [query UTF8String] : ""] copy] : nil;
+        calcCard->value = calc.matched ? [[NSString stringWithUTF8String:calc.value] copy] : nil;
+        calcCard->detail = calc.matched ? [[NSString stringWithUTF8String:calc.detail] copy] : nil;
+        calcSelected = calc.matched;
+        calcCard->selected = calcSelected;
+        results->suppressSelection = calcSelected;
+    }
 
     NSArray *list = nil;
     BOOL hdr = NO;
@@ -2251,7 +2374,11 @@ enum {
     results->current = 0;
     [results reloadItems:list mode:mode hasRecentHeader:hdr recentCount:rc];
     [emptyLabel setHidden:([list count] > 0)];
-    if (calc.matched && ![list count]) {
+    if ([aiPrompt length] && ![list count]) {
+        [emptyLabel setStringValue:gInsertMode == 'P'
+            ? @"Runs locally offline on this device with Gemma.\n\nPress Enter to draft or insert directly at the cursor, or edit your prompt above to draft again."
+            : @"Runs locally offline on this device with Gemma.\n\nPress Enter to draft or copy to the clipboard, or edit your prompt above to draft again."];
+    } else if (calc.matched && ![list count]) {
         [emptyLabel setStringValue:gInsertMode == 'P'
             ? @"Enter inserts the result directly at the cursor without changing the clipboard.\n\nShift+Enter inserts the full equation.\n\nMore examples:\n• 72 F to C\n• 64 MiB to MB\n• 0xFF to dec  ·  42 to bin"
             : @"Enter copies the result to the clipboard.\n\nShift+Enter copies the full equation.\n\nMore examples:\n• 72 F to C\n• 64 MiB to MB\n• 0xFF to dec  ·  42 to bin"];
@@ -2313,6 +2440,23 @@ enum {
 }
 - (void)commitPrimary:(BOOL)shift {
     if (committing) return;
+    if ([aiPrompt length] && calcSelected) {
+        if (aiDraftPending) return;
+        if ([aiDraftText length]) {
+            [self insertTextAtTarget:aiDraftText recentEmoji:nil];
+            return;
+        }
+        aiDraftPending = YES;
+        [aiDraftError release]; aiDraftError = nil;
+        aiReqId++;
+        [self syncAICard];
+        [self selectionChanged];
+        qiSendShellJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"ai_draft", @"op",
+            aiPrompt, @"prompt",
+            [NSNumber numberWithInt:aiReqId], @"req_id", nil]);
+        return;
+    }
     if (calc.matched && calcSelected) {
         NSString *out = [NSString stringWithUTF8String:shift ? calc.equation : calc.value];
         [self insertTextAtTarget:out recentEmoji:nil];
@@ -2335,6 +2479,10 @@ enum {
 }
 - (void)commitSecondary {
     if (committing) return;
+    if ([aiPrompt length] && calcSelected) {
+        if ([aiDraftText length] && qiCopyTextWithWlCopy(aiDraftText)) [self showCopiedAndClose];
+        return;
+    }
     if (calc.matched && calcSelected) {
         if (qiCopyTextWithWlCopy([NSString stringWithUTF8String:calc.value])) [self showCopiedAndClose];
         return;
@@ -2447,8 +2595,11 @@ enum {
     LMPalette p = LMPaletteCurrent();
     search = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     [search setFont:LMFont(LMTypeLabelSize, NO)];
-    [[search cell] setPlaceholderString:@"Find emoji, symbols, captures, or type math…"];
-    [search setToolTip:@"Find emoji, symbols, captures, or type math…"];
+    NSString *placeholder = gAIWriteReady
+        ? @"Find emoji, symbols, math, or ? to draft…"
+        : @"Find emoji, symbols, captures, or type math…";
+    [[search cell] setPlaceholderString:placeholder];
+    [search setToolTip:placeholder];
     [search setDelegate:self];
     [self addSubview:search];
 
@@ -2613,6 +2764,7 @@ int main(int argc, char **argv) {
             gOutH = [[cfg objectForKey:@"height"] intValue];
             NSString *pic = qiJSONString(cfg, @"pictures_dir");
             if ([pic length]) gPicturesDir = [pic copy];
+            gAIWriteReady = [[cfg objectForKey:@"ai_write_ready"] boolValue];
             id rec = [cfg objectForKey:@"recents"];
             if ([rec isKindOfClass:[NSArray class]]) {
                 for (id g in rec) {

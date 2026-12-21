@@ -528,6 +528,84 @@ def _builtin_providers() -> list[dict]:
             'default_enabled': True,
         },
         {
+            'id': 'org.lumenstep.ai:proofread',
+            'label': 'Proofread & Fix Grammar…',
+            'provider': 'Gemma',
+            'types': ['text'],
+            'effect': 'edit',
+            'location': 'local',
+            'requires_editable': True,
+            'requires_review': False,
+            'is_ai': True,
+            'ai_task': 'proofread',
+            'default_enabled': True,
+        },
+        {
+            'id': 'org.lumenstep.ai:concise',
+            'label': 'Make Concise…',
+            'provider': 'Gemma',
+            'types': ['text'],
+            'effect': 'edit',
+            'location': 'local',
+            'requires_editable': True,
+            'requires_review': False,
+            'is_ai': True,
+            'ai_task': 'make_concise',
+            'default_enabled': True,
+        },
+        {
+            'id': 'org.lumenstep.ai:professional',
+            'label': 'Rewrite Professionally…',
+            'provider': 'Gemma',
+            'types': ['text'],
+            'effect': 'edit',
+            'location': 'local',
+            'requires_editable': True,
+            'requires_review': False,
+            'is_ai': True,
+            'ai_task': 'rewrite_professional',
+            'default_enabled': True,
+        },
+        {
+            'id': 'org.lumenstep.ai:bulletize',
+            'label': 'Key Bullet Points…',
+            'provider': 'Gemma',
+            'types': ['text'],
+            'effect': 'edit',
+            'location': 'local',
+            'requires_editable': True,
+            'requires_review': False,
+            'is_ai': True,
+            'ai_task': 'bulletize',
+            'default_enabled': True,
+        },
+        {
+            'id': 'org.lumenstep.ai:summarize',
+            'label': 'Summarize Selection…',
+            'provider': 'Gemma',
+            'types': ['text'],
+            'effect': 'read',
+            'location': 'local',
+            'requires_editable': False,
+            'requires_review': False,
+            'is_ai': True,
+            'ai_task': 'summarize',
+            'default_enabled': True,
+        },
+        {
+            'id': 'org.lumenstep.ai:explain-error',
+            'label': 'Explain Error with Gemma…',
+            'provider': 'Gemma',
+            'types': ['terminal_error'],
+            'effect': 'read',
+            'location': 'local',
+            'requires_editable': False,
+            'requires_review': False,
+            'is_ai': True,
+            'ai_task': 'explain_error',
+            'default_enabled': True,
+        },
+        {
             'id': 'com.example.translate:translate',
             'label': 'Translate…',
             'provider': 'Online Translate',
@@ -656,7 +734,22 @@ class ProviderRegistry:
             raise KeyError(action_id)
         self.enabled_overrides[action_id] = bool(enabled)
 
-    def match(self, meta: dict) -> list[dict]:
+    def save_config(self) -> bool:
+        try:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({'enabled': self.enabled_overrides}, indent=2).encode('utf-8') + b'\n'
+            tmp = self.config_path.with_name(f'.{self.config_path.name}.tmp')
+            fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as out:
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, self.config_path)
+            return True
+        except OSError:
+            return False
+
+    def match(self, meta: dict, *, local_ai_ready: bool = False) -> list[dict]:
         """Match selection type/count metadata locally without waking any provider."""
         if not isinstance(meta, dict) or meta.get('protected'):
             return []
@@ -668,6 +761,8 @@ class ProviderRegistry:
         line_count = int(meta.get('line_count') or 1)
         out = []
         for decl in self.declarations.values():
+            if decl['id'].startswith('org.lumenstep.ai:') and not local_ai_ready:
+                continue
             if not self.is_enabled(decl['id']):
                 continue
             if not types.intersection(decl['types']):
@@ -996,6 +1091,38 @@ class ActionsBroker:
 
     def is_open(self) -> bool:
         return self.process is not None and self.process.poll() is None
+
+    def _local_ai_ready(self) -> bool:
+        ai = getattr(self.desktop, 'ai', None) if self.desktop is not None else None
+        return bool(ai is not None and hasattr(ai, 'is_feature_ready') and ai.is_feature_ready('actions'))
+
+    def providers_snapshot(self) -> list[dict]:
+        """Snapshot all registered selection service providers for System Settings → Actions & AI."""
+        ai_ready = self._local_ai_ready()
+        rows = []
+        for decl in self.registry.declarations.values():
+            pid = decl['id']
+            if pid.startswith('com.example.'):
+                continue
+            enabled = self.registry.is_enabled(pid)
+            if pid.startswith('org.lumenstep.ai:') and not ai_ready:
+                effective = False
+            else:
+                effective = enabled
+            rows.append({
+                'id': pid,
+                'label': decl['label'],
+                'provider': decl['provider'],
+                'location': decl['location'],
+                'is_ai': bool(decl.get('is_ai')),
+                'enabled': bool(effective if pid.startswith('org.lumenstep.ai:') and not ai_ready else enabled),
+            })
+        return rows
+
+    def set_provider_enabled(self, action_id: str, enabled: bool, *, persist: bool = True) -> None:
+        self.registry.set_enabled(action_id, bool(enabled))
+        if persist:
+            self.registry.save_config()
 
     def _send(self, payload: dict) -> bool:
         if self.channel is None:
@@ -1342,7 +1469,10 @@ class ActionsBroker:
                 'line_count': int(msg.get('line_count') or 1),
                 'char_count': int(msg.get('char_count') or 0),
             }
-            self.current_selection_actions = self.registry.match(self.selection_meta)
+            self.current_selection_actions = self.registry.match(
+                self.selection_meta,
+                local_ai_ready=self._local_ai_ready(),
+            )
             self._send({'op': 'init_actions', 'selection_actions': self.current_selection_actions})
             return
 
@@ -1476,6 +1606,49 @@ class ActionsBroker:
                 'title': 'Local Documentation & Error Excerpt',
                 'body': body,
             })
+            return
+
+        if action_id.startswith('org.lumenstep.ai:'):
+            ai = getattr(self.desktop, 'ai', None) if self.desktop is not None else None
+            ai_task = decl.get('ai_task')
+            if ai is None or not ai_task or not self._local_ai_ready():
+                self._send({
+                    'op': 'show_preview',
+                    'title': 'On-Device AI Unavailable',
+                    'body': 'Enable On-Device AI and prepare a local Gemma model in System Settings → Actions & AI. Your selection was preserved.',
+                })
+                return
+            self.waiting_for_result = True
+            can_replace = bool(decl['effect'] == 'edit' and self.selection_meta.get('editable'))
+            clean_title = decl['label'].rstrip('…')
+
+            def on_ai_done(ok: bool, result_or_err: str):
+                self.waiting_for_result = False
+                if not ok:
+                    self._send({
+                        'op': 'show_preview',
+                        'title': 'On-Device AI Couldn’t Complete',
+                        'body': f'{result_or_err}\n\nYour selection was kept unchanged.',
+                    })
+                    return
+                sanitized = sanitize_provider_output({'text': result_or_err})
+                out_text = sanitized['replacement_text'] or sanitized['draft_text']
+                if not out_text:
+                    self._send({
+                        'op': 'show_preview',
+                        'title': 'No Text Generated',
+                        'body': 'Gemma returned an empty response. Your selection was kept unchanged.',
+                    })
+                    return
+                self._send({
+                    'op': 'review_generated',
+                    'title': f'{clean_title} · On this device',
+                    'body': out_text,
+                    'can_replace': can_replace,
+                    'revision': rev,
+                })
+
+            ai.submit_task(str(ai_task), text, on_ai_done, timeout=20.0)
             return
 
         handler = self.provider_handlers.get(action_id)

@@ -57,6 +57,8 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
+    {17, System, @"Actions & AI", @"Selection services and opt-in on-device Gemma intelligence",
+     @"actions services super slash providers intelligence ai llm gemma vulkan local offline proofread summarize rewrite concise bulletize dictation smart polish quick insert write inspect"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {6, System, @"Power", @"Battery, power mode, display brightness and sleep",
@@ -164,6 +166,12 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
+    {17,@"ai.enabled",@"Enable On-Device AI",@"ai intelligence llm gemma vulkan local offline"},
+    {17,@"ai.model",@"Language model",@"gemma 4 e2b e4b gguf vulkan download prepare offline"},
+    {17,@"ai.dictationPolish",@"Smart polish in Dictation",@"dictation voice polish grammar gemma ai"},
+    {17,@"ai.actionsEnabled",@"Writing & error tools in Actions",@"actions super slash proofread concise professional summarize bulletize explain error"},
+    {17,@"ai.quickInsertWrite",@"Help Me Write in Quick Insert",@"quick insert super period write draft prompt"},
+    {17,@"ai.inspectSummarize",@"Summarize in Capture Inspect",@"inspect ocr screenshot summarize text"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
@@ -301,6 +309,19 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path appendBezierPathWithRoundedRect:NSMakeRect(11.5,7.0,7.0,11.0) xRadius:1.4 yRadius:1.4];
             drawCategoryLine(14.0,16.0,16.0,16.0,ink,1.5);
             break;
+        case 17: {
+            // Actions & On-Device AI: command frame with 4-point Lumen intelligence star.
+            [path appendBezierPathWithRoundedRect:NSMakeRect(2.0,3.0,16.0,14.0) xRadius:2.4 yRadius:2.4];
+            [path stroke]; [path removeAllPoints];
+            [path setLineJoinStyle:NSRoundLineJoinStyle];
+            [path moveToPoint:NSMakePoint(10.0,5.2)];
+            [path curveToPoint:NSMakePoint(14.8,10.0) controlPoint1:NSMakePoint(10.4,8.6) controlPoint2:NSMakePoint(11.4,9.6)];
+            [path curveToPoint:NSMakePoint(10.0,14.8) controlPoint1:NSMakePoint(11.4,10.4) controlPoint2:NSMakePoint(10.4,11.4)];
+            [path curveToPoint:NSMakePoint(5.2,10.0) controlPoint1:NSMakePoint(9.6,11.4) controlPoint2:NSMakePoint(8.6,10.4)];
+            [path curveToPoint:NSMakePoint(10.0,5.2) controlPoint1:NSMakePoint(8.6,9.6) controlPoint2:NSMakePoint(9.6,8.6)];
+            [path closePath];
+            break;
+        }
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
 }
@@ -2804,8 +2825,26 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         [self send:@"continuity.handoff.dismiss" value:[key substringFromIndex:27]];
         return;
     }
-    if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"]) {
+    if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"] ||
+        [key isEqual:@"ai.prepare"] || [key isEqual:@"ai.cancelPrepare"] || [key isEqual:@"ai.unload"]) {
         [self send:key value:nil];
+        return;
+    }
+    if ([key isEqual:@"ai.removeModel"]) {
+        NSDictionary *ai=field(state,@"ai");
+        NSArray *mNames=field(ai,@"modelNames");
+        int mIdx=number(ai,@"modelIndex");
+        NSString *mName=(mIdx>=0 && mIdx<(int)[mNames count]) ? [mNames objectAtIndex:mIdx] : @"the selected Gemma model";
+        [self review:@"Remove downloaded language model?"
+              reason:[NSString stringWithFormat:@"Delete “%@” from local storage? You can download it again later in Actions & AI.",mName]
+             confirm:@"Remove Model"
+             request:[NSArray arrayWithObjects:@"ai.removeModel",@"",nil]];
+        return;
+    }
+    if ([key hasPrefix:@"actions.provider."]) {
+        NSString *pid=[key substringFromIndex:17];
+        BOOL on=[(NSSwitch *)sender state]==NSOnState;
+        [self send:@"actions.provider" value:[NSArray arrayWithObjects:pid,[NSNumber numberWithBool:on],nil]];
         return;
     }
     if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
@@ -3001,7 +3040,15 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     [self check:@"Enable Voice Dictation" key:@"dictation.enabled" on:enabled];
     [self help:@"Off by default. Audio is captured locally into a private 0600 buffer only while listening and deleted immediately on commit, cancel, focus loss or screen lock."];
     [self check:@"Clean up filler words and corrections" key:@"dictation.cleanSpeech" on:clean];
-    [self help:@"Removes fillers (\"um\", \"uh\"), stutters and self-corrections (\"no wait\", \"scratch that\"), and formats spoken bullets and punctuation on-device."];
+    [self help:@"Removes fillers (\"um\", \"uh\"), stutters and self-corrections (\"no wait\", \"scratch that\"), and formats spoken bullets, line breaks and punctuation on-device."];
+    NSDictionary *ai=field(state,@"ai");
+    BOOL aiReady=number(ai,@"enabled") && number(ai,@"modelReady");
+    BOOL aiPolish=ai ? ([ai objectForKey:@"dictationPolish"] ? number(ai,@"dictationPolish") : YES) : NO;
+    NSSwitch *polishSwitch=[self check:@"Smart polish with On-Device AI" key:@"ai.dictationPolish" on:aiReady && aiPolish];
+    [polishSwitch setEnabled:aiReady];
+    [self help:aiReady
+        ? @"Say \"polish that\" or pause on complex multi-clause prose to refine grammar locally with Gemma."
+        : @"Turn on On-Device AI and prepare a local Gemma model in Actions & AI to enable optional prose refinement."];
     NSString *shortcut=[text(dict,@"shortcut") length] ? text(dict,@"shortcut") : @"Alt+D / Super+D";
     [self row:@"Shortcut" detail:shortcut];
 
@@ -3720,6 +3767,88 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         }
     }
 }
+- (void)actionsAndAIPage {
+    NSDictionary *ai=field(state,@"ai");
+    BOOL enabled=number(ai,@"enabled");
+    BOOL modelReady=number(ai,@"modelReady");
+    BOOL selectedReady=[ai objectForKey:@"selectedModelReady"] ? number(ai,@"selectedModelReady") : modelReady;
+    BOOL loaded=number(ai,@"engineLoaded");
+    BOOL downloading=number(ai,@"downloading");
+    BOOL canPrepare=number(ai,@"canPrepare");
+
+    [self check:@"Enable On-Device AI" key:@"ai.enabled" on:enabled];
+    [self help:@"Off by default. Runs quantized Gemma models locally on Vulkan GPU over a private UNIX socket with --offline. Prompts, selections and generated text never leave this computer and unload automatically on screen lock or after 5 minutes idle."];
+
+    [self heading:@"On-device Gemma engine"];
+    NSString *engineLabel=[text(ai,@"engineLabel") length] ? text(ai,@"engineLabel") : @"Model required";
+    [self row:@"Engine" detail:engineLabel];
+    NSArray *modelNames=[field(ai,@"modelNames") count]
+        ? field(ai,@"modelNames")
+        : words(@"Gemma 4 E2B (Default · 2.7 GB)|Gemma 4 E4B (Quality · 4.3 GB)|Gemma 3 1B (Fast · 806 MB)");
+    int modelIdx=number(ai,@"modelIndex");
+    if (modelIdx<0 || modelIdx>=(int)[modelNames count]) modelIdx=0;
+    [self choice:@"Language model" key:@"ai.model" items:modelNames index:modelIdx];
+
+    if (downloading) {
+        [self buttons:[NSArray arrayWithObject:[self button:@"Cancel Model Download" key:@"ai.cancelPrepare"]]];
+    } else {
+        NSMutableArray *btns=[NSMutableArray array];
+        NSButton *prep=[self button:@"Prepare Offline Model…" key:@"ai.prepare"];
+        [prep setEnabled:!selectedReady && canPrepare];
+        [prep setToolTip:selectedReady
+            ? @"This Gemma model is already installed and verified offline"
+            : (canPrepare ? @"Download and SHA-256 verify a local quantized Gemma GGUF model" : @"Available only in online personal sessions")];
+        [btns addObject:prep];
+        if (loaded) {
+            NSButton *unload=[self button:@"Unload Memory" key:@"ai.unload"];
+            [unload setToolTip:@"Stop the warm local model worker and release GPU memory now"];
+            [btns addObject:unload];
+        }
+        if (selectedReady) {
+            NSButton *rm=[self button:@"Remove Model…" key:@"ai.removeModel"];
+            [rm setToolTip:@"Delete this downloaded model file from local storage"];
+            [btns addObject:rm];
+        }
+        [self buttons:btns];
+    }
+    NSString *modelStatus=text(ai,@"modelStatus");
+    NSString *aiErr=text(ai,@"error");
+    if ([modelStatus length] && ![modelStatus isEqualToString:aiErr]) [self help:modelStatus];
+    else if (!modelReady && !canPrepare && ![aiErr length]) [self help:@"Offline and preview sessions cannot download AI models."];
+
+    [self heading:@"Local AI integrations"];
+    BOOL dictationPolish=ai ? ([ai objectForKey:@"dictationPolish"] ? number(ai,@"dictationPolish") : YES) : YES;
+    BOOL actionsOn=ai ? ([ai objectForKey:@"actionsEnabled"] ? number(ai,@"actionsEnabled") : YES) : YES;
+    BOOL qiWrite=ai ? ([ai objectForKey:@"quickInsertWrite"] ? number(ai,@"quickInsertWrite") : YES) : YES;
+    BOOL inspectSum=ai ? ([ai objectForKey:@"inspectSummarize"] ? number(ai,@"inspectSummarize") : YES) : YES;
+
+    [[self check:@"Smart polish in Voice Dictation" key:@"ai.dictationPolish" on:dictationPolish] setEnabled:enabled];
+    [self help:@"Keep real-time <100 ms dictation active as you speak, and say \"polish that\" to refine grammar locally."];
+    [[self check:@"Writing & error tools in Actions (Super+/)" key:@"ai.actionsEnabled" on:actionsOn] setEnabled:enabled];
+    [self help:@"Adds Proofread, Make Concise, Rewrite Professionally, Summarize, Key Bullet Points and Explain Error for selected text. Generated text is reviewed before replacing."];
+    [[self check:@"Help Me Write in Quick Insert (Super+.)" key:@"ai.quickInsertWrite" on:qiWrite] setEnabled:enabled];
+    [self help:@"Type \"? \" or \"write: \" followed by a prompt in Quick Insert to draft text locally at the cursor."];
+    [[self check:@"Summarize OCR text in Capture Inspect" key:@"ai.inspectSummarize" on:inspectSum] setEnabled:enabled];
+    [self help:@"Adds a Summarize button to Print Screen → Inspect after offline OCR recognizes screen text."];
+
+    NSArray *providers=field(state,@"actionsProviders");
+    if ([providers count]) {
+        [self heading:@"Selection service providers"];
+        [self help:@"Choose which typed selection services appear in Super+/ Actions. Online providers always review exact text and destination before anything leaves this computer."];
+        for (NSDictionary *prov in providers) {
+            NSString *pid=text(prov,@"id");
+            if (![pid length]) continue;
+            NSString *label=[NSString stringWithFormat:@"%@ (%@ · %@)",
+                text(prov,@"label"),
+                text(prov,@"provider"),
+                [text(prov,@"location") isEqual:@"online"] ? @"Online" : @"On this device"];
+            BOOL isAI=number(prov,@"is_ai") && [text(prov,@"location") isEqual:@"local"];
+            BOOL provOn=number(prov,@"enabled");
+            NSSwitch *sw=[self check:label key:[@"actions.provider." stringByAppendingString:pid] on:provOn];
+            if (isAI && (!enabled || !actionsOn || !modelReady)) [sw setEnabled:NO];
+        }
+    }
+}
 - (void)render {
     if (!state) return;
     scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
@@ -3975,6 +4104,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         case 14: [self aboutPage]; break;
         case 15: [self bluetoothPage]; break;
         case 16: [self continuityPage]; break;
+        case 17: [self actionsAndAIPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -4051,6 +4181,12 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         if ([cErr length]) return cErr;
         NSString *cNote=text(field(state,@"continuity"),@"note");
         if ([cNote length]) return cNote;
+    }
+    if (page==17) {
+        NSString *aErr=text(field(state,@"ai"),@"error");
+        if ([aErr length]) return aErr;
+        NSString *aNote=text(field(state,@"ai"),@"note");
+        if ([aNote length]) return aNote;
     }
     if (page==9) {
         NSDictionary *online=field(state,@"online");

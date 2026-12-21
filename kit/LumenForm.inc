@@ -424,8 +424,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
         NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
             style, NSParagraphStyleAttributeName,
             [confirmButton font], NSFontAttributeName,
-            LMRawColor(safeDefault ? (dark ? LMPaletteDarkInk : LMPaletteLightInk)
-                                   : (dark ? LMPaletteDarkDanger : LMPaletteLightDanger)), NSForegroundColorAttributeName, nil];
+            LMRawColor((safeDefault || constructive) ? (dark ? LMPaletteDarkInk : LMPaletteLightInk)
+                                                     : (dark ? LMPaletteDarkDanger : LMPaletteLightDanger)), NSForegroundColorAttributeName, nil];
         [confirmButton setAttributedTitle:[[[NSAttributedString alloc]
             initWithString:[confirmButton title] attributes:attributes] autorelease]];
     }
@@ -686,6 +686,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [[self window] makeFirstResponder:saveButton];
     if ([saveButton superview] == [body documentView])
         [[body documentView] scrollRectToVisible:[saveButton frame]];
+}
+- (void)setConstructive:(BOOL)flag {
+    constructive = flag;
+    [self refreshColors:nil];
 }
 - (void)setHighlightView:(NSView *)view {
     if (highlightView == view) return;

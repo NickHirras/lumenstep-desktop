@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -439,6 +440,9 @@ enum {
     NSDictionary *pendingOnlineAction;
     NSString *pendingOnlineText;
     uint64_t pendingOnlineRev;
+    NSString *pendingGeneratedText;
+    uint64_t pendingGeneratedRev;
+    BOOL pendingGeneratedCanReplace;
     NSTimer *pollTimer;
 }
 - (void)buildUI;
@@ -449,6 +453,7 @@ enum {
 - (BOOL)handleKey:(NSEvent *)event;
 - (void)showReadOnlyPreviewTitle:(NSString *)title body:(NSString *)body exitOnClose:(BOOL)exitAfter;
 - (void)transferReviewed:(LMReview *)sheet;
+- (void)generatedReviewed:(LMReview *)sheet;
 - (void)previewClosed:(LMReview *)sheet;
 @end
 
@@ -640,6 +645,7 @@ enum {
     [pollTimer invalidate]; [pollTimer release];
     [highlightedId release];
     [pendingOnlineAction release]; [pendingOnlineText release];
+    [pendingGeneratedText release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -775,10 +781,36 @@ enum {
     if ([op isEqualToString:@"show_preview"]) {
         waitingForPreview = NO;
         waitingForResult = NO;
+        [self updateFooter];
         NSString *title = [msg objectForKey:@"title"] ?: @"Result";
         NSString *body = [msg objectForKey:@"body"] ?: @"";
         [[self window] makeKeyAndOrderFront:nil];
         [self showReadOnlyPreviewTitle:title body:body exitOnClose:YES];
+        return;
+    }
+    if ([op isEqualToString:@"review_generated"]) {
+        waitingForPreview = NO;
+        waitingForResult = NO;
+        [self updateFooter];
+        NSString *title = [msg objectForKey:@"title"] ?: @"Proposed Text · On this device";
+        NSString *body = [msg objectForKey:@"body"] ?: @"";
+        BOOL canRep = [[msg objectForKey:@"can_replace"] boolValue];
+        uint64_t rev = [[msg objectForKey:@"revision"] unsignedLongLongValue];
+        [pendingGeneratedText release];
+        pendingGeneratedText = [body copy];
+        pendingGeneratedRev = rev;
+        pendingGeneratedCanReplace = canRep;
+        showingReview = YES;
+        [[self window] makeKeyAndOrderFront:nil];
+        NSString *confirmTitle = canRep ? @"Replace Selection" : @"Copy Result";
+        LMReview *sheet = [LMReview presentIn:[self window] header:headerH
+            title:title explanation:body confirm:confirmTitle target:self action:@selector(generatedReviewed:)];
+        [sheet setConstructive:YES];
+        if (!sheet) {
+            showingReview = NO;
+            [pendingGeneratedText release]; pendingGeneratedText = nil;
+            [self exitCleanly];
+        }
         return;
     }
     if ([op isEqualToString:@"apply_result"]) {
@@ -834,7 +866,7 @@ enum {
     BOOL eof = NO;
     NSArray *msgs = drainBrokerMessages(&eof);
     for (NSDictionary *msg in msgs) [self handleIncomingMessage:msg];
-    if (eof && !showingReview) [self exitCleanly];
+    if (eof) [self exitCleanly];
 }
 - (void)showReadOnlyPreviewTitle:(NSString *)title body:(NSString *)body exitOnClose:(BOOL)exitAfter {
     showingReview = YES;
@@ -853,6 +885,102 @@ enum {
     } else {
         [[self window] makeFirstResponder:search];
     }
+}
+- (void)generatedReviewed:(LMReview *)sheet {
+    showingReview = NO;
+    NSString *genText = [[pendingGeneratedText retain] autorelease];
+    uint64_t rev = pendingGeneratedRev;
+    BOOL canRep = pendingGeneratedCanReplace;
+    [pendingGeneratedText release];
+    pendingGeneratedText = nil;
+    if (![sheet confirmed] || ![genText length]) {
+        // Closing a preview leaves the source unchanged per docs/hig/actions.md.
+        [self exitCleanly];
+        return;
+    }
+    if (!canRep) {
+        int pipefd[2];
+        if (pipe2(pipefd, O_CLOEXEC) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                dup2(pipefd[0], STDIN_FILENO);
+                int dn = open("/dev/null", O_WRONLY | O_CLOEXEC);
+                if (dn >= 0) { dup2(dn, STDOUT_FILENO); dup2(dn, STDERR_FILENO); }
+                char *const argv[] = {"/usr/bin/wl-copy", "--type", "text/plain;charset=utf-8", NULL};
+                execv(argv[0], argv);
+                _exit(127);
+            }
+            close(pipefd[0]);
+            if (pid > 0) {
+                const char *u8 = [genText UTF8String];
+                size_t rem = strlen(u8), off = 0;
+                while (off < rem) {
+                    ssize_t w = write(pipefd[1], u8 + off, rem - off);
+                    if (w < 0 && errno == EINTR) continue;
+                    if (w <= 0) break;
+                    off += (size_t)w;
+                }
+                close(pipefd[1]);
+                int st = 0;
+                waitpid(pid, &st, 0);
+            } else {
+                close(pipefd[1]);
+            }
+        }
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
+        [self exitCleanly];
+        return;
+    }
+    drainSourceEvents();
+    if (gSourceInvalidated || gSourceFD < 0) {
+        NSString *reason = @"The source text changed while reviewing the result. Your edits were kept.";
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op",
+            [NSNumber numberWithBool:NO], @"ok",
+            reason, @"reason",
+            genText, @"preserved_result", nil]);
+        NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, genText];
+        [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+        return;
+    }
+    committing = YES;
+    [[self window] orderOut:nil];
+    sendBrokerJSON([NSDictionary dictionaryWithObject:@"commit_edit" forKey:@"op"]);
+    NSDictionary *commitReply = readBrokerOp(@"commit_ok", 1200);
+    if (!commitReply || ![[commitReply objectForKey:@"ok"] boolValue]) {
+        committing = NO;
+        NSString *reason = @"Focus did not return to the original editor. Your edits were kept.";
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op",
+            [NSNumber numberWithBool:NO], @"ok",
+            reason, @"reason",
+            genText, @"preserved_result", nil]);
+        [[self window] makeKeyAndOrderFront:nil];
+        NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, genText];
+        [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+        return;
+    }
+    NSDictionary *repReply = sourceExchange([NSDictionary dictionaryWithObjectsAndKeys:
+        @"replace", @"op",
+        [NSNumber numberWithUnsignedLongLong:rev], @"revision",
+        genText, @"text", nil], 350);
+    if ([[repReply objectForKey:@"ok"] boolValue]) {
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
+        [self exitCleanly];
+        return;
+    }
+    committing = NO;
+    NSString *reason = [repReply objectForKey:@"reason"] ?: @"The source text changed. Your edits were kept.";
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"apply_done", @"op",
+        [NSNumber numberWithBool:NO], @"ok",
+        reason, @"reason",
+        genText, @"preserved_result", nil]);
+    [[self window] makeKeyAndOrderFront:nil];
+    NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, genText];
+    [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
 }
 - (void)transferReviewed:(LMReview *)sheet {
     showingReview = NO;
@@ -907,6 +1035,7 @@ enum {
     BOOL requiresReview = [[item objectForKey:@"requires_review"] boolValue];
     BOOL isFormat = [cid hasPrefix:@"org.lumenstep.format:"];
     BOOL isExplain = [cid isEqualToString:@"org.lumenstep.docs:explain-error"];
+    BOOL isLocalAI = [cid hasPrefix:@"org.lumenstep.ai:"];
 
     if (requiresReview) {
         NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 300);
@@ -986,6 +1115,27 @@ enum {
         [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection"
                                   body:[repReply objectForKey:@"reason"] ?: @"The source text changed. Your edits were kept."
                            exitOnClose:YES];
+        return;
+    }
+
+    if (isLocalAI) {
+        NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 300);
+        if (![[peek objectForKey:@"ok"] boolValue]) {
+            [self showReadOnlyPreviewTitle:@"Selection Unavailable"
+                                      body:[peek objectForKey:@"reason"] ?: @"The selection changed."
+                               exitOnClose:NO];
+            return;
+        }
+        NSString *selText = [peek objectForKey:@"text"] ?: @"";
+        uint64_t rev = [[peek objectForKey:@"revision"] unsignedLongLongValue];
+        waitingForPreview = YES;
+        [footerLabel setStringValue:@"Generating on this device…"];
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"invoke_selection", @"op",
+            cid, @"action_id",
+            selText, @"text",
+            [NSNumber numberWithUnsignedLongLong:rev], @"revision",
+            [NSNumber numberWithBool:NO], @"confirmed_transfer", nil]);
         return;
     }
 

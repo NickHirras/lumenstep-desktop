@@ -36,6 +36,7 @@ from privacy import PrivacyController
 from activities import ActivitiesController
 from continuity import ContinuityService
 from dictation import DictationController
+from ai_engine import AIEngineController
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -493,6 +494,12 @@ class Desktop:
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
         self.activities = ActivitiesController(self)
+        self.ai = AIEngineController(
+            self,
+            out_dir=OUT,
+            personal=PERSONAL,
+            on_change=lambda: self.settings.publish() if self.settings.channel else None,
+        )
         self.dictation = DictationController(
             self,
             surface,
@@ -747,6 +754,8 @@ class Desktop:
             self.privacy.shutdown()
         if getattr(self, 'dictation', None):
             self.dictation.shutdown()
+        if getattr(self, 'ai', None):
+            self.ai.shutdown()
         if getattr(self, 'continuity', None):
             self.continuity.shutdown()
         if getattr(self, 'activities', None):
@@ -920,6 +929,8 @@ class Desktop:
         self.clipboard.sync_appearance()
         if getattr(self, 'dictation', None):
             self.dictation.check_health()
+        if getattr(self, 'ai', None):
+            self.ai.check_health()
         if getattr(self, 'continuity', None):
             self.continuity.check_timers()
         if self.layers:

@@ -1,0 +1,9 @@
+## LumenStep 0.9
+
+- **Opt-in On-Device Gemma 4 intelligence (`lumen-ai`).** **System Settings → Actions & AI** adds a shared, strictly opt-in local language model service powered by a packaged Vulkan `llama-server` (`llama.cpp` 1.2.0) running exclusively over a private `0600` UNIX domain socket with `--offline --no-webui --reasoning-budget 0`, SHA-256 verified official `ggml-org` GGUF downloads (**Gemma 4 E2B**, **Gemma 4 E4B**, and **Gemma 3 1B**) with live **Activities** progress, automatic 4 GB discrete-VRAM topology routing, 5-minute idle GPU memory unloading, and immediate teardown on screen lock.
+- **Review-before-replace writing & error tools in Actions (`Super+/`).** When On-Device AI is enabled, **Actions** offers local selection services (**Proofread & Fix Grammar…**, **Make Concise…**, **Rewrite Professionally…**, **Key Bullet Points…**, **Summarize Selection…**, and **Explain Error with Gemma…**) clearly labeled **Gemma · On this device**, presenting generated text for review before replacing the selection as a single undoable edit—alongside per-provider toggles in **System Settings → Actions & AI**.
+- **Caret-anchored Help Me Write in Quick Insert (`Super+.`), Dictation Smart Polish, and Inspect Summarize.** Type `? ` or `write: ` in **Quick Insert** to draft concise notes or lists locally at the cursor, say *"Polish that"* (or enable **Smart polish with On-Device AI**) in **Voice Dictation** while keeping `<100 ms` live streaming and document commands instant out of the box, and summarize recognized OCR text with one click in **Print Screen → Inspect** (with lossless **Original Text** restore).
+
+[Explore the apps](https://lumenstep.org/apps/) · [Watch the desktop tour](https://lumenstep.org/video/)
+
+With the signed repository configured, run `sudo apt update && sudo apt full-upgrade`, then sign out and back in. For a new installation, see [lumenstep.org](https://lumenstep.org/).

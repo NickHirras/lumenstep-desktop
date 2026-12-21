@@ -747,6 +747,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [self button:@"inspectCopyText" title:@"Copy Text" in:inspectPane check:NO];
     [self button:@"inspectLookup" title:@"Look Up" in:inspectPane check:NO];
     [self button:@"inspectOpenEditor" title:@"Open in Editor" in:inspectPane check:NO];
+    [self button:@"inspectSummarize" title:@"Summarize" in:inspectPane check:NO];
 
     note = [self label:nil in:self];
     [self button:@"cancel" title:@"Cancel" in:self check:NO];
@@ -850,14 +851,20 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     }
 
     // Text actions row at bottom of card
+    BOOL showAI = number(state, @"inspectAIReady");
     CGFloat actY = NSMaxY(card) - pad - LMSizeControl;
-    CGFloat copyTextW = 96, lookupW = 82, editorW = 122;
+    CGFloat copyTextW = showAI ? 88 : 96;
+    CGFloat lookupW = showAI ? 76 : 82;
+    CGFloat editorW = showAI ? 114 : 122;
+    CGFloat sumW = number(state, @"inspectShowingSummary") ? 104 : 96;
     CGFloat ax = pad;
     [[controls objectForKey:@"inspectCopyText"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, copyTextW, LMSizeControl), rtl)];
     ax += copyTextW + LMSpace2;
     [[controls objectForKey:@"inspectLookup"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, lookupW, LMSizeControl), rtl)];
     ax += lookupW + LMSpace2;
     [[controls objectForKey:@"inspectOpenEditor"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, editorW, LMSizeControl), rtl)];
+    ax += editorW + LMSpace2;
+    [[controls objectForKey:@"inspectSummarize"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, sumW, LMSizeControl), rtl)];
 
     // Recognized text scroll view fills remaining space
     CGFloat textY = hasCodes ? (codeY + codeH + 4) : (rowY + LMSizeControl + 4);
@@ -1033,6 +1040,10 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     }
     if ([key isEqualToString:@"inspectOpenEditor"]) {
         [self send:@"inspectOpenEditor" value:[inspectText string] ?: @""];
+        return;
+    }
+    if ([key isEqualToString:@"inspectSummarize"]) {
+        [self send:@"inspectSummarize" value:[inspectText string] ?: @""];
         return;
     }
     if ([key isEqualToString:@"inspectCopyImage"]) {
@@ -1230,6 +1241,14 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     for (NSString *k in [NSArray arrayWithObjects:@"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", nil]) {
         [[controls objectForKey:k] setHidden:!showResult];
     }
+    BOOL showAI = showResult && number(state, @"inspectAIReady");
+    BOOL summarizing = number(state, @"inspectSummarizing");
+    BOOL showingSummary = number(state, @"inspectShowingSummary");
+    LMBarButton *sumBtn = [controls objectForKey:@"inspectSummarize"];
+    NSString *sumTitle = summarizing ? @"Summarizing…" : (showingSummary ? @"Original Text" : @"Summarize");
+    [sumBtn configure:sumTitle label:sumTitle selected:showingSummary palette:p];
+    [sumBtn setHidden:!showAI];
+    [sumBtn setEnabled:showAI && !summarizing && (hasText || showingSummary)];
     [[controls objectForKey:@"inspectCopyText"] setEnabled:showResult && clipAvail && hasText];
     [[controls objectForKey:@"inspectLookup"] setEnabled:showResult && hasText];
     [[controls objectForKey:@"inspectOpenEditor"] setEnabled:showResult && hasText];
@@ -1332,7 +1351,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         id ctrl = [controls objectForKey:key];
         if ([ctrl isKindOfClass:[LMBarButton class]]) {
             LMBarButton *bar = (LMBarButton *)ctrl;
-            [bar configure:[bar command] label:[bar title] selected:NO palette:p];
+            BOOL sel = [key isEqualToString:@"inspectSummarize"] && number(state, @"inspectShowingSummary");
+            [bar configure:[bar command] label:[bar title] selected:sel palette:p];
         }
     }
 
@@ -1361,7 +1381,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
                 @"inspectAutoCopy", @"inspectSamplePixel", @"inspectCopyHex",
                 @"inspectCopyImage", @"inspectSaveImage", @"inspectClear",
                 @"inspectCycleCode", @"inspectCopyCode", @"inspectOpenLink",
-                @"inspectText", @"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", nil]) {
+                @"inspectText", @"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", @"inspectSummarize", nil]) {
             if ([key isEqual:@"inspectText"]) {
                 if (![inspectTextScroll isHidden]) [order addObject:inspectText];
             } else {
