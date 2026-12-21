@@ -277,14 +277,68 @@ _QUESTION_STARTERS = frozenset({
     'can', 'could', 'would', 'should', 'will', 'shall', 'have', 'has',
 })
 
+_WORD_NUMBERS = {
+    'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5',
+    'six': '6', 'seven': '7', 'eight': '8', 'nine': '9', 'ten': '10',
+}
+
+_PLAIN_RETURN_APPS = frozenset({
+    'lumeneditor', 'lumenmail', 'featherpad', 'mousepad', 'gedit',
+    'gnome-text-editor', 'kate', 'kwrite', 'code', 'vscodium',
+    'subl', 'sublime_text', 'libreoffice', 'obsidian', 'zed',
+    'emacs', 'gvim', 'neovide',
+})
+
 _STRUCTURAL_REPLACEMENTS = (
-    (re.compile(r'\bnew\s+paragraph\b[\s,.:;]*', re.I), '\n\n'),
-    (re.compile(r'\b(?:new|next)\s+line\b[\s,.:;]*', re.I), '\n'),
-    (re.compile(r'\b(?:action\s+item|to[- ]?do\s+item)\b(?:\s+colon)?[\s,:]*', re.I), '\n- [ ] '),
-    (re.compile(r'\bbullet\s+point\b(?:\s+colon)?[\s,:]*', re.I), '\n- '),
+    (re.compile(r'(?:,\s*)?\b(?:new|next)\s+paragraph\b[\s,.:;]*', re.I), '\n\n'),
+    (re.compile(r'(?:,\s*)?\b(?:(?:new|next)\s+line|line\s+break|(?:press|hit)\s+(?:enter|return))\b[\s,.:;]*', re.I), '\n'),
+    (re.compile(r'(?:,\s*)?\bpress\s+tab\b[\s,.:;]*', re.I), '    '),
+    (re.compile(r'(?:,\s*)?\b(?:action\s+item|to[- ]?do\s+item|check\s*box|task\s+item)\b(?:\s+colon)?[\s,:]*', re.I), '\n- [ ] '),
+    (re.compile(r'(?:,\s*)?\b(?:bullet\s+point|(?:next|new)\s+bullet)\b(?:\s+colon)?[\s,:]*', re.I), '\n- '),
+    (re.compile(r'(?:^|\n|[,.;:!?]\s*)\bbullet\s+colon[\s,:]*', re.I), '\n- '),
+    (re.compile(r'(?:^|\n|[,.;:!?]\s*)\b(?:sub\s*heading|section\s+heading)\b(?:\s+colon)?[\s,:]+', re.I), '\n## '),
+    (re.compile(r'(?:^|\n|[,.;:!?]\s*)\b(?:heading\s+colon|main\s+heading(?:\s+colon)?)\b[\s,:]*', re.I), '\n# '),
+)
+
+_NUMBERED_ITEM_RE = re.compile(
+    r'(?:^|\n|[,.;:!?]\s*)\b(?:number|item|step)\s+'
+    r'(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b'
+    r'(?:\s+colon|\s*[,:])[\s,:]*',
+    re.I,
+)
+
+# Context-safe bare "Enter": matches standalone "Enter" or pause-punctuated ", enter," / ". Enter."
+# without turning prose verbs ("Please enter your password", "Do not enter.") into line breaks.
+_STANDALONE_BREAK_RE = re.compile(
+    r'^\s*(?:(?P<para>(?:new|next)\s+paragraph)'
+    r'|(?P<line>(?:new|next)\s+line|line\s+break|(?:press|hit)\s+(?:enter|return)|enter|return)'
+    r'|(?P<tab>press\s+tab|tab))[\s,.;:!?]*$',
+    re.I,
+)
+_LEADING_BREAK_RE = re.compile(
+    r'^\s*(?:(?:new|next)\s+paragraph|(?:new|next)\s+line|line\s+break|(?:press|hit)\s+(?:enter|return)|enter\s*[,.;:!?]+)',
+    re.I,
+)
+_PUNCT_ENTER_CMD_RE = re.compile(
+    r'(?P<lead>^|[,.;:!?\n])\s*\benter\b(?:\s*[,.;:!?]+[ \t]*|[ \t]*$)',
+    re.I,
+)
+_ENTER_BEFORE_STRUCT_RE = re.compile(
+    r'(?:,\s*|\s+)\benter\b[\s,.:;]+(?=(?:bullet\s+point|(?:next|new)\s+bullet|action\s+item|to[- ]?do\s+item|check\s*box|(?:number|item|step)\s+(?:\d|one|two|three|four|five)))',
+    re.I,
 )
 
 _EXPLICIT_PUNCT = (
+    (re.compile(r'\s*\b(?:ellipsis|dot\s+dot\s+dot)\b', re.I), '…'),
+    (re.compile(r'\s*\bem\s+dash\b\s*', re.I), '—'),
+    (re.compile(r'\s+\bhyphen\b\s+', re.I), '-'),
+    (re.compile(r'\b(?:open|begin)\s+quote\b\s*', re.I), '"'),
+    (re.compile(r'\s*\b(?:close|end)\s+quote\b', re.I), '"'),
+    (re.compile(r'\bopen\s+paren(?:thesis)?\b\s*', re.I), '('),
+    (re.compile(r'\s*\bclose\s+paren(?:thesis)?\b', re.I), ')'),
+    (re.compile(r'\bopen\s+bracket\b\s*', re.I), '['),
+    (re.compile(r'\s*\bclose\s+bracket\b', re.I), ']'),
+    (re.compile(r'\s+\bforward\s+slash\b\s+', re.I), '/'),
     (re.compile(r'\s*\bquestion\s+mark\b', re.I), '?'),
     (re.compile(r'\s*\bexclamation\s+(?:point|mark)\b', re.I), '!'),
     (re.compile(r'\s*\bsemicolon\b', re.I), ';'),
@@ -294,7 +348,24 @@ _EXPLICIT_PUNCT = (
 )
 
 _SCRATCH_RE = re.compile(
-    r'(?:[,.;:!?\u2014-]*\s+|\A)(?:(?:oh|no|wait)[,\s]+)?(?:scratch\s+that|never\s+mind|forget\s+that)\b[\s,.!?:;]*',
+    r'(?:[,.;:!?\u2014-]*\s+|\A)(?:(?:oh|no|wait)[,\s]+)?(?:scratch\s+that|never\s+mind|forget\s+that|delete\s+that|undo\s+that)\b[\s,.!?:;]*',
+    re.I,
+)
+
+_INLINE_DELETE_WORD_RE = re.compile(
+    r'(?:[,.;:!?]*\s+|\A)(?:delete|erase)\s+last\s+word\b[\s,.:;]*',
+    re.I,
+)
+_INLINE_DELETE_LINE_RE = re.compile(
+    r'(?:[,.;:!?]*\s+|\A)(?:(?:delete|erase)\s+last\s+line|clear\s+line)\b[\s,.:;]*',
+    re.I,
+)
+_LEADING_SESSION_EDIT_RE = re.compile(
+    r'^\s*(?:(?:oh|no|wait)[,\s]+)?(?:'
+    r'scratch\s+that|never\s+mind|forget\s+that|delete\s+that|undo\s+that'
+    r'|(?:delete|erase)\s+last\s+(?:word|line)|clear\s+line'
+    r'|no[\s,]+wait|oh[\s,]+wait|wait[\s,]+no|i\s+mean|make\s+that|actually(?=\s*[,:]|\s+\S)'
+    r')\b',
     re.I,
 )
 
@@ -568,17 +639,78 @@ def _apply_self_corrections(text: str, *, streaming: bool = False) -> str:
 _DOTTED_ABBREV_RE = re.compile(r'\b([ap]\.m\.|e\.g\.|i\.e\.|u\.s\.|u\.k\.)', re.I)
 
 
-def _capitalize_and_punctuate_line(line: str, *, streaming: bool = False) -> str:
+def _apply_inline_deletions(text: str) -> str:
+    """Resolve spoken 'delete last word' and 'delete last line' editing commands."""
+    while True:
+        m = _INLINE_DELETE_LINE_RE.search(text)
+        if not m:
+            break
+        before = text[:m.start()]
+        after = text[m.end():].lstrip(' ,;:')
+        nl = before.rfind('\n')
+        kept = before[:nl + 1] if nl >= 0 else ''
+        text = kept + after
+    while True:
+        m = _INLINE_DELETE_WORD_RE.search(text)
+        if not m:
+            break
+        before = text[:m.start()].rstrip(' ,;:.!?')
+        after = text[m.end():].lstrip(' ,;:')
+        before = re.sub(r'\S+$', '', before).rstrip(' ')
+        if before and after and not before.endswith('\n'):
+            text = f'{before} {after}'
+        else:
+            text = before + after
+    return text
+
+
+def _replace_enter_and_numbered_commands(text: str) -> str:
+    def _enter_repl(match: re.Match) -> str:
+        lead = match.group('lead') or ''
+        # Keep sentence period/question/exclamation before ". Enter.", drop separating comma.
+        kept_lead = lead if lead in ('.', '!', '?', '\n') else ''
+        return f'{kept_lead}\n'
+
+    text = _ENTER_BEFORE_STRUCT_RE.sub('\n', text)
+    text = _PUNCT_ENTER_CMD_RE.sub(_enter_repl, text)
+
+    def _num_repl(match: re.Match) -> str:
+        raw_n = match.group(1).lower()
+        digit = _WORD_NUMBERS.get(raw_n, raw_n)
+        lead = match.group(0)
+        keep_punct = ''
+        if lead and lead[0] in ('.', '!', '?'):
+            keep_punct = lead[0]
+        return f'{keep_punct}\n{digit}. '
+
+    text = _NUMBERED_ITEM_RE.sub(_num_repl, text)
+    return text
+
+
+_LIST_OR_HEADING_PREFIX_RE = re.compile(r'^(- \[ \] |- |\d{1,2}\. |## |# )(.*)$')
+
+
+def _capitalize_and_punctuate_line(
+    line: str,
+    *,
+    streaming: bool = False,
+    suppress_auto_period: bool = False,
+) -> str:
     if not line.strip():
         return ''
+    if line in ('    ',):
+        return line
     prefix = ''
     body = line.strip()
-    if body.startswith('- [ ] '):
-        prefix, body = '- [ ] ', body[6:].strip()
-    elif body.startswith('- '):
-        prefix, body = '- ', body[2:].strip()
+    pm = _LIST_OR_HEADING_PREFIX_RE.match(body)
+    if pm:
+        prefix = pm.group(1)
+        body = pm.group(2).strip()
+    elif body in ('-', '- [ ]', '#', '##') or re.fullmatch(r'\d{1,2}\.', body):
+        # Preserve bare spoken list/heading prefix ("bullet point", "action item") before item words arrive!
+        return body + ' '
     if not body:
-        return ''
+        return prefix
 
     # Protect dotted abbreviations (e.g., "4 p.m.", "a.m.", "e.g.") from punctuation splitting.
     saved_abbrevs: list[str] = []
@@ -592,12 +724,12 @@ def _capitalize_and_punctuate_line(line: str, *, streaming: bool = False) -> str
     body = _DOTTED_ABBREV_RE.sub(_stash_abbrev, body)
 
     # Clean punctuation spacing without breaking decimals (3.14), thousands (1,000) or times (10:30).
-    body = re.sub(r'\s+([,.;:!?])', r'\1', body)
+    body = re.sub(r'\s+([,.;:!?…])', r'\1', body)
     body = re.sub(r'([;!?])(?=[A-Za-z0-9])', r'\1 ', body)
     body = re.sub(r'([,:])(?=[A-Za-z])', r'\1 ', body)
     body = re.sub(r'(?<=[A-Za-z]{2})\.(?=[A-Z])', '. ', body)
     body = re.sub(r',{2,}', ',', body)
-    body = re.sub(r'\.{2,}', '.', body)
+    body = re.sub(r'(?<!\.)\.{2}(?!\.)', '.', body)
     body = re.sub(r',\s*([.!?:;])', r'\1', body)
     body = re.sub(r' {2,}', ' ', body).strip()
 
@@ -635,12 +767,13 @@ def _capitalize_and_punctuate_line(line: str, *, streaming: bool = False) -> str
         # so the next spoken words append smoothly without backspacing punctuation on every tick.
         if body.endswith(('.', ',')) and not any(body.lower().endswith(ab) for ab in ('a.m.', 'p.m.', 'e.g.', 'i.e.', 'u.s.', 'u.k.')):
             body = body[:-1].rstrip()
-        return (prefix + body) if body else ''
+        return (prefix + body) if body else prefix
 
-    # Smart terminal punctuation for ordinary prose lines (skip list items, ellipses & colon headings).
-    if not prefix and body[-1] not in '.!?:;…':
+    # Smart terminal punctuation for ordinary prose lines (skip list items, headings, short list rows & colon headings).
+    if not prefix and not suppress_auto_period and body[-1] not in '.!?:;…"':
         first_word = re.match(r'^([A-Za-z]+)', body)
-        if first_word and first_word.group(1).lower() in _QUESTION_STARTERS and ',' not in body:
+        is_imperative_do_not = bool(re.match(r'^do\s+not\b', body, re.I))
+        if first_word and first_word.group(1).lower() in _QUESTION_STARTERS and not is_imperative_do_not and ',' not in body:
             body += '?'
         else:
             body += '.'
@@ -685,63 +818,130 @@ def refine_prose(raw_text: str, clean_speech: bool = True, *, streaming: bool = 
             joined = joined[:-1].rstrip()
         return joined
 
-    # 1. Strip hesitations BEFORE resolving corrections so "um uh, no wait" matches cleanly.
-    text = _strip_fillers(text)
+    # 1. Strip hesitations BEFORE resolving commands/corrections so "um, enter" or "uh, no wait" matches cleanly.
+    text = _strip_fillers(text).strip()
+    if not text:
+        return ''
 
-    # 2. Spoken structural cues & explicit punctuation.
+    # 1b. Fast-path standalone break/tab commands ("Enter", "New line", "New paragraph", "Press tab").
+    sb = _STANDALONE_BREAK_RE.match(text)
+    if sb:
+        if sb.group('para'):
+            return '\n\n'
+        if sb.group('line'):
+            return '\n'
+        return '    '
+
+    keep_leading_break = bool(_LEADING_BREAK_RE.match(text))
+
+    # 2. Spoken structural cues, Enter/numbered list commands & explicit punctuation.
+    text = _ENTER_BEFORE_STRUCT_RE.sub('\n', text)
+    text = _PUNCT_ENTER_CMD_RE.sub(
+        lambda m: f"{m.group('lead') if (m.group('lead') or '') in ('.', '!', '?', '\n') else ''}\n",
+        text,
+    )
     for regex, repl in _STRUCTURAL_REPLACEMENTS:
         text = regex.sub(repl, text)
+    text = _replace_enter_and_numbered_commands(text)
     for regex, repl in _EXPLICIT_PUNCT:
         text = regex.sub(repl, text)
 
-    # Clean punctuation spacing around injected newlines / list markers.
+    # Collapse accidental double newline when "new line" is immediately followed by "bullet point" / "action item".
     text = re.sub(r'[ \t]+\n', '\n', text)
-    text = re.sub(r'\n[ \t]+', '\n', text)
+    text = re.sub(r'\n[ \t]+(?![ ])', '\n', text)
+    text = re.sub(r'\n{2,}(- (?:\[ \] )?|\d{1,2}\. )', r'\n\1', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
 
-    # 3. Mid-sentence self-corrections ("no wait", "actually", "I mean", "scratch that").
+    # 3. Mid-sentence self-corrections ("no wait", "actually", "I mean", "scratch that", "delete last word/line").
+    text = _apply_inline_deletions(text)
     text = _apply_self_corrections(text, streaming=streaming)
 
     # 4. Re-strip any fillers exposed by correction removal, then collapse word stutters.
     text = _strip_fillers(text)
     text = _collapse_stutters(text)
 
+    # Preserve intentional leading/trailing line breaks spoken by the user ("...new line", "...new paragraph").
+    leading_nls = 0
+    if keep_leading_break:
+        while leading_nls < len(text) and text[leading_nls] == '\n':
+            leading_nls += 1
+        leading_nls = min(2, leading_nls)
+    trailing_nls = 0
+    idx_end = len(text) - 1
+    while idx_end >= 0 and text[idx_end] in (' ', '\t'):
+        idx_end -= 1
+    while idx_end >= 0 and text[idx_end] == '\n':
+        trailing_nls += 1
+        idx_end -= 1
+    trailing_nls = min(2, trailing_nls)
+
+    core = text.strip('\n')
+    if not core.strip() and core != '    ':
+        total_nls = max(leading_nls, trailing_nls)
+        return '\n' * total_nls
+
     # 5. Per-line capitalization & smart punctuation.
+    raw_lines = core.split('\n')
+    has_single_nl_list = len(raw_lines) >= 2 and '' not in raw_lines
     out_lines = []
-    raw_lines = text.split('\n')
     for line_idx, raw_line in enumerate(raw_lines):
         if raw_line == '':
             if out_lines and out_lines[-1] != '':
                 out_lines.append('')
             continue
-        is_active_tail = streaming and (line_idx == len(raw_lines) - 1)
-        formatted = _capitalize_and_punctuate_line(raw_line, streaming=is_active_tail)
+        is_active_tail = streaming and (line_idx == len(raw_lines) - 1) and trailing_nls == 0
+        # Keep 1-word newline-separated list entries ("Milk\nEggs\nBread") free of forced periods.
+        word_count = len(raw_line.strip().split())
+        short_list_row = has_single_nl_list and word_count == 1
+        formatted = _capitalize_and_punctuate_line(
+            raw_line,
+            streaming=is_active_tail,
+            suppress_auto_period=short_list_row,
+        )
         if formatted:
             out_lines.append(formatted)
     while out_lines and out_lines[-1] == '':
         out_lines.pop()
-    return '\n'.join(out_lines)
+    result = '\n'.join(out_lines)
+    if leading_nls > 0 and result:
+        result = ('\n' * leading_nls) + result
+    if trailing_nls > 0 and result:
+        result = result + ('\n' * trailing_nls)
+    return result
 
 
 def stabilize_streaming_prose(prev_refined: str, curr_refined: str, *, speaking_now: bool = False) -> str:
-    """Apply LocalAgreement-2 tail stabilization while mid-syllable without delaying retroactive corrections."""
+    """Apply LocalAgreement-2 tail stabilization while mid-syllable without delaying structural breaks or corrections."""
     if not curr_refined:
         return ''
     if not speaking_now:
         return curr_refined
+    # Structural line breaks or bare list/heading prefixes at the tail emit immediately!
+    if curr_refined.endswith(('\n', '- ', '- [ ] ', '# ', '## ')) or re.search(r'(?:^|\n)\d{1,2}\. $', curr_refined):
+        return curr_refined
     lines = curr_refined.split('\n')
     last_line = lines[-1]
-    words = last_line.split(' ')
-    prev_words = (prev_refined.split('\n')[-1].split(' ')) if prev_refined else []
+    prefix = ''
+    body = last_line
+    pm = _LIST_OR_HEADING_PREFIX_RE.match(last_line)
+    if pm:
+        prefix = pm.group(1)
+        body = pm.group(2)
+    words = body.split(' ') if body else []
+    prev_last = prev_refined.split('\n')[-1] if prev_refined else ''
+    prev_pm = _LIST_OR_HEADING_PREFIX_RE.match(prev_last)
+    prev_body = prev_pm.group(2) if prev_pm else prev_last
+    prev_words = prev_body.split(' ') if prev_body else []
     if len(words) <= 1:
         if prev_words and words == prev_words[-len(words):]:
             return curr_refined
+        if prefix:
+            return '\n'.join([*lines[:-1], prefix]) if lines[:-1] else prefix
         return '\n'.join(lines[:-1])
-    # If the trailing word matches the previous decode (LocalAgreement-2), emit it immediately;
-    # otherwise hold back only the single mid-syllable trailing word until confirmed or paused.
     if prev_words and words[-1].rstrip(',.:;!?') == prev_words[-1].rstrip(',.:;!?'):
         return curr_refined
-    stable_last = ' '.join(words[:-1]).rstrip(' ,')
+    stable_body = ' '.join(words[:-1]).rstrip(' ,')
+    stable_last = prefix + stable_body
     if lines[:-1]:
         return '\n'.join([*lines[:-1], stable_last]) if stable_last else '\n'.join(lines[:-1])
     return stable_last
@@ -1807,6 +2007,7 @@ def apply_stream_patch(
     backspaces: int,
     insert_text: str,
     *,
+    prefer_plain_return: bool = False,
     on_patch=None,
     which_fn=shutil.which,
     run_fn=subprocess.run,
@@ -1825,6 +2026,11 @@ def apply_stream_patch(
     wtype_bin = which_fn('wtype')
     if not wtype_bin:
         return 'unavailable'
+    nl_cmd = (
+        [wtype_bin, '-k', 'Return']
+        if prefer_plain_return
+        else [wtype_bin, '-M', 'shift', '-k', 'Return', '-m', 'shift']
+    )
     try:
         lines = ins.split('\n')
         first_line = lines[0]
@@ -1854,7 +2060,7 @@ def apply_stream_patch(
                 return 'unavailable'
         for extra_line in lines[1:]:
             proc_nl = run_fn(
-                [wtype_bin, '-M', 'shift', '-k', 'Return', '-m', 'shift'],
+                nl_cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2046,6 +2252,8 @@ class DictationController:
 
         # Live streaming & retroactive diff-patching state
         self._sealed_prefix = ''
+        self._utterance_history: list[tuple[str, str]] = []
+        self._unsealed_context_raw = ''
         self._active_utterance_text = ''
         self._prev_stream_refined = ''
         self._utterance_sep = ''
@@ -2455,8 +2663,19 @@ class DictationController:
         self._emit_settings_change()
         return True
 
+    def _focused_prefers_plain_return(self) -> bool:
+        switcher = getattr(self.desktop, 'switcher', None)
+        for win in getattr(switcher, 'live_windows', None) or ():
+            if isinstance(win, dict) and win.get('focused'):
+                app_id = str(win.get('app_id') or '').strip().lower()
+                base = app_id.rsplit('.', 1)[-1]
+                return app_id in _PLAIN_RETURN_APPS or base in _PLAIN_RETURN_APPS
+        return False
+
     def _reset_streaming_state(self) -> None:
         self._sealed_prefix = ''
+        self._utterance_history = []
+        self._unsealed_context_raw = ''
         self._active_utterance_text = ''
         self._prev_stream_refined = ''
         self._utterance_sep = ''
@@ -2467,20 +2686,52 @@ class DictationController:
         self._stream_supported = bool(test_mode_enabled() or shutil.which('wtype'))
         self.patch_history = []
 
+    def _recompute_sep_from_sealed(self) -> None:
+        if not self._sealed_prefix:
+            self._utterance_sep = ''
+        elif self._sealed_prefix.endswith(('\n', ' ')):
+            self._utterance_sep = ''
+        else:
+            self._utterance_sep = ' '
+
+    def _prepare_raw_with_cross_pause_edits(self, raw_text: str) -> str:
+        """If a new utterance after a pause begins with a correction/deletion command, unseal the prior clause."""
+        if not raw_text:
+            return ''
+        if not self._unsealed_context_raw and not self._active_utterance_text and self._utterance_history:
+            stripped = _strip_fillers(clean_whisper_raw_output(raw_text)).strip()
+            if _LEADING_SESSION_EDIT_RE.match(stripped):
+                prev_typed, prev_raw = self._utterance_history.pop()
+                self._sealed_prefix = ''.join(ch for ch, _ in self._utterance_history)
+                self._recompute_sep_from_sealed()
+                self._active_utterance_text = prev_typed
+                self._unsealed_context_raw = prev_raw
+        if self._unsealed_context_raw:
+            return f'{self._unsealed_context_raw}, {raw_text}'
+        return raw_text
+
     def _format_utterance_with_sep(self, body: str) -> str:
         if not body:
             return ''
-        if self._utterance_sep and not body.startswith('\n'):
+        if body.startswith('\n'):
+            if self._sealed_prefix.endswith('\n') and not body.startswith('\n\n') and body != '\n':
+                return body[1:]
+            return body
+        if self._sealed_prefix and not self._sealed_prefix.endswith('\n'):
+            if _LIST_OR_HEADING_PREFIX_RE.match(body) or body in ('- ', '- [ ] ', '# ', '## '):
+                return '\n' + body
+        if self._utterance_sep:
             return self._utterance_sep + body
         return body
 
-    def _apply_live_utterance_target(self, target_body: str, *, seal: bool = False) -> bool:
+    def _apply_live_utterance_target(self, target_body: str, *, raw_source: str = '', seal: bool = False) -> bool:
         target = self._format_utterance_with_sep(target_body)
         bs, ins = compute_stream_patch(self._active_utterance_text, target)
         if bs > 0 or ins:
             res = apply_stream_patch(
                 bs,
                 ins,
+                prefer_plain_return=self._focused_prefers_plain_return(),
                 on_patch=lambda b, s: self.patch_history.append((b, s)),
             )
             if res == 'unavailable':
@@ -2493,13 +2744,22 @@ class DictationController:
                     live_full = self._sealed_prefix + self._active_utterance_text
                     if live_full:
                         _atomic_write_private(Path(cap), live_full.encode('utf-8'), 0o600)
-        if target_body:
-            self.preview = target_body
-        if seal and self._active_utterance_text:
-            self._sealed_prefix += self._active_utterance_text
+                    else:
+                        Path(cap).unlink(missing_ok=True)
+        if target_body.strip():
+            self.preview = target_body.strip()
+        elif target_body == '\n\n':
+            self.preview = '↵ New paragraph'
+        elif target_body == '\n':
+            self.preview = '↵ New line'
+        if seal:
+            if self._active_utterance_text:
+                self._utterance_history.append((self._active_utterance_text, raw_source or target_body))
+                self._sealed_prefix = ''.join(ch for ch, _ in self._utterance_history)
             self._active_utterance_text = ''
+            self._unsealed_context_raw = ''
             self._prev_stream_refined = ''
-            self._utterance_sep = '' if target.endswith('\n') else ' '
+            self._recompute_sep_from_sealed()
             self.recorder.reset_utterance()
             self._last_decoded_bytes = 0
         return True
@@ -2530,10 +2790,11 @@ class DictationController:
                 raw_step = str(step_item or '')
                 speaking_now = True
                 should_seal = False
-            refined = refine_prose(raw_step, clean_speech=clean_speech, streaming=not should_seal)
+            combined_raw = self._prepare_raw_with_cross_pause_edits(raw_step) if clean_speech else raw_step
+            refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=not should_seal)
             stable = stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now and not should_seal)
             self._prev_stream_refined = refined
-            self._apply_live_utterance_target(stable, seal=should_seal)
+            self._apply_live_utterance_target(stable, raw_source=combined_raw, seal=should_seal)
             self._refresh_pill()
             return
 
@@ -2545,7 +2806,7 @@ class DictationController:
         if len(pcm) < min_bytes:
             return
         should_seal = (
-            (silence_sec >= 1.15 and len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 1.5) and bool(self._active_utterance_text))
+            (silence_sec >= 1.15 and len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 0.75) and bool(self._active_utterance_text or self._unsealed_context_raw))
             or (len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 22.0) and silence_sec >= 0.40)
         )
         if not should_seal and len(pcm) == self._last_decoded_bytes:
@@ -2577,13 +2838,18 @@ class DictationController:
             self._last_decoded_bytes = decoded_len
             if not raw_text:
                 if should_seal and self._active_utterance_text:
-                    self._apply_live_utterance_target(self._prev_stream_refined, seal=True)
+                    self._apply_live_utterance_target(
+                        self._prev_stream_refined,
+                        raw_source=self._unsealed_context_raw,
+                        seal=True,
+                    )
                     self._refresh_pill()
                 return False
-            refined = refine_prose(raw_text, clean_speech=clean_speech, streaming=not should_seal)
+            combined_raw = self._prepare_raw_with_cross_pause_edits(raw_text) if clean_speech else raw_text
+            refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=not should_seal)
             stable = stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now)
             self._prev_stream_refined = refined
-            self._apply_live_utterance_target(stable, seal=should_seal)
+            self._apply_live_utterance_target(stable, raw_source=combined_raw, seal=should_seal)
             self._refresh_pill()
             return False
 
@@ -2698,8 +2964,7 @@ class DictationController:
                         raw_text = ''
                 if raw_text is None:
                     raw_text = transcribe_wav(wav_path, backend, runtime_dir=self.runtime_dir)
-                refined = refine_prose(raw_text, clean_speech=clean_speech, streaming=False)
-                return refined, ''
+                return raw_text, ''
             except Exception:
                 return '', 'Could not transcribe audio locally.'
             finally:
@@ -2707,9 +2972,9 @@ class DictationController:
 
         def finish(future):
             try:
-                refined, err = future.result()
+                raw_text, err = future.result()
             except Exception:
-                refined, err = '', 'Could not transcribe audio locally.'
+                raw_text, err = '', 'Could not transcribe audio locally.'
             cleanup_wav(wav_path)
             if self._stopped or session_seq != self._session_seq:
                 return False
@@ -2717,7 +2982,17 @@ class DictationController:
             if self.is_locked():
                 self.abort(reason='locked')
                 return False
+            if not err:
+                combined_raw = (
+                    self._prepare_raw_with_cross_pause_edits(raw_text)
+                    if (clean_speech and had_streamed and raw_text)
+                    else (f'{self._unsealed_context_raw}, {raw_text}' if (self._unsealed_context_raw and raw_text) else (raw_text or self._unsealed_context_raw))
+                )
+                refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=False) if combined_raw else ''
+            else:
+                refined = ''
             self._stop_tick()
+            plain_return = self._focused_prefers_plain_return()
             target_win = self._focused_window_id
             self._focused_window_id = None
             self.state = 'idle'
@@ -2745,6 +3020,7 @@ class DictationController:
                             apply_stream_patch(
                                 bs,
                                 ins,
+                                prefer_plain_return=plain_return,
                                 on_patch=lambda b, s: self.patch_history.append((b, s)),
                             )
                         full_text = self._sealed_prefix + final_target
@@ -2764,6 +3040,8 @@ class DictationController:
                             else ''
                         )
                 self._sealed_prefix = ''
+                self._utterance_history = []
+                self._unsealed_context_raw = ''
                 self._active_utterance_text = ''
                 self._prev_stream_refined = ''
                 self._utterance_sep = ''
@@ -2812,6 +3090,8 @@ class DictationController:
                     except OSError:
                         pass
         self._sealed_prefix = ''
+        self._utterance_history = []
+        self._unsealed_context_raw = ''
         self._active_utterance_text = ''
         self._prev_stream_refined = ''
         self._utterance_sep = ''

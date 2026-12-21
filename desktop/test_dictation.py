@@ -180,6 +180,58 @@ class DictationUnitTests(unittest.TestCase):
                 'Let\'s meet at the downtown cafe, no wait the uptown cafe',
                 'Let\'s meet at the uptown cafe.',
             ),
+            (
+                'Enter.',
+                '\n',
+            ),
+            (
+                'New line.',
+                '\n',
+            ),
+            (
+                'New paragraph.',
+                '\n\n',
+            ),
+            (
+                'milk, enter, eggs, enter, bread',
+                'Milk\nEggs\nBread',
+            ),
+            (
+                'First line. Enter. Second line.',
+                'First line.\nSecond line.',
+            ),
+            (
+                'Shopping list, new line',
+                'Shopping list.\n',
+            ),
+            (
+                'Please enter your email address',
+                'Please enter your email address.',
+            ),
+            (
+                'Do not enter',
+                'Do not enter.',
+            ),
+            (
+                'heading colon sprint notes new line number one, check logs, number 2, ship packages',
+                '# Sprint notes\n1. Check logs\n2. Ship packages',
+            ),
+            (
+                'check box write tests next bullet update docs',
+                '- [ ] Write tests\n- Update docs',
+            ),
+            (
+                'on hyphen device dictation open paren offline close paren',
+                'On-device dictation (offline).',
+            ),
+            (
+                'buy milk blue delete last word almond',
+                'Buy milk almond.',
+            ),
+            (
+                'first line new line wrong second line delete last line right second line',
+                'First line.\nRight second line.',
+            ),
         )
         for raw, expected in cases:
             with self.subTest(raw=raw):
@@ -259,6 +311,30 @@ class DictationUnitTests(unittest.TestCase):
         self.assertEqual(wtype_calls[0][0], ['/usr/bin/wtype', *(['-k', 'BackSpace'] * 8), '-'])
         self.assertEqual(wtype_calls[0][1]['input'], b'cat food')
         self.assertNotIn('cat', ' '.join(wtype_calls[0][0]))
+
+        # 5. Verify plain Return in document editors vs Shift+Return in chat inputs
+        wtype_calls.clear()
+        dictation.apply_stream_patch(
+            0, 'Line 1\nLine 2', prefer_plain_return=True,
+            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
+            run_fn=fake_run, env={},
+        )
+        self.assertEqual([c[0] for c in wtype_calls], [
+            ['/usr/bin/wtype', '-'],
+            ['/usr/bin/wtype', '-k', 'Return'],
+            ['/usr/bin/wtype', '-'],
+        ])
+        wtype_calls.clear()
+        dictation.apply_stream_patch(
+            0, 'Line 1\nLine 2', prefer_plain_return=False,
+            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
+            run_fn=fake_run, env={},
+        )
+        self.assertEqual([c[0] for c in wtype_calls], [
+            ['/usr/bin/wtype', '-'],
+            ['/usr/bin/wtype', '-M', 'shift', '-k', 'Return', '-m', 'shift'],
+            ['/usr/bin/wtype', '-'],
+        ])
 
     def test_private_wav_rms_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -893,6 +969,28 @@ def _run_shell_integration(shell_ui: str) -> None:
         assert final_streamed == 'I need to pick up some bacon, eggs, and cat food, from the grocery store.', repr(final_streamed)
         capture_file.unlink(missing_ok=True)
         print(f'[{shell_ui}] 9. Real-time live streaming + retroactive self-correction verified')
+
+        # 10. Multi-utterance document/list commands ("Enter", "New line", "Bullet point", cross-pause "I mean")
+        fixture_path.write_text(json.dumps({
+            'engineLabel': 'whisper.cpp (Vulkan)',
+            'stream_steps': [
+                {'text': 'heading colon grocery list', 'speaking': False, 'seal': True},
+                {'text': 'Enter.', 'speaking': False, 'seal': True},
+                {'text': 'bullet point bacon', 'speaking': False, 'seal': True},
+                {'text': 'bullet point dog food', 'speaking': False, 'seal': True},
+                {'text': 'I mean cat food', 'speaking': False, 'seal': True},
+            ],
+            'raw_text': 'bullet point fresh eggs',
+            'delayMs': 20,
+        }), encoding='utf-8')
+        send_sock('start')
+        pump(3.5, lambda: desktop.dictation._test_stream_idx >= 5)
+        send_sock('commit')
+        pump(3.0, lambda: desktop.dictation.state == 'idle' and capture_file.is_file())
+        doc_out = capture_file.read_text(encoding='utf-8')
+        assert doc_out == '# Grocery list\n- Bacon\n- Cat food\n- Fresh eggs', repr(doc_out)
+        capture_file.unlink(missing_ok=True)
+        print(f'[{shell_ui}] 10. Multi-utterance Enter/New Line/Bullet & cross-pause edit verified')
 
         if shell_ui == 'appkit':
             assert desktop.layers is not None, 'AppKit layers dropped!'
