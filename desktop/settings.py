@@ -757,9 +757,13 @@ class Settings:
         return False
 
     def show(self, page=0):
+        tab = None
         if isinstance(page, str):
             norm = page.strip().lower()
-            page = PAGES['input'] if norm == 'dictation' else PAGES.get(norm, 0)
+            if norm == 'dictation':
+                page, tab = PAGES['input'], 4
+            else:
+                page = PAGES.get(norm, 0)
         self.popover.popdown()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
@@ -786,7 +790,7 @@ class Settings:
         if workspace is not None:
             workspace.skip_prompt()
         if self.channel and self.process.poll() is None:
-            self.publish(page)
+            self.publish(page, tab=tab)
             subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
             return
         if self.channel:
@@ -829,7 +833,7 @@ class Settings:
                 '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stdin=child)
         self.channel = with_child
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
-        self.publish(page)
+        self.publish(page, tab=tab)
         self.user_action('read', '')
         self.refresh_system_info()
         self.refresh()
@@ -1021,7 +1025,7 @@ class Settings:
         if host is not None:
             host.clear_hazard(key)
 
-    def publish(self, page=None):
+    def publish(self, page=None, *, tab=None):
         history = getattr(self.desktop, "clipboard", None)
         if history is not None:
             history.sync_appearance()
@@ -1099,8 +1103,10 @@ class Settings:
                     vpns=list(self.data.get('vpns') or ()))
         if page is not None:
             data['page'] = page
+        if tab is not None:
+            data['tab'] = tab
         payload = json.dumps(data).encode() + b'\n'
-        if self.last != payload or page is not None:
+        if self.last != payload or page is not None or tab is not None:
             try:
                 self.channel.sendall(payload)
                 self.last = payload

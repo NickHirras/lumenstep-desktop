@@ -12,6 +12,8 @@ The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1
 
 The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1.8.6 with a LumenStep indicator. Both use the MIT license. The package includes the upstream notice in `swaylock.copyright`.
 
+The shell package includes a privately built Vulkan-enabled `whisper-cli` binary from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 under the MIT license, with its upstream notice installed in `/usr/share/doc/lumenstep-shell/whisper.cpp.copyright`.
+
 The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright).
 
 ## What we build
@@ -30,6 +32,7 @@ The table lists the principal licenses recorded in the installed Debian packages
 | [labwc](https://sources.debian.org/src/labwc/0.8.3-1/debian/copyright/) | GPL-2.0-only for the main compositor | Separate process, controlled over Wayland |
 | libdisplay-info.so.2 | Debian libdisplay-info2 copyright and license notices | Sid compositor packages carry a private copy and ship the Debian notices in `/usr/share/doc/lumenstep-compositor/libdisplay-info.copyright` |
 | [wlroots 0.18.2](LICENSES/wlroots.txt) | MIT for the upstream source | The desktop image builds a private library with the [scene](desktop/rounded.patch) and [seat](desktop/appmenu.patch) patches and keeps the upstream notice in `/opt/lumen/wlroots-LICENSE` |
+| [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp) | MIT for the upstream source | Privately built Vulkan-enabled `/usr/lib/lumenstep/opt/lumen/whisper-cli` in `lumenstep-shell` with the upstream notice in `/usr/share/doc/lumenstep-shell/whisper.cpp.copyright` |
 | [PikoPixel](https://twilightedge.com/mac/pikopixel/) | GNU AGPL v3 with upstream's version clause | Separate app, downloaded and built locally |
 | [Vienna](https://github.com/ViennaRSS/vienna-rss/blob/ea0a4af91db2421c17bc9c189b0ea0a4a96e2390/LICENCE.md) | Apache-2.0 | Separate parser experiment |
 

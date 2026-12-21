@@ -46,8 +46,9 @@ except (ImportError, ValueError):  # pragma: no cover - pure stdlib unit env
 # ---------------------------------------------------------------------------
 
 MODEL_CHOICES = (
-    ('small.en', 'Small English (Fast)'),
-    ('distil-medium.en', 'Distil-Medium English'),
+    ('small.en', 'Small English (Fast · 252 MB)'),
+    ('large-v3-turbo', 'Large v3 Turbo (Accurate · 547 MB)'),
+    ('distil-medium.en', 'Medium English (Detailed · 785 MB)'),
 )
 MODEL_KEYS = tuple(k for k, _ in MODEL_CHOICES)
 MODEL_LABELS = tuple(label for _, label in MODEL_CHOICES)
@@ -58,21 +59,33 @@ VULKAN_MODEL_FILES = (
     'ggml-small.en-q8_0.bin',
 )
 
+BUNDLED_WHISPER_PATHS = (
+    Path('/usr/lib/lumenstep/opt/lumen/whisper-cli'),
+    Path('/opt/lumen/whisper-cli'),
+)
+
 # Pinned quantized whisper.cpp model metadata for explicit personal online installs.
 MODEL_CATALOG = {
     'small.en': {
-        'label': 'Small English (Fast)',
+        'label': 'Small English (Fast · 252 MB)',
         'filename': 'ggml-small.en-q8_0.bin',
         'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q8_0.bin',
-        'sha256': '29445e31d198a359b3216906a149c452995f1e72c9303f38e9c7a08d07c39173',
-        'size_bytes': 264464607,
+        'sha256': '67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067',
+        'size_bytes': 264477561,
+    },
+    'large-v3-turbo': {
+        'label': 'Large v3 Turbo (Accurate · 547 MB)',
+        'filename': 'ggml-large-v3-turbo-q5_0.bin',
+        'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin',
+        'sha256': '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
+        'size_bytes': 574041195,
     },
     'distil-medium.en': {
-        'label': 'Distil-Medium English',
+        'label': 'Medium English (Detailed · 785 MB)',
         'filename': 'ggml-medium.en-q8_0.bin',
         'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q8_0.bin',
-        'sha256': 'cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356',
-        'size_bytes': 823369728,
+        'sha256': '43fa2cd084de5a04399a896a9a7a786064e221365c01700cea4666005218f11c',
+        'size_bytes': 823382461,
     },
 }
 
@@ -506,11 +519,37 @@ def _capitalize_and_punctuate_line(line: str) -> str:
     return prefix + body
 
 
+_ANSI_CSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+_NON_SPEECH_TAG_RE = re.compile(
+    r'(?:\[\s*(?:blank[_\s-]*audio|silence|inaudible|unintelligible|music|singing|applause|'
+    r'laughter|noise|static|pause|cough(?:ing)?|sigh(?:s|ing)?|clears?\s+throat|typing|'
+    r'clicking|sound[^\]]*|audio[^\]]*)\s*\]'
+    r'|\(\s*(?:blank[_\s-]*audio|silence|inaudible|unintelligible|music|singing|applause|'
+    r'laughter|noise|static|pause|cough(?:ing)?|sigh(?:s|ing)?|clears?\s+throat|typing|'
+    r'clicking)\s*\)'
+    r'|\*\s*(?:blank[_\s-]*audio|silence|music|sigh(?:s|ing)?|cough(?:s|ing)?|laughs?)\s*\*)',
+    re.I,
+)
+
+
+def clean_whisper_raw_output(raw_text: str) -> str:
+    """Strip ANSI escapes and Whisper non-speech acoustic tags such as [BLANK_AUDIO]."""
+    if not isinstance(raw_text, str):
+        return ''
+    cleaned = _ANSI_CSI_RE.sub('', raw_text)
+    cleaned = _NON_SPEECH_TAG_RE.sub(' ', cleaned)
+    lines = [re.sub(r'[ \t]{2,}', ' ', ln).strip() for ln in cleaned.replace('\r\n', '\n').replace('\r', '\n').split('\n')]
+    return '\n'.join(ln for ln in lines if ln).strip()
+
+
 def refine_prose(raw_text: str, clean_speech: bool = True) -> str:
     """Refine raw speech transcript locally (Rambler-style prose cleanup)."""
     if not isinstance(raw_text, str):
         return ''
-    text = _strip_control_chars(raw_text.replace('\r\n', '\n').replace('\r', '\n'), allow_newline=True)
+    stripped_raw = clean_whisper_raw_output(raw_text)
+    if not stripped_raw:
+        return ''
+    text = _strip_control_chars(stripped_raw, allow_newline=True)
     if not clean_speech:
         lines = [re.sub(r' {2,}', ' ', ln).strip() for ln in text.split('\n')]
         return '\n'.join(lines).strip()
@@ -683,15 +722,84 @@ def faster_whisper_config(model: str = 'small.en') -> dict:
     }
 
 
-def build_whisper_cli_command(binary: str | Path, model_path: str | Path, wav_path: str | Path) -> list[str]:
-    return [
+def build_whisper_cli_command(
+    binary: str | Path,
+    model_path: str | Path,
+    wav_path: str | Path,
+    *,
+    use_gpu: bool = True,
+) -> list[str]:
+    cmd = [
         str(binary),
         '-m', str(model_path),
         '-f', str(wav_path),
-        '-nt', '-np',
+        '-nt', '-np', '-sns',
         '-l', 'en',
         '-t', str(FASTER_WHISPER_CPU_THREADS),
     ]
+    if not use_gpu:
+        cmd.append('-ng')
+    return cmd
+
+
+def _find_whisper_cli(
+    which_fn=shutil.which,
+    *,
+    bundled_paths: tuple[Path, ...] = BUNDLED_WHISPER_PATHS,
+) -> str | None:
+    found = which_fn('whisper-cli') or which_fn('whisper-cpp')
+    if found:
+        return str(found)
+    if which_fn is shutil.which:
+        candidates = (*bundled_paths, Path.home() / '.local' / 'bin' / 'whisper-cli')
+        for path in candidates:
+            try:
+                if path.is_file() and os.access(path, os.X_OK):
+                    return str(path)
+            except OSError:
+                continue
+    return None
+
+
+def probe_vulkan_gpu(env=None, *, dri_dir: Path = Path('/dev/dri'), run_fn=subprocess.run) -> dict:
+    """Detect whether a physical DRM GPU is present and select a discrete Vulkan GPU when available."""
+    environ = os.environ if env is None else env
+    try:
+        has_render = dri_dir.is_dir() and any(dri_dir.glob('renderD*'))
+    except OSError:
+        has_render = False
+    if not has_render:
+        return {'use_gpu': False, 'vk_visible_devices': ''}
+    explicit = (environ.get('GGML_VK_VISIBLE_DEVICES') or '').strip()
+    if explicit:
+        return {'use_gpu': True, 'vk_visible_devices': explicit}
+    vinfo = shutil.which('vulkaninfo')
+    if vinfo:
+        try:
+            proc = run_fn([vinfo, '--summary'], capture_output=True, text=True, timeout=1.2, check=False)
+            cur_idx: int | None = None
+            hw_indices: list[int] = []
+            discrete_idx: int | None = None
+            for line in (proc.stdout or '').splitlines():
+                m = re.match(r'^\s*GPU(\d+)\s*:', line)
+                if m:
+                    cur_idx = int(m.group(1))
+                    continue
+                if cur_idx is not None and 'deviceType' in line:
+                    if 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' in line:
+                        hw_indices.append(cur_idx)
+                        if discrete_idx is None:
+                            discrete_idx = cur_idx
+                    elif 'PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU' in line:
+                        hw_indices.append(cur_idx)
+                    cur_idx = None
+            if discrete_idx is not None:
+                return {'use_gpu': True, 'vk_visible_devices': str(discrete_idx)}
+            if not hw_indices and proc.returncode == 0:
+                return {'use_gpu': False, 'vk_visible_devices': ''}
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return {'use_gpu': True, 'vk_visible_devices': ''}
 
 
 def build_faster_whisper_command(wav_path: str | Path, model: str = 'small.en', *, python_bin: str = sys.executable) -> list[str]:
@@ -715,6 +823,8 @@ def build_faster_whisper_command(wav_path: str | Path, model: str = 'small.en', 
 
 
 def _preferred_vulkan_files(model: str) -> list[str]:
+    if model == 'large-v3-turbo':
+        return ['ggml-large-v3-turbo-q5_0.bin', 'ggml-medium.en-q8_0.bin', 'ggml-small.en-q8_0.bin']
     if model == 'distil-medium.en':
         return ['ggml-medium.en-q8_0.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-small.en-q8_0.bin']
     return ['ggml-small.en-q8_0.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-medium.en-q8_0.bin']
@@ -732,21 +842,30 @@ def discover_backend(
     environ = os.environ if env is None else env
     chosen = model if model in MODEL_KEYS else 'small.en'
     model_dir = whisper_dir if whisper_dir is not None else default_whisper_dir(environ)
+    exact_fname = MODEL_CATALOG[chosen]['filename']
+    exact_candidate = model_dir / exact_fname
+    selected_installed = bool(model_dir.is_dir() and exact_candidate.is_file() and exact_candidate.stat().st_size > 0)
 
     # 1. Prefer Vulkan GPU whisper-cli / whisper.cpp with quantized GGML models.
-    binary = which_fn('whisper-cli') or which_fn('whisper-cpp')
+    binary = _find_whisper_cli(which_fn)
     if binary and model_dir.is_dir():
         for fname in _preferred_vulkan_files(chosen):
             candidate = model_dir / fname
             if candidate.is_file() and candidate.stat().st_size > 0:
+                vk = probe_vulkan_gpu(environ)
                 return {
                     'backend': 'whisper_vulkan',
                     'label': 'whisper.cpp (Vulkan)',
                     'ready': True,
+                    'selected_ready': selected_installed,
                     'binary': str(binary),
                     'model_path': str(candidate),
                     'model': chosen,
-                    'config': {'cpu_threads': FASTER_WHISPER_CPU_THREADS},
+                    'config': {
+                        'cpu_threads': FASTER_WHISPER_CPU_THREADS,
+                        'use_gpu': bool(vk['use_gpu']),
+                        'vk_visible_devices': str(vk['vk_visible_devices']),
+                    },
                 }
 
     # 2. Fall back to faster-whisper strictly with int8 / 8 threads / VAD / nice 15.
@@ -759,6 +878,7 @@ def discover_backend(
             'backend': 'faster_whisper',
             'label': 'faster-whisper (int8 · 8 threads)',
             'ready': True,
+            'selected_ready': True,
             'model': chosen,
             'config': faster_whisper_config(chosen),
         }
@@ -770,6 +890,7 @@ def discover_backend(
             'backend': 'test',
             'label': str(fixture.get('engineLabel') or 'faster-whisper (int8 · 8 threads)'),
             'ready': True,
+            'selected_ready': True,
             'model': chosen,
             'config': faster_whisper_config(chosen),
         }
@@ -779,6 +900,7 @@ def discover_backend(
         'backend': 'unavailable',
         'label': 'Model required',
         'ready': False,
+        'selected_ready': False,
         'model': chosen,
         'config': faster_whisper_config(chosen),
     }
@@ -806,13 +928,24 @@ def transcribe_wav(
     _verify_private_wav(wav_path)
     kind = backend_info.get('backend')
     if kind == 'whisper_vulkan':
-        cmd = build_whisper_cli_command(backend_info['binary'], backend_info['model_path'], wav_path)
-        proc = run_fn(cmd, capture_output=True, text=True, timeout=120, check=True)
-        return (proc.stdout or '').strip()
+        cfg = backend_info.get('config') or {}
+        use_gpu = bool(cfg.get('use_gpu', True))
+        cmd = build_whisper_cli_command(
+            backend_info['binary'],
+            backend_info['model_path'],
+            wav_path,
+            use_gpu=use_gpu,
+        )
+        run_env = dict(os.environ if env is None else env)
+        vk_dev = str(cfg.get('vk_visible_devices') or '').strip()
+        if use_gpu and vk_dev and 'GGML_VK_VISIBLE_DEVICES' not in run_env:
+            run_env['GGML_VK_VISIBLE_DEVICES'] = vk_dev
+        proc = run_fn(cmd, capture_output=True, text=True, timeout=120, check=True, env=run_env)
+        return clean_whisper_raw_output(proc.stdout or '')
     if kind == 'faster_whisper':
         cmd = build_faster_whisper_command(wav_path, backend_info.get('model', 'small.en'))
         proc = run_fn(cmd, capture_output=True, text=True, timeout=180, check=True)
-        return (proc.stdout or '').strip()
+        return clean_whisper_raw_output(proc.stdout or '')
     if kind == 'test':
         data = fixture if fixture is not None else load_test_fixture(runtime_dir, env)
         delay_ms = max(0, int(data.get('delayMs', 0) or 0))
@@ -820,7 +953,7 @@ def transcribe_wav(
             time.sleep(min(delay_ms, 5000) / 1000.0)
         if data.get('simulateError'):
             raise RuntimeError(str(data.get('simulateError')))
-        return str(data.get('raw_text') or '')
+        return clean_whisper_raw_output(str(data.get('raw_text') or ''))
     raise RuntimeError('No on-device speech model installed.')
 
 
@@ -829,13 +962,24 @@ def transcribe_wav(
 # ---------------------------------------------------------------------------
 
 class _ActivitiesBridge:
-    def __init__(self, desktop):
+    def __init__(self, desktop, *, on_show=None, on_stop=None):
         self._desktop = desktop
+        self._on_show = on_show
+        self._on_stop = on_stop
         self._inproc_ids: set[str] = set()
 
     def _controller(self):
         act = getattr(self._desktop, 'activities', None)
         return act if getattr(act, '_is_activities_controller', False) is True else None
+
+    def _handle_command(self, command: str, _item) -> bool:
+        if command == 'show' and callable(self._on_show):
+            self._on_show()
+            return True
+        if command == 'stop' and callable(self._on_stop):
+            self._on_stop()
+            return True
+        return False
 
     def upsert(self, op_id: str, label: str, status: str, completed: int, total: int, can_stop: bool = True) -> None:
         ctrl = self._controller()
@@ -864,6 +1008,11 @@ class _ActivitiesBridge:
             started_seq=seq,
             raw_op_id=op_id,
         )
+        handlers = getattr(ctrl, '_local_handlers', None)
+        if not isinstance(handlers, dict):
+            handlers = {}
+            ctrl._local_handlers = handlers
+        handlers[item_id] = self._handle_command
         self._inproc_ids.add(item_id)
         ctrl._emit_changed()
 
@@ -873,6 +1022,9 @@ class _ActivitiesBridge:
             return
         item_id = f'dictation:{op_id}'
         self._inproc_ids.discard(item_id)
+        handlers = getattr(ctrl, '_local_handlers', None)
+        if isinstance(handlers, dict):
+            handlers.pop(item_id, None)
         if ctrl._native_items.pop(item_id, None) is not None and hasattr(ctrl, '_emit_changed'):
             ctrl._emit_changed()
 
@@ -880,7 +1032,10 @@ class _ActivitiesBridge:
         ctrl = self._controller()
         if ctrl is not None and hasattr(ctrl, '_native_items') and self._inproc_ids:
             removed = False
+            handlers = getattr(ctrl, '_local_handlers', None)
             for iid in list(self._inproc_ids):
+                if isinstance(handlers, dict):
+                    handlers.pop(iid, None)
                 if ctrl._native_items.pop(iid, None) is not None:
                     removed = True
             self._inproc_ids.clear()
@@ -933,6 +1088,7 @@ class ModelInstaller:
             return False
         if model not in MODEL_CATALOG:
             self.error = 'Unknown speech model.'
+            self.status = ''
             self._notify()
             return False
         if not self.can_prepare(offline=offline):
@@ -941,7 +1097,7 @@ class ModelInstaller:
                 if not self.personal
                 else 'Connect to the internet to prepare an offline speech model.'
             )
-            self.status = self.error
+            self.status = ''
             self._notify()
             return False
         meta = MODEL_CATALOG[model]
@@ -949,16 +1105,19 @@ class ModelInstaller:
         self.downloading = True
         self.error = ''
         self.progress = 0.0
-        self.status = f"Downloading {meta['label']}…"
+        self.status = f"Downloading {meta['label']}… 0%"
         self._notify()
 
         def worker():
-            self.install_sync(
-                model,
-                offline=offline,
-                expected_sha256=expected_sha256 or meta['sha256'],
-                url=url or meta['url'],
-            )
+            try:
+                self.install_sync(
+                    model,
+                    offline=offline,
+                    expected_sha256=expected_sha256 or meta['sha256'],
+                    url=url or meta['url'],
+                )
+            except Exception:
+                pass
 
         self._thread = threading.Thread(target=worker, daemon=True)
         self._thread.start()
@@ -980,7 +1139,7 @@ class ModelInstaller:
         if not self.can_prepare(offline=offline):
             self.downloading = False
             self.error = 'Model downloads are unavailable in offline or preview sessions.'
-            self.status = self.error
+            self.status = ''
             self._notify()
             raise RuntimeError(self.error)
         meta = MODEL_CATALOG[model]
@@ -997,6 +1156,8 @@ class ModelInstaller:
         hasher = hashlib.sha256()
         self.downloading = True
         self.error = ''
+        last_notify = 0.0
+        last_pct = -1
         try:
             open_fn = self._opener if self._opener is not None else urllib.request.urlopen
             with open_fn(target_url, timeout=30) as resp, os.fdopen(fd, 'wb') as out:
@@ -1020,15 +1181,26 @@ class ModelInstaller:
                     written += len(chunk)
                     if total > 0:
                         self.progress = min(1.0, written / float(total))
+                    pct = int(round(self.progress * 100)) if total > 0 else 0
+                    if total > 0:
+                        mb_done = written / (1024.0 * 1024.0)
+                        mb_total = max(1.0, total / (1024.0 * 1024.0))
+                        self.status = f"Downloading {meta['label']}… {pct}% ({mb_done:.0f} / {mb_total:.0f} MB)"
+                    else:
+                        self.status = f"Downloading {meta['label']}… {written // 1024} KiB"
                     if self.activities is not None:
-                        pct = int(round(self.progress * 100)) if total > 0 else 0
                         self.activities.upsert(
                             op_id,
                             f"Downloading {meta['label']}",
-                            f'{pct}% verified' if total > 0 else f'{written // 1024} KiB',
+                            f'{pct}% downloaded' if total > 0 else f'{written // 1024} KiB',
                             written,
                             max(written, total, 1),
                         )
+                    now = time.monotonic()
+                    if (now - last_notify >= 0.25) or (total > 0 and pct - last_pct >= 2):
+                        last_notify = now
+                        last_pct = pct
+                        self._notify()
             digest = hasher.hexdigest().lower()
             if digest != target_sha:
                 raise ValueError('Downloaded model checksum did not match expected SHA-256.')
@@ -1039,12 +1211,20 @@ class ModelInstaller:
             self.status = f"{meta['label']} verified and ready offline."
             self._notify()
             return dest
+        except InterruptedError as exc:
+            cleanup_wav(tmp_path)
+            self.downloading = False
+            self.progress = 0.0
+            self.error = ''
+            self.status = str(exc) or 'Model download cancelled.'
+            self._notify()
+            raise
         except Exception as exc:
             cleanup_wav(tmp_path)
             self.downloading = False
             self.progress = 0.0
             self.error = str(exc) or 'Could not install offline speech model.'
-            self.status = self.error
+            self.status = ''
             self._notify()
             raise
         finally:
@@ -1347,7 +1527,11 @@ class DictationController:
         self.on_commit = on_commit
 
         self.config = DictationConfig.load(self.pref_path, personal=self.personal)
-        self.activities = _ActivitiesBridge(desktop)
+        self.activities = _ActivitiesBridge(
+            desktop,
+            on_show=self._open_dictation_settings,
+            on_stop=self.cancel_prepare,
+        )
         self.installer = ModelInstaller(
             whisper_dir=self.whisper_dir,
             personal=self.personal,
@@ -1408,9 +1592,23 @@ class DictationController:
             runtime_dir=self.runtime_dir,
         )
 
+    def _open_dictation_settings(self) -> None:
+        settings = getattr(self.desktop, 'settings', None)
+        if settings is not None and hasattr(settings, 'show'):
+            try:
+                settings.show('dictation')
+            except Exception:
+                pass
+
     def snapshot(self) -> dict:
         backend = self._backend_info()
         model_index = MODEL_KEYS.index(self.config.model) if self.config.model in MODEL_KEYS else 0
+        selected_ready = bool(backend.get('selected_ready', backend['ready']))
+        model_status = self.installer.status
+        if not model_status and selected_ready and not self.installer.downloading and not self.installer.error:
+            meta = MODEL_CATALOG.get(self.config.model)
+            if meta is not None and backend.get('backend') == 'whisper_vulkan':
+                model_status = f"{meta['label']} is installed and ready offline."
         return {
             'enabled': bool(self.config.enabled),
             'cleanSpeech': bool(self.config.clean_speech),
@@ -1421,10 +1619,11 @@ class DictationController:
             'engineLabel': backend['label'],
             'engineKind': backend['backend'],
             'modelReady': bool(backend['ready']),
+            'selectedModelReady': selected_ready,
             'canPrepare': bool(self.installer.can_prepare()),
             'downloading': bool(self.installer.downloading),
             'downloadProgress': round(self.installer.progress, 3),
-            'modelStatus': self.installer.status,
+            'modelStatus': model_status,
             'state': self.state,
             'error': self._last_error or self.installer.error,
             'note': self._last_note,
@@ -1462,10 +1661,15 @@ class DictationController:
         self.config.model = chosen
         self.config.save(self.pref_path, personal=self.personal)
         self._last_error = ''
+        self._last_note = ''
+        if not self.installer.downloading:
+            self.installer.status = ''
+            self.installer.error = ''
         self._emit_settings_change()
 
     def prepare_model(self, *, offline: bool = False) -> bool:
         self._last_error = ''
+        self._last_note = ''
         ok = self.installer.start(self.config.model, offline=offline)
         if not ok:
             self._last_error = self.installer.error
@@ -1665,7 +1869,9 @@ class DictationController:
             return False
         backend = self._backend_info()
         if not backend['ready']:
-            self._last_error = 'No on-device speech model installed.'
+            self._last_error = ''
+            self._last_note = 'Prepare an offline speech model below to start dictating.'
+            self._open_dictation_settings()
             self._emit_settings_change()
             return False
 
@@ -1705,7 +1911,7 @@ class DictationController:
         if raw_partial:
             self.preview = refine_prose(raw_partial, clean_speech=self.config.clean_speech)
         else:
-            self.preview = 'Speak naturally…'
+            self.preview = 'Speak naturally — press Super+D or click Done when finished.'
         self._show_pill()
         self._start_tick()
         self._notify_privacy()
@@ -1757,7 +1963,7 @@ class DictationController:
                 try:
                     self._active_wav = self.recorder.start(source_name)
                     self.state = 'listening'
-                    self.preview = 'Speak naturally…'
+                    self.preview = 'Speak naturally — press Super+D or click Done when finished.'
                     self._notify_privacy()
                 except Exception:
                     self.abort(reason='error')
@@ -1826,20 +2032,39 @@ class DictationController:
                 self.abort(reason='locked')
                 return False
             self._stop_tick()
+            target_win = self._focused_window_id
+            self._focused_window_id = None
             self.state = 'idle'
             self.bars = [0.12] * WAVEFORM_BARS
             self._hide_pill()
-            if err:
-                self._last_error = err
-            elif refined:
-                delivery = deliver_text(refined, on_commit=self.on_commit)
-                self._last_note = (
-                    'Copied dictated text. Press Ctrl+V to paste.'
-                    if delivery == 'clipboard'
-                    else ''
-                )
-            self._notify_privacy()
-            self._emit_settings_change()
+            if Gdk is not None:
+                disp = Gdk.Display.get_default()
+                if disp is not None:
+                    disp.flush()
+            switcher = getattr(self.desktop, 'switcher', None)
+            if isinstance(target_win, int) and switcher is not None and hasattr(switcher, 'focus_view'):
+                switcher.focus_view(target_win)
+
+            def _complete_delivery():
+                if self._stopped or self.is_locked():
+                    return False
+                if err:
+                    self._last_error = err
+                elif refined:
+                    delivery = deliver_text(refined, on_commit=self.on_commit)
+                    self._last_note = (
+                        'Copied dictated text. Press Ctrl+V to paste.'
+                        if delivery == 'clipboard'
+                        else ''
+                    )
+                self._notify_privacy()
+                self._emit_settings_change()
+                return False
+
+            if not err and refined and GLib is not None and not test_mode_enabled():
+                GLib.timeout_add(65, _complete_delivery)
+            else:
+                _complete_delivery()
             return False
 
         fut = self._pool.submit(work)

@@ -903,6 +903,13 @@ class ActivitiesController:
             self._emit_changed()
 
     def _send_peer_command(self, item: ActivityItem, command: str) -> bool:
+        handlers = getattr(self, '_local_handlers', None) or {}
+        local = handlers.get(item.id)
+        if callable(local):
+            try:
+                return bool(local(command, item))
+            except Exception:
+                return False
         for peer in list(self._peers.values()):
             if item.id in peer.op_ids:
                 data = (json.dumps({'type': command, 'id': item.raw_op_id}) + '\n').encode('utf-8')

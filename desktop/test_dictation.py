@@ -315,7 +315,8 @@ class DictationUnitTests(unittest.TestCase):
             out = Path(tmp) / 'out'
             rt.mkdir()
             out.mkdir()
-            desktop = MagicMock(layers=None, switcher=None, privacy=None, settings=None, activities=None)
+            settings_mock = MagicMock()
+            desktop = MagicMock(layers=None, switcher=None, privacy=None, settings=settings_mock, activities=None)
             with patch.object(dictation, 'GLib', None):
                 ctrl = dictation.DictationController(
                     desktop,
@@ -333,6 +334,53 @@ class DictationUnitTests(unittest.TestCase):
                 self.assertTrue(status['ok'])
                 self.assertNotIn('preview', status)
                 self.assertNotIn('wav', json.dumps(status).lower())
+
+                # When enabled without an installed model, Super+D opens Dictation Settings directly.
+                ctrl.set_enabled(True)
+                with patch.object(dictation, 'discover_backend', return_value={
+                    'backend': 'unavailable', 'label': 'Model required', 'ready': False,
+                    'selected_ready': False, 'model': 'small.en', 'config': {},
+                }):
+                    self.assertFalse(ctrl.start())
+                    settings_mock.show.assert_called_once_with('dictation')
+                    self.assertIn('Prepare an offline speech model', ctrl.snapshot()['note'])
+
+    def test_canonical_model_catalog_blank_audio_and_bundled_binary(self):
+        # Verify canonical HuggingFace SHA-256 hashes and 3-model catalog
+        self.assertEqual(
+            dictation.MODEL_CATALOG['small.en']['sha256'],
+            '67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067',
+        )
+        self.assertEqual(
+            dictation.MODEL_CATALOG['large-v3-turbo']['sha256'],
+            '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
+        )
+        self.assertEqual(
+            dictation.MODEL_CATALOG['distil-medium.en']['sha256'],
+            '43fa2cd084de5a04399a896a9a7a786064e221365c01700cea4666005218f11c',
+        )
+        # Non-speech acoustic tokens must never produce "[BLANK_AUDIO]."
+        for silence in ('[BLANK_AUDIO]', '(blank audio)', ' [silence] [Music] ', '*sigh*'):
+            self.assertEqual(dictation.clean_whisper_raw_output(silence), '')
+            self.assertEqual(dictation.refine_prose(silence, clean_speech=True), '')
+            self.assertEqual(dictation.refine_prose(silence, clean_speech=False), '')
+        self.assertEqual(
+            dictation.refine_prose('[BLANK_AUDIO] um ship the patch today [silence]', clean_speech=True),
+            'Ship the patch today.',
+        )
+        # Bundled binary discovery finds packaged /usr/lib/lumenstep/opt/lumen/whisper-cli
+        with tempfile.TemporaryDirectory() as tmp:
+            bundled = Path(tmp) / 'whisper-cli'
+            bundled.write_bytes(b'#!/bin/sh\nexit 0\n')
+            bundled.chmod(0o755)
+            with patch.object(dictation.shutil, 'which', return_value=None):
+                found = dictation._find_whisper_cli(dictation.shutil.which, bundled_paths=(bundled,))
+                self.assertEqual(found, str(bundled))
+            # Headless / no-/dev/dri environments pass -ng (--no-gpu) to avoid llvmpipe
+            cmd_cpu = dictation.build_whisper_cli_command(bundled, '/tmp/m.bin', '/tmp/a.wav', use_gpu=False)
+            self.assertIn('-ng', cmd_cpu)
+            cmd_gpu = dictation.build_whisper_cli_command(bundled, '/tmp/m.bin', '/tmp/a.wav', use_gpu=True)
+            self.assertNotIn('-ng', cmd_gpu)
 
 
 def _sample_inputs_state() -> dict:

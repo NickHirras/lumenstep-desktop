@@ -80,6 +80,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends meson gcc pkg-c
 WORKDIR /locker
 COPY login/locker/ /locker/
 RUN bash /locker/build
+FROM docker.io/library/debian:trixie-slim AS whisper
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake g++ make pkg-config curl ca-certificates libvulkan-dev glslc spirv-headers && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /whisper
+RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz -o whisper.tar.gz && \
+    echo '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445  whisper.tar.gz' | sha256sum -c - && \
+    tar xzf whisper.tar.gz --strip-components=1 && \
+    cmake -B build -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF \
+        -DGGML_VULKAN=ON \
+        -DWHISPER_BUILD_TESTS=OFF \
+        -DWHISPER_BUILD_SERVER=OFF \
+        -DWHISPER_BUILD_EXAMPLES=ON && \
+    cmake --build build -j 6 --target whisper-cli && \
+    strip build/bin/whisper-cli
 FROM apps
 ARG DEBIAN_FRONTEND=noninteractive
 COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
@@ -189,3 +207,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-colo
 
 COPY desktop/LumenActions.m desktop/build-actions desktop/actions_broker.py desktop/
 RUN bash desktop/build-actions && chmod -R a+rX /opt/LumenActions.app
+
+RUN apt-get update && apt-get install -y --no-install-recommends libvulkan1 libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
+COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
+RUN chmod 755 /opt/lumen/whisper-cli && chmod 644 /opt/lumen/whisper.cpp-LICENSE

@@ -2570,6 +2570,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
                 [[self window] endEditingFor:nil];
             }
             filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
+            if (field(next,@"tab")) tab=number(next,@"tab");
             [search setStringValue:@""];
         }
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
@@ -3006,24 +3007,26 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     [self heading:@"On-device speech engine"];
     NSString *engineLabel=[text(dict,@"engineLabel") length] ? text(dict,@"engineLabel") : @"Model required";
     [self row:@"Engine" detail:engineLabel];
-    NSArray *modelNames=[field(dict,@"modelNames") count] ? field(dict,@"modelNames") : words(@"Small English (Fast)|Distil-Medium English");
+    NSArray *modelNames=[field(dict,@"modelNames") count] ? field(dict,@"modelNames") : words(@"Small English (Fast · 252 MB)|Large v3 Turbo (Accurate · 547 MB)|Medium English (Detailed · 785 MB)");
     int modelIdx=number(dict,@"modelIndex");
     if (modelIdx<0 || modelIdx>=(int)[modelNames count]) modelIdx=0;
     [self choice:@"Speech model" key:@"dictation.model" items:modelNames index:modelIdx];
     BOOL downloading=number(dict,@"downloading");
     BOOL ready=number(dict,@"modelReady");
+    BOOL selectedReady=[dict objectForKey:@"selectedModelReady"] ? number(dict,@"selectedModelReady") : ready;
     BOOL canPrepare=number(dict,@"canPrepare");
     if (downloading) {
         [self buttons:[NSArray arrayWithObject:[self button:@"Cancel Model Download" key:@"dictation.cancelPrepare"]]];
     } else {
         NSButton *prep=[self button:@"Prepare Offline Model…" key:@"dictation.prepare"];
-        [prep setEnabled:!ready && canPrepare];
-        [prep setToolTip:ready ? @"A local speech model is already ready" : (canPrepare ? @"Download and SHA-256 verify a local quantized Whisper model" : @"Available only in online personal sessions")];
+        [prep setEnabled:!selectedReady && canPrepare];
+        [prep setToolTip:selectedReady ? @"This speech model is already installed and ready offline" : (canPrepare ? @"Download and SHA-256 verify a local quantized Whisper model" : @"Available only in online personal sessions")];
         [self buttons:[NSArray arrayWithObject:prep]];
     }
     NSString *modelStatus=text(dict,@"modelStatus");
-    if ([modelStatus length]) [self help:modelStatus];
-    else if (!ready && !canPrepare) [self help:@"Offline and preview sessions cannot download speech models."];
+    NSString *dictErr=text(dict,@"error");
+    if ([modelStatus length] && ![modelStatus isEqualToString:dictErr]) [self help:modelStatus];
+    else if (!ready && !canPrepare && ![dictErr length]) [self help:@"Offline and preview sessions cannot download speech models."];
 }
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
@@ -3716,6 +3719,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     [btRows removeAllObjects];
     [continuityRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
+    NSPoint priorScroll=[form visibleRect].origin;
     id focus=[[[[self window] firstResponder] retain] autorelease];
     if ([focus isKindOfClass:[NSText class]]) focus=[[[(NSText *)focus delegate] retain] autorelease];
     BOOL inForm=focus!=nil && [order containsObject:focus];
@@ -3756,6 +3760,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (lostFocus && ![self displaySheet])
         [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
     if (changed) [form scrollPoint:NSZeroPoint];
+    else [form scrollPoint:priorScroll];
     if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
     if (visibleCount && page==14 && lastPage!=14 && !number(field(state,@"about"),@"busy")) [self send:@"about.refresh" value:nil];
     if (visibleCount && page==15 && lastPage!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:YES]];

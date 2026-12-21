@@ -123,7 +123,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard, menus and accessibility' 
 begin shell
 mkdir -p "$root/opt/lumen"
 cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/LumenClipboard.app /opt/LumenShell.app /opt/LumenNowPlaying.app /opt/LumenQuickInsert.app /opt/LumenActions.app "$root/opt/"
-cp /opt/lumen/lumen-screencopy "$root/opt/lumen/"
+cp /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli "$root/opt/lumen/"
 mkdir -p "$root/desktop"
 install -Dm755 login/show-apps "$root/show-apps"
 install -Dm755 desktop/copy-capture "$root/copy-capture"
@@ -146,6 +146,7 @@ cp desktop/native_*.py desktop/{launcher,catalog,dock_stacks,tile_pairs,clipboar
 cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,sample-package} "$root/desktop/"
 install -m644 desktop/decorations.py desktop/capture.py desktop/capture_cli.py desktop/shutter.wav desktop/media_keys.py desktop/now_playing.py "$root/desktop/"
 install -m644 desktop/shutter.copyright "$doc/"
+install -Dm644 /opt/lumen/whisper.cpp-LICENSE "$doc/whisper.cpp.copyright"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime
