@@ -11,8 +11,10 @@ from unittest import mock
 import xml.etree.ElementTree as ET
 
 import gi
+gi.require_version('Gdk', '3.0')
+gi.require_version('GdkPixbuf', '2.0')
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk
+from gi.repository import Gdk, GdkPixbuf, Gtk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appearance
@@ -25,7 +27,7 @@ class _FakeSettings:
         self.values = values
 
     def get_string(self, key: str) -> str:
-        return self.values[key]
+        return self.values.get(key, '')
 
     def set_string(self, key: str, value: str) -> None:
         self.values[key] = value
@@ -120,12 +122,87 @@ class ToolkitTests(unittest.TestCase):
                 '-gtk-scaled(url("assets/close.svg"), url("assets/close@2.svg"))',
                 '-gtk-scaled(url("assets/close-backdrop.svg"), url("assets/close-backdrop@2.svg"))',
                 '-gtk-scaled(url("assets/restore-hover.svg"), url("assets/restore-hover@2.svg"))',
+                'windowcontrols > button.minimize:first-child:nth-last-child(2)',
+                'windowcontrols > button.titlebutton.minimize:first-child:nth-last-child(2):backdrop',
+                'windowcontrols > button.maximize:first-child:backdrop',
+                'min-width: 30px; margin: 1px 0; border-radius: 15px;',
             ):
                 self.assertIn(token, css)
+            solo_idx = css.index('windowcontrols > button.minimize:first-child:nth-last-child(2)')
+            active_idx = css.index('windowcontrols > button.minimize:active')
+            self.assertLess(solo_idx, active_idx)
+
+    def test_symbolic_window_icons_match_cairo_glyphs_and_recolor(self):
+        size = 80
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'lumen-config'
+            toolkit.write_symbolic_window_icons(root)
+            theme_dir = root / 'icons' / 'LumenStep'
+            self.assertIn('Inherits=Adwaita,hicolor', (theme_dir / 'index.theme').read_text())
+            ui_dir = theme_dir / 'symbolic' / 'ui'
+            for kind, segments in decorations.GLYPHS.items():
+                svg_path = ui_dir / f'window-{kind}-symbolic.svg'
+                self.assertTrue(svg_path.is_file(), f'Missing {svg_path}')
+                surface = decorations.cairo.ImageSurface(decorations.cairo.FORMAT_ARGB32, size, size)
+                ctx = decorations.cairo.Context(surface)
+                ctx.scale(size / decorations.ICON, size / decorations.ICON)
+                ctx.set_source_rgba(1, 1, 1, 1)
+                ctx.set_line_width(decorations.STROKE)
+                ctx.set_line_cap(decorations.cairo.LINE_CAP_ROUND)
+                ctx.set_line_join(decorations.cairo.LINE_JOIN_ROUND)
+                for first, *rest in segments:
+                    ctx.move_to(*first)
+                    for point in rest:
+                        ctx.line_to(*point)
+                ctx.stroke()
+                surface.flush()
+                cairo_bytes = surface.get_data()
+                cairo_mask = [cairo_bytes[i * 4 + 3] > 127 for i in range(size * size)]
+
+                loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
+                loader.set_size(size, size)
+                loader.write(svg_path.read_bytes())
+                loader.close()
+                pixbuf = loader.get_pixbuf()
+                pixels = pixbuf.get_pixels()
+                channels = pixbuf.get_n_channels()
+                stride = pixbuf.get_rowstride()
+                svg_mask = [
+                    pixels[y * stride + x * channels + 3] > 127
+                    for y in range(size)
+                    for x in range(size)
+                ]
+                inter = sum(a and b for a, b in zip(cairo_mask, svg_mask))
+                union = sum(a or b for a, b in zip(cairo_mask, svg_mask))
+                self.assertGreater(inter / union, 0.99, f'Geometry mismatch for {kind}')
+
+            icon_theme = Gtk.IconTheme.new()
+            icon_theme.set_search_path([str(root / 'icons'), '/usr/share/icons'])
+            icon_theme.set_custom_theme('LumenStep')
+            info = icon_theme.lookup_icon('window-close-symbolic', 16, Gtk.IconLookupFlags.FORCE_SYMBOLIC)
+            self.assertIsNotNone(info)
+            self.assertEqual(Path(info.get_filename()), ui_dir / 'window-close-symbolic.svg')
+            fallback = icon_theme.lookup_icon('open-menu-symbolic', 16, Gtk.IconLookupFlags.FORCE_SYMBOLIC)
+            self.assertIsNotNone(fallback)
+            self.assertIn('/Adwaita/', fallback.get_filename())
+            for hex_color, expected_rgb in (('#202b43', (0x20, 0x2B, 0x43)), ('#e8edf6', (0xE8, 0xED, 0xF6))):
+                rgba = Gdk.RGBA()
+                self.assertTrue(rgba.parse(hex_color))
+                recolored, was_symbolic = info.load_symbolic(rgba, None, None, None)
+                self.assertTrue(was_symbolic)
+                raw = recolored.get_pixels()
+                ch = recolored.get_n_channels()
+                opaque = [
+                    (raw[i], raw[i + 1], raw[i + 2])
+                    for i in range(0, len(raw), ch)
+                    if raw[i + 3] == 255
+                ]
+                self.assertTrue(opaque)
+                self.assertIn(expected_rgb, opaque)
 
     def test_publish_updates_theme_and_button_layout(self):
         palette = appearance.compute_palette('dark')
-        interface_store = {'gtk-theme': 'LumenStep-dark-A', 'color-scheme': 'prefer-light'}
+        interface_store = {'gtk-theme': 'LumenStep-dark-A', 'color-scheme': 'prefer-light', 'icon-theme': 'Adwaita'}
         wm_store = {'button-layout': 'appmenu:close'}
         schemas = {
             toolkit.INTERFACE: object(),
@@ -153,6 +230,7 @@ class ToolkitTests(unittest.TestCase):
 
             self.assertEqual(interface_store['color-scheme'], 'prefer-dark')
             self.assertEqual(interface_store['gtk-theme'], 'LumenStep-dark-B')
+            self.assertEqual(interface_store['icon-theme'], 'LumenStep')
             self.assertEqual(wm_store['button-layout'], ':minimize,maximize,close')
             sync_mock.assert_called_once()
             for version in (3, 4):
@@ -172,6 +250,21 @@ class ToolkitTests(unittest.TestCase):
                     self.assertTrue(asset_file.is_file(), f'Missing generated {asset_file}')
                 self.assertIn('#e8edf6', (theme_dir / 'assets' / 'close.svg').read_text())
                 self.assertIn('#b8c5db', (theme_dir / 'assets' / 'close-backdrop.svg').read_text())
+            symbolic_dir = Path(runtime) / 'lumen-config' / 'icons' / 'LumenStep' / 'symbolic' / 'ui'
+            self.assertTrue((Path(runtime) / 'lumen-config' / 'icons' / 'LumenStep' / 'index.theme').is_file())
+            for kind in ('close', 'minimize', 'maximize', 'restore'):
+                symbolic_file = symbolic_dir / f'window-{kind}-symbolic.svg'
+                self.assertTrue(symbolic_file.is_file(), f'Missing generated {symbolic_file}')
+                self.assertIn('fill="#2e3436"', symbolic_file.read_text())
+
+            # Preserve explicit third-party user icon theme choices.
+            interface_store['icon-theme'] = 'Papirus'
+            with mock.patch.dict(os.environ, env, clear=False), \
+                 mock.patch.object(toolkit.Gio.SettingsSchemaSource, 'get_default', return_value=FakeSource()), \
+                 mock.patch.object(toolkit.Gio.Settings, 'new_full', side_effect=fake_new_full), \
+                 mock.patch.object(toolkit.Gio.Settings, 'sync'):
+                toolkit.publish(palette, 'Inter', 13)
+            self.assertEqual(interface_store['icon-theme'], 'Papirus')
 
     def test_publish_noop_without_session(self):
         palette = appearance.compute_palette('light')

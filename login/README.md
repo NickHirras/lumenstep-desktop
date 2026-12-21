@@ -274,7 +274,7 @@ The debuginfod server supplies symbols for Debian libraries such as GNUstep and 
 
 ## Application appearance
 
-The installed desktop publishes its light/dark preference, GTK theme and split window button layout (`minimize,maximize:close`) to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme and button layout on normal logout. GTK 3 and 4 themes live under the session runtime directory and give standard header bar buttons the same symbols as the compositor. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.
+The installed desktop publishes its light/dark preference, GTK theme, `LumenStep` icon theme (inheriting Adwaita and hicolor) and unified trailing window button layout (`:minimize,maximize,close`) to the account’s shared dconf database, preserving explicit third-party icon theme overrides. Other desktops using the same keys can see these changes. The session restores the prior GTK theme, icon theme and button layout and removes its runtime toolkit overlay on normal logout. GTK 3 and 4 themes and symbolic `window-*-symbolic` icons live under the session runtime directory so standard GTK and Libadwaita header bar buttons use the same symbols as the compositor without rewriting `~/.config`. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.
 
 The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. With default recommendations, the full desktop installs Firefox ESR unless Chromium or another web browser is already present.
 

@@ -21,7 +21,7 @@ def verify(mode):
     colors = ' '.join('#%02x%02x%02x' % palette[k] for k in ('card_bg', 'btn_bg'))
     ink = '#e8edf6' if dark else '#202b43'
     wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', BUTTON_LAYOUT, ink,
-              f'Adw {dark}', 'Qt Dark #151923' if dark else 'Qt Light #f3f5f9',
+              f'Adw {dark} lumen-icons', 'Qt Dark #151923' if dark else 'Qt Light #f3f5f9',
               'BROWSER-' + mode.upper())
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     end = time.monotonic() + 18

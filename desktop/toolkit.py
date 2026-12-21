@@ -8,6 +8,49 @@ from decorations import GLYPHS, ICON, STROKE, TARGET, color
 INTERFACE = 'org.gnome.desktop.interface'
 WM_PREFERENCES = 'org.gnome.desktop.wm.preferences'
 BUTTON_LAYOUT = ':minimize,maximize,close'
+ICON_THEME = 'LumenStep'
+DEFAULT_ICON_THEMES = {'', 'Adwaita', 'hicolor', ICON_THEME}
+ICON_THEME_INDEX = f'''[Icon Theme]
+Name={ICON_THEME}
+Comment=LumenStep Icon Theme
+Inherits=Adwaita,hicolor
+Directories=symbolic/ui
+
+[symbolic/ui]
+Context=UI
+Size=16
+MinSize=8
+MaxSize=512
+Type=Scalable
+'''
+# Filled outlines of decorations.GLYPHS (STROKE=1.75 round caps/joins in a
+# 20x20 viewBox) so GTK/Libadwaita symbolic icon loaders recolor via fill.
+SYMBOLIC_WINDOW_PATHS = {
+    'close': (
+        'M 4.3813 5.6187 A 0.875 0.875 0 0 1 5.6187 4.3813 L 10 8.7626 '
+        'L 14.3813 4.3813 A 0.875 0.875 0 0 1 15.6187 5.6187 L 11.2374 10 '
+        'L 15.6187 14.3813 A 0.875 0.875 0 0 1 14.3813 15.6187 L 10 11.2374 '
+        'L 5.6187 15.6187 A 0.875 0.875 0 0 1 4.3813 14.3813 L 8.7626 10 Z'
+    ),
+    'minimize': (
+        'M 4.3813 7.6187 A 0.875 0.875 0 0 1 5.6187 6.3813 L 10 10.7626 '
+        'L 14.3813 6.3813 A 0.875 0.875 0 0 1 15.6187 7.6187 L 10.6187 12.6187 '
+        'A 0.875 0.875 0 0 1 9.3813 12.6187 Z '
+        'M 4 15.125 H 16 A 0.875 0.875 0 0 1 16 16.875 H 4 A 0.875 0.875 0 0 1 4 15.125 Z'
+    ),
+    'maximize': (
+        'M 4.875 9 A 0.875 0.875 0 0 1 3.125 9 V 4 A 0.875 0.875 0 0 1 4 3.125 H 9 '
+        'A 0.875 0.875 0 0 1 9 4.875 H 4.875 V 9 Z '
+        'M 15.125 11 A 0.875 0.875 0 0 1 16.875 11 V 16 A 0.875 0.875 0 0 1 16 16.875 H 11 '
+        'A 0.875 0.875 0 0 1 11 15.125 H 15.125 V 11 Z'
+    ),
+    'restore': (
+        'M 8.125 4 A 0.875 0.875 0 0 1 9.875 4 V 9 A 0.875 0.875 0 0 1 9 9.875 H 4 '
+        'A 0.875 0.875 0 0 1 4 8.125 H 8.125 V 4 Z '
+        'M 11.875 16 A 0.875 0.875 0 0 1 10.125 16 V 11 A 0.875 0.875 0 0 1 11 10.125 H 16 '
+        'A 0.875 0.875 0 0 1 16 11.875 H 11.875 V 16 Z'
+    ),
+}
 
 
 def replace(path, text):
@@ -16,6 +59,22 @@ def replace(path, text):
     temporary.unlink(missing_ok=True)
     temporary.write_text(text)
     temporary.replace(path)
+
+
+def write_symbolic_window_icons(root):
+    # Publish a LumenStep freedesktop icon theme (inheriting Adwaita,hicolor)
+    # inside XDG_DATA_DIRS so Libadwaita header bars resolve window-*-symbolic
+    # to LumenStep's glyphs via currentColor on both Trixie and Sid without
+    # forcing GTK CSS over their widget geometry.
+    theme_dir = root / 'icons' / ICON_THEME
+    replace(theme_dir / 'index.theme', ICON_THEME_INDEX)
+    ui_dir = theme_dir / 'symbolic' / 'ui'
+    for kind, path in SYMBOLIC_WINDOW_PATHS.items():
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" '
+            f'viewBox="0 0 {ICON} {ICON}"><path fill="#2e3436" d="{path}"/></svg>\n'
+        )
+        replace(ui_dir / f'window-{kind}-symbolic.svg', svg)
 
 
 def write_window_control_assets(directory, dark):
@@ -90,6 +149,20 @@ def window_controls_css(dark, version):
             rules.append(f'''{selectors(image=True)} {{
   min-width: {ICON}px; min-height: {ICON}px; -gtk-icon-size: {ICON}px;
   border: none; padding: 0; margin: 0; box-shadow: none; background-color: transparent;
+}}''')
+            if kind == 'minimize':
+                solo = ', '.join(
+                    selectors(f'{pseudo}{state}')
+                    for pseudo in (':last-child', ':first-child:nth-last-child(2)')
+                    for state in ('', ':backdrop')
+                )
+                rules.append(f'''{solo} {{
+  min-width: 30px; margin: 1px 0; border-radius: 15px;
+}}''')
+            elif kind == 'maximize':
+                solo = f'{selectors(":first-child")}, {selectors(":first-child:backdrop")}'
+                rules.append(f'''{solo} {{
+  min-width: 30px; margin: 1px 0; border-radius: 15px;
 }}''')
         wash = color(kind, True, True, dark)
         if kind == 'close':
@@ -179,6 +252,7 @@ def publish(palette, family, size):
     if not os.getenv('LUMEN_SESSION'):
         return
     root = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-config'
+    write_symbolic_window_icons(root)
     dark = palette['scheme'] == 'dark'
     source = Gio.SettingsSchemaSource.get_default()
     changed = False
@@ -197,6 +271,9 @@ def publish(palette, family, size):
                 replace(directory / 'gtk-dark.css', css)
         settings.set_string('color-scheme', 'prefer-dark' if dark else 'prefer-light')
         settings.set_string('gtk-theme', theme)
+        current_icons = settings.get_string('icon-theme')
+        if current_icons in DEFAULT_ICON_THEMES and current_icons != ICON_THEME:
+            settings.set_string('icon-theme', ICON_THEME)
         changed = True
     wm_schema = source.lookup(WM_PREFERENCES, True) if source else None
     if wm_schema:

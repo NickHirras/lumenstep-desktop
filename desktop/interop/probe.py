@@ -22,7 +22,14 @@ if adw:
     gi.require_version('Adw','1')
     from gi.repository import Adw
     Adw.init()
-w = Gtk.Window()
+    w = Adw.Window()
+    tv = Adw.ToolbarView()
+    hb = Adw.HeaderBar()
+    tv.add_top_bar(hb)
+    tv.set_content(Gtk.Label(label='Adw'))
+    w.set_content(tv)
+else:
+    w = Gtk.Window()
 if version == '3.0':
     import cairo
     widgets = (Gtk.TreeView(), Gtk.Button(label='Add'))
@@ -115,9 +122,35 @@ def gtk4_controls_info(header):
     return 'overlap'
 
 
+def adw_controls_info(window, header):
+    icon_theme = Gtk.IconTheme.get_for_display(window.get_display())
+    for kind in ('minimize', 'maximize', 'restore', 'close'):
+        paintable = icon_theme.lookup_icon(
+            f'window-{kind}-symbolic', None, 16, 1,
+            Gtk.TextDirection.NONE, Gtk.IconLookupFlags.NONE,
+        )
+        gfile = paintable.get_file() if paintable else None
+        uri = gfile.get_uri() if gfile else ''
+        if f'/lumen-config/icons/LumenStep/symbolic/ui/window-{kind}-symbolic.svg' not in uri:
+            return 'stock-icons'
+    found = set()
+    def visit(widget):
+        if widget.get_css_name() == 'button':
+            for kind in ('close', 'minimize', 'maximize'):
+                if kind in widget.get_css_classes() and widget.get_width() > 0:
+                    found.add(kind)
+        child = widget.get_first_child()
+        while child:
+            visit(child)
+            child = child.get_next_sibling()
+    visit(header)
+    return 'lumen-icons' if found == {'close', 'minimize', 'maximize'} else ''
+
+
 def report():
     if adw:
-        w.set_title('Adw ' + str(Adw.StyleManager.get_default().get_dark()))
+        controls = adw_controls_info(w, hb)
+        w.set_title(f'Adw {Adw.StyleManager.get_default().get_dark()} {controls}'.strip())
     else:
         settings = Gtk.Settings.get_default()
         theme = settings.get_property('gtk-theme-name')
