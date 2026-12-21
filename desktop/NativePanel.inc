@@ -48,6 +48,90 @@ static void panelStar(CGFloat x, NSColor *ink, double progress) {
     [star fill];
 }
 
+static void drawPrivacyMicIcon(CGFloat cx, CGFloat cy, CGFloat size, BOOL muted, NSColor *strokeColor) {
+    CGFloat s = size / 14.0;
+    [strokeColor setStroke];
+    NSBezierPath *cap = [NSBezierPath bezierPathWithRoundedRect:
+        NSMakeRect(cx - 2.3 * s, cy - 5.5 * s, 4.6 * s, 7.2 * s)
+        xRadius:2.3 * s yRadius:2.3 * s];
+    [cap setLineWidth:1.5 * MAX(0.8, s)];
+    [cap setLineCapStyle:NSRoundLineCapStyle];
+    [cap setLineJoinStyle:NSRoundLineJoinStyle];
+    [cap stroke];
+
+    NSBezierPath *cradle = [NSBezierPath bezierPath];
+    [cradle setLineWidth:1.5 * MAX(0.8, s)];
+    [cradle setLineCapStyle:NSRoundLineCapStyle];
+    [cradle appendBezierPathWithArcWithCenter:NSMakePoint(cx, cy - 0.5 * s)
+                                       radius:4.3 * s
+                                   startAngle:20.0
+                                     endAngle:160.0
+                                    clockwise:NO];
+    [cradle moveToPoint:NSMakePoint(cx, cy + 3.8 * s)];
+    [cradle lineToPoint:NSMakePoint(cx, cy + 5.6 * s)];
+    [cradle moveToPoint:NSMakePoint(cx - 2.5 * s, cy + 5.6 * s)];
+    [cradle lineToPoint:NSMakePoint(cx + 2.5 * s, cy + 5.6 * s)];
+    if (muted) {
+        [cradle moveToPoint:NSMakePoint(cx - 5.2 * s, cy - 5.0 * s)];
+        [cradle lineToPoint:NSMakePoint(cx + 5.2 * s, cy + 5.0 * s)];
+    }
+    [cradle stroke];
+}
+
+static void drawPrivacyCameraIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *strokeColor) {
+    CGFloat s = size / 14.0;
+    [strokeColor setStroke];
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:
+        NSMakeRect(cx - 5.8 * s, cy - 3.7 * s, 8.2 * s, 7.4 * s)
+        xRadius:1.8 * s yRadius:1.8 * s];
+    [body setLineWidth:1.5 * MAX(0.8, s)];
+    [body setLineCapStyle:NSRoundLineCapStyle];
+    [body setLineJoinStyle:NSRoundLineJoinStyle];
+    [body stroke];
+
+    NSBezierPath *lens = [NSBezierPath bezierPath];
+    [lens setLineWidth:1.5 * MAX(0.8, s)];
+    [lens setLineCapStyle:NSRoundLineCapStyle];
+    [lens setLineJoinStyle:NSRoundLineJoinStyle];
+    [lens moveToPoint:NSMakePoint(cx + 2.4 * s, cy - 1.6 * s)];
+    [lens lineToPoint:NSMakePoint(cx + 5.8 * s, cy - 3.4 * s)];
+    [lens lineToPoint:NSMakePoint(cx + 5.8 * s, cy + 3.4 * s)];
+    [lens lineToPoint:NSMakePoint(cx + 2.4 * s, cy + 1.6 * s)];
+    [lens closePath];
+    [lens stroke];
+}
+
+static void drawPrivacyScreenIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *strokeColor) {
+    CGFloat s = size / 14.0;
+    [strokeColor setStroke];
+    NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:
+        NSMakeRect(cx - 5.8 * s, cy - 4.6 * s, 11.6 * s, 7.4 * s)
+        xRadius:1.5 * s yRadius:1.5 * s];
+    [frame setLineWidth:1.5 * MAX(0.8, s)];
+    [frame setLineCapStyle:NSRoundLineCapStyle];
+    [frame setLineJoinStyle:NSRoundLineJoinStyle];
+    [frame stroke];
+
+    NSBezierPath *detail = [NSBezierPath bezierPath];
+    [detail setLineWidth:1.5 * MAX(0.8, s)];
+    [detail setLineCapStyle:NSRoundLineCapStyle];
+    [detail setLineJoinStyle:NSRoundLineJoinStyle];
+    [detail moveToPoint:NSMakePoint(cx, cy + 2.8 * s)];
+    [detail lineToPoint:NSMakePoint(cx, cy + 5.0 * s)];
+    [detail moveToPoint:NSMakePoint(cx - 3.0 * s, cy + 5.0 * s)];
+    [detail lineToPoint:NSMakePoint(cx + 3.0 * s, cy + 5.0 * s)];
+    [detail moveToPoint:NSMakePoint(cx - 2.1 * s, cy + 0.2 * s)];
+    [detail lineToPoint:NSMakePoint(cx, cy - 1.9 * s)];
+    [detail lineToPoint:NSMakePoint(cx + 2.1 * s, cy + 0.2 * s)];
+    [detail stroke];
+}
+
+static void drawPrivacyCapIcon(NSString *cap, CGFloat cx, CGFloat cy, CGFloat size, BOOL muted, NSColor *strokeColor) {
+    if ([cap isEqual:@"mic"]) drawPrivacyMicIcon(cx, cy, size, muted, strokeColor);
+    else if ([cap isEqual:@"camera"]) drawPrivacyCameraIcon(cx, cy, size, strokeColor);
+    else if ([cap isEqual:@"screen"]) drawPrivacyScreenIcon(cx, cy, size, strokeColor);
+}
+
 static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (index >= [items count]) return nil;
     NSMutableArray *rows = [NSMutableArray array];
@@ -125,7 +209,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *network, *battery, *clockButton, *workspaceButton;
+    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *network, *battery, *clockButton, *workspaceButton, *privacyButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -133,9 +217,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSString *selection, *pulsedKey, *lastCueText;
     NSMutableDictionary *icons;
     LayerWindow *tip;
-    LMSpring starSpring, bellSwing, indicatorPulse, wsSlide;
+    LMSpring starSpring, bellSwing, indicatorPulse, wsSlide, privReveal;
     NSTimeInterval animRequested;
-    BOOL popup, keyboardSelection, starReady, wsSlideReady;
+    BOOL popup, keyboardSelection, starReady, wsSlideReady, privRevealReady;
 }
 - (id)initFor:(NativePanel *)panel menu:(NSDictionary *)item;
 - (void)update:(NSDictionary *)model;
@@ -179,10 +263,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [clockButton setLabel:@"Date and time, open calendar"];
         workspaceButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [workspaceButton setHidden:YES];
+        privacyButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [privacyButton setHidden:YES];
         [self addSubview:network];
         [self addSubview:battery];
         [self addSubview:clockButton];
         [self addSubview:workspaceButton];
+        [self addSubview:privacyButton];
         status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:status];
     }
@@ -407,6 +494,93 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
     }
+    BOOL hasPrivacy = NO;
+    NSDictionary *priv = [state objectForKey:@"privacy"];
+    if (!popup && priv && number(priv, @"visible")) {
+        NSArray *caps = [priv objectForKey:@"caps"];
+        int capCount = (int)MIN(3, [caps count]);
+        NSString *privMode = [priv objectForKey:@"mode"] ?: @"hidden";
+        BOOL isActive = [privMode isEqual:@"active"];
+        NSString *privText = compact ? @"" : ([priv objectForKey:@"pillText"] ?: @"");
+        NSDictionary *privFont = shellFont(12, YES, isActive ? [NSColor whiteColor] : ink);
+        CGFloat iconW = capCount * 16.0 + MAX(0, capCount - 1) * 2.0;
+        CGFloat textW = [privText length] ? (ceil([privText sizeWithAttributes:privFont].width) + 6.0) : 0.0;
+        CGFloat pillW = MAX(34.0, MIN(168.0, 8.0 + iconW + textW + 8.0));
+        if (capCount > 0 && end - pillW - 6.0 >= 60.0) {
+            hasPrivacy = YES;
+            end -= pillW + 4.0;
+            NSRect hitRect = NSMakeRect(end, 0, pillW, 36);
+            NSRect pillRect = NSMakeRect(end + 0.5, 6.0, pillW - 1.0, 24.0);
+            NSString *accLabel = [priv objectForKey:@"accessibleLabel"] ?: @"Privacy indicator";
+            NSDictionary *privItem = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"privacy", @"key",
+                accLabel, @"hint", nil];
+            [self addHit:privItem rect:hitRect depth:0];
+            [privacyButton setFrame:hitRect];
+            [privacyButton setLabel:accLabel];
+
+            NSTimeInterval now = LMMotionNow();
+            BOOL instant = !privRevealReady || LMReducedMotion() || number(priv, @"reducedMotion");
+            if (!privRevealReady || privReveal.destination != 1.0 || instant) {
+                LMSpringTargetSpatial(&privReveal, 1.0, now,
+                    LMSpringSpatialFast, 0.005, instant);
+                if (!instant && !privRevealReady) {
+                    privReveal.value = 0.88;
+                    privReveal.velocity = 0.0;
+                }
+                privRevealReady = YES;
+            }
+            if (LMSpringAdvance(&privReveal, now)) LMRequestFrame(self, &animRequested);
+
+            BOOL privOpen = number(state, @"privacyOpen");
+            BOOL privHover = [self highlight:privItem depth:0];
+            NSColor *greenFill = LMRawColor(LMPaletteLightSuccess);
+            NSColor *greenBorder = LMRawColor(LMPaletteDarkSuccess);
+            NSColor *contentColor = isActive ? [NSColor whiteColor] : [ink colorWithAlphaComponent:0.94];
+
+            [NSGraphicsContext saveGraphicsState];
+            double sv = instant ? 1.0 : MAX(0.86, MIN(1.06, privReveal.value));
+            if (fabs(sv - 1.0) > 1e-3) {
+                NSAffineTransform *xf = [NSAffineTransform transform];
+                [xf translateXBy:NSMidX(pillRect) yBy:NSMidY(pillRect)];
+                [xf scaleBy:(CGFloat)sv];
+                [xf translateXBy:-NSMidX(pillRect) yBy:-NSMidY(pillRect)];
+                [xf concat];
+            }
+            NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pillRect
+                                                                     xRadius:12.0 yRadius:12.0];
+            if (isActive) {
+                [[greenFill colorWithAlphaComponent:(privHover || privOpen) ? 1.0 : 0.96] setFill];
+                [pillPath fill];
+                [[greenBorder colorWithAlphaComponent:privOpen ? 0.90 : 0.60] setStroke];
+                [pillPath setLineWidth:privOpen ? 1.3 : 1.0];
+                [pillPath stroke];
+            } else {
+                [[ink colorWithAlphaComponent:privOpen ? 0.20 : (privHover ? 0.16 : 0.10)] setFill];
+                [pillPath fill];
+                [[greenBorder colorWithAlphaComponent:privOpen ? 0.88 : 0.72] setStroke];
+                [pillPath setLineWidth:1.2];
+                [pillPath stroke];
+            }
+            BOOL micMuted = number(priv, @"micMuted") && isActive;
+            CGFloat ix = end + 8.0;
+            for (int ci = 0; ci < capCount; ++ci) {
+                NSString *cap = [caps objectAtIndex:ci];
+                drawPrivacyCapIcon(cap, ix + 7.5, 18.0, 13.0, [cap isEqual:@"mic"] && micMuted, contentColor);
+                ix += 18.0;
+            }
+            if ([privText length]) {
+                shellText(privText, NSMakeRect(ix + 2.0, 0, MAX(12.0, end + pillW - ix - 8.0), 36), privFont);
+            }
+            [NSGraphicsContext restoreGraphicsState];
+            end -= 4.0;
+        }
+    }
+    if (!hasPrivacy && privRevealReady) {
+        privRevealReady = NO;
+        privReveal.value = 0.0;
+        privReveal.end = 0.0;
+    }
     BOOL hasWorkspaces = NO;
     NSDictionary *ws = [state objectForKey:@"workspaces"];
     if (!popup && ws && number(ws, @"visible") && number(ws, @"count") > 1) {
@@ -473,7 +647,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([captureCam isHidden] == hasCaptureCam) ||
         ([clipboardButton isHidden] == hasClipboard) ||
         ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
-        ([workspaceButton isHidden] == hasWorkspaces);
+        ([workspaceButton isHidden] == hasWorkspaces) ||
+        ([privacyButton isHidden] == hasPrivacy);
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
@@ -481,6 +656,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
     [workspaceButton setHidden:!hasWorkspaces];
     if (!hasWorkspaces) [workspaceButton setFrame:NSZeroRect];
+    [privacyButton setHidden:!hasPrivacy];
+    if (!hasPrivacy) [privacyButton setFrame:NSZeroRect];
     if (visibilityChanged)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
@@ -1344,6 +1521,408 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 - (void)dealloc {
     [draftName release];
+    [state release];
+    [super dealloc];
+}
+@end
+
+// Hardware Privacy Indicator Temporary-plane popover for the AppKit shell.
+@interface PrivacyControls : NSObject {
+    LayerWindow *window;
+    int serial;
+}
+- (void)receive:(NSDictionary *)message;
+- (void)close:(NSString *)action;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@interface PrivacyCard : NSView {
+    PrivacyControls *owner;
+    NSDictionary *state;
+    NSRect card, bannerRect;
+    NSRect actionRects[3];
+    NSString *actionNames[3];
+    NSString *actionLabels[3];
+    int actionCount;
+    int focusedAction, hoveredAction;
+    LMSpring revealSpring;
+    NSTimeInterval animRequested;
+    BOOL revealReady;
+}
+- (id)initWithPrivacyOwner:(PrivacyControls *)controls;
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation PrivacyControls
+- (void)close:(NSString *)action {
+    if (!window) return;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"privacyControls", @"kind",
+        action, @"action",
+        [NSNumber numberWithInt:serial], @"serial", nil]);
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && ![walls objectForKey:[window output]]) [self close:@"dismiss"];
+}
+- (void)receive:(NSDictionary *)message {
+    int next = number(message, @"serial");
+    if (!number(message, @"present")) { [self close:@"dismiss"]; return; }
+    if (window && serial == next) {
+        [(PrivacyCard *)[window contentView] update:message];
+        return;
+    }
+    [self close:@"dismiss"];
+    serial = next;
+    NSString *output = [message objectForKey:@"output"];
+    if (![[GSCurrentServer() desktopOutputs] containsObject:output]) return;
+    PrivacyCard *view = [[PrivacyCard alloc] initWithPrivacyOwner:self];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-menu"
+        layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [window setKeyboardActive:YES];
+    [window makeKeyWindow];
+    [window setAcceptsMouseMovedEvents:YES];
+    [window makeFirstResponder:view];
+    [view release];
+}
+@end
+
+@implementation PrivacyCard
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityLabel { return @"Hardware Privacy"; }
+
+- (id)initWithPrivacyOwner:(PrivacyControls *)controls {
+    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    owner = controls;
+    focusedAction = 0;
+    hoveredAction = -1;
+    return self;
+}
+
+- (void)sendAction:(NSString *)action {
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"privacyControls", @"kind",
+        action, @"action",
+        [NSNumber numberWithInt:number(state, @"serial")], @"serial", nil]);
+}
+
+- (void)rebuildActions {
+    actionCount = 0;
+    BOOL micMuted = number(state, @"micMuted");
+    actionNames[actionCount] = @"toggleMicMute";
+    actionLabels[actionCount] = micMuted ? @"Unmute Microphone" : @"Mute Microphone";
+    actionCount++;
+    if (number(state, @"canStopSharing")) {
+        actionNames[actionCount] = @"stopSharing";
+        actionLabels[actionCount] = @"Stop Sharing";
+        actionCount++;
+    }
+    actionNames[actionCount] = @"openSettings";
+    actionLabels[actionCount] = @"Sound & Media Settings…";
+    actionCount++;
+    if (focusedAction >= actionCount) focusedAction = actionCount - 1;
+    if (focusedAction < 0) focusedAction = 0;
+}
+
+- (void)place {
+    [self rebuildActions];
+    CGFloat w = MIN(LMSizePopover, MAX(240, NSWidth([self bounds]) - 24));
+    CGFloat anchor = [state objectForKey:@"x"] ? number(state, @"x") : (NSWidth([self bounds]) - w / 2 - 12);
+    CGFloat x = MAX(12, MIN(NSWidth([self bounds]) - w - 12, round(anchor - w / 2)));
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    CGFloat slide = reduced ? 0.0 : (CGFloat)((1.0 - revealSpring.value) * -8.0);
+    CGFloat y = LMSizePanel + 6 + slide;
+    CGFloat inner = w - 24;
+    CGFloat top = y + 12 + 28;
+    BOOL sharing = number(state, @"screenSharing");
+    if (sharing) {
+        bannerRect = NSMakeRect(x + 12, top, inner, 40);
+        top += 48;
+    } else {
+        bannerRect = NSZeroRect;
+    }
+    NSArray *activeApps = [state objectForKey:@"activeApps"];
+    NSArray *recentApps = [state objectForKey:@"recentApps"];
+    if ([activeApps count]) {
+        top += 20 + [activeApps count] * 30 + 6;
+    }
+    if ([recentApps count]) {
+        top += 20 + [recentApps count] * 34 + 6;
+    }
+    if (![activeApps count] && ![recentApps count]) {
+        top += 34;
+    }
+    top += 9;
+    for (int i = 0; i < actionCount; ++i) {
+        actionRects[i] = NSMakeRect(x + 12, top, inner, 32);
+        top += 38;
+    }
+    top += 6;
+    card = NSMakeRect(x, y, w, top - y);
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)size { [self place]; }
+
+- (void)update:(NSDictionary *)message {
+    [state release];
+    state = [message retain];
+    if (!revealReady) {
+        BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+        LMSpringTargetSpatial(&revealSpring, 1.0, LMMotionNow(),
+            LMSpringSpatialFast, 0.004, reduced);
+        if (!reduced) {
+            revealSpring.value = 0.0;
+            revealSpring.velocity = 0.0;
+        }
+        revealReady = YES;
+    }
+    [self place];
+    [self setNeedsDisplay:YES];
+}
+
+- (BOOL)consumeLayerEvent:(NSEvent *)event {
+    NSEventType type = [event type];
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (type == NSLeftMouseDown || type == NSRightMouseDown) {
+        if (!NSPointInRect(pt, card)) {
+            [owner close:@"dismiss"];
+            return YES;
+        }
+        if (type == NSRightMouseDown) return YES;
+        for (int i = 0; i < actionCount; ++i) {
+            if (NSPointInRect(pt, actionRects[i])) {
+                focusedAction = i;
+                [self sendAction:actionNames[i]];
+                return YES;
+            }
+        }
+        return YES;
+    }
+    if (type == NSMouseMoved) {
+        int nextHover = -1;
+        for (int i = 0; i < actionCount; ++i) {
+            if (NSPointInRect(pt, actionRects[i])) { nextHover = i; break; }
+        }
+        if (nextHover != hoveredAction) {
+            hoveredAction = nextHover;
+            [self setNeedsDisplay:YES];
+        }
+        return YES;
+    }
+    if (type == NSKeyDown) {
+        NSString *raw = [event charactersIgnoringModifiers];
+        if (![raw length]) return NO;
+        unichar key = [raw characterAtIndex:0];
+        if (key == 27) {
+            [owner close:@"dismiss"];
+            return YES;
+        }
+        if (key == NSDownArrowFunctionKey || key == '\t') {
+            if (actionCount > 0) focusedAction = (focusedAction + 1) % actionCount;
+            [self setNeedsDisplay:YES];
+            return YES;
+        }
+        if (key == NSUpArrowFunctionKey || key == NSBackTabCharacter) {
+            if (actionCount > 0) focusedAction = (focusedAction + actionCount - 1) % actionCount;
+            [self setNeedsDisplay:YES];
+            return YES;
+        }
+        if (key == 13 || key == 10 || key == NSEnterCharacter || key == ' ') {
+            if (focusedAction >= 0 && focusedAction < actionCount) {
+                [self sendAction:actionNames[focusedAction]];
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    if (reduced) {
+        revealSpring.value = 1.0;
+        revealSpring.end = 0.0;
+    } else if (LMSpringAdvance(&revealSpring, now)) {
+        LMRequestFrame(self, &animRequested);
+    }
+    [self place];
+    double alpha = reduced ? 1.0 : lmClamp01(revealSpring.value);
+    LMPalette pal = LMPaletteCurrent();
+
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card
+                                                         xRadius:LMRadiusOverlay
+                                                         yRadius:LMRadiusOverlay];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:(pal.dark ? 0.42 : 0.22) * alpha]];
+    [shadow setShadowOffset:NSMakeSize(0, -12)];
+    [shadow setShadowBlurRadius:32];
+    [shadow set];
+    [[LMColorSurfaceBg() colorWithAlphaComponent:alpha] setFill];
+    [body fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setStroke];
+    [body setLineWidth:LMStrokeRule];
+    [body stroke];
+
+    NSColor *ink = [LMRawColor(pal.ink) colorWithAlphaComponent:alpha];
+    NSColor *muted = [LMRawColor(pal.muted) colorWithAlphaComponent:alpha];
+    NSColor *succ = [LMRawColor(pal.dark ? LMPaletteDarkSuccess : LMPaletteLightSuccess) colorWithAlphaComponent:alpha];
+    NSColor *succBg = [succ colorWithAlphaComponent:(pal.dark ? 0.16 : 0.11) * alpha];
+    NSColor *danger = [LMRawColor(pal.critical) colorWithAlphaComponent:alpha];
+    NSColor *accentBorder = [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha];
+    NSColor *hoverFill = [ink colorWithAlphaComponent:(pal.dark ? 0.09 : 0.06) * alpha];
+    NSColor *tonalBg = [ink colorWithAlphaComponent:(pal.dark ? 0.10 : 0.06) * alpha];
+
+    CGFloat left = NSMinX(card) + 12;
+    CGFloat inner = NSWidth(card) - 24;
+    CGFloat top = NSMinY(card) + 12;
+
+    // Header + status badge
+    BOOL sharing = number(state, @"screenSharing");
+    NSString *mode = [state objectForKey:@"mode"] ?: @"hidden";
+    BOOL isActive = [mode isEqual:@"active"];
+    NSString *badgeText = sharing ? @"Sharing" : (isActive ? @"Active" : ([mode isEqual:@"recent"] ? @"Recently used" : @"Idle"));
+    NSDictionary *badgeFont = shellFont(11, YES, isActive ? succ : muted);
+    CGFloat bw = ceil([badgeText sizeWithAttributes:badgeFont].width) + 16;
+    NSRect badgeRect = NSMakeRect(left + inner - bw, top + 1, bw, 20);
+    NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:badgeRect xRadius:10 yRadius:10];
+    [(isActive ? succBg : tonalBg) setFill];
+    [bp fill];
+    [(isActive ? succ : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
+    [bp setLineWidth:1.0];
+    [bp stroke];
+    NSSize bs = [badgeText sizeWithAttributes:badgeFont];
+    [badgeText drawAtPoint:NSMakePoint(round(NSMidX(badgeRect) - bs.width / 2),
+                                       round(NSMidY(badgeRect) - bs.height / 2))
+            withAttributes:badgeFont];
+    shellText(@"Hardware Privacy", NSMakeRect(left, top, MAX(60, inner - bw - 8), 22),
+              shellFont(13, YES, ink));
+    top += 28;
+
+    // Screen-sharing DND banner
+    if (sharing) {
+        NSBezierPath *bnp = [NSBezierPath bezierPathWithRoundedRect:bannerRect xRadius:8 yRadius:8];
+        [succBg setFill];
+        [bnp fill];
+        [succ setStroke];
+        [bnp setLineWidth:1.0];
+        [bnp stroke];
+        shellText(@"Do Not Disturb active while sharing.",
+                  NSMakeRect(NSMinX(bannerRect) + 8, NSMinY(bannerRect) + 4, NSWidth(bannerRect) - 16, 16),
+                  shellFont(11, YES, ink));
+        shellText(@"Notification cues and previews are suppressed.",
+                  NSMakeRect(NSMinX(bannerRect) + 8, NSMinY(bannerRect) + 20, NSWidth(bannerRect) - 16, 16),
+                  shellFont(11, NO, muted));
+        top += 48;
+    }
+
+    NSArray *activeApps = [state objectForKey:@"activeApps"];
+    if ([activeApps count]) {
+        shellText(@"ACTIVE NOW", NSMakeRect(left, top, inner, 16), shellFont(11, YES, muted));
+        top += 20;
+        for (NSDictionary *app in activeApps) {
+            NSArray *capLabels = [app objectForKey:@"capLabels"];
+            CGFloat chipRight = left + inner;
+            for (NSString *cl in [capLabels reverseObjectEnumerator]) {
+                NSDictionary *cf = shellFont(11, YES, succ);
+                CGFloat cw = ceil([cl sizeWithAttributes:cf].width) + 12;
+                NSRect cr = NSMakeRect(chipRight - cw, top + 3, cw, 20);
+                [succBg setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:cr xRadius:6 yRadius:6] fill];
+                NSSize cs = [cl sizeWithAttributes:cf];
+                [cl drawAtPoint:NSMakePoint(round(NSMidX(cr) - cs.width / 2),
+                                            round(NSMidY(cr) - cs.height / 2))
+                 withAttributes:cf];
+                chipRight -= cw + 4;
+            }
+            shellText([app objectForKey:@"appName"] ?: @"Application",
+                      NSMakeRect(left, top, MAX(40, chipRight - left - 6), 26),
+                      shellFont(13, YES, ink));
+            top += 30;
+        }
+        top += 6;
+    }
+
+    NSArray *recentApps = [state objectForKey:@"recentApps"];
+    if ([recentApps count]) {
+        shellText(@"RECENTLY USED", NSMakeRect(left, top, inner, 16), shellFont(11, YES, muted));
+        top += 20;
+        for (NSDictionary *app in recentApps) {
+            NSArray *capLabels = [app objectForKey:@"capLabels"];
+            CGFloat chipRight = left + inner;
+            for (NSString *cl in [capLabels reverseObjectEnumerator]) {
+                NSDictionary *cf = shellFont(11, YES, muted);
+                CGFloat cw = ceil([cl sizeWithAttributes:cf].width) + 12;
+                NSRect cr = NSMakeRect(chipRight - cw, top + 6, cw, 20);
+                [tonalBg setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:cr xRadius:6 yRadius:6] fill];
+                NSSize cs = [cl sizeWithAttributes:cf];
+                [cl drawAtPoint:NSMakePoint(round(NSMidX(cr) - cs.width / 2),
+                                            round(NSMidY(cr) - cs.height / 2))
+                 withAttributes:cf];
+                chipRight -= cw + 4;
+            }
+            shellText([app objectForKey:@"appName"] ?: @"Application",
+                      NSMakeRect(left, top, MAX(40, chipRight - left - 6), 18),
+                      shellFont(13, YES, ink));
+            int sec = number(app, @"secondsAgo");
+            NSString *ago = sec < 1 ? @"Used just now" : [NSString stringWithFormat:@"Used %ds ago", sec];
+            shellText(ago, NSMakeRect(left, top + 17, MAX(40, chipRight - left - 6), 15),
+                      shellFont(11, NO, muted));
+            top += 34;
+        }
+        top += 6;
+    }
+
+    if (![activeApps count] && ![recentApps count]) {
+        shellText(@"No apps are using your mic, camera, or screen.",
+                  NSMakeRect(left, top, inner, 26), shellFont(12, NO, muted));
+        top += 34;
+    }
+
+    // Divider
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
+    NSRectFill(NSMakeRect(left, top + 2, inner, 1));
+    top += 9;
+
+    // Action buttons
+    for (int i = 0; i < actionCount; ++i) {
+        NSRect ar = actionRects[i];
+        BOOL isStop = [actionNames[i] isEqual:@"stopSharing"];
+        BOOL isHover = (i == hoveredAction);
+        BOOL isFocus = (i == focusedAction);
+        NSBezierPath *ap = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(ar, 0.5, 0.5)
+                                                           xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        if (isHover) {
+            [(isStop ? [danger colorWithAlphaComponent:(pal.dark ? 0.14 : 0.08) * alpha] : hoverFill) setFill];
+            [ap fill];
+        }
+        NSColor *borderCol = isFocus ? accentBorder :
+            (isStop ? [danger colorWithAlphaComponent:0.50 * alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]);
+        [borderCol setStroke];
+        [ap setLineWidth:isFocus ? 2.0 : 1.0];
+        [ap stroke];
+        NSDictionary *af = shellFont(13, YES, isStop ? danger : ink);
+        NSSize as = [actionLabels[i] sizeWithAttributes:af];
+        [actionLabels[i] drawAtPoint:NSMakePoint(round(NSMidX(ar) - as.width / 2),
+                                                 round(NSMidY(ar) - as.height / 2))
+                      withAttributes:af];
+    }
+
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (void)dealloc {
     [state release];
     [super dealloc];
 }

@@ -133,6 +133,7 @@ class Store:
         self.wake_timer = 0
         self.chime = True
         self.dnd = False
+        self.sharing_privacy = False
         self.next_cue = 0
         self.next_priority_cue = 0
         self.announced_hazards = {}
@@ -307,9 +308,20 @@ class Store:
             self.offer_hazard(entry)
         return entry
 
+    def set_sharing_privacy(self, active):
+        flag = bool(active)
+        if self.sharing_privacy == flag:
+            return False
+        self.sharing_privacy = flag
+        self.on_sharing_privacy_changed(flag)
+        return True
+
+    def on_sharing_privacy_changed(self, active):
+        pass
+
     def offer_hazard(self, entry):
         now = time.monotonic()
-        if self.dnd or now < self.next_priority_cue:
+        if self.dnd or self.sharing_privacy or now < self.next_priority_cue:
             return False
         shown = self.present_hazard(entry)
         played = self.chime_hazard(entry) if self.chime else False
@@ -361,6 +373,7 @@ class Store:
         if now < self.silence.get(key, 0):
             self.silence[key] = until
         elif (now >= self.next_cue and mode == 'panel' and not self.dnd
+              and not self.sharing_privacy
               and self.present(entry, hints)):
             self.silence[key] = until
             self.next_cue = now + POLICY['cooldown'] / 1000

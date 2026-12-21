@@ -385,6 +385,7 @@ static double animationTime(void) {
     PowerControls *power;
     CalendarControls *calendar;
     WorkspaceControls *workspaces;
+    PrivacyControls *privacy;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -468,6 +469,7 @@ static double animationTime(void) {
     [power syncOutputs:walls];
     [calendar syncOutputs:walls];
     [workspaces syncOutputs:walls];
+    [privacy syncOutputs:walls];
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
@@ -530,6 +532,7 @@ static double animationTime(void) {
         [power close:@"dismiss"];
         [calendar close:@"dismiss"];
         [workspaces close:@"dismiss"];
+        [privacy close:@"dismiss"];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
     } else if ([kind isEqual:@"powerControls"]) {
@@ -538,6 +541,7 @@ static double animationTime(void) {
             [controls close:@"dismiss"];
             [calendar close:@"dismiss"];
             [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
         }
         if (!power) power = [PowerControls new];
         [power receive:message];
@@ -547,6 +551,7 @@ static double animationTime(void) {
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
         }
         if (!calendar) calendar = [CalendarControls new];
         [calendar receive:message];
@@ -556,15 +561,27 @@ static double animationTime(void) {
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [privacy close:@"dismiss"];
         }
         if (!workspaces) workspaces = [WorkspaceControls new];
         [workspaces receive:message];
+    } else if ([kind isEqual:@"privacyControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+            [workspaces close:@"dismiss"];
+        }
+        if (!privacy) privacy = [PrivacyControls new];
+        [privacy receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
             [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
         }
         [controls receive:message];
     } else if ([kind hasPrefix:@"dialog"]) {

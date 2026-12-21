@@ -854,6 +854,9 @@ class Settings:
         workspace = getattr(self.desktop, "workspace", None)
         if workspace is not None:
             workspace.sync_appearance()
+        privacy = getattr(self.desktop, "privacy", None)
+        if privacy is not None:
+            privacy.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences

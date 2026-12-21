@@ -32,6 +32,7 @@ from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
 from workspaces import WorkspaceController
+from privacy import PrivacyController
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -314,6 +315,8 @@ class MonitorView:
             else:
                 context.remove_class('compact')
             self.update_clock(rect.width)
+            if hasattr(desktop, 'privacy'):
+                desktop.privacy.sync_view(self)
             if hasattr(desktop, 'workspaces'):
                 desktop.workspaces.sync_view(self)
 
@@ -349,6 +352,7 @@ class MonitorView:
         desktop.capture.attach(bar)
         desktop.clipboard.attach(bar)
         desktop.tray.attach(bar)
+        desktop.privacy.attach(self, bar)
         desktop.workspaces.attach(self, bar)
         if not desktop.layers:
             self.panel.show_all()
@@ -477,6 +481,7 @@ class Desktop:
         self.clock_popover = CalendarPopover(self, surface)
         self.workspaces = WorkspaceController(self, surface)
         self.notifications = Notifications(self, OUT, PERSONAL)
+        self.privacy = PrivacyController(self, surface)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
         self.activity_trigger = OUT / 'show-activity'
@@ -595,6 +600,8 @@ class Desktop:
                 self.clock_popover.hide()
             if getattr(self, 'workspaces', None) and self.workspaces.window and Layer.get_monitor(self.workspaces.window) == monitor:
                 self.workspaces.hide()
+            if getattr(self, 'privacy', None) and self.privacy.window and Layer.get_monitor(self.privacy.window) == monitor:
+                self.privacy.hide()
             self.notifications.gaps.pop(monitor, None)
             if self.notifications.panel_focus == view.panel:
                 self.notifications.release_panel()
@@ -613,6 +620,8 @@ class Desktop:
         self.settings.publish()
         if getattr(self, 'workspaces', None):
             self.workspaces.sync_appearance()
+        if getattr(self, 'privacy', None):
+            self.privacy.sync_appearance()
 
     def _running_windows(self, ident):
         target = (ident or '').strip().casefold()
@@ -676,6 +685,8 @@ class Desktop:
             self.clock_popover.hide()
         if getattr(self, 'workspaces', None):
             self.workspaces.shutdown()
+        if getattr(self, 'privacy', None):
+            self.privacy.shutdown()
         self.clipboard.shutdown()
         self.capture.shutdown()
         self.switcher.shutdown()
@@ -744,6 +755,8 @@ class Desktop:
             self.clock_popover.hide()
         if getattr(self, 'workspaces', None):
             self.workspaces.hide()
+        if getattr(self, 'privacy', None):
+            self.privacy.hide()
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         if button.get_name() == 'logo':

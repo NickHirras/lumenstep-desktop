@@ -241,7 +241,14 @@ class Notifications(Store):
 
     def private(self):
         return ((self.runtime/'sharing').exists() or (self.runtime/'presenting').exists()
+                or bool(getattr(self, 'sharing_privacy', False))
                 or self.desktop.capture.state != 'idle')
+
+    def on_sharing_privacy_changed(self, active):
+        if active and self.cue:
+            self.stop_cue()
+        if self.history and self.private() != self.history.redacted:
+            self.hide()
 
     def quiet(self):
         d = self.desktop
@@ -250,6 +257,7 @@ class Notifications(Store):
                 or Gtk.grab_get_current() or (d.menu and d.menu.get_visible())
                 or d.settings.popover.get_visible()
                 or (getattr(d, 'clock_popover', None) and d.clock_popover.is_open())
+                or (getattr(d, 'privacy', None) and d.privacy.is_open())
                 or (d.layers and (d.layers.panel.popup or d.layers.controls.output or d.settings.power_controls.output)))
 
     def request(self, *args):

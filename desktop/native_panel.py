@@ -271,8 +271,10 @@ class NativePanel:
         self.unfocus = 0
         clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         ws_open = bool(getattr(getattr(self.desktop, 'workspaces', None), 'native_output', None))
+        priv_open = bool(getattr(getattr(self.desktop, 'privacy', None), 'native_output', None))
         if (not self.popup and not self.layers.controls.output
-                and not self.desktop.settings.power_controls.output and not clock_open and not ws_open):
+                and not self.desktop.settings.power_controls.output and not clock_open and not ws_open
+                and not priv_open):
             self.set_focus(self.global_menu.current)
 
     def set_focus(self, active):
@@ -318,8 +320,10 @@ class NativePanel:
     def tick(self):
         clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         ws_open = bool(getattr(getattr(self.desktop, 'workspaces', None), 'native_output', None))
+        priv_open = bool(getattr(getattr(self.desktop, 'privacy', None), 'native_output', None))
         if (self.global_menu.current != self.current and not self.popup
-                and not self.desktop.settings.power_controls.output and not clock_open and not ws_open):
+                and not self.desktop.settings.power_controls.output and not clock_open and not ws_open
+                and not priv_open):
             self.present(self.global_menu.current)
         if not self.pending:
             self.refresh()
@@ -338,11 +342,16 @@ class NativePanel:
         ws_ctrl = getattr(self.desktop, 'workspaces', None)
         ws_model = ws_ctrl.panel_model() if ws_ctrl is not None else dict(visible=False)
         ws_open = bool(ws_ctrl is not None and ws_ctrl.native_output)
+        priv_ctrl = getattr(self.desktop, 'privacy', None)
+        priv_model = priv_ctrl.panel_model() if priv_ctrl is not None else dict(visible=False)
+        priv_open = bool(priv_ctrl is not None and priv_ctrl.native_output)
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
                      calendarOpen=clock_open,
                      workspaces=ws_model,
                      workspacesOpen=ws_open,
+                     privacy=priv_model,
+                     privacyOpen=priv_open,
                      indicators=self.layers.controls.indicators())
         from native_controls import artwork
         alerts = self.desktop.notifications
@@ -379,6 +388,13 @@ class NativePanel:
                 if popover is not None:
                     popover.hide()
                 self.desktop.open('Calendar')
+        elif kind == 'panelIndicator' and message['key'] == 'privacy':
+            priv_ctrl = getattr(self.desktop, 'privacy', None)
+            if priv_ctrl is not None:
+                if message['button'] == 1:
+                    priv_ctrl.toggle_native(self.layers, message['output'], message['x'])
+                elif message['button'] == 3:
+                    priv_ctrl.open_sound_settings()
         elif kind == 'panelIndicator' and message['key'] == 'workspaces':
             ws_ctrl = getattr(self.desktop, 'workspaces', None)
             if ws_ctrl is not None:

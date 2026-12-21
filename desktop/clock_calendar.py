@@ -937,6 +937,8 @@ class CalendarPopover:
             return
         if self.desktop.notifications.history:
             self.desktop.notifications.hide()
+        if getattr(self.desktop, 'privacy', None) and self.desktop.privacy.is_open():
+            self.desktop.privacy.hide()
         pc = self.desktop.settings.power_controls
         if pc.output is not None:
             pc.output = None
@@ -980,6 +982,8 @@ class CalendarPopover:
             self.desktop.menu.cancel()
         if getattr(self.desktop, 'notifications', None) and self.desktop.notifications.history:
             self.desktop.notifications.hide()
+        if getattr(self.desktop, 'privacy', None) and self.desktop.privacy.is_open():
+            self.desktop.privacy.hide()
         if getattr(self.desktop, 'settings', None):
             if self.desktop.settings.popover.get_visible():
                 self.desktop.settings.popover.popdown()
