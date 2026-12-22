@@ -200,7 +200,7 @@ wait_state mic-mute
 # 9. Switch to Dark mode and capture Dark OSD screenshot.
 click 32 18
 sleep 0.25
-click 100 250
+click 100 274
 sleep 0.5
 wtype -k XF86MonBrightnessUp
 wait_state brightness-up

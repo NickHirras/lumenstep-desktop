@@ -94,7 +94,7 @@ expect_active LumenActivity
 wlrctl toplevel minimize app_id:LumenActivity
 sleep .3
 click 32 18
-click 100 150  # Activity Monitor follows Clipboard History.
+click 100 177  # Activity Monitor follows Clipboard History.
 expect_active LumenActivity
 test "$(wlrctl toplevel list | grep -c '^LumenActivity:')" -eq 1
 wlrctl toplevel close app_id:LumenActivity

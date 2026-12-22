@@ -34,6 +34,7 @@ static BOOL gSourceInvalidated = NO;
 static int gOutW = 0, gOutH = 0;
 static int gTargetPID = 0;
 static int gGeneration = 0;
+static BOOL gAssistantAvailable = NO;
 static NSString *gAppName = nil;
 static NSString *gLockPath = nil;
 static NSMutableData *gBrokerBuf = nil;
@@ -348,6 +349,7 @@ static NSArray *filterAndGroupActions(NSArray *rawItems, NSString *groupName, NS
 
 static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSString *appName,
                                  NSArray *desktopItems, NSString *rawQuery,
+                                 BOOL includeAssistant, BOOL *outHadCommandMatch,
                                  NSString *preferredHighlightId, NSUInteger *outHighlightRow) {
     NSString *query = [rawQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
     NSMutableArray *rows = [NSMutableArray array];
@@ -374,6 +376,9 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
         [rows addObjectsFromArray:matched];
     }
 
+    BOOL hadCommandMatch = ([rows count] > 0);
+    if (outHadCommandMatch) *outHadCommandMatch = hadCommandMatch;
+
     NSUInteger highlight = NSNotFound;
     if ([preferredHighlightId length]) {
         for (NSUInteger i = 0; i < [rows count]; i++) {
@@ -393,6 +398,47 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
             }
         }
     }
+
+    if (includeAssistant && [query length]) {
+        ActionDisplayRow *hdr = [ActionDisplayRow new];
+        hdr->isHeader = YES;
+        hdr->group = [@"Assistant" copy];
+        hdr->label = [@"Assistant" copy];
+        [rows addObject:hdr];
+        [hdr release];
+
+        NSString *sub = [NSString stringWithFormat:@"Open “%@” in Assistant", query];
+        NSDictionary *asstItem = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"assistant:ask_query", @"id",
+            @"Ask Assistant…", @"label",
+            @"Assistant", @"group",
+            sub, @"provider",
+            @"Shift+Enter", @"shortcut",
+            [NSNumber numberWithBool:YES], @"enabled",
+            [NSNumber numberWithBool:NO], @"destructive",
+            nil];
+        ActionDisplayRow *ar = [ActionDisplayRow new];
+        ar->isHeader = NO;
+        ar->group = [@"Assistant" copy];
+        ar->item = [asstItem retain];
+        ar->itemId = [@"assistant:ask_query" copy];
+        ar->label = [@"Ask Assistant…" copy];
+        ar->subtitle = [sub copy];
+        ar->shortcut = [@"Shift+Enter" copy];
+        ar->location = [@"local" copy];
+        ar->enabled = YES;
+        ar->checked = NO;
+        ar->destructive = NO;
+        ar->rank = 3;
+        ar->order = 9999;
+        [rows addObject:ar];
+        [ar release];
+
+        if ([preferredHighlightId isEqualToString:@"assistant:ask_query"] || !hadCommandMatch) {
+            highlight = [rows count] - 1;
+        }
+    }
+
     if (outHighlightRow) *outHighlightRow = highlight;
     return rows;
 }
@@ -681,8 +727,15 @@ enum {
 
     CGFloat emptyY = listY + floor((listH - 68) * 0.5);
     [emptyLabel setFrame:NSMakeRect(pad + LMSpace2, emptyY, colW - 2 * LMSpace2, 22)];
-    [clearButton setFrame:NSMakeRect(pad + floor((colW - 120) * 0.5), emptyY + 30, 120, LMSizeTarget)];
-    [footerLabel setFrame:NSMakeRect(pad, h - 24, colW, 18)];
+    if ([scroll isHidden]) {
+        [clearButton setFrame:NSMakeRect(pad + floor((colW - 120) * 0.5), emptyY + 30, 120, LMSizeTarget)];
+        [footerLabel setFrame:NSMakeRect(pad, h - 24, colW, 18)];
+    } else if (![clearButton isHidden]) {
+        [clearButton setFrame:NSMakeRect(w - pad - 108, h - 29, 108, 24)];
+        [footerLabel setFrame:NSMakeRect(pad, h - 24, MAX(60.0, colW - 114), 18)];
+    } else {
+        [footerLabel setFrame:NSMakeRect(pad, h - 24, colW, 18)];
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)refreshAppearance:(NSNotification *)note {
@@ -722,9 +775,11 @@ enum {
 }
 - (void)rebuildListPreservingId:(NSString *)keepId {
     NSString *query = [search stringValue] ?: @"";
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
     NSUInteger hl = NSNotFound;
+    BOOL hadCommandMatch = NO;
     NSArray *rows = buildGroupedRows(gSelectionActions, gAppActions, gAppName, gDesktopActions,
-                                     query, keepId, &hl);
+                                     query, gAssistantAvailable, &hadCommandMatch, keepId, &hl);
     [highlightedId release];
     highlightedId = nil;
     if (hl != NSNotFound && hl < [rows count]) {
@@ -735,7 +790,7 @@ enum {
     BOOL empty = ([rows count] == 0);
     [scroll setHidden:empty];
     [emptyLabel setHidden:!empty];
-    [clearButton setHidden:!empty];
+    [clearButton setHidden:!empty && (hadCommandMatch || ![trimmed length])];
     [self layoutUI];
     if (hl != NSNotFound) [list scrollRectToVisible:[list rectForRow:hl]];
     else [scroll scrollPoint:NSZeroPoint];
@@ -1018,6 +1073,20 @@ enum {
     NSString *group = r->group;
     NSString *cid = r->itemId;
 
+    if ([cid isEqualToString:@"assistant:ask_query"]) {
+        NSString *q = [[search stringValue] stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        if (![q length]) return;
+        committing = YES;
+        [[self window] orderOut:nil];
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"ask_assistant", @"op",
+            q, @"query", nil]);
+        readBrokerOp(@"done", 800);
+        [self exitCleanly];
+        return;
+    }
+
     if (![group isEqualToString:@"Selection"]) {
         committing = YES;
         [[self window] orderOut:nil];
@@ -1035,7 +1104,6 @@ enum {
     BOOL requiresReview = [[item objectForKey:@"requires_review"] boolValue];
     BOOL isFormat = [cid hasPrefix:@"org.lumenstep.format:"];
     BOOL isExplain = [cid isEqualToString:@"org.lumenstep.docs:explain-error"];
-    BOOL isLocalAI = [cid hasPrefix:@"org.lumenstep.ai:"];
 
     if (requiresReview) {
         NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 300);
@@ -1118,27 +1186,6 @@ enum {
         return;
     }
 
-    if (isLocalAI) {
-        NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 300);
-        if (![[peek objectForKey:@"ok"] boolValue]) {
-            [self showReadOnlyPreviewTitle:@"Selection Unavailable"
-                                      body:[peek objectForKey:@"reason"] ?: @"The selection changed."
-                               exitOnClose:NO];
-            return;
-        }
-        NSString *selText = [peek objectForKey:@"text"] ?: @"";
-        uint64_t rev = [[peek objectForKey:@"revision"] unsignedLongLongValue];
-        waitingForPreview = YES;
-        [footerLabel setStringValue:@"Generating on this device…"];
-        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
-            @"invoke_selection", @"op",
-            cid, @"action_id",
-            selText, @"text",
-            [NSNumber numberWithUnsignedLongLong:rev], @"revision",
-            [NSNumber numberWithBool:NO], @"confirmed_transfer", nil]);
-        return;
-    }
-
     // Single-use local read/draft provider
     NSDictionary *consumed = sourceExchange([NSDictionary dictionaryWithObject:@"consume" forKey:@"op"], 300);
     if (![[consumed objectForKey:@"ok"] boolValue]) {
@@ -1199,8 +1246,19 @@ enum {
         return YES;
     }
     if (c == '\r' || c == 3) {
-        if (![event isARepeat] && list->highlighted != NSNotFound) {
-            [self activateRow:list->highlighted];
+        if (![event isARepeat]) {
+            if (([event modifierFlags] & NSShiftKeyMask) && gAssistantAvailable) {
+                for (NSUInteger i = 0; i < [list->rows count]; i++) {
+                    ActionDisplayRow *r = [list->rows objectAtIndex:i];
+                    if (!r->isHeader && [r->itemId isEqualToString:@"assistant:ask_query"]) {
+                        [self activateRow:i];
+                        return YES;
+                    }
+                }
+            }
+            if (list->highlighted != NSNotFound) {
+                [self activateRow:list->highlighted];
+            }
         }
         return YES;
     }
@@ -1306,12 +1364,13 @@ static int runRankCLI(const char *queryCStr) {
     id obj = [NSJSONSerialization JSONObjectWithData:input options:0 error:NULL];
     NSDictionary *root = [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : [NSDictionary dictionary];
     NSString *query = [NSString stringWithUTF8String:queryCStr ?: ""];
+    BOOL incAsst = [[root objectForKey:@"assistant_available"] boolValue];
     NSUInteger hl = NSNotFound;
     NSArray *rows = buildGroupedRows([root objectForKey:@"selection"],
                                      [root objectForKey:@"app"],
                                      [root objectForKey:@"app_name"],
                                      [root objectForKey:@"desktop"],
-                                     query, nil, &hl);
+                                     query, incAsst, NULL, nil, &hl);
     NSMutableArray *outItems = [NSMutableArray array];
     for (ActionDisplayRow *r in rows) {
         if (r->isHeader) continue;
@@ -1362,6 +1421,7 @@ int main(int argc, char **argv) {
     gGeneration = [[cfg objectForKey:@"generation"] intValue];
     gOutW = [[cfg objectForKey:@"width"] intValue];
     gOutH = [[cfg objectForKey:@"height"] intValue];
+    gAssistantAvailable = [[cfg objectForKey:@"assistant_available"] boolValue];
     gAppName = [[cfg objectForKey:@"app_name"] copy] ?: @"";
     NSArray *apps = [cfg objectForKey:@"app_commands"];
     if ([apps isKindOfClass:[NSArray class]]) [gAppActions addObjectsFromArray:apps];

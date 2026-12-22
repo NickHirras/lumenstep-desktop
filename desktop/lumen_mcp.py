@@ -1,0 +1,2596 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""LumenStep Desktop MCP (`lumen-mcp`) stdio server and shell service broker.
+
+Security & privacy invariants:
+- Off by default (`enabled = False`). Rejects all external calls until enabled
+  in System Settings -> Actions & AI (or Full Access is explicitly armed).
+- Rejects all requests immediately while the session is locked (`$LUMEN_RUN/locked`).
+- Authenticates local UNIX domain socket peers (`$XDG_RUNTIME_DIR/lumen-mcp.sock`,
+  mode `0600`) via `SO_PEERCRED` same-UID verification.
+- Screen inspection and screenshot tools publish an active screen-capture lease
+  (`$LUMEN_RUN/sharing`) so both GTK and AppKit panels light the green Hardware
+  Privacy Pill with the standard 5-second linger.
+- Safe Mode enforces 3 consequence tiers (`Read & Inspect`, `Drafts & Window
+  Control`, `Writes` with inline user approval), shields sensitive credential
+  paths (`~/.ssh`, `~/.gnupg`, keyrings, CLI auth files), and keeps outbound
+  email sending strictly draft-only.
+- Full Access (Unsupervised) mode—armed only after an explicit danger review—
+  executes all tiers without confirmation prompts.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, time as dtime, timedelta, timezone
+import email
+from email.policy import default as email_default_policy
+import fnmatch
+import json
+import mailbox
+import os
+from pathlib import Path
+import plistlib
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import quote
+import uuid
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:  # pragma: no cover - headless unit tests without GI
+    Gio = None
+    GLib = None
+
+try:
+    import clock_calendar
+except ImportError:  # pragma: no cover
+    clock_calendar = None
+
+
+CONFIG_FILENAME = 'lumenstep-mcp.json'
+SOCKET_FILENAME = 'lumen-mcp.sock'
+MCP_PROTOCOL_VERSION = '2024-11-05'
+SERVER_NAME = 'lumenstep-desktop'
+SERVER_VERSION = '0.10.0'
+
+TIER_READ = 'read'
+TIER_DRAFT = 'draft'
+TIER_WRITE = 'write'
+TIER_FULL_ACCESS_ONLY = 'full_access_only'
+
+_PROTECTED_REL_PREFIXES: tuple[str, ...] = (
+    '.ssh',
+    '.gnupg',
+    '.aws',
+    '.kube',
+    '.docker',
+    '.netrc',
+    '.password-store',
+    '.local/share/keyrings',
+    '.local/share/gnupg',
+    '.config/lumenstep-mcp.json',
+    '.config/lumenstep-assistant.json',
+    '.t3/userdata',
+    '.claude/.credentials.json',
+    '.codex/auth.json',
+    '.grok/auth.json',
+    '.grok/credentials.json',
+)
+
+_SAFE_SETTINGS_KEYS = frozenset({
+    'mode',
+    'tint',
+    'reducedMotion',
+    'dockSize',
+    'dockDodge',
+    'autoSaver',
+})
+
+
+def default_pref_path() -> Path:
+    cfg = os.environ.get('XDG_CONFIG_HOME')
+    base = Path(cfg) if cfg else (Path.home() / '.config')
+    return base / CONFIG_FILENAME
+
+
+def default_runtime_dir() -> Path:
+    run = os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
+    if run:
+        return Path(run)
+    return Path(f'/tmp/lumen-runtime-{os.getuid()}')
+
+
+def _atomic_write_private(path: Path, payload: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def is_protected_credential_path(target: str | Path, home: Path | None = None) -> bool:
+    """Return True when `target` points inside sensitive credential storage."""
+    base_home = (home or Path.home()).resolve()
+    try:
+        resolved = Path(target).expanduser().resolve()
+    except OSError:
+        return True
+    if resolved == Path('/etc/shadow') or resolved == Path('/etc/gshadow'):
+        return True
+    try:
+        rel = resolved.relative_to(base_home).as_posix()
+    except ValueError:
+        return False
+    for prefix in _PROTECTED_REL_PREFIXES:
+        if rel == prefix or rel.startswith(prefix + '/'):
+            return True
+    name = resolved.name.lower()
+    if name in ('id_rsa', 'id_ed25519', 'id_ecdsa', 'antigravity-oauth-token'):
+        return True
+    return False
+
+
+def keep_both_destination(dest: Path) -> Path:
+    """Choose a non-colliding `Name (2).ext` path per LumenStep HIG Collisions rule."""
+    if not dest.exists():
+        return dest
+    stem = dest.stem
+    suffix = dest.suffix
+    parent = dest.parent
+    for idx in range(2, 10000):
+        candidate = parent / f'{stem} ({idx}){suffix}'
+        if not candidate.exists():
+            return candidate
+    return parent / f'{stem}-{uuid.uuid4().hex[:8]}{suffix}'
+
+
+def external_mcp_config_snippet(command_path: str = '/usr/bin/lumen-mcp') -> str:
+    """Return a standard `mcpServers` JSON snippet for external CLIs and IDEs."""
+    return json.dumps(
+        {
+            'mcpServers': {
+                'lumenstep': {
+                    'command': command_path,
+                    'args': [],
+                }
+            }
+        },
+        indent=2,
+    )
+
+
+@dataclass
+class MCPConfig:
+    enabled: bool = False
+    tier_read: bool = True
+    tier_draft: bool = True
+    tier_write: str = 'ask'  # 'ask' | 'off'
+    allow_external_clis: bool = False
+
+    @classmethod
+    def load(cls, path: Path | None = None, *, personal: bool = True) -> 'MCPConfig':
+        cfg = cls()
+        target = path or default_pref_path()
+        if not personal or not target.is_file():
+            return cfg
+        try:
+            data = json.loads(target.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return cfg
+        if not isinstance(data, dict):
+            return cfg
+        for attr, key in (
+            ('enabled', 'enabled'),
+            ('tier_read', 'tierRead'),
+            ('tier_draft', 'tierDraft'),
+            ('allow_external_clis', 'allowExternalCLIs'),
+        ):
+            if isinstance(data.get(key), bool):
+                setattr(cfg, attr, data[key])
+        tw = data.get('tierWrite')
+        if tw in ('ask', 'off'):
+            cfg.tier_write = tw
+        return cfg
+
+    def save(self, path: Path | None = None, *, personal: bool = True) -> bool:
+        if not personal:
+            return True
+        target = path or default_pref_path()
+        payload = json.dumps(
+            {
+                'enabled': bool(self.enabled),
+                'tierRead': bool(self.tier_read),
+                'tierDraft': bool(self.tier_draft),
+                'tierWrite': self.tier_write if self.tier_write in ('ask', 'off') else 'ask',
+                'allowExternalCLIs': bool(self.allow_external_clis),
+            },
+            indent=2,
+        ).encode('utf-8') + b'\n'
+        try:
+            _atomic_write_private(target, payload, 0o600)
+            return True
+        except OSError:
+            return False
+
+
+# ============================================================================
+# MCP Tool Schemas & Consequence Tiers
+# ============================================================================
+
+def _schema(props: dict | None = None, required: list[str] | None = None) -> dict:
+    return {
+        'type': 'object',
+        'properties': props or {},
+        'required': required or [],
+    }
+
+
+TOOL_DEFINITIONS: list[dict] = [
+    # --- Desktop & Windows ---
+    {
+        'name': 'desktop_get_context',
+        'tier': TIER_READ,
+        'description': 'Get a snapshot of the active LumenStep desktop: focused window, active workspace, dark/light theme, displays, and running native apps.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'windows_list',
+        'tier': TIER_READ,
+        'description': 'List open desktop windows across workspaces with view ID, app ID, title, workspace, focus, minimized, and maximized state.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'windows_focus',
+        'tier': TIER_DRAFT,
+        'description': 'Focus and raise an open window by its numeric view_id or matching title/app substring.',
+        'inputSchema': _schema(
+            {
+                'view_id': {'type': 'integer', 'description': 'Numeric window view ID from windows_list.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive window title or app name match if view_id is omitted.'},
+            }
+        ),
+    },
+    {
+        'name': 'windows_arrange',
+        'tier': TIER_DRAFT,
+        'description': 'Tile, maximize, minimize, or restore a window on the Wayland desktop.',
+        'inputSchema': _schema(
+            {
+                'placement': {
+                    'type': 'string',
+                    'enum': ['left', 'right', 'maximize', 'restore', 'minimize', 'palette'],
+                    'description': 'Target window arrangement.',
+                },
+                'view_id': {'type': 'integer', 'description': 'Optional numeric window ID (defaults to focused window).'},
+            },
+            ['placement'],
+        ),
+    },
+    {
+        'name': 'windows_close',
+        'tier': TIER_WRITE,
+        'description': 'Request a cooperative close of a window by view_id.',
+        'inputSchema': _schema(
+            {'view_id': {'type': 'integer', 'description': 'Numeric window view ID from windows_list.'}},
+            ['view_id'],
+        ),
+    },
+    {
+        'name': 'workspaces_list',
+        'tier': TIER_READ,
+        'description': 'List virtual workspaces, their names, and which workspace index is active.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'workspaces_switch',
+        'tier': TIER_DRAFT,
+        'description': 'Switch to a virtual workspace by 0-based index (0..7) or relative direction.',
+        'inputSchema': _schema(
+            {
+                'index': {'type': 'integer', 'description': '0-based workspace index.'},
+                'direction': {'type': 'string', 'enum': ['next', 'prev'], 'description': 'Relative workspace step.'},
+            }
+        ),
+    },
+    {
+        'name': 'workspaces_create',
+        'tier': TIER_DRAFT,
+        'description': 'Create a new virtual workspace and optionally switch to it.',
+        'inputSchema': _schema(
+            {
+                'name': {'type': 'string', 'description': 'Optional workspace label.'},
+                'switch': {'type': 'boolean', 'description': 'Switch to the new workspace immediately (default true).'},
+            }
+        ),
+    },
+    {
+        'name': 'appearance_set',
+        'tier': TIER_DRAFT,
+        'description': 'Switch LumenStep between Light, Dark, or Automatic appearance.',
+        'inputSchema': _schema(
+            {'mode': {'type': 'string', 'enum': ['light', 'dark', 'auto', 'toggle']}},
+            ['mode'],
+        ),
+    },
+    {
+        'name': 'app_open',
+        'tier': TIER_DRAFT,
+        'description': 'Launch or focus a LumenStep application by name (e.g. Files, Editor, Mail, Calendar, Contacts, Terminal, Preview, System Settings).',
+        'inputSchema': _schema(
+            {
+                'app_name': {'type': 'string', 'description': 'Application display name.'},
+                'args': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional file paths or URIs.'},
+            },
+            ['app_name'],
+        ),
+    },
+    # --- Screen Capture & Offline OCR ---
+    {
+        'name': 'screen_list_outputs',
+        'tier': TIER_READ,
+        'description': 'List connected Wayland display outputs and their logical geometry.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'screen_inspect_ocr',
+        'tier': TIER_READ,
+        'description': 'Extract on-screen text offline via Tesseract OCR, decode QR/barcodes via ZBar, and sample dominant color for a display, window, or region. Lights the green Hardware Privacy Pill.',
+        'inputSchema': _schema(
+            {
+                'window_id': {'type': 'integer', 'description': 'Optional window ID to inspect.'},
+                'output': {'type': 'string', 'description': 'Optional display output name (e.g. WL-1, eDP-1).'},
+                'region': {
+                    'type': 'array',
+                    'items': {'type': 'integer'},
+                    'description': 'Optional [x, y, width, height] logical region.',
+                },
+            }
+        ),
+    },
+    {
+        'name': 'screen_capture_image',
+        'tier': TIER_WRITE,
+        'description': 'Capture a PNG screenshot of a window, region, or display into ~/Pictures (or a temporary runtime file). Lights the green Hardware Privacy Pill.',
+        'inputSchema': _schema(
+            {
+                'window_id': {'type': 'integer', 'description': 'Optional window ID to capture.'},
+                'output': {'type': 'string', 'description': 'Optional display output name.'},
+                'region': {'type': 'array', 'items': {'type': 'integer'}, 'description': 'Optional [x, y, width, height].'},
+                'temporary': {'type': 'boolean', 'description': 'Save to a private temporary file instead of ~/Pictures (default true).'},
+            }
+        ),
+    },
+    # --- Files ---
+    {
+        'name': 'files_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Read the currently open folder, tabs, and selected file paths in the live LumenFiles window.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'files_list',
+        'tier': TIER_READ,
+        'description': 'List files and directories inside a local folder path.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Directory path (defaults to ~/LumenStep or ~).'},
+                'include_hidden': {'type': 'boolean', 'description': 'Include dotfiles (default false).'},
+            }
+        ),
+    },
+    {
+        'name': 'files_search',
+        'tier': TIER_READ,
+        'description': 'Search for files by filename pattern under a directory.',
+        'inputSchema': _schema(
+            {
+                'query': {'type': 'string', 'description': 'Case-insensitive filename substring or glob pattern.'},
+                'path': {'type': 'string', 'description': 'Root directory to search (defaults to ~/Documents or ~).'},
+                'max_results': {'type': 'integer', 'description': 'Maximum results to return (default 50).'},
+            },
+            ['query'],
+        ),
+    },
+    {
+        'name': 'files_read_text',
+        'tier': TIER_READ,
+        'description': 'Read UTF-8 plain text from a local file (bounded to 64 KiB).',
+        'inputSchema': _schema(
+            {'path': {'type': 'string', 'description': 'Path to the file to read.'}},
+            ['path'],
+        ),
+    },
+    {
+        'name': 'files_write_text',
+        'tier': TIER_WRITE,
+        'description': 'Write UTF-8 plain text atomically to a file inside an allowed folder.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Target file path.'},
+                'content': {'type': 'string', 'description': 'Full UTF-8 text content to write.'},
+            },
+            ['path', 'content'],
+        ),
+    },
+    {
+        'name': 'files_reveal',
+        'tier': TIER_DRAFT,
+        'description': 'Open LumenFiles and highlight/reveal a file or folder.',
+        'inputSchema': _schema(
+            {'path': {'type': 'string', 'description': 'File or directory path to reveal.'}},
+            ['path'],
+        ),
+    },
+    {
+        'name': 'files_trash',
+        'tier': TIER_WRITE,
+        'description': 'Move one or more local files to the reversible Trash (never permanent unlink).',
+        'inputSchema': _schema(
+            {'paths': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Local paths to move to Trash.'}},
+            ['paths'],
+        ),
+    },
+    {
+        'name': 'files_move_or_copy',
+        'tier': TIER_WRITE,
+        'description': 'Move or copy a local file/folder using safe Keep Both collision naming so existing files are never silently overwritten.',
+        'inputSchema': _schema(
+            {
+                'source': {'type': 'string', 'description': 'Source file or folder path.'},
+                'destination': {'type': 'string', 'description': 'Destination directory or file path.'},
+                'operation': {'type': 'string', 'enum': ['copy', 'move'], 'description': 'copy or move (default copy).'},
+            },
+            ['source', 'destination'],
+        ),
+    },
+    # --- Editor ---
+    {
+        'name': 'editor_get_open_tabs',
+        'tier': TIER_READ,
+        'description': 'Inspect open windows, tabs, dirty flags, active selection, and active content excerpt in LumenEditor.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'editor_read_tab',
+        'tier': TIER_READ,
+        'description': 'Read the full in-memory buffer (including unsaved edits) of an open LumenEditor tab.',
+        'inputSchema': _schema(
+            {
+                'tab_id': {'type': 'string', 'description': 'Optional tab_id from editor_get_open_tabs (defaults to active tab).'},
+                'path': {'type': 'string', 'description': 'Optional file path matching an open tab.'},
+            }
+        ),
+    },
+    {
+        'name': 'editor_open_file',
+        'tier': TIER_DRAFT,
+        'description': 'Open a local plain-text or Markdown file in LumenEditor.',
+        'inputSchema': _schema(
+            {'path': {'type': 'string', 'description': 'Local file path to open.'}},
+            ['path'],
+        ),
+    },
+    {
+        'name': 'editor_new_note_draft',
+        'tier': TIER_DRAFT,
+        'description': 'Open a new unsaved scratch tab in LumenEditor pre-populated with text or Markdown.',
+        'inputSchema': _schema(
+            {
+                'title': {'type': 'string', 'description': 'Optional Markdown heading.'},
+                'content': {'type': 'string', 'description': 'Initial draft text.'},
+            },
+            ['content'],
+        ),
+    },
+    {
+        'name': 'editor_edit_tab',
+        'tier': TIER_DRAFT,
+        'description': 'Insert or replace text in an open LumenEditor tab as a single Ctrl+Z undo step.',
+        'inputSchema': _schema(
+            {
+                'text': {'type': 'string', 'description': 'Text to insert or replace.'},
+                'mode': {
+                    'type': 'string',
+                    'enum': ['replace_selection', 'append', 'replace_buffer'],
+                    'description': 'Where to apply the edit (default replace_selection).',
+                },
+                'tab_id': {'type': 'string', 'description': 'Optional target tab_id (defaults to active tab).'},
+            },
+            ['text'],
+        ),
+    },
+    # --- Calendar ---
+    {
+        'name': 'calendar_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Inspect the currently selected date, view mode, and selected appointment in LumenCalendar if open.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'calendar_list_events',
+        'tier': TIER_READ,
+        'description': 'Query appointments across local .ics calendars and connected online calendars in a date range (works even when Calendar is closed).',
+        'inputSchema': _schema(
+            {
+                'start_date': {'type': 'string', 'description': 'ISO start date YYYY-MM-DD (defaults to today).'},
+                'end_date': {'type': 'string', 'description': 'ISO end date YYYY-MM-DD (defaults to start_date + 7 days).'},
+            }
+        ),
+    },
+    {
+        'name': 'calendar_find_free_slots',
+        'tier': TIER_READ,
+        'description': 'Find open time slots of at least duration_minutes during working hours across all calendars.',
+        'inputSchema': _schema(
+            {
+                'date': {'type': 'string', 'description': 'ISO date YYYY-MM-DD to check.'},
+                'duration_minutes': {'type': 'integer', 'description': 'Minimum slot length in minutes (default 30).'},
+                'work_start_hour': {'type': 'integer', 'description': 'Start of day hour 0..23 (default 9).'},
+                'work_end_hour': {'type': 'integer', 'description': 'End of day hour 1..24 (default 17).'},
+            },
+            ['date'],
+        ),
+    },
+    {
+        'name': 'calendar_open_event_draft',
+        'tier': TIER_DRAFT,
+        'description': 'Open a pre-filled, unsaved appointment editor window in LumenCalendar for user review.',
+        'inputSchema': _schema(
+            {
+                'title': {'type': 'string', 'description': 'Appointment title.'},
+                'date': {'type': 'string', 'description': 'ISO date YYYY-MM-DD.'},
+                'time': {'type': 'string', 'description': 'Optional 24-hour HH:MM start time.'},
+                'duration_minutes': {'type': 'integer', 'description': 'Duration in minutes (default 60).'},
+                'location': {'type': 'string', 'description': 'Optional location or meeting link.'},
+                'notes': {'type': 'string', 'description': 'Optional event notes.'},
+                'all_day': {'type': 'boolean', 'description': 'Whether this is an all-day event.'},
+            },
+            ['title', 'date'],
+        ),
+    },
+    {
+        'name': 'calendar_save_event',
+        'tier': TIER_WRITE,
+        'description': 'Save an appointment directly into a local LumenCalendar .ics calendar and refresh open Calendar views.',
+        'inputSchema': _schema(
+            {
+                'title': {'type': 'string'},
+                'date': {'type': 'string', 'description': 'ISO date YYYY-MM-DD.'},
+                'time': {'type': 'string', 'description': 'Optional HH:MM 24h start time (omit if all_day).'},
+                'duration_minutes': {'type': 'integer', 'description': 'Duration in minutes (default 60).'},
+                'location': {'type': 'string'},
+                'notes': {'type': 'string'},
+                'all_day': {'type': 'boolean'},
+                'calendar': {'type': 'string', 'description': 'Local calendar name (default Personal).'},
+            },
+            ['title', 'date'],
+        ),
+    },
+    # --- Contacts ---
+    {
+        'name': 'contacts_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Inspect the currently selected person card in LumenContacts if open.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'contacts_search',
+        'tier': TIER_READ,
+        'description': 'Search local and connected address books by name, email, phone, or organization (works even when Contacts is closed).',
+        'inputSchema': _schema(
+            {'query': {'type': 'string', 'description': 'Search string (empty lists up to 50 contacts).'}},
+        ),
+    },
+    {
+        'name': 'contacts_open_draft',
+        'tier': TIER_DRAFT,
+        'description': 'Open LumenContacts with a pre-filled, unsaved new contact form for the user to review and save.',
+        'inputSchema': _schema(
+            {
+                'name': {'type': 'string', 'description': 'Full name.'},
+                'email': {'type': 'string'},
+                'phone': {'type': 'string'},
+                'organization': {'type': 'string'},
+                'job_title': {'type': 'string'},
+                'note': {'type': 'string'},
+            },
+            ['name'],
+        ),
+    },
+    {
+        'name': 'contacts_save_person',
+        'tier': TIER_WRITE,
+        'description': 'Add a person directly to the local LumenContacts address book and refresh Contacts if open.',
+        'inputSchema': _schema(
+            {
+                'first_name': {'type': 'string'},
+                'last_name': {'type': 'string'},
+                'email': {'type': 'string'},
+                'phone': {'type': 'string'},
+                'organization': {'type': 'string'},
+                'job_title': {'type': 'string'},
+                'note': {'type': 'string'},
+            },
+            ['first_name'],
+        ),
+    },
+    # --- Mail ---
+    {
+        'name': 'mail_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Read the currently selected mailbox folder and open message in LumenMail if Mail is open.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'mail_list_folders',
+        'tier': TIER_READ,
+        'description': 'List available local and synced online Mail folders/mailboxes without exposing credentials.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'mail_search_messages',
+        'tier': TIER_READ,
+        'description': 'Search local mbox folders and synced online Mail caches by sender, subject, or body keyword (works even when Mail is closed).',
+        'inputSchema': _schema(
+            {
+                'query': {'type': 'string', 'description': 'Case-insensitive search term (e.g. sender name, email, or subject keyword).'},
+                'folder': {'type': 'string', 'description': 'Optional folder filter.'},
+                'max_results': {'type': 'integer', 'description': 'Max messages to return (default 20).'},
+            }
+        ),
+    },
+    {
+        'name': 'mail_read_message',
+        'tier': TIER_READ,
+        'description': 'Read the plain-text body and metadata of a specific message ID returned by mail_search_messages.',
+        'inputSchema': _schema(
+            {'message_id': {'type': 'string', 'description': 'Message identifier from mail_search_messages.'}},
+            ['message_id'],
+        ),
+    },
+    {
+        'name': 'mail_open_compose_draft',
+        'tier': TIER_DRAFT,
+        'description': 'Open a pre-filled, unsent Compose Message draft window in LumenMail for the user to review and send.',
+        'inputSchema': _schema(
+            {
+                'to': {'type': 'string', 'description': 'Recipient email address.'},
+                'cc': {'type': 'string'},
+                'subject': {'type': 'string'},
+                'body': {'type': 'string'},
+            }
+        ),
+    },
+    {
+        'name': 'mail_open_reply_draft',
+        'tier': TIER_DRAFT,
+        'description': 'Open an unsent reply draft window in LumenMail quoting the currently selected message.',
+        'inputSchema': _schema(
+            {'body': {'type': 'string', 'description': 'Draft reply text placed above the quoted message.'}},
+        ),
+    },
+    {
+        'name': 'mail_send_message',
+        'tier': TIER_FULL_ACCESS_ONLY,
+        'description': 'Queue and send an email directly via LumenMail. Available ONLY when Full Access (Unsupervised) mode is active; otherwise use mail_open_compose_draft.',
+        'inputSchema': _schema(
+            {
+                'to': {'type': 'string'},
+                'subject': {'type': 'string'},
+                'body': {'type': 'string'},
+            },
+            ['to', 'subject', 'body'],
+        ),
+    },
+    # --- System Settings & Notifications ---
+    {
+        'name': 'settings_get_status',
+        'tier': TIER_READ,
+        'description': 'Read current LumenStep system status: appearance, power/battery, network summary, audio volume/mute, and Desktop MCP configuration.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'settings_open_page',
+        'tier': TIER_DRAFT,
+        'description': 'Open System Settings directly to a named page (e.g. appearance, displays, sound, network, bluetooth, continuity, accounts, actions, about).',
+        'inputSchema': _schema(
+            {'page': {'type': 'string', 'description': 'Settings category name.'}},
+            ['page'],
+        ),
+    },
+    {
+        'name': 'settings_set_preference',
+        'tier': TIER_WRITE,
+        'description': 'Change an allowlisted reversible desktop setting (mode, tint, reducedMotion, dockDodge, autoSaver).',
+        'inputSchema': _schema(
+            {
+                'key': {'type': 'string', 'enum': sorted(_SAFE_SETTINGS_KEYS)},
+                'value': {'description': 'Boolean or integer/string setting value.'},
+            },
+            ['key', 'value'],
+        ),
+    },
+    {
+        'name': 'notifications_list',
+        'tier': TIER_READ,
+        'description': 'Read current desktop notification counts and active Live Activities.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'notifications_post',
+        'tier': TIER_DRAFT,
+        'description': 'Post a calm desktop notification to the LumenStep notification center.',
+        'inputSchema': _schema(
+            {
+                'title': {'type': 'string', 'description': 'Notification summary line.'},
+                'body': {'type': 'string', 'description': 'Optional detail text.'},
+            },
+            ['title'],
+        ),
+    },
+    # --- Claude Code Permission Prompt Bridge ---
+    {
+        'name': 'request_permission',
+        'tier': TIER_READ,
+        'internal_only': True,
+        'description': 'Internal permission prompt bridge used by subscription CLI harnesses to request inline user approval in LumenAssistant.',
+        'inputSchema': _schema(
+            {
+                'tool_name': {'type': 'string'},
+                'input': {'type': 'object'},
+                'tool_use_id': {'type': 'string'},
+            },
+            ['tool_name'],
+        ),
+    },
+]
+
+TOOL_BY_NAME: dict[str, dict] = {t['name']: t for t in TOOL_DEFINITIONS}
+
+
+def public_mcp_tools(*, full_access: bool = False, include_internal: bool = False) -> list[dict]:
+    """Return MCP `tools/list` definitions filtered by session capability."""
+    out = []
+    for spec in TOOL_DEFINITIONS:
+        if spec.get('internal_only') and not include_internal:
+            continue
+        if spec['tier'] == TIER_FULL_ACCESS_ONLY and not full_access:
+            continue
+        tier = spec['tier']
+        out.append(
+            {
+                'name': spec['name'],
+                'description': spec['description'],
+                'inputSchema': spec['inputSchema'],
+                'annotations': {
+                    'readOnlyHint': tier == TIER_READ,
+                    'destructiveHint': spec['name'] in ('files_trash', 'windows_close', 'mail_send_message'),
+                    'openWorldHint': spec['name'] == 'mail_send_message',
+                },
+            }
+        )
+    return out
+
+
+# ============================================================================
+# Offline / Closed-App Store Readers & Writers (Calendar, Contacts, Mail)
+# ============================================================================
+
+def _ics_escape(value: str) -> str:
+    return (
+        (value or '')
+        .replace('\\', '\\\\')
+        .replace(';', '\\;')
+        .replace(',', '\\,')
+        .replace('\r\n', '\\n')
+        .replace('\n', '\\n')
+    )
+
+
+def append_local_ics_event(
+    home: Path,
+    *,
+    title: str,
+    event_date: str,
+    start_time: str = '',
+    duration_minutes: int = 60,
+    location: str = '',
+    notes: str = '',
+    all_day: bool = False,
+    calendar_name: str = 'Personal',
+) -> dict:
+    """Append a VEVENT atomically to `~/GNUstep/Library/LumenCalendar/<calendar>.ics`."""
+    day = date.fromisoformat(event_date.strip())
+    cal_clean = re.sub(r'[^A-Za-z0-9 _.-]+', '', (calendar_name or 'Personal').strip()) or 'Personal'
+    stores_dir = home / 'GNUstep/Library/LumenCalendar/Stores'
+    stores_dir.mkdir(parents=True, exist_ok=True)
+    ics_path = stores_dir / f'{cal_clean}.ics'
+
+    uid = f'lumen-mcp-{uuid.uuid4()}'
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    dur = max(5, min(1440, int(duration_minutes or 60)))
+
+    vevent_lines = [
+        'BEGIN:VEVENT',
+        f'UID:{uid}',
+        f'DTSTAMP:{stamp}',
+        f'SUMMARY:{_ics_escape(title.strip())}',
+    ]
+    if all_day or not (start_time or '').strip():
+        dt_start = day.strftime('%Y%m%d')
+        dt_end = (day + timedelta(days=1)).strftime('%Y%m%d')
+        vevent_lines.append(f'DTSTART;VALUE=DATE:{dt_start}')
+        vevent_lines.append(f'DTEND;VALUE=DATE:{dt_end}')
+    else:
+        parts = start_time.strip().split(':')
+        hh = max(0, min(23, int(parts[0])))
+        mm = max(0, min(59, int(parts[1]) if len(parts) > 1 else 0))
+        st_dt = datetime.combine(day, dtime(hh, mm))
+        en_dt = st_dt + timedelta(minutes=dur)
+        vevent_lines.append(f"DTSTART:{st_dt.strftime('%Y%m%dT%H%M%S')}")
+        vevent_lines.append(f"DTEND:{en_dt.strftime('%Y%m%dT%H%M%S')}")
+    if location.strip():
+        vevent_lines.append(f'LOCATION:{_ics_escape(location.strip())}')
+    if notes.strip():
+        vevent_lines.append(f'DESCRIPTION:{_ics_escape(notes.strip())}')
+    vevent_lines.append('END:VEVENT')
+    vevent_block = '\r\n'.join(vevent_lines) + '\r\n'
+
+    existing = ''
+    if ics_path.is_file():
+        existing = ics_path.read_text(encoding='utf-8', errors='replace')
+    if 'END:VCALENDAR' in existing:
+        idx = existing.rfind('END:VCALENDAR')
+        updated = existing[:idx].rstrip('\r\n') + '\r\n' + vevent_block + 'END:VCALENDAR\r\n'
+    else:
+        updated = (
+            'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//LumenStep//Calendar//EN\r\n'
+            + vevent_block
+            + 'END:VCALENDAR\r\n'
+        )
+    _atomic_write_private(ics_path, updated.encode('utf-8'), 0o600)
+    return {'uid': uid, 'calendar': cal_clean, 'path': str(ics_path), 'date': day.isoformat()}
+
+
+def _extract_primary_str(val) -> str:
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, list):
+        for item in val:
+            s = _extract_primary_str(item)
+            if s:
+                return s
+    if isinstance(val, dict):
+        for k in ('value', 'Value', 'email', 'phone', 'text'):
+            if k in val:
+                s = _extract_primary_str(val[k])
+                if s:
+                    return s
+        for v in val.values():
+            s = _extract_primary_str(v)
+            if s:
+                return s
+    return ''
+
+
+def search_contacts_stores(home: Path, query: str = '', max_results: int = 40) -> list[dict]:
+    """Search `AddressBook.plist`, `.vcf` files, and cached `library.sqlite` contacts (zero credentials)."""
+    q = (query or '').strip().casefold()
+    results: list[dict] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def _maybe_add(person: dict):
+        if len(results) >= max_results:
+            return
+        name = str(person.get('name') or '').strip()
+        email_addr = str(person.get('email') or '').strip()
+        phone = str(person.get('phone') or '').strip()
+        org = str(person.get('organization') or '').strip()
+        title = str(person.get('job_title') or '').strip()
+        note = str(person.get('note') or '').strip()
+        if not (name or email_addr or phone):
+            return
+        hay = ' '.join((name, email_addr, phone, org, title, note)).casefold()
+        if q and q not in hay:
+            return
+        dedup = (name.casefold(), email_addr.casefold())
+        if dedup in seen_keys:
+            return
+        seen_keys.add(dedup)
+        results.append(
+            {
+                'id': str(person.get('id') or ''),
+                'name': name or email_addr or phone,
+                'email': email_addr,
+                'phone': phone,
+                'organization': org,
+                'job_title': title,
+                'source': str(person.get('source') or 'local'),
+            }
+        )
+
+    # 1. Local GNUstep AddressBook.plist
+    plist_path = home / 'GNUstep/Library/LumenContacts/AddressBook.plist'
+    if plist_path.is_file():
+        try:
+            raw = plistlib.loads(plist_path.read_bytes())
+            records = []
+            if isinstance(raw, dict):
+                if isinstance(raw.get('records'), list):
+                    records = raw['records']
+                elif isinstance(raw.get('People'), list):
+                    records = raw['People']
+                else:
+                    records = [v for v in raw.values() if isinstance(v, dict)]
+            elif isinstance(raw, list):
+                records = [v for v in raw if isinstance(v, dict)]
+            for rec in records:
+                fn = _extract_primary_str(rec.get('First') or rec.get('FirstName') or rec.get('ADFirstNameProperty'))
+                ln = _extract_primary_str(rec.get('Last') or rec.get('LastName') or rec.get('ADLastNameProperty'))
+                full = _extract_primary_str(rec.get('Name')) or f'{fn} {ln}'.strip()
+                _maybe_add(
+                    {
+                        'id': _extract_primary_str(rec.get('UID') or rec.get('UniqueId')),
+                        'name': full,
+                        'email': _extract_primary_str(rec.get('Email') or rec.get('ADEmailProperty')),
+                        'phone': _extract_primary_str(rec.get('Phone') or rec.get('ADPhoneProperty')),
+                        'organization': _extract_primary_str(rec.get('Organization') or rec.get('Company')),
+                        'job_title': _extract_primary_str(rec.get('JobTitle') or rec.get('Title')),
+                        'note': _extract_primary_str(rec.get('Note')),
+                        'source': 'local',
+                    }
+                )
+        except Exception:
+            pass
+
+    # 2. Local vCard files under GNUstep/Library/LumenContacts or Addresses
+    for sub in ('GNUstep/Library/LumenContacts', 'GNUstep/Library/Addresses'):
+        cdir = home / sub
+        if not cdir.is_dir():
+            continue
+        for vcf in sorted(cdir.glob('*.vcf')):
+            try:
+                text = vcf.read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                continue
+            for block in re.split(r'BEGIN:VCARD', text, flags=re.I)[1:]:
+                fn = ''
+                em = ''
+                tel = ''
+                org = ''
+                uid = ''
+                for line in block.splitlines():
+                    up = line.upper()
+                    if up.startswith('FN:') and not fn:
+                        fn = line.split(':', 1)[1].strip()
+                    elif (up.startswith('EMAIL:') or up.startswith('EMAIL;')) and not em:
+                        em = line.split(':', 1)[1].strip()
+                    elif (up.startswith('TEL:') or up.startswith('TEL;')) and not tel:
+                        tel = line.split(':', 1)[1].strip()
+                    elif up.startswith('ORG:') and not org:
+                        org = line.split(':', 1)[1].replace(';', ' ').strip()
+                    elif up.startswith('UID:') and not uid:
+                        uid = line.split(':', 1)[1].strip()
+                _maybe_add({'id': uid, 'name': fn, 'email': em, 'phone': tel, 'organization': org, 'source': 'local'})
+
+    # 3. Cached online contacts in ~/.local/share/lumenstep/library/*/library.sqlite (no credentials touched)
+    lib_root = home / '.local/share/lumenstep/library'
+    if lib_root.is_dir():
+        for db_path in sorted(lib_root.glob('*/library.sqlite')):
+            try:
+                conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=1.0)
+                try:
+                    cur = conn.execute("SELECT reply FROM pages WHERE source LIKE '%contact%' LIMIT 40")
+                    for (reply_blob,) in cur.fetchall():
+                        data = json.loads(reply_blob) if isinstance(reply_blob, (str, bytes)) else None
+                        rows = data.get('rows') if isinstance(data, dict) else None
+                        if isinstance(rows, list):
+                            for r in rows:
+                                if isinstance(r, dict) and not r.get('restricted'):
+                                    _maybe_add(
+                                        {
+                                            'id': r.get('id', ''),
+                                            'name': r.get('title', ''),
+                                            'email': r.get('email') or r.get('subtitle', ''),
+                                            'phone': r.get('phone', ''),
+                                            'organization': r.get('company', ''),
+                                            'source': 'online_cache',
+                                        }
+                                    )
+                finally:
+                    conn.close()
+            except Exception:
+                continue
+
+    return results
+
+
+def save_local_contact_vcard(
+    home: Path,
+    *,
+    first_name: str,
+    last_name: str = '',
+    email_addr: str = '',
+    phone: str = '',
+    organization: str = '',
+    job_title: str = '',
+    note: str = '',
+) -> dict:
+    """Write or append a person to `~/GNUstep/Library/LumenContacts/AddressBook.vcf`."""
+    cdir = home / 'GNUstep/Library/LumenContacts'
+    cdir.mkdir(parents=True, exist_ok=True)
+    vcf_path = cdir / 'AddressBook.vcf'
+    uid = f'lumen-contact-{uuid.uuid4()}'
+    fn = f'{first_name.strip()} {last_name.strip()}'.strip() or first_name.strip()
+    lines = [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        f'UID:{uid}',
+        f'N:{last_name.strip()};{first_name.strip()};;;',
+        f'FN:{fn}',
+    ]
+    if organization.strip():
+        lines.append(f'ORG:{organization.strip()}')
+    if job_title.strip():
+        lines.append(f'TITLE:{job_title.strip()}')
+    if email_addr.strip():
+        lines.append(f'EMAIL;TYPE=INTERNET:{email_addr.strip()}')
+    if phone.strip():
+        lines.append(f'TEL;TYPE=CELL:{phone.strip()}')
+    if note.strip():
+        clean_note = note.strip().replace('\n', '\\n')
+        lines.append(f'NOTE:{clean_note}')
+    lines.append('END:VCARD')
+    card = '\r\n'.join(lines) + '\r\n'
+    prior = vcf_path.read_text(encoding='utf-8', errors='replace') if vcf_path.is_file() else ''
+    _atomic_write_private(vcf_path, (prior + card).encode('utf-8'), 0o600)
+    return {'id': uid, 'name': fn, 'path': str(vcf_path)}
+
+
+def _local_mail_dirs(home: Path) -> list[Path]:
+    candidates = []
+    env_dir = (os.environ.get('LUMEN_MAIL_LOCAL_DIR') or '').strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.append(home / 'Mailboxes')
+    candidates.append(home / 'GNUstep/Library/LumenMail/Mailboxes')
+    candidates.append(Path('/mail-seed'))
+    out = []
+    for p in candidates:
+        if p.is_dir() and p not in out:
+            out.append(p)
+    return out
+
+
+def _extract_email_plain_body(msg: email.message.Message) -> str:
+    if msg.is_multipart():
+        for part in msg.walk():
+            ctype = part.get_content_type()
+            disp = str(part.get('Content-Disposition') or '')
+            if ctype == 'text/plain' and 'attachment' not in disp.lower():
+                try:
+                    payload = part.get_payload(decode=True)
+                    if isinstance(payload, bytes):
+                        charset = part.get_content_charset() or 'utf-8'
+                        return payload.decode(charset, errors='replace').strip()
+                except Exception:
+                    continue
+        return ''
+    if msg.get_content_type() == 'text/plain':
+        try:
+            payload = msg.get_payload(decode=True)
+            if isinstance(payload, bytes):
+                charset = msg.get_content_charset() or 'utf-8'
+                return payload.decode(charset, errors='replace').strip()
+        except Exception:
+            pass
+    return ''
+
+
+def list_mail_folders(home: Path) -> list[dict]:
+    folders: list[dict] = []
+    for mdir in _local_mail_dirs(home):
+        for entry in sorted(mdir.iterdir()):
+            if entry.is_file() and not entry.name.startswith('.') and not entry.name.endswith('.json'):
+                folders.append({'id': f'local:{entry.name}', 'name': entry.stem, 'kind': 'local'})
+    lib_root = home / '.local/share/lumenstep/library'
+    if lib_root.is_dir():
+        for fjson in sorted(lib_root.glob('*/mail/folders.json')):
+            try:
+                data = json.loads(fjson.read_text(encoding='utf-8'))
+                items = data if isinstance(data, list) else data.get('folders', [])
+                for it in items:
+                    if isinstance(it, dict):
+                        folders.append(
+                            {
+                                'id': str(it.get('source') or it.get('id') or ''),
+                                'name': str(it.get('name') or it.get('title') or ''),
+                                'kind': 'online',
+                            }
+                        )
+            except Exception:
+                continue
+    return folders
+
+
+def search_mail_stores(
+    home: Path,
+    *,
+    query: str = '',
+    folder: str = '',
+    max_results: int = 20,
+) -> list[dict]:
+    q = (query or '').strip().casefold()
+    f_filter = (folder or '').strip().casefold()
+    matches: list[dict] = []
+
+    for mdir in _local_mail_dirs(home):
+        for mbox_file in sorted(mdir.iterdir()):
+            if not mbox_file.is_file() or mbox_file.name.startswith('.') or mbox_file.suffix == '.json':
+                continue
+            fname = mbox_file.stem
+            if f_filter and f_filter not in fname.casefold() and f_filter != f'local:{mbox_file.name}'.casefold():
+                continue
+            try:
+                box = mailbox.mbox(str(mbox_file), create=False)
+                try:
+                    for idx, msg in enumerate(box):
+                        subj = str(msg.get('subject') or '(No subject)')
+                        sender = str(msg.get('from') or '')
+                        dt_str = str(msg.get('date') or '')
+                        body = _extract_email_plain_body(msg)
+                        hay = f'{subj}\n{sender}\n{body}'.casefold()
+                        if q and q not in hay:
+                            continue
+                        matches.append(
+                            {
+                                'id': f'mbox:{mbox_file.name}:{idx}',
+                                'folder': fname,
+                                'subject': subj,
+                                'from': sender,
+                                'date': dt_str,
+                                'preview': body[:240].replace('\n', ' ').strip(),
+                                '_body': body[:16000],
+                            }
+                        )
+                        if len(matches) >= max_results:
+                            return [{k: v for k, v in m.items() if k != '_body'} for m in matches]
+                finally:
+                    box.close()
+            except Exception:
+                continue
+
+    lib_root = home / '.local/share/lumenstep/library'
+    if lib_root.is_dir():
+        for db_path in sorted(lib_root.glob('*/library.sqlite')):
+            try:
+                conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=1.0)
+                try:
+                    cur = conn.execute("SELECT source, reply FROM pages LIMIT 80")
+                    for src, reply_blob in cur.fetchall():
+                        if f_filter and f_filter not in str(src).casefold():
+                            continue
+                        data = json.loads(reply_blob) if isinstance(reply_blob, (str, bytes)) else None
+                        if not isinstance(data, dict):
+                            continue
+                        for row in data.get('rows') or ():
+                            if not isinstance(row, dict) or row.get('restricted'):
+                                continue
+                            if 'contact' in str(src).lower() or 'calendar' in str(src).lower():
+                                continue
+                            subj = str(row.get('title') or '')
+                            sender = str(row.get('subtitle') or row.get('address') or '')
+                            preview = str(row.get('detail') or row.get('preview') or '')
+                            if not (subj or sender):
+                                continue
+                            if q and q not in f'{subj}\n{sender}\n{preview}'.casefold():
+                                continue
+                            mid = str(row.get('id') or '')
+                            matches.append(
+                                {
+                                    'id': f'hub:{db_path.parent.name}:{mid}',
+                                    'folder': str(src),
+                                    'subject': subj,
+                                    'from': sender,
+                                    'date': str(row.get('date') or ''),
+                                    'preview': preview[:240].replace('\n', ' ').strip(),
+                                }
+                            )
+                            if len(matches) >= max_results:
+                                return matches
+                finally:
+                    conn.close()
+            except Exception:
+                continue
+
+    return [{k: v for k, v in m.items() if k != '_body'} for m in matches]
+
+
+def read_mail_message_by_id(home: Path, message_id: str) -> dict | None:
+    mid = (message_id or '').strip()
+    if mid.startswith('mbox:'):
+        parts = mid.split(':', 2)
+        if len(parts) == 3 and parts[2].isdigit():
+            box_name, idx = parts[1], int(parts[2])
+            for mdir in _local_mail_dirs(home):
+                candidate = mdir / box_name
+                if candidate.is_file():
+                    try:
+                        box = mailbox.mbox(str(candidate), create=False)
+                        try:
+                            msg = box[idx]
+                            return {
+                                'id': mid,
+                                'folder': candidate.stem,
+                                'subject': str(msg.get('subject') or '(No subject)'),
+                                'from': str(msg.get('from') or ''),
+                                'to': str(msg.get('to') or ''),
+                                'date': str(msg.get('date') or ''),
+                                'body': _extract_email_plain_body(msg)[:16000],
+                            }
+                        finally:
+                            box.close()
+                    except Exception:
+                        return None
+    if mid.startswith('hub:'):
+        parts = mid.split(':', 2)
+        if len(parts) == 3:
+            acct_key, row_id = parts[1], parts[2]
+            db_path = home / '.local/share/lumenstep/library' / acct_key / 'library.sqlite'
+            if db_path.is_file():
+                try:
+                    conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=1.0)
+                    try:
+                        cur = conn.execute("SELECT source, reply FROM pages")
+                        for src, reply_blob in cur.fetchall():
+                            data = json.loads(reply_blob) if isinstance(reply_blob, (str, bytes)) else None
+                            if not isinstance(data, dict):
+                                continue
+                            if str(data.get('id') or '') == row_id and not data.get('restricted'):
+                                return {
+                                    'id': mid,
+                                    'folder': str(src),
+                                    'subject': str(data.get('title') or ''),
+                                    'from': str(data.get('subtitle') or data.get('address') or ''),
+                                    'date': str(data.get('date') or ''),
+                                    'body': str(data.get('detail') or data.get('preview') or '')[:16000],
+                                }
+                            for row in data.get('rows') or ():
+                                if isinstance(row, dict) and str(row.get('id') or '') == row_id and not row.get('restricted'):
+                                    return {
+                                        'id': mid,
+                                        'folder': str(src),
+                                        'subject': str(row.get('title') or ''),
+                                        'from': str(row.get('subtitle') or row.get('address') or ''),
+                                        'date': str(row.get('date') or ''),
+                                        'body': str(row.get('detail') or row.get('preview') or '')[:16000],
+                                    }
+                    finally:
+                        conn.close()
+                except Exception:
+                    return None
+    return None
+
+
+# ============================================================================
+# Shell-Side MCP Broker (`MCPController`)
+# ============================================================================
+
+class MCPController:
+    """Hosts `$XDG_RUNTIME_DIR/lumen-mcp.sock` and executes Desktop MCP tools safely."""
+
+    def __init__(
+        self,
+        desktop=None,
+        *,
+        runtime_dir: Path | None = None,
+        pref_path: Path | None = None,
+        home_dir: Path | None = None,
+        personal: bool = False,
+        on_change=None,
+    ):
+        self.desktop = desktop
+        self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else default_runtime_dir()
+        self.pref_path = Path(pref_path) if pref_path is not None else default_pref_path()
+        self.home_dir = Path(home_dir) if home_dir is not None else Path.home()
+        self.personal = bool(personal)
+        self.on_change = on_change
+
+        self.config = MCPConfig.load(self.pref_path, personal=self.personal)
+        self.socket_path = self.runtime_dir / SOCKET_FILENAME
+        self.lock_path = self.runtime_dir / 'locked'
+        self._sessions_lock = threading.Lock()
+        self._sessions: dict[str, dict] = {}
+        self._privacy_leases_lock = threading.Lock()
+        self._privacy_leases = 0
+        self._pool = ThreadPoolExecutor(max_workers=6)
+        self._server_sock: socket.socket | None = None
+        self._server_watch = 0
+        self._accept_thread: threading.Thread | None = None
+        self._stopped = False
+
+        self._start_socket()
+
+    def is_locked(self) -> bool:
+        return self.lock_path.exists()
+
+    def _emit_change(self) -> None:
+        if callable(self.on_change):
+            if GLib is not None:
+                GLib.idle_add(lambda: (self.on_change(), False)[1])
+            else:
+                self.on_change()
+
+    def snapshot(self) -> dict:
+        cmd_path = '/usr/bin/lumen-mcp'
+        local_cmd = Path(__file__).resolve().parent / 'lumen-mcp'
+        if not os.path.exists(cmd_path) and local_cmd.exists():
+            cmd_path = str(local_cmd)
+        return {
+            'enabled': bool(self.config.enabled),
+            'tierRead': bool(self.config.tier_read),
+            'tierDraft': bool(self.config.tier_draft),
+            'tierWrite': self.config.tier_write,
+            'tierWriteIndex': 0 if self.config.tier_write == 'ask' else 1,
+            'allowExternalCLIs': bool(self.config.allow_external_clis),
+            'commandPath': cmd_path,
+            'configSnippet': external_mcp_config_snippet(cmd_path),
+        }
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.config.enabled = bool(enabled)
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    def set_tier_read(self, enabled: bool) -> None:
+        self.config.tier_read = bool(enabled)
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    def set_tier_draft(self, enabled: bool) -> None:
+        self.config.tier_draft = bool(enabled)
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    def set_tier_write(self, mode_or_index) -> None:
+        if isinstance(mode_or_index, int) and not isinstance(mode_or_index, bool):
+            chosen = 'ask' if mode_or_index == 0 else 'off'
+        elif mode_or_index in ('ask', 'off'):
+            chosen = str(mode_or_index)
+        else:
+            raise ValueError('Invalid tierWrite setting')
+        self.config.tier_write = chosen
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    def set_tier(self, attr: str, value) -> None:
+        if attr in ('tier_read', 'tierRead'):
+            self.set_tier_read(bool(value))
+        elif attr in ('tier_draft', 'tierDraft'):
+            self.set_tier_draft(bool(value))
+        elif attr in ('tier_write', 'tierWrite'):
+            self.set_tier_write(value)
+        else:
+            raise ValueError(f'Unknown MCP tier: {attr}')
+
+    def set_allow_external_clis(self, enabled: bool) -> None:
+        self.config.allow_external_clis = bool(enabled)
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    # --- Internal Assistant Thread Session Registration ---
+
+    def register_session(
+        self,
+        *,
+        thread_id: str,
+        mode_getter,
+        folders_getter=None,
+        permission_requester=None,
+    ) -> str:
+        token = secrets.token_hex(24)
+        with self._sessions_lock:
+            self._sessions[token] = {
+                'thread_id': thread_id,
+                'mode_getter': mode_getter,
+                'folders_getter': folders_getter,
+                'permission_requester': permission_requester,
+            }
+        return token
+
+    def unregister_session(self, token: str) -> None:
+        if not token:
+            return
+        with self._sessions_lock:
+            self._sessions.pop(token, None)
+
+    def _resolve_session(self, token: str | None) -> dict | None:
+        if not token:
+            return None
+        with self._sessions_lock:
+            entry = self._sessions.get(token)
+            return dict(entry) if entry is not None else None
+
+    def _global_full_access(self) -> bool:
+        asst = getattr(self.desktop, 'assistant', None) if self.desktop is not None else None
+        if asst is not None and hasattr(asst, 'config'):
+            return bool(getattr(asst.config, 'full_access_default', False))
+        return False
+
+    # --- Hardware Privacy Pill Screen Lease ---
+
+    @contextmanager
+    def _privacy_screen_lease(self, external: bool = False):
+        sharing_path = self.runtime_dir / 'sharing'
+        created_by_us = False
+        with self._privacy_leases_lock:
+            self._privacy_leases += 1
+            if self._privacy_leases == 1 and not sharing_path.exists():
+                payload = json.dumps(
+                    {
+                        'app_id': 'org.lumenstep.assistant',
+                        'app': 'External Agent (MCP)' if external else 'LumenAssistant',
+                        'controllable': False,
+                    }
+                ).encode('utf-8')
+                try:
+                    _atomic_write_private(sharing_path, payload, 0o600)
+                    created_by_us = True
+                except OSError:
+                    pass
+        try:
+            yield
+        finally:
+            with self._privacy_leases_lock:
+                self._privacy_leases = max(0, self._privacy_leases - 1)
+                if self._privacy_leases == 0 and created_by_us:
+                    try:
+                        sharing_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    # --- Main-Thread GLib Dispatch Helper ---
+
+    def _call_on_main(self, fn, timeout: float = 5.0):
+        if self.desktop is None or GLib is None or threading.current_thread() is threading.main_thread():
+            return fn()
+        done = threading.Event()
+        box: dict = {}
+
+        def _invoke():
+            try:
+                box['result'] = fn()
+            except Exception as exc:
+                box['error'] = exc
+            finally:
+                done.set()
+            return False
+
+        GLib.idle_add(_invoke)
+        if not done.wait(timeout):
+            raise TimeoutError('Timed out waiting for desktop shell main loop.')
+        if 'error' in box:
+            raise box['error']
+        return box.get('result')
+
+    # --- D-Bus Native App `org.lumenstep.MCP` Client ---
+
+    def _dbus_app_mcp_get_context(self, app_bus_id: str) -> dict | None:
+        if Gio is None:
+            return None
+        obj_path = '/' + app_bus_id.replace('.', '/').replace('-', '_')
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                app_bus_id,
+                obj_path,
+                'org.lumenstep.MCP',
+                'GetContext',
+                None,
+                GLib.VariantType('(s)'),
+                Gio.DBusCallFlags.NO_AUTO_START,
+                1200,
+                None,
+            )
+            raw_json = res.unpack()[0]
+            parsed = json.loads(raw_json)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def _dbus_app_mcp_perform(self, app_bus_id: str, op: str, args: dict | None = None, *, auto_start: bool = False) -> dict | None:
+        if Gio is None:
+            return None
+        obj_path = '/' + app_bus_id.replace('.', '/').replace('-', '_')
+        flags = Gio.DBusCallFlags.NONE if auto_start else Gio.DBusCallFlags.NO_AUTO_START
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                app_bus_id,
+                obj_path,
+                'org.lumenstep.MCP',
+                'Perform',
+                GLib.Variant('(ss)', (op, json.dumps(args or {}))),
+                GLib.VariantType('(s)'),
+                flags,
+                3000,
+                None,
+            )
+            raw_json = res.unpack()[0]
+            parsed = json.loads(raw_json)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    # --- Authorization & Execution ---
+
+    def list_tools_for_session(self, session_token: str | None) -> list[dict]:
+        if self._stopped or self.is_locked():
+            raise PermissionError('LumenStep session is locked.')
+        sess = self._resolve_session(session_token)
+        if sess is not None:
+            mode = str(sess['mode_getter']() or 'safe')
+            return public_mcp_tools(full_access=(mode == 'full_access'), include_internal=True)
+        return public_mcp_tools(full_access=self._global_full_access(), include_internal=False)
+
+    def execute_tool(self, name: str, arguments: dict | None, *, session_token: str | None = None) -> dict:
+        args = arguments if isinstance(arguments, dict) else {}
+        if self._stopped or self.is_locked():
+            raise PermissionError('LumenStep session is locked.')
+
+        spec = TOOL_BY_NAME.get(name)
+        if spec is None:
+            raise ValueError(f'Unknown tool: {name}')
+
+        sess = self._resolve_session(session_token)
+        is_external = sess is None
+        if sess is not None:
+            mode = str(sess['mode_getter']() or 'safe')
+        else:
+            mode = 'full_access' if self._global_full_access() else 'safe'
+
+        full_access = (mode == 'full_access')
+
+        # Handle Claude Code's `--permission-prompt-tool mcp__lumenstep__request_permission`
+        if name == 'request_permission':
+            if full_access:
+                return {'behavior': 'allow', 'updatedInput': args.get('input') or {}}
+            if sess is None or not callable(sess.get('permission_requester')):
+                return {'behavior': 'deny', 'message': 'Interactive approval requires an active LumenAssistant thread.'}
+            target_tool = str(args.get('tool_name') or 'Tool')
+            tool_input = args.get('input') if isinstance(args.get('input'), dict) else {}
+            detail = json.dumps(tool_input, ensure_ascii=False)[:400]
+            approved = bool(
+                sess['permission_requester'](
+                    title=f'Allow {target_tool}?',
+                    detail=detail,
+                    tool_name=target_tool,
+                )
+            )
+            if approved:
+                return {'behavior': 'allow', 'updatedInput': tool_input}
+            return {'behavior': 'deny', 'message': f'User denied {target_tool}.'}
+
+        if not full_access:
+            if not self.config.enabled:
+                raise PermissionError(
+                    'Desktop MCP is turned off. Enable Desktop MCP in System Settings → Actions & AI.'
+                )
+            if is_external and not self.config.allow_external_clis:
+                raise PermissionError(
+                    'External Terminal & IDE access to lumen-mcp is turned off in System Settings → Actions & AI.'
+                )
+
+            tier = spec['tier']
+            if tier == TIER_FULL_ACCESS_ONLY:
+                raise PermissionError(f'{name} requires Full Access mode. Use draft creation instead.')
+            if tier == TIER_READ and not self.config.tier_read:
+                raise PermissionError('Read & Inspect tier is disabled in System Settings → Actions & AI.')
+            if tier == TIER_DRAFT and not self.config.tier_draft:
+                raise PermissionError('Pre-filled Drafts & Window Control tier is disabled in System Settings → Actions & AI.')
+            if tier == TIER_WRITE:
+                if self.config.tier_write == 'off':
+                    raise PermissionError('Direct writes & Trash moves are disabled in System Settings → Actions & AI.')
+                if sess is not None and callable(sess.get('permission_requester')):
+                    summary = json.dumps(args, ensure_ascii=False)[:360]
+                    approved = bool(
+                        sess['permission_requester'](
+                            title=f'Allow {name}?',
+                            detail=summary,
+                            tool_name=name,
+                        )
+                    )
+                    if not approved:
+                        raise PermissionError(f'User declined {name}.')
+                else:
+                    raise PermissionError(
+                        f'{name} modifies desktop state and requires inline approval in LumenAssistant (or Full Access mode).'
+                    )
+
+        allowed_folders = None
+        if sess is not None and callable(sess.get('folders_getter')):
+            raw_f = sess['folders_getter']()
+            if isinstance(raw_f, (list, tuple)):
+                allowed_folders = [Path(p).expanduser().resolve() for p in raw_f if p]
+
+        return self._dispatch_tool_impl(
+            name,
+            args,
+            full_access=full_access,
+            external=is_external,
+            allowed_folders=allowed_folders,
+        )
+
+    def _check_safe_path(
+        self,
+        raw_path: str | Path,
+        *,
+        full_access: bool,
+        allowed_folders: list[Path] | None = None,
+    ) -> Path:
+        expanded = Path(raw_path).expanduser()
+        if not expanded.is_absolute():
+            expanded = (self.home_dir / expanded)
+        resolved = expanded.resolve()
+        if not full_access:
+            if is_protected_credential_path(resolved, home=self.home_dir):
+                raise PermissionError('Access to credential and key directories is blocked in Safe Mode.')
+            if allowed_folders is not None:
+                if not any(resolved == root or root in resolved.parents for root in allowed_folders):
+                    raise PermissionError(f'Path {resolved} is outside this thread’s attached folders.')
+        return resolved
+
+    def _dispatch_tool_impl(
+        self,
+        name: str,
+        args: dict,
+        *,
+        full_access: bool,
+        external: bool,
+        allowed_folders: list[Path] | None = None,
+    ) -> dict:
+        # --- Desktop & Windows ---
+        if name == 'desktop_get_context':
+            return self._call_on_main(self._tool_desktop_context)
+        if name == 'windows_list':
+            return {'windows': self._call_on_main(self._tool_windows_list)}
+        if name == 'windows_focus':
+            return self._call_on_main(lambda: self._tool_windows_focus(args))
+        if name == 'windows_arrange':
+            return self._call_on_main(lambda: self._tool_windows_arrange(args))
+        if name == 'windows_close':
+            vid = int(args.get('view_id') or 0)
+            ok = self._call_on_main(lambda: bool(self.desktop and self.desktop.switcher.close_view(vid)))
+            return {'ok': ok, 'view_id': vid}
+        if name == 'workspaces_list':
+            return self._call_on_main(self._tool_workspaces_list)
+        if name == 'workspaces_switch':
+            return self._call_on_main(lambda: self._tool_workspaces_switch(args))
+        if name == 'workspaces_create':
+            ws_name = str(args.get('name') or '').strip() or None
+            sw = bool(args.get('switch', True))
+            ok = self._call_on_main(
+                lambda: bool(self.desktop and self.desktop.workspaces and self.desktop.workspaces.create(ws_name, switch=sw))
+            )
+            return {'ok': ok, 'name': ws_name or ''}
+        if name == 'appearance_set':
+            return self._call_on_main(lambda: self._tool_appearance_set(str(args.get('mode') or 'toggle')))
+        if name == 'app_open':
+            return self._call_on_main(lambda: self._tool_app_open(args))
+
+        # --- Screen Capture & OCR ---
+        if name == 'screen_list_outputs':
+            return {'outputs': self._run_capture_cli(['outputs', '--json'])}
+        if name == 'screen_inspect_ocr':
+            cmd = ['inspect', '--json']
+            if args.get('window_id'):
+                cmd.extend(['--window', str(int(args['window_id']))])
+            elif args.get('output'):
+                cmd.extend(['--output', str(args['output'])])
+            elif isinstance(args.get('region'), list) and len(args['region']) == 4:
+                cmd.extend(['--region', ','.join(str(int(v)) for v in args['region'])])
+            with self._privacy_screen_lease(external=external):
+                return self._run_capture_cli(cmd)
+        if name == 'screen_capture_image':
+            temporary = bool(args.get('temporary', True))
+            if temporary:
+                cap_dir = self.runtime_dir / 'lumen-mcp-captures'
+                cap_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(cap_dir, 0o700)
+                dest = cap_dir / f'capture-{int(time.time() * 1000)}.png'
+            else:
+                pics = self.home_dir / 'Pictures'
+                pics.mkdir(parents=True, exist_ok=True)
+                dest = keep_both_destination(pics / f"Screenshot-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}.png")
+            cmd = ['screenshot', '--json', '--file', str(dest)]
+            if args.get('window_id'):
+                cmd.extend(['--window', str(int(args['window_id']))])
+            elif args.get('output'):
+                cmd.extend(['--output', str(args['output'])])
+            elif isinstance(args.get('region'), list) and len(args['region']) == 4:
+                cmd.extend(['--region', ','.join(str(int(v)) for v in args['region'])])
+            with self._privacy_screen_lease(external=external):
+                res = self._run_capture_cli(cmd)
+            if isinstance(res, dict):
+                res.setdefault('path', str(dest))
+                return res
+            return {'ok': True, 'path': str(dest)}
+
+        # --- Files ---
+        if name == 'files_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.files')
+            return ctx or {'running': False, 'active_directory': '', 'selected_paths': [], 'tabs': []}
+        if name == 'files_list':
+            default_dir = (
+                allowed_folders[0]
+                if (allowed_folders and len(allowed_folders) > 0)
+                else (self.home_dir / 'LumenStep' if (self.home_dir / 'LumenStep').is_dir() else self.home_dir)
+            )
+            target = self._check_safe_path(args.get('path') or default_dir, full_access=full_access, allowed_folders=allowed_folders)
+            if not target.is_dir():
+                raise FileNotFoundError(f'Not a directory: {target}')
+            inc_hidden = bool(args.get('include_hidden', False))
+            entries = []
+            for child in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
+                if not inc_hidden and child.name.startswith('.'):
+                    continue
+                if not full_access and is_protected_credential_path(child, home=self.home_dir):
+                    continue
+                try:
+                    st = child.lstat()
+                    entries.append(
+                        {
+                            'name': child.name,
+                            'path': str(child),
+                            'kind': 'directory' if stat.S_ISDIR(st.st_mode) else 'file',
+                            'size': int(st.st_size),
+                        }
+                    )
+                except OSError:
+                    continue
+                if len(entries) >= 250:
+                    break
+            return {'path': str(target), 'entries': entries}
+        if name == 'files_search':
+            q = str(args.get('query') or '').strip()
+            if not q:
+                raise ValueError('query is required')
+            default_search = allowed_folders[0] if allowed_folders else self.home_dir
+            root = self._check_safe_path(args.get('path') or default_search, full_access=full_access, allowed_folders=allowed_folders)
+            limit = max(1, min(200, int(args.get('max_results') or 50)))
+            q_low = q.casefold()
+            is_glob = any(ch in q for ch in ('*', '?', '['))
+            hits = []
+            for dirpath, dirnames, filenames in os.walk(root):
+                dpath = Path(dirpath)
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not d.startswith('.')
+                    and (full_access or not is_protected_credential_path(dpath / d, home=self.home_dir))
+                ]
+                for fname in filenames:
+                    if fname.startswith('.'):
+                        continue
+                    candidate = dpath / fname
+                    if not full_access and is_protected_credential_path(candidate, home=self.home_dir):
+                        continue
+                    matched = fnmatch.fnmatch(fname.casefold(), q_low) if is_glob else (q_low in fname.casefold())
+                    if matched:
+                        hits.append(str(candidate))
+                        if len(hits) >= limit:
+                            return {'query': q, 'matches': hits}
+            return {'query': q, 'matches': hits}
+        if name == 'files_read_text':
+            target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
+            if not target.is_file():
+                raise FileNotFoundError(f'File not found: {target}')
+            raw = target.read_bytes()[:65536]
+            text = raw.decode('utf-8', errors='replace')
+            return {'path': str(target), 'content': text, 'truncated': target.stat().st_size > 65536}
+        if name == 'files_write_text':
+            target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
+            content = str(args.get('content') or '')
+            _atomic_write_private(target, content.encode('utf-8'), 0o644)
+            return {'ok': True, 'path': str(target), 'bytes': len(content.encode('utf-8'))}
+        if name == 'files_reveal':
+            target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
+            res = self._dbus_app_mcp_perform('org.lumenstep.files', 'reveal', {'path': str(target)})
+            if res is None:
+                self._call_on_main(lambda: self.desktop and self.desktop.open('Files', args=['--select', str(target)]))
+                return {'ok': True, 'path': str(target)}
+            return res
+        if name == 'files_trash':
+            raw_paths = args.get('paths') or []
+            checked = [
+                str(self._check_safe_path(p, full_access=full_access, allowed_folders=allowed_folders))
+                for p in raw_paths if isinstance(p, str) and p.strip()
+            ]
+            if not checked:
+                raise ValueError('No valid paths to move to Trash.')
+            res = self._dbus_app_mcp_perform('org.lumenstep.files', 'trash', {'paths': checked})
+            if res and res.get('ok'):
+                return res
+            trashed = []
+            trash_env = (os.environ.get('LUMEN_TRASH') or '').strip()
+            for p in checked:
+                if trash_env:
+                    tdir = Path(trash_env)
+                    tdir.mkdir(parents=True, exist_ok=True)
+                    dst = keep_both_destination(tdir / Path(p).name)
+                    shutil.move(p, str(dst))
+                    trashed.append(p)
+                    continue
+                if Gio is not None:
+                    gfile = Gio.File.new_for_path(p)
+                    if gfile.trash(None):
+                        trashed.append(p)
+                        continue
+                proc = subprocess.run(['gio', 'trash', '--', p], capture_output=True, text=True, check=False)
+                if proc.returncode == 0:
+                    trashed.append(p)
+            return {'ok': bool(trashed), 'trashed': trashed}
+        if name == 'files_move_or_copy':
+            src = self._check_safe_path(args['source'], full_access=full_access, allowed_folders=allowed_folders)
+            dst_raw = self._check_safe_path(args['destination'], full_access=full_access, allowed_folders=allowed_folders)
+            if not src.exists():
+                raise FileNotFoundError(f'Source does not exist: {src}')
+            dest = (dst_raw / src.name) if dst_raw.is_dir() else dst_raw
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            safe_dest = keep_both_destination(dest)
+            op = str(args.get('operation') or 'copy').lower()
+            if op == 'move':
+                shutil.move(str(src), str(safe_dest))
+            else:
+                if src.is_dir():
+                    shutil.copytree(str(src), str(safe_dest))
+                else:
+                    shutil.copy2(str(src), str(safe_dest))
+            return {'ok': True, 'operation': op, 'source': str(src), 'destination': str(safe_dest)}
+
+        # --- Editor ---
+        if name == 'editor_get_open_tabs':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.editor')
+            return ctx or {'running': False, 'tabs': []}
+        if name == 'editor_read_tab':
+            res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'read_tab', args)
+            if res is None:
+                raise RuntimeError('LumenEditor is not currently open.')
+            return res
+        if name == 'editor_open_file':
+            target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=[str(target)]))
+            return {'ok': True, 'path': str(target)}
+        if name == 'editor_new_note_draft':
+            res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'new_note', args)
+            if res and res.get('ok'):
+                return res
+            stamp = datetime.now().strftime('%Y-%m-%d %H-%M-%S')
+            title = str(args.get('title') or f'Draft {stamp}').strip()
+            safe_stem = re.sub(r'[^A-Za-z0-9 _.-]+', '', title)[:48].strip() or f'Draft {stamp}'
+            notes_dir = self.runtime_dir / 'lumen-mcp-notes'
+            notes_dir.mkdir(parents=True, exist_ok=True)
+            note_file = keep_both_destination(notes_dir / f'{safe_stem}.md')
+            body = str(args.get('content') or '')
+            if args.get('title') and not body.startswith('#'):
+                body = f"# {args['title']}\n\n{body}"
+            _atomic_write_private(note_file, body.encode('utf-8'), 0o600)
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=[str(note_file)]))
+            return {'ok': True, 'path': str(note_file)}
+        if name == 'editor_edit_tab':
+            res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'edit_tab', args)
+            if res is None:
+                raise RuntimeError('LumenEditor is not currently open.')
+            return res
+
+        # --- Calendar ---
+        if name == 'calendar_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.calendar')
+            return ctx or {'running': False}
+        if name == 'calendar_list_events':
+            today = date.today()
+            start_d = date.fromisoformat(str(args['start_date'])) if args.get('start_date') else today
+            end_d = date.fromisoformat(str(args['end_date'])) if args.get('end_date') else (start_d + timedelta(days=7))
+            events = self._read_calendar_range(start_d, end_d)
+            return {'start_date': start_d.isoformat(), 'end_date': end_d.isoformat(), 'events': events}
+        if name == 'calendar_find_free_slots':
+            target_d = date.fromisoformat(str(args['date']))
+            dur = max(15, min(480, int(args.get('duration_minutes') or 30)))
+            w_start = max(0, min(23, int(args.get('work_start_hour', 9))))
+            w_end = max(w_start + 1, min(24, int(args.get('work_end_hour', 17))))
+            events = self._read_calendar_range(target_d, target_d)
+            busy: list[tuple[int, int]] = []
+            for ev in events:
+                if ev.get('all_day'):
+                    continue
+                st_s = ev.get('start') or ''
+                en_s = ev.get('end') or ''
+                try:
+                    st_dt = datetime.fromisoformat(st_s)
+                    en_dt = datetime.fromisoformat(en_s) if en_s else (st_dt + timedelta(minutes=60))
+                    b0 = max(0, (st_dt.hour * 60 + st_dt.minute) if st_dt.date() == target_d else 0)
+                    b1 = min(1440, (en_dt.hour * 60 + en_dt.minute) if en_dt.date() == target_d else 1440)
+                    if b1 > b0:
+                        busy.append((b0, b1))
+                except ValueError:
+                    continue
+            busy.sort()
+            cursor = w_start * 60
+            day_end = w_end * 60
+            free = []
+            for b0, b1 in busy:
+                if b1 <= cursor:
+                    continue
+                if b0 > cursor and (b0 - cursor) >= dur:
+                    free.append({'start': f'{cursor // 60:02d}:{cursor % 60:02d}', 'end': f'{min(b0, day_end) // 60:02d}:{min(b0, day_end) % 60:02d}'})
+                cursor = max(cursor, b1)
+                if cursor >= day_end:
+                    break
+            if day_end > cursor and (day_end - cursor) >= dur:
+                free.append({'start': f'{cursor // 60:02d}:{cursor % 60:02d}', 'end': f'{day_end // 60:02d}:{day_end % 60:02d}'})
+            return {'date': target_d.isoformat(), 'duration_minutes': dur, 'free_slots': free}
+        if name == 'calendar_open_event_draft':
+            q_parts = [f"date={quote(str(args['date']).strip())}", f"title={quote(str(args['title']).strip())}"]
+            if args.get('time'):
+                t_parts = str(args['time']).strip().split(':')
+                if len(t_parts) >= 2 and t_parts[0].isdigit() and t_parts[1].isdigit():
+                    minute = int(t_parts[0]) * 60 + int(t_parts[1])
+                    if 0 <= minute < 1440:
+                        q_parts.append(f'minute={minute}')
+            if args.get('duration_minutes'):
+                q_parts.append(f"duration={int(args['duration_minutes'])}")
+            if args.get('location'):
+                q_parts.append(f"location={quote(str(args['location']))}")
+            if args.get('notes'):
+                q_parts.append(f"notes={quote(str(args['notes']))}")
+            if args.get('all_day'):
+                q_parts.append('all_day=1')
+            uri = 'lumen-calendar-draft:new?' + '&'.join(q_parts)
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Calendar', args=[uri]))
+            return {'ok': True, 'draft_uri': uri}
+        if name == 'calendar_save_event':
+            saved = append_local_ics_event(
+                self.home_dir,
+                title=str(args['title']),
+                event_date=str(args['date']),
+                start_time=str(args.get('time') or ''),
+                duration_minutes=int(args.get('duration_minutes') or 60),
+                location=str(args.get('location') or ''),
+                notes=str(args.get('notes') or ''),
+                all_day=bool(args.get('all_day', False)),
+                calendar_name=str(args.get('calendar') or 'Personal'),
+            )
+            self._dbus_app_mcp_perform('org.lumenstep.calendar', 'reload_stores', {})
+            return {'ok': True, **saved}
+
+        # --- Contacts ---
+        if name == 'contacts_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.contacts')
+            return ctx or {'running': False}
+        if name == 'contacts_search':
+            return {'contacts': search_contacts_stores(self.home_dir, str(args.get('query') or ''))}
+        if name == 'contacts_open_draft':
+            q_parts = [f"name={quote(str(args['name']).strip())}"]
+            for key in ('email', 'phone', 'organization', 'job_title', 'note'):
+                if args.get(key):
+                    param = 'org' if key == 'organization' else ('title' if key == 'job_title' else key)
+                    q_parts.append(f"{param}={quote(str(args[key]).strip())}")
+            uri = 'lumen-contact-draft:new?' + '&'.join(q_parts)
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Contacts', args=[uri]))
+            return {'ok': True, 'draft_uri': uri}
+        if name == 'contacts_save_person':
+            saved = save_local_contact_vcard(
+                self.home_dir,
+                first_name=str(args['first_name']),
+                last_name=str(args.get('last_name') or ''),
+                email_addr=str(args.get('email') or ''),
+                phone=str(args.get('phone') or ''),
+                organization=str(args.get('organization') or ''),
+                job_title=str(args.get('job_title') or ''),
+                note=str(args.get('note') or ''),
+            )
+            self._dbus_app_mcp_perform('org.lumenstep.contacts', 'reload_contacts', {})
+            return {'ok': True, **saved}
+
+        # --- Mail ---
+        if name == 'mail_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.mail')
+            return ctx or {'running': False}
+        if name == 'mail_list_folders':
+            return {'folders': list_mail_folders(self.home_dir)}
+        if name == 'mail_search_messages':
+            return {
+                'messages': search_mail_stores(
+                    self.home_dir,
+                    query=str(args.get('query') or ''),
+                    folder=str(args.get('folder') or ''),
+                    max_results=max(1, min(50, int(args.get('max_results') or 20))),
+                )
+            }
+        if name == 'mail_read_message':
+            msg = read_mail_message_by_id(self.home_dir, str(args['message_id']))
+            if msg is None:
+                raise FileNotFoundError(f"Message not found: {args['message_id']}")
+            return msg
+        if name == 'mail_open_compose_draft':
+            to_addr = str(args.get('to') or '').strip()
+            params = []
+            for k in ('cc', 'subject', 'body'):
+                if args.get(k):
+                    params.append(f"{k}={quote(str(args[k]))}")
+            uri = f'mailto:{quote(to_addr)}' + (('?' + '&'.join(params)) if params else '')
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Mail', args=[uri]))
+            return {'ok': True, 'draft_uri': uri}
+        if name == 'mail_open_reply_draft':
+            res = self._dbus_app_mcp_perform('org.lumenstep.mail', 'open_reply_draft', {'body': str(args.get('body') or '')})
+            if res is None:
+                raise RuntimeError('LumenMail is not open with a selected message.')
+            return res
+        if name == 'mail_send_message':
+            if not full_access:
+                raise PermissionError('Direct sending requires Full Access mode.')
+            res = self._dbus_app_mcp_perform(
+                'org.lumenstep.mail',
+                'send_message',
+                {
+                    'to': str(args['to']),
+                    'subject': str(args['subject']),
+                    'body': str(args['body']),
+                    'full_access_authorized': True,
+                },
+            )
+            if res is None:
+                raise RuntimeError('Open LumenMail with a configured sending account before sending.')
+            return res
+
+        # --- Settings & Notifications ---
+        if name == 'settings_get_status':
+            return self._call_on_main(self._tool_settings_status)
+        if name == 'settings_open_page':
+            page = str(args.get('page') or 'actions').strip().lower()
+            self._call_on_main(lambda: self.desktop and self.desktop.settings and self.desktop.settings.show(page))
+            return {'ok': True, 'page': page}
+        if name == 'settings_set_preference':
+            key = str(args['key'])
+            if key not in _SAFE_SETTINGS_KEYS:
+                raise ValueError(f'Preference {key} is not modifiable via MCP.')
+            val = args['value']
+            self._call_on_main(lambda: self.desktop and self.desktop.settings and self.desktop.settings.apply_preference(key, val))
+            return {'ok': True, 'key': key, 'value': val}
+        if name == 'notifications_list':
+            return self._call_on_main(self._tool_notifications_list)
+        if name == 'notifications_post':
+            return self._tool_notifications_post(str(args['title']), str(args.get('body') or ''))
+
+        raise ValueError(f'Unhandled tool: {name}')
+
+    # --- Shell Helper Implementations ---
+
+    def _read_calendar_range(self, start_d: date, end_d: date) -> list[dict]:
+        if clock_calendar is None:
+            return []
+        local_evs = clock_calendar.read_local_events_in_range(start_d, end_d, home=self.home_dir)
+        online_evs = clock_calendar.fetch_online_events_in_range(start_d, end_d, runtime_dir=self.runtime_dir, home=self.home_dir)
+        out = []
+        for ev in [*local_evs, *online_evs]:
+            st = ev.get('start')
+            en = ev.get('end')
+            out.append(
+                {
+                    'title': str(ev.get('title') or ''),
+                    'calendar': str(ev.get('calendar') or ''),
+                    'all_day': bool(ev.get('all_day')),
+                    'start': st.isoformat() if hasattr(st, 'isoformat') else str(st or ''),
+                    'end': en.isoformat() if hasattr(en, 'isoformat') else str(en or ''),
+                    'location': str(ev.get('location') or ''),
+                }
+            )
+        out.sort(key=lambda e: e['start'])
+        return out
+
+    def _run_capture_cli(self, cli_args: list[str]) -> dict:
+        script = Path(__file__).resolve().parent / 'capture_cli.py'
+        cmd = [sys.executable, str(script), *cli_args]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20.0, check=False)
+        raw = (proc.stdout or '').strip()
+        if proc.returncode != 0:
+            err = (proc.stderr or raw or 'Capture command failed.').strip()
+            raise RuntimeError(err)
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, (dict, list)) else {'result': parsed}
+        except ValueError:
+            return {'text': raw}
+
+    def _tool_desktop_context(self) -> dict:
+        wins = self._tool_windows_list()
+        focused = next((w for w in wins if w.get('focused')), None)
+        scheme = 'light'
+        try:
+            scheme = self.desktop.settings.appearance.effective_scheme()
+        except Exception:
+            pass
+        ws = self._tool_workspaces_list()
+        return {
+            'appearance': scheme,
+            'focused_window': focused,
+            'window_count': len(wins),
+            'workspaces': ws,
+            'mcp': self.snapshot(),
+        }
+
+    def _tool_windows_list(self) -> list[dict]:
+        sw = getattr(self.desktop, 'switcher', None) if self.desktop is not None else None
+        if sw is None:
+            return []
+        out = []
+        for w in getattr(sw, 'live_windows', None) or ():
+            if not isinstance(w, dict):
+                continue
+            out.append(
+                {
+                    'view_id': int(w.get('id') or 0),
+                    'app_id': str(w.get('app_id') or ''),
+                    'title': str(w.get('title') or ''),
+                    'workspace': int(w.get('workspace', 0) or 0),
+                    'focused': bool(w.get('focused')),
+                    'minimized': bool(w.get('minimized')),
+                    'maximized': bool(w.get('maximized')),
+                    'output': str(w.get('output') or ''),
+                }
+            )
+        return out
+
+    def _tool_windows_focus(self, args: dict) -> dict:
+        wins = self._tool_windows_list()
+        vid = int(args.get('view_id') or 0)
+        if not vid and args.get('query'):
+            q = str(args['query']).casefold()
+            for w in wins:
+                if q in w['title'].casefold() or q in w['app_id'].casefold():
+                    vid = w['view_id']
+                    break
+        if not vid:
+            raise ValueError('No matching window found.')
+        ok = bool(self.desktop and self.desktop.switcher.focus_view(vid))
+        return {'ok': ok, 'view_id': vid}
+
+    def _tool_windows_arrange(self, args: dict) -> dict:
+        placement = str(args.get('placement') or 'palette').lower()
+        vid = int(args.get('view_id') or 0)
+        sw = getattr(self.desktop, 'switcher', None) if self.desktop is not None else None
+        if sw is None:
+            return {'ok': False}
+        if vid:
+            sw.focus_view(vid)
+        if placement == 'minimize':
+            target_id = vid or next((w['view_id'] for w in self._tool_windows_list() if w['focused']), 0)
+            return {'ok': bool(target_id and sw.minimize_view(target_id)), 'placement': placement}
+        if placement == 'palette':
+            return {'ok': sw.send_command('arrange_windows'), 'placement': placement}
+        key_map = {'left': 'Left', 'right': 'Right', 'maximize': 'Up', 'restore': 'Down'}
+        wkey = key_map.get(placement)
+        if wkey and shutil.which('wtype'):
+            subprocess.Popen(
+                ['wtype', '-M', 'logo', '-k', wkey, '-m', 'logo'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {'ok': True, 'placement': placement}
+        return {'ok': sw.send_command('arrange_windows'), 'placement': placement}
+
+    def _tool_workspaces_list(self) -> dict:
+        ws = getattr(self.desktop, 'workspaces', None) if self.desktop is not None else None
+        if ws is None:
+            return {'active': 0, 'workspaces': []}
+        return ws.snapshot_state()
+
+    def _tool_workspaces_switch(self, args: dict) -> dict:
+        ws = getattr(self.desktop, 'workspaces', None) if self.desktop is not None else None
+        if ws is None:
+            return {'ok': False}
+        if args.get('direction') in ('next', 'prev'):
+            ok = ws.switch_relative(1 if args['direction'] == 'next' else -1)
+            return {'ok': ok, 'direction': args['direction']}
+        idx = int(args.get('index', 0))
+        ok = ws.switch(index=idx)
+        return {'ok': ok, 'index': idx}
+
+    def _tool_appearance_set(self, mode: str) -> dict:
+        if self.desktop is None or getattr(self.desktop, 'settings', None) is None:
+            return {'ok': False}
+        mode = mode.lower()
+        if mode == 'toggle':
+            if hasattr(self.desktop, 'toggle_scheme'):
+                self.desktop.toggle_scheme()
+        else:
+            idx_map = {'light': 0, 'dark': 1, 'auto': 2}
+            if mode not in idx_map:
+                raise ValueError(f'Unknown appearance mode: {mode}')
+            self.desktop.settings.apply_preference('mode', idx_map[mode])
+        cur = self.desktop.settings.appearance.effective_scheme()
+        return {'ok': True, 'effective_appearance': cur}
+
+    def _tool_app_open(self, args: dict) -> dict:
+        if self.desktop is None:
+            return {'ok': False}
+        want = str(args.get('app_name') or '').strip()
+        extra = [str(x) for x in (args.get('args') or ()) if isinstance(x, str)]
+        if want.lower() in ('settings', 'system settings', 'preferences'):
+            self.desktop.settings.show()
+            return {'ok': True, 'app': 'System Settings'}
+        if want.lower() in ('assistant', 'lumenassistant'):
+            if getattr(self.desktop, 'assistant', None) is not None:
+                self.desktop.assistant.show()
+                return {'ok': True, 'app': 'Assistant'}
+        import shell
+        matched = None
+        for prog_name in shell.PROGRAMS:
+            if prog_name.casefold() == want.casefold():
+                matched = prog_name
+                break
+        if matched is None:
+            for prog_name in shell.PROGRAMS:
+                if want.casefold() in prog_name.casefold():
+                    matched = prog_name
+                    break
+        if matched is None:
+            raise ValueError(f'Unknown application: {want}')
+        self.desktop.open(matched, args=extra if extra else None)
+        return {'ok': True, 'app': matched}
+
+    def _tool_settings_status(self) -> dict:
+        scheme = 'light'
+        try:
+            scheme = self.desktop.settings.appearance.effective_scheme()
+        except Exception:
+            pass
+        pwr = {}
+        try:
+            import power
+            pwr = power.read_power_state()
+        except Exception:
+            pass
+        return {
+            'appearance': scheme,
+            'power': pwr,
+            'mcp': self.snapshot(),
+        }
+
+    def _tool_notifications_list(self) -> dict:
+        counts = {}
+        notif = getattr(self.desktop, 'notifications', None) if self.desktop is not None else None
+        if notif is not None and hasattr(notif, 'store'):
+            try:
+                counts = notif.store.counts()
+            except Exception:
+                pass
+        acts = []
+        act_ctrl = getattr(self.desktop, 'activities', None) if self.desktop is not None else None
+        if act_ctrl is not None and hasattr(act_ctrl, 'items_snapshot'):
+            try:
+                acts = act_ctrl.items_snapshot()
+            except Exception:
+                pass
+        return {'counts': counts, 'activities': acts}
+
+    def _tool_notifications_post(self, title: str, body: str) -> dict:
+        if Gio is not None:
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                bus.call_sync(
+                    'org.freedesktop.Notifications',
+                    '/org/freedesktop/Notifications',
+                    'org.freedesktop.Notifications',
+                    'Notify',
+                    GLib.Variant(
+                        '(susssasa{sv}i)',
+                        ('Assistant', 0, 'org.lumenstep.assistant', title[:120], body[:400], [], {}, 5000),
+                    ),
+                    GLib.VariantType('(u)'),
+                    Gio.DBusCallFlags.NONE,
+                    1500,
+                    None,
+                )
+                return {'ok': True, 'title': title}
+            except Exception:
+                pass
+        if shutil.which('notify-send'):
+            subprocess.run(['notify-send', '-a', 'Assistant', title[:120], body[:400]], check=False)
+            return {'ok': True, 'title': title}
+        return {'ok': False, 'error': 'Notification service unavailable.'}
+
+    # --- Private Local UNIX Domain Socket (`lumen-mcp.sock`) ---
+
+    def _start_socket(self) -> None:
+        try:
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            self.socket_path.unlink(missing_ok=True)
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(self.socket_path))
+            os.chmod(self.socket_path, 0o600)
+            srv.listen(16)
+            self._server_sock = srv
+            if GLib is not None:
+                srv.setblocking(False)
+                self._server_watch = GLib.io_add_watch(
+                    srv.fileno(),
+                    GLib.PRIORITY_DEFAULT,
+                    GLib.IO_IN,
+                    self._on_glib_accept,
+                )
+            else:
+                srv.settimeout(0.25)
+                self._accept_thread = threading.Thread(target=self._accept_loop_headless, daemon=True)
+                self._accept_thread.start()
+        except OSError:
+            self._server_sock = None
+
+    def _verify_peer_uid(self, conn: socket.socket) -> bool:
+        try:
+            creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            _pid, uid, _gid = struct.unpack('3i', creds)
+            return uid == os.getuid()
+        except OSError:
+            return False
+
+    def _on_glib_accept(self, *_args) -> bool:
+        if self._server_sock is None or self._stopped:
+            return False
+        try:
+            conn, _ = self._server_sock.accept()
+        except OSError:
+            return True
+        if not self._verify_peer_uid(conn):
+            conn.close()
+            return True
+        self._pool.submit(self._serve_client, conn)
+        return True
+
+    def _accept_loop_headless(self) -> None:
+        while not self._stopped and self._server_sock is not None:
+            try:
+                conn, _ = self._server_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not self._verify_peer_uid(conn):
+                conn.close()
+                continue
+            self._pool.submit(self._serve_client, conn)
+
+    def _serve_client(self, conn: socket.socket) -> None:
+        try:
+            conn.setblocking(True)
+            conn.settimeout(310.0)
+            buf = b''
+            while b'\n' not in buf and len(buf) < 262144:
+                chunk = conn.recv(16384)
+                if not chunk:
+                    break
+                buf += chunk
+            line = buf.split(b'\n', 1)[0].strip()
+            if not line:
+                return
+            req = json.loads(line.decode('utf-8'))
+            if not isinstance(req, dict):
+                return
+            op = str(req.get('op') or '')
+            token = req.get('session_token')
+            token_str = str(token) if isinstance(token, str) and token else None
+            if op == 'list_tools':
+                reply = {'ok': True, 'tools': self.list_tools_for_session(token_str)}
+            elif op == 'call_tool':
+                tname = str(req.get('name') or '')
+                targs = req.get('arguments') if isinstance(req.get('arguments'), dict) else {}
+                result = self.execute_tool(tname, targs, session_token=token_str)
+                reply = {'ok': True, 'result': result}
+            else:
+                reply = {'ok': False, 'error': f'Unknown op: {op}'}
+        except Exception as exc:
+            reply = {'ok': False, 'error': str(exc) or 'MCP tool execution failed.'}
+        try:
+            conn.sendall((json.dumps(reply, ensure_ascii=False) + '\n').encode('utf-8'))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def shutdown(self) -> None:
+        self._stopped = True
+        if self._server_watch and GLib is not None:
+            GLib.source_remove(self._server_watch)
+            self._server_watch = 0
+        if self._server_sock is not None:
+            try:
+                self._server_sock.close()
+            except OSError:
+                pass
+            self._server_sock = None
+        try:
+            self.socket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            (self.runtime_dir / 'sharing').unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._pool.shutdown(wait=False)
+
+
+# ============================================================================
+# Standard MCP `stdio` JSON-RPC 2.0 Server (`/usr/bin/lumen-mcp`)
+# ============================================================================
+
+def _broker_exchange(payload: dict, *, socket_path: Path | None = None, timeout: float = 305.0) -> dict:
+    spath = socket_path or (default_runtime_dir() / SOCKET_FILENAME)
+    if not spath.exists():
+        return {'ok': False, 'error': 'LumenStep Desktop MCP service is not running in this session.'}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(str(spath))
+        sock.sendall((json.dumps(payload, separators=(',', ':')) + '\n').encode('utf-8'))
+        buf = b''
+        while b'\n' not in buf:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    raw = buf.split(b'\n', 1)[0].strip()
+    if not raw:
+        return {'ok': False, 'error': 'Empty response from LumenStep MCP broker.'}
+    return json.loads(raw.decode('utf-8'))
+
+
+def handle_mcp_jsonrpc_message(
+    msg: dict,
+    *,
+    session_token: str | None = None,
+    socket_path: Path | None = None,
+) -> dict | None:
+    """Process one MCP JSON-RPC 2.0 message; returns None for notifications."""
+    method = msg.get('method')
+    msg_id = msg.get('id')
+    is_notification = 'id' not in msg
+
+    if is_notification or not isinstance(method, str):
+        return None
+
+    def _ok(result: dict) -> dict:
+        return {'jsonrpc': '2.0', 'id': msg_id, 'result': result}
+
+    def _err(code: int, message: str) -> dict:
+        return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': code, 'message': message}}
+
+    if method == 'initialize':
+        params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
+        client_proto = str(params.get('protocolVersion') or MCP_PROTOCOL_VERSION)
+        supported = client_proto if client_proto in ('2024-11-05', '2025-03-26', '2025-06-18') else MCP_PROTOCOL_VERSION
+        return _ok(
+            {
+                'protocolVersion': supported,
+                'capabilities': {'tools': {'listChanged': False}},
+                'serverInfo': {'name': SERVER_NAME, 'version': SERVER_VERSION},
+            }
+        )
+
+    if method == 'ping':
+        return _ok({})
+
+    if method in ('resources/list',):
+        return _ok({'resources': []})
+
+    if method in ('prompts/list',):
+        return _ok({'prompts': []})
+
+    if method == 'tools/list':
+        reply = _broker_exchange({'op': 'list_tools', 'session_token': session_token}, socket_path=socket_path)
+        if reply.get('ok') and isinstance(reply.get('tools'), list):
+            return _ok({'tools': reply['tools']})
+        return _ok({'tools': public_mcp_tools(full_access=False)})
+
+    if method == 'tools/call':
+        params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
+        tname = str(params.get('name') or '')
+        targs = params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
+        reply = _broker_exchange(
+            {
+                'op': 'call_tool',
+                'name': tname,
+                'arguments': targs,
+                'session_token': session_token,
+            },
+            socket_path=socket_path,
+        )
+        if reply.get('ok'):
+            res_obj = reply.get('result')
+            text = json.dumps(res_obj, indent=2, ensure_ascii=False) if not isinstance(res_obj, str) else res_obj
+            return _ok({'content': [{'type': 'text', 'text': text}], 'isError': False})
+        err_text = str(reply.get('error') or 'Tool execution failed.')
+        return _ok({'content': [{'type': 'text', 'text': err_text}], 'isError': True})
+
+    return _err(-32601, f'Method not found: {method}')
+
+
+def run_stdio_server(in_stream=None, out_stream=None) -> int:
+    """Serve MCP JSON-RPC 2.0 over stdin/stdout (supports NDJSON and Content-Length framing)."""
+    stdin = in_stream if in_stream is not None else sys.stdin.buffer
+    stdout = out_stream if out_stream is not None else sys.stdout.buffer
+    session_token = (os.environ.get('LUMEN_MCP_SESSION_TOKEN') or '').strip() or None
+    sock_override = (os.environ.get('LUMEN_MCP_SOCKET') or '').strip()
+    socket_path = Path(sock_override) if sock_override else None
+
+    use_content_length = False
+
+    while True:
+        first_line = stdin.readline()
+        if not first_line:
+            break
+        stripped = first_line.strip()
+        if not stripped:
+            continue
+
+        if stripped.lower().startswith(b'content-length:'):
+            use_content_length = True
+            length = int(stripped.split(b':', 1)[1].strip())
+            while True:
+                hdr = stdin.readline()
+                if not hdr or hdr in (b'\r\n', b'\n'):
+                    break
+            body = stdin.read(length)
+            if not body:
+                break
+            raw_bytes = body
+        else:
+            raw_bytes = stripped
+
+        try:
+            msg = json.loads(raw_bytes.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(msg, dict):
+            continue
+
+        resp = handle_mcp_jsonrpc_message(msg, session_token=session_token, socket_path=socket_path)
+        if resp is None:
+            continue
+        encoded = json.dumps(resp, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+        try:
+            if use_content_length:
+                stdout.write(f'Content-Length: {len(encoded)}\r\n\r\n'.encode('ascii') + encoded)
+            else:
+                stdout.write(encoded + b'\n')
+            stdout.flush()
+        except BrokenPipeError:
+            break
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(run_stdio_server())

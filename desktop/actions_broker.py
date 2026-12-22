@@ -528,81 +528,27 @@ def _builtin_providers() -> list[dict]:
             'default_enabled': True,
         },
         {
-            'id': 'org.lumenstep.ai:proofread',
-            'label': 'Proofread & Fix Grammar…',
-            'provider': 'Gemma',
+            'id': 'org.lumenstep.assistant:ask-selection',
+            'label': 'Ask Assistant about Selection…',
+            'provider': 'Assistant',
             'types': ['text'],
-            'effect': 'edit',
-            'location': 'local',
-            'requires_editable': True,
-            'requires_review': False,
-            'is_ai': True,
-            'ai_task': 'proofread',
-            'default_enabled': True,
-        },
-        {
-            'id': 'org.lumenstep.ai:concise',
-            'label': 'Make Concise…',
-            'provider': 'Gemma',
-            'types': ['text'],
-            'effect': 'edit',
-            'location': 'local',
-            'requires_editable': True,
-            'requires_review': False,
-            'is_ai': True,
-            'ai_task': 'make_concise',
-            'default_enabled': True,
-        },
-        {
-            'id': 'org.lumenstep.ai:professional',
-            'label': 'Rewrite Professionally…',
-            'provider': 'Gemma',
-            'types': ['text'],
-            'effect': 'edit',
-            'location': 'local',
-            'requires_editable': True,
-            'requires_review': False,
-            'is_ai': True,
-            'ai_task': 'rewrite_professional',
-            'default_enabled': True,
-        },
-        {
-            'id': 'org.lumenstep.ai:bulletize',
-            'label': 'Key Bullet Points…',
-            'provider': 'Gemma',
-            'types': ['text'],
-            'effect': 'edit',
-            'location': 'local',
-            'requires_editable': True,
-            'requires_review': False,
-            'is_ai': True,
-            'ai_task': 'bulletize',
-            'default_enabled': True,
-        },
-        {
-            'id': 'org.lumenstep.ai:summarize',
-            'label': 'Summarize Selection…',
-            'provider': 'Gemma',
-            'types': ['text'],
-            'effect': 'read',
+            'effect': 'draft',
             'location': 'local',
             'requires_editable': False,
             'requires_review': False,
             'is_ai': True,
-            'ai_task': 'summarize',
             'default_enabled': True,
         },
         {
-            'id': 'org.lumenstep.ai:explain-error',
-            'label': 'Explain Error with Gemma…',
-            'provider': 'Gemma',
+            'id': 'org.lumenstep.assistant:explain-error',
+            'label': 'Explain Error in Assistant…',
+            'provider': 'Assistant',
             'types': ['terminal_error'],
-            'effect': 'read',
+            'effect': 'draft',
             'location': 'local',
             'requires_editable': False,
             'requires_review': False,
             'is_ai': True,
-            'ai_task': 'explain_error',
             'default_enabled': True,
         },
         {
@@ -749,7 +695,7 @@ class ProviderRegistry:
         except OSError:
             return False
 
-    def match(self, meta: dict, *, local_ai_ready: bool = False) -> list[dict]:
+    def match(self, meta: dict) -> list[dict]:
         """Match selection type/count metadata locally without waking any provider."""
         if not isinstance(meta, dict) or meta.get('protected'):
             return []
@@ -761,8 +707,6 @@ class ProviderRegistry:
         line_count = int(meta.get('line_count') or 1)
         out = []
         for decl in self.declarations.values():
-            if decl['id'].startswith('org.lumenstep.ai:') and not local_ai_ready:
-                continue
             if not self.is_enabled(decl['id']):
                 continue
             if not types.intersection(decl['types']):
@@ -1092,30 +1036,24 @@ class ActionsBroker:
     def is_open(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
-    def _local_ai_ready(self) -> bool:
-        ai = getattr(self.desktop, 'ai', None) if self.desktop is not None else None
-        return bool(ai is not None and hasattr(ai, 'is_feature_ready') and ai.is_feature_ready('actions'))
+    def _assistant_available(self) -> bool:
+        return bool(self.desktop is not None and getattr(self.desktop, 'assistant', None) is not None)
 
     def providers_snapshot(self) -> list[dict]:
         """Snapshot all registered selection service providers for System Settings → Actions & AI."""
-        ai_ready = self._local_ai_ready()
         rows = []
         for decl in self.registry.declarations.values():
             pid = decl['id']
             if pid.startswith('com.example.'):
                 continue
             enabled = self.registry.is_enabled(pid)
-            if pid.startswith('org.lumenstep.ai:') and not ai_ready:
-                effective = False
-            else:
-                effective = enabled
             rows.append({
                 'id': pid,
                 'label': decl['label'],
                 'provider': decl['provider'],
                 'location': decl['location'],
                 'is_ai': bool(decl.get('is_ai')),
-                'enabled': bool(effective if pid.startswith('org.lumenstep.ai:') and not ai_ready else enabled),
+                'enabled': bool(enabled),
             })
         return rows
 
@@ -1166,6 +1104,9 @@ class ActionsBroker:
                 cap.show_dialog()
 
         specs = [
+            ('desktop:assistant', 'Assistant…', 'Super+A',
+             self._assistant_available(), '',
+             lambda: self.desktop.assistant.show()),
             ('desktop:theme', 'Switch to Light Mode' if dark else 'Switch to Dark Mode', '', True, '',
              getattr(self.desktop, 'toggle_scheme', None)),
             ('desktop:arrange', 'Arrange Windows…', 'Super+Z', has_target,
@@ -1361,6 +1302,7 @@ class ActionsBroker:
                 'generation': self.active_generation,
                 'width': int(width or 0),
                 'height': int(height or 0),
+                'assistant_available': self._assistant_available(),
                 'app_commands': app_cmds,
                 'desktop_commands': self._desktop_commands(self.target is not None),
             }
@@ -1469,11 +1411,18 @@ class ActionsBroker:
                 'line_count': int(msg.get('line_count') or 1),
                 'char_count': int(msg.get('char_count') or 0),
             }
-            self.current_selection_actions = self.registry.match(
-                self.selection_meta,
-                local_ai_ready=self._local_ai_ready(),
-            )
+            self.current_selection_actions = self.registry.match(self.selection_meta)
             self._send({'op': 'init_actions', 'selection_actions': self.current_selection_actions})
+            return
+
+        if op == 'ask_assistant':
+            query = str(msg.get('query') or '').strip()
+            self.committing = True
+            self._send({'op': 'done', 'ok': True})
+            assistant = getattr(self.desktop, 'assistant', None) if self.desktop is not None else None
+            if assistant is not None and query:
+                GLib.idle_add(lambda q=query: (assistant.show(prompt=q), False)[1])
+            self.dismiss()
             return
 
         if op == 'invoke_command':
@@ -1608,47 +1557,19 @@ class ActionsBroker:
             })
             return
 
-        if action_id.startswith('org.lumenstep.ai:'):
-            ai = getattr(self.desktop, 'ai', None) if self.desktop is not None else None
-            ai_task = decl.get('ai_task')
-            if ai is None or not ai_task or not self._local_ai_ready():
-                self._send({
-                    'op': 'show_preview',
-                    'title': 'On-Device AI Unavailable',
-                    'body': 'Enable On-Device AI and prepare a local Gemma model in System Settings → Actions & AI. Your selection was preserved.',
-                })
-                return
-            self.waiting_for_result = True
-            can_replace = bool(decl['effect'] == 'edit' and self.selection_meta.get('editable'))
-            clean_title = decl['label'].rstrip('…')
-
-            def on_ai_done(ok: bool, result_or_err: str):
-                self.waiting_for_result = False
-                if not ok:
-                    self._send({
-                        'op': 'show_preview',
-                        'title': 'On-Device AI Couldn’t Complete',
-                        'body': f'{result_or_err}\n\nYour selection was kept unchanged.',
-                    })
-                    return
-                sanitized = sanitize_provider_output({'text': result_or_err})
-                out_text = sanitized['replacement_text'] or sanitized['draft_text']
-                if not out_text:
-                    self._send({
-                        'op': 'show_preview',
-                        'title': 'No Text Generated',
-                        'body': 'Gemma returned an empty response. Your selection was kept unchanged.',
-                    })
-                    return
-                self._send({
-                    'op': 'review_generated',
-                    'title': f'{clean_title} · On this device',
-                    'body': out_text,
-                    'can_replace': can_replace,
-                    'revision': rev,
-                })
-
-            ai.submit_task(str(ai_task), text, on_ai_done, timeout=20.0)
+        if action_id in ('org.lumenstep.assistant:ask-selection', 'org.lumenstep.assistant:explain-error'):
+            assistant = getattr(self.desktop, 'assistant', None) if self.desktop is not None else None
+            self._send({'op': 'done', 'ok': assistant is not None})
+            if assistant is not None:
+                is_err = (action_id == 'org.lumenstep.assistant:explain-error')
+                att = {
+                    'kind': 'terminal_error' if is_err else 'selection',
+                    'title': 'Selected Error' if is_err else 'Selected Text',
+                    'text': text,
+                }
+                prompt = 'Explain this error and suggest how to fix it.' if is_err else None
+                assistant.show(prompt=prompt, attachment=att)
+            self.dismiss()
             return
 
         handler = self.provider_handlers.get(action_id)

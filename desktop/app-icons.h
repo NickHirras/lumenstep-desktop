@@ -39,6 +39,7 @@ static inline const char *lm_match_app_icon_path(const char *ident) {
           "M9.35 9.35l1.85 1.85 M20.8 20.8l1.85 1.85 "
           "M22.65 9.35l-1.85 1.85 M11.2 20.8l-1.85 1.85" },
         { "editor", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
+        { "assistant", "M15 6 Q15 15 24 15 Q15 15 15 24 Q15 15 6 15 Q15 15 15 6 Z M24 6v4m-2-2h4" },
         { "textedit", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
         { "mousepad", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
         { "featherpad", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
@@ -125,6 +126,8 @@ static inline const char *lm_match_builtin_ssd_icon_path(const char *app_id) {
           "M22.65 9.35l-1.85 1.85 M11.2 20.8l-1.85 1.85" },
         { "lumeneditor", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
         { "org.lumenstep.editor", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
+        { "lumenassistant", "M15 6 Q15 15 24 15 Q15 15 15 24 Q15 15 6 15 Q15 15 15 6 Z M24 6v4m-2-2h4" },
+        { "org.lumenstep.assistant", "M15 6 Q15 15 24 15 Q15 15 15 24 Q15 15 6 15 Q15 15 15 6 Z M24 6v4m-2-2h4" },
         { "lumenterminal", "M8 10l6 6-6 6m8 0h8" },
         { "org.lumenstep.terminal", "M8 10l6 6-6 6m8 0h8" },
         { "lumencalculator", "M8 7h16v18H8zM8 13h16 M12 17h1m6 0h1m-8 4h1m6 0h1" },

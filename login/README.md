@@ -210,7 +210,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-accounts` | Online Accounts service, GOA and Evolution, mail protocols and rclone mounts |
 | `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
-| `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
+| `lumenstep-shell` | Panel, application menus, dock, Assistant (`Super+A`), Desktop MCP (`lumen-mcp`), Actions (`Super+/`), Voice Dictation, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |

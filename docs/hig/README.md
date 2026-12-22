@@ -11,7 +11,7 @@ This is the target for new and existing native apps, the compositor and both she
 **Native app chapters**
 
 * [Native app architecture and quality](native-apps.md) · [LumenKit](native-apps.md#what-lumenkit-must-provide) · [ProjectCenter](native-apps.md#what-projectcenter-must-make-easy) · [Quality tiers](native-apps.md#quality-tiers) · [Performance checks](native-apps.md#performance-checks)
-* [LumenStep Actions](actions.md) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
+* [LumenStep Actions](actions.md) · [Assistant & Desktop MCP](assistant.md) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
 
 * [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
 * [Protect the work](safety.md) · [Undo](safety.md#undo-and-redo) · [Trash](safety.md#trash-and-permanent-loss) · [Version history](safety.md#version-history) · [Offline edits](safety.md#working-through-an-outage) · [Retries](safety.md#respect-the-service)

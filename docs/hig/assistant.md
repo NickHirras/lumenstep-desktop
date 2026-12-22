@@ -1,0 +1,52 @@
+# LumenStep Assistant & Desktop MCP
+
+Part of the [LumenStep HIG](README.md). This is the design standard for the [native Assistant app](../../desktop/LumenAssistant.m), the [session broker](../../desktop/assistant_broker.py), the [subscription CLI drivers](../../desktop/assistant_drivers.py) and the [Desktop MCP server](../../desktop/lumen_mcp.py) (`lumen-mcp`).
+
+**Press Super+A, ask your subscription agent to summarize your open Editor notes and draft a follow-up in Mail, then close the Assistant window.** The turn continues in [Live Activities](README.md#activities), opens an unsent Mail compose draft for your review and never exposes an API key or touches files outside the thread's attached folder scope.
+
+## One intelligence architecture, zero API keys
+
+LumenStep uses a single bring-your-own-subscription agent model rather than bundling separate local GGUF language models alongside cloud chats. Users connect the official CLI harnesses they already subscribe to (**Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Grok** or any **Custom ACP Agent** over JSON-RPC 2.0 `stdio`) through official browser sign-in in **Terminal**.
+
+1. **Zero bundled proprietary binaries or scraped tokens.** Never ship proprietary agent CLIs in Debian packages, prompt for paid API keys in System Settings or scrape private browser cookies. **Sign In…** runs the vendor's official CLI login in `LumenTerminal`; missing CLIs show an **Install Guide…** sheet with the official install command.
+2. **Keep core desktop commands deterministic.** **Super+/** ([Actions](actions.md)) and **Super+.** (Quick Insert) remain `0 ms` local tools with zero background inference. When a typed query in **Super+/** has no command match—or when the user presses **Shift+Return**—Actions offers **Ask Assistant…** to hand the query into `LumenAssistant`. On-device Vulkan Whisper [Voice Dictation](README.md#on-device-voice-dictation) remains local and offline.
+3. **Standalone native app (`Super+A`).** Build Assistant as a standard multi-window `LMDocumentWindow` with the 48-unit unified header, collapsible `LMTabSidebar` thread rail (`Ctrl+N` New Thread, `Ctrl+Shift+A` Search Threads, `Ctrl+W` Close Thread), `Open Beside` tiling and global menus. Avoid permanent desktop sidebars or floating chat bubbles.
+4. **Purposeful Lifetime.** Closing the Assistant window (`Ctrl+W` on the last window or clicking Close) flushes thread drafts silently and exits the UI process while active agent turns continue in `assistant_broker.py` and publish status to the top-panel **Live Update Pill** (`Working…` or `Needs approval`, with inline **Show** and **Stop** in **Super+N**). Quitting Assistant (`Ctrl+Q`) while a turn is running presents one `LMReview` confirmation before stopping active turns.
+
+## Thread folder scope
+
+Every thread shows its active filesystem scope in the strip below the header.
+
+* **Isolated scratch by default.** Unless changed in **System Settings → Actions & AI**, new threads start in `~/LumenStep/Assistant/<thread-id>`.
+* **Explicit folder grants.** Users attach project directories (or `Home (~/)`) per thread via **+ Folder** (`Ctrl+O`) or by dragging folders from **Files** onto the Assistant window. Removing a folder chip revokes `lumen-mcp` filesystem access to that directory on the next tool call.
+* **Credential shield in Safe Mode.** Even when `Home (~/)` is attached in Safe Mode, `lumen-mcp` denies reads and writes inside `~/.ssh`, `~/.gnupg`, `~/.local/share/keyrings`, `~/.password-store` and CLI credential files.
+
+## Desktop MCP (`lumen-mcp`) consequence tiers
+
+`lumen-mcp` starts **Off** by default (auto-enabling when the user explicitly submits a prompt inside `LumenAssistant`) and listens exclusively on `$XDG_RUNTIME_DIR/lumen-mcp.sock` (`0600`, `SO_PEERCRED` same-UID verification). Whenever `$LUMEN_RUN/locked` exists, every `lumen-mcp` call is rejected immediately.
+
+| Tier | Scope | Default in Safe Mode | Examples |
+| --- | --- | --- | --- |
+| **1 · Read & Inspect** | Non-mutating context & attached folders | Allowed when MCP is enabled | Window/workspace lists, open `Editor`/`Files`/`Calendar`/`Contacts`/`Mail` context via `org.lumenstep.MCP` (excluding `NSSecureTextField` and `-lumenPrivate` windows), offline store readers and Screen Inspect OCR |
+| **2 · Pre-filled Drafts & Window Control** | Reversible UI & unsent drafts | Allowed when MCP is enabled | Focus/tile/arrange windows, switch workspaces, 1-step `Ctrl+Z` undoable edits in open `Editor` tabs, and pre-filled `Calendar`, `Contacts` and `Mail` compose windows |
+| **3 · Save Records, Settings & Trash** | Persistent mutations | **Always Ask Inline** (`Allow Once` / `Allow in Thread` / `Deny`) | Saving `.ics` events or contacts directly, writing files in attached folders, moving items to Trash and changing theme or volume |
+| **App-owned irreversible actions** | External delivery & permanent loss | **Blocked in Safe Mode** | Sending email (`mail_send_message`) and permanent deletion require the user's own click in the owning app unless **Full Access** is armed |
+
+* **Hardware Privacy Pill.** Every `screen_inspect_ocr` or `screen_capture_image` call acquires a screen-capture lease on `$LUMEN_RUN/sharing`, lighting the green top-panel **Privacy Pill** with the standard 5-second **Recently used** linger.
+* **External Terminal & IDE CLIs.** Standalone terminal or IDE sessions outside `LumenAssistant` cannot call `lumen-mcp` unless **Allow External Terminal & IDE Agents** is enabled in **System Settings → Actions & AI** (which also provides **Copy MCP Config JSON**).
+
+## Full Access (Unsupervised Mode)
+
+Power users can arm **Full Access** per thread in `LumenAssistant` or as the default in **System Settings → Actions & AI**.
+
+1. **Explicit danger review.** Enabling Full Access always presents an owner-bound `LMReview` sheet with **Cancel** as the default action and danger-styled confirmation (**Enable Full Access**), stating clearly that the agent gains unrestricted access to `~/`, terminal commands and Desktop MCP actions (including sending email) without confirmation prompts.
+2. **Persistent visual indicator & 1-click lock.** Any thread in Full Access displays a high-contrast **`Full Access · Lock`** control in the scope strip. One click returns the thread immediately to **Safe Mode** without a confirmation modal. Locking the screen resets transient per-thread Full Access grants back to Safe Mode.
+
+## Acceptance
+
+| Exercise | Pass condition |
+| --- | --- |
+| Probe `lumen-mcp` on a fresh profile, while `$LUMEN_RUN/locked` exists, and from an unauthenticated external process | Rejected when disabled, locked or when external CLIs are off. Credential paths (`~/.ssh`) are blocked in Safe Mode |
+| Run `screen_inspect_ocr` and `editor_edit_tab`, then press `Ctrl+Z` in Editor | Green Hardware Privacy Pill lights during screen capture; Editor buffer change reverts in one Undo step |
+| Trigger a Tier-3 tool (`files_move_to_trash` or `calendar_save_event`) while the Assistant window is closed | Live Update Pill shows `Needs approval`; reopening Assistant (`Super+A`) shows the inline approval card and completes or denies cleanly |
+| Arm Full Access in Assistant or System Settings, cancel with `Return`, then confirm and click `Full Access · Lock` | `Return` cancels safely; confirming enables zero-prompt execution; one click locks back to Safe Mode |

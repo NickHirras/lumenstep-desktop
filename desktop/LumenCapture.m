@@ -765,7 +765,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [self button:@"inspectCopyText" title:@"Copy Text" in:inspectPane check:NO];
     [self button:@"inspectLookup" title:@"Look Up" in:inspectPane check:NO];
     [self button:@"inspectOpenEditor" title:@"Open in Editor" in:inspectPane check:NO];
-    [self button:@"inspectSummarize" title:@"Summarize" in:inspectPane check:NO];
+    [self button:@"inspectAssistant" title:@"Ask Assistant…" in:inspectPane check:NO];
 
     note = [self label:nil in:self];
     [self button:@"cancel" title:@"Cancel" in:self check:NO];
@@ -869,12 +869,12 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     }
 
     // Text actions row at bottom of card
-    BOOL showAI = number(state, @"inspectAIReady");
+    BOOL showAssistant = number(state, @"inspectAssistantReady");
     CGFloat actY = NSMaxY(card) - pad - LMSizeControl;
-    CGFloat copyTextW = showAI ? 88 : 96;
-    CGFloat lookupW = showAI ? 76 : 82;
-    CGFloat editorW = showAI ? 114 : 122;
-    CGFloat sumW = number(state, @"inspectShowingSummary") ? 104 : 96;
+    CGFloat copyTextW = showAssistant ? 86 : 96;
+    CGFloat lookupW = showAssistant ? 74 : 82;
+    CGFloat editorW = showAssistant ? 110 : 122;
+    CGFloat asstW = 116;
     CGFloat ax = pad;
     [[controls objectForKey:@"inspectCopyText"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, copyTextW, LMSizeControl), rtl)];
     ax += copyTextW + LMSpace2;
@@ -882,7 +882,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     ax += lookupW + LMSpace2;
     [[controls objectForKey:@"inspectOpenEditor"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, editorW, LMSizeControl), rtl)];
     ax += editorW + LMSpace2;
-    [[controls objectForKey:@"inspectSummarize"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, sumW, LMSizeControl), rtl)];
+    [[controls objectForKey:@"inspectAssistant"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, asstW, LMSizeControl), rtl)];
 
     // Recognized text scroll view fills remaining space
     CGFloat textY = hasCodes ? (codeY + codeH + 4) : (rowY + LMSizeControl + 4);
@@ -1062,8 +1062,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         [self send:@"inspectOpenEditor" value:[inspectText string] ?: @""];
         return;
     }
-    if ([key isEqualToString:@"inspectSummarize"]) {
-        [self send:@"inspectSummarize" value:[inspectText string] ?: @""];
+    if ([key isEqualToString:@"inspectAssistant"]) {
+        [self send:@"inspectAssistant" value:[inspectText string] ?: @""];
         return;
     }
     if ([key isEqualToString:@"inspectCopyImage"]) {
@@ -1261,14 +1261,11 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     for (NSString *k in [NSArray arrayWithObjects:@"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", nil]) {
         [[controls objectForKey:k] setHidden:!showResult];
     }
-    BOOL showAI = showResult && number(state, @"inspectAIReady");
-    BOOL summarizing = number(state, @"inspectSummarizing");
-    BOOL showingSummary = number(state, @"inspectShowingSummary");
-    LMBarButton *sumBtn = [controls objectForKey:@"inspectSummarize"];
-    NSString *sumTitle = summarizing ? @"Summarizing…" : (showingSummary ? @"Original Text" : @"Summarize");
-    [sumBtn configure:sumTitle label:sumTitle selected:showingSummary palette:p];
-    [sumBtn setHidden:!showAI];
-    [sumBtn setEnabled:showAI && !summarizing && (hasText || showingSummary)];
+    BOOL showAssistant = showResult && number(state, @"inspectAssistantReady");
+    LMBarButton *asstBtn = [controls objectForKey:@"inspectAssistant"];
+    [asstBtn configure:@"Ask Assistant…" label:@"Ask Assistant…" selected:NO palette:p];
+    [asstBtn setHidden:!showAssistant];
+    [asstBtn setEnabled:showAssistant && hasText];
     [[controls objectForKey:@"inspectCopyText"] setEnabled:showResult && clipAvail && hasText];
     [[controls objectForKey:@"inspectLookup"] setEnabled:showResult && hasText];
     [[controls objectForKey:@"inspectOpenEditor"] setEnabled:showResult && hasText];
@@ -1387,8 +1384,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         id ctrl = [controls objectForKey:key];
         if ([ctrl isKindOfClass:[LMBarButton class]]) {
             LMBarButton *bar = (LMBarButton *)ctrl;
-            BOOL sel = [key isEqualToString:@"inspectSummarize"] && number(state, @"inspectShowingSummary");
-            [bar configure:[bar command] label:[bar title] selected:sel palette:p];
+            [bar configure:[bar command] label:[bar title] selected:NO palette:p];
         }
     }
 
@@ -1418,7 +1414,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
                 @"inspectAutoCopy", @"inspectSamplePixel", @"inspectCopyHex",
                 @"inspectCopyImage", @"inspectSaveImage", @"inspectClear",
                 @"inspectCycleCode", @"inspectCopyCode", @"inspectOpenLink",
-                @"inspectText", @"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", @"inspectSummarize", nil]) {
+                @"inspectText", @"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", @"inspectAssistant", nil]) {
             if ([key isEqual:@"inspectText"]) {
                 if (![inspectTextScroll isHidden]) [order addObject:inspectText];
             } else {

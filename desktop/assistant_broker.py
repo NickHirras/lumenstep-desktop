@@ -1,0 +1,1338 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""LumenStep Assistant Session Broker (`assistant_broker.py`).
+
+Owns:
+- Subscription CLI provider catalog, custom ACP profiles, and official CLI
+  sign-in launcher (opening `LumenTerminal` with zero API keys stored).
+- Multi-thread persistence (`~/.local/share/lumenstep/assistant/threads.json`,
+  mode `0600`, memory-only in Preview sessions), per-thread isolated scratch
+  workspaces (`~/LumenStep/Assistant/<id>`), attached project folders, and
+  Safe Mode vs. Full Access (Unsupervised) mode state.
+- Live Activities reporting over `$XDG_RUNTIME_DIR/lumen-activities.sock`
+  (top-panel Live Update Pill, `Super+N` inline Review/Show/Stop, and Dock ring).
+- Private UNIX socket (`$XDG_RUNTIME_DIR/lumen-assistant.sock`, `0600`,
+  `SO_PEERCRED`) serving the native Objective-C/LumenKit `LumenAssistant.app`.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:  # pragma: no cover
+    Gio = None
+    GLib = None
+
+import assistant_drivers
+from assistant_drivers import (
+    BUILTIN_PROVIDERS,
+    BaseTurnHandle,
+    TurnCallbacks,
+    TurnRequest,
+    execute_provider_turn,
+    probe_provider_status,
+    resolve_lumen_mcp_command,
+)
+
+
+CONFIG_FILENAME = 'lumenstep-assistant.json'
+THREADS_REL_PATH = 'lumenstep/assistant/threads.json'
+SOCKET_FILENAME = 'lumen-assistant.sock'
+TRIGGER_FILENAME = 'show-assistant'
+
+FOLDER_MODES: tuple[str, ...] = ('scratch', 'home', 'custom')
+FOLDER_MODE_LABELS: tuple[str, ...] = (
+    'Isolated Assistant Scratch (Recommended)',
+    'Home Folder (~/)',
+    'Custom Folder…',
+)
+
+
+def default_pref_path() -> Path:
+    cfg = os.environ.get('XDG_CONFIG_HOME')
+    base = Path(cfg) if cfg else (Path.home() / '.config')
+    return base / CONFIG_FILENAME
+
+
+def default_threads_path() -> Path:
+    data = os.environ.get('XDG_DATA_HOME')
+    base = Path(data) if data else (Path.home() / '.local/share')
+    return base / THREADS_REL_PATH
+
+
+def default_runtime_dir() -> Path:
+    run = os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
+    if run:
+        return Path(run)
+    return Path(f'/tmp/lumen-runtime-{os.getuid()}')
+
+
+def _atomic_write_private(path: Path, payload: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+@dataclass
+class AssistantConfig:
+    default_provider: str = 'claude'
+    default_folder_mode: str = 'scratch'  # 'scratch' | 'home' | 'custom'
+    custom_default_folder: str = ''
+    full_access_default: bool = False
+    custom_agents: list[dict] = field(default_factory=list)
+
+    @classmethod
+    def load(cls, path: Path | None = None, *, personal: bool = True) -> 'AssistantConfig':
+        cfg = cls()
+        target = path or default_pref_path()
+        if not personal or not target.is_file():
+            return cfg
+        try:
+            data = json.loads(target.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return cfg
+        if not isinstance(data, dict):
+            return cfg
+        if isinstance(data.get('defaultProvider'), str) and data['defaultProvider'].strip():
+            cfg.default_provider = data['defaultProvider'].strip()
+        if data.get('defaultFolderMode') in FOLDER_MODES:
+            cfg.default_folder_mode = data['defaultFolderMode']
+        if isinstance(data.get('customDefaultFolder'), str):
+            cfg.custom_default_folder = data['customDefaultFolder'].strip()
+        if isinstance(data.get('fullAccessDefault'), bool):
+            cfg.full_access_default = data['fullAccessDefault']
+        raw_custom = data.get('customAgents')
+        if isinstance(raw_custom, list):
+            cleaned = []
+            for entry in raw_custom:
+                if not isinstance(entry, dict):
+                    continue
+                cid = str(entry.get('id') or '').strip()
+                cname = str(entry.get('name') or '').strip()
+                ccmd = str(entry.get('command') or '').strip()
+                if cid and cname and ccmd:
+                    cleaned.append(
+                        {
+                            'id': cid if cid.startswith('custom:') else f'custom:{cid}',
+                            'name': cname[:60],
+                            'command': ccmd[:240],
+                            'args': str(entry.get('args') or '').strip()[:240],
+                            'protocol': 'acp',
+                        }
+                    )
+            cfg.custom_agents = cleaned
+        return cfg
+
+    def save(self, path: Path | None = None, *, personal: bool = True) -> bool:
+        if not personal:
+            return True
+        target = path or default_pref_path()
+        payload = json.dumps(
+            {
+                'defaultProvider': self.default_provider,
+                'defaultFolderMode': self.default_folder_mode,
+                'customDefaultFolder': self.custom_default_folder,
+                'fullAccessDefault': bool(self.full_access_default),
+                'customAgents': self.custom_agents,
+            },
+            indent=2,
+        ).encode('utf-8') + b'\n'
+        try:
+            _atomic_write_private(target, payload, 0o600)
+            return True
+        except OSError:
+            return False
+
+
+class _AssistantActivitiesBridge:
+    """Publishes running and approval-paused Assistant turns to `lumen-activities.sock`."""
+
+    def __init__(self, runtime_dir: Path, *, on_show_thread=None, on_stop_thread=None):
+        self.runtime_dir = runtime_dir
+        self.on_show_thread = on_show_thread
+        self.on_stop_thread = on_stop_thread
+        self._sock: socket.socket | None = None
+        self._watch_id = 0
+        self._rx_buf = b''
+        self._lock = threading.Lock()
+
+    def _socket_path(self) -> Path:
+        override = (os.environ.get('LUMEN_ACTIVITIES_SOCKET') or '').strip()
+        if override:
+            return Path(override)
+        return self.runtime_dir / 'lumen-activities.sock'
+
+    def _ensure_connected_locked(self) -> bool:
+        if self._sock is not None:
+            return True
+        spath = self._socket_path()
+        if not spath.exists():
+            return False
+        try:
+            st = os.stat(spath)
+            if not stat.S_ISSOCK(st.st_mode):
+                return False
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(0.4)
+            sock.connect(str(spath))
+            sock.setblocking(False)
+            self._sock = sock
+            if GLib is not None:
+                self._watch_id = GLib.io_add_watch(
+                    sock.fileno(),
+                    GLib.PRIORITY_DEFAULT,
+                    GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                    self._on_readable,
+                )
+            return True
+        except OSError:
+            self._close_locked()
+            return False
+
+    def _on_readable(self, _fd, cond) -> bool:
+        with self._lock:
+            sock = self._sock
+        if sock is None:
+            self._watch_id = 0
+            return False
+        if cond & GLib.IO_IN:
+            try:
+                chunk = sock.recv(4096)
+            except BlockingIOError:
+                return True
+            except OSError:
+                chunk = b''
+            if not chunk:
+                self.close()
+                return False
+            self._rx_buf += chunk
+            while b'\n' in self._rx_buf:
+                raw, self._rx_buf = self._rx_buf.split(b'\n', 1)
+                try:
+                    msg = json.loads(raw.decode('utf-8'))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                act_id = str(msg.get('id') or '')
+                if not act_id.startswith('assistant-'):
+                    continue
+                tid = act_id[len('assistant-'):]
+                cmd = msg.get('cmd')
+                if cmd == 'show' and callable(self.on_show_thread):
+                    self.on_show_thread(tid)
+                elif cmd == 'stop' and callable(self.on_stop_thread):
+                    self.on_stop_thread(tid)
+        if cond & (GLib.IO_HUP | GLib.IO_ERR):
+            self.close()
+            return False
+        return True
+
+    def upsert(self, thread_id: str, title: str, status: str) -> None:
+        payload = {
+            'op': 'upsert',
+            'id': f'assistant-{thread_id}',
+            'app_id': 'org.lumenstep.assistant.desktop',
+            'app_name': 'Assistant',
+            'kind': 'job',
+            'title': title[:120],
+            'status': status[:120],
+            'completed': 0,
+            'total': 0,
+            'can_stop': True,
+        }
+        self._send(payload)
+
+    def remove(self, thread_id: str) -> None:
+        self._send({'op': 'remove', 'id': f'assistant-{thread_id}'})
+
+    def _send(self, payload: dict) -> None:
+        raw = (json.dumps(payload, separators=(',', ':')) + '\n').encode('utf-8')
+        with self._lock:
+            if not self._ensure_connected_locked() or self._sock is None:
+                return
+            try:
+                self._sock.sendall(raw)
+            except OSError:
+                self._close_locked()
+
+    def _close_locked(self) -> None:
+        if self._watch_id and GLib is not None:
+            GLib.source_remove(self._watch_id)
+        self._watch_id = 0
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        self._sock = None
+        self._rx_buf = b''
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+
+class AssistantBroker:
+    """Desktop service managing `LumenAssistant.app`, agent turns, and Settings state."""
+
+    def __init__(
+        self,
+        desktop=None,
+        *,
+        root: Path | None = None,
+        out_dir: Path | None = None,
+        runtime_dir: Path | None = None,
+        pref_path: Path | None = None,
+        threads_path: Path | None = None,
+        home_dir: Path | None = None,
+        theme: str = '',
+        personal: bool = False,
+        on_change=None,
+    ):
+        self.desktop = desktop
+        self.root = Path(root) if root is not None else (Path('/usr/lib/lumenstep') if os.getenv('LUMEN_INSTALLED') else Path('/'))
+        self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else default_runtime_dir()
+        self.out_dir = Path(out_dir) if out_dir is not None else Path(os.getenv('LUMEN_OUT', str(self.runtime_dir)))
+        self.pref_path = Path(pref_path) if pref_path is not None else default_pref_path()
+        self.threads_path = Path(threads_path) if threads_path is not None else default_threads_path()
+        self.home_dir = Path(home_dir) if home_dir is not None else Path.home()
+        self.theme = theme
+        self.personal = bool(personal)
+        self.on_change = on_change
+
+        self.config = AssistantConfig.load(self.pref_path, personal=self.personal)
+        self.socket_path = self.runtime_dir / SOCKET_FILENAME
+        self.trigger_path = self.out_dir / TRIGGER_FILENAME
+        self.lock_path = self.runtime_dir / 'locked'
+
+        self._lock = threading.RLock()
+        self.threads: list[dict] = []
+        self.active_thread_id: str = ''
+        self._turn_handles: dict[str, BaseTurnHandle] = {}
+        self._approval_waiters: dict[str, tuple[threading.Event, dict]] = {}
+        self._mcp_tokens: dict[str, str] = {}
+        self._clients: set[socket.socket] = set()
+        self._pool = ThreadPoolExecutor(max_workers=6)
+        self._provider_cache: list[dict] | None = None
+        self._last_note = ''
+        self._last_error = ''
+        self._ui_proc: subprocess.Popen | None = None
+        self._server_sock: socket.socket | None = None
+        self._server_watch = 0
+        self._trigger_monitor = None
+        self._poll_timer = 0
+        self._stopped = False
+
+        self.activities = _AssistantActivitiesBridge(
+            self.runtime_dir,
+            on_show_thread=lambda tid: self.show(thread_id=tid),
+            on_stop_thread=self.stop_turn,
+        )
+
+        self._load_threads()
+        if not self.threads:
+            self._create_thread_locked()
+        self._start_socket()
+        if GLib is not None:
+            self._start_trigger_watcher()
+
+    # --- Provider Catalog & Auth Probing ---
+
+    def all_provider_specs(self) -> list[dict]:
+        return [*BUILTIN_PROVIDERS, *self.config.custom_agents]
+
+    def refresh_providers(self) -> list[dict]:
+        rows = [probe_provider_status(spec, home=self.home_dir) for spec in self.all_provider_specs()]
+        with self._lock:
+            self._provider_cache = rows
+        return rows
+
+    def providers_snapshot(self) -> list[dict]:
+        with self._lock:
+            if self._provider_cache is not None:
+                return list(self._provider_cache)
+        return self.refresh_providers()
+
+    def _provider_spec(self, provider_id: str) -> dict:
+        specs = self.all_provider_specs()
+        for s in specs:
+            if s['id'] == provider_id:
+                return s
+        return dict(BUILTIN_PROVIDERS[0])
+
+    # --- Settings Snapshot & Mutations ---
+
+    def snapshot(self) -> dict:
+        provs = self.providers_snapshot()
+        prov_ids = [p['id'] for p in provs]
+        def_id = self.config.default_provider if self.config.default_provider in prov_ids else (prov_ids[0] if prov_ids else 'claude')
+        def_idx = prov_ids.index(def_id) if def_id in prov_ids else 0
+        f_idx = FOLDER_MODES.index(self.config.default_folder_mode) if self.config.default_folder_mode in FOLDER_MODES else 0
+        return {
+            'providers': provs,
+            'providerNames': [p['name'] for p in provs],
+            'defaultProvider': def_id,
+            'defaultProviderIndex': def_idx,
+            'defaultFolderMode': self.config.default_folder_mode,
+            'defaultFolderModeIndex': f_idx,
+            'folderModeNames': list(FOLDER_MODE_LABELS),
+            'customDefaultFolder': self.config.custom_default_folder,
+            'fullAccessDefault': bool(self.config.full_access_default),
+            'note': self._last_note,
+            'error': self._last_error,
+        }
+
+    def _emit_change(self) -> None:
+        if callable(self.on_change):
+            if GLib is not None:
+                GLib.idle_add(lambda: (self.on_change(), False)[1])
+            else:
+                self.on_change()
+        self._broadcast_state()
+
+    def set_default_provider(self, id_or_index) -> None:
+        provs = self.providers_snapshot()
+        if isinstance(id_or_index, int) and not isinstance(id_or_index, bool):
+            if not 0 <= id_or_index < len(provs):
+                raise ValueError('Invalid provider index')
+            chosen = provs[id_or_index]['id']
+        elif isinstance(id_or_index, str) and any(p['id'] == id_or_index for p in provs):
+            chosen = id_or_index
+        else:
+            raise ValueError('Unknown Assistant provider')
+        self.config.default_provider = chosen
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    def set_default_folder_mode(self, mode_or_index, custom_path: str | None = None) -> None:
+        if isinstance(mode_or_index, int) and not isinstance(mode_or_index, bool):
+            if not 0 <= mode_or_index < len(FOLDER_MODES):
+                raise ValueError('Invalid folder mode index')
+            mode = FOLDER_MODES[mode_or_index]
+        elif mode_or_index in FOLDER_MODES:
+            mode = str(mode_or_index)
+        else:
+            raise ValueError('Invalid folder mode')
+        self.config.default_folder_mode = mode
+        if custom_path is not None:
+            self.config.custom_default_folder = str(custom_path).strip()
+        self.config.save(self.pref_path, personal=self.personal)
+        self._emit_change()
+
+    def set_full_access_default(self, enabled: bool) -> None:
+        self.config.full_access_default = bool(enabled)
+        self.config.save(self.pref_path, personal=self.personal)
+        if enabled:
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if mcp is not None and not mcp.config.enabled:
+                mcp.set_enabled(True)
+        self._emit_change()
+
+    def add_custom_agent(self, name: str, command: str, args: str = '') -> dict:
+        clean_name = (name or '').strip()[:60]
+        clean_cmd = (command or '').strip()[:240]
+        if not clean_name or not clean_cmd:
+            raise ValueError('Enter both an agent name and an ACP executable command.')
+        cid = f'custom:{uuid.uuid4().hex[:8]}'
+        entry = {'id': cid, 'name': clean_name, 'command': clean_cmd, 'args': (args or '').strip()[:240], 'protocol': 'acp'}
+        self.config.custom_agents.append(entry)
+        self.config.save(self.pref_path, personal=self.personal)
+        self.refresh_providers()
+        self._last_note = f'Added Custom ACP Agent “{clean_name}”.'
+        self._last_error = ''
+        self._emit_change()
+        return entry
+
+    def remove_custom_agent(self, agent_id: str) -> bool:
+        before = len(self.config.custom_agents)
+        self.config.custom_agents = [a for a in self.config.custom_agents if a.get('id') != agent_id]
+        if len(self.config.custom_agents) == before:
+            return False
+        if self.config.default_provider == agent_id:
+            self.config.default_provider = 'claude'
+        self.config.save(self.pref_path, personal=self.personal)
+        self.refresh_providers()
+        self._emit_change()
+        return True
+
+    def launch_provider_login(self, provider_id: str) -> bool:
+        """Open `LumenTerminal` running the official CLI browser sign-in flow."""
+        spec = self._provider_spec(provider_id)
+        bin_name = str(spec.get('binary') or spec.get('command') or '')
+        bin_path = assistant_drivers.find_cli_binary(bin_name)
+        if not bin_path:
+            self._last_error = f"{spec.get('name', 'CLI')} is not installed yet."
+            self._emit_change()
+            return False
+        login_argv = list(spec.get('login_cmd') or [bin_path, 'login'])
+        login_argv[0] = bin_path
+        quoted = ' '.join(subprocess.list2cmdline([a]) if ' ' in a else a for a in login_argv)
+        shell_script = f'{quoted}; echo ""; echo "Press Enter to close…"; read _'
+        try:
+            if shutil.which('xdg-terminal-exec'):
+                subprocess.Popen(['xdg-terminal-exec', 'bash', '-lc', shell_script])
+            elif self.desktop is not None:
+                self.desktop.open('Terminal', args=['-e', 'bash', '-lc', shell_script])
+            else:
+                subprocess.Popen(['bash', '-lc', quoted])
+            self._last_note = f"Opened {spec['name']} sign-in in Terminal."
+            self._last_error = ''
+            if GLib is not None:
+                GLib.timeout_add_seconds(4, lambda: (self.refresh_providers(), self._emit_change(), False)[2])
+            self._emit_change()
+            return True
+        except OSError as exc:
+            self._last_error = str(exc) or 'Could not open Terminal for sign-in.'
+            self._emit_change()
+            return False
+
+    # --- Thread Lifecycle & Persistence ---
+
+    def _scratch_root(self) -> Path:
+        base = self.home_dir / 'LumenStep/Assistant'
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+    def _default_thread_cwd_and_folders(self, thread_id: str, full_access: bool) -> tuple[str, list[str]]:
+        scratch = self._scratch_root() / thread_id
+        scratch.mkdir(parents=True, exist_ok=True)
+        if full_access or self.config.default_folder_mode == 'home':
+            return str(self.home_dir), [str(self.home_dir)]
+        if self.config.default_folder_mode == 'custom' and self.config.custom_default_folder:
+            cp = Path(self.config.custom_default_folder).expanduser()
+            if cp.is_dir():
+                return str(cp), [str(cp)]
+        return str(scratch), []
+
+    def _create_thread_locked(
+        self,
+        *,
+        title: str = 'New Thread',
+        provider: str | None = None,
+        attachment: dict | None = None,
+    ) -> dict:
+        tid = f't-{uuid.uuid4().hex[:8]}'
+        full_acc = bool(self.config.full_access_default)
+        cwd, attached = self._default_thread_cwd_and_folders(tid, full_acc)
+        prov = provider or self.config.default_provider or 'claude'
+        t = {
+            'id': tid,
+            'numeric_id': int(time.time() * 1000) % 2000000000 + len(self.threads) + 1,
+            'title': title,
+            'provider': prov,
+            'mode': 'full_access' if full_acc else 'safe',
+            'cwd': cwd,
+            'attached_folders': attached,
+            'remote_session_id': '',
+            'messages': [],
+            'attachments': [attachment] if isinstance(attachment, dict) else [],
+            'pending_approval': None,
+            'running': False,
+            'status': '',
+            'draft_text': '',
+            'updated_at': time.time(),
+        }
+        self.threads.insert(0, t)
+        self.active_thread_id = tid
+        self._save_threads_locked()
+        return t
+
+    def _load_threads(self) -> None:
+        if not self.personal or not self.threads_path.is_file():
+            return
+        try:
+            data = json.loads(self.threads_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or not isinstance(data.get('threads'), list):
+            return
+        loaded = []
+        for idx, raw in enumerate(data['threads'][:40]):
+            if not isinstance(raw, dict) or not raw.get('id'):
+                continue
+            item = dict(raw)
+            item['running'] = False
+            item['pending_approval'] = None
+            item['status'] = ''
+            item.setdefault('numeric_id', idx + 1)
+            item.setdefault('attached_folders', [])
+            item.setdefault('attachments', [])
+            item.setdefault('messages', [])
+            item.setdefault('mode', 'safe')
+            loaded.append(item)
+        if loaded:
+            self.threads = loaded
+            saved_active = str(data.get('active_thread_id') or '')
+            self.active_thread_id = saved_active if any(t['id'] == saved_active for t in loaded) else loaded[0]['id']
+
+    def _save_threads_locked(self) -> None:
+        if not self.personal:
+            return
+        serializable = []
+        for t in self.threads[:40]:
+            copy_t = {k: v for k, v in t.items() if k not in ('pending_approval',)}
+            serializable.append(copy_t)
+        payload = json.dumps(
+            {'active_thread_id': self.active_thread_id, 'threads': serializable},
+            indent=2,
+            ensure_ascii=False,
+        ).encode('utf-8') + b'\n'
+        try:
+            _atomic_write_private(self.threads_path, payload, 0o600)
+        except OSError:
+            pass
+
+    def _find_thread_locked(self, thread_id: str) -> dict | None:
+        for t in self.threads:
+            if t['id'] == thread_id or str(t.get('numeric_id')) == str(thread_id):
+                return t
+        return None
+
+    def active_turn_count(self) -> int:
+        with self._lock:
+            return sum(1 for t in self.threads if t.get('running'))
+
+    # --- Agent Turn Execution & Inline Approvals ---
+
+    def send_prompt(self, thread_id: str, prompt_text: str) -> dict:
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+        with self._lock:
+            thread = self._find_thread_locked(thread_id) or (self.threads[0] if self.threads else self._create_thread_locked())
+            tid = thread['id']
+            if thread.get('running'):
+                raise RuntimeError('This thread is already running a turn.')
+            clean_prompt = (prompt_text or '').strip()
+            attachments = list(thread.get('attachments') or ())
+            if not clean_prompt and not attachments:
+                raise ValueError('Enter a prompt first.')
+
+            # Ensure Desktop MCP is auto-enabled when user actively submits in LumenAssistant
+            if mcp is not None and not mcp.config.enabled:
+                mcp.set_enabled(True)
+
+            full_prompt_parts = []
+            for att in attachments:
+                if isinstance(att, dict) and att.get('text'):
+                    label = str(att.get('title') or att.get('kind') or 'Context')
+                    full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
+            if clean_prompt:
+                full_prompt_parts.append(clean_prompt)
+            full_prompt = '\n\n'.join(full_prompt_parts)
+
+            if thread['title'] == 'New Thread' and clean_prompt:
+                first_line = clean_prompt.splitlines()[0].strip()
+                thread['title'] = (first_line[:38] + '…') if len(first_line) > 39 else first_line
+
+            thread['attachments'] = []
+            thread['draft_text'] = ''
+            thread['messages'].append(
+                {
+                    'id': f'm-{uuid.uuid4().hex[:8]}',
+                    'role': 'user',
+                    'text': clean_prompt or '(Attached context)',
+                    'attached_count': len(attachments),
+                    'tools': [],
+                }
+            )
+            asst_msg = {
+                'id': f'm-{uuid.uuid4().hex[:8]}',
+                'role': 'assistant',
+                'provider': thread['provider'],
+                'text': '',
+                'thinking': '',
+                'tools': [],
+                'error': '',
+            }
+            thread['messages'].append(asst_msg)
+            thread['running'] = True
+            thread['status'] = 'Starting…'
+            thread['updated_at'] = time.time()
+
+            handle = BaseTurnHandle()
+            self._turn_handles[tid] = handle
+
+            prov_spec = self._provider_spec(thread['provider'])
+            prov_name = prov_spec.get('name', 'Assistant')
+            thread_title = thread['title']
+
+            mcp_token = ''
+            mcp_sock = ''
+            if mcp is not None:
+                mcp_sock = str(mcp.socket_path)
+                mcp_token = mcp.register_session(
+                    thread_id=tid,
+                    mode_getter=lambda t_id=tid: self._get_thread_mode(t_id),
+                    folders_getter=lambda t_id=tid: self._get_thread_allowed_folders(t_id),
+                    permission_requester=lambda title, detail='', tool_name='', t_id=tid: self._request_thread_permission(
+                        t_id, title=title, detail=detail, tool_name=tool_name
+                    ),
+                )
+                self._mcp_tokens[tid] = mcp_token
+
+            full_acc = (thread.get('mode') == 'full_access')
+            cwd = str(self.home_dir) if full_acc else str(thread.get('cwd') or (self._scratch_root() / tid))
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+            attached_dirs = list(thread.get('attached_folders') or ())
+            if full_acc and str(self.home_dir) not in attached_dirs:
+                attached_dirs = [str(self.home_dir), *attached_dirs]
+
+            turn_req = TurnRequest(
+                prompt=full_prompt,
+                cwd=cwd,
+                attached_folders=attached_dirs,
+                full_access=full_acc,
+                mcp_command=resolve_lumen_mcp_command(),
+                mcp_session_token=mcp_token,
+                mcp_socket_path=mcp_sock,
+                remote_session_id=str(thread.get('remote_session_id') or ''),
+            )
+            self._save_threads_locked()
+
+        self.activities.upsert(tid, f'{prov_name} · {thread_title}', 'Working…')
+        self._broadcast_state()
+        self._pool.submit(self._run_turn_worker, tid, prov_spec, turn_req, handle, asst_msg['id'])
+        return {'ok': True, 'thread_id': tid}
+
+    def _get_thread_mode(self, thread_id: str) -> str:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is not None:
+                return str(t.get('mode') or 'safe')
+        return 'full_access' if self.config.full_access_default else 'safe'
+
+    def _get_thread_allowed_folders(self, thread_id: str) -> list[str]:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is not None:
+                roots = []
+                cwd = str(t.get('cwd') or '').strip()
+                if cwd:
+                    roots.append(cwd)
+                for f in t.get('attached_folders') or ():
+                    if isinstance(f, str) and f.strip() and f not in roots:
+                        roots.append(f)
+                return roots
+        return []
+
+    def _request_thread_permission(self, thread_id: str, title: str, detail: str = '', tool_name: str = '') -> bool:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is None:
+                return False
+            if t.get('mode') == 'full_access':
+                return True
+            allowed_tools: set[str] = t.setdefault('_thread_allowed_tools', set())
+            if tool_name and tool_name in allowed_tools:
+                return True
+            req_id = f'perm-{uuid.uuid4().hex[:8]}'
+            ev = threading.Event()
+            box: dict = {}
+            self._approval_waiters[req_id] = (ev, box)
+            t['pending_approval'] = {
+                'id': req_id,
+                'title': title,
+                'detail': detail,
+                'tool_name': tool_name,
+            }
+            t['status'] = f'Needs approval · {title}'
+            prov_name = self._provider_spec(t['provider']).get('name', 'Assistant')
+            t_title = t['title']
+
+        self.activities.upsert(thread_id, f'{prov_name} · {t_title}', f'Needs approval · {title}')
+        self._broadcast_state()
+
+        approved = False
+        if ev.wait(300.0):
+            decision = str(box.get('decision') or 'deny')
+            approved = decision in ('allow_once', 'allow_thread')
+            if decision == 'allow_thread' and tool_name:
+                with self._lock:
+                    t2 = self._find_thread_locked(thread_id)
+                    if t2 is not None:
+                        t2.setdefault('_thread_allowed_tools', set()).add(tool_name)
+
+        with self._lock:
+            self._approval_waiters.pop(req_id, None)
+            t3 = self._find_thread_locked(thread_id)
+            if t3 is not None and (t3.get('pending_approval') or {}).get('id') == req_id:
+                t3['pending_approval'] = None
+                t3['status'] = 'Working…' if approved else 'Permission denied'
+                prov_name = self._provider_spec(t3['provider']).get('name', 'Assistant')
+                self.activities.upsert(thread_id, f'{prov_name} · {t3["title"]}', t3['status'])
+        self._broadcast_state()
+        return approved
+
+    def resolve_approval(self, thread_id: str, approval_id: str, decision: str) -> bool:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            waiter = self._approval_waiters.get(approval_id)
+            if waiter is None and t is not None and isinstance(t.get('pending_approval'), dict):
+                waiter = self._approval_waiters.get(t['pending_approval'].get('id', ''))
+        if waiter is None:
+            return False
+        ev, box = waiter
+        box['decision'] = decision
+        ev.set()
+        return True
+
+    def stop_turn(self, thread_id: str) -> bool:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is None:
+                return False
+            tid = t['id']
+            handle = self._turn_handles.get(tid)
+            pending = t.get('pending_approval')
+            if isinstance(pending, dict):
+                waiter = self._approval_waiters.get(pending.get('id', ''))
+                if waiter is not None:
+                    waiter[1]['decision'] = 'deny'
+                    waiter[0].set()
+        if handle is not None:
+            handle.cancel()
+            return True
+        return False
+
+    def _run_turn_worker(
+        self,
+        thread_id: str,
+        prov_spec: dict,
+        turn_req: TurnRequest,
+        handle: BaseTurnHandle,
+        msg_id: str,
+    ) -> None:
+        prov_name = prov_spec.get('name', 'Assistant')
+        last_bcast = [0.0]
+
+        def _maybe_bcast(force: bool = False):
+            now = time.monotonic()
+            if force or (now - last_bcast[0]) >= 0.08:
+                last_bcast[0] = now
+                self._broadcast_state()
+
+        def on_text(delta: str):
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if t is None:
+                    return
+                for m in reversed(t['messages']):
+                    if m['id'] == msg_id:
+                        m['text'] += delta
+                        break
+                t['status'] = 'Responding…'
+            _maybe_bcast()
+
+        def on_think(delta: str):
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if t is None:
+                    return
+                for m in reversed(t['messages']):
+                    if m['id'] == msg_id:
+                        m['thinking'] = (m.get('thinking') or '') + delta
+                        break
+            _maybe_bcast()
+
+        def on_tool(tc_id: str, label: str, state: str, detail: str):
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if t is None:
+                    return
+                for m in reversed(t['messages']):
+                    if m['id'] == msg_id:
+                        tools = m.setdefault('tools', [])
+                        existing = next((x for x in tools if x.get('id') == tc_id and tc_id), None)
+                        if existing is not None:
+                            if label:
+                                existing['label'] = label
+                            existing['state'] = state
+                            if detail:
+                                existing['detail'] = detail
+                        else:
+                            tools.append({'id': tc_id or uuid.uuid4().hex[:8], 'label': label or 'tool', 'state': state, 'detail': detail})
+                        break
+                if state == 'running' and label:
+                    t['status'] = label
+                    self.activities.upsert(thread_id, f'{prov_name} · {t["title"]}', label)
+            _maybe_bcast(force=True)
+
+        def on_perm(title: str, detail: str, tool_name: str) -> bool:
+            return self._request_thread_permission(thread_id, title=title, detail=detail, tool_name=tool_name)
+
+        def on_remote_sid(sid: str):
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if t is not None:
+                    t['remote_session_id'] = sid
+
+        cb = TurnCallbacks(
+            on_text_delta=on_text,
+            on_thinking_delta=on_think,
+            on_tool_event=on_tool,
+            on_permission_request=on_perm,
+            on_remote_session=on_remote_sid,
+        )
+
+        err_msg = ''
+        try:
+            execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
+        except Exception as exc:
+            if not handle._cancel_event.is_set():
+                err_msg = str(exc) or f'{prov_name} failed to complete the turn.'
+        finally:
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            with self._lock:
+                tok = self._mcp_tokens.pop(thread_id, '')
+                self._turn_handles.pop(thread_id, None)
+                t = self._find_thread_locked(thread_id)
+                if t is not None:
+                    t['running'] = False
+                    t['pending_approval'] = None
+                    t['status'] = ''
+                    for m in reversed(t['messages']):
+                        if m['id'] == msg_id:
+                            if err_msg:
+                                m['error'] = err_msg
+                            elif handle._cancel_event.is_set() and not m['text']:
+                                m['text'] = 'Stopped.'
+                            for tl in m.get('tools') or ():
+                                if tl.get('state') == 'running':
+                                    tl['state'] = 'done'
+                            break
+                    # Drop non-JSON transient set before persisting
+                    t.pop('_thread_allowed_tools', None)
+                    self._save_threads_locked()
+            if mcp is not None and tok:
+                mcp.unregister_session(tok)
+            self.activities.remove(thread_id)
+            self._broadcast_state()
+
+    # --- Launching / Focusing Native `LumenAssistant.app` ---
+
+    def _assistant_binary(self) -> Path | None:
+        candidates = [
+            self.root / 'opt/LumenAssistant.app/LumenAssistant',
+            Path('/opt/LumenAssistant.app/LumenAssistant'),
+            Path(__file__).resolve().parent.parent / 'build/LumenAssistant.app/LumenAssistant',
+        ]
+        for c in candidates:
+            if c.is_file() and os.access(c, os.X_OK):
+                return c
+        return None
+
+    def show(
+        self,
+        *,
+        thread_id: str | None = None,
+        prompt: str | None = None,
+        attachment: dict | None = None,
+        auto_send: bool = False,
+    ) -> bool:
+        if self.lock_path.exists():
+            return False
+        target_tid = ''
+        with self._lock:
+            if thread_id:
+                t = self._find_thread_locked(thread_id)
+                if t is not None:
+                    self.active_thread_id = t['id']
+                    target_tid = t['id']
+            if not target_tid:
+                if (prompt or attachment) and self.threads and self.threads[0]['messages']:
+                    created = self._create_thread_locked(attachment=attachment)
+                    target_tid = created['id']
+                else:
+                    if not self.threads:
+                        self._create_thread_locked()
+                    active = self._find_thread_locked(self.active_thread_id) or self.threads[0]
+                    target_tid = active['id']
+                    if isinstance(attachment, dict):
+                        active.setdefault('attachments', []).append(attachment)
+            active_t = self._find_thread_locked(target_tid)
+            if active_t is not None and prompt and not auto_send:
+                active_t['draft_text'] = prompt
+            self._save_threads_locked()
+
+        self._broadcast_state(raise_window=True)
+
+        if self._ui_proc is None or self._ui_proc.poll() is not None:
+            binary = self._assistant_binary()
+            if binary is not None:
+                env = os.environ.copy()
+                env['LUMEN_APP_ID'] = 'org.lumenstep.assistant'
+                env['LUMEN_ASSISTANT_SOCKET'] = str(self.socket_path)
+                if os.getenv('LUMEN_INSTALLED'):
+                    env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+                cmd = [
+                    str(binary),
+                    '-GSBackend', 'libgnustep-wayland',
+                    '-GSSuppressAppIcon', 'YES',
+                    '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+                ]
+                if self.theme:
+                    cmd.extend(['-GSTheme', self.theme])
+                try:
+                    self._ui_proc = subprocess.Popen(
+                        cmd,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError:
+                    self._ui_proc = None
+
+        if prompt and auto_send and target_tid:
+            try:
+                self.send_prompt(target_tid, prompt)
+            except Exception:
+                pass
+        return True
+
+    # --- Trigger File & Lock Health ---
+
+    def _start_trigger_watcher(self) -> None:
+        if Gio is None:
+            return
+        try:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            self._trigger_monitor = Gio.File.new_for_path(str(self.trigger_path)).monitor_file(
+                Gio.FileMonitorFlags.NONE, None
+            )
+            self._trigger_monitor.connect('changed', lambda *_a: self._consume_trigger())
+        except Exception:
+            self._trigger_monitor = None
+        self._poll_timer = GLib.timeout_add(300, self._poll_tick)
+
+    def _consume_trigger(self) -> None:
+        if self.trigger_path.exists():
+            try:
+                self.trigger_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.show()
+
+    def _poll_tick(self) -> bool:
+        if self._stopped:
+            return False
+        self._consume_trigger()
+        return True
+
+    def on_lock(self) -> None:
+        with self._lock:
+            for t in self.threads:
+                if t.get('mode') == 'full_access' and not self.config.full_access_default:
+                    t['mode'] = 'safe'
+        self._broadcast_state()
+
+    # --- UI Client Socket (`lumen-assistant.sock`) ---
+
+    def ui_state_payload(self, *, raise_window: bool = False) -> dict:
+        mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+        mcp_snap = mcp.snapshot() if mcp is not None else {'enabled': False}
+        with self._lock:
+            threads_out = []
+            for t in self.threads:
+                threads_out.append({k: v for k, v in t.items() if not str(k).startswith('_')})
+            active_id = self.active_thread_id or (threads_out[0]['id'] if threads_out else '')
+        return {
+            'op': 'state',
+            'raise_window': bool(raise_window),
+            'active_thread_id': active_id,
+            'threads': threads_out,
+            'providers': self.providers_snapshot(),
+            'default_provider': self.config.default_provider,
+            'mcp_enabled': bool(mcp_snap.get('enabled')),
+        }
+
+    def _broadcast_state(self, *, raise_window: bool = False) -> None:
+        with self._lock:
+            clients = list(self._clients)
+        if not clients:
+            return
+        raw = (json.dumps(self.ui_state_payload(raise_window=raise_window), separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+        dead = []
+        for c in clients:
+            try:
+                c.sendall(raw)
+            except OSError:
+                dead.append(c)
+        if dead:
+            with self._lock:
+                for d in dead:
+                    self._clients.discard(d)
+                    try:
+                        d.close()
+                    except OSError:
+                        pass
+
+    def _start_socket(self) -> None:
+        try:
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            self.socket_path.unlink(missing_ok=True)
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(self.socket_path))
+            os.chmod(self.socket_path, 0o600)
+            srv.listen(8)
+            self._server_sock = srv
+            if GLib is not None:
+                srv.setblocking(False)
+                self._server_watch = GLib.io_add_watch(
+                    srv.fileno(),
+                    GLib.PRIORITY_DEFAULT,
+                    GLib.IO_IN,
+                    self._on_client_accept,
+                )
+            else:
+                srv.settimeout(0.25)
+                threading.Thread(target=self._accept_loop_headless, daemon=True).start()
+        except OSError:
+            self._server_sock = None
+
+    def _verify_peer_uid(self, conn: socket.socket) -> bool:
+        try:
+            creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            _pid, uid, _gid = struct.unpack('3i', creds)
+            return uid == os.getuid()
+        except OSError:
+            return False
+
+    def _on_client_accept(self, *_args) -> bool:
+        if self._server_sock is None or self._stopped:
+            return False
+        try:
+            conn, _ = self._server_sock.accept()
+        except OSError:
+            return True
+        if not self._verify_peer_uid(conn):
+            conn.close()
+            return True
+        threading.Thread(target=self._handle_ui_client, args=(conn,), daemon=True).start()
+        return True
+
+    def _accept_loop_headless(self) -> None:
+        while not self._stopped and self._server_sock is not None:
+            try:
+                conn, _ = self._server_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not self._verify_peer_uid(conn):
+                conn.close()
+                continue
+            threading.Thread(target=self._handle_ui_client, args=(conn,), daemon=True).start()
+
+    def _handle_ui_client(self, conn: socket.socket) -> None:
+        conn.setblocking(True)
+        with self._lock:
+            self._clients.add(conn)
+        try:
+            init_raw = (json.dumps(self.ui_state_payload(), separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+            conn.sendall(init_raw)
+            buf = b''
+            while not self._stopped:
+                chunk = conn.recv(16384)
+                if not chunk:
+                    break
+                buf += chunk
+                while b'\n' in buf:
+                    line, buf = buf.split(b'\n', 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        msg = json.loads(line.decode('utf-8'))
+                    except (UnicodeDecodeError, ValueError):
+                        continue
+                    if isinstance(msg, dict):
+                        self._dispatch_ui_op(msg)
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                self._clients.discard(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _dispatch_ui_op(self, msg: dict) -> None:
+        op = str(msg.get('op') or '')
+        tid = str(msg.get('thread_id') or self.active_thread_id)
+
+        if op == 'new_thread':
+            with self._lock:
+                self._create_thread_locked(provider=str(msg.get('provider') or '') or None)
+            self._broadcast_state()
+        elif op == 'select_thread':
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None:
+                    self.active_thread_id = t['id']
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'close_thread':
+            self.stop_turn(tid)
+            with self._lock:
+                self.threads = [t for t in self.threads if t['id'] != tid and str(t.get('numeric_id')) != tid]
+                if not self.threads:
+                    self._create_thread_locked()
+                elif not any(t['id'] == self.active_thread_id for t in self.threads):
+                    self.active_thread_id = self.threads[0]['id']
+                self._save_threads_locked()
+            self.activities.remove(tid)
+            self._broadcast_state()
+        elif op == 'set_provider':
+            prov = str(msg.get('provider') or '')
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None and prov:
+                    t['provider'] = prov
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'set_mode':
+            mode = 'full_access' if msg.get('mode') == 'full_access' else 'safe'
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None:
+                    t['mode'] = mode
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'attach_folder':
+            folder = str(msg.get('path') or '').strip()
+            if folder:
+                resolved = str(Path(folder).expanduser().resolve())
+                if os.path.isdir(resolved):
+                    with self._lock:
+                        t = self._find_thread_locked(tid)
+                        if t is not None and resolved not in t['attached_folders']:
+                            t['attached_folders'].append(resolved)
+                            if len(t['attached_folders']) == 1:
+                                t['cwd'] = resolved
+                            self._save_threads_locked()
+                    self._broadcast_state()
+        elif op == 'remove_folder':
+            folder = str(msg.get('path') or '').strip()
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None and folder in t['attached_folders']:
+                    t['attached_folders'].remove(folder)
+                    if not t['attached_folders']:
+                        t['cwd'] = str(self._scratch_root() / t['id'])
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'clear_attachment':
+            idx = int(msg.get('index', -1))
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None:
+                    atts = t.get('attachments') or []
+                    if 0 <= idx < len(atts):
+                        atts.pop(idx)
+                    else:
+                        t['attachments'] = []
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'save_draft':
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None:
+                    t['draft_text'] = str(msg.get('text') or '')
+                    self._save_threads_locked()
+        elif op == 'send':
+            try:
+                self.send_prompt(tid, str(msg.get('text') or ''))
+            except Exception as exc:
+                with self._lock:
+                    t = self._find_thread_locked(tid)
+                    if t is not None:
+                        t['status'] = str(exc)
+                self._broadcast_state()
+        elif op == 'stop':
+            self.stop_turn(tid)
+        elif op == 'stop_all_and_quit':
+            with self._lock:
+                ids = [t['id'] for t in self.threads if t.get('running')]
+            for r_id in ids:
+                self.stop_turn(r_id)
+        elif op == 'approval':
+            self.resolve_approval(
+                tid,
+                str(msg.get('approval_id') or ''),
+                str(msg.get('decision') or 'deny'),
+            )
+        elif op == 'login_provider':
+            self.launch_provider_login(str(msg.get('provider') or 'claude'))
+        elif op == 'refresh_providers':
+            self.refresh_providers()
+            self._broadcast_state()
+        elif op == 'open_settings':
+            if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
+                if GLib is not None:
+                    GLib.idle_add(lambda: (self.desktop.settings.show('actions'), False)[1])
+                else:
+                    self.desktop.settings.show('actions')
+        elif op == 'enable_mcp':
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if mcp is not None:
+                mcp.set_enabled(True)
+            self._broadcast_state()
+
+    def shutdown(self) -> None:
+        self._stopped = True
+        with self._lock:
+            running_ids = list(self._turn_handles.keys())
+        for tid in running_ids:
+            self.stop_turn(tid)
+        if self._poll_timer and GLib is not None:
+            GLib.source_remove(self._poll_timer)
+            self._poll_timer = 0
+        if self._server_watch and GLib is not None:
+            GLib.source_remove(self._server_watch)
+            self._server_watch = 0
+        if self._server_sock is not None:
+            try:
+                self._server_sock.close()
+            except OSError:
+                pass
+            self._server_sock = None
+        if self._ui_proc is not None and self._ui_proc.poll() is None:
+            try:
+                self._ui_proc.terminate()
+            except OSError:
+                pass
+        try:
+            self.socket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.activities.close()
+        self._pool.shutdown(wait=False)

@@ -587,38 +587,6 @@ class Clipboard:
                 del self.qi_recents[12:]
         elif op == 'commit':
             self._restore_quick_insert(channel, self.qi_target)
-        elif op == 'ai_draft':
-            prompt = str(msg.get('prompt') or '').strip()
-            req_id = int(msg.get('req_id') or 0)
-            ai = getattr(self.desktop, 'ai', None)
-            if not prompt or ai is None or not ai.is_feature_ready('quick_insert'):
-                try:
-                    channel.send(json.dumps({
-                        'op': 'ai_draft_reply',
-                        'req_id': req_id,
-                        'ok': False,
-                        'error': 'On-Device AI is unavailable.',
-                    }).encode('utf-8'), socket.MSG_DONTWAIT)
-                except OSError:
-                    pass
-                return True
-
-            def _reply(ok: bool, text_or_err: str):
-                if channel is not self.qi_channel or self.qi_lock_path.exists():
-                    return
-                payload = {
-                    'op': 'ai_draft_reply',
-                    'req_id': req_id,
-                    'ok': bool(ok),
-                    'text': str(text_or_err or '') if ok else '',
-                    'error': '' if ok else str(text_or_err or 'Draft failed.'),
-                }
-                try:
-                    channel.send(json.dumps(payload).encode('utf-8'), socket.MSG_DONTWAIT)
-                except OSError:
-                    pass
-
-            ai.submit_task('draft_text', prompt, _reply, timeout=18.0)
         return True
 
     def show_quick_insert(self):
@@ -643,8 +611,6 @@ class Clipboard:
             output = focused_win.get('output') if focused_win else None
             monitor, width = self.desktop.switcher._resolve_monitor(output)
             height = monitor.get_geometry().height if monitor else 0
-            ai = getattr(self.desktop, 'ai', None)
-            ai_write_ready = bool(ai is not None and hasattr(ai, 'is_feature_ready') and ai.is_feature_ready('quick_insert'))
             payload = {
                 'pid': int(pid or 0),
                 'width': int(width or 0),
@@ -653,7 +619,6 @@ class Clipboard:
                 'title': str(title or ''),
                 'pictures_dir': self._qi_pictures_dir(),
                 'recents': list(self.qi_recents[:12]),
-                'ai_write_ready': ai_write_ready,
             }
             parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
             try:

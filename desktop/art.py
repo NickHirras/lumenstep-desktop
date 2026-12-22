@@ -1144,7 +1144,8 @@ def wallpaper(width, height, dawn=False):
 def icon(c, name):
     palettes = {'Store':('52cefd','3044dd'), 'Files':('69dcff','006bd9'), 'Calendar':('ffffff','e7efff'),
                 'Contacts':('ffbf72','e26239'), 'Mail':('56c6ff','145de2'),
-                'Editor':('31c8c1','2452b7'),'Controls':('ae86ff','5344d7')}
+                'Editor':('31c8c1','2452b7'), 'Assistant':('8b7bff','4c35de'),
+                'Controls':('ae86ff','5344d7')}
     c.save()
     for x,y,a,b in [(13,13,math.pi,1.5*math.pi),(39,13,1.5*math.pi,math.tau),
                     (39,39,0,.5*math.pi),(13,39,.5*math.pi,math.pi)]:
@@ -1193,6 +1194,17 @@ def icon(c, name):
         stroke([(31,24),(41,24)])
         stroke([(36,24),(36,40)])
         stroke([(31,40),(41,40)])
+    elif name=='Assistant':
+        c.set_source_rgba(*color('ffffff'))
+        c.move_to(24, 10)
+        c.curve_to(24, 20, 28, 24, 38, 24)
+        c.curve_to(28, 24, 24, 28, 24, 38)
+        c.curve_to(24, 28, 20, 24, 10, 24)
+        c.curve_to(20, 24, 24, 20, 24, 10)
+        c.close_path()
+        c.stroke()
+        stroke([(39, 10), (39, 16)])
+        stroke([(36, 13), (42, 13)])
     else:
         for y,x in [(14,20),(26,34),(38,23)]:
             stroke([(10,y),(42,y)])

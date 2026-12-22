@@ -1,0 +1,398 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit, security tier, offline store, and stdio framing tests for `lumen_mcp.py`."""
+from __future__ import annotations
+
+import io
+import json
+import mailbox
+import os
+from pathlib import Path
+import plistlib
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import lumen_mcp
+from lumen_mcp import (
+    MCPController,
+    external_mcp_config_snippet,
+    handle_mcp_jsonrpc_message,
+    is_protected_credential_path,
+    keep_both_destination,
+    run_stdio_server,
+)
+
+
+class LumenMCPUnitTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.home = self.base / 'home'
+        self.runtime = self.base / 'run'
+        self.pref = self.home / '.config/lumenstep-mcp.json'
+        self.trash = self.home / '.local/share/Trash/files'
+        self.project = self.home / 'Project'
+        for d in (self.home, self.runtime, self.trash, self.project):
+            d.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.runtime, 0o700)
+        self._orig_env = os.environ.copy()
+        os.environ['HOME'] = str(self.home)
+        os.environ['LUMEN_RUN'] = str(self.runtime)
+        os.environ['XDG_RUNTIME_DIR'] = str(self.runtime)
+        os.environ['LUMEN_TRASH'] = str(self.trash)
+        self.ctrl = MCPController(
+            None,
+            runtime_dir=self.runtime,
+            pref_path=self.pref,
+            home_dir=self.home,
+            personal=True,
+        )
+
+    def tearDown(self):
+        self.ctrl.shutdown()
+        os.environ.clear()
+        os.environ.update(self._orig_env)
+        self._tmp.cleanup()
+
+    def test_defaults_socket_permissions_and_external_gate(self):
+        self.assertFalse(self.ctrl.config.enabled)
+        self.assertFalse(self.ctrl.config.allow_external_clis)
+        self.assertTrue(self.ctrl.socket_path.exists())
+        mode = stat.S_IMODE(os.stat(self.ctrl.socket_path).st_mode)
+        self.assertEqual(mode, 0o600)
+
+        # Disabled by default -> rejects even registered session tokens
+        tok = self.ctrl.register_session(thread_id='t1', mode_getter=lambda: 'safe')
+        with self.assertRaisesRegex(PermissionError, 'off|disabled'):
+            self.ctrl.execute_tool('windows_list', {}, session_token=tok)
+
+        # Enable MCP -> registered Assistant session succeeds, unauthenticated external CLI rejected
+        self.ctrl.set_enabled(True)
+        self.assertTrue(self.pref.is_file())
+        self.assertEqual(stat.S_IMODE(os.stat(self.pref).st_mode), 0o600)
+
+        res = self.ctrl.execute_tool('windows_list', {}, session_token=tok)
+        self.assertIn('windows', res)
+
+        with self.assertRaisesRegex(PermissionError, 'External'):
+            self.ctrl.execute_tool('windows_list', {}, session_token=None)
+
+        # Opting into external CLIs allows tokenless local calls
+        self.ctrl.set_allow_external_clis(True)
+        ext_res = self.ctrl.execute_tool('windows_list', {}, session_token=None)
+        self.assertIn('windows', ext_res)
+
+        snippet = json.loads(external_mcp_config_snippet('/usr/bin/lumen-mcp'))
+        self.assertEqual(snippet['mcpServers']['lumenstep']['command'], '/usr/bin/lumen-mcp')
+
+    def test_screen_lock_blocks_all_tiers_including_full_access(self):
+        self.ctrl.set_enabled(True)
+        tok = self.ctrl.register_session(thread_id='t-yolo', mode_getter=lambda: 'full_access')
+        lock_file = self.runtime / 'locked'
+        lock_file.write_text('1\n', encoding='utf-8')
+        try:
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('windows_list', {}, session_token=tok)
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.list_tools_for_session(tok)
+        finally:
+            lock_file.unlink(missing_ok=True)
+        # Immediately works again once unlocked
+        self.assertIn('windows', self.ctrl.execute_tool('windows_list', {}, session_token=tok))
+
+    def test_credential_shield_and_folder_scopes(self):
+        ssh_dir = self.home / '.ssh'
+        ssh_dir.mkdir(parents=True, exist_ok=True)
+        secret_key = ssh_dir / 'id_ed25519'
+        secret_key.write_text('PRIVATE KEY DATA', encoding='utf-8')
+
+        self.assertTrue(is_protected_credential_path(secret_key, home=self.home))
+        self.assertTrue(is_protected_credential_path(self.home / '.gnupg/secring.gpg', home=self.home))
+        self.assertTrue(is_protected_credential_path(self.home / '.claude/.credentials.json', home=self.home))
+        self.assertFalse(is_protected_credential_path(self.project / 'notes.md', home=self.home))
+
+        note = self.project / 'notes.md'
+        note.write_text('Hello from LumenStep project\n', encoding='utf-8')
+        outside = self.home / 'OutsideSecret.txt'
+        outside.write_text('Outside scope', encoding='utf-8')
+
+        self.ctrl.set_enabled(True)
+        approvals = []
+        # Attach only self.project
+        tok = self.ctrl.register_session(
+            thread_id='t-scoped',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.project)],
+            permission_requester=lambda title, detail='', tool_name='': (approvals.append((title, tool_name)) or True),
+        )
+
+        read_ok = self.ctrl.execute_tool('files_read_text', {'path': str(note)}, session_token=tok)
+        self.assertIn('Hello from LumenStep project', read_ok['content'])
+
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('files_read_text', {'path': str(outside)}, session_token=tok)
+
+        # Even if $HOME is attached in Safe Mode, ~/.ssh remains shielded!
+        tok_home = self.ctrl.register_session(
+            thread_id='t-home',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.home)],
+        )
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('files_read_text', {'path': str(secret_key)}, session_token=tok_home)
+
+        # Tier-3 write inside attached project triggers inline approval in Safe Mode
+        write_target = self.project / 'summary.md'
+        self.ctrl.execute_tool(
+            'files_write_text',
+            {'path': str(write_target), 'content': '# Summary\nClean.'},
+            session_token=tok,
+        )
+        self.assertEqual(write_target.read_text(encoding='utf-8'), '# Summary\nClean.')
+        self.assertEqual(len(approvals), 1)
+
+        # Keep Both collision helper
+        kb = keep_both_destination(write_target)
+        self.assertEqual(kb.name, 'summary (2).md')
+
+    def test_tier_toggles_inline_denial_and_full_access_bypass(self):
+        self.ctrl.set_enabled(True)
+        victim = self.project / 'old-draft.txt'
+        victim.write_text('trash me', encoding='utf-8')
+
+        # 1. Inline denial aborts Tier-3 trash
+        tok_deny = self.ctrl.register_session(
+            thread_id='t-deny',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.project)],
+            permission_requester=lambda *_a, **_kw: False,
+        )
+        with self.assertRaisesRegex(PermissionError, 'declined|denied'):
+            self.ctrl.execute_tool('files_trash', {'paths': [str(victim)]}, session_token=tok_deny)
+        self.assertTrue(victim.exists())
+
+        # 2. Safe Mode blocks `mail_send_message` (Full Access only)
+        safe_tools = [t['name'] for t in self.ctrl.list_tools_for_session(tok_deny)]
+        self.assertNotIn('mail_send_message', safe_tools)
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool(
+                'mail_send_message',
+                {'to': 'ada@example.invalid', 'subject': 'Hi', 'body': 'Test'},
+                session_token=tok_deny,
+            )
+
+        # 3. Full Access exposes `mail_send_message` and bypasses Tier-3 prompts
+        prompt_calls = []
+        tok_full = self.ctrl.register_session(
+            thread_id='t-full',
+            mode_getter=lambda: 'full_access',
+            folders_getter=lambda: [str(self.project)],
+            permission_requester=lambda *_a, **_kw: (prompt_calls.append(1) or False),
+        )
+        full_tools = [t['name'] for t in self.ctrl.list_tools_for_session(tok_full)]
+        self.assertIn('mail_send_message', full_tools)
+        trash_res = self.ctrl.execute_tool('files_trash', {'paths': [str(victim)]}, session_token=tok_full)
+        self.assertFalse(victim.exists())
+        self.assertEqual(len(trash_res['trashed']), 1)
+        self.assertEqual(len(prompt_calls), 0)
+
+        # 4. Turning off Tier 1 Read blocks read tools in Safe Mode
+        self.ctrl.set_tier('tier_read', False)
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('windows_list', {}, session_token=tok_deny)
+
+    def test_offline_stores_calendar_contacts_and_mail(self):
+        self.ctrl.set_enabled(True)
+        tok = self.ctrl.register_session(
+            thread_id='t-stores',
+            mode_getter=lambda: 'safe',
+            permission_requester=lambda *_a, **_kw: True,
+        )
+
+        # Calendar: save .ics event & list it back
+        ev_res = self.ctrl.execute_tool(
+            'calendar_save_event',
+            {
+                'title': 'Design Review',
+                'date': '2026-12-24',
+                'time': '14:00',
+                'duration_minutes': 45,
+                'location': 'Studio B',
+            },
+            session_token=tok,
+        )
+        self.assertTrue(ev_res.get('ok'))
+        listed_ev = self.ctrl.execute_tool(
+            'calendar_list_events',
+            {'start_date': '2026-12-23', 'end_date': '2026-12-26'},
+            session_token=tok,
+        )
+        titles = [e.get('title') for e in listed_ev.get('events', ())]
+        self.assertIn('Design Review', titles)
+
+        # Contacts: save contact & search it back
+        ct_res = self.ctrl.execute_tool(
+            'contacts_save_person',
+            {
+                'first_name': 'Ada',
+                'last_name': 'Lovelace',
+                'email': 'ada@analytical.invalid',
+                'organization': 'Babbage Labs',
+            },
+            session_token=tok,
+        )
+        self.assertTrue(ct_res.get('ok'))
+        found_ct = self.ctrl.execute_tool('contacts_search', {'query': 'Lovelace'}, session_token=tok)
+        emails = [c.get('email') for c in found_ct.get('contacts', ())]
+        self.assertIn('ada@analytical.invalid', emails)
+
+        # Mail: seed local mbox & read message without credentials
+        mail_dir = self.home / 'GNUstep/Library/LumenMail/Mailboxes'
+        mail_dir.mkdir(parents=True, exist_ok=True)
+        inbox_path = mail_dir / 'Inbox.mbox'
+        mb = mailbox.mbox(str(inbox_path))
+        msg = mailbox.mboxMessage()
+        msg['From'] = 'Grace Hopper <grace@navy.invalid>'
+        msg['To'] = 'nick@lumenstep.invalid'
+        msg['Subject'] = 'Compiler Release Notes'
+        msg['Message-ID'] = '<msg-001@navy.invalid>'
+        msg['Date'] = 'Mon, 21 Dec 2026 10:15:00 -0600'
+        msg.set_payload('The A-0 linker passed all checks.\n')
+        mb.add(msg)
+        mb.flush()
+        mb.close()
+
+        mail_list = self.ctrl.execute_tool('mail_search_messages', {'query': 'Compiler'}, session_token=tok)
+        msgs = mail_list.get('messages', [])
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]['subject'], 'Compiler Release Notes')
+
+        mail_body = self.ctrl.execute_tool('mail_read_message', {'message_id': msgs[0]['id']}, session_token=tok)
+        self.assertIn('A-0 linker passed', mail_body.get('body', ''))
+
+    def test_privacy_pill_screen_lease(self):
+        sharing = self.runtime / 'sharing'
+        self.assertFalse(sharing.exists())
+        with self.ctrl._privacy_screen_lease(external=False):
+            self.assertTrue(sharing.is_file())
+            data = json.loads(sharing.read_text(encoding='utf-8'))
+            self.assertIn('LumenAssistant', str(data))
+        self.assertFalse(sharing.exists())
+
+    def test_stdio_ndjson_and_content_length_framing(self):
+        self.ctrl.set_enabled(True)
+        tok = self.ctrl.register_session(thread_id='t-stdio', mode_getter=lambda: 'safe')
+        os.environ['LUMEN_MCP_SESSION_TOKEN'] = tok
+        os.environ['LUMEN_MCP_SOCKET'] = str(self.ctrl.socket_path)
+
+        # 1. NDJSON framing
+        nd_in = io.BytesIO(
+            (
+                json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05'}}) + '\n'
+                + json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n'
+                + json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}) + '\n'
+                + json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'windows_list', 'arguments': {}}}) + '\n'
+            ).encode('utf-8')
+        )
+        nd_out = io.BytesIO()
+        self.assertEqual(run_stdio_server(nd_in, nd_out), 0)
+        lines = [json.loads(l.decode('utf-8')) for l in nd_out.getvalue().splitlines() if l.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]['result']['serverInfo']['name'], 'lumenstep-desktop')
+        self.assertGreaterEqual(len(lines[1]['result']['tools']), 20)
+        self.assertFalse(lines[2]['result']['isError'])
+
+        # 2. Content-Length LSP/MCP framing
+        req_bytes = json.dumps({'jsonrpc': '2.0', 'id': 9, 'method': 'ping'}).encode('utf-8')
+        cl_in = io.BytesIO(f'Content-Length: {len(req_bytes)}\r\n\r\n'.encode('ascii') + req_bytes)
+        cl_out = io.BytesIO()
+        self.assertEqual(run_stdio_server(cl_in, cl_out), 0)
+        raw_reply = cl_out.getvalue()
+        self.assertTrue(raw_reply.startswith(b'Content-Length:'))
+        body = raw_reply.split(b'\r\n\r\n', 1)[1]
+        self.assertEqual(json.loads(body.decode('utf-8'))['id'], 9)
+
+
+def run_live_wayland_bridge_test() -> None:
+    """Exercise live D-Bus `org.lumenstep.MCP` against a real `LumenEditor` Wayland client."""
+    run_dir = Path(os.environ['LUMEN_RUN'])
+    gpbs = subprocess.Popen(['/opt/lumen/gpbs', '--no-fork'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    note = Path.home() / 'Documents/MCPProbe.md'
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text('Initial line\n', encoding='utf-8')
+
+    ed = subprocess.Popen(
+        [
+            '/opt/LumenEditor.app/LumenEditor',
+            '-GSBackend', 'libgnustep-wayland',
+            '-GSTheme', '/work/build/Lumen.theme',
+            '-GSSuppressAppIcon', 'YES',
+            '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+            str(note),
+        ],
+        env=dict(os.environ, LUMEN_APP_ID='org.lumenstep.editor'),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    ctrl = MCPController(None, runtime_dir=run_dir, personal=False)
+    ctrl.set_enabled(True)
+    tok = ctrl.register_session(
+        thread_id='mcp-live',
+        mode_getter=lambda: 'safe',
+        folders_getter=lambda: [str(note.parent)],
+    )
+
+    try:
+        ctx = {}
+        for _ in range(60):
+            res = ctrl.execute_tool('editor_get_open_tabs', {}, session_token=tok)
+            if res.get('tabs'):
+                ctx = res
+                break
+            time.sleep(0.15)
+        assert ctx.get('tabs'), f'Expected live LumenEditor org.lumenstep.MCP export, got {ctx}'
+        assert 'Initial line' in json.dumps(ctx), f'Missing note text in context: {ctx}'
+
+        edit_res = ctrl.execute_tool(
+            'editor_edit_tab',
+            {'mode': 'append', 'text': 'Appended line\n'},
+            session_token=tok,
+        )
+        assert edit_res.get('ok'), f'Live editor_edit_tab failed: {edit_res}'
+
+        ctx2 = ctrl.execute_tool('editor_get_open_tabs', {}, session_token=tok)
+        assert 'Appended line' in json.dumps(ctx2), f'Updated buffer not reflected in context: {ctx2}'
+
+        # Screen lock blocks live MCP execution immediately
+        (run_dir / 'locked').write_text('1\n', encoding='utf-8')
+        try:
+            denied = False
+            try:
+                ctrl.execute_tool('editor_get_open_tabs', {}, session_token=tok)
+            except PermissionError:
+                denied = True
+            assert denied
+        finally:
+            (run_dir / 'locked').unlink(missing_ok=True)
+        Path('/out/passed').touch()
+    finally:
+        ctrl.shutdown()
+        ed.terminate()
+        gpbs.terminate()
+        subprocess.run(['/opt/lumen/labwc-native', '--exit'], check=False)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) >= 2 and sys.argv[1] == 'wayland':
+        run_live_wayland_bridge_test()
+        print('LIVE_WAYLAND_MCP_BRIDGE_OK')
+        raise SystemExit(0)
+    unittest.main()

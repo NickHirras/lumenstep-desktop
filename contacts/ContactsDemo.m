@@ -3672,8 +3672,70 @@ static NSString *contactsReadVCardFile(NSString *path) {
     [self importVCardFiles:[panel filenames]];
 }
 
+static NSString *contactsPercentDecode(NSString *raw) {
+    if (![raw length]) return @"";
+    NSString *plusFixed = [raw stringByReplacingOccurrencesOfString:@"+" withString:@" "];
+    NSString *decoded = [plusFixed stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+    return decoded ?: plusFixed;
+}
+
+- (BOOL)openContactDraftURI:(NSString *)rawURI {
+    NSString *s = [rawURI stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *low = [s lowercaseString];
+    if (![low hasPrefix:@"lumen-contact-draft:"] && ![low hasPrefix:@"lumen-contacts-draft:"]) return NO;
+    if (editing || merging || creatingGroup || onlineWriting || [LMReview activeIn:[self window]]) {
+        [self showNotice:@"Finish or cancel your current edit before opening a new contact draft." isError:YES isPositive:NO];
+        return YES;
+    }
+    NSRange q = [s rangeOfString:@"?"];
+    NSString *query = (q.location != NSNotFound) ? [s substringFromIndex:q.location + 1] : @"";
+    NSString *first = @"", *last = @"", *fullName = @"", *email = @"", *phone = @"", *org = @"", *job = @"", *note = @"";
+    for (NSString *pair in [query componentsSeparatedByString:@"&"]) {
+        NSRange eq = [pair rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[pair substringToIndex:eq.location] lowercaseString];
+        NSString *v = contactsPercentDecode([pair substringFromIndex:eq.location + 1]);
+        if ([k isEqualToString:@"first"] || [k isEqualToString:@"first_name"]) first = v;
+        else if ([k isEqualToString:@"last"] || [k isEqualToString:@"last_name"]) last = v;
+        else if ([k isEqualToString:@"name"]) fullName = v;
+        else if ([k isEqualToString:@"email"]) email = v;
+        else if ([k isEqualToString:@"phone"] || [k isEqualToString:@"mobile"]) phone = v;
+        else if ([k isEqualToString:@"org"] || [k isEqualToString:@"organization"] || [k isEqualToString:@"company"]) org = v;
+        else if ([k isEqualToString:@"title"] || [k isEqualToString:@"job_title"]) job = v;
+        else if ([k isEqualToString:@"note"] || [k isEqualToString:@"notes"]) note = v;
+    }
+    if (![first length] && ![last length] && [fullName length]) {
+        NSRange sp = [fullName rangeOfString:@" "];
+        if (sp.location == NSNotFound) { first = fullName; }
+        else {
+            first = [fullName substringToIndex:sp.location];
+            last = [[fullName substringFromIndex:sp.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        }
+    }
+    if ([self isOnlineMode]) {
+        [self switchToLocalGroup:nil favorites:NO];
+    }
+    if (!store) { [self explainRecovery]; return YES; }
+    creating = YES;
+    [self showEditForm];
+    if (editing && !editingOnline && [fields count] >= 7) {
+        NSArray *vals = [NSArray arrayWithObjects:first, last, job, org, email, phone, note, nil];
+        for (NSUInteger i = 0; i < 7; i++) {
+            [[fields objectAtIndex:i] setStringValue:[vals objectAtIndex:i]];
+        }
+        [self controlTextDidChange:nil];
+    }
+    if ([self window]) [[self window] makeKeyAndOrderFront:nil];
+    return YES;
+}
+
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
     if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
+    for (id item in urls) {
+        if ([item isKindOfClass:[NSString class]] && [self openContactDraftURI:item]) {
+            return YES;
+        }
+    }
     NSMutableArray *paths = [NSMutableArray array];
     for (id item in urls) {
         NSString *p = contactsPathFromURI(item);
@@ -3693,6 +3755,51 @@ static NSString *contactsReadVCardFile(NSString *path) {
     }
     [self importVCardFiles:paths];
     return YES;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        ([self isOnlineMode] ? @"online" : @"local"), @"mode",
+        [NSNumber numberWithBool:editing], @"editing",
+        nil];
+    if ([self isOnlineMode]) {
+        NSDictionary *row = [self currentOnlineContact];
+        if ([row isKindOfClass:[NSDictionary class]]) {
+            [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                jsonString(row, @"id"), @"id",
+                jsonString(row, @"title"), @"name",
+                jsonString(row, @"email"), @"email",
+                jsonString(row, @"phone"), @"phone",
+                jsonString(row, @"company"), @"organization",
+                nil] forKey:@"selected_contact"];
+        }
+    } else if (selection) {
+        NSString *fn = property(selection, ADFirstNameProperty);
+        NSString *ln = property(selection, ADLastNameProperty);
+        NSString *disp = [[NSString stringWithFormat:@"%@ %@", fn, ln] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            ([selection uniqueId] ?: @""), @"id",
+            disp, @"name",
+            primaryText(selection, ADEmailProperty), @"email",
+            primaryText(selection, ADPhoneProperty), @"phone",
+            property(selection, ADOrganizationProperty), @"organization",
+            property(selection, ADJobTitleProperty), @"job_title",
+            nil] forKey:@"selected_contact"];
+    }
+    return ctx;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    (void)args;
+    if ([op isEqualToString:@"reload_contacts"]) {
+        if (!editing && !merging) {
+            [book release];
+            book = [[ADAddressBook alloc] init];
+            [self reloadContacts];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Unknown Contacts MCP operation.", @"error", nil];
 }
 
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
@@ -3868,6 +3975,14 @@ static NSString *contactsReadVCardFile(NSString *path) {
 
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
     return [surface lumenActivateWithOptions:options];
+}
+
+- (NSDictionary *)lumenMCPContext {
+    return [surface lumenMCPContext];
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    return [surface lumenMCPPerform:op arguments:args];
 }
 
 - (BOOL)lumenPrepareSessionExit {

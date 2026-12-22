@@ -1,0 +1,1937 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// LumenStep Assistant: native GNUstep / LumenKit client for subscription CLI agents & lumen-mcp.
+#define _GNU_SOURCE
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenTabSidebar.inc"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenProgress.inc"
+#import "../kit/LumenBeside.inc"
+#import "../kit/LumenChoice.h"
+#import "../kit/LumenMenu.h"
+#import "../kit/LumenClipboard.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static NSString *dictStr(NSDictionary *d, NSString *key) {
+    if (![d isKindOfClass:[NSDictionary class]]) return @"";
+    id v = [d objectForKey:key];
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    if ([v respondsToSelector:@selector(stringValue)]) return [v stringValue];
+    return @"";
+}
+
+static BOOL dictBool(NSDictionary *d, NSString *key) {
+    if (![d isKindOfClass:[NSDictionary class]]) return NO;
+    id v = [d objectForKey:key];
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+}
+
+static NSInteger dictInt(NSDictionary *d, NSString *key) {
+    if (![d isKindOfClass:[NSDictionary class]]) return 0;
+    id v = [d objectForKey:key];
+    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+}
+
+static NSArray *dictArr(NSDictionary *d, NSString *key) {
+    if (![d isKindOfClass:[NSDictionary class]]) return [NSArray array];
+    id v = [d objectForKey:key];
+    return [v isKindOfClass:[NSArray class]] ? (NSArray *)v : [NSArray array];
+}
+
+static NSDictionary *dictSub(NSDictionary *d, NSString *key) {
+    if (![d isKindOfClass:[NSDictionary class]]) return nil;
+    id v = [d objectForKey:key];
+    return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : nil;
+}
+
+static NSString *displayFolderLabel(NSString *path) {
+    if (![path length]) return @"Scratch";
+    NSString *home = NSHomeDirectory();
+    if ([home length] && [path isEqualToString:home]) return @"Home (~/)";
+    NSString *last = [path lastPathComponent];
+    return [last length] ? last : path;
+}
+
+@class AssistantWindowController;
+@class AssistantAppDelegate;
+
+// ============================================================================
+// UNIX Socket Client to assistant_broker.py ($XDG_RUNTIME_DIR/lumen-assistant.sock)
+// ============================================================================
+
+@interface AssistantBrokerClient : NSObject {
+@public
+    int sockFD;
+    NSMutableData *rxBuf;
+    NSDictionary *state;
+    AssistantAppDelegate *delegate;
+}
++ (AssistantBrokerClient *)shared;
+- (NSString *)socketPath;
+- (BOOL)ensureConnected;
+- (void)disconnect;
+- (void)sendOp:(NSDictionary *)payload;
+- (void)pollIncoming;
+@end
+
+@interface AssistantAppDelegate : NSObject {
+@public
+    NSMutableArray *controllers;
+    NSTimer *pollTimer;
+    BOOL forceTerminate;
+}
+- (AssistantWindowController *)primaryController;
+- (AssistantWindowController *)openWindowWithThreadID:(NSString *)threadID beside:(NSWindow *)sourceWin;
+- (void)controllerDidClose:(AssistantWindowController *)ctrl;
+- (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise;
+- (void)openSettingsActions:(id)sender;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)action arguments:(NSDictionary *)args;
+@end
+
+@implementation AssistantBrokerClient
++ (AssistantBrokerClient *)shared {
+    static AssistantBrokerClient *inst = nil;
+    if (!inst) inst = [AssistantBrokerClient new];
+    return inst;
+}
+- (id)init {
+    if ((self = [super init])) {
+        sockFD = -1;
+        rxBuf = [NSMutableData new];
+    }
+    return self;
+}
+- (void)dealloc {
+    [self disconnect];
+    [rxBuf release];
+    [state release];
+    [super dealloc];
+}
+- (NSString *)socketPath {
+    const char *override = getenv("LUMEN_ASSISTANT_SOCKET");
+    if (override && override[0]) return [NSString stringWithUTF8String:override];
+    const char *run = getenv("LUMEN_RUN");
+    if (!run || !run[0]) run = getenv("XDG_RUNTIME_DIR");
+    if (run && run[0]) {
+        return [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumen-assistant.sock"];
+    }
+    return [NSString stringWithFormat:@"/tmp/lumen-runtime-%d/lumen-assistant.sock", (int)getuid()];
+}
+- (void)disconnect {
+    if (sockFD >= 0) {
+        close(sockFD);
+        sockFD = -1;
+    }
+    [rxBuf setLength:0];
+}
+- (BOOL)ensureConnected {
+    if (sockFD >= 0) return YES;
+    NSString *path = [self socketPath];
+    const char *cpath = [path fileSystemRepresentation];
+    if (!cpath || strlen(cpath) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return NO;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, cpath, sizeof(addr.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return NO;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    sockFD = fd;
+    [rxBuf setLength:0];
+    return YES;
+}
+- (void)sendOp:(NSDictionary *)payload {
+    if (!payload) return;
+    if (![self ensureConnected]) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!data || ![data length]) return;
+    NSMutableData *wire = [NSMutableData dataWithData:data];
+    const char nl = '\n';
+    [wire appendBytes:&nl length:1];
+    const uint8_t *bytes = [wire bytes];
+    size_t len = [wire length];
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(sockFD, bytes + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) {
+            off += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = { .fd = sockFD, .events = POLLOUT };
+            if (poll(&pfd, 1, 250) <= 0) break;
+        } else {
+            [self disconnect];
+            return;
+        }
+    }
+}
+- (void)pollIncoming {
+    if (![self ensureConnected]) return;
+    char chunk[16384];
+    for (;;) {
+        ssize_t n = recv(sockFD, chunk, sizeof(chunk), MSG_DONTWAIT);
+        if (n > 0) {
+            [rxBuf appendBytes:chunk length:(NSUInteger)n];
+        } else if (n == 0) {
+            [self disconnect];
+            break;
+        } else {
+            if (errno == EINTR) continue;
+            if (errno != EAGAIN && errno != EWOULDBLOCK) [self disconnect];
+            break;
+        }
+    }
+    for (;;) {
+        const char *bytes = [rxBuf bytes];
+        NSUInteger len = [rxBuf length];
+        const char *nl = len ? memchr(bytes, '\n', len) : NULL;
+        if (!nl) break;
+        NSUInteger lineLen = (NSUInteger)(nl - bytes);
+        NSData *line = [NSData dataWithBytes:bytes length:lineLen];
+        [rxBuf replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
+        if (!lineLen) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *msg = (NSDictionary *)obj;
+            if ([dictStr(msg, @"op") isEqualToString:@"state"]) {
+                [state release];
+                state = [msg retain];
+                BOOL shouldRaise = dictBool(msg, @"raise_window");
+                [delegate brokerDidUpdateState:msg raiseWindow:shouldRaise];
+            }
+        }
+    }
+}
+@end
+
+// ============================================================================
+// Custom Flipped Views, Composer Editor & Feed Canvas
+// ============================================================================
+
+@interface AssistantFlippedView : NSView
+@end
+@implementation AssistantFlippedView
+- (BOOL)isFlipped { return YES; }
+@end
+
+@protocol AssistantDropTarget <NSObject>
+- (BOOL)acceptDroppedFolders:(NSArray *)paths;
+@end
+
+@interface AssistantRootView : AssistantFlippedView {
+@public
+    id<AssistantDropTarget> dropOwner;
+}
+@end
+@implementation AssistantRootView
+- (void)drawRect:(NSRect)dirty {
+    [LMColorWindowBg() setFill];
+    NSRectFill(dirty);
+}
+- (NSArray *)extractDirectoryPaths:(id<NSDraggingInfo>)sender {
+    id raw = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
+    if (![raw isKindOfClass:[NSArray class]]) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *dirs = [NSMutableArray array];
+    for (id item in raw) {
+        if (![item isKindOfClass:[NSString class]]) continue;
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:item isDirectory:&isDir] && isDir) {
+            [dirs addObject:item];
+        }
+    }
+    return [dirs count] ? dirs : nil;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return [[self extractDirectoryPaths:sender] count] ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray *dirs = [self extractDirectoryPaths:sender];
+    if (![dirs count] || !dropOwner) return NO;
+    return [dropOwner acceptDroppedFolders:dirs];
+}
+@end
+
+@interface AssistantBarView : AssistantFlippedView {
+@public
+    BOOL drawsBottomRule;
+    BOOL drawsTopRule;
+}
+@end
+@implementation AssistantBarView
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(dirty);
+    [LMRawColor(p.border) setFill];
+    NSRect b = [self bounds];
+    if (drawsBottomRule) NSRectFill(NSMakeRect(0, NSHeight(b) - LMStrokeRule, NSWidth(b), LMStrokeRule));
+    if (drawsTopRule) NSRectFill(NSMakeRect(0, 0, NSWidth(b), LMStrokeRule));
+}
+@end
+
+@protocol AssistantComposerDelegate <NSObject>
+- (void)composerDidRequestSend;
+- (void)composerTextDidChange:(NSString *)text;
+@end
+
+@interface AssistantComposerTextView : NSTextView {
+@public
+    id<AssistantComposerDelegate> composerDelegate;
+    NSString *placeholder;
+}
+@end
+@implementation AssistantComposerTextView
+- (void)dealloc {
+    [placeholder release];
+    [super dealloc];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    unichar ch = [chars length] ? [chars characterAtIndex:0] : 0;
+    NSUInteger mods = [event modifierFlags];
+    if ((ch == '\r' || ch == '\n') && (mods & (NSControlKeyMask | NSCommandKeyMask))) {
+        [composerDelegate composerDidRequestSend];
+        return;
+    }
+    [super keyDown:event];
+}
+- (void)didChangeText {
+    [super didChangeText];
+    [composerDelegate composerTextDidChange:[self string] ?: @""];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)rect {
+    [super drawRect:rect];
+    if (![[self string] length] && [placeholder length]) {
+        LMPalette p = LMPaletteCurrent();
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        NSPoint origin = [self textContainerOrigin];
+        [placeholder drawAtPoint:NSMakePoint(origin.x + 5.0, origin.y + 1.0) withAttributes:attrs];
+    }
+}
+@end
+
+// Drawn card descriptor inside the conversation feed
+@interface AssistantFeedCard : NSObject {
+@public
+    BOOL isUser;
+    BOOL isApproval;
+    BOOL isOnboarding;
+    NSRect frame;
+    NSString *title;
+    NSString *body;
+    NSString *errorText;
+    NSString *badge;
+    NSArray *tools;
+}
+@end
+@implementation AssistantFeedCard
+- (void)dealloc {
+    [title release];
+    [body release];
+    [errorText release];
+    [badge release];
+    [tools release];
+    [super dealloc];
+}
+@end
+
+@interface AssistantFeedView : AssistantFlippedView {
+@public
+    NSMutableArray *cards;
+    NSString *emptyHeading;
+    NSString *emptySubtitle;
+}
+@end
+@implementation AssistantFeedView
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        cards = [NSMutableArray new];
+    }
+    return self;
+}
+- (void)dealloc {
+    [cards release];
+    [emptyHeading release];
+    [emptySubtitle release];
+    [super dealloc];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.canvas) setFill];
+    NSRectFill(dirty);
+
+    if ([emptyHeading length]) {
+        NSRect b = [self bounds];
+        CGFloat padX = MAX(24.0, floor((NSWidth(b) - 520.0) * 0.5));
+        CGFloat w = MAX(200.0, NSWidth(b) - 2.0 * padX);
+        NSDictionary *hAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeHeadingSize, YES), NSFontAttributeName,
+            LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+        NSDictionary *sAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+            LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        [emptyHeading drawInRect:NSMakeRect(padX, 28.0, w, 30.0) withAttributes:hAttrs];
+        if ([emptySubtitle length]) {
+            [emptySubtitle drawInRect:NSMakeRect(padX, 60.0, w, 48.0) withAttributes:sAttrs];
+        }
+    }
+
+    NSDictionary *titleAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
+        LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
+    NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *errAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
+        LMRawColor(p.critical), NSForegroundColorAttributeName, nil];
+
+    for (AssistantFeedCard *c in cards) {
+        if (!NSIntersectsRect(dirty, NSInsetRect(c->frame, -4, -4))) continue;
+        if (c->isUser) {
+            NSBezierPath *bubble = [NSBezierPath bezierPathWithRoundedRect:c->frame xRadius:12.0 yRadius:12.0];
+            [LMRawColor(p.accentSoft) setFill];
+            [bubble fill];
+            [[LMRawColor(p.accentBorder) colorWithAlphaComponent:0.35] setStroke];
+            [bubble setLineWidth:LMStrokeRule];
+            [bubble stroke];
+            CGFloat ty = NSMinY(c->frame) + 10.0;
+            if ([c->badge length]) {
+                NSDictionary *bAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(11.0, YES), NSFontAttributeName,
+                    LMRawColor(p.accentText), NSForegroundColorAttributeName, nil];
+                [c->badge drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, ty, NSWidth(c->frame) - 28.0, 16.0) withAttributes:bAttrs];
+                ty += 18.0;
+            }
+            [c->body drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, ty, NSWidth(c->frame) - 28.0, MAX(18.0, NSMaxY(c->frame) - ty - 8.0))
+                 withAttributes:bodyAttrs];
+        } else if (c->isApproval || c->isOnboarding) {
+            NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:c->frame xRadius:10.0 yRadius:10.0];
+            [LMRawColor(p.surfaceAltBg) setFill];
+            [box fill];
+            unsigned rimHex = c->isApproval ? p.warning : p.accentBorder;
+            [LMRawColor(rimHex) setStroke];
+            [box setLineWidth:1.25];
+            [box stroke];
+            NSDictionary *headA = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(LMTypeLabelSize, YES), NSFontAttributeName,
+                LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+            [c->title drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMinY(c->frame) + 12.0, NSWidth(c->frame) - 28.0, 22.0)
+                  withAttributes:headA];
+            if ([c->body length]) {
+                NSDictionary *detA = [NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
+                    LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
+                [c->body drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMinY(c->frame) + 36.0, NSWidth(c->frame) - 28.0, MAX(18.0, NSHeight(c->frame) - 86.0))
+                     withAttributes:detA];
+            }
+        } else {
+            CGFloat x = NSMinX(c->frame);
+            CGFloat y = NSMinY(c->frame);
+            CGFloat w = NSWidth(c->frame);
+            if ([c->title length]) {
+                [c->title drawInRect:NSMakeRect(x, y + 4.0, MAX(60.0, w - 76.0), 18.0) withAttributes:titleAttrs];
+                y += 24.0;
+            }
+            for (NSDictionary *tl in c->tools) {
+                NSString *tLabel = dictStr(tl, @"label");
+                NSString *tState = dictStr(tl, @"state");
+                if (![tLabel length]) tLabel = @"Tool";
+                NSString *glyph = [tState isEqualToString:@"running"] ? @"● " : ([tState isEqualToString:@"error"] ? @"✕ " : @"✓ ");
+                unsigned gHex = [tState isEqualToString:@"running"] ? p.accentText : ([tState isEqualToString:@"error"] ? p.critical : p.success);
+                NSString *pillStr = [glyph stringByAppendingString:tLabel];
+                NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
+                    LMRawColor(gHex), NSForegroundColorAttributeName, nil];
+                CGFloat pw = MIN(w, ceil([pillStr sizeWithAttributes:pAttrs].width) + 20.0);
+                NSRect pr = NSMakeRect(x, y, pw, 24.0);
+                NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:pr xRadius:7.0 yRadius:7.0];
+                [LMRawColor(p.surfaceAltBg) setFill];
+                [pill fill];
+                [[LMRawColor(p.border) colorWithAlphaComponent:0.9] setStroke];
+                [pill setLineWidth:LMStrokeRule];
+                [pill stroke];
+                LMDrawLabel(pillStr, NSMakeRect(x + 10.0, y + 4.0, pw - 20.0, 16.0),
+                            LMFont(LMTypeCaptionSize, YES), LMRawColor(gHex));
+                y += 28.0;
+            }
+            if ([c->body length]) {
+                y += 2.0;
+                CGFloat bh = MAX(20.0, NSMaxY(c->frame) - y - ([c->errorText length] ? 28.0 : 4.0));
+                [c->body drawInRect:NSMakeRect(x, y, w, bh) withAttributes:bodyAttrs];
+                y += bh;
+            }
+            if ([c->errorText length]) {
+                NSRect er = NSMakeRect(x, NSMaxY(c->frame) - 26.0, w, 24.0);
+                [c->errorText drawInRect:er withAttributes:errAttrs];
+            }
+        }
+    }
+}
+@end
+
+// ============================================================================
+// Document Window Subclass & Window Controller
+// ============================================================================
+
+@interface AssistantWindow : LMDocumentWindow
+@end
+
+@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, AssistantComposerDelegate, AssistantDropTarget> {
+@public
+    AssistantWindow *window;
+    AssistantRootView *root;
+    LMTabSidebar *sidebar;
+    AssistantFlippedView *pageView;
+    AssistantBarView *scopeBar;
+    LMScrollView *feedScroll;
+    AssistantFeedView *feedDoc;
+    LMLoadingIndicator *loadingIndicator;
+    NSTextField *loadingLabel;
+    LMBarButton *jumpLatestBtn;
+    AssistantBarView *composerArea;
+    NSScrollView *composerScroll;
+    AssistantComposerTextView *composerText;
+    LMChoice *providerChoice;
+    LMBarButton *addFolderBtn;
+    LMBarButton *sendStopBtn;
+    LMBarButton *mcpStatusBtn;
+    LMBarButton *modeBtn;
+    NSMutableArray *folderButtons;
+    NSMutableArray *attachmentButtons;
+    NSMutableArray *feedButtons;
+    NSArray *providerIDs;
+    NSString *selectedThreadID;
+    NSString *lastSyncedDraftThreadID;
+    NSUInteger lastMessageSignature;
+    BOOL stickToBottom;
+    BOOL syncingUI;
+}
+- (id)initWithThreadID:(NSString *)tid;
+- (CGFloat)headerInset;
+- (NSDictionary *)currentThread;
+- (NSDictionary *)providerForID:(NSString *)pid;
+- (void)layoutInterface;
+- (void)scrollToFeedBottom;
+- (void)updateSendButtonForThread:(NSDictionary *)t;
+- (void)rebuildFeedFromThread:(NSDictionary *)t;
+- (void)applyBrokerState:(NSDictionary *)state;
+- (void)requestEnableFullAccess:(id)sender;
+- (void)toggleSafetyMode:(id)sender;
+- (void)attachFolderDialog:(id)sender;
+- (void)sendOrStop:(id)sender;
+- (void)openBeside:(id)sender;
+@end
+
+@implementation AssistantWindow
+- (NSString *)lumenDocumentTitle {
+    AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
+    NSDictionary *t = ctrl ? [ctrl currentThread] : nil;
+    NSString *title = dictStr(t, @"title");
+    return [title length] ? title : @"Assistant";
+}
+- (NSMenu *)lumenDocumentMenu {
+    if ([LMReview activeIn:self]) return nil;
+    AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
+    if (!ctrl) return nil;
+    NSMenu *m = [[[NSMenu alloc] initWithTitle:@"Thread"] autorelease];
+    [[m addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@""] setTarget:ctrl];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Actions & AI Settings…" action:@selector(openSettingsActions:) keyEquivalent:@""]
+        setTarget:[NSApp delegate]];
+    return m;
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
+    LMReview *sheet = [LMReview activeIn:self];
+    if (sheet) {
+        if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"] &&
+            ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask))) {
+            [sheet cancel:self];
+            return YES;
+        }
+        return [sheet performKeyEquivalent:event];
+    }
+    if (!ctrl) return [super performKeyEquivalent:event];
+    NSString *s = [[event charactersIgnoringModifiers] lowercaseString];
+    NSUInteger flags = [event modifierFlags];
+    if ([s length] == 1 && [s characterAtIndex:0] == 27) {
+        if ([ctrl->sidebar isSearching]) {
+            [ctrl->sidebar endSearch];
+            return YES;
+        }
+        NSDictionary *t = [ctrl currentThread];
+        if (dictBool(t, @"running")) {
+            [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"stop", @"op", dictStr(t, @"id"), @"thread_id", nil]];
+            return YES;
+        }
+    }
+    if (flags & (NSCommandKeyMask | NSControlKeyMask)) {
+        BOOL shift = (flags & NSShiftKeyMask) != 0;
+        BOOL alt = (flags & NSAlternateKeyMask) != 0;
+        if ([s isEqual:@"n"]) {
+            if (alt || shift) [ctrl openBeside:nil];
+            else [ctrl newTab:nil];
+            return YES;
+        }
+        if ([s isEqual:@"o"] && !shift) {
+            [ctrl attachFolderDialog:nil];
+            return YES;
+        }
+        if ([s isEqual:@"a"] && shift) {
+            [ctrl->sidebar searchTabs:nil];
+            return YES;
+        }
+        if ([s isEqual:@"w"]) {
+            if (shift) {
+                [self performClose:nil];
+            } else {
+                NSDictionary *t = [ctrl currentThread];
+                if (t) [ctrl closeTabID:dictInt(t, @"numeric_id")];
+            }
+            return YES;
+        }
+        if ([s isEqual:@","]) {
+            [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:nil];
+            return YES;
+        }
+        if ([s isEqual:@"q"]) {
+            [NSApp terminate:nil];
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+- (void)sendEvent:(NSEvent *)event {
+    AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
+    NSEventType type = [event type];
+    if (ctrl && ctrl->sidebar && (type == NSMouseMoved || type == NSLeftMouseDragged)) {
+        [ctrl->sidebar trackPointer:event];
+    }
+    if (type == NSKeyDown) {
+        if (![LMReview activeIn:self] && ctrl && ctrl->sidebar && [ctrl->sidebar handleSearchKey:event]) {
+            return;
+        }
+        if ([LMReview activeIn:self] ||
+            ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) ||
+            [[event charactersIgnoringModifiers] isEqual:@"\033"]) {
+            if ([self performKeyEquivalent:event]) return;
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
+@implementation AssistantWindowController
+- (id)initWithThreadID:(NSString *)tid {
+    if ((self = [super init])) {
+        selectedThreadID = [tid copy];
+        folderButtons = [NSMutableArray new];
+        attachmentButtons = [NSMutableArray new];
+        feedButtons = [NSMutableArray new];
+        stickToBottom = YES;
+
+        NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
+        window = [[AssistantWindow alloc] initWithContentRect:NSMakeRect(120, 90, 880, 640)
+                                                    styleMask:mask
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        [window setTitle:@"Assistant"];
+        [window setMinSize:NSMakeSize(360, 460)];
+        [window setAcceptsMouseMovedEvents:YES];
+        [window setReleasedWhenClosed:NO];
+        [window setDelegate:self];
+
+        root = [[[AssistantRootView alloc] initWithFrame:[[window contentView] bounds]] autorelease];
+        root->dropOwner = self;
+        [root setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+        [root registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
+        [window setContentView:root];
+
+        if (LMHeaderClass()) {
+            [LMHeaderClass() attachTo:root title:@"Assistant"];
+        }
+
+        pageView = [[[AssistantFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
+        [root addSubview:pageView];
+
+        sidebar = [[[LMTabSidebar alloc] initWithOwner:self] autorelease];
+        [sidebar togglePin:nil];
+        [root addSubview:sidebar];
+
+        scopeBar = [[[AssistantBarView alloc] initWithFrame:NSZeroRect] autorelease];
+        scopeBar->drawsBottomRule = YES;
+        [pageView addSubview:scopeBar];
+
+        mcpStatusBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [mcpStatusBtn setTarget:self];
+        [mcpStatusBtn setAction:@selector(mcpChipClicked:)];
+        [scopeBar addSubview:mcpStatusBtn];
+
+        modeBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [modeBtn setTarget:self];
+        [modeBtn setAction:@selector(toggleSafetyMode:)];
+        [scopeBar addSubview:modeBtn];
+
+        feedScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        [feedScroll setBorderType:NSNoBorder];
+        [feedScroll setDrawsBackground:NO];
+        [feedScroll setHasVerticalScroller:YES];
+        [feedScroll setAutohidesScrollers:YES];
+        [[feedScroll contentView] setPostsBoundsChangedNotifications:YES];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(feedClipBoundsChanged:)
+                                                     name:NSViewBoundsDidChangeNotification
+                                                   object:[feedScroll contentView]];
+        feedDoc = [[[AssistantFeedView alloc] initWithFrame:NSMakeRect(0, 0, 600, 300)] autorelease];
+        [feedScroll setDocumentView:feedDoc];
+        [pageView addSubview:feedScroll];
+
+        loadingIndicator = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
+        [loadingIndicator setActive:NO];
+        [feedDoc addSubview:loadingIndicator];
+
+        loadingLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [loadingLabel setEditable:NO];
+        [loadingLabel setBezeled:NO];
+        [loadingLabel setDrawsBackground:NO];
+        [loadingLabel setFont:LMFont(LMTypeCaptionSize, YES)];
+        [loadingLabel setHidden:YES];
+        [feedDoc addSubview:loadingLabel];
+
+        jumpLatestBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [jumpLatestBtn setIcon:LMIconDown];
+        [jumpLatestBtn setTonal:YES];
+        [jumpLatestBtn setOutlined:YES];
+        [jumpLatestBtn setTarget:self];
+        [jumpLatestBtn setAction:@selector(jumpToLatest:)];
+        [jumpLatestBtn setHidden:YES];
+        [pageView addSubview:jumpLatestBtn];
+
+        composerArea = [[[AssistantBarView alloc] initWithFrame:NSZeroRect] autorelease];
+        composerArea->drawsTopRule = YES;
+        [pageView addSubview:composerArea];
+
+        composerScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        [composerScroll setBorderType:NSLineBorder];
+        [composerScroll setHasVerticalScroller:YES];
+        [composerScroll setHasHorizontalScroller:NO];
+        [composerScroll setAutohidesScrollers:YES];
+        composerText = [[[AssistantComposerTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 56)] autorelease];
+        composerText->composerDelegate = self;
+        composerText->placeholder = [@"Ask your agent or invoke Desktop MCP tools… (Ctrl+Enter to send)" copy];
+        [composerText setRichText:NO];
+        [composerText setFont:LMFont(LMTypeLabelSize, NO)];
+        [composerText setVerticallyResizable:YES];
+        [composerText setHorizontallyResizable:NO];
+        [composerText setAutoresizingMask:NSViewWidthSizable];
+        [[composerText textContainer] setWidthTracksTextView:YES];
+        [[composerText textContainer] setContainerSize:NSMakeSize(400, 1e6)];
+        [composerText setTextContainerInset:NSMakeSize(6, 6)];
+        [composerScroll setDocumentView:composerText];
+        [composerArea addSubview:composerScroll];
+
+        providerChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [providerChoice setTarget:self];
+        [providerChoice setAction:@selector(providerSelectionChanged:)];
+        [composerArea addSubview:providerChoice];
+
+        addFolderBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [addFolderBtn setIcon:LMIconFolder];
+        [addFolderBtn setOutlined:YES];
+        [addFolderBtn setTarget:self];
+        [addFolderBtn setAction:@selector(attachFolderDialog:)];
+        [composerArea addSubview:addFolderBtn];
+
+        sendStopBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [sendStopBtn setPrimary:YES];
+        [sendStopBtn setTarget:self];
+        [sendStopBtn setAction:@selector(sendOrStop:)];
+        [composerArea addSubview:sendStopBtn];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(appearanceDidChange:)
+                                                     name:LMAppearanceDidChangeNotification
+                                                   object:nil];
+
+        [[LMLifetime shared] openWindow:window];
+        [self layoutInterface];
+        if ([AssistantBrokerClient shared]->state) {
+            [self applyBrokerState:[AssistantBrokerClient shared]->state];
+        }
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [folderButtons release];
+    [attachmentButtons release];
+    [feedButtons release];
+    [providerIDs release];
+    [selectedThreadID release];
+    [lastSyncedDraftThreadID release];
+    [window setDelegate:nil];
+    [window release];
+    [super dealloc];
+}
+
+- (CGFloat)headerInset {
+    return LMHeaderClass() ? (CGFloat)LMSizeHeader : 0.0;
+}
+
+- (NSDictionary *)currentThread {
+    NSDictionary *st = [AssistantBrokerClient shared]->state;
+    NSArray *threads = dictArr(st, @"threads");
+    if ([selectedThreadID length]) {
+        for (NSDictionary *t in threads) {
+            if ([dictStr(t, @"id") isEqualToString:selectedThreadID]) return t;
+        }
+    }
+    NSString *activeID = dictStr(st, @"active_thread_id");
+    if ([activeID length]) {
+        for (NSDictionary *t in threads) {
+            if ([dictStr(t, @"id") isEqualToString:activeID]) return t;
+        }
+    }
+    return [threads count] ? [threads objectAtIndex:0] : nil;
+}
+
+- (NSDictionary *)providerForID:(NSString *)pid {
+    NSDictionary *st = [AssistantBrokerClient shared]->state;
+    NSArray *provs = dictArr(st, @"providers");
+    for (NSDictionary *p in provs) {
+        if ([dictStr(p, @"id") isEqualToString:pid]) return p;
+    }
+    return [provs count] ? [provs objectAtIndex:0] : nil;
+}
+
+- (void)appearanceDidChange:(NSNotification *)note {
+    [self applyBrokerState:[AssistantBrokerClient shared]->state];
+    [root setNeedsDisplay:YES];
+}
+
+// --- Window Delegate & Purposeful Lifetime ---
+
+- (void)windowDidResize:(NSNotification *)note {
+    [self layoutInterface];
+    if ([AssistantBrokerClient shared]->state) {
+        [self rebuildFeedFromThread:[self currentThread]];
+    }
+}
+
+- (BOOL)windowShouldClose:(id)sender {
+    if ([LMReview cancelActiveIn:window]) {
+        return NO;
+    }
+    NSDictionary *t = [self currentThread];
+    if (t && composerText) {
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"save_draft", @"op",
+            dictStr(t, @"id"), @"thread_id",
+            [composerText string] ?: @"", @"text", nil]];
+    }
+    return YES;
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+    [(AssistantAppDelegate *)[NSApp delegate] controllerDidClose:self];
+}
+
+// --- LMTabSidebarDelegate ---
+
+- (void)newTab:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    [selectedThreadID release];
+    selectedThreadID = nil;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"new_thread" forKey:@"op"]];
+}
+
+- (void)selectTabID:(NSInteger)key {
+    if ([LMReview activeIn:window]) return;
+    NSArray *threads = dictArr([AssistantBrokerClient shared]->state, @"threads");
+    for (NSDictionary *t in threads) {
+        if (dictInt(t, @"numeric_id") == key) {
+            NSString *tid = dictStr(t, @"id");
+            [selectedThreadID release];
+            selectedThreadID = [tid copy];
+            stickToBottom = YES;
+            [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"select_thread", @"op", tid, @"thread_id", nil]];
+            [self applyBrokerState:[AssistantBrokerClient shared]->state];
+            return;
+        }
+    }
+}
+
+- (void)closeTabID:(NSInteger)key {
+    if ([LMReview activeIn:window]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"close_thread", @"op",
+        [NSString stringWithFormat:@"%ld", (long)key], @"thread_id", nil]];
+}
+
+- (void)tabSidebarLayoutChanged:(LMTabSidebar *)sb {
+    [self layoutInterface];
+}
+
+- (NSString *)tabDetailForID:(NSInteger)key {
+    NSArray *threads = dictArr([AssistantBrokerClient shared]->state, @"threads");
+    for (NSDictionary *t in threads) {
+        if (dictInt(t, @"numeric_id") == key) {
+            NSDictionary *pending = dictSub(t, @"pending_approval");
+            if (pending) return @"Needs approval";
+            if (dictBool(t, @"running")) {
+                NSString *st = dictStr(t, @"status");
+                return [st length] ? st : @"Working…";
+            }
+            NSDictionary *prov = [self providerForID:dictStr(t, @"provider")];
+            return dictStr(prov, @"name");
+        }
+    }
+    return @"";
+}
+
+// --- Folder Drag & Dialog ---
+
+- (BOOL)acceptDroppedFolders:(NSArray *)paths {
+    NSDictionary *t = [self currentThread];
+    NSString *tid = dictStr(t, @"id");
+    if (![paths count]) return NO;
+    for (NSString *p in paths) {
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"attach_folder", @"op",
+            tid, @"thread_id",
+            p, @"path", nil]];
+    }
+    return YES;
+}
+
+- (void)attachFolderDialog:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setTitle:@"Attach Folder to Assistant Thread"];
+    [panel setPrompt:@"Attach Folder"];
+    [panel setCanChooseDirectories:YES];
+    [panel setCanChooseFiles:NO];
+    [panel setAllowsMultipleSelection:YES];
+    if ([panel runModal] == NSOKButton) {
+        NSMutableArray *paths = [NSMutableArray array];
+        for (NSURL *url in [panel URLs]) {
+            if ([url isFileURL] && [[url path] length]) {
+                [paths addObject:[url path]];
+            }
+        }
+        [self acceptDroppedFolders:paths];
+    }
+}
+
+- (void)removeAttachedFolder:(LMBarButton *)sender {
+    NSString *folderPath = [sender command];
+    NSDictionary *t = [self currentThread];
+    if (![folderPath length] || !t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"remove_folder", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        folderPath, @"path", nil]];
+}
+
+- (void)removeContextAttachment:(LMBarButton *)sender {
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"clear_attachment", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        [NSNumber numberWithInteger:[sender tag]], @"index", nil]];
+}
+
+// --- Full Access ("YOLO") Safety Review & Mode Toggle ---
+
+- (void)requestEnableFullAccess:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    [LMReview presentIn:window
+                 header:[self headerInset]
+                  title:@"Enable Full Access for this thread?"
+            explanation:@"Unsupervised Mode grants this agent full read and write access to your Home folder (~/) and allows terminal commands and Desktop MCP actions (including sending mail and moving files) without confirmation prompts."
+                confirm:@"Enable Full Access"
+                 target:self
+                 action:@selector(fullAccessReviewFinished:)];
+}
+
+- (void)fullAccessReviewFinished:(LMReview *)sheet {
+    if (![sheet confirmed]) return;
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"set_mode", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        @"full_access", @"mode", nil]];
+}
+
+- (void)toggleSafetyMode:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    if ([dictStr(t, @"mode") isEqualToString:@"full_access"]) {
+        // 1-click instant lock back to Safe Mode
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"set_mode", @"op",
+            dictStr(t, @"id"), @"thread_id",
+            @"safe", @"mode", nil]];
+    } else {
+        [self requestEnableFullAccess:sender];
+    }
+}
+
+- (void)mcpChipClicked:(id)sender {
+    BOOL enabled = dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled");
+    if (!enabled) {
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"enable_mcp" forKey:@"op"]];
+    } else {
+        [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
+    }
+}
+
+// --- Provider, Composer, Approvals & Copy Actions ---
+
+- (void)providerSelectionChanged:(id)sender {
+    if (syncingUI) return;
+    NSInteger idx = [providerChoice indexOfSelectedItem];
+    if (idx < 0 || idx >= (NSInteger)[providerIDs count]) return;
+    NSString *pid = [providerIDs objectAtIndex:(NSUInteger)idx];
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"set_provider", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        pid, @"provider", nil]];
+}
+
+- (void)composerTextDidChange:(NSString *)text {
+    if (syncingUI) return;
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"save_draft", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        text ?: @"", @"text", nil]];
+    [self updateSendButtonForThread:t];
+}
+
+- (void)composerDidRequestSend {
+    NSDictionary *t = [self currentThread];
+    if (!t || dictBool(t, @"running")) return;
+    [self sendOrStop:nil];
+}
+
+- (void)sendOrStop:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    NSString *tid = dictStr(t, @"id");
+    if (dictBool(t, @"running")) {
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"stop", @"op", tid, @"thread_id", nil]];
+        return;
+    }
+    NSString *prompt = [[composerText string] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSArray *atts = dictArr(t, @"attachments");
+    if (![prompt length] && ![atts count]) return;
+    stickToBottom = YES;
+    syncingUI = YES;
+    [composerText setString:@""];
+    syncingUI = NO;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"send", @"op",
+        tid, @"thread_id",
+        prompt ?: @"", @"text", nil]];
+}
+
+- (void)approvalButtonClicked:(LMBarButton *)sender {
+    NSDictionary *t = [self currentThread];
+    NSDictionary *pending = dictSub(t, @"pending_approval");
+    if (!t || !pending) return;
+    NSString *decision = [sender command];
+    if (![decision length]) decision = @"deny";
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"approval", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        dictStr(pending, @"id"), @"approval_id",
+        decision, @"decision", nil]];
+}
+
+- (void)signInProviderClicked:(LMBarButton *)sender {
+    NSString *pid = [sender command];
+    if (![pid length]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"login_provider", @"op", pid, @"provider", nil]];
+}
+
+- (void)refreshProvidersClicked:(id)sender {
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"refresh_providers" forKey:@"op"]];
+}
+
+- (void)copyTextButtonClicked:(LMBarButton *)sender {
+    NSString *payload = [sender command];
+    if ([payload length]) {
+        LMCopyPlainText(payload, sender, [sender bounds]);
+        [sender pulseSymbol];
+    }
+}
+
+- (void)starterPromptClicked:(LMBarButton *)sender {
+    NSString *prompt = [sender command];
+    if (![prompt length]) return;
+    [composerText setString:prompt];
+    [window makeFirstResponder:composerText];
+    [self composerTextDidChange:prompt];
+}
+
+- (void)openBeside:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    [(AssistantAppDelegate *)[NSApp delegate] openWindowWithThreadID:nil beside:window];
+}
+
+// --- Scroll & Layout Geometry ---
+
+- (void)feedClipBoundsChanged:(NSNotification *)note {
+    NSClipView *clip = [feedScroll contentView];
+    NSRect vis = [clip documentVisibleRect];
+    CGFloat docH = NSHeight([feedDoc frame]);
+    stickToBottom = (docH <= NSHeight(vis) + 36.0) || (NSMaxY(vis) >= docH - 36.0);
+    [jumpLatestBtn setHidden:stickToBottom];
+}
+
+- (void)jumpToLatest:(id)sender {
+    stickToBottom = YES;
+    [self scrollToFeedBottom];
+    [jumpLatestBtn setHidden:YES];
+}
+
+- (void)scrollToFeedBottom {
+    CGFloat docH = NSHeight([feedDoc frame]);
+    CGFloat visH = NSHeight([[feedScroll contentView] bounds]);
+    CGFloat targetY = MAX(0.0, docH - visH);
+    [[feedScroll contentView] scrollToPoint:NSMakePoint(0.0, targetY)];
+    [feedScroll reflectScrolledClipView:[feedScroll contentView]];
+}
+
+- (void)layoutInterface {
+    NSRect bounds = [root bounds];
+    CGFloat headerH = [self headerInset];
+    NSRect bodyArea = NSMakeRect(0, headerH, NSWidth(bounds), MAX(0.0, NSHeight(bounds) - headerH));
+    NSRect pageRect = [sidebar layoutIn:bodyArea minimumPage:300.0];
+    [pageView setFrame:pageRect];
+
+    CGFloat pw = NSWidth(pageRect);
+    CGFloat ph = NSHeight(pageRect);
+    CGFloat scopeH = 42.0;
+    [scopeBar setFrame:NSMakeRect(0, 0, pw, scopeH)];
+
+    NSDictionary *t = [self currentThread];
+    NSArray *atts = dictArr(t, @"attachments");
+    CGFloat attH = [atts count] ? 34.0 : 0.0;
+    CGFloat compH = 114.0 + attH;
+    CGFloat feedH = MAX(80.0, ph - scopeH - compH);
+
+    [feedScroll setFrame:NSMakeRect(0, scopeH, pw, feedH)];
+    [composerArea setFrame:NSMakeRect(0, scopeH + feedH, pw, compH)];
+
+    LMPalette p = LMPaletteCurrent();
+    [jumpLatestBtn configure:@"Jump to latest message" label:@"Latest" selected:NO palette:p];
+    CGFloat jw = MAX(88.0, [jumpLatestBtn fittingSize].width);
+    [jumpLatestBtn setFrame:NSMakeRect(MAX(12.0, pw - jw - 20.0), scopeH + feedH - 42.0, jw, 32.0)];
+
+    // Scope bar controls
+    CGFloat rightX = pw - 12.0;
+    CGFloat modeW = MIN(MAX(108.0, [modeBtn fittingSize].width), MAX(108.0, pw * 0.44));
+    rightX -= modeW;
+    [modeBtn setFrame:NSMakeRect(rightX, 5.0, modeW, 32.0)];
+
+    CGFloat leftX = 12.0;
+    CGFloat mcpW = MIN(MAX(116.0, [mcpStatusBtn fittingSize].width), MAX(100.0, rightX - leftX - 8.0));
+    [mcpStatusBtn setFrame:NSMakeRect(leftX, 5.0, mcpW, 32.0)];
+    leftX += mcpW + 6.0;
+
+    for (LMBarButton *fb in folderButtons) {
+        CGFloat fw = MIN(156.0, [fb fittingSize].width);
+        if (leftX + fw > rightX - 8.0) {
+            [fb setHidden:YES];
+        } else {
+            [fb setHidden:NO];
+            [fb setFrame:NSMakeRect(leftX, 5.0, fw, 32.0)];
+            leftX += fw + 6.0;
+        }
+    }
+
+    // Composer area controls
+    CGFloat cy = 8.0;
+    if (attH > 0.0) {
+        CGFloat ax = 12.0;
+        for (LMBarButton *ab in attachmentButtons) {
+            CGFloat aw = MIN(220.0, [ab fittingSize].width);
+            [ab setFrame:NSMakeRect(ax, cy, aw, 28.0)];
+            ax += aw + 6.0;
+        }
+        cy += attH;
+    }
+
+    [composerScroll setFrame:NSMakeRect(12.0, cy, MAX(120.0, pw - 24.0), 58.0)];
+    CGFloat compContentW = [composerScroll contentSize].width;
+    if (compContentW > 40.0) {
+        [composerText setFrameSize:NSMakeSize(compContentW, MAX([composerScroll contentSize].height, NSHeight([composerText frame])))];
+        [[composerText textContainer] setContainerSize:NSMakeSize(compContentW, 1e6)];
+    }
+    [composerText setBackgroundColor:LMRawColor(p.controlBg)];
+    [composerText setTextColor:LMRawColor(p.ink)];
+    if ([composerText respondsToSelector:@selector(setInsertionPointColor:)]) {
+        [composerText setInsertionPointColor:LMRawColor(p.ink)];
+    }
+
+    CGFloat barY = cy + 64.0;
+    CGFloat sendW = MAX(84.0, [sendStopBtn fittingSize].width);
+    [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY, sendW, 32.0)];
+
+    BOOL compact = pw < 430.0;
+    [addFolderBtn configure:@"Attach Folder" label:compact ? @"" : @"Folder" selected:NO palette:p];
+    CGFloat addW = compact ? 34.0 : MAX(86.0, [addFolderBtn fittingSize].width);
+    CGFloat choiceMax = MAX(110.0, pw - 24.0 - sendW - addW - 16.0);
+    CGFloat choiceW = MIN(220.0, choiceMax);
+    [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, choiceW, 30.0)];
+    [addFolderBtn setFrame:NSMakeRect(12.0 + choiceW + 8.0, barY, addW, 32.0)];
+}
+
+- (void)updateSendButtonForThread:(NSDictionary *)t {
+    LMPalette p = LMPaletteCurrent();
+    BOOL running = dictBool(t, @"running");
+    if (running) {
+        [sendStopBtn setPrimary:NO];
+        [sendStopBtn setDestructive:YES];
+        [sendStopBtn setOutlined:YES];
+        [sendStopBtn setIcon:LMIconStop];
+        [sendStopBtn configure:@"Stop generation" label:@"Stop" selected:NO palette:p];
+        [sendStopBtn setEnabled:YES];
+    } else {
+        NSString *txt = [[composerText string] stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        BOOL hasPrompt = ([txt length] > 0) || ([dictArr(t, @"attachments") count] > 0);
+        [sendStopBtn setDestructive:NO];
+        [sendStopBtn setOutlined:NO];
+        [sendStopBtn setPrimary:YES];
+        [sendStopBtn setIcon:-1];
+        [sendStopBtn configure:@"Send message" label:@"Send" selected:NO palette:p];
+        [sendStopBtn setEnabled:hasPrompt];
+    }
+}
+
+- (void)rebuildFeedFromThread:(NSDictionary *)t {
+    LMPalette p = LMPaletteCurrent();
+    for (NSButton *b in feedButtons) [b removeFromSuperview];
+    [feedButtons removeAllObjects];
+    [feedDoc->cards removeAllObjects];
+    [feedDoc->emptyHeading release]; feedDoc->emptyHeading = nil;
+    [feedDoc->emptySubtitle release]; feedDoc->emptySubtitle = nil;
+
+    CGFloat viewW = MAX(260.0, [feedScroll contentSize].width);
+    CGFloat laneW = MIN(680.0, viewW - 36.0);
+    CGFloat laneX = floor((viewW - laneW) * 0.5);
+    CGFloat y = 18.0;
+
+    NSArray *messages = dictArr(t, @"messages");
+    NSDictionary *prov = [self providerForID:dictStr(t, @"provider")];
+    NSString *provName = dictStr(prov, @"name");
+    NSString *authState = dictStr(prov, @"authState");
+    BOOL isTestEnv = (getenv("LUMEN_ASSISTANT_TEST") != NULL);
+
+    NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeLabelSize, NO), NSFontAttributeName, nil];
+    NSDictionary *capAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize, NO), NSFontAttributeName, nil];
+
+    if (![messages count]) {
+        feedDoc->emptyHeading = [@"Work across LumenStep with your subscription agent" copy];
+        feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and uses Desktop MCP to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
+        y = 116.0;
+
+        BOOL notInst = !dictBool(prov, @"installed") || [authState isEqualToString:@"not_installed"] || [authState isEqualToString:@"missing"];
+        if (!isTestEnv && ([authState isEqualToString:@"needs_login"] || notInst)) {
+            BOOL missing = notInst;
+            AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
+            card->isOnboarding = YES;
+            card->title = [(missing ? [NSString stringWithFormat:@"%@ CLI is not installed yet", provName]
+                                    : [NSString stringWithFormat:@"Sign in to %@", provName]) copy];
+            NSString *hint = dictStr(prov, @"installHint");
+            card->body = [(missing ? ([hint length] ? [NSString stringWithFormat:@"Install the official CLI in Terminal:\n%@", hint]
+                                                    : @"Install the official CLI binary on your PATH, then click Refresh.")
+                                   : @"Opens the official CLI browser login in Terminal. LumenStep never asks for or stores API keys.") copy];
+            card->frame = NSMakeRect(laneX, y, laneW, 118.0);
+            [feedDoc->cards addObject:card];
+
+            CGFloat bx = laneX + 14.0;
+            CGFloat by = y + 76.0;
+            if (missing) {
+                if ([hint length]) {
+                    LMBarButton *copyCmd = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+                    [copyCmd setIcon:LMIconCopy];
+                    [copyCmd setPrimary:YES];
+                    [copyCmd setTarget:self];
+                    [copyCmd setAction:@selector(copyTextButtonClicked:)];
+                    [copyCmd configure:hint label:@"Copy Install Command" selected:NO palette:p];
+                    CGFloat cw = [copyCmd fittingSize].width;
+                    [copyCmd setFrame:NSMakeRect(bx, by, cw, 30.0)];
+                    [feedDoc addSubview:copyCmd];
+                    [feedButtons addObject:copyCmd];
+                    bx += cw + 8.0;
+                }
+            } else {
+                LMBarButton *signBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+                [signBtn setPrimary:YES];
+                [signBtn setTarget:self];
+                [signBtn setAction:@selector(signInProviderClicked:)];
+                [signBtn configure:dictStr(prov, @"id") label:@"Sign In in Terminal…" selected:NO palette:p];
+                CGFloat sw = [signBtn fittingSize].width;
+                [signBtn setFrame:NSMakeRect(bx, by, sw, 30.0)];
+                [feedDoc addSubview:signBtn];
+                [feedButtons addObject:signBtn];
+                bx += sw + 8.0;
+            }
+            LMBarButton *refBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [refBtn setIcon:LMIconRefresh];
+            [refBtn setOutlined:YES];
+            [refBtn setTarget:self];
+            [refBtn setAction:@selector(refreshProvidersClicked:)];
+            [refBtn configure:@"Refresh CLI status" label:@"Refresh" selected:NO palette:p];
+            CGFloat rw = [refBtn fittingSize].width;
+            [refBtn setFrame:NSMakeRect(bx, by, rw, 30.0)];
+            [feedDoc addSubview:refBtn];
+            [feedButtons addObject:refBtn];
+            y += 134.0;
+        }
+
+        NSArray *starters = [NSArray arrayWithObjects:
+            @"Summarize my open Editor notes",
+            @"Check today's Calendar and unread Mail",
+            @"Inspect open windows and tile Editor beside Assistant", nil];
+        for (NSString *sp in starters) {
+            LMBarButton *sb = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [sb setOutlined:YES];
+            [sb setTonal:YES];
+            [sb setTarget:self];
+            [sb setAction:@selector(starterPromptClicked:)];
+            [sb configure:sp label:sp selected:NO palette:p];
+            CGFloat sw = MIN(laneW, [sb fittingSize].width + 8.0);
+            [sb setFrame:NSMakeRect(laneX, y, sw, 32.0)];
+            [feedDoc addSubview:sb];
+            [feedButtons addObject:sb];
+            y += 38.0;
+        }
+    } else {
+        for (NSDictionary *m in messages) {
+            NSString *role = dictStr(m, @"role");
+            NSString *txt = dictStr(m, @"text");
+            if ([role isEqualToString:@"user"]) {
+                CGFloat maxBubbleW = floor(laneW * 0.80);
+                NSRect measured = [txt length]
+                    ? [txt boundingRectWithSize:NSMakeSize(maxBubbleW - 28.0, 100000.0)
+                                        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                     attributes:bodyAttrs]
+                    : NSMakeRect(0, 0, 120, 20);
+                NSInteger attCount = dictInt(m, @"attached_count");
+                CGFloat badgeH = attCount > 0 ? 18.0 : 0.0;
+                CGFloat bw = MIN(maxBubbleW, MAX(120.0, ceil(NSWidth(measured)) + 32.0));
+                CGFloat bh = MAX(38.0, ceil(NSHeight(measured)) + 20.0 + badgeH);
+                AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
+                card->isUser = YES;
+                card->body = [txt copy];
+                if (attCount > 0) {
+                    card->badge = [[NSString stringWithFormat:@"Attached context (%ld)", (long)attCount] copy];
+                }
+                card->frame = NSMakeRect(laneX + laneW - bw, y, bw, bh);
+                [feedDoc->cards addObject:card];
+                y += bh + 16.0;
+            } else {
+                NSDictionary *mProv = [self providerForID:dictStr(m, @"provider")];
+                NSString *mProvName = dictStr(mProv, @"name");
+                if (![mProvName length]) mProvName = provName ?: @"Assistant";
+                NSArray *tools = dictArr(m, @"tools");
+                NSString *errTxt = dictStr(m, @"error");
+
+                CGFloat cardTop = y;
+                CGFloat innerH = 24.0 + (CGFloat)[tools count] * 28.0;
+                if ([txt length]) {
+                    NSRect measured = [txt boundingRectWithSize:NSMakeSize(laneW, 200000.0)
+                                                        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                                     attributes:bodyAttrs];
+                    innerH += MAX(22.0, ceil(NSHeight(measured)) + 10.0);
+                }
+                if ([errTxt length]) innerH += 28.0;
+
+                AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
+                card->title = [mProvName copy];
+                card->body = [txt copy];
+                card->errorText = [errTxt copy];
+                card->tools = [tools retain];
+                card->frame = NSMakeRect(laneX, cardTop, laneW, MAX(30.0, innerH));
+                [feedDoc->cards addObject:card];
+
+                if ([txt length]) {
+                    LMBarButton *copyBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+                    [copyBtn setIcon:LMIconCopy];
+                    [copyBtn setTarget:self];
+                    [copyBtn setAction:@selector(copyTextButtonClicked:)];
+                    [copyBtn configure:txt label:@"Copy" selected:NO palette:p];
+                    CGFloat cw = [copyBtn fittingSize].width;
+                    [copyBtn setFrame:NSMakeRect(laneX + laneW - cw, cardTop, cw, 24.0)];
+                    [feedDoc addSubview:copyBtn];
+                    [feedButtons addObject:copyBtn];
+                }
+                y += MAX(30.0, innerH) + 16.0;
+            }
+        }
+    }
+
+    // Inline Tier-3 Permission Approval Card
+    NSDictionary *pending = dictSub(t, @"pending_approval");
+    if (pending) {
+        NSString *pTitle = dictStr(pending, @"title");
+        NSString *pDetail = dictStr(pending, @"detail");
+        CGFloat detH = 22.0;
+        if ([pDetail length]) {
+            NSRect dm = [pDetail boundingRectWithSize:NSMakeSize(laneW - 28.0, 240.0)
+                                              options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                           attributes:capAttrs];
+            detH = MAX(20.0, MIN(120.0, ceil(NSHeight(dm)) + 6.0));
+        }
+        CGFloat cardH = 48.0 + detH + 42.0;
+        AssistantFeedCard *ac = [[AssistantFeedCard new] autorelease];
+        ac->isApproval = YES;
+        ac->title = [([pTitle length] ? pTitle : @"Permission Requested") copy];
+        ac->body = [pDetail copy];
+        ac->frame = NSMakeRect(laneX, y, laneW, cardH);
+        [feedDoc->cards addObject:ac];
+
+        CGFloat by = y + cardH - 38.0;
+        CGFloat bx = laneX + 14.0;
+        NSArray *specs = [NSArray arrayWithObjects:
+            [NSArray arrayWithObjects:@"Allow Once", @"allow_once", [NSNumber numberWithBool:YES], nil],
+            [NSArray arrayWithObjects:@"Allow in Thread", @"allow_thread", [NSNumber numberWithBool:NO], nil],
+            [NSArray arrayWithObjects:@"Deny", @"deny", [NSNumber numberWithBool:NO], nil], nil];
+        for (NSArray *sp in specs) {
+            LMBarButton *ab = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            BOOL prim = [[sp objectAtIndex:2] boolValue];
+            NSString *cmd = [sp objectAtIndex:1];
+            [ab setPrimary:prim];
+            if (!prim) [ab setOutlined:YES];
+            if ([cmd isEqualToString:@"deny"]) [ab setDestructive:YES];
+            [ab setTarget:self];
+            [ab setAction:@selector(approvalButtonClicked:)];
+            [ab configure:cmd label:[sp objectAtIndex:0] selected:NO palette:p];
+            CGFloat aw = [ab fittingSize].width;
+            [ab setFrame:NSMakeRect(bx, by, aw, 28.0)];
+            [feedDoc addSubview:ab];
+            [feedButtons addObject:ab];
+            bx += aw + 8.0;
+        }
+        y += cardH + 16.0;
+    }
+
+    // Live working indicator
+    BOOL running = dictBool(t, @"running");
+    if (running && !pending) {
+        NSString *st = dictStr(t, @"status");
+        if (![st length]) st = @"Working…";
+        [loadingIndicator setLabel:st];
+        [loadingIndicator setActive:YES];
+        [loadingIndicator setWorking:YES];
+        [loadingIndicator setFrame:NSMakeRect(laneX, y + 2.0, LMSizeLoading, LMSizeLoading)];
+        [loadingLabel setStringValue:st];
+        [loadingLabel setTextColor:LMRawColor(p.mutedStrong)];
+        [loadingLabel setFrame:NSMakeRect(laneX + LMSizeLoading + 8.0, y + 3.0, MAX(80.0, laneW - 36.0), 18.0)];
+        [loadingLabel setHidden:NO];
+        y += 32.0;
+    } else {
+        [loadingIndicator setActive:NO];
+        [loadingLabel setHidden:YES];
+    }
+
+    CGFloat minH = MAX(y + 12.0, [feedScroll contentSize].height);
+    [feedDoc setFrame:NSMakeRect(0, 0, viewW, minH)];
+    [feedDoc setNeedsDisplay:YES];
+    if (stickToBottom) {
+        [self scrollToFeedBottom];
+        [jumpLatestBtn setHidden:YES];
+    }
+}
+
+- (void)applyBrokerState:(NSDictionary *)state {
+    if (!state) return;
+    syncingUI = YES;
+    LMPalette p = LMPaletteCurrent();
+
+    NSArray *threads = dictArr(state, @"threads");
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:[threads count]];
+    NSMutableArray *titles = [NSMutableArray arrayWithCapacity:[threads count]];
+
+    NSDictionary *cur = [self currentThread];
+    NSString *curID = dictStr(cur, @"id");
+    if ([curID length] && (!selectedThreadID || ![selectedThreadID isEqualToString:curID])) {
+        [selectedThreadID release];
+        selectedThreadID = [curID copy];
+    }
+    NSInteger selectedNum = cur ? dictInt(cur, @"numeric_id") : 0;
+
+    for (NSDictionary *t in threads) {
+        NSInteger num = dictInt(t, @"numeric_id");
+        NSString *baseTitle = dictStr(t, @"title");
+        if (![baseTitle length]) baseTitle = @"New Thread";
+        NSString *prefix = dictSub(t, @"pending_approval") ? @"! " : (dictBool(t, @"running") ? @"● " : @"");
+        [ids addObject:[NSNumber numberWithInteger:num]];
+        [titles addObject:[prefix stringByAppendingString:baseTitle]];
+    }
+    if ([ids count]) {
+        [sidebar setIDs:ids titles:titles selected:selectedNum];
+    }
+
+    // Update Window Title
+    NSString *winTitle = cur ? dictStr(cur, @"title") : @"Assistant";
+    [window setTitle:[winTitle length] ? [NSString stringWithFormat:@"%@ — Assistant", winTitle] : @"Assistant"];
+
+    // Update Provider Selector
+    NSArray *provs = dictArr(state, @"providers");
+    NSMutableArray *pIDs = [NSMutableArray arrayWithCapacity:[provs count]];
+    [providerChoice removeAllItems];
+    NSString *curProv = dictStr(cur, @"provider");
+    NSInteger selIdx = 0;
+    for (NSUInteger i = 0; i < [provs count]; i++) {
+        NSDictionary *pr = [provs objectAtIndex:i];
+        NSString *pid = dictStr(pr, @"id");
+        NSString *pname = dictStr(pr, @"name");
+        NSString *auth = dictStr(pr, @"authState");
+        [pIDs addObject:pid];
+        [providerChoice addItemWithTitle:[pname length] ? pname : pid];
+        NSMenuItem *item = [providerChoice itemAtIndex:(NSInteger)i];
+        if ([auth isEqualToString:@"needs_login"]) [item setRepresentedObject:@"Sign in"];
+        else if (!dictBool(pr, @"installed") || [auth isEqualToString:@"not_installed"]) [item setRepresentedObject:@"Install"];
+        if ([pid isEqualToString:curProv]) selIdx = (NSInteger)i;
+    }
+    [providerIDs release];
+    providerIDs = [pIDs retain];
+    if ([providerChoice numberOfItems] > 0) {
+        [providerChoice selectItemAtIndex:selIdx];
+    }
+
+    // Update MCP Chip & Safety Mode Button
+    BOOL mcpEnabled = dictBool(state, @"mcp_enabled");
+    [mcpStatusBtn setPrimary:!mcpEnabled];
+    [mcpStatusBtn setOutlined:mcpEnabled];
+    [mcpStatusBtn setTonal:mcpEnabled];
+    [mcpStatusBtn configure:mcpEnabled ? @"Open Desktop MCP settings" : @"Enable Desktop MCP"
+                      label:mcpEnabled ? @"MCP · Ready" : @"Enable MCP"
+                   selected:NO
+                    palette:p];
+
+    BOOL fullAcc = [dictStr(cur, @"mode") isEqualToString:@"full_access"];
+    [modeBtn setDestructive:fullAcc];
+    [modeBtn setOutlined:YES];
+    [modeBtn setTonal:!fullAcc];
+    [modeBtn configure:fullAcc ? @"Return thread to Safe Mode" : @"Enable Full Access (Unsupervised Mode)…"
+                 label:fullAcc ? @"Full Access · Lock" : @"Safe Mode"
+              selected:fullAcc
+               palette:p];
+
+    // Update Attached Folder Chips
+    for (NSButton *b in folderButtons) [b removeFromSuperview];
+    [folderButtons removeAllObjects];
+    NSArray *folders = dictArr(cur, @"attached_folders");
+    if (![folders count] && !fullAcc) {
+        LMBarButton *scratchChip = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [scratchChip setIcon:LMIconFolder];
+        [scratchChip setOutlined:YES];
+        [scratchChip setTarget:self];
+        [scratchChip setAction:@selector(attachFolderDialog:)];
+        [scratchChip setToolTip:dictStr(cur, @"cwd")];
+        [scratchChip configure:@"Isolated scratch folder (click to attach a project folder)"
+                         label:@"Scratch"
+                      selected:NO
+                       palette:p];
+        [scopeBar addSubview:scratchChip];
+        [folderButtons addObject:scratchChip];
+    } else {
+        for (NSString *fp in folders) {
+            LMBarButton *fb = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [fb setIcon:LMIconClose];
+            [fb setOutlined:YES];
+            [fb setTarget:self];
+            [fb setAction:@selector(removeAttachedFolder:)];
+            [fb setToolTip:fp];
+            [fb configure:fp label:displayFolderLabel(fp) selected:NO palette:p];
+            [scopeBar addSubview:fb];
+            [folderButtons addObject:fb];
+        }
+    }
+
+    // Update Context Attachment Chips (from Super+/ or Screen Inspect)
+    for (NSButton *b in attachmentButtons) [b removeFromSuperview];
+    [attachmentButtons removeAllObjects];
+    NSArray *atts = dictArr(cur, @"attachments");
+    for (NSUInteger i = 0; i < [atts count]; i++) {
+        NSDictionary *att = [atts objectAtIndex:i];
+        NSString *aTitle = dictStr(att, @"title");
+        if (![aTitle length]) aTitle = @"Attached Context";
+        LMBarButton *ab = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [ab setTag:(NSInteger)i];
+        [ab setIcon:LMIconClose];
+        [ab setTonal:YES];
+        [ab setOutlined:YES];
+        [ab setTarget:self];
+        [ab setAction:@selector(removeContextAttachment:)];
+        [ab configure:[@"Remove " stringByAppendingString:aTitle] label:aTitle selected:NO palette:p];
+        [composerArea addSubview:ab];
+        [attachmentButtons addObject:ab];
+    }
+
+    // Sync Draft Text when switching threads or when broker injects a Super+/ prompt
+    NSString *brokerDraft = dictStr(cur, @"draft_text");
+    BOOL switchedThread = ![curID isEqualToString:(lastSyncedDraftThreadID ?: @"")];
+    if (switchedThread || ([brokerDraft length] && ![[composerText string] length])) {
+        [composerText setString:brokerDraft];
+        [lastSyncedDraftThreadID release];
+        lastSyncedDraftThreadID = [curID copy];
+    }
+
+    [self updateSendButtonForThread:cur];
+    syncingUI = NO;
+
+    [self layoutInterface];
+    [self rebuildFeedFromThread:cur];
+}
+@end
+
+// ============================================================================
+// Application Delegate, Global Menus & Live MCP Introspection Bridge
+// ============================================================================
+
+@implementation AssistantAppDelegate
+- (id)init {
+    if ((self = [super init])) {
+        controllers = [NSMutableArray new];
+    }
+    return self;
+}
+- (void)dealloc {
+    [pollTimer invalidate];
+    [pollTimer release];
+    [controllers release];
+    [super dealloc];
+}
+
+- (void)installMainMenu {
+    // Match processName initially so GNUstep does not prepend a duplicate application menu.
+    NSString *procName = [[NSProcessInfo processInfo] processName];
+    NSMenu *bar = [[[NSMenu alloc] initWithTitle:procName] autorelease];
+
+    NSMenu *appMenu = LMSubmenu(bar, procName);
+    [[appMenu addItemWithTitle:@"Actions & AI Settings…" action:@selector(openSettingsActions:) keyEquivalent:@","]
+        setTarget:self];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [[appMenu addItemWithTitle:@"Quit Assistant" action:@selector(terminate:) keyEquivalent:@"q"]
+        setTarget:NSApp];
+
+    NSMenu *fileMenu = LMSubmenu(bar, @"File");
+    [fileMenu addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@"n"];
+    [fileMenu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"o"];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    [fileMenu addItemWithTitle:@"Close Thread" action:@selector(closeActiveThreadMenu:) keyEquivalent:@"w"];
+
+    NSMenu *editMenu = LMSubmenu(bar, @"Edit");
+    [editMenu addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    [editMenu addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [editMenu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [editMenu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [editMenu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [editMenu addItemWithTitle:@"Search Threads" action:@selector(searchThreadsMenu:) keyEquivalent:@"A"];
+
+    NSMenu *threadMenu = LMSubmenu(bar, @"Thread");
+    [threadMenu addItemWithTitle:@"Send / Stop" action:@selector(sendOrStop:) keyEquivalent:@""];
+    [threadMenu addItemWithTitle:@"Toggle Full Access…" action:@selector(toggleSafetyMode:) keyEquivalent:@""];
+
+    NSMenu *winMenu = LMSubmenu(bar, @"Window");
+    [winMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [winMenu addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@""];
+
+    [NSApp setMainMenu:bar];
+    [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Assistant"];
+    [NSApp setWindowsMenu:winMenu];
+}
+
+- (void)applicationWillFinishLaunching:(NSNotification *)note {
+    [[LMLifetime shared] handleTerminationOnMainThread];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [self installMainMenu];
+    AssistantBrokerClient *client = [AssistantBrokerClient shared];
+    client->delegate = self;
+    [client ensureConnected];
+    [client pollIncoming];
+
+    [self openWindowWithThreadID:nil beside:nil];
+
+    pollTimer = [[NSTimer scheduledTimerWithTimeInterval:0.035
+                                                  target:self
+                                                selector:@selector(pollTick:)
+                                                userInfo:nil
+                                                 repeats:YES] retain];
+}
+
+- (void)pollTick:(NSTimer *)timer {
+    [[AssistantBrokerClient shared] pollIncoming];
+}
+
+- (AssistantWindowController *)primaryController {
+    NSWindow *keyWin = [NSApp keyWindow];
+    for (AssistantWindowController *c in controllers) {
+        if (c->window == keyWin) return c;
+    }
+    return [controllers count] ? [controllers objectAtIndex:0] : nil;
+}
+
+- (AssistantWindowController *)openWindowWithThreadID:(NSString *)threadID beside:(NSWindow *)sourceWin {
+    AssistantWindowController *ctrl = [[[AssistantWindowController alloc] initWithThreadID:threadID] autorelease];
+    [controllers addObject:ctrl];
+    if (!sourceWin) {
+        [ctrl->window center];
+    }
+    [ctrl->window makeKeyAndOrderFront:nil];
+    if (sourceWin) {
+        LMPlaceBeside(sourceWin, ctrl->window, [ctrl->root userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft);
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+    [ctrl->window makeFirstResponder:ctrl->composerText];
+    return ctrl;
+}
+
+- (void)controllerDidClose:(AssistantWindowController *)ctrl {
+    [ctrl retain];
+    [controllers removeObjectIdenticalTo:ctrl];
+    [ctrl autorelease];
+}
+
+- (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise {
+    if (![controllers count] && shouldRaise) {
+        [self openWindowWithThreadID:dictStr(newState, @"active_thread_id") beside:nil];
+    }
+    for (AssistantWindowController *c in [[controllers copy] autorelease]) {
+        [c applyBrokerState:newState];
+    }
+    if (shouldRaise) {
+        AssistantWindowController *primary = [self primaryController];
+        if (primary) {
+            NSString *activeID = dictStr(newState, @"active_thread_id");
+            if ([activeID length]) {
+                [primary->selectedThreadID release];
+                primary->selectedThreadID = [activeID copy];
+                [primary applyBrokerState:newState];
+            }
+            [primary->window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+            [primary->window makeFirstResponder:primary->composerText];
+        }
+    }
+}
+
+- (void)openSettingsActions:(id)sender {
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"open_settings" forKey:@"op"]];
+}
+
+- (void)closeActiveThreadMenu:(id)sender {
+    AssistantWindowController *c = [self primaryController];
+    NSDictionary *t = c ? [c currentThread] : nil;
+    if (c && t) [c closeTabID:dictInt(t, @"numeric_id")];
+}
+
+- (void)searchThreadsMenu:(id)sender {
+    AssistantWindowController *c = [self primaryController];
+    if (c && c->sidebar) [c->sidebar searchTabs:sender];
+}
+
+- (void)lumenActivateWithOptions:(NSDictionary *)opts {
+    if (![controllers count]) {
+        [self openWindowWithThreadID:nil beside:nil];
+        return;
+    }
+    AssistantWindowController *c = [self primaryController];
+    if (c) {
+        [c->window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
+- (void)lumenOpenURLs:(NSArray *)urls action:(NSString *)act options:(NSDictionary *)opts {
+    [self lumenActivateWithOptions:opts];
+    AssistantWindowController *c = [self primaryController];
+    if (!c) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *dirs = [NSMutableArray array];
+    for (id item in urls) {
+        NSString *p = [item isKindOfClass:[NSURL class]] ? [(NSURL *)item path] : ([item isKindOfClass:[NSString class]] ? item : nil);
+        BOOL isDir = NO;
+        if ([p length] && [fm fileExistsAtPath:p isDirectory:&isDir] && isDir) {
+            [dirs addObject:p];
+        }
+    }
+    if ([dirs count]) [c acceptDroppedFolders:dirs];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (forceTerminate) return NSTerminateNow;
+    NSArray *threads = dictArr([AssistantBrokerClient shared]->state, @"threads");
+    NSUInteger runningCount = 0;
+    for (NSDictionary *t in threads) {
+        if (dictBool(t, @"running")) runningCount++;
+    }
+    if (runningCount == 0) {
+        return NSTerminateNow;
+    }
+    AssistantWindowController *c = [self primaryController];
+    if (!c) return NSTerminateNow;
+    if ([LMReview activeIn:c->window]) return NSTerminateCancel;
+    [LMReview presentIn:c->window
+                 header:[c headerInset]
+                  title:(runningCount == 1 ? @"Stop active Assistant turn and quit?"
+                                           : [NSString stringWithFormat:@"Stop %lu active Assistant turns and quit?", (unsigned long)runningCount])
+            explanation:@"Closing the window with Ctrl+W leaves active turns running in Live Activities. Quitting Assistant stops active agent turns."
+                confirm:@"Stop Turns and Quit"
+                 target:self
+                 action:@selector(quitReviewFinished:)];
+    return NSTerminateCancel;
+}
+
+- (void)quitReviewFinished:(LMReview *)sheet {
+    if (![sheet confirmed]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"stop_all_and_quit" forKey:@"op"]];
+    forceTerminate = YES;
+    [NSApp terminate:nil];
+}
+
+// --- Live D-Bus org.lumenstep.MCP Introspection & Test Hooks ---
+
+- (NSDictionary *)lumenMCPContext {
+    AssistantWindowController *c = [self primaryController];
+    NSDictionary *t = c ? [c currentThread] : nil;
+    LMReview *rev = c ? [LMReview activeIn:c->window] : nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        @"LumenAssistant", @"app",
+        [NSNumber numberWithUnsignedInteger:[controllers count]], @"window_count",
+        dictStr(t, @"id"), @"active_thread_id",
+        dictStr(t, @"title"), @"thread_title",
+        dictStr(t, @"provider"), @"provider",
+        dictStr(t, @"mode"), @"mode",
+        [NSNumber numberWithBool:dictBool(t, @"running")], @"running",
+        [NSNumber numberWithUnsignedInteger:[dictArr(t, @"messages") count]], @"message_count",
+        [NSNumber numberWithBool:(dictSub(t, @"pending_approval") != nil)], @"has_pending_approval",
+        (c && c->composerText ? ([c->composerText string] ?: @"") : @""), @"composer_text",
+        [NSNumber numberWithBool:(rev != nil)], @"has_active_review",
+        (rev ? ([rev accessibilityLabel] ?: @"") : @""), @"review_title",
+        [NSNumber numberWithBool:dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")], @"mcp_enabled",
+        nil];
+}
+
+static NSButton *findConfirmButtonInView(NSView *v) {
+    for (NSView *sub in [v subviews]) {
+        if ([sub isKindOfClass:[NSButton class]]) {
+            NSString *t = [(NSButton *)sub title];
+            if ([t length] && ![t isEqualToString:@"Cancel"] && ![t isEqualToString:@"Done"]) {
+                return (NSButton *)sub;
+            }
+        }
+        NSButton *found = findConfirmButtonInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)action arguments:(NSDictionary *)args {
+    AssistantWindowController *c = [self primaryController];
+    if (!c) return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No window", @"error", nil];
+    if ([action isEqualToString:@"request_full_access"]) {
+        [c requestEnableFullAccess:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"toggle_mode"]) {
+        [c toggleSafetyMode:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"set_composer"]) {
+        NSString *txt = dictStr(args, @"text");
+        [c->composerText setString:txt];
+        [c composerTextDidChange:txt];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"send"]) {
+        [c sendOrStop:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"open_beside"]) {
+        [c openBeside:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"cancel_review"]) {
+        BOOL had = [LMReview cancelActiveIn:c->window];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:had] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"confirm_review"]) {
+        LMReview *rev = [LMReview activeIn:c->window];
+        if (!rev) return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No active review", @"error", nil];
+        NSButton *btn = findConfirmButtonInView(rev);
+        if (btn) {
+            [btn performClick:nil];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Unknown action", @"error", nil];
+}
+@end
+
+int main(int argc, const char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    AssistantAppDelegate *del = [AssistantAppDelegate new];
+    [NSApp setDelegate:del];
+    [NSApp run];
+    [del release];
+    [pool drain];
+    return 0;
+}

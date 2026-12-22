@@ -233,11 +233,11 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     if [[ -e /mnt/appkit ]]; then
         pgrep -ax -u tester LumenShell
         # Drag Files one slot right and back using the real compositor.
-        for x in 632 688; do
-            { echo "$x 960"; sleep .2; echo down; sleep .1; echo "$((1320-x)) 960";
+        for x in 604 660; do
+            { echo "$x 960"; sleep .2; echo down; sleep .1; echo "$((1264-x)) 960";
               sleep .3; echo up; sleep .4; } | guest python3 /mnt/pointer.py
             expected=files
-            if [[ $x = 632 ]]; then expected=calendar; fi
+            if [[ $x = 604 ]]; then expected=calendar; fi
             grep -q "^\[\"org.lumenstep.$expected.desktop\"" "$profile/.config/lumenstep/dock.json"
         done
         echo LUMEN_APPKIT_REORDER_PASS
@@ -274,8 +274,8 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         echo LUMEN_APPKIT_RECOVERY_PASS
     fi
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
-    x=632
-    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor Gallery LumenStore; do
+    x=604
+    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor LumenAssistant Gallery LumenStore; do
         { echo "$x 960"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
         # Some GNUstep apps remap their first window when attaching the header.
         sleep .8
@@ -350,17 +350,17 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     test -x /usr/libexec/lumen-store-helper
     echo LUMEN_HOST_TERMINAL_PASS
     # The running Terminal widens the dock and shifts the pinned icons.
-    click 822 960
+    click 794 960
     sleep 2
     guest wlrctl toplevel list | grep '^LumenEditor: Editor'
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 23 18
-    click 100 250
+    click 100 304
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
-    click 710 960
+    click 682 960
     sleep 2
     grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"
     logout

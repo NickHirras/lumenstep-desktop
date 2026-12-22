@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Assistant (LumenStep)
+Comment=Work across LumenStep with your subscription AI agents and Desktop MCP
+Icon=org.lumenstep.assistant
+Categories=Utility;Office;Development;
+Keywords=assistant;ai;agent;mcp;claude;codex;antigravity;grok;chat;
+TryExec=/usr/bin/lumen-assistant
+Exec=/usr/bin/lumen-assistant
+StartupWMClass=LumenAssistant

@@ -24,6 +24,8 @@ case $mode in
       localhost/lumen-editor-test bash -ec 'tar xf -; xvfb-run -a -s "-screen 0 1440x960x24" bash editor/test.sh'
     exit 0 ;;
   terminal-test) exec bash desktop/run native-terminal-test ;;
+  mcp-test) exec bash desktop/mcp-test ;;
+  assistant-test) exec bash desktop/assistant-test ;;
   capture-test) exec bash desktop/run native-capture-test ;;
   switcher-test) exec bash desktop/run native-switcher-test ;;
   unresponsive-test) exec bash desktop/run native-unresponsive-test ;;
@@ -169,6 +171,6 @@ case $mode in
   test|kit-test) python3 kit/tokens.py --check; set -- make "$1" ;;
   build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|mcp-test|assistant-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

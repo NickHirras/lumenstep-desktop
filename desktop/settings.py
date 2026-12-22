@@ -54,7 +54,7 @@ def setting_page(key):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if prefix == 'dictation':
         return PAGES['input']
-    if prefix in ('ai', 'actions'):
+    if prefix in ('assistant', 'mcp', 'actions', 'ai'):
         return PAGES['actions']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
@@ -1280,7 +1280,8 @@ class Settings:
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
-                    ai=self.desktop.ai.snapshot() if getattr(self.desktop, 'ai', None) is not None else {},
+                    assistant=self.desktop.assistant.snapshot() if getattr(self.desktop, 'assistant', None) is not None else {},
+                    mcp=self.desktop.mcp.snapshot() if getattr(self.desktop, 'mcp', None) is not None else {},
                     actionsProviders=(
                         history.actions.providers_snapshot()
                         if (history is not None and getattr(history, 'actions', None) is not None
@@ -1502,14 +1503,23 @@ class Settings:
             if key == 'dictation.cleanSpeech':
                 return {key: int(bool(snap['cleanSpeech']))}
             return {key: snap['modelIndex']}
-        if key in ('ai.enabled', 'ai.dictationPolish', 'ai.actionsEnabled',
-                   'ai.quickInsertWrite', 'ai.inspectSummarize', 'ai.model'):
-            ai = getattr(self.desktop, 'ai', None)
-            if ai is None:
+        if key in ('assistant.defaultProvider', 'assistant.defaultFolderMode', 'assistant.fullAccessDefault'):
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None:
                 return None
-            snap = ai.snapshot()
-            if key == 'ai.model':
-                return {key: snap['modelIndex']}
+            snap = assistant.snapshot()
+            if key == 'assistant.defaultProvider':
+                return {key: snap['defaultProviderIndex']}
+            if key == 'assistant.defaultFolderMode':
+                return {key: snap['defaultFolderModeIndex']}
+            return {key: int(bool(snap['fullAccessDefault']))}
+        if key in ('mcp.enabled', 'mcp.tierRead', 'mcp.tierDraft', 'mcp.tierWrite', 'mcp.allowExternalCLIs'):
+            mcp = getattr(self.desktop, 'mcp', None)
+            if mcp is None:
+                return None
+            snap = mcp.snapshot()
+            if key == 'mcp.tierWrite':
+                return {key: 0 if snap['tierWrite'] == 'ask' else 1}
             field_key = key.split('.', 1)[1]
             return {key: int(bool(snap[field_key]))}
         if key == 'actions.provider':
@@ -1558,21 +1568,43 @@ class Settings:
             if dictation is None:
                 raise ValueError()
             dictation.set_model(value)
-        elif key == 'ai.enabled':
-            ai = getattr(self.desktop, 'ai', None)
-            if ai is None or value not in (0, 1, False, True):
+        elif key == 'assistant.defaultProvider':
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None:
                 raise ValueError()
-            ai.set_enabled(bool(value))
-        elif key in ('ai.dictationPolish', 'ai.actionsEnabled', 'ai.quickInsertWrite', 'ai.inspectSummarize'):
-            ai = getattr(self.desktop, 'ai', None)
-            if ai is None or value not in (0, 1, False, True):
+            assistant.set_default_provider(value)
+        elif key == 'assistant.defaultFolderMode':
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None:
                 raise ValueError()
-            ai.set_feature(key.split('.', 1)[1], bool(value))
-        elif key == 'ai.model':
-            ai = getattr(self.desktop, 'ai', None)
-            if ai is None:
+            assistant.set_default_folder_mode(value)
+        elif key == 'assistant.fullAccessDefault':
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None or value not in (0, 1, False, True):
                 raise ValueError()
-            ai.set_model(value)
+            assistant.set_full_access_default(bool(value))
+        elif key == 'mcp.enabled':
+            mcp = getattr(self.desktop, 'mcp', None)
+            if mcp is None or value not in (0, 1, False, True):
+                raise ValueError()
+            mcp.set_enabled(bool(value))
+        elif key in ('mcp.tierRead', 'mcp.tierDraft'):
+            mcp = getattr(self.desktop, 'mcp', None)
+            if mcp is None or value not in (0, 1, False, True):
+                raise ValueError()
+            attr = 'tier_read' if key == 'mcp.tierRead' else 'tier_draft'
+            mcp.set_tier(attr, bool(value))
+        elif key == 'mcp.tierWrite':
+            mcp = getattr(self.desktop, 'mcp', None)
+            if mcp is None or value not in (0, 1, 'ask', 'off'):
+                raise ValueError()
+            mode = value if value in ('ask', 'off') else ('ask' if int(value) == 0 else 'off')
+            mcp.set_tier('tier_write', mode)
+        elif key == 'mcp.allowExternalCLIs':
+            mcp = getattr(self.desktop, 'mcp', None)
+            if mcp is None or value not in (0, 1, False, True):
+                raise ValueError()
+            mcp.set_allow_external_clis(bool(value))
         elif key == 'actions.provider':
             history = getattr(self.desktop, 'clipboard', None)
             broker = getattr(history, 'actions', None) if history is not None else None
@@ -1732,22 +1764,51 @@ class Settings:
                 dictation = getattr(self.desktop, 'dictation', None)
                 if dictation is not None:
                     dictation.toggle()
-            elif key == 'ai.prepare':
-                ai = getattr(self.desktop, 'ai', None)
-                if ai is not None:
-                    ai.prepare_model()
-            elif key == 'ai.cancelPrepare':
-                ai = getattr(self.desktop, 'ai', None)
-                if ai is not None:
-                    ai.cancel_prepare()
-            elif key == 'ai.unload':
-                ai = getattr(self.desktop, 'ai', None)
-                if ai is not None:
-                    ai.unload_memory()
-            elif key == 'ai.removeModel':
-                ai = getattr(self.desktop, 'ai', None)
-                if ai is not None:
-                    ai.remove_selected_model()
+            elif key == 'assistant.open':
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.show()
+            elif key == 'assistant.refresh':
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.refresh_providers()
+            elif key == 'assistant.login' and isinstance(value, str):
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.launch_provider_login(value)
+            elif key == 'assistant.customFolder' and isinstance(value, str):
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.set_default_folder_mode('custom', value)
+            elif key == 'assistant.addCustom' and isinstance(value, list) and len(value) >= 2:
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.add_custom_agent(
+                        str(value[0]),
+                        str(value[1]),
+                        str(value[2]) if len(value) > 2 else '',
+                    )
+            elif key == 'assistant.removeCustom' and isinstance(value, str):
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.remove_custom_agent(value)
+            elif key == 'mcp.copyConfig':
+                mcp = getattr(self.desktop, 'mcp', None)
+                snippet = mcp.snapshot().get('configSnippet', '') if mcp is not None else ''
+                if snippet:
+                    try:
+                        subprocess.run(
+                            ['wl-copy', '--type', 'text/plain;charset=utf-8'],
+                            input=snippet.encode('utf-8'),
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=2,
+                            check=False,
+                        )
+                    except OSError:
+                        pass
+                    self.note_page = PAGES['actions']
+                    self.note = 'Copied lumen-mcp configuration JSON to the clipboard.'
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:

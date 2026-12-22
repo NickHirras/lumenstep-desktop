@@ -36,7 +36,8 @@ from privacy import PrivacyController
 from activities import ActivitiesController
 from continuity import ContinuityService
 from dictation import DictationController
-from ai_engine import AIEngineController
+from lumen_mcp import MCPController
+from assistant_broker import AssistantBroker
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -50,6 +51,7 @@ PROGRAMS = {
     'Contacts': ('LumenContacts', ['bash', 'contacts/start']),
     'Mail': ('LumenMail', ['bash', 'mail/start']),
     'Editor': ('LumenEditor', ['bash', 'editor/start', '-GSBackend', 'libgnustep-wayland']),
+    'Assistant': ('LumenAssistant', ['/usr/lib/lumenstep/show-notifications', 'assistant']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
     'Store': ('LumenStore', ['env', 'LUMEN_STORE_OFFLINE=0' if PERSONAL else 'LUMEN_STORE_OFFLINE=1', *([] if INSTALLED else ['LUMEN_STORE_PREVIEW=1']),
@@ -494,9 +496,17 @@ class Desktop:
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
         self.activities = ActivitiesController(self)
-        self.ai = AIEngineController(
+        self._was_locked = False
+        self.mcp = MCPController(
             self,
+            personal=PERSONAL,
+            on_change=lambda: self.settings.publish() if self.settings.channel else None,
+        )
+        self.assistant = AssistantBroker(
+            self,
+            root=ROOT,
             out_dir=OUT,
+            theme=THEME,
             personal=PERSONAL,
             on_change=lambda: self.settings.publish() if self.settings.channel else None,
         )
@@ -754,8 +764,10 @@ class Desktop:
             self.privacy.shutdown()
         if getattr(self, 'dictation', None):
             self.dictation.shutdown()
-        if getattr(self, 'ai', None):
-            self.ai.shutdown()
+        if getattr(self, 'assistant', None):
+            self.assistant.shutdown()
+        if getattr(self, 'mcp', None):
+            self.mcp.shutdown()
         if getattr(self, 'continuity', None):
             self.continuity.shutdown()
         if getattr(self, 'activities', None):
@@ -779,6 +791,7 @@ class Desktop:
     def build_system_menu(self):
         self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show()),
+                   ('Assistant…     Super+A', self.assistant.show),
                    ('Actions…     Super+/', self.clipboard.actions.show),
                    ('Clipboard History…     Super+V', self.clipboard.show)]
         if INSTALLED and self.accounts_hub.is_file():
@@ -929,8 +942,11 @@ class Desktop:
         self.clipboard.sync_appearance()
         if getattr(self, 'dictation', None):
             self.dictation.check_health()
-        if getattr(self, 'ai', None):
-            self.ai.check_health()
+        if getattr(self, 'assistant', None):
+            locked_now = self.assistant.lock_path.exists()
+            if locked_now and not getattr(self, '_was_locked', False):
+                self.assistant.on_lock()
+            self._was_locked = locked_now
         if getattr(self, 'continuity', None):
             self.continuity.check_timers()
         if self.layers:
@@ -948,6 +964,9 @@ class Desktop:
             workspace = getattr(self, 'workspace', None)
             if workspace is not None:
                 workspace.skip_prompt()
+        if name == 'Assistant' and getattr(self, 'assistant', None) is not None:
+            self.assistant.show()
+            return False
         ident,argv=PROGRAMS[name]
         if TEST and name == 'Calendar':
             argv = ['env', 'LUMEN_CALENDAR_TEST_DATE=1', *argv]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Cached upstream C/C++ toolchains (wlroots, labwc source, swaylock, whisper.cpp, llama.cpp)
+# Cached upstream C/C++ toolchains (wlroots, labwc source, swaylock, whisper.cpp)
 # and consolidated Debian runtime + development environment for LumenStep Desktop.
 
 FROM docker.io/library/debian:trixie-slim AS labwc-toolchain
@@ -83,30 +83,6 @@ RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \
         -o build/bin/lumen-whisper-stream && \
     strip build/bin/lumen-whisper-stream
 
-FROM docker.io/library/debian:trixie-slim AS llama
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates cmake curl g++ glslc libvulkan-dev make pkg-config spirv-headers && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /llama
-RUN curl -fsSL https://github.com/ggml-org/llama.cpp/archive/refs/tags/v1.2.0.tar.gz -o llama.tar.gz && \
-    echo '37b7738ab4410424bc0534720c39b9cfd0157f2ee99f971b2428f512c386f895  llama.tar.gz' | sha256sum -c - && \
-    tar xzf llama.tar.gz --strip-components=1 && rm -f llama.tar.gz && \
-    cmake -B build -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_SHARED_LIBS=OFF \
-        -DGGML_NATIVE=OFF \
-        -DGGML_VULKAN=ON \
-        -DLLAMA_OPENSSL=OFF \
-        -DLLAMA_USE_PREBUILT_UI=OFF \
-        -DLLAMA_BUILD_UI=OFF \
-        -DLLAMA_BUILD_HTML=OFF \
-        -DLLAMA_CONNECT=OFF \
-        -DLLAMA_BUILD_TESTS=OFF \
-        -DLLAMA_BUILD_EXAMPLES=OFF \
-        -DLLAMA_BUILD_SERVER=ON && \
-    cmake --build build -j 6 --target llama-server && \
-    strip build/bin/llama-server
-
 FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 # Keep /var/lib/apt/lists populated so offline LumenStore and drag-test have
@@ -138,7 +114,5 @@ COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
 COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
 COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
 COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
-COPY --from=llama /llama/build/bin/llama-server /opt/lumen/llama-server
-COPY --from=llama /llama/LICENSE /opt/lumen/llama.cpp-LICENSE
-RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream /opt/lumen/llama-server && \
-    chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE /opt/lumen/llama.cpp-LICENSE
+RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
+    chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE

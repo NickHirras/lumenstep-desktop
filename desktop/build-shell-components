@@ -82,6 +82,7 @@ launch_task now-playing bash desktop/build-now-playing
 launch_task accessibility bash desktop/build-accessibility
 launch_task quick-insert bash desktop/build-quick-insert
 launch_task actions bash desktop/build-actions
+launch_task assistant bash desktop/build-assistant
 launch_task review task_review
 launch_task themes task_themes
 
@@ -96,6 +97,7 @@ done
 (( failed == 0 ))
 
 chmod 755 /usr/bin/lumen-capture \
+    /usr/bin/lumen-mcp \
     /usr/lib/lumenstep/copy-capture \
     /usr/lib/lumenstep/show-capture \
     /usr/lib/lumenstep/show-notifications \

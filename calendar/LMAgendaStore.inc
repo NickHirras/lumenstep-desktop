@@ -1121,6 +1121,8 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     if (!S_ISREG(st.st_mode)) { _writable = NO; return; }
     NSString *content = icsReadFileBounded(_path);
     if (!content) return;
+    [_events removeAllObjects];
+    [_byUID removeAllObjects];
     NSArray *parsed = icsParseEventsWithOptions(content, YES);
     for (NSDictionary *dict in parsed) {
         NSCalendarDate *start = [dict objectForKey:@"start"];

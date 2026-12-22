@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
+case "${0##*/}" in
+    lumen-assistant) set -- assistant ;;
+esac
 case ${1:-} in
     '') name=show-notifications ;;
+    assistant) name=show-assistant ;;
     clipboard) name=show-clipboard ;;
     quick-insert) name=show-quick-insert ;;
     actions) name=show-actions ;;

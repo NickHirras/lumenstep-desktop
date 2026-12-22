@@ -16,7 +16,7 @@ if [[ ${1:-} == session ]]; then
 fi
 
 cd "$(dirname "$0")/.."
-image=${LUMEN_TEST_IMAGE:-localhost/lumen-test-w23}
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 out=$PWD/build/capture-ocr
 mkdir -p "$out"
 rm -f "$out/passed" "$out/labwc.log" "$out/capture-ocr.log"

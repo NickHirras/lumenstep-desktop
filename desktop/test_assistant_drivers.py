@@ -1,0 +1,540 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit, protocol driver, session broker, and headless Wayland tests for LumenAssistant."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import assistant_drivers
+from assistant_drivers import (
+    BUILTIN_PROVIDERS,
+    BaseTurnHandle,
+    TurnCallbacks,
+    TurnRequest,
+    build_acp_command,
+    build_claude_command,
+    build_codex_command,
+    build_grok_command,
+    probe_provider_status,
+    run_acp_turn,
+    run_claude_turn,
+)
+from assistant_broker import AssistantBroker
+from lumen_mcp import MCPController
+
+
+class AssistantDriversUnitTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.home = self.base / 'home'
+        self.bin_dir = self.home / '.local/bin'
+        self.runtime = self.base / 'run'
+        for d in (self.home, self.bin_dir, self.runtime):
+            d.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.runtime, 0o700)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _make_fake_cli(self, name: str, script_body: str) -> Path:
+        p = self.bin_dir / name
+        p.write_text('#!/usr/bin/env python3\n' + script_body, encoding='utf-8')
+        p.chmod(0o755)
+        return p
+
+    def test_probe_provider_status_zero_api_keys(self):
+        env = {'HOME': str(self.home), 'PATH': f'{self.bin_dir}:/usr/bin:/bin'}
+        claude_spec = next(s for s in BUILTIN_PROVIDERS if s['id'] == 'claude')
+
+        # 1. Missing binary -> not_installed + install hint
+        st0 = probe_provider_status(claude_spec, home=self.home, env=env)
+        self.assertFalse(st0['installed'])
+        self.assertEqual(st0['authState'], 'not_installed')
+        self.assertIn('claude.ai/install.sh', st0['installHint'])
+
+        # 2. Installed binary without credentials -> needs_login
+        self._make_fake_cli('claude', 'import sys\nif "--version" in sys.argv: print("2.1.353 (Claude Code)")\n')
+        st1 = probe_provider_status(claude_spec, home=self.home, env=env)
+        self.assertTrue(st1['installed'])
+        self.assertEqual(st1['authState'], 'needs_login')
+        self.assertIn('2.1.353', st1['version'])
+
+        # 3. Official CLI credentials file exists -> signed_in (without reading token contents)
+        cred = self.home / '.claude/.credentials.json'
+        cred.parent.mkdir(parents=True, exist_ok=True)
+        cred.write_text('{}', encoding='utf-8')
+        st2 = probe_provider_status(claude_spec, home=self.home, env=env)
+        self.assertEqual(st2['authState'], 'signed_in')
+
+    def test_command_builders_safe_vs_full_access(self):
+        req_safe = TurnRequest(
+            prompt='Summarize notes',
+            cwd=str(self.home / 'LumenStep/Assistant/t1'),
+            attached_folders=[str(self.home / 'Work')],
+            full_access=False,
+            mcp_command='/usr/bin/lumen-mcp',
+            mcp_session_token='tok-123',
+            remote_session_id='sess-abc',
+        )
+        c_safe = build_claude_command('/bin/claude', req_safe, '/tmp/mcp.json')
+        self.assertIn('--mcp-config', c_safe)
+        self.assertIn('--permission-prompt-tool', c_safe)
+        self.assertIn('mcp__lumenstep__request_permission', c_safe)
+        self.assertNotIn('--dangerously-skip-permissions', c_safe)
+        self.assertIn('--add-dir', c_safe)
+        self.assertIn('--resume', c_safe)
+
+        a_safe = build_acp_command('/bin/agy', req_safe, is_agy=True)
+        self.assertEqual(a_safe[:3], ['/bin/agy', 'acp', '--stdio'])
+        self.assertNotIn('--dangerously-skip-permissions', a_safe)
+
+        cx_cmd = build_codex_command('/bin/codex', req_safe)
+        self.assertEqual(cx_cmd[:2], ['/bin/codex', 'app-server'])
+        self.assertTrue(any('mcp_servers.lumenstep.command=' in x for x in cx_cmd))
+
+        g_safe = build_grok_command('/bin/grok', req_safe)
+        self.assertIn('--permission-mode', g_safe)
+        self.assertNotIn('--always-approve', g_safe)
+
+        # Full Access ("YOLO") flags
+        req_full = TurnRequest(
+            prompt='Deploy',
+            cwd=str(self.home),
+            attached_folders=[str(self.home)],
+            full_access=True,
+            mcp_command='/usr/bin/lumen-mcp',
+        )
+        c_full = build_claude_command('/bin/claude', req_full, '/tmp/mcp.json')
+        self.assertIn('--dangerously-skip-permissions', c_full)
+        self.assertNotIn('--permission-prompt-tool', c_full)
+
+        a_full = build_acp_command('/bin/agy', req_full, is_agy=True)
+        self.assertIn('--dangerously-skip-permissions', a_full)
+
+        g_full = build_grok_command('/bin/grok', req_full)
+        self.assertIn('--always-approve', g_full)
+
+    def test_claude_stream_and_acp_jsonrpc_runners(self):
+        fake_claude = self._make_fake_cli(
+            'mock-claude',
+            '''import json, sys
+_ = sys.stdin.readline()
+print(json.dumps({"type": "system", "session_id": "cl-99"}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu1", "name": "mcp__lumenstep__desktop_list_windows", "input": {}}]}}), flush=True)
+print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "is_error": False}]}}), flush=True)
+print(json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Hello from "}}}), flush=True)
+print(json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Claude!"}}}), flush=True)
+''',
+        )
+        deltas, tools, sids = [], [], []
+        cb = TurnCallbacks(
+            on_text_delta=deltas.append,
+            on_tool_event=lambda tid, lbl, st, det: tools.append((tid, lbl, st)),
+            on_remote_session=sids.append,
+        )
+        req = TurnRequest(prompt='Hi', cwd=str(self.home), mcp_command='/usr/bin/lumen-mcp')
+        out = run_claude_turn(str(fake_claude), req, cb, BaseTurnHandle(), self.runtime)
+        self.assertEqual(out, 'Hello from Claude!')
+        self.assertEqual(sids, ['cl-99'])
+        self.assertTrue(any(st == 'running' for _, _, st in tools))
+        self.assertTrue(any(st == 'done' for _, _, st in tools))
+
+        # Mock ACP JSON-RPC 2.0 agent with session/request_permission handshake
+        fake_acp = self._make_fake_cli(
+            'mock-acp',
+            '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "acp-sess-1"}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "id": 500, "method": "session/request_permission", "params": {
+            "title": "Run tool?",
+            "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]
+        }}), flush=True)
+        perm_reply = json.loads(sys.stdin.readline())
+        chosen = perm_reply.get("result", {}).get("outcome", {}).get("optionId")
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ACP outcome={chosen}"}}
+        }}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+        break
+''',
+        )
+        acp_deltas = []
+        acp_perms = []
+        cb_acp = TurnCallbacks(
+            on_text_delta=acp_deltas.append,
+            on_permission_request=lambda title, det, tool: (acp_perms.append(title) or True),
+        )
+        acp_out = run_acp_turn(str(fake_acp), req, cb_acp, BaseTurnHandle(), is_agy=False)
+        self.assertEqual(acp_out, 'ACP outcome=allow')
+        self.assertEqual(acp_perms, ['Run tool?'])
+
+    def test_broker_threads_mcp_roundtrip_approvals_and_lock(self):
+        orig_env = os.environ.copy()
+        os.environ['HOME'] = str(self.home)
+        os.environ['LUMEN_RUN'] = str(self.runtime)
+        os.environ['XDG_RUNTIME_DIR'] = str(self.runtime)
+        os.environ['LUMEN_ASSISTANT_TEST'] = '1'
+        try:
+            class DummyDesktop:
+                pass
+
+            desk = DummyDesktop()
+            desk.mcp = MCPController(
+                desk,
+                runtime_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-mcp.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            broker = AssistantBroker(
+                desk,
+                runtime_dir=self.runtime,
+                out_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-assistant.json',
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            desk.assistant = broker
+            try:
+                self.assertEqual(len(broker.threads), 1)
+                tid = broker.threads[0]['id']
+
+                # Configure fixture agent to invoke real lumen-mcp calendar_save_event (Tier 3 -> requires inline approval!)
+                (self.runtime / 'lumen-assistant-test.json').write_text(
+                    json.dumps(
+                        {
+                            'mcp_calls': [
+                                {
+                                    'name': 'calendar_save_event',
+                                    'arguments': {
+                                        'title': 'Sprint Sync',
+                                        'date': '2026-12-26',
+                                        'time': '10:00',
+                                    },
+                                }
+                            ],
+                            'reply': 'Saved Sprint Sync to Calendar.',
+                            'append_tool_output': True,
+                        }
+                    ),
+                    encoding='utf-8',
+                )
+
+                broker.send_prompt(tid, 'Schedule Sprint Sync on Dec 26 at 10am')
+                # Submitting in Assistant auto-enables Desktop MCP
+                self.assertTrue(desk.mcp.config.enabled)
+
+                # Wait for inline Tier-3 approval pause
+                deadline = time.monotonic() + 6.0
+                pending = None
+                while time.monotonic() < deadline:
+                    t = broker._find_thread_locked(tid)
+                    if t and isinstance(t.get('pending_approval'), dict):
+                        pending = t['pending_approval']
+                        break
+                    time.sleep(0.04)
+                self.assertIsNotNone(pending, 'Expected Tier-3 calendar_save_event to pause for inline approval')
+
+                # Approve once -> turn finishes and writes .ics event
+                self.assertTrue(broker.resolve_approval(tid, pending['id'], 'allow_once'))
+                while time.monotonic() < deadline:
+                    t = broker._find_thread_locked(tid)
+                    if t and not t.get('running'):
+                        break
+                    time.sleep(0.04)
+
+                t_final = broker._find_thread_locked(tid)
+                self.assertFalse(t_final['running'])
+                last_msg = t_final['messages'][-1]
+                self.assertIn('Saved Sprint Sync', last_msg['text'])
+                self.assertEqual(last_msg['tools'][0]['state'], 'done')
+
+                # Threads file persisted with 0600 permissions
+                self.assertTrue(broker.threads_path.is_file())
+                self.assertEqual(stat.S_IMODE(os.stat(broker.threads_path).st_mode), 0o600)
+
+                # Transient per-thread Full Access resets to Safe Mode on screen lock
+                t_final['mode'] = 'full_access'
+                broker.on_lock()
+                self.assertEqual(t_final['mode'], 'safe')
+            finally:
+                broker.shutdown()
+                desk.mcp.shutdown()
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
+
+
+def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
+    """Headless labwc-native integration suite across Settings, Assistant, Actions & live apps."""
+    import test_notifications as harness
+    import shell
+
+    os.environ['LUMEN_ASSISTANT_TEST'] = '1'
+    shots_dir.mkdir(parents=True, exist_ok=True)
+
+    with patch.object(shell, 'choose_startup_app', return_value=None):
+        desktop = shell.Desktop()
+
+    def selected(app_id: str) -> bool:
+        return any(w.get('app_id') == app_id and w.get('focused') for w in desktop.switcher.live_windows)
+
+    def exists(app_id: str) -> bool:
+        return any(w.get('app_id') == app_id for w in desktop.switcher.live_windows)
+
+    def save_shot(name: str) -> None:
+        if shell_ui == 'gtk':
+            dest = shots_dir / f'{name}.png'
+            subprocess.run(['grim', str(dest)], check=True)
+
+    def assistant_ui_ctx() -> dict:
+        res = desktop.mcp._dbus_app_mcp_get_context('org.lumenstep.assistant')
+        return res if isinstance(res, dict) else {}
+
+    def assistant_ui_perform(op: str, args: dict | None = None) -> dict:
+        res = desktop.mcp._dbus_app_mcp_perform('org.lumenstep.assistant', op, args or {})
+        return res if isinstance(res, dict) else {}
+
+    try:
+        harness.wait(lambda: desktop.clipboard.available, timeout=8)
+
+        # ----------------------------------------------------------------
+        # 1. System Settings -> Actions & AI (Page 17) + Full Access Review
+        # ----------------------------------------------------------------
+        desktop.settings.show('actions')
+        harness.wait(lambda: selected('LumenSettings'), timeout=8)
+        harness.pump(0.6)
+        save_shot('settings-actions-ai-light')
+
+        # Copy MCP Config JSON action
+        desktop.settings.dispatch(desktop.settings.channel, ['mcp.copyConfig', ''])
+        harness.pump(0.25)
+        clip_txt = subprocess.check_output(['wl-paste', '-n'], timeout=3).decode('utf-8')
+        assert '"lumenstep"' in clip_txt and 'lumen-mcp' in clip_txt, f'Unexpected MCP config snippet: {clip_txt}'
+
+        # Dark mode Settings screenshot
+        if shell_ui == 'gtk':
+            desktop.settings.appearance.set_mode('dark')
+            harness.pump(0.45)
+            save_shot('settings-actions-ai-dark')
+            desktop.settings.appearance.set_mode('light')
+            harness.pump(0.35)
+
+        subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
+        harness.wait(lambda: not exists('LumenSettings'), timeout=6)
+
+        # ----------------------------------------------------------------
+        # 2. Live Editor + Super+A LumenAssistant + 1-Step Ctrl+Z Undo Edit
+        # ----------------------------------------------------------------
+        sample_note = Path.home() / 'LumenStep/ProjectNotes.md'
+        sample_note.parent.mkdir(parents=True, exist_ok=True)
+        sample_note.write_text('# LumenStep 0.10\nDrafting release architecture.\n', encoding='utf-8')
+        desktop.open('Editor', args=[str(sample_note)])
+        harness.wait(lambda: selected('LumenEditor'), timeout=8)
+        harness.pump(0.6)
+
+        # Launch LumenAssistant via Super+A shortcut
+        harness.Session.keys(None, '-M', 'logo', '-k', 'a', '-m', 'logo')
+        harness.wait(lambda: selected('LumenAssistant'), timeout=8)
+        harness.pump(0.6)
+
+        ctx0 = assistant_ui_ctx()
+        assert ctx0.get('app') == 'LumenAssistant', f'Expected LumenAssistant MCP bridge, got {ctx0}'
+        assert ctx0.get('mode') == 'safe'
+
+        # Tile Editor & Assistant side-by-side for visual verification & MCP edit
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenEditor'], check=False)
+        harness.pump(0.2)
+        harness.Session.keys(None, '-M', 'logo', '-k', 'Left', '-m', 'logo')
+        harness.pump(0.25)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'], check=False)
+        harness.pump(0.2)
+        harness.Session.keys(None, '-M', 'logo', '-k', 'Right', '-m', 'logo')
+        harness.pump(0.35)
+
+        # Configure fixture agent to inspect live Editor context and append a bullet via lumen-mcp
+        run_dir = desktop.assistant.runtime_dir
+        (run_dir / 'lumen-assistant-test.json').write_text(
+            json.dumps(
+                {
+                    'mcp_calls': [
+                        {'name': 'editor_get_open_tabs', 'arguments': {}},
+                        {
+                            'name': 'editor_edit_tab',
+                            'arguments': {
+                                'mode': 'append',
+                                'text': '\n- Added via lumen-mcp with 1-step Undo.\n',
+                            },
+                        },
+                    ],
+                    'reply': 'Read ProjectNotes.md in Editor and appended the release bullet.',
+                }
+            ),
+            encoding='utf-8',
+        )
+        assistant_ui_perform('set_composer', {'text': 'Update my open Editor note with a release bullet'})
+        harness.pump(0.15)
+        assistant_ui_perform('send', {})
+
+        harness.wait(lambda: not assistant_ui_ctx().get('running', True) and assistant_ui_ctx().get('message_count', 0) >= 2, timeout=8)
+        harness.pump(0.35)
+
+        ed_ctx = desktop.mcp._dbus_app_mcp_get_context('org.lumenstep.editor')
+        assert 'Added via lumen-mcp' in json.dumps(ed_ctx), f'Editor buffer was not updated: {ed_ctx}'
+
+        # Verify 1-step Ctrl+Z Undo in LumenEditor!
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenEditor'], check=False)
+        harness.wait(lambda: selected('LumenEditor'), timeout=5)
+        harness.pump(0.2)
+        harness.Session.keys(None, '-M', 'ctrl', '-k', 'z', '-m', 'ctrl')
+        harness.pump(0.3)
+        ed_after_undo = desktop.mcp._dbus_app_mcp_get_context('org.lumenstep.editor')
+        assert 'Added via lumen-mcp' not in json.dumps(ed_after_undo), f'1-step Ctrl+Z did not revert MCP edit: {ed_after_undo}'
+
+        # Re-apply redo (`Ctrl+Shift+Z`) so the screenshot shows the completed edit beside Assistant
+        harness.Session.keys(None, '-M', 'ctrl', '-M', 'shift', '-k', 'z', '-m', 'shift', '-m', 'ctrl')
+        harness.pump(0.25)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'], check=False)
+        harness.pump(0.25)
+
+        # ----------------------------------------------------------------
+        # 3. Tier-3 Inline Approval + Purposeful Lifetime + Live Update Pill
+        # ----------------------------------------------------------------
+        scratch_victim = Path.home() / 'LumenStep/OldScratch.txt'
+        scratch_victim.write_text('temporary scratch file', encoding='utf-8')
+        active_tid = assistant_ui_ctx().get('active_thread_id')
+        desktop.assistant._dispatch_ui_op({'op': 'attach_folder', 'thread_id': active_tid, 'path': str(scratch_victim.parent)})
+        harness.pump(0.2)
+
+        (run_dir / 'lumen-assistant-test.json').write_text(
+            json.dumps(
+                {
+                    'mcp_calls': [
+                        {'name': 'files_trash', 'arguments': {'paths': [str(scratch_victim)]}},
+                    ],
+                    'reply': 'Moved OldScratch.txt to Trash.',
+                }
+            ),
+            encoding='utf-8',
+        )
+        assistant_ui_perform('set_composer', {'text': 'Move OldScratch.txt to Trash'})
+        harness.pump(0.1)
+        assistant_ui_perform('send', {})
+
+        harness.wait(lambda: assistant_ui_ctx().get('has_pending_approval') is True, timeout=8)
+        harness.pump(0.35)
+        save_shot('assistant-tiled-inline-approval-light')
+        if shell_ui == 'gtk':
+            desktop.settings.appearance.set_mode('dark')
+            harness.pump(0.45)
+            save_shot('assistant-tiled-inline-approval-dark')
+            desktop.settings.appearance.set_mode('light')
+            harness.pump(0.35)
+
+        # Purposeful Lifetime: close LumenAssistant window while approval/turn is active!
+        subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenAssistant'], check=False)
+        harness.wait(lambda: not exists('LumenAssistant'), timeout=6)
+        assert desktop.assistant.active_turn_count() == 1, 'Background turn must survive closing LumenAssistant window'
+        act_items = desktop.activities.items_snapshot() if hasattr(desktop.activities, 'items_snapshot') else []
+        if act_items:
+            assert any('Needs approval' in str(it.get('status', '')) for it in act_items), f'Expected Live Activities approval status, got {act_items}'
+
+        # Reopen LumenAssistant via Super+A and approve inline
+        harness.Session.keys(None, '-M', 'logo', '-k', 'a', '-m', 'logo')
+        harness.wait(lambda: selected('LumenAssistant'), timeout=8)
+        harness.pump(0.45)
+        t_cur = desktop.assistant._find_thread_locked(active_tid)
+        perm_id = (t_cur.get('pending_approval') or {}).get('id', '')
+        desktop.assistant.resolve_approval(active_tid, perm_id, 'allow_once')
+        harness.wait(lambda: desktop.assistant.active_turn_count() == 0, timeout=8)
+        harness.pump(0.25)
+        assert not scratch_victim.exists(), 'Approved files_move_to_trash should move victim to Trash'
+
+        # ----------------------------------------------------------------
+        # 4. Full Access ("YOLO") LMReview Danger Sheet & 1-Click Lock
+        # ----------------------------------------------------------------
+        assistant_ui_perform('request_full_access', {})
+        harness.wait(lambda: assistant_ui_ctx().get('has_active_review') is True, timeout=5)
+        harness.pump(0.35)
+        save_shot('assistant-full-access-review-light')
+
+        # Pressing Return cancels LMReview safely by default!
+        harness.Session.keys(None, '-k', 'Return')
+        harness.wait(lambda: assistant_ui_ctx().get('has_active_review') is False, timeout=5)
+        assert assistant_ui_ctx().get('mode') == 'safe', 'Return on danger sheet must cancel and stay in Safe Mode'
+
+        # Re-open danger sheet and confirm -> enters Full Access
+        assistant_ui_perform('request_full_access', {})
+        harness.wait(lambda: assistant_ui_ctx().get('has_active_review') is True, timeout=5)
+        assistant_ui_perform('confirm_review', {})
+        harness.wait(lambda: assistant_ui_ctx().get('mode') == 'full_access', timeout=5)
+        harness.pump(0.3)
+        save_shot('assistant-full-access-armed-light')
+
+        # 1-click toggle_mode locks immediately back to Safe Mode without a modal!
+        assistant_ui_perform('toggle_mode', {})
+        harness.wait(lambda: assistant_ui_ctx().get('mode') == 'safe', timeout=5)
+
+        # ----------------------------------------------------------------
+        # 5. Super+/ (`LumenActions`) -> `Ask Assistant…` Escalation
+        # ----------------------------------------------------------------
+        subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenAssistant'], check=False)
+        harness.wait(lambda: not exists('LumenAssistant'), timeout=6)
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenEditor'], check=False)
+        harness.wait(lambda: selected('LumenEditor'), timeout=5)
+
+        harness.Session.keys(None, '-M', 'logo', '-k', 'slash', '-m', 'logo')
+        harness.wait(lambda: selected('LumenActions'), timeout=6)
+        harness.pump(0.25)
+        harness.Session.keys(None, 'Draft release summary for 0.10')
+        harness.pump(0.3)
+        save_shot('actions-ask-assistant-light')
+
+        # 0 menu commands match -> pressing Return opens LumenAssistant pre-filled with the query!
+        harness.Session.keys(None, '-k', 'Return')
+        harness.wait(lambda: selected('LumenAssistant'), timeout=8)
+        harness.pump(0.45)
+        handed_off = assistant_ui_ctx()
+        assert 'Draft release summary for 0.10' in handed_off.get('composer_text', ''), f'Expected Super+/ handoff in composer, got {handed_off}'
+
+    finally:
+        desktop.assistant.shutdown()
+        desktop.mcp.shutdown()
+        desktop.clipboard.shutdown()
+        if desktop.layers:
+            desktop.layers.stop()
+
+
+if __name__ == '__main__':
+    if len(sys.argv) >= 2 and sys.argv[1] == 'unit':
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(AssistantDriversUnitTests)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        raise SystemExit(0 if res.wasSuccessful() else 1)
+    if len(sys.argv) >= 3 and sys.argv[1] == 'wayland':
+        sh_ui = sys.argv[2]
+        shots = Path(sys.argv[3]) if len(sys.argv) >= 4 else Path('/shots')
+        run_wayland_suite(sh_ui, shots)
+        print(f'WAYLAND_ASSISTANT_SUITE_OK ({sh_ui})')
+        raise SystemExit(0)
+    unittest.main()

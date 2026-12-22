@@ -33,6 +33,7 @@ except Exception:  # pragma: no cover
         'LumenContacts': 'org.lumenstep.contacts.desktop',
         'LumenMail': 'org.lumenstep.mail.desktop',
         'LumenEditor': 'org.lumenstep.editor.desktop',
+        'LumenAssistant': 'org.lumenstep.assistant.desktop',
         'LumenPreview': 'org.lumenstep.preview.desktop',
         'LumenReader': 'org.lumenstep.reader.desktop',
         'LumenListen': 'org.lumenstep.music.desktop',

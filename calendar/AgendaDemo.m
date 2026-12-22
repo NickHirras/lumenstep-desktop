@@ -1142,6 +1142,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 }
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
 - (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
+- (void)storeChanged:(NSNotification *)note;
 - (void)updateTrash;
 - (BOOL)saveTrash:(NSArray *)entries;
 #ifdef CALENDAR_TEST_FIXTURES
@@ -2192,6 +2193,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 - (BOOL)isNewEvent;
 - (NSDictionary *)formValuesSnapshot;
 - (void)applyDraft:(NSDictionary *)draft;
+- (void)prefillURIParams:(NSDictionary *)params;
 - (NSDictionary *)draftRecord;
 - (void)markDraftDirty;
 - (void)show;
@@ -3853,12 +3855,24 @@ static NSString *agendaPathFromURI(NSString *raw) {
     return NO;
 }
 
-- (void)presentPrefilledNewEventOnDay:(NSCalendarDate *)day minute:(NSInteger)minute {
+static NSString *agendaPercentDecode(NSString *raw) {
+    if (![raw length]) return @"";
+    NSString *plusFixed = [raw stringByReplacingOccurrencesOfString:@"+" withString:@" "];
+    NSString *decoded = [plusFixed stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+    return decoded ?: plusFixed;
+}
+
+- (void)presentPrefilledNewEventOnDay:(NSCalendarDate *)day minute:(NSInteger)minute params:(NSDictionary *)params {
     if ([LMReview activeIn:[self window]] || !day) return;
     [self selectDay:day event:nil];
     AgendaEventEditor *editor=[[[AgendaEventEditor alloc] initWithSurface:self item:nil day:day minute:minute draft:nil] autorelease];
+    if ([params count]) [editor prefillURIParams:params];
     [eventEditors addObject:editor];
     [editor show];
+}
+
+- (void)presentPrefilledNewEventOnDay:(NSCalendarDate *)day minute:(NSInteger)minute {
+    [self presentPrefilledNewEventOnDay:day minute:minute params:nil];
 }
 
 - (BOOL)openDraftURIs:(NSArray *)urls {
@@ -3873,13 +3887,14 @@ static NSString *agendaPathFromURI(NSString *raw) {
         NSString *query=[s substringFromIndex:q.location+1];
         NSString *dateStr=nil;
         NSInteger minute=-1;
+        NSMutableDictionary *params=[NSMutableDictionary dictionary];
         for (NSString *pair in [query componentsSeparatedByString:@"&"]) {
             NSRange eq=[pair rangeOfString:@"="];
             if (eq.location==NSNotFound) continue;
             NSString *k=[[pair substringToIndex:eq.location] lowercaseString];
             NSString *v=[pair substringFromIndex:eq.location+1];
             if ([k isEqualToString:@"date"]) {
-                dateStr=v;
+                dateStr=agendaPercentDecode(v);
             } else if ([k isEqualToString:@"minute"] && [v length]>0 && [v length]<=4) {
                 BOOL digitsOnly=YES;
                 for (NSUInteger i=0;i<[v length];i++) {
@@ -3890,15 +3905,62 @@ static NSString *agendaPathFromURI(NSString *raw) {
                     NSInteger m=[v integerValue];
                     if (m>=0 && m<1440) minute=m;
                 }
+            } else if ([k isEqualToString:@"title"] || [k isEqualToString:@"summary"]) {
+                [params setObject:agendaPercentDecode(v) forKey:@"title"];
+            } else if ([k isEqualToString:@"location"]) {
+                [params setObject:agendaPercentDecode(v) forKey:@"location"];
+            } else if ([k isEqualToString:@"notes"] || [k isEqualToString:@"description"]) {
+                [params setObject:agendaPercentDecode(v) forKey:@"notes"];
+            } else if ([k isEqualToString:@"duration"]) {
+                NSInteger dur=[agendaPercentDecode(v) integerValue];
+                if (dur>=5 && dur<=1440) [params setObject:[NSNumber numberWithInteger:dur] forKey:@"duration"];
+            } else if ([k isEqualToString:@"all_day"] || [k isEqualToString:@"allday"]) {
+                BOOL ad=[v isEqualToString:@"1"] || [[v lowercaseString] isEqualToString:@"true"] || [[v lowercaseString] isEqualToString:@"yes"];
+                [params setObject:[NSNumber numberWithBool:ad] forKey:@"allDay"];
             }
         }
         NSCalendarDate *day=dateStr?parseDay(dateStr):nil;
         if (day) {
-            [self presentPrefilledNewEventOnDay:day minute:minute];
+            [self presentPrefilledNewEventOnDay:day minute:minute params:params];
             opened=YES;
         }
     }
     return opened;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    NSString *modeName = (viewMode == AgendaWeekView) ? @"week"
+        : (viewMode == AgendaDayView) ? @"day"
+        : (viewMode == AgendaListView) ? @"list" : @"month";
+    NSString *selDate = selectedDay ? isoDay(selectedDay) : (today ? isoDay(today) : @"");
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        modeName, @"view_mode",
+        selDate, @"selected_date",
+        [NSNumber numberWithUnsignedInteger:[eventEditors count]], @"open_drafts_count",
+        nil];
+    if (selectedEvent) {
+        [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            ([selectedEvent summary] ?: @""), @"title",
+            ([selectedEvent location] ?: @""), @"location",
+            ([selectedEvent calendarName] ?: @""), @"calendar",
+            [NSNumber numberWithBool:[selectedEvent allDay]], @"all_day",
+            ([selectedEvent start] ? isoDay([selectedEvent start]) : @""), @"date",
+            nil] forKey:@"selected_event"];
+    }
+    return ctx;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    (void)args;
+    if ([op isEqualToString:@"reload_stores"]) {
+        for (AgendaCalendar *cal in [self localCalendars]) {
+            if (cal->store) [cal->store loadFromDisk];
+        }
+        if (accounts) [accounts reloadSources];
+        [self storeChanged:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Unknown Calendar MCP operation.", @"error", nil];
 }
 
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
@@ -6195,6 +6257,37 @@ static NSString *liveFieldString(NSTextField *field) {
     CalendarLog(@"Calendar draft restored: %@",draftKey);
 }
 
+- (void)prefillURIParams:(NSDictionary *)params {
+    if (readOnly || ![params count]) return;
+    syncing=YES;
+    NSString *t=[params objectForKey:@"title"];
+    if ([t isKindOfClass:[NSString class]] && [t length]) [titleField setStringValue:t];
+    NSString *loc=[params objectForKey:@"location"];
+    if ([loc isKindOfClass:[NSString class]] && [loc length]) [locationField setStringValue:loc];
+    NSString *nts=[params objectForKey:@"notes"];
+    if ([nts isKindOfClass:[NSString class]] && [nts length]) {
+        [draftNotes release]; draftNotes=[nts copy];
+    }
+    if ([params objectForKey:@"allDay"]) {
+        [allDayButton setState:[[params objectForKey:@"allDay"] boolValue]?NSOnState:NSOffState];
+    }
+    NSNumber *durNum=[params objectForKey:@"duration"];
+    if (durNum && [allDayButton state]!=NSOnState) {
+        NSDate *st=[self resolveStart:YES];
+        if (st) {
+            NSDate *en=[st dateByAddingTimeInterval:[durNum integerValue]*60.0];
+            NSCalendarDate *endCal=[en dateWithCalendarFormat:nil timeZone:[NSTimeZone localTimeZone]];
+            [endDayField setStringValue:isoDay(endCal)];
+            [self setTimeOf:endCal hour:endHour minute:endMinute period:endPeriod];
+        }
+    }
+    [self refreshOffsets:YES preserving:nil];
+    [self refreshOffsets:NO preserving:nil];
+    syncing=NO;
+    [self updateEnabled];
+    [self markDraftDirty];
+}
+
 - (void)restoreInitialFocus {
     id target=titleField;
     BOOL isText=YES;
@@ -6886,6 +6979,14 @@ static NSString *liveFieldString(NSTextField *field) {
 
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
     return surface?[surface lumenActivateWithOptions:options]:NO;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    return surface?[surface lumenMCPContext]:nil;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    return surface?[surface lumenMCPPerform:op arguments:args]:nil;
 }
 
 - (BOOL)windowShouldClose:(id)sender {

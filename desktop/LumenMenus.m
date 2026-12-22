@@ -27,6 +27,8 @@
 @interface NSObject (LumenApplicationActivation)
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args;
 @end
 
 @interface NSObject (LumenReviewCheck)
@@ -1713,6 +1715,12 @@ static const gchar * const kApplicationXML =
     "<method name='ActivateAction'><arg type='s' name='action_name' direction='in'/><arg type='av' name='parameter' direction='in'/><arg type='a{sv}' name='platform_data' direction='in'/></method>"
     "</interface></node>";
 
+static const char *kMCPXML =
+    "<node><interface name='org.lumenstep.MCP'>"
+    "<method name='GetContext'><arg type='s' name='json' direction='out'/></method>"
+    "<method name='Perform'><arg type='s' name='operation' direction='in'/><arg type='s' name='args_json' direction='in'/><arg type='s' name='json' direction='out'/></method>"
+    "</interface></node>";
+
 static gchar *applicationObjectPath(const char *appID) {
     GString *s = g_string_new("/");
     for (const char *p = appID; *p; p++) {
@@ -1824,10 +1832,96 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
     guint appNameOwner;
     guint appObjectId;
     guint appAliasObjectId;
+    guint mcpObjectId;
+    guint mcpAliasObjectId;
 }
 - (void)registerApplication;
 - (void)unregisterApplication;
 @end
+
+static BOOL mcpSessionLocked(void) {
+    const char *runtime = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) return NO;
+    char lockPath[1024];
+    snprintf(lockPath, sizeof(lockPath), "%s/locked", runtime);
+    return access(lockPath, F_OK) == 0;
+}
+
+static BOOL mcpCallerSameUser(GDBusConnection *bus, const gchar *sender) {
+    if (!bus || !sender || !*sender) return NO;
+    GVariant *res = g_dbus_connection_call_sync(bus,
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "GetConnectionUnixUser", g_variant_new("(s)", sender),
+        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
+    if (!res) return NO;
+    guint32 uid = (guint32)-1;
+    g_variant_get(res, "(u)", &uid);
+    g_variant_unref(res);
+    return uid == (guint32)getuid();
+}
+
+static NSString *mcpJSONString(NSDictionary *dict) {
+    NSDictionary *safe = [dict isKindOfClass:[NSDictionary class]] ? dict
+        : [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Invalid response.", @"error", nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:safe options:0 error:NULL];
+    if (!data || ![data length]) return @"{\"ok\":false,\"error\":\"Serialization failed.\"}";
+    return [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] ?: @"{\"ok\":false}";
+}
+
+static void handleMCPCall(GDBusConnection *bus, const gchar *sender, const gchar *path,
+                          const gchar *interface, const gchar *method, GVariant *args,
+                          GDBusMethodInvocation *reply, gpointer data) {
+    (void)path; (void)interface;
+    const char *appID = (const char *)data;
+    if (mcpSessionLocked()) {
+        g_dbus_method_invocation_return_value(reply, g_variant_new("(s)", "{\"ok\":false,\"error\":\"Session is locked.\"}"));
+        return;
+    }
+    if (!mcpCallerSameUser(bus, sender)) {
+        g_dbus_method_invocation_return_value(reply, g_variant_new("(s)", "{\"ok\":false,\"error\":\"Unauthorized caller.\"}"));
+        return;
+    }
+    if (!strcmp(method, "GetContext")) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionary];
+        [out setObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        [out setObject:[NSString stringWithUTF8String:appID ?: ""] forKey:@"app_id"];
+        [out setObject:[NSNumber numberWithInt:(int)getpid()] forKey:@"pid"];
+        NSWindow *kw = [NSApp keyWindow] ?: [NSApp mainWindow];
+        if (kw && !privateSelectionContext(kw, nil)) {
+            [out setObject:([kw title] ?: @"") forKey:@"window_title"];
+        }
+        id target = findActivationTarget(@selector(lumenMCPContext));
+        if (target) {
+            NSDictionary *ctx = [target lumenMCPContext];
+            if ([ctx isKindOfClass:[NSDictionary class]]) [out addEntriesFromDictionary:ctx];
+        }
+        NSString *json = mcpJSONString(out);
+        g_dbus_method_invocation_return_value(reply, g_variant_new("(s)", [json UTF8String]));
+        return;
+    }
+    if (!strcmp(method, "Perform")) {
+        const gchar *opCStr = NULL;
+        const gchar *argsCStr = NULL;
+        g_variant_get(args, "(&s&s)", &opCStr, &argsCStr);
+        NSString *op = opCStr ? [NSString stringWithUTF8String:opCStr] : @"";
+        NSDictionary *parsedArgs = [NSDictionary dictionary];
+        if (argsCStr && *argsCStr) {
+            NSData *raw = [NSData dataWithBytes:argsCStr length:strlen(argsCStr)];
+            id obj = [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL];
+            if ([obj isKindOfClass:[NSDictionary class]]) parsedArgs = obj;
+        }
+        id target = findActivationTarget(@selector(lumenMCPPerform:arguments:));
+        if (!target) {
+            g_dbus_method_invocation_return_value(reply, g_variant_new("(s)", "{\"ok\":false,\"error\":\"Operation unsupported by this application.\"}"));
+            return;
+        }
+        NSDictionary *res = [target lumenMCPPerform:op arguments:parsedArgs];
+        NSString *json = mcpJSONString(res);
+        g_dbus_method_invocation_return_value(reply, g_variant_new("(s)", [json UTF8String]));
+        return;
+    }
+    g_dbus_method_invocation_return_value(reply, g_variant_new("(s)", "{\"ok\":false,\"error\":\"Unknown method.\"}"));
+}
 
 static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, const gchar *path,
                                   const gchar *interface, const gchar *method, GVariant *args,
@@ -1966,17 +2060,28 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     if (!envID || !*envID || !strchr(envID, '.') || !g_dbus_is_name(envID)) return;
     appID = g_strdup(envID);
     static const GDBusInterfaceVTable appVtable = { .method_call = handleApplicationCall };
+    static const GDBusInterfaceVTable mcpVtable = { .method_call = handleMCPCall };
     GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(kApplicationXML, NULL);
     if (!node) return;
+    GDBusNodeInfo *mcpNode = g_dbus_node_info_new_for_xml(kMCPXML, NULL);
     gchar *objPath = applicationObjectPath(appID);
     appObjectId = g_dbus_connection_register_object(bus, objPath, node->interfaces[0],
         &appVtable, appID, NULL, NULL);
+    if (mcpNode) {
+        mcpObjectId = g_dbus_connection_register_object(bus, objPath, mcpNode->interfaces[0],
+            &mcpVtable, appID, NULL, NULL);
+    }
     if (strcmp(objPath, "/org/lumenstep/Application") != 0) {
         appAliasObjectId = g_dbus_connection_register_object(bus, "/org/lumenstep/Application",
             node->interfaces[0], &appVtable, appID, NULL, NULL);
+        if (mcpNode) {
+            mcpAliasObjectId = g_dbus_connection_register_object(bus, "/org/lumenstep/Application",
+                mcpNode->interfaces[0], &mcpVtable, appID, NULL, NULL);
+        }
     }
     g_free(objPath);
     g_dbus_node_info_unref(node);
+    if (mcpNode) g_dbus_node_info_unref(mcpNode);
     if (appObjectId) {
         appNameOwner = g_bus_own_name_on_connection(bus, appID,
             G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
@@ -1987,6 +2092,8 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     if (appNameOwner) { g_bus_unown_name(appNameOwner); appNameOwner = 0; }
     if (appObjectId) { g_dbus_connection_unregister_object(bus, appObjectId); appObjectId = 0; }
     if (appAliasObjectId) { g_dbus_connection_unregister_object(bus, appAliasObjectId); appAliasObjectId = 0; }
+    if (mcpObjectId) { g_dbus_connection_unregister_object(bus, mcpObjectId); mcpObjectId = 0; }
+    if (mcpAliasObjectId) { g_dbus_connection_unregister_object(bus, mcpAliasObjectId); mcpAliasObjectId = 0; }
     g_dbus_connection_flush_sync(bus, NULL, NULL);
 }
 - (void)willTerminate:(NSNotification *)notice {

@@ -57,8 +57,8 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
-    {17, System, @"Actions & AI", @"Selection services and opt-in on-device Gemma intelligence",
-     @"actions services super slash providers intelligence ai llm gemma vulkan local offline proofread summarize rewrite concise bulletize dictation smart polish quick insert write inspect"},
+    {17, System, @"Actions & AI", @"Subscription CLI agents, Desktop MCP permissions and selection services",
+     @"actions services super slash providers assistant ai agent mcp lumen-mcp claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {6, System, @"Power", @"Battery, power mode, display brightness and sleep",
@@ -166,12 +166,15 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
-    {17,@"ai.enabled",@"Enable On-Device AI",@"ai intelligence llm gemma vulkan local offline"},
-    {17,@"ai.model",@"Language model",@"gemma 4 e2b e4b gguf vulkan download prepare offline"},
-    {17,@"ai.dictationPolish",@"Smart polish in Dictation",@"dictation voice polish grammar gemma ai"},
-    {17,@"ai.actionsEnabled",@"Writing & error tools in Actions",@"actions super slash proofread concise professional summarize bulletize explain error"},
-    {17,@"ai.quickInsertWrite",@"Help Me Write in Quick Insert",@"quick insert super period write draft prompt"},
-    {17,@"ai.inspectSummarize",@"Summarize in Capture Inspect",@"inspect ocr screenshot summarize text"},
+    {17,@"assistant.defaultProvider",@"Default Assistant agent",@"assistant ai agent claude codex antigravity grok acp subscription"},
+    {17,@"assistant.open",@"Open Assistant",@"assistant super a chat threads"},
+    {17,@"mcp.enabled",@"Enable Desktop MCP",@"mcp lumen-mcp desktop tools server"},
+    {17,@"mcp.tierRead",@"Read & Inspect Desktop",@"mcp read inspect ocr windows files calendar mail contacts"},
+    {17,@"mcp.tierDraft",@"Pre-filled Drafts & Window Control",@"mcp draft tile arrange workspaces notifications"},
+    {17,@"mcp.tierWrite",@"Save Records, Change Settings & Move to Trash",@"mcp write approval trash settings"},
+    {17,@"assistant.defaultFolderMode",@"Default thread folder",@"assistant folder scratch home workspace sandbox"},
+    {17,@"mcp.allowExternalCLIs",@"Allow External Terminal & IDE Agents",@"external cli terminal ide mcp config copy"},
+    {17,@"assistant.fullAccessDefault",@"Full Access (Unsupervised Mode)",@"yolo full access unsupervised danger skip permissions"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
@@ -1234,7 +1237,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     BOOL adding;
     NSMutableData *pending;
     NSTextField *profileName, *profileEmail, *search, *light, *dark, *password, *defaultsFilter;
-    BOOL showAllFileTypes;
+    NSTextField *acpNameField, *acpCmdField, *acpArgsField, *assistantCustomFolderField;
+    BOOL showAllFileTypes, addingCustomAgent;
     LMLabeledField *custom;
     NSPopUpButton *networks, *saved;
     LMScrollView *sidebar, *content, *feedback;
@@ -2510,6 +2514,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         [draft setObject:[edited stringValue] forKey:[[self formKeys] objectAtIndex:[edited tag]-1000]];
         return;
     }
+    if (edited==acpNameField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpName"]; return; }
+    if (edited==acpCmdField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpCmd"]; return; }
+    if (edited==acpArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpArgs"]; return; }
+    if (edited==assistantCustomFolderField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"assistantCustomFolder"]; return; }
     if ([note object]==search) [self filterForSearchChange:YES];
     else if ([note object]==defaultsFilter) [self render];
     else {
@@ -2654,6 +2662,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         } else if ([key isEqual:@"bluetooth.forget"]) {
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"]) {
+            [self send:key value:value];
+        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"]) {
             [self send:key value:value];
         } else [self send:key value:nil];
     }
@@ -2826,19 +2836,93 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         return;
     }
     if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"] ||
-        [key isEqual:@"ai.prepare"] || [key isEqual:@"ai.cancelPrepare"] || [key isEqual:@"ai.unload"]) {
+        [key isEqual:@"assistant.open"] || [key isEqual:@"assistant.refresh"] || [key isEqual:@"mcp.copyConfig"]) {
         [self send:key value:nil];
         return;
     }
-    if ([key isEqual:@"ai.removeModel"]) {
-        NSDictionary *ai=field(state,@"ai");
-        NSArray *mNames=field(ai,@"modelNames");
-        int mIdx=number(ai,@"modelIndex");
-        NSString *mName=(mIdx>=0 && mIdx<(int)[mNames count]) ? [mNames objectAtIndex:mIdx] : @"the selected Gemma model";
-        [self review:@"Remove downloaded language model?"
-              reason:[NSString stringWithFormat:@"Delete “%@” from local storage? You can download it again later in Actions & AI.",mName]
-             confirm:@"Remove Model"
-             request:[NSArray arrayWithObjects:@"ai.removeModel",@"",nil]];
+    if ([key hasPrefix:@"assistant.login."]) {
+        [self send:@"assistant.login" value:[key substringFromIndex:16]];
+        return;
+    }
+    if ([key hasPrefix:@"assistant.guide."]) {
+        NSString *pid=[key substringFromIndex:16];
+        NSString *pName=@"Agent CLI", *hint=@"Install the official CLI on your PATH, then click Refresh.";
+        for (NSDictionary *pr in field(field(state,@"assistant"),@"providers")) {
+            if ([text(pr,@"id") isEqual:pid]) {
+                pName=text(pr,@"name");
+                if ([text(pr,@"installHint") length]) hint=text(pr,@"installHint");
+                break;
+            }
+        }
+        LMReview *guide=[LMReview presentIn:[self window] header:0
+            title:[NSString stringWithFormat:@"Install %@",pName]
+            explanation:[NSString stringWithFormat:@"Install the official %@ CLI in Terminal (LumenStep never bundles proprietary agent binaries or asks for API keys):\n\n%@",pName,hint]
+            confirm:nil target:nil action:NULL];
+        if (guide) [guide setTextScale:scale touch:NO rightToLeft:rtl];
+        return;
+    }
+    if ([key hasPrefix:@"assistant.remove."]) {
+        NSString *pid=[key substringFromIndex:17];
+        NSString *pName=@"this custom agent";
+        for (NSDictionary *pr in field(field(state,@"assistant"),@"providers"))
+            if ([text(pr,@"id") isEqual:pid]) { pName=text(pr,@"name"); break; }
+        [self review:@"Remove custom ACP agent?"
+              reason:[NSString stringWithFormat:@"Remove “%@” from Assistant?",pName]
+             confirm:@"Remove Agent"
+             request:[NSArray arrayWithObjects:@"assistant.removeCustom",pid,nil]];
+        return;
+    }
+    if ([key isEqual:@"assistant.toggleAddCustom"]) {
+        addingCustomAgent=!addingCustomAgent;
+        [self render];
+        return;
+    }
+    if ([key isEqual:@"assistant.saveCustom"]) {
+        NSString *nm=[[acpNameField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        NSString *cmd=[[acpCmdField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        NSString *args=[[acpArgsField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        if (![nm length] || ![cmd length]) {
+            [status setStringValue:@"Enter both an agent name and an ACP executable command."];
+            [self layoutPanes];
+            return;
+        }
+        addingCustomAgent=NO;
+        [draft removeObjectForKey:@"acpName"];
+        [draft removeObjectForKey:@"acpCmd"];
+        [draft removeObjectForKey:@"acpArgs"];
+        [self send:@"assistant.addCustom" value:[NSArray arrayWithObjects:nm,cmd,args,nil]];
+        return;
+    }
+    if ([key isEqual:@"assistant.saveCustomFolder"]) {
+        NSString *folder=[[assistantCustomFolderField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        [draft removeObjectForKey:@"assistantCustomFolder"];
+        [self send:@"assistant.customFolder" value:folder];
+        return;
+    }
+    if ([key isEqual:@"assistant.browseCustomFolder"]) {
+        NSOpenPanel *panel=[NSOpenPanel openPanel];
+        [panel setTitle:@"Choose Default Assistant Folder"];
+        [panel setCanChooseDirectories:YES];
+        [panel setCanChooseFiles:NO];
+        [panel setAllowsMultipleSelection:NO];
+        [panel setDirectory:NSHomeDirectory()];
+        if ([panel runModal]==NSOKButton && [[panel filenames] count]) {
+            [draft removeObjectForKey:@"assistantCustomFolder"];
+            [self send:@"assistant.customFolder" value:[[panel filenames] firstObject]];
+        }
+        return;
+    }
+    if ([key isEqual:@"assistant.fullAccessDefault"]) {
+        BOOL wantOn=[(NSSwitch *)sender state]==NSOnState;
+        if (wantOn) {
+            [(NSSwitch *)sender setState:NSOffState];
+            [self review:@"Enable Full Access (Unsupervised Mode)?"
+                  reason:@"New Assistant threads and Desktop MCP sessions will gain full read and write access to your Home folder (~/) and run terminal commands and desktop app actions (including sending mail and moving files) without confirmation prompts."
+                 confirm:@"Enable Full Access"
+                 request:[NSArray arrayWithObjects:@"assistant.fullAccessDefault",[NSNumber numberWithBool:YES],nil]];
+        } else {
+            [self send:@"assistant.fullAccessDefault" value:[NSNumber numberWithBool:NO]];
+        }
         return;
     }
     if ([key hasPrefix:@"actions.provider."]) {
@@ -3041,14 +3125,6 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     [self help:@"Off by default. Audio is captured locally into a private 0600 buffer only while listening and deleted immediately on commit, cancel, focus loss or screen lock."];
     [self check:@"Clean up filler words and corrections" key:@"dictation.cleanSpeech" on:clean];
     [self help:@"Removes fillers (\"um\", \"uh\"), stutters and self-corrections (\"no wait\", \"scratch that\"), and formats spoken bullets, line breaks and punctuation on-device."];
-    NSDictionary *ai=field(state,@"ai");
-    BOOL aiReady=number(ai,@"enabled") && number(ai,@"modelReady");
-    BOOL aiPolish=ai ? ([ai objectForKey:@"dictationPolish"] ? number(ai,@"dictationPolish") : YES) : NO;
-    NSSwitch *polishSwitch=[self check:@"Smart polish with On-Device AI" key:@"ai.dictationPolish" on:aiReady && aiPolish];
-    [polishSwitch setEnabled:aiReady];
-    [self help:aiReady
-        ? @"Say \"polish that\" or pause on complex multi-clause prose to refine grammar locally with Gemma."
-        : @"Turn on On-Device AI and prepare a local Gemma model in Actions & AI to enable optional prose refinement."];
     NSString *shortcut=[text(dict,@"shortcut") length] ? text(dict,@"shortcut") : @"Alt+D / Super+D";
     [self row:@"Shortcut" detail:shortcut];
 
@@ -3768,72 +3844,123 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     }
 }
 - (void)actionsAndAIPage {
-    NSDictionary *ai=field(state,@"ai");
-    BOOL enabled=number(ai,@"enabled");
-    BOOL modelReady=number(ai,@"modelReady");
-    BOOL selectedReady=[ai objectForKey:@"selectedModelReady"] ? number(ai,@"selectedModelReady") : modelReady;
-    BOOL loaded=number(ai,@"engineLoaded");
-    BOOL downloading=number(ai,@"downloading");
-    BOOL canPrepare=number(ai,@"canPrepare");
+    NSDictionary *asst=field(state,@"assistant");
+    NSDictionary *mcp=field(state,@"mcp");
 
-    [self check:@"Enable On-Device AI" key:@"ai.enabled" on:enabled];
-    [self help:@"Off by default. Runs quantized Gemma models locally on Vulkan GPU over a private UNIX socket with --offline. Prompts, selections and generated text never leave this computer and unload automatically on screen lock or after 5 minutes idle."];
+    [self heading:@"Assistant & Subscription Agents"];
+    [self help:@"Bring your own existing AI subscription through official CLI browser sign-in (Super+A). LumenStep never bundles proprietary agent binaries or asks for API keys."];
+    [self buttons:[NSArray arrayWithObjects:
+        [self button:@"Open Assistant…" key:@"assistant.open"],
+        [self button:@"Refresh CLI Status" key:@"assistant.refresh"], nil]];
 
-    [self heading:@"On-device Gemma engine"];
-    NSString *engineLabel=[text(ai,@"engineLabel") length] ? text(ai,@"engineLabel") : @"Model required";
-    [self row:@"Engine" detail:engineLabel];
-    NSArray *modelNames=[field(ai,@"modelNames") count]
-        ? field(ai,@"modelNames")
-        : words(@"Gemma 4 E2B (Default · 2.7 GB)|Gemma 4 E4B (Quality · 4.3 GB)|Gemma 3 1B (Fast · 806 MB)");
-    int modelIdx=number(ai,@"modelIndex");
-    if (modelIdx<0 || modelIdx>=(int)[modelNames count]) modelIdx=0;
-    [self choice:@"Language model" key:@"ai.model" items:modelNames index:modelIdx];
+    NSArray *provNames=[field(asst,@"providerNames") count]
+        ? field(asst,@"providerNames")
+        : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok");
+    int defProvIdx=number(asst,@"defaultProviderIndex");
+    if (defProvIdx<0 || defProvIdx>=(int)[provNames count]) defProvIdx=0;
+    [self choice:@"Default Assistant agent" key:@"assistant.defaultProvider" items:provNames index:defProvIdx];
 
-    if (downloading) {
-        [self buttons:[NSArray arrayWithObject:[self button:@"Cancel Model Download" key:@"ai.cancelPrepare"]]];
-    } else {
-        NSMutableArray *btns=[NSMutableArray array];
-        NSButton *prep=[self button:@"Prepare Offline Model…" key:@"ai.prepare"];
-        [prep setEnabled:!selectedReady && canPrepare];
-        [prep setToolTip:selectedReady
-            ? @"This Gemma model is already installed and verified offline"
-            : (canPrepare ? @"Download and SHA-256 verify a local quantized Gemma GGUF model" : @"Available only in online personal sessions")];
-        [btns addObject:prep];
-        if (loaded) {
-            NSButton *unload=[self button:@"Unload Memory" key:@"ai.unload"];
-            [unload setToolTip:@"Stop the warm local model worker and release GPU memory now"];
-            [btns addObject:unload];
+    NSArray *provList=field(asst,@"providers");
+    for (NSDictionary *pr in provList) {
+        NSString *pid=text(pr,@"id");
+        NSString *pName=text(pr,@"name");
+        NSString *auth=text(pr,@"authState");
+        NSString *ver=text(pr,@"version");
+        BOOL installed=number(pr,@"installed");
+        BOOL isCustom=[pid hasPrefix:@"custom:"];
+        NSString *provDetail=installed
+            ? ([auth isEqual:@"signed_in"]
+                ? ([ver length] ? [NSString stringWithFormat:@"Signed in · %@",ver] : @"Signed in")
+                : ([ver length] ? [NSString stringWithFormat:@"Sign-in needed · %@",ver] : @"Sign-in needed"))
+            : @"Not installed";
+        NSMutableArray *rowBtns=[NSMutableArray array];
+        if (installed) {
+            NSButton *loginBtn=[self button:[auth isEqual:@"signed_in"] ? @"Sign In Again…" : @"Sign In…"
+                                        key:[@"assistant.login." stringByAppendingString:pid]];
+            [loginBtn setToolTip:[NSString stringWithFormat:@"Open official %@ browser login in Terminal",pName]];
+            [rowBtns addObject:loginBtn];
+        } else {
+            NSButton *guideBtn=[self button:@"Install Guide…" key:[@"assistant.guide." stringByAppendingString:pid]];
+            [rowBtns addObject:guideBtn];
         }
-        if (selectedReady) {
-            NSButton *rm=[self button:@"Remove Model…" key:@"ai.removeModel"];
-            [rm setToolTip:@"Delete this downloaded model file from local storage"];
-            [btns addObject:rm];
+        if (isCustom) {
+            [rowBtns addObject:[self button:@"Remove…" key:[@"assistant.remove." stringByAppendingString:pid]]];
         }
-        [self buttons:btns];
+        LMPreferenceRow *r=[form addRow:[NSString stringWithFormat:@"%@ (%@)",pName,provDetail] controls:rowBtns];
+        r->gap=LMSpace2;
     }
-    NSString *modelStatus=text(ai,@"modelStatus");
-    NSString *aiErr=text(ai,@"error");
-    if ([modelStatus length] && ![modelStatus isEqualToString:aiErr]) [self help:modelStatus];
-    else if (!modelReady && !canPrepare && ![aiErr length]) [self help:@"Offline and preview sessions cannot download AI models."];
 
-    [self heading:@"Local AI integrations"];
-    BOOL dictationPolish=ai ? ([ai objectForKey:@"dictationPolish"] ? number(ai,@"dictationPolish") : YES) : YES;
-    BOOL actionsOn=ai ? ([ai objectForKey:@"actionsEnabled"] ? number(ai,@"actionsEnabled") : YES) : YES;
-    BOOL qiWrite=ai ? ([ai objectForKey:@"quickInsertWrite"] ? number(ai,@"quickInsertWrite") : YES) : YES;
-    BOOL inspectSum=ai ? ([ai objectForKey:@"inspectSummarize"] ? number(ai,@"inspectSummarize") : YES) : YES;
+    if (!addingCustomAgent) {
+        [self buttons:[NSArray arrayWithObject:[self button:@"Add Custom ACP Agent…" key:@"assistant.toggleAddCustom"]]];
+    } else {
+        acpNameField=[self input:[draft objectForKey:@"acpName"] ?: @"" key:@"assistant.acpName"];
+        [[acpNameField cell] setPlaceholderString:@"Display name (for example, My Agent)"];
+        [form addRow:@"Agent name" controls:[NSArray arrayWithObject:acpNameField]];
 
-    [[self check:@"Smart polish in Voice Dictation" key:@"ai.dictationPolish" on:dictationPolish] setEnabled:enabled];
-    [self help:@"Keep real-time <100 ms dictation active as you speak, and say \"polish that\" to refine grammar locally."];
-    [[self check:@"Writing & error tools in Actions (Super+/)" key:@"ai.actionsEnabled" on:actionsOn] setEnabled:enabled];
-    [self help:@"Adds Proofread, Make Concise, Rewrite Professionally, Summarize, Key Bullet Points and Explain Error for selected text. Generated text is reviewed before replacing."];
-    [[self check:@"Help Me Write in Quick Insert (Super+.)" key:@"ai.quickInsertWrite" on:qiWrite] setEnabled:enabled];
-    [self help:@"Type \"? \" or \"write: \" followed by a prompt in Quick Insert to draft text locally at the cursor."];
-    [[self check:@"Summarize OCR text in Capture Inspect" key:@"ai.inspectSummarize" on:inspectSum] setEnabled:enabled];
-    [self help:@"Adds a Summarize button to Print Screen → Inspect after offline OCR recognizes screen text."];
+        acpCmdField=[self input:[draft objectForKey:@"acpCmd"] ?: @"" key:@"assistant.acpCmd"];
+        [[acpCmdField cell] setPlaceholderString:@"Executable name or path (for example, my-agent)"];
+        [form addRow:@"ACP executable" controls:[NSArray arrayWithObject:acpCmdField]];
+
+        acpArgsField=[self input:[draft objectForKey:@"acpArgs"] ?: @"" key:@"assistant.acpArgs"];
+        [[acpArgsField cell] setPlaceholderString:@"acp --stdio"];
+        [form addRow:@"Arguments" controls:[NSArray arrayWithObject:acpArgsField]];
+
+        [self buttons:[NSArray arrayWithObjects:
+            [self button:@"Add Agent" key:@"assistant.saveCustom"],
+            [self button:@"Cancel" key:@"assistant.toggleAddCustom"], nil]];
+    }
+
+    [self heading:@"Desktop MCP (lumen-mcp) & Permissions"];
+    BOOL mcpEnabled=number(mcp,@"enabled");
+    BOOL tierRead=mcp ? ([mcp objectForKey:@"tierRead"] ? number(mcp,@"tierRead") : YES) : YES;
+    BOOL tierDraft=mcp ? ([mcp objectForKey:@"tierDraft"] ? number(mcp,@"tierDraft") : YES) : YES;
+    int tierWriteIdx=[text(mcp,@"tierWrite") isEqual:@"off"] ? 1 : 0;
+    BOOL extCLIs=number(mcp,@"allowExternalCLIs");
+    BOOL fullAccess=number(asst,@"fullAccessDefault");
+
+    [self check:@"Enable Desktop MCP" key:@"mcp.enabled" on:mcpEnabled];
+    [self help:@"Off by default (auto-enabled when you send a prompt in Assistant). Exposes LumenStep windows, workspaces, Screen Inspect OCR, Files, Editor, Calendar, Contacts, Mail and Settings over a private 0600 socket, and blocks all access immediately when the screen is locked."];
+
+    [[self check:@"1 · Read & Inspect Desktop" key:@"mcp.tierRead" on:tierRead] setEnabled:mcpEnabled];
+    [self help:@"List windows, read open Editor/Calendar/Contacts/Mail context and files inside attached thread folders, and run Screen Inspect (lights the green top-panel Privacy Pill)."];
+
+    [[self check:@"2 · Pre-filled Drafts & Window Control" key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
+    [self help:@"Focus or tile windows, switch workspaces, edit open Editor buffers (1-step Ctrl+Z Undo), and open pre-filled Calendar, Contacts and Mail compose drafts for your review."];
+
+    [[self choice:@"3 · Save Records, Settings & Trash" key:@"mcp.tierWrite"
+            items:words(@"Always Ask Inline|Off") index:tierWriteIdx] setEnabled:mcpEnabled];
+    [self help:@"Governs saving Calendar/Contacts records directly, changing appearance/volume settings and moving files to Trash. Sending email and permanent deletion always require your own click in Safe Mode."];
+
+    NSArray *folderModes=[field(asst,@"folderModeNames") count]
+        ? field(asst,@"folderModeNames")
+        : words(@"Isolated Assistant Scratch (Recommended)|Home Folder (~/)|Custom Folder…");
+    int folderIdx=number(asst,@"defaultFolderModeIndex");
+    if (folderIdx<0 || folderIdx>=(int)[folderModes count]) folderIdx=0;
+    [self choice:@"Default thread folder" key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
+    [self help:@"New Assistant threads start in this folder. You can also attach any project folder (or Home) per thread with + Folder. Sensitive keys (~/.ssh, ~/.gnupg, keyrings) remain shielded in Safe Mode."];
+    if (folderIdx==2) {
+        NSString *curFolder=[draft objectForKey:@"assistantCustomFolder"] ?: text(asst,@"customDefaultFolder");
+        assistantCustomFolderField=[self input:curFolder key:@"assistant.customFolderInput"];
+        [[assistantCustomFolderField cell] setPlaceholderString:@"~/Projects"];
+        [form addRow:@"Custom folder" controls:[NSArray arrayWithObjects:
+            assistantCustomFolderField,
+            [self button:@"Save" key:@"assistant.saveCustomFolder"],
+            [self button:@"Browse…" key:@"assistant.browseCustomFolder"], nil]]->stacked=YES;
+    } else {
+        assistantCustomFolderField=nil;
+    }
+
+    [[self check:@"Allow External Terminal & IDE Agents" key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
+    [self help:@"Allow standalone claude, codex, agy, grok or IDE sessions launched outside LumenAssistant to invoke lumen-mcp."];
+    [self buttons:[NSArray arrayWithObject:[self button:@"Copy MCP Config JSON" key:@"mcp.copyConfig"]]];
+
+    [self heading:@"Unsupervised Mode"];
+    [self check:@"Full Access (Unsupervised Mode)…" key:@"assistant.fullAccessDefault" on:fullAccess];
+    [self help:@"Grants agents full read/write access to your Home folder (~/) and allows terminal commands and all Desktop MCP actions (including sending email) with zero confirmation prompts. Requires confirmation to arm and can be locked back to Safe Mode in one click."];
 
     NSArray *providers=field(state,@"actionsProviders");
     if ([providers count]) {
-        [self heading:@"Selection service providers"];
+        [self heading:@"Selection service providers (Super+/)"];
         [self help:@"Choose which typed selection services appear in Super+/ Actions. Online providers always review exact text and destination before anything leaves this computer."];
         for (NSDictionary *prov in providers) {
             NSString *pid=text(prov,@"id");
@@ -3842,10 +3969,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
                 text(prov,@"label"),
                 text(prov,@"provider"),
                 [text(prov,@"location") isEqual:@"online"] ? @"Online" : @"On this device"];
-            BOOL isAI=number(prov,@"is_ai") && [text(prov,@"location") isEqual:@"local"];
             BOOL provOn=number(prov,@"enabled");
-            NSSwitch *sw=[self check:label key:[@"actions.provider." stringByAppendingString:pid] on:provOn];
-            if (isAI && (!enabled || !actionsOn || !modelReady)) [sw setEnabled:NO];
+            [self check:label key:[@"actions.provider." stringByAppendingString:pid] on:provOn];
         }
     }
 }
@@ -4183,10 +4308,15 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         if ([cNote length]) return cNote;
     }
     if (page==17) {
-        NSString *aErr=text(field(state,@"ai"),@"error");
+        NSString *aErr=text(field(state,@"assistant"),@"error");
         if ([aErr length]) return aErr;
-        NSString *aNote=text(field(state,@"ai"),@"note");
+        NSString *mErr=text(field(state,@"mcp"),@"error");
+        if ([mErr length]) return mErr;
+        if (number(state,@"notePage")==17 && [text(state,@"note") length]) return text(state,@"note");
+        NSString *aNote=text(field(state,@"assistant"),@"note");
         if ([aNote length]) return aNote;
+        NSString *mNote=text(field(state,@"mcp"),@"note");
+        if ([mNote length]) return mNote;
     }
     if (page==9) {
         NSDictionary *online=field(state,@"online");

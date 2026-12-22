@@ -906,6 +906,80 @@
     return [target lumenOpenURLs:urls action:action options:options];
 }
 
++ (NSDictionary *)handleMCPContext
+{
+    FilesDemo *best = [self bestWindow];
+    if (!best) {
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            @"", @"active_directory",
+            [NSArray array], @"selected_paths",
+            [NSArray array], @"tabs",
+            nil];
+    }
+    NSMutableArray *selPaths = [NSMutableArray array];
+    for (FSNode *node in [best selectedNodes]) {
+        if ([node path]) [selPaths addObject:[node path]];
+    }
+    NSMutableArray *tabList = [NSMutableArray array];
+    for (NSUInteger i = 0; i < [best->tabs count]; i++) {
+        FilesTab *ft = [best->tabs objectAtIndex:i];
+        [tabList addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            (ft->currentPath ?: @""), @"path",
+            [NSNumber numberWithBool:(i == best->activeTabIndex)], @"active",
+            nil]];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        ([best currentPath] ?: @""), @"active_directory",
+        selPaths, @"selected_paths",
+        tabList, @"tabs",
+        nil];
+}
+
++ (NSDictionary *)handleMCPPerform:(NSString *)op arguments:(NSDictionary *)args
+{
+    if ([op isEqualToString:@"open_directory"] || [op isEqualToString:@"reveal"]) {
+        NSString *path = [[args objectForKey:@"path"] isKindOfClass:[NSString class]] ? [args objectForKey:@"path"] : @"";
+        if (![path length]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Missing path.", @"error", nil];
+        }
+        NSString *act = [op isEqualToString:@"reveal"] ? @"select" : nil;
+        BOOL ok = [self handleOpenURLs:[NSArray arrayWithObject:path] action:act options:nil];
+        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok], @"ok", path, @"path", nil];
+    }
+    if ([op isEqualToString:@"trash"]) {
+        NSArray *paths = [args objectForKey:@"paths"];
+        if (![paths isKindOfClass:[NSArray class]] || ![paths count]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No paths provided to move to Trash.", @"error", nil];
+        }
+        FilesDemo *target = [self bestWindow];
+        if (!target) {
+            target = [self createDocumentWindowWithSize:NSMakeSize(1110, 645) template:nil];
+            [[target window] center];
+        }
+        if ([target isBusyForExternalOpen]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Files is busy with an active review or transfer.", @"error", nil];
+        }
+        NSMutableArray *batch = [NSMutableArray array];
+        for (id p in paths) {
+            if (![p isKindOfClass:[NSString class]] || ![p length]) continue;
+            NSString *resolved = [p stringByStandardizingPath];
+            if (!isInsideRoot(resolved) || isTrashDirectory(resolved)) continue;
+            if ([[NSFileManager defaultManager] fileExistsAtPath:resolved]) {
+                [batch addObject:[FilesTransfer from:resolved to:nil operation:FilesTrash]];
+            }
+        }
+        if (![batch count]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No eligible local files found to trash.", @"error", nil];
+        }
+        [target startBatch:batch name:@"Trash" history:0];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            [NSNumber numberWithUnsignedInteger:[batch count]], @"count",
+            nil];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Unknown Files MCP operation.", @"error", nil];
+}
+
 - (void)becameKey:(NSNotification *)note
 {
     if ([note object] != [self window]) return;

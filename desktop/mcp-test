@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Headless verification for LumenStep Desktop MCP (`lumen-mcp`):
+#   - Suite 1: Security tiers, screen-lock cutoff, ~/.ssh credential shield,
+#              offline .ics / AddressBook / mbox stores, Privacy Pill lease,
+#              and NDJSON + Content-Length stdio framing (`test_lumen_mcp.py`)
+#   - Suite 2: Live D-Bus `org.lumenstep.MCP` bridge inside headless Wayland
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+root_out=$PWD/build/mcp-test
+rm -rf "$root_out" && mkdir -p "$root_out"
+
+echo "=== Suite 1: lumen-mcp Unit, Security Tier & Offline Store Tests ==="
+python3 -B -m unittest desktop/test_lumen_mcp.py
+
+if [[ ! -d build/Lumen.theme ]]; then
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp -v "$PWD:/work" -w /work \
+        "$image" nice -n 15 bash -ec 'make -s build/Lumen.theme/Lumen'
+fi
+
+echo "=== Suite 2: Compiling LumenMenus.bundle, LumenEditor.app & LumenCalendar.app ==="
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -v "$PWD:/source:ro" -v "$root_out:/out" \
+    "$image" nice -n 15 bash -ec '
+        cd /tmp
+        cp -r /source/desktop /source/kit /source/editor /source/calendar /source/wayland .
+        mkdir -p build
+        cp -r /opt/LumenMenus.bundle /out/
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
+            desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+        bash editor/build.sh
+        cp -r build/editor/LumenEditor.app /out/
+        LUMEN_CALENDAR_OUT=/out/calendar bash calendar/build.sh
+    '
+
+echo "=== Suite 3: Live D-Bus org.lumenstep.MCP App Bridge & Screen Lock Cutoff ==="
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen \
+    -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman \
+    -e WLR_BACKENDS=headless \
+    -e WLR_HEADLESS_OUTPUTS=1 \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$root_out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" \
+    -v "$root_out/LumenEditor.app:/opt/LumenEditor.app:ro" \
+    -v "$root_out/calendar/LumenCalendar.app:/opt/LumenCalendar.app:ro" \
+    -v "$root_out:/out" \
+    "$image" nice -n 15 bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config" "$HOME/Documents"
+        export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 90 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "python3 -Bu /desktop/test_lumen_mcp.py wayland" 2>/out/labwc.log
+    '
+test -f "$root_out/passed" || { tail -40 "$root_out/labwc.log"; exit 1; }
+echo "=== desktop/mcp-test PASSED ==="

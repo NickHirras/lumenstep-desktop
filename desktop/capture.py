@@ -4150,13 +4150,7 @@ class Capture:
             'inspectSeq': self.inspect_seq,
             'inspectHasImage': bool(self.last_inspect_png),
             'inspect': self.last_inspect,
-            'inspectAIReady': bool(
-                getattr(self.desktop, 'ai', None) is not None
-                and hasattr(self.desktop.ai, 'is_feature_ready')
-                and self.desktop.ai.is_feature_ready('inspect')
-            ),
-            'inspectSummarizing': bool(getattr(self, '_inspect_summarizing', False)),
-            'inspectShowingSummary': bool((self.last_inspect or {}).get('showing_summary')),
+            'inspectAssistantReady': bool(getattr(self.desktop, 'assistant', None) is not None),
             'deviceAudio': bool(self.prefs['deviceAudio']),
             'micAudio': bool(self.prefs['micAudio']),
             'webcam': bool(self.prefs['webcam']),
@@ -4270,9 +4264,9 @@ class Capture:
             raw = value if isinstance(value, str) and value else (self.last_inspect or {}).get('text', '')
             self._open_inspect_in_editor(raw)
             return
-        elif key == 'inspectSummarize':
+        elif key == 'inspectAssistant':
             raw = value if isinstance(value, str) and value else (self.last_inspect or {}).get('text', '')
-            self._summarize_inspect_text(raw)
+            self._open_inspect_in_assistant(raw)
             return
         elif key == 'inspectSamplePixel':
             self._sample_inspect_pixel()
@@ -5043,58 +5037,22 @@ class Capture:
             self.status_note = 'Could not open text in Editor.'
             self.publish()
 
-    def _summarize_inspect_text(self, raw_text: str):
-        if self.locked() or not self.last_inspect:
+    def _open_inspect_in_assistant(self, raw_text: str):
+        if self.locked():
             return
-        if self.last_inspect.get('showing_summary') and self.last_inspect.get('original_text'):
-            restored = dict(self.last_inspect)
-            restored['text'] = restored['original_text']
-            restored['showing_summary'] = False
-            self.last_inspect = restored
-            self.inspect_seq += 1
-            self.error = False
-            self.status_note = 'Restored original recognized text.'
-            self.publish()
-            return
-        source = (self.last_inspect.get('original_text') or raw_text or '').strip()
+        source = (raw_text or (self.last_inspect or {}).get('text') or '').strip()
         if not source:
-            self.status_note = 'No recognized text to summarize.'
+            self.status_note = 'No recognized text to attach.'
             self.publish()
             return
-        ai = getattr(self.desktop, 'ai', None)
-        if ai is None or not hasattr(ai, 'is_feature_ready') or not ai.is_feature_ready('inspect'):
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is None or not hasattr(assistant, 'show'):
             self.error = True
-            self.status_note = 'Enable On-Device AI in System Settings → Actions & AI first.'
+            self.status_note = 'Assistant is unavailable in this session.'
             self.publish()
             return
-        if getattr(self, '_inspect_summarizing', False):
-            return
-        self._inspect_summarizing = True
-        seq = self.inspect_seq
-        self.error = False
-        self.status_note = 'Summarizing recognized text on this device…'
-        self.publish()
-
-        def on_done(ok: bool, summary_or_err: str):
-            self._inspect_summarizing = False
-            if self.locked() or self.last_inspect is None or self.inspect_seq != seq:
-                return
-            if not ok or not (summary_or_err or '').strip():
-                self.error = True
-                self.status_note = summary_or_err if not ok else 'Could not summarize recognized text.'
-                self.publish()
-                return
-            updated = dict(self.last_inspect)
-            updated.setdefault('original_text', source)
-            updated['text'] = summary_or_err.strip()
-            updated['showing_summary'] = True
-            self.last_inspect = updated
-            self.inspect_seq += 1
-            self.error = False
-            self.status_note = 'Summarized on this device · Click Original Text to restore.'
-            self.publish()
-
-        ai.submit_task('summarize', source, on_done, timeout=18.0)
+        self.close_dialog()
+        assistant.show(attachment={'kind': 'ocr', 'title': 'Screen Inspect OCR', 'text': source})
 
     def _sample_inspect_pixel(self):
         if self.locked() or not self.outputs:

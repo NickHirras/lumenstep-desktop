@@ -161,6 +161,30 @@ class ActionsBrokerUnitTests(unittest.TestCase):
             ))
             self.assertIsNone(d_res['highlighted_id'])
 
+            # With Assistant available: matched query keeps deterministic #1 highlight + Ask Assistant at tail;
+            # unmatched query highlights Ask Assistant automatically.
+            asst_hit = json.loads(subprocess.check_output(
+                [ACTIONS_BIN, '--rank', 'export'],
+                input=json.dumps({'app': sample, 'app_name': 'Preview', 'desktop': [], 'assistant_available': True}),
+                text=True, timeout=5,
+            ))
+            self.assertEqual(asst_hit['highlighted_id'], 'd')
+            self.assertEqual(asst_hit['items'][-1]['id'], 'assistant:ask_query')
+
+            asst_destr = json.loads(subprocess.check_output(
+                [ACTIONS_BIN, '--rank', 'delete'],
+                input=json.dumps({'app': destr_only, 'app_name': 'Editor', 'desktop': [], 'assistant_available': True}),
+                text=True, timeout=5,
+            ))
+            self.assertIsNone(asst_destr['highlighted_id'])
+
+            asst_zero = json.loads(subprocess.check_output(
+                [ACTIONS_BIN, '--rank', 'summarize open notes'],
+                input=json.dumps({'app': sample, 'app_name': 'Preview', 'desktop': [], 'assistant_available': True}),
+                text=True, timeout=5,
+            ))
+            self.assertEqual(asst_zero['highlighted_id'], 'assistant:ask_query')
+
 
 @unittest.skipUnless(os.getenv('LUMEN_ACTIONS_TEST'), 'requires private headless seat')
 class ActionsSessionTests(unittest.TestCase):

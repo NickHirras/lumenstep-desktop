@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+if [ -f /usr/lib/lumenstep/desktop/lumen_mcp.py ]; then
+    exec python3 /usr/lib/lumenstep/desktop/lumen_mcp.py "$@"
+fi
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec python3 "$here/lumen_mcp.py" "$@"

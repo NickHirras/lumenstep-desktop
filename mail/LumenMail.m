@@ -4245,6 +4245,80 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     return menu;
 }
 
+- (NSDictionary *)lumenMCPContext {
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        ([self selectedSourceId] ?: @""), @"folder_id",
+        ([self sourceTitle] ?: @""), @"folder_name",
+        ([self sourceKind] ?: @""), @"folder_kind",
+        [NSNumber numberWithUnsignedInteger:[composers count]], @"open_composers_count",
+        nil];
+    if (selectedRow && ![[selectedRow objectForKey:@"restricted"] boolValue]) {
+        NSString *detail = LMailString([selectedRow objectForKey:@"detail"]);
+        if (![detail length]) detail = LMailString([selectedRow objectForKey:@"preview"]);
+        if ([detail length] > 12000) detail = [detail substringToIndex:12000];
+        [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            LMailString([selectedRow objectForKey:@"id"]), @"id",
+            LMailString([selectedRow objectForKey:@"title"]), @"subject",
+            LMailString([selectedRow objectForKey:@"subtitle"]), @"from",
+            LMailString([selectedRow objectForKey:@"address"]), @"address",
+            LMailString([selectedRow objectForKey:@"date"]), @"date",
+            [NSNumber numberWithBool:[[selectedRow objectForKey:@"unread"] boolValue]], @"unread",
+            detail, @"body",
+            nil] forKey:@"selected_message"];
+    }
+    return ctx;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    if ([op isEqualToString:@"open_reply_draft"]) {
+        if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No open message is selected in Mail to reply to.", @"error", nil];
+        }
+        NSString *address = [self replyAddress];
+        if (![address length]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Selected message has no reply address.", @"error", nil];
+        }
+        NSString *account = LMailString([source objectForKey:@"account"]);
+        NSString *from = [self inboxSourceForAccount:account] ?: [self defaultSenderSourceId];
+        NSString *quoted = LMailQuote(LMailString([selectedRow objectForKey:@"detail"]),
+                                      LMailString([selectedRow objectForKey:@"subtitle"]),
+                                      LMailString([selectedRow objectForKey:@"date"]));
+        NSString *prefix = LMailString([args objectForKey:@"body"]);
+        NSString *combined = [prefix length] ? [NSString stringWithFormat:@"%@\n\n%@", prefix, quoted] : quoted;
+        NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            from ?: @"", @"source",
+            address, @"to",
+            LMailReplySubject(LMailString([selectedRow objectForKey:@"title"])), @"subject",
+            combined, @"body",
+            nil];
+        [self openComposerWithDraft:draft focusBody:YES how:@"mcp-reply"];
+        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", address, @"to", nil];
+    }
+    if ([op isEqualToString:@"send_message"]) {
+        if (![[args objectForKey:@"full_access_authorized"] boolValue]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Direct sending requires Full Access mode.", @"error", nil];
+        }
+        NSString *to = LMailString([args objectForKey:@"to"]);
+        NSString *subject = LMailString([args objectForKey:@"subject"]);
+        NSString *body = LMailString([args objectForKey:@"body"]);
+        NSString *from = [self defaultSenderSourceId];
+        if (![to length] || ![from length]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Missing recipient or configured sending account.", @"error", nil];
+        }
+        NSDictionary *draft = [NSDictionary dictionaryWithObjectsAndKeys:
+            from, @"source", to, @"to", subject, @"subject", body, @"body", nil];
+        LMComposer *composer = [[[LMComposer alloc] initWithController:self draft:draft focusBody:YES] autorelease];
+        [composers addObject:composer];
+        [composer show];
+        [composer send:nil];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:[composer isSending]], @"ok",
+            ([composer statusText] ?: @""), @"status",
+            nil];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Unknown Mail MCP operation.", @"error", nil];
+}
+
 - (void)replyToMessage:(id)sender {
     if (sender != [replySplit primaryButton]) [replySplit acknowledgePress];
     if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) return;
@@ -4730,6 +4804,14 @@ static void LMQuitSignal(int sig) {
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
     [controller showMail:nil];
     return YES;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    return [controller lumenMCPContext];
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    return [controller lumenMCPPerform:op arguments:args];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {

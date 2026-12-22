@@ -1008,6 +1008,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSDictionary *)visit;
 - (NSRect)itemRect:(NSUInteger)i;
 - (LMCollectionLayout)collectionLayout;
+- (void)startBatch:(NSArray *)itemsToRun name:(NSString *)name history:(NSInteger)direction;
 - (void)openNewTabAtPath:(NSString *)path;
 - (void)selectTabAtIndex:(NSUInteger)index;
 - (void)closeTabAtIndex:(NSUInteger)index;
@@ -1118,6 +1119,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 + (FilesDemo *)createDocumentWindowWithSize:(NSSize)size template:(FilesDemo *)source;
 + (BOOL)handleOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 + (BOOL)handleActivateWithOptions:(NSDictionary *)options;
++ (NSDictionary *)handleMCPContext;
++ (NSDictionary *)handleMCPPerform:(NSString *)op arguments:(NSDictionary *)args;
 - (BOOL)isBusyForExternalOpen;
 - (void)ensureInspectorVisible:(BOOL)animated;
 - (BOOL)openTargets:(NSArray *)urls action:(NSString *)action reuseInitialTab:(BOOL)reuseInitialTab animatedInspector:(BOOL)animatedInspector;
@@ -7226,6 +7229,16 @@ static void parseLaunchOpenArguments(void)
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options
 {
     return [FilesDemo handleActivateWithOptions:options];
+}
+
+- (NSDictionary *)lumenMCPContext
+{
+    return [FilesDemo handleMCPContext];
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args
+{
+    return [FilesDemo handleMCPPerform:op arguments:args];
 }
 
 - (BOOL)lumenValidateSessionExit

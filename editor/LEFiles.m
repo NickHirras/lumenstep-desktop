@@ -213,6 +213,161 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [NSApp activateIgnoringOtherApps:YES];
     return YES;
 }
+- (NSDictionary *)lumenMCPContext {
+    LEEditor *hub = root ?: self;
+    LEEditor *activeWin = hub->front ?: [hub->windows firstObject];
+    NSMutableArray *tabRows = [NSMutableArray array];
+    for (LEEditor *peer in hub->windows) {
+        for (LETab *t in peer->tabs) {
+            BOOL isActive = (peer == activeWin && t == peer->tab);
+            NSString *full = (NSString *)t->doc->buffer ?: @"";
+            NSUInteger len = [full length];
+            NSRange sel = t->selection;
+            if (sel.location > len) sel = NSMakeRange(len, 0);
+            else if (NSMaxRange(sel) > len) sel.length = len - sel.location;
+            NSString *selText = @"";
+            if (sel.length > 0) {
+                NSRange boundedSel = NSMakeRange(sel.location, MIN(sel.length, (NSUInteger)4000));
+                selText = [full substringWithRange:boundedSel];
+            }
+            NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                (t->viewID ?: @""), @"tab_id",
+                (peer->windowID ?: @""), @"window_id",
+                ([t title] ?: @"Untitled"), @"title",
+                (t->doc->path ?: @""), @"path",
+                [NSNumber numberWithBool:t->doc->dirty], @"dirty",
+                [NSNumber numberWithBool:isActive], @"active",
+                [NSNumber numberWithUnsignedInteger:len], @"length",
+                [NSNumber numberWithUnsignedInteger:sel.location], @"selection_location",
+                [NSNumber numberWithUnsignedInteger:sel.length], @"selection_length",
+                selText, @"selected_text",
+                nil];
+            if (isActive) {
+                NSString *excerpt = len > 16000 ? [full substringToIndex:16000] : full;
+                [entry setObject:excerpt forKey:@"content_excerpt"];
+                [entry setObject:[NSNumber numberWithBool:(len > 16000)] forKey:@"truncated"];
+            }
+            [tabRows addObject:entry];
+        }
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        tabRows, @"tabs",
+        [NSNumber numberWithUnsignedInteger:[hub->windows count]], @"window_count",
+        nil];
+}
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    LEEditor *hub = root ?: self;
+    if (hub->quitting) {
+        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Editor is quitting.", @"error", nil];
+    }
+    if ([op isEqualToString:@"read_tab"]) {
+        NSString *wantId = [args objectForKey:@"tab_id"];
+        NSString *wantPath = [args objectForKey:@"path"];
+        LETab *found = nil;
+        for (LEEditor *peer in hub->windows) {
+            for (LETab *t in peer->tabs) {
+                if (([wantId isKindOfClass:[NSString class]] && [wantId length] && [t->viewID isEqualToString:wantId]) ||
+                    ([wantPath isKindOfClass:[NSString class]] && [wantPath length] && [t->doc->path isEqualToString:wantPath])) {
+                    found = t;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        if (!found && hub->front) found = hub->front->tab;
+        if (!found) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No matching tab is open.", @"error", nil];
+        }
+        NSString *full = (NSString *)found->doc->buffer ?: @"";
+        NSUInteger maxChars = 65536;
+        NSString *body = [full length] > maxChars ? [full substringToIndex:maxChars] : full;
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            (found->viewID ?: @""), @"tab_id",
+            ([found title] ?: @"Untitled"), @"title",
+            (found->doc->path ?: @""), @"path",
+            [NSNumber numberWithBool:found->doc->dirty], @"dirty",
+            body, @"content",
+            [NSNumber numberWithBool:([full length] > maxChars)], @"truncated",
+            nil];
+    }
+    if ([op isEqualToString:@"new_note"]) {
+        LEEditor *target = [hub openTargetWindow];
+        if (!target) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Finish or dismiss the active sheet in Editor first.", @"error", nil];
+        }
+        NSString *title = [[args objectForKey:@"title"] isKindOfClass:[NSString class]] ? [args objectForKey:@"title"] : @"";
+        NSString *content = [[args objectForKey:@"content"] isKindOfClass:[NSString class]] ? [args objectForKey:@"content"] : @"";
+        NSMutableString *initial = [NSMutableString string];
+        if ([title length] && ![content hasPrefix:@"#"]) {
+            [initial appendFormat:@"# %@\n\n", title];
+        }
+        if ([content length]) [initial appendString:content];
+        LEBuffer *buf = [[[LEBuffer alloc] initWithString:initial] autorelease];
+        LETab *t = [[[LETab alloc] initWithBuffer:buf path:nil] autorelease];
+        [target->tabs insertObject:t atIndex:target->tab ? [target->tabs indexOfObject:target->tab] + 1 : [target->tabs count]];
+        [target activate:t];
+        if ([initial length]) {
+            t->doc->dirty = t->doc->changed = YES;
+            [target modified];
+        }
+        if ([target->window isMiniaturized]) [target->window deminiaturize:nil];
+        [target->window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            (t->viewID ?: @""), @"tab_id",
+            ([t title] ?: @"Untitled"), @"title",
+            nil];
+    }
+    if ([op isEqualToString:@"edit_tab"]) {
+        NSString *wantId = [args objectForKey:@"tab_id"];
+        NSString *wantPath = [args objectForKey:@"path"];
+        NSString *newText = [[args objectForKey:@"text"] isKindOfClass:[NSString class]] ? [args objectForKey:@"text"] : nil;
+        NSString *editMode = [[args objectForKey:@"mode"] isKindOfClass:[NSString class]] ? [args objectForKey:@"mode"] : @"replace_selection";
+        if (!newText) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Missing text parameter.", @"error", nil];
+        }
+        LEEditor *ownerWin = nil;
+        LETab *found = nil;
+        for (LEEditor *peer in hub->windows) {
+            for (LETab *t in peer->tabs) {
+                if (([wantId isKindOfClass:[NSString class]] && [wantId length] && [t->viewID isEqualToString:wantId]) ||
+                    ([wantPath isKindOfClass:[NSString class]] && [wantPath length] && [t->doc->path isEqualToString:wantPath])) {
+                    ownerWin = peer; found = t; break;
+                }
+            }
+            if (found) break;
+        }
+        if (!found && hub->front) { ownerWin = hub->front; found = hub->front->tab; }
+        if (!found || !ownerWin) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No open tab available to edit.", @"error", nil];
+        }
+        if (ownerWin->comparison || [LMReview activeIn:ownerWin->window]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Finish or cancel the active review in Editor first.", @"error", nil];
+        }
+        NSUInteger len = [found->doc->buffer length];
+        NSRange range = found->selection;
+        if ([editMode isEqualToString:@"replace_buffer"]) {
+            range = NSMakeRange(0, len);
+        } else if ([editMode isEqualToString:@"append"]) {
+            range = NSMakeRange(len, 0);
+        } else {
+            if (range.location > len) range = NSMakeRange(len, 0);
+            else if (NSMaxRange(range) > len) range.length = len - range.location;
+        }
+        [found edit:range with:newText];
+        [ownerWin modified];
+        if (ownerWin->tab == found) [ownerWin showSelection];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            (found->viewID ?: @""), @"tab_id",
+            ([found title] ?: @"Untitled"), @"title",
+            [NSNumber numberWithUnsignedInteger:[found->doc->buffer length]], @"length",
+            nil];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Unknown Editor MCP operation.", @"error", nil];
+}
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
     (void)action;
     if (!front || quitting) return NO;
