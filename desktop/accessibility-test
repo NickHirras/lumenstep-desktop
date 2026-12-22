@@ -58,6 +58,7 @@ grep -q "Changing locus of focus .*to .table row: 'Zürich'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .button: 'Scientific" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .menu item: 'Review'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .menu item: 'Cherry'" /tmp/orca-debug
+grep -q "Changing locus of focus .*to .menu item: 'Save Copy…'" /tmp/orca-debug
 grep -q 'object:text-caret-moved .* in Editor (GNUstep' /tmp/orca-debug
 ! grep -q 'private-fixture' /tmp/orca-debug || exit 1
 echo "Orca tracked Calculator, Editor, list, grid, table and menu focus or caret changes"

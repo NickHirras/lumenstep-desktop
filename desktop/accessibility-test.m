@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenBar.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenChoice.h"
 
@@ -178,12 +179,33 @@ static LMChoice *fruit(NSRect frame) {
 @end
 
 // Exercise the shared field editor with a real secure cell.
-@interface Fixture : NSObject <NSTextFieldDelegate>
+@interface Fixture : NSObject <NSTextFieldDelegate, LMSplitButtonMenuProvider> {
+    NSWindow *fixtureWindow;
+    LMSplitButton *exportSplit;
+}
 @end
 @implementation Fixture
+- (void)exportPrimary:(id)sender { [fixtureWindow setTitle:@"Exported Primary"]; }
+- (void)exportCSV:(id)sender { [fixtureWindow setTitle:@"Exported CSV"]; }
+- (void)exportArchive:(id)sender { [fixtureWindow setTitle:@"Exported Archive"]; }
+- (void)saveCopy:(id)sender { [fixtureWindow setTitle:@"Saved Copy"]; }
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)splitButton {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Export options"] autorelease];
+    [menu setAutoenablesItems:NO];
+    NSMenuItem *csv = [menu addItemWithTitle:@"Export CSV" action:@selector(exportCSV:) keyEquivalent:@"e"];
+    [csv setTarget:self];
+    NSMenuItem *arc = [menu addItemWithTitle:@"Export Archive" action:@selector(exportArchive:) keyEquivalent:@""];
+    [arc setTarget:self];
+    [arc setEnabled:NO];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *copy = [menu addItemWithTitle:@"Save Copy…" action:@selector(saveCopy:) keyEquivalent:@"S"];
+    [copy setTarget:self];
+    return menu;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 200)
         styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    fixtureWindow = window;
     [window setTitle:@"Secure fixture"];
     NSSecureTextField *password = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(16, 80, 300, 36)];
     [password setDelegate:self];
@@ -199,10 +221,17 @@ static LMChoice *fruit(NSRect frame) {
 }
 - (void)showCollection:(id)sender {
     NSWindow *window = [sender window];
-    [window setContentSize:NSMakeSize(380, 320)];
-    NSView *content = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 320)] autorelease];
+    [window setContentSize:NSMakeSize(380, 364)];
+    NSView *content = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 364)] autorelease];
     Collection *view = [[[Collection alloc] initWithFrame:NSMakeRect(14, 130, 352, 180)] autorelease];
     [content addSubview:view];
+    exportSplit = [[[LMSplitButton alloc] initWithFrame:NSMakeRect(24, 320, 148, 32)
+        title:@"Export" target:self action:@selector(exportPrimary:)] autorelease];
+    [exportSplit setPrimary:YES];
+    [exportSplit setPrimaryLabel:@"Export sample"];
+    [exportSplit setMenuLabel:@"Export options"];
+    [exportSplit setMenuProvider:self];
+    [content addSubview:exportSplit];
     NSTableView *table = [[[NSTableView alloc] initWithFrame:NSMakeRect(24, 12, 320, 108)] autorelease];
     [table setRowHeight:32];
     [table setHeaderView:nil];

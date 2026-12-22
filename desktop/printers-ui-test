@@ -67,6 +67,7 @@ podman run --rm --init --network=none --cpus=4 \
     -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
     -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" -v "$out:/out" \
     "$image" bash -ec '
         mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"

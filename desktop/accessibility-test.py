@@ -363,6 +363,43 @@ wait_for(lambda: has(table.get_child_at_index(2), State.FOCUSED))
 assert not has(city, State.SELECTED) and not select.select_all(table)
 print('Plain table row names, single selection, focus and secret cell isolation passed')
 
+split_group = wait_for(lambda: next((o for o in children(fixture)
+                                     if o.get_role() == Role.PANEL and o.get_name() == 'Export sample'), None))
+export_trigger = wait_for(lambda: find(split_group, name='Export options', role=Role.PUSH_BUTTON))
+assert has(export_trigger, State.EXPANDABLE) and not has(export_trigger, State.EXPANDED)
+assert Atspi.Action.do_action(export_trigger, 0)
+split_menu = wait_for(lambda: next((o for o in children(fixture)
+                                    if o.get_role() == Role.MENU and o.get_name() == 'Export options'), None))
+wait_for(lambda: has(export_trigger, State.EXPANDED))
+menu_children = list(children(split_menu))
+assert [(o.get_name(), o.get_role()) for o in menu_children] == [
+    ('Export CSV', Role.MENU_ITEM),
+    ('Export Archive', Role.MENU_ITEM),
+    ('Save Copy…', Role.MENU_ITEM),
+]
+csv_item, archive_item, copy_item = menu_children
+wait_for(lambda: has(csv_item, State.FOCUSED) and has(csv_item, State.SELECTED))
+assert has(csv_item, State.ENABLED) and Atspi.Action.get_key_binding(csv_item, 0) == 'Ctrl+E'
+assert not has(archive_item, State.ENABLED) and Atspi.Action.get_n_actions(archive_item) == 0
+act(archive_item)
+assert fixture.get_name() == 'Opened Sample B'
+assert has(copy_item, State.ENABLED) and Atspi.Action.get_key_binding(copy_item, 0) == 'Ctrl+Shift+S'
+assert Atspi.Component.get_extents(copy_item, Atspi.CoordType.WINDOW).height == 32
+keys('-k', 'Down')
+wait_for(lambda: has(copy_item, State.FOCUSED) and has(copy_item, State.SELECTED) and not has(csv_item, State.FOCUSED))
+time.sleep(.3)  # Let Orca announce the focused split-button menu item.
+keys('-k', 'Escape')
+wait_for(lambda: not any(o.get_role() == Role.MENU for o in children(fixture)) and not has(export_trigger, State.EXPANDED))
+wait_for(lambda: has(export_trigger, State.FOCUSED))
+assert Atspi.Action.do_action(export_trigger, 0)
+split_menu = wait_for(lambda: next((o for o in children(fixture)
+                                    if o.get_role() == Role.MENU and o.get_name() == 'Export options'), None))
+copy_item = wait_for(lambda: find(split_menu, name='Save Copy…', role=Role.MENU_ITEM))
+act(copy_item)
+wait_for(lambda: fixture.get_name() == 'Saved Copy' and not any(o.get_role() == Role.MENU for o in children(fixture)))
+assert not has(export_trigger, State.EXPANDED)
+print('Split button menu role, named items, shortcuts, disabled guard, focus and activation passed')
+
 # Use a real Files collection as well as the fixture. In particular, changing
 # selection through the bridge must not redirect the next keyboard command.
 files = subprocess.Popen(['bash', 'files/start'])

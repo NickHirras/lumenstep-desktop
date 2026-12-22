@@ -285,7 +285,11 @@ def check_actions(d):
     d.goto('manage printers')
     assert d.press('Return') == [['printers.test', 'Office_Laser']]
     assert d.press('Tab', 'space') == []
+    d.focused('Pause')
+    assert d.menu() == ['Pause', 'Remove…']
     d.shot('printers-menu')
+    assert d.press('Down') == []
+    d.focused('Remove…')
     assert d.press('Escape') == []
     d.focused('More actions for Office Laser')
     # An update that lands while the menu is open waits for it to close.

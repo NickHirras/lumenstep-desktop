@@ -279,6 +279,11 @@ static const gchar *actionName(AtkAction *action, gint i) {
     if (ATK_IS_VALUE(action)) return i ? "decrement" : "increment";
     return ((LMNode *)action)->itemIndex >= 0 ? "activate" : "press";
 }
+static const gchar *actionKeybinding(AtkAction *action, gint i) {
+    LMNode *node = (LMNode *)action;
+    if (i < 0 || i >= actions(action) || node->itemIndex < 0 || !isMenu(node->target)) return NULL;
+    return [node->snapshot length] ? [node->snapshot UTF8String] : NULL;
+}
 static gboolean press(AtkAction *action, gint i) {
     if (((LMNode *)action)->itemIndex >= 0) return !i && itemCommand((LMNode *)action, YES);
     id view = ((LMNode *)action)->target;
@@ -299,6 +304,7 @@ static void actionInterface(AtkActionIface *iface) {
     iface->get_n_actions = actions;
     iface->get_name = actionName;
     iface->get_localized_name = actionName;
+    iface->get_keybinding = actionKeybinding;
     iface->do_action = press;
 }
 
@@ -566,6 +572,25 @@ static NSMenuItem *menuItem(LMNode *item) {
     return isMenu(item->target) && currentItem(item) ?
         [item->target lumenAccessibilityMenuItemAtIndex:item->itemIndex] : nil;
 }
+static NSString *menuItemShortcut(NSMenuItem *item) {
+    if (!item || [item isSeparatorItem] || [item submenu]) return nil;
+    SEL act = [item action];
+    if (sel_isEqual(act, NSSelectorFromString(@"lumenPasteFromHistory:"))) return @"Super+V";
+    if (sel_isEqual(act, NSSelectorFromString(@"lumenQuickInsert:"))) return @"Super+.";
+    if (sel_isEqual(act, NSSelectorFromString(@"lumenShowActions:"))) return @"Super+/";
+    NSString *key = [item keyEquivalent];
+    if ([key length] != 1) return nil;
+    unichar ch = [key characterAtIndex:0];
+    if (ch < 33 || ch > 126) return nil;
+    NSUInteger flags = [item keyEquivalentModifierMask];
+    BOOL shift = (flags & NSShiftKeyMask) != 0 || ![key isEqual:[key lowercaseString]];
+    BOOL alt = (flags & NSAlternateKeyMask) != 0;
+    NSMutableString *sc = [NSMutableString stringWithString:@"Ctrl+"];
+    if (alt) [sc appendString:@"Alt+"];
+    if (shift) [sc appendString:@"Shift+"];
+    [sc appendString:[key uppercaseString]];
+    return sc;
+}
 static BOOL itemEnabled(LMNode *item) {
     return enabled(item->target) && (!isMenu(item->target) || [menuItem(item) isEnabled]);
 }
@@ -607,6 +632,13 @@ static void updateItem(LMCollection *c, LMNode *item) {
     NSInteger i = item->itemIndex;
     BOOL grid = c->ids && [v respondsToSelector:@selector(lumenAccessibilityIsGrid)] && [v lumenAccessibilityIsGrid];
     NSMenuItem *command = menuItem(item);
+    if (isMenu(v)) {
+        NSString *shortcut = menuItemShortcut(command);
+        if (shortcut != item->snapshot && ![item->snapshot isEqual:shortcut]) {
+            [item->snapshot release];
+            item->snapshot = [shortcut copy];
+        }
+    }
     BOOL checked = [command state] == NSOnState;
     AtkRole role = !c->ids ? ATK_ROLE_TABLE_ROW : checked ? ATK_ROLE_CHECK_MENU_ITEM :
                    isMenu(v) ? ATK_ROLE_MENU_ITEM : grid ? ATK_ROLE_ICON : ATK_ROLE_LIST_ITEM;
@@ -707,6 +739,8 @@ static void updateCollection(LMCollection *c) {
     if (menu ? activeWindow([v window]) : nextFocus == node) {
         NSUInteger i = ids ? [v lumenAccessibilityFocusIndex] : (NSUInteger)[v selectedRow];
         if (i < count) nextFocus = itemAt(c, i) ?: nextFocus;
+        else if (menu && !(nextFocus && nextFocus->itemIndex >= 0 && isMenu(nextFocus->target)))
+            nextFocus = node;
     }
     if (changed) g_signal_emit_by_name(c, "visible-data-changed");
     if (selectionChanged || (changed && [selection count])) g_signal_emit_by_name(c, "selection-changed");

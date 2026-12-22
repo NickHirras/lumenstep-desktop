@@ -1439,7 +1439,7 @@ static LMTextMenu *activeTextMenu;
 @interface LMTextMenuPane (Accessible) <LMAccessibleCollection>
 @end
 @implementation LMTextMenuPane (Accessible)
-- (NSString *)accessibilityLabel { return [menu title] ?: @"Edit"; }
+- (NSString *)accessibilityLabel { return [[menu title] length] ? [menu title] : (menu ? @"Menu" : @"Edit"); }
 - (NSArray *)lumenAccessibilityItemIDs { return commandIDs; }
 - (NSMenuItem *)lumenAccessibilityMenuItemAtIndex:(NSUInteger)i { return [commands objectAtIndex:i]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[commands objectAtIndex:i] title]; }
@@ -1475,8 +1475,10 @@ static LMTextMenu *activeTextMenu;
 }
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
     // Activation closes the menu, which can release both views.
+    [[self retain] autorelease];
     LMTextMenu *popup = [[(LMTextMenu *)[self superview] retain] autorelease];
-    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [menu update];
+    if (!popup || activeTextMenu != popup || ![self lumenAccessibilityFocusAtIndex:i]) return NO;
     [popup activate:self keyboard:YES];
     return YES;
 }
