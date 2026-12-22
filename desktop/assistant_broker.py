@@ -1129,6 +1129,7 @@ class AssistantBroker:
             self.home_dir / '.grok',
             self.home_dir / '.gemini',
             self.home_dir / '.gemini/antigravity-cli',
+            self.home_dir / '.config/antigravity',
             self.home_dir / '.config/antigravity-cli',
             Path('/usr/local/bin'),
         ]
@@ -1145,7 +1146,7 @@ class AssistantBroker:
             return
         name = file_obj.get_basename() if file_obj is not None else ''
         if name and (
-            name in ('claude', 'codex', 'agy', 'grok', 'auth.json', '.credentials.json', 'antigravity-oauth-token', 'models_cache.json', 'settings.json', 'config.toml')
+            name in ('claude', 'codex', 'agy', 'grok', 'auth.json', '.credentials.json', 'antigravity-oauth-token', 'credential-user-scope', 'models_cache.json', 'settings.json', 'config.toml')
             or name.startswith('.claude')
         ):
             if self._auth_refresh_timer:

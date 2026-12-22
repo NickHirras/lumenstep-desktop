@@ -471,7 +471,7 @@ static NSString *displayFolderLabel(NSString *path) {
                 NSString *tLabel = dictStr(tl, @"label");
                 NSString *tState = dictStr(tl, @"state");
                 if (![tLabel length]) tLabel = @"Tool";
-                NSString *glyph = [tState isEqualToString:@"running"] ? @"● " : ([tState isEqualToString:@"error"] ? @"✕ " : @"✓ ");
+                NSString *glyph = [tState isEqualToString:@"running"] ? @"● " : ([tState isEqualToString:@"error"] ? @"× " : @"✓ ");
                 unsigned gHex = [tState isEqualToString:@"running"] ? p.accentText : ([tState isEqualToString:@"error"] ? p.critical : p.success);
                 NSString *pillStr = [glyph stringByAppendingString:tLabel];
                 NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1068,6 +1068,7 @@ static NSString *displayFolderLabel(NSString *path) {
     NSInteger idx = [modelChoice indexOfSelectedItem];
     if (idx < 0 || idx >= (NSInteger)[modelIDs count]) return;
     NSString *mid = [modelIDs objectAtIndex:(NSUInteger)idx];
+    if (![mid length]) return;
     NSDictionary *t = [self currentThread];
     if (!t) return;
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -1644,35 +1645,61 @@ static NSString *displayFolderLabel(NSString *path) {
         [providerChoice selectItemAtIndex:selIdx];
     }
 
-    // Update Model & Reasoning Effort Selectors for Selected Provider
+    // Update Model & Reasoning Effort Selectors for Selected Provider (grouped by family)
     NSDictionary *selProv = ([provs count] && selIdx >= 0 && (NSUInteger)selIdx < [provs count])
         ? [provs objectAtIndex:(NSUInteger)selIdx] : nil;
     NSArray *models = dictArr(selProv, @"models");
-    NSMutableArray *mIDs = [NSMutableArray arrayWithCapacity:[models count]];
+    NSMutableSet *distinctGroups = [NSMutableSet set];
+    for (NSDictionary *mObj in models) {
+        NSString *g = dictStr(mObj, @"group");
+        if ([g length]) [distinctGroups addObject:g];
+    }
+    BOOL showGroupHeaders = ([distinctGroups count] > 1);
+
+    NSMutableArray *mIDs = [NSMutableArray arrayWithCapacity:[models count] + [distinctGroups count]];
     [modelChoice removeAllItems];
     NSString *curModel = dictStr(cur, @"model");
     if (![curModel length]) curModel = dictStr(selProv, @"defaultModel");
-    NSInteger selModelIdx = 0;
+    NSInteger selMenuIdx = -1;
+    NSDictionary *selModelObj = nil;
+    NSString *lastGroup = @"";
+
     for (NSUInteger mi = 0; mi < [models count]; mi++) {
         NSDictionary *mObj = [models objectAtIndex:mi];
         NSString *mid = dictStr(mObj, @"id");
         NSString *mlbl = dictStr(mObj, @"label");
+        NSString *grp = dictStr(mObj, @"group");
         if (![mid length]) continue;
+
+        if (showGroupHeaders && [grp length] && ![grp isEqualToString:lastGroup]) {
+            NSMenuItem *hdr = [[[NSMenuItem alloc] initWithTitle:grp action:NULL keyEquivalent:@""] autorelease];
+            [hdr setEnabled:NO];
+            [[modelChoice menu] addItem:hdr];
+            [mIDs addObject:@""];
+            lastGroup = grp;
+        }
+
+        NSMenuItem *mItem = [[[NSMenuItem alloc] initWithTitle:([mlbl length] ? mlbl : mid)
+                                                        action:NULL
+                                                 keyEquivalent:@""] autorelease];
+        [[modelChoice menu] addItem:mItem];
         [mIDs addObject:mid];
-        [modelChoice addItemWithTitle:[mlbl length] ? mlbl : mid];
-        if ([mid isEqualToString:curModel]) selModelIdx = (NSInteger)([mIDs count] - 1);
+        if ([mid isEqualToString:curModel] || selMenuIdx < 0) {
+            if ([mid isEqualToString:curModel] || !selModelObj) {
+                selMenuIdx = (NSInteger)([mIDs count] - 1);
+                selModelObj = mObj;
+            }
+        }
     }
     [modelIDs release];
     modelIDs = [mIDs retain];
-    if ([modelIDs count] > 0) {
+    if (selMenuIdx >= 0 && selMenuIdx < [modelChoice numberOfItems]) {
         [modelChoice setHidden:NO];
-        [modelChoice selectItemAtIndex:selModelIdx];
+        [modelChoice selectItemAtIndex:selMenuIdx];
     } else {
         [modelChoice setHidden:YES];
     }
 
-    NSDictionary *selModelObj = ([models count] && selModelIdx >= 0 && (NSUInteger)selModelIdx < [models count])
-        ? [models objectAtIndex:(NSUInteger)selModelIdx] : nil;
     NSArray *efforts = dictArr(selModelObj, @"efforts");
     NSMutableArray *eIDs = [NSMutableArray arrayWithCapacity:[efforts count]];
     [effortChoice removeAllItems];

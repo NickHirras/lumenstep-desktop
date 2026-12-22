@@ -127,6 +127,89 @@ def format_effort_label(effort: str) -> str:
     return EFFORT_DISPLAY_LABELS.get(clean, clean.capitalize())
 
 
+def clean_tool_display_name(raw_name: str) -> str:
+    s = (raw_name or '').strip()
+    if s.startswith('mcp__lumenstep__'):
+        return 'lumen-mcp · ' + s[len('mcp__lumenstep__'):]
+    if s.startswith('mcp__') and '__' in s[5:]:
+        srv, rest = s[5:].split('__', 1)
+        return f'{srv} · {rest}'
+    return s
+
+
+_AGY_ISOLATION_ENV_KEYS: tuple[str, ...] = (
+    'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
+    'AGY_ACP_FORCE_FILE_STORAGE',
+    'GEMINI_HOME',
+    'ANTIGRAVITY_APP_DATA_DIR',
+    'ANTIGRAVITY_AGENT',
+    'ANTIGRAVITY_LS_ADDRESS',
+    'ANTIGRAVITY_CSRF_TOKEN',
+    'ANTIGRAVITY_CONVERSATION_ID',
+    'ANTIGRAVITY_ROOT_CONVERSATION_ID',
+    'ANTIGRAVITY_TRAJECTORY_ID',
+    'ANTIGRAVITY_SOURCE_METADATA',
+)
+
+
+def _clean_agy_env(base_env: dict | None = None) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in (os.environ if base_env is None else base_env).items()
+        if not k.startswith(('AGY_', 'ANTIGRAVITY_')) and k != 'GEMINI_HOME'
+    }
+    return env
+
+
+def _extract_version_tuple(model_id: str) -> tuple[int, ...]:
+    """Extract semantic (major, minor, ...) version integers, ignoring 8-digit release dates."""
+    s = (model_id or '').lower().replace('.', '-')
+    nums: list[int] = []
+    for tok in s.split('-'):
+        if tok.isdigit() and len(tok) < 6:
+            nums.append(int(tok))
+    if not nums:
+        return (0, 0)
+    if len(nums) == 1:
+        return (nums[0], 0)
+    return tuple(nums[:3])
+
+
+def _claude_family_group(model_id: str) -> tuple[int, str]:
+    low = (model_id or '').lower()
+    if 'opus' in low:
+        return (0, 'Opus')
+    if 'fable' in low:
+        return (1, 'Fable')
+    if 'sonnet' in low:
+        return (2, 'Sonnet')
+    if 'haiku' in low:
+        return (3, 'Haiku')
+    return (4, 'Other')
+
+
+def _codex_family_group(model_id: str) -> tuple[int, str]:
+    low = (model_id or '').lower()
+    if 'astra' in low:
+        return (0, 'Astra')
+    if 'sol' in low:
+        return (1, 'Sol')
+    return (2, 'Specialty')
+
+
+def _grok_family_group(model_id: str) -> tuple[int, str]:
+    low = (model_id or '').lower()
+    if low.startswith('grok-') or low.startswith('composer-'):
+        return (0, 'Grok & Composer')
+    if low.startswith('claude-'):
+        return (1, 'Claude')
+    if low.startswith('gemini-'):
+        return (2, 'Gemini')
+    if low.startswith('gpt-'):
+        return (3, 'GPT')
+    return (4, 'Other')
+
+
 def _pretty_claude_model_label(model_id: str) -> str:
     s = (model_id or '').strip()
     low = s.lower()
@@ -188,6 +271,89 @@ def _parse_simple_toml_kv(path: Path) -> dict[str, str]:
 
 
 _GROK_MODELS_CACHE: dict[str, tuple[float, list[str], str]] = {}
+_AGY_MODELS_CACHE: dict[str, tuple[float, list[tuple[str, str]]]] = {}
+
+
+def _parse_agy_models_into_catalog(pairs: list[tuple[str, str]]) -> tuple[list[dict], str, str]:
+    """Collapse Antigravity `(modelId, displayName)` variants (e.g. `-high`, `-xhigh`) into clean Model + Effort entries."""
+    known_efforts = ('low', 'medium', 'high', 'xhigh', 'max')
+    effort_order = {'low': 0, 'medium': 1, 'high': 2, 'xhigh': 3, 'max': 4}
+    grouped_map: dict[str, dict] = {}
+    order_keys: list[str] = []
+
+    for mid, disp in pairs:
+        low_id = mid.lower()
+        matched_eff = ''
+        base_id = mid
+        for eff in known_efforts:
+            suffix = f'-{eff}'
+            if low_id.endswith(suffix):
+                matched_eff = eff
+                base_id = mid[:-len(suffix)]
+                break
+        base_label = disp
+        if '(' in base_label and base_label.endswith(')'):
+            paren = base_label[base_label.rfind('(') + 1:-1].strip().lower()
+            if paren in known_efforts or paren == 'extra':
+                base_label = base_label[:base_label.rfind('(')].strip()
+        # Normalize "Gemini Neon" -> "Gemini 4 Neon" when ID has gemini-4-
+        if base_id.startswith('gemini-4-') and base_label.startswith('Gemini ') and not base_label.startswith('Gemini 4 '):
+            base_label = 'Gemini 4 ' + base_label[len('Gemini '):]
+
+        if 'orchestrator' in base_id.lower():
+            grp_rank, grp_name = (1, 'Orchestrator')
+        elif base_id.lower().startswith('claude-'):
+            grp_rank, grp_name = (2, 'Claude')
+        elif base_id.lower().startswith('gemini-'):
+            grp_rank, grp_name = (0, 'Gemini')
+        else:
+            grp_rank, grp_name = (3, 'Other')
+
+        entry = grouped_map.get(base_id)
+        if entry is None:
+            entry = {
+                'id': base_id,
+                'label': base_label or _pretty_generic_model_label(base_id),
+                'group': grp_name,
+                '_group_rank': grp_rank,
+                'efforts': [],
+                'effortModelIds': {},
+                'defaultEffort': '',
+            }
+            grouped_map[base_id] = entry
+            order_keys.append(base_id)
+        if matched_eff:
+            if matched_eff not in entry['efforts']:
+                entry['efforts'].append(matched_eff)
+            entry['effortModelIds'][matched_eff] = mid
+            if not entry['defaultEffort']:
+                entry['defaultEffort'] = matched_eff
+
+    gemini_tier_rank = {'neon': 0, 'carbon': 1, 'helium': 2, 'hydrogen': 3}
+
+    def _agy_sort_key(bid: str):
+        e = grouped_map[bid]
+        low = bid.lower()
+        tier = next((r for k, r in gemini_tier_rank.items() if k in low), 9)
+        return (e['_group_rank'], tier, tuple(-v for v in _extract_version_tuple(bid)), order_keys.index(bid))
+
+    models: list[dict] = []
+    for bid in sorted(order_keys, key=_agy_sort_key):
+        e = grouped_map[bid]
+        e.pop('_group_rank', None)
+        if e['efforts']:
+            e['efforts'].sort(key=lambda x: effort_order.get(x, 99))
+            if 'high' in e['efforts'] and 'neon' in bid.lower():
+                e['defaultEffort'] = 'high'
+            elif 'high' in e['efforts'] and 'carbon' in bid.lower():
+                e['defaultEffort'] = 'high'
+            elif not e['defaultEffort'] or e['defaultEffort'] not in e['efforts']:
+                e['defaultEffort'] = 'high' if 'high' in e['efforts'] else e['efforts'][0]
+        models.append(e)
+
+    def_model = 'gemini-4-neon' if any(m['id'] == 'gemini-4-neon' for m in models) else models[0]['id']
+    chosen = next((m for m in models if m['id'] == def_model), models[0])
+    return models, def_model, str(chosen.get('defaultEffort') or '')
 
 
 def discover_provider_models(
@@ -197,8 +363,9 @@ def discover_provider_models(
     bin_path: str = '',
     auth_state: str = '',
     run_fn=subprocess.run,
+    env: dict | None = None,
 ) -> tuple[list[dict], str, str]:
-    """Return `(models, default_model_id, default_effort)` locally without paid API calls."""
+    """Return `(models, default_model_id, default_effort)` grouped by family and sorted newest-first."""
     if pid == 'claude':
         efforts = ['low', 'medium', 'high', 'xhigh', 'max']
         def_model = ''
@@ -235,43 +402,58 @@ def discover_provider_models(
             except (OSError, ValueError):
                 pass
 
-        preferred_order = [
-            'claude-fable-5-2',
-            'claude-opus-5-6',
-            'claude-opus-5-5',
-            'claude-sonnet-5-6',
-            'claude-sonnet-5-5',
-            'claude-opus-5',
-            'claude-sonnet-5',
-            'claude-haiku-5-5',
-            'claude-opus-4-8',
-            'claude-sonnet-4-6',
-            'claude-haiku-4-5-20251001',
-        ]
-        ordered: list[str] = []
         source_set = set(cached_ids) if cached_ids else {
-            'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5',
+            'claude-opus-5-5', 'claude-opus-5',
+            'claude-fable-5-2', 'claude-fable-5-1',
+            'claude-sonnet-5-5', 'claude-sonnet-5',
+            'claude-haiku-5-5', 'claude-haiku-4-5-20251001',
         }
-        for cand in preferred_order:
-            if cand in source_set and cand not in disabled_labels:
-                ordered.append(cand)
-        for extra in sorted(source_set, reverse=True):
-            if extra not in ordered and extra not in disabled_labels:
-                ordered.append(extra)
+        if def_model:
+            source_set.add(def_model)
+
+        # Group by family (Opus -> Fable -> Sonnet -> Haiku) and sort strictly newest-version-first per family,
+        # keeping at most the 2 newest releases per family (plus def_model) so obsolete 4.5/4.6/4.7 tails don't clutter.
+        by_family: dict[int, list[str]] = {}
+        family_names: dict[int, str] = {}
+        for mid in source_set:
+            if mid in disabled_labels and mid != def_model:
+                continue
+            f_rank, f_name = _claude_family_group(mid)
+            family_names[f_rank] = f_name
+            by_family.setdefault(f_rank, []).append(mid)
+
+        ordered: list[tuple[str, str]] = []
+        for f_rank in sorted(by_family.keys()):
+            f_name = family_names[f_rank]
+            members = sorted(
+                by_family[f_rank],
+                key=lambda m: (_extract_version_tuple(m), m),
+                reverse=True,
+            )
+            kept = members[:2]
+            if def_model in members and def_model not in kept:
+                kept.append(def_model)
+            for mid in kept:
+                ordered.append((mid, f_name))
+
         if not ordered:
-            ordered = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
-        if def_model and def_model not in ordered:
-            ordered.insert(0, def_model)
+            ordered = [
+                ('claude-opus-5-5', 'Opus'),
+                ('claude-fable-5-2', 'Fable'),
+                ('claude-sonnet-5-5', 'Sonnet'),
+                ('claude-haiku-5-5', 'Haiku'),
+            ]
         if not def_model:
-            def_model = 'claude-opus-5-5' if 'claude-opus-5-5' in ordered else ordered[0]
+            def_model = 'claude-opus-5-5' if any(m == 'claude-opus-5-5' for m, _ in ordered) else ordered[0][0]
         models = [
             {
                 'id': mid,
                 'label': _pretty_claude_model_label(mid),
+                'group': grp,
                 'efforts': list(efforts),
                 'defaultEffort': def_effort,
             }
-            for mid in ordered[:10]
+            for mid, grp in ordered
         ]
         return models, def_model, def_effort
 
@@ -279,12 +461,12 @@ def discover_provider_models(
         toml_kv = _parse_simple_toml_kv(home_dir / '.codex/config.toml')
         cfg_model = toml_kv.get('model', '')
         cfg_effort = toml_kv.get('model_reasoning_effort', '').lower()
-        models: list[dict] = []
+        raw_models: list[dict] = []
         cache_path = home_dir / '.codex/models_cache.json'
         if cache_path.is_file():
             try:
                 mc = json.loads(cache_path.read_text(encoding='utf-8'))
-                for item in (mc.get('models') or ())[:12]:
+                for item in (mc.get('models') or ())[:16]:
                     if not isinstance(item, dict) or not item.get('slug'):
                         continue
                     slug = str(item['slug'])
@@ -297,16 +479,44 @@ def discover_provider_models(
                     m_def = str(item.get('default_reasoning_level') or 'medium').lower()
                     if m_def not in sup:
                         m_def = sup[0]
-                    models.append({'id': slug, 'label': disp, 'efforts': sup, 'defaultEffort': m_def})
+                    f_rank, f_name = _codex_family_group(slug)
+                    raw_models.append({
+                        'id': slug,
+                        'label': disp,
+                        'group': f_name,
+                        '_rank': f_rank,
+                        'efforts': sup,
+                        'defaultEffort': m_def,
+                    })
             except (OSError, ValueError):
                 pass
-        if not models:
-            models = [
-                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
-                {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
-                {'id': 'gpt-reserve', 'label': 'GPT-Reserve', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
+        if not raw_models:
+            raw_models = [
+                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'group': 'Astra', '_rank': 0, 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol', 'group': 'Sol', '_rank': 1, 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-reserve', 'label': 'GPT-Reserve', 'group': 'Specialty', '_rank': 2, 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
             ]
-        def_model = cfg_model if any(m['id'] == cfg_model for m in models) else models[0]['id']
+        first_slug = raw_models[0]['id']
+        def_model = cfg_model if any(m['id'] == cfg_model for m in raw_models) else first_slug
+
+        # Group by family (Astra -> Sol -> Specialty) and sort newest-version-first within each family (top 3 per family)
+        by_fam: dict[int, list[dict]] = {}
+        for m in raw_models:
+            by_fam.setdefault(m['_rank'], []).append(m)
+        models = []
+        for r_key in sorted(by_fam.keys()):
+            fam_items = sorted(
+                by_fam[r_key],
+                key=lambda x: _extract_version_tuple(x['id']),
+                reverse=True,
+            )
+            kept = fam_items[:3]
+            for extra in fam_items[3:]:
+                if extra['id'] == def_model:
+                    kept.append(extra)
+            for item in kept:
+                item.pop('_rank', None)
+                models.append(item)
         chosen_m = next((m for m in models if m['id'] == def_model), models[0])
         def_effort = cfg_effort if cfg_effort in chosen_m['efforts'] else chosen_m['defaultEffort']
         return models, def_model, def_effort
@@ -323,7 +533,7 @@ def discover_provider_models(
                 _, raw_ids, def_id = cached
             else:
                 try:
-                    proc = run_fn([bin_path, 'models'], capture_output=True, text=True, timeout=1.0, check=False)
+                    proc = run_fn([bin_path, 'models'], capture_output=True, text=True, timeout=2.5, check=False, env=env)
                     for line in (proc.stdout or '').splitlines():
                         s = line.strip()
                         if s.startswith(('* ', '- ')):
@@ -341,37 +551,86 @@ def discover_provider_models(
             raw_ids = ['grok-4.7', 'grok-4.6', 'composer-2.5']
         if not def_id or def_id not in raw_ids:
             def_id = raw_ids[0]
-        models = [
-            {
-                'id': mid,
-                'label': _pretty_generic_model_label(mid),
-                'efforts': list(efforts),
-                'defaultEffort': def_effort,
-            }
-            for mid in raw_ids[:12]
-        ]
+
+        by_fam_grok: dict[int, list[str]] = {}
+        fam_labels: dict[int, str] = {}
+        for mid in raw_ids:
+            gr, gn = _grok_family_group(mid)
+            fam_labels[gr] = gn
+            by_fam_grok.setdefault(gr, []).append(mid)
+        models = []
+        for gr in sorted(by_fam_grok.keys()):
+            gn = fam_labels[gr]
+            # Keep Grok/Composer ahead of Composer inside group 0, then sort descending by version
+            members = sorted(
+                by_fam_grok[gr],
+                key=lambda m: (0 if m.lower().startswith('grok-') else 1, tuple(-v for v in _extract_version_tuple(m)), m),
+            )
+            kept = members[:3]
+            if def_id in members and def_id not in kept:
+                kept.append(def_id)
+            for mid in kept:
+                lbl = ('Claude ' + _pretty_claude_model_label(mid)) if mid.lower().startswith('claude-') else _pretty_generic_model_label(mid)
+                models.append({
+                    'id': mid,
+                    'label': lbl,
+                    'group': gn,
+                    'efforts': list(efforts),
+                    'defaultEffort': def_effort,
+                })
         return models, def_id, def_effort
 
     if pid == 'antigravity':
+        pairs: list[tuple[str, str]] = []
+        if bin_path and auth_state == 'signed_in':
+            now = time.monotonic()
+            cached = _AGY_MODELS_CACHE.get(bin_path)
+            if cached and (now - cached[0]) < 120.0:
+                pairs = list(cached[1])
+            else:
+                try:
+                    proc = run_fn(
+                        [bin_path, 'models'],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.5,
+                        check=False,
+                        env=_clean_agy_env(env),
+                    )
+                    for line in (proc.stdout or '').splitlines():
+                        if '\t' in line:
+                            mid, disp = line.split('\t', 1)
+                            mid, disp = mid.strip(), disp.strip()
+                            if mid and disp:
+                                pairs.append((mid, disp))
+                    if pairs:
+                        _AGY_MODELS_CACHE[bin_path] = (now, list(pairs))
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        if pairs:
+            return _parse_agy_models_into_catalog(pairs)
+
         efforts = ['low', 'medium', 'high', 'xhigh']
         models = [
-            {'id': 'gemini-4-carbon', 'label': 'Gemini 4 Carbon', 'efforts': list(efforts), 'defaultEffort': 'high'},
-            {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'efforts': list(efforts), 'defaultEffort': 'high'},
-            {'id': 'gemini-helium', 'label': 'Gemini Helium', 'efforts': list(efforts), 'defaultEffort': 'medium'},
-            {'id': 'gemini-4-hydrogen', 'label': 'Gemini 4 Hydrogen', 'efforts': list(efforts), 'defaultEffort': 'medium'},
+            {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'group': 'Gemini', 'efforts': list(efforts), 'defaultEffort': 'high'},
+            {'id': 'gemini-4-carbon', 'label': 'Gemini 4 Carbon', 'group': 'Gemini', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'},
+            {'id': 'gemini-helium', 'label': 'Gemini Helium', 'group': 'Gemini', 'efforts': list(efforts), 'defaultEffort': 'medium'},
+            {'id': 'gemini-4-hydrogen', 'label': 'Gemini 4 Hydrogen', 'group': 'Gemini', 'efforts': list(efforts), 'defaultEffort': 'medium'},
+            {'id': 'gemini-pro-orchestrator-neon', 'label': 'Orchestrator (Neon)', 'group': 'Orchestrator', 'efforts': [], 'defaultEffort': ''},
+            {'id': 'gemini-pro-orchestrator', 'label': 'Orchestrator (Carbon)', 'group': 'Orchestrator', 'efforts': [], 'defaultEffort': ''},
         ]
-        return models, 'gemini-4-carbon', 'high'
+        return models, 'gemini-4-neon', 'high'
 
-    return [{'id': 'default', 'label': 'Agent Default', 'efforts': [], 'defaultEffort': ''}], 'default', ''
+    return [{'id': 'default', 'label': 'Agent Default', 'group': '', 'efforts': [], 'defaultEffort': ''}], 'default', ''
 
 
 def _fixture_models_for_provider(pid: str) -> tuple[list[dict], str, str]:
     if pid == 'claude':
         return (
             [
-                {'id': 'claude-opus-5-5', 'label': 'Opus 5.5', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
-                {'id': 'claude-sonnet-5-5', 'label': 'Sonnet 5.5', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
-                {'id': 'claude-fable-5-2', 'label': 'Fable 5.2', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'claude-opus-5-5', 'label': 'Opus 5.5', 'group': 'Opus', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'claude-fable-5-2', 'label': 'Fable 5.2', 'group': 'Fable', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'claude-sonnet-5-5', 'label': 'Sonnet 5.5', 'group': 'Sonnet', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
             ],
             'claude-opus-5-5',
             'high',
@@ -379,8 +638,8 @@ def _fixture_models_for_provider(pid: str) -> tuple[list[dict], str, str]:
     if pid == 'codex':
         return (
             [
-                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
-                {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'group': 'Astra', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol', 'group': 'Sol', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
             ],
             'gpt-6.3-astra',
             'medium',
@@ -388,10 +647,10 @@ def _fixture_models_for_provider(pid: str) -> tuple[list[dict], str, str]:
     if pid == 'antigravity':
         return (
             [
-                {'id': 'gemini-4-carbon', 'label': 'Gemini 4 Carbon', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'},
-                {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'},
+                {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'group': 'Gemini', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'gemini-4-carbon', 'label': 'Gemini 4 Carbon', 'group': 'Gemini', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'},
             ],
-            'gemini-4-carbon',
+            'gemini-4-neon',
             'high',
         )
     return (
@@ -485,7 +744,8 @@ def probe_provider_status(
 
     version = ''
     try:
-        vproc = run_fn([bin_path, '--version'], capture_output=True, text=True, timeout=1.5, check=False)
+        run_env = _clean_agy_env(env) if pid == 'antigravity' else env
+        vproc = run_fn([bin_path, '--version'], capture_output=True, text=True, timeout=1.5, check=False, env=run_env)
         first = ((vproc.stdout or vproc.stderr or '').strip().splitlines() or [''])[0].strip()
         version = first[:64]
     except (OSError, subprocess.SubprocessError):
@@ -511,7 +771,24 @@ def probe_provider_status(
             home_dir / '.antigravity-cli/antigravity-oauth-token',
             home_dir / 'antigravity-cli/antigravity-oauth-token',
         ]
-        auth_state = 'signed_in' if any(p.is_file() for p in agy_tokens) else 'needs_login'
+        if any(p.is_file() for p in agy_tokens):
+            auth_state = 'signed_in'
+        else:
+            # Standalone `agy` stores Google OAuth credentials in the Linux SecretService keyring
+            # (`~/.config/antigravity/credential-user-scope`). Query `agy login --status` (~45 ms).
+            try:
+                sproc = run_fn(
+                    [bin_path, 'login', '--status'],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                    check=False,
+                    env=_clean_agy_env(env),
+                )
+                combined_out = f'{sproc.stdout or ""}\n{sproc.stderr or ""}'.lower()
+                auth_state = 'signed_in' if (sproc.returncode == 0 and 'signed in' in combined_out) else 'needs_login'
+            except (OSError, subprocess.SubprocessError):
+                auth_state = 'needs_login'
     elif pid == 'grok':
         auth_state = 'signed_in' if (home_dir / '.grok/auth.json').is_file() else 'needs_login'
     else:
@@ -523,6 +800,7 @@ def probe_provider_status(
         bin_path=bin_path,
         auth_state=auth_state,
         run_fn=run_fn,
+        env=env,
     )
     def_label = next((m['label'] for m in models if m['id'] == def_model), _pretty_generic_model_label(def_model))
 
@@ -579,8 +857,8 @@ class TurnRequest:
     effort: str = ''
 
 
-def _child_env(req: TurnRequest) -> dict[str, str]:
-    env = os.environ.copy()
+def _child_env(req: TurnRequest, *, is_agy: bool = False) -> dict[str, str]:
+    env = _clean_agy_env(os.environ) if is_agy else os.environ.copy()
     env['PATH'] = _augmented_search_path(env)
     if req.mcp_session_token:
         env['LUMEN_MCP_SESSION_TOKEN'] = req.mcp_session_token
@@ -794,7 +1072,7 @@ def run_claude_turn(
                     if block.get('type') == 'tool_use' and callable(cb.on_tool_event):
                         cb.on_tool_event(
                             str(block.get('id') or uuid.uuid4().hex[:8]),
-                            str(block.get('name') or 'tool'),
+                            clean_tool_display_name(str(block.get('name') or 'tool')),
                             'running',
                             json.dumps(block.get('input') or {}, ensure_ascii=False)[:200],
                         )
@@ -849,7 +1127,7 @@ def run_acp_turn(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=_child_env(req),
+        env=_child_env(req, is_agy=is_agy),
     )
     with handle._lock:
         handle._proc = proc
@@ -924,7 +1202,7 @@ def run_acp_turn(
                     st = str(upd.get('status') or ('running' if kind == 'tool_call' else 'done'))
                     cb.on_tool_event(
                         str(upd.get('toolCallId') or uuid.uuid4().hex[:8]),
-                        str(upd.get('title') or upd.get('name') or 'tool'),
+                        clean_tool_display_name(str(upd.get('title') or upd.get('name') or 'tool')),
                         'done' if st in ('completed', 'done') else ('error' if st == 'failed' else 'running'),
                         '',
                     )
@@ -983,8 +1261,15 @@ def run_acp_turn(
         if session_id and callable(cb.on_remote_session):
             cb.on_remote_session(session_id)
         if session_id and req.model and req.model != 'default':
+            target_mid = req.model
+            avail_list = (sess_res.get('models') or {}).get('availableModels') or ()
+            avail_ids = {str(m.get('modelId')) for m in avail_list if isinstance(m, dict) and m.get('modelId')}
+            if avail_ids and target_mid not in avail_ids and req.effort:
+                combined = f'{target_mid}-{req.effort}'
+                if combined in avail_ids:
+                    target_mid = combined
             try:
-                _rpc('session/set_model', {'sessionId': session_id, 'modelId': req.model}, timeout=10.0)
+                _rpc('session/set_model', {'sessionId': session_id, 'modelId': target_mid}, timeout=10.0)
             except Exception:
                 pass
         _rpc(
@@ -1019,7 +1304,7 @@ def run_codex_turn(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=_child_env(req),
+        env=_child_env(req, is_agy=is_agy),
     )
     with handle._lock:
         handle._proc = proc

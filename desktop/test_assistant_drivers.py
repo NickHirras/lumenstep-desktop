@@ -82,17 +82,51 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertTrue(len(st2['models']) >= 2)
         self.assertIn('Default:', st2['summarySubtitle'])
 
-        # 4. Antigravity requires real antigravity-oauth-token (not merely ~/.gemini dir!)
+        # 4. Antigravity supports both keyring (`agy login --status`) and file token, never `~/.gemini` dir alone
         agy_spec = next(s for s in BUILTIN_PROVIDERS if s['id'] == 'antigravity')
-        self._make_fake_cli('agy', 'import sys\nif "--version" in sys.argv: print("1.6.1")\n')
+        self._make_fake_cli(
+            'agy',
+            'import sys\n'
+            'if "--version" in sys.argv: print("1.6.1")\n'
+            'elif "login" in sys.argv and "--status" in sys.argv:\n'
+            '    import pathlib, os\n'
+            '    if (pathlib.Path(os.environ["HOME"]) / ".keyring-ok").exists():\n'
+            '        print("Signed in as test@example.com (Google OAuth)."); sys.exit(0)\n'
+            '    print("Error: not signed in", file=sys.stderr); sys.exit(1)\n'
+            'elif "models" in sys.argv:\n'
+            '    print("gemini-4-neon-high\\tGemini Neon (High)\\ngemini-4-neon-low\\tGemini Neon (Low)\\ngemini-pro-orchestrator-neon\\tOrchestrator (Neon)")\n',
+        )
         (self.home / '.gemini').mkdir(parents=True, exist_ok=True)
         st_agy_unauth = probe_provider_status(agy_spec, home=self.home, env=env)
         self.assertEqual(st_agy_unauth['authState'], 'needs_login')
-        tok = self.home / '.gemini/antigravity-cli/antigravity-oauth-token'
-        tok.parent.mkdir(parents=True, exist_ok=True)
-        tok.write_text('opaque', encoding='utf-8')
-        st_agy_ok = probe_provider_status(agy_spec, home=self.home, env=env)
-        self.assertEqual(st_agy_ok['authState'], 'signed_in')
+
+        (self.home / '.keyring-ok').write_text('1', encoding='utf-8')
+        assistant_drivers._AGY_MODELS_CACHE.clear()
+        st_agy_keyring = probe_provider_status(agy_spec, home=self.home, env=env)
+        self.assertEqual(st_agy_keyring['authState'], 'signed_in')
+        self.assertEqual([m['id'] for m in st_agy_keyring['models']], ['gemini-4-neon', 'gemini-pro-orchestrator-neon'])
+        self.assertEqual(st_agy_keyring['models'][0]['efforts'], ['low', 'high'])
+        self.assertEqual(st_agy_keyring['models'][1]['efforts'], [])
+
+        # 5. Claude model family grouping & descending version order + tool display cleaner
+        (self.home / '.claude.json').write_text(
+            json.dumps({
+                'additionalModelCostsCache': {
+                    'claude-opus-4-7': {}, 'claude-opus-5-5': {}, 'claude-opus-4-8': {}, 'claude-opus-5': {},
+                    'claude-fable-5-2': {}, 'claude-sonnet-4-6': {}, 'claude-sonnet-5-5': {}, 'claude-haiku-5-5': {},
+                }
+            }),
+            encoding='utf-8',
+        )
+        st_cl = probe_provider_status(claude_spec, home=self.home, env=env)
+        groups = [m['group'] for m in st_cl['models']]
+        self.assertEqual(groups, sorted(groups, key=lambda g: ['Opus', 'Fable', 'Sonnet', 'Haiku'].index(g)))
+        opus_ids = [m['id'] for m in st_cl['models'] if m['group'] == 'Opus']
+        self.assertEqual(opus_ids, ['claude-opus-5-5', 'claude-opus-5'])
+        self.assertEqual(
+            assistant_drivers.clean_tool_display_name('mcp__lumenstep__screen_inspect_ocr'),
+            'lumen-mcp · screen_inspect_ocr',
+        )
 
     def test_command_builders_safe_vs_full_access(self):
         req_safe = TurnRequest(
