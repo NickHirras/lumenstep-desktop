@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Printers service: unit tests, then the real CUPS backend against a disposable
 # cupsd and a simulated IPP Everywhere printer. No network, no privileges and
-# never the host's print service. LUMEN_SUITE=sid uses Sid's CUPS and bindings.
+# never the host's print service.
 set -euo pipefail
 
 if [[ ${1:-} != inside ]]; then
@@ -16,12 +16,9 @@ if [[ ${1:-} != inside ]]; then
             mkdir -m700 "$XDG_RUNTIME_DIR"
             cd /desktop
             timeout 120 python3 -B -m unittest test_printers.py'
-    suite=${LUMEN_SUITE:-trixie}
     image=localhost/lumen-printers-test
-    [[ $suite == trixie ]] || image+=-$suite
-    echo "=== Real CUPS ($suite) ==="
-    podman build -q -t "$image:latest" --build-arg "SUITE=$suite" \
-        -f desktop/Containerfile.printers-test desktop
+    echo '=== Real CUPS ==='
+    podman build -q -t "$image:latest" -f desktop/Containerfile.printers-test desktop
     podman run --rm --init --network=none --cpus=4 -v "$PWD/desktop:/desktop:ro" \
         "$image:latest" timeout 180 bash /desktop/printers-test inside
     exit

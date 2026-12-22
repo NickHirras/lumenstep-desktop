@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Real cupsd, a simulated IPP Everywhere printer and the polkit helper for
 # desktop/printers-test. Nothing here is packaged.
-ARG SUITE=trixie
-FROM docker.io/library/debian:${SUITE}-slim
+FROM docker.io/library/debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         avahi-daemon cups cups-client cups-ipp-utils cups-pk-helper dbus \
         gir1.2-glib-2.0 polkitd python3 python3-cups python3-gi \

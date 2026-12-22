@@ -9,7 +9,7 @@ stage=$(mktemp -d "$PWD/build/.bundle.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"
 cp "$packages"/lumenstep-*_"$version"_*.deb "$stage/$name/"
-cp login/{README.md,recommends,dependencies,dependencies.sid} "$stage/$name/"
+cp login/{README.md,recommends,dependencies} "$stage/$name/"
 (
     cd "$stage/$name"
     for package in ./*.deb; do

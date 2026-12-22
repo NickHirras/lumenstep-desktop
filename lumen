@@ -49,32 +49,20 @@ case $mode in
   personal) exec bash desktop/run native-personal ;;
   desktop|desktop-native) exec bash desktop/run native ;;
   desktop-test|desktop-native-test) exec bash desktop/run native-test ;;
-  packages|session-package|session-test)
-    export LUMEN_SUITE=${2:-trixie}
-    case "$LUMEN_SUITE" in
-      trixie|sid|both) ;;
-      *) echo "Choose trixie, sid or both" >&2; exit 2 ;;
-    esac
+  packages|session-package|session-test|local-packages)
+    # Packages target Debian 13 only. The codename is accepted for old habits.
+    if [[ ${2:-trixie} != trixie ]]; then
+      echo "LumenStep packages are built for Debian 13 (trixie) only" >&2; exit 2
+    fi
+    if [[ $mode = local-packages ]]; then
+      export LUMEN_LOCAL_SUFFIX="${LUMEN_LOCAL_SUFFIX:-local.$(date -u +%Y%m%d.%H%M%S)}"
+      bash desktop/run session-package
+      echo
+      python3 -B login/local_install.py || true
+      exit 0
+    fi
     if [[ $mode = packages ]]; then mode=session-package; fi
     exec bash desktop/run "$mode" ;;
-  local-packages)
-    suite=${2:-auto}
-    if [[ $suite == auto ]]; then
-      suite=$(python3 -B login/local_install.py --detect-suite)
-      echo "Detected Debian suite: $suite"
-    fi
-    case "$suite" in
-      trixie|sid|both) ;;
-      *) echo "Choose trixie, sid, both or auto" >&2; exit 2 ;;
-    esac
-    export LUMEN_SUITE="$suite"
-    export LUMEN_LOCAL_SUFFIX="${LUMEN_LOCAL_SUFFIX:-local.$(date -u +%Y%m%d.%H%M%S)}"
-    bash desktop/run session-package
-    if [[ $suite != both ]]; then
-      echo
-      python3 -B login/local_install.py --suite "$suite" || true
-    fi
-    exit 0 ;;
   video) exec bash docs/video/run ;;
   screenshots) exec bash docs/screenshots.sh ;;
   wayland-test) ./lumen build; exec bash wayland/run ;;

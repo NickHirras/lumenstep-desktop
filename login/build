@@ -19,7 +19,7 @@ fi
 mkdir -p "$vm" "$packages"
 rm -f "$packages"/lumenstep-*.deb
 registration | podman run "${opts[@]}" --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    -v "$PWD:/source:ro" -v "$packages:/export" -e LUMEN_SUITE \
+    -v "$PWD:/source:ro" -v "$packages:/export" \
     localhost/lumen-desktop bash /source/login/package
 if [[ -z ${LUMEN_LOCAL_SUFFIX:-} || ${LUMEN_BUNDLE:-} = 1 ]]; then
     bash login/bundle

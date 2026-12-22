@@ -23,7 +23,7 @@ These are targets, not benchmark results. Record the build, machine, network con
 - Navigate back ten years and forward a year. Overlay busy calendars with simultaneous appointments, all-day spans, daylight-saving transitions and repeating meetings. Check that navigating quickly never paints results for the wrong interval. Preserve exceptions and organizer data.
 - Navigate a deep Drive tree with duplicate names and a directory of 10,000 entries. Check folder search, interrupted transfers, permissions, read-only documents and account removal. Resolve duplicate names in the provider before testing mutations. Check that edits in one mount never touch another account.
 - Inject ten seconds of latency into each service separately. No other app should stall. Aim for local visual feedback in 100 ms and useful cached content in 500 ms at the 95th percentile on the reference laptop. Measure memory as history grows by 10×. No per-row view allocation for the full history.
-- Test clean and upgraded Debian 13 and Sid sessions. Run the offline demo with no network and no user account. Inspect logs for secrets. Confirm drafts survive termination, uncertain mutations never replay automatically, and local edits survive upgrade and rollback.
+- Test clean and upgraded Debian 13 sessions. Run the offline demo with no network and no user account. Inspect logs for secrets. Confirm drafts survive termination, uncertain mutations never replay automatically, and local edits survive upgrade and rollback.
 
 ## Maintainer walkthrough before release
 
@@ -31,7 +31,7 @@ Use the signed-in desktop only during a user-directed walkthrough. Start with re
 
 ## Repeat the isolated checks
 
-Build both Debian suites with `./lumen packages both`, then run `bash google/check` to create the disposable account test image. The latter runs the protocol servers on loopback and exercises a temporary Evolution database inside a container. Running the Evolution tests directly on a workstation could modify personal data.
+Build the Debian packages with `./lumen packages`, then run `bash google/check` to create the disposable account test image. The latter runs the protocol servers on loopback and exercises a temporary Evolution database inside a container. Running the Evolution tests directly on a workstation could modify personal data.
 
 ```sh
 LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test

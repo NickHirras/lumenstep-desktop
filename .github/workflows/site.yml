@@ -48,8 +48,10 @@ jobs:
         run: |
           gh release download --pattern lumenstep-apt.tar.gz
           tar -xzf lumenstep-apt.tar.gz -C docs apt
-          for suite in trixie sid; do
-            (cd "docs/apt/$suite"
+          test -d docs/apt/trixie
+          # Verify every repository in the release, including ones this branch no longer builds.
+          for repository in docs/apt/*/; do
+            (cd "$repository"
              gpgv --keyring "$GITHUB_WORKSPACE/docs/lumenstep-archive.gpg" InRelease
              gpgv --keyring "$GITHUB_WORKSPACE/docs/lumenstep-archive.gpg" SHA256SUMS.asc SHA256SUMS
              sha256sum -c SHA256SUMS)

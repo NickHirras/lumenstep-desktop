@@ -1,6 +1,6 @@
 # Debian 13 runtime dependencies by binary package
 # Require a concrete authentication agent before APT resolves the NetworkManager
-# applet. Sid can otherwise select Cinnamon as the polkit-1-auth-agent provider.
+# applet, so APT cannot pick another desktop's polkit-1-auth-agent provider.
 session=mate-polkit, bubblewrap, dbus-user-session, dbus-daemon, libpam-systemd, swaylock, swayidle, pulseaudio-utils, ca-certificates
 xwayland=xwayland, libxcb1, libxcb-icccm4
 compositor=libudev1, libwlroots-0.18, libxml2, libpangocairo-1.0-0, libegl-mesa0, libgl1-mesa-dri, xkb-data

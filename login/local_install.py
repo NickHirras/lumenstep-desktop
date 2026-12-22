@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import shlex
 import subprocess
@@ -82,42 +81,6 @@ def query_installed_packages() -> dict[str, str]:
     return parse_dpkg_query(proc.stdout)
 
 
-def parse_os_release(text: str) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key] = value.strip().strip('"').strip("'")
-    return values
-
-
-def detect_suite(
-    installed: dict[str, str] | None = None,
-    os_release_text: str | None = None,
-) -> str:
-    if installed is None:
-        installed = query_installed_packages()
-    if installed:
-        if any("+sid" in version for version in installed.values()):
-            return "sid"
-        return "trixie"
-
-    if os_release_text is None:
-        os_release = Path("/etc/os-release")
-        os_release_text = os_release.read_text(encoding="utf-8") if os_release.exists() else ""
-
-    info = parse_os_release(os_release_text)
-    codename = info.get("VERSION_CODENAME", "").lower()
-    pretty = info.get("PRETTY_NAME", "").lower()
-    if codename == "trixie":
-        return "trixie"
-    if codename in {"sid", "forky", "testing", "unstable"} or "/sid" in pretty:
-        return "sid"
-    return "trixie"
-
-
 def compare_versions(left: str, op: str, right: str) -> bool:
     proc = subprocess.run(
         ["dpkg", "--compare-versions", left, op, right],
@@ -126,14 +89,9 @@ def compare_versions(left: str, op: str, right: str) -> bool:
     return proc.returncode == 0
 
 
-def base_published_version(suite: str, version_file: Path | None = None) -> str:
+def base_published_version(version_file: Path | None = None) -> str:
     path = version_file or (REPO_ROOT / "login" / "version")
-    version = path.read_text(encoding="utf-8").strip()
-    if suite == "sid":
-        return f"{version}+sid1"
-    if suite == "trixie":
-        return version
-    raise ValueError(f"Unknown Debian suite: {suite}")
+    return path.read_text(encoding="utf-8").strip()
 
 
 def discover_local_debs(packages_dir: Path) -> dict[str, tuple[str, Path]]:
@@ -254,16 +212,6 @@ def main(argv: list[str] | None = None) -> int:
         description="Print or run the APT upgrade command for locally built LumenStep packages."
     )
     parser.add_argument(
-        "--suite",
-        choices=("trixie", "sid"),
-        help="Debian suite (default: auto-detected from installed packages or /etc/os-release).",
-    )
-    parser.add_argument(
-        "--detect-suite",
-        action="store_true",
-        help="Print the detected Debian suite (trixie or sid) and exit.",
-    )
-    parser.add_argument(
         "--packages-dir",
         type=Path,
         help="Override the directory containing locally built .deb files.",
@@ -282,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--version",
-        help="Target version for --rollback (default: login/version for the selected suite).",
+        help="Target version for --rollback (default: login/version).",
     )
     parser.add_argument(
         "--apply",
@@ -292,17 +240,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     installed = query_installed_packages()
-    suite = args.suite or detect_suite(installed)
-
-    if args.detect_suite:
-        print(suite)
-        return 0
 
     if args.rollback:
-        target_version = args.version or base_published_version(suite)
+        target_version = args.version or base_published_version()
         specs = build_rollback_specs(installed, target_version)
         cmd = ["sudo", "apt", "install", "--allow-downgrades", *specs]
-        print(f"Suite: {suite}")
         print(f"Rolling back {len(specs)} installed LumenStep package(s) to {target_version}:")
         print()
         print(format_command(cmd))
@@ -313,8 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Re-run with --apply (after sudo apt update) to execute this rollback.")
         return 0
 
-    default_dir = REPO_ROOT / "build" / ("packages-sid" if suite == "sid" else "packages")
-    packages_dir = args.packages_dir or default_dir
+    packages_dir = args.packages_dir or REPO_ROOT / "build" / "packages"
     available = discover_local_debs(packages_dir)
     local_version, debs, skipped_available = select_local_debs(installed, available, args.extra)
 
@@ -340,7 +281,6 @@ def main(argv: list[str] | None = None) -> int:
     cmd.extend(apt_paths)
     cmd.extend(f"{pkg}-" for pkg in retired_installed)
 
-    print(f"Suite: {suite}")
     print(f"Packages directory: {packages_dir}")
     print(f"Installed version(s): {', '.join(installed_versions) if installed_versions else 'none'}")
     print(f"Local build version:  {local_version}")

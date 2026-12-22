@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Shared by the packager, VM harness and archive signer.
-suite=${LUMEN_SUITE:-trixie}
+# Debian 13 is the only supported release. Its codename names the bundles and
+# the published APT repository.
+suite=trixie
+distribution='Debian 13'
 version=$(cat login/version)
-suffix=
-case $suite in
-    trixie) distribution='Debian 13' ;;
-    sid) distribution='Debian Sid'; suffix=-sid; version+=+sid1 ;;
-    *) echo "Unknown Debian suite: $suite" >&2; exit 2 ;;
-esac
 local_suffix=${LUMEN_LOCAL_SUFFIX:-}
 if [[ -n $local_suffix ]]; then
     local_suffix=${local_suffix#+}
@@ -17,6 +14,5 @@ if [[ -n $local_suffix ]]; then
     fi
     version+="+$local_suffix"
 fi
-export LUMEN_SUITE="$suite"
-packages="$PWD/build/packages$suffix"
-vm="$PWD/build/login$suffix"
+packages="$PWD/build/packages"
+vm="$PWD/build/login"

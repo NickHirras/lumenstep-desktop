@@ -19,7 +19,6 @@ cleanup_work() {
 }
 trap cleanup_work EXIT
 source login/suite
-bash login/resolve-dependencies "$suite" >"$work/dependencies"
 themes_hash=$(sha256sum desktop/decorations.py desktop/art.py desktop/config/themerc | sha256sum | awk '{print $1}')
 review_hash=$(sha256sum google/LumenReview.m google/build-review | sha256sum | awk '{print $1}')
 begin() {
@@ -43,7 +42,7 @@ relations() {
 finish() {
     local description=$1 deps dep section=x11 recommends
     shift
-    deps=$(relations "$work/dependencies")
+    deps=$(relations login/dependencies)
     for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
     if [[ $name = desktop || $name = developer ]]; then section=metapackages; fi
     recommends=$(relations login/recommends)
@@ -120,10 +119,6 @@ install -Dm755 /opt/lumen/swaylock-lumen "$root/locker/swaylock-lumen"
 install -Dm644 /opt/lumen/swaylock-LICENSE "$doc/swaylock.copyright"
 mkdir -p "$root/opt/lumen"
 cp /opt/lumen/{labwc-native,libwlroots-0.18.so} "$root/opt/lumen/"
-if [[ $suite = sid ]]; then
-    cp -L "/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/libdisplay-info.so.2" "$root/opt/lumen/"
-    cp /usr/share/doc/libdisplay-info2/copyright "$doc/libdisplay-info.copyright"
-fi
 cp /opt/lumen/wlroots-LICENSE "$doc/wlroots.copyright"
 cp /usr/share/doc/labwc/copyright "$doc/labwc.copyright"
 finish 'LumenStep compositor with native AppMenu support'

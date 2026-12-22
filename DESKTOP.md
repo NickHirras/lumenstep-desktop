@@ -46,9 +46,8 @@ export LUMEN_SHELL_UI=appkit
 ./lumen capture-test
 bash desktop/displays-test
 bash desktop/restore-test
-./lumen session-test trixie
-./lumen session-test sid
-LUMEN_TEST_FRESH=1 ./lumen session-test trixie
+./lumen session-test
+LUMEN_TEST_FRESH=1 ./lumen session-test
 ```
 
 The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks and clipboard transfers. Display tests cover hotplug, rotation, mixed scales, exclusive zones, drag cancellation, search, pinning and the fallback. The VM checks cover a packaged shell on the login seat. Unset `LUMEN_SHELL_UI` to run the GTK path.

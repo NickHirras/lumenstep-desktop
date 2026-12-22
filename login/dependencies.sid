@@ -1,2 +1,0 @@
-# Sid overrides. The compositor ships its own wlroots and libdisplay-info ABI 2.
-compositor=libxml2, libpangocairo-1.0-0, libegl-mesa0, libgl1-mesa-dri, xkb-data, libdrm2, libegl1, libgbm1, libgles2, libinput10, liblcms2-2, libliftoff0, libpixman-1-0, libseat1, libudev1, libwayland-client0, libwayland-server0, libxcb-composite0, libxcb-dri3-0, libxcb-errors0, libxcb-ewmh2, libxcb-icccm4, libxcb-present0, libxcb-render-util0, libxcb-render0, libxcb-res0, libxcb-shm0, libxcb-xfixes0, libxcb-xinput0, libxcb1, libxkbcommon0

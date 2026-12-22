@@ -12,20 +12,17 @@ trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
 key=A4D07B46EB6B3BF759ED07DCA01465808DB39D93
 printf '%s\n' "$LUMEN_APT_SIGNING_SUBKEY" | gpg --batch --import
 unset LUMEN_APT_SIGNING_SUBKEY
-mkdir -p build/apt
-for LUMEN_SUITE in trixie sid; do
-    source login/suite
-    mkdir -p "$packages"
-    # Architecture-independent packages come from the amd64 build only.
-    for selection in 'amd64 *.deb' 'arm64 *_arm64.deb'; do
-        read -r arch pattern <<<"$selection"
-        name="lumenstep-$suite-$version-$arch"
-        tar -xzf "build/$name.tar.gz" --strip-components=1 -C "$packages" --wildcards "$name/$pattern"
-    done
-    diff <(cd "$packages" && printf '%s\n' *_amd64.deb | sed 's/_amd64\.deb$//') \
-        <(cd "$packages" && printf '%s\n' *_arm64.deb | sed 's/_arm64\.deb$//')
-    bash login/archive "$key"
-    gpgv --keyring "$PWD/docs/lumenstep-archive.gpg" "build/archive$suffix/InRelease"
-    mv "build/archive$suffix" "build/apt/$suite"
+source login/suite
+mkdir -p build/apt "$packages"
+# Architecture-independent packages come from the amd64 build only.
+for selection in 'amd64 *.deb' 'arm64 *_arm64.deb'; do
+    read -r arch pattern <<<"$selection"
+    name="lumenstep-$suite-$version-$arch"
+    tar -xzf "build/$name.tar.gz" --strip-components=1 -C "$packages" --wildcards "$name/$pattern"
 done
+diff <(cd "$packages" && printf '%s\n' *_amd64.deb | sed 's/_amd64\.deb$//') \
+    <(cd "$packages" && printf '%s\n' *_arm64.deb | sed 's/_arm64\.deb$//')
+bash login/archive "$key"
+gpgv --keyring "$PWD/docs/lumenstep-archive.gpg" build/archive/InRelease
+mv build/archive "build/apt/$suite"
 GZIP=-1 tar -czf build/lumenstep-apt.tar.gz -C build apt

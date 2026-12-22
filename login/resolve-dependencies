@@ -1,9 +1,0 @@
-#!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-or-later
-set -eu
-cd "$(dirname "$0")"
-case $1 in
-    trixie) cat dependencies ;;
-    sid) awk -F= 'NR==FNR {override[$1]=$0; next} {print ($1 in override) ? override[$1] : $0}' dependencies.sid dependencies ;;
-    *) exit 2 ;;
-esac

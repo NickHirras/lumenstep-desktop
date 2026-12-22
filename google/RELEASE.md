@@ -22,7 +22,7 @@ install -d -m 700 "$(dirname "$client")"
 install -m 600 /path/to/download.json "$client"
 python3 -I google/release-client.py check "$client"
 python3 -I google/release-client.py upload "$client"
-LUMEN_GOOGLE_CLIENT_FILE="$client" ./lumen packages both
+LUMEN_GOOGLE_CLIENT_FILE="$client" ./lumen packages
 ```
 
 The upload command passes only the production Desktop registration to `gh secret set` over stdin in the `google-release` GitHub environment, restricted to the main branch. No workflow is required. GitHub secrets cannot be downloaded back through the CLI. Keep the private local original for release builds. The Debian Actions workflow never reads this environment. Continue using the existing local archive signing process. Never put an archive signing key in a client package.

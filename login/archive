@@ -4,7 +4,7 @@
 set -euo pipefail
 source login/suite
 uri=https://lumenstep.org/apt/$suite/
-out=$PWD/build/archive$suffix
+out=$PWD/build/archive
 if [[ ${1:-} = --test ]]; then
     out=$vm/input
     uri=file:/mnt

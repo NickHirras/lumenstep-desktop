@@ -164,7 +164,7 @@ Results can be incomplete at these limits. Details are capped at 32,768 characte
 
 ## Offline checks
 
-After `./lumen packages both`, run `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. These exercise the packaged bridge, disposable Evolution sources, loopback IMAP, POP and SMTP servers, GOA routing, Drive fixtures and native windows. Run `bash google/connected-test` for packaged Wayland windows with synthetic accounts. Run `bash google/review-test` to exercise approval and cancellation. The individual app scripts are `bash mail/online-test`, `bash calendar/online-test`, `bash contacts/online-test`, `bash files/drive-ui-test` and `bash desktop/accounts-ui-test`. Real Google sign-in, delivery and Drive access require the maintainer walkthrough.
+After `./lumen packages`, run `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. These exercise the packaged bridge, disposable Evolution sources, loopback IMAP, POP and SMTP servers, GOA routing, Drive fixtures and native windows. Run `bash google/connected-test` for packaged Wayland windows with synthetic accounts. Run `bash google/review-test` to exercise approval and cancellation. The individual app scripts are `bash mail/online-test`, `bash calendar/online-test`, `bash contacts/online-test`, `bash files/drive-ui-test` and `bash desktop/accounts-ui-test`. Real Google sign-in, delivery and Drive access require the maintainer walkthrough.
 
 Use synthetic fixtures only. No personal account or live Google API requests are involved. The last two commands require a local `localhost/lumen-desktop` image and the built theme.
 

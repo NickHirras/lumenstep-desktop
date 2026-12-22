@@ -9,7 +9,7 @@ These rules apply to every agent working on the maintainer's machine, including 
 - Start each task in a new worktree on a new branch from freshly fetched origin/main. If the thread already started in its own worktree, use that one. Leave the primary checkout and other worktrees alone, since they may hold work in progress.
   `git fetch origin && git worktree add -b <branch> ~/.t3/worktrees/lumenstep-desktop/<name> origin/main`
 - When the work is done and validated, commit it, rebase onto the latest origin/main and run `git push origin HEAD:main`. This is standing approval to push finished work to main. Do not open pull requests. Never force-push main. If the rebase brought in overlapping changes, test again before pushing.
-- When the user requests a release, follow docs/recovery.md and monitor GitHub Actions through completion. Check the main build before tagging, then track the tag build, signing, publication and Pages deployment for that release. Diagnose failures, fix and retest them, and continue until the release ships. Never move a published tag. Verify the GitHub assets, live website and signed APT repositories for both suites before reporting success. If blocked, report the failed step and run link.
+- When the user requests a release, follow docs/recovery.md and monitor GitHub Actions through completion. Check the main build before tagging, then track the tag build, signing, publication and Pages deployment for that release. Diagnose failures, fix and retest them, and continue until the release ships. Never move a published tag. Verify the GitHub assets, live website and signed APT repository for both architectures before reporting success. If blocked, report the failed step and run link.
 - Validate before calling work complete. Run the relevant checks below and exercise the changed behavior itself, not only the build. If something could not be tested, say so.
 - Improve and simplify the code you touch as you go. Keep cleanups related to the task.
 - For visual changes, fixes and features, include screenshots in the final summary, with before and after views when useful. Capture them from the preview or test sessions with sample data, and keep them out of the repository unless the docs need them.
@@ -28,7 +28,7 @@ The current [LumenStep HIG](docs/hig/README.md) is the required design standard 
 ## Architecture
 
 - Build user-facing applications and preferences in Objective-C with GNUstep AppKit. Reuse kit/LumenKit.h and the existing theme, global menu and Wayland conventions. System Settings lives in desktop/LumenSettings.m. The GTK shell launches it and keeps the service bridge in desktop/settings.py. Use the existing private socket pair for new settings. Keep shell integration and service bridges separate from app UI.
-- Follow one app from its start script through desktop/Containerfile, desktop/shell.py, login/package and login/dependencies. Check login/dependencies.sid for overrides. Keep login/README.md and the top-level install commands in sync with metapackage dependencies. A changed header must reach every container that compiles it.
+- Follow one app from its start script through desktop/Containerfile, desktop/shell.py, login/package and login/dependencies. Keep login/README.md and the top-level install commands in sync with metapackage dependencies. A changed header must reach every container that compiles it.
 - The real installed login uses the user's HOME, session bus and files. Preview runs in Bubblewrap with private sample data. The nested desktop uses Podman. Keep these boundaries intact. Never use a real home, an existing account, or a live service as a test fixture.
 - Use isolated containers for builds. Avoid host installs, privileged containers and unrelated configuration changes. Build outputs go in ignored build/. Keep private data outside the checkout and container contexts.
 
@@ -46,8 +46,8 @@ For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README
 - Window layout and compatibility — after packaging, run `bash login/test-layout` for default, compact and maximized captures and `bash login/test-xwayland` for both compositor modes.
 - Native desktop — `./lumen desktop-native-test` or `./lumen apps-test`
 - Printers — `bash desktop/printers-test` builds a disposable CUPS with a simulated IPP Everywhere printer and exercises the service. `bash desktop/printers-ui-test` drives the Settings page with sample data, then runs the shell, the service, Activities, notifications and Settings together in a headless session. Never point either at the host's print service.
-- Debian — `./lumen packages both` then `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. Tests use disposable data. See google/AGENTS.md.
-- Login or migration — see login/README.md for `./lumen session-test trixie` and Sid VM requirements. Run `bash login/greeter/test` after packaging for mock greetd authentication and `bash desktop/toolkit-test` for GTK and Qt palette changes. A package build alone does not exercise login or hardware.
+- Debian — `./lumen packages` then `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. Tests use disposable data. See google/AGENTS.md.
+- Login or migration — see login/README.md for `./lumen session-test` and its VM requirements. Run `bash login/greeter/test` after packaging for mock greetd authentication and `bash desktop/toolkit-test` for GTK and Qt palette changes. A package build alone does not exercise login or hardware.
 
 For a crash or misbehavior in the installed session, start with `~/.local/state/lumenstep/logs/latest` and `coredumpctl list`. See Logs and crashes in login/README.md.
 

@@ -1,6 +1,6 @@
 # Debian login sessions
 
-LumenStep runs on Debian 13 or Sid (amd64 or arm64) as your normal Linux account. The desktop defaults to native Wayland. XWayland is optional. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
+LumenStep runs on Debian 13 (amd64 or arm64) as your normal Linux account. The desktop defaults to native Wayland. XWayland is optional. Keep another working desktop available while testing. Set an account password before testing screen locking.
 
 ![Lumen Greeter on Wayland with frosted status bar and tactile sign-in card](../docs/screenshots/login.png)
 
@@ -159,16 +159,13 @@ Use `apt -s install` with the file list below to inspect the plan. Add `--no-ins
 
 ## Build and test
 
-| Target | Build | Packages | VM test |
-| --- | --- | --- | --- |
-| Debian 13 | `./lumen packages trixie` | `build/packages/` | `./lumen session-test trixie` |
-| Sid | `./lumen packages sid` | `build/packages-sid/` | `./lumen session-test sid` |
+Run `./lumen packages` to build the Debian 13 packages into `build/packages/` and `./lumen session-test` to install them and sign in inside a disposable VM. Packages are compiled on Debian 13 for the build machine’s architecture. Hosted builds compile and test amd64 and arm64 natively on separate runners. ProjectCenter and Interface Builder ship as private builds under `/usr/lib/lumenstep/local/lib`, with no dependency on Debian's `projectcenter.app` or `gorm.app` packages.
 
-Both commands accept `both` and default to Trixie. Keep the archives separate. The two builds use the same binaries compiled on Trixie for the build machine’s architecture. Hosted builds compile and test amd64 and arm64 natively on separate runners. Sid packages carry a `+sid1` version suffix and [suite-specific dependencies](dependencies.sid). They include a private copy of libdisplay-info.so.2 for the patched wlroots 0.18 compositor. ProjectCenter and Interface Builder ship as private builds under `/usr/lib/lumenstep/local/lib`, with no dependency on Debian's `projectcenter.app` or `gorm.app` packages. Recheck the VM tests when Sid changes. Never add a Trixie APT source to Sid to satisfy LumenStep dependencies.
+Debian 13 is the only supported release. Debian Sid packages ended with 0.9.0-2, and later releases publish no `apt/sid` repository. Sid moved to a newer GNUstep than these binaries are built against, so they no longer install there.
 
-Each build also writes a portable package bundle named `build/lumenstep-<suite>-<version>-<arch>.tar.gz`, where `<arch>` is `amd64` or `arm64`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the target suite’s Debian repositories.
+Each build also writes a portable package bundle named `build/lumenstep-trixie-<version>-<arch>.tar.gz`, where `<arch>` is `amd64` or `arm64`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the Debian 13 repositories.
 
-To test the full recommended package set in a clean disposable container after building, run `bash login/test-defaults` or `LUMEN_SUITE=sid bash login/test-defaults`. This downloads and installs Debian dependencies inside the container and checks for unwanted desktop and login manager packages.
+To test the full recommended package set in a clean disposable container after building, run `bash login/test-defaults`. This downloads and installs Debian dependencies inside the container and checks for unwanted desktop and login manager packages.
 
 Run these from the checkout on an amd64 or arm64 Linux machine with rootless Podman, dpkg and Python 3. The VM tests require amd64.
 
@@ -179,11 +176,11 @@ Run these from the checkout on an amd64 or arm64 Linux machine with rootless Pod
 
 The first command writes local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The guests use a restricted QEMU network for DHCP and a virtual audio sink. They cannot reach the public internet and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
 
-Prefix the VM commands with `LUMEN_SHELL_UI=appkit` to exercise the packaged native shell, including drag reordering and recovery. For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test trixie`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
+Prefix the VM commands with `LUMEN_SHELL_UI=appkit` to exercise the packaged native shell, including drag reordering and recovery. For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
 
 The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins using the active test account on the system bus, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
 
-The full desktop test checks APT’s default installation plan, installs with recommendations disabled, and saves a Markdown edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **✦ → Log Out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/` or `build/login-sid/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
+The full desktop test checks APT’s default installation plan, installs with recommendations disabled, and saves a Markdown edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **✦ → Log Out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
 
 ## Install local builds on Debian
 
@@ -233,8 +230,8 @@ The minimal session can start with no dock applications. Add application package
 To test work-in-progress changes directly on a Debian workstation already running LumenStep without bumping `login/version`, tagging or publishing a release, build locally suffixed packages and upgrade only your currently installed `lumenstep-*` set:
 
 ```bash
-# 1. Build packages for the host's suite with an automatic UTC timestamp suffix
-#    (e.g. 0.6.5-2+sid1+local.20261216.160500) and print the APT command.
+# 1. Build packages with an automatic UTC timestamp suffix
+#    (e.g. 0.6.5-2+local.20261216.160500) and print the APT command.
 ./lumen local-packages
 
 # 2. Preview the exact sudo apt install command again at any time:
@@ -246,9 +243,9 @@ To test work-in-progress changes directly on a Debian workstation already runnin
 
 How it works and useful options:
 
-- **Version ordering and release safety:** `login/suite` appends `+${LUMEN_LOCAL_SUFFIX}` *after* any `+sid1` suffix, leaving `login/version` untouched. Because `0.6.5-2+sid1 < 0.6.5-2+sid1+local.YYYYMMDD.HHMMSS < 0.6.5-3+sid1` (and the equivalent on Trixie), each local build upgrades cleanly over the previous one while the next published release (`0.6.5-3` or `0.6.6-1`) still replaces it via normal `sudo apt update && sudo apt upgrade`. `LUMEN_LOCAL_SUFFIX` accepts letters, digits, `.` and `+` (no hyphens `-`), and `login/sign-release` refuses to sign builds when it is set. Local builds also skip creating a `.tar.gz` bundle unless `LUMEN_BUNDLE=1` is set.
-- **Installed-set filtering:** `./lumen local-install` inspects `dpkg-query` for packages in state `install ok installed`, skips `lumenstep-archive` (managed by the signed repository) and leaves out uninstalled optional packages such as `lumenstep-xwayland`, `lumenstep-sddm-theme` or `lumenstep-developer`. Pass `--extra developer` (repeatable) to add an optional locally built package, or pass `--suite trixie|sid` to override suite auto-detection.
-- **Custom suffix:** Override the automatic timestamp with e.g. `LUMEN_LOCAL_SUFFIX=local.dockfix.1 ./lumen local-packages sid`.
+- **Version ordering and release safety:** `login/suite` appends `+${LUMEN_LOCAL_SUFFIX}` to the version, leaving `login/version` untouched. Because `0.6.5-2 < 0.6.5-2+local.YYYYMMDD.HHMMSS < 0.6.5-3`, each local build upgrades cleanly over the previous one while the next published release (`0.6.5-3` or `0.6.6-1`) still replaces it via normal `sudo apt update && sudo apt upgrade`. `LUMEN_LOCAL_SUFFIX` accepts letters, digits, `.` and `+` (no hyphens `-`), and `login/sign-release` refuses to sign builds when it is set. Local builds also skip creating a `.tar.gz` bundle unless `LUMEN_BUNDLE=1` is set.
+- **Installed-set filtering:** `./lumen local-install` inspects `dpkg-query` for packages in state `install ok installed`, skips `lumenstep-archive` (managed by the signed repository) and leaves out uninstalled optional packages such as `lumenstep-xwayland`, `lumenstep-sddm-theme` or `lumenstep-developer`. Pass `--extra developer` (repeatable) to add an optional locally built package.
+- **Custom suffix:** Override the automatic timestamp with e.g. `LUMEN_LOCAL_SUFFIX=local.dockfix.1 ./lumen local-packages`.
 - **Roll back to the published archive:** Run `sudo apt update`, then preview or execute the downgrade back to the base version in `login/version` (or another published version with `--version`):
   ```bash
   ./lumen local-install --rollback
@@ -286,7 +283,7 @@ On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenste
 curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
+The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
 For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.7 packages install Lumen Greeter on Wayland using greetd. The published 0.5 packages use themed SDDM with Xorg for login. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
@@ -294,4 +291,4 @@ The installer checks a pinned public key hash, verifies the signed checksum mani
 
 The archive package installs a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sources` with `Signed-By: /usr/share/keyrings/lumenstep-archive.gpg`. Purge `lumenstep-archive` to remove the source and key. Local bundle installs leave APT configuration alone.
 
-The release workflow uses [sign-release](sign-release) and [archive](archive) to build signed, suite-specific flat repositories covering both architectures. Architecture-independent packages come from the amd64 build. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.
+The release workflow uses [sign-release](sign-release) and [archive](archive) to build the signed flat repository for Debian 13, covering both architectures. Architecture-independent packages come from the amd64 build. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.

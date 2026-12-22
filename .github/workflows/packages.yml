@@ -134,7 +134,7 @@ jobs:
             fi
           fi
       - run: ./lumen test
-      - run: ./lumen packages both
+      - run: ./lumen packages
       - name: Prepare GOA test container
         run: bash google/check --prepare-only
       - name: Verify packaged greeter, locker, and Online Accounts in parallel

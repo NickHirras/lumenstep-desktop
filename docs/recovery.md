@@ -17,7 +17,7 @@ sudo apt install git gh podman uidmap slirp4netns fuse-overlayfs python3 dpkg-de
 git clone --branch main https://github.com/NickHirras/lumenstep-desktop.git
 cd lumenstep-desktop
 podman unshare true
-./lumen packages both
+./lumen packages
 bash google/check
 LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test
 ```
@@ -39,11 +39,11 @@ cd lumenstep-trixie-*-amd64
 sha256sum -c SHA256SUMS
 ```
 
-For Sid substitute sid for trixie. Follow **Install local builds on Debian** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version and suite in the installation directory.
+Follow **Install local builds on Debian** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version in the installation directory.
 
 ## Release procedure
 
-The [workflow](../.github/workflows/packages.yml) builds both suites for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
+The [workflow](../.github/workflows/packages.yml) builds the Debian 13 packages for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
 
 Only the release maintainer should run these commands, from a clean checkout of the approved main commit with origin pointing to GitHub.
 
