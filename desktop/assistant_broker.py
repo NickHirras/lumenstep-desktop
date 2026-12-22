@@ -1034,6 +1034,59 @@ class AssistantBroker:
                 return c
         return None
 
+    def _running_assistant_windows(self) -> list[dict]:
+        desk = self.desktop
+        if desk is None or not hasattr(desk, '_running_windows'):
+            return []
+        wins = list(desk._running_windows('LumenAssistant'))
+        for w in desk._running_windows('org.lumenstep.assistant'):
+            if w not in wins:
+                wins.append(w)
+        return wins
+
+    def _dismiss_transient_overlays(self) -> None:
+        desk = self.desktop
+        if desk is None:
+            return
+        workspace = getattr(desk, 'workspace', None)
+        if workspace is not None and hasattr(workspace, 'skip_prompt'):
+            workspace.skip_prompt()
+        clip = getattr(desk, 'clipboard', None)
+        if clip is not None:
+            if hasattr(clip, 'dismiss_quick_insert'):
+                clip.dismiss_quick_insert()
+            actions = getattr(clip, 'actions', None)
+            if actions is not None and hasattr(actions, 'dismiss'):
+                actions.dismiss()
+        for attr in ('clock_popover', 'workspaces', 'privacy'):
+            pop = getattr(desk, attr, None)
+            if pop is not None and hasattr(pop, 'hide'):
+                pop.hide()
+        launcher = getattr(desk, 'launcher', None)
+        if launcher is not None and hasattr(launcher, 'close_stack'):
+            launcher.close_stack()
+
+    def _focus_assistant_window(self) -> bool:
+        """Raise, unminimize, and focus an existing `LumenAssistant` Wayland window."""
+        desk = self.desktop
+        wins = self._running_assistant_windows()
+        if wins and desk is not None and hasattr(desk, 'focus_window'):
+            pick = getattr(desk, '_pick_window', None)
+            target = pick(wins) if callable(pick) else wins[0]
+            if target is not None:
+                desk.focus_window(target)
+                return True
+        try:
+            subprocess.Popen(
+                ['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            return False
+
     def show(
         self,
         *,
@@ -1044,6 +1097,7 @@ class AssistantBroker:
     ) -> bool:
         if self.lock_path.exists():
             return False
+        self._dismiss_transient_overlays()
         self.refresh_providers()
         target_tid = ''
         with self._lock:
@@ -1066,11 +1120,20 @@ class AssistantBroker:
             active_t = self._find_thread_locked(target_tid)
             if active_t is not None and prompt and not auto_send:
                 active_t['draft_text'] = prompt
+            has_client = bool(self._clients)
             self._save_threads_locked()
+
+        has_window = bool(self._running_assistant_windows())
+        proc_alive = self._ui_proc is not None and self._ui_proc.poll() is None
 
         self._broadcast_state(raise_window=True)
 
-        if self._ui_proc is None or self._ui_proc.poll() is not None:
+        if has_window or proc_alive or has_client:
+            self._focus_assistant_window()
+            if not has_window and GLib is not None:
+                # Process was alive with 0 mapped windows; focus as soon as raise_window maps it.
+                GLib.timeout_add(120, lambda: (self._focus_assistant_window(), False)[1])
+        else:
             binary = self._assistant_binary()
             if binary is not None:
                 env = os.environ.copy()

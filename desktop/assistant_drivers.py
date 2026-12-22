@@ -629,8 +629,11 @@ def _fixture_models_for_provider(pid: str) -> tuple[list[dict], str, str]:
         return (
             [
                 {'id': 'claude-opus-5-5', 'label': 'Opus 5.5', 'group': 'Opus', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'claude-opus-5', 'label': 'Opus 5', 'group': 'Opus', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
                 {'id': 'claude-fable-5-2', 'label': 'Fable 5.2', 'group': 'Fable', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
                 {'id': 'claude-sonnet-5-5', 'label': 'Sonnet 5.5', 'group': 'Sonnet', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'claude-sonnet-5', 'label': 'Sonnet 5', 'group': 'Sonnet', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'claude-haiku-5-5', 'label': 'Haiku 5.5', 'group': 'Haiku', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
             ],
             'claude-opus-5-5',
             'high',

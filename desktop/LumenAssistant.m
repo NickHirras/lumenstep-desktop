@@ -773,12 +773,16 @@ static NSString *displayFolderLabel(NSString *path) {
         [composerArea addSubview:composerScroll];
 
         providerChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [providerChoice setAutoenablesItems:NO];
+        [[providerChoice menu] setAutoenablesItems:NO];
         [providerChoice setToolTip:@"Choose AI subscription agent"];
         [providerChoice setTarget:self];
         [providerChoice setAction:@selector(providerSelectionChanged:)];
         [composerArea addSubview:providerChoice];
 
         modelChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [modelChoice setAutoenablesItems:NO];
+        [[modelChoice menu] setAutoenablesItems:NO];
         [modelChoice setToolTip:@"Choose model"];
         [modelChoice setTarget:self];
         [modelChoice setAction:@selector(modelSelectionChanged:)];
@@ -1657,7 +1661,9 @@ static NSString *displayFolderLabel(NSString *path) {
     BOOL showGroupHeaders = ([distinctGroups count] > 1);
 
     NSMutableArray *mIDs = [NSMutableArray arrayWithCapacity:[models count] + [distinctGroups count]];
+    [modelChoice setAutoenablesItems:NO];
     [modelChoice removeAllItems];
+    [[modelChoice menu] setAutoenablesItems:NO];
     NSString *curModel = dictStr(cur, @"model");
     if (![curModel length]) curModel = dictStr(selProv, @"defaultModel");
     NSInteger selMenuIdx = -1;
@@ -1673,8 +1679,8 @@ static NSString *displayFolderLabel(NSString *path) {
 
         if (showGroupHeaders && [grp length] && ![grp isEqualToString:lastGroup]) {
             NSMenuItem *hdr = [[[NSMenuItem alloc] initWithTitle:grp action:NULL keyEquivalent:@""] autorelease];
-            [hdr setEnabled:NO];
             [[modelChoice menu] addItem:hdr];
+            [hdr setEnabled:NO];
             [mIDs addObject:@""];
             lastGroup = grp;
         }
@@ -1698,6 +1704,11 @@ static NSString *displayFolderLabel(NSString *path) {
         [modelChoice selectItemAtIndex:selMenuIdx];
     } else {
         [modelChoice setHidden:YES];
+    }
+    for (NSUInteger idx = 0; idx < [mIDs count] && (NSInteger)idx < [modelChoice numberOfItems]; idx++) {
+        if (![[mIDs objectAtIndex:idx] length]) {
+            [[modelChoice itemAtIndex:(NSInteger)idx] setEnabled:NO];
+        }
     }
 
     NSArray *efforts = dictArr(selModelObj, @"efforts");
@@ -2027,9 +2038,16 @@ static NSString *displayFolderLabel(NSString *path) {
     AssistantWindowController *c = [self primaryController];
     NSDictionary *t = c ? [c currentThread] : nil;
     LMReview *rev = c ? [LMReview activeIn:c->window] : nil;
+    NSInteger disabledHeaders = 0;
+    if (c && c->modelChoice) {
+        for (NSInteger mi = 0; mi < [c->modelChoice numberOfItems]; mi++) {
+            if (![[c->modelChoice itemAtIndex:mi] isEnabled]) disabledHeaders++;
+        }
+    }
     return [NSDictionary dictionaryWithObjectsAndKeys:
         @"LumenAssistant", @"app",
         [NSNumber numberWithUnsignedInteger:[controllers count]], @"window_count",
+        [NSNumber numberWithInteger:disabledHeaders], @"disabled_model_headers",
         dictStr(t, @"id"), @"active_thread_id",
         dictStr(t, @"title"), @"thread_title",
         dictStr(t, @"provider"), @"provider",

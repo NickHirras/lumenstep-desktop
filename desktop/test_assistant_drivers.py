@@ -417,6 +417,22 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
         assert ctx0.get('mode') == 'safe'
         assert ctx0.get('model') == 'claude-opus-5-5', f'Expected default model claude-opus-5-5, got {ctx0}'
         assert ctx0.get('effort') == 'high', f'Expected default effort high, got {ctx0}'
+        assert ctx0.get('disabled_model_headers') == 4, (
+            f'Expected 4 disabled model family headers (Opus/Fable/Sonnet/Haiku), got {ctx0}'
+        )
+
+        # Pressing Super+A when Assistant is already open behind another window brings it to the front
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenEditor'], check=False)
+        harness.wait(lambda: selected('LumenEditor') and not selected('LumenAssistant'), timeout=5)
+        harness.Session.keys(None, '-M', 'logo', '-k', 'a', '-m', 'logo')
+        harness.wait(lambda: selected('LumenAssistant'), timeout=5)
+        assert assistant_ui_ctx().get('window_count') == 1, 'Super+A must focus existing window without spawning duplicates'
+
+        # Pressing Super+A when Assistant is minimized unminimizes and brings it to the front
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenAssistant'], check=False)
+        harness.wait(lambda: not selected('LumenAssistant'), timeout=5)
+        harness.Session.keys(None, '-M', 'logo', '-k', 'a', '-m', 'logo')
+        harness.wait(lambda: selected('LumenAssistant'), timeout=5)
 
         # Switch Model & Effort live in LumenAssistant before sending the turn
         assistant_ui_perform('set_model', {'model': 'claude-fable-5-2'})
