@@ -4,4 +4,4 @@ set -eu
 app=${1:-/opt/LumenAssistant.app}
 mkdir -p "$app/Resources"
 echo '{ NSExecutable = LumenAssistant; NSPrincipalClass = NSApplication; }' >"$app/Resources/Info-gnustep.plist"
-gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenAssistant" desktop/LumenAssistant.m $(gnustep-config --gui-libs)
+gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenAssistant" desktop/LumenAssistant.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)

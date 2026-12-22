@@ -467,7 +467,16 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
                             },
                         },
                     ],
-                    'reply': 'Read ProjectNotes.md in Editor and appended the release bullet.',
+                    'reply': (
+                        'Read **ProjectNotes.md** in Editor and appended the release bullet.\n\n'
+                        '```bash\n'
+                        'while true; do\n'
+                        '  git pull --ff-only || echo "pull failed, will retry"\n'
+                        '  sleep 300\n'
+                        'done\n'
+                        '```\n\n'
+                        '- Uses `--ff-only` so divergent branches never merge automatically.'
+                    ),
                 }
             ),
             encoding='utf-8',
@@ -512,7 +521,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
                     'mcp_calls': [
                         {'name': 'files_trash', 'arguments': {'paths': [str(scratch_victim)]}},
                     ],
-                    'reply': 'Moved OldScratch.txt to Trash.',
+                    'reply': 'Moved **OldScratch.txt** to Trash.',
                 }
             ),
             encoding='utf-8',
@@ -549,6 +558,57 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
         harness.wait(lambda: desktop.assistant.active_turn_count() == 0, timeout=8)
         harness.pump(0.25)
         assert not scratch_victim.exists(), 'Approved files_move_to_trash should move victim to Trash'
+
+        # ----------------------------------------------------------------
+        # 3b. Markdown Formatting, Multi-Turn Selection & Right-Click Menu
+        # ----------------------------------------------------------------
+        md_ctx = assistant_ui_ctx()
+        transcript = md_ctx.get('transcript_text', '')
+        assert '```' not in transcript and '**' not in transcript, (
+            f'Raw Markdown delimiters leaked into rendered transcript: {transcript}'
+        )
+        assert 'git pull --ff-only' in transcript and '•\tUses --ff-only' in transcript, (
+            f'Expected formatted code block and bullet list in transcript: {transcript}'
+        )
+        assert md_ctx.get('code_block_count', 0) >= 1, f'Expected detected code block span, got {md_ctx}'
+
+        # Select free-form range spanning across Assistant Turn 1 -> User Turn 2 -> Assistant Turn 2
+        span_start = transcript.index('while true; do')
+        span_end = transcript.index('Moved OldScratch.txt to Trash.') + len('Moved OldScratch.txt to Trash.')
+        sel_res = assistant_ui_perform(
+            'select_feed_range',
+            {'location': span_start, 'length': span_end - span_start},
+        )
+        assert 'git pull --ff-only' in sel_res.get('selected_text', '')
+        assert 'Move OldScratch.txt to Trash' in sel_res.get('selected_text', '')
+        assert 'Moved OldScratch.txt to Trash.' in sel_res.get('selected_text', '')
+
+        # Real Ctrl+C keyboard copy -> verify Wayland clipboard receives multi-turn selection
+        harness.Session.keys(None, '-M', 'ctrl', '-k', 'c', '-m', 'ctrl')
+        harness.pump(0.25)
+        multi_clip = subprocess.check_output(['wl-paste', '-n'], timeout=3).decode('utf-8')
+        assert 'git pull --ff-only' in multi_clip and 'Moved OldScratch.txt to Trash.' in multi_clip, (
+            f'Ctrl+C did not copy multi-turn chat selection: {multi_clip}'
+        )
+
+        # Select just the bash snippet and open the native Wayland right-click context menu
+        code_end = transcript.index('done') + len('done')
+        assistant_ui_perform('select_feed_range', {'location': span_start, 'length': code_end - span_start})
+        harness.pump(0.2)
+        if shell_ui == 'gtk':
+            desktop.settings.appearance.set_mode('dark')
+            harness.pump(0.4)
+            subprocess.run(['wlrctl', 'pointer', 'move', '-9999', '-9999'], check=False)
+            subprocess.run(['wlrctl', 'pointer', 'move', '1120', '290'], check=False)
+            harness.pump(0.15)
+            subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=False)
+            harness.pump(0.35)
+            save_shot('assistant-markdown-selection-menu-dark')
+            harness.Session.keys(None, '-k', 'Escape')
+            harness.pump(0.2)
+            desktop.settings.appearance.set_mode('light')
+            harness.pump(0.3)
+        assistant_ui_perform('select_feed_range', {'location': 0, 'length': 0})
 
         # ----------------------------------------------------------------
         # 4. Full Access ("YOLO") LMReview Danger Sheet & 1-Click Lock

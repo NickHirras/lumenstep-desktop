@@ -9,6 +9,7 @@
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenClipboard.h"
+#import "../kit/LumenMarkdown.inc"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -339,13 +340,23 @@ static NSString *displayFolderLabel(NSString *path) {
     BOOL isUser;
     BOOL isApproval;
     BOOL isOnboarding;
+    BOOL selectableBody;
     NSRect frame;
+    NSRect bodyRect;
+    NSRange transcriptRange;
+    CGFloat bodyTopCodePad;
+    CGFloat bodyBottomCodePad;
     NSString *title;
     NSString *body;
     NSString *errorText;
     NSString *badge;
     NSArray *tools;
+    NSTextStorage *bodyStorage;
+    NSLayoutManager *bodyLayout;
+    NSTextContainer *bodyContainer;
+    NSArray *codeBlocks;
 }
+- (NSSize)layoutBody:(NSString *)raw width:(CGFloat)width markdown:(BOOL)useMD caption:(BOOL)isCaption;
 @end
 @implementation AssistantFeedCard
 - (void)dealloc {
@@ -354,21 +365,103 @@ static NSString *displayFolderLabel(NSString *path) {
     [errorText release];
     [badge release];
     [tools release];
+    [bodyStorage release];
+    [bodyLayout release];
+    [bodyContainer release];
+    [codeBlocks release];
     [super dealloc];
 }
+- (NSSize)layoutBody:(NSString *)raw width:(CGFloat)width markdown:(BOOL)useMD caption:(BOOL)isCaption {
+    [bodyStorage release]; bodyStorage = nil;
+    [bodyLayout release]; bodyLayout = nil;
+    [bodyContainer release]; bodyContainer = nil;
+    [codeBlocks release]; codeBlocks = nil;
+    bodyTopCodePad = 0.0;
+    bodyBottomCodePad = 0.0;
+    if (![raw length]) return NSZeroSize;
+
+    NSAttributedString *attr = useMD ? renderMarkdown(raw) : nil;
+    if (!attr || ![attr length]) {
+        LMPalette pal = LMPaletteCurrent();
+        NSDictionary *plainA = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(isCaption ? LMTypeCaptionSize : LMTypeLabelSize, NO), NSFontAttributeName,
+            LMRawColor(isCaption ? pal.mutedStrong : pal.ink), NSForegroundColorAttributeName, nil];
+        attr = [[[NSAttributedString alloc] initWithString:raw attributes:plainA] autorelease];
+    }
+    bodyStorage = [[NSTextStorage alloc] initWithAttributedString:attr];
+    bodyLayout = [NSLayoutManager new];
+    bodyContainer = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(MAX(40.0, width), 1e7)];
+    [bodyContainer setLineFragmentPadding:0.0];
+    [bodyLayout addTextContainer:bodyContainer];
+    [bodyStorage addLayoutManager:bodyLayout];
+    (void)[bodyLayout glyphRangeForTextContainer:bodyContainer];
+    NSRect used = [bodyLayout usedRectForTextContainer:bodyContainer];
+
+    NSUInteger len = [bodyStorage length];
+    if (len > 0) {
+        if ([bodyStorage attribute:LumenMDCode atIndex:0 effectiveRange:NULL]) bodyTopCodePad = 8.0;
+        if ([bodyStorage attribute:LumenMDCode atIndex:len - 1 effectiveRange:NULL]) bodyBottomCodePad = 8.0;
+        NSMutableArray *blocks = [NSMutableArray array];
+        NSRange all = NSMakeRange(0, len), run;
+        for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+            NSArray *code = [bodyStorage attribute:LumenMDCode atIndex:i longestEffectiveRange:&run inRange:all];
+            if (!code || !run.length) continue;
+            NSString *snippet = [[[bodyStorage string] substringWithRange:run]
+                stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+            if ([snippet length]) {
+                [blocks addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSValue valueWithRange:run], @"range",
+                    snippet, @"text", nil]];
+            }
+        }
+        if ([blocks count]) codeBlocks = [blocks retain];
+    }
+    return NSMakeSize(ceil(NSWidth(used)), ceil(NSHeight(used)));
+}
 @end
+
+static NSString *assistantTablePlainText(LumenMarkdownTableCell *table) {
+    if (!table || ![table->rows count]) return @"";
+    NSMutableArray *lines = [NSMutableArray arrayWithCapacity:[table->rows count]];
+    for (NSArray *row in table->rows) {
+        NSMutableArray *cells = [NSMutableArray arrayWithCapacity:[row count]];
+        for (NSAttributedString *cell in row) {
+            [cells addObject:[cell string] ?: @""];
+        }
+        [lines addObject:[cells componentsJoinedByString:@"\t"]];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
 
 @interface AssistantFeedView : AssistantFlippedView {
 @public
     NSMutableArray *cards;
     NSString *emptyHeading;
     NSString *emptySubtitle;
+    NSString *selection; // Named `selection` for LumenMenus Super+/ document extraction
+    NSString *fullTranscript;
+    NSString *threadID;
+    NSRange selRange;
+    NSRange anchorRange;
+    NSInteger dragGranularity;
+    BOOL trackingSelection;
+    BOOL didDragSelection;
+    NSPoint mouseDownPoint;
+    NSString *contextCodeText;
+    NSString *contextMessageText;
 }
+- (void)rebuildTranscriptAndRestoreThread:(NSString *)tid previousRange:(NSRange)prevRange;
+- (void)setSelectionRange:(NSRange)range;
+- (void)clearSelection;
+- (NSUInteger)totalCodeBlockCount;
 @end
 @implementation AssistantFeedView
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         cards = [NSMutableArray new];
+        fullTranscript = [@"" retain];
+        selRange = NSMakeRange(0, 0);
+        anchorRange = NSMakeRange(0, 0);
     }
     return self;
 }
@@ -376,8 +469,486 @@ static NSString *displayFolderLabel(NSString *path) {
     [cards release];
     [emptyHeading release];
     [emptySubtitle release];
+    [selection release];
+    [fullTranscript release];
+    [threadID release];
+    [contextCodeText release];
+    [contextMessageText release];
     [super dealloc];
 }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)lumenSelectableDocument { return [fullTranscript length] > 0; }
+- (BOOL)isEditable { return NO; }
+- (BOOL)isSelectable { return [fullTranscript length] > 0; }
+- (NSRange)selectedRange { return selRange; }
+- (NSString *)string { return fullTranscript ?: @""; }
+
+- (NSUInteger)totalCodeBlockCount {
+    NSUInteger total = 0;
+    for (AssistantFeedCard *c in cards) total += [c->codeBlocks count];
+    return total;
+}
+
+- (void)resetCursorRects {
+    NSRect vis = [self visibleRect];
+    NSCursor *ibeam = [NSCursor IBeamCursor];
+    for (AssistantFeedCard *c in cards) {
+        if (!c->selectableBody || ![c->bodyStorage length]) continue;
+        NSRect r = NSIntersectionRect(c->bodyRect, vis);
+        if (!NSIsEmptyRect(r)) [self addCursorRect:r cursor:ibeam];
+    }
+}
+
+- (NSString *)plainTextForTranscriptRange:(NSRange)range {
+    NSUInteger total = [fullTranscript length];
+    if (!range.length || range.location >= total) return @"";
+    if (NSMaxRange(range) > total) range.length = total - range.location;
+    NSString *raw = [fullTranscript substringWithRange:range];
+    unichar attachChar = NSAttachmentCharacter;
+    NSString *attachToken = [NSString stringWithCharacters:&attachChar length:1];
+    if ([raw rangeOfString:attachToken].location == NSNotFound) return raw;
+
+    NSMutableString *out = [NSMutableString stringWithCapacity:[raw length] + 64];
+    for (NSUInteger off = 0; off < range.length; off++) {
+        NSUInteger gIdx = range.location + off;
+        unichar ch = [fullTranscript characterAtIndex:gIdx];
+        if (ch == NSAttachmentCharacter) {
+            NSString *expanded = nil;
+            for (AssistantFeedCard *c in cards) {
+                if (!c->selectableBody || !NSLocationInRange(gIdx, c->transcriptRange)) continue;
+                NSUInteger localIdx = gIdx - c->transcriptRange.location;
+                if (localIdx < [c->bodyStorage length]) {
+                    NSTextAttachment *att = [c->bodyStorage attribute:NSAttachmentAttributeName
+                                                              atIndex:localIdx
+                                                       effectiveRange:NULL];
+                    if (att && [[att attachmentCell] isKindOfClass:[LumenMarkdownTableCell class]]) {
+                        expanded = assistantTablePlainText((LumenMarkdownTableCell *)[att attachmentCell]);
+                    }
+                }
+                break;
+            }
+            if ([expanded length]) [out appendString:expanded];
+        } else {
+            [out appendFormat:@"%C", ch];
+        }
+    }
+    return out;
+}
+
+- (void)setSelectionRange:(NSRange)range {
+    NSUInteger total = [fullTranscript length];
+    if (range.location > total) range = NSMakeRange(total, 0);
+    else if (NSMaxRange(range) > total) range.length = total - range.location;
+    selRange = range;
+    [selection release];
+    selection = range.length ? [[self plainTextForTranscriptRange:range] retain] : nil;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)clearSelection {
+    [self setSelectionRange:NSMakeRange(0, 0)];
+}
+
+- (void)rebuildTranscriptAndRestoreThread:(NSString *)tid previousRange:(NSRange)prevRange {
+    BOOL sameThread = (tid && threadID && [tid isEqualToString:threadID]);
+    [threadID release];
+    threadID = [tid copy];
+
+    NSMutableString *buf = [NSMutableString string];
+    for (AssistantFeedCard *c in cards) {
+        if (!c->selectableBody || ![c->bodyStorage length]) {
+            c->transcriptRange = NSMakeRange(NSNotFound, 0);
+            continue;
+        }
+        if ([buf length] > 0) [buf appendString:@"\n\n"];
+        NSUInteger start = [buf length];
+        NSString *piece = [c->bodyStorage string] ?: @"";
+        [buf appendString:piece];
+        c->transcriptRange = NSMakeRange(start, [piece length]);
+    }
+    [fullTranscript release];
+    fullTranscript = [buf copy];
+
+    if (sameThread && prevRange.length > 0 && NSMaxRange(prevRange) <= [fullTranscript length]) {
+        [self setSelectionRange:prevRange];
+    } else if (!sameThread) {
+        anchorRange = NSMakeRange(0, 0);
+        [self setSelectionRange:NSMakeRange(0, 0)];
+    } else if (NSMaxRange(selRange) > [fullTranscript length]) {
+        [self setSelectionRange:NSMakeRange(0, 0)];
+    }
+    [[self window] invalidateCursorRectsForView:self];
+}
+
+- (NSUInteger)transcriptIndexAtPoint:(NSPoint)p {
+    NSUInteger total = [fullTranscript length];
+    if (!total) return 0;
+    NSUInteger lastEnd = 0;
+    for (AssistantFeedCard *c in cards) {
+        if (!c->selectableBody || !c->transcriptRange.length || !c->bodyLayout) continue;
+        if (p.y < NSMinY(c->bodyRect)) {
+            return c->transcriptRange.location;
+        }
+        if (p.y <= NSMaxY(c->bodyRect)) {
+            CGFloat lx = MIN(MAX(0.0, p.x - NSMinX(c->bodyRect)), MAX(0.0, NSWidth(c->bodyRect) - 0.5));
+            CGFloat ly = MIN(MAX(0.0, p.y - NSMinY(c->bodyRect)), MAX(0.0, NSHeight(c->bodyRect) - 0.5));
+            NSUInteger len = [c->bodyStorage length];
+            if (!len) return c->transcriptRange.location;
+            CGFloat frac = 0.0;
+            NSUInteger glyph = [c->bodyLayout glyphIndexForPoint:NSMakePoint(lx, ly)
+                                                 inTextContainer:c->bodyContainer
+                                  fractionOfDistanceThroughGlyph:&frac];
+            if (glyph >= [c->bodyLayout numberOfGlyphs]) return NSMaxRange(c->transcriptRange);
+            NSUInteger ci = [c->bodyLayout characterIndexForGlyphAtIndex:glyph];
+            if (ci >= len) return NSMaxRange(c->transcriptRange);
+            NSString *s = [c->bodyStorage string];
+            NSRange cluster = [s rangeOfComposedCharacterSequenceAtIndex:ci];
+            NSUInteger localIdx = (frac > 0.5 && [s characterAtIndex:ci] != '\n')
+                ? NSMaxRange(cluster) : cluster.location;
+            return c->transcriptRange.location + MIN(localIdx, len);
+        }
+        lastEnd = NSMaxRange(c->transcriptRange);
+    }
+    return lastEnd;
+}
+
+static BOOL isWordChar(unichar ch) {
+    if (ch < 128) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+               (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+    }
+    return [[NSCharacterSet alphanumericCharacterSet] characterIsMember:ch];
+}
+
+- (NSRange)wordRangeAtTranscriptIndex:(NSUInteger)idx {
+    NSUInteger len = [fullTranscript length];
+    if (!len) return NSMakeRange(0, 0);
+    if (idx >= len) idx = len - 1;
+    unichar ch = [fullTranscript characterAtIndex:idx];
+    if (ch == '\n' || ch == '\r') return NSMakeRange(idx, 0);
+    BOOL word = isWordChar(ch);
+    NSUInteger s = idx, e = idx + 1;
+    if (word) {
+        while (s > 0 && isWordChar([fullTranscript characterAtIndex:s - 1])) s--;
+        while (e < len && isWordChar([fullTranscript characterAtIndex:e])) e++;
+    } else if ([[NSCharacterSet whitespaceCharacterSet] characterIsMember:ch]) {
+        while (s > 0 && [[NSCharacterSet whitespaceCharacterSet] characterIsMember:[fullTranscript characterAtIndex:s - 1]]) s--;
+        while (e < len && [[NSCharacterSet whitespaceCharacterSet] characterIsMember:[fullTranscript characterAtIndex:e]]) e++;
+    }
+    return NSMakeRange(s, e - s);
+}
+
+- (NSRange)lineRangeAtTranscriptIndex:(NSUInteger)idx {
+    NSUInteger len = [fullTranscript length];
+    if (!len) return NSMakeRange(0, 0);
+    if (idx >= len) idx = len - 1;
+    NSRange lr = [fullTranscript lineRangeForRange:NSMakeRange(idx, 0)];
+    if (lr.length > 0 && [fullTranscript characterAtIndex:NSMaxRange(lr) - 1] == '\n') {
+        lr.length -= 1;
+    }
+    return lr;
+}
+
+- (NSRange)expandedRangeForIndex:(NSUInteger)idx granularity:(NSInteger)gran {
+    if (gran >= 2) return [self lineRangeAtTranscriptIndex:idx];
+    if (gran == 1) return [self wordRangeAtTranscriptIndex:idx];
+    return NSMakeRange(idx, 0);
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    [[self window] makeFirstResponder:self];
+    if (![fullTranscript length]) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    mouseDownPoint = p;
+    NSUInteger idx = [self transcriptIndexAtPoint:p];
+    NSInteger clicks = [event clickCount];
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+
+    trackingSelection = YES;
+    if (shift && (selRange.length > 0 || anchorRange.location <= [fullTranscript length])) {
+        dragGranularity = 0;
+        didDragSelection = YES;
+        NSUInteger s = MIN(anchorRange.location, idx);
+        NSUInteger e = MAX(NSMaxRange(anchorRange), idx);
+        [self setSelectionRange:NSMakeRange(s, e - s)];
+    } else if (clicks >= 3) {
+        dragGranularity = 2;
+        didDragSelection = YES;
+        anchorRange = [self lineRangeAtTranscriptIndex:idx];
+        [self setSelectionRange:anchorRange];
+    } else if (clicks == 2) {
+        dragGranularity = 1;
+        didDragSelection = YES;
+        anchorRange = [self wordRangeAtTranscriptIndex:idx];
+        [self setSelectionRange:anchorRange];
+    } else {
+        dragGranularity = 0;
+        didDragSelection = NO;
+        anchorRange = NSMakeRange(idx, 0);
+        if (selRange.length > 0) [self clearSelection];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!trackingSelection || ![fullTranscript length]) return;
+    [self autoscroll:event];
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!didDragSelection && hypot(p.x - mouseDownPoint.x, p.y - mouseDownPoint.y) < 2.5) return;
+    didDragSelection = YES;
+    NSUInteger idx = [self transcriptIndexAtPoint:p];
+    NSRange cur = [self expandedRangeForIndex:idx granularity:dragGranularity];
+    NSUInteger s = MIN(anchorRange.location, cur.location);
+    NSUInteger e = MAX(NSMaxRange(anchorRange), NSMaxRange(cur));
+    [self setSelectionRange:NSMakeRange(s, e - s)];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    trackingSelection = NO;
+}
+
+- (NSRect)selectionAnchorRect {
+    NSRect vis = [self visibleRect];
+    if (!selRange.length) return vis;
+    for (AssistantFeedCard *c in cards) {
+        if (!c->selectableBody || !c->transcriptRange.length) continue;
+        NSRange inter = NSIntersectionRange(selRange, c->transcriptRange);
+        if (!inter.length) continue;
+        NSRange local = NSMakeRange(inter.location - c->transcriptRange.location, inter.length);
+        NSUInteger rCount = 0;
+        NSRectArray rects = [c->bodyLayout rectArrayForCharacterRange:local
+                                         withinSelectedCharacterRange:NSMakeRange(NSNotFound, 0)
+                                                      inTextContainer:c->bodyContainer
+                                                            rectCount:&rCount];
+        if (rCount > 0) {
+            NSRect r = NSOffsetRect(rects[0], c->bodyRect.origin.x, c->bodyRect.origin.y);
+            if (NSIntersectsRect(r, vis)) return r;
+        }
+    }
+    return vis;
+}
+
+- (void)copy:(id)sender {
+    (void)sender;
+    if (![selection length]) return;
+    LMCopyPlainText(selection, self, [self selectionAnchorRect]);
+}
+
+- (void)selectAll:(id)sender {
+    (void)sender;
+    if (![fullTranscript length]) return;
+    anchorRange = NSMakeRange(0, 0);
+    [self setSelectionRange:NSMakeRange(0, [fullTranscript length])];
+}
+
+- (void)copyContextCodeBlock:(id)sender {
+    (void)sender;
+    if ([contextCodeText length]) {
+        LMCopyPlainText(contextCodeText, self, [self visibleRect]);
+    }
+}
+
+- (void)copyContextMessage:(id)sender {
+    (void)sender;
+    if ([contextMessageText length]) {
+        LMCopyPlainText(contextMessageText, self, [self visibleRect]);
+    }
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL act = [item action];
+    if (act == @selector(copy:)) return [selection length] > 0;
+    if (act == @selector(selectAll:)) return [fullTranscript length] > 0;
+    if (act == @selector(copyContextCodeBlock:)) return [contextCodeText length] > 0;
+    if (act == @selector(copyContextMessage:)) return [contextMessageText length] > 0;
+    return NO;
+}
+
+- (void)scrollByDeltaY:(CGFloat)dy {
+    NSScrollView *scroll = [self enclosingScrollView];
+    if (!scroll) return;
+    NSClipView *clip = [scroll contentView];
+    NSPoint pt = [clip bounds].origin;
+    pt.y = MAX(0.0, pt.y + dy);
+    [clip scrollToPoint:[clip constrainScrollPoint:pt]];
+    [scroll reflectScrolledClipView:clip];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if (![chars length]) { [super keyDown:event]; return; }
+    unichar ch = [chars characterAtIndex:0];
+    NSUInteger mods = [event modifierFlags];
+    if (mods & (NSControlKeyMask | NSCommandKeyMask)) {
+        if (ch == 'c' || ch == 'C') { [self copy:nil]; return; }
+        if (ch == 'a' || ch == 'A') { [self selectAll:nil]; return; }
+    } else {
+        if (ch == 27 && selRange.length > 0) { [self clearSelection]; return; }
+        if (ch == NSPageDownFunctionKey) { [self scrollByDeltaY:NSHeight([self visibleRect]) * 0.88]; return; }
+        if (ch == NSPageUpFunctionKey) { [self scrollByDeltaY:-NSHeight([self visibleRect]) * 0.88]; return; }
+        if (ch == NSHomeFunctionKey) { [self scrollByDeltaY:-NSHeight([self bounds])]; return; }
+        if (ch == NSEndFunctionKey) { [self scrollByDeltaY:NSHeight([self bounds])]; return; }
+    }
+    [super keyDown:event];
+}
+
+static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange) {
+    if (!c->bodyLayout || !c->bodyContainer || !charRange.length) return NSZeroRect;
+    NSRange glyphs = [c->bodyLayout glyphRangeForCharacterRange:charRange actualCharacterRange:NULL];
+    if (!glyphs.length) return NSZeroRect;
+    NSRect first = [c->bodyLayout lineFragmentRectForGlyphAtIndex:glyphs.location effectiveRange:NULL];
+    NSRect last = [c->bodyLayout lineFragmentRectForGlyphAtIndex:NSMaxRange(glyphs) - 1 effectiveRange:NULL];
+    return NSMakeRect(c->bodyRect.origin.x, c->bodyRect.origin.y + NSMinY(first),
+                      NSWidth(c->bodyRect), NSMaxY(last) - NSMinY(first));
+}
+
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    [contextCodeText release]; contextCodeText = nil;
+    [contextMessageText release]; contextMessageText = nil;
+
+    if (event && [event type] != NSKeyDown) {
+        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+        for (AssistantFeedCard *c in cards) {
+            if (!NSPointInRect(p, NSInsetRect(c->frame, -4.0, -4.0))) continue;
+            if (!c->isApproval && !c->isOnboarding && [c->body length]) {
+                contextMessageText = (c->selectableBody && c->transcriptRange.length > 0)
+                    ? [[self plainTextForTranscriptRange:c->transcriptRange] copy]
+                    : [c->body copy];
+            }
+            for (NSDictionary *cb in c->codeBlocks) {
+                NSRange run = [[cb objectForKey:@"range"] rangeValue];
+                NSRect panelR = NSInsetRect(assistantMarkdownBlockRect(c, run), -4.0, -(MDCodePad + 2.0));
+                if (NSPointInRect(p, panelR)) {
+                    contextCodeText = [[cb objectForKey:@"text"] copy];
+                    break;
+                }
+            }
+            if (!contextCodeText && [c->codeBlocks count] == 1) {
+                contextCodeText = [[[c->codeBlocks objectAtIndex:0] objectForKey:@"text"] copy];
+            }
+            break;
+        }
+    }
+
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Transcript"] autorelease];
+    [menu setAutoenablesItems:NO];
+
+    NSMenuItem *copyItem = [menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [copyItem setTarget:self];
+    [copyItem setEnabled:([selection length] > 0)];
+
+    if ([contextCodeText length]) {
+        NSMenuItem *codeItem = [menu addItemWithTitle:@"Copy Code Block"
+                                               action:@selector(copyContextCodeBlock:)
+                                        keyEquivalent:@""];
+        [codeItem setTarget:self];
+        [codeItem setEnabled:YES];
+    }
+
+    if ([contextMessageText length]) {
+        NSMenuItem *msgItem = [menu addItemWithTitle:@"Copy Message"
+                                              action:@selector(copyContextMessage:)
+                                       keyEquivalent:@""];
+        [msgItem setTarget:self];
+        [msgItem setEnabled:YES];
+    }
+
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *allItem = [menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [allItem setTarget:self];
+    [allItem setEnabled:([fullTranscript length] > 0)];
+    return menu;
+}
+
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    return [self lumenContextMenuForEvent:event];
+}
+
+- (NSRect)lumenContextMenuAnchor {
+    return [self selectionAnchorRect];
+}
+
+- (void)drawStyledCardBody:(AssistantFeedCard *)c palette:(LMPalette)p {
+    if (!c->bodyStorage || !c->bodyLayout || ![c->bodyStorage length]) return;
+    NSUInteger len = [c->bodyStorage length];
+    NSRange all = NSMakeRange(0, len), run;
+
+    // 1. Markdown block decorations (code panels, horizontal rules, blockquote bars)
+    for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+        NSArray *code = [c->bodyStorage attribute:LumenMDCode atIndex:i longestEffectiveRange:&run inRange:all];
+        if (!code || !run.length) continue;
+        CGFloat left = [[code objectAtIndex:0] doubleValue];
+        NSRect r = assistantMarkdownBlockRect(c, run);
+        r.origin.x += left;
+        r.size.width = MAX(20.0, r.size.width - left);
+        r = NSInsetRect(r, 0.0, -MDCodePad + 2.0);
+        NSBezierPath *panel = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5) xRadius:7.0 yRadius:7.0];
+        [LMRawColor(p.surfaceAltBg) setFill];
+        [panel fill];
+        [[LMRawColor(p.border) colorWithAlphaComponent:0.92] setStroke];
+        [panel setLineWidth:LMStrokeRule];
+        [panel stroke];
+    }
+    for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+        NSNumber *left = [c->bodyStorage attribute:LumenMDRule atIndex:i longestEffectiveRange:&run inRange:all];
+        if (!left || !run.length) continue;
+        NSRect r = assistantMarkdownBlockRect(c, run);
+        [LMColorBorder() setFill];
+        NSRectFill(NSMakeRect(NSMinX(r) + [left doubleValue], floor(NSMidY(r)),
+                              MAX(0.0, NSWidth(r) - [left doubleValue]), 1.0));
+    }
+    for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+        NSArray *bars = [c->bodyStorage attribute:LumenMDQuote atIndex:i longestEffectiveRange:&run inRange:all];
+        if (!bars || !run.length) continue;
+        NSRect r = assistantMarkdownBlockRect(c, run);
+        [LMColorBorder() setFill];
+        for (NSNumber *bar in bars) {
+            NSRectFill(NSMakeRect(NSMinX(r) + [bar doubleValue], NSMinY(r), 3.0, NSHeight(r)));
+        }
+    }
+
+    // 2. Free-form text selection highlight (single or multi-card)
+    if (selRange.length > 0 && c->selectableBody && c->transcriptRange.length > 0) {
+        NSRange inter = NSIntersectionRange(selRange, c->transcriptRange);
+        if (inter.length > 0) {
+            NSRange local = NSMakeRange(inter.location - c->transcriptRange.location, inter.length);
+            NSUInteger rCount = 0;
+            NSRectArray rects = [c->bodyLayout rectArrayForCharacterRange:local
+                                             withinSelectedCharacterRange:NSMakeRange(NSNotFound, 0)
+                                                          inTextContainer:c->bodyContainer
+                                                                rectCount:&rCount];
+            [[LMColorAccent() colorWithAlphaComponent:(p.dark ? 0.36 : 0.24)] setFill];
+            for (NSUInteger ri = 0; ri < rCount; ri++) {
+                NSRect sr = NSOffsetRect(rects[ri], c->bodyRect.origin.x, c->bodyRect.origin.y);
+                NSRectFillUsingOperation(sr, NSCompositeSourceOver);
+            }
+        }
+    }
+
+    // 3. Glyphs & explicit strikethrough lines
+    NSRange allGlyphs = [c->bodyLayout glyphRangeForTextContainer:c->bodyContainer];
+    if (allGlyphs.length) {
+        [c->bodyLayout drawGlyphsForGlyphRange:allGlyphs atPoint:c->bodyRect.origin];
+    }
+    for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+        NSDictionary *attrs = [c->bodyStorage attributesAtIndex:i effectiveRange:&run];
+        if (![attrs objectForKey:NSStrikethroughStyleAttributeName]) continue;
+        NSRange gRange = [c->bodyLayout glyphRangeForCharacterRange:run actualCharacterRange:NULL];
+        NSUInteger rCount = 0;
+        NSRectArray rects = [c->bodyLayout rectArrayForGlyphRange:gRange
+                                         withinSelectedGlyphRange:NSMakeRange(NSNotFound, 0)
+                                                  inTextContainer:c->bodyContainer
+                                                        rectCount:&rCount];
+        NSColor *fg = [attrs objectForKey:NSForegroundColorAttributeName] ?: LMColorInk();
+        [fg setFill];
+        for (NSUInteger ri = 0; ri < rCount; ri++) {
+            NSRectFill(NSMakeRect(c->bodyRect.origin.x + NSMinX(rects[ri]),
+                                  floor(c->bodyRect.origin.y + NSMidY(rects[ri])),
+                                  NSWidth(rects[ri]), 1.0));
+        }
+    }
+}
+
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.canvas) setFill];
@@ -405,15 +976,12 @@ static NSString *displayFolderLabel(NSString *path) {
     NSDictionary *metaAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
         LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
-    NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
-        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
     NSDictionary *errAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
         LMRawColor(p.critical), NSForegroundColorAttributeName, nil];
 
     for (AssistantFeedCard *c in cards) {
-        if (!NSIntersectsRect(dirty, NSInsetRect(c->frame, -4, -4))) continue;
+        if (!NSIntersectsRect(dirty, NSInsetRect(c->frame, -12, -12))) continue;
         if (c->isUser) {
             NSBezierPath *bubble = [NSBezierPath bezierPathWithRoundedRect:c->frame xRadius:12.0 yRadius:12.0];
             [LMRawColor(p.accentSoft) setFill];
@@ -421,16 +989,14 @@ static NSString *displayFolderLabel(NSString *path) {
             [[LMRawColor(p.accentBorder) colorWithAlphaComponent:0.35] setStroke];
             [bubble setLineWidth:LMStrokeRule];
             [bubble stroke];
-            CGFloat ty = NSMinY(c->frame) + 10.0;
             if ([c->badge length]) {
                 NSDictionary *bAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                     LMFont(11.0, YES), NSFontAttributeName,
                     LMRawColor(p.accentText), NSForegroundColorAttributeName, nil];
-                [c->badge drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, ty, NSWidth(c->frame) - 28.0, 16.0) withAttributes:bAttrs];
-                ty += 18.0;
+                [c->badge drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMinY(c->frame) + 10.0, NSWidth(c->frame) - 28.0, 16.0)
+                      withAttributes:bAttrs];
             }
-            [c->body drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, ty, NSWidth(c->frame) - 28.0, MAX(18.0, NSMaxY(c->frame) - ty - 8.0))
-                 withAttributes:bodyAttrs];
+            [self drawStyledCardBody:c palette:p];
         } else if (c->isApproval || c->isOnboarding) {
             NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:c->frame xRadius:10.0 yRadius:10.0];
             [LMRawColor(p.surfaceAltBg) setFill];
@@ -444,12 +1010,8 @@ static NSString *displayFolderLabel(NSString *path) {
                 LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
             [c->title drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMinY(c->frame) + 12.0, NSWidth(c->frame) - 28.0, 22.0)
                   withAttributes:headA];
-            if ([c->body length]) {
-                NSDictionary *detA = [NSDictionary dictionaryWithObjectsAndKeys:
-                    LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
-                    LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
-                [c->body drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMinY(c->frame) + 36.0, NSWidth(c->frame) - 28.0, MAX(18.0, NSHeight(c->frame) - 86.0))
-                     withAttributes:detA];
+            if (c->bodyStorage) {
+                [self drawStyledCardBody:c palette:p];
             }
         } else {
             CGFloat x = NSMinX(c->frame);
@@ -489,11 +1051,8 @@ static NSString *displayFolderLabel(NSString *path) {
                             LMFont(LMTypeCaptionSize, YES), LMRawColor(gHex));
                 y += 28.0;
             }
-            if ([c->body length]) {
-                y += 2.0;
-                CGFloat bh = MAX(20.0, NSMaxY(c->frame) - y - ([c->errorText length] ? 28.0 : 4.0));
-                [c->body drawInRect:NSMakeRect(x, y, w, bh) withAttributes:bodyAttrs];
-                y += bh;
+            if (c->bodyStorage) {
+                [self drawStyledCardBody:c palette:p];
             }
             if ([c->errorText length]) {
                 NSRect er = NSMakeRect(x, NSMaxY(c->frame) - 26.0, w, 24.0);
@@ -1354,6 +1913,8 @@ static NSString *displayFolderLabel(NSString *path) {
 
 - (void)rebuildFeedFromThread:(NSDictionary *)t {
     LMPalette p = LMPaletteCurrent();
+    NSRange prevSelection = feedDoc->selRange;
+    NSString *curThreadID = dictStr(t, @"id");
     for (NSButton *b in feedButtons) [b removeFromSuperview];
     [feedButtons removeAllObjects];
     [feedDoc->cards removeAllObjects];
@@ -1371,11 +1932,6 @@ static NSString *displayFolderLabel(NSString *path) {
     NSString *authState = dictStr(prov, @"authState");
     BOOL isTestEnv = (getenv("LUMEN_ASSISTANT_TEST") != NULL);
 
-    NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeLabelSize, NO), NSFontAttributeName, nil];
-    NSDictionary *capAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeCaptionSize, NO), NSFontAttributeName, nil];
-
     if (![messages count]) {
         feedDoc->emptyHeading = [@"Work across LumenStep with your subscription agent" copy];
         feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and uses Desktop MCP to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
@@ -1386,17 +1942,21 @@ static NSString *displayFolderLabel(NSString *path) {
             BOOL missing = notInst;
             AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
             card->isOnboarding = YES;
+            card->selectableBody = YES;
             card->title = [(missing ? [NSString stringWithFormat:@"%@ CLI is not installed yet", provName]
                                     : [NSString stringWithFormat:@"Sign in to %@", provName]) copy];
             NSString *hint = dictStr(prov, @"installHint");
             card->body = [(missing ? ([hint length] ? [NSString stringWithFormat:@"Install the official CLI in Terminal:\n%@", hint]
                                                     : @"Install the official CLI binary on your PATH, then click Refresh.")
                                    : @"Opens the official CLI browser login in Terminal. LumenStep never asks for or stores API keys.") copy];
-            card->frame = NSMakeRect(laneX, y, laneW, 118.0);
+            NSSize bodySz = [card layoutBody:card->body width:(laneW - 28.0) markdown:NO caption:YES];
+            CGFloat cardH = MAX(118.0, 38.0 + bodySz.height + 46.0);
+            card->frame = NSMakeRect(laneX, y, laneW, cardH);
+            card->bodyRect = NSMakeRect(laneX + 14.0, y + 36.0, laneW - 28.0, MAX(18.0, bodySz.height));
             [feedDoc->cards addObject:card];
 
             CGFloat bx = laneX + 14.0;
-            CGFloat by = y + 76.0;
+            CGFloat by = y + cardH - 40.0;
             if (missing) {
                 if ([hint length]) {
                     LMBarButton *copyCmd = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -1423,7 +1983,7 @@ static NSString *displayFolderLabel(NSString *path) {
                 [feedButtons addObject:signBtn];
                 bx += sw + 8.0;
             }
-            y += 134.0;
+            y += cardH + 16.0;
         }
 
         NSArray *starters = [NSArray arrayWithObjects:
@@ -1449,22 +2009,26 @@ static NSString *displayFolderLabel(NSString *path) {
             NSString *txt = dictStr(m, @"text");
             if ([role isEqualToString:@"user"]) {
                 CGFloat maxBubbleW = floor(laneW * 0.80);
-                NSRect measured = [txt length]
-                    ? [txt boundingRectWithSize:NSMakeSize(maxBubbleW - 28.0, 100000.0)
-                                        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                                     attributes:bodyAttrs]
-                    : NSMakeRect(0, 0, 120, 20);
-                NSInteger attCount = dictInt(m, @"attached_count");
-                CGFloat badgeH = attCount > 0 ? 18.0 : 0.0;
-                CGFloat bw = MIN(maxBubbleW, MAX(120.0, ceil(NSWidth(measured)) + 32.0));
-                CGFloat bh = MAX(38.0, ceil(NSHeight(measured)) + 20.0 + badgeH);
                 AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
                 card->isUser = YES;
+                card->selectableBody = ([txt length] > 0);
                 card->body = [txt copy];
+                NSSize bodySz = [card layoutBody:txt width:(maxBubbleW - 28.0) markdown:YES caption:NO];
+                NSInteger attCount = dictInt(m, @"attached_count");
+                CGFloat badgeH = attCount > 0 ? 18.0 : 0.0;
+                CGFloat bw = MIN(maxBubbleW, MAX(120.0, bodySz.width + 28.0));
+                if (bw < maxBubbleW && [txt length]) {
+                    bodySz = [card layoutBody:txt width:(bw - 28.0) markdown:YES caption:NO];
+                }
+                CGFloat topPad = card->bodyTopCodePad;
+                CGFloat botPad = card->bodyBottomCodePad;
+                CGFloat bh = MAX(38.0, bodySz.height + topPad + botPad + 20.0 + badgeH);
                 if (attCount > 0) {
                     card->badge = [[NSString stringWithFormat:@"Attached context (%ld)", (long)attCount] copy];
                 }
-                card->frame = NSMakeRect(laneX + laneW - bw, y, bw, bh);
+                CGFloat bx = laneX + laneW - bw;
+                card->frame = NSMakeRect(bx, y, bw, bh);
+                card->bodyRect = NSMakeRect(bx + 14.0, y + 10.0 + badgeH + topPad, bw - 28.0, MAX(18.0, bodySz.height));
                 [feedDoc->cards addObject:card];
                 y += bh + 16.0;
             } else {
@@ -1473,16 +2037,6 @@ static NSString *displayFolderLabel(NSString *path) {
                 if (![mProvName length]) mProvName = provName ?: @"Assistant";
                 NSArray *tools = dictArr(m, @"tools");
                 NSString *errTxt = dictStr(m, @"error");
-
-                CGFloat cardTop = y;
-                CGFloat innerH = 24.0 + (CGFloat)[tools count] * 28.0;
-                if ([txt length]) {
-                    NSRect measured = [txt boundingRectWithSize:NSMakeSize(laneW, 200000.0)
-                                                        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                                                     attributes:bodyAttrs];
-                    innerH += MAX(22.0, ceil(NSHeight(measured)) + 10.0);
-                }
-                if ([errTxt length]) innerH += 28.0;
 
                 AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
                 card->title = [mProvName copy];
@@ -1498,8 +2052,22 @@ static NSString *displayFolderLabel(NSString *path) {
                         : mModelLbl) copy];
                 }
                 card->body = [txt copy];
+                card->selectableBody = ([txt length] > 0);
                 card->errorText = [errTxt copy];
                 card->tools = [tools retain];
+
+                CGFloat cardTop = y;
+                CGFloat bodyTopOffset = 24.0 + (CGFloat)[tools count] * 28.0;
+                CGFloat innerH = bodyTopOffset;
+                if ([txt length]) {
+                    NSSize bodySz = [card layoutBody:txt width:laneW markdown:YES caption:NO];
+                    CGFloat topPad = card->bodyTopCodePad;
+                    CGFloat botPad = card->bodyBottomCodePad;
+                    card->bodyRect = NSMakeRect(laneX, cardTop + bodyTopOffset + 4.0 + topPad, laneW, MAX(18.0, bodySz.height));
+                    innerH += 4.0 + topPad + MAX(18.0, bodySz.height) + botPad + 6.0;
+                }
+                if ([errTxt length]) innerH += 28.0;
+
                 card->frame = NSMakeRect(laneX, cardTop, laneW, MAX(30.0, innerH));
                 [feedDoc->cards addObject:card];
 
@@ -1508,7 +2076,7 @@ static NSString *displayFolderLabel(NSString *path) {
                     [copyBtn setIcon:LMIconCopy];
                     [copyBtn setTarget:self];
                     [copyBtn setAction:@selector(copyTextButtonClicked:)];
-                    [copyBtn configure:txt label:@"Copy" selected:NO palette:p];
+                    [copyBtn configure:([card->bodyStorage string] ?: txt) label:@"Copy" selected:NO palette:p];
                     CGFloat cw = [copyBtn fittingSize].width;
                     [copyBtn setFrame:NSMakeRect(laneX + laneW - cw, cardTop, cw, 24.0)];
                     [feedDoc addSubview:copyBtn];
@@ -1524,19 +2092,16 @@ static NSString *displayFolderLabel(NSString *path) {
     if (pending) {
         NSString *pTitle = dictStr(pending, @"title");
         NSString *pDetail = dictStr(pending, @"detail");
-        CGFloat detH = 22.0;
-        if ([pDetail length]) {
-            NSRect dm = [pDetail boundingRectWithSize:NSMakeSize(laneW - 28.0, 240.0)
-                                              options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                                           attributes:capAttrs];
-            detH = MAX(20.0, MIN(120.0, ceil(NSHeight(dm)) + 6.0));
-        }
-        CGFloat cardH = 48.0 + detH + 42.0;
         AssistantFeedCard *ac = [[AssistantFeedCard new] autorelease];
         ac->isApproval = YES;
+        ac->selectableBody = ([pDetail length] > 0);
         ac->title = [([pTitle length] ? pTitle : @"Permission Requested") copy];
         ac->body = [pDetail copy];
+        NSSize detSz = [ac layoutBody:pDetail width:(laneW - 28.0) markdown:NO caption:YES];
+        CGFloat detH = [pDetail length] ? MAX(20.0, MIN(120.0, detSz.height + 4.0)) : 22.0;
+        CGFloat cardH = 48.0 + detH + 42.0;
         ac->frame = NSMakeRect(laneX, y, laneW, cardH);
+        ac->bodyRect = NSMakeRect(laneX + 14.0, y + 36.0, laneW - 28.0, detH);
         [feedDoc->cards addObject:ac];
 
         CGFloat by = y + cardH - 38.0;
@@ -1585,8 +2150,9 @@ static NSString *displayFolderLabel(NSString *path) {
 
     CGFloat minH = MAX(y + 12.0, [feedScroll contentSize].height);
     [feedDoc setFrame:NSMakeRect(0, 0, viewW, minH)];
+    [feedDoc rebuildTranscriptAndRestoreThread:curThreadID previousRange:prevSelection];
     [feedDoc setNeedsDisplay:YES];
-    if (stickToBottom) {
+    if (stickToBottom && !feedDoc->trackingSelection && feedDoc->selRange.length == 0) {
         [self scrollToFeedBottom];
         [jumpLatestBtn setHidden:YES];
     }
@@ -2059,6 +2625,9 @@ static NSString *displayFolderLabel(NSString *path) {
         [NSNumber numberWithUnsignedInteger:[dictArr(t, @"messages") count]], @"message_count",
         [NSNumber numberWithBool:(dictSub(t, @"pending_approval") != nil)], @"has_pending_approval",
         (c && c->composerText ? ([c->composerText string] ?: @"") : @""), @"composer_text",
+        (c && c->feedDoc && c->feedDoc->selection ? c->feedDoc->selection : @""), @"selected_text",
+        (c && c->feedDoc && c->feedDoc->fullTranscript ? c->feedDoc->fullTranscript : @""), @"transcript_text",
+        [NSNumber numberWithUnsignedInteger:(c && c->feedDoc ? [c->feedDoc totalCodeBlockCount] : 0)], @"code_block_count",
         [NSNumber numberWithBool:(rev != nil)], @"has_active_review",
         (rev ? ([rev accessibilityLabel] ?: @"") : @""), @"review_title",
         [NSNumber numberWithBool:dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")], @"mcp_enabled",
@@ -2132,6 +2701,30 @@ static NSButton *findConfirmButtonInView(NSView *v) {
     }
     if ([action isEqualToString:@"open_beside"]) {
         [c openBeside:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"select_feed_range"]) {
+        if (!c->feedDoc) return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+        [c->window makeFirstResponder:c->feedDoc];
+        NSInteger loc = MAX(0, dictInt(args, @"location"));
+        NSInteger len = MAX(0, dictInt(args, @"length"));
+        [c->feedDoc setSelectionRange:NSMakeRange((NSUInteger)loc, (NSUInteger)len)];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            (c->feedDoc->selection ?: @""), @"selected_text", nil];
+    }
+    if ([action isEqualToString:@"select_all_feed"]) {
+        if (!c->feedDoc) return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+        [c->window makeFirstResponder:c->feedDoc];
+        [c->feedDoc selectAll:nil];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            (c->feedDoc->selection ?: @""), @"selected_text", nil];
+    }
+    if ([action isEqualToString:@"copy_feed_selection"]) {
+        if (!c->feedDoc) return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+        [c->window makeFirstResponder:c->feedDoc];
+        [c->feedDoc copy:nil];
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
     }
     if ([action isEqualToString:@"cancel_review"]) {
