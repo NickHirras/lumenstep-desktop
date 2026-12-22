@@ -356,6 +356,12 @@ NSToWayland(struct window *window, int ns_y)
   wl_display_flush(wlconfig->display);
 }
 
+- (BOOL)isToplevelMaximized:(int)win
+{
+  struct window *window = get_window_with_id(wlconfig, win);
+  return window && window->maximized;
+}
+
 - (void)showWindowMenu:(int)win atPoint:(NSPoint)point
 {
   struct window *window = get_window_with_id(wlconfig, win);

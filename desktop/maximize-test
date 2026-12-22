@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Check the native Maximize and Restore control at several output scales.
+set -euo pipefail
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit' EXIT
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    for SCALE in 1 1.5 2; do
+        export SCALE
+        wlr-randr --output HEADLESS-1 --custom-mode 1920x1200 --scale "$SCALE"
+        sleep .5
+        echo "scale $SCALE"
+        timeout 20 /tmp/Probe -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \
+            -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle
+    done >/out/probe.log 2>&1
+    touch /out/passed
+    exit
+fi
+cd "$(dirname "$0")/.."
+out=$PWD/build/maximize
+mkdir -p "$out"
+rm -f "$out/passed"
+podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e LUMEN_SESSION=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/kit:ro" -v "$out:/out" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -I/kit -o /tmp/Probe /desktop/maximize-test.m $(gnustep-config --gui-libs)
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/GNUstep/Library"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        sed -i "/<theme>/i<margin top=\"32\" bottom=\"68\"/>" /tmp/config/rc.xml
+        LD_LIBRARY_PATH=/opt/lumen timeout 90 dbus-run-session -- /opt/lumen/labwc-native \
+            -C /tmp/config -S "bash /desktop/maximize-test session" 2>/out/labwc.log' || true
+cat "$out/probe.log"
+test -e "$out/passed" || { tail -30 "$out/labwc.log"; exit 1; }

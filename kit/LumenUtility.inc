@@ -5,14 +5,9 @@
 #import "LumenMotion.h"
 #import "LumenLifetime.inc"
 
-#import <GNUstepGUI/GSDisplayServer.h>
-@interface GSDisplayServer (LMUtilityGeometry)
-- (void)toggleMaximizeToplevel:(int)number;
-@end
-
 @implementation LMWindow
 - (BOOL)utilityMaximized {
-    return [self screen] && NSWidth([self frame]) >= NSWidth([[self screen] frame]) - 2;
+    return LMWindowIsMaximized(self);
 }
 - (void)maximizeAfterMap {
     if (![self isVisible] || [self utilityMaximized]) return;

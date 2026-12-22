@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
 #import "../kit/LumenMotion.h"
-#import <GNUstepGUI/GSDisplayServer.h>
+#import "../kit/LumenUtility.h"
 #import <GNUstepGUI/GSTheme.h>
 #include "app-icons.h"
 
@@ -11,7 +11,6 @@
 
 @interface GSDisplayServer (LumenHeaders)
 - (void)moveToplevel:(int)win;
-- (void)toggleMaximizeToplevel:(int)win;
 - (void)showWindowMenu:(int)win atPoint:(NSPoint)point;
 @end
 
@@ -379,7 +378,8 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
     [bar layoutButtons];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     for (NSString *event in [NSArray arrayWithObjects:NSWindowDidBecomeKeyNotification,
-            NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, nil])
+            NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
+            @"LumenToplevelStateDidChange", nil])
         [center addObserver:bar selector:@selector(refresh:) name:event object:window];
     [center addObserver:bar selector:@selector(refresh:) name:@"LumenKeyboardFocus" object:nil];
     [center addObserver:bar selector:@selector(update:) name:NSWindowDidUpdateNotification object:window];
@@ -418,7 +418,7 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
     CGFloat closeX = width - inset - side;
     CGFloat maxX = closeX - LMSpace3 - side;
     CGFloat minX = maxX - side;
-    maximized = [win screen] && NSWidth([win frame]) >= NSWidth([[win screen] frame])-2;
+    maximized = LMWindowIsMaximized(win);
     modified = !separateStrip && [win isDocumentEdited];
     NSString *current = [self displayTitle];
     if (![title isEqual:current]) {

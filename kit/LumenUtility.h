@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSDisplayServer.h>
+
+@interface GSDisplayServer (LMToplevelState)
+- (void)toggleMaximizeToplevel:(int)number;
+- (BOOL)isToplevelMaximized:(int)number;
+@end
+
+// The compositor owns this state. Screen frames use output pixels, so on a
+// scaled display they cannot be compared with a window's logical width.
+static inline BOOL LMWindowIsMaximized(NSWindow *window) {
+    GSDisplayServer *server = GSCurrentServer();
+    if ([server respondsToSelector:@selector(isToplevelMaximized:)])
+        return [server isToplevelMaximized:(int)[window windowNumber]];
+    return [window screen] && NSWidth([window frame]) >= NSWidth([[window screen] frame]) - 2;
+}
 
 // Common scroll routing and restoration without prescribing document lifetime.
 @interface LMWindow : NSWindow {
