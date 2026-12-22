@@ -7,6 +7,7 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenBar.inc"
 #import "../kit/LumenClipboard.h"
 #include <sys/socket.h>
 #include <errno.h>
@@ -47,6 +48,8 @@ static const SettingsPage settingsPages[] = {
      @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable apply changes reset"},
     {10, Hardware, @"Input Devices", @"Set keyboard, pointer and on-device voice dictation preferences",
      @"keyboard mouse touchpad pointing stick trackpoint dictation voice speech whisper microphone rambler typing"},
+    {18, Hardware, @"Printers", @"Add printers and manage print queues",
+     @"printer printing print queue jobs documents ink toner supplies paper default test page add remove pause resume cancel airprint ipp usb network driverless cups"},
 
     {4, Personalization, @"Theme & Colors", @"Choose your colors and schedule light and dark modes",
      @"appearance light dark mode automatic schedule set start times accent custom hex colours apply tint window surfaces restore defaults"},
@@ -130,6 +133,11 @@ static const Destination destinations[]={
     {10,@"dictation.enabled",@"Voice dictation",@"dictation voice speech whisper microphone rambler typing",4},
     {10,@"dictation.cleanSpeech",@"Clean up speech",@"dictation voice speech rambler filler stutter self correction prose punctuation",4},
     {10,@"dictation.engine",@"Speech engine",@"dictation voice speech whisper vulkan faster-whisper offline model",4},
+    {18,@"printers.default",@"Default printer",@"printing choose"},
+    {18,@"printers.list",@"Manage printers",@"printing pause resume remove test page ink toner paper supplies status"},
+    {18,@"printers.queue",@"Print queue",@"printing jobs documents cancel waiting"},
+    {18,@"printers.search",@"Search for printers",@"printing add find nearby network usb airprint ipp discover"},
+    {18,@"printers.address",@"Add printer by address",@"printing ip host name ipp uri network"},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
     {4,@"light",@"Start times",@"automatic schedule light dark"},
     {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
@@ -325,6 +333,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path closePath];
             break;
         }
+        case 18:
+            // Paper feeding through a printer body, with a printed sheet in front.
+            [path setLineJoinStyle:NSRoundLineJoinStyle];
+            [path moveToPoint:NSMakePoint(5.5,7)]; [path lineToPoint:NSMakePoint(5.5,2.5)];
+            [path lineToPoint:NSMakePoint(14.5,2.5)]; [path lineToPoint:NSMakePoint(14.5,7)];
+            [path moveToPoint:NSMakePoint(5.5,14.5)]; [path lineToPoint:NSMakePoint(4,14.5)];
+            [path curveToPoint:NSMakePoint(2,12.5) controlPoint1:NSMakePoint(2.9,14.5) controlPoint2:NSMakePoint(2,13.6)];
+            [path lineToPoint:NSMakePoint(2,9)];
+            [path curveToPoint:NSMakePoint(4,7) controlPoint1:NSMakePoint(2,7.9) controlPoint2:NSMakePoint(2.9,7)];
+            [path lineToPoint:NSMakePoint(16,7)];
+            [path curveToPoint:NSMakePoint(18,9) controlPoint1:NSMakePoint(17.1,7) controlPoint2:NSMakePoint(18,7.9)];
+            [path lineToPoint:NSMakePoint(18,12.5)];
+            [path curveToPoint:NSMakePoint(16,14.5) controlPoint1:NSMakePoint(18,13.6) controlPoint2:NSMakePoint(17.1,14.5)];
+            [path lineToPoint:NSMakePoint(14.5,14.5)];
+            [path appendBezierPathWithRect:NSMakeRect(5.5,11.5,9,6)];
+            break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
 }
@@ -1369,9 +1393,205 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 }
 @end
 
+// Repeated verbs such as Add and Cancel name their object to assistive technology.
+@interface PrinterButton : NSButton
+@end
+@implementation PrinterButton
+- (NSString *)accessibilityLabel { return [self toolTip] ?: [self title]; }
+@end
+
+// One card for a printer, a waiting document or a discovered printer. `info` holds
+// name, pill, status, severity, meta, supplies, document and busy (a spoken phrase).
+enum { PrinterRowCompact = 440 };
+@interface PrinterRow : NSView {
+    NSDictionary *info;
+    NSView *action; // subview
+    LMLoadingIndicator *spinner;
+    CGFloat textScale;
+    BOOL rtl;
+    NSRect actionRect, spinnerRect;
+}
+- (void)configure:(NSDictionary *)entry action:(NSView *)control scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
+@implementation PrinterRow
+- (BOOL)isFlipped { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        textScale=1;
+        spinner=[[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0,0,LMSizeLoading,LMSizeLoading)] autorelease];
+        [spinner setActive:NO];
+        [self addSubview:spinner];
+    }
+    return self;
+}
+- (void)dealloc { [info release]; [super dealloc]; }
+- (NSString *)supplyLevel:(NSDictionary *)supply {
+    return [pct(number(supply,@"level")) stringByAppendingString:number(supply,@"low") ? @" · Low" : @""];
+}
+- (NSString *)accessibilityLabel {
+    NSMutableArray *parts=[NSMutableArray array];
+    for (NSString *key in words(@"name|pill|status|busy|meta"))
+        if ([text(info,key) length]) [parts addObject:text(info,key)];
+    for (NSDictionary *supply in field(info,@"supplies"))
+        [parts addObject:[NSString stringWithFormat:@"%@ %@",text(supply,@"name"),[self supplyLevel:supply]]];
+    return [parts componentsJoinedByString:@", "];
+}
+- (void)drawText:(NSString *)s in:(NSRect)r font:(NSFont *)font color:(unsigned)color trailing:(BOOL)trailing {
+    // Leave slack so a label that measured exactly to fit never wraps.
+    if (!trailing) r.size.width+=LMSpace1;
+    else { r.origin.x-=LMSpace1; r.size.width+=LMSpace1; }
+    aboutDrawWrapped(s,LMLogicalRect([self bounds],r,rtl),font,LMRawColor(color),
+        rtl!=trailing ? NSRightTextAlignment : NSLeftTextAlignment);
+}
+// Measure, place and paint with the same numbers. Frames are logical (leading = left).
+- (CGFloat)arrange:(CGFloat)w paint:(BOOL)paint {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=NSMakeRect(0,0,w,1);
+    NSFont *bold=LMFont(LMTypeLabelSize*textScale,YES), *caption=LMFont(LMTypeCaptionSize*textScale,NO);
+    NSDictionary *boldAttrs=[NSDictionary dictionaryWithObject:bold forKey:NSFontAttributeName];
+    NSDictionary *captionAttrs=[NSDictionary dictionaryWithObject:caption forKey:NSFontAttributeName];
+    CGFloat line=ceil(LMTypeLabelHeight*textScale), small=ceil(LMTypeCaptionHeight*textScale);
+    CGFloat pad=LMSpace3, x=pad+LMSizeRow+LMSpace3, right=w-pad;
+    BOOL compact=w<PrinterRowCompact*textScale;
+    NSSize control=NSMakeSize(0,MAX(LMSizeControl,line+LMSpace3));
+    if ([action isKindOfClass:[LMSplitButton class]]) control.width=[(LMSplitButton *)action fittingSize].width;
+    else if (action) control.width=ceil([[(NSButton *)action font] widthOfString:[(NSButton *)action title]])+LMSpace7;
+    if (action && !compact) right-=control.width+LMSpace3;
+    CGFloat tw=MAX(LMSizeTarget,right-x), y=pad;
+
+    if (paint) {
+        NSRect chip=LMLogicalRect(b,NSMakeRect(pad,y,LMSizeRow,LMSizeRow),rtl);
+        [LMRawColor(p.surfaceAltBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        NSRect icon=NSInsetRect(chip,(LMSizeRow-LMSizeIcon)/2,(LMSizeRow-LMSizeIcon)/2);
+        if (number(info,@"document")) LMDrawIcon(LMIconDocument,icon,LMRawColor(p.muted),rtl);
+        else drawCategory(18,NSMinX(icon),NSMinY(icon),p.muted);
+    }
+
+    // Name, pill and pending indicator share one line, so none of them changes the height.
+    NSString *pill=text(info,@"pill");
+    CGFloat pillW=[pill length] ? ceil([caption widthOfString:pill])+LMSpace4 : 0;
+    CGFloat nameW=tw-(pillW ? pillW+LMSpace2 : 0)-([text(info,@"busy") length] ? LMSizeLoading+LMSpace2 : 0);
+    NSString *full=text(info,@"name"), *name=LMFit(full,nameW,boldAttrs);
+    CGFloat nameEnd=x+ceil([name sizeWithAttributes:boldAttrs].width);
+    spinnerRect=NSMakeRect(right-LMSizeLoading,y+floor((line-LMSizeLoading)/2),LMSizeLoading,LMSizeLoading);
+    if (paint) {
+        [self drawText:name in:NSMakeRect(x,y,nameEnd-x,line) font:bold color:p.ink trailing:NO];
+        if (pillW) {
+            NSRect r=NSMakeRect(nameEnd+LMSpace2,y,pillW,small+LMStrokeFocus);
+            [LMRawColor(p.accentSoft) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:LMLogicalRect(b,r,rtl) xRadius:NSHeight(r)/2 yRadius:NSHeight(r)/2] fill];
+            [self drawText:pill in:NSMakeRect(NSMinX(r)+LMSpace2,y+LMStrokeRule,pillW-LMSpace4,small) font:caption color:p.accentText trailing:NO];
+        }
+    } else [self setToolTip:[name isEqual:full] ? nil : full];
+    y+=line;
+
+    NSString *status=text(info,@"status"), *severity=text(info,@"severity"), *meta=text(info,@"meta");
+    if ([status length]) {
+        CGFloat mark=[severity length] ? small : 0;
+        unsigned ink=[severity isEqual:@"error"] ? p.critical : mark ? p.warning : p.muted;
+        CGFloat h=MAX(small,aboutTextHeight(status,caption,tw-mark));
+        if (paint) {
+            if (mark) {
+                NSRect r=LMLogicalRect(b,NSMakeRect(x,y,small-LMSpace1,small-LMSpace1),rtl);
+                NSBezierPath *sign=[NSBezierPath bezierPath];
+                [sign moveToPoint:NSMakePoint(NSMidX(r),NSMinY(r)+LMStrokeRule)];
+                [sign lineToPoint:NSMakePoint(NSMaxX(r)-LMStrokeRule,NSMaxY(r)-LMStrokeRule)];
+                [sign lineToPoint:NSMakePoint(NSMinX(r)+LMStrokeRule,NSMaxY(r)-LMStrokeRule)];
+                [sign closePath]; [sign setLineJoinStyle:NSRoundLineJoinStyle];
+                [LMRawColor(ink) set]; [sign fill]; [sign stroke];
+                drawCategoryLine(NSMidX(r),NSMinY(r)+NSHeight(r)*.4,NSMidX(r),NSMinY(r)+NSHeight(r)*.65,LMRawColor(p.controlBg),LMStrokeRule);
+                drawCategoryLine(NSMidX(r),NSMinY(r)+NSHeight(r)*.85,NSMidX(r),NSMinY(r)+NSHeight(r)*.86,LMRawColor(p.controlBg),LMStrokeRule);
+            }
+            [self drawText:status in:NSMakeRect(x+mark,y,tw-mark,h+LMSpace1) font:caption color:ink trailing:NO];
+        }
+        y+=h;
+    }
+    if ([meta length]) {
+        if (paint) [self drawText:LMFit(meta,tw,captionAttrs) in:NSMakeRect(x,y,tw,small) font:caption color:p.muted trailing:NO];
+        y+=small;
+    }
+    y=MAX(y,pad+LMSizeRow);
+    if (action && !compact) {
+        y=MAX(y,pad+control.height);
+        actionRect=NSMakeRect(w-pad-control.width,floor((y+pad-control.height)/2),control.width,control.height);
+    }
+
+    NSArray *supplies=field(info,@"supplies");
+    if ([supplies count]) {
+        CGFloat cell=0, lead=compact ? pad : x, space=w-pad-lead;
+        for (NSDictionary *supply in supplies)
+            cell=MAX(cell,ceil([caption widthOfString:text(supply,@"name")]+[caption widthOfString:[self supplyLevel:supply]])+LMSpace3);
+        NSUInteger count=[supplies count], cols=MAX(1,MIN(count,(NSUInteger)floor((space+LMSpace4)/(cell+LMSpace4))));
+        CGFloat width=MIN(LMLayoutNavigationMin*textScale,floor((space-(cols-1)*LMSpace4)/cols));
+        CGFloat height=small+LMSpace1+LMSpace2;
+        y+=LMSpace3;
+        for (NSUInteger i=0;i<count && paint;i++) {
+            NSDictionary *supply=[supplies objectAtIndex:i];
+            CGFloat cx=lead+(i%cols)*(width+LMSpace4), cy=y+(i/cols)*(height+LMSpace3);
+            NSString *level=[self supplyLevel:supply];
+            CGFloat levelW=ceil([caption widthOfString:level]);
+            [self drawText:LMFit(text(supply,@"name"),width-levelW-LMSpace2,captionAttrs) in:NSMakeRect(cx,cy,width-levelW-LMSpace2,small)
+                font:caption color:p.muted trailing:NO];
+            [self drawText:level in:NSMakeRect(cx+width-levelW,cy,levelW,small) font:caption
+                color:number(supply,@"low") ? p.warning : p.ink trailing:YES];
+            NSRect bar=NSMakeRect(cx,cy+small+LMSpace1,width,LMSpace2);
+            [LMRawColor(p.track) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:LMLogicalRect(b,bar,rtl) xRadius:LMSpace1 yRadius:LMSpace1] fill];
+            CGFloat fraction=MAX(0,MIN(100,number(supply,@"level")))/100.;
+            if (fraction<=0) continue;
+            unsigned color=p.muted;
+            sscanf([text(supply,@"color") UTF8String],"#%6x",&color);
+            bar.size.width=MAX(LMSpace2,round(width*fraction));
+            // The outline keeps white on Light and black on Dark visible.
+            NSBezierPath *fill=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(LMLogicalRect(b,bar,rtl),.5,.5) xRadius:LMSpace1 yRadius:LMSpace1];
+            [LMRawColor(color) setFill]; [fill fill];
+            [LMRawColor(LMEnsureContrast(color,p.track,p.dark,3)) setStroke];
+            [fill setLineWidth:LMStrokeRule]; [fill stroke];
+        }
+        y+=((count+cols-1)/cols)*(height+LMSpace3)-LMSpace3;
+    }
+    if (action && compact) {
+        y+=LMSpace3;
+        actionRect=NSMakeRect(pad,y,w-2*pad,control.height);
+        y+=control.height;
+    }
+    return y+pad;
+}
+- (void)layoutControls {
+    if (NSWidth([self bounds])<LMSizeTarget) return;
+    [self arrange:NSWidth([self bounds]) paint:NO];
+    [action setFrame:LMLogicalRect([self bounds],actionRect,rtl)];
+    [spinner setFrame:LMLogicalRect([self bounds],spinnerRect,rtl)];
+    [self setNeedsDisplay:YES];
+}
+- (void)configure:(NSDictionary *)entry action:(NSView *)control scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [info release]; info=[entry retain];
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    if (action!=control) { [action removeFromSuperview]; action=control; }
+    if (action && [action superview]!=self) [self addSubview:action];
+    [(NSButton *)action setFont:LMFont(LMTypeLabelSize*textScale,NO)];
+    NSString *busy=text(info,@"busy");
+    if ([busy length]) [spinner setLabel:[NSString stringWithFormat:@"%@, %@",text(info,@"name"),busy]];
+    [spinner setWorkingDelayed:[busy length]>0];
+    [self layoutControls];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s { return [self arrange:width paint:NO]; }
+- (void)setFrame:(NSRect)frame { [super setFrame:frame]; [self layoutControls]; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds],.5,.5) xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill]; [card fill];
+    [LMRawColor(p.border) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
+    [self arrange:NSWidth([self bounds]) paint:YES];
+}
+@end
+
 @class DisplaySheet;
 @class BluetoothPairingSheet;
-@interface SettingsView : NSView <NSTextFieldDelegate> {
+@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider> {
     NSDictionary *state;
     NSArray *colors;
     SidebarRow visible[PageCount+MatchCount];
@@ -1410,9 +1630,9 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
-    NSMutableArray *btRows;
-    NSMutableArray *continuityRows;
-    NSMutableArray *assistantRows;
+    NSMutableArray *cardRows;
+    NSSet *addressKnown;
+    BOOL addressBusy;
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
     int lastPairingId;
@@ -1437,6 +1657,9 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 - (void)render;
 - (void)submitAccount;
 - (void)accountAction:(NSString *)key sender:(NSControl *)sender;
+- (NSRect)rowRect:(NSView *)view;
+- (void)printerAction:(NSString *)key sender:(NSControl *)sender;
+- (void)settleAddress;
 @end
 
 @implementation WallpaperGrid
@@ -2318,12 +2541,14 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         BOOL pageBusy=(page==0 && number(state,@"networkBusy")) ||
             (page==15 && (number(field(state,@"bluetooth"),@"busy") || number(field(state,@"bluetooth"),@"discovering"))) ||
             (page==16 && (number(field(state,@"continuity"),@"busy") || number(field(state,@"continuity"),@"scanning"))) ||
+            (page==18 && (number(field(state,@"printers"),@"busy") || number(field(state,@"printers"),@"searching"))) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
             (page==14 && number(field(state,@"about"),@"busy"));
         if (pageBusy) {
             [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
                 page==16 ? @"Scanning for nearby devices" :
+                page==18 ? (number(field(state,@"printers"),@"searching") ? @"Searching for printers" : @"Updating printers") :
                 page==9 ? @"Updating accounts" : page==14 ? @"Loading system information" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
@@ -2359,21 +2584,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             CGFloat fw=LMFormWidth(cw,LMPageInset(cw));
             if (aboutHeroRow) aboutHeroRow->height=[aboutHero preferredHeightForWidth:fw scale:scale];
             if (aboutStorageRow) aboutStorageRow->height=[aboutStorageBar preferredHeightForWidth:fw scale:scale];
-            for (LMPreferenceRow *btRow in btRows) {
-                BluetoothDeviceRow *view=[btRow->controls firstObject];
-                if ([view isKindOfClass:[BluetoothDeviceRow class]])
-                    btRow->height=[view preferredHeightForWidth:fw scale:scale];
-            }
-            for (LMPreferenceRow *cRow in continuityRows) {
-                BluetoothDeviceRow *view=[cRow->controls firstObject];
-                if ([view isKindOfClass:[BluetoothDeviceRow class]])
-                    cRow->height=[view preferredHeightForWidth:fw scale:scale];
-            }
-            for (LMPreferenceRow *aRow in assistantRows) {
-                AssistantAccountRow *view=[aRow->controls firstObject];
-                if ([view isKindOfClass:[AssistantAccountRow class]])
-                    aRow->height=[view preferredHeightForWidth:fw scale:scale];
-            }
+            for (LMPreferenceRow *row in cardRows)
+                row->height=[(BluetoothDeviceRow *)[row->controls firstObject] preferredHeightForWidth:fw scale:scale];
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
@@ -2392,7 +2604,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (decision || sheet) return;
     if ([focus isKindOfClass:[NSView class]] && [focus isHiddenOrHasHiddenAncestor])
         [[self window] makeFirstResponder:detail ? (NSView *)back : list];
-    else if ([order containsObject:focus]) [form scrollRectToVisible:[form rowForView:focus]];
+    else if ([order containsObject:focus]) [form scrollRectToVisible:[self rowRect:focus]];
 }
 - (void)refreshColors:(NSNotification *)note { [self layoutPanes]; }
 - (id)initWithFrame:(NSRect)frame {
@@ -2409,9 +2621,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     arrangement=[DisplayArrangement new];
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
-    btRows=[NSMutableArray new];
-    continuityRows=[NSMutableArray new];
-    assistantRows=[NSMutableArray new];
+    cardRows=[NSMutableArray new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2452,10 +2662,15 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 - (void)revealSelection {
     if (visibleCount && ![sidebar isHidden]) [list scrollRectToVisible:visible[selected].rect];
 }
+// A card holds its own buttons, so look up the row by the card.
+- (NSRect)rowRect:(NSView *)view {
+    while ([view superview] && [view superview]!=form) view=[view superview];
+    return [form rowForView:view];
+}
 - (void)focusControl:(NSView *)control {
     if (!control || [control isHiddenOrHasHiddenAncestor]) return;
     [[self window] makeFirstResponder:control];
-    [form scrollRectToVisible:NSInsetRect([form rowForView:control==grid ? (NSView *)galleryScroll : control],0,-LMSpace2)];
+    [form scrollRectToVisible:NSInsetRect([self rowRect:control==grid ? (NSView *)galleryScroll : control],0,-LMSpace2)];
 }
 - (NSView *)destinationControl {
     const Destination *d=visibleCount ? visible[selected].destination : NULL;
@@ -2485,6 +2700,15 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (!v && d && [d->key isEqual:@"continuity.nearby"]) {
         v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
+    if (!v && d && [d->key isEqual:@"printers.queue"]) {
+        for (NSDictionary *job in field(field(state,@"printers"),@"jobs"))
+            if (!v) v=[controls objectForKey:[@"printers.job.cancel." stringByAppendingString:[field(job,@"id") description]]];
+        if (!v) v=[controls objectForKey:@"printers.search"];
+    }
+    if (!v && d && [d->key isEqual:@"printers.list"]) {
+        NSDictionary *first=[field(field(state,@"printers"),@"printers") firstObject];
+        v=[controls objectForKey:first ? [@"printers.primary." stringByAppendingString:text(first,@"id")] : @"printers.search"];
+    }
     if (!v && d && [d->key isEqual:@"dictation.engine"]) {
         v=[controls objectForKey:@"dictation.model"]
             ?: ([controls objectForKey:@"dictation.prepare"] ?: [controls objectForKey:@"dictation.enabled"]);
@@ -2505,7 +2729,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         }
         if (v) [self focusControl:v];
         else [[self window] makeFirstResponder:compact ? (NSView *)back : list];
-    } else if (v) [form scrollRectToVisible:[form rowForView:v]];
+    } else if (v) [form scrollRectToVisible:[self rowRect:v]];
     return YES;
 }
 - (void)filterForSearchChange:(BOOL)changed {
@@ -2565,7 +2789,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     else if (changed) {
         [self revealSelection];
         NSView *v=[self destinationControl];
-        if (v) [form scrollRectToVisible:[form rowForView:v]];
+        if (v) [form scrollRectToVisible:[self rowRect:v]];
     }
 }
 - (void)clearSearch:(id)sender {
@@ -2602,7 +2826,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         if (![search isHidden]) { [chain addObject:search]; if (visibleCount) [chain addObject:list]; }
         if (![back isHidden]) [chain addObject:back];
         // GNUstep reports NO from acceptsFirstResponder while a field is being edited.
-        if (![content isHidden]) for (NSView *v in order) if (([v acceptsFirstResponder] ||
+        // A control that was disabled while its change is pending keeps its place.
+        if (![content isHidden]) for (NSView *v in order) if ((v==focus || [v acceptsFirstResponder] ||
             ([v isKindOfClass:[NSTextField class]] && [(NSTextField *)v isEnabled])) && ![v isHiddenOrHasHiddenAncestor])
             [chain addObject:v];
         if (![chain count]) return YES;
@@ -2685,6 +2910,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (edited==acpCmdField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpCmd"]; return; }
     if (edited==acpArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpArgs"]; return; }
     if (edited==assistantCustomFolderField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"assistantCustomFolder"]; return; }
+    if (edited==[controls objectForKey:@"printers.address"]) { [draft setObject:[edited stringValue] ?: @"" forKey:@"printerAddress"]; return; }
     if ([note object]==search) [self filterForSearchChange:YES];
     else if ([note object]==defaultsFilter) [self render];
     else {
@@ -2713,7 +2939,8 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 - (void)applyUpdates {
     // Don't replace the choice's target or action while its menu is open.
     // Keep draining the socket while the menu owns the keyboard.
-    if ([[[self window] firstResponder] isKindOfClass:[LMChoiceMenu class]]) {
+    id owner=[[self window] firstResponder];
+    if ([owner isKindOfClass:[LMChoiceMenu class]] || ([owner isKindOfClass:[LMBarButton class]] && [owner isMenuOpen])) {
         waitingForMenu=YES;
         [self performSelector:@selector(applyUpdates) withObject:nil afterDelay:0.1];
         return;
@@ -2786,6 +3013,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         // A new account closes the form. A failed attempt leaves it open for another try.
         int added=number(field(state,@"online"),@"added");
         if (added!=lastAdded) { lastAdded=added; adding=NO; [draft removeAllObjects]; [formError release]; formError=nil; }
+        [self settleAddress];
         if (unchanged) continue;
         [self filterForSearchChange:select];
         if (draftName) [profileName setStringValue:draftName];
@@ -2826,7 +3054,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
                 if ([field(account,@"id") isEqual:value]) { [self send:key value:value]; break; }
         } else if ([key isEqual:@"forget"]) {
             if ([value isEqual:field(state,@"saved")]) [self send:key value:[decision objectAtIndex:1]];
-        } else if ([key isEqual:@"bluetooth.forget"]) {
+        } else if ([key isEqual:@"bluetooth.forget"] || [key isEqual:@"printers.remove"]) {
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"]) {
             [self send:key value:value];
@@ -2954,6 +3182,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
              request:[NSArray arrayWithObjects:@"bluetooth.forget",devPath,nil]];
         return;
     }
+    if ([key hasPrefix:@"printers."]) { [self printerAction:key sender:sender]; return; }
     if ([key isEqual:@"continuity.scan"]) {
         BOOL scanning=number(field(state,@"continuity"),@"scanning");
         [self send:@"continuity.scan" value:[NSNumber numberWithBool:!scanning]];
@@ -3185,6 +3414,91 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     else if ([sender isKindOfClass:[NSSwitch class]]) value=[NSNumber numberWithInteger:[(NSSwitch *)sender state]];
     else if ([sender isKindOfClass:[NSButton class]]) value=[NSNumber numberWithInteger:[(NSButton *)sender state]];
     [self send:key value:value];
+}
+- (NSDictionary *)printer:(NSString *)printerID {
+    for (NSDictionary *printer in field(field(state,@"printers"),@"printers"))
+        if ([text(printer,@"id") isEqual:printerID]) return printer;
+    return nil;
+}
+- (void)printer:(NSString *)printerID command:(NSString *)verb {
+    NSDictionary *printer=[self printer:printerID];
+    if (!printer || [text(printer,@"operation") length]) return;
+    if ([verb isEqual:@"remove"]) {
+        [self review:@"Remove printer?"
+              reason:[NSString stringWithFormat:@"Remove “%@” from this computer? Documents waiting to print on it will be canceled.",text(printer,@"name")]
+             confirm:@"Remove"
+             request:[NSArray arrayWithObjects:@"printers.remove",printerID,nil]];
+        return;
+    }
+    [self send:[@"printers." stringByAppendingString:verb] value:printerID];
+}
+- (NSString *)printerVerb:(NSDictionary *)printer {
+    return [text(printer,@"state") isEqual:@"paused"] ? @"resume" : @"test";
+}
+- (void)printerMenu:(NSMenuItem *)item {
+    NSArray *request=[item representedObject];
+    [self printer:[request objectAtIndex:1] command:[request objectAtIndex:0]];
+}
+- (NSMenu *)menuForSplitButton:(LMSplitButton *)split {
+    NSString *printerID=[[[controls allKeysForObject:split] firstObject] substringFromIndex:[@"printers.split." length]];
+    NSDictionary *printer=[self printer:printerID];
+    if (!printer) return nil;
+    BOOL paused=[text(printer,@"state") isEqual:@"paused"];
+    NSMenu *menu=[[[NSMenu alloc] initWithTitle:[split menuLabel]] autorelease];
+    NSArray *items=[NSArray arrayWithObjects:paused ? @"Print Test Page" : @"Pause",paused ? @"test" : @"pause",@"Remove…",@"remove",nil];
+    for (NSUInteger i=0;i<[items count];i+=2) {
+        if (i) [menu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *item=[menu addItemWithTitle:[items objectAtIndex:i] action:@selector(printerMenu:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setRepresentedObject:[NSArray arrayWithObjects:[items objectAtIndex:i+1],printerID,nil]];
+    }
+    return menu;
+}
+- (void)printerAction:(NSString *)key sender:(NSControl *)sender {
+    NSDictionary *info=field(state,@"printers");
+    if ([key isEqual:@"printers.default"]) {
+        NSArray *printers=field(info,@"printers");
+        // "None" leads the menu until a default exists.
+        NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem]-([(NSPopUpButton *)sender numberOfItems]-(NSInteger)[printers count]);
+        if (index>=0 && index<(NSInteger)[printers count]) {
+            NSString *chosen=text([printers objectAtIndex:index],@"id");
+            if (![chosen isEqual:text(info,@"default")]) [self send:key value:chosen];
+        }
+    } else if ([key hasPrefix:@"printers.primary."]) {
+        NSString *printerID=[key substringFromIndex:[@"printers.primary." length]];
+        [self printer:printerID command:[self printerVerb:[self printer:printerID]]];
+    } else if ([key hasPrefix:@"printers.job.cancel."])
+        [self send:@"printers.job.cancel" value:[NSNumber numberWithInt:[[key substringFromIndex:[@"printers.job.cancel." length]] intValue]]];
+    else if ([key hasPrefix:@"printers.add."])
+        [self send:@"printers.add" value:[key substringFromIndex:[@"printers.add." length]]];
+    else if ([key isEqual:@"printers.search"])
+        [self send:key value:[NSNumber numberWithBool:!number(info,@"searching")]];
+    else if ([key isEqual:@"printers.address"] || [key isEqual:@"printers.addAddress"]) {
+        NSTextField *address=[controls objectForKey:@"printers.address"];
+        NSString *typed=text(draft,@"printerAddress");
+        if (![[typed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
+            [status setStringValue:@"Enter the printer’s host name, IP address or ipp:// address."];
+            [self focusControl:address];
+        } else if (!number(info,@"busy")) {
+            [addressKnown release];
+            addressKnown=[[NSSet setWithArray:[field(info,@"printers") valueForKey:@"id"] ?: [NSArray array]] retain];
+            addressBusy=NO;
+            [self send:@"printers.addAddress" value:typed];
+        }
+    } else [self send:key value:[NSNull null]]; // refresh and advanced
+}
+// Keep a submitted address until its printer appears, so a typo can be corrected.
+- (void)settleAddress {
+    if (!addressKnown) return;
+    NSDictionary *info=field(state,@"printers");
+    BOOL added=NO;
+    for (NSDictionary *printer in field(info,@"printers")) if (![addressKnown containsObject:text(printer,@"id")]) added=YES;
+    if (number(info,@"busy")) addressBusy=YES;
+    if (added) {
+        [draft removeObjectForKey:@"printerAddress"];
+        [[controls objectForKey:@"printers.address"] setStringValue:@""];
+    }
+    if (added || (addressBusy && !number(info,@"busy"))) { [addressKnown release]; addressKnown=nil; }
 }
 - (id)control:(Class)type key:(NSString *)key {
     id v=[controls objectForKey:key];
@@ -3856,7 +4170,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             [rowView configure:dev primary:pBtn secondary:fBtn nearby:NO scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
             row->gap=LMSpace2;
-            [btRows addObject:row];
+            [cardRows addObject:row];
         }
     }
 
@@ -3880,9 +4194,118 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
             row->gap=LMSpace2;
-            [btRows addObject:row];
+            [cardRows addObject:row];
         }
     }
+}
+- (PrinterButton *)printerButton:(NSString *)name key:(NSString *)key object:(NSString *)object enabled:(BOOL)enabled {
+    PrinterButton *b=[self control:[PrinterButton class] key:key];
+    [b setTitle:name]; [b setToolTip:[NSString stringWithFormat:@"%@ %@",name,object]]; [b setEnabled:enabled];
+    return b;
+}
+- (void)printerRow:(NSString *)key info:(NSDictionary *)info action:(NSView *)action {
+    PrinterRow *view=[controls objectForKey:key];
+    if (!view) view=[[[PrinterRow alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:view forKey:key];
+    [view configure:info action:action scale:scale rtl:rtl];
+    LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:view]];
+    row->gap=LMSpace2;
+    [cardRows addObject:row];
+}
+- (void)printersPage {
+    NSDictionary *info=field(state,@"printers");
+    if (!number(info,@"available")) {
+        NSString *reason=text(info,@"reason");
+        [self help:[reason isEqual:@"preview"] ? @"Use the host computer to manage printers." :
+            [reason isEqual:@"missing"] ? @"Printing support is not installed. Install the cups and python3-cups packages to add printers." :
+            [reason isEqual:@"stopped"] ? @"The print service is not running." : @"Printers are not available right now."];
+        if ([reason isEqual:@"stopped"])
+            [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Try Again" key:@"printers.refresh"]]];
+        return;
+    }
+    // Nothing is known before the service's first answer, so claim nothing.
+    if (number(info,@"loading")) { [self help:@"Looking for your printers…"]; return; }
+    NSArray *printers=field(info,@"printers"), *jobs=field(info,@"jobs"), *nearby=field(info,@"nearby");
+    BOOL busy=number(info,@"busy"), searching=number(info,@"searching");
+    // The pane only reports pending work. Status wording comes from the service.
+    NSDictionary *phrases=[NSDictionary dictionaryWithObjectsAndKeys:@"pausing",@"pause",@"resuming",@"resume",
+        @"printing a test page",@"test",@"removing",@"remove",@"setting as default",@"default",@"canceling",@"cancel",@"adding",@"add",nil];
+
+    if ([printers count]) {
+        NSMutableArray *names=[NSMutableArray array];
+        int current=-1, pendingDefault=-1;
+        for (NSDictionary *printer in printers) {
+            if ([text(printer,@"id") isEqual:text(info,@"default")]) current=[names count];
+            if ([text(printer,@"operation") isEqual:@"default"]) pendingDefault=[names count];
+            [names addObject:text(printer,@"name")];
+        }
+        if (current<0) { [names insertObject:@"None" atIndex:0]; current=0; if (pendingDefault>=0) pendingDefault++; }
+        [[self choice:@"Default printer" key:@"printers.default" items:names index:pendingDefault>=0 ? pendingDefault : current]
+            setEnabled:pendingDefault<0];
+    }
+
+    [self heading:@"Printers"];
+    if (![printers count]) [self help:@"No printers yet. Search below or enter an address to add one."];
+    for (NSDictionary *printer in printers) {
+        NSString *printerID=text(printer,@"id"), *name=text(printer,@"name"), *operation=text(printer,@"operation");
+        LMSplitButton *split=[self control:[LMSplitButton class] key:[@"printers.split." stringByAppendingString:printerID]];
+        [order removeLastObject]; // its two segments are the focus stops
+        NSString *title=[[self printerVerb:printer] isEqual:@"resume"] ? @"Resume" : @"Print Test Page";
+        [split setTitle:title];
+        [split setPrimaryLabel:[NSString stringWithFormat:[title isEqual:@"Resume"] ? @"%@ %@" : @"%@ on %@",title,name]];
+        [split setMenuLabel:[@"More actions for " stringByAppendingString:name]];
+        [split setMenuProvider:self]; [split setEnabled:![operation length]];
+        [nextControls setObject:[split primaryButton] forKey:[@"printers.primary." stringByAppendingString:printerID]];
+        [order addObject:[split primaryButton]]; [order addObject:[split menuButton]];
+
+        NSMutableArray *meta=[NSMutableArray array];
+        for (NSString *key in words(@"model|location|connection")) if ([text(printer,key) length]) [meta addObject:text(printer,key)];
+        NSString *line=text(printer,@"status");
+        if ([text(printer,@"detail") length]) line=[NSString stringWithFormat:@"%@ · %@",line,text(printer,@"detail")];
+        [self printerRow:[@"printers.row." stringByAppendingString:printerID] info:[NSDictionary dictionaryWithObjectsAndKeys:
+            name,@"name",line,@"status",text(printer,@"severity"),@"severity",[meta componentsJoinedByString:@" · "],@"meta",
+            [printerID isEqual:text(info,@"default")] ? @"Default" : @"",@"pill",
+            text(phrases,operation),@"busy",field(printer,@"supplies") ?: [NSArray array],@"supplies",nil] action:split];
+    }
+    if ([printers count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
+
+    [self heading:@"Print Queue"];
+    if (![jobs count]) [self help:@"No documents waiting."];
+    for (NSDictionary *job in jobs) {
+        NSString *jobID=[field(job,@"id") description], *title=text(job,@"title"), *operation=text(job,@"operation");
+        NSString *meta=text(job,@"printerName");
+        if (!number(job,@"mine") && [text(job,@"owner") length]) meta=[NSString stringWithFormat:@"%@ · %@",meta,text(job,@"owner")];
+        PrinterButton *cancel=nil;
+        if (number(job,@"canCancel") || [operation length])
+            cancel=[self printerButton:@"Cancel" key:[@"printers.job.cancel." stringByAppendingString:jobID]
+                object:[NSString stringWithFormat:@"%@ on %@",title,text(job,@"printerName")] enabled:![operation length]];
+        [self printerRow:[@"printers.jobrow." stringByAppendingString:jobID] info:[NSDictionary dictionaryWithObjectsAndKeys:
+            title,@"name",text(job,@"status"),@"status",meta,@"meta",[NSNumber numberWithBool:YES],@"document",
+            text(phrases,operation),@"busy",nil] action:cancel];
+    }
+    if ([jobs count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
+
+    [self heading:@"Add Printer"];
+    [form addRow:nil controls:[NSArray arrayWithObject:
+        [self button:searching ? @"Stop Searching" : @"Search for Printers" key:@"printers.search"]]]->gap=LMSpace4;
+    if (![nearby count]) [self help:searching ? @"Looking for printers…" : @"Find printers on your network or connected by USB."];
+    for (NSDictionary *found in nearby) {
+        NSString *foundID=text(found,@"id"), *operation=text(found,@"operation");
+        PrinterButton *add=number(found,@"driverless") ? [self printerButton:@"Add" key:[@"printers.add." stringByAppendingString:foundID]
+            object:text(found,@"name") enabled:![operation length]] : nil;
+        [self printerRow:[@"printers.nearrow." stringByAppendingString:foundID] info:[NSDictionary dictionaryWithObjectsAndKeys:
+            text(found,@"name"),@"name",text(found,@"detail"),@"status",text(phrases,operation),@"busy",nil] action:add];
+    }
+    if ([nearby count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
+    NSTextField *address=[self input:text(draft,@"printerAddress") key:@"printers.address"];
+    LMPreferenceRow *row=[form addRow:@"Add by address" controls:[NSArray arrayWithObjects:address,
+        [self printerButton:@"Add" key:@"printers.addAddress" object:@"printer by address" enabled:!busy],nil]];
+    row->stacked=YES;
+    [self help:@"Enter a host name, IP address or ipp:// address."];
+
+    NSButton *advanced=[self button:@"Advanced…" key:@"printers.advanced"];
+    [advanced setEnabled:number(info,@"canAdvanced")];
+    [form addRow:nil controls:[NSArray arrayWithObject:advanced]];
 }
 - (void)continuityPage {
     NSDictionary *cont=field(state,@"continuity");
@@ -3982,7 +4405,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             [rowView configure:rowDict primary:sBtn secondary:uBtn nearby:NO scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
             row->gap=LMSpace2;
-            [continuityRows addObject:row];
+            [cardRows addObject:row];
         }
     }
 
@@ -4006,7 +4429,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
             row->gap=LMSpace2;
-            [continuityRows addObject:row];
+            [cardRows addObject:row];
         }
     }
 }
@@ -4058,7 +4481,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         [rowView configure:pr primary:pBtn secondary:sBtn scale:scale rtl:rtl];
         LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
         row->gap=LMSpace2;
-        [assistantRows addObject:row];
+        [cardRows addObject:row];
     }
 
     if (!addingCustomAgent) {
@@ -4159,9 +4582,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
     if (page!=14 || !visibleCount) aboutNote=nil;
     aboutHeroRow=nil; aboutStorageRow=nil;
-    [btRows removeAllObjects];
-    [continuityRows removeAllObjects];
-    [assistantRows removeAllObjects];
+    [cardRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;
     id focus=[[[[self window] firstResponder] retain] autorelease];
@@ -4210,7 +4631,11 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (visibleCount && page==15 && lastPage!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:YES]];
     else if (lastPage==15 && page!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:NO]];
     if (visibleCount && page==17 && lastPage!=17) [self send:@"assistant.refresh" value:nil];
+    BOOL printing=visibleCount && page==18;
+    if (printing!=(lastPage==18)) [self send:@"printers.pageActive" value:[NSNumber numberWithBool:printing]];
     lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
+    // State arrives without an input event. Tell the accessibility bridge the controls changed.
+    [[self window] update];
 }
 - (void)buildPage {
     BOOL personal=number(state,@"personal"), seat=number(state,@"seat");
@@ -4403,6 +4828,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         case 15: [self bluetoothPage]; break;
         case 16: [self continuityPage]; break;
         case 17: [self actionsAndAIPage]; break;
+        case 18: [self printersPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -4467,6 +4893,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (page==15) {
         NSString *btErr=text(field(state,@"bluetooth"),@"error");
         if ([btErr length]) return btErr;
+    }
+    if (page==18) {
+        NSString *pErr=text(field(state,@"printers"),@"error");
+        if ([pErr length]) return pErr;
     }
     if (page==10) {
         NSString *dErr=text(field(state,@"dictation"),@"error");

@@ -64,7 +64,7 @@ For an unrelated existing destination, keep the current sheet and replace its bo
 
 ## Print
 
-**File → Print… · Ctrl+P** opens a single owner-bound print panel. Use the [Print portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Print.html) in a sandbox. Show destination, page preview and count, range, copies, paper, orientation and supported duplex controls. Recompute the preview and validate the range on changes. Supply textual page information without depending on the preview. Freeze the submitted revision on Print. Acknowledge **Queued** once the spooler accepts the job. Reserve **Printed** for confirmed completion. On lost acknowledgement offer **Check Queue** before another submission. Keep the queue reference in Activity.
+**File → Print… · Ctrl+P** opens a single owner-bound print panel. Use the [Print portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Print.html) in a sandbox. Show destination, page preview and count, range, copies, paper, orientation and supported duplex controls. Recompute the preview and validate the range on changes. Supply textual page information without depending on the preview. Freeze the submitted revision on Print. Acknowledge **Queued** once the spooler accepts the job. Reserve **Printed** for confirmed completion. On lost acknowledgement offer **Check Queue**, which opens [System Settings → Printers](README.md#printers), before another submission. Keep the queue reference in Activity.
 
 ## Accounts and permissions
 

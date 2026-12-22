@@ -12,10 +12,24 @@
 - (void)open:(NSPopUpButton *)sender;
 @end
 
+// GNUstep sizes the title frame to the title, so a long one runs under the arrows.
+@interface NSCell (LMChoiceText)
+- (void)_drawText:(NSString *)text inFrame:(NSRect)frame;
+@end
+@interface LMChoiceCell : NSPopUpButtonCell
+@end
+@implementation LMChoiceCell
+- (void)_drawText:(NSString *)text inFrame:(NSRect)frame {
+    frame.size.width=MAX(0,MIN(NSWidth(frame),NSMaxX([[self controlView] bounds])-LMSpace6-NSMinX(frame)));
+    [super _drawText:LMFit(text,NSWidth(frame),[NSDictionary dictionaryWithObject:[self font] forKey:NSFontAttributeName]) inFrame:frame];
+}
+@end
+
 @interface LMChoice : NSPopUpButton
 @end
 
 @implementation LMChoice
++ (Class)cellClass { return [LMChoiceCell class]; }
 - (void)mouseDown:(NSEvent *)event {
     if (![self isEnabled] || ![self numberOfItems]) return;
     LMChoiceMenu *menu=[LMChoiceMenu new];

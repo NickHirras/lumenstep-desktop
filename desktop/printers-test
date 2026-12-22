@@ -1,0 +1,270 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Printers service: unit tests, then the real CUPS backend against a disposable
+# cupsd and a simulated IPP Everywhere printer. No network, no privileges and
+# never the host's print service.
+set -euo pipefail
+
+if [[ ${1:-} != inside ]]; then
+    cd "$(dirname "$0")/.."
+    echo '=== Unit tests ==='
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
+        -v "$PWD/desktop:/desktop:ro" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+            mkdir -m700 "$XDG_RUNTIME_DIR"
+            cd /desktop
+            timeout 120 python3 -B -m unittest test_printers.py'
+    echo '=== Real CUPS ==='
+    podman build -q -t localhost/lumen-printers-test:latest \
+        -f desktop/Containerfile.printers-test desktop
+    podman run --rm --init --network=none --cpus=4 -v "$PWD/desktop:/desktop:ro" \
+        localhost/lumen-printers-test:latest timeout 180 bash /desktop/printers-test inside
+    exit
+fi
+
+# The checkout can be private to its owner. The accounts below need these two files.
+mkdir -p /test /run/dbus /run/cups /tmp/spool
+install -m644 /desktop/printers.py /test/printers.py
+cat > /test/drive.py <<'PY'
+import os
+import subprocess
+import sys
+import time
+sys.path.insert(0, '/test')
+from gi.repository import GLib
+import printers
+
+URI = 'ipp://localhost:8631/ipp/print'
+gap = 0.0
+beat = time.monotonic()
+
+
+def heartbeat():
+    global gap, beat
+    now = time.monotonic()
+    gap, beat = max(gap, now - beat), now
+    return True
+
+
+GLib.timeout_add(20, heartbeat)
+service = printers.PrinterService(enabled=True)
+
+
+def run(*command):
+    """Run a CUPS tool. Its time does not count as a stalled main loop."""
+    global beat
+    output = subprocess.run(command, check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+    beat = time.monotonic()
+    return output.strip()
+
+
+def spin(until, what, seconds=40):
+    deadline = time.monotonic() + seconds
+    while not until(service.snapshot()):
+        if time.monotonic() > deadline:
+            sys.exit(f'FAILED waiting for {what}: {service.snapshot()}')
+        if not GLib.MainContext.default().iteration(False):
+            time.sleep(.005)
+    print('ok', what, flush=True)
+
+
+def check(value, what):
+    if not value:
+        sys.exit(f'FAILED {what}: {service.snapshot()}')
+    print('ok', what, flush=True)
+
+
+def do(key, value=None, error=''):
+    service.message(key, value)
+    check(service.snapshot()['busy'], f'{key} is pending at once')
+    spin(lambda s: not s['busy'], f'{key} finished')
+    check(service.snapshot()['error'] == error, f'{key} error is {error!r}')
+
+
+def printer(name):
+    return next((p for p in service.snapshot()['printers'] if p['id'] == name), None)
+
+
+def opened():
+    service.message('pageActive', True)
+    spin(lambda s: not s['busy'], 'first read')
+
+
+def admin():
+    opened()
+    check(service.snapshot()['available'] and not service.snapshot()['printers'], 'CUPS answers, no printers')
+    spin(lambda s: [d['name'] for d in s['nearby']] == ['Sim Printer'], 'the simulated printer is nearby')
+    token = service.snapshot()['nearby'][0]['id']
+
+    do('addAddress', URI)
+    p = printer('Sim_Printer')
+    print(p)
+    check(p and (p['name'], p['location'], p['connection'], p['state'], p['status'])
+          == ('Sim Printer', 'Hallway', 'Network', 'idle', 'Ready'), 'added by address with its own name')
+    check(not service.snapshot()['nearby'], 'an added printer is no longer nearby')
+    do('addAddress', URI, 'This printer is already added.')
+    do('addAddress', 'ipp://localhost:9/ipp/print', printers.UNREACHABLE)
+    check(len(service.snapshot()['printers']) == 1, 'a failed add leaves nothing behind')
+
+    do('default', 'Sim_Printer')
+    check(service.snapshot()['default'] == 'Sim_Printer' and printer('Sim_Printer')['default'], 'default is set')
+    do('pause', 'Sim_Printer')
+    check((printer('Sim_Printer')['state'], printer('Sim_Printer')['status']) == ('paused', 'Paused'), 'paused')
+
+    do('test', 'Sim_Printer')
+    job, = service.snapshot()['jobs']
+    check((job['title'], job['owner'], job['mine'], job['state'], job['printerName'])
+          == ('Test Page', 'tester', True, 'pending', 'Sim Printer'), 'the test page waits in the queue')
+    check(printer('Sim_Printer')['jobs'] == 1, 'the printer counts its job')
+    do('job.cancel', job['id'])
+    check(not service.snapshot()['jobs'], 'the job is cancelled')
+
+    do('resume', 'Sim_Printer')
+    check(printer('Sim_Printer')['state'] == 'idle', 'resumed')
+    do('test', 'Sim_Printer')
+    spin(lambda s: any(j['status'] == 'Printing' for j in s['jobs']), 'the test page is printing')
+    spin(lambda s: not s['jobs'] and s['printers'][0]['state'] == 'idle', 'the test page finished')
+    check(any('test' in name.lower() for name in os.listdir('/tmp/spool')), 'the printer received the page')
+
+    # A personal default must not hide the choice made here.
+    run('lpadmin', '-p', 'Other', '-E', '-v', URI, '-m', 'everywhere')
+    run('lpoptions', '-d', 'Other')
+    service.message('refresh')
+    spin(lambda s: s['default'] == 'Other', 'a personal default shows')
+    do('default', 'Sim_Printer')
+    check(service.snapshot()['default'] == 'Sim_Printer', 'a personal default is replaced')
+    do('remove', 'Other')
+    do('remove', 'Sim_Printer')
+    check(not service.snapshot()['printers'], 'removed')
+
+    spin(lambda s: s['nearby'], 'the printer is nearby again')
+    check(service.snapshot()['nearby'][0]['id'] == token, 'its token is stable')
+    do('add', token)
+    check(printer('Sim_Printer')['status'] == 'Ready', 'added from nearby')
+    do('remove', 'Sim_Printer')
+
+    # Printing from an app's dialog makes CUPS create a temporary queue.
+    run('lp', '-s', '-d', 'Sim_Printer', '/etc/hostname')
+    service.message('refresh')
+    spin(lambda s: s['jobs'] and s['nearby'], 'a temporary queue counts as nearby')
+    check(not service.snapshot()['printers'], 'a temporary queue is not an added printer')
+    do('add', token, 'This printer is busy. Add it when its documents have finished printing.')
+    spin(lambda s: not s['jobs'], 'the document finished')
+    do('add', token)
+    check(printer('Sim_Printer'), 'the temporary queue became permanent')
+    check(run('python3', '-c', 'import cups; print(cups.Connection().getPrinterAttributes('
+              '"Sim_Printer")["printer-is-temporary"])') == 'False', 'CUPS agrees')
+    do('remove', 'Sim_Printer')
+
+    service.message('search', True)
+    check(service.snapshot()['searching'], 'searching')
+    spin(lambda s: not s['searching'], 'the search finished')
+    print(service.snapshot()['nearby'])
+    check([d['name'] for d in service.snapshot()['nearby']] == ['Sim Printer'], 'the search merges its results')
+    do('addAddress', URI)
+
+
+def denied(sentence):
+    opened()
+    check(printer('Sim_Printer'), 'anyone can see printers')
+    for key, value in (('pause', 'Sim_Printer'), ('default', 'Sim_Printer'), ('remove', 'Sim_Printer'),
+                       ('addAddress', URI.replace('localhost', '127.0.0.1'))):
+        do(key, value, sentence)
+    check(printer('Sim_Printer')['state'] == 'idle' and len(service.snapshot()['printers']) == 1, 'nothing changed')
+    service.message('search', True)
+    spin(lambda s: not s['searching'], 'the search ended')
+    check(service.snapshot()['error'] == sentence, 'the search says why it failed')
+    do('test', 'Sim_Printer')
+    job, = service.snapshot()['jobs']
+    do('job.cancel', job['id'])
+
+
+def helped():
+    opened()
+    do('pause', 'Sim_Printer')
+    check(printer('Sim_Printer')['state'] == 'paused', 'paused through the helper')
+    job, = service.snapshot()['jobs']
+    check((job['title'], job['mine']) == ('Untitled document', False), "another person's title is hidden")
+    do('job.cancel', job['id'])
+    check(not service.snapshot()['jobs'], "another person's job is cancelled through the helper")
+    do('resume', 'Sim_Printer')
+    check(printer('Sim_Printer')['state'] == 'idle', 'resumed through the helper')
+    do('default', 'Sim_Printer')
+    check(printer('Sim_Printer')['default'], 'default is set through the helper')
+    do('remove', 'Sim_Printer')
+    do('addAddress', 'ipp://localhost:9/ipp/print', printers.UNREACHABLE)
+    do('addAddress', URI)
+    check(printer('Sim_Printer')['status'] == 'Ready', 'added through the helper')
+    # Skips the address check, so the failure comes from cupsd itself.
+    device = printers.make_device('ipp://localhost:9/ipp/print', 'Gone', '', driverless=True, key='gone')
+    service._nearby.append(device)
+    service._devices()
+    do('add', service._tokens['gone'], printers.FAILED['add'])
+    check(not printer('Gone'), 'the broken queue is cleaned up')
+    service.message('search', True)
+    spin(lambda s: not s['searching'], 'the search finished')
+    check(not service.snapshot()['error'], 'searched through the helper')
+
+
+def hung():
+    printers.STALLED_SECONDS = 2
+    service.message('pageActive', True)
+    spin(lambda s: s['reason'] == 'stopped', 'a hung cupsd is reported')
+
+
+def stopped():
+    opened()
+    check(service.snapshot()['reason'] == 'stopped', 'a stopped cupsd is reported')
+
+
+{'admin': admin, 'missing-helper': lambda: denied(printers.NOT_ALLOWED),
+ 'refused': lambda: denied(printers.NOT_APPROVED), 'helped': helped, 'hung': hung, 'stopped': stopped}[sys.argv[1]]()
+service.shutdown()
+check(gap < .5, f'the main loop never waited (longest gap {gap * 1000:.0f} ms)')
+PY
+as() {
+    echo "--- $1: $2"
+    su "$1" -c "timeout 100 python3 -B /test/drive.py $2" < /dev/null
+}
+
+dbus-daemon --system --fork
+sed -i 's/^#\?allow-interfaces=.*/allow-interfaces=lo/; s/^rlimit.*//' /etc/avahi/avahi-daemon.conf
+avahi-daemon --no-chroot --no-drop-root -D
+# The host's AppArmor profile for /usr/sbin/cupsd would refuse the signals below.
+cp /usr/sbin/cupsd /test/cupsd
+/test/cupsd
+/usr/lib/polkit-1/polkitd --no-debug &
+ippeveprinter -d /tmp/spool -p 8631 -s 10,5 -M Acme -m 'SimPrint 100' -l Hallway \
+    -f application/pdf,image/pwg-raster,image/urf,image/jpeg 'Sim Printer' > /tmp/printer.log 2>&1 &
+for _ in {1..50}; do
+    lpstat -r > /dev/null 2>&1 && (exec 3<> /dev/tcp/localhost/8631) 2> /dev/null && break
+    sleep .2
+done
+
+as tester admin
+
+helper=/usr/share/dbus-1/system-services/org.opensuse.CupsPkHelper.Mechanism.service
+mv "$helper" /tmp/helper.service
+kill -HUP "$(cat /run/dbus/pid)"; sleep 1
+as visitor missing-helper
+mv /tmp/helper.service "$helper"
+kill -HUP "$(cat /run/dbus/pid)"; sleep 1
+as visitor refused
+
+# Stand in for an administrator who types the password.
+cat > /etc/polkit-1/rules.d/10-test.rules <<'JS'
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf('org.opensuse.cupspkhelper.') === 0 && subject.user === 'visitor')
+        return polkit.Result.YES;
+});
+JS
+sleep 2
+su tester -c 'cupsdisable Sim_Printer; lp -s -d Sim_Printer /etc/hostname; sleep 1'
+as visitor helped
+
+kill -STOP "$(pidof cupsd)"
+as visitor hung
+kill -CONT "$(pidof cupsd)"; kill "$(pidof cupsd)"; sleep 2
+as visitor stopped
+echo 'Printers integration passed.'

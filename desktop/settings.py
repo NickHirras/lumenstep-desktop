@@ -13,6 +13,7 @@ import media
 import power
 import wifi
 import bluetooth
+import printers
 import status_controls
 import input_devices
 import user_profile
@@ -34,7 +35,7 @@ DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14, bluetooth=15, continuity=16, actions=17, ai=17)
+             about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -50,7 +51,7 @@ def setting_page(key):
     prefix = key.partition('.')[0]
     if prefix in ('sink', 'source', 'webcam'):
         return PAGES['sound']
-    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about'):
+    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about', 'printers'):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if prefix == 'dictation':
         return PAGES['input']
@@ -250,6 +251,10 @@ class Settings:
             enabled=bt_enabled,
             on_change=self._on_bluetooth_changed,
             on_pairing=self._on_bluetooth_pairing,
+        )
+        self.printer_service = printers.PrinterService(
+            enabled=bool(PERSONAL and SEAT),
+            on_change=lambda: self.publish() if self.channel else None,
         )
         self.bluetooth_controls = status_controls.BluetoothControls(self)
         self.network_controls = status_controls.NetworkControls(self)
@@ -1008,6 +1013,9 @@ class Settings:
             elif getattr(self, '_bt_active_page', False):
                 self._bt_active_page = False
                 bt_svc.leave_settings_page()
+        printer_svc = getattr(self, 'printer_service', None)
+        if printer_svc is not None:
+            printer_svc.set_active(page == PAGES['printers'])
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.skip_prompt()
@@ -1085,6 +1093,9 @@ class Settings:
                 bt_svc = getattr(self, 'bluetooth_service', None)
                 if bt_svc is not None:
                     bt_svc.leave_settings_page()
+            printer_svc = getattr(self, 'printer_service', None)
+            if printer_svc is not None:
+                printer_svc.set_active(False)
             self.displays._on_window_closing()
             self.displays.reset()
             self.process.poll()
@@ -1329,6 +1340,7 @@ class Settings:
                     joinModes=[wifi.join_mode(sec, active) for (_, sec), (active, _, _) in self.networks],
                     saved=[name for name, _ in self.saved],
                     bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
+                    printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()))
         if page is not None:
@@ -1885,6 +1897,9 @@ class Settings:
                 accepted = bool(value[1])
                 secret = str(value[2]) if len(value) >= 3 and value[2] is not None else ''
                 self.bluetooth_service.reply_pairing(req_id, accepted, secret=secret)
+                return
+            elif key.startswith('printers.'):
+                self.printer_service.message(key[9:], value)
                 return
             elif key.startswith('continuity.') and getattr(self, 'continuity_service', None) is not None:
                 svc = self.continuity_service

@@ -714,7 +714,7 @@ TOOL_DEFINITIONS: list[dict] = [
     {
         'name': 'settings_open_page',
         'tier': TIER_DRAFT,
-        'description': 'Open System Settings directly to a named page (e.g. appearance, displays, sound, network, bluetooth, continuity, accounts, actions, about).',
+        'description': 'Open System Settings directly to a named page (e.g. appearance, displays, sound, network, bluetooth, printers, continuity, accounts, actions, about).',
         'inputSchema': _schema(
             {'page': {'type': 'string', 'description': 'Settings category name.'}},
             ['page'],

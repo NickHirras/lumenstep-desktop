@@ -45,6 +45,7 @@ For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README
 - App tests — `./lumen files-test`, `./lumen contacts-test`, `./lumen calendar-test`, `./lumen mail-test`
 - Window layout and compatibility — after packaging, run `bash login/test-layout` for default, compact and maximized captures and `bash login/test-xwayland` for both compositor modes.
 - Native desktop — `./lumen desktop-native-test` or `./lumen apps-test`
+- Printers — `bash desktop/printers-test` builds a disposable CUPS with a simulated IPP Everywhere printer and exercises the service. `bash desktop/printers-ui-test` drives the Settings page with sample data, then runs the shell, the service and Settings together in a headless session. Never point either at the host's print service.
 - Debian — `./lumen packages both` then `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. Tests use disposable data. See google/AGENTS.md.
 - Login or migration — see login/README.md for `./lumen session-test trixie` and Sid VM requirements. Run `bash login/greeter/test` after packaging for mock greetd authentication and `bash desktop/toolkit-test` for GTK and Qt palette changes. A package build alone does not exercise login or hardware.
 

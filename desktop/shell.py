@@ -781,6 +781,7 @@ class Desktop:
         self.clipboard.dismiss_quick_insert()
         self.clipboard.actions.dismiss()
         self.settings.bluetooth_service.shutdown()
+        self.settings.printer_service.shutdown()
         self.clipboard.shutdown()
         self.capture.shutdown()
         self.switcher.shutdown()
