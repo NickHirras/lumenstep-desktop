@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Printers service: unit tests, then the real CUPS backend against a disposable
 # cupsd and a simulated IPP Everywhere printer. No network, no privileges and
-# never the host's print service.
+# never the host's print service. LUMEN_SUITE=sid uses Sid's CUPS and bindings.
 set -euo pipefail
 
 if [[ ${1:-} != inside ]]; then
@@ -11,15 +11,19 @@ if [[ ${1:-} != inside ]]; then
     podman run --rm --init --network=none --cpus=4 \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
-        -v "$PWD/desktop:/desktop:ro" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
             mkdir -m700 "$XDG_RUNTIME_DIR"
             cd /desktop
             timeout 120 python3 -B -m unittest test_printers.py'
-    echo '=== Real CUPS ==='
-    podman build -q -t localhost/lumen-printers-test:latest \
+    suite=${LUMEN_SUITE:-trixie}
+    image=localhost/lumen-printers-test
+    [[ $suite == trixie ]] || image+=-$suite
+    echo "=== Real CUPS ($suite) ==="
+    podman build -q -t "$image:latest" --build-arg "SUITE=$suite" \
         -f desktop/Containerfile.printers-test desktop
     podman run --rm --init --network=none --cpus=4 -v "$PWD/desktop:/desktop:ro" \
-        localhost/lumen-printers-test:latest timeout 180 bash /desktop/printers-test inside
+        "$image:latest" timeout 180 bash /desktop/printers-test inside
     exit
 fi
 
@@ -35,7 +39,8 @@ sys.path.insert(0, '/test')
 from gi.repository import GLib
 import printers
 
-URI = 'ipp://localhost:8631/ipp/print'
+# By number: the simulator in CUPS 2.4.21 refuses a local request that names its host.
+URI = 'ipp://127.0.0.1:8631/ipp/print'
 gap = 0.0
 beat = time.monotonic()
 
@@ -84,6 +89,19 @@ def do(key, value=None, error=''):
 
 def printer(name):
     return next((p for p in service.snapshot()['printers'] if p['id'] == name), None)
+
+
+def reachable_by_name():
+    """cupsd reaches a discovered printer by its .local name. Without a network
+    that connection comes from this computer, and the newer simulator refuses it."""
+    import http.client
+    import socket
+    conn = http.client.HTTPConnection('127.0.0.1', 8631, timeout=10)
+    try:
+        conn.request('GET', '/', headers={'Host': socket.gethostname() + '.local:8631'})
+        return conn.getresponse().status != 400
+    finally:
+        conn.close()
 
 
 def opened():
@@ -140,6 +158,20 @@ def admin():
 
     spin(lambda s: s['nearby'], 'the printer is nearby again')
     check(service.snapshot()['nearby'][0]['id'] == token, 'its token is stable')
+    if reachable_by_name():
+        nearby(token)
+    else:
+        print('SKIPPED adding the nearby printer and its temporary queue: this simulator refuses its own name')
+
+    service.message('search', True)
+    check(service.snapshot()['searching'], 'searching')
+    spin(lambda s: not s['searching'], 'the search finished')
+    print(service.snapshot()['nearby'])
+    check([d['name'] for d in service.snapshot()['nearby']] == ['Sim Printer'], 'the search merges its results')
+    do('addAddress', URI)
+
+
+def nearby(token):
     do('add', token)
     check(printer('Sim_Printer')['status'] == 'Ready', 'added from nearby')
     do('remove', 'Sim_Printer')
@@ -157,19 +189,12 @@ def admin():
               '"Sim_Printer")["printer-is-temporary"])') == 'False', 'CUPS agrees')
     do('remove', 'Sim_Printer')
 
-    service.message('search', True)
-    check(service.snapshot()['searching'], 'searching')
-    spin(lambda s: not s['searching'], 'the search finished')
-    print(service.snapshot()['nearby'])
-    check([d['name'] for d in service.snapshot()['nearby']] == ['Sim Printer'], 'the search merges its results')
-    do('addAddress', URI)
-
 
 def denied(sentence):
     opened()
     check(printer('Sim_Printer'), 'anyone can see printers')
     for key, value in (('pause', 'Sim_Printer'), ('default', 'Sim_Printer'), ('remove', 'Sim_Printer'),
-                       ('addAddress', URI.replace('localhost', '127.0.0.1'))):
+                       ('addAddress', URI.replace('127.0.0.1', '[::1]'))):
         do(key, value, sentence)
     check(printer('Sim_Printer')['state'] == 'idle' and len(service.snapshot()['printers']) == 1, 'nothing changed')
     service.message('search', True)
@@ -207,6 +232,47 @@ def helped():
     check(not service.snapshot()['error'], 'searched through the helper')
 
 
+def subscriptions():
+    import cups
+    try:
+        return [s for s in cups.Connection().getSubscriptions('/', my_subscriptions=True)
+                if s.get('notify-recipient-uri') == 'dbus://']
+    except cups.IPPError:
+        return []
+
+
+def watching(administrator):
+    """The page stays closed. Only cupsd's announcements on the system bus say that anything happened."""
+    reports = []
+
+    def ended(title):
+        return [how for _, done in reports for job, how in done if job['title'] == title]
+
+    service.watch(lambda queued, done: reports.append((queued, done)))
+    spin(lambda _: service._subscribed and not service._queued, 'cupsd accepts the subscription')
+    check(len(subscriptions()) == 1, 'one subscription for this login')
+    check(service.backend.subscribe() and len(subscriptions()) == 1, 'a restarted shell renews it')
+    check(not service._active and not service._timer and not reports, 'an idle queue is not polled')
+
+    run('lp', '-s', '-d', 'Sim_Printer', '-t', 'Trip Report', '/etc/hostname')
+    spin(lambda _: reports and any(j['title'] == 'Trip Report' for j in reports[-1][0]) or ended('Trip Report'),
+         'an announcement shows the new document')
+    spin(lambda _: ended('Trip Report') == ['completed'], 'its completion is reported')
+    spin(lambda _: not service._timer and not service._queued, 'polling ends with the last document')
+    check(not service._active, 'the page never opened')
+
+    if administrator:
+        run('cupsdisable', 'Sim_Printer')
+        run('lp', '-s', '-d', 'Sim_Printer', '-t', 'Boarding pass', '/etc/hostname')
+        spin(lambda _: reports[-1][0] and reports[-1][0][-1]['problem'] == 'Paused',
+             'a document sent to a paused printer is stuck')
+        check(service.cancel(reports[-1][0][-1]['id']), 'it can be canceled without the page')
+        spin(lambda _: ended('Boarding pass') == ['canceled'], 'the cancel is reported')
+        run('cupsenable', 'Sim_Printer')
+        spin(lambda _: not service._settle and not service._queued, 'the queue settles')
+    check(all(job['mine'] for queued, _ in reports for job in queued), "only the person's own documents")
+
+
 def hung():
     printers.STALLED_SECONDS = 2
     service.message('pageActive', True)
@@ -219,8 +285,11 @@ def stopped():
 
 
 {'admin': admin, 'missing-helper': lambda: denied(printers.NOT_ALLOWED),
- 'refused': lambda: denied(printers.NOT_APPROVED), 'helped': helped, 'hung': hung, 'stopped': stopped}[sys.argv[1]]()
+ 'refused': lambda: denied(printers.NOT_APPROVED), 'helped': helped, 'hung': hung, 'stopped': stopped,
+ 'watching': lambda: watching(True), 'watching-visitor': lambda: watching(False)}[sys.argv[1]]()
 service.shutdown()
+if sys.argv[1].startswith('watching'):
+    check(not subscriptions(), 'the subscription is given back')
 check(gap < .5, f'the main loop never waited (longest gap {gap * 1000:.0f} ms)')
 PY
 as() {
@@ -243,6 +312,8 @@ for _ in {1..50}; do
 done
 
 as tester admin
+as tester watching
+as visitor watching-visitor
 
 helper=/usr/share/dbus-1/system-services/org.opensuse.CupsPkHelper.Mechanism.service
 mv "$helper" /tmp/helper.service

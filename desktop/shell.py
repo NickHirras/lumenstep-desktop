@@ -34,6 +34,7 @@ from clock_calendar import CalendarPopover
 from workspaces import WorkspaceController
 from privacy import PrivacyController
 from activities import ActivitiesController
+import printers
 from continuity import ContinuityService
 from dictation import DictationController
 from lumen_mcp import MCPController
@@ -496,6 +497,9 @@ class Desktop:
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
         self.activities = ActivitiesController(self)
+        self.print_feedback = printers.PrintFeedback(
+            self.settings.printer_service, activities=self.activities, notices=self.notifications,
+            show=lambda: self.settings.show('printers'))
         self._was_locked = False
         self.mcp = MCPController(
             self,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenChoice.h"
 
 // Just three visible items in a potentially large model. Never publish the
 // private identifiers. Real controls can coexist with the painted rows.
@@ -8,10 +9,25 @@
     NSArray *ids;
     NSIndexSet *selection;
     NSUInteger cursor, first, largeQueries;
-    BOOL grid, disabled;
+    BOOL grid, disabled, byDate;
     NSTextField *search;
 }
 @end
+// LumenKit reviews are child views with this role.
+@interface Sheet : NSView
+@end
+@implementation Sheet
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (NSString *)accessibilityLabel { return @"Review"; }
+@end
+static LMChoice *fruit(NSRect frame) {
+    LMChoice *choice = [[[LMChoice alloc] initWithFrame:frame pullsDown:NO] autorelease];
+    [choice setAutoenablesItems:NO];
+    [choice setToolTip:@"Fruit"];
+    [choice addItemsWithTitles:[NSArray arrayWithObjects:@"Apple", @"Banana", @"Cherry", nil]];
+    [[choice itemAtIndex:1] setEnabled:NO];
+    return choice;
+}
 @implementation Collection
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -69,6 +85,40 @@
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
     [[self window] setTitle:[@"Opened " stringByAppendingString:[self lumenAccessibilityLabelAtIndex:i]]];
     return YES;
+}
+// Shift+F10 opens this through the theme. The menu keeps the keyboard focus here.
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    BOOL inSheet = [[self superview] isKindOfClass:[Sheet class]];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Sample actions"] autorelease];
+    NSMenu *sort = [[[NSMenu alloc] initWithTitle:@"Sort By"] autorelease];
+    [menu setAutoenablesItems:NO];
+    [sort setAutoenablesItems:NO];
+    [[menu addItemWithTitle:inSheet ? @"Close Review" : @"Review" action:inSheet ? @selector(closeReview:) :
+        @selector(review:) keyEquivalent:@""] setTarget:self];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Unavailable" action:@selector(review:) keyEquivalent:@""] setEnabled:NO];
+    [menu setSubmenu:sort forItem:[menu addItemWithTitle:@"Sort By" action:NULL keyEquivalent:@""]];
+    for (NSString *name in [NSArray arrayWithObjects:@"Name", @"Date", nil]) {
+        NSMenuItem *item = [sort addItemWithTitle:name action:@selector(sort:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setState:[name isEqual:@"Date"] == byDate ? NSOnState : NSOffState];
+    }
+    return menu;
+}
+- (void)sort:(NSMenuItem *)item { byDate = [[item title] isEqual:@"Date"]; }
+- (void)review:(id)sender {
+    NSView *content = [[self window] contentView];
+    Sheet *sheet = [[[Sheet alloc] initWithFrame:[content bounds]] autorelease];
+    Collection *view = [[[Collection alloc] initWithFrame:NSMakeRect(14, 130, 352, 180)] autorelease];
+    [sheet addSubview:view];
+    [sheet addSubview:fruit(NSMakeRect(14, 90, 160, 28))];
+    [content addSubview:sheet];
+    [[self window] makeFirstResponder:view];
+}
+- (void)closeReview:(id)sender {
+    NSView *sheet = [self superview], *content = [sheet superview];
+    [[self window] makeFirstResponder:[[content subviews] objectAtIndex:0]];
+    [sheet removeFromSuperview];
 }
 - (void)keyDown:(NSEvent *)event {
     NSString *key = [event charactersIgnoringModifiers];

@@ -13,10 +13,6 @@
 - (NSString *)accessibilityLabel {
     return [NSString stringWithFormat:@"%@, %@",[self toolTip],[self titleOfSelectedItem] ?: @""];
 }
-- (BOOL)accessibilityPerformPress {
-    if (![self isEnabled]) return NO;
-    [self mouseDown:nil]; return YES;
-}
 @end
 
 @interface LMPreferenceLabel : NSTextField {

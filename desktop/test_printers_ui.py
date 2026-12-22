@@ -157,6 +157,17 @@ class Driver:
     def focused(self, name):
         assert self.focus() == [name], (name, self.focus())
 
+    def menu(self):
+        """The names in the open menu, or None when no menu is open."""
+        menus = [node for node in self.nodes() if node.get_role() == Atspi.Role.MENU]
+        assert len(menus) <= 1, [node.get_name() for node in menus]
+        if not menus:
+            return None
+        items = [menus[0].get_child_at_index(index) for index in range(menus[0].get_child_count())]
+        roles = (Atspi.Role.MENU_ITEM, Atspi.Role.CHECK_MENU_ITEM)
+        assert all(item.get_role() in roles for item in items), [item.get_role_name() for item in items]
+        return [item.get_name() for item in items]
+
     def enabled(self, name):
         return self.node(name).get_state_set().contains(Atspi.StateType.ENABLED)
 
@@ -165,8 +176,8 @@ class Driver:
         self.process.wait(5)
 
 
-def appearance(mode):
-    Path(os.environ['XDG_RUNTIME_DIR'], 'lumen-appearance').write_text(f'{mode} 4263EB 0\n')
+def appearance(mode, accent='4263EB', tint=0):
+    Path(os.environ['XDG_RUNTIME_DIR'], 'lumen-appearance').write_text(f'{mode} {accent} {tint}\n')
     time.sleep(0.9)
 
 
@@ -239,6 +250,34 @@ def check_default(d):
     assert d.press('space', 'Return') == []
     assert d.press('space', 'Down', 'Return') == [['printers.default', 'Office_Laser']]
     d.push(sample())
+
+    # The same choice through assistive technology.
+    def checked():
+        return [node.get_name() for node in d.nodes() if node.get_state_set().contains(Atspi.StateType.CHECKED)
+                and node.get_role() == Atspi.Role.CHECK_MENU_ITEM]
+
+    assert d.menu() is None
+    assert Atspi.Action.do_action(d.node('Default printer, Office Laser'), 0)
+    d.focused('Office Laser')
+    assert d.menu() == ['Office Laser', 'Studio Inkjet', 'Label Printer'] and checked() == ['Office Laser']
+    d.key('Down')
+    d.focused('Studio Inkjet')
+    d.messages(0.1)
+    # The same titles name rows elsewhere on the page, so take the item from the menu.
+    menu = next(node for node in d.nodes() if node.get_role() == Atspi.Role.MENU)
+    assert Atspi.Action.do_action(menu.get_child_at_index(1), 0)
+    d.last = d.messages()
+    assert d.last == [['printers.default', 'Studio_Inkjet']]
+    d.push(sample(default='Studio_Inkjet'))
+    assert d.menu() is None
+    d.focused('Default printer, Studio Inkjet')
+    d.push(none)
+    d.key('space')
+    assert d.menu() == ['None', 'Office Laser', 'Studio Inkjet', 'Label Printer'] and checked() == ['None']
+    d.key('Escape')
+    assert d.menu() is None
+    d.focused('Default printer, None')
+    d.push(sample())
     print('default printer')
 
 
@@ -277,11 +316,11 @@ def check_actions(d):
 
 def check_pointer(d):
     """The same commands by pointer, aimed through each control's reported position."""
-    def click(name, dx=0, dy=0):
+    def click(name):
         d.messages(0.1)
         box = d.node(name).get_extents(Atspi.CoordType.SCREEN)
         assert box.width > 0 and box.height > 0, (name, box.x, box.y, box.width, box.height)
-        d.xdo('mousemove', str(box.x + box.width // 2 + dx), str(box.y + box.height // 2 + dy),
+        d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2),
               'sleep', '.3', 'click', '1')
         d.last = d.messages()
         return d.last
@@ -294,12 +333,20 @@ def check_pointer(d):
     assert click('Resume Label Printer') == [['printers.resume', 'Label_Printer']]
     assert click('Cancel Quarterly report.pdf on Studio Inkjet') == [['printers.job.cancel', 41]]
     assert click('Add Kitchen Inkjet') == [['printers.add', 'n1']]
-    # Menu items are not exposed by name. They open below the trigger, trailing edges aligned.
     more = 'More actions for Office Laser'
+    assert d.menu() is None
     assert click(more) == []
-    assert click(more, -150, 36) == [['printers.pause', 'Office_Laser']]
+    assert d.menu() == ['Pause', 'Remove…'] and d.enabled('Pause') and d.enabled('Remove…')
+    assert click('Pause') == [['printers.pause', 'Office_Laser']]
+    assert d.menu() is None, 'a closed menu is still exposed'
+    assert click('More actions for Label Printer') == []
+    assert d.menu() == ['Print Test Page', 'Remove…']
+    assert Atspi.Action.do_action(d.node('Print Test Page'), 0)
+    d.last = d.messages()
+    assert d.last == [['printers.test', 'Label_Printer']]
+    assert d.menu() is None
     assert click(more) == []
-    assert click(more, -150, 77) == []
+    assert click('Remove…') == []
     assert click('Cancel') == [], 'Cancel in the review sheet removed the printer'
     assert 'Remove printer?' not in d.names()
     assert click('Search for Printers') == [['printers.search', True]]
@@ -481,7 +528,17 @@ def check_sizes(d):
     d.resize(900, 1290)
     d.shot('printers-large-text')
     d.push(sample())
-    print('Dark, 320 units and large text')
+    # A tinted appearance with another accent repaints the page and keeps it legible.
+    d.shot('printers-plain')
+    for mode in ('light', 'dark'):
+        appearance(mode, 'D6336C', 1)
+        d.shot(f'printers-tinted-{mode}')
+    changed = subprocess.run(['compare', '-metric', 'AE', f'{OUT}/printers-plain.png', f'{OUT}/printers-tinted-light.png', 'null:'],
+                             capture_output=True, text=True).stderr.split()[0]
+    assert float(changed) > 0, 'the tint and accent did not reach the page'
+    Path(OUT, 'printers-plain.png').unlink()
+    appearance('light')
+    print('Dark, 320 units, large text and tint')
 
 
 if __name__ == '__main__':

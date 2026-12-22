@@ -4,6 +4,10 @@
 CUPS calls block, so PrinterService runs each one on a single worker thread and
 hands the result back to the GLib main loop. Job titles, device URIs and typed
 addresses are private: nothing in this module logs them.
+
+With the page closed the service polls nothing. It asks cupsd to announce
+changes on the system bus and reads only when one arrives, so PrintFeedback can
+show the person's own documents in Activities and say when one is stuck.
 """
 from __future__ import annotations
 
@@ -27,13 +31,22 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from gi.repository import Gio, GLib
 
 POLL_SECONDS = 4
+WATCH_SECONDS = 10          # with the page closed, while one of the person's documents is queued
 STALLED_SECONDS = 15        # a status read slower than this means CUPS is not answering
+SETTLE_MILLISECONDS = 400   # cupsd announces one change several times
+BLOCKED_SECONDS = 20        # a printer that is waking up is offline for a moment
+LEASE_SECONDS = 86400       # cupsd forgets a subscription nobody renews
+LEASE_CHECK_SECONDS = 900
 SEARCH_SECONDS = 8
 PROBE_SECONDS = 10
 PROBE_BYTES = 4 << 20
 PROMPT_MILLISECONDS = 300_000  # leave time to type an administrator password
 
 HELPER = 'org.opensuse.CupsPkHelper.Mechanism'
+NOTIFIER = 'org.cups.cupsd.Notifier'
+NOTIFIER_PATH = '/org/cups/cupsd/Notifier'
+# The -state-changed events include created, completed, stopped and restarted.
+EVENTS = ['job-state-changed', 'printer-state-changed', 'printer-added', 'printer-deleted', 'printer-modified']
 WEB_INTERFACE = 'http://localhost:631/'
 
 ADDRESS_HELP = ('Enter a host name, an IP address or an ipp:// address, '
@@ -90,6 +103,7 @@ SEVERITIES = ('', 'warning', 'error')
 
 PRINTER_IDLE, PRINTER_PROCESSING, PRINTER_STOPPED = 3, 4, 5
 JOB_HELD, JOB_PROCESSING, JOB_STOPPED = 4, 5, 6
+OUTCOMES = {7: 'canceled', 8: 'failed', 9: 'completed'}
 TYPE_CLASS = 1
 SUPPLY_COLORS = {'black': '#000000', 'cyan': '#00AEEF', 'magenta': '#EC008C', 'yellow': '#FFD400'}
 
@@ -182,6 +196,17 @@ def describe_job(state: int, printer: dict | None) -> tuple[str, str]:
             return 'stopped', 'Waiting for the printer'
         return ('printing', 'Printing') if state == JOB_PROCESSING else ('stopped', 'Stopped')
     return 'pending', 'Printer paused' if where == 'paused' else 'Waiting'
+
+
+def job_problem(state: str, printer: dict | None) -> str:
+    """Why a job cannot print until someone acts, in the printer's own words. Empty when it can."""
+    where = (printer or {}).get('state')
+    if state == 'held' or where not in ('attention', 'offline', 'paused'):
+        return ''
+    if where == 'paused':
+        # A printer that only refuses new documents still prints the ones it has.
+        return 'Paused' if state == 'pending' and printer['status'] == 'Paused' else ''
+    return printer['detail'] if where == 'attention' and printer['detail'] else printer['status']
 
 
 def supplies(attrs: dict) -> list[dict]:
@@ -316,6 +341,8 @@ def searched_device(uri: str, attrs: dict) -> dict | None:
     if '._tcp' in host:
         name = re.sub(r'\._[^.]+\._tcp.*$', '', host)
         key = queue_name(name)
+    if not name:
+        return None  # nothing a person could recognize, such as the testfile backend in CUPS 2.4.21
     return make_device(uri, name, model, key=key, driverless=scheme in ('ipp', 'ipps', 'ippusb'),
                        location=attrs.get('device-location', ''))
 
@@ -421,7 +448,7 @@ class CupsBackend:
         mine = conn.getJobs(which_jobs='not-completed', my_jobs=True, requested_attributes=fields)
         jobs = [(number, unquote(str(attrs.get('job-printer-uri', '')).rpartition('/')[2]), attrs)
                 for number, attrs in sorted({**everyone, **mine}.items())]
-        printers = {}
+        printers, queues = {}, {}
         for name, queue_attrs in conn.getPrinters().items():
             if queue_attrs.get('printer-type', 0) & TYPE_CLASS:
                 continue
@@ -433,28 +460,30 @@ class CupsBackend:
                 if error.args[0] == cups.IPP_NOT_FOUND:
                     continue  # removed since getPrinters
                 raise
+            label = clean_text(queue_attrs.get('printer-info'), name.replace('_', ' '))
+            # A printer used straight from a print dialog has a temporary queue.
+            # It is not an added printer, but its jobs wait on it all the same.
+            queues[name] = dict(name=label, **describe_printer(
+                queue_attrs.get('printer-state', PRINTER_IDLE), queue_attrs.get('printer-state-reasons'),
+                bool(attrs.get('printer-is-accepting-jobs', True)),
+                any('toner' in str(kind) for kind in _items(attrs.get('marker-types')))))
             if attrs.get('printer-is-temporary'):
                 continue
             uri = str(queue_attrs.get('device-uri', ''))
-            label = clean_text(queue_attrs.get('printer-info'), name.replace('_', ' '))
             printers[name] = dict(
-                id=name, uri=strip_credentials(uri), name=label,
+                queues[name], id=name, uri=strip_credentials(uri),
                 model=clean_model(queue_attrs.get('printer-make-and-model')),
                 location=clean_text(queue_attrs.get('printer-location')), connection=connection(uri, label),
-                jobs=sum(target == name for _, target, _ in jobs), supplies=supplies(attrs),
-                **describe_printer(
-                    queue_attrs.get('printer-state', PRINTER_IDLE), queue_attrs.get('printer-state-reasons'),
-                    bool(attrs.get('printer-is-accepting-jobs', True)),
-                    any('toner' in str(kind) for kind in _items(attrs.get('marker-types')))))
+                jobs=sum(target == name for _, target, _ in jobs), supplies=supplies(attrs))
         shown = []
         for number, target, attrs in jobs:
-            printer = printers.get(target)
-            state, status = describe_job(attrs.get('job-state', 0), printer)
+            queue = queues.get(target)
+            state, status = describe_job(attrs.get('job-state', 0), queue)
             shown.append(dict(
-                id=number, printer=target, printerName=printer['name'] if printer else target.replace('_', ' '),
+                id=number, printer=target, printerName=queue['name'] if queue else target.replace('_', ' '),
                 title=clean_text(attrs.get('job-name'), 'Untitled document'),
                 owner=clean_text(attrs.get('job-originating-user-name')), mine=number in mine, state=state,
-                status=status, canCancel=True))
+                status=status, problem=job_problem(state, queue), canCancel=True))
         default = self._default(conn)
         return dict(printers=sorted(printers.values(), key=lambda p: p['name'].casefold()), jobs=shown,
                     default=default if default in printers else '')
@@ -471,6 +500,61 @@ class CupsBackend:
         except OSError:
             pass
         return (conn.getDefault() or '').partition('/')[0]
+
+    def outcome(self, number: int) -> str:
+        """How a job that left the queue ended, or '' when cupsd no longer says."""
+        try:
+            conn = self._connect()
+        except Unavailable:
+            return ''
+        try:
+            state = conn.getJobAttributes(number, requested_attributes=['job-state']).get('job-state')
+        except (self._module.IPPError, self._module.HTTPError, RuntimeError):
+            return ''
+        return OUTCOMES.get(state, '')
+
+    @staticmethod
+    def _lease() -> str:
+        return os.path.join(GLib.get_user_runtime_dir(), 'lumenstep-printers-subscription')
+
+    def subscribe(self) -> bool:
+        """Have cupsd announce changes on the system bus, renewing this login's subscription if it has one."""
+        conn, cups = self._connect(), self._module
+        try:
+            with open(self._lease(), encoding='ascii') as lease:
+                conn.renewSubscription(int(lease.read()), lease_duration=LEASE_SECONDS)
+            return True
+        except (OSError, ValueError, cups.IPPError, cups.HTTPError, RuntimeError):
+            pass  # none yet, or it ran out while the computer slept
+        try:
+            number = conn.createSubscription('/', events=EVENTS, recipient_uri='dbus://',
+                                             lease_duration=LEASE_SECONDS)
+        except (cups.IPPError, cups.HTTPError, RuntimeError):
+            return False  # cupsd has no D-Bus notifier
+        try:
+            with open(self._lease(), 'w', encoding='ascii') as lease:
+                lease.write(str(number))
+        except OSError:
+            # Without the note, each later attempt would add another subscription.
+            try:
+                conn.cancelSubscription(number)
+            except (cups.IPPError, cups.HTTPError, RuntimeError):
+                pass
+            return False
+        return True
+
+    def unsubscribe(self) -> None:
+        try:
+            with open(self._lease(), encoding='ascii') as lease:
+                number = int(lease.read())
+            os.unlink(self._lease())
+            conn = self._connect()
+        except (OSError, ValueError, Unavailable):
+            return
+        try:
+            conn.cancelSubscription(number)
+        except (self._module.IPPError, self._module.HTTPError, RuntimeError):
+            pass  # it runs out by itself
 
     def discover(self) -> list[dict]:
         # Takes a second. cups.enumDests offers the same with a time limit, but it
@@ -562,6 +646,13 @@ class CupsBackend:
                            location=device['location'])
             except _Denied:
                 self._helper('add', 'PrinterAdd', '(sssss)', name, uri, 'everywhere', label, device['location'])
+            # CUPS 2.4.21 leaves a new queue paused and refusing documents. 2.4.10 opened it.
+            state = self._call('add', conn.getPrinterAttributes, name,
+                               requested_attributes=['printer-state', 'printer-is-accepting-jobs'])
+            if state.get('printer-state') == PRINTER_STOPPED:
+                self._change('add', conn.enablePrinter, (name,), 'PrinterSetEnabled', '(sb)', name, True)
+            if not state.get('printer-is-accepting-jobs', True):
+                self._change('add', conn.acceptJobs, (name,), 'PrinterSetAcceptJobs', '(sbs)', name, True, '')
         except PrinterError:
             # cupsd keeps a broken queue behind when the printer does not answer.
             if name in self._call('add', self._connect().getPrinters):
@@ -643,6 +734,7 @@ class FixtureBackend:
         self.printers = [dict(p) for p in self.data.get('printers', ())]
         self.jobs = [dict(j) for j in self.data.get('jobs', ())]
         self.default_id = self.data.get('default') or next((p['id'] for p in self.printers if p.get('default')), '')
+        self.outcomes: dict[int, str] = {}
 
     def open_advanced(self) -> None:
         pass
@@ -650,9 +742,25 @@ class FixtureBackend:
     def read(self) -> dict:
         if not self.data.get('available', True):
             raise Unavailable(self.data.get('reason') or 'stopped')
+        printers = {p['id']: p for p in self.printers}
         return dict(printers=[dict(p, uri='', jobs=sum(j['printer'] == p['id'] for j in self.jobs))
                               for p in self.printers],
-                    jobs=[dict(j) for j in self.jobs], default=self.default_id)
+                    jobs=[dict(j, problem=job_problem(j['state'], printers.get(j['printer']))) for j in self.jobs],
+                    default=self.default_id)
+
+    def outcome(self, number: int) -> str:
+        return self.outcomes.get(number, '')
+
+    def finish(self, number: int, outcome: str = 'completed') -> None:
+        """For tests: a job leaves the queue the way a printer would end it."""
+        self.jobs = [j for j in self.jobs if j['id'] != number]
+        self.outcomes[number] = outcome
+
+    def subscribe(self) -> bool:
+        return True
+
+    def unsubscribe(self) -> None:
+        pass
 
     def _devices(self, key: str) -> list[dict]:
         return [dict(key=d['id'], uri='', model='', location='', name=d['name'], detail=d['detail'],
@@ -695,7 +803,7 @@ class FixtureBackend:
 
     def cancel(self, number: int) -> None:
         time.sleep(self.delay)
-        self.jobs = [j for j in self.jobs if j['id'] != number]
+        self.finish(number, 'canceled')
         for printer in self.printers:
             if printer['state'] == 'printing' and not any(j['printer'] == printer['id'] for j in self.jobs):
                 printer.update(describe_printer(PRINTER_IDLE))
@@ -735,8 +843,17 @@ class PrinterService:
         self._tokens: dict[str, str] = {}
         self._searching = False
         self._active = self._stopped = False
-        self._timer = 0
+        self._timer = self._interval = 0
         self._last: dict = {}
+        # Following the person's own jobs with the page closed. See watch().
+        self._listener: Callable[[list, list], None] | None = None
+        self._mine: dict[int, dict] = {}      # replaced, never changed: the worker reads it
+        self._ended: list[tuple[dict, str]] = []
+        self._reported = False
+        self._subscribed = self._again = False
+        self._renew_at = 0.0
+        self._bus = None
+        self._signals = self._settle = self._lease_timer = 0
 
     def snapshot(self) -> dict:
         data, default = self._data, self._data['default']
@@ -750,7 +867,8 @@ class PrinterService:
                            supplies=[dict(s) for s in p['supplies']],
                            operation=self._pending.get(('printer', p['id']), ''))
                       for p in data['printers']],
-            jobs=[dict(j, operation=self._pending.get(('job', j['id']), '')) for j in data['jobs']],
+            jobs=[dict({k: v for k, v in j.items() if k != 'problem'},
+                       operation=self._pending.get(('job', j['id']), '')) for j in data['jobs']],
             nearby=[dict(id=self._tokens[d['key']], name=d['name'], detail=d['detail'], driverless=d['driverless'],
                          operation=self._pending.get(('nearby', d['key']), ''))
                     for d in self._devices()])
@@ -766,6 +884,7 @@ class PrinterService:
         return devices
 
     def _changed(self, force: bool = False) -> None:
+        self._report()
         state = self.snapshot()
         if (force or state != self._last) and self._on_change is not None and not self._stopped:
             self._last = state
@@ -783,6 +902,12 @@ class PrinterService:
     def _serve(self) -> None:
         while (item := self._work.get()) is not None:
             kind, work, done = item
+            if done is None:  # the last request before the shell leaves
+                try:
+                    work()
+                except Exception:
+                    pass
+                continue
             if self._stopped:
                 continue
             self._running = (kind, time.monotonic())
@@ -808,27 +933,47 @@ class PrinterService:
     def _apply(self, data: dict | None, reason: str) -> None:
         self._loaded = True
         self._reason = reason
+        ended = {}
         if reason:
             self._data, self._nearby, self._found = dict(printers=[], jobs=[], default=''), [], []
         elif data is not None:
+            ended = data.pop('ended', {})
             self._data = data
+        else:
+            return
+        mine = {j['id']: j for j in self._data['jobs'] if j['mine']} if self._listener else {}
+        self._ended += [(job, ended.get(number, '')) for number, job in self._mine.items() if number not in mine]
+        self._mine = mine
+        self._pace()
 
     # Reading
 
+    def _read(self) -> dict:
+        """On the worker: the status, and how each of the person's jobs that left the queue ended."""
+        watched = tuple(self._mine)
+        data = self.backend.read()
+        listed = {j['id'] for j in data['jobs']}
+        data['ended'] = {number: self.backend.outcome(number) for number in watched if number not in listed}
+        return data
+
     def _poll(self) -> None:
-        """Queue a status read and a discovery unless the last ones are still waiting."""
+        """Queue a status read unless one is waiting, and a discovery while the page shows nearby printers."""
         def read_done(data, reason, _error):
             self._queued.discard('read')
             self._apply(data, reason)
+            if self._again:
+                # An announcement arrived while this read may already have passed its subject.
+                self._again = False
+                self.notice()
 
         def discover_done(devices, _reason, _error):
             self._queued.discard('discover')
             if self._active and devices is not None:
                 self._nearby = devices
 
-        for kind, work, done in (('read', self.backend.read, read_done),
+        for kind, work, done in (('read', self._read, read_done),
                                  ('discover', self.backend.discover, discover_done)):
-            if kind not in self._queued:
+            if kind not in self._queued and (kind == 'read' or self._active):
                 self._queued.add(kind)
                 self._submit(kind, work, done)
 
@@ -840,18 +985,111 @@ class PrinterService:
         self._poll()
         return True
 
+    def _pace(self) -> None:
+        """Poll while the page is open, and slowly while a document of the person's is queued.
+
+        Otherwise never: each request would wake a cupsd that exits when idle.
+        """
+        seconds = 0 if self._stopped else POLL_SECONDS if self._active else WATCH_SECONDS if self._mine else 0
+        if seconds != self._interval:
+            if self._timer:
+                GLib.source_remove(self._timer)
+            self._interval = seconds
+            self._timer = GLib.timeout_add_seconds(seconds, self._tick) if seconds else 0
+
     def set_active(self, active: bool) -> None:
-        """Poll only while the page is open: each request would wake a socket-activated cupsd."""
+        """The page opened or closed."""
         if self.backend is None or self._stopped or active == self._active:
             return
         self._active = active
+        self._pace()
         if active:
             self._can_advanced = self.backend.can_advanced
-            self._timer = GLib.timeout_add_seconds(POLL_SECONDS, self._tick)
             self._poll()
+            if self._listener and not self._subscribed:
+                self._subscribe()  # the print service may have been installed or started since
         else:
-            GLib.source_remove(self._timer)
-            self._timer, self._searching, self._found = 0, False, []
+            self._searching, self._found = False, []
+
+    # Following jobs with the page closed
+
+    def watch(self, listener: Callable[[list, list], None]) -> None:
+        """Follow the person's own documents from sign-in without polling.
+
+        `listener(jobs, ended)` gets their queued jobs after every read that
+        could have changed them, and each (job, outcome) that left the queue.
+        """
+        if self.backend is None or self._stopped or self._listener is not None:
+            return
+        self._listener = listener
+        try:
+            # Anyone on the system bus can send this signal. It only ever prompts a
+            # read, at most one per SETTLE_MILLISECONDS, and nothing it carries is used.
+            self._bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            self._signals = self._bus.signal_subscribe(
+                None, NOTIFIER, None, NOTIFIER_PATH, None, Gio.DBusSignalFlags.NONE, lambda *_: self.notice())
+        except GLib.Error:
+            self._bus = None  # a session without a system bus has no print service either
+        self._subscribe()
+        self._lease_timer = GLib.timeout_add_seconds(LEASE_CHECK_SECONDS, self._lease_due)
+
+    def notice(self) -> None:
+        """The print service announced a change. Read once the announcements settle."""
+        if self.backend is None or self._stopped or self._settle:
+            return
+        if 'read' in self._queued:
+            self._again = True
+            return
+
+        def settled():
+            self._settle = 0
+            self._poll()
+            return False
+
+        self._settle = GLib.timeout_add(SETTLE_MILLISECONDS, settled)
+
+    def _subscribe(self) -> None:
+        if 'subscribe' in self._queued:
+            return
+
+        def done(subscribed, reason, _error):
+            self._queued.discard('subscribe')
+            first, self._subscribed = not self._subscribed, bool(subscribed)
+            # Timers stop while the computer sleeps, so the renewal goes by the wall clock.
+            # Without a print service, wait for the page to ask again.
+            self._renew_at = time.time() + (LEASE_SECONDS / 2 if subscribed else 0 if reason != 'missing'
+                                            else float('inf'))
+            if subscribed and first:
+                self._poll()  # documents queued before the shell started
+
+        self._queued.add('subscribe')
+        self._submit('subscribe', self.backend.subscribe, done)
+
+    def _lease_due(self) -> bool:
+        if time.time() >= self._renew_at:
+            self._subscribe()
+        return True
+
+    def _report(self) -> None:
+        if self._listener is None:
+            return
+        jobs = [dict(j, canceling=self._pending.get(('job', j['id'])) == 'cancel') for j in self._mine.values()]
+        ended, self._ended = self._ended, []
+        if jobs or ended or self._reported:
+            self._reported = bool(jobs)
+            self._listener(jobs, ended)
+
+    @property
+    def page_open(self) -> bool:
+        return self._active
+
+    def cancel(self, number: int) -> bool:
+        """Cancel one of the person's own documents from outside the page."""
+        if self._stopped or number not in self._mine or ('job', number) in self._pending:
+            return False
+        self._change('job', number, 'cancel', number)
+        self._changed()
+        return True
 
     # Changing
 
@@ -867,7 +1105,7 @@ class PrinterService:
                 getattr(backend, operation)(*args)
             except PrinterError as failure:
                 error = str(failure)
-            return error, backend.read()
+            return error, self._read()
 
         def done(result, reason, error):
             self._pending.pop((kind, target), None)
@@ -944,4 +1182,96 @@ class PrinterService:
     def shutdown(self) -> None:
         self.set_active(False)
         self._stopped = True
+        self._pace()
+        for source in (self._settle, self._lease_timer):
+            if source:
+                GLib.source_remove(source)
+        if self._signals:
+            self._bus.signal_unsubscribe(self._signals)
+        self._settle = self._lease_timer = self._signals = 0
+        if self._subscribed:
+            self._work.put(('unsubscribe', self.backend.unsubscribe, None))
         self._work.put(None)
+        if self._subscribed and self._thread is not None:
+            self._thread.join(1)  # a busy cupsd keeps nobody: the subscription runs out by itself
+
+
+# --- Feedback outside the page -----------------------------------------------
+
+class PrintFeedback:
+    """Shows the person's own documents in Activities and says when one needs them.
+
+    Each queued document is a row that opens the Printers page and can be
+    canceled. Documents that wait on a printer share one Needs attention entry
+    for that printer, withdrawn when they can print again. A finished document
+    leaves a quiet line in history, a failed one an ordinary notification.
+    Other people's documents never appear.
+    """
+
+    APP = dict(app_key='org.lumenstep.settings.desktop', app_id='org.lumenstep.settings',
+               app_name='Printers', icon_key='LumenSettings')
+    SOURCE = 'org.lumenstep.printers'
+
+    def __init__(self, service: PrinterService, *, activities, notices, show: Callable[[], None]):
+        self._service, self._activities, self._notices, self._show = service, activities, notices, show
+        self._rows: set[int] = set()
+        self._waiting: dict[str, float] = {}  # printer -> when its trouble was first seen
+        self._alerted: dict[str, str] = {}    # printer -> the trouble already reported
+        service.watch(self.update)
+
+    def update(self, jobs: list[dict], ended: list[tuple[dict, str]]) -> None:
+        for job in jobs:
+            status = 'Canceling' if job['canceling'] else job['status']
+            self._activities.set_local(
+                f"print:{job['id']}", **self.APP, label=job['title'], status=f"{status} · {job['printerName']}",
+                can_stop=job['canCancel'] and not job['canceling'], stopping=job['canceling'],
+                command=lambda name, _item, number=job['id']: self._command(number, name))
+        queued = {job['id'] for job in jobs}
+        for number in self._rows - queued:
+            self._activities.drop_local(f'print:{number}')
+        self._rows = queued
+        self._attention(jobs)
+        for job, outcome in ended:
+            self._result(job, outcome)
+
+    def _command(self, number: int, name: str) -> bool:
+        if name == 'show':
+            self._show()
+            return True
+        return name == 'stop' and self._service.cancel(number)
+
+    def _attention(self, jobs: list[dict]) -> None:
+        now, stuck = time.monotonic(), {}
+        for job in jobs:
+            if job['problem']:
+                stuck.setdefault(job['printer'], []).append(job)
+        for printer in [p for p in self._waiting if p not in stuck]:
+            del self._waiting[printer]
+            if self._alerted.pop(printer, None):
+                self._notices.clear_notice(f'printer:{printer}')
+        for printer, waiting in stuck.items():
+            problem, since = waiting[0]['problem'], self._waiting.setdefault(printer, now)
+            # Once per trouble, when it lasts, and not while the page already shows it.
+            if (self._alerted.get(printer) == problem or self._service.page_open
+                    or now - since < BLOCKED_SECONDS):
+                continue
+            self._alerted[printer] = problem
+            self._notices.shell_notice(
+                f'printer:{printer}', source=self.SOURCE, level='attention',
+                summary=f"{waiting[0]['printerName']} · {problem}",
+                body=(f"“{waiting[0]['title']}” is waiting to print." if len(waiting) == 1
+                      else f'{len(waiting)} documents are waiting to print.'),
+                action='Open Printers', opens=self._show)
+
+    def _result(self, job: dict, outcome: str) -> None:
+        key, title, printer = f"print:{job['id']}", job['title'], job['printerName']
+        if outcome == 'failed':
+            self._notices.shell_notice(
+                key, source=self.SOURCE, summary=f'Could not print “{title}”',
+                body=f'{printer} stopped before the document finished. Check the printer, then print it again.',
+                action='Open Printers', opens=self._show)
+        elif outcome == 'completed' and not self._service.page_open:
+            # The page shows its own queue. A canceled document was the person's choice.
+            self._notices.shell_notice(
+                key, source=self.SOURCE, level='quiet', summary=f'Printed “{title}”', body=printer,
+                action='Open Printers', opens=self._show)

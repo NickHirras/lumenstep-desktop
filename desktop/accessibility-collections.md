@@ -33,6 +33,16 @@ follow them and retain their own focus and text interfaces. Only virtual
 indices participate in Selection. The bridge materializes items on demand,
 keeps their handles through reordering and retires removed handles.
 
+A collection that implements the optional `lumenAccessibilityMenuItemAtIndex:`
+is an open menu. Its NSMenuItems supply availability, check marks and submenus.
+Leave separators out. The highlighted item is reported as focused while the
+view that opened the menu stays first responder. The [theme](../theme/Lumen.m)
+does this for split buttons, bar buttons and context menus, and
+[`LMChoice`](../kit/LumenChoice.h) for its option list, so apps need no code of
+their own. A menu that takes first responder also implements
+`lumenAccessibilityMenuOwner`. Menus opened directly with `popUpContextMenu:`
+are not exposed.
+
 An ordinary NSTableView also exposes row focus and selection. Names come from
 plain NSString columns with standard text cells. The bridge skips hidden,
 secure, custom and formatted cells and avoids reading values when a delegate
@@ -46,4 +56,6 @@ walkthrough. The [fixture](accessibility-test.m) includes a mixed list and
 search field, grid reflow, 10,000 items, a progress bar and an ordinary native table.
 The same run checks [Files](../files/FilesCollection.inc) with real folder rows,
 configurable metadata, keyboard focus independent of selection, activation,
-stale handles and navigation back to the original folder.
+stale handles and navigation back to the original folder. The fixture also opens
+a context menu with a submenu, check marks and an unavailable item, inside and
+outside a review sheet, and a choice list inside one.

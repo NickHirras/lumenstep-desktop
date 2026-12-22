@@ -251,6 +251,86 @@ assert Atspi.Component.grab_focus(d)
 keys('-k', 's')
 wait_for(lambda: collection.get_child_count() == 4)
 capture('collections')
+
+
+def open_menu():
+    keys('-M', 'shift', '-k', 'F10', '-m', 'shift')
+    return wait_for(lambda: find(fixture, role=Role.MENU))
+
+
+def act(node):
+    """The object can disappear with its menu before libatk-bridge replies."""
+    try:
+        Atspi.Action.do_action(node, 0)
+    except GLib.Error:
+        pass
+
+
+events.clear()
+menu = open_menu()
+review, unavailable, sort = children(menu)
+assert menu.get_name() == 'Sample actions'
+assert [o.get_name() for o in children(menu)] == ['Review', 'Unavailable', 'Sort By']
+assert all(o.get_role() == Role.MENU_ITEM and has(o, State.SHOWING) for o in children(menu))
+wait_for(lambda: has(review, State.FOCUSED) and observed('object:state-changed:focused', review))
+assert has(review, State.SELECTED) and not has(d, State.FOCUSED)
+assert not has(unavailable, State.ENABLED) and Atspi.Action.get_n_actions(unavailable) == 0
+assert not Atspi.Component.grab_focus(unavailable)
+time.sleep(.3)  # Let Orca process the first item before moving on.
+keys('-k', 'Down')
+wait_for(lambda: has(sort, State.FOCUSED) and not has(review, State.FOCUSED))
+assert observed('object:selection-changed', menu) and has(sort, State.HAS_POPUP)
+capture('menu')
+act(sort)
+submenu = wait_for(lambda: find(fixture, name='Sort By', role=Role.MENU))
+name, date = children(submenu)
+assert name.get_role() == Role.CHECK_MENU_ITEM and has(name, State.CHECKED)
+assert date.get_role() == Role.MENU_ITEM
+wait_for(lambda: has(name, State.FOCUSED))
+act(date)
+wait_for(lambda: not find(fixture, role=Role.MENU) and has(d, State.FOCUSED))
+act(date)
+menu = open_menu()
+act(menu.get_child_at_index(2))
+submenu = wait_for(lambda: find(fixture, name='Sort By', role=Role.MENU))
+assert [has(o, State.CHECKED) for o in children(submenu)] == [False, True]
+keys('-k', 'Escape')
+wait_for(lambda: not find(fixture, name='Sort By', role=Role.MENU) and find(fixture, role=Role.MENU))
+act(menu.get_child_at_index(0))
+wait_for(lambda: find(fixture, name='Review', role=Role.DIALOG) and not find(fixture, role=Role.MENU))
+# A plain choice, in the review. Its list must not reveal what the review covers.
+choice = find(fixture, role=Role.COMBO_BOX)
+assert choice.get_name() == 'Apple'
+act(choice)
+menu = wait_for(lambda: find(fixture, name='Fruit', role=Role.MENU))
+apple, banana, cherry = children(menu)
+assert [o.get_name() for o in children(menu)] == ['Apple', 'Banana', 'Cherry']
+assert apple.get_role() == Role.CHECK_MENU_ITEM and has(apple, State.CHECKED) and cherry.get_role() == Role.MENU_ITEM
+assert not has(banana, State.ENABLED) and Atspi.Action.get_n_actions(banana) == 0
+assert find(fixture, role=Role.DIALOG) and not find(fixture, role=Role.TABLE)
+wait_for(lambda: has(apple, State.FOCUSED) and has(choice, State.EXPANDED))
+time.sleep(.3)  # Let Orca process the first option before moving on.
+keys('-k', 'Down')
+wait_for(lambda: has(cherry, State.FOCUSED) and not has(apple, State.FOCUSED))
+capture('choice')
+time.sleep(.3)
+keys('-k', 'Escape')
+wait_for(lambda: not find(fixture, role=Role.MENU) and has(choice, State.FOCUSED) and not has(choice, State.EXPANDED))
+assert choice.get_name() == 'Apple'
+act(choice)
+menu = wait_for(lambda: find(fixture, role=Role.MENU))
+act(menu.get_child_at_index(2))
+wait_for(lambda: not find(fixture, role=Role.MENU) and choice.get_name() == 'Cherry' and has(choice, State.FOCUSED))
+print('Choice options, check mark, highlight, cancel, activation, focus return and sheet passed')
+assert Atspi.Component.grab_focus(find(fixture, name='Sample A'))
+menu = open_menu()
+assert menu.get_child_at_index(0).get_name() == 'Close Review' and not find(fixture, role=Role.TABLE)
+act(menu.get_child_at_index(0))
+# The review retired the nodes behind it. They return as new objects.
+collection = wait_for(lambda: not find(fixture, role=Role.DIALOG) and find(fixture, name='Samples', role=Role.LIST_BOX))
+d, c, b, a = children(collection)
+wait_for(lambda: has(d, State.FOCUSED))
+print('Menu names, availability, highlight, submenu, check marks, activation, removal and sheet passed')
 keys('-k', 'x')
 wait_for(lambda: collection.get_child_count() == 3 and has(c, State.FOCUSED))
 assert not has(d, State.FOCUSED)

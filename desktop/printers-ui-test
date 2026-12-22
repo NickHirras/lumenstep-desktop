@@ -22,9 +22,9 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 out=$PWD/build/printers-ui
 rm -rf "$out" && mkdir -p "$out"
 
-[[ -e build/Lumen.theme/Lumen ]] || ./lumen build
+./lumen build
 
-echo "=== Compiling LumenSettings.app into build/printers-ui/ ==="
+echo "=== Compiling LumenSettings.app and the AT-SPI bridge into build/printers-ui/ ==="
 podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime \
@@ -34,6 +34,7 @@ podman run --rm --init --network=none --cpus=4 \
         cd /tmp
         cp -r /source/desktop /source/kit .
         bash desktop/build-settings /out/LumenSettings.app
+        OUT=/out bash desktop/build-accessibility
         # GNUstep always reports left to right, so mirror a second build for the RTL check.
         cat >>desktop/LumenSettings.m <<"RTL"
 @implementation SettingsView (PrintersRTLTest)
@@ -48,7 +49,7 @@ podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=0 \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/theme/Lumen.theme:ro" \
-    -v "$out:/out" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out:/out" \
     "$image" bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         export GNUSTEP_USER_ROOT=/tmp/gs

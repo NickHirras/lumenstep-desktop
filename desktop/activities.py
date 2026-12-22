@@ -655,6 +655,7 @@ class ActivitiesController:
         self._server_watch = 0
         self._peers: dict[int, _PeerConn] = {}
         self._native_items: dict[str, ActivityItem] = {}
+        self._local_handlers: dict[str, object] = {}
         self._mpris_items: dict[str, ActivityItem] = {}
         self._mpris_watches: list[int] = []
         self._mpris_poll_timer = 0
@@ -904,9 +905,34 @@ class ActivitiesController:
         if removed:
             self._emit_changed()
 
+    def set_local(self, item_id: str, *, app_key: str, app_id: str, app_name: str, icon_key: str, label: str,
+                  status: str = '', completed: int = 0, total: int = 0, can_stop: bool = False,
+                  stopping: bool = False, command=None) -> None:
+        """Publish or update work the shell runs itself, such as a print job.
+
+        `command(name, item)` receives 'show' and 'stop' and returns whether it acted.
+        """
+        existing = self._native_items.get(item_id)
+        total = max(0, int(total))
+        item = ActivityItem(
+            id=item_id, source='native', kind='job', app_key=app_key, app_id=app_id,
+            app_name=_clean_text(app_name), icon_key=icon_key, label=_clean_text(label, 'Background task'),
+            status=_clean_text(status), completed=max(0, min(total, int(completed))), total=total,
+            can_stop=can_stop and not stopping, stopping=stopping, can_show=True, pid=os.getpid(),
+            verified_app=True, started_seq=existing.started_seq if existing else self._next_seq(),
+            raw_op_id=item_id)
+        self._local_handlers[item_id] = command
+        if item != existing:
+            self._native_items[item_id] = item
+            self._emit_changed()
+
+    def drop_local(self, item_id: str) -> None:
+        self._local_handlers.pop(item_id, None)
+        if self._native_items.pop(item_id, None) is not None:
+            self._emit_changed()
+
     def _send_peer_command(self, item: ActivityItem, command: str) -> bool:
-        handlers = getattr(self, '_local_handlers', None) or {}
-        local = handlers.get(item.id)
+        local = self._local_handlers.get(item.id)
         if callable(local):
             try:
                 return bool(local(command, item))

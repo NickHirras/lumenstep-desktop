@@ -22,7 +22,21 @@
 @optional
 - (BOOL)lumenAccessibilityIsGrid; // default NO
 - (BOOL)lumenAccessibilityAllowsMultipleSelection; // default YES
+// Makes the collection an open menu. Its items supply availability, check
+// marks and submenus. Omit separators. The focused item is the highlighted one,
+// and the view that opened the menu can remain first responder.
+- (NSMenuItem *)lumenAccessibilityMenuItemAtIndex:(NSUInteger)index;
+// The control that opened the menu, when the menu itself is first responder.
+// Keeps the menu inside the control's review sheet.
+- (NSView *)lumenAccessibilityMenuOwner;
 @end
+
+// Private identities for the items of an open menu.
+static inline NSArray *LMAccessibilityMenuItemIDs(NSArray *items) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:[items count]];
+    for (NSMenuItem *item in items) [ids addObject:[NSString stringWithFormat:@"%p", item]];
+    return ids;
+}
 
 static NSString *const LMAccessibilityCollectionChangedNotification = @"LumenAccessibilityCollectionChanged";
 

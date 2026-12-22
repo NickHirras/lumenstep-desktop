@@ -66,6 +66,15 @@ int main(void) {
     LMChoiceMenu *menu=[[[LMChoiceMenu alloc] init] autorelease];
     [menu open:routes];
     NSCAssert([win firstResponder]==menu,@"Choice menu takes first responder");
+    NSCAssert([routes accessibilityExpanded] && [menu lumenAccessibilityMenuOwner]==routes,@"Expose the open state");
+    NSCAssert([[menu lumenAccessibilityItemIDs] count]==3 && [[menu lumenAccessibilityLabelAtIndex:1] isEqual:@"HDMI / DP 1"],
+        @"Expose every option by title");
+    NSCAssert([[menu lumenAccessibilityMenuItemAtIndex:0] state]==NSOnState && [[menu lumenAccessibilityMenuItemAtIndex:1] state]==NSOffState,
+        @"Mark the selected option");
+    NSCAssert([menu lumenAccessibilityFocusIndex]==0,@"The selected option starts highlighted");
+    NSCAssert(NSMinY([menu lumenAccessibilityFrameAtIndex:1])==NSMaxY([menu lumenAccessibilityFrameAtIndex:0]),@"Report row frames");
+    NSCAssert(![menu lumenAccessibilityFocusAtIndex:2] && ![menu lumenAccessibilityActivateAtIndex:2] &&
+        [win firstResponder]==menu,@"Refuse an unavailable option");
     unichar endKey=NSEndFunctionKey, enterKey='\r';
     NSEvent *toEnd=[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
         windowNumber:[win windowNumber] context:nil
@@ -81,5 +90,10 @@ int main(void) {
         isARepeat:NO keyCode:0];
     [menu keyDown:commit];
     NSCAssert([routes indexOfSelectedItem]==1,@"Disabled Unplugged choice item is skipped by keyboard navigation");
+    NSCAssert(![routes accessibilityExpanded] && [win firstResponder]==routes,@"Closing returns focus to the choice");
+    NSCAssert([routes accessibilityPerformPress] && [routes accessibilityExpanded],@"Press opens the in-window list");
+    id<LMAccessibleCollection> opened=(id)[win firstResponder];
+    NSCAssert([opened lumenAccessibilityFocusIndex]==1 && [opened lumenAccessibilityActivateAtIndex:0],@"Activate an option");
+    NSCAssert([routes indexOfSelectedItem]==0 && ![routes accessibilityExpanded] && [win firstResponder]==routes,@"Commit and close");
     [pool drain]; return 0;
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenBar.inc>
+#import <LumenStep/LumenAccessibleCollection.h>
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -79,6 +80,61 @@ static void pumpDefault(NSTimeInterval seconds) {
         [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:deadline
                               inMode:NSDefaultRunLoopMode dequeue:YES];
     }
+}
+
+// The open menu as the AT-SPI bridge reads it, or nil.
+static NSView<LMAccessibleCollection> *openMenu(NSView *view) {
+    if ([view respondsToSelector:@selector(lumenAccessibilityMenuItemAtIndex:)]) return (id)view;
+    for (NSView *child in [view subviews]) {
+        id found = openMenu(child);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void testMenuAccessibility(NSWindow *win, NSView *host, LMBGTarget *target) {
+    LMSplitButton *split = [[[LMSplitButton alloc] initWithFrame:NSMakeRect(16, 16, 128, LMSizeControl)
+        title:@"Run" target:target action:@selector(primaryAction:)] autorelease];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"More actions"] autorelease];
+    [menu setAutoenablesItems:NO];
+    [[menu addItemWithTitle:@"Pause" action:@selector(itemAction:) keyEquivalent:@""] setTarget:target];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Unavailable" action:@selector(itemAction:) keyEquivalent:@""] setEnabled:NO];
+    NSMenuItem *last = [menu addItemWithTitle:@"Remove…" action:@selector(itemAction:) keyEquivalent:@""];
+    [last setTarget:target];
+    [split setAttachedMenu:menu];
+    [host addSubview:split];
+
+    NSView *content = [win contentView];
+    assert(!openMenu(content));
+    assert([split openMenu:nil]);
+    NSView<LMAccessibleCollection> *pane = openMenu(content);
+    assert([[pane accessibilityLabel] isEqual:@"More actions"]);
+    // Separators are absent, and unavailable items stay in place.
+    assert([[pane lumenAccessibilityItemIDs] count] == 3);
+    assert([[NSSet setWithArray:[pane lumenAccessibilityItemIDs]] count] == 3);
+    NSArray *names = [NSArray arrayWithObjects:@"Pause", @"Unavailable", @"Remove…", nil];
+    CGFloat bottom = 0;
+    for (NSUInteger i = 0; i < 3; i++) {
+        assert([[pane lumenAccessibilityLabelAtIndex:i] isEqual:[names objectAtIndex:i]]);
+        assert([[pane lumenAccessibilityMenuItemAtIndex:i] isEnabled] == (i != 1));
+        NSRect frame = [pane lumenAccessibilityFrameAtIndex:i];
+        assert(NSHeight(frame) == LMSizeTarget && NSMinY(frame) >= bottom);
+        bottom = NSMaxY(frame);
+    }
+    // The highlight is the focused item. It skips unavailable items.
+    assert([pane lumenAccessibilityFocusIndex] == 0);
+    [NSApp sendEvent:keyEvent(win, [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], 0, NO)];
+    assert([pane lumenAccessibilityFocusIndex] == 2);
+    assert([[pane lumenAccessibilitySelection] isEqual:[NSIndexSet indexSetWithIndex:2]]);
+    assert([pane lumenAccessibilityFocusAtIndex:0] && [pane lumenAccessibilityFocusIndex] == 0);
+    target->itemCalls = 0;
+    assert(![pane lumenAccessibilityFocusAtIndex:1] && ![pane lumenAccessibilityActivateAtIndex:1]);
+    assert(target->itemCalls == 0 && [split isMenuOpen]);
+    assert([pane lumenAccessibilityActivateAtIndex:2]);
+    assert(target->itemCalls == 1 && target->lastSender == last);
+    assert(![split isMenuOpen] && !openMenu(content));
+    [split removeFromSuperview];
 }
 
 static void testSplitButton(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMBGTarget *target) {
@@ -388,6 +444,7 @@ int main(void) {
     [win orderFront:nil];
 
     testSplitButton(win, ltrHost, rtlHost, target);
+    testMenuAccessibility(win, ltrHost, target);
     testButtonGroup(win, ltrHost, rtlHost, target);
 
     [ltrHost release];

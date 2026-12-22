@@ -180,6 +180,60 @@ class NotificationStore(unittest.TestCase):
                 self.assertFalse(self.store.live(entry))
                 self.assertFalse(self.store.snooze(entry, 0))
 
+    def test_shell_notices_follow_ordinary_policy_and_cannot_be_claimed(self):
+        from notifications import PRINTERS
+
+        opened = []
+        blocked = self.store.shell_notice('printer:A', source=PRINTERS, level='attention', summary='A · Offline',
+                                          body='“Report” is waiting to print.', action='Open Printers',
+                                          opens=lambda: opened.append('page'))
+        self.assertEqual((blocked.section, blocked.name, blocked.owner, blocked.can_snooze),
+                         ('Needs attention', 'Printers', None, False))
+        self.assertEqual(blocked.actions, {'default': 'Open Printers'})
+        self.store.present.assert_called_once()
+        # A second report of the same trouble updates in place without another cue.
+        again = self.store.shell_notice('printer:A', source=PRINTERS, level='attention', summary='A · Paper jam')
+        self.assertEqual((again.id, len(self.store.entries)), (blocked.id, 1))
+        self.store.present.assert_called_once()
+        # The cooldown holds back the next ordinary cue. History takes it at once.
+        failed = self.store.shell_notice('print:7', source=PRINTERS, summary='Could not print “Report”',
+                                         opens=lambda: opened.append('page'))
+        done = self.store.shell_notice('print:8', source=PRINTERS, level='quiet', summary='Printed “Pass”')
+        self.assertEqual((failed.section, done.section), ('New', 'Quiet'))
+        self.store.present.assert_called_once()
+        self.assertEqual(self.store.counts(), (1, 1))  # the failure is new beside the blocked work
+
+        # No sender can join, replace or withdraw them by claiming the name.
+        spoof = self.send(source=PRINTERS, urgency=2)
+        self.assertEqual(spoof.source, UNKNOWN)
+        self.assertNotEqual(spoof.bundle, again.bundle)
+        with self.assertRaises(ValueError):
+            self.send(owner=':1.9', replace=again.id)
+        self.store.close(spoof)
+
+        # Opening runs in the shell. A result leaves, blocked work stays until cleared.
+        self.assertTrue(self.store.activate(failed, 'default'))
+        self.assertTrue(self.store.activate(again, 'default'))
+        self.assertFalse(self.store.activate(again, 'other'))
+        self.assertEqual((opened, self.store.live(failed), self.store.live(again)), (['page'], False, True))
+        # The action runs in the shell: no bus owner is told that it was invoked.
+        self.assertNotIn('ActionInvoked', [call.args[1] for call in self.store.signal.call_args_list])
+        self.assertTrue(self.store.clear_notice('printer:A'))
+        self.assertFalse(self.store.clear_notice('printer:A'))
+        self.assertEqual(self.store.counts(), (0, 0))
+
+        # The person's choice for the source applies and survives a restart.
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / 'profile')
+            store.shell_notice('print:1', source=PRINTERS, summary='Could not print “Report”')
+            self.assertIn(dict(id=PRINTERS, name='Printers', mode='panel', organize=True),
+                          store.preferences()['apps'])
+            store.set_preference(PRINTERS, 'off')
+            store = Store(Path(directory) / 'profile')
+            self.assertEqual((store.names[PRINTERS], store.modes[PRINTERS]), ('Printers', 'off'))
+            self.assertIsNone(store.shell_notice('printer:A', source=PRINTERS, level='attention', summary='x'))
+            self.assertFalse(store.entries)
+
     def test_system_hazard_priority_escalation_resolution_and_sender_isolation(self):
         from notifications import POWER
 

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenKit.h"
+#import "LumenAccessibleCollection.h"
 
 // Keep pop-up selection in the owning Wayland surface. A transient menu
 // window cannot assume a global screen position or grab the pointer.
-@interface LMChoiceMenu : NSView {
+@interface LMChoiceMenu : NSView <LMAccessibleCollection> {
     NSPopUpButton *button;
     NSInteger first, highlight, count;
     NSRect box;
@@ -26,16 +27,27 @@
 @end
 
 @interface LMChoice : NSPopUpButton
+- (BOOL)accessibilityExpanded; // its option list is open
+- (BOOL)accessibilityPerformPress;
 @end
 
 @implementation LMChoice
 + (Class)cellClass { return [LMChoiceCell class]; }
 - (void)mouseDown:(NSEvent *)event {
-    if (![self isEnabled] || ![self numberOfItems]) return;
+    if (![self isEnabled] || ![self numberOfItems] || [self accessibilityExpanded]) return;
     LMChoiceMenu *menu=[LMChoiceMenu new];
     [menu open:self]; [menu release];
 }
 - (void)keyDown:(NSEvent *)event { [self mouseDown:event]; }
+- (BOOL)accessibilityExpanded {
+    id menu=[[self window] firstResponder];
+    return [menu isKindOfClass:[LMChoiceMenu class]] && [menu lumenAccessibilityMenuOwner]==self;
+}
+// NSPopUpButton's own press opens a separate menu window.
+- (BOOL)accessibilityPerformPress {
+    if (![self isEnabled] || ![self numberOfItems]) return NO;
+    [self mouseDown:nil]; return YES;
+}
 @end
 
 @implementation LMChoiceMenu
@@ -79,6 +91,14 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     [[self window] makeFirstResponder:self];
 }
 - (void)dealloc { [button release]; [super dealloc]; }
+- (void)changed {
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    LMAccessibilityCollectionDidChange(self);
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     LMFill(NSInsetRect(box,-1,-1),0xc2ccdb,8);
@@ -155,7 +175,7 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
         if (next<first || !lmChoiceEnabled(button, next)) next=lmChoiceStep(button, first-1, 1);
         if (next>=first && next<first+count && lmChoiceEnabled(button, next)) highlight=next;
     }
-    [self setNeedsDisplay:YES];
+    [self changed];
 }
 - (void)keyDown:(NSEvent *)event {
     NSString *s=[event charactersIgnoringModifiers];
@@ -182,6 +202,40 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
         highlight=MAX(0,MIN(highlight,[button numberOfItems]-1));
         first=MAX(highlight-count+1,MIN(first,highlight));
     }
-    [self setNeedsDisplay:YES];
+    [self changed];
+}
+// The bridge reports an open menu. The selected item carries the check mark.
+- (NSString *)accessibilityLabel { return [button toolTip] ?: [button title]; }
+- (NSView *)lumenAccessibilityMenuOwner { return button; }
+- (NSArray *)lumenAccessibilityItemIDs { return LMAccessibilityMenuItemIDs([button itemArray]); }
+- (NSMenuItem *)lumenAccessibilityMenuItemAtIndex:(NSUInteger)i { return [button itemAtIndex:i]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [button itemTitleAtIndex:i]; }
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    NSInteger row=(NSInteger)i-first;
+    if (row<0 || row>=count) return NSZeroRect;
+    return NSMakeRect(NSMinX(box)+4,NSMinY(box)+4+row*31,NSWidth(box)-8,31);
+}
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    return lmChoiceEnabled(button,highlight) ? (NSUInteger)highlight : NSNotFound;
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    NSUInteger i=[self lumenAccessibilityFocusIndex];
+    return i==NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i];
+}
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count]==1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (![self superview] || !lmChoiceEnabled(button,i)) return NO;
+    highlight=i;
+    first=MAX(highlight-count+1,MIN(first,highlight));
+    [self changed];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [self finish:YES];
+    return YES;
 }
 @end

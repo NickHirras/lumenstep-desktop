@@ -11,6 +11,7 @@
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenKit.h"
+#import "../kit/LumenAccessibleCollection.h"
 
 #define R NSMakeRect
 
@@ -1067,7 +1068,7 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 @interface LMTextMenuPane : NSView {
 @public
     NSMenu *menu;
-    NSArray *items;
+    NSArray *items, *commands, *commandIDs; // commands omits separators
     NSInteger hot;
     CGFloat offset, height;
     BOOL opensLeft;
@@ -1077,7 +1078,6 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 @implementation LMTextMenuPane
 - (BOOL)isFlipped { return YES; }
 - (NSString *)accessibilityRole { return NSAccessibilityMenuRole; }
-- (NSString *)accessibilityLabel { return [menu title] ?: @"Edit"; }
 - (NSArray *)accessibilityChildren { return items; }
 - (NSArray *)accessibilitySelectedChildren {
     return hot < 0 ? [NSArray array] : [NSArray arrayWithObject:[items objectAtIndex:hot]];
@@ -1085,7 +1085,16 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 - (void)dealloc {
     [menu release];
     [items release];
+    [commands release];
+    [commandIDs release];
     [super dealloc];
+}
+- (void)setItems:(NSArray *)list {
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSMenuItem *item in list) if (![item isSeparatorItem]) [found addObject:item];
+    items = [list copy];
+    commands = [found copy];
+    commandIDs = [LMAccessibilityMenuItemIDs(found) copy];
 }
 - (CGFloat)rowY:(NSInteger)index {
     CGFloat y = LMMenuPad - offset;
@@ -1107,6 +1116,10 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
     }
     return -1;
 }
+- (void)changed {
+    [self setNeedsDisplay:YES];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
+}
 - (void)highlight:(NSInteger)index reveal:(BOOL)reveal {
     if (hot == index && !reveal) return;
     hot = index;
@@ -1114,7 +1127,11 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
         CGFloat y = [self rowY:hot];
         offset += MAX(y+LMMenuRow+LMMenuPad-NSHeight([self bounds]), MIN(0, y-LMMenuPad));
     }
-    [self setNeedsDisplay:YES];
+    [self changed];
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [self changed];
 }
 - (void)step:(NSInteger)step from:(NSInteger)start prefix:(NSString *)prefix {
     NSInteger count = [items count];
@@ -1186,6 +1203,8 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event;
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event documentMenu:(NSMenu *)documentMenu;
+- (void)trimAfter:(LMTextMenuPane *)pane;
+- (void)activate:(LMTextMenuPane *)pane keyboard:(BOOL)keyboard;
 - (BOOL)consume:(NSEvent *)event;
 @end
 
@@ -1226,7 +1245,7 @@ static LMTextMenu *activeTextMenu;
     [menu update];
     LMTextMenuPane *pane = [[[LMTextMenuPane alloc] initWithFrame:NSZeroRect] autorelease];
     pane->menu = [menu retain];
-    pane->items = [(commands ?: [menu itemArray]) copy];
+    [pane setItems:commands ?: [menu itemArray]];
     pane->hot = -1;
     pane->height = [pane rowY:[pane->items count]] + LMMenuPad;
     NSRect b = NSInsetRect([self bounds], 8, 8);
@@ -1403,6 +1422,7 @@ static LMTextMenu *activeTextMenu;
         if (type == NSScrollWheel) {
             pane->offset = MAX(0, MIN(pane->height-NSHeight([pane frame]), pane->offset-LMMenuRow*[event deltaY]));
             [pane highlight:-1 reveal:NO];
+            [pane changed];
         } else {
             [pane highlight:row reveal:NO];
             if (type == NSLeftMouseUp) [self activate:pane keyboard:NO];
@@ -1411,6 +1431,53 @@ static LMTextMenu *activeTextMenu;
     }
     [self cancelHover];
     if (type == NSLeftMouseDown || type == NSScrollWheel) [self dismiss:nil];
+    return YES;
+}
+@end
+
+// Assistive technology drives the same highlight and commands as the keyboard.
+@interface LMTextMenuPane (Accessible) <LMAccessibleCollection>
+@end
+@implementation LMTextMenuPane (Accessible)
+- (NSString *)accessibilityLabel { return [menu title] ?: @"Edit"; }
+- (NSArray *)lumenAccessibilityItemIDs { return commandIDs; }
+- (NSMenuItem *)lumenAccessibilityMenuItemAtIndex:(NSUInteger)i { return [commands objectAtIndex:i]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[commands objectAtIndex:i] title]; }
+- (NSInteger)lumenRowOfCommand:(NSUInteger)i {
+    return i < [commands count] ? (NSInteger)[items indexOfObjectIdenticalTo:[commands objectAtIndex:i]] : -1;
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    NSRect b = NSInsetRect([self bounds], LMMenuPad, LMMenuPad);
+    return NSIntersectionRect(b, R(NSMinX(b), [self rowY:[self lumenRowOfCommand:i]], NSWidth(b), LMMenuRow));
+}
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    NSMenuItem *item = [self enabledItem:hot];
+    return item ? [commands indexOfObjectIdenticalTo:item] : NSNotFound;
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    NSUInteger i = [self lumenAccessibilityFocusIndex];
+    return i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i];
+}
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    if ([indexes count]) return [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+    [(LMTextMenu *)[self superview] trimAfter:self];
+    [self highlight:-1 reveal:NO];
+    return YES;
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    NSInteger row = [self lumenRowOfCommand:i];
+    LMTextMenu *popup = (LMTextMenu *)[self superview];
+    if (!popup || ![self enabledItem:row]) return NO;
+    [popup trimAfter:self];
+    [self highlight:row reveal:YES];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    // Activation closes the menu, which can release both views.
+    LMTextMenu *popup = [[(LMTextMenu *)[self superview] retain] autorelease];
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [popup activate:self keyboard:YES];
     return YES;
 }
 @end

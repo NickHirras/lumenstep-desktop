@@ -98,6 +98,7 @@ static gint virtualCount(LMNode *node) {
     return ATK_IS_SELECTION(node) ? ((LMCollection *)node)->count : 0;
 }
 static LMNode *itemAt(LMCollection *c, gint i);
+static BOOL itemEnabled(LMNode *item);
 static BOOL itemCommand(LMNode *item, BOOL activate);
 static BOOL collectionAvailable(id view);
 static NSRect itemFrame(LMNode *item);
@@ -164,9 +165,21 @@ static void state(LMNode *node, AtkStateType type, BOOL on) {
 static BOOL enabled(id view) {
     return ![view respondsToSelector:@selector(isEnabled)] || [view isEnabled];
 }
+static BOOL customCollection(id v);
+static BOOL isMenu(id v) {
+    return [v respondsToSelector:@selector(lumenAccessibilityMenuItemAtIndex:)] && customCollection(v);
+}
+// Open menus lie over the whole window, outside any sheet. The theme's overlay
+// holds one pane per column. A choice list is its own overlay.
+static NSView *openMenu(NSWindow *window) {
+    NSView *overlay = [[[window contentView] subviews] lastObject];
+    return isMenu(overlay) || ([[overlay subviews] count] && isMenu([[overlay subviews] objectAtIndex:0])) ? overlay : nil;
+}
 static NSView *activeSheet(NSWindow *window) {
     // LumenKit review sheets are child views inside their owner window.
     id responder = [window firstResponder];
+    if ([responder respondsToSelector:@selector(lumenAccessibilityMenuOwner)])
+        responder = [responder lumenAccessibilityMenuOwner];
     if (![responder isKindOfClass:[NSView class]]) return nil;
     for (NSView *view = responder; view; view = [view superview])
         if ([view respondsToSelector:@selector(accessibilityRole)] &&
@@ -177,7 +190,7 @@ static BOOL available(NSView *view) {
     NSWindow *window = [view window];
     NSView *sheet = activeSheet(window);
     return [window isVisible] && ![view isHiddenOrHasHiddenAncestor] && enabled(view) &&
-           (!sheet || [view isDescendantOf:sheet]) &&
+           (!sheet || [view isDescendantOf:sheet] || isMenu(view)) &&
            (![NSApp modalWindow] || [NSApp modalWindow] == window) && ![window attachedSheet];
 }
 static gboolean focus(AtkComponent *component) {
@@ -257,7 +270,7 @@ static void sliderInterface(AtkValueIface *iface) {
 static gint actions(AtkAction *action) {
     LMNode *node = (LMNode *)action;
     if (node->itemIndex >= 0)
-        return collectionAvailable(node->target) && !NSIsEmptyRect(itemFrame(node));
+        return collectionAvailable(node->target) && itemEnabled(node) && !NSIsEmptyRect(itemFrame(node));
     if (node->target && ATK_IS_VALUE(node)) return 2;
     return node->target ? 1 : 0;
 }
@@ -462,7 +475,7 @@ static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSSlider class]]) return ATK_ROLE_SLIDER;
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
         [[view accessibilityRole] isEqual:NSAccessibilityProgressIndicatorRole]) return ATK_ROLE_PROGRESS_BAR;
-    if (customCollection(view)) return ATK_ROLE_LIST_BOX;
+    if (customCollection(view)) return isMenu(view) ? ATK_ROLE_MENU : ATK_ROLE_LIST_BOX;
     if ([view isKindOfClass:[NSTableView class]]) return ATK_ROLE_TABLE;
     if ([view respondsToSelector:@selector(accessibilityPerformPress)]) return ATK_ROLE_PUSH_BUTTON;
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
@@ -476,7 +489,7 @@ static GType typeFor(id target, AtkRole role) {
     if (role == ATK_ROLE_SLIDER && [target respondsToSelector:@selector(lumenAccessibilityStep)] &&
         [target respondsToSelector:@selector(lumenAccessibilitySetValue:)] &&
         [target respondsToSelector:@selector(accessibilityValue)]) return lm_slider_node_get_type();
-    if (role == ATK_ROLE_LIST_BOX || (role == ATK_ROLE_TABLE && [target isMemberOfClass:[NSTableView class]]))
+    if (role == ATK_ROLE_LIST_BOX || role == ATK_ROLE_MENU || (role == ATK_ROLE_TABLE && [target isMemberOfClass:[NSTableView class]]))
         return lm_collection_get_type();
     if (role == ATK_ROLE_TEXT || role == ATK_ROLE_ENTRY || role == ATK_ROLE_LABEL) return lm_text_node_get_type();
     if ([target isKindOfClass:[NSButton class]] || [target respondsToSelector:@selector(accessibilityPerformPress)])
@@ -549,6 +562,13 @@ static NSRect itemFrame(LMNode *item) {
 static BOOL collectionAvailable(id view) {
     return available(view) && activeWindow([view window]) && !NSIsEmptyRect([view visibleRect]);
 }
+static NSMenuItem *menuItem(LMNode *item) {
+    return isMenu(item->target) && currentItem(item) ?
+        [item->target lumenAccessibilityMenuItemAtIndex:item->itemIndex] : nil;
+}
+static BOOL itemEnabled(LMNode *item) {
+    return enabled(item->target) && (!isMenu(item->target) || [menuItem(item) isEnabled]);
+}
 static BOOL setIndexes(LMCollection *c, NSIndexSet *indexes) {
     id v = c->node.target;
     if (!collectionAvailable(v) || !currentModel(c) ||
@@ -570,7 +590,7 @@ static BOOL itemCommand(LMNode *item, BOOL activate) {
     id v = item->target;
     if (!collectionAvailable(v) || !currentItem(item)) return NO;
     NSInteger i = item->itemIndex;
-    if (activate && NSIsEmptyRect(visibleFrame(item))) return NO;
+    if (!itemEnabled(item) || (activate && NSIsEmptyRect(visibleFrame(item)))) return NO;
     scheduleUpdate();
     if (activate) return [v lumenAccessibilityActivateAtIndex:i];
     if (customCollection(v)) return [v lumenAccessibilityFocusAtIndex:i];
@@ -586,10 +606,16 @@ static void updateItem(LMCollection *c, LMNode *item) {
     id v = item->target;
     NSInteger i = item->itemIndex;
     BOOL grid = c->ids && [v respondsToSelector:@selector(lumenAccessibilityIsGrid)] && [v lumenAccessibilityIsGrid];
-    AtkRole role = !c->ids ? ATK_ROLE_TABLE_ROW : grid ? ATK_ROLE_ICON : ATK_ROLE_LIST_ITEM;
+    NSMenuItem *command = menuItem(item);
+    BOOL checked = [command state] == NSOnState;
+    AtkRole role = !c->ids ? ATK_ROLE_TABLE_ROW : checked ? ATK_ROLE_CHECK_MENU_ITEM :
+                   isMenu(v) ? ATK_ROLE_MENU_ITEM : grid ? ATK_ROLE_ICON : ATK_ROLE_LIST_ITEM;
     if (atk_object_get_role(ATK_OBJECT(item)) != role) atk_object_set_role(ATK_OBJECT(item), role);
     describe(item, c->ids ? [v lumenAccessibilityLabelAtIndex:i] : item->snapshot, nil);
-    BOOL active = enabled(v);
+    BOOL active = itemEnabled(item);
+    state(item, ATK_STATE_CHECKABLE, checked);
+    state(item, ATK_STATE_CHECKED, checked);
+    state(item, ATK_STATE_HAS_POPUP, [command submenu] != nil);
     state(item, ATK_STATE_ENABLED, active);
     state(item, ATK_STATE_SENSITIVE, active);
     state(item, ATK_STATE_VISIBLE, YES);
@@ -641,7 +667,8 @@ static void updateCollection(LMCollection *c) {
         [c->selection release];
         c->selection = [selection copy];
     }
-    state(node, ATK_STATE_MANAGES_DESCENDANTS, YES);
+    BOOL menu = isMenu(v);
+    state(node, ATK_STATE_MANAGES_DESCENDANTS, !menu);
     state(node, ATK_STATE_MULTISELECTABLE, multiple(v));
 
     // Reindex once per new ordering. A move keeps the original object and
@@ -676,9 +703,10 @@ static void updateCollection(LMCollection *c) {
     c->count = count;
     g_hash_table_iter_init(&iter, c->items);
     while (g_hash_table_iter_next(&iter, NULL, &value)) updateItem(c, value);
-    if (nextFocus == node) {
+    // An open menu borrows the keyboard from the view that opened it.
+    if (menu ? activeWindow([v window]) : nextFocus == node) {
         NSUInteger i = ids ? [v lumenAccessibilityFocusIndex] : (NSUInteger)[v selectedRow];
-        if (i < count) nextFocus = itemAt(c, i) ?: node;
+        if (i < count) nextFocus = itemAt(c, i) ?: nextFocus;
     }
     if (changed) g_signal_emit_by_name(c, "visible-data-changed");
     if (selectionChanged || (changed && [selection count])) g_signal_emit_by_name(c, "selection-changed");
@@ -874,7 +902,11 @@ static void reconcile(LMNode *parent, NSArray *items) {
         if (ATK_IS_SELECTION(node)) updateCollection((LMCollection *)node);
         if (ATK_IS_WINDOW(node) || role == ATK_ROLE_LIST_BOX || role == ATK_ROLE_PANEL || role == ATK_ROLE_DIALOG) {
             NSMutableArray *descendants = [NSMutableArray array];
-            if (ATK_IS_WINDOW(node)) collect(activeSheet(item) ?: [item contentView], descendants);
+            if (ATK_IS_WINDOW(node)) {
+                NSView *sheet = activeSheet(item);
+                collect(sheet ?: [item contentView], descendants);
+                if (sheet) collect(openMenu(item), descendants);
+            }
             else for (NSView *child in [item subviews]) collect(child, descendants);
             reconcile(node, descendants);
         }
@@ -980,7 +1012,7 @@ static void ensureTree(void) {
         focusedNode = nextFocus;
         if (focusedNode) {
             state(focusedNode, ATK_STATE_FOCUSED, YES);
-            if (focusedNode->itemIndex >= 0)
+            if (focusedNode->itemIndex >= 0 && !isMenu(focusedNode->target))
                 g_signal_emit_by_name(focusedNode->parent, "active-descendant-changed", focusedNode);
         }
     }

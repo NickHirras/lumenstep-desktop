@@ -28,6 +28,9 @@ PATH = '/org/freedesktop/Notifications'
 UNKNOWN = 'unidentified'
 MAIL = 'org.lumenstep.mail'
 POWER = 'org.lumenstep.power'
+PRINTERS = 'org.lumenstep.printers'
+# Sources the shell speaks for. Only Mail is also an app that sends its own.
+INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers'}
 MODES = ('panel', 'history', 'off')
 TOPICS = ('promotions', 'news', 'social', 'suggested')
 MAX_SENDER = 256
@@ -90,6 +93,8 @@ class Entry:
     mail_target: tuple = ()
     hazard_key: str = ''
     hazard_level: str = ''
+    notice_key: str = ''
+    opens: object = None
     quiet: bool = False
     topic: str = ''
     snoozed_until: datetime | None = None
@@ -149,8 +154,8 @@ class Store:
                     self.topics = {key: topics.get(key) is True for key in TOPICS}
                 organize = data.get('organize')
                 for key, mode in list(data.get('modes', {}).items())[:MAX_SOURCES]:
-                    if key == MAIL and mode in MODES:
-                        self.names[key] = 'Mail'
+                    if key in INTERNAL and mode in MODES:
+                        self.names[key] = INTERNAL[key]
                         self.modes[key] = mode
                     elif mode in MODES and (info := desktop_info(key)):
                         self.names[key] = clean(info.get_display_name(), 64)
@@ -203,7 +208,7 @@ class Store:
         # A desktop entry is a presentation hint, never authority to replace,
         # withdraw, obtain priority or run commands. Ignore sender-supplied paths.
         key = hints.get('desktop-entry', '').removesuffix('.desktop')
-        if (key and key not in (UNKNOWN, POWER, 'chime', 'dnd')
+        if (key and key not in (UNKNOWN, POWER, PRINTERS, 'chime', 'dnd')
                 and (key in self.names or len(self.names) < MAX_SOURCES)):
             if key not in self.names and (info := desktop_info(key)):
                 self.names[key] = clean(info.get_display_name(), 64)
@@ -307,6 +312,40 @@ class Store:
             self.announced_hazards[key] = level
             self.offer_hazard(entry)
         return entry
+
+    def shell_notice(self, key, *, source, summary, body='', action='Open', opens=None, level='new'):
+        """Record what a shell service says about its own work, such as a print job.
+
+        `level` is 'attention' for blocked work, kept until clear_notice, 'new'
+        for a result worth a cue, or 'quiet' for history only. Delivery is
+        ordinary: the source's mode, the cooldown and Do Not Disturb all apply.
+        `opens` runs in the shell. No bus name, hint or desktop ID selects it.
+        """
+        previous = next((e for e in self.entries.values() if e.notice_key == key), None)
+        mode = self.modes.get(source, 'panel')
+        if previous:
+            self._remove(previous)
+        if mode == 'off':
+            if previous:
+                self.changed()
+            return None
+        name = self.names[source] = INTERNAL[source]
+        attention, quiet = level == 'attention', level == 'quiet'
+        entry = Entry(previous.id if previous else self.next_id(), None, source, name, clean(summary, 240),
+                      body[:2048], {'default': clean(action, 80)}, datetime.now(), ('', 'job', key, ''),
+                      attention, quiet, attention, False, False, quiet=quiet, notice_key=key, opens=opens)
+        self.insert(entry, {'urgency': 2 if attention else 0 if quiet else 1}, -1, mode,
+                    not previous and not quiet)
+        return entry
+
+    def clear_notice(self, key):
+        """Withdraw a shell notice whose condition is over."""
+        removed = [e for e in self.entries.values() if e.notice_key == key]
+        for entry in removed:
+            self._remove(entry)
+        if removed:
+            self.changed()
+        return bool(removed)
 
     def set_sharing_privacy(self, active):
         flag = bool(active)
@@ -434,6 +473,15 @@ class Store:
     def activate(self, entry, key):
         if not self.live(entry) or key not in entry.actions:
             return False
+        if entry.notice_key:
+            if callable(entry.opens):
+                entry.opens()
+            entry.seen = True
+            if entry.attention:
+                self.changed()  # stays until its condition clears
+            else:
+                self.close(entry, 2)
+            return True
         self.signal(entry.owner, 'ActionInvoked', '(us)', entry.id, key)
         entry.seen = True
         if not entry.resident:

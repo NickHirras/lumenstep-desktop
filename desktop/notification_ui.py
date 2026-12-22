@@ -14,12 +14,12 @@ for _ns, _ver in (('Atk', '1.0'), ('Gdk', '3.0'), ('Gtk', '3.0'),
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
 import appearance
-from notifications import Store, POWER, UNKNOWN, POLICY, TOKENS
+from notifications import Store, POWER, PRINTERS, UNKNOWN, POLICY, TOKENS
 import power
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
 
 APP_ICONS = {desktop.removesuffix('.desktop'): key for key, desktop in APP_ID_TO_DESKTOP.items()}
-APP_ICONS[POWER] = 'LumenSettings'
+APP_ICONS[POWER] = APP_ICONS[PRINTERS] = 'LumenSettings'
 
 SIZE = TOKENS['size']
 GAP = SIZE['headerInset']
@@ -314,6 +314,12 @@ class Notifications(Store):
             entry.seen = True
             self.changed()
             return True
+        if entry.notice_key:
+            # The shell opens its own page, so the list must not cover it.
+            done = super().activate(entry, key)
+            if done:
+                self.hide()
+            return done
         if not entry.mail_target:
             return super().activate(entry, key)
         if not self.live(entry) or key != 'default':
@@ -1094,7 +1100,8 @@ class ActivityRow:
         elif item.kind == 'playback':
             badge_text = 'Playing'
         else:
-            badge_text = 'Running'
+            # A status line already says what the job is doing, and it may be waiting.
+            badge_text = '' if item.status else 'Running'
         self.badge_label.set_text(badge_text)
 
         if item.measurable and item.progress is not None:
