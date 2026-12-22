@@ -7,7 +7,7 @@
 3. Check pending changes in Online Accounts. Resolve uncertain sends against Sent before retrying. Keep a private backup of ~/.local/share/lumenstep/online-accounts/ if needed. Reconnect through GOA after the reinstall. Never copy a live socket or assume queued changes reached Google.
 4. Save the matching release or Actions artifact off the machine if installing offline. Debian dependencies still need APT access or a local mirror. Actions artifacts expire. The repository holds the source and build instructions. It cannot restore local chat history, container caches or uncommitted work.
 
-## Fresh Debian 13 amd64
+## Fresh Debian 13
 
 Keep any existing desktop available as a fallback. On a fresh development machine install the prerequisites as an administrator, then use a regular account for builds.
 
@@ -26,11 +26,11 @@ If rootless Podman fails, check the user's subordinate UID and GID ranges and st
 
 ## Use a hosted build
 
-Download from [Releases](https://github.com/NickHirras/lumenstep-desktop/releases) or the successful **Debian packages** run for your commit in [Actions](https://github.com/NickHirras/lumenstep-desktop/actions/workflows/packages.yml). For a branch build use the run's **debian-amd64** artifact. From the clone you can also use the following commands.
+Download from [Releases](https://github.com/NickHirras/lumenstep-desktop/releases) or the successful **Debian packages** run for your commit in [Actions](https://github.com/NickHirras/lumenstep-desktop/actions/workflows/packages.yml). For a branch build use the run's **debian-amd64** or **debian-arm64** artifact. From the clone you can also use the following commands.
 
 ```bash
 gh run list --workflow packages.yml --branch main --status success
-# Choose the run whose head SHA matches your intended commit.
+# Choose the run whose head SHA matches your intended commit. On arm64, replace amd64 below.
 gh run download RUN_ID -n debian-amd64 -D build/download
 cd build/download
 sha256sum -c SHA256SUMS
@@ -43,7 +43,7 @@ For Sid substitute sid for trixie. Follow **Install local builds on Debian** in 
 
 ## Release procedure
 
-The [workflow](../.github/workflows/packages.yml) builds both suites for main, pull requests to main and manual runs. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
+The [workflow](../.github/workflows/packages.yml) builds both suites for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
 
 Only the release maintainer should run these commands, from a clean checkout of the approved main commit with origin pointing to GitHub.
 
@@ -54,7 +54,7 @@ tag="v$(cat login/version)"
 git tag -a "$tag" -m "LumenStep $tag" && git push origin "refs/tags/$tag"
 ```
 
-The publish job reuses the verified `debian-amd64` build artifact from the matching `main` commit run when available (falling back to a full build otherwise), signs each APT repository and attaches the combined archive to the release, automatically selecting matching release notes from `docs/release-<version>.md` (or `docs/release-<major.minor>.md` for `.0` releases). It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs directly on `docs/` updates to `main` and after successful release tag builds, deploying docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads both desktop metapackages, adds the upstream version to the Try button and links to the matching release tag. Keep the release-version marker when editing the button. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
+The publish job reuses the verified `debian-amd64` and `debian-arm64` build artifacts from the matching `main` commit run when available (falling back to a full build of both otherwise), signs each APT repository and attaches the combined archive to the release, automatically selecting matching release notes from `docs/release-<version>.md` (or `docs/release-<major.minor>.md` for `.0` releases). It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs directly on `docs/` updates to `main` and after successful release tag builds, deploying docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads both desktop metapackages, adds arm64 to the supported architectures when the release has it, adds the upstream version to the Try button and links to the matching release tag. Keep the release-version and arm64 markers when editing the button. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
 
 ## Recover the archive identity
 

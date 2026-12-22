@@ -1,6 +1,6 @@
 # Debian login sessions
 
-LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The desktop defaults to native Wayland. XWayland is optional. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
+LumenStep runs on Debian 13 or Sid (amd64 or arm64) as your normal Linux account. The desktop defaults to native Wayland. XWayland is optional. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
 
 ![Lumen Greeter on Wayland with frosted status bar and tactile sign-in card](../docs/screenshots/login.png)
 
@@ -164,13 +164,13 @@ Use `apt -s install` with the file list below to inspect the plan. Add `--no-ins
 | Debian 13 | `./lumen packages trixie` | `build/packages/` | `./lumen session-test trixie` |
 | Sid | `./lumen packages sid` | `build/packages-sid/` | `./lumen session-test sid` |
 
-Both commands accept `both` and default to Trixie. Keep the archives separate. The two builds use the same amd64 binaries compiled on Trixie. Sid packages carry a `+sid1` version suffix and [suite-specific dependencies](dependencies.sid). They include a private copy of libdisplay-info.so.2 for the patched wlroots 0.18 compositor. ProjectCenter and Interface Builder ship as private builds under `/usr/lib/lumenstep/local/lib`, with no dependency on Debian's `projectcenter.app` or `gorm.app` packages. Recheck the VM tests when Sid changes. Never add a Trixie APT source to Sid to satisfy LumenStep dependencies.
+Both commands accept `both` and default to Trixie. Keep the archives separate. The two builds use the same binaries compiled on Trixie for the build machine’s architecture. Hosted builds compile and test amd64 and arm64 natively on separate runners. Sid packages carry a `+sid1` version suffix and [suite-specific dependencies](dependencies.sid). They include a private copy of libdisplay-info.so.2 for the patched wlroots 0.18 compositor. ProjectCenter and Interface Builder ship as private builds under `/usr/lib/lumenstep/local/lib`, with no dependency on Debian's `projectcenter.app` or `gorm.app` packages. Recheck the VM tests when Sid changes. Never add a Trixie APT source to Sid to satisfy LumenStep dependencies.
 
-Each build also writes a portable package bundle named `build/lumenstep-<suite>-<version>-amd64.tar.gz`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the target suite’s Debian repositories.
+Each build also writes a portable package bundle named `build/lumenstep-<suite>-<version>-<arch>.tar.gz`, where `<arch>` is `amd64` or `arm64`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the target suite’s Debian repositories.
 
 To test the full recommended package set in a clean disposable container after building, run `bash login/test-defaults` or `LUMEN_SUITE=sid bash login/test-defaults`. This downloads and installs Debian dependencies inside the container and checks for unwanted desktop and login manager packages.
 
-Run these from the checkout on an amd64 Linux machine with rootless Podman and Python 3.
+Run these from the checkout on an amd64 or arm64 Linux machine with rootless Podman, dpkg and Python 3. The VM tests require amd64.
 
 ```sh
 ./lumen packages
@@ -280,7 +280,7 @@ The GTK portal backend provides the color preference over the standard Settings 
 
 ## Signed APT updates
 
-On Debian 13 amd64 with curl, [review the installer](https://lumenstep.org/install.sh) and run
+On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenstep.org/install.sh) and run
 
 ```bash
 curl -fsSL https://lumenstep.org/install.sh | bash
@@ -294,4 +294,4 @@ The installer checks a pinned public key hash, verifies the signed checksum mani
 
 The archive package installs a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sources` with `Signed-By: /usr/share/keyrings/lumenstep-archive.gpg`. Purge `lumenstep-archive` to remove the source and key. Local bundle installs leave APT configuration alone.
 
-The release workflow uses [sign-release](sign-release) and [archive](archive) to build signed, suite-specific flat repositories. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.
+The release workflow uses [sign-release](sign-release) and [archive](archive) to build signed, suite-specific flat repositories covering both architectures. Architecture-independent packages come from the amd64 build. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.

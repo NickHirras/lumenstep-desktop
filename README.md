@@ -26,7 +26,7 @@ Run `./lumen desktop` for a disposable Wayland demo with local sample data. The 
 
 ## Install the Debian packages
 
-On Debian 13 amd64 with curl, [review the installer](https://lumenstep.org/install.sh) and run
+On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenstep.org/install.sh) and run
 
 ```bash
 curl -fsSL https://lumenstep.org/install.sh | bash
@@ -38,10 +38,10 @@ For a minimal Debian installation, leave desktop environments unchecked in the D
 
 [Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.7.md) for the Debian 13 install commands.
 
-Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
+Install on **Debian 13 (Trixie) or Debian Sid, on amd64 or arm64,** with systemd-logind. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
 
 1. Build with `./lumen packages trixie` for Debian 13 or `./lumen packages sid` for unstable. Use `./lumen packages both` to produce both sets. The default is Trixie. Use only the directory matching your target system, `build/packages/` for Trixie or `build/packages-sid/` for Sid. Sid is a rolling target and library updates can require a new build.
-2. Copy the selected directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
+2. Copy the selected directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-<suite>-<version>-<arch>.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
 
    ```bash
    sudo apt update
