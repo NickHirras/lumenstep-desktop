@@ -2085,6 +2085,71 @@ def compute_stream_patch(prev_text: str, next_text: str) -> tuple[int, str]:
     return (len(prev_n) - common, next_n[common:])
 
 
+_WTYPE_KEY_CHUNK = 16
+_WTYPE_TEXT_CHUNK = 20
+
+
+def _wtype_send_line(
+    wtype_bin: str,
+    text: str,
+    *,
+    leading_backspaces: int = 0,
+    run_fn=subprocess.run,
+    sleep_fn=time.sleep,
+) -> bool:
+    """Send backspaces and UTF-8 text via stdin in paced chunks so libwayland's 4 KiB client ring never overflows."""
+    rem_bs = max(0, int(leading_backspaces))
+    # Drain large backspace runs in <= 16-key chunks before typing replacement characters.
+    while rem_bs > _WTYPE_KEY_CHUNK:
+        ks = []
+        for _ in range(_WTYPE_KEY_CHUNK):
+            ks.extend(('-k', 'BackSpace'))
+        proc = run_fn(
+            [wtype_bin, *ks],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if getattr(proc, 'returncode', 1) != 0:
+            return False
+        rem_bs -= _WTYPE_KEY_CHUNK
+        sleep_fn(0.010)
+
+    ks = []
+    for _ in range(rem_bs):
+        ks.extend(('-k', 'BackSpace'))
+
+    if not text:
+        if not ks:
+            return True
+        proc = run_fn(
+            [wtype_bin, *ks],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return getattr(proc, 'returncode', 1) == 0
+
+    for off in range(0, len(text), _WTYPE_TEXT_CHUNK):
+        seg = text[off:off + _WTYPE_TEXT_CHUNK]
+        cmd = [wtype_bin, *ks, '-d', '2', '-'] if ks else [wtype_bin, '-d', '2', '-']
+        ks = []
+        proc = run_fn(
+            cmd,
+            input=seg.encode('utf-8'),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if getattr(proc, 'returncode', 1) != 0:
+            return False
+        if off + _WTYPE_TEXT_CHUNK < len(text):
+            sleep_fn(0.008)
+    return True
+
+
 def apply_stream_patch(
     backspaces: int,
     insert_text: str,
@@ -2093,6 +2158,7 @@ def apply_stream_patch(
     on_patch=None,
     which_fn=shutil.which,
     run_fn=subprocess.run,
+    sleep_fn=time.sleep,
     env=None,
 ) -> str:
     """Apply an incremental (backspaces, insert_text) diff to the focused Wayland input via stdin."""
@@ -2115,31 +2181,14 @@ def apply_stream_patch(
     )
     try:
         lines = ins.split('\n')
-        first_line = lines[0]
-        ks: list[str] = []
-        if bs > 0:
-            for _ in range(bs):
-                ks.extend(('-k', 'BackSpace'))
-        if first_line:
-            proc = run_fn(
-                [wtype_bin, *ks, '-'],
-                input=first_line.encode('utf-8'),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-            if getattr(proc, 'returncode', 1) != 0:
-                return 'unavailable'
-        elif ks:
-            proc = run_fn(
-                [wtype_bin, *ks],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-            if getattr(proc, 'returncode', 1) != 0:
-                return 'unavailable'
+        if not _wtype_send_line(
+            wtype_bin,
+            lines[0],
+            leading_backspaces=bs,
+            run_fn=run_fn,
+            sleep_fn=sleep_fn,
+        ):
+            return 'unavailable'
         for extra_line in lines[1:]:
             proc_nl = run_fn(
                 nl_cmd,
@@ -2150,16 +2199,13 @@ def apply_stream_patch(
             )
             if getattr(proc_nl, 'returncode', 1) != 0:
                 return 'unavailable'
-            if extra_line:
-                proc_ln = run_fn(
-                    [wtype_bin, '-'],
-                    input=extra_line.encode('utf-8'),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=5,
-                )
-                if getattr(proc_ln, 'returncode', 1) != 0:
-                    return 'unavailable'
+            if extra_line and not _wtype_send_line(
+                wtype_bin,
+                extra_line,
+                run_fn=run_fn,
+                sleep_fn=sleep_fn,
+            ):
+                return 'unavailable'
         return 'typed'
     except (OSError, subprocess.SubprocessError):
         return 'unavailable'
@@ -2171,9 +2217,10 @@ def deliver_text(
     on_commit=None,
     which_fn=shutil.which,
     run_fn=subprocess.run,
+    sleep_fn=time.sleep,
     env=None,
 ) -> str:
-    """Deliver finalized dictated text over stdin via wtype or safe wl-copy fallback."""
+    """Deliver finalized dictated text over stdin via paced wtype chunks or safe wl-copy fallback."""
     environ = os.environ if env is None else env
     if not text:
         return 'empty'
@@ -2188,8 +2235,24 @@ def deliver_text(
     wtype_bin = which_fn('wtype')
     if wtype_bin:
         try:
-            proc = run_fn([wtype_bin, '-'], input=payload, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            if getattr(proc, 'returncode', 1) == 0:
+            lines = unicodedata.normalize('NFC', text).split('\n')
+            ok = True
+            for idx, ln in enumerate(lines):
+                if idx > 0:
+                    proc_nl = run_fn(
+                        [wtype_bin, '-k', 'Return'],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+                    if getattr(proc_nl, 'returncode', 1) != 0:
+                        ok = False
+                        break
+                if ln and not _wtype_send_line(wtype_bin, ln, run_fn=run_fn, sleep_fn=sleep_fn):
+                    ok = False
+                    break
+            if ok:
                 return 'typed'
         except (OSError, subprocess.SubprocessError):
             pass

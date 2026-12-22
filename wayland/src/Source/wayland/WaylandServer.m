@@ -280,8 +280,15 @@ NSToWayland(struct window *window, int ns_y)
       //	NSDebugLog(@"receivedEvent ET_RDESC");
       if (dispatchReady(wlconfig->display) == -1)
         {
-        [NSException raise:NSWindowServerCommunicationException
-                format:@"Connection to Wayland Server lost"];
+          NSRunLoop *loop = [NSRunLoop currentRunLoop];
+          [loop removeEvent:data type:type forMode:NSDefaultRunLoopMode all:YES];
+          [loop removeEvent:data type:type forMode:NSConnectionReplyMode all:YES];
+          [loop removeEvent:data type:type forMode:NSModalPanelRunLoopMode all:YES];
+          [loop removeEvent:data type:type forMode:NSEventTrackingRunLoopMode all:YES];
+          fprintf(stderr, "Connection to Wayland Server lost (err=%d)\n",
+                  wl_display_get_error(wlconfig->display));
+          fflush(stderr);
+          _exit(1);
         }
       wl_display_flush(wlconfig->display);
     }

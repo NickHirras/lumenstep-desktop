@@ -305,35 +305,58 @@ class DictationUnitTests(unittest.TestCase):
             'cat food',
             which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
             run_fn=fake_run,
+            sleep_fn=lambda _s: None,
             env={},
         )
         self.assertEqual(res, 'typed')
-        self.assertEqual(wtype_calls[0][0], ['/usr/bin/wtype', *(['-k', 'BackSpace'] * 8), '-'])
+        self.assertEqual(wtype_calls[0][0], ['/usr/bin/wtype', *(['-k', 'BackSpace'] * 8), '-d', '2', '-'])
         self.assertEqual(wtype_calls[0][1]['input'], b'cat food')
         self.assertNotIn('cat', ' '.join(wtype_calls[0][0]))
+
+        # 4b. Verify large rewrites (> 16 backspaces / > 20 chars) chunk safely so Wayland 4 KiB client ring never overflows
+        wtype_calls.clear()
+        long_repl = 'He and I were thinking about moving the launch date to Friday.'
+        res_long = dictation.apply_stream_patch(
+            40,
+            long_repl,
+            which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
+            run_fn=fake_run,
+            sleep_fn=lambda _s: None,
+            env={},
+        )
+        self.assertEqual(res_long, 'typed')
+        # 40 backspaces split into 16 + 16 + 8; 62-char text split into <= 20-char stdin chunks.
+        for cmd_args, cmd_kw in wtype_calls:
+            self.assertLessEqual(cmd_args.count('BackSpace'), dictation._WTYPE_KEY_CHUNK)
+            if 'input' in cmd_kw and cmd_kw['input']:
+                self.assertLessEqual(len(cmd_kw['input'].decode('utf-8')), dictation._WTYPE_TEXT_CHUNK)
+        typed_concat = b''.join(kw.get('input', b'') for _, kw in wtype_calls).decode('utf-8')
+        self.assertEqual(typed_concat, long_repl)
+        total_bs = sum(cmd_args.count('BackSpace') for cmd_args, _ in wtype_calls)
+        self.assertEqual(total_bs, 40)
 
         # 5. Verify plain Return in document editors vs Shift+Return in chat inputs
         wtype_calls.clear()
         dictation.apply_stream_patch(
             0, 'Line 1\nLine 2', prefer_plain_return=True,
             which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run, env={},
+            run_fn=fake_run, sleep_fn=lambda _s: None, env={},
         )
         self.assertEqual([c[0] for c in wtype_calls], [
-            ['/usr/bin/wtype', '-'],
+            ['/usr/bin/wtype', '-d', '2', '-'],
             ['/usr/bin/wtype', '-k', 'Return'],
-            ['/usr/bin/wtype', '-'],
+            ['/usr/bin/wtype', '-d', '2', '-'],
         ])
         wtype_calls.clear()
         dictation.apply_stream_patch(
             0, 'Line 1\nLine 2', prefer_plain_return=False,
             which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
-            run_fn=fake_run, env={},
+            run_fn=fake_run, sleep_fn=lambda _s: None, env={},
         )
         self.assertEqual([c[0] for c in wtype_calls], [
-            ['/usr/bin/wtype', '-'],
+            ['/usr/bin/wtype', '-d', '2', '-'],
             ['/usr/bin/wtype', '-M', 'shift', '-k', 'Return', '-m', 'shift'],
-            ['/usr/bin/wtype', '-'],
+            ['/usr/bin/wtype', '-d', '2', '-'],
         ])
 
     def test_private_wav_rms_and_cleanup(self):
@@ -457,15 +480,16 @@ class DictationUnitTests(unittest.TestCase):
             return MagicMock(returncode=0)
 
         secret = 'Meet on Wednesday.'
-        # Primary: wtype - with stdin
+        # Primary: wtype -d 2 - with stdin
         res = dictation.deliver_text(
             secret,
             which_fn=lambda name: '/usr/bin/wtype' if name == 'wtype' else None,
             run_fn=fake_run,
+            sleep_fn=lambda _s: None,
             env={},
         )
         self.assertEqual(res, 'typed')
-        self.assertEqual(calls[0][0], ['/usr/bin/wtype', '-'])
+        self.assertEqual(calls[0][0], ['/usr/bin/wtype', '-d', '2', '-'])
         self.assertNotIn(secret, ' '.join(calls[0][0]))
         self.assertEqual(calls[0][1]['input'], secret.encode('utf-8'))
 

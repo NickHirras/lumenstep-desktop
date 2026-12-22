@@ -266,8 +266,10 @@ keyboard_handle_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
           [timer setFireDate:[NSDate dateWithTimeIntervalSinceNow:config->repeatDelay / 1000.0]];
           config->repeatTimer = timer;
           NSRunLoop *loop = [NSRunLoop currentRunLoop];
-          [loop addTimer:timer forMode:NSDefaultRunLoopMode];
-          [loop addTimer:timer forMode:NSModalPanelRunLoopMode];
+          NSString *repeatMode = ([NSApp modalWindow] != nil)
+              ? NSModalPanelRunLoopMode
+              : NSDefaultRunLoopMode;
+          [loop addTimer:timer forMode:repeatMode];
         }
     }
   post_key(config, time, key, state, NO);
