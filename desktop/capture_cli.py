@@ -228,7 +228,7 @@ class CaptureServer:
             self._reply(peer, outputs=discover_outputs())
             return
         if command == 'stop':
-            if controller.state != 'recording':
+            if controller.state not in ('recording', 'scrolling'):
                 raise ValueError('No active recording. Check lumen-capture status.')
             self.waiters.add(peer)
             self._stop()
@@ -282,12 +282,20 @@ class CaptureServer:
             )
             return
         if command not in ('screenshot', 'record', 'pick-color') or message.keys() - {
-                'command', 'output', 'region', 'duration', 'pointer', 'copy'}:
+                'command', 'output', 'region', 'window', 'scroll', 'duration', 'pointer', 'copy'}:
             raise ValueError('Unsupported capture request.')
         if controller.state != 'idle' or controller.channel or controller.overlay or self.waiters:
             raise ValueError('Capture busy. Close the dialog or finish the current capture.')
-        if any(type(message.get(k, False)) is not bool for k in ('pointer', 'copy')):
-            raise ValueError('Invalid pointer or clipboard flag.')
+        if any(type(message.get(k, False)) is not bool for k in ('pointer', 'copy', 'scroll')):
+            raise ValueError('Invalid pointer, scroll or clipboard flag.')
+        scroll = message.get('scroll', False)
+        window_id = message.get('window')
+        if (scroll or window_id is not None) and command != 'screenshot':
+            raise ValueError('Window and scrolling options apply only to screenshot.')
+        if scroll and window_id is None:
+            raise ValueError('Use --scroll with --window ID.')
+        if sum(1 for k in ('output', 'region', 'window') if message.get(k) is not None) > 1:
+            raise ValueError('Specify only one of --region, --window or --output.')
         duration = message.get('duration')
         if duration is not None and (command != 'record' or type(duration) not in (int, float)
                                      or not 0 < duration <= 86400):
@@ -301,18 +309,44 @@ class CaptureServer:
             self.color_reply = {'cancelled': True}
             controller.pick_color(outputs)
             return
-        output, region = target(message, outputs)
+        selected_win = None
+        if window_id is not None:
+            if not outputs:
+                raise ValueError('No active display. Check lumen-capture outputs.')
+            if not isinstance(window_id, str) or not window_id.strip():
+                raise ValueError('Specify a visible window id, app_id or title.')
+            live = parse_windows_snapshot(controller.runtime / 'lumen-windows')
+            switcher = getattr(controller.desktop, 'switcher', None)
+            sw_wins = getattr(switcher, 'live_windows', None) if switcher is not None else None
+            selected_win = resolve_window_target(window_id, live, sw_wins)
+            if selected_win is None:
+                raise ValueError('Window unavailable. Check visible windows.')
+            region = clamp_region_to_outputs(
+                (selected_win['x'], selected_win['y'], selected_win['width'], selected_win['height']),
+                outputs,
+            )
+            if min(region[2], region[3]) < 2:
+                raise ValueError('Window is outside visible displays.')
+            output, mode = None, 'window'
+        else:
+            output, region = target(message, outputs)
+            mode = 'selection' if region else 'screen'
         self.previous = (controller.prefs, controller.selected_region, controller.selected_window,
+                         getattr(controller, 'selected_window_point', None),
+                         getattr(controller, 'scroll_window', False),
                          controller.selected_output, controller.outputs, controller.inputs)
         self.owner = peer
         self.waiters.add(peer)
         self.duration = duration
         controller.prefs = dict(controller.prefs, kind='recording' if command == 'record' else 'screenshot',
-                                mode='selection' if region else 'screen', pointer=message.get('pointer', False),
+                                mode=mode, pointer=False if scroll else message.get('pointer', False),
                                 clipboard=message.get('copy', False), delay=0, sound=False,
                                 deviceAudio=False, micAudio=False, webcam=False)
         controller.inputs = {}
-        controller.selected_region, controller.selected_window = region, None
+        controller.selected_region = region if mode == 'selection' else None
+        controller.selected_window = selected_win
+        controller.selected_window_point = None
+        controller.scroll_window = bool(scroll)
         controller.selected_output, controller.outputs = output, outputs
         controller.error = False
         controller.status_note = ''
@@ -326,7 +360,9 @@ class CaptureServer:
             if self.capture.state in ('capturing', 'inspecting'):
                 self.capture._set_state('idle')
             return
-        if self.capture.state == 'recording':
+        if self.capture.state == 'scrolling':
+            self.capture.stop_scrolling()
+        elif self.capture.state == 'recording':
             self.capture.stop_recording()
         elif self.capture.preparing or self.color_reply is not None:
             self.capture.on_trigger()
@@ -359,6 +395,7 @@ class CaptureServer:
         copy_error = getattr(c, 'copy_error', '')
         if self.previous:
             (c.prefs, c.selected_region, c.selected_window,
+             c.selected_window_point, c.scroll_window,
              c.selected_output, c.outputs, c.inputs) = self.previous
         self.previous = self.owner = self.duration = None
         for peer in list(self.waiters):
@@ -392,11 +429,14 @@ def run(request):
         if not same_user(peer):
             raise ValueError('Capture service belongs to another user.')
         peer.send(json.dumps(request).encode())
-        peer.settimeout(None if request['command'] == 'record' else 40)
+        can_stop = request['command'] == 'record' or (
+            request['command'] == 'screenshot' and bool(request.get('scroll'))
+        )
+        peer.settimeout(None if can_stop else 40)
         try:
             return packet(peer, limit=REPLY_LIMIT)
         except KeyboardInterrupt:
-            if request['command'] != 'record':
+            if not can_stop:
                 raise
             peer.send(b'{"command":"stop"}')
             peer.settimeout(20)
@@ -425,8 +465,14 @@ def main():
         if name in ('record', 'screenshot'):
             destination = sub.add_mutually_exclusive_group()
             destination.add_argument('--output', metavar='NAME', help='capture this display')
+            if name == 'screenshot':
+                destination.add_argument('--window', metavar='ID',
+                                         help='capture a visible window (active, id, app_id or title)')
             destination.add_argument('--region', nargs=4, type=int, metavar=('X', 'Y', 'WIDTH', 'HEIGHT'),
                                      help='capture a rectangle in logical coordinates')
+            if name == 'screenshot':
+                sub.add_argument('--scroll', action='store_true',
+                                 help='scroll and stitch a window screenshot (requires --window)')
             sub.add_argument('--pointer', action='store_true', help='include the pointer')
             sub.add_argument('--copy', action='store_true', help='also copy the image or recording file')
         elif name == 'inspect':
@@ -441,6 +487,8 @@ def main():
     parsed = parser.parse_args()
     request = vars(parsed)
     as_json = request.pop('json')
+    if request.get('command') == 'screenshot' and request.get('scroll') and not request.get('window'):
+        parser.error('Use --scroll with --window ID.')
     if request.get('command') == 'inspect' and request.get('region') is not None:
         try:
             request['region'] = parse_region_arg(request['region'])

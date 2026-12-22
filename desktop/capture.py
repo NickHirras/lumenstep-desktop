@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime
 import errno
+from io import BytesIO
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -48,6 +50,10 @@ DEFAULT_AUDIO_MONITOR = '@DEFAULT_MONITOR@'
 CONFIG_FILE = Path.home() / '.config/lumenstep-capture.json'
 INSPECT_MAX_IMAGE_BYTES = 16 * 1024 * 1024
 INSPECT_HEX_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
+SCROLL_MAX_HEIGHT = 16000
+SCROLL_MAX_PIXELS = 24_000_000
+SCROLL_MAX_STEPS = 48
+SCROLL_MAX_SECONDS = 25.0
 
 _HYBRID_FLAGS_CACHE: str | None = None
 
@@ -858,6 +864,635 @@ def copy_png_bytes_to_clipboard(data: bytes, *, timeout: float = 8.0) -> bool:
         return False
 
 
+def choose_window_scroll_point(
+    win_rect: tuple[int, int, int, int],
+    host_output: dict | None,
+    pick_point: tuple[int, int] | None = None,
+    *,
+    rtl: bool = False,
+) -> tuple[int, int]:
+    """Choose a logical (x, y) point inside `win_rect` (and `host_output`) to deliver wheel scroll."""
+    wx, wy, ww, wh = (int(v) for v in win_rect)
+    ix, iy, iw, ih = wx, wy, ww, wh
+    if host_output:
+        ox, oy = int(host_output['x']), int(host_output['y'])
+        ow, oh = int(host_output['width']), int(host_output['height'])
+        x1, y1 = max(wx, ox), max(wy, oy)
+        x2, y2 = min(wx + ww, ox + ow), min(wy + wh, oy + oh)
+        if x2 - x1 >= 16 and y2 - y1 >= 16:
+            ix, iy, iw, ih = x1, y1, x2 - x1, y2 - y1
+
+    pad_x = min(24, max(4, iw // 6))
+    top_clear = min(max(56, ih // 5), max(8, ih // 2))
+    bot_clear = min(24, max(4, ih // 6))
+    min_x, max_x = ix + pad_x, max(ix + pad_x, ix + iw - pad_x - 1)
+    min_y = min(iy + ih - 4, iy + top_clear)
+    max_y = max(min_y, iy + ih - bot_clear - 1)
+
+    if pick_point is not None:
+        px, py = int(pick_point[0]), int(pick_point[1])
+        if wx <= px < wx + ww and wy <= py < wy + wh:
+            cx = max(min_x, min(max_x, px))
+            # Keep clicks in the bottom third (e.g. a split bottom terminal pane),
+            # otherwise nudge into the upper third so newly revealed lower strips stay cursor/hover-free.
+            if py <= iy + int(ih * 0.68):
+                cy = max(min_y, min(max_y, min(py, iy + int(round(ih * 0.32)))))
+            else:
+                cy = max(min_y, min(max_y, py))
+            return (cx, cy)
+
+    # 0.58 (0.42 in RTL) lands inside the primary content column across 1-pane,
+    # 2-pane sidebar, 2-pane trailing-inspector, and 3-pane Mail/Reader layouts;
+    # 0.30 vertical placement keeps hover highlights out of newly revealed lower strips.
+    frac_x = 0.42 if rtl else 0.58
+    sx = max(min_x, min(max_x, ix + int(round(iw * frac_x))))
+    sy = max(min_y, min(max_y, iy + int(round(ih * 0.30))))
+    return (sx, sy)
+
+
+def detect_scroll_shift(
+    img_a,
+    img_b,
+    *,
+    expected_dy: int | None = None,
+) -> tuple[int, int, int, float]:
+    """Detect vertical upward content shift `dy` (in pixels) from `img_a` to `img_b`.
+
+    Returns `(dy, first_changed_row, static_bottom_rows, error_score)`.
+    Returns `dy == 0` when the window did not scroll or content is uncorrelated.
+    """
+    from PIL import Image, ImageChops
+
+    if img_a.size != img_b.size:
+        return (0, 0, 0, 999.0)
+    w, h = img_a.size
+    mx = min(max(20, w // 25), w // 4)
+    inner_w = w - 2 * mx
+    if inner_w < 24 or h < 48:
+        return (0, 0, 0, 999.0)
+
+    resample_bi = getattr(Image, 'Resampling', Image).BILINEAR
+    resample_box = getattr(Image, 'Resampling', Image).BOX
+    sw = min(44, inner_w)
+    sa = img_a.crop((mx, 0, w - mx, h)).convert('L').resize((sw, h), resample_bi)
+    sb = img_b.crop((mx, 0, w - mx, h)).convert('L').resize((sw, h), resample_bi)
+
+    d0 = ImageChops.difference(sa, sb).resize((1, h), resample_box).tobytes()
+    changed_rows = [y for y, val in enumerate(d0) if val > 2]
+    if len(changed_rows) < 3:
+        return (0, 0, 0, 0.0)
+
+    first_chg = changed_rows[0]
+    last_chg = changed_rows[-1]
+    static_bottom = h - 1 - last_chg
+    span = last_chg + 1 - first_chg
+    if span < 14:
+        return (0, first_chg, static_bottom, 0.0)
+
+    # Subtract per-row mean luminance so uniform row hover/selection washes cancel out!
+    sa_mean = sa.resize((1, h), resample_box).resize((sw, h), getattr(Image, 'Resampling', Image).NEAREST)
+    sb_mean = sb.resize((1, h), resample_box).resize((sw, h), getattr(Image, 'Resampling', Image).NEAREST)
+    da_struct = ImageChops.difference(sa, sa_mean)
+    db_struct = ImageChops.difference(sb, sb_mean)
+
+    # Horizontal gradients are also invariant to uniform row hover/selection washes.
+    ga = ImageChops.difference(sa.crop((0, 0, sw - 1, h)), sa.crop((1, 0, sw, h)))
+    gb = ImageChops.difference(sb.crop((0, 0, sw - 1, h)), sb.crop((1, 0, sw, h)))
+    eb_rows = gb.resize((1, h), resample_box).tobytes()
+    eb_prefix = [0]
+    for val in eb_rows:
+        eb_prefix.append(eb_prefix[-1] + val)
+
+    w_ramp = list(range(256))
+    w_clamp = [min(i, 24) for i in range(256)]
+    min_oh = min(14, max(8, span // 6))
+    max_dy = min(int(h * 0.85), span - min_oh)
+    if max_dy < 4:
+        return (0, first_chg, static_bottom, 0.0)
+
+    hg0 = ImageChops.difference(
+        gb.crop((0, first_chg, sw - 1, last_chg + 1)),
+        ga.crop((0, first_chg, sw - 1, last_chg + 1)),
+    ).histogram()
+    hs0 = ImageChops.difference(
+        db_struct.crop((0, first_chg, sw, last_chg + 1)),
+        da_struct.crop((0, first_chg, sw, last_chg + 1)),
+    ).histogram()
+    err0 = (
+        sum(map(int.__mul__, w_ramp, hg0)) / ((sw - 1) * span)
+        + sum(map(int.__mul__, w_clamp, hs0)) / (sw * span)
+    )
+
+    best_dy = 0
+    best_score = 1e9
+    best_raw = 1e9
+    for dy in range(4, max_dy + 1):
+        oh = span - dy
+        hg = ImageChops.difference(
+            gb.crop((0, first_chg, sw - 1, first_chg + oh)),
+            ga.crop((0, first_chg + dy, sw - 1, first_chg + dy + oh)),
+        ).histogram()
+        hs = ImageChops.difference(
+            db_struct.crop((0, first_chg, sw, first_chg + oh)),
+            da_struct.crop((0, first_chg + dy, sw, first_chg + dy + oh)),
+        ).histogram()
+        err_g = sum(map(int.__mul__, w_ramp, hg)) / ((sw - 1) * oh)
+        err_s = sum(map(int.__mul__, w_clamp, hs)) / (sw * oh)
+        energy = (eb_prefix[first_chg + oh] - eb_prefix[first_chg]) / oh
+        raw = err_g + err_s
+        # Prefer larger overlap spans over tiny tail coincidences when raw errors tie.
+        overlap_penalty = 0.35 * (1.0 - (oh / float(span)))
+        score = ((err_g * 1.5 + err_s * 0.8) / max(1.0, min(8.0, energy * 0.5 + 0.5))) + overlap_penalty
+        if expected_dy and abs(dy - expected_dy) > 4:
+            score += min(0.18, abs(dy - expected_dy) * 0.0005)
+        if score < best_score:
+            best_score = score
+            best_dy = dy
+            best_raw = raw
+
+    if best_dy < 4 or best_raw > 14.5 or (err0 > 0 and best_raw >= err0 * 0.78):
+        return (0, first_chg, static_bottom, best_raw)
+
+    # Full-resolution horizontal gradient + structural RGB refinement (+/- 3 px)
+    rw = min(220, inner_w)
+    ra = img_a.crop((mx, 0, w - mx, h))
+    rb = img_b.crop((mx, 0, w - mx, h))
+    if inner_w > rw:
+        ra = ra.resize((rw, h), resample_bi)
+        rb = rb.resize((rw, h), resample_bi)
+    rga = ImageChops.difference(ra.crop((0, 0, rw - 1, h)), ra.crop((1, 0, rw, h)))
+    rgb_grad = ImageChops.difference(rb.crop((0, 0, rw - 1, h)), rb.crop((1, 0, rw, h)))
+    fine_dy = best_dy
+    fine_err = 1e9
+    w_clamp_rgb = w_clamp * 3
+    for dy in range(max(4, best_dy - 3), min(max_dy, best_dy + 3) + 1):
+        oh = span - dy
+        hg_rgb = ImageChops.difference(
+            rgb_grad.crop((0, first_chg, rw - 1, first_chg + oh)),
+            rga.crop((0, first_chg + dy, rw - 1, first_chg + dy + oh)),
+        ).histogram()
+        hc_rgb = ImageChops.difference(
+            rb.crop((0, first_chg, rw, first_chg + oh)),
+            ra.crop((0, first_chg + dy, rw, first_chg + dy + oh)),
+        ).histogram()
+        err_rgb = (
+            sum(map(int.__mul__, w_clamp_rgb, hg_rgb)) / ((rw - 1) * oh * 3.0) * 1.4
+            + sum(map(int.__mul__, w_clamp_rgb, hc_rgb)) / (rw * oh * 3.0) * 0.4
+        )
+        if expected_dy and abs(dy - expected_dy) > 2:
+            err_rgb += min(0.08, abs(dy - expected_dy) * 0.0002)
+        if err_rgb < fine_err:
+            fine_err = err_rgb
+            fine_dy = dy
+
+    if fine_err > 11.5:
+        return (0, first_chg, static_bottom, fine_err)
+    return (fine_dy, first_chg, static_bottom, fine_err)
+
+
+def frames_settled(img_a, img_b) -> bool:
+    """Return True once smooth-scroll or lazy repaint motion between two samples has stopped."""
+    from PIL import Image, ImageChops
+
+    if img_a.size != img_b.size:
+        return False
+    w, h = img_a.size
+    mx = min(max(16, w // 25), w // 4)
+    if w - 2 * mx < 16 or h < 16:
+        return True
+    resample = getattr(Image, 'Resampling', Image).BILINEAR
+    sw, sh = min(48, w - 2 * mx), min(240, h)
+    sa = img_a.crop((mx, 0, w - mx, h)).convert('L').resize((sw, sh), resample)
+    sb = img_b.crop((mx, 0, w - mx, h)).convert('L').resize((sw, sh), resample)
+    hist = ImageChops.difference(sa, sb).histogram()
+    total = sw * sh
+    mean_diff = sum(i * c for i, c in enumerate(hist)) / max(1, total)
+    changed_px = sum(hist[9:])
+    return mean_diff < 0.75 and changed_px <= max(6, int(total * 0.015))
+
+
+class ScrollStitcher:
+    """Incrementally stitch scrolled window frames while preserving top/bottom chrome once."""
+
+    def __init__(
+        self,
+        first_frame,
+        *,
+        scale: float = 1.0,
+        max_height: int = SCROLL_MAX_HEIGHT,
+        max_pixels: int = SCROLL_MAX_PIXELS,
+    ):
+        self.first_rgb = first_frame.convert('RGB')
+        self.width, self.height = self.first_rgb.size
+        self.scale = max(1.0, float(scale))
+        self.max_height = max(
+            self.height,
+            min(int(max_height), max(self.height, int(max_pixels) // max(1, self.width))),
+        )
+        # Exclude 12-unit rounded bottom window corners from interior seams.
+        self.corner_guard = max(12, min(self.height // 6, int(math.ceil(14.0 * self.scale))))
+        self.prev_frame = self.first_rgb
+        self.second_rgb = None
+        self.first_dy = 0
+        self.strips: list = []
+        self.emitted_y = self.height
+        self.min_bottom = self.corner_guard
+        self.top_header = 0
+        self.last_dy: int | None = None
+        self.frame_count = 1
+        self.total_scrolled = 0
+        self.reached_limit = False
+
+    @property
+    def current_height(self) -> int:
+        return min(self.max_height, self.height + self.total_scrolled)
+
+    @property
+    def usable_viewport_height(self) -> int:
+        return max(80, self.height - self.top_header - self.min_bottom)
+
+    def add_frame(self, next_frame) -> int:
+        """Align and append `next_frame`. Returns pixel shift `dy` (`0` if not scrolled)."""
+        rgb = next_frame.convert('RGB')
+        if rgb.size != (self.width, self.height):
+            return 0
+        dy, first_chg, raw_bottom, _ = detect_scroll_shift(
+            self.prev_frame, rgb, expected_dy=self.last_dy
+        )
+        if dy <= 0:
+            return 0
+
+        h = self.height
+        max_footer = int(h * 0.24)
+        cand_bottom = max(self.corner_guard, min(raw_bottom, max_footer))
+        top_guard = min(int(h * 0.35), first_chg)
+
+        if not self.strips:
+            self.second_rgb = rgb
+            self.first_dy = dy
+            self.min_bottom = cand_bottom
+            self.top_header = top_guard
+            cut_prev = max(top_guard + 8, h - self.min_bottom)
+            self.strips.append(self.prev_frame.crop((0, 0, self.width, cut_prev)))
+            self.emitted_y = cut_prev
+        else:
+            self.min_bottom = max(self.corner_guard, min(self.min_bottom, cand_bottom))
+            self.top_header = min(self.top_header, top_guard)
+
+        cut_curr = max(top_guard + 8, h - self.min_bottom)
+        if self.emitted_y < top_guard + dy:
+            bridge_end = min(h - self.corner_guard, top_guard + dy)
+            if bridge_end > self.emitted_y:
+                self.strips.append(self.prev_frame.crop((0, self.emitted_y, self.width, bridge_end)))
+                self.emitted_y = bridge_end
+
+        start_y = max(top_guard, self.emitted_y - dy)
+        if cut_curr > start_y:
+            self.strips.append(rgb.crop((0, start_y, self.width, cut_curr)))
+            self.emitted_y = cut_curr
+
+        self.prev_frame = rgb
+        self.last_dy = dy
+        self.frame_count += 1
+        self.total_scrolled += dy
+        if self.height + self.total_scrolled >= self.max_height:
+            self.reached_limit = True
+        return dy
+
+    def finalize(self):
+        """Compose the final RGB image with top header once, scrolled body, and bottom chrome once."""
+        from PIL import Image
+
+        if not self.strips:
+            return self.prev_frame.copy()
+
+        tail = (
+            self.prev_frame.crop((0, self.emitted_y, self.width, self.height))
+            if self.emitted_y < self.height
+            else None
+        )
+        tail_h = tail.height if tail is not None else 0
+        body_h = sum(s.height for s in self.strips)
+        total_h = min(self.max_height, body_h + tail_h)
+        body_budget = max(0, total_h - tail_h)
+
+        out = Image.new('RGB', (self.width, total_h))
+        y = 0
+        for strip in self.strips:
+            if y >= body_budget:
+                break
+            rem = body_budget - y
+            part = strip if strip.height <= rem else strip.crop((0, 0, self.width, rem))
+            out.paste(part, (0, y))
+            y += part.height
+        if tail is not None and tail_h > 0 and y < total_h:
+            part = tail if tail.height <= total_h - y else tail.crop((0, tail.height - (total_h - y), self.width, tail.height))
+            out.paste(part, (0, y))
+        self._clean_scrollbar_gutters(out, total_h, tail_h)
+        return out
+
+    def _clean_scrollbar_gutters(self, out_img, total_h: int, tail_h: int) -> None:
+        """Replace repeated scrollbar thumbs and stepper arrows with one continuous track."""
+        from PIL import Image, ImageChops
+
+        (void_tail := tail_h)  # keep signature uniform
+        del void_tail
+        if self.second_rgb is None or self.first_dy <= 0 or self.frame_count < 2:
+            return
+        w, h = self.width, self.height
+        max_sb = min(w // 8, max(16, int(math.ceil(24.0 * self.scale))))
+        # Probe strictly inside the middle 56% of the window so headers, toolbars and footers never trigger.
+        probe_y1 = max(int(h * 0.22), self.top_header + 20)
+        probe_y2 = min(int(h * 0.78), h - self.min_bottom - 20)
+        if probe_y2 - probe_y1 < 48:
+            return
+
+        resample_box = getattr(Image, 'Resampling', Image).BOX
+
+        for x_start, x_end, border_side in ((w - max_sb, w, 'right'), (0, max_sb, 'left')):
+            band_w = x_end - x_start
+            if band_w < 6:
+                continue
+            f0_band = self.first_rgb.crop((x_start, 0, x_end, h))
+            last_band = self.prev_frame.crop((x_start, 0, x_end, h))
+
+            # A real scrollbar gutter changes between the first frame (thumb near top)
+            # and the final frame (thumb near bottom) inside the middle probe zone.
+            fl_diff = ImageChops.difference(
+                f0_band.crop((0, probe_y1, band_w, probe_y2)),
+                last_band.crop((0, probe_y1, band_w, probe_y2)),
+            ).convert('L')
+            col_change = fl_diff.resize((band_w, 1), resample_box).tobytes()
+            # Also check columns that violated upward content shift on Step 1
+            dy = self.first_dy
+            oh = max(16, min(h - probe_y1 - dy, probe_y2 - probe_y1))
+            f1_band = self.second_rgb.crop((x_start, 0, x_end, h))
+            shifted_diff = ImageChops.difference(
+                f1_band.crop((0, probe_y1, band_w, probe_y1 + oh)),
+                f0_band.crop((0, probe_y1 + dy, band_w, probe_y1 + dy + oh)),
+            ).convert('L')
+            col_shift_err = shifted_diff.resize((band_w, 1), resample_box).tobytes()
+
+            bad_cols = [
+                cx for cx in range(band_w)
+                if col_shift_err[cx] >= 3 and (col_change[cx] >= 2 or col_shift_err[cx] >= 6)
+            ]
+            if not bad_cols:
+                continue
+
+            # Preserve the outermost 1px window border untouched.
+            if border_side == 'right':
+                c_min = max(0, min(bad_cols) - 2)
+                c_max = min(band_w - 1, max(bad_cols) + 3)
+            else:
+                c_min = max(1, min(bad_cols) - 2)
+                c_max = min(band_w, max(bad_cols) + 3)
+            row_w = c_max - c_min
+            if row_w < 3:
+                continue
+
+            # Sample empty track rows from the lower middle of first_rgb and upper middle of prev_frame.
+            stride = row_w * 3
+            mid_y = h // 2
+            samples: list[bytes] = []
+            for src_band, sy1, sy2 in ((f0_band, mid_y, probe_y2), (last_band, probe_y1, mid_y)):
+                if sy2 <= sy1:
+                    continue
+                raw = src_band.crop((c_min, sy1, c_max, sy2)).tobytes()
+                for off in range(0, len(raw), stride):
+                    samples.append(raw[off:off + stride])
+            if len(samples) < 12:
+                continue
+            mode_row, mode_count = Counter(samples).most_common(1)[0]
+            if mode_count < len(samples) * 0.45:
+                continue
+
+            def _row_matches_track(band_bytes: bytes, y_idx: int) -> bool:
+                off = y_idx * stride
+                row = band_bytes[off:off + stride]
+                return max(abs(a - b) for a, b in zip(row, mode_row)) <= 6
+
+            f0_bytes = f0_band.crop((c_min, 0, c_max, h)).tobytes()
+            last_bytes = last_band.crop((c_min, 0, c_max, h)).tobytes()
+
+            # Walk upward in last_frame (thumb is at bottom, so upper track is clean) to stop right below top stepper/toolbar.
+            start_up = next((y for y in range(mid_y, probe_y1 - 1, -1) if _row_matches_track(last_bytes, y)), -1)
+            if start_up < 0:
+                continue
+            clean_top_y = start_up
+            while clean_top_y > 1 and _row_matches_track(last_bytes, clean_top_y - 1):
+                clean_top_y -= 1
+
+            # Walk downward in first_frame (thumb is at top, so lower track is clean) to stop right above bottom stepper/footer.
+            start_dn = next((y for y in range(mid_y, probe_y2) if _row_matches_track(f0_bytes, y)), -1)
+            if start_dn < 0:
+                continue
+            clean_bot_y = start_dn
+            while clean_bot_y + 1 < h - 1 and _row_matches_track(f0_bytes, clean_bot_y + 1):
+                clean_bot_y += 1
+
+            clean_bot_offset = h - 1 - clean_bot_y
+            out_y1 = clean_top_y
+            out_y2 = total_h - clean_bot_offset
+            if out_y2 <= out_y1 + 16:
+                continue
+
+            fill_h = out_y2 - out_y1
+            track_patch = Image.frombytes('RGB', (row_w, fill_h), mode_row * fill_h)
+            out_img.paste(track_patch, (x_start + c_min, out_y1))
+
+
+class WaylandVirtualPointer:
+    """Minimal pure-Python zwlr_virtual_pointer_v1 client scoped to one Wayland output."""
+
+    def __init__(self, output_name: str | None, out_width: int, out_height: int, env=None):
+        env = os.environ if env is None else env
+        display = env.get('WAYLAND_DISPLAY') or ''
+        runtime = env.get('XDG_RUNTIME_DIR') or ''
+        if not display:
+            raise OSError('WAYLAND_DISPLAY is not set')
+        sock_path = Path(display) if display.startswith('/') else Path(runtime) / display
+        self.out_w = max(1, int(out_width))
+        self.out_h = max(1, int(out_height))
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(4.0)
+        self.sock.connect(str(sock_path))
+        self._buf = bytearray()
+        self._next_id = 2
+        self._mgr_id = 0
+        self._ptr_id = 0
+        self._bound_outputs: list[tuple[int, int]] = []
+        try:
+            self._setup(output_name)
+        except Exception:
+            self.close()
+            raise
+
+    def _alloc_id(self) -> int:
+        oid = self._next_id
+        self._next_id += 1
+        return oid
+
+    def _send(self, obj: int, opcode: int, payload: bytes = b''):
+        hdr = struct.pack('=II', obj, ((8 + len(payload)) << 16) | (opcode & 0xffff))
+        self.sock.sendall(hdr + payload)
+
+    @staticmethod
+    def _pack_str(s: str) -> bytes:
+        raw = s.encode('utf-8') + b'\x00'
+        pad = (4 - (len(raw) & 3)) & 3
+        return struct.pack('=I', len(raw)) + raw + (b'\x00' * pad)
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise EOFError('Wayland socket closed')
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def _sync(self, on_event=None):
+        cb_id = self._alloc_id()
+        self._send(1, 0, struct.pack('=I', cb_id))  # wl_display.sync
+        while True:
+            hdr = self._recv_exact(8)
+            obj, size_op = struct.unpack('=II', hdr)
+            size = size_op >> 16
+            op = size_op & 0xffff
+            data = self._recv_exact(max(0, size - 8))
+            if obj == 1 and op == 0:
+                raise OSError('Wayland protocol error on virtual pointer')
+            if obj == cb_id and op == 0:
+                break
+            if on_event is not None:
+                on_event(obj, op, data)
+
+    def _registry_bind(self, reg_id: int, name: int, iface: str, version: int) -> int:
+        new_id = self._alloc_id()
+        payload = struct.pack('=I', name) + self._pack_str(iface) + struct.pack('=II', version, new_id)
+        self._send(reg_id, 0, payload)
+        return new_id
+
+    def _setup(self, output_name: str | None):
+        reg_id = self._alloc_id()
+        self._send(1, 1, struct.pack('=I', reg_id))  # wl_display.get_registry
+        vp_global: tuple[int, int] | None = None
+        out_globals: list[tuple[int, int]] = []
+
+        def on_reg(obj: int, op: int, data: bytes):
+            nonlocal vp_global
+            if obj != reg_id or op != 0 or len(data) < 12:
+                return
+            g_name, slen = struct.unpack_from('=II', data, 0)
+            iface = data[8:8 + max(0, slen - 1)].decode('utf-8', 'replace')
+            ver_off = 8 + ((slen + 3) & ~3)
+            if ver_off + 4 > len(data):
+                return
+            ver, = struct.unpack_from('=I', data, ver_off)
+            if iface == 'zwlr_virtual_pointer_manager_v1':
+                vp_global = (g_name, ver)
+            elif iface == 'wl_output':
+                out_globals.append((g_name, ver))
+
+        self._sync(on_reg)
+        if vp_global is None:
+            raise OSError('Compositor does not expose zwlr_virtual_pointer_manager_v1')
+
+        mgr_ver = min(2, max(1, vp_global[1]))
+        self._mgr_id = self._registry_bind(reg_id, vp_global[0], 'zwlr_virtual_pointer_manager_v1', mgr_ver)
+
+        target_out_id = 0
+        if output_name and mgr_ver >= 2 and out_globals:
+            out_names: dict[int, str] = {}
+            for g_name, g_ver in out_globals:
+                bver = min(4, max(1, g_ver))
+                oid = self._registry_bind(reg_id, g_name, 'wl_output', bver)
+                self._bound_outputs.append((oid, bver))
+
+            def on_out(obj: int, op: int, data: bytes):
+                # wl_output.name is event opcode 4 (since v4)
+                if op == 4 and any(oid == obj for oid, _ in self._bound_outputs) and len(data) >= 4:
+                    slen, = struct.unpack_from('=I', data, 0)
+                    out_names[obj] = data[4:4 + max(0, slen - 1)].decode('utf-8', 'replace')
+
+            self._sync(on_out)
+            for oid, _ in self._bound_outputs:
+                if out_names.get(oid) == output_name:
+                    target_out_id = oid
+                    break
+
+        self._ptr_id = self._alloc_id()
+        if target_out_id and mgr_ver >= 2:
+            # create_virtual_pointer_with_output(seat=0, output=target_out_id, id=ptr_id)
+            self._send(self._mgr_id, 2, struct.pack('=III', 0, target_out_id, self._ptr_id))
+        else:
+            # create_virtual_pointer(seat=0, id=ptr_id)
+            self._send(self._mgr_id, 0, struct.pack('=II', 0, self._ptr_id))
+        self._sync()
+
+    def move_local(self, lx: int, ly: int):
+        if not self._ptr_id:
+            return
+        now = int(time.monotonic() * 1000) & 0xffffffff
+        cx = max(0, min(self.out_w - 1, int(lx)))
+        cy = max(0, min(self.out_h - 1, int(ly)))
+        self._send(self._ptr_id, 1, struct.pack('=IIIII', now, cx, cy, self.out_w, self.out_h))
+        self._send(self._ptr_id, 4)  # frame
+        self._sync()
+
+    def wheel_down(self, notches: int = 4, step_delay: float = 0.008):
+        if not self._ptr_id or notches <= 0:
+            return
+        delta = (256 * 15) & 0xffffffff
+        for idx in range(int(notches)):
+            now = int(time.monotonic() * 1000) & 0xffffffff
+            self._send(self._ptr_id, 5, struct.pack('=I', 0))  # axis_source(WHEEL=0)
+            self._send(self._ptr_id, 7, struct.pack('=IIIi', now, 0, delta, 1))  # axis_discrete
+            self._send(self._ptr_id, 4)  # frame
+            if idx + 1 < notches and step_delay > 0:
+                time.sleep(step_delay)
+        self._sync()
+
+    def close(self):
+        if getattr(self, 'sock', None) is None:
+            return
+        try:
+            if self._ptr_id:
+                self._send(self._ptr_id, 8)  # zwlr_virtual_pointer_v1.destroy
+                self._ptr_id = 0
+            if self._mgr_id:
+                self._send(self._mgr_id, 1)  # zwlr_virtual_pointer_manager_v1.destroy
+                self._mgr_id = 0
+            for oid, bver in self._bound_outputs:
+                if bver >= 3:
+                    self._send(oid, 0)  # wl_output.release
+            self._bound_outputs.clear()
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.sock = None
+
+
+def capture_region_rgb_frame(region: tuple[int, int, int, int], *, timeout: float = 5.0):
+    """Capture a cursor-free RGB PIL Image of global logical `region` in memory via PPM."""
+    from PIL import Image
+
+    x, y, w, h = (int(v) for v in region)
+    raw = subprocess.check_output(
+        ['grim', '-g', f'{x},{y} {w}x{h}', '-t', 'ppm', '-'],
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+    with Image.open(BytesIO(raw)) as im:
+        return im.convert('RGB')
+
+
 def discover_audio_sources() -> dict:
     """Query PulseAudio/PipeWire monitors (device audio) and microphones."""
     info = {
@@ -1391,11 +2026,23 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
 class CaptureOverlay:
     """Wayland layer surfaces for area, window and color picking across monitors."""
 
-    def __init__(self, mode: str, windows: list[dict], on_done, outputs: list[dict] | None = None):
+    def __init__(
+        self,
+        mode: str,
+        windows: list[dict],
+        on_done,
+        outputs: list[dict] | None = None,
+        *,
+        allow_scroll: bool = False,
+        scroll: bool = False,
+    ):
         self.mode = mode  # 'selection', 'color' or 'window'
         self.windows = windows
         self.outputs = list(outputs or [])
         self.on_done = on_done
+        self.allow_scroll = bool(allow_scroll and mode == 'window')
+        self.scroll = bool(scroll and self.allow_scroll)
+        self.pick_point: tuple[int, int] | None = None
         self.finished = False
         self.sampling = False
         self.dragging = False
@@ -1556,10 +2203,15 @@ class CaptureOverlay:
             return True
         if self.dragging:
             return True
+        if self.allow_scroll and event.keyval in (Gdk.KEY_s, Gdk.KEY_S):
+            self.scroll = not self.scroll
+            self._queue_draw_all()
+            return True
         if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             if self.mode == 'color':
                 self._finish((*self.current, 1, 1))
             elif self.hovered_window:
+                self.pick_point = None
                 self._finish(self.hovered_window)
             elif self.keyboard_area:
                 self._finish(region_from_points(self.start, self.current, self._output_bounds()))
@@ -1653,6 +2305,7 @@ class CaptureOverlay:
         if self.mode == 'window':
             hit = window_at_point(self.windows, gx, gy)
             if hit and hit is self.pressed_window:
+                self.pick_point = (int(round(gx)), int(round(gy)))
                 self._finish(hit)
             return True
         self.current = (gx, gy)
@@ -1784,11 +2437,14 @@ class CaptureOverlay:
                 self._draw_pill(ctx, pill, x + w / 2.0, cy, width, height)
 
         ctx.set_operator(cairo.OPERATOR_OVER)
-        hint = (
-            'Drag or use arrows  ·  Shift to resize  ·  Enter to accept  ·  Esc to cancel'
-            if self.mode == 'selection'
-            else 'Click a window or use arrows and Enter  ·  Esc to cancel'
-        )
+        if self.mode == 'selection':
+            hint = 'Drag or use arrows  ·  Shift to resize  ·  Enter to accept  ·  Esc to cancel'
+        elif self.allow_scroll and self.scroll:
+            hint = 'Scrolling screenshot: click the pane to scroll  ·  S for still  ·  Esc to cancel'
+        elif self.allow_scroll:
+            hint = 'Click a window or use arrows and Enter  ·  S for scrolling  ·  Esc to cancel'
+        else:
+            hint = 'Click a window or use arrows and Enter  ·  Esc to cancel'
         self._draw_pill(ctx, hint, width / 2, 54, width, height)
         return True
 
@@ -2406,6 +3062,12 @@ class Capture:
 
         self.selected_region: tuple[int, int, int, int] | None = None
         self.selected_window: dict | None = None
+        self.selected_window_point: tuple[int, int] | None = None
+        self.scroll_window = False
+        self.scroll_frames = 0
+        self._scroll_stop_event = threading.Event()
+        self._scroll_abort_event = threading.Event()
+        self._pending_save_detail = ''
         self.selected_output: str | None = None
         self.windows: list[dict] = []
         self.outputs: list[dict] = []
@@ -2490,10 +3152,15 @@ class Capture:
     def _lock_changed(self, monitor, file, other, event):
         if event == Gio.FileMonitorEvent.CREATED or self.locked():
             self._starting_capture = False
+            self._scroll_abort_event.set()
+            self._scroll_stop_event.set()
             self._clear_inspect_state(publish=True)
             self._sync_live_previews()
             if self.state == 'recording':
                 self.stop_recording()
+            elif self.state == 'scrolling':
+                self.status_note = ''
+                self.error = False
             elif self.state == 'inspecting':
                 self.status_note = ''
                 self.error = False
@@ -2604,8 +3271,16 @@ class Capture:
             if 'deviceAudio' in self.inputs:
                 return 'recording', f'{clock}  Audio', f'Stop recording · {clock} (Print Screen)'
             return 'recording', clock, f'Stop recording · {clock} (Print Screen)'
+        if self.state == 'scrolling':
+            frames = max(1, int(self.scroll_frames))
+            noun = 'frame' if frames == 1 else 'frames'
+            return 'recording', f'Scroll · {frames}', f'Stop scrolling screenshot · {frames} {noun} (Print Screen)'
         if self.state == 'countdown':
-            verb = 'Recording' if self.prefs['kind'] == 'recording' else 'Screenshot'
+            verb = (
+                'Recording' if self.prefs['kind'] == 'recording'
+                else 'Scrolling screenshot' if (self.prefs['kind'] == 'screenshot' and self.scroll_window)
+                else 'Screenshot'
+            )
             return 'countdown', 'Cancel', f'{verb} in {self.countdown_left} s · Cancel (Print Screen)'
         if self.state == 'saving':
             return 'idle', 'Saving…', 'Saving recording'
@@ -2773,8 +3448,9 @@ class Capture:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def _saved(self, saved: Path):
+    def _saved(self, saved: Path, detail: str = ''):
         self.copy_error = ''
+        self._pending_save_detail = detail
         self.last_identity = self._identity(saved)
         if not self.prefs['clipboard']:
             self._finish_saved(saved)
@@ -2791,10 +3467,16 @@ class Capture:
 
     def _finish_saved(self, saved: Path):
         self.last_saved = str(saved)
-        self.status_note = self.copy_error or f'Saved {saved.name}'
+        detail = getattr(self, '_pending_save_detail', '')
+        self._pending_save_detail = ''
+        saved_msg = f'Saved {saved.name}' + (f' · {detail}' if detail else '')
+        self.status_note = self.copy_error or saved_msg
         self.error = False
         self.selected_region = None
         self.selected_window = None
+        self.selected_window_point = None
+        self.scroll_window = False
+        self.scroll_frames = 0
         self._starting_capture = False
         self.recording_mic_muted = False
         self.recording_webcam_hidden = False
@@ -2807,8 +3489,11 @@ class Capture:
         self.publish()
 
     def _failed(self, reason):
+        self._pending_save_detail = ''
         self.status_note = reason
         self.error = True
+        self.selected_window_point = None
+        self.scroll_frames = 0
         self._starting_capture = False
         self.recording_mic_muted = False
         self.recording_webcam_hidden = False
@@ -2898,6 +3583,9 @@ class Capture:
             return
         if self.state == 'recording':
             self.stop_recording()
+            return
+        if self.state == 'scrolling':
+            self.stop_scrolling()
             return
         if self.state == 'countdown':
             self.cancel_countdown()
@@ -3450,6 +4138,7 @@ class Capture:
             'checkingAudio': self.checking_audio,
             'mode': self.prefs['mode'],
             'kind': self.prefs['kind'],
+            'scroll': bool(self.scroll_window and self.prefs['kind'] == 'screenshot' and self.prefs['mode'] == 'window'),
             'pointer': bool(self.prefs['pointer']),
             'sound': bool(self.prefs['sound']),
             'clipboard': bool(self.prefs['clipboard']),
@@ -3532,10 +4221,24 @@ class Capture:
             return
         if key == 'mode' and value in VALID_MODES:
             self.prefs['mode'] = value
+            if value != 'window':
+                self.scroll_window = False
+                self.selected_window_point = None
             save_preferences(self.personal, self.prefs)
         elif key == 'kind' and value in VALID_KINDS:
             self.prefs['kind'] = value
+            if value != 'screenshot':
+                self.scroll_window = False
             save_preferences(self.personal, self.prefs)
+        elif key == 'scroll':
+            want_scroll = bool(value)
+            self.scroll_window = want_scroll
+            if want_scroll:
+                if self.prefs['kind'] != 'screenshot':
+                    self.prefs['kind'] = 'screenshot'
+                if self.prefs['mode'] != 'window':
+                    self.prefs['mode'] = 'window'
+                    save_preferences(self.personal, self.prefs)
         elif key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'webcam'):
             self.prefs[key] = bool(value)
             save_preferences(self.personal, self.prefs)
@@ -3603,6 +4306,7 @@ class Capture:
             self.prefs['delay'] = int(value)
             save_preferences(self.personal, self.prefs)
         elif key == 'windowIndex' and isinstance(value, int):
+            self.selected_window_point = None
             if value == -1:
                 self.selected_window = None
             elif 0 <= value < len(self.windows):
@@ -3637,12 +4341,16 @@ class Capture:
         self._sync_live_previews()
         self.publish()
 
-    def _open_picker(self, mode, windows, outputs, done):
+    def _open_picker(self, mode, windows, outputs, done, *, allow_scroll: bool = False, scroll: bool = False):
         layers = getattr(self.desktop, 'layers', None)
         if layers and outputs and {o['name'] for o in outputs} == layers.sizes.keys():
-            self.overlay = layers.controls.start_pick(mode, windows, outputs, done)
+            self.overlay = layers.controls.start_pick(
+                mode, windows, outputs, done, allow_scroll=allow_scroll, scroll=scroll
+            )
         else:
-            self.overlay = CaptureOverlay(mode, windows, done, outputs=outputs)
+            self.overlay = CaptureOverlay(
+                mode, windows, done, outputs=outputs, allow_scroll=allow_scroll, scroll=scroll
+            )
 
     def pick_color(self, outputs):
         # Keep the input grab while reading. Even with grim's cursor flag off,
@@ -3697,8 +4405,10 @@ class Capture:
             if self.webcam_stage is not None:
                 self.webcam_stage.set_visible_only(False)
             self.windows = parse_windows_snapshot(self.runtime / 'lumen-windows')
+            can_scroll = (pick_mode == 'window' and self.prefs.get('kind') == 'screenshot')
 
             def on_picked(result):
+                picker = self.overlay
                 self.overlay = None
                 if self.stopped:
                     return
@@ -3711,6 +4421,9 @@ class Capture:
                     self.selected_region = result
                 else:
                     self.selected_window = result
+                    self.selected_window_point = getattr(picker, 'pick_point', None)
+                    if can_scroll and picker is not None and hasattr(picker, 'scroll'):
+                        self.scroll_window = bool(picker.scroll)
                 if auto_capture:
                     self._sync_live_previews()
                     # Wait for the overlay surface to unmap before grabbing pixels.
@@ -3718,7 +4431,14 @@ class Capture:
                 else:
                     self._set_state('idle')
                     self.show_dialog()
-            self._open_picker(pick_mode, self.windows, self.outputs, on_picked)
+            self._open_picker(
+                pick_mode,
+                self.windows,
+                self.outputs,
+                on_picked,
+                allow_scroll=can_scroll,
+                scroll=bool(self.scroll_window and can_scroll),
+            )
             return False
 
         self._after_unmap(140, open_overlay)
@@ -3857,13 +4577,241 @@ class Capture:
             Gdk.Display.get_default().sync()
         try:
             if self.prefs['kind'] == 'screenshot':
-                self._take_screenshot(region, output)
+                if self.prefs['mode'] == 'window' and getattr(self, 'scroll_window', False) is True:
+                    self._take_scrolling_screenshot(region)
+                else:
+                    self._take_screenshot(region, output)
             elif self.prefs['kind'] == 'inspect':
                 self._run_inspect(region, output)
             else:
                 self._start_recording(region, output)
         except OSError:
             self._failed('Cannot write to the save folder. Choose another folder.')
+
+    def stop_scrolling(self):
+        """Request an immediate graceful stop of the active scrolling screenshot."""
+        if self.state == 'scrolling':
+            self._scroll_stop_event.set()
+
+    def _on_scroll_progress(self, frames: int):
+        if self.state == 'scrolling':
+            self.scroll_frames = max(1, int(frames))
+            self._update_indicator_tooltip()
+        return False
+
+    def _take_scrolling_screenshot(self, region):
+        target_win = dict(self.selected_window) if self.selected_window else None
+        if not target_win or not region:
+            self._failed('Target window unavailable. Choose another window.')
+            return
+        pick_point = self.selected_window_point
+        outputs = list(self.outputs)
+        target_dir = Path(self.prefs['picturesDir'])
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out_path = unique_capture_path(target_dir, 'screenshot')
+        tmp_path = out_path.with_name('.' + out_path.name + '.' + os.urandom(8).hex() + '.part')
+        shutter_wav = Path(__file__).with_name('shutter.wav') if self.prefs['sound'] else None
+        win_snap_path = self.runtime / 'lumen-windows'
+
+        self.scroll_frames = 1
+        self._scroll_stop_event = threading.Event()
+        self._scroll_abort_event = threading.Event()
+        stop_ev = self._scroll_stop_event
+        abort_ev = self._scroll_abort_event
+        self._set_state('scrolling')
+
+        def worker():
+            try:
+                live = parse_windows_snapshot(win_snap_path)
+                matched = match_window(live, target_win)
+                if not matched or matched.get('title') != target_win.get('title'):
+                    raise RuntimeError('Target window closed before capture started.')
+                win_rect = clamp_region_to_outputs(
+                    (matched['x'], matched['y'], matched['width'], matched['height']),
+                    outputs,
+                )
+                if min(win_rect[2], win_rect[3]) < 48:
+                    raise RuntimeError('Window is too small for scrolling capture.')
+                host_name = primary_output_for_region(win_rect, outputs)
+                host_out = next((o for o in outputs if o['name'] == host_name), None)
+                if host_out is None:
+                    raise RuntimeError('Target display unavailable.')
+                out_scale = float(host_out.get('scale') or 1.0)
+
+                sx, sy = choose_window_scroll_point(win_rect, host_out, pick_point)
+                # Ensure target window is unobstructed at the scroll point before starting.
+                top_at_scroll = window_at_point(live, sx, sy)
+                if top_at_scroll != matched and shutil.which('wlrctl'):
+                    specs = []
+                    if matched.get('app_id'):
+                        specs.append(f"app_id:{matched['app_id']}")
+                    if matched.get('title'):
+                        specs.append(f"title:{matched['title']}")
+                    if specs:
+                        subprocess.run(
+                            ['wlrctl', 'toplevel', 'focus', *specs],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=2,
+                            check=False,
+                        )
+                        time.sleep(0.14)
+                        live = parse_windows_snapshot(win_snap_path)
+                        refreshed = match_window(live, matched)
+                        if refreshed and refreshed.get('title') == matched.get('title'):
+                            matched = refreshed
+                            win_rect = clamp_region_to_outputs(
+                                (matched['x'], matched['y'], matched['width'], matched['height']),
+                                outputs,
+                            )
+                            sx, sy = choose_window_scroll_point(win_rect, host_out, pick_point)
+
+                if abort_ev.is_set() or self.locked() or self.stopped:
+                    return None
+
+                vp = None
+                try:
+                    vp = WaylandVirtualPointer(
+                        host_out['name'], int(host_out['width']), int(host_out['height'])
+                    )
+                    # Park pointer outside the window before Frame 0 so software-cursor
+                    # backends and hover states never appear in the initial frame.
+                    ow, oh_out = int(host_out['width']), int(host_out['height'])
+                    ox, oy = int(host_out['x']), int(host_out['y'])
+                    corners = ((0, 0), (ow - 1, 0), (0, oh_out - 1), (ow - 1, oh_out - 1))
+                    park_lx, park_ly = next(
+                        (
+                            (cx, cy) for cx, cy in corners
+                            if not (win_rect[0] <= ox + cx < win_rect[0] + win_rect[2]
+                                    and win_rect[1] <= oy + cy < win_rect[1] + win_rect[3])
+                        ),
+                        (max(0, min(ow - 1, win_rect[0] + win_rect[2] - 2 - ox)),
+                         max(0, min(oh_out - 1, win_rect[1] + 2 - oy))),
+                    )
+                    vp.move_local(park_lx, park_ly)
+                    time.sleep(0.03)
+
+                    first_frame = capture_region_rgb_frame(win_rect)
+                    stitcher = ScrollStitcher(first_frame, scale=out_scale)
+                    started = time.monotonic()
+                    stopped_early = False
+
+                    vp.move_local(sx - ox, sy - oy)
+                    notches = 4
+                    tried_alt_column = False
+
+                    for step in range(1, SCROLL_MAX_STEPS + 1):
+                        if stop_ev.is_set():
+                            stopped_early = not abort_ev.is_set()
+                            break
+                        if abort_ev.is_set() or self.locked() or self.stopped:
+                            return None
+                        if time.monotonic() - started >= SCROLL_MAX_SECONDS:
+                            break
+
+                        live_now = parse_windows_snapshot(win_snap_path)
+                        cur_win = match_window(live_now, matched)
+                        if not cur_win:
+                            break
+                        cur_rect = clamp_region_to_outputs(
+                            (cur_win['x'], cur_win['y'], cur_win['width'], cur_win['height']),
+                            outputs,
+                        )
+                        if any(abs(cur_rect[k] - win_rect[k]) > 3 for k in range(4)):
+                            break
+
+                        vp.wheel_down(notches)
+                        time.sleep(0.095)
+                        if abort_ev.is_set() or self.locked() or self.stopped:
+                            return None
+                        cand1 = capture_region_rgb_frame(win_rect)
+                        time.sleep(0.055)
+                        cand2 = capture_region_rgb_frame(win_rect)
+                        for _ in range(4):
+                            if stop_ev.is_set() or abort_ev.is_set() or frames_settled(cand1, cand2):
+                                break
+                            cand1 = cand2
+                            time.sleep(0.050)
+                            cand2 = capture_region_rgb_frame(win_rect)
+
+                        dy = stitcher.add_frame(cand2)
+                        if dy == 0 and step == 1 and pick_point is None and not tried_alt_column and win_rect[2] >= 480:
+                            tried_alt_column = True
+                            alt_sx = max(
+                                win_rect[0] + 24,
+                                min(win_rect[0] + win_rect[2] - 24, win_rect[0] + int(win_rect[2] * 0.32)),
+                            )
+                            if abs(alt_sx - sx) >= 40:
+                                sx = alt_sx
+                                vp.move_local(sx - int(host_out['x']), sy - int(host_out['y']))
+                                vp.wheel_down(notches)
+                                time.sleep(0.095)
+                                cand1 = capture_region_rgb_frame(win_rect)
+                                time.sleep(0.055)
+                                cand2 = capture_region_rgb_frame(win_rect)
+                                dy = stitcher.add_frame(cand2)
+
+                        if dy <= 0:
+                            break
+
+                        GLib.idle_add(self._on_scroll_progress, stitcher.frame_count)
+                        if stitcher.reached_limit:
+                            break
+
+                        usable_h = stitcher.usable_viewport_height
+                        if dy < usable_h * 0.24 and notches < 9:
+                            notches = min(9, max(notches + 1, int(round(notches * (usable_h * 0.40) / max(1, dy)))))
+                        elif dy > usable_h * 0.64 and notches > 1:
+                            notches = max(1, int(round(notches * (usable_h * 0.42) / max(1, dy))))
+                finally:
+                    if vp is not None:
+                        vp.close()
+
+                if abort_ev.is_set() or self.locked() or self.stopped:
+                    return None
+
+                final_img = stitcher.finalize()
+                fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                with os.fdopen(fd, 'wb') as out_stream:
+                    final_img.save(out_stream, format='PNG')
+                if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+                    raise RuntimeError('Empty stitched screenshot')
+                publish_screenshot(tmp_path, out_path)
+                if shutter_wav:
+                    play_shutter_sound(shutter_wav)
+
+                if stitcher.frame_count <= 1:
+                    detail = 'Window did not scroll'
+                elif stitcher.reached_limit:
+                    detail = f'Stitched {stitcher.frame_count} frames ({final_img.width} × {final_img.height}, max height)'
+                elif stopped_early:
+                    detail = f'Stopped at {stitcher.frame_count} frames ({final_img.width} × {final_img.height})'
+                else:
+                    detail = f'Stitched {stitcher.frame_count} frames ({final_img.width} × {final_img.height})'
+                return (out_path, detail)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+
+        def done(future):
+            if self.stopped or abort_ev.is_set() or self.locked():
+                self.scroll_frames = 0
+                if self.state != 'idle':
+                    self._set_state('idle')
+                return
+            if future.exception():
+                self._failed('Scrolling screenshot failed. Check the window and save folder.')
+                return
+            res = future.result()
+            if not res:
+                self.scroll_frames = 0
+                self._set_state('idle')
+                return
+            saved_path, detail = res
+            self._saved(saved_path, detail=detail)
+
+        self.pool.submit(worker).add_done_callback(lambda f: GLib.idle_add(done, f))
 
     def _take_screenshot(self, region, output_name):
         self._set_state('capturing')
@@ -4620,6 +5568,8 @@ class Capture:
 
     def shutdown(self):
         self.stopped = True
+        self._scroll_abort_event.set()
+        self._scroll_stop_event.set()
         if self.lock_monitor:
             self.lock_monitor.cancel()
         if self.cli:

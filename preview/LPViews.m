@@ -3072,6 +3072,18 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
     LPPreviewTab *tab = [[[LPPreviewTab alloc] init] autorelease];
     tab->doc = [doc retain];
+    if ([doc kind] == LPDocumentKindImage && [doc pageCount] == 1) {
+        NSSize imgSize = [doc displaySizeForPage:0];
+        if (imgSize.width > 0 && imgSize.height >= imgSize.width * 2.2) {
+            if (imgSize.width < 640.0) {
+                tab->fit = NO;
+                tab->zoom = 1.0;
+            } else {
+                tab->fit = YES;
+                tab->widthOnly = YES;
+            }
+        }
+    }
     tab->button = [[[LPTabItemButton alloc] initWithFrame:NSZeroRect] autorelease];
     tab->button->previewTab = tab;
     tab->button->controller = self;

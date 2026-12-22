@@ -102,13 +102,19 @@ def media_sections(data):
 
 class NativePick:
     """One selection. Return only a known window or a bounded logical region."""
-    def __init__(self, controls, mode, windows, outputs, done):
+    def __init__(self, controls, mode, windows, outputs, done, *, allow_scroll=False, scroll=False):
         self.controls = controls
         self.mode, self.windows, self.outputs, self.done = mode, windows, outputs, done
+        self.allow_scroll = bool(allow_scroll and mode == 'window')
+        self.scroll = bool(scroll and self.allow_scroll)
+        self.pick_point = None
         controls.pick = self
         controls.pick_id += 1
+        extra = {}
+        if self.allow_scroll:
+            extra = {'allowScroll': True, 'scroll': self.scroll}
         controls.layers.send('controlCapture', serial=controls.pick_id, mode=mode,
-                             windows=windows if mode == 'window' else [], outputs=outputs)
+                             windows=windows if mode == 'window' else [], outputs=outputs, **extra)
 
     def _finish(self, result):
         controls = self.controls
@@ -124,6 +130,11 @@ class NativePick:
         index = message.get('index', -1)
         region = message.get('region', [])
         if self.mode == 'window' and type(index) is int and 0 <= index < len(self.windows):
+            if self.allow_scroll and isinstance(message.get('scroll'), bool):
+                self.scroll = bool(message['scroll'])
+            pt = message.get('point')
+            if isinstance(pt, list) and len(pt) == 2 and all(type(v) is int for v in pt):
+                self.pick_point = (pt[0], pt[1])
             self._finish(self.windows[index])
         elif self.mode == 'color' and len(region) == 4 and all(type(v) is int for v in region):
             if region[2:] == [1, 1]:
@@ -145,8 +156,8 @@ class NativeControls:
         self.serial = self.pick_id = 0
         self.pick = None
 
-    def start_pick(self, mode, windows, outputs, done):
-        return NativePick(self, mode, windows, outputs, done)
+    def start_pick(self, mode, windows, outputs, done, *, allow_scroll=False, scroll=False):
+        return NativePick(self, mode, windows, outputs, done, allow_scroll=allow_scroll, scroll=scroll)
 
     def _stop_media_tests(self):
         settings = self.desktop.settings

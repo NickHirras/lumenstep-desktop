@@ -102,6 +102,11 @@ class Session(unittest.TestCase):
         self.cli('record', '--output', 'missing', success=False)
         self.cli('record', '--duration', 'nan', success=False)
         self.cli('screenshot', '--region', '1', '2', '10000', '4', success=False)
+        self.cli('screenshot', '--window', 'NoSuchWindow', success=False)
+        bad_scroll = subprocess.run([CLIENT, 'screenshot', '--scroll', '--json'],
+                                    text=True, capture_output=True, timeout=5)
+        self.assertEqual(bad_scroll.returncode, 2)
+        self.assertIn('error', json.loads(bad_scroll.stdout))
         shot = self.cli('screenshot', '--region', '100', '150', '312', '228', '--copy')['path']
         self.assertEqual(subprocess.check_output(['identify', '-format', '%wx%h', shot]), b'312x228')
         if shutil.which('wl-paste'):

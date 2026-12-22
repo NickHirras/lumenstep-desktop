@@ -531,6 +531,185 @@ class CaptureUnitTests(unittest.TestCase):
         for hidden in (False, True):
             self.assertEqual(count_stop_red(lambda c, w, h, hd=hidden: capture.draw_recording_cam_icon(c, w, h, hd)), 0)
 
+    def test_scroll_stitcher_preserves_sticky_chrome_once_and_ignores_hover_and_scrollbar(self):
+        from PIL import Image, ImageDraw
+
+        win_w, win_h = 640, 480
+        header_h, footer_h = 48, 28
+        doc_h = 1400
+        doc = Image.new('RGB', (win_w, doc_h), (250, 251, 253))
+        dd = ImageDraw.Draw(doc)
+        # Distinct content rows + top/middle/bottom color landmarks + blank gap
+        for y in range(20, doc_h - 30, 44):
+            if 520 <= y <= 620:
+                continue  # 100px blank whitespace gap
+            bar_w = 140 + ((y * 53) % 360)
+            dd.rectangle((40, y, 40 + bar_w, y + 14), fill=(28, 34, 48))
+            dd.rectangle((40, y + 20, 40 + (bar_w // 2), y + 26), fill=(110, 120, 140))
+        # Exact color landmarks at top (y=30..44), mid (y=680..696), bottom (y=1140..1156)
+        dd.rectangle((460, 30, 580, 44), fill=(220, 38, 38))       # Top red landmark
+        dd.rectangle((460, 680, 580, 696), fill=(22, 163, 74))     # Mid green landmark
+        dd.rectangle((460, 1140, 580, 1156), fill=(37, 99, 235))   # Bottom blue landmark
+
+        viewport_h = win_h - header_h - footer_h  # 404 px
+
+        def render_frame(scroll_y: int, with_hover: bool):
+            frame = Image.new('RGB', (win_w, win_h), (250, 251, 253))
+            frame.paste(doc.crop((0, scroll_y, win_w, scroll_y + viewport_h)), (0, header_h))
+            fd = ImageDraw.Draw(frame)
+            if with_hover:
+                # Simulated 8% row hover wash in upper third (y=130..166)
+                band = frame.crop((24, 130, win_w - 28, 166))
+                band = Image.blend(band, Image.new('RGB', band.size, (66, 99, 235)), 0.08)
+                frame.paste(band, (24, 130))
+            # Stationary 48px unified header (distinct slate) & 28px status footer (distinct gold marker)
+            fd.rectangle((0, 0, win_w, header_h - 1), fill=(34, 42, 62))
+            fd.rectangle((0, win_h - footer_h, win_w, win_h), fill=(235, 224, 180))
+            # Rounded bottom corner wallpaper pixels (magenta sentinel in 12x12 bottom corners)
+            fd.rectangle((0, win_h - 10, 10, win_h), fill=(210, 20, 190))
+            fd.rectangle((win_w - 10, win_h - 10, win_w, win_h), fill=(210, 20, 190))
+            # Moving vertical scrollbar thumb on right edge
+            sb_y = header_h + 6 + int((scroll_y / 800.0) * (viewport_h - 72))
+            fd.rectangle((win_w - 12, sb_y, win_w - 4, sb_y + 60), fill=(150, 158, 175))
+            return frame
+
+        offsets = [0, 173, 358, 541, 719, 772]  # Final step clamps at 53px
+        frames = [render_frame(off, with_hover=(idx > 0)) for idx, off in enumerate(offsets)]
+
+        stitcher = capture.ScrollStitcher(frames[0], scale=1.0)
+        deltas = [stitcher.add_frame(f) for f in frames[1:]]
+        self.assertEqual(deltas, [173, 185, 183, 178, 53])
+        self.assertEqual(stitcher.frame_count, 6)
+
+        stitched = stitcher.finalize()
+        self.assertEqual(stitched.size, (win_w, win_h + 772))
+
+        # 1. Top header present at top (y=20) and NEVER repeated mid-image
+        self.assertEqual(stitched.getpixel((100, 20)), (34, 42, 62))
+        for y in range(header_h + 4, stitched.height - footer_h - 4):
+            self.assertNotEqual(stitched.getpixel((100, y)), (34, 42, 62), f'Header leaked at y={y}')
+            self.assertNotEqual(stitched.getpixel((100, y)), (235, 224, 180), f'Footer leaked at y={y}')
+            self.assertNotEqual(stitched.getpixel((4, y)), (210, 20, 190), f'Bottom corner leaked at y={y}')
+
+        # 2. Bottom footer and bottom corner sentinel present once at very bottom
+        self.assertEqual(stitched.getpixel((100, stitched.height - 14)), (235, 224, 180))
+        self.assertEqual(stitched.getpixel((4, stitched.height - 4)), (210, 20, 190))
+
+        # 3. Top red, middle green, and bottom blue landmarks sit at exact stitched y = header_h + doc_y!
+        self.assertEqual(stitched.getpixel((500, header_h + 36)), (220, 38, 38))
+        self.assertEqual(stitched.getpixel((500, header_h + 688)), (22, 163, 74))
+        self.assertEqual(stitched.getpixel((500, header_h + 1148)), (37, 99, 235))
+
+        # 4. Right scrollbar gutter has zero repeated mid-image scrollbar thumbs!
+        for y in range(header_h + 40, stitched.height - footer_h - 40):
+            self.assertNotEqual(stitched.getpixel((win_w - 8, y)), (150, 158, 175),
+                                f'Repeated scrollbar thumb artifact at y={y}')
+
+    def test_scroll_stitcher_height_cap_and_non_scrollable_fallback(self):
+        from PIL import Image, ImageDraw
+
+        base = Image.new('RGB', (400, 300), (245, 247, 250))
+        d = ImageDraw.Draw(base)
+        d.rectangle((0, 0, 400, 47), fill=(40, 48, 68))
+        d.rectangle((60, 120, 320, 140), fill=(25, 30, 42))
+        d.rectangle((0, 276, 400, 300), fill=(220, 210, 170))
+
+        # Identical frame (at bottom / non-scrollable) -> dy == 0, single frame preserved intact
+        s_static = capture.ScrollStitcher(base)
+        self.assertEqual(s_static.add_frame(base.copy()), 0)
+        self.assertEqual(s_static.frame_count, 1)
+        out_static = s_static.finalize()
+        self.assertEqual(out_static.size, (400, 300))
+        self.assertEqual(out_static.tobytes(), base.tobytes())
+
+        # Uncorrelated dynamic noise (e.g. playing video) -> rejected cleanly as dy == 0
+        v1 = Image.effect_noise((400, 300), 80).convert('RGB')
+        v2 = Image.effect_noise((400, 300), 80).convert('RGB')
+        self.assertEqual(capture.detect_scroll_shift(v1, v2)[0], 0)
+
+        # Height cap preserves bottom footer
+        tall_doc = Image.new('RGB', (400, 1600), (252, 252, 254))
+        td = ImageDraw.Draw(tall_doc)
+        for y in range(16, 1580, 32):
+            td.rectangle((32, y, 120 + (y * 29) % 240, y + 12), fill=(24, 28, 40))
+
+        def mk_frame(sy):
+            im = Image.new('RGB', (400, 300), (252, 252, 254))
+            im.paste(tall_doc.crop((0, sy, 400, sy + 228)), (0, 48))
+            fd = ImageDraw.Draw(im)
+            fd.rectangle((0, 0, 400, 47), fill=(40, 48, 68))
+            fd.rectangle((0, 276, 400, 300), fill=(220, 210, 170))
+            return im
+
+        s_capped = capture.ScrollStitcher(mk_frame(0), max_height=620)
+        for off in (120, 240, 360):
+            dy = s_capped.add_frame(mk_frame(off))
+            self.assertGreater(dy, 0)
+            if s_capped.reached_limit:
+                break
+        self.assertTrue(s_capped.reached_limit)
+        capped_img = s_capped.finalize()
+        self.assertEqual(capped_img.size, (400, 620))
+        self.assertEqual(capped_img.getpixel((100, 610)), (220, 210, 170))
+
+    def test_choose_window_scroll_point_and_one_shot_scroll_dispatch(self):
+        out = {'name': 'eDP-1', 'x': 0, 'y': 0, 'width': 1600, 'height': 1000}
+        win = (200, 100, 800, 600)
+        # Default LTR lands at 58% width, 30% height (below 48px header, above lower-half strip)
+        sx, sy = capture.choose_window_scroll_point(win, out)
+        self.assertEqual(sx, 200 + round(800 * 0.58))
+        self.assertEqual(sy, 100 + round(600 * 0.30))
+        # RTL mirrors horizontally to 42%
+        sx_rtl, _ = capture.choose_window_scroll_point(win, out, rtl=True)
+        self.assertEqual(sx_rtl, 200 + round(800 * 0.42))
+        # Clicking the titlebar (y=112) clamps down below the 48px header while keeping clicked column x=310
+        cx, cy = capture.choose_window_scroll_point(win, out, pick_point=(310, 112))
+        self.assertEqual(cx, 310)
+        self.assertGreaterEqual(cy, 200)
+
+        # Dispatching ['scroll', True] auto-selects Screenshot + Window and resets on completion
+        svc = capture.Capture.__new__(capture.Capture)
+        svc.personal = False
+        svc.state = 'idle'
+        svc.error = False
+        svc.copy_error = ''
+        svc.status_note = ''
+        svc.channel = object()
+        svc.prefs = capture.load_preferences(False)
+        svc.scroll_window = False
+        svc.selected_window_point = (310, 240)
+        svc.selected_region = None
+        svc.selected_window = None
+        svc.scroll_frames = 0
+        svc._starting_capture = False
+        svc.recording_mic_muted = False
+        svc.recording_webcam_hidden = False
+        svc.inputs = {}
+        svc.feedback_timer = 0
+        svc._sync_live_previews = Mock()
+        svc.publish = Mock()
+        svc._set_state = Mock()
+        svc._update_indicator_tooltip = Mock()
+
+        self.assertEqual(svc.prefs['mode'], 'screen')
+        svc._dispatch(svc.channel, ['scroll', True])
+        self.assertTrue(svc.scroll_window)
+        self.assertEqual(svc.prefs['mode'], 'window')
+        self.assertEqual(svc.prefs['kind'], 'screenshot')
+
+        # Switching target away from window turns scroll_window off
+        svc._dispatch(svc.channel, ['mode', 'selection'])
+        self.assertFalse(svc.scroll_window)
+        self.assertIsNone(svc.selected_window_point)
+
+        # Re-enabling and completing a save resets one-shot scroll_window to False
+        svc._dispatch(svc.channel, ['scroll', True])
+        self.assertTrue(svc.scroll_window)
+        with patch('capture.GLib') as glib:
+            glib.timeout_add.return_value = 1
+            svc._finish_saved(Path('/tmp/Screenshot 2026-12-21.png'))
+        self.assertFalse(svc.scroll_window)
+
     @unittest.skipIf(not (shutil.which('ffmpeg') and shutil.which('ffprobe')), 'ffmpeg/ffprobe unavailable')
     def test_hybrid_mp4_clean_and_crash_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

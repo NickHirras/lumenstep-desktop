@@ -391,7 +391,143 @@ ffprobe -v error -show_format -show_streams -of json "$rec_av" | tee /out/captur
 grep -q '"codec_name": "h264"' /out/capture-presenter-probe.json
 grep -q '"codec_name": "aac"' /out/capture-presenter-probe.json
 
+# 10. Scrolling Window Screenshot: UI one-click toggle, picker overlay with 'S',
+#     live panel 'Scroll · N' stop indicator, seamless multi-frame PNG stitch,
+#     one-shot reset, CLI `--window ... --scroll`, and Preview readable Fit-Width open.
+python3 - <<'PY'
+from pathlib import Path
+lines = ['# LumenStep Scrolling Capture Field Report', '']
+for idx in range(1, 96):
+    lines.append(f'Section {idx:02d} — Wayland frame alignment checkpoint {idx * 137:05d} · Crisp vector typography.')
+    if idx % 6 == 0:
+        lines.append('')
+lines.append('FINAL_LANDMARK_95 — End of scrollable document.')
+Path('/tmp/ScrollReport.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+PY
+
+# Close LumenFiles from step 8 so LumenEditor is unobstructed in front, then open a 95-line document
+if wlrctl toplevel focus app_id:LumenFiles 2>/dev/null; then
+    sleep 0.25
+    wtype -M ctrl -k w -m ctrl
+    sleep 0.45
+fi
+bash /work/editor/start /tmp/ScrollReport.md >/out/ScrollEditor.log 2>&1 || true
+wlrctl toplevel focus app_id:LumenEditor
+expect_active LumenEditor
+sleep 0.6
+
+# Open LumenCapture via Print Screen, switch to Screenshot ('s'), and click 'Scroll full window'
+wtype -k Print
+expect_active LumenCapture
+sleep 0.5
+wtype -k s
+sleep 0.3
+wtype -k 3
+sleep 0.3
+# Reset Delay back to 'None' and click 'Scroll full window' checkbox (right column beside 'Shutter sound') -> auto-selects Window!
+read -r d0_x d0_y sc_x sc_y < <(python3 -c "
+import json, os
+w = next(x for x in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows')) if x['app_id']=='LumenCapture')
+print(w['x'] + 141, w['y'] + 260, w['x'] + 280, w['y'] + 342)
+")
+click "$d0_x" "$d0_y"
+sleep 0.25
+click "$sc_x" "$sc_y"
+sleep 0.45
+grim /out/capture-dialog-scroll.png
+
+# Press Return ('Select & Scroll…') -> opens Window Picker in Scrolling mode!
+wtype -k Return
+sleep 0.55
+read -r ewx ewy eww ewh < <(python3 -c "
+import json, os
+wins = json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows'))
+w = next(x for x in wins if x.get('app_id') == 'LumenEditor')
+print(w['x'] + int(w['width'] * 0.55), w['y'] + int(w['height'] * 0.45), w['width'], w['height'])
+")
+point "$ewx" "$ewy"
+sleep 0.25
+grim /out/capture-overlay-scroll-window.png
+
+prev_shots=$(ls -1 "$HOME/Pictures"/Screenshot*.png 2>/dev/null | wc -l)
+click "$ewx" "$ewy"
+
+# Capture top-panel 'Scroll · N' stop indicator while scrolling is active
+seen_scrolling=0
+for _ in {1..100}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^scrolling ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        seen_scrolling=1
+        sleep 0.35
+        grim /out/capture-tray-scrolling.png
+        break
+    fi
+    sleep 0.05
+done
+test "$seen_scrolling" -eq 1
+
+# Wait for scrolling capture to reach bottom and finalize
+for _ in {1..140}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        if [ "$(ls -1 "$HOME/Pictures"/Screenshot*.png 2>/dev/null | wc -l)" -gt "$prev_shots" ]; then
+            break
+        fi
+    fi
+    sleep 0.15
+done
+grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+scroll_shot=$(ls -1t "$HOME/Pictures"/Screenshot*.png | head -1)
+test -s "$scroll_shot"
+cp "$scroll_shot" /out/capture-result-scrolling.png
+read -r ssw ssh < <(identify -format '%w %h\n' "$scroll_shot")
+echo "Stitched scrolling window screenshot dimensions: ${ssw}x${ssh} (window was ${eww}x${ewh})"
+test "$ssw" -eq "$eww"
+test "$ssh" -gt "$((ewh * 2))"
+
+# Verify OCR finds both top heading and bottom FINAL_LANDMARK_95 in the single stitched PNG!
+python3 - "$scroll_shot" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, '/desktop')
+import capture
+ocr = capture.extract_ocr_text(Path(sys.argv[1]), timeout=20.0)
+low = ocr.lower()
+assert 'scrolling capture field report' in low or 'section 01' in low, f'Missing top text in stitched OCR:\n{ocr[:400]}'
+assert '95' in low and ('final' in low or 'scrollable' in low), f'Missing bottom landmark in stitched OCR:\n{ocr[-400:]}'
+print('Verified top and bottom document landmarks inside stitched PNG!')
+PY
+
+# Reopen LumenCapture -> verify 'Scroll full window' reset to off and 'Edit Screenshot' opens tall PNG legibly in Preview!
+capture_action edit
+expect_active LumenPreview
+sleep 0.8
+grim /out/capture-edit-scrolling.png
+wtype -M ctrl -k w -m ctrl
+sleep 0.5
+
+# Also test CLI `--window LumenEditor --scroll` and early stop via `lumen-capture stop`!
+wlrctl toplevel focus app_id:LumenEditor || true
+sleep 0.25
+wtype -M ctrl -k Home -m ctrl
+sleep 0.35
+"$capture_cmd" screenshot --window LumenEditor --scroll >/tmp/early-scroll.out &
+early_pid=$!
+for _ in {1..100}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^scrolling ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        sleep 0.45
+        "$capture_cmd" stop >/dev/null
+        break
+    fi
+    sleep 0.05
+done
+wait "$early_pid"
+early_scroll=$(cat /tmp/early-scroll.out)
+test -s "$early_scroll"
+read -r esw esh < <(identify -format '%w %h\n' "$early_scroll")
+echo "Early-stopped scrolling screenshot dimensions: ${esw}x${esh} (full was ${ssw}x${ssh})"
+test "$esw" -eq "$eww"
+test "$esh" -gt "$ewh" -a "$esh" -lt "$ssh"
+
 if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
     exit 1
 fi
-echo 'Verified Print Screen shortcut, Objective-C LumenCapture UI, Full Screen/Selection/Window screenshots, 3s countdown badge, red recording tray icon stop, and Hybrid MP4 screencast' >/out/passed
+echo 'Verified Print Screen shortcut, Objective-C LumenCapture UI, Full Screen/Selection/Window/Scrolling screenshots, 3s countdown badge, red recording tray icon stop, and Hybrid MP4 screencast' >/out/passed

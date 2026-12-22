@@ -408,6 +408,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     state = [[NSDictionary dictionaryWithObjectsAndKeys:
         @"screen", @"mode",
         @"screenshot", @"kind",
+        [NSNumber numberWithBool:NO], @"scroll",
         [NSNumber numberWithBool:YES], @"pointer",
         [NSNumber numberWithBool:YES], @"sound",
         [NSNumber numberWithBool:YES], @"clipboard",
@@ -535,12 +536,26 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
 - (void)send:(NSString *)key value:(id)value {
     if (!hasSocket) {
         NSMutableDictionary *copy = [[state mutableCopy] autorelease];
-        if ([key isEqualToString:@"mode"] || [key isEqualToString:@"kind"] ||
+        if ([key isEqualToString:@"scroll"]) {
+            BOOL on = [value boolValue];
+            [copy setObject:[NSNumber numberWithBool:on] forKey:@"scroll"];
+            if (on) {
+                [copy setObject:@"screenshot" forKey:@"kind"];
+                [copy setObject:@"window" forKey:@"mode"];
+            }
+            [state release];
+            state = [copy retain];
+            [self render];
+        } else if ([key isEqualToString:@"mode"] || [key isEqualToString:@"kind"] ||
             [key isEqualToString:@"sound"] || [key isEqualToString:@"pointer"] ||
             [key isEqualToString:@"clipboard"] || [key isEqualToString:@"inspectAutoCopy"] ||
             [key isEqualToString:@"deviceAudio"] || [key isEqualToString:@"micAudio"] ||
             [key isEqualToString:@"webcam"] || [key isEqualToString:@"delay"]) {
             [copy setObject:value forKey:key];
+            if ([key isEqualToString:@"mode"] && ![value isEqual:@"window"])
+                [copy setObject:[NSNumber numberWithBool:NO] forKey:@"scroll"];
+            if ([key isEqualToString:@"kind"] && ![value isEqual:@"screenshot"])
+                [copy setObject:[NSNumber numberWithBool:NO] forKey:@"scroll"];
             [state release];
             state = [copy retain];
             [self render];
@@ -641,6 +656,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [fileModePane addSubview:still];
     [fileModePane addSubview:movie];
     [self button:@"sound" title:@"Shutter sound" in:still check:YES];
+    NSButton *scrollBtn = [self button:@"scroll" title:@"Scroll full window" in:still check:YES];
+    [scrollBtn setToolTip:@"Scroll the selected window downward and stitch one tall PNG"];
     NSArray *labels = [NSArray arrayWithObjects:@"System audio", @"Microphone", @"Webcam", nil];
     for (int i = 0; i < 3; i++) {
         [self button:[self inputKey:i] title:[labels objectAtIndex:i] in:movie check:YES];
@@ -935,6 +952,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     transition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
     [transition exchange:still with:movie frame:NSMakeRect(0, optsH, w, mediaHeight)];
     [[controls objectForKey:@"sound"] setFrame:NSMakeRect(0, 2, split, LMSizeControl)];
+    [[controls objectForKey:@"scroll"] setFrame:NSMakeRect(split, 2, w - split, LMSizeControl)];
     CGFloat checkW = 144, choiceX = 148, choiceW = MAX(120, w - choiceX);
     CGFloat rowY[3] = {0, 42, 104};
     [[controls objectForKey:[self inputKey:0]] setFrame:NSMakeRect(0, rowY[0] + 2, split, LMSizeControl)];
@@ -1267,6 +1285,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     NSInteger kindIdx = ins ? 2 : (rec ? 1 : 0);
     NSInteger target = [text(state, @"mode") isEqual:@"selection"] ? 0 : [text(state, @"mode") isEqual:@"window"] ? 1 : 2;
     BOOL region = number(state, @"hasRegion");
+    BOOL scrolling = !rec && !ins && target == 1 && number(state, @"scroll");
 
     [kind setSelectedIndex:kindIdx];
     [mode setSelectedIndex:target];
@@ -1314,11 +1333,19 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
             [box setEnabled:rec && canToggle];
             [box setState:canToggle && number(state, key) ? NSOnState : NSOffState];
             [box setToolTip:[inputChoices[i] titleOfSelectedItem]];
+        } else if (i == 3 && scrolling) {
+            [box setEnabled:NO];
+            [box setState:NSOffState];
+            [box setToolTip:@"Pointer is hidden during scrolling capture"];
         } else {
             [box setEnabled:available && (i != 5 || !rec)];
             [box setState:available && number(state, key) ? NSOnState : NSOffState];
+            if (i == 3) [box setToolTip:nil];
         }
     }
+    NSButton *scrollBox = [controls objectForKey:@"scroll"];
+    [scrollBox setEnabled:!rec && !ins];
+    [scrollBox setState:scrolling ? NSOnState : NSOffState];
     micMuted = number(state, @"micMuted");
     [self refreshMicFeedback];
 
@@ -1345,6 +1372,9 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         else if (picking) startTitle = @"Select & Inspect…";
         else startTitle = target == 0 ? @"Inspect Area" : target == 1 ? @"Inspect Window" : @"Inspect Screen";
         [primary setEnabled:!inspecting];
+    } else if (scrolling) {
+        [primary setEnabled:YES];
+        startTitle = picking ? @"Select & Scroll…" : @"Scroll Window";
     } else {
         NSString *verb = rec ? @"Record" : @"Capture";
         [primary setEnabled:!(rec && number(state, @"checkingAudio"))];
@@ -1366,6 +1396,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [note setTextColor:LMRawColor(number(state, @"error") ? p.critical : p.mutedStrong)];
     [note setStringValue:[status length] ? status :
         ins ? @"Runs locally offline. Nothing is saved unless you choose Save." :
+        scrolling ? @"Scrolls downward and stitches one PNG. Press Print Screen to stop early." :
         target == 1 ? @"Captures this area, including any windows in front." :
         rec ? @"Press Print Screen to stop recording." :
         seconds ? @"Press Print Screen to cancel during the countdown." : @""];
@@ -1396,9 +1427,9 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
             }
         }
     } else {
-        for (NSString *key in [@"pointer clipboard sound deviceAudio micAudio webcam chooseFolder editLast copyLast revealLast" componentsSeparatedByString:@" "]) {
+        for (NSString *key in [@"pointer clipboard sound scroll deviceAudio micAudio webcam chooseFolder editLast copyLast revealLast" componentsSeparatedByString:@" "]) {
             NSControl *item = [controls objectForKey:key];
-            if ([key isEqual:@"sound"]) {
+            if ([key isEqual:@"sound"] || [key isEqual:@"scroll"]) {
                 if (!rec && [item isEnabled]) [order addObject:item];
             } else if ([key isEqual:@"deviceAudio"]) {
                 if (rec && [item isEnabled]) [order addObject:item];

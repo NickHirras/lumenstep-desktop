@@ -8,9 +8,9 @@ static NSRect pickRect(NSDictionary *rect) {
 @interface CapturePicker : NSObject {
     NSDictionary *state;
     NSMutableDictionary *surfaces;
-    NSPoint start;
+    NSPoint start, clickedPoint;
     NSRect selection;
-    BOOL windowMode, colorMode, sampling, dragging;
+    BOOL windowMode, colorMode, sampling, dragging, allowScroll, scrollMode, hasClickedPoint;
     int hover, pressedWindow;
 }
 - (void)show:(NSDictionary *)message;
@@ -85,8 +85,16 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     if (!state) return;
     NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"controlCapture", @"kind", [state objectForKey:@"serial"], @"serial", nil];
-    if (accept && windowMode)
+    if (accept && windowMode) {
         [reply setObject:[NSNumber numberWithInt:hover] forKey:@"index"];
+        if (allowScroll)
+            [reply setObject:[NSNumber numberWithBool:scrollMode] forKey:@"scroll"];
+        if (hasClickedPoint)
+            [reply setObject:[NSArray arrayWithObjects:
+                [NSNumber numberWithInt:(int)llround(clickedPoint.x)],
+                [NSNumber numberWithInt:(int)llround(clickedPoint.y)], nil]
+                      forKey:@"point"];
+    }
     if (accept && !windowMode)
         [reply setObject:[NSArray arrayWithObjects:
             [NSNumber numberWithInt:selection.origin.x], [NSNumber numberWithInt:selection.origin.y],
@@ -112,6 +120,9 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     if ([[message objectForKey:@"mode"] isEqual:@"hide"]) return;
     state = [message retain];
     windowMode = [[message objectForKey:@"mode"] isEqual:@"window"];
+    allowScroll = windowMode && number(message, @"allowScroll");
+    scrollMode = allowScroll && number(message, @"scroll");
+    hasClickedPoint = NO;
     sampling = NO;
     colorMode = [[message objectForKey:@"mode"] isEqual:@"color"];
     hover = -1;
@@ -144,7 +155,13 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     unichar key = [text characterAtIndex:0];
     if (key == 27) { [self cancel]; return; }
     if (!state || dragging || sampling) return;
+    if (allowScroll && (key == 's' || key == 'S')) {
+        scrollMode = !scrollMode;
+        for (LayerWindow *window in [surfaces allValues]) [[window contentView] setNeedsDisplay:YES];
+        return;
+    }
     if (key == '\r' || key == '\n' || key == NSEnterCharacter) {
+        hasClickedPoint = NO;
         if (!NSIsEmptyRect(selection)) [self finish:YES];
         return;
     }
@@ -215,6 +232,10 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     if (type == NSLeftMouseUp && dragging) {
         dragging = NO;
         if (windowMode ? hover >= 0 && hover == pressedWindow : colorMode || MIN(NSWidth(selection),NSHeight(selection)) >= 8) {
+            if (windowMode) {
+                clickedPoint = p;
+                hasClickedPoint = YES;
+            }
             [self finish:YES];
             return;
         }
@@ -271,9 +292,14 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
             pickLabel(text, NSMakePoint(NSMidX(rect), MAX(92, NSMinY(rect)-22)), frame.size);
         }
     }
-    pickLabel(windowMode ? @"Click a window or use arrows and Enter  ·  Esc to cancel"
-                         : @"Drag or use arrows  ·  Shift to resize  ·  Enter to accept  ·  Esc to cancel",
-              NSMakePoint(frame.size.width/2,54), frame.size);
+    NSString *hintText = !windowMode
+        ? @"Drag or use arrows  ·  Shift to resize  ·  Enter to accept  ·  Esc to cancel"
+        : (allowScroll && scrollMode)
+        ? @"Scrolling screenshot: click the pane to scroll  ·  S for still  ·  Esc to cancel"
+        : allowScroll
+        ? @"Click a window or use arrows and Enter  ·  S for scrolling  ·  Esc to cancel"
+        : @"Click a window or use arrows and Enter  ·  Esc to cancel";
+    pickLabel(hintText, NSMakePoint(frame.size.width/2,54), frame.size);
 }
 @end
 
