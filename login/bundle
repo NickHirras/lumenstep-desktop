@@ -3,7 +3,8 @@
 # Keep each release's local package set and installation notes together.
 set -euo pipefail
 source login/suite
-name="lumenstep-${suite}-${version}-amd64"
+arch=$(dpkg-deb -f "$packages"/lumenstep-shell_"$version"_*.deb Architecture)
+name="lumenstep-${suite}-${version}-${arch}"
 stage=$(mktemp -d "$PWD/build/.bundle.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"

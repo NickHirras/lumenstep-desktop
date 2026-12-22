@@ -16,8 +16,14 @@ mkdir -p build/apt
 for LUMEN_SUITE in trixie sid; do
     source login/suite
     mkdir -p "$packages"
-    name="lumenstep-$suite-$version-amd64"
-    tar -xzf "build/$name.tar.gz" --strip-components=1 -C "$packages" --wildcards "$name/*.deb"
+    # Architecture-independent packages come from the amd64 build only.
+    for selection in 'amd64 *.deb' 'arm64 *_arm64.deb'; do
+        read -r arch pattern <<<"$selection"
+        name="lumenstep-$suite-$version-$arch"
+        tar -xzf "build/$name.tar.gz" --strip-components=1 -C "$packages" --wildcards "$name/$pattern"
+    done
+    diff <(cd "$packages" && printf '%s\n' *_amd64.deb | sed 's/_amd64\.deb$//') \
+        <(cd "$packages" && printf '%s\n' *_arm64.deb | sed 's/_arm64\.deb$//')
     bash login/archive "$key"
     gpgv --keyring "$PWD/docs/lumenstep-archive.gpg" "build/archive$suffix/InRelease"
     mv "build/archive$suffix" "build/apt/$suite"

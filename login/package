@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd /source
-test "$(dpkg --print-architecture)" = amd64
+native_arch=$(dpkg --print-architecture)
+case $native_arch in
+    amd64|arm64) ;;
+    *) echo "Unsupported architecture: $native_arch" >&2; exit 1 ;;
+esac
 work=$(mktemp -d)
 export DPKG_DEB_THREADS_MAX=${DPKG_DEB_THREADS_MAX:-2}
 pkg_workers=${LUMEN_PACKAGE_WORKERS:-4}
@@ -20,7 +24,7 @@ themes_hash=$(sha256sum desktop/decorations.py desktop/art.py desktop/config/the
 review_hash=$(sha256sum google/LumenReview.m google/build-review | sha256sum | awk '{print $1}')
 begin() {
     name=$1
-    arch=${2:-amd64}
+    arch=${2:-$native_arch}
     dest=$work/lumenstep-$name
     root=$dest/usr/lib/lumenstep
     doc=$dest/usr/share/doc/lumenstep-$name
@@ -117,7 +121,7 @@ install -Dm644 /opt/lumen/swaylock-LICENSE "$doc/swaylock.copyright"
 mkdir -p "$root/opt/lumen"
 cp /opt/lumen/{labwc-native,libwlroots-0.18.so} "$root/opt/lumen/"
 if [[ $suite = sid ]]; then
-    cp -L /usr/lib/x86_64-linux-gnu/libdisplay-info.so.2 "$root/opt/lumen/"
+    cp -L "/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/libdisplay-info.so.2" "$root/opt/lumen/"
     cp /usr/share/doc/libdisplay-info2/copyright "$doc/libdisplay-info.copyright"
 fi
 cp /opt/lumen/wlroots-LICENSE "$doc/wlroots.copyright"

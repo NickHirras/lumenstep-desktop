@@ -5,14 +5,16 @@ install_lumenstep() (
     set -euo pipefail
     export LC_ALL=C
     die() { printf 'LumenStep: %s\n' "$*" >&2; exit 1; }
-    local suite base tmp digest package
+    local arch suite base tmp digest package
     local elevate=()
     case "${1:-}" in
         --help) echo 'Usage: bash install.sh [trixie|sid]'; exit ;;
     esac
     (( $# <= 1 )) || die 'Unexpected arguments. See --help.'
     source /etc/os-release
-    [[ $ID == debian && $(dpkg --print-architecture) == amd64 ]] || die 'Requires amd64 Debian.'
+    [[ $ID == debian ]] || die 'Requires Debian.'
+    arch=$(dpkg --print-architecture)
+    [[ $arch == amd64 || $arch == arm64 ]] || die 'Requires amd64 or arm64 Debian.'
     case "${VERSION_CODENAME:-}:${1:-}" in
         trixie:|trixie:trixie) suite=trixie ;;
         :sid|sid:sid|forky:sid) suite=sid ;;
@@ -36,6 +38,7 @@ install_lumenstep() (
     fetch "$base/SHA256SUMS" SHA256SUMS
     fetch "$base/SHA256SUMS.asc" SHA256SUMS.asc
     sqv --keyring "$tmp/archive.gpg" --signature-file SHA256SUMS.asc SHA256SUMS
+    grep -q "_$arch\.deb$" SHA256SUMS || die "The current release has no $arch packages."
     read -r digest package < <(awk '/  \.\/lumenstep-archive_/ {print $1, substr($2,3)}' SHA256SUMS)
     [[ $digest =~ ^[a-f0-9]{64}$ && $package =~ ^lumenstep-archive_[0-9][0-9a-z.+~-]*_all\.deb$ ]] || die 'Invalid installer manifest.'
     fetch "$base/$package" "$package"

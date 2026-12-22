@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Verify one architecture's release bundles: check-bundles DIRECTORY ARCHITECTURE
+set -euo pipefail
+dir=${1:?Supply the bundle directory}
+arch=${2:?Supply the Debian architecture}
+version=$(cat "$(dirname "$0")/../login/version")
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cd "$dir"
+sha256sum -c SHA256SUMS
+for name in "lumenstep-trixie-$version-$arch" "lumenstep-sid-$version+sid1-$arch"; do
+    grep -qF "  $name.tar.gz" SHA256SUMS
+    tar xzf "$name.tar.gz" -C "$stage"
+    (cd "$stage/$name" && sha256sum --quiet -c SHA256SUMS && test -f lumenstep-accounts_*_"$arch".deb)
+done
