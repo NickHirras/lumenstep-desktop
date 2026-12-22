@@ -36,11 +36,20 @@ RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
 FROM labwc-toolchain AS screencopy
 WORKDIR /sc
 COPY desktop/lumen-screencopy.c /sc/
-RUN wayland-scanner client-header /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-client.h && \
-    wayland-scanner private-code /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-code.c && \
-    wayland-scanner client-header /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-client.h && \
-    wayland-scanner private-code /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-code.c && \
-    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c $(pkg-config --cflags --libs wayland-client)
+RUN for spec in \
+        /src/protocol/wlr-screencopy-unstable-v1.xml:wlr-screencopy-unstable-v1 \
+        /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml:xdg-output-unstable-v1 \
+        /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml:xdg-shell \
+        /src/protocol/wlr-layer-shell-unstable-v1.xml:wlr-layer-shell-unstable-v1 \
+        /usr/share/wayland-protocols/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml:idle-inhibit-unstable-v1; do \
+        src=${spec%:*}; out=${spec#*:}; \
+        wayland-scanner client-header < "$src" > "$out-client.h" && \
+        wayland-scanner private-code < "$src" > "$out-code.c" || exit 1; \
+    done && \
+    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c \
+        wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c \
+        xdg-shell-code.c wlr-layer-shell-unstable-v1-code.c idle-inhibit-unstable-v1-code.c \
+        $(pkg-config --cflags --libs wayland-client)
 
 FROM docker.io/library/debian:trixie-slim AS locker
 ARG DEBIAN_FRONTEND=noninteractive
@@ -61,6 +70,8 @@ WORKDIR /whisper
 RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz -o whisper.tar.gz && \
     echo '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445  whisper.tar.gz' | sha256sum -c - && \
     tar xzf whisper.tar.gz --strip-components=1 && rm -f whisper.tar.gz && \
+    perl -0777 -i -pe 's|src << "const unsigned char " << name << "_data\["[\s\S]*?src << std::dec << "\\n\};\\n\\n";|src << "__asm__(\\".section .rodata\\\\n.balign 4\\\\n.globl " << name << "_data\\\\n.type " << name << "_data, %object\\\\n" << name << "_data:\\\\n.incbin \\\\\\"" << path << "\\\\\\"\\\\n.size " << name << "_data, " << data.size() << "\\\\n.previous\\\\n\\");\\n\\n";|' ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp && \
+    jobs=$(awk '/MemAvailable/ {j=int($2/950000); print (j<1?1:(j>6?6:j))}' /proc/meminfo) && \
     cmake -B build -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=OFF \
         -DGGML_NATIVE=OFF \
@@ -68,7 +79,7 @@ RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.
         -DWHISPER_BUILD_TESTS=OFF \
         -DWHISPER_BUILD_SERVER=OFF \
         -DWHISPER_BUILD_EXAMPLES=ON && \
-    cmake --build build -j 6 --target whisper-cli && \
+    cmake --build build -j "${jobs:-2}" --target whisper-cli && \
     strip build/bin/whisper-cli
 COPY desktop/lumen-whisper-stream.cpp /whisper/lumen-whisper-stream.cpp
 RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \

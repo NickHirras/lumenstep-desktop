@@ -33,16 +33,32 @@ def check(path, expected):
 def probe(fd):
     result = subprocess.check_output([
         "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-        "-show_entries", "format=start_time:stream=codec_type,width,height,avg_frame_rate,"
+        "-show_entries", "format=duration,start_time:stream=codec_type,width,height,avg_frame_rate,"
         "nb_frames,duration,start_time:stream_side_data=rotation", "-of", "json",
-        f"/proc/self/fd/{fd}"], pass_fds=(fd,), timeout=12)
+        f"/proc/self/fd/{fd}"], pass_fds=(fd,), timeout=15)
     info = json.loads(result)
     streams = info["streams"]
     video = next(s for s in streams if s["codec_type"] == "video")
     rate = Fraction(video["avg_frame_rate"])
     width, height = video["width"], video["height"]
-    frames = int(video.get("nb_frames") or round(float(video["duration"]) * rate))
-    offset = float(video.get("start_time", 0)) - float(info["format"].get("start_time", 0))
+    fmt = info.get("format") or {}
+
+    def opt_float(val, default=0.0):
+        if val in (None, "N/A", ""):
+            return default
+        return float(val)
+
+    raw_dur = video.get("duration")
+    if raw_dur in (None, "N/A", ""):
+        raw_dur = fmt.get("duration")
+    raw_frames = video.get("nb_frames")
+    if raw_frames not in (None, "N/A", ""):
+        frames = int(raw_frames)
+    elif raw_dur not in (None, "N/A", ""):
+        frames = round(float(raw_dur) * rate)
+    else:
+        frames = 0
+    offset = opt_float(video.get("start_time"), 0.0) - opt_float(fmt.get("start_time"), 0.0)
     if (not 0 < rate <= 240 or not 0 < frames < 2**31 or
             not 16 <= min(width, height) <= max(width, height) <= 16384 or
             any(s.get("rotation") for s in video.get("side_data_list", []))):

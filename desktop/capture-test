@@ -250,16 +250,53 @@ wtype -k r
 sleep 0.3
 wtype -k 3
 sleep 0.4
-read -r cx y0 y1 y2 < <(python3 -c "
+read -r cx agc_x y0 y1 y2 < <(python3 -c "
 import json, os
 w = next(x for x in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows')) if x['app_id']=='LumenCapture')
 # movie panel starts at title(48) + y(284) = 332; row checkboxes sit at y+18, y+60, y+122
-print(w['x'] + 48, w['y'] + 350, w['y'] + 392, w['y'] + 454)
+print(w['x'] + 48, w['x'] + 280, w['y'] + 350, w['y'] + 392, w['y'] + 454)
 ")
 click "$cx" "$y0"
 sleep 0.2
 click "$cx" "$y1"
 sleep 0.2
+# Toggle 'Auto mic gain (AGC)' off, capture a quick recording to verify live UI -> IPC -> FFmpeg
+# disables dynaudnorm, then re-open and toggle 'Auto mic gain (AGC)' back on!
+click "$agc_x" "$y0"
+sleep 0.25
+grim /out/capture-dialog-record-agc-off.png
+wtype -k Return
+seen_rec_noagc=0
+for _ in {1..50}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        seen_rec_noagc=1
+        break
+    fi
+    sleep 0.15
+done
+test "$seen_rec_noagc" -eq 1
+sleep 0.6
+python3 - <<'PY'
+from pathlib import Path
+cmds = [
+    (p / 'cmdline').read_bytes().decode('utf-8', 'replace').replace('\x00', ' ').strip()
+    for p in Path('/proc').iterdir() if p.name.isdigit() and (p / 'cmdline').exists()
+]
+ff = [c for c in cmds if 'ffmpeg' in c and 'Screencast' in c]
+assert ff and all('dynaudnorm=' not in c for c in ff), f'Expected AGC disabled after UI toggle off, got {ff}'
+PY
+"$capture_cmd" stop >/dev/null
+for _ in {1..50}; do
+    if [ -f "$XDG_RUNTIME_DIR/lumen-capture-state" ] && grep -q '^idle ' "$XDG_RUNTIME_DIR/lumen-capture-state"; then
+        break
+    fi
+    sleep 0.15
+done
+wtype -k Print
+expect_active LumenCapture
+sleep 0.45
+click "$agc_x" "$y0"
+sleep 0.25
 click "$cx" "$y2"
 sleep 1.0
 grim /out/capture-dialog-record-devices.png
@@ -300,6 +337,29 @@ done
 test "$seen_rec2" -eq 1
 sleep 1.4
 grim /out/capture-recording-presenter.png
+
+# Verify active lumen-screencopy runs with --inhibit-idle and ffmpeg runs with the AGC filter chain
+python3 - <<'PY'
+from pathlib import Path
+
+cmds = []
+for entry in Path('/proc').iterdir():
+    if not entry.name.isdigit():
+        continue
+    try:
+        raw = (entry / 'cmdline').read_bytes().decode('utf-8', 'replace').replace('\x00', ' ').strip()
+    except OSError:
+        continue
+    if raw:
+        cmds.append(raw)
+
+assert any('lumen-screencopy' in c and '--inhibit-idle' in c for c in cmds), (
+    f'Expected running lumen-screencopy --inhibit-idle, got {[c for c in cmds if "screencopy" in c]}'
+)
+assert any('ffmpeg' in c and 'dynaudnorm=' in c and 'normalize=0' in c for c in cmds), (
+    f'Expected running ffmpeg with MIC_AGC_FILTER and normalize=0, got {[c for c in cmds if "ffmpeg" in c]}'
+)
+PY
 
 # Verify @DEFAULT_MONITOR@ starts on builtin.monitor, then follows a mid-recording
 # output switch to hdmi.monitor without dropping or muting system audio!

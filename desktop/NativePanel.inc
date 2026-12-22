@@ -411,7 +411,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     lastCueText = [incomingCue isKindOfClass:[NSString class]] ? [incomingCue copy] : nil;
     [state release];
     state = [model retain];
-    [icons removeAllObjects];
+    if ([icons count] > 48) [icons removeAllObjects];
     // Rebind open submenus by ID on asynchronous layout/property updates.
     NSArray *rows = [state objectForKey:@"items"];
     for (int i=0; i<[path count]; ++i) {
@@ -500,7 +500,12 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
-        CGFloat total = size+(compact ? 10 : 20)+([title length] ? [title sizeWithAttributes:normal].width+5 : 0);
+        BOOL tabularTitle = [[item objectForKey:@"key"] isEqual:@"capture"] && [title length] > 0;
+        CGFloat titleW = [title length]
+            ? (tabularTitle ? ceil(LMMeasureTabularString(title, normal).width)
+                            : ceil([title sizeWithAttributes:normal].width))
+            : 0;
+        CGFloat total = size+(compact ? 10 : 20)+([title length] ? titleW+5 : 0);
         if (number(item,@"width")) total = number(item,@"width");
         if (end-total < 32) break;
         end -= total;
@@ -566,7 +571,14 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
                 respectFlipped:YES hints:nil];
         }
-        shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
+        if (tabularTitle) {
+            NSRect tr = NSMakeRect(NSMaxX(image)+5, 0, MAX(0, total-size-5), 36);
+            NSString *fit = LMFitTabular(title, tr.size.width, normal);
+            CGFloat th = LMMeasureTabularString(fit, normal).height;
+            LMDrawTabularString(fit, NSMakePoint(round(tr.origin.x), round(NSMidY(tr) - th / 2)), normal);
+        } else {
+            shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
+        }
     }
     BOOL hasPrivacy = NO;
     NSDictionary *priv = [state objectForKey:@"privacy"];

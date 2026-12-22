@@ -168,9 +168,14 @@ class CaptureUnitTests(unittest.TestCase):
         c1 = capture.build_screencopy_command('/opt/lumen/lumen-screencopy', pointer=True, fps=30)
         self.assertEqual(c1, ['/opt/lumen/lumen-screencopy', '--cursor', '1', '--fps', '30'])
         c2 = capture.build_screencopy_command(
-            '/opt/lumen/lumen-screencopy', pointer=False, fps=24, region=(10, 20, 400, 300), probe=True
+            '/opt/lumen/lumen-screencopy', pointer=False, fps=24, region=(10, 20, 400, 300),
+            probe=True, inhibit_idle=True,
         )
         self.assertEqual(c2, ['/opt/lumen/lumen-screencopy', '--cursor', '0', '--fps', '24', '--region', '10,20,400,300', '--probe'])
+        c3 = capture.build_screencopy_command(
+            '/opt/lumen/lumen-screencopy', pointer=True, fps=30, output_name='DP-1', inhibit_idle=True,
+        )
+        self.assertEqual(c3, ['/opt/lumen/lumen-screencopy', '--cursor', '1', '--fps', '30', '--output', 'DP-1', '--inhibit-idle'])
 
     @patch.dict(os.environ, {'LUMEN_VIDEO_DEVICE': ''})
     def test_ffmpeg_command_toggle_combinations(self):
@@ -178,35 +183,52 @@ class CaptureUnitTests(unittest.TestCase):
         c = capture.build_ffmpeg_command('/tmp/v.mp4', width=801, height=601, pixfmt='bgr0', fps=30)
         self.assertIn('-an', c)
         self.assertIn('+hybrid_fragmented', c)
+        self.assertIn('2000000', c)
         self.assertIn('scale=800:600,format=yuv420p[vout]', c[c.index('-filter_complex') + 1])
 
-        # System audio (@DEFAULT_MONITOR@) + mic audio -> amix
+        # System audio (@DEFAULT_MONITOR@) + mic audio -> AGC on mic + un-attenuated amix + safety limiter
         c2 = capture.build_ffmpeg_command(
             '/tmp/v.mp4', width=1280, height=720,
             device_audio=capture.DEFAULT_AUDIO_MONITOR, mic_audio='mic.in',
         )
         self.assertIn('@DEFAULT_MONITOR@', c2)
         fc2 = c2[c2.index('-filter_complex') + 1]
-        self.assertIn('amix=inputs=2', fc2)
+        self.assertIn(f'[1:a]{capture.AUDIO_SYNC_FILTER}[sysa]', fc2)
+        self.assertIn(f'[2:a]{capture.MIC_AGC_FILTER}[mica]', fc2)
+        self.assertIn('amix=inputs=2:duration=longest:dropout_transition=0:weights=0.85 1:normalize=0', fc2)
+        self.assertIn('alimiter=limit=0.891:attack=5:release=50:level=false[aout]', fc2)
         self.assertIn('-c:a', c2)
         self.assertIn('aac', c2)
         self.assertIn('-shortest', c2)
 
-        # Webcam PiP + single audio
+        # Webcam PiP + single mic audio (AGC enabled by default)
         c3 = capture.build_ffmpeg_command(
             '/tmp/v.mp4', width=1280, height=720, mic_audio='mic.in', webcam_device='/dev/video0'
         )
         fc3 = c3[c3.index('-filter_complex') + 1]
         self.assertIn('overlay=W-w-16:H-h-16', fc3)
         self.assertIn('/dev/video0', c3)
-        self.assertIn('2:a', c3)
+        self.assertIn(f'[2:a]{capture.MIC_AGC_FILTER}[aout]', fc3)
+        self.assertIn('[aout]', c3)
+
+        # Mic audio with AGC explicitly disabled still keeps drift-safe timestamp sync
+        c4 = capture.build_ffmpeg_command(
+            '/tmp/v.mp4', width=1280, height=720, mic_audio='mic.in', mic_agc=False
+        )
+        fc4 = c4[c4.index('-filter_complex') + 1]
+        self.assertIn(f'[1:a]{capture.AUDIO_SYNC_FILTER}[aout]', fc4)
+        self.assertNotIn('dynaudnorm', fc4)
 
     def test_preferences_roundtrip_and_preview_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / 'capture.json'
             prefs = capture.load_preferences(True, cfg)
             self.assertTrue(prefs['clipboard'])
-            prefs.update(clipboard=False, mode='window', kind='recording', pointer=False, deviceAudio=True, micAudio=True, webcam=True, delay=5)
+            self.assertTrue(prefs['micAgc'])
+            prefs.update(
+                clipboard=False, mode='window', kind='recording', pointer=False,
+                deviceAudio=True, micAudio=True, micAgc=False, webcam=True, delay=5,
+            )
             capture.save_preferences(True, prefs, cfg)
             loaded = capture.load_preferences(True, cfg)
             self.assertEqual(loaded['mode'], 'window')
@@ -215,12 +237,14 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertFalse(loaded['clipboard'])
             self.assertEqual(loaded['deviceAudio'], True)
             self.assertEqual(loaded['micAudio'], True)
+            self.assertEqual(loaded['micAgc'], False)
             self.assertEqual(loaded['webcam'], True)
             self.assertEqual(loaded['delay'], 5)
             # Preview ignores disk config
             preview = capture.load_preferences(False, cfg)
             self.assertEqual(preview['mode'], 'screen')
             self.assertEqual(preview['delay'], 0)
+            self.assertTrue(preview['micAgc'])
             self.assertNotIn('deviceAudioSource', preview)
             self.assertEqual(preview['micAudioSource'], '')
             self.assertEqual(preview['webcamDevice'], '')
@@ -709,6 +733,173 @@ class CaptureUnitTests(unittest.TestCase):
             glib.timeout_add.return_value = 1
             svc._finish_saved(Path('/tmp/Screenshot 2026-12-21.png'))
         self.assertFalse(svc.scroll_window)
+
+    def test_recording_elapsed_clock_and_agc_meter_helpers(self):
+        self.assertEqual(capture.format_recording_elapsed(-5), '00:00')
+        self.assertEqual(capture.format_recording_elapsed(0), '00:00')
+        self.assertEqual(capture.format_recording_elapsed(59), '00:59')
+        self.assertEqual(capture.format_recording_elapsed(60), '01:00')
+        self.assertEqual(capture.format_recording_elapsed(3599), '59:59')
+        self.assertEqual(capture.format_recording_elapsed(3600), '1:00:00')
+        self.assertEqual(capture.format_recording_elapsed(7514), '2:05:14')
+
+        # Raw passthrough when AGC is disabled
+        p_raw, g_raw = capture.estimate_mic_meter_peak(0.04, agc_enabled=False, gain_state=6.0)
+        self.assertAlmostEqual(p_raw, 0.04, places=5)
+        self.assertEqual(g_raw, 6.0)
+
+        # Below-gate background noise is suppressed instead of chattering the meter
+        p_noise, g_noise = capture.estimate_mic_meter_peak(0.004, agc_enabled=True, gain_state=8.0)
+        self.assertLess(p_noise, 0.002)
+        self.assertEqual(g_noise, 8.0)
+
+        # Sustained quiet voice (~ -30.5 dBFS peak) converges to healthy meter presence
+        gain = 6.0
+        p_quiet = 0.0
+        for _ in range(12):
+            p_quiet, gain = capture.estimate_mic_meter_peak(0.03, agc_enabled=True, gain_state=gain)
+        self.assertGreater(p_quiet, 0.35)
+        self.assertGreater(gain, 10.0)
+
+        # Sudden loud speech (~ -0.4 dBFS) smoothly limits below -1.0 dBFS (0.891)
+        p_loud, g_loud = capture.estimate_mic_meter_peak(0.95, agc_enabled=True, gain_state=gain)
+        self.assertLessEqual(p_loud, 0.891)
+        self.assertLess(g_loud, gain)
+
+    def test_usable_recording_and_disk_space_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = Path(tmp) / 'long-session.mp4'
+            mp4.write_bytes(b'fragmented-mp4-bytes')
+
+            # Fragmented Hybrid MP4 with N/A stream duration but valid 2-hour format duration
+            hybrid_probe = json.dumps({
+                'streams': [{'codec_type': 'video', 'duration': 'N/A', 'nb_frames': 'N/A'}],
+                'format': {'duration': '7204.250000'},
+            })
+            with patch('capture.subprocess.check_output', return_value=hybrid_probe):
+                self.assertTrue(capture.usable_recording(mp4))
+
+            empty_probe = json.dumps({
+                'streams': [{'codec_type': 'video', 'duration': 'N/A', 'nb_frames': '0'}],
+                'format': {'duration': '0.000000'},
+            })
+            with patch('capture.subprocess.check_output', return_value=empty_probe):
+                self.assertFalse(capture.usable_recording(mp4))
+
+            # Pre-flight disk check refuses recording start cleanly before launching processes
+            svc = capture.Capture.__new__(capture.Capture)
+            svc.prefs = {'videosDir': tmp, 'micAgc': True}
+            svc.inputs = {}
+            svc.out = Path(tmp) / 'logs'
+            svc._failed = Mock()
+            with patch('capture.free_disk_bytes', return_value=16 * 1024 * 1024):
+                svc._launch_recording(Path('/opt/lumen/lumen-screencopy'), None, None, True, 30, 1280, 720, 'bgr0', '+hybrid_fragmented')
+            svc._failed.assert_called_once()
+            self.assertIn('disk space', svc._failed.call_args.args[0])
+
+            # Mid-recording watchdog stops gracefully and finalizes before ENOSPC corrupts moov
+            svc.state = 'recording'
+            svc.locked = lambda: False
+            svc.ffmpeg_proc = Mock(poll=Mock(return_value=None))
+            svc.screencopy_proc = Mock(poll=Mock(return_value=None))
+            svc.active_record_path = mp4
+            svc._last_disk_check = time.monotonic() - 6.0
+            svc._low_disk_notice = ''
+            svc.stop_recording = Mock()
+            with patch('capture.free_disk_bytes', return_value=12 * 1024 * 1024):
+                keep_watching = svc._watch_recording()
+            self.assertFalse(keep_watching)
+            self.assertIn('Low disk space', svc._low_disk_notice)
+            svc.stop_recording.assert_called_once_with(interrupted=False)
+
+    @unittest.skipIf(not shutil.which('ffmpeg'), 'ffmpeg unavailable')
+    def test_mic_agc_dsp_normalizes_quiet_voice_gates_noise_and_mixes_without_cut(self):
+        import array
+        import math
+
+        sr = 48000
+
+        def synth_pcm(seconds: float, voice_amp: float) -> bytes:
+            n = int(sr * seconds)
+            samples = array.array('h')
+            for i in range(n):
+                t = i / sr
+                # 45 Hz desk rumble (-42 dBFS) + deterministic room hiss (~ -54 dBFS)
+                rumble = 0.008 * math.sin(2.0 * math.pi * 45.0 * t)
+                hiss = 0.002 * math.sin(2.0 * math.pi * 3187.0 * t + math.sin(2.0 * math.pi * 97.0 * t))
+                sig = rumble + hiss
+                if voice_amp > 0.0:
+                    # Speech-like syllabic envelope (3.5 Hz) over 165 Hz fundamental + formants
+                    env = 0.45 + 0.55 * max(0.0, math.sin(2.0 * math.pi * 3.5 * t))
+                    voiced = (
+                        0.60 * math.sin(2.0 * math.pi * 165.0 * t)
+                        + 0.28 * math.sin(2.0 * math.pi * 330.0 * t)
+                        + 0.12 * math.sin(2.0 * math.pi * 990.0 * t)
+                    )
+                    sig += voice_amp * env * voiced
+                s = max(-32767, min(32767, int(round(sig * 32767.0))))
+                samples.append(s)
+            return samples.tobytes()
+
+        def measure_dbfs(pcm_bytes: bytes, skip_sec: float = 0.35) -> tuple[float, float]:
+            arr = array.array('h')
+            arr.frombytes(pcm_bytes)
+            start = min(len(arr), int(sr * skip_sec))
+            seg = arr[start:] if start < len(arr) else arr
+            sq = sum((x / 32768.0) ** 2 for x in seg) / max(1, len(seg))
+            pk = max((abs(x) / 32768.0 for x in seg), default=1e-9)
+            rms_db = 20.0 * math.log10(max(1e-9, math.sqrt(sq)))
+            peak_db = 20.0 * math.log10(max(1e-9, pk))
+            return rms_db, peak_db
+
+        def run_filter(filter_graph: str, inputs: list[bytes]) -> bytes:
+            with tempfile.TemporaryDirectory() as tmp:
+                cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error']
+                for idx, data in enumerate(inputs):
+                    p = Path(tmp) / f'in{idx}.raw'
+                    p.write_bytes(data)
+                    cmd.extend(['-f', 's16le', '-ar', str(sr), '-ac', '1', '-i', str(p)])
+                cmd.extend(['-filter_complex', filter_graph, '-map', '[aout]', '-f', 's16le', '-ac', '1', '-ar', str(sr), 'pipe:1'])
+                return subprocess.check_output(cmd, timeout=15)
+
+        # 1. Quiet voice (~ -33 dBFS RMS) is boosted by >= +13 dB into clear broadcast loudness
+        quiet_in = synth_pcm(2.2, voice_amp=0.045)
+        quiet_in_rms, _ = measure_dbfs(quiet_in)
+        quiet_out = run_filter(f'[0:a]{capture.MIC_AGC_FILTER}[aout]', [quiet_in])
+        quiet_out_rms, quiet_out_peak = measure_dbfs(quiet_out)
+        self.assertLess(quiet_in_rms, -30.0)
+        self.assertGreater(quiet_out_rms - quiet_in_rms, 13.0)
+        self.assertGreater(quiet_out_rms, -21.0)
+        self.assertLess(quiet_out_rms, -11.0)
+        self.assertLessEqual(quiet_out_peak, -0.85)
+
+        # 2. Idle pause with 45 Hz rumble + room hiss stays gated (< -48 dBFS RMS, no noise pumping)
+        pause_in = synth_pcm(2.0, voice_amp=0.0)
+        pause_out = run_filter(f'[0:a]{capture.MIC_AGC_FILTER}[aout]', [pause_in])
+        pause_out_rms, _ = measure_dbfs(pause_out)
+        self.assertLess(pause_out_rms, -48.0)
+
+        # 3. Loud close-mic voice (~ -6 dBFS peak) is compressed and brickwall-limited without clipping
+        loud_in = synth_pcm(2.2, voice_amp=0.80)
+        loud_out = run_filter(f'[0:a]{capture.MIC_AGC_FILTER}[aout]', [loud_in])
+        loud_out_rms, loud_out_peak = measure_dbfs(loud_out)
+        self.assertLessEqual(loud_out_peak, -0.85)
+        self.assertLess(abs(loud_out_rms - quiet_out_rms), 6.5)
+
+        # 4. Dual-input mixing (silent system audio + quiet mic) preserves full normalized voice level
+        #    without FFmpeg amix's default -6.02 dB cut.
+        silent_sys = bytes(len(quiet_in))
+        dual_graph = (
+            f'[0:a]{capture.AUDIO_SYNC_FILTER}[sysa];'
+            f'[1:a]{capture.MIC_AGC_FILTER}[mica];'
+            '[sysa][mica]amix=inputs=2:duration=longest:dropout_transition=0:'
+            'weights=0.85 1:normalize=0,'
+            'alimiter=limit=0.891:attack=5:release=50:level=false[aout]'
+        )
+        mixed_out = run_filter(dual_graph, [silent_sys, quiet_in])
+        mixed_rms, mixed_peak = measure_dbfs(mixed_out)
+        self.assertLess(abs(mixed_rms - quiet_out_rms), 0.5)
+        self.assertLessEqual(mixed_peak, -0.85)
 
     @unittest.skipIf(not (shutil.which('ffmpeg') and shutil.which('ffprobe')), 'ffmpeg/ffprobe unavailable')
     def test_hybrid_mp4_clean_and_crash_recovery(self):

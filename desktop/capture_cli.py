@@ -439,7 +439,7 @@ def run(request):
             if not can_stop:
                 raise
             peer.send(b'{"command":"stop"}')
-            peer.settimeout(20)
+            peer.settimeout(60)
             return packet(peer, limit=REPLY_LIMIT)
 
 

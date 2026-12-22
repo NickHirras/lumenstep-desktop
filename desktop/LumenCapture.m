@@ -418,6 +418,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         [NSNumber numberWithBool:NO], @"inspectHasImage",
         [NSNumber numberWithBool:NO], @"deviceAudio",
         [NSNumber numberWithBool:NO], @"micAudio",
+        [NSNumber numberWithBool:YES], @"micAgc",
         [NSNumber numberWithBool:NO], @"webcam",
         [NSNumber numberWithInt:0], @"delay",
         [NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"], @"picturesDir",
@@ -550,7 +551,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
             [key isEqualToString:@"sound"] || [key isEqualToString:@"pointer"] ||
             [key isEqualToString:@"clipboard"] || [key isEqualToString:@"inspectAutoCopy"] ||
             [key isEqualToString:@"deviceAudio"] || [key isEqualToString:@"micAudio"] ||
-            [key isEqualToString:@"webcam"] || [key isEqualToString:@"delay"]) {
+            [key isEqualToString:@"micAgc"] || [key isEqualToString:@"webcam"] ||
+            [key isEqualToString:@"delay"]) {
             [copy setObject:value forKey:key];
             if ([key isEqualToString:@"mode"] && ![value isEqual:@"window"])
                 [copy setObject:[NSNumber numberWithBool:NO] forKey:@"scroll"];
@@ -658,6 +660,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [self button:@"sound" title:@"Shutter sound" in:still check:YES];
     NSButton *scrollBtn = [self button:@"scroll" title:@"Scroll full window" in:still check:YES];
     [scrollBtn setToolTip:@"Scroll the selected window downward and stitch one tall PNG"];
+    NSButton *agcBtn = [self button:@"micAgc" title:@"Auto mic gain (AGC)" in:movie check:YES];
+    [agcBtn setToolTip:@"Automatic Gain Control — normalizes quiet voice and prevents clipping"];
     NSArray *labels = [NSArray arrayWithObjects:@"System audio", @"Microphone", @"Webcam", nil];
     for (int i = 0; i < 3; i++) {
         [self button:[self inputKey:i] title:[labels objectAtIndex:i] in:movie check:YES];
@@ -956,6 +960,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     CGFloat checkW = 144, choiceX = 148, choiceW = MAX(120, w - choiceX);
     CGFloat rowY[3] = {0, 42, 104};
     [[controls objectForKey:[self inputKey:0]] setFrame:NSMakeRect(0, rowY[0] + 2, split, LMSizeControl)];
+    [[controls objectForKey:@"micAgc"] setFrame:NSMakeRect(split, rowY[0] + 2, w - split, LMSizeControl)];
     for (int i = 1; i < 3; i++) {
         [[controls objectForKey:[self inputKey:i]] setFrame:NSMakeRect(0, rowY[i] + 2, checkW, LMSizeControl)];
         [inputChoices[i] setFrame:NSMakeRect(choiceX, rowY[i], choiceW, h)];
@@ -1343,6 +1348,11 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     NSButton *scrollBox = [controls objectForKey:@"scroll"];
     [scrollBox setEnabled:!rec && !ins];
     [scrollBox setState:scrolling ? NSOnState : NSOffState];
+    NSButton *micBox = [controls objectForKey:@"micAudio"];
+    NSButton *agcBox = [controls objectForKey:@"micAgc"];
+    BOOL agcAvailable = rec && (!hasSocket || ([micBox state] == NSOnState && [micBox isEnabled] && number(state, @"micAudioAvailable")));
+    [agcBox setEnabled:agcAvailable];
+    [agcBox setState:number(state, @"micAgc") ? NSOnState : NSOffState];
     micMuted = number(state, @"micMuted");
     [self refreshMicFeedback];
 
@@ -1423,11 +1433,11 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
             }
         }
     } else {
-        for (NSString *key in [@"pointer clipboard sound scroll deviceAudio micAudio webcam chooseFolder editLast copyLast revealLast" componentsSeparatedByString:@" "]) {
+        for (NSString *key in [@"pointer clipboard sound scroll deviceAudio micAgc micAudio webcam chooseFolder editLast copyLast revealLast" componentsSeparatedByString:@" "]) {
             NSControl *item = [controls objectForKey:key];
             if ([key isEqual:@"sound"] || [key isEqual:@"scroll"]) {
                 if (!rec && [item isEnabled]) [order addObject:item];
-            } else if ([key isEqual:@"deviceAudio"]) {
+            } else if ([key isEqual:@"deviceAudio"] || [key isEqual:@"micAgc"]) {
                 if (rec && [item isEnabled]) [order addObject:item];
             } else if ([key isEqual:@"micAudio"] || [key isEqual:@"webcam"]) {
                 if (rec) {

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Minimal Wayland wlr-screencopy frame streamer for LumenStep recordings.
-// Supports native cursor toggle (--cursor 0|1), region/window capture, and probing.
+// Supports native cursor toggle (--cursor 0|1), region/window capture, probing,
+// zero-drift 128-bit monotonic frame pacing, mid-recording modeset resilience,
+// and optional Wayland idle-lock inhibition (--inhibit-idle) for long sessions.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,8 +18,12 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "idle-inhibit-unstable-v1-client.h"
+#include "wlr-layer-shell-unstable-v1-client.h"
 #include "wlr-screencopy-unstable-v1-client.h"
 #include "xdg-output-unstable-v1-client.h"
+
+#define MAX_CATCHUP_FRAMES 15
 
 struct out_info {
     struct wl_list link;
@@ -32,10 +39,22 @@ struct out_info {
 struct capture_state {
     struct wl_display *display;
     struct wl_registry *registry;
+    struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct zwlr_screencopy_manager_v1 *screencopy;
     struct zxdg_output_manager_v1 *xdg_output_mgr;
+    struct zwlr_layer_shell_v1 *layer_shell;
+    struct zwp_idle_inhibit_manager_v1 *idle_inhibit_mgr;
     struct wl_list outputs;
+
+    // Optional 1x1 transparent layer surface holding a Wayland idle inhibitor
+    int idle_shm_fd;
+    void *idle_shm_data;
+    struct wl_shm_pool *idle_pool;
+    struct wl_buffer *idle_buffer;
+    struct wl_surface *idle_surface;
+    struct zwlr_layer_surface_v1 *idle_layer;
+    struct zwp_idle_inhibitor_v1 *idle_inhibitor;
 
     // Reusable SHM frame buffer
     int shm_fd;
@@ -44,6 +63,10 @@ struct capture_state {
     struct wl_shm_pool *pool;
     struct wl_buffer *buffer;
     uint32_t buf_format, buf_width, buf_height, buf_stride;
+
+    // Contiguous output row/resize staging buffer (allocated only when needed)
+    uint8_t *stage_buf;
+    size_t stage_size;
 
     // Per-frame state
     uint32_t frame_format, frame_width, frame_height, frame_stride;
@@ -159,7 +182,10 @@ static const struct wl_output_listener out_listener = {
 static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
                        const char *iface, uint32_t version) {
     struct capture_state *st = data;
-    if (strcmp(iface, wl_shm_interface.name) == 0) {
+    if (strcmp(iface, wl_compositor_interface.name) == 0) {
+        uint32_t v = version >= 4 ? 4 : version;
+        st->compositor = wl_registry_bind(reg, id, &wl_compositor_interface, v);
+    } else if (strcmp(iface, wl_shm_interface.name) == 0) {
         st->shm = wl_registry_bind(reg, id, &wl_shm_interface, 1);
     } else if (strcmp(iface, zwlr_screencopy_manager_v1_interface.name) == 0) {
         uint32_t v = version >= 3 ? 3 : version;
@@ -167,6 +193,11 @@ static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
     } else if (strcmp(iface, zxdg_output_manager_v1_interface.name) == 0) {
         uint32_t v = version >= 3 ? 3 : version;
         st->xdg_output_mgr = wl_registry_bind(reg, id, &zxdg_output_manager_v1_interface, v);
+    } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+        uint32_t v = version >= 2 ? 2 : version;
+        st->layer_shell = wl_registry_bind(reg, id, &zwlr_layer_shell_v1_interface, v);
+    } else if (strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0) {
+        st->idle_inhibit_mgr = wl_registry_bind(reg, id, &zwp_idle_inhibit_manager_v1_interface, 1);
     } else if (strcmp(iface, wl_output_interface.name) == 0) {
         struct out_info *info = calloc(1, sizeof(*info));
         if (!info) return;
@@ -187,6 +218,116 @@ static const struct wl_registry_listener reg_listener = {
     .global = reg_global,
     .global_remove = reg_remove,
 };
+
+static void idle_layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
+                                 uint32_t serial, uint32_t width, uint32_t height) {
+    (void)width;
+    (void)height;
+    struct capture_state *st = data;
+    zwlr_layer_surface_v1_ack_configure(surface, serial);
+    if (st->idle_surface && st->idle_buffer) {
+        wl_surface_attach(st->idle_surface, st->idle_buffer, 0, 0);
+        wl_surface_damage(st->idle_surface, 0, 0, 1, 1);
+        wl_surface_commit(st->idle_surface);
+    }
+}
+
+static void idle_layer_closed(void *data, struct zwlr_layer_surface_v1 *surface) {
+    (void)data;
+    (void)surface;
+}
+
+static const struct zwlr_layer_surface_v1_listener idle_layer_listener = {
+    .configure = idle_layer_configure,
+    .closed = idle_layer_closed,
+};
+
+static void free_idle_inhibitor(struct capture_state *st) {
+    if (st->idle_inhibitor) {
+        zwp_idle_inhibitor_v1_destroy(st->idle_inhibitor);
+        st->idle_inhibitor = NULL;
+    }
+    if (st->idle_layer) {
+        zwlr_layer_surface_v1_destroy(st->idle_layer);
+        st->idle_layer = NULL;
+    }
+    if (st->idle_surface) {
+        wl_surface_destroy(st->idle_surface);
+        st->idle_surface = NULL;
+    }
+    if (st->idle_buffer) {
+        wl_buffer_destroy(st->idle_buffer);
+        st->idle_buffer = NULL;
+    }
+    if (st->idle_pool) {
+        wl_shm_pool_destroy(st->idle_pool);
+        st->idle_pool = NULL;
+    }
+    if (st->idle_shm_data && st->idle_shm_data != MAP_FAILED) {
+        munmap(st->idle_shm_data, 4);
+        st->idle_shm_data = NULL;
+    }
+    if (st->idle_shm_fd >= 0) {
+        close(st->idle_shm_fd);
+        st->idle_shm_fd = -1;
+    }
+}
+
+static void setup_idle_inhibitor(struct capture_state *st, struct wl_output *output) {
+    if (!st->compositor || !st->shm || !st->layer_shell || !st->idle_inhibit_mgr) {
+        return;
+    }
+    int fd = memfd_create("lumen-screencopy-idle", MFD_CLOEXEC);
+    if (fd < 0) return;
+    if (ftruncate(fd, 4) < 0) {
+        close(fd);
+        return;
+    }
+    void *data = mmap(NULL, 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (data == MAP_FAILED) {
+        close(fd);
+        return;
+    }
+    memset(data, 0, 4); // 1x1 fully transparent ARGB8888 pixel (alpha = 0)
+    st->idle_shm_fd = fd;
+    st->idle_shm_data = data;
+    st->idle_pool = wl_shm_create_pool(st->shm, fd, 4);
+    if (!st->idle_pool) {
+        free_idle_inhibitor(st);
+        return;
+    }
+    st->idle_buffer = wl_shm_pool_create_buffer(st->idle_pool, 0, 1, 1, 4, WL_SHM_FORMAT_ARGB8888);
+    st->idle_surface = wl_compositor_create_surface(st->compositor);
+    if (!st->idle_buffer || !st->idle_surface) {
+        free_idle_inhibitor(st);
+        return;
+    }
+    struct wl_region *empty = wl_compositor_create_region(st->compositor);
+    if (empty) {
+        wl_surface_set_input_region(st->idle_surface, empty);
+        wl_region_destroy(empty);
+    }
+    st->idle_layer = zwlr_layer_shell_v1_get_layer_surface(
+        st->layer_shell, st->idle_surface, output,
+        ZWLR_LAYER_SHELL_V1_LAYER_TOP, "lumenstep-recording-idle");
+    if (!st->idle_layer) {
+        free_idle_inhibitor(st);
+        return;
+    }
+    zwlr_layer_surface_v1_set_size(st->idle_layer, 1, 1);
+    zwlr_layer_surface_v1_set_anchor(
+        st->idle_layer,
+        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    zwlr_layer_surface_v1_set_exclusive_zone(st->idle_layer, -1);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        st->idle_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_add_listener(st->idle_layer, &idle_layer_listener, st);
+    wl_surface_commit(st->idle_surface);
+    wl_display_roundtrip(st->display);
+    st->idle_inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(
+        st->idle_inhibit_mgr, st->idle_surface);
+    wl_display_flush(st->display);
+}
 
 static void free_shm_buffer(struct capture_state *st) {
     if (st->buffer) { wl_buffer_destroy(st->buffer); st->buffer = NULL; }
@@ -243,6 +384,17 @@ static bool ensure_shm_buffer(struct capture_state *st, uint32_t fmt,
     st->buf_width = w;
     st->buf_height = h;
     st->buf_stride = stride;
+    return true;
+}
+
+static bool ensure_stage_buffer(struct capture_state *st, size_t needed) {
+    if (st->stage_buf && st->stage_size >= needed) {
+        return true;
+    }
+    uint8_t *next = realloc(st->stage_buf, needed);
+    if (!next) return false;
+    st->stage_buf = next;
+    st->stage_size = needed;
     return true;
 }
 
@@ -346,6 +498,55 @@ static bool write_all(int fd, const uint8_t *buf, size_t len) {
     return true;
 }
 
+static bool pipe_ready_for_write(int fd) {
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+    int r = poll(&pfd, 1, 0);
+    return r > 0 && (pfd.revents & POLLOUT) != 0 && (pfd.revents & (POLLERR | POLLHUP)) == 0;
+}
+
+static const uint8_t *prepare_frame_bytes(struct capture_state *st,
+                                          uint32_t out_w, uint32_t out_h,
+                                          size_t *out_bytes) {
+    const uint8_t *base = (const uint8_t *)st->shm_data;
+    bool y_invert = (st->frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+    size_t dst_row_bytes = (size_t)out_w * 4;
+    size_t total_bytes = dst_row_bytes * (size_t)out_h;
+    *out_bytes = total_bytes;
+
+    if (st->frame_width == out_w && st->frame_height == out_h) {
+        if (!y_invert && st->frame_stride == dst_row_bytes) {
+            return base;
+        }
+        if (!ensure_stage_buffer(st, total_bytes)) return NULL;
+        for (uint32_t row = 0; row < out_h; row++) {
+            uint32_t src_row = y_invert ? (out_h - 1 - row) : row;
+            memcpy(st->stage_buf + (size_t)row * dst_row_bytes,
+                   base + (size_t)src_row * st->frame_stride,
+                   dst_row_bytes);
+        }
+        return st->stage_buf;
+    }
+
+    // Output modeset / scale change mid-recording: scale cleanly into the locked
+    // rawvideo dimensions so FFmpeg never receives misaligned raw bytes.
+    if (!ensure_stage_buffer(st, total_bytes)) return NULL;
+    uint32_t src_w = st->frame_width ? st->frame_width : 1;
+    uint32_t src_h = st->frame_height ? st->frame_height : 1;
+    for (uint32_t dy = 0; dy < out_h; dy++) {
+        uint32_t sy = (uint32_t)(((uint64_t)dy * src_h) / out_h);
+        if (sy >= src_h) sy = src_h - 1;
+        uint32_t eff_sy = y_invert ? (src_h - 1 - sy) : sy;
+        const uint32_t *src_line = (const uint32_t *)(base + (size_t)eff_sy * st->frame_stride);
+        uint32_t *dst_line = (uint32_t *)(st->stage_buf + (size_t)dy * dst_row_bytes);
+        for (uint32_t dx = 0; dx < out_w; dx++) {
+            uint32_t sx = (uint32_t)(((uint64_t)dx * src_w) / out_w);
+            if (sx >= src_w) sx = src_w - 1;
+            dst_line[dx] = src_line[sx];
+        }
+    }
+    return st->stage_buf;
+}
+
 static struct out_info *pick_output(struct capture_state *st, const char *wanted,
                                     bool has_region, int rx, int ry, int rw, int rh) {
     struct out_info *info;
@@ -376,10 +577,16 @@ static int64_t monotonic_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+static int64_t frame_deadline_ns(int64_t start_ns, uint64_t frame_idx, int fps) {
+    __int128 offset = ((__int128)frame_idx * 1000000000LL) / (__int128)fps;
+    return start_ns + (int64_t)offset;
+}
+
 int main(int argc, char **argv) {
     int overlay_cursor = 1;
     int fps = 30;
     bool probe_only = false;
+    bool inhibit_idle = false;
     bool has_region = false;
     int rx = 0, ry = 0, rw = 0, rh = 0;
     const char *wanted_output = NULL;
@@ -402,8 +609,12 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--probe") == 0) {
             probe_only = true;
+        } else if (strcmp(argv[i], "--inhibit-idle") == 0) {
+            inhibit_idle = true;
         } else {
-            fprintf(stderr, "Usage: %s [--cursor 0|1] [--fps N] [--output NAME] [--region x,y,w,h] [--probe]\n", argv[0]);
+            fprintf(stderr,
+                    "Usage: %s [--cursor 0|1] [--fps N] [--output NAME] [--region x,y,w,h] [--inhibit-idle] [--probe]\n",
+                    argv[0]);
             return 2;
         }
     }
@@ -418,6 +629,7 @@ int main(int argc, char **argv) {
     struct capture_state st;
     memset(&st, 0, sizeof(st));
     st.shm_fd = -1;
+    st.idle_shm_fd = -1;
     st.probe_only = probe_only;
     wl_list_init(&st.outputs);
 
@@ -470,8 +682,14 @@ int main(int argc, char **argv) {
         }
     }
 
-    int64_t interval_ns = 1000000000LL / fps;
-    int64_t next_tick = monotonic_ns();
+    if (inhibit_idle && !probe_only) {
+        setup_idle_inhibitor(&st, target->wl_output);
+    }
+
+    int64_t start_ns = 0;
+    uint64_t emitted_frames = 0;
+    uint32_t locked_w = 0, locked_h = 0;
+    const char *locked_pixfmt = NULL;
     int rc = 0;
 
     while (!g_stop) {
@@ -521,40 +739,72 @@ int main(int argc, char **argv) {
             break;
         }
 
-        bool y_invert = (st.frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-        size_t row_bytes = (size_t)st.frame_width * 4;
-        const uint8_t *base = (const uint8_t *)st.shm_data;
-        bool wrote = true;
-        if (!y_invert && st.frame_stride == row_bytes) {
-            wrote = write_all(STDOUT_FILENO, base, row_bytes * st.frame_height);
-        } else {
-            for (uint32_t row = 0; row < st.frame_height; row++) {
-                uint32_t src_row = y_invert ? (st.frame_height - 1 - row) : row;
-                if (!write_all(STDOUT_FILENO, base + (size_t)src_row * st.frame_stride, row_bytes)) {
-                    wrote = false;
-                    break;
-                }
-            }
-        }
-        if (!wrote) {
+        if (locked_w == 0) {
+            locked_w = st.frame_width;
+            locked_h = st.frame_height;
+            locked_pixfmt = pixfmt;
+            start_ns = monotonic_ns();
+        } else if (strcmp(pixfmt, locked_pixfmt) != 0) {
+            fprintf(stderr, "lumen-screencopy: pixel format changed mid-recording (%s -> %s)\n",
+                    locked_pixfmt, pixfmt);
+            rc = 1;
             break;
         }
 
-        next_tick += interval_ns;
-        int64_t now = monotonic_ns();
-        if (next_tick < now - interval_ns * 2) {
-            next_tick = now;
+        size_t frame_bytes = 0;
+        const uint8_t *out_ptr = prepare_frame_bytes(&st, locked_w, locked_h, &frame_bytes);
+        if (!out_ptr) {
+            fprintf(stderr, "lumen-screencopy: out of memory preparing frame\n");
+            rc = 1;
+            break;
         }
-        if (next_tick > now) {
-            int64_t wait_ns = next_tick - now;
+
+        if (!write_all(STDOUT_FILENO, out_ptr, frame_bytes)) {
+            break;
+        }
+        emitted_frames++;
+
+        // Keep video stream locked to monotonic wall-clock elapsed time over multi-hour
+        // sessions. If the compositor dropped frame slots while FFmpeg is ready to read,
+        // emit bounded duplicate frames so A/V sync never drifts across compile spikes.
+        int64_t now = monotonic_ns();
+        int catchup = 0;
+        while (!g_stop && catchup < MAX_CATCHUP_FRAMES &&
+               now >= frame_deadline_ns(start_ns, emitted_frames + 1, fps)) {
+            if (!pipe_ready_for_write(STDOUT_FILENO)) {
+                break;
+            }
+            if (!write_all(STDOUT_FILENO, out_ptr, frame_bytes)) {
+                g_stop = 1;
+                break;
+            }
+            emitted_frames++;
+            catchup++;
+            now = monotonic_ns();
+        }
+        if (g_stop) break;
+
+        int64_t next_deadline = frame_deadline_ns(start_ns, emitted_frames, fps);
+        if (now - next_deadline > 1000000000LL) {
+            // Downstream encoder itself stalled > 1s; rebase smoothly without flooding pipe.
+            start_ns = now - (int64_t)(((__int128)emitted_frames * 1000000000LL) / (__int128)fps);
+            next_deadline = now;
+        }
+
+        while (!g_stop && next_deadline > now) {
+            int64_t wait_ns = next_deadline - now;
             struct timespec req = {
                 .tv_sec = wait_ns / 1000000000LL,
                 .tv_nsec = wait_ns % 1000000000LL,
             };
-            nanosleep(&req, NULL);
+            if (nanosleep(&req, NULL) == 0) break;
+            if (errno != EINTR) break;
+            now = monotonic_ns();
         }
     }
 
+    free(st.stage_buf);
+    free_idle_inhibitor(&st);
     free_shm_buffer(&st);
     struct out_info *it, *tmp;
     wl_list_for_each_safe(it, tmp, &st.outputs, link) {
@@ -563,9 +813,12 @@ int main(int argc, char **argv) {
         if (it->wl_output) wl_output_destroy(it->wl_output);
         free(it);
     }
+    if (st.idle_inhibit_mgr) zwp_idle_inhibit_manager_v1_destroy(st.idle_inhibit_mgr);
+    if (st.layer_shell) zwlr_layer_shell_v1_destroy(st.layer_shell);
     if (st.xdg_output_mgr) zxdg_output_manager_v1_destroy(st.xdg_output_mgr);
     if (st.screencopy) zwlr_screencopy_manager_v1_destroy(st.screencopy);
     if (st.shm) wl_shm_destroy(st.shm);
+    if (st.compositor) wl_compositor_destroy(st.compositor);
     if (st.registry) wl_registry_destroy(st.registry);
     wl_display_disconnect(st.display);
     return rc;

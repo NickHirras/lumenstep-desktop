@@ -698,7 +698,8 @@ enum { ColumnCount = 8 };
         [self drawSelectionForRow:i inRect:selRect];
         NSString *cpuText = [e processCount] > 0 ? LAPercent([e cpuPercent]) : @"—";
         NSString *memText = [e rssBytes] > 0 ? LABytes([e rssBytes]) : @"—";
-        NSString *vals[] = {[e unit],[e scope],[e stateSummary],cpuText,memText,[e descriptionText] ?: @""};
+        NSString *descText = [e descriptionText];
+        NSString *vals[] = {[e unit],[e scope],[e stateSummary],cpuText,memText,descText ? descText : @""};
         for (int k=0;k<6;k++) {
             if (!NSWidth(cells[k])) continue;
             NSRect field = NSOffsetRect(cells[k], 0, NSMinY(row));

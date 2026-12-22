@@ -34,9 +34,10 @@ try:
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
     gi.require_version('GtkLayerShell', '0.1')
-    from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer
+    gi.require_version('Pango', '1.0')
+    from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
 except (ImportError, ValueError):  # pragma: no cover - headless unit env without GTK
-    Gtk = Gdk = Gio = GLib = Layer = None
+    Gtk = Gdk = Gio = GLib = Layer = Pango = None
 
 try:
     import cairo
@@ -54,6 +55,27 @@ SCROLL_MAX_HEIGHT = 16000
 SCROLL_MAX_PIXELS = 24_000_000
 SCROLL_MAX_STEPS = 48
 SCROLL_MAX_SECONDS = 25.0
+MIN_RECORDING_START_FREE_BYTES = 64 * 1024 * 1024
+MIN_RECORDING_CONTINUE_FREE_BYTES = 48 * 1024 * 1024
+
+# Low-latency broadcast microphone AGC chain:
+# 1. Sub-bass / desk-thump rumble cut (4th-order 80 Hz Butterworth high-pass)
+# 2. Gentle downward expander / noise gate (-43 dBFS, -15 dB floor) so silent
+#    coding pauses and light typing never pump background room noise
+# 3. Sliding-Gaussian Dynamic Audio Normalizer (+24 dB max gain toward -14 dBFS
+#    RMS, thresholded at -40 dBFS with immediate boundary start)
+# 4. Soft-knee 3:1 vocal compressor + makeup gain for uniform syllable presence
+# 5. True -1.0 dBFS brickwall lookahead safety limiter (level=false)
+MIC_AGC_FILTER = (
+    'aresample=async=1000:first_pts=0,'
+    'highpass=f=80:poles=2,'
+    'highpass=f=80:poles=2,'
+    'agate=threshold=0.007:ratio=2.8:range=0.18:attack=5:release=220:knee=4,'
+    'dynaudnorm=framelen=125:gausssize=7:peak=0.90:maxgain=16:targetrms=0.20:threshold=0.010:altboundary=1,'
+    'acompressor=threshold=0.22:ratio=3.0:attack=8:release=140:makeup=1.35:knee=4,'
+    'alimiter=limit=0.891:attack=5:release=50:level=false'
+)
+AUDIO_SYNC_FILTER = 'aresample=async=1000:first_pts=0'
 
 _HYBRID_FLAGS_CACHE: str | None = None
 
@@ -1669,6 +1691,7 @@ def build_screencopy_command(
     region: tuple[int, int, int, int] | None = None,
     output_name: str | None = None,
     probe: bool = False,
+    inhibit_idle: bool = False,
 ) -> list[str]:
     cmd = [str(helper_path), '--cursor', '1' if pointer else '0', '--fps', str(int(fps))]
     if output_name:
@@ -1676,9 +1699,61 @@ def build_screencopy_command(
     if region is not None:
         x, y, w, h = (int(v) for v in region)
         cmd.extend(['--region', f'{x},{y},{w},{h}'])
+    if inhibit_idle and not probe:
+        cmd.append('--inhibit-idle')
     if probe:
         cmd.append('--probe')
     return cmd
+
+
+def format_recording_elapsed(elapsed_seconds: int) -> str:
+    """Format elapsed recording seconds as MM:SS under 1 hour and H:MM:SS at 1h+."""
+    total = max(0, int(elapsed_seconds))
+    hh, rem = divmod(total, 3600)
+    mm, ss = divmod(rem, 60)
+    if hh > 0:
+        return f'{hh}:{mm:02d}:{ss:02d}'
+    return f'{mm:02d}:{ss:02d}'
+
+
+def estimate_mic_meter_peak(
+    raw_peak: float,
+    *,
+    agc_enabled: bool,
+    gain_state: float = 6.0,
+) -> tuple[float, float]:
+    """Map a raw linear mic peak [0..1] to the displayed meter peak and updated AGC gain.
+
+    When `agc_enabled` is True, mirrors the broadcast AGC gate (-43 dBFS), up-to-16x
+    speech normalization, and -1 dBFS brickwall limiter so live meters and panel
+    voice-activity bars match the normalized level recorded into the MP4.
+    """
+    sample = max(0.0, min(1.0, float(raw_peak)))
+    gain = max(1.0, min(16.0, float(gain_state)))
+    if not agc_enabled:
+        return sample, gain
+    if sample < 0.007:
+        # Below noise gate: suppress background hiss/rumble without updating speech gain.
+        return sample * 0.22, gain
+    desired_gain = max(1.0, min(16.0, 0.72 / max(0.010, sample)))
+    # Fast downward reduction on loud bursts; smooth upward recovery on quiet voices.
+    alpha = 0.45 if desired_gain < gain else 0.14
+    gain = max(1.0, min(16.0, gain + alpha * (desired_gain - gain)))
+    boosted = sample * gain
+    if boosted > 0.72:
+        boosted = 0.72 + 0.171 * math.tanh((boosted - 0.72) / 0.22)
+    return max(0.0, min(0.891, boosted)), gain
+
+
+def free_disk_bytes(directory: Path) -> int | None:
+    """Return available non-superuser bytes on `directory`'s filesystem, or None if unknown."""
+    try:
+        st = os.statvfs(directory)
+        if st.f_blocks <= 0:
+            return None
+        return int(st.f_bavail) * int(st.f_frsize)
+    except OSError:
+        return None
 
 
 def build_ffmpeg_command(
@@ -1690,6 +1765,7 @@ def build_ffmpeg_command(
     fps: int = 30,
     device_audio: str | None = None,
     mic_audio: str | None = None,
+    mic_agc: bool = True,
     webcam_device: str | None = None,
     hybrid_flags: str = '+hybrid_fragmented',
     ffmpeg_bin: str = 'ffmpeg',
@@ -1697,6 +1773,7 @@ def build_ffmpeg_command(
     """Build an FFmpeg command producing a crash-safe Hybrid MP4 from raw screencopy stdin."""
     cmd = [
         ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-n',
+        '-thread_queue_size', '16',
         '-f', 'rawvideo',
         '-pixel_format', pixfmt,
         '-video_size', f'{int(width)}x{int(height)}',
@@ -1713,19 +1790,21 @@ def build_ffmpeg_command(
             cmd.extend(['-f', 'lavfi', '-i', f'testsrc2=size=320x240:rate={int(fps)}'])
         else:
             cmd.extend([
+                '-thread_queue_size', '32',
                 '-f', 'v4l2',
                 '-video_size', '640x480', '-i', webcam_device,
             ])
 
-    audio_indices = []
+    dev_audio_idx = None
+    mic_audio_idx = None
     if device_audio:
-        audio_indices.append(next_idx)
+        dev_audio_idx = next_idx
         next_idx += 1
-        cmd.extend(['-f', 'pulse', '-i', device_audio])
+        cmd.extend(['-thread_queue_size', '1024', '-f', 'pulse', '-i', device_audio])
     if mic_audio:
-        audio_indices.append(next_idx)
+        mic_audio_idx = next_idx
         next_idx += 1
-        cmd.extend(['-f', 'pulse', '-i', mic_audio])
+        cmd.extend(['-thread_queue_size', '1024', '-f', 'pulse', '-i', mic_audio])
 
     even_w, even_h = even_dimensions(width, height)
     filters = []
@@ -1743,14 +1822,24 @@ def build_ffmpeg_command(
         video_map = '[vout]'
 
     audio_map = None
-    if len(audio_indices) == 2:
-        a0, a1 = audio_indices
+    mic_chain = MIC_AGC_FILTER if mic_agc else AUDIO_SYNC_FILTER
+    if dev_audio_idx is not None and mic_audio_idx is not None:
+        filters.append(f'[{dev_audio_idx}:a]{AUDIO_SYNC_FILTER}[sysa]')
+        filters.append(f'[{mic_audio_idx}:a]{mic_chain}[mica]')
+        # Disable amix's default 1/N (-6 dB) attenuation so normalized voice keeps full
+        # broadcast loudness alongside system audio, guarded by a -1 dBFS master limiter.
         filters.append(
-            f'[{a0}:a][{a1}:a]amix=inputs=2:duration=longest:dropout_transition=0[aout]'
+            '[sysa][mica]amix=inputs=2:duration=longest:dropout_transition=0:'
+            'weights=0.85 1:normalize=0,'
+            'alimiter=limit=0.891:attack=5:release=50:level=false[aout]'
         )
         audio_map = '[aout]'
-    elif len(audio_indices) == 1:
-        audio_map = f'{audio_indices[0]}:a'
+    elif mic_audio_idx is not None:
+        filters.append(f'[{mic_audio_idx}:a]{mic_chain}[aout]')
+        audio_map = '[aout]'
+    elif dev_audio_idx is not None:
+        filters.append(f'[{dev_audio_idx}:a]{AUDIO_SYNC_FILTER}[aout]')
+        audio_map = '[aout]'
 
     cmd.extend(['-filter_complex', ';'.join(filters)])
     cmd.extend(['-map', video_map])
@@ -1780,13 +1869,13 @@ def build_ffmpeg_command(
     else:
         cmd.append('-an')
 
-    if webcam_idx is not None or audio_indices:
+    if webcam_idx is not None or dev_audio_idx is not None or mic_audio_idx is not None:
         # Stop muxing cleanly as soon as the screen video stream (pipe:0) ends.
         cmd.append('-shortest')
 
     cmd.extend([
         '-movflags', hybrid_flags,
-        '-frag_duration', '1000000',
+        '-frag_duration', '2000000',
         '-flush_packets', '1',
         '-f', 'mp4',
         str(output_path),
@@ -1816,14 +1905,30 @@ def play_shutter_sound(wav_path: Path) -> bool:
 
 
 def usable_recording(path: Path) -> bool:
-    """Only a finalized movie with a readable video track may become the last capture."""
+    """Only a movie with a readable video track and positive duration/frames may become the last capture."""
     try:
-        seconds = subprocess.check_output([
-            'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-            'stream=duration', '-of', 'csv=p=0', str(path),
-        ], stderr=subprocess.DEVNULL, text=True, timeout=5)
-        return float(seconds) > 0
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if not path.is_file() or path.stat().st_size <= 0:
+            return False
+        raw = subprocess.check_output([
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0',
+            '-show_entries', 'format=duration:stream=codec_type,duration,nb_frames',
+            '-of', 'json', str(path),
+        ], stderr=subprocess.DEVNULL, text=True, timeout=12)
+        info = json.loads(raw)
+        streams = info.get('streams') or []
+        if not streams:
+            return False
+        v0 = streams[0]
+        for cand in (v0.get('duration'), (info.get('format') or {}).get('duration')):
+            if cand not in (None, 'N/A', ''):
+                try:
+                    if float(cand) > 0:
+                        return True
+                except (TypeError, ValueError):
+                    pass
+        nb = v0.get('nb_frames')
+        return nb not in (None, 'N/A', '') and int(nb) > 0
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return False
 
 
@@ -1950,6 +2055,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         'inspectAutoCopy': False,
         'deviceAudio': False,
         'micAudio': False,
+        'micAgc': True,
         'webcam': False,
         'micAudioSource': '',
         'webcamDevice': '',
@@ -1971,7 +2077,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         defaults['mode'] = data['mode']
     if data.get('kind') in VALID_KINDS:
         defaults['kind'] = data['kind']
-    for key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'webcam'):
+    for key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'micAgc', 'webcam'):
         if isinstance(data.get(key), bool):
             defaults[key] = data[key]
     for key in ('micAudioSource', 'webcamDevice'):
@@ -2009,6 +2115,7 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
             'inspectAutoCopy': bool(prefs.get('inspectAutoCopy', False)),
             'deviceAudio': bool(prefs['deviceAudio']),
             'micAudio': bool(prefs['micAudio']),
+            'micAgc': bool(prefs.get('micAgc', True)),
             'webcam': bool(prefs['webcam']),
             'micAudioSource': str(prefs.get('micAudioSource') or ''),
             'webcamDevice': str(prefs.get('webcamDevice') or ''),
@@ -2650,6 +2757,13 @@ class WebcamStage:
         self.resize_anchor = self.card_rect
         self._lock = threading.Lock()
         self._front_buf = bytearray(WEBCAM_FRAME_BYTES)
+        self._draw_buf = bytearray(WEBCAM_FRAME_BYTES)
+        self._draw_surface = (
+            cairo.ImageSurface.create_for_data(
+                self._draw_buf, cairo.FORMAT_ARGB32, WEBCAM_FRAME_W, WEBCAM_FRAME_H, WEBCAM_FRAME_W * 4
+            )
+            if cairo is not None else None
+        )
         self._has_frame = False
         self._redraw_pending = False
         self._stream_gen = 0
@@ -2723,6 +2837,12 @@ class WebcamStage:
         self.resizing = None
         self.device = None
         self._stop_stream()
+        if self._draw_surface is not None:
+            try:
+                self._draw_surface.finish()
+            except Exception:
+                pass
+            self._draw_surface = None
         try:
             self.win.hide()
             self.win.destroy()
@@ -2909,58 +3029,70 @@ class WebcamStage:
     def _reader_loop(self, device: str, gen: int, stop_ev: threading.Event):
         is_synthetic = device in ('testsrc2', 'testsrc2:alt', 'smptebars')
         attempts = (False,) if is_synthetic else (False, True)
-        for retry_no_size in attempts:
-            if stop_ev.is_set() or gen != self._stream_gen:
-                return
-            cmd = webcam_ffmpeg_command(device, retry_no_size=retry_no_size)
-            try:
-                proc = subprocess.Popen(
-                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-                )
-            except OSError:
-                return
-            self._proc = proc
-            frames = 0
-            buf = bytearray(WEBCAM_FRAME_BYTES)
-            mv = memoryview(buf)
-            try:
-                while not stop_ev.is_set() and gen == self._stream_gen:
-                    got = 0
-                    while got < WEBCAM_FRAME_BYTES and not stop_ev.is_set():
-                        chunk = proc.stdout.readinto(mv[got:])
-                        if not chunk:
-                            break
-                        got += chunk
-                    if got < WEBCAM_FRAME_BYTES:
-                        break
-                    frames += 1
-                    with self._lock:
-                        if gen != self._stream_gen:
-                            break
-                        self._front_buf, buf = buf, self._front_buf
-                        mv = memoryview(buf)
-                        self._has_frame = True
-                        need_draw = not self._redraw_pending
-                        if need_draw:
-                            self._redraw_pending = True
-                    if need_draw:
-                        GLib.idle_add(self._redraw_card, gen)
-            finally:
-                if self._proc is proc:
-                    self._proc = None
-                if proc.poll() is None:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=0.4)
-                    except (OSError, subprocess.TimeoutExpired):
-                        proc.kill()
-                        proc.wait()
+        buf = bytearray(WEBCAM_FRAME_BYTES)
+        mv = memoryview(buf)
+        while not stop_ev.is_set() and gen == self._stream_gen:
+            delivered_any = False
+            for retry_no_size in attempts:
+                if stop_ev.is_set() or gen != self._stream_gen:
+                    return
+                cmd = webcam_ffmpeg_command(device, retry_no_size=retry_no_size)
                 try:
-                    proc.stdout.close()
+                    proc = subprocess.Popen(
+                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                    )
                 except OSError:
-                    pass
-            if frames > 0 or stop_ev.is_set():
+                    return
+                self._proc = proc
+                frames = 0
+                try:
+                    while not stop_ev.is_set() and gen == self._stream_gen:
+                        got = 0
+                        while got < WEBCAM_FRAME_BYTES and not stop_ev.is_set():
+                            chunk = proc.stdout.readinto(mv[got:])
+                            if not chunk:
+                                break
+                            got += chunk
+                        if got < WEBCAM_FRAME_BYTES:
+                            break
+                        frames += 1
+                        with self._lock:
+                            if gen != self._stream_gen:
+                                break
+                            self._front_buf, buf = buf, self._front_buf
+                            mv = memoryview(buf)
+                            self._has_frame = True
+                            need_draw = not self._redraw_pending
+                            if need_draw:
+                                self._redraw_pending = True
+                        if need_draw:
+                            GLib.idle_add(self._redraw_card, gen)
+                finally:
+                    if self._proc is proc:
+                        self._proc = None
+                    if proc.poll() is None:
+                        try:
+                            proc.terminate()
+                            proc.wait(timeout=0.4)
+                        except (OSError, subprocess.TimeoutExpired):
+                            proc.kill()
+                            proc.wait()
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
+                if frames > 0:
+                    delivered_any = True
+                    break
+                if stop_ev.is_set():
+                    return
+            # Recover automatically from transient USB UVC resets during multi-hour recordings
+            # while avoiding spin loops if the camera was physically unplugged.
+            if stop_ev.is_set() or gen != self._stream_gen or is_synthetic:
                 return
+            if not delivered_any or not os.path.exists(device):
+                return
+            stop_ev.wait(0.5)
 
     def _redraw_card(self, gen: int):
         with self._lock:
@@ -2998,19 +3130,18 @@ class WebcamStage:
             ctx.fill()
 
         with self._lock:
-            has_frame = self._has_frame
-            frame = bytes(self._front_buf) if has_frame else None
+            has_frame = self._has_frame and self._draw_surface is not None
+            if has_frame:
+                self._draw_buf[:] = self._front_buf
 
         ctx.save()
         self._rounded_rect(ctx, bx, by, bw, bh, radius)
         ctx.clip()
-        if has_frame and frame is not None:
-            surf = cairo.ImageSurface.create_for_data(
-                bytearray(frame), cairo.FORMAT_ARGB32, WEBCAM_FRAME_W, WEBCAM_FRAME_H, WEBCAM_FRAME_W * 4
-            )
+        if has_frame and self._draw_surface is not None:
+            self._draw_surface.mark_dirty()
             ctx.translate(bx, by)
             ctx.scale(bw / float(WEBCAM_FRAME_W), bh / float(WEBCAM_FRAME_H))
-            ctx.set_source_surface(surf, 0, 0)
+            ctx.set_source_surface(self._draw_surface, 0, 0)
             ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
             ctx.paint()
         else:
@@ -3090,6 +3221,7 @@ class Capture:
         self.recording_webcam_hidden = False
         self.mic_level = 0.0
         self.mic_level_step = 0
+        self._mic_agc_gain = 6.0
         self._mic_last_time = 0.0
         self._mic_last_panel_push = 0.0
         self.mic_proc = None
@@ -3104,7 +3236,9 @@ class Capture:
         self.ffmpeg_proc = None
         self.audio_follow_proc = None
         self.active_record_path: Path | None = None
-        self.pool = ThreadPoolExecutor(max_workers=1)
+        self._last_disk_check = 0.0
+        self._low_disk_notice = ''
+        self.pool = ThreadPoolExecutor(max_workers=2)
 
         # Panel indicator near the clock alongside Sound/Network/Tray
         self.indicators = []
@@ -3229,6 +3363,10 @@ class Capture:
         row.pack_start(icon_image, False, False, 0)
         button.caption = Gtk.Label()
         button.caption.set_no_show_all(True)
+        if Pango is not None and hasattr(Pango, 'AttrFontFeatures'):
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.AttrFontFeatures.new('tnum=1'))
+            button.caption.set_attributes(attrs)
         row.pack_start(button.caption, False, False, 0)
         button.icon = icon_image
         button.add(row)
@@ -3266,8 +3404,7 @@ class Capture:
         """Same stop target and status on every GTK and AppKit output."""
         if self.state == 'recording':
             elapsed = max(0, int(time.monotonic() - self.record_started_at))
-            mm, ss = divmod(elapsed, 60)
-            clock = f'{mm:02d}:{ss:02d}'
+            clock = format_recording_elapsed(elapsed)
             if 'deviceAudio' in self.inputs:
                 return 'recording', f'{clock}  Audio', f'Stop recording · {clock} (Print Screen)'
             return 'recording', clock, f'Stop recording · {clock} (Print Screen)'
@@ -3335,22 +3472,47 @@ class Capture:
         if cairo is None:
             return
         scale = max(1, button.get_scale_factor())
+        icon_state = self.indicator()[0]
+        countdown = self.countdown_left if icon_state == 'countdown' else 0
+        ap_key = round(float(aperture), 3)
+        key = (scale, icon_state, countdown, ap_key)
+        if getattr(button, '_icon_cache_key', None) == key:
+            return
         size = 22
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size * scale, size * scale)
         surf.set_device_scale(scale, scale)
         ctx = cairo.Context(surf)
-        draw_tray_icon(ctx, size, size, self.indicator()[0], self.countdown_left, False, aperture)
+        draw_tray_icon(ctx, size, size, icon_state, countdown, False, aperture)
         button.icon.set_from_surface(surf)
+        button._icon_cache_key = key
 
-    def _render_surface_icon(self, target_btn, draw_fn):
+    def _render_surface_icon(self, target_btn, draw_fn, cache_key=None):
         if cairo is None:
             return
         scale = max(1, target_btn.get_scale_factor())
+        full_key = (scale, cache_key) if cache_key is not None else None
+        if full_key is not None and getattr(target_btn, '_icon_cache_key', None) == full_key:
+            return
         size = 22
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size * scale, size * scale)
         surf.set_device_scale(scale, scale)
         draw_fn(cairo.Context(surf), size, size)
         target_btn.icon.set_from_surface(surf)
+        if full_key is not None:
+            target_btn._icon_cache_key = full_key
+
+    @staticmethod
+    def _sync_button_labels(btn, caption: str, title: str):
+        if getattr(btn, '_last_caption', None) != caption:
+            btn.caption.set_text(caption)
+            btn.caption.set_visible(bool(caption))
+            btn._last_caption = caption
+        if getattr(btn, '_last_title', None) != title:
+            btn.set_tooltip_text(title)
+            acc = btn.get_accessible()
+            if acc is not None:
+                acc.set_name(title)
+            btn._last_title = title
 
     def _update_indicator_tooltip(self):
         for container in self.indicators:
@@ -3362,33 +3524,34 @@ class Capture:
     def _update_button(self, container):
         stop_btn = getattr(container, 'stop_btn', container)
         _, caption, title = self.indicator()
-        stop_btn.caption.set_text(caption)
-        stop_btn.caption.set_visible(bool(caption))
-        stop_btn.set_tooltip_text(title)
-        stop_btn.get_accessible().set_name(title)
+        self._sync_button_labels(stop_btn, caption, title)
         self._render_icon(stop_btn)
         mic_btn = getattr(container, 'mic_btn', None)
         if mic_btn is not None:
             show_mic = self.state == 'recording' and 'micAudio' in self.inputs
-            mic_btn.set_visible(show_mic)
+            if mic_btn.get_visible() != show_mic:
+                mic_btn.set_visible(show_mic)
             if show_mic:
                 step, muted, m_cap, m_title = self.mic_indicator()
-                mic_btn.caption.set_text(m_cap)
-                mic_btn.caption.set_visible(bool(m_cap))
-                mic_btn.set_tooltip_text(m_title)
-                mic_btn.get_accessible().set_name(m_title)
-                self._render_surface_icon(mic_btn, lambda ctx, w, h: draw_recording_mic_icon(ctx, w, h, step, muted))
+                self._sync_button_labels(mic_btn, m_cap, m_title)
+                self._render_surface_icon(
+                    mic_btn,
+                    lambda ctx, w, h: draw_recording_mic_icon(ctx, w, h, step, muted),
+                    cache_key=('mic', step, muted),
+                )
         cam_btn = getattr(container, 'cam_btn', None)
         if cam_btn is not None:
             show_cam = self.state == 'recording' and 'webcam' in self.inputs
-            cam_btn.set_visible(show_cam)
+            if cam_btn.get_visible() != show_cam:
+                cam_btn.set_visible(show_cam)
             if show_cam:
                 hidden, c_cap, c_title = self.cam_indicator()
-                cam_btn.caption.set_text(c_cap)
-                cam_btn.caption.set_visible(bool(c_cap))
-                cam_btn.set_tooltip_text(c_title)
-                cam_btn.get_accessible().set_name(c_title)
-                self._render_surface_icon(cam_btn, lambda ctx, w, h: draw_recording_cam_icon(ctx, w, h, hidden))
+                self._sync_button_labels(cam_btn, c_cap, c_title)
+                self._render_surface_icon(
+                    cam_btn,
+                    lambda ctx, w, h: draw_recording_cam_icon(ctx, w, h, hidden),
+                    cache_key=('cam', hidden),
+                )
 
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state
@@ -3468,10 +3631,12 @@ class Capture:
     def _finish_saved(self, saved: Path):
         self.last_saved = str(saved)
         detail = getattr(self, '_pending_save_detail', '')
+        low_disk = getattr(self, '_low_disk_notice', '')
         self._pending_save_detail = ''
+        self._low_disk_notice = ''
         saved_msg = f'Saved {saved.name}' + (f' · {detail}' if detail else '')
-        self.status_note = self.copy_error or saved_msg
-        self.error = False
+        self.status_note = low_disk or self.copy_error or saved_msg
+        self.error = bool(low_disk)
         self.selected_region = None
         self.selected_window = None
         self.selected_window_point = None
@@ -3901,6 +4066,8 @@ class Capture:
                 return False
             try:
                 chunk = proc.stdout.read(256)
+            except (BlockingIOError, InterruptedError):
+                chunk = None
             except OSError:
                 chunk = b''
             if chunk == b'':
@@ -3921,6 +4088,15 @@ class Capture:
                         sample = val if sample is None else max(sample, val)
                 if prev_muted != self.source_mic_muted and self.state == 'recording':
                     self._update_indicator_tooltip()
+            if sample is not None and not self._effective_mic_muted():
+                agc_on = (
+                    bool(self.inputs.get('micAgc', True))
+                    if self.state == 'recording'
+                    else bool(self.prefs.get('micAgc', True))
+                )
+                sample, self._mic_agc_gain = estimate_mic_meter_peak(
+                    sample, agc_enabled=agc_on, gain_state=self._mic_agc_gain,
+                )
             decay = (now - self._mic_last_time) * (1000.0 / 650.0)
             self._mic_last_time = now
             if self._effective_mic_muted():
@@ -4153,6 +4329,7 @@ class Capture:
             'inspectAssistantReady': bool(getattr(self.desktop, 'assistant', None) is not None),
             'deviceAudio': bool(self.prefs['deviceAudio']),
             'micAudio': bool(self.prefs['micAudio']),
+            'micAgc': bool(self.prefs.get('micAgc', True)),
             'webcam': bool(self.prefs['webcam']),
             'delay': int(self.prefs['delay']),
             'picturesDir': self.prefs['picturesDir'],
@@ -4233,7 +4410,7 @@ class Capture:
                 if self.prefs['mode'] != 'window':
                     self.prefs['mode'] = 'window'
                     save_preferences(self.personal, self.prefs)
-        elif key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'webcam'):
+        elif key in ('pointer', 'sound', 'clipboard', 'inspectAutoCopy', 'deviceAudio', 'micAudio', 'micAgc', 'webcam'):
             self.prefs[key] = bool(value)
             save_preferences(self.personal, self.prefs)
         elif key == 'inspectCopyText':
@@ -5319,24 +5496,36 @@ class Capture:
         self.preparing.add_done_callback(lambda f: GLib.idle_add(ready, f))
 
     def _launch_recording(self, helper, region, output_name, pointer, fps, width, height, pixfmt, hybrid_flags):
+        target_dir = Path(self.prefs['videosDir'])
+        target_dir.mkdir(parents=True, exist_ok=True)
+        avail_bytes = free_disk_bytes(target_dir)
+        if avail_bytes is not None and avail_bytes < MIN_RECORDING_START_FREE_BYTES:
+            self._failed('Not enough free disk space in the save folder.')
+            return
+
         device_audio = self.inputs.get('deviceAudio')
         mic_audio = self.inputs.get('micAudio')
+        mic_agc = bool(self.prefs.get('micAgc', True))
+        if mic_audio:
+            self.inputs['micAgc'] = mic_agc
         self.recording_mic_muted = False
         self.recording_webcam_hidden = False
         self.mic_level = 0.0
         self.mic_level_step = 0
+        self._mic_agc_gain = 6.0
+        self._low_disk_notice = ''
+        self._last_disk_check = time.monotonic()
         # When WebcamStage is active on Wayland, lumen-screencopy captures the
         # live rounded card directly — avoiding V4L2 device-busy errors and
         # supporting live drag, resize, and hide/show during recording.
         use_stage = ('webcam' in self.inputs and Layer is not None and Gdk is not None and Gdk.Display.get_default() is not None)
         webcam_device = None if use_stage else (self.inputs.get('webcam') or {}).get('device')
 
-        target_dir = Path(self.prefs['videosDir'])
-        target_dir.mkdir(parents=True, exist_ok=True)
         out_path = unique_capture_path(target_dir, 'recording')
 
         sc_cmd = build_screencopy_command(
-            helper, pointer=pointer, fps=fps, region=region, output_name=output_name, probe=False
+            helper, pointer=pointer, fps=fps, region=region, output_name=output_name,
+            probe=False, inhibit_idle=True,
         )
         ff_cmd = build_ffmpeg_command(
             out_path,
@@ -5346,10 +5535,12 @@ class Capture:
             fps=fps,
             device_audio=device_audio,
             mic_audio=mic_audio,
+            mic_agc=mic_agc,
             webcam_device=webcam_device,
             hybrid_flags=hybrid_flags,
         )
 
+        self.out.mkdir(parents=True, exist_ok=True)
         log_path = self.out / 'capture-recording.log'
         try:
             log_file = log_path.open('w')
@@ -5377,6 +5568,9 @@ class Capture:
         GLib.timeout_add(400, self._watch_recording)
 
     def _stop_audio_output_follower(self):
+        wake = getattr(self, '_audio_follow_wake', None)
+        if wake is not None:
+            wake.set()
         proc = getattr(self, 'audio_follow_proc', None)
         self.audio_follow_proc = None
         if proc:
@@ -5410,7 +5604,19 @@ class Capture:
         except OSError:
             return
         self.audio_follow_proc = sub
+        wake_ev = threading.Event()
+        self._audio_follow_wake = wake_ev
         ff_pid = ff_proc.pid
+
+        def debounced_worker():
+            while self.audio_follow_proc is sub and ff_proc.poll() is None:
+                if not wake_ev.wait():
+                    break
+                time.sleep(0.12)
+                wake_ev.clear()
+                if self.audio_follow_proc is not sub or ff_proc.poll() is not None:
+                    break
+                sync_recording_monitor_output(ff_pid, env=env)
 
         def reader():
             try:
@@ -5419,16 +5625,21 @@ class Capture:
                     if self.audio_follow_proc is not sub or ff_proc.poll() is not None:
                         break
                     if 'on server' in line or 'on source-output' in line or 'on sink' in line:
-                        sync_recording_monitor_output(ff_pid, env=env)
+                        wake_ev.set()
             except (OSError, ValueError):
                 pass
             finally:
+                wake_ev.set()
                 try:
                     if sub.poll() is None:
                         sub.kill()
-                except OSError:
+                    if sub.stdout:
+                        sub.stdout.close()
+                    sub.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired):
                     pass
 
+        threading.Thread(target=debounced_worker, name='lumen-capture-audio-sync', daemon=True).start()
         threading.Thread(target=reader, name='lumen-capture-audio-follow', daemon=True).start()
 
     def _watch_recording(self):
@@ -5443,6 +5654,16 @@ class Capture:
         if self.screencopy_proc and self.screencopy_proc.poll() is not None:
             self.stop_recording(interrupted=True)
             return False
+        now = time.monotonic()
+        if self.active_record_path and (now - self._last_disk_check) >= 5.0:
+            self._last_disk_check = now
+            avail = free_disk_bytes(self.active_record_path.parent)
+            if avail is not None and avail < MIN_RECORDING_CONTINUE_FREE_BYTES:
+                self._low_disk_notice = (
+                    f'Low disk space — stopped early and saved {self.active_record_path.name}.'
+                )
+                self.stop_recording(interrupted=False)
+                return False
         return True
 
     def _cleanup_recording_procs(self):
@@ -5463,11 +5684,11 @@ class Capture:
                 sc.wait()
         if ff and ff.poll() is None:
             try:
-                ff.wait(timeout=6)
+                ff.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 try:
                     ff.send_signal(signal.SIGINT)
-                    ff.wait(timeout=4)
+                    ff.wait(timeout=6)
                 except (OSError, subprocess.TimeoutExpired):
                     ff.kill()
                     ff.wait()
@@ -5494,35 +5715,44 @@ class Capture:
         self.ffmpeg_proc = None
 
         def finalize():
-            if sc and sc.poll() is None:
-                try:
-                    sc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    sc.kill()
-                    sc.wait()
-            if ff and ff.poll() is None:
-                try:
-                    ff.wait(timeout=8)
-                except subprocess.TimeoutExpired:
+            saved = None
+            try:
+                if sc and sc.poll() is None:
                     try:
-                        ff.send_signal(signal.SIGINT)
-                        ff.wait(timeout=4)
-                    except (OSError, subprocess.TimeoutExpired):
-                        ff.kill()
-                        ff.wait()
-            if (not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0
-                    and out_path and usable_recording(out_path)):
-                return out_path
-            return None
+                        sc.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        sc.kill()
+                        sc.wait()
+                if ff and ff.poll() is None:
+                    try:
+                        # Multi-hour Hybrid MP4 recordings can write a multi-MB trailing moov
+                        # index and flush page-cache buffers; allow generous EOF finalization.
+                        ff.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            ff.send_signal(signal.SIGINT)
+                            ff.wait(timeout=15)
+                        except (OSError, subprocess.TimeoutExpired):
+                            ff.kill()
+                            ff.wait()
+                if (not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0
+                        and out_path and usable_recording(out_path)):
+                    saved = out_path
+            except Exception:
+                saved = None
+            GLib.idle_add(done, saved)
 
-        def done(future):
-            saved = future.result() if not future.exception() else None
+        def done(saved):
             if saved:
                 self._saved(saved)
             else:
+                self._low_disk_notice = ''
                 self._failed('Recording incomplete. Check the save folder for a recoverable file.')
+            return False
 
-        self.pool.submit(finalize).add_done_callback(lambda f: GLib.idle_add(done, f))
+        # Finalize on a dedicated thread so queued pactl / clipboard tasks on self.pool
+        # can never delay stopping or saving a multi-hour recording.
+        threading.Thread(target=finalize, name='lumen-capture-finalize', daemon=True).start()
 
     def shutdown(self):
         self.stopped = True

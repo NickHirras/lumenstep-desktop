@@ -46,16 +46,26 @@ static void verify(pa_stream *s) {
 }
 
 static void peaks(pa_stream *s, size_t length, void *data) {
+    (void)length;
+    (void)data;
     verify(s);
-    const void *samples;
-    size_t bytes;
-    if (pa_stream_peek(s, &samples, &bytes) < 0) stop();
-    if (!bytes) return;
-    const float *values = samples;
     float peak = 0;
-    for (size_t i = 0; values && i < bytes/sizeof(float); i++)
-        if (isfinite(values[i])) peak = fmaxf(peak, fabsf(values[i]));
-    if (pa_stream_drop(s) < 0) stop();
+    bool had_samples = false;
+    while (pa_stream_readable_size(s) > 0) {
+        const void *samples = NULL;
+        size_t bytes = 0;
+        if (pa_stream_peek(s, &samples, &bytes) < 0) stop();
+        if (!bytes) break;
+        const float *values = samples;
+        if (values) {
+            had_samples = true;
+            for (size_t i = 0; i < bytes / sizeof(float); i++) {
+                if (isfinite(values[i])) peak = fmaxf(peak, fabsf(values[i]));
+            }
+        }
+        if (pa_stream_drop(s) < 0) stop();
+    }
+    if (!had_samples) return;
     if (monitor_mode) {
         if (muted_state) return;
         unsigned char level = (unsigned char)roundf(fminf(1.0f, peak) * 254.0f);

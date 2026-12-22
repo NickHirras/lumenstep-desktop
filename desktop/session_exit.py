@@ -198,6 +198,8 @@ class SessionExit:
             body = 'Open apps will close. Your workspace and unsaved drafts will be ready when you return.'
         else:
             body = 'Open apps will close. Unsaved drafts in native apps are saved automatically.'
+        if getattr(getattr(self.desktop, 'capture', None), 'state', None) == 'recording':
+            body += ' An active screen recording will be stopped and saved.'
         self.dialog(title, body, verb)
 
     def dialog(self, title, body, primary):

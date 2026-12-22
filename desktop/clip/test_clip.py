@@ -63,6 +63,29 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(list(self.source.parent.iterdir()), [self.source])
         self.assertEqual(clip.identity(self.source.stat()), self.token)
 
+    def test_probe_hybrid_mp4_falls_back_to_format_duration_and_handles_na_fields(self):
+        payload = json.dumps({
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1920,
+                    "height": 1080,
+                    "avg_frame_rate": "30/1",
+                    "nb_frames": "N/A",
+                    "duration": "N/A",
+                    "start_time": "N/A",
+                },
+                {"codec_type": "audio"},
+            ],
+            "format": {"duration": "7200.500000", "start_time": "0.000000"},
+        }).encode("utf-8")
+        with patch.object(clip.subprocess, "check_output", return_value=payload):
+            info = clip.probe(0)
+        self.assertEqual(info["frames"], 216015)
+        self.assertEqual(info["fps"], 30.0)
+        self.assertEqual(info["offset"], 0.0)
+        self.assertTrue(info["audio"])
+
     @unittest.skipUnless(os.environ.get("LUMEN_CLIP_TEST_DEVICE"), "set a VA-API encoder node")
     def test_render(self):
         self.enterContext(patch.dict(os.environ, LUMEN_CLIP_REQUIRE_VAAPI="1"))
