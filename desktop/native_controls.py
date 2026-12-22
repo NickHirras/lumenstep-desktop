@@ -94,6 +94,7 @@ def media_sections(data):
                            label=selected.get('label') or ('Choose device' if devices else empty),
                            instance=selected['index'] if type(selected.get('index')) is int else -1,
                            canTest=bool(group.get('can_test')), testing=bool(group.get('testing')),
+                           autoLeveling=bool(group.get('auto_leveling') and group.get('testing')),
                            testStage=str(group.get('test_stage') or ''),
                            available=selected.get('available', True), error=group.get('error', ''),
                            volume=selected.get('volume', 0), mute=bool(selected.get('mute'))))
@@ -310,19 +311,28 @@ class NativeControls:
             return
         if not device or not group['selected'].get('available', True):
             return
-        if action in ('test', 'stopTest') and kind in ('sink', 'source'):
+        if action in ('test', 'stopTest', 'autoLevel', 'cancelAutoLevel') and kind in ('sink', 'source'):
             stop_fn = settings.stop_output if kind == 'sink' else settings.stop_microphone
             start_fn = settings.test_output if kind == 'sink' else settings.test_microphone
             raw_idx = group['selected'].get('index')
             expected = raw_idx if type(raw_idx) is int else -1
             if action == 'stopTest':
                 stop_fn()
+            elif action == 'cancelAutoLevel' and kind == 'source':
+                cancel_fn = getattr(settings, 'cancel_auto_level_microphone', stop_fn)
+                cancel_fn()
+            elif action == 'autoLevel' and kind == 'source':
+                if (group.get('can_test') and not group.get('testing')
+                        and message.get('value') == expected):
+                    auto_fn = getattr(settings, 'auto_level_microphone', start_fn)
+                    auto_fn()
             elif (group.get('can_test') and not group.get('testing')
                   and message.get('value') == expected):
                 start_fn()
             return
         value = message['value']
-        if action == 'volume' and type(value) is int and 0 <= value <= 100:
+        max_vol = media.max_volume_for_kind(kind)
+        if action == 'volume' and type(value) is int and 0 <= value <= max_vol:
             settings.set_media_volume(kind, value)
         elif action == 'mute' and type(value) is bool:
             settings.set_media_mute(kind, value)

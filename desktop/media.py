@@ -157,11 +157,148 @@ def sort_devices_for_display(devices: list[dict], selected_id: str | None = None
     return active + unplugged
 
 
+MAX_OUTPUT_VOLUME = 100
+MAX_INPUT_VOLUME = 150
+UNITY_INPUT_VOLUME = 100
+
+
+def max_volume_for_kind(kind: str) -> int:
+    """Return the maximum configurable percentage (100% for output, 150% boost for input)."""
+    return MAX_INPUT_VOLUME if kind == 'source' else MAX_OUTPUT_VOLUME
+
+
+class MicAutoLeveler:
+    """Speech-gated closed-loop microphone gain calibrator for PulseAudio/PipeWire cubic volume.
+
+    Waits for sustained voiced activity above ambient room noise (ignoring silence and
+    isolated 1-2 frame clicks), then adjusts `0..150%` cubic source gain so speech peaks
+    land cleanly near `TARGET_PEAK` (~68% / -3.3 dBFS) without clipping or cranking hiss.
+    """
+
+    TARGET_PEAK = 0.68
+    BAND_LOW = 0.50
+    BAND_HIGH = 0.82
+    CLIP_PEAK = 0.92
+    MIN_GAIN = 15
+    MAX_GAIN = MAX_INPUT_VOLUME
+    MIN_START_GAIN = 80
+    LOW_START_THRESHOLD = 35
+    SETTLE_SECONDS = 0.22
+    WINDOW_VOICED = 6
+    MIN_FINISH_VOICED = 12
+    MAX_VOICED = 36
+
+    def __init__(self, initial_volume: int):
+        self.initial_volume = max(0, min(self.MAX_GAIN, int(round(initial_volume))))
+        self.current_volume = (
+            self.MIN_START_GAIN if self.initial_volume < self.LOW_START_THRESHOLD else self.initial_volume
+        )
+        self.started_with_lift = self.current_volume != self.initial_volume
+        self.noise_samples: list[float] = []
+        self.noise_floor = 0.015
+        self.window_peaks: list[float] = []
+        self.total_voiced = 0
+        self.adjustments = 0
+        self.settle_until = 0.0
+        self.done = False
+
+    def seed_volume(self, now: float = 0.0) -> int | None:
+        """Return an initial probe gain write if the slider started near zero, else None."""
+        if self.started_with_lift:
+            self.settle_until = now + self.SETTLE_SECONDS
+            return self.current_volume
+        return None
+
+    @property
+    def speech_gate(self) -> float:
+        return max(0.022, min(0.055, self.noise_floor * 2.4))
+
+    def observe(self, raw_byte: int, now: float) -> int | None:
+        """Process one 0..255 peak sample at monotonic `now`. Returns a new gain % when adjusted."""
+        if self.done:
+            return None
+        peak = max(0.0, min(1.0, float(raw_byte) / 255.0))
+        if now < self.settle_until:
+            return None
+
+        # Fast anti-clip backoff on hot inputs even mid-syllable
+        if peak >= self.CLIP_PEAK and self.current_volume > self.MIN_GAIN:
+            self.total_voiced += 1
+            self.window_peaks.clear()
+            next_vol = max(self.MIN_GAIN, int(round(self.current_volume * 0.85)))
+            if next_vol != self.current_volume:
+                self.current_volume = next_vol
+                self.adjustments += 1
+                self.settle_until = now + self.SETTLE_SECONDS
+                return next_vol
+
+        gate = self.speech_gate
+        if peak < gate:
+            # Update ambient noise floor slowly from sub-gate room tone
+            if peak <= 0.045 and len(self.noise_samples) < 45:
+                self.noise_samples.append(peak)
+                ordered = sorted(self.noise_samples)
+                median = ordered[len(ordered) // 2]
+                self.noise_floor = max(0.010, min(0.030, median))
+            return None
+
+        self.total_voiced += 1
+        self.window_peaks.append(peak)
+        if len(self.window_peaks) < self.WINDOW_VOICED:
+            return None
+
+        ordered = sorted(self.window_peaks)
+        p85_idx = min(len(ordered) - 1, max(0, int(math.floor(0.85 * (len(ordered) - 1)))))
+        p85 = max(0.015, ordered[p85_idx])
+        self.window_peaks.clear()
+
+        in_band = self.BAND_LOW <= p85 <= self.BAND_HIGH
+        at_ceiling = self.current_volume >= self.MAX_GAIN and p85 < self.BAND_LOW
+        at_floor = self.current_volume <= self.MIN_GAIN and p85 > self.BAND_HIGH
+        if self.total_voiced >= self.MIN_FINISH_VOICED and (in_band or at_ceiling or at_floor):
+            self.done = True
+            return None
+
+        # PulseAudio/PipeWire software volume scales linear amplitude cubically: gain = (pct / 100)^3.
+        base_vol = max(self.MIN_GAIN, self.current_volume)
+        cubic_ratio = (self.TARGET_PEAK / p85) ** (1.0 / 3.0)
+        ideal = base_vol * cubic_ratio
+        blended = base_vol + 0.78 * (ideal - base_vol)
+        next_vol = max(self.MIN_GAIN, min(self.MAX_GAIN, int(round(blended))))
+
+        if self.total_voiced >= self.MAX_VOICED:
+            self.done = True
+            if abs(next_vol - self.current_volume) >= 2:
+                self.current_volume = next_vol
+                self.adjustments += 1
+                return next_vol
+            return None
+
+        if abs(next_vol - self.current_volume) >= 2:
+            self.current_volume = next_vol
+            self.adjustments += 1
+            self.settle_until = now + self.SETTLE_SECONDS
+            return next_vol
+
+        if self.total_voiced >= self.MIN_FINISH_VOICED:
+            self.done = True
+        return None
+
+    def finish_on_timeout(self) -> tuple[int | None, str]:
+        """Handle end-of-window timeout. Never leave a silent room boosted."""
+        if self.total_voiced < 4:
+            revert = self.initial_volume if self.current_volume != self.initial_volume else None
+            self.current_volume = self.initial_volume
+            return revert, 'No speech detected · Speak to auto-level'
+        return None, ''
+
+
 def audio_devices(kind: str, *, runner=command) -> dict:
     """List PulseAudio/PipeWire sinks or microphone sources (excluding monitors)."""
     if kind not in ('sink', 'source'):
         raise ValueError(f'Unknown audio device kind: {kind}')
     default = runner('pactl', 'get-default-' + kind)
+    cap = max_volume_for_kind(kind)
     available = []
     for item in json.loads(runner('pactl', '--format=json', 'list', kind + 's')):
         name = item['name']
@@ -169,7 +306,7 @@ def audio_devices(kind: str, *, runner=command) -> dict:
             continue
         vol_map = item.get('volume') or {}
         raw_vol = max((v.get('value', 0) for v in vol_map.values()), default=0)
-        percent = max(0, min(100, round(raw_vol * 100 / 65536)))
+        percent = max(0, min(cap, round(raw_vol * 100 / 65536)))
         entry = dict(
             id=name,
             **_route(item),
@@ -201,9 +338,10 @@ def audio_request(data: dict, key: str, value) -> tuple[str, ...]:
     if not selected or not selected.get('available', True):
         raise ValueError(f'No selected {kind} device')
     name = selected['id']
+    cap = max_volume_for_kind(kind)
     if action == 'volume' and isinstance(value, (int, float)) and not isinstance(value, bool):
         level = int(round(value))
-        if 0 <= level <= 100:
+        if 0 <= level <= cap:
             return 'pactl', f'set-{kind}-volume', name, f'{level}%'
     if action == 'mute' and value in (0, 1, False, True):
         return 'pactl', f'set-{kind}-mute', name, '1' if value else '0'
@@ -1160,6 +1298,8 @@ class MediaPopover:
         on_device,
         on_settings,
         on_test=None,
+        on_auto_level=None,
+        on_cancel_auto_level=None,
         on_test_output=None,
         on_playing=None,
     ):
@@ -1168,6 +1308,9 @@ class MediaPopover:
         self.on_mute = on_mute
         self.on_device = on_device
         self.on_settings = on_settings
+        self.on_auto_level = on_auto_level
+        self.on_cancel_auto_level = on_cancel_auto_level
+        self.auto_leveling = False
         self.updating = False
         self.dragging = {}
         self.confirmed = {}
@@ -1227,8 +1370,14 @@ class MediaPopover:
         self.test_button = Gtk.Button(label='Test microphone')
         self.test_button.get_style_context().add_class('media-test-btn')
         self.test_button.connect('clicked', lambda *_: on_test and on_test())
-        self.test_button.set_tooltip_text('Measure peaks for up to 9 seconds. Nothing is saved or played.')
-        self.test_row.pack_start(self.test_button, False, False, 0)
+        self.test_button.set_tooltip_text('Measure peaks for up to 9 seconds. Nothing is saved, played, or adjusted.')
+        self.test_row.pack_start(self.test_button, True, True, 0)
+        self.auto_level_button = Gtk.Button(label='Auto-level')
+        self.auto_level_button.get_style_context().add_class('media-test-btn')
+        self.auto_level_button.connect('clicked', lambda *_: self.on_auto_level and self.on_auto_level())
+        self.auto_level_button.set_tooltip_text('Speak normally to calibrate microphone input gain automatically.')
+        self.auto_level_button.set_no_show_all(True)
+        self.test_row.pack_start(self.auto_level_button, False, False, 0)
         self.signal = Gtk.LevelBar.new_for_interval(0, 1)
         self.signal.set_valign(Gtk.Align.CENTER)
         self.signal.set_size_request(120, 16)
@@ -1237,6 +1386,7 @@ class MediaPopover:
         self.signal.get_accessible().set_name('Microphone signal')
         self.test_row.pack_start(self.signal, True, True, 0)
         self.test_row.show_all()
+        self.auto_level_button.show()
         self.test_row.set_no_show_all(True)
         self.signal.set_no_show_all(True)
         root.pack_start(self.test_row, False, False, 0)
@@ -1296,10 +1446,13 @@ class MediaPopover:
         header.pack_start(picker.button, True, True, 0)
         section.pack_start(header, False, False, 0)
 
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        max_vol = max_volume_for_kind(kind)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, max_vol, 1)
         scale.set_draw_value(False)
         scale.set_hexpand(True)
         scale.set_size_request(150, 32)
+        if max_vol > UNITY_INPUT_VOLUME:
+            scale.add_mark(UNITY_INPUT_VOLUME, Gtk.PositionType.BOTTOM, None)
         scale.get_accessible().set_name('Output volume' if kind == 'sink' else 'Input gain')
         scale.connect('value-changed', lambda w, k=kind: self._scale_changed(k, w))
         scale.connect('button-press-event', self._press, kind)
@@ -1311,7 +1464,7 @@ class MediaPopover:
             return False
         def apply(*_):
             text = value.get_text()
-            if text.isdecimal() and int(text) <= 100:
+            if text.isdecimal() and int(text) <= max_vol:
                 scale.set_value(int(text))
                 scale.grab_focus()
             restore()
@@ -1351,6 +1504,9 @@ class MediaPopover:
                 for kind in self.dragging:
                     self.dragging[kind] = None
                     self.scales[kind].set_value(self.confirmed[kind])
+                return True
+            if self.auto_leveling and self.on_cancel_auto_level:
+                self.on_cancel_auto_level()
                 return True
             for picker in self.pickers.values():
                 if picker.expanded:
@@ -1401,7 +1557,7 @@ class MediaPopover:
     def _scale_changed(self, kind: str, scale):
         if self.updating or not scale.get_sensitive():
             return
-        level = max(0, min(100, round(scale.get_value())))
+        level = max(0, min(max_volume_for_kind(kind), round(scale.get_value())))
         self.mute_icons[kind].set_from_icon_name(
             volume_icon_name(level, self.muted_state[kind], kind=kind) + '-symbolic',
             Gtk.IconSize.MENU,
@@ -1526,9 +1682,17 @@ class MediaPopover:
 
             source = data.get('source') or {}
             testing = bool(source.get('testing'))
+            auto_leveling = bool(source.get('auto_leveling')) and testing
+            self.auto_leveling = auto_leveling
+            can_run = self.input_scale.get_sensitive() and not self.muted_state['source']
             self.test_row.set_visible(bool(source.get('can_test')))
-            self.test_button.set_label('Stop test' if testing else 'Test microphone')
-            self.test_button.set_sensitive(testing or (self.input_scale.get_sensitive() and not self.muted_state['source']))
+            self.test_button.set_label(
+                'Stop · Speak…' if auto_leveling else ('Stop test' if testing else 'Test microphone')
+            )
+            self.test_row.set_child_packing(self.test_button, not testing, not testing, 0, Gtk.PackType.START)
+            self.test_button.set_sensitive(testing or can_run)
+            self.auto_level_button.set_visible(bool(source.get('can_test')) and not testing)
+            self.auto_level_button.set_sensitive(can_run)
             self.signal.set_visible(testing)
             if not testing:
                 self.signal.set_value(0)

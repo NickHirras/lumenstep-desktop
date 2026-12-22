@@ -110,7 +110,7 @@ static void source(pa_context *c, const pa_source_info *info, int end, void *dat
     }
     if (stream) return;
     pa_sample_spec spec = { PA_SAMPLE_FLOAT32NE, 30, 1 };
-    pa_buffer_attr attr = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, sizeof(float) };
+    pa_buffer_attr attr = { sizeof(float) * 4, UINT32_MAX, UINT32_MAX, UINT32_MAX, sizeof(float) };
     stream = pa_stream_new(c, "Test Microphone", &spec, NULL);
     if (!stream) stop();
     pa_stream_set_state_callback(stream, ready, NULL);

@@ -157,6 +157,17 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 - (void)dealloc { [route release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isEditingLevel { return trackingLevel || digits; }
+- (void)setMaximumLevel:(NSInteger)maximum {
+    NSInteger cap = MAX(1, maximum);
+    [self setMaxValue:(double)cap];
+    confirmed = MAX(0, MIN(cap, confirmed));
+    if (![self isEditingLevel]) [self setIntegerValue:confirmed];
+    [self setNeedsDisplay:YES];
+}
+- (NSInteger)maximumLevel {
+    double raw = [self maxValue];
+    return isfinite(raw) && raw >= 1.0 ? (NSInteger)llround(raw) : 100;
+}
 - (void)cancelLevel {
     trackingLevel = NO;
     digits = 0;
@@ -166,7 +177,8 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self cancelLevel]; return YES; }
 - (void)displayLevel:(NSInteger)value muted:(BOOL)state identity:(id)key {
-    confirmed = MAX(0, MIN(100, value));
+    NSInteger cap = [self maximumLevel];
+    confirmed = MAX(0, MIN(cap, value));
     if (![key isEqual:route]) {
         [key retain]; [route release]; route = key;
         [self cancelLevel];
@@ -183,8 +195,9 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 }
 - (BOOL)lumenAccessibilitySetValue:(double)value {
     if (![self isEnabled] || !isfinite(value) || trackingLevel) return NO;
+    NSInteger cap = [self maximumLevel];
     digits = 0;
-    confirmed = round(MAX(0, MIN(100, value)));
+    confirmed = round(MAX(0, MIN(cap, value)));
     return [super lumenAccessibilitySetValue:confirmed];
 }
 - (NSRect)rail {
@@ -194,9 +207,12 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (!trackingLevel) return;
+    NSInteger cap = [self maximumLevel];
     NSRect r = [self rail];
     CGFloat x = [self convertPoint:[event locationInWindow] fromView:nil].x;
-    [self setIntegerValue:round(MAX(0, MIN(100, (x-NSMinX(r))*100/NSWidth(r))))];
+    NSInteger level = round(MAX(0, MIN(cap, (x-NSMinX(r))*cap/NSWidth(r))));
+    if (cap > 100 && labs(level - 100) <= 2) level = 100;
+    [self setIntegerValue:level];
     LMSpringTarget(&position, [self integerValue], LMMotionNow(), YES);
     [self setNeedsDisplay:YES];
 }
@@ -225,12 +241,13 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 - (void)keyDown:(NSEvent *)event {
     NSString *keys = [event charactersIgnoringModifiers];
     if (![keys length] || ![self isEnabled]) return;
+    NSInteger cap = [self maximumLevel];
     unichar c = [keys characterAtIndex:0];
     if (c == 27) [self cancelLevel];
     else if (trackingLevel) return;
     else if (c >= '0' && c <= '9') {
         if (digits <= 0 || digits == 3) digits = draft = 0;
-        draft = MIN(100, draft*10+c-'0');
+        draft = MIN(cap, draft*10+c-'0');
         digits++;
     } else if (c == NSDeleteCharacter || c == NSBackspaceCharacter) {
         if (digits > 0) { digits--; draft /= 10; }
@@ -243,12 +260,14 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     BOOL enabled = [self isEnabled], reduced = LMReducedMotion();
+    NSInteger cap = [self maximumLevel];
     NSTimeInterval now = LMMotionNow();
     LMSpringTarget(&position, [self integerValue], now, trackingLevel || reduced);
     LMSpringTarget(&grip, trackingLevel, now, reduced);
     if (position.end || grip.end) LMRequestFrame(self, &requested);
     NSRect r = [self rail];
-    CGFloat x = round(NSMinX(r)+NSWidth(r)*position.value/100.);
+    double clampedPos = MAX(0.0, MIN((double)cap, position.value));
+    CGFloat x = round(NSMinX(r)+NSWidth(r)*clampedPos/(double)cap);
     CGFloat y = NSMidY(r), radius = NSHeight(r)/2;
     NSColor *ink = muted ? LMColorMuted() : LMColorAccent();
     [LMRawColor(p.track) set];
@@ -257,11 +276,18 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
         [ink set];
         NSRect fill = r; fill.size.width = x-NSMinX(r);
         if (!NSIsEmptyRect(fill)) [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:radius yRadius:radius] fill];
-        // Fixed graduations indicate gain. Only the thumb responds to pressure.
-        for (int i=0; i<=LMMediaLevelTicks; i++) {
-            CGFloat tick = round(NSMinX(r)+NSWidth(r)*i/LMMediaLevelTicks);
-            [(tick <= x ? ink : LMRawColor(p.outline)) set];
-            NSRectFill(NSMakeRect(tick,y+LMSpace1,LMStrokeRule,i%5 ? 2 : 4));
+        // Fixed graduations indicate gain (10% steps when maxLevel == 150 so 100% unity lands on tick 10).
+        int ticks = (cap == 150) ? 15 : LMMediaLevelTicks;
+        for (int i=0; i<=ticks; i++) {
+            CGFloat tick = round(NSMinX(r)+NSWidth(r)*i/ticks);
+            BOOL unityTick = (cap > 100 && i * cap == 100 * ticks);
+            [(tick <= x ? ink : (unityTick ? LMColorMuted() : LMRawColor(p.outline))) set];
+            if (unityTick) {
+                NSRectFill(NSMakeRect(tick, y - LMSpace1 - 3, MAX(1.5, LMStrokeRule), 3));
+                NSRectFill(NSMakeRect(tick, y + LMSpace1, MAX(1.5, LMStrokeRule), 6));
+            } else {
+                NSRectFill(NSMakeRect(tick, y + LMSpace1, LMStrokeRule, i%5 ? 2 : 4));
+            }
         }
         CGFloat d = LMSizeThumb+LMSpace1*grip.value;
         NSRect thumb = NSMakeRect(x-d/2,y-d/2,d,d);

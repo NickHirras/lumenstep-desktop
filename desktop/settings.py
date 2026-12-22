@@ -223,6 +223,7 @@ class Settings:
         self.media_errors = {}
         self.level_writes = {}
         self.mic_test = None
+        self.mic_auto_leveler = None
         self.mic_timer = 0
         self.output_test = None
         self.output_timer = 0
@@ -268,6 +269,8 @@ class Settings:
             on_mute=self.set_media_mute,
             on_device=self.set_media_device,
             on_test=self.test_microphone,
+            on_auto_level=self.auto_level_microphone,
+            on_cancel_auto_level=self.cancel_auto_level_microphone,
             on_test_output=self.test_output,
             on_settings=lambda: self.show(1),
             on_playing=lambda: self.desktop.media_keys.playing.show(),
@@ -474,7 +477,7 @@ class Settings:
         # Use ON_DEMAND so Escape works while focused without grabbing keyboard
         # focus away from other windows if the user clicks outside the popover.
         panel = self.media_popover.anchor.get_toplevel()
-        if self._panel_keyboard is None:
+        if self._panel_keyboard is None and isinstance(panel, Gtk.Window) and Layer.is_layer_window(panel):
             self._panel_keyboard = (panel, Layer.get_keyboard_mode(panel))
             Layer.set_keyboard_mode(panel, Layer.KeyboardMode.ON_DEMAND)
         self.media_popover.popup()
@@ -701,25 +704,55 @@ class Settings:
 
         threading.Thread(target=prepare, daemon=True).start()
 
+    def _send_settings_mic_peak(self, norm_peak: float):
+        if not self.channel:
+            return
+        payload = json.dumps({'micPeak': round(max(0.0, min(1.0, float(norm_peak))), 4)}).encode() + b'\n'
+        try:
+            self.channel.sendall(payload)
+        except OSError:
+            self.closed(self.channel)
+
     def stop_microphone(self, error=''):
         if not self.mic_test:
             return
         process, _, _ = self.mic_test
         self.mic_test = None
+        self.mic_auto_leveler = None
         if self.mic_timer:
             GLib.source_remove(self.mic_timer)
             self.mic_timer = 0
         if process.poll() is None:
             process.kill()
         process.stdout.close()
-        self.pool.submit(process.wait)
+        try:
+            self.pool.submit(process.wait)
+        except RuntimeError:
+            process.wait()
         source = self.data.get('source', {})
         source.pop('testing', None)
+        source.pop('auto_leveling', None)
         if error:
             source['error'] = error
         self.publish_media()
+        if getattr(self, 'channel', None):
+            self.publish()
 
-    def test_microphone(self):
+    def cancel_auto_level_microphone(self):
+        leveler = self.mic_auto_leveler
+        self.mic_auto_leveler = None
+        if leveler is not None:
+            source = self.data.get('source') or {}
+            device = source.get('selected') or {}
+            if self.mic_test and self.mic_test[1:] == (device.get('id'), device.get('index')):
+                if device.get('volume') != leveler.initial_volume:
+                    self.set_media_volume('source', leveler.initial_volume)
+        self.stop_microphone()
+
+    def auto_level_microphone(self):
+        self.test_microphone(auto_level=True)
+
+    def test_microphone(self, *, auto_level: bool = False):
         if self.mic_test:
             self.stop_microphone()
             return
@@ -736,23 +769,51 @@ class Settings:
         except OSError:
             source['error'] = 'Test unavailable'
             self.publish_media()
+            if getattr(self, 'channel', None):
+                self.publish()
             return
         os.set_blocking(process.stdout.fileno(), False)
         self.mic_test = process, device['id'], device['index']
+        leveler = media.MicAutoLeveler(device.get('volume', 100)) if auto_level else None
+        self.mic_auto_leveler = leveler
         source['testing'] = True
+        if auto_level:
+            source['auto_leveling'] = True
+        else:
+            source.pop('auto_leveling', None)
         source.pop('error', None)
+        now0 = time.monotonic()
+        if leveler is not None:
+            seed = leveler.seed_volume(now0)
+            if seed is not None:
+                self.set_media_volume('source', seed)
         self.publish_media()
-        deadline = time.monotonic()+9
-        last = time.monotonic()
+        if getattr(self, 'channel', None):
+            self.publish()
+        deadline = now0 + 9
+        last = now0
+        got_sample = False
+
         def read_peak():
-            nonlocal last
+            nonlocal last, got_sample
             now = time.monotonic()
-            sample = process.stdout.read(256)
-            if sample == b'' or now-last > 1 or now >= deadline:
+            try:
+                sample = process.stdout.read(256)
+            except (BlockingIOError, InterruptedError):
+                sample = None
+            stall_limit = 1.0 if got_sample else 2.5
+            if sample == b'' or (not sample and now - last > stall_limit) or now >= deadline:
                 self.mic_timer = 0
-                self.stop_microphone('' if now >= deadline else 'Test stopped · Check input')
+                err_note = '' if now >= deadline else 'Test stopped · Check input'
+                if now >= deadline and self.mic_auto_leveler is not None:
+                    revert, note = self.mic_auto_leveler.finish_on_timeout()
+                    if revert is not None:
+                        self.set_media_volume('source', revert)
+                    err_note = note
+                self.stop_microphone(err_note)
                 return False
             if sample:
+                got_sample = True
                 last = now
                 level = max(sample)
                 layers = getattr(self.desktop, 'layers', None)
@@ -760,7 +821,19 @@ class Settings:
                     layers.send('mediaControls', serial=layers.controls.serial, peak=level)
                 else:
                     self.media_popover.show_peak(level)
+                self._send_settings_mic_peak(level / 255.0)
+                active_leveler = self.mic_auto_leveler
+                if active_leveler is not None:
+                    for b in sample:
+                        next_vol = active_leveler.observe(b, now)
+                        if next_vol is not None:
+                            self.set_media_volume('source', next_vol)
+                        if active_leveler.done:
+                            self.mic_timer = 0
+                            self.stop_microphone('')
+                            return False
             return True
+
         self.mic_timer = GLib.timeout_add(33, read_peak)
 
     def _media_change(self, kind, action, value):
@@ -773,8 +846,15 @@ class Settings:
             self.refresh()
             return
         self.revision += 1
-        if kind == 'source' and action in ('mute', 'device'):
-            self.stop_microphone()
+        if kind == 'source':
+            if action in ('mute', 'device'):
+                self.stop_microphone()
+            elif action == 'volume':
+                leveler = getattr(self, 'mic_auto_leveler', None)
+                if leveler is not None and value != leveler.current_volume:
+                    # If the user manually drags Input gain while auto-leveling, stop auto-adjusting.
+                    self.mic_auto_leveler = None
+                    (self.data.get('source') or {}).pop('auto_leveling', None)
         group = self.data[kind]
         prev_id = (group.get('selected') or {}).get('id')
         if kind == 'sink' and ((action == 'device' and value != prev_id) or (action == 'mute' and value)):
@@ -917,6 +997,8 @@ class Settings:
                 self.stop_microphone()
             else:
                 source['testing'] = True
+                if getattr(self, 'mic_auto_leveler', None) is not None:
+                    source['auto_leveling'] = True
         for kind, error in self.media_errors.items():
             if kind in data:
                 data[kind]['error'] = error
@@ -1843,6 +1925,12 @@ class Settings:
                 self.request(b'suspend')
             elif key == 'sink.test' and AUDIO:
                 self.test_output()
+                return
+            elif key == 'source.test' and AUDIO:
+                self.test_microphone()
+                return
+            elif key == 'source.autoLevel' and AUDIO:
+                self.auto_level_microphone()
                 return
             elif key.startswith(('sink.', 'source.')) and AUDIO:
                 audio_request(self.data, key, value)

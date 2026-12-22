@@ -1116,7 +1116,7 @@ class MediaKeys:
         new_muted = not muted
         self._apply_optimistic_mic(new_muted)
         self._enqueue_audio_cmd(mic=(target, new_muted))
-        level = (vol / 100.0) if vol is not None else None
+        level = min(1.0, max(0.0, vol / 100.0)) if vol is not None else None
         self._show_osd(OsdState(
             icon=volume_icon_name(vol if vol is not None else 100, new_muted, kind='source'),
             title='Microphone',

@@ -53,8 +53,24 @@ int main(void) {
     assert(![level isEditingLevel] && [level intValue]==12 && target->commits==0);
     assert([level lumenAccessibilitySetValue:120] && [level intValue]==100);
     assert([[level accessibilityValue] isEqual:@"100%, muted"]);
+    [level setMaximumLevel:150];
+    [level displayLevel:100 muted:NO identity:@"boost-mic"];
+    assert([level maximumLevel]==150 && [level intValue]==100);
+    assert([level lumenAccessibilitySetValue:135] && [level intValue]==135 && target->commits==2);
+    assert([level lumenAccessibilitySetValue:180] && [level intValue]==150 && target->commits==3);
+    // Pointer drag near 100% unity snaps gently within ±2 points, while arrows keep 1-point steps.
+    NSRect rail = [level rail];
+    CGFloat x101 = NSMinX(rail) + NSWidth(rail) * (101.0 / 150.0);
+    NSEvent *dragUnity = [NSEvent mouseEventWithType:NSLeftMouseDown location:NSMakePoint(x101, 18)
+        modifierFlags:0 timestamp:0 windowNumber:[window windowNumber] context:nil
+        eventNumber:2 clickCount:1 pressure:1];
+    [level mouseDown:dragUnity];
+    assert([level intValue]==100);
+    [level mouseUp:dragUnity];
+    assert([level intValue]==100 && target->commits==4);
+    assert([level adjustForKey:NSRightArrowFunctionKey] && [level intValue]==101 && target->commits==5);
     [level displayLevel:0 muted:NO identity:nil];
-    assert(![level lumenAccessibilitySetValue:1] && target->commits==1);
+    assert(![level lumenAccessibilitySetValue:1] && target->commits==5);
     [level release];
 
     LMPeakMeter *signal = [[LMPeakMeter alloc] initWithFrame:NSMakeRect(0,0,200,32)];

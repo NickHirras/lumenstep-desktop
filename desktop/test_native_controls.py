@@ -105,7 +105,10 @@ class ControlTests(unittest.TestCase):
         action = dict(kind=kind, serial=1, key='source', device='mic', action='volume', value=50)
         self.controls.dispatch(action)
         self.settings.set_media_volume.assert_called_once_with('source', 50)
-        self.controls.dispatch(dict(action, value=101))
+        self.controls.dispatch(dict(action, value=145))
+        self.settings.set_media_volume.assert_called_with('source', 145)
+        self.controls.dispatch(dict(action, value=151))
+        self.assertEqual(self.settings.set_media_volume.call_count, 2)
         self.controls.dispatch(dict(action, device='unknown'))
         self.controls.dispatch(dict(action, action='mute', value=True))
         self.settings.set_media_mute.assert_called_once_with('source', True)
@@ -116,7 +119,7 @@ class ControlTests(unittest.TestCase):
         self.controls.dispatch(action)
         self.controls.tick()
         self.assertEqual(self.layers.send.call_args.kwargs['sections'][1]['selected'], '')
-        self.settings.set_media_volume.assert_called_once()
+        self.assertEqual(self.settings.set_media_volume.call_count, 2)
         self.indicator('sound')
         self.controls.dispatch(dict(action, action='dismiss'))
         self.assertEqual(self.controls.output, 'screen')
@@ -141,6 +144,14 @@ class ControlTests(unittest.TestCase):
         self.controls.dispatch(message)
         self.settings.test_microphone.assert_called_once()
 
+        auto_msg = dict(message, action='autoLevel')
+        self.controls.dispatch(dict(auto_msg, value=31))
+        self.settings.auto_level_microphone.assert_not_called()
+        self.controls.dispatch(auto_msg)
+        self.settings.auto_level_microphone.assert_called_once()
+        self.controls.dispatch(dict(message, action='cancelAutoLevel'))
+        self.settings.cancel_auto_level_microphone.assert_called_once()
+
         spk_msg = dict(kind='mediaControls', action='test', key='sink', device='spk', serial=1, value=11)
         self.controls.dispatch(dict(spk_msg, device='removed'))
         self.controls.dispatch(dict(spk_msg, value=99))
@@ -155,6 +166,8 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.settings.stop_output.call_count, 2)
         self.controls.dispatch(message)
         self.settings.test_microphone.assert_called_once()
+        self.controls.dispatch(auto_msg)
+        self.settings.auto_level_microphone.assert_called_once()
 
     def test_capture_keeps_the_service_snapshot_and_cancels_once(self):
         done = Mock()
@@ -322,6 +335,117 @@ class ControlIntegration(unittest.TestCase):
         subprocess.run(['wtype', '-s', '80', '-k', 'Escape'], check=True)
         pump(2, lambda: len(picked) == 2)
         self.assertIsNone(picked[1])
+
+    def test_live_pulseaudio_auto_level_and_readonly_test(self):
+        import array
+        import math
+        import tempfile
+        import threading
+        import media
+        import settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fifo = root / 'mic.fifo'
+            env = dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp, PULSE_SERVER=f'unix:{root}/pa.sock')
+            env.pop('PULSE_COOKIE', None)
+            env.pop('DBUS_SESSION_BUS_ADDRESS', None)
+            pa = subprocess.Popen([
+                'pulseaudio', '-n', '--use-pid-file=false', '--exit-idle-time=-1',
+                '-L', f'module-native-protocol-unix socket={root}/pa.sock auth-anonymous=true',
+                '-L', 'module-null-sink sink_name=speakers sink_properties=device.description=Speakers',
+                '-L', f'module-pipe-source source_name=quiet_mic file={fifo} format=s16le rate=16000 channels=1 source_properties=device.description=Studio_USB_Mic',
+            ], env=env, stderr=subprocess.DEVNULL)
+            self.addCleanup(pa.wait, 3)
+            self.addCleanup(pa.terminate)
+            for _ in range(80):
+                if (root / 'pa.sock').exists() and fifo.exists():
+                    break
+                time.sleep(0.025)
+            subprocess.run(['pactl', 'set-default-sink', 'speakers'], env=env, check=True)
+            subprocess.run(['pactl', 'set-default-source', 'quiet_mic'], env=env, check=True)
+            subprocess.run(['pactl', 'set-source-volume', 'quiet_mic', '85%'], env=env, check=True)
+
+            # Stream continuous 200 Hz voice (~0.22 true peak at 100% unity) directly into pipe-source FIFO
+            chunk = array.array(
+                'h',
+                [int(0.22 * 32767 * math.sin(2.0 * math.pi * 200.0 * i / 16000.0)) for i in range(320)],
+            ).tobytes()
+            stop_feed = threading.Event()
+            self.addCleanup(stop_feed.set)
+
+            def feeder():
+                try:
+                    fd = os.open(str(fifo), os.O_WRONLY)
+                except OSError:
+                    return
+                try:
+                    while not stop_feed.is_set():
+                        os.write(fd, chunk)
+                        time.sleep(0.018)
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
+
+            threading.Thread(target=feeder, daemon=True).start()
+
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(settings, 'AUDIO', True), \
+                    patch.object(settings, 'RUNTIME', root):
+                svc = settings.Settings.__new__(settings.Settings)
+                svc.media_errors, svc.level_writes = {}, {}
+                svc.mic_test, svc.mic_auto_leveler, svc.mic_timer = None, None, 0
+                svc.revision, svc.pending, svc.updating = 0, False, False
+                svc.channel, svc.last = None, b''
+                svc.desktop, svc.sound, svc.media_popover = Mock(), Mock(), Mock()
+                svc.desktop.layers = None
+                from concurrent.futures import ThreadPoolExecutor
+                pool = ThreadPoolExecutor(max_workers=1)
+                self.addCleanup(pool.shutdown, wait=False)
+                self.addCleanup(svc.stop_microphone)
+                svc.pool = pool
+                svc.publish_media = Mock()
+
+                def refresh_sync():
+                    src = media.audio_devices('source')
+                    src['can_test'] = True
+                    if svc.mic_test:
+                        src['testing'] = True
+                        if svc.mic_auto_leveler is not None:
+                            src['auto_leveling'] = True
+                    svc.data = {'source': src, 'sink': media.audio_devices('sink')}
+                    return False
+
+                svc.refresh = refresh_sync
+                svc.refresh_once = refresh_sync
+                refresh_sync()
+                self.assertEqual(svc.data['source']['selected']['volume'], 85)
+
+                def pump(sec, cond=None):
+                    end = time.monotonic() + sec
+                    while time.monotonic() < end:
+                        while settings.GLib.MainContext.default().iteration(False):
+                            pass
+                        if cond and cond():
+                            return True
+                        time.sleep(0.015)
+                    return bool(cond and cond())
+
+                # 1. Read-only Test microphone must NEVER modify PulseAudio source gain.
+                svc.test_microphone(auto_level=False)
+                pump(0.6)
+                svc.stop_microphone()
+                pump(0.15)
+                self.assertEqual(media.audio_devices('source')['selected']['volume'], 85)
+
+                # 2. Auto-level boosts quiet_mic past 100% into 120..150% and finishes automatically.
+                svc.auto_level_microphone()
+                self.assertTrue(pump(6.0, lambda: svc.mic_test is None))
+                pump(0.25)
+                calibrated = media.audio_devices('source')['selected']['volume']
+                self.assertGreaterEqual(calibrated, 120)
+                self.assertLessEqual(calibrated, 150)
 
 
 if __name__ == '__main__':

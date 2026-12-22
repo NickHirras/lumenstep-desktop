@@ -37,6 +37,8 @@ typedef enum { LMTransportPlay, LMTransportPause, LMTransportPrevious, LMTranspo
     LMSpring position, grip;
     NSTimeInterval requested;
 }
+- (void)setMaximumLevel:(NSInteger)maximum;
+- (NSInteger)maximumLevel;
 - (void)displayLevel:(NSInteger)value muted:(BOOL)state identity:(id)key;
 - (void)cancelLevel;
 - (BOOL)isEditingLevel;

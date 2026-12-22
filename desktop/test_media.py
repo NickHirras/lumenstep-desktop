@@ -47,7 +47,7 @@ class MediaLogicTests(unittest.TestCase):
                 'name': 'alsa_input.usb_mic',
                 'description': 'USB Studio Mic',
                 'mute': False,
-                'volume': {'mono': {'value': 52429}},
+                'volume': {'mono': {'value': 88474}},  # 135% boost
             },
             {
                 'name': 'alsa_input.headset',
@@ -79,7 +79,7 @@ class MediaLogicTests(unittest.TestCase):
         source_info = media.audio_devices('source', runner=fake_runner)
         self.assertEqual([d['id'] for d in source_info['devices']], ['alsa_input.usb_mic', 'alsa_input.headset'])
         self.assertEqual(source_info['selected']['id'], 'alsa_input.usb_mic')
-        self.assertEqual(source_info['selected']['volume'], 80)
+        self.assertEqual(source_info['selected']['volume'], 135)
 
     def test_audio_devices_disambiguates_duplicate_descriptions(self):
         sinks = [
@@ -159,6 +159,7 @@ class MediaLogicTests(unittest.TestCase):
         self.assertEqual(media.audio_request(data, 'sink.mute', 0), ('pactl', 'set-sink-mute', 'spk', '0'))
         self.assertEqual(media.audio_request(data, 'source.device', 'mic2'), ('pactl', 'set-default-source', 'mic2'))
         self.assertEqual(media.audio_request(data, 'source.volume', 75), ('pactl', 'set-source-volume', 'mic1', '75%'))
+        self.assertEqual(media.audio_request(data, 'source.volume', 145), ('pactl', 'set-source-volume', 'mic1', '145%'))
         self.assertEqual(media.audio_request(data, 'source.mute', 1), ('pactl', 'set-source-mute', 'mic1', '1'))
 
         with self.assertRaises(ValueError):
@@ -166,9 +167,70 @@ class MediaLogicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             media.audio_request(data, 'sink.volume', 120)
         with self.assertRaises(ValueError):
+            media.audio_request(data, 'source.volume', 151)
+        with self.assertRaises(ValueError):
             media.audio_request(data, 'sink.volume', True)
         with self.assertRaises(ValueError):
             media.audio_request(data, 'webcam.volume', 50)
+
+    def test_mic_auto_leveler_speech_gate_cubic_boost_clip_backoff_and_timeout_revert(self):
+        # 1. Silent room + single 1-frame keyboard click never boosts gain.
+        silent = media.MicAutoLeveler(100)
+        self.assertIsNone(silent.seed_volume(0.0))
+        t = 0.0
+        for idx in range(120):
+            t += 0.033
+            raw = 140 if idx == 40 else 3  # isolated 1-frame click amidst -38 dBFS room hiss
+            self.assertIsNone(silent.observe(raw, t))
+        self.assertFalse(silent.done)
+        self.assertEqual(silent.finish_on_timeout(), (None, 'No speech detected · Speak to auto-level'))
+
+        # 2. Starting at 0% seeds 80% to listen, but reverts to 0% if no speech occurs.
+        zero_start = media.MicAutoLeveler(0)
+        self.assertEqual(zero_start.seed_volume(0.0), 80)
+        for idx in range(60):
+            self.assertIsNone(zero_start.observe(2, 0.3 + idx * 0.033))
+        self.assertEqual(zero_start.finish_on_timeout(), (0, 'No speech detected · Speak to auto-level'))
+
+        # 3. Quiet voice (raw hardware peak 0.22 at 100% unity) boosts into 125..150% range.
+        quiet = media.MicAutoLeveler(90)
+        gain_pct = 90
+        t = 0.0
+        hw_voice_peak = 0.22
+        for _ in range(90):
+            t += 0.033
+            # Simulate PulseAudio cubic gain scaling: post_peak = hw_peak * (gain / 100)^3
+            post_peak = min(1.0, hw_voice_peak * ((gain_pct / 100.0) ** 3))
+            adj = quiet.observe(int(round(post_peak * 255)), t)
+            if adj is not None:
+                gain_pct = adj
+            if quiet.done:
+                break
+        self.assertTrue(quiet.done)
+        self.assertGreater(gain_pct, 125)
+        self.assertLessEqual(gain_pct, 150)
+        final_peak = hw_voice_peak * ((gain_pct / 100.0) ** 3)
+        self.assertGreaterEqual(final_peak, 0.50)
+        self.assertLessEqual(final_peak, 0.82)
+
+        # 4. Hot clipping mic (raw hardware peak 1.35 at 100%, boosted at 130%) backs off cleanly.
+        hot = media.MicAutoLeveler(130)
+        gain_pct = 130
+        t = 0.0
+        hw_hot_peak = 1.35
+        for _ in range(120):
+            t += 0.033
+            post_peak = min(1.0, hw_hot_peak * ((gain_pct / 100.0) ** 3))
+            adj = hot.observe(int(round(post_peak * 255)), t)
+            if adj is not None:
+                gain_pct = adj
+            if hot.done:
+                break
+        self.assertTrue(hot.done)
+        self.assertLess(gain_pct, 90)
+        settled_peak = hw_hot_peak * ((gain_pct / 100.0) ** 3)
+        self.assertGreaterEqual(settled_peak, 0.50)
+        self.assertLessEqual(settled_peak, 0.85)
 
     def test_discover_webcams_filters_metadata_and_disambiguates_names(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -415,6 +477,9 @@ class MediaPopoverWidgetTests(unittest.TestCase):
             on_mute=lambda k, m: events.append(('mute', k, m)),
             on_device=lambda k, d: events.append(('dev', k, d)),
             on_settings=lambda: events.append(('settings',)),
+            on_test=lambda: events.append(('test_mic',)),
+            on_auto_level=lambda: events.append(('auto_level',)),
+            on_cancel_auto_level=lambda: events.append(('cancel_auto_level',)),
             on_test_output=lambda: events.append(('test_output',)),
             on_playing=lambda: events.append(('playing',)),
         )
@@ -523,8 +588,26 @@ class MediaPopoverWidgetTests(unittest.TestCase):
         pop._release(pop.input_scale, None, 'source')
         self.assertFalse(any(event[0] == 'vol' for event in events))
         self.assertEqual(pop.input_scale.get_value(), 90)
-        pop.input_scale.set_value(62)
-        self.assertEqual(events[-1], ('vol', 'source', 62))
+        pop.input_scale.set_value(135)
+        self.assertEqual(events[-1], ('vol', 'source', 135))
+
+        # Test microphone + Auto-level buttons and Escape-cancel during calibration
+        sample['source']['selected']['mute'] = False
+        sample['source']['can_test'] = True
+        pop.update(sample)
+        self.assertTrue(pop.test_row.get_visible())
+        self.assertTrue(pop.auto_level_button.get_visible())
+        pop.auto_level_button.clicked()
+        self.assertEqual(events[-1], ('auto_level',))
+        sample['source']['testing'] = True
+        sample['source']['auto_leveling'] = True
+        pop.update(sample)
+        self.assertEqual(pop.test_button.get_label(), 'Stop · Speak…')
+        self.assertFalse(pop.auto_level_button.get_visible())
+        esc_cal = media.Gdk.Event.new(media.Gdk.EventType.KEY_PRESS)
+        esc_cal.keyval = media.Gdk.KEY_Escape
+        self.assertTrue(pop.popover.emit('key-press-event', esc_cal))
+        self.assertEqual(events[-1], ('cancel_auto_level',))
 
         # Empty/unavailable state disables controls gracefully
         pop.update({'volume': None, 'mute': False, 'webcam': {'devices': [], 'selected': None}})

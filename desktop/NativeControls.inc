@@ -382,7 +382,8 @@ enum {
     kMediaRowInputTest = 8,
     kMediaRowNowPlaying = 9,
     kMediaRowOutputTest = 10,
-    kMediaRowCount = 11,
+    kMediaRowInputAutoLevel = 11,
+    kMediaRowCount = 12,
     kMediaOptionTagBase = 100
 };
 
@@ -471,7 +472,7 @@ enum {
     CGFloat radius = [self controlRadius];
     NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
         xRadius:radius yRadius:radius];
-    if (!option && (tag == kMediaRowInputTest || tag == kMediaRowOutputTest)) {
+    if (!option && (tag == kMediaRowInputTest || tag == kMediaRowOutputTest || tag == kMediaRowInputAutoLevel)) {
         [(enabled ? LMColorAccentSoft() : LMRawColor(p.disabledButtonBg)) setFill];
         [body fill];
         if (motion.wash.value > 0.0) {
@@ -699,10 +700,13 @@ enum {
         [row setTarget:self]; [row setAction:@selector(activate:)]; [row setTag:i];
         [self addSubview:row]; rows[i] = row; [row release];
     }
+    [(LMLevelSlider *)rows[kMediaRowInputLevel] setMaximumLevel:150];
     [(NSButton *)rows[kMediaRowNowPlaying] setTitle:@"Now Playing"];
     [(NSButton *)rows[kMediaRowSettings] setTitle:@"Settings…"];
+    [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Auto-level"];
     [rows[kMediaRowOutputTest] setHidden:YES];
     [rows[kMediaRowInputTest] setHidden:YES];
+    [rows[kMediaRowInputAutoLevel] setHidden:YES];
     meter = [[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [meter setToolTip:@"Microphone signal"];
     [meter setHidden:YES];
@@ -740,10 +744,21 @@ enum {
                 [rows[kMediaRowOutputTest] setFrame:NSMakeRect(x,y,w,LMSizeTarget)];
                 y += LMSizeTarget;
             } else if (i == 1 && ![rows[kMediaRowInputTest] isHidden]) {
-                CGFloat testWidth = [meter isHidden] ? w : LMSizeHeader*2+LMSpace3;
-                [rows[kMediaRowInputTest] setFrame:NSMakeRect(x,y,testWidth,LMSizeTarget)];
-                if (![meter isHidden])
+                if (![meter isHidden]) {
+                    NSString *stopTitle = [rows[kMediaRowInputTest] title] ?: @"";
+                    NSDictionary *stopAttrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeActionSize, YES)
+                                                                          forKey:NSFontAttributeName];
+                    CGFloat neededWidth = ceil([stopTitle sizeWithAttributes:stopAttrs].width) + 2*LMSpace3 + LMSpace1;
+                    CGFloat testWidth = MIN(floor(w * 0.52), MAX(LMSizeHeader*2+LMSpace5, neededWidth));
+                    [rows[kMediaRowInputTest] setFrame:NSMakeRect(x,y,testWidth,LMSizeTarget)];
                     [meter setFrame:NSMakeRect(x+testWidth+LMSpace2,y,w-testWidth-LMSpace4,LMSizeTarget)];
+                } else if (![rows[kMediaRowInputAutoLevel] isHidden]) {
+                    CGFloat leftW = floor((w - LMSpace2) * 0.56);
+                    [rows[kMediaRowInputTest] setFrame:NSMakeRect(x,y,leftW,LMSizeTarget)];
+                    [rows[kMediaRowInputAutoLevel] setFrame:NSMakeRect(x+leftW+LMSpace2,y,w-leftW-LMSpace2,LMSizeTarget)];
+                } else {
+                    [rows[kMediaRowInputTest] setFrame:NSMakeRect(x,y,w,LMSizeTarget)];
+                }
                 y += LMSizeTarget;
             }
         } else {
@@ -893,10 +908,18 @@ enum {
             [(NSButton *)rows[kMediaRowOutputTest] setTitle:testing ? runLabel : @"Test speakers"];
         } else if (i == 1) {
             BOOL testing = number(group,@"testing");
-            [rows[kMediaRowInputTest] setHidden:!number(group,@"canTest")];
-            [rows[kMediaRowInputTest] setToolTip:testing ? @"Microphone test running" : @"Measures signal for up to 9 seconds. Nothing is saved or played."];
+            BOOL autoLeveling = testing && number(group,@"autoLeveling");
+            BOOL canTest = number(group,@"canTest");
+            [rows[kMediaRowInputTest] setHidden:!canTest];
+            [rows[kMediaRowInputTest] setToolTip:autoLeveling ? @"Speak normally to calibrate microphone input gain" :
+                (testing ? @"Microphone test running" : @"Measures signal for up to 9 seconds. Nothing is saved, played, or adjusted.")];
             [rows[kMediaRowInputTest] setEnabled:testing || (enabled && !muted)];
-            [(NSButton *)rows[kMediaRowInputTest] setTitle:testing ? @"Stop test" : @"Test microphone"];
+            [(NSButton *)rows[kMediaRowInputTest] setTitle:autoLeveling ? @"Stop · Speak…" :
+                (testing ? @"Stop test" : @"Test microphone")];
+            [rows[kMediaRowInputAutoLevel] setHidden:!canTest || testing];
+            [rows[kMediaRowInputAutoLevel] setToolTip:@"Speak normally to calibrate microphone input gain automatically."];
+            [rows[kMediaRowInputAutoLevel] setEnabled:enabled && !muted];
+            [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Auto-level"];
             if (!testing) [meter reset];
             [meter setHidden:!testing];
         }
@@ -918,7 +941,8 @@ enum {
 }
 - (void)activate:(NSControl *)sender {
     if (![sender isEnabled] ||
-        ((sender==rows[kMediaRowInputTest] || sender==rows[kMediaRowOutputTest]) && [sender isHidden])) return;
+        ((sender==rows[kMediaRowInputTest] || sender==rows[kMediaRowOutputTest] ||
+          sender==rows[kMediaRowInputAutoLevel]) && [sender isHidden])) return;
     int tag = [sender tag], i = tag/3;
     if (sender == rows[kMediaRowNowPlaying]) [owner close:@"playing"];
     else if (sender == rows[kMediaRowOutputTest]) {
@@ -929,12 +953,18 @@ enum {
         NSDictionary *source = [self section:1];
         [self send:number(source,@"testing") ? @"stopTest" : @"test" section:1
             device:[source objectForKey:@"selected"] value:[source objectForKey:@"instance"]];
+    } else if (sender == rows[kMediaRowInputAutoLevel]) {
+        NSDictionary *source = [self section:1];
+        if (!number(source,@"testing"))
+            [self send:@"autoLevel" section:1
+                device:[source objectForKey:@"selected"] value:[source objectForKey:@"instance"]];
     } else if ([sender isKindOfClass:[MediaOption class]]) {
         if (picker < 0 || [sender superview]!=list) return;
         [self send:@"device" section:picker device:((MediaOption *)sender)->device value:nil];
         [self showPicker:-1 focusing:nil];
     } else if (sender == rows[kMediaRowSettings]) [owner close:@"settings"];
-    else if (tag == kMediaRowWebcamRoute || tag%3 == 2) [self showPicker:picker==i ? -1 : i focusing:nil];
+    else if (tag == kMediaRowOutputRoute || tag == kMediaRowInputRoute || tag == kMediaRowWebcamRoute)
+        [self showPicker:picker==i ? -1 : i focusing:nil];
     else {
         NSDictionary *group = [self section:i];
         NSString *key = [group objectForKey:@"selected"];
@@ -1008,7 +1038,10 @@ enum {
     if (c == 27) {
         if (level && [target isEditingLevel]) { [target cancelLevel]; drag = nil; }
         else if (picker>=0) [self showPicker:-1 focusing:nil];
-        else [owner close:@"dismiss"];
+        else if ([sections count] > 1 && number([self section:1], @"autoLeveling")) {
+            NSDictionary *source = [self section:1];
+            [self send:@"cancelAutoLevel" section:1 device:[source objectForKey:@"selected"] value:nil];
+        } else [owner close:@"dismiss"];
     } else if (!drag) {
         if (c=='\t' || c==NSBackTabCharacter || c==NSDownArrowFunctionKey || c==NSUpArrowFunctionKey) {
             int dir = c==NSUpArrowFunctionKey || c==NSBackTabCharacter ||
@@ -1016,7 +1049,7 @@ enum {
             NSArray *options = [list subviews];
             int order[] = {
                 kMediaRowOutputMute, kMediaRowOutputLevel, kMediaRowOutputTest, kMediaRowOutputRoute,
-                kMediaRowInputMute, kMediaRowInputLevel, kMediaRowInputTest, kMediaRowInputRoute,
+                kMediaRowInputMute, kMediaRowInputLevel, kMediaRowInputTest, kMediaRowInputAutoLevel, kMediaRowInputRoute,
                 kMediaRowWebcamRoute, kMediaRowNowPlaying, kMediaRowSettings
             };
             int count = picker<0 ? kMediaRowCount : (int)[options count];

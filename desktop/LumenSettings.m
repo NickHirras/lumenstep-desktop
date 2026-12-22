@@ -8,6 +8,7 @@
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenTransport.inc"
 #import "../kit/LumenClipboard.h"
 #include <sys/socket.h>
 #include <errno.h>
@@ -104,8 +105,10 @@ static const Destination destinations[]={
     {1,@"sink.mute",@"Mute sound",@"speakers output"},
     {1,@"sink.test",@"Test speakers",@"test sound output speakers left right surround jingle audio"},
     {1,@"source.device",@"Input device",@"microphone mic"},
-    {1,@"source.volume",@"Input level",@"microphone mic volume"},
+    {1,@"source.volume",@"Input gain",@"input level gain boost microphone mic volume"},
     {1,@"source.mute",@"Mute microphone",@"mic input"},
+    {1,@"source.test",@"Test microphone",@"test microphone mic signal meter level"},
+    {1,@"source.autoLevel",@"Auto-level microphone",@"auto level calibrate microphone mic gain boost"},
     {1,@"webcam.device",@"Webcam",@"camera video"},
     {3,@"display.select",@"Monitor",@"screen arrange"},
     {3,@"display.mode",@"Resolution and rate",@"refresh hz"},
@@ -1629,6 +1632,7 @@ enum { PrinterRowCompact = 440 };
     DisplayArrangement *arrangement;
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
+    LMPeakMeter *sourceMeter;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
     NSMutableArray *cardRows;
     NSSet *addressKnown;
@@ -2621,6 +2625,8 @@ enum { PrinterRowCompact = 440 };
     arrangement=[DisplayArrangement new];
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
+    sourceMeter=[[LMPeakMeter alloc] initWithFrame:NSZeroRect];
+    [sourceMeter setToolTip:@"Microphone signal"];
     cardRows=[NSMutableArray new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
@@ -2712,6 +2718,9 @@ enum { PrinterRowCompact = 440 };
     if (!v && d && [d->key isEqual:@"dictation.engine"]) {
         v=[controls objectForKey:@"dictation.model"]
             ?: ([controls objectForKey:@"dictation.prepare"] ?: [controls objectForKey:@"dictation.enabled"]);
+    }
+    if (!v && d && ([d->key isEqual:@"source.test"] || [d->key isEqual:@"source.autoLevel"])) {
+        v=[controls objectForKey:@"source.volume"] ?: [controls objectForKey:@"source.device"];
     }
     return v;
 }
@@ -2954,6 +2963,10 @@ enum { PrinterRowCompact = 440 };
         [pending replaceBytesInRange:NSMakeRange(0,n+1) withBytes:NULL length:0];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
         if (field(next,@"previews")) { [grid receive:field(next,@"previews")]; continue; }
+        if ([next objectForKey:@"micPeak"] != nil) {
+            [sourceMeter observePeak:[[next objectForKey:@"micPeak"] doubleValue] at:LMMotionNow()];
+            continue;
+        }
         int seconds=number(field(next,@"screens"),@"seconds");
         if (seconds) {
             if (!sheet) {
@@ -3561,7 +3574,7 @@ enum { PrinterRowCompact = 440 };
 - (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
     NSSlider *s=[self control:[LMValueSlider class] key:key];
     [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
-    NSString *unit=max==100 ? @"%" : max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
+    NSString *unit=(max==100 || max==150) ? @"%" : max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
     NSString *title=[NSString stringWithFormat:@"%@ (%@)",name,unit];
     [s setToolTip:[NSString stringWithFormat:@"%@, %d, %d to %d",title,value,min,max]];
     NSTextField *exact=[self input:[NSString stringWithFormat:@"%d",value] key:[@"exact." stringByAppendingString:key]];
@@ -3754,8 +3767,8 @@ enum { PrinterRowCompact = 440 };
         [item setRepresentedObject:avail ? nil : @"Unplugged"];
     }
     if (!current) { [self row:@"Default device" detail:@"Select a device above"]; return; }
-    [self slider:input ? @"Input level" : @"Volume" key:[kind stringByAppendingString:@".volume"]
-        min:0 max:100 value:number(current,@"volume")];
+    [self slider:input ? @"Input gain" : @"Volume" key:[kind stringByAppendingString:@".volume"]
+        min:0 max:input ? 150 : 100 value:number(current,@"volume")];
     [self check:input ? @"Mute microphone" : @"Mute sound" key:[kind stringByAppendingString:@".mute"]
         on:number(current,@"mute")];
     if (!input && number(group,@"can_test")) {
@@ -3766,6 +3779,24 @@ enum { PrinterRowCompact = 440 };
         NSButton *testBtn=[self button:btnTitle key:@"sink.test"];
         [testBtn setEnabled:testing || (number(current,@"available") && !number(current,@"mute"))];
         [self buttons:[NSArray arrayWithObject:testBtn]];
+    } else if (input && number(group,@"can_test")) {
+        BOOL testing=number(group,@"testing");
+        BOOL autoLeveling=testing && number(group,@"auto_leveling");
+        BOOL canRun=number(current,@"available") && !number(current,@"mute");
+        NSString *btnTitle=autoLeveling ? @"Stop · Speak…" : (testing ? @"Stop test" : @"Test microphone");
+        NSButton *testBtn=[self button:btnTitle key:@"source.test"];
+        [testBtn setEnabled:testing || canRun];
+        NSMutableArray *row=[NSMutableArray arrayWithObject:testBtn];
+        if (!testing) {
+            [sourceMeter reset];
+            NSButton *autoBtn=[self button:@"Auto-level" key:@"source.autoLevel"];
+            [autoBtn setToolTip:@"Speak normally to calibrate microphone input gain automatically."];
+            [autoBtn setEnabled:canRun];
+            [row addObject:autoBtn];
+        } else {
+            [row addObject:sourceMeter];
+        }
+        [self buttons:row];
     }
 }
 - (void)webcam {
