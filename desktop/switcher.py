@@ -1430,6 +1430,7 @@ class WindowSwitcher:
 
         self.windows: list[dict] = []
         self.live_windows: list[dict] = []
+        self._pid_by_id: dict[int, int] = {}
         self._window_listeners: list = []
         self._snapshot_callbacks = []
         self._snapshot_timeout = None
@@ -1716,11 +1717,39 @@ class WindowSwitcher:
         elif kind == 'hide':
             self._hide_now()
         elif kind == 'session' and isinstance(msg.get('windows'), list):
+            for w in msg['windows']:
+                if isinstance(w, dict):
+                    wid = int(w.get('id') or 0)
+                    wpid = int(w.get('pid') or 0)
+                    if wid > 0 and wpid > 0:
+                        self._pid_by_id[wid] = wpid
+            for lw in self.live_windows:
+                if isinstance(lw, dict):
+                    wid = int(lw.get('id') or 0)
+                    if wid in self._pid_by_id and not lw.get('pid'):
+                        lw['pid'] = self._pid_by_id[wid]
             self._complete_snapshot(msg['windows'])
         elif kind == 'windows':
             windows = msg.get('windows')
             if isinstance(windows, list):
+                live_ids = {int(w.get('id') or 0) for w in windows if isinstance(w, dict)}
+                for stale_id in list(self._pid_by_id):
+                    if stale_id not in live_ids:
+                        del self._pid_by_id[stale_id]
+                need_pid_refresh = False
+                for w in windows:
+                    if isinstance(w, dict):
+                        wid = int(w.get('id') or 0)
+                        wpid = int(w.get('pid') or 0)
+                        if wid > 0 and wpid > 0:
+                            self._pid_by_id[wid] = wpid
+                        elif wid in self._pid_by_id:
+                            w['pid'] = self._pid_by_id[wid]
+                        elif wid > 0:
+                            need_pid_refresh = True
                 self.live_windows = windows
+                if need_pid_refresh and not self._snapshot_callbacks:
+                    self.send_command('session_windows')
                 self.sync_ssd_icons(windows)
                 for cb in list(self._window_listeners):
                     cb(list(windows))

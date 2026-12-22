@@ -634,6 +634,84 @@ class DictationUnitTests(unittest.TestCase):
             cmd_gpu = dictation.build_whisper_cli_command(bundled, '/tmp/m.bin', '/tmp/a.wav', use_gpu=True)
             self.assertNotIn('-ng', cmd_gpu)
 
+    def test_native_dictation_target_focus_isolation(self):
+        target_cls = dictation._NativeDictationTarget
+        # App-ID matching covers both processName ('LumenEditor') and desktop ID ('org.lumenstep.editor')
+        fake_cmd = lambda pid: (
+            b'/usr/lib/lumenstep/opt/LumenEditor.app/LumenEditor\0-GSTheme\0Lumen\0'
+            if pid == 4242 else b'/usr/bin/foot\0'
+        )
+        self.assertTrue(target_cls.pid_matches_app_id(4242, 'LumenEditor', cmdline_reader=fake_cmd))
+        self.assertTrue(target_cls.pid_matches_app_id(4242, 'org.lumenstep.editor', cmdline_reader=fake_cmd))
+        self.assertFalse(target_cls.pid_matches_app_id(4242, 'foot', cmdline_reader=fake_cmd))
+
+        class DummyTarget:
+            def __init__(self, pid, mode='document', seat_focused=False):
+                self.pid = pid
+                self.mode = mode
+                self.seat_focused = seat_focused
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        # 1. When preferred_pid belongs to a non-GNUstep app (e.g. foot=9001), NEVER hijack background LumenEditor (4242)!
+        created = []
+
+        def fake_connect(pid, **_kwargs):
+            if pid == 4242:
+                t = DummyTarget(4242, seat_focused=False)
+                created.append(t)
+                return t, False
+            return None, False
+
+        with patch.object(target_cls, 'connect', side_effect=fake_connect):
+            t, blocked = target_cls.connect_focused(
+                9001,
+                focused_app_id='foot',
+                has_window_list=True,
+                discover_fn=lambda: [4242],
+                cmdline_reader=fake_cmd,
+            )
+            self.assertIsNone(t)
+            self.assertFalse(blocked)
+            self.assertEqual(created, [])
+
+            # 2. Even before async PID cache fills (preferred_pid=0), focused_app_id='foot' will NOT hijack LumenEditor
+            t2, blocked2 = target_cls.connect_focused(
+                0,
+                focused_app_id='foot',
+                has_window_list=True,
+                discover_fn=lambda: [4242],
+                cmdline_reader=fake_cmd,
+            )
+            self.assertIsNone(t2)
+            self.assertFalse(blocked2)
+            self.assertTrue(all(c.closed for c in created))
+
+            # 3. When focused_app_id='LumenEditor' (headless seat_focused=False, preferred_pid=0), connects cleanly!
+            t3, blocked3 = target_cls.connect_focused(
+                0,
+                focused_app_id='LumenEditor',
+                has_window_list=True,
+                discover_fn=lambda: [4242],
+                cmdline_reader=fake_cmd,
+            )
+            self.assertIsNotNone(t3)
+            self.assertEqual(t3.pid, 4242)
+            self.assertFalse(t3.closed)
+            self.assertFalse(blocked3)
+
+            # 4. Authoritative preferred_pid=4242 connects directly even in headless mode (seat_focused=False)
+            t4, blocked4 = target_cls.connect_focused(
+                4242,
+                focused_app_id='LumenEditor',
+                has_window_list=True,
+            )
+            self.assertIsNotNone(t4)
+            self.assertEqual(t4.pid, 4242)
+            self.assertFalse(blocked4)
+
 
 def _sample_inputs_state() -> dict:
     return {

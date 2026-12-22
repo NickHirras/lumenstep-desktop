@@ -640,8 +640,8 @@ class LlamaServerWorker:
         self._sock_path: Path | None = None
 
     def is_loaded(self) -> bool:
-        with self._lock:
-            return self._proc is not None and self._proc.poll() is None
+        proc = self._proc
+        return proc is not None and proc.poll() is None
 
     def _prepare_private_socket(self) -> Path:
         pdir = self.runtime_dir / 'lumen-ai'
@@ -1348,7 +1348,10 @@ class AIEngineController:
     def unload_memory(self, *, note: str = 'Unloaded Gemma from GPU memory.') -> None:
         self._cancel_epoch.set()
         self._cancel_epoch = threading.Event()
-        self.worker.stop()
+        if self.worker._lock.locked():
+            threading.Thread(target=self.worker.stop, daemon=True).start()
+        else:
+            self.worker.stop()
         if note:
             self._last_note = note
         self._emit_change()

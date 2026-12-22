@@ -1206,18 +1206,31 @@ def _find_whisper_stream(
     return None
 
 
+_VULKAN_GPU_PROBE_CACHE: dict[str, dict] = {}
+
+
 def probe_vulkan_gpu(env=None, *, dri_dir: Path = Path('/dev/dri'), run_fn=subprocess.run) -> dict:
     """Detect whether a physical DRM GPU is present and select a discrete Vulkan GPU when available."""
+    use_cache = env is None and dri_dir == Path('/dev/dri') and run_fn is subprocess.run
     environ = os.environ if env is None else env
+    explicit = (environ.get('GGML_VK_VISIBLE_DEVICES') or '').strip()
+    cache_key = f'vk:{explicit}'
+    if use_cache and cache_key in _VULKAN_GPU_PROBE_CACHE:
+        return dict(_VULKAN_GPU_PROBE_CACHE[cache_key])
     try:
         has_render = dri_dir.is_dir() and any(dri_dir.glob('renderD*'))
     except OSError:
         has_render = False
     if not has_render:
-        return {'use_gpu': False, 'vk_visible_devices': ''}
-    explicit = (environ.get('GGML_VK_VISIBLE_DEVICES') or '').strip()
+        res = {'use_gpu': False, 'vk_visible_devices': ''}
+        if use_cache:
+            _VULKAN_GPU_PROBE_CACHE[cache_key] = dict(res)
+        return res
     if explicit:
-        return {'use_gpu': True, 'vk_visible_devices': explicit}
+        res = {'use_gpu': True, 'vk_visible_devices': explicit}
+        if use_cache:
+            _VULKAN_GPU_PROBE_CACHE[cache_key] = dict(res)
+        return res
     vinfo = shutil.which('vulkaninfo')
     if vinfo:
         try:
@@ -1239,12 +1252,21 @@ def probe_vulkan_gpu(env=None, *, dri_dir: Path = Path('/dev/dri'), run_fn=subpr
                         hw_indices.append(cur_idx)
                     cur_idx = None
             if discrete_idx is not None:
-                return {'use_gpu': True, 'vk_visible_devices': str(discrete_idx)}
+                res = {'use_gpu': True, 'vk_visible_devices': str(discrete_idx)}
+                if use_cache:
+                    _VULKAN_GPU_PROBE_CACHE[cache_key] = dict(res)
+                return res
             if not hw_indices and proc.returncode == 0:
-                return {'use_gpu': False, 'vk_visible_devices': ''}
+                res = {'use_gpu': False, 'vk_visible_devices': ''}
+                if use_cache:
+                    _VULKAN_GPU_PROBE_CACHE[cache_key] = dict(res)
+                return res
         except (OSError, subprocess.SubprocessError):
             pass
-    return {'use_gpu': True, 'vk_visible_devices': ''}
+    res = {'use_gpu': True, 'vk_visible_devices': ''}
+    if use_cache:
+        _VULKAN_GPU_PROBE_CACHE[cache_key] = dict(res)
+    return res
 
 
 def build_faster_whisper_command(wav_path: str | Path, model: str = 'small.en', *, python_bin: str = sys.executable) -> list[str]:
@@ -1907,11 +1929,12 @@ def probe_default_source(run_fn=subprocess.check_output) -> tuple[str, bool, boo
 
 
 class AudioRecorder:
-    """Captures 16 kHz mono s16le PCM via parec into a private 0600 WAV buffer."""
+    """Captures 16 kHz mono s16le PCM via parec (or an explicit local audio replay file) into a private 0600 WAV buffer."""
 
-    def __init__(self, runtime_dir: Path | None = None, *, on_rms=None):
+    def __init__(self, runtime_dir: Path | None = None, *, on_rms=None, on_replay_eof=None):
         self.runtime_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
         self.on_rms = on_rms
+        self.on_replay_eof = on_replay_eof
         self.wav_path: Path | None = None
         self._wav_fd: int | None = None
         self._proc: subprocess.Popen | None = None
@@ -1922,26 +1945,45 @@ class AudioRecorder:
         self._last_speech_at = 0.0
         self._started_mono = 0.0
         self._closed = False
+        self._replaying = False
         self._lock = threading.Lock()
         self.source_name = ''
 
-    def start(self, source_name: str = '') -> Path:
-        if shutil.which('parec') is None:
-            raise RuntimeError('Microphone capture tool (parec) is unavailable.')
+    def start(self, source_name: str = '', *, replay_audio: str | Path | None = None) -> Path:
+        replay_str = str(replay_audio or os.environ.get('LUMEN_DICTATION_REPLAY_AUDIO') or '').strip()
+        if replay_str:
+            rpath = Path(replay_str)
+            if not rpath.is_file():
+                raise RuntimeError('Replay audio file does not exist.')
+            if shutil.which('ffmpeg') is None:
+                raise RuntimeError('ffmpeg is required for audio replay.')
+            cmd = [
+                'ffmpeg', '-nostdin', '-v', 'error',
+                '-i', str(rpath),
+                '-f', 's16le', '-acodec', 'pcm_s16le',
+                '-ar', str(SAMPLE_RATE), '-ac', str(CHANNELS),
+                '-',
+            ]
+            is_replay = True
+        else:
+            if shutil.which('parec') is None:
+                raise RuntimeError('Microphone capture tool (parec) is unavailable.')
+            cmd = [
+                'parec',
+                '--format=s16le',
+                f'--rate={SAMPLE_RATE}',
+                f'--channels={CHANNELS}',
+                '--latency-msec=40',
+                '--client-name=Voice Dictation',
+                '--stream-name=Dictation',
+                '--property=application.id=org.lumenstep.dictation',
+                '--property=application.name=Voice Dictation',
+            ]
+            if source_name:
+                cmd.append(f'--device={source_name}')
+            is_replay = False
+
         wav_path, fd = create_private_wav(self.runtime_dir)
-        cmd = [
-            'parec',
-            '--format=s16le',
-            f'--rate={SAMPLE_RATE}',
-            f'--channels={CHANNELS}',
-            '--latency-msec=40',
-            '--client-name=Voice Dictation',
-            '--stream-name=Dictation',
-            '--property=application.id=org.lumenstep.dictation',
-            '--property=application.name=Voice Dictation',
-        ]
-        if source_name:
-            cmd.append(f'--device={source_name}')
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1957,6 +1999,7 @@ class AudioRecorder:
         self.wav_path = wav_path
         self._wav_fd = fd
         self._proc = proc
+        self._replaying = is_replay
         self.source_name = source_name
         self._stop_event.clear()
         now = time.monotonic()
@@ -1966,7 +2009,7 @@ class AudioRecorder:
             self._last_speech_at = now
             self._started_mono = now
             self._closed = False
-        self._reader = threading.Thread(target=self._read_loop, args=(proc, fd), daemon=True)
+        self._reader = threading.Thread(target=self._read_loop, args=(proc, fd, is_replay), daemon=True)
         self._reader.start()
         return wav_path
 
@@ -1996,15 +2039,17 @@ class AudioRecorder:
                 if not self._utterance_pcm:
                     self._last_speech_at = time.monotonic()
 
-    def _read_loop(self, proc: subprocess.Popen, fd: int) -> None:
+    def _read_loop(self, proc: subprocess.Popen, fd: int, is_replay: bool = False) -> None:
         stream = proc.stdout
         if stream is None:
             return
         max_utterance_bytes = 35 * SAMPLE_RATE * SAMPLE_WIDTH
+        reached_eof = False
         try:
             while not self._stop_event.is_set():
                 chunk = stream.read(1280)  # 40 ms @ 16 kHz s16le mono
                 if not chunk:
+                    reached_eof = True
                     break
                 rms = pcm16_rms(chunk)
                 now = time.monotonic()
@@ -2023,6 +2068,26 @@ class AudioRecorder:
                         self._last_speech_at = now
                 if callable(self.on_rms):
                     self.on_rms(rms)
+                if is_replay:
+                    # Pace audio replay at real-time 40 ms cadence so streaming decode & pause sealing behave identically to live speech.
+                    if self._stop_event.wait(0.038):
+                        break
+            if is_replay and reached_eof and not self._stop_event.is_set():
+                # Append ~1.4s of trailing silence so any pending utterance / "polish that" seals naturally before auto-commit.
+                silent_chunk = b'\x00' * 1280
+                for _ in range(35):
+                    if self._stop_event.wait(0.038):
+                        break
+                    with self._lock:
+                        if self._closed:
+                            break
+                        try:
+                            os.write(fd, silent_chunk)
+                            self._data_bytes += len(silent_chunk)
+                        except OSError:
+                            break
+                if not self._stop_event.is_set() and callable(self.on_replay_eof):
+                    self.on_replay_eof()
         finally:
             try:
                 stream.close()
@@ -2088,18 +2153,129 @@ def compute_stream_patch(prev_text: str, next_text: str) -> tuple[int, str]:
 class _NativeDictationTarget:
     """Direct AF_UNIX SOCK_SEQPACKET text session to a focused native GNUstep app (`\\0lumen-dictation-<pid>`)."""
 
-    def __init__(self, sock: socket.socket, pid: int, mode: str = 'textview'):
+    def __init__(self, sock: socket.socket, pid: int, mode: str = 'textview', *, seat_focused: bool = False):
         self.sock = sock
         self.pid = pid
         self.mode = mode
+        self.seat_focused = bool(seat_focused)
+
+    @staticmethod
+    def discover_live_pids() -> list[int]:
+        """Find candidate native GNUstep PIDs listening on `\\0lumen-dictation-<pid>` when switcher PID isn't cached yet."""
+        pids: list[int] = []
+        try:
+            with open('/proc/net/unix', encoding='utf-8', errors='replace') as fh:
+                for line in fh:
+                    idx = line.find('@lumen-dictation-')
+                    if idx < 0:
+                        continue
+                    tail = line[idx + len('@lumen-dictation-'):].strip().split()[0]
+                    if tail.isdigit():
+                        pid = int(tail)
+                        if pid > 1 and pid not in pids:
+                            pids.append(pid)
+        except OSError:
+            pass
+        return pids
+
+    @staticmethod
+    def pid_matches_app_id(pid: int, app_id: str, *, cmdline_reader=None) -> bool:
+        """Return True if `/proc/<pid>/cmdline` argv[0] matches the compositor's focused `app_id`."""
+        wanted = str(app_id or '').strip().lower()
+        if not wanted or pid <= 1:
+            return False
+        try:
+            if callable(cmdline_reader):
+                raw = cmdline_reader(pid)
+            else:
+                raw = Path(f'/proc/{pid}/cmdline').read_bytes()
+        except OSError:
+            return False
+        if not raw:
+            return False
+        argv0 = raw.split(b'\0', 1)[0].decode('utf-8', errors='replace').strip()
+        if not argv0:
+            return False
+        exe_name = os.path.basename(argv0).lower()
+        if exe_name == wanted:
+            return True
+        wanted_tail = wanted.rsplit('.', 1)[-1].removeprefix('lumen')
+        exe_tail = exe_name.removeprefix('lumen')
+        return bool(wanted_tail and wanted_tail == exe_tail)
 
     @classmethod
-    def connect(cls, pid: int) -> tuple['_NativeDictationTarget | None', bool]:
+    def connect_focused(
+        cls,
+        preferred_pid: int = 0,
+        *,
+        focused_app_id: str = '',
+        has_window_list: bool = False,
+        discover_fn=None,
+        cmdline_reader=None,
+    ) -> tuple['_NativeDictationTarget | None', bool]:
+        """Connect safely to the focused native GNUstep app without ever hijacking background windows."""
+        # Tier 1: Authoritative compositor PID (`labwc` `session_windows`).
+        # Only connect to `preferred_pid` — if it is a non-GNUstep app (e.g. terminal/browser), fall back to wtype.
+        if isinstance(preferred_pid, int) and preferred_pid > 1:
+            return cls.connect(preferred_pid)
+
+        candidates = discover_fn() if callable(discover_fn) else cls.discover_live_pids()
+        if not candidates:
+            return None, False
+
+        # Tier 2: Compositor window list is active (`focused_app_id` known before async PID cache fills).
+        if has_window_list or focused_app_id:
+            app_matched: '_NativeDictationTarget | None' = None
+            for cand_pid in candidates:
+                matches_app = bool(
+                    focused_app_id
+                    and cls.pid_matches_app_id(cand_pid, focused_app_id, cmdline_reader=cmdline_reader)
+                )
+                target, blocked = cls.connect(cand_pid, require_focused_if_blocked=not matches_app)
+                if blocked:
+                    if app_matched is not None:
+                        app_matched.close()
+                    return None, True
+                if target is None:
+                    continue
+                if getattr(target, 'seat_focused', False):
+                    if app_matched is not None:
+                        app_matched.close()
+                    return target, False
+                if matches_app and app_matched is None:
+                    app_matched = target
+                else:
+                    target.close()
+            return app_matched, False
+
+        # Tier 3: Standalone app session with no compositor window list (`LUMEN_SESSION` unset).
+        fallback_targets: list['_NativeDictationTarget'] = []
+        for cand_pid in candidates:
+            target, blocked = cls.connect(cand_pid, require_focused_if_blocked=len(candidates) > 1)
+            if blocked:
+                for prev in fallback_targets:
+                    prev.close()
+                return None, True
+            if target is None:
+                continue
+            if getattr(target, 'seat_focused', False):
+                for prev in fallback_targets:
+                    prev.close()
+                return target, False
+            fallback_targets.append(target)
+        if len(fallback_targets) == 1:
+            return fallback_targets[0], False
+        for t in fallback_targets:
+            t.close()
+        return None, False
+
+    @classmethod
+    def connect(cls, pid: int, *, require_focused_if_blocked: bool = False) -> tuple['_NativeDictationTarget | None', bool]:
         """Return (target_or_none, blocked_by_private_field)."""
         if not isinstance(pid, int) or pid <= 1:
             return None, False
         s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        s.settimeout(0.25)
+        s.settimeout(0.8)
         try:
             s.connect(f'\0lumen-dictation-{pid}'.encode('ascii'))
             raw_cred = s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
@@ -2112,14 +2288,17 @@ class _NativeDictationTarget:
                 s.close()
                 return None, False
             info = json.loads(hello.decode('utf-8'))
+            seat_focused = bool(isinstance(info, dict) and info.get('focused'))
             if isinstance(info, dict) and info.get('private'):
                 s.close()
+                if require_focused_if_blocked and not seat_focused:
+                    return None, False
                 return None, True
             if not isinstance(info, dict) or not info.get('ok'):
                 s.close()
                 return None, False
-            s.settimeout(0.6)
-            return cls(s, pid, str(info.get('mode') or 'textview')), False
+            s.settimeout(2.0)
+            return cls(s, pid, str(info.get('mode') or 'textview'), seat_focused=seat_focused), False
         except (OSError, ValueError):
             try:
                 s.close()
@@ -2423,7 +2602,11 @@ class DictationController:
             activities=self.activities,
             on_update=self._emit_settings_change,
         )
-        self.recorder = AudioRecorder(runtime_dir=self.runtime_dir, on_rms=self._on_audio_rms)
+        self.recorder = AudioRecorder(
+            runtime_dir=self.runtime_dir,
+            on_rms=self._on_audio_rms,
+            on_replay_eof=self._on_replay_eof,
+        )
         self.stream_worker = WhisperStreamWorker()
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._idle_unload_timer = 0
@@ -2456,6 +2639,7 @@ class DictationController:
         self._last_stream_at = 0.0
         self._last_decoded_bytes = 0
         self._polish_pause_checked_bytes = 0
+        self._last_mute_probe_at = 0.0
         self._test_stream_idx = 0
         self._stream_supported = True
         self._native_target: _NativeDictationTarget | None = None
@@ -2625,16 +2809,22 @@ class DictationController:
     def is_locked(self) -> bool:
         return self.lock_path.exists()
 
-    def _current_focused_window_and_pid(self) -> tuple[object, int]:
+    def _current_focused_window_info(self) -> tuple[object, int, str, bool]:
         switcher = getattr(self.desktop, 'switcher', None)
         live = getattr(switcher, 'live_windows', None) or ()
+        has_windows = bool(live)
         for win in live:
             if isinstance(win, dict) and win.get('focused'):
                 wid = win.get('id') or win.get('app_id') or None
                 raw_pid = win.get('pid')
                 pid = int(raw_pid) if isinstance(raw_pid, int) else 0
-                return wid, pid
-        return None, 0
+                app_id = str(win.get('app_id') or '').strip()
+                return wid, pid, app_id, True
+        return None, 0, '', has_windows
+
+    def _current_focused_window_and_pid(self) -> tuple[object, int]:
+        wid, pid, _app_id, _has = self._current_focused_window_info()
+        return wid, pid
 
     def _current_focused_window(self):
         return self._current_focused_window_and_pid()[0]
@@ -2759,9 +2949,11 @@ class DictationController:
             if raw.startswith('{'):
                 obj = json.loads(raw)
                 cmd = str(obj.get('cmd') or obj.get('action') or '').strip().lower()
+                audio_arg = str(obj.get('audio_path') or '').strip()
             else:
                 cmd = raw.splitlines()[0].strip().lower()
-            reply = self.handle_command(cmd)
+                audio_arg = ''
+            reply = self.handle_command(cmd, audio_path=audio_arg)
             conn.sendall((json.dumps(reply) + '\n').encode('utf-8'))
         except (OSError, ValueError):
             pass
@@ -2771,12 +2963,16 @@ class DictationController:
             except OSError:
                 pass
 
-    def handle_command(self, cmd: str) -> dict:
+    def handle_command(self, cmd: str, *, audio_path: str = '') -> dict:
         """Process a user-authenticated control command (never returns spoken text or WAV paths)."""
         if cmd == 'toggle':
             self.toggle()
         elif cmd == 'start':
             self.start()
+        elif cmd == 'replay':
+            if not audio_path or not Path(audio_path).is_file():
+                return {'ok': False, 'error': 'Replay audio_path must be an existing local file.'}
+            self.start(replay_audio=audio_path)
         elif cmd in ('commit', 'done', 'stop'):
             self.commit()
         elif cmd == 'cancel':
@@ -2787,6 +2983,7 @@ class DictationController:
             'ok': True,
             'enabled': bool(self.config.enabled),
             'state': self.state,
+            'nativeTarget': self._native_target.mode if self._native_target is not None else '',
             'cleanSpeech': bool(self.config.clean_speech),
             'model': self.config.model,
             'elapsed': round(self.elapsed, 2),
@@ -2808,7 +3005,13 @@ class DictationController:
         elif self.state in ('listening', 'muted'):
             self.commit()
 
-    def start(self) -> bool:
+    def _on_replay_eof(self) -> None:
+        if GLib is not None:
+            GLib.idle_add(lambda: (self.commit() if self.state == 'listening' else None, False)[1])
+        elif self.state == 'listening':
+            self.commit()
+
+    def start(self, *, replay_audio: str | Path | None = None) -> bool:
         if self.state != 'idle' or self._stopped:
             return False
         if not self.config.enabled:
@@ -2825,10 +3028,15 @@ class DictationController:
             self._emit_settings_change()
             return False
 
-        source_name, muted, _available = self._source_status()
-        focused_wid, focused_pid = self._current_focused_window_and_pid()
+        is_replay = bool(str(replay_audio or os.environ.get('LUMEN_DICTATION_REPLAY_AUDIO') or '').strip())
+        source_name, muted, _available = ('', False, True) if is_replay else self._source_status()
+        focused_wid, focused_pid, focused_app_id, has_window_list = self._current_focused_window_info()
         self._close_native_target()
-        native_target, blocked_private = _NativeDictationTarget.connect(focused_pid)
+        native_target, blocked_private = _NativeDictationTarget.connect_focused(
+            focused_pid,
+            focused_app_id=focused_app_id,
+            has_window_list=has_window_list,
+        )
         if blocked_private:
             self._last_error = ''
             self._last_note = 'Voice Dictation is disabled in password fields.'
@@ -2851,6 +3059,7 @@ class DictationController:
             self._stream_supported = True
 
         if muted:
+            self._close_native_target()
             self.state = 'muted'
             self.preview = 'Unmute your microphone to start dictating.'
             self._show_pill()
@@ -2860,8 +3069,9 @@ class DictationController:
             return True
 
         try:
-            self._active_wav = self.recorder.start(source_name)
+            self._active_wav = self.recorder.start(source_name, replay_audio=replay_audio)
         except Exception:
+            self._close_native_target()
             self._active_wav = None
             self.state = 'idle'
             self._last_error = 'Could not open the microphone stream.'
@@ -2913,6 +3123,7 @@ class DictationController:
         self._last_stream_at = 0.0
         self._last_decoded_bytes = 0
         self._polish_pause_checked_bytes = 0
+        self._last_mute_probe_at = 0.0
         self._test_stream_idx = 0
         self._stream_supported = bool(test_mode_enabled() or shutil.which('wtype'))
         self.patch_history = []
@@ -3282,9 +3493,15 @@ class DictationController:
             self.abort(reason='focus_lost')
             return False
 
-        self.elapsed = max(0.0, time.monotonic() - self.started_at)
+        now_mono = time.monotonic()
+        self.elapsed = max(0.0, now_mono - self.started_at)
         self._phase += 0.08
-        if self.state in ('listening', 'muted'):
+        if (
+            self.state in ('listening', 'muted')
+            and not getattr(self.recorder, '_replaying', False)
+            and (test_mode_enabled() or (now_mono - getattr(self, '_last_mute_probe_at', 0.0) >= 1.0))
+        ):
+            self._last_mute_probe_at = now_mono
             source_name, muted, _ = self._source_status()
             if muted and self.state == 'listening':
                 # Switch cleanly to muted warning while releasing the silent mic capture.

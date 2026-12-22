@@ -43,13 +43,28 @@ WLStopKeyRepeat(WaylandConfig *config)
   config->repeatTimer = nil;
 }
 
+static uint64_t
+fnv1a64(const char *bytes, uint32_t len)
+{
+  uint64_t h = 14695981039346656037ULL;
+  uint32_t i;
+  for (i = 0; i < len; i++)
+    {
+      h ^= (uint8_t) bytes[i];
+      h *= 1099511628211ULL;
+    }
+  return h;
+}
+
 static void
 keyboard_handle_keymap(void *data, struct wl_keyboard *keyboard,
 		       uint32_t format, int fd, uint32_t size)
 {
+  static struct { uint64_t hash; uint32_t size; struct xkb_keymap *km; } cache[2];
+  static int cache_slot;
   NSDebugLog(@"keyboard_handle_keymap");
   WaylandConfig	*wlconfig = data;
-  struct xkb_keymap *keymap;
+  struct xkb_keymap *keymap = NULL;
   struct xkb_state  *state;
   char	       *map_str;
 
@@ -81,8 +96,34 @@ keyboard_handle_keymap(void *data, struct wl_keyboard *keyboard,
       return;
     }
 
-  keymap = xkb_keymap_new_from_string(wlconfig->xkb_context, map_str,
-				      XKB_KEYMAP_FORMAT_TEXT_V1, 0);
+  {
+    uint32_t str_len = (size > 0 && map_str[size - 1] == '\0') ? (size - 1) : size;
+    uint64_t h = fnv1a64(map_str, str_len);
+    int i;
+    for (i = 0; i < 2; i++)
+      {
+        if (cache[i].km && cache[i].size == str_len && cache[i].hash == h)
+          {
+            keymap = xkb_keymap_ref(cache[i].km);
+            break;
+          }
+      }
+
+    if (!keymap)
+      {
+        keymap = xkb_keymap_new_from_string(wlconfig->xkb_context, map_str,
+                                            XKB_KEYMAP_FORMAT_TEXT_V1, 0);
+        if (keymap)
+          {
+            if (cache[cache_slot].km)
+              xkb_keymap_unref(cache[cache_slot].km);
+            cache[cache_slot].hash = h;
+            cache[cache_slot].size = str_len;
+            cache[cache_slot].km = xkb_keymap_ref(keymap);
+            cache_slot = (cache_slot + 1) & 1;
+          }
+      }
+  }
   munmap(map_str, size);
   close(fd);
 

@@ -916,7 +916,14 @@ static gboolean captureDictation(int listener, GIOCondition flags, gpointer unus
         peer.uid != getuid() || !isTrustedDictationPeer(peer.pid))
         goto reject;
 
-    NSWindow *window = [NSApp keyWindow] ?: [NSApp mainWindow];
+    NSWindow *window = nil;
+    if (keyboardFocus > 0) window = [NSApp windowWithWindowNumber:keyboardFocus];
+    if (!window) window = [NSApp keyWindow] ?: [NSApp mainWindow];
+    if ([NSApp modalWindow] && window != [NSApp modalWindow]) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"]);
+        goto reject;
+    }
+    BOOL seatFocused = (window != nil && keyboardFocus == [window windowNumber]);
     id responder = [window firstResponder];
     if (privateEditor(responder)) {
         sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
@@ -972,7 +979,8 @@ static gboolean captureDictation(int listener, GIOCondition flags, gpointer unus
     activeDictationSession = sess;
     sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:YES], @"ok",
-        customToken ? @"document" : @"textview", @"mode", nil]);
+        customToken ? @"document" : @"textview", @"mode",
+        [NSNumber numberWithBool:seatFocused], @"focused", nil]);
     sess->sourceId = g_unix_fd_add(fd, G_IO_IN | G_IO_HUP | G_IO_ERR, handleDictationRequest, sess);
     return G_SOURCE_CONTINUE;
 
@@ -986,7 +994,7 @@ static void registerDictation(void) {
     if (fd < 0) return;
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     int n = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "lumen-dictation-%d", getpid());
-    if (bind(fd, (void *)&addr, offsetof(struct sockaddr_un, sun_path) + 1 + n) || listen(fd, 2)) {
+    if (bind(fd, (void *)&addr, offsetof(struct sockaddr_un, sun_path) + 1 + n) || listen(fd, 4)) {
         close(fd);
         return;
     }
@@ -1943,8 +1951,11 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     bridge->server=dbusmenu_server_new(MENU_PATH);
     bridge->root=dbusmenu_menuitem_new();
     dbusmenu_server_set_root(bridge->server,bridge->root);
-    [NSTimer scheduledTimerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
+    NSTimer *pumpTimer = [NSTimer timerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
         userInfo:nil repeats:YES];
+    [[NSRunLoop currentRunLoop] addTimer:pumpTimer forMode:NSDefaultRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:pumpTimer forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:pumpTimer forMode:NSModalPanelRunLoopMode];
 }
 - (void)didFinishLaunching:(NSNotification *)notice {
     [self performSelector:@selector(registerApplication) withObject:nil afterDelay:0.2];
