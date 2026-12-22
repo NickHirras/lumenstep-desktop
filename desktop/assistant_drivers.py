@@ -109,6 +109,317 @@ def test_mode_enabled(env: dict | None = None) -> bool:
     return e.get('LUMEN_ASSISTANT_TEST') == '1'
 
 
+EFFORT_DISPLAY_LABELS: dict[str, str] = {
+    'low': 'Low',
+    'medium': 'Medium',
+    'high': 'High',
+    'xhigh': 'XHigh',
+    'max': 'Max',
+    'ultra': 'Ultra',
+    'persistent': 'Persistent',
+}
+
+
+def format_effort_label(effort: str) -> str:
+    clean = (effort or '').strip().lower()
+    if not clean:
+        return ''
+    return EFFORT_DISPLAY_LABELS.get(clean, clean.capitalize())
+
+
+def _pretty_claude_model_label(model_id: str) -> str:
+    s = (model_id or '').strip()
+    low = s.lower()
+    if low.startswith('claude-'):
+        rest = s[len('claude-'):]
+    else:
+        rest = s
+    # Strip trailing 8-digit release date (e.g. -20251101)
+    parts = rest.split('-')
+    if len(parts) >= 2 and len(parts[-1]) == 8 and parts[-1].isdigit():
+        parts = parts[:-1]
+    if not parts:
+        return s
+    family = parts[0].capitalize()
+    nums = [p for p in parts[1:] if p.isdigit()]
+    tail = [p for p in parts[1:] if not p.isdigit()]
+    ver = '.'.join(nums) if nums else ''
+    label = f'{family} {ver}'.strip()
+    if tail:
+        label = f"{label} ({' '.join(tail)})".strip()
+    return label or s
+
+
+def _pretty_generic_model_label(model_id: str) -> str:
+    s = (model_id or '').strip()
+    low = s.lower()
+    if low.startswith('claude-'):
+        return _pretty_claude_model_label(s)
+    if low.startswith('gpt-'):
+        parts = s.split('-')
+        return 'GPT-' + '-'.join(p.capitalize() if not p[0].isdigit() else p for p in parts[1:])
+    if low.startswith('grok-'):
+        return 'Grok ' + s[5:]
+    if low.startswith('gemini-'):
+        parts = s.split('-')
+        return ' '.join(p.capitalize() for p in parts)
+    if low.startswith('composer-'):
+        return 'Composer ' + s[9:]
+    return s
+
+
+def _parse_simple_toml_kv(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    try:
+        for raw in path.read_text(encoding='utf-8').splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#') or line.startswith('[') or '=' not in line:
+                continue
+            k, v = line.split('=', 1)
+            k = k.strip()
+            v = v.split('#', 1)[0].strip().strip('"').strip("'")
+            if k and v:
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+_GROK_MODELS_CACHE: dict[str, tuple[float, list[str], str]] = {}
+
+
+def discover_provider_models(
+    pid: str,
+    *,
+    home_dir: Path,
+    bin_path: str = '',
+    auth_state: str = '',
+    run_fn=subprocess.run,
+) -> tuple[list[dict], str, str]:
+    """Return `(models, default_model_id, default_effort)` locally without paid API calls."""
+    if pid == 'claude':
+        efforts = ['low', 'medium', 'high', 'xhigh', 'max']
+        def_model = ''
+        def_effort = 'high'
+        settings_path = home_dir / '.claude/settings.json'
+        if settings_path.is_file():
+            try:
+                st = json.loads(settings_path.read_text(encoding='utf-8'))
+                if isinstance(st, dict):
+                    if isinstance(st.get('model'), str) and st['model'].strip():
+                        def_model = st['model'].strip()
+                    if isinstance(st.get('effortLevel'), str) and st['effortLevel'].strip().lower() in efforts:
+                        def_effort = st['effortLevel'].strip().lower()
+            except (OSError, ValueError):
+                pass
+
+        disabled_labels: set[str] = set()
+        cached_ids: list[str] = []
+        claude_json = home_dir / '.claude.json'
+        if claude_json.is_file():
+            try:
+                cj = json.loads(claude_json.read_text(encoding='utf-8'))
+                if isinstance(cj, dict):
+                    for opt in cj.get('additionalModelOptionsCache') or ():
+                        if isinstance(opt, dict) and opt.get('disabled') and isinstance(opt.get('label'), str):
+                            lbl_low = opt['label'].lower()
+                            if 'opus 5.6' in lbl_low:
+                                disabled_labels.add('claude-opus-5-6')
+                            if 'sonnet 5.6' in lbl_low:
+                                disabled_labels.add('claude-sonnet-5-6')
+                    costs = cj.get('additionalModelCostsCache')
+                    if isinstance(costs, dict):
+                        cached_ids = [str(k) for k in costs.keys() if str(k) not in disabled_labels]
+            except (OSError, ValueError):
+                pass
+
+        preferred_order = [
+            'claude-fable-5-2',
+            'claude-opus-5-6',
+            'claude-opus-5-5',
+            'claude-sonnet-5-6',
+            'claude-sonnet-5-5',
+            'claude-opus-5',
+            'claude-sonnet-5',
+            'claude-haiku-5-5',
+            'claude-opus-4-8',
+            'claude-sonnet-4-6',
+            'claude-haiku-4-5-20251001',
+        ]
+        ordered: list[str] = []
+        source_set = set(cached_ids) if cached_ids else {
+            'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5',
+        }
+        for cand in preferred_order:
+            if cand in source_set and cand not in disabled_labels:
+                ordered.append(cand)
+        for extra in sorted(source_set, reverse=True):
+            if extra not in ordered and extra not in disabled_labels:
+                ordered.append(extra)
+        if not ordered:
+            ordered = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+        if def_model and def_model not in ordered:
+            ordered.insert(0, def_model)
+        if not def_model:
+            def_model = 'claude-opus-5-5' if 'claude-opus-5-5' in ordered else ordered[0]
+        models = [
+            {
+                'id': mid,
+                'label': _pretty_claude_model_label(mid),
+                'efforts': list(efforts),
+                'defaultEffort': def_effort,
+            }
+            for mid in ordered[:10]
+        ]
+        return models, def_model, def_effort
+
+    if pid == 'codex':
+        toml_kv = _parse_simple_toml_kv(home_dir / '.codex/config.toml')
+        cfg_model = toml_kv.get('model', '')
+        cfg_effort = toml_kv.get('model_reasoning_effort', '').lower()
+        models: list[dict] = []
+        cache_path = home_dir / '.codex/models_cache.json'
+        if cache_path.is_file():
+            try:
+                mc = json.loads(cache_path.read_text(encoding='utf-8'))
+                for item in (mc.get('models') or ())[:12]:
+                    if not isinstance(item, dict) or not item.get('slug'):
+                        continue
+                    slug = str(item['slug'])
+                    disp = str(item.get('display_name') or _pretty_generic_model_label(slug))
+                    sup = [
+                        str(e.get('effort')).lower()
+                        for e in (item.get('supported_reasoning_levels') or ())
+                        if isinstance(e, dict) and e.get('effort')
+                    ] or ['low', 'medium', 'high', 'xhigh']
+                    m_def = str(item.get('default_reasoning_level') or 'medium').lower()
+                    if m_def not in sup:
+                        m_def = sup[0]
+                    models.append({'id': slug, 'label': disp, 'efforts': sup, 'defaultEffort': m_def})
+            except (OSError, ValueError):
+                pass
+        if not models:
+            models = [
+                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-reserve', 'label': 'GPT-Reserve', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'defaultEffort': 'medium'},
+            ]
+        def_model = cfg_model if any(m['id'] == cfg_model for m in models) else models[0]['id']
+        chosen_m = next((m for m in models if m['id'] == def_model), models[0])
+        def_effort = cfg_effort if cfg_effort in chosen_m['efforts'] else chosen_m['defaultEffort']
+        return models, def_model, def_effort
+
+    if pid == 'grok':
+        efforts = ['low', 'medium', 'high', 'xhigh']
+        def_effort = 'high'
+        raw_ids: list[str] = []
+        def_id = ''
+        if bin_path and auth_state == 'signed_in':
+            now = time.monotonic()
+            cached = _GROK_MODELS_CACHE.get(bin_path)
+            if cached and (now - cached[0]) < 120.0:
+                _, raw_ids, def_id = cached
+            else:
+                try:
+                    proc = run_fn([bin_path, 'models'], capture_output=True, text=True, timeout=1.0, check=False)
+                    for line in (proc.stdout or '').splitlines():
+                        s = line.strip()
+                        if s.startswith(('* ', '- ')):
+                            is_star = s.startswith('* ')
+                            tok = s[2:].split('(', 1)[0].strip()
+                            if tok and tok != 'default' and tok not in raw_ids:
+                                raw_ids.append(tok)
+                                if is_star and not def_id:
+                                    def_id = tok
+                    if raw_ids:
+                        _GROK_MODELS_CACHE[bin_path] = (now, list(raw_ids), def_id or raw_ids[0])
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        if not raw_ids:
+            raw_ids = ['grok-4.7', 'grok-4.6', 'composer-2.5']
+        if not def_id or def_id not in raw_ids:
+            def_id = raw_ids[0]
+        models = [
+            {
+                'id': mid,
+                'label': _pretty_generic_model_label(mid),
+                'efforts': list(efforts),
+                'defaultEffort': def_effort,
+            }
+            for mid in raw_ids[:12]
+        ]
+        return models, def_id, def_effort
+
+    if pid == 'antigravity':
+        efforts = ['low', 'medium', 'high', 'xhigh']
+        models = [
+            {'id': 'gemini-4-carbon', 'label': 'Gemini 4 Carbon', 'efforts': list(efforts), 'defaultEffort': 'high'},
+            {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'efforts': list(efforts), 'defaultEffort': 'high'},
+            {'id': 'gemini-helium', 'label': 'Gemini Helium', 'efforts': list(efforts), 'defaultEffort': 'medium'},
+            {'id': 'gemini-4-hydrogen', 'label': 'Gemini 4 Hydrogen', 'efforts': list(efforts), 'defaultEffort': 'medium'},
+        ]
+        return models, 'gemini-4-carbon', 'high'
+
+    return [{'id': 'default', 'label': 'Agent Default', 'efforts': [], 'defaultEffort': ''}], 'default', ''
+
+
+def _fixture_models_for_provider(pid: str) -> tuple[list[dict], str, str]:
+    if pid == 'claude':
+        return (
+            [
+                {'id': 'claude-opus-5-5', 'label': 'Opus 5.5', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+                {'id': 'claude-sonnet-5-5', 'label': 'Sonnet 5.5', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'claude-fable-5-2', 'label': 'Fable 5.2', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'high'},
+            ],
+            'claude-opus-5-5',
+            'high',
+        )
+    if pid == 'codex':
+        return (
+            [
+                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+            ],
+            'gpt-6.3-astra',
+            'medium',
+        )
+    if pid == 'antigravity':
+        return (
+            [
+                {'id': 'gemini-4-carbon', 'label': 'Gemini 4 Carbon', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'},
+                {'id': 'gemini-4-neon', 'label': 'Gemini 4 Neon', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'},
+            ],
+            'gemini-4-carbon',
+            'high',
+        )
+    return (
+        [{'id': 'grok-4.7', 'label': 'Grok 4.7', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'}],
+        'grok-4.7',
+        'high',
+    )
+
+
+def _format_provider_subtitle(
+    *,
+    installed: bool,
+    auth_state: str,
+    default_model_label: str,
+    default_effort: str,
+) -> str:
+    if not installed:
+        return 'Not installed on this computer'
+    if auth_state != 'signed_in':
+        return 'Installed · sign in once with your browser'
+    eff = format_effort_label(default_effort)
+    if default_model_label and default_model_label != 'Agent Default':
+        if eff:
+            return f'Default: {default_model_label} · {eff}'
+        return f'Default: {default_model_label}'
+    return 'Connected'
+
+
 def probe_provider_status(
     spec: dict,
     *,
@@ -125,6 +436,8 @@ def probe_provider_status(
     home_dir = home or Path((env or os.environ).get('HOME') or Path.home())
 
     if test_mode_enabled(env):
+        models, def_model, def_effort = _fixture_models_for_provider(pid)
+        def_label = next((m['label'] for m in models if m['id'] == def_model), def_model)
         return {
             'id': pid,
             'name': name,
@@ -133,7 +446,17 @@ def probe_provider_status(
             'binaryPath': f'/mock/bin/{binary_spec or pid}',
             'version': 'test-fixture',
             'authState': 'signed_in',
-            'statusLabel': 'Signed in (Test Fixture)',
+            'statusLabel': 'Connected',
+            'summarySubtitle': _format_provider_subtitle(
+                installed=True,
+                auth_state='signed_in',
+                default_model_label=def_label,
+                default_effort=def_effort,
+            ),
+            'models': models,
+            'defaultModel': def_model,
+            'defaultModelLabel': def_label,
+            'defaultEffort': def_effort,
             'loginCommand': ' '.join(spec.get('login_cmd') or [binary_spec, 'login']),
             'installHint': str(spec.get('install_hint') or ''),
             'isCustom': pid.startswith('custom:'),
@@ -150,6 +473,11 @@ def probe_provider_status(
             'version': '',
             'authState': 'not_installed',
             'statusLabel': 'Not installed',
+            'summarySubtitle': 'Not installed on this computer',
+            'models': [],
+            'defaultModel': '',
+            'defaultModelLabel': '',
+            'defaultEffort': '',
             'loginCommand': ' '.join(spec.get('login_cmd') or [binary_spec, 'login']),
             'installHint': str(spec.get('install_hint') or f'Install `{binary_spec}` on PATH.'),
             'isCustom': pid.startswith('custom:'),
@@ -165,37 +493,41 @@ def probe_provider_status(
 
     auth_state = 'unknown'
     if pid == 'claude':
-        if (home_dir / '.claude/.credentials.json').is_file() or (home_dir / '.claude.json').is_file():
-            auth_state = 'signed_in'
-        else:
-            auth_state = 'needs_login'
+        has_cred = (home_dir / '.claude/.credentials.json').is_file()
+        if not has_cred and (home_dir / '.claude.json').is_file():
+            try:
+                cj = json.loads((home_dir / '.claude.json').read_text(encoding='utf-8'))
+                has_cred = isinstance(cj, dict) and bool(cj.get('oauthAccount'))
+            except (OSError, ValueError):
+                has_cred = False
+        auth_state = 'signed_in' if has_cred else 'needs_login'
     elif pid == 'codex':
-        if (home_dir / '.codex/auth.json').is_file():
-            auth_state = 'signed_in'
-        else:
-            auth_state = 'needs_login'
+        auth_state = 'signed_in' if (home_dir / '.codex/auth.json').is_file() else 'needs_login'
     elif pid == 'antigravity':
-        agy_dirs = [
-            home_dir / '.config/antigravity-cli',
-            home_dir / '.local/share/antigravity-cli',
-            home_dir / '.antigravity',
-            home_dir / '.gemini',
-            home_dir / '.t3/userdata/providers/antigravity',
+        agy_tokens = [
+            home_dir / '.gemini/antigravity-cli/antigravity-oauth-token',
+            home_dir / '.config/antigravity-cli/antigravity-oauth-token',
+            home_dir / '.local/share/antigravity-cli/antigravity-oauth-token',
+            home_dir / '.antigravity-cli/antigravity-oauth-token',
+            home_dir / 'antigravity-cli/antigravity-oauth-token',
         ]
-        if any(d.exists() for d in agy_dirs):
-            auth_state = 'signed_in'
-        else:
-            auth_state = 'needs_login'
+        auth_state = 'signed_in' if any(p.is_file() for p in agy_tokens) else 'needs_login'
     elif pid == 'grok':
-        if (home_dir / '.grok').is_dir():
-            auth_state = 'signed_in'
-        else:
-            auth_state = 'needs_login'
+        auth_state = 'signed_in' if (home_dir / '.grok/auth.json').is_file() else 'needs_login'
     else:
         auth_state = 'signed_in'
 
+    models, def_model, def_effort = discover_provider_models(
+        pid,
+        home_dir=home_dir,
+        bin_path=bin_path,
+        auth_state=auth_state,
+        run_fn=run_fn,
+    )
+    def_label = next((m['label'] for m in models if m['id'] == def_model), _pretty_generic_model_label(def_model))
+
     label_map = {
-        'signed_in': 'Signed in',
+        'signed_in': 'Connected',
         'needs_login': 'Sign-in needed',
         'unknown': 'Installed',
     }
@@ -208,6 +540,16 @@ def probe_provider_status(
         'version': version,
         'authState': auth_state,
         'statusLabel': label_map.get(auth_state, 'Installed'),
+        'summarySubtitle': _format_provider_subtitle(
+            installed=True,
+            auth_state=auth_state,
+            default_model_label=def_label,
+            default_effort=def_effort,
+        ),
+        'models': models,
+        'defaultModel': def_model,
+        'defaultModelLabel': def_label,
+        'defaultEffort': def_effort,
         'loginCommand': ' '.join(spec.get('login_cmd') or [bin_path, 'login']),
         'installHint': str(spec.get('install_hint') or ''),
         'isCustom': pid.startswith('custom:'),
@@ -234,6 +576,7 @@ class TurnRequest:
     mcp_socket_path: str = ''
     remote_session_id: str = ''
     model: str = ''
+    effort: str = ''
 
 
 def _child_env(req: TurnRequest) -> dict[str, str]:
@@ -264,8 +607,10 @@ def build_claude_command(
         '--include-partial-messages',
         '--mcp-config', str(mcp_config_path),
     ]
-    if req.model:
+    if req.model and req.model != 'default':
         cmd.extend(['--model', req.model])
+    if req.effort:
+        cmd.extend(['--effort', req.effort])
     if req.remote_session_id:
         cmd.extend(['--resume', req.remote_session_id])
     for folder in req.attached_folders:
@@ -320,8 +665,10 @@ def build_grok_command(binary: str, req: TurnRequest) -> list[str]:
         '--include-partial-messages',
         '--cwd', req.cwd,
     ]
-    if req.model:
+    if req.model and req.model != 'default':
         cmd.extend(['-m', req.model])
+    if req.effort:
+        cmd.extend(['--reasoning-effort', req.effort])
     if req.remote_session_id:
         cmd.extend(['-r', req.remote_session_id])
     for folder in req.attached_folders:
@@ -635,6 +982,11 @@ def run_acp_turn(
         session_id = str(sess_res.get('sessionId') or '')
         if session_id and callable(cb.on_remote_session):
             cb.on_remote_session(session_id)
+        if session_id and req.model and req.model != 'default':
+            try:
+                _rpc('session/set_model', {'sessionId': session_id, 'modelId': req.model}, timeout=10.0)
+            except Exception:
+                pass
         _rpc(
             'session/prompt',
             {'sessionId': session_id, 'prompt': [{'type': 'text', 'text': req.prompt}]},
@@ -765,25 +1117,25 @@ def run_codex_turn(
         if req.remote_session_id:
             t_res = _rpc('thread/resume', {'threadId': req.remote_session_id}, timeout=20.0)
         else:
-            t_res = _rpc(
-                'thread/start',
-                {'cwd': req.cwd, 'approvalPolicy': approval, 'sandbox': sandbox},
-                timeout=20.0,
-            )
+            start_params = {'cwd': req.cwd, 'approvalPolicy': approval, 'sandbox': sandbox}
+            if req.model and req.model != 'default':
+                start_params['model'] = req.model
+            t_res = _rpc('thread/start', start_params, timeout=20.0)
         thread_obj = t_res.get('thread') if isinstance(t_res.get('thread'), dict) else t_res
         tid = str(thread_obj.get('id') or req.remote_session_id or '')
         if tid and callable(cb.on_remote_session):
             cb.on_remote_session(tid)
-        _rpc(
-            'turn/start',
-            {
-                'threadId': tid,
-                'input': [{'type': 'text', 'text': req.prompt}],
-                'cwd': req.cwd,
-                'approvalPolicy': approval,
-            },
-            timeout=20.0,
-        )
+        turn_params = {
+            'threadId': tid,
+            'input': [{'type': 'text', 'text': req.prompt}],
+            'cwd': req.cwd,
+            'approvalPolicy': approval,
+        }
+        if req.model and req.model != 'default':
+            turn_params['model'] = req.model
+        if req.effort:
+            turn_params['effort'] = req.effort
+        _rpc('turn/start', turn_params, timeout=20.0)
         while not turn_done.wait(0.25):
             if handle._cancel_event.is_set():
                 break

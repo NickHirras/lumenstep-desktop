@@ -57,7 +57,7 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
-    {17, System, @"Actions & AI", @"Subscription CLI agents, Desktop MCP permissions and selection services",
+    {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
      @"actions services super slash providers assistant ai agent mcp lumen-mcp claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
@@ -166,15 +166,15 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
-    {17,@"assistant.defaultProvider",@"Default Assistant agent",@"assistant ai agent claude codex antigravity grok acp subscription"},
-    {17,@"assistant.open",@"Open Assistant",@"assistant super a chat threads"},
-    {17,@"mcp.enabled",@"Enable Desktop MCP",@"mcp lumen-mcp desktop tools server"},
-    {17,@"mcp.tierRead",@"Read & Inspect Desktop",@"mcp read inspect ocr windows files calendar mail contacts"},
-    {17,@"mcp.tierDraft",@"Pre-filled Drafts & Window Control",@"mcp draft tile arrange workspaces notifications"},
-    {17,@"mcp.tierWrite",@"Save Records, Change Settings & Move to Trash",@"mcp write approval trash settings"},
-    {17,@"assistant.defaultFolderMode",@"Default thread folder",@"assistant folder scratch home workspace sandbox"},
-    {17,@"mcp.allowExternalCLIs",@"Allow External Terminal & IDE Agents",@"external cli terminal ide mcp config copy"},
-    {17,@"assistant.fullAccessDefault",@"Full Access (Unsupervised Mode)",@"yolo full access unsupervised danger skip permissions"},
+    {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok acp subscription model effort"},
+    {17,@"assistant.open",@"Open Assistant (Super+A)",@"assistant super a chat threads"},
+    {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access"},
+    {17,@"mcp.tierRead",@"Read open windows, notes & screen text",@"mcp read inspect ocr windows files calendar mail contacts"},
+    {17,@"mcp.tierDraft",@"Create drafts & arrange windows",@"mcp draft tile arrange workspaces notifications"},
+    {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings"},
+    {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox"},
+    {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy"},
+    {17,@"assistant.fullAccessDefault",@"Unsupervised Mode (Full Access)",@"yolo full access unsupervised danger skip permissions"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
@@ -1210,6 +1210,165 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 }
 @end
 
+@interface AssistantAccountRow : NSView {
+    NSDictionary *provider;
+    NSButton *primaryBtn, *secondaryBtn;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSDictionary *)prov primary:(NSButton *)pBtn secondary:(NSButton *)sBtn
+            scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+- (void)layoutControls;
+@end
+
+@implementation AssistantAccountRow
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [provider release];
+    [super dealloc];
+}
+- (void)configure:(NSDictionary *)prov primary:(NSButton *)pBtn secondary:(NSButton *)sBtn
+            scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [provider release]; provider=[prov retain];
+    primaryBtn=pBtn; secondaryBtn=sBtn;
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    if (primaryBtn && [primaryBtn superview]!=self) [self addSubview:primaryBtn];
+    if (secondaryBtn && [secondaryBtn superview]!=self) [self addSubview:secondaryBtn];
+    for (NSView *sub in [[[self subviews] copy] autorelease]) {
+        if (sub!=primaryBtn && sub!=secondaryBtn) [sub removeFromSuperview];
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    NSString *name=text(provider,@"name");
+    NSString *statusLbl=text(provider,@"statusLabel");
+    NSString *sub=text(provider,@"summarySubtitle");
+    return [NSString stringWithFormat:@"%@, %@, %@",name ?: @"",statusLbl ?: @"",sub ?: @""];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    if (width<430) return ceil(92.0*sc);
+    return ceil(58.0*sc);
+}
+- (void)layoutControls {
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    if (w<10) return;
+    BOOL compact=(w<430);
+    CGFloat pad=LMSpace3;
+    CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
+    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    CGFloat pW=primaryBtn ? MAX(88.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6) : 0;
+    CGFloat sW=secondaryBtn ? MAX(76.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
+    if (compact) {
+        CGFloat by=h-pad-btnH;
+        CGFloat rem=MAX(60,w-pad*2);
+        if (primaryBtn && secondaryBtn) {
+            CGFloat half=floor((rem-LMSpace2)/2);
+            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(pad,by,half,btnH),rtl)];
+            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(pad+half+LMSpace2,by,rem-half-LMSpace2,btnH),rtl)];
+        } else if (primaryBtn) {
+            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(pad,by,rem,btnH),rtl)];
+        }
+    } else {
+        CGFloat by=floor((h-btnH)/2);
+        CGFloat right=w-pad;
+        if (secondaryBtn) {
+            right-=sW;
+            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,sW,btnH),rtl)];
+            right-=LMSpace2;
+        }
+        if (primaryBtn) {
+            right-=pW;
+            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,pW,btnH),rtl)];
+        }
+    }
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutControls];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutControls];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    BOOL compact=(w<430);
+    BOOL installed=number(provider,@"installed");
+    NSString *auth=text(provider,@"authState");
+    BOOL connected=(installed && [auth isEqual:@"signed_in"]);
+    BOOL needsLogin=(installed && !connected);
+
+    NSRect card=NSInsetRect(b,0.5,0.5);
+    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill];
+    [bg fill];
+    [LMRawColor(p.border) setStroke];
+    [bg setLineWidth:LMStrokeRule];
+    [bg stroke];
+
+    CGFloat pad=LMSpace3;
+    CGFloat headerH=compact ? 48.0*textScale : h;
+    NSFont *nameFont=LMFont(LMTypeLabelSize*textScale,YES);
+    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
+    CGFloat nameH=ceil([nameFont defaultLineHeightForFont]);
+    CGFloat subH=ceil([subFont defaultLineHeightForFont]);
+    CGFloat ty=floor((headerH-(nameH+subH+2))/2);
+
+    // Status indicator dot aligned with the provider title line
+    CGFloat dotSize=9.0;
+    unsigned int dotHex=connected ? p.success : (needsLogin ? p.warning : p.outline);
+    NSRect dotRect=LMLogicalRect(b,NSMakeRect(pad+2,ty+floor((nameH-dotSize)/2)+1,dotSize,dotSize),rtl);
+    [LMRawColor(dotHex) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:dotRect] fill];
+
+    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    CGFloat reserveRight=pad;
+    if (!compact) {
+        if (secondaryBtn) reserveRight+=MAX(76.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6)+LMSpace2;
+        if (primaryBtn) reserveRight+=MAX(88.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6)+LMSpace2;
+    }
+
+    // Calm green "Connected" status label beside the quiet Switch Account… button
+    if (connected && !compact) {
+        NSFont *badgeFont=LMFont(LMTypeCaptionSize*textScale,YES);
+        NSString *badgeStr=@"Connected";
+        NSDictionary *badgeAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            badgeFont, NSFontAttributeName,
+            LMRawColor(p.success), NSForegroundColorAttributeName, nil];
+        CGFloat bw=ceil([badgeStr sizeWithAttributes:badgeAttrs].width)+4.0;
+        CGFloat bh=ceil([badgeFont defaultLineHeightForFont]);
+        CGFloat bx=w-reserveRight-bw-LMSpace2;
+        NSRect br=LMLogicalRect(b,NSMakeRect(bx,floor((headerH-bh)/2)+1,bw,bh+2),rtl);
+        [badgeStr drawInRect:br withAttributes:badgeAttrs];
+        reserveRight+=bw+LMSpace3;
+    }
+
+    CGFloat tx=pad+dotSize+LMSpace3;
+    CGFloat tw=MAX(40,w-tx-reserveRight);
+    NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    [LMFit(text(provider,@"name"),tw,nameAttrs)
+        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl)
+        withAttributes:nameAttrs];
+
+    NSString *subText=text(provider,@"summarySubtitle");
+    if (![subText length]) {
+        subText=connected ? @"Connected" : (needsLogin ? @"Installed · sign in once with your browser" : @"Not installed on this computer");
+    }
+    NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        subFont, NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+    [LMFit(subText,tw,subAttrs)
+        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty+nameH+2,tw,subH+2),rtl)
+        withAttributes:subAttrs];
+}
+@end
+
 @class DisplaySheet;
 @class BluetoothPairingSheet;
 @interface SettingsView : NSView <NSTextFieldDelegate> {
@@ -1253,6 +1412,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
     NSMutableArray *btRows;
     NSMutableArray *continuityRows;
+    NSMutableArray *assistantRows;
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
     int lastPairingId;
@@ -2209,6 +2369,11 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
                 if ([view isKindOfClass:[BluetoothDeviceRow class]])
                     cRow->height=[view preferredHeightForWidth:fw scale:scale];
             }
+            for (LMPreferenceRow *aRow in assistantRows) {
+                AssistantAccountRow *view=[aRow->controls firstObject];
+                if ([view isKindOfClass:[AssistantAccountRow class]])
+                    aRow->height=[view preferredHeightForWidth:fw scale:scale];
+            }
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
@@ -2246,6 +2411,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     aboutStorageBar=[SystemStorageBar new];
     btRows=[NSMutableArray new];
     continuityRows=[NSMutableArray new];
+    assistantRows=[NSMutableArray new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2274,8 +2440,9 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     return self;
 }
 - (void)pollAccounts:(NSTimer *)timer {
-    if (page==9 && number(state,@"accounts") && [[self window] isVisible] && ![[self window] isMiniaturized])
-        [self send:@"accounts.refresh" value:nil];
+    if (![[self window] isVisible] || [[self window] isMiniaturized]) return;
+    if (page==9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
+    else if (page==17) [self send:@"assistant.refresh" value:nil];
 }
 - (void)search {
     if (sheet || pairingSheet || decision) return;
@@ -3847,51 +4014,55 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     NSDictionary *asst=field(state,@"assistant");
     NSDictionary *mcp=field(state,@"mcp");
 
-    [self heading:@"Assistant & Subscription Agents"];
-    [self help:@"Bring your own existing AI subscription through official CLI browser sign-in (Super+A). LumenStep never bundles proprietary agent binaries or asks for API keys."];
-    [self buttons:[NSArray arrayWithObjects:
-        [self button:@"Open Assistant…" key:@"assistant.open"],
-        [self button:@"Refresh CLI Status" key:@"assistant.refresh"], nil]];
+    NSButton *openBtn=[self button:@"Open Assistant (Super+A)" key:@"assistant.open"];
+    [openBtn setToolTip:@"Launch or focus Assistant (Super+A)"];
+    [self buttons:[NSArray arrayWithObject:openBtn]];
+
+    [self heading:@"AI Accounts"];
+    [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required."];
 
     NSArray *provNames=[field(asst,@"providerNames") count]
         ? field(asst,@"providerNames")
-        : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok");
+        : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok Build");
     int defProvIdx=number(asst,@"defaultProviderIndex");
     if (defProvIdx<0 || defProvIdx>=(int)[provNames count]) defProvIdx=0;
-    [self choice:@"Default Assistant agent" key:@"assistant.defaultProvider" items:provNames index:defProvIdx];
+    [self choice:@"Default Assistant" key:@"assistant.defaultProvider" items:provNames index:defProvIdx];
 
     NSArray *provList=field(asst,@"providers");
     for (NSDictionary *pr in provList) {
         NSString *pid=text(pr,@"id");
         NSString *pName=text(pr,@"name");
         NSString *auth=text(pr,@"authState");
-        NSString *ver=text(pr,@"version");
         BOOL installed=number(pr,@"installed");
+        BOOL connected=(installed && [auth isEqual:@"signed_in"]);
         BOOL isCustom=[pid hasPrefix:@"custom:"];
-        NSString *provDetail=installed
-            ? ([auth isEqual:@"signed_in"]
-                ? ([ver length] ? [NSString stringWithFormat:@"Signed in · %@",ver] : @"Signed in")
-                : ([ver length] ? [NSString stringWithFormat:@"Sign-in needed · %@",ver] : @"Sign-in needed"))
-            : @"Not installed";
-        NSMutableArray *rowBtns=[NSMutableArray array];
+
+        NSButton *pBtn=nil;
         if (installed) {
-            NSButton *loginBtn=[self button:[auth isEqual:@"signed_in"] ? @"Sign In Again…" : @"Sign In…"
-                                        key:[@"assistant.login." stringByAppendingString:pid]];
-            [loginBtn setToolTip:[NSString stringWithFormat:@"Open official %@ browser login in Terminal",pName]];
-            [rowBtns addObject:loginBtn];
+            pBtn=[self button:connected ? @"Switch Account…" : @"Sign In…"
+                          key:[@"assistant.login." stringByAppendingString:pid]];
+            [pBtn setToolTip:[NSString stringWithFormat:@"Open official %@ browser login in Terminal",pName]];
         } else {
-            NSButton *guideBtn=[self button:@"Install Guide…" key:[@"assistant.guide." stringByAppendingString:pid]];
-            [rowBtns addObject:guideBtn];
+            pBtn=[self button:@"Install Guide…" key:[@"assistant.guide." stringByAppendingString:pid]];
+            [pBtn setToolTip:[NSString stringWithFormat:@"Show installation instructions for %@",pName]];
         }
-        if (isCustom) {
-            [rowBtns addObject:[self button:@"Remove…" key:[@"assistant.remove." stringByAppendingString:pid]]];
-        }
-        LMPreferenceRow *r=[form addRow:[NSString stringWithFormat:@"%@ (%@)",pName,provDetail] controls:rowBtns];
-        r->gap=LMSpace2;
+        NSButton *sBtn=isCustom
+            ? [self button:@"Remove…" key:[@"assistant.remove." stringByAppendingString:pid]]
+            : nil;
+
+        NSString *rowKey=[@"assistant.row." stringByAppendingString:pid];
+        AssistantAccountRow *rowView=[controls objectForKey:rowKey];
+        if (![rowView isKindOfClass:[AssistantAccountRow class]])
+            rowView=[[[AssistantAccountRow alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextControls setObject:rowView forKey:rowKey];
+        [rowView configure:pr primary:pBtn secondary:sBtn scale:scale rtl:rtl];
+        LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+        row->gap=LMSpace2;
+        [assistantRows addObject:row];
     }
 
     if (!addingCustomAgent) {
-        [self buttons:[NSArray arrayWithObject:[self button:@"Add Custom ACP Agent…" key:@"assistant.toggleAddCustom"]]];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Add Custom Agent…" key:@"assistant.toggleAddCustom"]]];
     } else {
         acpNameField=[self input:[draft objectForKey:@"acpName"] ?: @"" key:@"assistant.acpName"];
         [[acpNameField cell] setPlaceholderString:@"Display name (for example, My Agent)"];
@@ -3910,7 +4081,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
             [self button:@"Cancel" key:@"assistant.toggleAddCustom"], nil]];
     }
 
-    [self heading:@"Desktop MCP (lumen-mcp) & Permissions"];
+    [self heading:@"Desktop Access"];
     BOOL mcpEnabled=number(mcp,@"enabled");
     BOOL tierRead=mcp ? ([mcp objectForKey:@"tierRead"] ? number(mcp,@"tierRead") : YES) : YES;
     BOOL tierDraft=mcp ? ([mcp objectForKey:@"tierDraft"] ? number(mcp,@"tierDraft") : YES) : YES;
@@ -3918,26 +4089,26 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     BOOL extCLIs=number(mcp,@"allowExternalCLIs");
     BOOL fullAccess=number(asst,@"fullAccessDefault");
 
-    [self check:@"Enable Desktop MCP" key:@"mcp.enabled" on:mcpEnabled];
-    [self help:@"Off by default (auto-enabled when you send a prompt in Assistant). Exposes LumenStep windows, workspaces, Screen Inspect OCR, Files, Editor, Calendar, Contacts, Mail and Settings over a private 0600 socket, and blocks all access immediately when the screen is locked."];
+    [self check:@"Work with open apps & windows" key:@"mcp.enabled" on:mcpEnabled];
+    [self help:@"Turns on automatically when you send a message in Assistant, and pauses immediately whenever your screen is locked."];
 
-    [[self check:@"1 · Read & Inspect Desktop" key:@"mcp.tierRead" on:tierRead] setEnabled:mcpEnabled];
-    [self help:@"List windows, read open Editor/Calendar/Contacts/Mail context and files inside attached thread folders, and run Screen Inspect (lights the green top-panel Privacy Pill)."];
+    [[self check:@"Read open windows, notes & screen text" key:@"mcp.tierRead" on:tierRead] setEnabled:mcpEnabled];
+    [self help:@"Shows the green top-panel Privacy Pill whenever screen text is inspected."];
 
-    [[self check:@"2 · Pre-filled Drafts & Window Control" key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
-    [self help:@"Focus or tile windows, switch workspaces, edit open Editor buffers (1-step Ctrl+Z Undo), and open pre-filled Calendar, Contacts and Mail compose drafts for your review."];
+    [[self check:@"Create drafts & arrange windows" key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
+    [self help:@"Pre-fills Calendar, Mail & Contacts drafts for your review, arranges windows and edits open Editor notes with 1-step Ctrl+Z Undo."];
 
-    [[self choice:@"3 · Save Records, Settings & Trash" key:@"mcp.tierWrite"
-            items:words(@"Always Ask Inline|Off") index:tierWriteIdx] setEnabled:mcpEnabled];
-    [self help:@"Governs saving Calendar/Contacts records directly, changing appearance/volume settings and moving files to Trash. Sending email and permanent deletion always require your own click in Safe Mode."];
+    [[self choice:@"Save items, change settings & move to Trash" key:@"mcp.tierWrite"
+            items:words(@"Ask Every Time|Off") index:tierWriteIdx] setEnabled:mcpEnabled];
+    [self help:@"Sending email and permanent deletion always wait for your own click in Safe Mode."];
 
     NSArray *folderModes=[field(asst,@"folderModeNames") count]
         ? field(asst,@"folderModeNames")
-        : words(@"Isolated Assistant Scratch (Recommended)|Home Folder (~/)|Custom Folder…");
+        : words(@"Private Scratch Folder (Recommended)|Home Folder (~/)|Custom Folder…");
     int folderIdx=number(asst,@"defaultFolderModeIndex");
     if (folderIdx<0 || folderIdx>=(int)[folderModes count]) folderIdx=0;
-    [self choice:@"Default thread folder" key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
-    [self help:@"New Assistant threads start in this folder. You can also attach any project folder (or Home) per thread with + Folder. Sensitive keys (~/.ssh, ~/.gnupg, keyrings) remain shielded in Safe Mode."];
+    [self choice:@"New conversations can access" key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
+    [self help:@"Attach any project folder per conversation with Folder. SSH, GPG and keyring secrets stay hidden in Safe Mode."];
     if (folderIdx==2) {
         NSString *curFolder=[draft objectForKey:@"assistantCustomFolder"] ?: text(asst,@"customDefaultFolder");
         assistantCustomFolderField=[self input:curFolder key:@"assistant.customFolderInput"];
@@ -3950,17 +4121,17 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         assistantCustomFolderField=nil;
     }
 
-    [[self check:@"Allow External Terminal & IDE Agents" key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
-    [self help:@"Allow standalone claude, codex, agy, grok or IDE sessions launched outside LumenAssistant to invoke lumen-mcp."];
-    [self buttons:[NSArray arrayWithObject:[self button:@"Copy MCP Config JSON" key:@"mcp.copyConfig"]]];
+    [self heading:@"Advanced"];
+    [self check:@"Unsupervised Mode (Full Access)…" key:@"assistant.fullAccessDefault" on:fullAccess];
+    [self help:@"Skip confirmation prompts and allow full Home folder and app control (including sending email). Can be locked back to Safe Mode in one click."];
 
-    [self heading:@"Unsupervised Mode"];
-    [self check:@"Full Access (Unsupervised Mode)…" key:@"assistant.fullAccessDefault" on:fullAccess];
-    [self help:@"Grants agents full read/write access to your Home folder (~/) and allows terminal commands and all Desktop MCP actions (including sending email) with zero confirmation prompts. Requires confirmation to arm and can be locked back to Safe Mode in one click."];
+    [[self check:@"External Terminal & IDE Agents (MCP)" key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
+    [self help:@"Allow standalone CLI or editor agents launched outside Assistant to connect to LumenStep over Desktop MCP."];
+    [self buttons:[NSArray arrayWithObject:[self button:@"Copy MCP Config JSON" key:@"mcp.copyConfig"]]];
 
     NSArray *providers=field(state,@"actionsProviders");
     if ([providers count]) {
-        [self heading:@"Selection service providers (Super+/)"];
+        [self heading:@"Selection Services (Super+/)"];
         [self help:@"Choose which typed selection services appear in Super+/ Actions. Online providers always review exact text and destination before anything leaves this computer."];
         for (NSDictionary *prov in providers) {
             NSString *pid=text(prov,@"id");
@@ -3990,6 +4161,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     aboutHeroRow=nil; aboutStorageRow=nil;
     [btRows removeAllObjects];
     [continuityRows removeAllObjects];
+    [assistantRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;
     id focus=[[[[self window] firstResponder] retain] autorelease];
@@ -4037,6 +4209,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     if (visibleCount && page==14 && lastPage!=14 && !number(field(state,@"about"),@"busy")) [self send:@"about.refresh" value:nil];
     if (visibleCount && page==15 && lastPage!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:YES]];
     else if (lastPage==15 && page!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:NO]];
+    if (visibleCount && page==17 && lastPage!=17) [self send:@"assistant.refresh" value:nil];
     lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)buildPage {

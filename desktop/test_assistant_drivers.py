@@ -78,6 +78,21 @@ class AssistantDriversUnitTests(unittest.TestCase):
         cred.write_text('{}', encoding='utf-8')
         st2 = probe_provider_status(claude_spec, home=self.home, env=env)
         self.assertEqual(st2['authState'], 'signed_in')
+        self.assertEqual(st2['statusLabel'], 'Connected')
+        self.assertTrue(len(st2['models']) >= 2)
+        self.assertIn('Default:', st2['summarySubtitle'])
+
+        # 4. Antigravity requires real antigravity-oauth-token (not merely ~/.gemini dir!)
+        agy_spec = next(s for s in BUILTIN_PROVIDERS if s['id'] == 'antigravity')
+        self._make_fake_cli('agy', 'import sys\nif "--version" in sys.argv: print("1.6.1")\n')
+        (self.home / '.gemini').mkdir(parents=True, exist_ok=True)
+        st_agy_unauth = probe_provider_status(agy_spec, home=self.home, env=env)
+        self.assertEqual(st_agy_unauth['authState'], 'needs_login')
+        tok = self.home / '.gemini/antigravity-cli/antigravity-oauth-token'
+        tok.parent.mkdir(parents=True, exist_ok=True)
+        tok.write_text('opaque', encoding='utf-8')
+        st_agy_ok = probe_provider_status(agy_spec, home=self.home, env=env)
+        self.assertEqual(st_agy_ok['authState'], 'signed_in')
 
     def test_command_builders_safe_vs_full_access(self):
         req_safe = TurnRequest(
@@ -88,6 +103,8 @@ class AssistantDriversUnitTests(unittest.TestCase):
             mcp_command='/usr/bin/lumen-mcp',
             mcp_session_token='tok-123',
             remote_session_id='sess-abc',
+            model='claude-fable-5-2',
+            effort='xhigh',
         )
         c_safe = build_claude_command('/bin/claude', req_safe, '/tmp/mcp.json')
         self.assertIn('--mcp-config', c_safe)
@@ -96,6 +113,8 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertNotIn('--dangerously-skip-permissions', c_safe)
         self.assertIn('--add-dir', c_safe)
         self.assertIn('--resume', c_safe)
+        self.assertIn('claude-fable-5-2', c_safe)
+        self.assertIn('xhigh', c_safe)
 
         a_safe = build_acp_command('/bin/agy', req_safe, is_agy=True)
         self.assertEqual(a_safe[:3], ['/bin/agy', 'acp', '--stdio'])
@@ -362,6 +381,16 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
         ctx0 = assistant_ui_ctx()
         assert ctx0.get('app') == 'LumenAssistant', f'Expected LumenAssistant MCP bridge, got {ctx0}'
         assert ctx0.get('mode') == 'safe'
+        assert ctx0.get('model') == 'claude-opus-5-5', f'Expected default model claude-opus-5-5, got {ctx0}'
+        assert ctx0.get('effort') == 'high', f'Expected default effort high, got {ctx0}'
+
+        # Switch Model & Effort live in LumenAssistant before sending the turn
+        assistant_ui_perform('set_model', {'model': 'claude-fable-5-2'})
+        assistant_ui_perform('set_effort', {'effort': 'xhigh'})
+        harness.wait(
+            lambda: assistant_ui_ctx().get('model') == 'claude-fable-5-2' and assistant_ui_ctx().get('effort') == 'xhigh',
+            timeout=5,
+        )
 
         # Tile Editor & Assistant side-by-side for visual verification & MCP edit
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenEditor'], check=False)

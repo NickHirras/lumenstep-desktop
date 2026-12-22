@@ -996,6 +996,8 @@ class Settings:
             self.online.refresh()
         if page == PAGES['about']:
             self.refresh_system_info()
+        if page == PAGES['actions'] and getattr(self.desktop, 'assistant', None) is not None:
+            self.desktop.assistant.refresh_providers()
         bt_svc = getattr(self, 'bluetooth_service', None)
         if bt_svc is not None:
             if page == PAGES['bluetooth']:

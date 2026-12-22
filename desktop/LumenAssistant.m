@@ -401,6 +401,9 @@ static NSString *displayFolderLabel(NSString *path) {
 
     NSDictionary *titleAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
+        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *metaAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
         LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil];
     NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
@@ -453,7 +456,15 @@ static NSString *displayFolderLabel(NSString *path) {
             CGFloat y = NSMinY(c->frame);
             CGFloat w = NSWidth(c->frame);
             if ([c->title length]) {
-                [c->title drawInRect:NSMakeRect(x, y + 4.0, MAX(60.0, w - 76.0), 18.0) withAttributes:titleAttrs];
+                CGFloat maxHeadW = MAX(60.0, w - 76.0);
+                CGFloat tW = MIN(maxHeadW, ceil([c->title sizeWithAttributes:titleAttrs].width));
+                [c->title drawInRect:NSMakeRect(x, y + 4.0, tW + 4.0, 18.0) withAttributes:titleAttrs];
+                if ([c->badge length] && (tW + 16.0 < maxHeadW)) {
+                    NSString *metaStr = [@"  ·  " stringByAppendingString:c->badge];
+                    [LMFit(metaStr, maxHeadW - tW, metaAttrs)
+                        drawInRect:NSMakeRect(x + tW, y + 4.0, maxHeadW - tW, 18.0)
+                        withAttributes:metaAttrs];
+                }
                 y += 24.0;
             }
             for (NSDictionary *tl in c->tools) {
@@ -516,6 +527,8 @@ static NSString *displayFolderLabel(NSString *path) {
     NSScrollView *composerScroll;
     AssistantComposerTextView *composerText;
     LMChoice *providerChoice;
+    LMChoice *modelChoice;
+    LMChoice *effortChoice;
     LMBarButton *addFolderBtn;
     LMBarButton *sendStopBtn;
     LMBarButton *mcpStatusBtn;
@@ -524,6 +537,8 @@ static NSString *displayFolderLabel(NSString *path) {
     NSMutableArray *attachmentButtons;
     NSMutableArray *feedButtons;
     NSArray *providerIDs;
+    NSArray *modelIDs;
+    NSArray *effortIDs;
     NSString *selectedThreadID;
     NSString *lastSyncedDraftThreadID;
     NSUInteger lastMessageSignature;
@@ -758,9 +773,22 @@ static NSString *displayFolderLabel(NSString *path) {
         [composerArea addSubview:composerScroll];
 
         providerChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [providerChoice setToolTip:@"Choose AI subscription agent"];
         [providerChoice setTarget:self];
         [providerChoice setAction:@selector(providerSelectionChanged:)];
         [composerArea addSubview:providerChoice];
+
+        modelChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [modelChoice setToolTip:@"Choose model"];
+        [modelChoice setTarget:self];
+        [modelChoice setAction:@selector(modelSelectionChanged:)];
+        [composerArea addSubview:modelChoice];
+
+        effortChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [effortChoice setToolTip:@"Choose reasoning effort"];
+        [effortChoice setTarget:self];
+        [effortChoice setAction:@selector(effortSelectionChanged:)];
+        [composerArea addSubview:effortChoice];
 
         addFolderBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [addFolderBtn setIcon:LMIconFolder];
@@ -795,6 +823,8 @@ static NSString *displayFolderLabel(NSString *path) {
     [attachmentButtons release];
     [feedButtons release];
     [providerIDs release];
+    [modelIDs release];
+    [effortIDs release];
     [selectedThreadID release];
     [lastSyncedDraftThreadID release];
     [window setDelegate:nil];
@@ -1033,6 +1063,32 @@ static NSString *displayFolderLabel(NSString *path) {
         pid, @"provider", nil]];
 }
 
+- (void)modelSelectionChanged:(id)sender {
+    if (syncingUI) return;
+    NSInteger idx = [modelChoice indexOfSelectedItem];
+    if (idx < 0 || idx >= (NSInteger)[modelIDs count]) return;
+    NSString *mid = [modelIDs objectAtIndex:(NSUInteger)idx];
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"set_model", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        mid, @"model", nil]];
+}
+
+- (void)effortSelectionChanged:(id)sender {
+    if (syncingUI) return;
+    NSInteger idx = [effortChoice indexOfSelectedItem];
+    if (idx < 0 || idx >= (NSInteger)[effortIDs count]) return;
+    NSString *eff = [effortIDs objectAtIndex:(NSUInteger)idx];
+    NSDictionary *t = [self currentThread];
+    if (!t) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"set_effort", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        eff, @"effort", nil]];
+}
+
 - (void)composerTextDidChange:(NSString *)text {
     if (syncingUI) return;
     NSDictionary *t = [self currentThread];
@@ -1158,7 +1214,8 @@ static NSString *displayFolderLabel(NSString *path) {
     NSDictionary *t = [self currentThread];
     NSArray *atts = dictArr(t, @"attachments");
     CGFloat attH = [atts count] ? 34.0 : 0.0;
-    CGFloat compH = 114.0 + attH;
+    BOOL twoRowBar = (pw < 590.0);
+    CGFloat compH = (twoRowBar ? 150.0 : 114.0) + attH;
     CGFloat feedH = MAX(80.0, ph - scopeH - compH);
 
     [feedScroll setFrame:NSMakeRect(0, scopeH, pw, feedH)];
@@ -1217,15 +1274,54 @@ static NSString *displayFolderLabel(NSString *path) {
 
     CGFloat barY = cy + 64.0;
     CGFloat sendW = MAX(84.0, [sendStopBtn fittingSize].width);
-    [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY, sendW, 32.0)];
+    BOOL hasModels = (modelChoice && ![modelChoice isHidden] && [modelChoice numberOfItems] > 0);
+    BOOL hasEfforts = (effortChoice && ![effortChoice isHidden] && [effortChoice numberOfItems] > 0);
 
-    BOOL compact = pw < 430.0;
-    [addFolderBtn configure:@"Attach Folder" label:compact ? @"" : @"Folder" selected:NO palette:p];
-    CGFloat addW = compact ? 34.0 : MAX(86.0, [addFolderBtn fittingSize].width);
-    CGFloat choiceMax = MAX(110.0, pw - 24.0 - sendW - addW - 16.0);
-    CGFloat choiceW = MIN(220.0, choiceMax);
-    [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, choiceW, 30.0)];
-    [addFolderBtn setFrame:NSMakeRect(12.0 + choiceW + 8.0, barY, addW, 32.0)];
+    if (twoRowBar) {
+        CGFloat avail = MAX(180.0, pw - 24.0);
+        CGFloat gap = 6.0;
+        if (hasModels && hasEfforts) {
+            CGFloat effW = MIN(92.0, MAX(76.0, floor(avail * 0.23)));
+            CGFloat rem = MAX(120.0, avail - effW - gap * 2.0);
+            CGFloat provW = floor(rem * 0.50);
+            CGFloat modW = rem - provW;
+            [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, provW, 30.0)];
+            [modelChoice setFrame:NSMakeRect(12.0 + provW + gap, barY + 1.0, modW, 30.0)];
+            [effortChoice setFrame:NSMakeRect(12.0 + provW + gap + modW + gap, barY + 1.0, effW, 30.0)];
+        } else if (hasModels) {
+            CGFloat provW = floor((avail - gap) * 0.52);
+            CGFloat modW = avail - gap - provW;
+            [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, provW, 30.0)];
+            [modelChoice setFrame:NSMakeRect(12.0 + provW + gap, barY + 1.0, modW, 30.0)];
+        } else {
+            [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, MIN(240.0, avail), 30.0)];
+        }
+        CGFloat barY2 = barY + 36.0;
+        [addFolderBtn configure:@"Attach Folder" label:@"Folder" selected:NO palette:p];
+        CGFloat addW = MAX(88.0, [addFolderBtn fittingSize].width);
+        [addFolderBtn setFrame:NSMakeRect(12.0, barY2, addW, 32.0)];
+        [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY2, sendW, 32.0)];
+    } else {
+        [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY, sendW, 32.0)];
+        [addFolderBtn configure:@"Attach Folder" label:@"Folder" selected:NO palette:p];
+        CGFloat addW = MAX(86.0, [addFolderBtn fittingSize].width);
+        CGFloat leftAvail = MAX(220.0, pw - 24.0 - sendW - addW - 16.0);
+        CGFloat cx = 12.0;
+        CGFloat provW = MIN(164.0, floor(leftAvail * (hasModels ? 0.38 : 0.75)));
+        [providerChoice setFrame:NSMakeRect(cx, barY + 1.0, provW, 30.0)];
+        cx += provW + 6.0;
+        if (hasModels) {
+            CGFloat modW = MIN(156.0, floor(leftAvail * (hasEfforts ? 0.36 : 0.55)));
+            [modelChoice setFrame:NSMakeRect(cx, barY + 1.0, modW, 30.0)];
+            cx += modW + 6.0;
+        }
+        if (hasEfforts) {
+            CGFloat effW = MIN(96.0, MAX(78.0, leftAvail - (cx - 12.0)));
+            [effortChoice setFrame:NSMakeRect(cx, barY + 1.0, effW, 30.0)];
+            cx += effW + 8.0;
+        }
+        [addFolderBtn setFrame:NSMakeRect(cx, barY, addW, 32.0)];
+    }
 }
 
 - (void)updateSendButtonForThread:(NSDictionary *)t {
@@ -1322,16 +1418,6 @@ static NSString *displayFolderLabel(NSString *path) {
                 [feedButtons addObject:signBtn];
                 bx += sw + 8.0;
             }
-            LMBarButton *refBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-            [refBtn setIcon:LMIconRefresh];
-            [refBtn setOutlined:YES];
-            [refBtn setTarget:self];
-            [refBtn setAction:@selector(refreshProvidersClicked:)];
-            [refBtn configure:@"Refresh CLI status" label:@"Refresh" selected:NO palette:p];
-            CGFloat rw = [refBtn fittingSize].width;
-            [refBtn setFrame:NSMakeRect(bx, by, rw, 30.0)];
-            [feedDoc addSubview:refBtn];
-            [feedButtons addObject:refBtn];
             y += 134.0;
         }
 
@@ -1395,6 +1481,17 @@ static NSString *displayFolderLabel(NSString *path) {
 
                 AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
                 card->title = [mProvName copy];
+                NSString *mModelLbl = dictStr(m, @"model_label");
+                if (![mModelLbl length]) mModelLbl = dictStr(m, @"model");
+                NSString *mEffLbl = dictStr(m, @"effort_label");
+                if (![mEffLbl length] && [dictStr(m, @"effort") length]) {
+                    mEffLbl = [dictStr(m, @"effort") capitalizedString];
+                }
+                if ([mModelLbl length] && ![mModelLbl isEqualToString:@"Agent Default"]) {
+                    card->badge = [([mEffLbl length]
+                        ? [NSString stringWithFormat:@"%@ · %@", mModelLbl, mEffLbl]
+                        : mModelLbl) copy];
+                }
                 card->body = [txt copy];
                 card->errorText = [errTxt copy];
                 card->tools = [tools retain];
@@ -1545,6 +1642,59 @@ static NSString *displayFolderLabel(NSString *path) {
     providerIDs = [pIDs retain];
     if ([providerChoice numberOfItems] > 0) {
         [providerChoice selectItemAtIndex:selIdx];
+    }
+
+    // Update Model & Reasoning Effort Selectors for Selected Provider
+    NSDictionary *selProv = ([provs count] && selIdx >= 0 && (NSUInteger)selIdx < [provs count])
+        ? [provs objectAtIndex:(NSUInteger)selIdx] : nil;
+    NSArray *models = dictArr(selProv, @"models");
+    NSMutableArray *mIDs = [NSMutableArray arrayWithCapacity:[models count]];
+    [modelChoice removeAllItems];
+    NSString *curModel = dictStr(cur, @"model");
+    if (![curModel length]) curModel = dictStr(selProv, @"defaultModel");
+    NSInteger selModelIdx = 0;
+    for (NSUInteger mi = 0; mi < [models count]; mi++) {
+        NSDictionary *mObj = [models objectAtIndex:mi];
+        NSString *mid = dictStr(mObj, @"id");
+        NSString *mlbl = dictStr(mObj, @"label");
+        if (![mid length]) continue;
+        [mIDs addObject:mid];
+        [modelChoice addItemWithTitle:[mlbl length] ? mlbl : mid];
+        if ([mid isEqualToString:curModel]) selModelIdx = (NSInteger)([mIDs count] - 1);
+    }
+    [modelIDs release];
+    modelIDs = [mIDs retain];
+    if ([modelIDs count] > 0) {
+        [modelChoice setHidden:NO];
+        [modelChoice selectItemAtIndex:selModelIdx];
+    } else {
+        [modelChoice setHidden:YES];
+    }
+
+    NSDictionary *selModelObj = ([models count] && selModelIdx >= 0 && (NSUInteger)selModelIdx < [models count])
+        ? [models objectAtIndex:(NSUInteger)selModelIdx] : nil;
+    NSArray *efforts = dictArr(selModelObj, @"efforts");
+    NSMutableArray *eIDs = [NSMutableArray arrayWithCapacity:[efforts count]];
+    [effortChoice removeAllItems];
+    NSString *curEffort = [dictStr(cur, @"effort") lowercaseString];
+    if (![curEffort length]) curEffort = [dictStr(selModelObj, @"defaultEffort") lowercaseString];
+    NSInteger selEffIdx = 0;
+    for (NSUInteger ei = 0; ei < [efforts count]; ei++) {
+        NSString *rawEff = [[efforts objectAtIndex:ei] description];
+        NSString *lowEff = [rawEff lowercaseString];
+        NSString *dispEff = [rawEff capitalizedString];
+        if ([lowEff isEqualToString:@"xhigh"]) dispEff = @"XHigh";
+        [eIDs addObject:lowEff];
+        [effortChoice addItemWithTitle:dispEff];
+        if ([lowEff isEqualToString:curEffort]) selEffIdx = (NSInteger)([eIDs count] - 1);
+    }
+    [effortIDs release];
+    effortIDs = [eIDs retain];
+    if ([effortIDs count] > 0) {
+        [effortChoice setHidden:NO];
+        [effortChoice selectItemAtIndex:selEffIdx];
+    } else {
+        [effortChoice setHidden:YES];
     }
 
     // Update MCP Chip & Safety Mode Button
@@ -1856,6 +2006,9 @@ static NSString *displayFolderLabel(NSString *path) {
         dictStr(t, @"id"), @"active_thread_id",
         dictStr(t, @"title"), @"thread_title",
         dictStr(t, @"provider"), @"provider",
+        dictStr(t, @"model"), @"model",
+        dictStr(t, @"model_label"), @"model_label",
+        dictStr(t, @"effort"), @"effort",
         dictStr(t, @"mode"), @"mode",
         [NSNumber numberWithBool:dictBool(t, @"running")], @"running",
         [NSNumber numberWithUnsignedInteger:[dictArr(t, @"messages") count]], @"message_count",
@@ -1897,6 +2050,36 @@ static NSButton *findConfirmButtonInView(NSView *v) {
         [c->composerText setString:txt];
         [c composerTextDidChange:txt];
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"set_provider"]) {
+        NSDictionary *t = [c currentThread];
+        NSString *pid = dictStr(args, @"provider");
+        if (t && [pid length]) {
+            [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"set_provider", @"op", dictStr(t, @"id"), @"thread_id", pid, @"provider", nil]];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"set_model"]) {
+        NSDictionary *t = [c currentThread];
+        NSString *mid = dictStr(args, @"model");
+        if (t && [mid length]) {
+            [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"set_model", @"op", dictStr(t, @"id"), @"thread_id", mid, @"model", nil]];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"set_effort"]) {
+        NSDictionary *t = [c currentThread];
+        NSString *eff = dictStr(args, @"effort");
+        if (t && [eff length]) {
+            [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"set_effort", @"op", dictStr(t, @"id"), @"thread_id", eff, @"effort", nil]];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
     }
     if ([action isEqualToString:@"send"]) {
         [c sendOrStop:nil];

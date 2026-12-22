@@ -43,6 +43,7 @@ from assistant_drivers import (
     TurnCallbacks,
     TurnRequest,
     execute_provider_turn,
+    format_effort_label,
     probe_provider_status,
     resolve_lumen_mcp_command,
 )
@@ -55,7 +56,7 @@ TRIGGER_FILENAME = 'show-assistant'
 
 FOLDER_MODES: tuple[str, ...] = ('scratch', 'home', 'custom')
 FOLDER_MODE_LABELS: tuple[str, ...] = (
-    'Isolated Assistant Scratch (Recommended)',
+    'Private Scratch Folder (Recommended)',
     'Home Folder (~/)',
     'Custom Folder…',
 )
@@ -347,6 +348,8 @@ class AssistantBroker:
         self._server_sock: socket.socket | None = None
         self._server_watch = 0
         self._trigger_monitor = None
+        self._auth_monitors: list = []
+        self._auth_refresh_timer = 0
         self._poll_timer = 0
         self._stopped = False
 
@@ -359,9 +362,11 @@ class AssistantBroker:
         self._load_threads()
         if not self.threads:
             self._create_thread_locked()
+        self._ensure_thread_models_locked()
         self._start_socket()
         if GLib is not None:
             self._start_trigger_watcher()
+            self._start_auth_watchers()
 
     # --- Provider Catalog & Auth Probing ---
 
@@ -372,6 +377,7 @@ class AssistantBroker:
         rows = [probe_provider_status(spec, home=self.home_dir) for spec in self.all_provider_specs()]
         with self._lock:
             self._provider_cache = rows
+            self._ensure_thread_models_locked()
         return rows
 
     def providers_snapshot(self) -> list[dict]:
@@ -379,6 +385,54 @@ class AssistantBroker:
             if self._provider_cache is not None:
                 return list(self._provider_cache)
         return self.refresh_providers()
+
+    def _provider_status_locked(self, provider_id: str) -> dict:
+        provs = self._provider_cache if self._provider_cache is not None else [
+            probe_provider_status(spec, home=self.home_dir) for spec in self.all_provider_specs()
+        ]
+        if self._provider_cache is None:
+            self._provider_cache = provs
+        for p in provs:
+            if p['id'] == provider_id:
+                return p
+        return provs[0] if provs else {}
+
+    def _resolve_model_and_effort_locked(
+        self,
+        provider_id: str,
+        requested_model: str = '',
+        requested_effort: str = '',
+    ) -> tuple[str, str, str]:
+        p = self._provider_status_locked(provider_id)
+        models = p.get('models') or []
+        if not models:
+            return '', '', ''
+        model_obj = next((m for m in models if m['id'] == requested_model), None)
+        if model_obj is None:
+            def_mid = str(p.get('defaultModel') or models[0]['id'])
+            model_obj = next((m for m in models if m['id'] == def_mid), models[0])
+        mid = str(model_obj['id'])
+        mlabel = str(model_obj.get('label') or mid)
+        efforts = model_obj.get('efforts') or []
+        if not efforts:
+            eff = ''
+        elif requested_effort and requested_effort in efforts:
+            eff = requested_effort
+        else:
+            def_eff = str(model_obj.get('defaultEffort') or p.get('defaultEffort') or '')
+            eff = def_eff if def_eff in efforts else efforts[0]
+        return mid, mlabel, eff
+
+    def _ensure_thread_models_locked(self) -> None:
+        for t in self.threads:
+            mid, mlabel, eff = self._resolve_model_and_effort_locked(
+                str(t.get('provider') or 'claude'),
+                str(t.get('model') or ''),
+                str(t.get('effort') or ''),
+            )
+            t['model'] = mid
+            t['model_label'] = mlabel
+            t['effort'] = eff
 
     def _provider_spec(self, provider_id: str) -> dict:
         specs = self.all_provider_specs()
@@ -496,16 +550,29 @@ class AssistantBroker:
         quoted = ' '.join(subprocess.list2cmdline([a]) if ' ' in a else a for a in login_argv)
         shell_script = f'{quoted}; echo ""; echo "Press Enter to close…"; read _'
         try:
+            proc = None
             if shutil.which('xdg-terminal-exec'):
-                subprocess.Popen(['xdg-terminal-exec', 'bash', '-lc', shell_script])
+                proc = subprocess.Popen(['xdg-terminal-exec', 'bash', '-lc', shell_script])
             elif self.desktop is not None:
                 self.desktop.open('Terminal', args=['-e', 'bash', '-lc', shell_script])
             else:
-                subprocess.Popen(['bash', '-lc', quoted])
+                proc = subprocess.Popen(['bash', '-lc', quoted])
             self._last_note = f"Opened {spec['name']} sign-in in Terminal."
             self._last_error = ''
-            if GLib is not None:
-                GLib.timeout_add_seconds(4, lambda: (self.refresh_providers(), self._emit_change(), False)[2])
+
+            def _watch_login_exit(child_proc):
+                if child_proc is not None:
+                    try:
+                        child_proc.wait(timeout=300.0)
+                    except Exception:
+                        pass
+                else:
+                    time.sleep(5.0)
+                if not self._stopped:
+                    self.refresh_providers()
+                    self._emit_change()
+
+            threading.Thread(target=_watch_login_exit, args=(proc,), daemon=True).start()
             self._emit_change()
             return True
         except OSError as exc:
@@ -542,11 +609,15 @@ class AssistantBroker:
         full_acc = bool(self.config.full_access_default)
         cwd, attached = self._default_thread_cwd_and_folders(tid, full_acc)
         prov = provider or self.config.default_provider or 'claude'
+        mid, mlabel, eff = self._resolve_model_and_effort_locked(prov)
         t = {
             'id': tid,
             'numeric_id': int(time.time() * 1000) % 2000000000 + len(self.threads) + 1,
             'title': title,
             'provider': prov,
+            'model': mid,
+            'model_label': mlabel,
+            'effort': eff,
             'mode': 'full_access' if full_acc else 'safe',
             'cwd': cwd,
             'attached_folders': attached,
@@ -663,10 +734,22 @@ class AssistantBroker:
                     'tools': [],
                 }
             )
+            mid, mlabel, eff = self._resolve_model_and_effort_locked(
+                thread['provider'],
+                str(thread.get('model') or ''),
+                str(thread.get('effort') or ''),
+            )
+            thread['model'] = mid
+            thread['model_label'] = mlabel
+            thread['effort'] = eff
             asst_msg = {
                 'id': f'm-{uuid.uuid4().hex[:8]}',
                 'role': 'assistant',
                 'provider': thread['provider'],
+                'model': mid,
+                'model_label': mlabel,
+                'effort': eff,
+                'effort_label': format_effort_label(eff),
                 'text': '',
                 'thinking': '',
                 'tools': [],
@@ -714,6 +797,8 @@ class AssistantBroker:
                 mcp_session_token=mcp_token,
                 mcp_socket_path=mcp_sock,
                 remote_session_id=str(thread.get('remote_session_id') or ''),
+                model=mid,
+                effort=eff,
             )
             self._save_threads_locked()
 
@@ -959,6 +1044,7 @@ class AssistantBroker:
     ) -> bool:
         if self.lock_path.exists():
             return False
+        self.refresh_providers()
         target_tid = ''
         with self._lock:
             if thread_id:
@@ -1032,6 +1118,46 @@ class AssistantBroker:
         except Exception:
             self._trigger_monitor = None
         self._poll_timer = GLib.timeout_add(300, self._poll_tick)
+
+    def _start_auth_watchers(self) -> None:
+        if Gio is None or GLib is None:
+            return
+        watch_dirs = [
+            self.home_dir / '.local/bin',
+            self.home_dir / '.claude',
+            self.home_dir / '.codex',
+            self.home_dir / '.grok',
+            self.home_dir / '.gemini',
+            self.home_dir / '.gemini/antigravity-cli',
+            self.home_dir / '.config/antigravity-cli',
+            Path('/usr/local/bin'),
+        ]
+        for d in watch_dirs:
+            try:
+                mon = Gio.File.new_for_path(str(d)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                mon.connect('changed', self._on_auth_fs_changed)
+                self._auth_monitors.append(mon)
+            except Exception:
+                pass
+
+    def _on_auth_fs_changed(self, _mon, file_obj, _other, _event) -> None:
+        if GLib is None or self._stopped:
+            return
+        name = file_obj.get_basename() if file_obj is not None else ''
+        if name and (
+            name in ('claude', 'codex', 'agy', 'grok', 'auth.json', '.credentials.json', 'antigravity-oauth-token', 'models_cache.json', 'settings.json', 'config.toml')
+            or name.startswith('.claude')
+        ):
+            if self._auth_refresh_timer:
+                return
+            self._auth_refresh_timer = GLib.timeout_add(450, self._run_debounced_auth_refresh)
+
+    def _run_debounced_auth_refresh(self) -> bool:
+        self._auth_refresh_timer = 0
+        if not self._stopped:
+            self.refresh_providers()
+            self._emit_change()
+        return False
 
     def _consume_trigger(self) -> None:
         if self.trigger_path.exists():
@@ -1217,6 +1343,41 @@ class AssistantBroker:
                 t = self._find_thread_locked(tid)
                 if t is not None and prov:
                     t['provider'] = prov
+                    mid, mlabel, eff = self._resolve_model_and_effort_locked(prov)
+                    t['model'] = mid
+                    t['model_label'] = mlabel
+                    t['effort'] = eff
+                    t['remote_session_id'] = ''
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'set_model':
+            model_req = str(msg.get('model') or '')
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None and model_req:
+                    mid, mlabel, eff = self._resolve_model_and_effort_locked(
+                        str(t.get('provider') or 'claude'),
+                        model_req,
+                        str(t.get('effort') or ''),
+                    )
+                    t['model'] = mid
+                    t['model_label'] = mlabel
+                    t['effort'] = eff
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'set_effort':
+            eff_req = str(msg.get('effort') or '').strip().lower()
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None:
+                    mid, mlabel, eff = self._resolve_model_and_effort_locked(
+                        str(t.get('provider') or 'claude'),
+                        str(t.get('model') or ''),
+                        eff_req,
+                    )
+                    t['model'] = mid
+                    t['model_label'] = mlabel
+                    t['effort'] = eff
                     self._save_threads_locked()
             self._broadcast_state()
         elif op == 'set_mode':
@@ -1313,6 +1474,10 @@ class AssistantBroker:
             running_ids = list(self._turn_handles.keys())
         for tid in running_ids:
             self.stop_turn(tid)
+        if self._auth_refresh_timer and GLib is not None:
+            GLib.source_remove(self._auth_refresh_timer)
+            self._auth_refresh_timer = 0
+        self._auth_monitors.clear()
         if self._poll_timer and GLib is not None:
             GLib.source_remove(self._poll_timer)
             self._poll_timer = 0
