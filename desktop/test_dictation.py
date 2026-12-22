@@ -313,7 +313,7 @@ class DictationUnitTests(unittest.TestCase):
         self.assertEqual(wtype_calls[0][1]['input'], b'cat food')
         self.assertNotIn('cat', ' '.join(wtype_calls[0][0]))
 
-        # 4b. Verify large rewrites (> 16 backspaces / > 20 chars) chunk safely so Wayland 4 KiB client ring never overflows
+        # 4b. Verify large rewrites run in ONE single wtype invocation (2 FDs total, internal -s 6 pacing, zero FD ring overflow)
         wtype_calls.clear()
         long_repl = 'He and I were thinking about moving the launch date to Friday.'
         res_long = dictation.apply_stream_patch(
@@ -325,17 +325,12 @@ class DictationUnitTests(unittest.TestCase):
             env={},
         )
         self.assertEqual(res_long, 'typed')
-        # 40 backspaces split into 16 + 16 + 8; 62-char text split into <= 20-char stdin chunks.
-        for cmd_args, cmd_kw in wtype_calls:
-            self.assertLessEqual(cmd_args.count('BackSpace'), dictation._WTYPE_KEY_CHUNK)
-            if 'input' in cmd_kw and cmd_kw['input']:
-                self.assertLessEqual(len(cmd_kw['input'].decode('utf-8')), dictation._WTYPE_TEXT_CHUNK)
-        typed_concat = b''.join(kw.get('input', b'') for _, kw in wtype_calls).decode('utf-8')
-        self.assertEqual(typed_concat, long_repl)
-        total_bs = sum(cmd_args.count('BackSpace') for cmd_args, _ in wtype_calls)
-        self.assertEqual(total_bs, 40)
+        self.assertEqual(len(wtype_calls), 1, wtype_calls)
+        self.assertEqual(wtype_calls[0][0].count('BackSpace'), 40)
+        self.assertIn('-s', wtype_calls[0][0])
+        self.assertEqual(wtype_calls[0][1]['input'], long_repl.encode('utf-8'))
 
-        # 5. Verify plain Return in document editors vs Shift+Return in chat inputs
+        # 5. Verify plain Return runs in ONE single wtype invocation vs Shift+Return in chat inputs
         wtype_calls.clear()
         dictation.apply_stream_patch(
             0, 'Line 1\nLine 2', prefer_plain_return=True,
@@ -344,9 +339,8 @@ class DictationUnitTests(unittest.TestCase):
         )
         self.assertEqual([c[0] for c in wtype_calls], [
             ['/usr/bin/wtype', '-d', '2', '-'],
-            ['/usr/bin/wtype', '-k', 'Return'],
-            ['/usr/bin/wtype', '-d', '2', '-'],
         ])
+        self.assertEqual(wtype_calls[0][1]['input'], b'Line 1\nLine 2')
         wtype_calls.clear()
         dictation.apply_stream_patch(
             0, 'Line 1\nLine 2', prefer_plain_return=False,
@@ -493,7 +487,7 @@ class DictationUnitTests(unittest.TestCase):
         self.assertNotIn(secret, ' '.join(calls[0][0]))
         self.assertEqual(calls[0][1]['input'], secret.encode('utf-8'))
 
-        # Fallback: wl-copy with stdin when wtype missing
+            # Fallback: wl-copy with stdin when wtype missing
         calls.clear()
         res = dictation.deliver_text(
             secret,
@@ -504,6 +498,68 @@ class DictationUnitTests(unittest.TestCase):
         self.assertEqual(res, 'clipboard')
         self.assertEqual(calls[0][0], ['/usr/bin/wl-copy', '--type', 'text/plain;charset=utf-8'])
         self.assertEqual(calls[0][1]['input'], secret.encode('utf-8'))
+
+    def test_native_appkit_dictation_socket_and_private_field_guard(self):
+        my_pid = os.getpid()
+        received: list[dict] = []
+
+        # 1. Password / private field guard blocks dictation before opening mic.
+        srv_priv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        srv_priv.bind(f'\0lumen-dictation-{my_pid}'.encode('ascii'))
+        srv_priv.listen(2)
+
+        def priv_worker():
+            conn, _ = srv_priv.accept()
+            with conn:
+                conn.send(json.dumps({'ok': False, 'private': True}).encode('utf-8'))
+
+        import threading
+        t_priv = threading.Thread(target=priv_worker, daemon=True)
+        t_priv.start()
+        try:
+            target, blocked = dictation._NativeDictationTarget.connect(my_pid)
+            self.assertIsNone(target)
+            self.assertTrue(blocked)
+        finally:
+            srv_priv.close()
+            t_priv.join(timeout=2.0)
+
+        # 2. Live document session streams full text updates and finalizes cleanly with zero wtype calls.
+        srv_doc = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        srv_doc.bind(f'\0lumen-dictation-{my_pid}'.encode('ascii'))
+        srv_doc.listen(2)
+
+        def doc_worker():
+            conn, _ = srv_doc.accept()
+            with conn:
+                conn.send(json.dumps({'ok': True, 'mode': 'document'}).encode('utf-8'))
+                while True:
+                    raw = conn.recv(65536)
+                    if not raw:
+                        break
+                    msg = json.loads(raw.decode('utf-8'))
+                    received.append(msg)
+                    conn.send(json.dumps({'ok': True}).encode('utf-8'))
+                    if msg.get('final'):
+                        break
+
+        t_doc = threading.Thread(target=doc_worker, daemon=True)
+        t_doc.start()
+        try:
+            target, blocked = dictation._NativeDictationTarget.connect(my_pid)
+            self.assertFalse(blocked)
+            self.assertIsNotNone(target)
+            assert target is not None
+            self.assertEqual(target.mode, 'document')
+            self.assertTrue(target.apply('# Notes\n- Dog food', op='set', final=False))
+            self.assertTrue(target.apply('# Notes\n- Cat food', op='set', final=True))
+            t_doc.join(timeout=2.0)
+            self.assertEqual(received, [
+                {'op': 'set', 'text': '# Notes\n- Dog food', 'final': False},
+                {'op': 'set', 'text': '# Notes\n- Cat food', 'final': True},
+            ])
+        finally:
+            srv_doc.close()
 
     def test_opt_in_default_and_command_privacy(self):
         with tempfile.TemporaryDirectory() as tmp:

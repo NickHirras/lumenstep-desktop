@@ -985,6 +985,27 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 @interface NSEvent (LEGesture)
 - (CGFloat)magnification;
 @end
+@interface LEDictationToken : NSObject {
+  @public
+    LETab *tab;
+    LEDocument *doc;
+    NSRange initialRange;
+    NSString *originalReplaced;
+    NSString *appliedText;
+    NSUInteger expectedRevision;
+    BOOL touched;
+    BOOL finalized;
+}
+@end
+@implementation LEDictationToken
+- (void)dealloc {
+    [tab release];
+    [doc release];
+    [originalReplaced release];
+    [appliedText release];
+    [super dealloc];
+}
+@end
 @implementation LEText
 - (NSString *)accessibilityLabel {
     return owner && owner->tab ? [owner titleForTab:owner->tab] : @"Document";
@@ -1114,6 +1135,117 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     if (!tab || owner->detached || owner->loading) return nil;
     return List(tab, tab->doc, [NSNumber numberWithUnsignedInteger:tab->doc->editRevision],
                 [NSValue valueWithRange:tab->selection], [NSNumber numberWithUnsignedInteger:tab->base]);
+}
+- (id)lumenBeginDictationSession {
+    if (!owner || !owner->tab || owner->loading || owner->quitting || [LMReview activeIn:owner->window])
+        return nil;
+    if (owner->detached) [owner showSelection];
+    LETab *t = owner->tab;
+    NSUInteger bufLen = [t->doc->buffer length];
+    if (NSMaxRange(t->selection) > bufLen) return nil;
+    LEDictationToken *tok = [[LEDictationToken new] autorelease];
+    tok->tab = [t retain];
+    tok->doc = [t->doc retain];
+    tok->initialRange = t->selection;
+    tok->originalReplaced = [[t->doc->buffer substringWithRange:t->selection] copy];
+    tok->appliedText = [@"" copy];
+    tok->expectedRevision = t->doc->editRevision;
+    return tok;
+}
+- (void)lumenFinalizeDictationSession:(id)tokenObj {
+    if (![tokenObj isKindOfClass:[LEDictationToken class]]) return;
+    LEDictationToken *tok = (LEDictationToken *)tokenObj;
+    if (tok->finalized) return;
+    tok->finalized = YES;
+    if (!tok->touched || !tok->doc) return;
+    if (![tok->appliedText isEqualToString:tok->originalReplaced] &&
+        tok->doc->editRevision == tok->expectedRevision) {
+        [[tok->doc->history prepareWithInvocationTarget:tok->doc]
+            edit:NSMakeRange(tok->initialRange.location, [tok->appliedText length])
+            with:tok->originalReplaced];
+    }
+}
+- (BOOL)lumenUpdateDictationSession:(id)tokenObj
+                               text:(NSString *)rawText
+                                 op:(NSString *)op
+                           finalize:(BOOL)done {
+    if (![tokenObj isKindOfClass:[LEDictationToken class]]) return NO;
+    LEDictationToken *tok = (LEDictationToken *)tokenObj;
+    if (tok->finalized || !owner || owner->quitting || owner->loading ||
+        owner->tab != tok->tab || tok->tab->doc != tok->doc ||
+        tok->doc->editRevision != tok->expectedRevision ||
+        [LMReview activeIn:owner->window]) {
+        [self lumenFinalizeDictationSession:tok];
+        return NO;
+    }
+    NSString *nextText = [[[rawText ?: @"" stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+        stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"] retain];
+    BOOL isCancel = [op isEqualToString:@"cancel"];
+    if (isCancel && ![nextText length]) {
+        [nextText release];
+        nextText = [tok->originalReplaced retain];
+    }
+    LEBuffer *buf = tok->doc->buffer;
+    BOOL changed = NO;
+    if (!tok->touched) {
+        if ([nextText length] > 0 && !(isCancel && [nextText isEqualToString:tok->originalReplaced])) {
+            if (NSMaxRange(tok->initialRange) > [buf length] ||
+                ![[buf substringWithRange:tok->initialRange] isEqualToString:tok->originalReplaced]) {
+                [nextText release];
+                return NO;
+            }
+            [tok->doc->history disableUndoRegistration];
+            @try { [tok->tab edit:tok->initialRange with:nextText]; }
+            @finally { [tok->doc->history enableUndoRegistration]; }
+            tok->touched = YES;
+            [tok->appliedText release];
+            tok->appliedText = [nextText copy];
+            tok->expectedRevision = tok->doc->editRevision;
+            changed = YES;
+        }
+    } else if (![nextText isEqualToString:tok->appliedText]) {
+        NSUInteger prevLen = [tok->appliedText length], nextLen = [nextText length];
+        if (tok->initialRange.location + prevLen > [buf length] ||
+            ![[buf substringWithRange:NSMakeRange(tok->initialRange.location, prevLen)] isEqualToString:tok->appliedText]) {
+            [nextText release];
+            [self lumenFinalizeDictationSession:tok];
+            return NO;
+        }
+        NSUInteger common = 0, lim = MIN(prevLen, nextLen);
+        while (common < lim && [tok->appliedText characterAtIndex:common] == [nextText characterAtIndex:common])
+            common++;
+        if (common > 0 && common < prevLen && ([tok->appliedText characterAtIndex:common] & 0xfc00) == 0xdc00)
+            common--;
+        NSRange editRange = NSMakeRange(tok->initialRange.location + common, prevLen - common);
+        NSString *repl = [nextText substringFromIndex:common];
+        [tok->doc->history disableUndoRegistration];
+        @try { [tok->tab edit:editRange with:repl]; }
+        @finally { [tok->doc->history enableUndoRegistration]; }
+        [tok->appliedText release];
+        tok->appliedText = [nextText copy];
+        tok->expectedRevision = tok->doc->editRevision;
+        changed = YES;
+    }
+    [nextText release];
+    if (changed) {
+        if (!tok->doc->path && !tok->tab->language && [owner offersFormatting]) {
+            NSString *head = [buf substringWithRange:NSMakeRange(0, MIN((NSUInteger)512, [buf length]))];
+            if ([head length] && LELooksLikeMarkdown(head))
+                tok->tab->language = [@"Markdown" copy];
+        }
+        if (isCancel && [tok->appliedText isEqualToString:tok->originalReplaced]) {
+            tok->tab->selection = tok->initialRange;
+        }
+        [owner modified];
+        if (owner->detached || tok->tab->selection.location >= tok->tab->base + owner->pageLength)
+            [owner showSelection];
+        else {
+            [owner refresh];
+            [self scrollRangeToVisible:[self selectedRange]];
+        }
+    }
+    if (done) [self lumenFinalizeDictationSession:tok];
+    return YES;
 }
 - (void)paste:(id)sender {
     if (owner->detached) [owner showSelection];

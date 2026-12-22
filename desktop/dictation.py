@@ -2085,69 +2085,91 @@ def compute_stream_patch(prev_text: str, next_text: str) -> tuple[int, str]:
     return (len(prev_n) - common, next_n[common:])
 
 
-_WTYPE_KEY_CHUNK = 16
-_WTYPE_TEXT_CHUNK = 20
+class _NativeDictationTarget:
+    """Direct AF_UNIX SOCK_SEQPACKET text session to a focused native GNUstep app (`\\0lumen-dictation-<pid>`)."""
 
+    def __init__(self, sock: socket.socket, pid: int, mode: str = 'textview'):
+        self.sock = sock
+        self.pid = pid
+        self.mode = mode
 
-def _wtype_send_line(
-    wtype_bin: str,
-    text: str,
-    *,
-    leading_backspaces: int = 0,
-    run_fn=subprocess.run,
-    sleep_fn=time.sleep,
-) -> bool:
-    """Send backspaces and UTF-8 text via stdin in paced chunks so libwayland's 4 KiB client ring never overflows."""
-    rem_bs = max(0, int(leading_backspaces))
-    # Drain large backspace runs in <= 16-key chunks before typing replacement characters.
-    while rem_bs > _WTYPE_KEY_CHUNK:
-        ks = []
-        for _ in range(_WTYPE_KEY_CHUNK):
-            ks.extend(('-k', 'BackSpace'))
-        proc = run_fn(
-            [wtype_bin, *ks],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        if getattr(proc, 'returncode', 1) != 0:
+    @classmethod
+    def connect(cls, pid: int) -> tuple['_NativeDictationTarget | None', bool]:
+        """Return (target_or_none, blocked_by_private_field)."""
+        if not isinstance(pid, int) or pid <= 1:
+            return None, False
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        s.settimeout(0.25)
+        try:
+            s.connect(f'\0lumen-dictation-{pid}'.encode('ascii'))
+            raw_cred = s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            peer_pid, peer_uid, _ = struct.unpack('3i', raw_cred)
+            if peer_uid != os.getuid() or peer_pid != pid:
+                s.close()
+                return None, False
+            hello = s.recv(4096)
+            if not hello:
+                s.close()
+                return None, False
+            info = json.loads(hello.decode('utf-8'))
+            if isinstance(info, dict) and info.get('private'):
+                s.close()
+                return None, True
+            if not isinstance(info, dict) or not info.get('ok'):
+                s.close()
+                return None, False
+            s.settimeout(0.6)
+            return cls(s, pid, str(info.get('mode') or 'textview')), False
+        except (OSError, ValueError):
+            try:
+                s.close()
+            except OSError:
+                pass
+            return None, False
+
+    def apply(self, full_text: str, *, op: str = 'set', final: bool = False) -> bool:
+        if self.sock is None:
             return False
-        rem_bs -= _WTYPE_KEY_CHUNK
-        sleep_fn(0.010)
+        payload = json.dumps({
+            'op': op,
+            'text': unicodedata.normalize('NFC', full_text or ''),
+            'final': bool(final),
+        }).encode('utf-8')
+        if len(payload) > 65000:
+            return False
+        try:
+            self.sock.send(payload)
+            raw = self.sock.recv(4096)
+            if not raw:
+                self.close()
+                return False
+            reply = json.loads(raw.decode('utf-8'))
+            ok = bool(isinstance(reply, dict) and reply.get('ok'))
+            if final or not ok:
+                self.close()
+            return ok
+        except (OSError, ValueError):
+            self.close()
+            return False
 
-    ks = []
-    for _ in range(rem_bs):
+    def close(self) -> None:
+        s = self.sock
+        self.sock = None
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+def _wtype_build_backspaces(count: int) -> list[str]:
+    """Build paced BackSpace args inside ONE wtype process (avoids spawning multiple virtual-keyboard keymaps)."""
+    ks: list[str] = []
+    for idx in range(max(0, int(count))):
+        if idx > 0 and (idx % 12) == 0:
+            ks.extend(('-s', '6'))
         ks.extend(('-k', 'BackSpace'))
-
-    if not text:
-        if not ks:
-            return True
-        proc = run_fn(
-            [wtype_bin, *ks],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        return getattr(proc, 'returncode', 1) == 0
-
-    for off in range(0, len(text), _WTYPE_TEXT_CHUNK):
-        seg = text[off:off + _WTYPE_TEXT_CHUNK]
-        cmd = [wtype_bin, *ks, '-d', '2', '-'] if ks else [wtype_bin, '-d', '2', '-']
-        ks = []
-        proc = run_fn(
-            cmd,
-            input=seg.encode('utf-8'),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        if getattr(proc, 'returncode', 1) != 0:
-            return False
-        if off + _WTYPE_TEXT_CHUNK < len(text):
-            sleep_fn(0.008)
-    return True
+    return ks
 
 
 def apply_stream_patch(
@@ -2161,7 +2183,7 @@ def apply_stream_patch(
     sleep_fn=time.sleep,
     env=None,
 ) -> str:
-    """Apply an incremental (backspaces, insert_text) diff to the focused Wayland input via stdin."""
+    """Apply an incremental (backspaces, insert_text) diff to a non-GNUstep Wayland input via stdin."""
     environ = os.environ if env is None else env
     bs = max(0, int(backspaces))
     ins = unicodedata.normalize('NFC', insert_text or '')
@@ -2174,24 +2196,55 @@ def apply_stream_patch(
     wtype_bin = which_fn('wtype')
     if not wtype_bin:
         return 'unavailable'
-    nl_cmd = (
-        [wtype_bin, '-k', 'Return']
-        if prefer_plain_return
-        else [wtype_bin, '-M', 'shift', '-k', 'Return', '-m', 'shift']
-    )
+    ks = _wtype_build_backspaces(bs)
     try:
+        # When plain Return is allowed (or no newline is present), send everything in ONE single wtype
+        # invocation (only 1 virtual keyboard creation = 2 FDs total, never overflowing libwayland's 28-FD ring).
+        if '\n' not in ins or prefer_plain_return:
+            if ins:
+                proc = run_fn(
+                    [wtype_bin, *ks, '-d', '2', '-'],
+                    input=ins.encode('utf-8'),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                )
+            else:
+                proc = run_fn(
+                    [wtype_bin, *ks],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                )
+            return 'typed' if getattr(proc, 'returncode', 1) == 0 else 'unavailable'
+
         lines = ins.split('\n')
-        if not _wtype_send_line(
-            wtype_bin,
-            lines[0],
-            leading_backspaces=bs,
-            run_fn=run_fn,
-            sleep_fn=sleep_fn,
-        ):
-            return 'unavailable'
+        first_line = lines[0]
+        if first_line:
+            proc = run_fn(
+                [wtype_bin, *ks, '-d', '2', '-'],
+                input=first_line.encode('utf-8'),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            if getattr(proc, 'returncode', 1) != 0:
+                return 'unavailable'
+        elif ks:
+            proc = run_fn(
+                [wtype_bin, *ks],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            if getattr(proc, 'returncode', 1) != 0:
+                return 'unavailable'
         for extra_line in lines[1:]:
+            sleep_fn(0.018)
             proc_nl = run_fn(
-                nl_cmd,
+                [wtype_bin, '-M', 'shift', '-k', 'Return', '-m', 'shift'],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2199,13 +2252,17 @@ def apply_stream_patch(
             )
             if getattr(proc_nl, 'returncode', 1) != 0:
                 return 'unavailable'
-            if extra_line and not _wtype_send_line(
-                wtype_bin,
-                extra_line,
-                run_fn=run_fn,
-                sleep_fn=sleep_fn,
-            ):
-                return 'unavailable'
+            if extra_line:
+                sleep_fn(0.018)
+                proc_ln = run_fn(
+                    [wtype_bin, '-d', '2', '-'],
+                    input=extra_line.encode('utf-8'),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                )
+                if getattr(proc_ln, 'returncode', 1) != 0:
+                    return 'unavailable'
         return 'typed'
     except (OSError, subprocess.SubprocessError):
         return 'unavailable'
@@ -2220,7 +2277,9 @@ def deliver_text(
     sleep_fn=time.sleep,
     env=None,
 ) -> str:
-    """Deliver finalized dictated text over stdin via paced wtype chunks or safe wl-copy fallback."""
+    """Deliver finalized dictated text over stdin via single-process paced wtype or safe wl-copy fallback."""
+    (void_sleep := sleep_fn)  # preserve keyword compatibility
+    del void_sleep
     environ = os.environ if env is None else env
     if not text:
         return 'empty'
@@ -2231,28 +2290,18 @@ def deliver_text(
         if capture_file:
             _atomic_write_private(Path(capture_file), text.encode('utf-8'), 0o600)
             return 'test'
-    payload = text.encode('utf-8')
+    payload = unicodedata.normalize('NFC', text).encode('utf-8')
     wtype_bin = which_fn('wtype')
     if wtype_bin:
         try:
-            lines = unicodedata.normalize('NFC', text).split('\n')
-            ok = True
-            for idx, ln in enumerate(lines):
-                if idx > 0:
-                    proc_nl = run_fn(
-                        [wtype_bin, '-k', 'Return'],
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=5,
-                    )
-                    if getattr(proc_nl, 'returncode', 1) != 0:
-                        ok = False
-                        break
-                if ln and not _wtype_send_line(wtype_bin, ln, run_fn=run_fn, sleep_fn=sleep_fn):
-                    ok = False
-                    break
-            if ok:
+            proc = run_fn(
+                [wtype_bin, '-d', '2', '-'],
+                input=payload,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            if getattr(proc, 'returncode', 1) == 0:
                 return 'typed'
         except (OSError, subprocess.SubprocessError):
             pass
@@ -2409,6 +2458,7 @@ class DictationController:
         self._polish_pause_checked_bytes = 0
         self._test_stream_idx = 0
         self._stream_supported = True
+        self._native_target: _NativeDictationTarget | None = None
         self.patch_history: list[tuple[int, str]] = []
 
         # Control socket & trigger file watchers
@@ -2575,13 +2625,25 @@ class DictationController:
     def is_locked(self) -> bool:
         return self.lock_path.exists()
 
-    def _current_focused_window(self):
+    def _current_focused_window_and_pid(self) -> tuple[object, int]:
         switcher = getattr(self.desktop, 'switcher', None)
         live = getattr(switcher, 'live_windows', None) or ()
         for win in live:
             if isinstance(win, dict) and win.get('focused'):
-                return win.get('id') or win.get('app_id') or None
-        return None
+                wid = win.get('id') or win.get('app_id') or None
+                raw_pid = win.get('pid')
+                pid = int(raw_pid) if isinstance(raw_pid, int) else 0
+                return wid, pid
+        return None, 0
+
+    def _current_focused_window(self):
+        return self._current_focused_window_and_pid()[0]
+
+    def _close_native_target(self) -> None:
+        nt = self._native_target
+        self._native_target = None
+        if nt is not None:
+            nt.close()
 
     def on_focus_changed(self, new_window_id) -> None:
         """Immediately abort active capture if keyboard focus moves to another window."""
@@ -2764,11 +2826,19 @@ class DictationController:
             return False
 
         source_name, muted, _available = self._source_status()
+        focused_wid, focused_pid = self._current_focused_window_and_pid()
+        self._close_native_target()
+        native_target, blocked_private = _NativeDictationTarget.connect(focused_pid)
+        if blocked_private:
+            self._last_error = ''
+            self._last_note = 'Voice Dictation is disabled in password fields.'
+            self._emit_settings_change()
+            return False
         self._cancel_idle_unload()
         self._last_error = ''
         self._last_note = ''
         self._session_seq += 1
-        self._focused_window_id = self._current_focused_window()
+        self._focused_window_id = focused_wid
         self.started_at = time.monotonic()
         self.elapsed = 0.0
         self.last_rms = 0.0
@@ -2776,6 +2846,9 @@ class DictationController:
         self._envelope_step = 0
         self.bars = [0.12] * WAVEFORM_BARS
         self._reset_streaming_state()
+        self._native_target = native_target
+        if native_target is not None:
+            self._stream_supported = True
 
         if muted:
             self.state = 'muted'
@@ -2903,15 +2976,23 @@ class DictationController:
         target = self._format_utterance_with_sep(target_body)
         bs, ins = compute_stream_patch(self._active_utterance_text, target)
         if bs > 0 or ins:
-            res = apply_stream_patch(
-                bs,
-                ins,
-                prefer_plain_return=self._focused_prefers_plain_return(),
-                on_patch=lambda b, s: self.patch_history.append((b, s)),
-            )
-            if res == 'unavailable':
-                self._stream_supported = False
-                return False
+            if self._native_target is not None:
+                live_full_native = self._sealed_prefix + target
+                if not self._native_target.apply(live_full_native, op='set', final=False):
+                    self._close_native_target()
+                    self.abort(reason='focus_lost')
+                    return False
+                self.patch_history.append((bs, ins))
+            else:
+                res = apply_stream_patch(
+                    bs,
+                    ins,
+                    prefer_plain_return=self._focused_prefers_plain_return(),
+                    on_patch=lambda b, s: self.patch_history.append((b, s)),
+                )
+                if res == 'unavailable':
+                    self._stream_supported = False
+                    return False
             self._active_utterance_text = target
             if test_mode_enabled():
                 cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
@@ -3340,7 +3421,24 @@ class DictationController:
                     if self._stopped or self.is_locked():
                         return False
                     if err:
+                        self._close_native_target()
                         self._last_error = err
+                    elif self._native_target is not None:
+                        final_target = self._format_utterance_with_sep(final_prose) if final_prose else ''
+                        bs, ins = compute_stream_patch(self._active_utterance_text, final_target)
+                        if bs > 0 or ins:
+                            self.patch_history.append((bs, ins))
+                        full_text = self._sealed_prefix + final_target
+                        self._native_target.apply(full_text, op='set', final=True)
+                        self._close_native_target()
+                        if full_text:
+                            if callable(self.on_commit):
+                                self.on_commit(full_text)
+                            if test_mode_enabled():
+                                cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
+                                if cap:
+                                    _atomic_write_private(Path(cap), full_text.encode('utf-8'), 0o600)
+                        self._last_note = ''
                     else:
                         if had_streamed and self._stream_supported:
                             final_target = self._format_utterance_with_sep(final_prose) if final_prose else ''
@@ -3431,7 +3529,18 @@ class DictationController:
         self._active_wav = None
         # If the user explicitly cancelled while the target editor still owns focus,
         # cleanly roll back any uncommitted words streamed during the active utterance.
-        if reason == 'cancelled' and self._active_utterance_text and not self.is_locked():
+        if self._native_target is not None:
+            if reason == 'cancelled' and not self.is_locked():
+                self._native_target.apply(self._sealed_prefix, op='cancel', final=True)
+                if test_mode_enabled():
+                    cap = (os.environ.get('LUMEN_DICTATION_CAPTURE_FILE') or '').strip()
+                    if cap:
+                        if self._sealed_prefix:
+                            _atomic_write_private(Path(cap), self._sealed_prefix.encode('utf-8'), 0o600)
+                        else:
+                            Path(cap).unlink(missing_ok=True)
+            self._close_native_target()
+        elif reason == 'cancelled' and self._active_utterance_text and not self.is_locked():
             current_focus = self._current_focused_window()
             if self._focused_window_id is None or current_focus == self._focused_window_id:
                 rollback_n = len(unicodedata.normalize('NFC', self._active_utterance_text))

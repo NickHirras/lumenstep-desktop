@@ -734,6 +734,265 @@ static void sendJSONOnFD(int fd, NSDictionary *dict) {
     }
 }
 
+// ============================================================================
+// Direct Live Dictation Session Socket (\0lumen-dictation-<pid>)
+// ============================================================================
+
+@interface NSObject (LMDictationDocumentHooks)
+- (id)lumenBeginDictationSession;
+- (BOOL)lumenUpdateDictationSession:(id)token text:(NSString *)text op:(NSString *)op finalize:(BOOL)done;
+- (void)lumenFinalizeDictationSession:(id)token;
+@end
+
+@interface LMDictationSession : NSObject {
+@public
+    int fd;
+    guint sourceId;
+    NSWindow *window;
+    NSTextView *view;
+    id delegate;
+    id customToken;
+    NSRange initialRange;
+    NSString *originalReplaced;
+    NSString *appliedText;
+    BOOL touched;
+    BOOL finalized;
+}
+- (void)finishAndClose;
+@end
+
+static LMDictationSession *activeDictationSession = nil;
+
+@implementation LMDictationSession
+- (void)finishAndClose {
+    if (!finalized) {
+        finalized = YES;
+        if (customToken && [view respondsToSelector:@selector(lumenFinalizeDictationSession:)]) {
+            [(id)view lumenFinalizeDictationSession:customToken];
+        } else if (touched && view) {
+            [view breakUndoCoalescing];
+        }
+    }
+    if (sourceId) { g_source_remove(sourceId); sourceId = 0; }
+    if (fd >= 0) { close(fd); fd = -1; }
+}
+- (void)dealloc {
+    [self finishAndClose];
+    [window release];
+    [view release];
+    [customToken release];
+    [originalReplaced release];
+    [appliedText release];
+    [super dealloc];
+}
+@end
+
+static BOOL isTrustedDictationPeer(pid_t pid) {
+    const char *testEnv = getenv("LUMEN_DICTATION_TEST");
+    if (testEnv && !strcmp(testEnv, "1")) return YES;
+    char procPath[64];
+    snprintf(procPath, sizeof(procPath), "/proc/%d/cmdline", (int)pid);
+    int cfd = open(procPath, O_RDONLY | O_CLOEXEC);
+    if (cfd < 0) return NO;
+    char buf[2048];
+    ssize_t n = read(cfd, buf, sizeof(buf) - 1);
+    close(cfd);
+    if (n <= 0) return NO;
+    buf[n] = '\0';
+    ssize_t off = 0;
+    while (off < n) {
+        const char *arg = buf + off;
+        size_t alen = strlen(arg);
+        const char *suffix = "/desktop/shell.py";
+        size_t slen = strlen(suffix);
+        if (alen >= slen && !strcmp(arg + alen - slen, suffix)) return YES;
+        off += (ssize_t)alen + 1;
+    }
+    return NO;
+}
+
+static BOOL applyGenericDictationUpdate(LMDictationSession *sess, NSString *rawText, NSString *op, BOOL done) {
+    NSTextView *tv = sess->view;
+    if (!tv || ![sess->window isVisible] || [tv window] != sess->window ||
+        [tv delegate] != sess->delegate || !acceptsHistory(tv) || privateEditor(tv))
+        return NO;
+    Class review = NSClassFromString(@"LMReview");
+    if (review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:sess->window])
+        return NO;
+    NSString *nextText = [[rawText ?: @"" stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+        stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    BOOL isCancel = [op isEqualToString:@"cancel"];
+    if (isCancel && ![nextText length]) nextText = sess->originalReplaced ?: @"";
+    NSString *full = [tv string] ?: @"";
+
+    if (!sess->touched) {
+        if ([nextText length] > 0 && !(isCancel && [nextText isEqualToString:sess->originalReplaced])) {
+            if (NSMaxRange(sess->initialRange) > [full length] ||
+                ![[full substringWithRange:sess->initialRange] isEqualToString:sess->originalReplaced])
+                return NO;
+            [tv breakUndoCoalescing];
+            if (![tv shouldChangeTextInRange:sess->initialRange replacementString:nextText])
+                return NO;
+            [tv replaceCharactersInRange:sess->initialRange withString:nextText];
+            [tv didChangeText];
+            NSRange caret = NSMakeRange(sess->initialRange.location + [nextText length], 0);
+            [tv setSelectedRange:caret];
+            [tv scrollRangeToVisible:caret];
+            sess->touched = YES;
+            [sess->appliedText release];
+            sess->appliedText = [nextText copy];
+        }
+    } else if (![nextText isEqualToString:sess->appliedText]) {
+        NSUInteger prevLen = [sess->appliedText length], nextLen = [nextText length];
+        if (sess->initialRange.location + prevLen > [full length] ||
+            ![[full substringWithRange:NSMakeRange(sess->initialRange.location, prevLen)] isEqualToString:sess->appliedText])
+            return NO;
+        NSUInteger common = 0, lim = MIN(prevLen, nextLen);
+        while (common < lim && [sess->appliedText characterAtIndex:common] == [nextText characterAtIndex:common])
+            common++;
+        if (common > 0 && common < prevLen && ([sess->appliedText characterAtIndex:common] & 0xfc00) == 0xdc00)
+            common--;
+        NSRange editRange = NSMakeRange(sess->initialRange.location + common, prevLen - common);
+        NSString *repl = [nextText substringFromIndex:common];
+        if (![tv shouldChangeTextInRange:editRange replacementString:repl])
+            return NO;
+        [tv replaceCharactersInRange:editRange withString:repl];
+        [tv didChangeText];
+        NSRange caret = (isCancel && [nextText isEqualToString:sess->originalReplaced])
+            ? sess->initialRange
+            : NSMakeRange(sess->initialRange.location + nextLen, 0);
+        [tv setSelectedRange:caret];
+        [tv scrollRangeToVisible:caret];
+        [sess->appliedText release];
+        sess->appliedText = [nextText copy];
+    }
+    if (done && sess->touched && !sess->finalized) {
+        [tv breakUndoCoalescing];
+        sess->finalized = YES;
+    }
+    return YES;
+}
+
+static gboolean handleDictationRequest(int fd, GIOCondition flags, gpointer context) {
+    LMDictationSession *sess = (LMDictationSession *)context;
+    if (flags & (G_IO_HUP | G_IO_ERR)) goto close_session;
+    char buf[65536];
+    ssize_t n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+    if (n <= 0) goto close_session;
+    NSData *raw = [NSData dataWithBytesNoCopy:buf length:(NSUInteger)n freeWhenDone:NO];
+    NSDictionary *req = [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL];
+    if (![req isKindOfClass:[NSDictionary class]]) goto close_session;
+    NSString *op = [req objectForKey:@"op"];
+    if (![op isKindOfClass:[NSString class]]) op = @"set";
+    NSString *text = [req objectForKey:@"text"];
+    if (![text isKindOfClass:[NSString class]]) text = @"";
+    BOOL done = [[req objectForKey:@"final"] boolValue];
+
+    BOOL ok = NO;
+    if (sess->customToken && [sess->view respondsToSelector:@selector(lumenUpdateDictationSession:text:op:finalize:)]) {
+        ok = [(id)sess->view lumenUpdateDictationSession:sess->customToken text:text op:op finalize:done];
+    } else {
+        ok = applyGenericDictationUpdate(sess, text, op, done);
+    }
+    sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"]);
+    if (!ok || done) goto close_session;
+    return G_SOURCE_CONTINUE;
+
+close_session:
+    sess->sourceId = 0;
+    [sess finishAndClose];
+    if (activeDictationSession == sess) activeDictationSession = nil;
+    [sess release];
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean captureDictation(int listener, GIOCondition flags, gpointer unused) {
+    (void)flags; (void)unused;
+    int fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0) return G_SOURCE_CONTINUE;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+        peer.uid != getuid() || !isTrustedDictationPeer(peer.pid))
+        goto reject;
+
+    NSWindow *window = [NSApp keyWindow] ?: [NSApp mainWindow];
+    id responder = [window firstResponder];
+    if (privateEditor(responder)) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"ok",
+            [NSNumber numberWithBool:YES], @"private", nil]);
+        goto reject;
+    }
+    if (!window || ![responder isKindOfClass:[NSTextView class]] || !acceptsHistory(responder)) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"ok",
+            [NSNumber numberWithBool:NO], @"editable", nil]);
+        goto reject;
+    }
+    Class review = NSClassFromString(@"LMReview");
+    if (review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:window]) {
+        sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"]);
+        goto reject;
+    }
+
+    NSTextView *tv = (NSTextView *)responder;
+    id customToken = nil;
+    if ([tv respondsToSelector:@selector(lumenBeginDictationSession)]) {
+        customToken = [(id)tv lumenBeginDictationSession];
+        if (!customToken) {
+            sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"]);
+            goto reject;
+        }
+    }
+
+    if (activeDictationSession) {
+        LMDictationSession *old = activeDictationSession;
+        activeDictationSession = nil;
+        [old finishAndClose];
+        [old release];
+    }
+
+    LMDictationSession *sess = [LMDictationSession new];
+    sess->fd = fd;
+    sess->window = [window retain];
+    sess->view = [tv retain];
+    sess->delegate = [tv delegate];
+    sess->customToken = [customToken retain];
+    if (!customToken) {
+        NSString *full = [tv string] ?: @"";
+        NSRange sel = [tv selectedRange];
+        if (NSMaxRange(sel) > [full length]) sel = NSMakeRange([full length], 0);
+        sess->initialRange = sel;
+        sess->originalReplaced = [[full substringWithRange:sel] copy];
+    } else {
+        sess->originalReplaced = [@"" copy];
+    }
+    sess->appliedText = [@"" copy];
+    activeDictationSession = sess;
+    sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"ok",
+        customToken ? @"document" : @"textview", @"mode", nil]);
+    sess->sourceId = g_unix_fd_add(fd, G_IO_IN | G_IO_HUP | G_IO_ERR, handleDictationRequest, sess);
+    return G_SOURCE_CONTINUE;
+
+reject:
+    close(fd);
+    return G_SOURCE_CONTINUE;
+}
+
+static void registerDictation(void) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    int n = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "lumen-dictation-%d", getpid());
+    if (bind(fd, (void *)&addr, offsetof(struct sockaddr_un, sun_path) + 1 + n) || listen(fd, 2)) {
+        close(fd);
+        return;
+    }
+    g_unix_fd_add(fd, G_IO_IN, captureDictation, NULL);
+}
+
 static BOOL matchRegex(NSString *text, NSString *pattern) {
     NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern
         options:NSRegularExpressionCaseInsensitive error:NULL];
@@ -1663,6 +1922,7 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     registerHistory();
     registerQuickInsert();
     registerActions();
+    registerDictation();
     installQuickInsertContextMenus();
     [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(willTerminate:)
         name:NSApplicationWillTerminateNotification object:nil];
