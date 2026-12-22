@@ -100,6 +100,7 @@ class AIEngineUnitTests(unittest.TestCase):
         self.assertNotIn('--api-key', cmd)
         self.assertIn('--offline', cmd)
         self.assertIn('--no-webui', cmd)
+        self.assertEqual(cmd[cmd.index('--reasoning') + 1], 'off')
         self.assertEqual(cmd[cmd.index('--reasoning-budget') + 1], '0')
         self.assertEqual(cmd[cmd.index('--threads') + 1], '8')
         self.assertEqual(cmd[cmd.index('-ngl') + 1], '99')
@@ -209,6 +210,25 @@ class AIEngineUnitTests(unittest.TestCase):
         kept, requested = dictation.extract_polish_request('we teh team will recieve teh parts tomorrow, polish that')
         self.assertTrue(requested)
         self.assertEqual(kept, 'we teh team will recieve teh parts tomorrow')
+        # Dangling partial ", polish" or standalone "Polish" is held while streaming, while "buy nail polish" streams intact!
+        dangling_kept, dangling_req = dictation.extract_polish_request('we teh team will recieve parts, polish', streaming=True)
+        self.assertFalse(dangling_req)
+        self.assertEqual(dangling_kept, 'we teh team will recieve parts')
+        solo_kept, solo_req = dictation.extract_polish_request('Polish', streaming=True)
+        self.assertFalse(solo_req)
+        self.assertEqual(solo_kept, '')
+        nail_kept, nail_req = dictation.extract_polish_request('buy nail polish', streaming=True)
+        self.assertFalse(nail_req)
+        self.assertEqual(nail_kept, 'buy nail polish')
+        # accept_polished_dictation preserves line breaks and rejects chatbot preambles.
+        self.assertEqual(
+            dictation.accept_polished_dictation('Me and him was ready.\n', 'He and I were ready.'),
+            'He and I were ready.\n',
+        )
+        self.assertEqual(
+            dictation.accept_polished_dictation('Can you send the Q3 report?', 'Sure, here is the Q3 report!'),
+            'Can you send the Q3 report?',
+        )
         self.assertTrue(dictation._LEADING_SESSION_EDIT_RE.match('Polish that'))
         self.assertTrue(dictation._LEADING_SESSION_EDIT_RE.match(dictation._strip_fillers('um, clean that up').strip()))
 

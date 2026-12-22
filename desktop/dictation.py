@@ -360,15 +360,33 @@ _INLINE_DELETE_LINE_RE = re.compile(
     r'(?:[,.;:!?]*\s+|\A)(?:(?:delete|erase)\s+last\s+line|clear\s+line)\b[\s,.:;]*',
     re.I,
 )
+_POLISH_CMD_CORE_RE = (
+    r'(?:please\s+)?(?:'
+    r'polish\s+(?:that|this|it)(?:\s+up)?'
+    r'|clean\s+(?:that|this|it)\s+up'
+    r'|proofread\s+(?:that|this|it)'
+    r')'
+)
 _POLISH_TRAILING_RE = re.compile(
-    r'(?:[,.;:!?\u2014-]*\s+|\A)(?:please\s+)?(?:polish\s+that|clean\s+that\s+up|proofread\s+that)\b[\s,.!?:;]*$',
+    rf'(?:[,.;:!?\u2014-]*\s+|\A)(?:(?:um+|uh+|er+|ah+|oh|and|so)[,\s]+)*{_POLISH_CMD_CORE_RE}\b[\s,.!?:;…]*$',
+    re.I,
+)
+_DANGLING_POLISH_RE = re.compile(
+    r'(?:[,.;:!?\u2014-]+\s*(?:(?:um+|uh+|er+|ah+)[,\s]+)*(?:please\s+)?(?:polish|clean(?:\s+(?:that|this|it))?|proofread)'
+    r'|\s+please\s+(?:polish|clean(?:\s+(?:that|this|it))?|proofread)'
+    r'|\A\s*(?:(?:um+|uh+|er+|ah+)[,\s]+)*(?:please\s+)?(?:polish|clean\s+(?:that|this|it)|proofread))'
+    r'\s*[,.;:…]*$',
+    re.I,
+)
+_LEADING_POLISH_ONLY_RE = re.compile(
+    rf'^\s*(?:(?:oh|um+|uh+|er+|ah+)[,\s]+)*{_POLISH_CMD_CORE_RE}\b[\s,.!?:;…]*$',
     re.I,
 )
 _LEADING_SESSION_EDIT_RE = re.compile(
     r'^\s*(?:(?:oh|no|wait)[,\s]+)?(?:'
     r'scratch\s+that|never\s+mind|forget\s+that|delete\s+that|undo\s+that'
     r'|(?:delete|erase)\s+last\s+(?:word|line)|clear\s+line'
-    r'|(?:please\s+)?(?:polish\s+that|clean\s+that\s+up|proofread\s+that)'
+    rf'|{_POLISH_CMD_CORE_RE}'
     r'|no[\s,]+wait|oh[\s,]+wait|wait[\s,]+no|i\s+mean|make\s+that|actually(?=\s*[,:]|\s+\S)'
     r')\b',
     re.I,
@@ -808,16 +826,50 @@ def clean_whisper_raw_output(raw_text: str) -> str:
     return '\n'.join(ln for ln in lines if ln).strip()
 
 
-def extract_polish_request(raw_text: str) -> tuple[str, bool]:
-    """Strip a trailing spoken 'polish that' / 'clean that up' command if present."""
+def extract_polish_request(raw_text: str, *, streaming: bool = False) -> tuple[str, bool]:
+    """Strip a trailing spoken 'polish that' / 'clean that up' / 'proofread that' command if present."""
     if not isinstance(raw_text, str) or not raw_text.strip():
         return '', False
-    cleaned = _strip_fillers(clean_whisper_raw_output(raw_text)).strip()
+    cleaned = clean_whisper_raw_output(raw_text).strip()
+    if not cleaned:
+        return '', False
     m = _POLISH_TRAILING_RE.search(cleaned)
-    if not m:
-        return raw_text, False
-    kept = cleaned[:m.start()].rstrip(' ,;:')
-    return kept, True
+    if m:
+        kept = cleaned[:m.start()].rstrip(' ,;:')
+        return kept, True
+    if streaming:
+        dm = _DANGLING_POLISH_RE.search(cleaned)
+        if dm:
+            return cleaned[:dm.start()].rstrip(' ,;:'), False
+    return raw_text, False
+
+
+_CHATBOT_PREAMBLE_RE = re.compile(
+    r'^(?:sure[,!.\s]|certainly[,!.\s]|of course[,!.\s]|here(?:\'s| is)\b|i can(?:not|\'t)\b|as an ai\b)',
+    re.I,
+)
+
+
+def accept_polished_dictation(original: str, candidate: str) -> str:
+    """Validate local LLM dictation polish output and preserve leading/trailing line breaks."""
+    if not isinstance(original, str) or not original.strip():
+        return original
+    if not isinstance(candidate, str):
+        return original
+    lead_nls = len(original) - len(original.lstrip('\n'))
+    trail_nls = len(original) - len(original.rstrip('\n'))
+    orig_core = original.strip()
+    cand_core = candidate.strip()
+    if not cand_core:
+        return original
+    ratio = len(cand_core) / max(1, len(orig_core))
+    if not (0.40 <= ratio <= 2.2):
+        return original
+    if _CHATBOT_PREAMBLE_RE.match(cand_core) and not _CHATBOT_PREAMBLE_RE.match(orig_core):
+        return original
+    if orig_core.count('\n') >= 2 and cand_core.count('\n') == 0:
+        return original
+    return ('\n' * min(2, lead_nls)) + cand_core + ('\n' * min(2, trail_nls))
 
 
 def refine_prose(raw_text: str, clean_speech: bool = True, *, streaming: bool = False) -> str:
@@ -1918,18 +1970,31 @@ class AudioRecorder:
         self._reader.start()
         return wav_path
 
-    def get_utterance_snapshot(self) -> tuple[bytes, float]:
-        """Return (active_utterance_pcm_bytes, trailing_silence_seconds)."""
+    def get_utterance_snapshot(self) -> tuple[bytes, float, float]:
+        """Return (active_utterance_pcm_bytes, trailing_silence_seconds, snapshot_monotonic)."""
         now = time.monotonic()
         with self._lock:
             pcm = bytes(self._utterance_pcm)
             silence_sec = max(0.0, now - self._last_speech_at) if self._last_speech_at > 0 else 0.0
-        return pcm, silence_sec
+        return pcm, silence_sec, now
 
     def reset_utterance(self) -> None:
         with self._lock:
             self._utterance_pcm = bytearray()
             self._last_speech_at = time.monotonic()
+
+    def consume_utterance(self, n_bytes: int, snapshot_mono: float = 0.0) -> None:
+        """Drop a sealed utterance prefix without losing speech that started while polishing."""
+        with self._lock:
+            if snapshot_mono > 0.0 and self._last_speech_at <= snapshot_mono:
+                self._utterance_pcm = bytearray()
+                self._last_speech_at = time.monotonic()
+            else:
+                drop = max(0, min(int(n_bytes), len(self._utterance_pcm)))
+                if drop > 0:
+                    del self._utterance_pcm[:drop]
+                if not self._utterance_pcm:
+                    self._last_speech_at = time.monotonic()
 
     def _read_loop(self, proc: subprocess.Popen, fd: int) -> None:
         stream = proc.stdout
@@ -2271,12 +2336,14 @@ class DictationController:
         self._sealed_prefix = ''
         self._utterance_history: list[tuple[str, str]] = []
         self._unsealed_context_raw = ''
+        self._unsealed_trailing_ws = ''
         self._active_utterance_text = ''
         self._prev_stream_refined = ''
         self._utterance_sep = ''
         self._stream_busy = False
         self._last_stream_at = 0.0
         self._last_decoded_bytes = 0
+        self._polish_pause_checked_bytes = 0
         self._test_stream_idx = 0
         self._stream_supported = True
         self.patch_history: list[tuple[int, str]] = []
@@ -2674,11 +2741,20 @@ class DictationController:
             self.preview = 'Speak naturally — words stream and self-correct as you talk.'
         if backend.get('backend') == 'whisper_vulkan' and backend.get('stream_binary') and not test_mode_enabled():
             self._pool.submit(self.stream_worker.ensure_warm, backend)
+        ai_ctrl = self._ai_polish_controller()
+        if ai_ctrl is not None and hasattr(ai_ctrl, 'prewarm_async') and not test_mode_enabled():
+            ai_ctrl.prewarm_async()
         self._show_pill()
         self._start_tick()
         self._notify_privacy()
         self._emit_settings_change()
         return True
+
+    def _ai_polish_controller(self):
+        ai_ctrl = getattr(self.desktop, 'ai', None)
+        if ai_ctrl is not None and hasattr(ai_ctrl, 'is_feature_ready') and ai_ctrl.is_feature_ready('dictation'):
+            return ai_ctrl
+        return None
 
     def _focused_prefers_plain_return(self) -> bool:
         switcher = getattr(self.desktop, 'switcher', None)
@@ -2693,12 +2769,14 @@ class DictationController:
         self._sealed_prefix = ''
         self._utterance_history = []
         self._unsealed_context_raw = ''
+        self._unsealed_trailing_ws = ''
         self._active_utterance_text = ''
         self._prev_stream_refined = ''
         self._utterance_sep = ''
         self._stream_busy = False
         self._last_stream_at = 0.0
         self._last_decoded_bytes = 0
+        self._polish_pause_checked_bytes = 0
         self._test_stream_idx = 0
         self._stream_supported = bool(test_mode_enabled() or shutil.which('wtype'))
         self.patch_history = []
@@ -2712,17 +2790,25 @@ class DictationController:
             self._utterance_sep = ' '
 
     def _prepare_raw_with_cross_pause_edits(self, raw_text: str) -> str:
-        """If a new utterance after a pause begins with a correction/deletion command, unseal the prior clause."""
+        """If a new utterance after a pause begins with a correction/deletion/polish command, unseal the prior clause."""
         if not raw_text:
             return ''
         if not self._unsealed_context_raw and not self._active_utterance_text and self._utterance_history:
             stripped = _strip_fillers(clean_whisper_raw_output(raw_text)).strip()
             if _LEADING_SESSION_EDIT_RE.match(stripped):
+                trailing_ws = ''
+                # If user dictated a sentence, said "Enter" / "New line", and then said "Polish that",
+                # reach across the pure-newline break to polish the sentence while keeping the break.
+                if _LEADING_POLISH_ONLY_RE.match(stripped):
+                    while len(self._utterance_history) >= 2 and not self._utterance_history[-1][0].strip():
+                        ws_typed, _ = self._utterance_history.pop()
+                        trailing_ws = ws_typed + trailing_ws
                 prev_typed, prev_raw = self._utterance_history.pop()
                 self._sealed_prefix = ''.join(ch for ch, _ in self._utterance_history)
                 self._recompute_sep_from_sealed()
-                self._active_utterance_text = prev_typed
+                self._active_utterance_text = prev_typed + trailing_ws
                 self._unsealed_context_raw = prev_raw
+                self._unsealed_trailing_ws = trailing_ws
         if self._unsealed_context_raw:
             return f'{self._unsealed_context_raw}, {raw_text}'
         return raw_text
@@ -2730,18 +2816,27 @@ class DictationController:
     def _format_utterance_with_sep(self, body: str) -> str:
         if not body:
             return ''
-        if body.startswith('\n'):
-            if self._sealed_prefix.endswith('\n') and not body.startswith('\n\n') and body != '\n':
-                return body[1:]
-            return body
+        with_tail = body + self._unsealed_trailing_ws
+        if with_tail.startswith('\n'):
+            if self._sealed_prefix.endswith('\n') and not with_tail.startswith('\n\n') and with_tail != '\n':
+                return with_tail[1:]
+            return with_tail
         if self._sealed_prefix and not self._sealed_prefix.endswith('\n'):
-            if _LIST_OR_HEADING_PREFIX_RE.match(body) or body in ('- ', '- [ ] ', '# ', '## '):
-                return '\n' + body
+            if _LIST_OR_HEADING_PREFIX_RE.match(with_tail) or with_tail in ('- ', '- [ ] ', '# ', '## '):
+                return '\n' + with_tail
         if self._utterance_sep:
-            return self._utterance_sep + body
-        return body
+            return self._utterance_sep + with_tail
+        return with_tail
 
-    def _apply_live_utterance_target(self, target_body: str, *, raw_source: str = '', seal: bool = False) -> bool:
+    def _apply_live_utterance_target(
+        self,
+        target_body: str,
+        *,
+        raw_source: str = '',
+        seal: bool = False,
+        consumed_bytes: int = 0,
+        snapshot_mono: float = 0.0,
+    ) -> bool:
         target = self._format_utterance_with_sep(target_body)
         bs, ins = compute_stream_patch(self._active_utterance_text, target)
         if bs > 0 or ins:
@@ -2771,15 +2866,140 @@ class DictationController:
             self.preview = '↵ New line'
         if seal:
             if self._active_utterance_text:
-                self._utterance_history.append((self._active_utterance_text, raw_source or target_body))
+                trailing_ws = self._unsealed_trailing_ws
+                if trailing_ws and self._active_utterance_text.endswith(trailing_ws):
+                    core_typed = self._active_utterance_text[:-len(trailing_ws)]
+                    if core_typed:
+                        self._utterance_history.append((core_typed, raw_source or target_body))
+                    self._utterance_history.append((trailing_ws, '\n'))
+                else:
+                    self._utterance_history.append((self._active_utterance_text, raw_source or target_body))
                 self._sealed_prefix = ''.join(ch for ch, _ in self._utterance_history)
             self._active_utterance_text = ''
             self._unsealed_context_raw = ''
+            self._unsealed_trailing_ws = ''
             self._prev_stream_refined = ''
             self._recompute_sep_from_sealed()
-            self.recorder.reset_utterance()
+            if consumed_bytes > 0:
+                self.recorder.consume_utterance(consumed_bytes, snapshot_mono)
+            else:
+                self.recorder.reset_utterance()
             self._last_decoded_bytes = 0
+            self._polish_pause_checked_bytes = 0
         return True
+
+    def _handle_stream_transcript(
+        self,
+        raw_text: str,
+        *,
+        speaking_now: bool,
+        should_seal: bool,
+        silence_sec: float,
+        session_seq: int,
+        decoded_len: int = 0,
+        snapshot_mono: float = 0.0,
+    ) -> None:
+        clean_speech = bool(self.config.clean_speech)
+        ai_ctrl = self._ai_polish_controller()
+        combined_raw = self._prepare_raw_with_cross_pause_edits(raw_text) if clean_speech else raw_text
+        if clean_speech:
+            stripped_raw, explicit_polish = extract_polish_request(combined_raw, streaming=not should_seal)
+        else:
+            stripped_raw, explicit_polish = combined_raw, False
+
+        # Trigger explicit "polish that" after a brief 0.45s pause without waiting the full 1.15s utterance timeout.
+        if explicit_polish and (should_seal or silence_sec >= 0.45):
+            should_seal = True
+            speaking_now = False
+
+        refined = refine_prose(stripped_raw, clean_speech=clean_speech, streaming=not should_seal) if stripped_raw.strip() else ''
+
+        if explicit_polish and not refined.strip():
+            # Standalone "Polish that" spoken before any sentence was dictated: never print "Polish that" verbatim!
+            self._apply_live_utterance_target(
+                '',
+                raw_source='',
+                seal=should_seal,
+                consumed_bytes=decoded_len,
+                snapshot_mono=snapshot_mono,
+            )
+            self.preview = (
+                'Dictate a sentence, then say "polish that" — or press Super+/ on selected text.'
+                if ai_ctrl is not None
+                else 'Turn on On-Device AI in Settings → Actions & AI to use "polish that".'
+            )
+            self._refresh_pill()
+            return
+
+        stable = (
+            refined
+            if (should_seal or explicit_polish)
+            else stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now)
+        )
+        self._prev_stream_refined = refined
+
+        want_live_ai_polish = (
+            should_seal
+            and ai_ctrl is not None
+            and bool(refined and refined.strip())
+            and (explicit_polish or (clean_speech and len(refined.split()) >= 8))
+        )
+        if not want_live_ai_polish:
+            self._apply_live_utterance_target(
+                stable,
+                raw_source=stripped_raw,
+                seal=should_seal,
+                consumed_bytes=decoded_len,
+                snapshot_mono=snapshot_mono,
+            )
+            if explicit_polish and ai_ctrl is None:
+                self.preview = 'Turn on On-Device AI in Settings → Actions & AI to use "polish that".'
+            self._refresh_pill()
+            return
+
+        # Apply the Tier-1 cleaned text immediately (with "polish that" stripped), then patch with Gemma output.
+        if not self._apply_live_utterance_target(refined, raw_source=stripped_raw, seal=False):
+            self._refresh_pill()
+            return
+
+        self._stream_busy = True
+        self.preview = 'Polishing on this device…'
+        self._refresh_pill()
+        polish_input = refined
+
+        def polish_job():
+            return ai_ctrl.run_task('polish_dictation', polish_input, timeout=10.0)
+
+        def polish_done(fut):
+            self._stream_busy = False
+            if self._stopped or session_seq != self._session_seq or self.state != 'listening' or self.is_locked():
+                return False
+            current_focus = self._current_focused_window()
+            if self._focused_window_id is not None and current_focus is not None and current_focus != self._focused_window_id:
+                self.abort(reason='focus_lost')
+                return False
+            chosen = polish_input
+            try:
+                ai_out = fut.result()
+                if isinstance(ai_out, str) and ai_out.strip():
+                    chosen = accept_polished_dictation(polish_input, ai_out)
+            except Exception:
+                pass
+            self._apply_live_utterance_target(
+                chosen,
+                raw_source=chosen,
+                seal=True,
+                consumed_bytes=decoded_len,
+                snapshot_mono=snapshot_mono,
+            )
+            self._refresh_pill()
+            return False
+
+        fut = self._pool.submit(polish_job)
+        if GLib is not None:
+            fut.add_done_callback(lambda f: GLib.idle_add(polish_done, f))
+        else:
+            polish_done(fut)
 
     def _maybe_schedule_stream_decode(self) -> None:
         if self._stream_busy or not self._stream_supported or self.state != 'listening':
@@ -2788,7 +3008,6 @@ class DictationController:
         if now - self._last_stream_at < 0.28:
             return
         backend = self._backend_info()
-        clean_speech = bool(self.config.clean_speech)
         session_seq = self._session_seq
 
         if backend.get('backend') == 'test':
@@ -2803,22 +3022,25 @@ class DictationController:
                 raw_step = str(step_item.get('text') or '')
                 speaking_now = bool(step_item.get('speaking', True))
                 should_seal = bool(step_item.get('seal', False))
+                silence_sec = float(step_item.get('silence_sec', 1.2 if should_seal else (0.0 if speaking_now else 0.5)))
             else:
                 raw_step = str(step_item or '')
                 speaking_now = True
                 should_seal = False
-            combined_raw = self._prepare_raw_with_cross_pause_edits(raw_step) if clean_speech else raw_step
-            refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=not should_seal)
-            stable = stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now and not should_seal)
-            self._prev_stream_refined = refined
-            self._apply_live_utterance_target(stable, raw_source=combined_raw, seal=should_seal)
-            self._refresh_pill()
+                silence_sec = 0.0
+            self._handle_stream_transcript(
+                raw_step,
+                speaking_now=speaking_now,
+                should_seal=should_seal,
+                silence_sec=silence_sec,
+                session_seq=session_seq,
+            )
             return
 
         if backend.get('backend') != 'whisper_vulkan' or not backend.get('stream_binary'):
             return
 
-        pcm, silence_sec = self.recorder.get_utterance_snapshot()
+        pcm, silence_sec, snapshot_mono = self.recorder.get_utterance_snapshot()
         min_bytes = int(SAMPLE_RATE * SAMPLE_WIDTH * 0.36)
         if len(pcm) < min_bytes:
             return
@@ -2826,16 +3048,22 @@ class DictationController:
             (silence_sec >= 1.15 and len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 0.75) and bool(self._active_utterance_text or self._unsealed_context_raw))
             or (len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 22.0) and silence_sec >= 0.40)
         )
-        if not should_seal and len(pcm) == self._last_decoded_bytes:
+        # Also allow re-check once silence crosses 0.45s so a trailing "polish that" seals promptly without waiting for 1.15s.
+        polish_pause_ready = silence_sec >= 0.45 and len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 0.55)
+        if not should_seal and not polish_pause_ready and len(pcm) == self._last_decoded_bytes:
+            return
+        if not should_seal and polish_pause_ready and len(pcm) == self._last_decoded_bytes and self._polish_pause_checked_bytes == len(pcm):
             return
 
         self._stream_busy = True
         self._last_stream_at = now
         decoded_len = len(pcm)
+        if polish_pause_ready:
+            self._polish_pause_checked_bytes = decoded_len
         speaking_now = silence_sec < 0.16 and not should_seal
 
         def stream_job():
-            raw = self.stream_worker.decode_pcm(pcm, backend, final=should_seal)
+            raw = self.stream_worker.decode_pcm(pcm, backend, final=should_seal or polish_pause_ready)
             return raw
 
         def stream_done(fut):
@@ -2859,15 +3087,20 @@ class DictationController:
                         self._prev_stream_refined,
                         raw_source=self._unsealed_context_raw,
                         seal=True,
+                        consumed_bytes=decoded_len,
+                        snapshot_mono=snapshot_mono,
                     )
                     self._refresh_pill()
                 return False
-            combined_raw = self._prepare_raw_with_cross_pause_edits(raw_text) if clean_speech else raw_text
-            refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=not should_seal)
-            stable = stabilize_streaming_prose(self._prev_stream_refined, refined, speaking_now=speaking_now)
-            self._prev_stream_refined = refined
-            self._apply_live_utterance_target(stable, raw_source=combined_raw, seal=should_seal)
-            self._refresh_pill()
+            self._handle_stream_transcript(
+                raw_text,
+                speaking_now=speaking_now,
+                should_seal=should_seal,
+                silence_sec=silence_sec,
+                session_seq=session_seq,
+                decoded_len=decoded_len,
+                snapshot_mono=snapshot_mono,
+            )
             return False
 
         fut = self._pool.submit(stream_job)
@@ -2966,9 +3199,8 @@ class DictationController:
 
         backend = self._backend_info()
         clean_speech = bool(self.config.clean_speech)
-        ai_ctrl = getattr(self.desktop, 'ai', None)
-        ai_polish_ready = bool(ai_ctrl is not None and hasattr(ai_ctrl, 'is_feature_ready') and ai_ctrl.is_feature_ready('dictation'))
-        saved_unsealed_raw = self._unsealed_context_raw
+        ai_ctrl = self._ai_polish_controller()
+        ai_polish_ready = ai_ctrl is not None
         self.state = 'refining'
         self.preview = self._active_utterance_text.strip() or 'Finishing…'
         self._refresh_pill()
@@ -3004,14 +3236,18 @@ class DictationController:
                 return False
             explicit_polish = False
             if not err:
-                combined_raw = (
-                    self._prepare_raw_with_cross_pause_edits(raw_text)
-                    if (clean_speech and had_streamed and raw_text)
-                    else (f'{saved_unsealed_raw}, {raw_text}' if (saved_unsealed_raw and raw_text) else (raw_text or saved_unsealed_raw))
-                )
-                if ai_polish_ready and combined_raw:
-                    combined_raw, explicit_polish = extract_polish_request(combined_raw)
-                refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=False) if combined_raw else ''
+                # Read live unsealed state here (after any serialized in-flight polish_job on self._pool finished).
+                cur_unsealed_raw = self._unsealed_context_raw
+                fallback_active_raw = cur_unsealed_raw or self._prev_stream_refined
+                if clean_speech and had_streamed and raw_text:
+                    combined_raw = self._prepare_raw_with_cross_pause_edits(raw_text)
+                elif cur_unsealed_raw and raw_text:
+                    combined_raw = f'{cur_unsealed_raw}, {raw_text}'
+                else:
+                    combined_raw = raw_text or fallback_active_raw
+                if clean_speech and combined_raw:
+                    combined_raw, explicit_polish = extract_polish_request(combined_raw, streaming=False)
+                refined = refine_prose(combined_raw, clean_speech=clean_speech, streaming=False) if combined_raw.strip() else ''
             else:
                 refined = ''
 
@@ -3072,9 +3308,16 @@ class DictationController:
                     self._sealed_prefix = ''
                     self._utterance_history = []
                     self._unsealed_context_raw = ''
+                    self._unsealed_trailing_ws = ''
                     self._active_utterance_text = ''
                     self._prev_stream_refined = ''
                     self._utterance_sep = ''
+                    if explicit_polish and not final_prose and not had_streamed:
+                        self._last_note = (
+                            'Dictate a sentence, then say "polish that" to refine it.'
+                            if ai_polish_ready
+                            else 'Turn on On-Device AI in System Settings → Actions & AI to use "polish that".'
+                        )
                     self._notify_privacy()
                     self._emit_settings_change()
                     return False
@@ -3090,7 +3333,7 @@ class DictationController:
                 and ai_polish_ready
                 and ai_ctrl is not None
                 and bool(refined and refined.strip())
-                and (explicit_polish or (clean_speech and len(refined.split()) >= 6))
+                and (explicit_polish or (clean_speech and len(refined.split()) >= 8))
             )
             if should_ai_polish:
                 self.preview = 'Polishing on this device…'
@@ -3098,13 +3341,11 @@ class DictationController:
 
                 def on_ai_done(ok: bool, ai_out: str):
                     chosen = refined
-                    if ok and isinstance(ai_out, str):
-                        cand = ai_out.strip()
-                        if cand and (0.35 <= len(cand) / max(1, len(refined)) <= 2.4):
-                            chosen = cand
+                    if ok and isinstance(ai_out, str) and ai_out.strip():
+                        chosen = accept_polished_dictation(refined, ai_out)
                     finalize_delivery(chosen)
 
-                ai_ctrl.submit_task('polish_dictation', refined, on_ai_done, timeout=4.5)
+                ai_ctrl.submit_task('polish_dictation', refined, on_ai_done, timeout=10.0)
                 return False
 
             return finalize_delivery(refined)
@@ -3146,6 +3387,7 @@ class DictationController:
         self._sealed_prefix = ''
         self._utterance_history = []
         self._unsealed_context_raw = ''
+        self._unsealed_trailing_ws = ''
         self._active_utterance_text = ''
         self._prev_stream_refined = ''
         self._utterance_sep = ''

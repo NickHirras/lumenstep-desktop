@@ -992,6 +992,66 @@ def _run_shell_integration(shell_ui: str) -> None:
         capture_file.unlink(missing_ok=True)
         print(f'[{shell_ui}] 10. Multi-utterance Enter/New Line/Bullet & cross-pause edit verified')
 
+        # 11. Spoken "Polish that" during live streaming (standalone empty guard, inline, and cross-pause after Enter)
+        os.environ['LUMEN_AI_TEST'] = '1'
+        try:
+            desktop.ai.set_enabled(True)
+            # 11a. Standalone "Polish that" in an empty session never prints "Polish that" verbatim!
+            fixture_path.write_text(json.dumps({
+                'engineLabel': 'whisper.cpp (Vulkan)',
+                'stream_steps': [
+                    {'text': 'Polish', 'speaking': True, 'seal': False},
+                    {'text': 'Polish that.', 'speaking': False, 'seal': True},
+                ],
+                'raw_text': '',
+                'delayMs': 15,
+            }), encoding='utf-8')
+            send_sock('start')
+            pump(2.5, lambda: desktop.dictation._test_stream_idx >= 2 and not desktop.dictation._stream_busy)
+            assert not capture_file.exists(), (
+                f'Standalone Polish That leaked into document: {capture_file.read_text(encoding="utf-8")!r}'
+            )
+            assert 'polish that' in desktop.dictation.preview.lower(), desktop.dictation.preview
+            send_sock('commit')
+            pump(2.0, lambda: desktop.dictation.state == 'idle')
+            assert not capture_file.exists()
+
+            # 11b. Inline "... polish that" + cross-pause sentence -> Enter -> "Polish that"
+            fixture_path.write_text(json.dumps({
+                'engineLabel': 'whisper.cpp (Vulkan)',
+                'stream_steps': [
+                    {'text': 'me and him was ready, polish', 'speaking': True, 'seal': False},
+                    {'text': 'me and him was ready, polish that', 'speaking': False, 'silence_sec': 0.55, 'seal': False},
+                    {'text': 'Enter.', 'speaking': False, 'seal': True},
+                    {'text': 'teh team will recieve updates', 'speaking': False, 'seal': True},
+                    {'text': 'Enter.', 'speaking': False, 'seal': True},
+                    {'text': 'Polish that.', 'speaking': False, 'seal': True},
+                ],
+                'raw_text': '',
+                'delayMs': 15,
+            }), encoding='utf-8')
+            send_sock('start')
+            pump(
+                5.0,
+                lambda: (
+                    desktop.dictation._test_stream_idx >= 6
+                    and not desktop.dictation._stream_busy
+                    and capture_file.is_file()
+                    and 'receive updates.' in capture_file.read_text(encoding='utf-8')
+                ),
+            )
+            for _bs, ins in desktop.dictation.patch_history:
+                assert 'polish' not in ins.lower(), f'Literal "polish" leaked into patch history: {desktop.dictation.patch_history}'
+            send_sock('commit')
+            pump(3.0, lambda: desktop.dictation.state == 'idle' and capture_file.is_file())
+            polished_doc = capture_file.read_text(encoding='utf-8')
+            assert polished_doc == 'He and I were ready.\nThe team will receive updates.\n', repr(polished_doc)
+            capture_file.unlink(missing_ok=True)
+            print(f'[{shell_ui}] 11. Live streaming & cross-pause "Polish that" verified with On-Device Gemma')
+        finally:
+            desktop.ai.set_enabled(False)
+            os.environ.pop('LUMEN_AI_TEST', None)
+
         if shell_ui == 'appkit':
             assert desktop.layers is not None, 'AppKit layers dropped!'
     finally:
