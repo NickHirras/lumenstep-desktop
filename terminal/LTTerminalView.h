@@ -43,6 +43,8 @@ extern NSString *const LTConfirmMultilinePasteKey;
     pid_t pasteProcess, pasteGroup;
     NSUInteger inputRevision, pasteRevision;
     BOOL copyCheck;
+    NSString *paneID;
+    NSTimeInterval stagedAt;
 
     // Mouse and keyboard share one highlighted range in virtual rows.
     BOOL keyboardSelection;
@@ -97,6 +99,14 @@ extern NSString *const LTConfirmMultilinePasteKey;
 - (NSString *)sessionID;
 - (NSString *)sessionHost;
 - (NSString *)workingDirectory;
+// The assistant bridge. The identifier is the session ID where there is one,
+// and otherwise lasts as long as the pane.
+- (NSString *)paneIdentifier;
+- (NSDictionary *)paneState;
+- (BOOL)isInputHidden;
+- (NSString *)recentTextWithLineLimit:(NSUInteger)limit;
+// Types one validated line at an idle shell prompt and never presses Return.
+- (BOOL)stageLine:(NSString *)line error:(NSString **)error;
 - (BOOL)needsSessionInfo;
 - (void)checkForegroundJob;
 - (BOOL)readyForSessionExit;

@@ -1183,6 +1183,20 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     if (findVisible && ![findBar searchingTabs]) [self performFindWithText:[findBar queryText] backwards:NO];
 }
 
+- (BOOL)revealPane:(LTTerminalView *)view {
+    for (LTTerminalTab *tab in tabs) {
+        if (![[tab allTerminalViews] containsObject:view]) continue;
+        if ([self isReviewing]) return NO;
+        if (tab != [self activeTab]) [self selectTabAtIndex:[tabs indexOfObjectIdenticalTo:tab]];
+        [self focusPane:view];
+        if ([window isMiniaturized]) [window deminiaturize:nil];
+        [window makeKeyAndOrderFront:nil];
+        [window makeFirstResponder:view];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)splitActivePaneVertically:(BOOL)vertical {
     LTTerminalView *view = [self activeTerminalView];
     NSRect frame = [view frame];
@@ -1978,6 +1992,7 @@ static BOOL ltKeepOnCloseEnabled(void) {
                     [delegate newWindow:nil];
                 }
                 return YES;
+            case 'a': [delegate askAssistant:nil]; return YES;
             case 'c': [self copyFromActiveTerminal:nil]; return YES;
             case 'v': [self pasteToActiveTerminal:nil]; return YES;
             case 'f': [self toggleFindBar:nil]; return YES;

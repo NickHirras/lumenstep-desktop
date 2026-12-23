@@ -25,7 +25,7 @@ if [[ ! -f "$engine_dir/LTTerminalView.m" ]]; then
     exit 1
 fi
 
-sources=(terminal/LTComponents.m terminal/main.m terminal/LTSessionStore.m terminal/LTManager.m terminal/LTWorkspace.m)
+sources=(terminal/LTComponents.m terminal/main.m terminal/LTSessionStore.m terminal/LTManager.m terminal/LTWorkspace.m terminal/LTBridge.m)
 for f in terminal/LTWindow*.m; do
     if [[ -f "$f" ]]; then
         sources+=("$f")
@@ -36,11 +36,11 @@ if [[ -f "$engine_dir/LTSession.m" ]]; then
     sources+=("$engine_dir/LTSession.m")
 fi
 
-flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iterminal"
+flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Iterminal $(pkg-config --cflags gio-2.0)"
 if [[ "$engine_dir" != "terminal" ]]; then
     flags="$flags -I$engine_dir"
 fi
-libs="$(gnustep-config --gui-libs) -lvterm -lutil"
+libs="$(gnustep-config --gui-libs) -lvterm -lutil $(pkg-config --libs gio-2.0)"
 
 gcc $flags -o "$app/LumenTerminal" "${sources[@]}" $libs
 rm -f "$app/LumenTerminal.d"

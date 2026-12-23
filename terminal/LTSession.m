@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pty.h>
 #include <pwd.h>
 #include <signal.h>
@@ -247,6 +248,8 @@ static char **lt_build_child_env(void) {
         char **p;
         for (p = environ; *p != NULL; p++) {
             const char *e = *p;
+            // The desktop's name for this app must not follow into programs started here.
+            if (strncmp(e, "LUMEN_APP_ID=", 13) == 0) continue;
             // Host commands must not inherit the GUI's private backend configuration.
             if (getenv("LUMEN_INSTALLED") &&
                 (strncmp(e, "LUMEN_", 6) == 0 || strncmp(e, "GNUSTEP_CONFIG_FILE=", 20) == 0))
@@ -428,6 +431,39 @@ static BOOL lt_pid_is_elevated(pid_t pid, pid_t shellPid) {
         }
     }
     return NO;
+}
+
+// Only a shell with nothing but options on its command line is interactive.
+// That rules out scripts, which can hide what they read in the same way.
+static BOOL lt_pid_is_interactive_shell(pid_t pid) {
+    static const char *const shells[] = { "bash", "zsh", "fish", "dash", "sh", "ksh", "ksh93", "mksh", NULL };
+    char path[64], buf[4096];
+    if (pid <= 0) return NO;
+    snprintf(path, sizeof(path), "/proc/%ld/exe", (long)pid);
+    ssize_t n = readlink(path, buf, sizeof(buf) - 1);
+    if (n <= 0) return NO;
+    buf[n] = '\0';
+    char *deleted = strstr(buf, " (deleted)"); // the shell was upgraded while running
+    if (deleted) *deleted = '\0';
+    const char *name = strrchr(buf, '/');
+    name = name ? name + 1 : buf;
+    int i = 0;
+    while (shells[i] && strcmp(name, shells[i])) i++;
+    if (!shells[i]) return NO;
+
+    snprintf(path, sizeof(path), "/proc/%ld/cmdline", (long)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NO;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return NO;
+    buf[n] = '\0';
+    const char *arg = buf + strlen(buf) + 1;
+    for (; arg < buf + n; arg += strlen(arg) + 1) {
+        if (arg[0] != '-') return NO;
+        if (arg[1] != '-' && strchr(arg, 'c')) return NO; // -c, -lc
+    }
+    return YES;
 }
 
 static int lt_collect_child_pids(pid_t pid, pid_t *outPids, int maxOut) {
@@ -886,6 +922,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     exited = NO;
     elevated = NO;
     exitStatus = 0;
+    exitStatusKnown = NO;
     [pendingWriteData setLength:0];
 
     // Register PTY master fd on current run loop
@@ -970,6 +1007,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     } while (n < 0 && errno == EINTR);
     if (n == (ssize_t)sizeof(captured)) {
         exitStatus = captured;
+        exitStatusKnown = YES;
     }
     close(statusReadFd);
     statusReadFd = -1;
@@ -986,6 +1024,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
         pid_t r = waitpid(childPid, &status, WNOHANG);
         if (r == childPid) {
             exitStatus = status;
+            exitStatusKnown = YES;
             childPid = -1;
             [self _readCapturedExitStatus];
             return YES;
@@ -1035,6 +1074,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
                 } while (r < 0 && errno == EINTR);
                 if (r == childPid) {
                     exitStatus = status;
+                    exitStatusKnown = YES;
                 }
                 childPid = -1;
             }
@@ -1086,19 +1126,68 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 // A persistent shell owns a different PTY from the attached display client.
 // Linux exposes its foreground process group in field 8, after the comm field
 // (which may itself contain spaces and parentheses).
-+ (pid_t)foregroundGroupForShell:(pid_t)pid {
-    if (pid <= 0) return -1;
+static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
+    if (pid <= 0) return NO;
     char path[64], buf[1024];
     snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0) return NO;
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
-    if (n <= 0) return -1;
+    if (n <= 0) return NO;
     buf[n] = 0;
     char *end = strrchr(buf, ')');
-    int group;
-    return end && sscanf(end + 1, " %*c %*d %*d %*d %*d %d", &group) == 1 ? group : -1;
+    return end && sscanf(end + 1, " %*c %*d %*d %*d %d %d", tty, group) == 2;
+}
+
++ (pid_t)foregroundGroupForShell:(pid_t)pid {
+    int tty;
+    pid_t group;
+    return lt_pid_terminal(pid, &tty, &group) ? group : -1;
+}
+
+- (pid_t)foregroundGroup {
+    if (!running || masterFd < 0) return -1;
+    return paneShellPid ? [LTSession foregroundGroupForShell:paneShellPid] : tcgetpgrp(masterFd);
+}
+
++ (NSString *)directoryOfProcess:(pid_t)pid {
+    if (pid <= 0) return nil;
+    NSString *path = [[NSFileManager defaultManager] pathContentOfSymbolicLinkAtPath:
+        [NSString stringWithFormat:@"/proc/%d/cwd", (int)pid]];
+    return [path isAbsolutePath] ? path : nil;
+}
+
+- (LTInputState)inputState {
+    if (!running || masterFd < 0) return LTInputHidden;
+    struct termios tio;
+    pid_t group = -1;
+    if (paneShellPid) {
+        // The attached client keeps its own PTY raw at all times. Only the
+        // shell's PTY, on the session server, shows whether input is hidden.
+        int tty = 0;
+        if (!lt_pid_terminal(paneShellPid, &tty, &group)) return LTInputHidden;
+        int major = (tty >> 8) & 0xfff;
+        int minor = (tty & 0xff) | ((tty >> 12) & 0xfff00);
+        if (major < 136 || major > 143) return LTInputHidden;
+        char path[64];
+        snprintf(path, sizeof(path), "/dev/pts/%d", minor + (major - 136) * 256);
+        int fd = open(path, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return LTInputHidden;
+        int failed = tcgetattr(fd, &tio);
+        close(fd);
+        if (failed) return LTInputHidden;
+    } else {
+        if (tcgetattr(masterFd, &tio)) return LTInputHidden;
+        group = tcgetpgrp(masterFd);
+    }
+    BOOL shell = lt_pid_is_interactive_shell(group);
+    if (tio.c_lflag & ECHO) return shell && (tio.c_lflag & ICANON) ? LTInputPrompt : LTInputBusy;
+    // Readline, ZLE and fish turn echo off too, because they draw the line
+    // themselves. They also stop the kernel from turning Return into a newline
+    // (ZLE swaps the two), which programs that read a password do not.
+    BOOL editor = !(tio.c_lflag & ICANON) && (!(tio.c_iflag & ICRNL) || (tio.c_iflag & INLCR));
+    return shell && editor ? LTInputPrompt : LTInputHidden;
 }
 
 - (void)setPaneShellPid:(pid_t)pid {
@@ -1108,14 +1197,17 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 - (void)_refreshElevatedStateNotify:(BOOL)notify {
     BOOL next = NO;
     if (running && masterFd >= 0 && childPid > 0) {
-        pid_t group = paneShellPid ? [LTSession foregroundGroupForShell:paneShellPid] : tcgetpgrp(masterFd);
-        next = lt_session_has_elevated_foreground(group, paneShellPid ?: childPid);
+        next = lt_session_has_elevated_foreground([self foregroundGroup], paneShellPid ?: childPid);
     }
     [self _setElevated:next notify:notify];
 }
 
 - (int)exitStatus {
     return exitStatus;
+}
+
+- (BOOL)isExitStatusKnown {
+    return exited && exitStatusKnown;
 }
 
 - (pid_t)childPid {
@@ -1237,6 +1329,30 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     if (data && [data length] > 0) {
         [self writeBytes:(const char *)[data bytes] length:[data length]];
     }
+}
+
+- (BOOL)typeVisibly:(NSString *)line {
+    if (!running || ![line length]) return NO;
+    [self pollIO];
+    VTermPos at = cursorPos;
+    NSUInteger first = NSMaxRange([line rangeOfComposedCharacterSequenceAtIndex:0]);
+    NSString *probe = [line substringToIndex:first];
+    [self writeString:probe];
+    for (int waited = 0; waited < 600 && running; waited += 10) {
+        usleep(10000);
+        [self pollIO];
+        if (cursorPos.row == at.row && cursorPos.col == at.col) continue;
+        VTermScreenCell cell;
+        if (!vterm_screen_get_cell(vscreen, at, &cell)) continue;
+        NSMutableString *shown = [NSMutableString string];
+        lt_append_codepoint_utf16(shown, cell.chars[0]);
+        // The prompt's own trailing space cannot pass for a leading one.
+        if (![shown length] || ![probe hasPrefix:shown]) continue;
+        [self writeString:[line substringFromIndex:first]];
+        return YES;
+    }
+    [self writeBytes:"\x7f" length:1];
+    return NO;
 }
 
 - (void)sendKey:(VTermKey)key modifiers:(VTermModifier)mod {
@@ -1363,6 +1479,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
                 } while (r < 0 && errno == EINTR);
                 if (r == childPid) {
                     exitStatus = status;
+                    exitStatusKnown = YES;
                 }
                 childPid = -1;
             }
@@ -1385,6 +1502,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     pid_t r = waitpid(childPid, &status, WNOHANG);
     if (r == childPid) {
         exitStatus = status;
+        exitStatusKnown = YES;
         childPid = -1;
         // Drain any remaining buffered output before marking exited
         [self _drainRead];
@@ -1904,6 +2022,19 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
         }
     }
     return result;
+}
+
+- (NSString *)recentTextWithLineLimit:(NSUInteger)limit {
+    NSUInteger end = [self totalVirtualRows];
+    while (end > 0 && ![[self textInVirtualRow:end - 1 startCol:0 endCol:INT_MAX trimTrailing:YES] length]) end--;
+    if (!end || !limit) return @"";
+    NSUInteger start = end - 1, lines = 0;
+    for (;;) {
+        while (start > 0 && [self isVirtualRowContinuation:start]) start--;
+        if (++lines == limit || !start) break;
+        start--;
+    }
+    return [self textFromVirtualRow:start col:0 toVirtualRow:end - 1 col:INT_MAX];
 }
 
 - (NSString *)_buildSearchableRow:(NSUInteger)vrow

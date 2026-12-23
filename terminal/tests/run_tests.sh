@@ -16,7 +16,7 @@ gui_libs="$(gnustep-config --gui-libs) -lvterm -lutil"
 gcc $objc_flags -Wno-unused-parameter -c "$repo_dir/terminal/LTComponents.m" -o "$build_dir/LTComponents.o"
 gui_libs="$build_dir/LTComponents.o $gui_libs"
 
-echo "=== [1/4] Building and running LTSession headless engine tests ==="
+echo "=== [1/5] Building and running LTSession headless engine tests ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/tests/test_session.m" \
@@ -25,7 +25,7 @@ gcc $objc_flags \
 
 "$build_dir/test_session"
 
-echo "=== [2/4] Building and running LTTerminalView AppKit tests under Xvfb ==="
+echo "=== [2/5] Building and running LTTerminalView AppKit tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
@@ -36,7 +36,7 @@ gcc $objc_flags \
 
 xvfb-run -a "$build_dir/test_view"
 
-echo "=== [3/4] Building and running LTWindow status indicator tests under Xvfb ==="
+echo "=== [3/5] Building and running LTWindow status indicator tests under Xvfb ==="
 gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
@@ -50,7 +50,7 @@ gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
 
 xvfb-run -a "$build_dir/test_window"
 
-echo "=== [4/4] Building and running TUI input conformance tests under Xvfb ==="
+echo "=== [4/5] Building and running TUI input conformance tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
@@ -60,5 +60,16 @@ gcc $objc_flags \
     -o "$build_dir/test_conformance"
 
 xvfb-run -a "$build_dir/test_conformance"
+echo "=== [5/5] Building and running assistant bridge tests ==="
+gcc $objc_flags $(pkg-config --cflags gio-2.0) -Wno-unused-parameter \
+    "$repo_dir/terminal/LTSession.m" \
+    "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTSessionStore.m" \
+    "$repo_dir/terminal/LTBridge.m" \
+    "$repo_dir/terminal/tests/test_bridge.m" \
+    $gui_libs $(pkg-config --libs gio-2.0) \
+    -o "$build_dir/test_bridge"
+
+xvfb-run -a "$build_dir/test_bridge" "$repo_dir/terminal/tests/redaction.json"
 bash "$repo_dir/terminal/tests/run_store_tests.sh"
 echo "=== All LumenStep Terminal tests PASSED ==="

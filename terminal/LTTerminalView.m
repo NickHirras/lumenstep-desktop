@@ -34,6 +34,7 @@ NSString *const LTConfirmMultilinePasteKey = @"LTConfirmMultilinePaste";
 
 static const NSUInteger LTDefaultMaxScrollback = 10000;
 #import "LTFontSettings.h"
+static const NSTimeInterval LTStagedReturnDelay = 0.7;
 static const CGFloat LTMinFontSize = 6.0;
 static const CGFloat LTMaxFontSize = 72.0;
 
@@ -536,6 +537,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         [session release];
         session = nil;
     }
+    [paneID release];
     [sessionID release];
     [sessionHost release];
     [customName release];
@@ -566,6 +568,81 @@ static BOOL persistentSessions;
         if ([cwd isAbsolutePath]) return cwd;
     }
     return initialDirectory ?: NSHomeDirectory();
+}
+
+- (NSString *)paneIdentifier {
+    if (sessionID) return sessionID;
+    if (!paneID) paneID = [[[NSUUID UUID] UUIDString] copy];
+    return paneID;
+}
+
+- (LTInputState)inputState {
+    // Until the session server names the shell, or when the shell is on
+    // another computer, there is no local PTY that shows whether echo is off.
+    if (!session || (sessionID && !panePid)) return LTInputHidden;
+    return [session inputState];
+}
+
+- (BOOL)isInputHidden {
+    return [session isRunning] && [self inputState] == LTInputHidden;
+}
+
+- (NSDictionary *)paneState {
+    BOOL alive = [session isRunning];
+    LTInputState input = [self inputState];
+    // The foreground program can sit in another folder than the shell. A
+    // reader has to be allowed to see both. Leave them empty when unknown.
+    NSString *shell = @"", *front = nil;
+    if (alive && ![sessionHost length]) {
+        front = [LTSession directoryOfProcess:[session foregroundGroup]];
+        // startCommand's direct child only reports the exit status.
+        shell = defaultTitle ? front : [LTSession directoryOfProcess:panePid ?: [session childPid]];
+        shell = shell ?: [self workingDirectory];
+    }
+    int status = [session exitStatus];
+    // A session client's own status says nothing about the shell it displayed.
+    BOOL known = !sessionID && [session isExitStatusKnown];
+    id code = !known ? (id)[NSNull null] : [NSNumber numberWithInt:
+        WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)];
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [self paneIdentifier], @"session_id",
+        [self terminalTitle] ?: @"Terminal", @"title",
+        front ?: shell, @"cwd",
+        shell, @"shell_cwd",
+        sessionHost ?: @"", @"host",
+        [NSNumber numberWithInt:[session rows]], @"rows",
+        [NSNumber numberWithInt:[session cols]], @"cols",
+        [NSNumber numberWithBool:alive], @"running",
+        [NSNumber numberWithBool:[self isElevated]], @"elevated",
+        [NSNumber numberWithBool:alive && input == LTInputHidden], @"password_prompt_active",
+        [NSNumber numberWithBool:alive && input == LTInputPrompt], @"at_prompt",
+        code, @"last_exit_code", nil];
+}
+
+- (NSString *)recentTextWithLineLimit:(NSUInteger)limit {
+    return [self isInputHidden] ? @"" : [session recentTextWithLineLimit:limit];
+}
+
+- (BOOL)stageLine:(NSString *)line error:(NSString **)error {
+    NSString *problem = nil;
+    LTInputState input = [self inputState];
+    if (![session isRunning]) problem = @"Terminal pane has no running shell.";
+    else if (input == LTInputHidden) problem = @"Terminal pane is awaiting secret input (echo disabled).";
+    // Text sent to a running program could answer a single-key question.
+    else if (input != LTInputPrompt)
+        problem = @"Terminal pane is running a program. Stage the command once its shell prompt is back.";
+    if (problem) {
+        if (error) *error = problem;
+        return NO;
+    }
+    inputRevision++;
+    scrollOffset = 0;
+    [self _dismissSelection];
+    BOOL visible = [session typeVisibly:line];
+    stagedAt = [NSDate timeIntervalSinceReferenceDate];
+    [self setNeedsDisplay:YES];
+    if (!visible && error) *error = @"The shell is not showing typed text, so nothing was staged.";
+    return visible;
 }
 
 - (BOOL)needsSessionInfo {
@@ -1873,6 +1950,13 @@ static BOOL persistentSessions;
 
 - (void)keyDown:(NSEvent *)event {
     if (!session) return;
+    // Staging brings this window forward. A Return already on its way to
+    // another app must not run a command that nobody has read yet.
+    if (stagedAt && [NSDate timeIntervalSinceReferenceDate] - stagedAt < LTStagedReturnDelay) {
+        NSString *typed = [event charactersIgnoringModifiers];
+        unichar key = [typed length] ? [typed characterAtIndex:0] : 0;
+        if (key == '\r' || key == '\n' || key == NSEnterCharacter) return;
+    }
     inputRevision++;
     scrollRemainder = 0;
 

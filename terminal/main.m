@@ -3,14 +3,19 @@
 #import <GNUstepGUI/GSTheme.h>
 #include <stdlib.h>
 #include <unistd.h>
+#import "LTBridge.h"
 #import "LTManager.h"
 #import "LTSession.h"
 #import "LTWorkspace.h"
 #import "LTSessionStore.h"
+#import "../kit/LumenForm.h"
 #import "../kit/LumenLifetime.h"
 
 @interface LTAppDelegate : NSObject {
     NSMutableArray *windows;
+    LTWindowController *lastActive; // unretained, and only while in `windows`
+    NSString *pendingPrompt;
+    NSUInteger promptAttempts;
     GSTheme *lumenTheme;
     NSMenu *tabsMenu;
     BOOL awaitingQuitConfirm;
@@ -30,6 +35,9 @@
                     hold:(BOOL)hold;
 - (void)newWindow:(id)sender;
 - (void)rebuildTabsMenu;
+- (void)refreshSessions:(NSTimer *)timer;
+- (NSString *)outputOf:(LTTerminalView *)view lines:(NSUInteger)lines truncated:(BOOL *)truncated;
+- (void)assistantUnavailable;
 @end
 
 @implementation LTAppDelegate
@@ -42,6 +50,7 @@
 }
 
 - (void)dealloc {
+    [pendingPrompt release];
     [cliProgram release];
     [cliArguments release];
     [cliDirectory release];
@@ -172,6 +181,8 @@
     [sessions addItem:[NSMenuItem separatorItem]];
     [self addItemTo:sessions title:@"Save Workspace…" action:@selector(saveWorkspace:) target:self keyEquivalent:@"S" modifierMask:ctrlShift];
     [self addItemTo:sessions title:@"Open Workspace…" action:@selector(openWorkspace:) target:self keyEquivalent:@"O" modifierMask:ctrlShift];
+    [sessions addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:sessions title:@"Ask Assistant About Recent Output…" action:@selector(askAssistant:) target:self keyEquivalent:@"A" modifierMask:ctrlShift];
     if (getenv("LUMEN_INSTALLED") && !access("/usr/bin/loginctl", X_OK) && !access("/usr/bin/systemd-run", X_OK)) {
         NSMenuItem *toggle = [self addItemTo:sessions title:@"Keep Sessions After Logout" action:@selector(toggleLogout:) target:self keyEquivalent:@"" modifierMask:0];
         [toggle setState:[[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepAfterLogout"] ? NSOnState : NSOffState];
@@ -184,7 +195,8 @@
     for (LTWindowController *ctrl in windows) {
         if ([ctrl window] == kw) return ctrl;
     }
-    return [windows count] > 0 ? [windows objectAtIndex:0] : nil;
+    // Another app has the focus. Use the Terminal window that had it last.
+    return lastActive ?: [windows firstObject];
 }
 
 - (void)rebuildTabsMenu {
@@ -428,6 +440,10 @@
         [item setState:[[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey] ? NSOnState : NSOffState];
         return YES;
     }
+    if (sel_isEqual(action,@selector(askAssistant:))) {
+        LTTerminalView *view = [ctrl activeTerminalView];
+        return view && !pendingPrompt && ![view isInputHidden];
+    }
     if (sel_isEqual(action,@selector(moveLeft:))) return [ctrl activeIndex] > 0;
     if (sel_isEqual(action,@selector(moveRight:))) return [ctrl activeIndex]+1 < (NSInteger)[[ctrl tabs] count];
     if (sel_isEqual(action,@selector(detachTab:))) return [[ctrl tabs] count] > 1;
@@ -451,10 +467,177 @@
 }
 
 // ============================================================================
+// Assistant
+// ============================================================================
+
+- (NSArray *)paneStates {
+    for (LTTerminalView *view in [self allTerminalViews])
+        if ([view needsSessionInfo]) { [self refreshSessions:nil]; break; }
+    NSMutableArray *states = [NSMutableArray array];
+    LTWindowController *front = [self activeController];
+    for (NSUInteger w = 0; w < [windows count]; w++) {
+        LTWindowController *ctrl = [windows objectAtIndex:w];
+        for (LTTerminalTab *tab in [ctrl tabs]) {
+            NSArray *panes = [tab allTerminalViews];
+            for (LTTerminalView *view in panes) {
+                NSMutableDictionary *state = [[[view paneState] mutableCopy] autorelease];
+                [state setObject:[LTBridge redact:[state objectForKey:@"title"]] forKey:@"title"];
+                [state setObject:[NSNumber numberWithUnsignedInteger:w + 1] forKey:@"window"];
+                [state setObject:[NSNumber numberWithUnsignedInteger:[tab tabNumber]] forKey:@"tab"];
+                [state setObject:[NSNumber numberWithUnsignedInteger:
+                    [panes indexOfObjectIdenticalTo:view] + 1] forKey:@"pane"];
+                [state setObject:[NSNumber numberWithBool:ctrl == front && tab == [ctrl activeTab] &&
+                    view == [ctrl activeTerminalView]] forKey:@"active"];
+                [states addObject:state];
+            }
+        }
+    }
+    return states;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    if ([LTBridge isSessionLocked]) {
+        // Also blank the raw title that LumenMenus.bundle adds to this reply.
+        NSMutableDictionary *refusal = [[[LTBridge failure:@"Session is locked."] mutableCopy] autorelease];
+        [refusal setObject:@"" forKey:@"window_title"];
+        return refusal;
+    }
+    NSArray *states = [self paneStates];
+    NSDictionary *active = nil;
+    for (NSDictionary *state in states)
+        if ([[state objectForKey:@"active"] boolValue]) active = state;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"ok", @"LumenTerminal", @"app",
+        @"org.lumenstep.terminal", @"app_id",
+        [NSNumber numberWithInt:getpid()], @"pid",
+        [active objectForKey:@"title"] ?: @"", @"window_title",
+        [NSNumber numberWithUnsignedInteger:[windows count]], @"window_count",
+        [active objectForKey:@"session_id"] ?: @"", @"active_session_id",
+        states, @"sessions", nil];
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)arguments {
+    if ([LTBridge isSessionLocked]) return [LTBridge failure:@"Session is locked."];
+    if ([operation isEqualToString:@"list_sessions"]) return [self lumenMCPContext];
+    BOOL read = [operation isEqualToString:@"read_scrollback"];
+    BOOL stage = [operation isEqualToString:@"stage_command"];
+    if (!read && !stage && ![operation isEqualToString:@"focus_session"])
+        return [LTBridge failure:@"Unknown Terminal operation."];
+
+    NSString *command = nil, *problem = nil;
+    if (stage && !(command = [LTBridge validatedCommand:[arguments objectForKey:@"command"] error:&problem]))
+        return [LTBridge failure:problem];
+
+    // Name a pane exactly or not at all. Never fall back to another one.
+    id wanted = [arguments objectForKey:@"session_id"];
+    if (wanted && ![wanted isKindOfClass:[NSString class]]) return [LTBridge failure:@"session_id must be text."];
+    LTWindowController *owner = nil;
+    LTTerminalView *view = nil;
+    if ([wanted length]) {
+        for (LTWindowController *ctrl in windows)
+            for (LTTerminalView *candidate in [ctrl allTerminalViews])
+                if ([[candidate paneIdentifier] isEqualToString:wanted]) { owner = ctrl; view = candidate; }
+    } else {
+        owner = [self activeController];
+        view = [owner activeTerminalView];
+    }
+    if (!view) return [LTBridge failure:[wanted length] ? @"No open Terminal pane has that session_id."
+                                                        : @"Terminal has no open panes."];
+    if ([view needsSessionInfo]) [self refreshSessions:nil];
+    NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"ok", [view paneIdentifier], @"session_id", nil];
+
+    if (read) {
+        if ([view isInputHidden]) {
+            NSMutableDictionary *refusal = [[[LTBridge failure:
+                @"Terminal pane is awaiting secret input (echo disabled)."] mutableCopy] autorelease];
+            [refusal setObject:[NSNumber numberWithBool:YES] forKey:@"password_prompt_active"];
+            [refusal setObject:[view paneIdentifier] forKey:@"session_id"];
+            return refusal;
+        }
+        id asked = [arguments objectForKey:@"max_lines"];
+        NSInteger lines = [asked isKindOfClass:[NSNumber class]] ? [asked integerValue] : LTBridgeDefaultLines;
+        lines = MAX(1, MIN(LTBridgeMaxLines, lines));
+        BOOL truncated = NO;
+        NSString *text = [self outputOf:view lines:lines truncated:&truncated];
+        NSDictionary *state = [view paneState];
+        for (NSString *key in [NSArray arrayWithObjects:@"cwd", @"shell_cwd", @"running", @"at_prompt",
+                               @"password_prompt_active", @"last_exit_code", nil])
+            [reply setObject:[state objectForKey:key] forKey:key];
+        [reply setObject:text forKey:@"text"];
+        [reply setObject:[NSNumber numberWithUnsignedInteger:
+            [text length] ? [[text componentsSeparatedByString:@"\n"] count] : 0] forKey:@"line_count"];
+        [reply setObject:[NSNumber numberWithBool:truncated] forKey:@"truncated"];
+        return reply;
+    }
+
+    if ([owner isReviewing]) return [LTBridge failure:@"Terminal is waiting for an answer in an open dialog."];
+    if (stage && ![view stageLine:command error:&problem]) return [LTBridge failure:problem];
+    [owner revealPane:view];
+    [NSApp activateIgnoringOtherApps:YES];
+    [LTBridge raiseApplication];
+    if (stage) {
+        [reply setObject:command forKey:@"staged"];
+        [reply setObject:[NSNumber numberWithBool:NO] forKey:@"executed"];
+    }
+    return reply;
+}
+
+- (NSString *)outputOf:(LTTerminalView *)view lines:(NSUInteger)lines truncated:(BOOL *)truncated {
+    // Read further back than asked, so a private key is recognized by its first line.
+    return [LTBridge boundedText:[view recentTextWithLineLimit:lines + 120] lines:lines truncated:truncated];
+}
+
+- (void)askAssistant:(id)sender {
+    (void)sender;
+    LTTerminalView *view = [[self activeController] activeTerminalView];
+    if (!view || pendingPrompt || [[self activeController] isReviewing]) return;
+    // The shortcut reaches here without menu validation.
+    if ([view isInputHidden]) { NSBeep(); return; }
+    NSString *output = [self outputOf:view lines:LTBridgeAskLines truncated:NULL];
+    if (![output length]) { NSBeep(); return; }
+    NSString *prompt = [LTBridge promptForOutput:output directory:[[view paneState] objectForKey:@"cwd"]];
+    if ([LTBridge stagePrompt:prompt]) return;
+
+    // Assistant is not listening yet. Start it, then hand over once it is.
+    NSString *launcher = @"/usr/bin/lumen-assistant";
+    if ([[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) {
+        @try {
+            [NSTask launchedTaskWithLaunchPath:launcher arguments:[NSArray array]];
+            pendingPrompt = [prompt copy];
+            promptAttempts = 0;
+            [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(retryPrompt:)
+                userInfo:nil repeats:YES];
+            return;
+        } @catch (NSException *exception) { (void)exception; }
+    }
+    [self assistantUnavailable];
+}
+
+- (void)retryPrompt:(NSTimer *)timer {
+    BOOL sent = [LTBridge stagePrompt:pendingPrompt];
+    if (!sent && ++promptAttempts < 12) return;
+    [timer invalidate];
+    [pendingPrompt release];
+    pendingPrompt = nil;
+    if (!sent) [self assistantUnavailable];
+}
+
+- (void)assistantUnavailable {
+    LTWindowController *ctrl = [self activeController];
+    if (!ctrl || [ctrl isReviewing]) return;
+    [LMReview presentIn:[ctrl window] header:LMSizeHeader title:@"Assistant isn’t available"
+        explanation:@"Nothing was shared. Open Assistant from the LumenStep desktop and try again."
+        confirm:@"OK" target:self action:@selector(dismissAssistantReview:)];
+}
+- (void)dismissAssistantReview:(id)sender { (void)sender; }
+
+// ============================================================================
 // LTWindowControllerDelegate
 // ============================================================================
 
 - (void)terminalWindowDidChangeTabs:(LTWindowController *)controller {
+    if ([[controller window] isKeyWindow]) lastActive = controller;
     [self rebuildTabsMenu];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenSessionRevisionChanged" object:self];
 }
@@ -474,6 +657,7 @@
 - (void)terminalWindowWillClose:(LTWindowController *)controller {
     [[controller retain] autorelease];
     [windows removeObject:controller];
+    if (lastActive == controller) lastActive = nil;
     [workspace checkpoint:[self windowLayouts]];
     [self rebuildTabsMenu];
 }
@@ -519,11 +703,13 @@
         [self newWindow:nil];
     }
     if (workspace) [workspace checkpoint:[self windowLayouts]];
+    [LTBridge startForTarget:self];
     refresh = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshSessions:)
                                             userInfo:nil repeats:YES];
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [LTBridge stop];
     [refresh invalidate];
     [workspace discard];
 }

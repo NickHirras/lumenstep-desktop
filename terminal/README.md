@@ -66,6 +66,19 @@ Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+cl
 
 To paste a copied image into Claude Code, Antigravity or another program that reads images from the clipboard, use the same **Paste** command. A terminal can only carry text, so Terminal sends the program **Ctrl+V** and the program reads the image itself. Pressing **Ctrl+V** directly does the same. Text takes priority when the clipboard holds both. At a shell prompt, and in a remote session that cannot reach this clipboard, Terminal explains why nothing was pasted.
 
+## Ask Assistant
+
+**Sessions → Ask Assistant About Recent Output…** (**Ctrl+Shift+A**) opens a new Assistant conversation with the last 60 lines of the focused pane in the message box. Nothing is sent until you choose **Send**, so read and edit the text first. Terminal removes common credentials, including bearer tokens, API keys, `PASSWORD=` values, logins in URLs and private keys. It cannot recognize every secret. The command is unavailable while the pane hides what you type.
+
+With Desktop MCP enabled, an assistant can also list your panes, read their recent output and type a command at an idle prompt. The [bridge](LTBridge.h) follows these rules:
+
+- **A staged command never runs by itself.** Terminal accepts one printable line of up to 1,024 bytes and adds no Return. Line breaks, control characters and invisible characters are refused. The pane comes forward and ignores Return for 0.7 seconds, in case you were typing elsewhere. Press Return to run the command, edit it, or press **Ctrl+C** to discard it.
+- **Commands are staged only at a shell prompt that shows what you type.** Terminal refuses while another program is running, because a single key could answer its question. It types the first character and continues only if that character appears. This catches `stty -echo` and vi command mode, which look like a normal prompt from outside.
+- **Hidden input closes the pane to the assistant.** At a password prompt, reading and staging are both refused. The same applies to any program that turns echo off, including full-screen programs and `ssh`, and to remote sessions, whose terminals cannot be checked from here.
+- **A locked screen closes everything.** Credential folders stay blocked, and in Safe Mode the pane's folder must be attached to the conversation.
+
+Terminal answers on the session bus as `org.lumenstep.terminal`. In an installed session `LumenMenus.bundle` exports it. Elsewhere Terminal does so itself. When several Terminal processes run, such as one started with `-e`, only the one that owns the name answers. The exit status of a command inside a running shell is unknown. `last_exit_code` is set only after a command window has finished.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -76,6 +89,7 @@ To paste a copied image into Claude Code, Antigravity or another program that re
 | Ctrl+Shift+D / Ctrl+Shift+E | Split right / below |
 | Alt+Arrow / Ctrl+Shift+P / Ctrl+Shift+X | Focus adjacent pane / next pane / close pane |
 | Ctrl+Shift+S / Ctrl+Shift+O | Save / open workspace |
+| Ctrl+Shift+A | Ask Assistant about the recent output |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+Shift+L | Search tabs |
 | Ctrl+Shift+Page Up / Page Down | Move tab left / right |
@@ -104,6 +118,8 @@ Run `./lumen terminal-test` to build the desktop, start the application on isola
 ```sh
 podman run --rm --init --network none -v "$PWD:/src:ro" localhost/lumen-desktop bash /src/terminal/tests/run_tests.sh
 ```
+
+Run `python3 -B -m unittest desktop/test_terminal_mcp.py` for the assistant's redaction, command and folder rules. After building `build/terminal/LumenTerminal.app` and `build/Lumen.theme`, run `bash terminal/tests/run_wayland_test.sh`. It drives the bridge over a private session bus in headless Wayland. It checks that a staged command waits for Return and that a password prompt and a locked session refuse access, then hands output to a mock Assistant socket. Captures go to `build/terminal-bridge-test/`.
 
 To include the SSH reconnect check, add `openssh-server` to a disposable test image and pass `-e LUMEN_TEST_STORE_SSH=1` with `--network none`. The test uses loopback, an ephemeral account and throwaway keys.
 

@@ -9,6 +9,14 @@
 
 @class LTSession;
 
+// What the foreground program expects from the keyboard. Anything that cannot
+// be established counts as hidden, so callers fail closed.
+typedef enum {
+    LTInputHidden = 0, // echo is off, or the terminal's state is unknown
+    LTInputBusy,       // echo is on, but another program is in the foreground
+    LTInputPrompt      // an interactive shell is reading a command line
+} LTInputState;
+
 @protocol LTSessionDelegate <NSObject>
 @optional
 - (void)terminalSessionDidUpdate:(LTSession *)session;
@@ -45,6 +53,7 @@ typedef struct {
     BOOL exited;
     BOOL elevated;
     int exitStatus;
+    BOOL exitStatusKnown;
 
     BOOL watchingRead;
     BOOL watchingWrite;
@@ -101,10 +110,15 @@ typedef struct {
 - (BOOL)isElevated;
 + (BOOL)isProcStatusElevated:(NSString *)statusText exePath:(NSString *)exePath;
 - (int)exitStatus;
+// NO when another part of the process reaped the child first.
+- (BOOL)isExitStatusKnown;
 - (pid_t)childPid;
 - (void)setPaneShellPid:(pid_t)pid;
 + (pid_t)foregroundGroupForShell:(pid_t)pid;
 - (int)masterFd;
+- (LTInputState)inputState;
+- (pid_t)foregroundGroup;
++ (NSString *)directoryOfProcess:(pid_t)pid;
 
 // Geometry & I/O
 - (int)rows;
@@ -115,6 +129,11 @@ typedef struct {
          pixelHeight:(int)pxHeight;
 - (void)writeBytes:(const char *)bytes length:(size_t)length;
 - (void)writeString:(NSString *)text;
+// Types `line` only if its first character shows up at the cursor, and otherwise
+// erases that character. Readline turns echo off for itself, so the terminal's
+// state cannot tell a normal prompt from one after `stty -echo` or in vi command
+// mode. There, the rest of the line would go unseen or act as commands.
+- (BOOL)typeVisibly:(NSString *)line;
 - (void)sendKey:(VTermKey)key modifiers:(VTermModifier)mod;
 - (void)sendUnichar:(uint32_t)codepoint modifiers:(VTermModifier)mod;
 - (void)pasteText:(NSString *)text;
@@ -161,6 +180,9 @@ typedef struct {
                              col:(int)startCol
                     toVirtualRow:(NSUInteger)endRow
                              col:(int)endCol;
+// The newest `limit` lines without trailing blank rows. Soft-wrapped rows are
+// joined, so a long word is never split across lines.
+- (NSString *)recentTextWithLineLimit:(NSUInteger)limit;
 - (BOOL)findText:(NSString *)needle
        backwards:(BOOL)backwards
   fromVirtualRow:(NSUInteger)startRow

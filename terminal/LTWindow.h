@@ -120,6 +120,8 @@
 - (BOOL)focusPaneInDirection:(unichar)arrow;
 - (void)closePane:(id)sender;
 - (void)focusPane:(LTTerminalView *)view;
+// Bring a pane's window, tab and split forward. NO while a review is open.
+- (BOOL)revealPane:(LTTerminalView *)view;
 - (NSArray *)allTerminalViews;
 - (NSDictionary *)workspaceLayout;
 - (void)restoreWorkspaceLayout:(NSDictionary *)layout reconnect:(BOOL)reconnect;
@@ -158,6 +160,7 @@
 - (void)detachAllSessions;
 - (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit;
 - (void)newWindow:(id)sender;
+- (void)askAssistant:(id)sender;
 - (void)resumeLastSession:(id)sender;
 - (void)showSessions:(id)sender;
 - (void)saveWorkspace:(id)sender;
