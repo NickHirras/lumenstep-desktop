@@ -15,6 +15,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+import console_art as art
 import console_cli as cli
 import console_tui as tui
 import console_workflows as workflows
@@ -117,6 +118,82 @@ class CommandTests(unittest.TestCase):
         view.options = [('Activity Monitor', '')]
         view.complete(0)
         self.assertEqual(tui.parse(view.line), ['open', 'Activity Monitor'])
+
+    def test_light_settles_and_respects_motion_changes(self):
+        with patch.dict(os.environ, LUMEN_REDUCED_MOTION='NO'):
+            light = art.Light(True)
+            light.trigger()
+            start = light.start
+            age = light.sample(start + 1 / art.OMEGA)
+            self.assertEqual(art.glow(age, 0), 3)
+            self.assertEqual(art.glow(age, 1), 0)
+            self.assertIsNone(light.sample(start + 1))
+            self.assertIsNone(light.start)
+            light.trigger()
+            (Path(self.home)/'lumen-reduced-motion').touch()
+            self.assertIsNone(light.sample(time.monotonic()))
+            self.assertIsNone(light.start)
+            (Path(self.home)/'lumen-reduced-motion').unlink()
+            os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
+            light.trigger()
+            self.assertIsNone(light.start)
+
+    @patch('console_tui.execute')
+    def test_shortcut_columns_and_idle_wait(self, execute):
+        execute.return_value = dict(lines=['Desk 1'], dnd=False, personal=True)
+        screen = Mock()
+        screen.getmaxyx.return_value = (30, 118)
+        with patch.dict(os.environ, NO_COLOR='1'):
+            view = tui.Console(screen)
+            view.draw()
+            self.assertFalse(view.palette.rich)
+            self.assertIsNone(view.sweep.start)
+            for x, expected in ((5, '/windows '), (65, '/doctor ')):
+                event = (0, x, min(view.picks), 0, curses.BUTTON1_CLICKED)
+                with patch('console_tui.curses.getmouse', return_value=event):
+                    view.mouse()
+                self.assertEqual(view.line, expected)
+            view.set_line('')
+            screen.get_wch.return_value = '\x04'
+            self.assertEqual(view.loop(), 0)
+            screen.timeout.assert_called_once_with(-1)
+            execute.assert_called_once_with(['status'])
+
+    @patch('console_tui.execute')
+    def test_animation_paints_never_requery_or_move_targets(self, execute):
+        execute.return_value = dict(lines=['Desk 1'], dnd=False, personal=True)
+        screen = Mock()
+        screen.getmaxyx.return_value = (30, 118)
+        with patch.dict(os.environ, LUMEN_REDUCED_MOTION='NO'), \
+                patch.multiple(curses, COLORS=256, COLOR_PAIRS=256, create=True), \
+                patch('curses.has_colors', return_value=True), patch('curses.use_default_colors'), \
+                patch('curses.init_pair'), patch('curses.color_pair', side_effect=lambda i: i):
+            os.environ.pop('NO_COLOR', None)
+            view = tui.Console(screen)
+            view.set_line('/open ')
+            with patch('console_tui.candidates', return_value=['First', 'Second']) as fetch:
+                view.draw()
+                view.key(curses.KEY_DOWN)
+                view.draw()
+                targets = view.picks.copy()
+                self.assertIsNotNone(view.focus.start)
+                with patch('time.monotonic', return_value=view.focus.start+1):
+                    view.draw()
+                self.assertEqual(targets, view.picks)
+                self.assertIsNone(view.focus.start)
+                self.assertIsNone(view.sweep.start)
+                fetch.assert_called_once()
+                view.key('\t')
+                self.assertEqual(view.line, '/open Second ')
+                execute.assert_called_once()
+                self.assertLess(len(view.palette.pairs), 256)
+                execute.return_value['reduced_motion'] = True
+                view.status()
+                view.append(['Recorded'])
+                view.set_line('/')
+                view.draw()
+                self.assertIsNone(view.sweep.start)
+                self.assertIsNone(view.focus.start)
 
     def test_compact_terminal_paste_and_exit(self):
         master, slave = pty.openpty()

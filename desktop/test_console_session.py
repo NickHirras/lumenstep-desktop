@@ -30,7 +30,8 @@ def main():
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     wait_for(lambda: list(runtime.glob('lumen-console-*.sock')))
     wait_for(lambda: call('windows')['windows'])
-    for arg in ('status', 'apps', 'workspace', 'doctor', 'privacy', 'audio', 'network',
+    assert call('status')['reduced_motion'] == (os.environ['LUMEN_REDUCED_MOTION'] == 'YES')
+    for arg in ('apps', 'workspace', 'doctor', 'privacy', 'audio', 'network',
                 'bluetooth', 'power', 'displays', 'jobs', 'settings', 'notifications'):
         call(arg)
     call('capture', 'status')

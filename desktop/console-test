@@ -39,12 +39,14 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
             test_notification_store test_notifications.Policy test_notifications.FullscreenHazardChimeTests test_capture_cli.Validation
     '
 for ui in gtk appkit; do
+    motion=NO
+    if [[ $ui == gtk ]]; then motion=YES; fi
     out=$PWD/build/console/$ui
     mkdir -p "$out"
     rm -f "$out/passed"
     podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e LUMEN_NATIVE=1 -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
-        -e LUMEN_SHELL_UI="$ui" -e LUMEN_SESSION=1 -e LUMEN_REDUCED_MOTION=YES \
+        -e LUMEN_SHELL_UI="$ui" -e LUMEN_SESSION=1 -e LUMEN_REDUCED_MOTION="$motion" \
         -v "$PWD/desktop:/desktop:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$out:/out" "$image" nice -n 15 bash -ec '

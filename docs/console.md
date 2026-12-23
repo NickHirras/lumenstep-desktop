@@ -2,6 +2,8 @@
 
 Open Terminal and type `lumen`. Press **/** to explore commands. Type part of a name or description, choose with ↑ and ↓, and press Tab to fill it in. A click also fills the prompt. After listing windows, jobs, settings, apps or developer tasks, press Tab at an empty prompt to choose an action for a result. Return runs the command. Use single or double quotes around names containing spaces. Press Escape to leave a list, cancel a review or stop watching. Page Up and Page Down scroll the transcript. Use Ctrl+D on an empty prompt or `/quit` to exit.
 
+In a 256-color terminal the wordmark and prompt light up briefly on launch. The prompt also responds when commands return. Wide windows show a pixel landscape and two columns of clickable shortcuts. For a still display, turn on **Reduce motion** in System Settings or start with `LUMEN_REDUCED_MOTION=1 lumen`. Use `NO_COLOR=1 lumen` for monochrome output. Selection stays visible with either setting.
+
 From a checkout, run `./lumen console`. Its local tools work on a TTY or in another desktop. Live commands need the corresponding LumenStep shell running on this Wayland display. Try `./lumen desktop` for a disposable preview, open Terminal inside it and run `lumen`.
 
 ## Try a scene

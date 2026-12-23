@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Keyboard-first terminal view. All effects go through the CLI command handlers."""
 import curses
-import os
 import shlex
 import subprocess
 import sys
@@ -11,14 +10,8 @@ import unicodedata
 
 from console_cli import HELP, INTERACTIVE, CHOICES, candidates, clean, execute, stream_topic
 import console_workflows as workflows
+from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, glow
 
-LOGO = (
-    '   ▄    █',
-    '  ▄█▄   █  ▄  ▄  ▄▄▄▄▄  ▄▄▄  ▄▄▄',
-    '▀█████▀ █  █  █  █ █ █  █▄█  █ █',
-    '  ▀█▀   █▄ ▀▄▄▀  █   █  ▀▄▄  █ █',
-    '   ▀',
-)
 ERRORS = (OSError, RuntimeError, ValueError)
 PRIVATE = ('ask', 'notify', 'logs', 'assistant', 'files')
 
@@ -106,19 +99,22 @@ class Console:
         self.pending = None
         self.offset = 0
         self.set_line('')
-        self.styles = {'title': curses.A_BOLD, 'muted': curses.A_DIM, 'accent': curses.A_BOLD,
-                       'error': curses.A_BOLD, 'chosen': curses.A_REVERSE, 'text': 0}
-        if curses.has_colors() and 'NO_COLOR' not in os.environ:
-            curses.use_default_colors()
-            for i, (key, color) in enumerate((('title', curses.COLOR_BLUE), ('accent', curses.COLOR_CYAN),
-                                             ('error', curses.COLOR_RED)), 1):
-                curses.init_pair(i, color, -1)
-                self.styles[key] |= curses.color_pair(i)
+        self.palette = Palette()
+        self.sweep = Light(self.palette.rich)
+        self.focus = Light(self.palette.rich, travel=.18)
+        self.highlight = None
         self.status()
+        self.sweep.trigger()
 
     def status(self):
         try:
             state = execute(['status'])
+            # Installed Terminals can run outside the shell's private runtime directory.
+            enabled = self.palette.rich and not state.get('reduced_motion', False)
+            for effect in (self.sweep, self.focus):
+                effect.enabled = enabled
+                if not enabled:
+                    effect.start = None
             self.context = state['lines'][0]
             if state['dnd']:
                 self.context += ' · Quiet'
@@ -157,6 +153,8 @@ class Console:
                          for part in str(line).splitlines() or [''])
         del self.rows[:-600]
         self.offset = 0
+        if not self.live and not self.pending:
+            self.sweep.trigger()
 
     def draw(self):
         screen = self.screen
@@ -164,39 +162,60 @@ class Console:
         screen.erase()
         self.picks = {}
         self.options = []
+        palette = self.palette
+        if self.pending or self.live:
+            self.sweep.start = None
+        age = self.sweep.sample(time.monotonic())
 
         def put(y, x, value, style='text'):
-            if 0 <= y < h and x < w-1:
-                screen.addstr(y, x, clip(clean(value), w-x-1), self.styles[style])
+            if 0 <= y < h and 0 <= x < w-1:
+                attr = palette.styles[style] if isinstance(style, str) else style
+                screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
         if h < 7 or w < 24:
+            self.focus.start = None
             put(0, 0, 'Enlarge · Ctrl+D exits')
             screen.refresh()
             return
         label = f'lumen   /   {self.context}'
-        put(0, 1, label, 'accent')
+        put(0, 2, label, 'muted')
+        for x, letter in enumerate('lumen'):
+            put(0, x+2, letter, palette.ink(x/4))
         state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
         if width(label) + width(state) + 5 < w:
-            put(0, w-width(state)-2, state, 'error' if self.record else 'muted')
-        put(1, 1, '─' * (w-3), 'muted')
+            put(0, w-width(state)-4, '●', 'warning' if self.record else
+                'muted' if self.session == 'Offline' else 'good')
+            put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
+        put(1, 1, '─' * (w-3), 'rule')
         if not self.pending and not self.live:
             self.options = self.actions if self.browsing else self.suggest()
         count = min(6, len(self.options), max(0, h-9))
         top = h-4-count
+        highlight = None
+        if count:
+            self.selected %= len(self.options)
+            highlight = self.options[self.selected][0]
+        if highlight != self.highlight:
+            self.highlight = highlight
+            if highlight:
+                self.focus.trigger()
+            else:
+                self.focus.start = None
+        focus = self.focus.sample(time.monotonic())
         if not self.rows:
-            y = 3
-            if top >= 14 and w >= 40:
-                for i, line in enumerate(LOGO):
-                    put(y+i, 3, line[:7], 'accent')
-                    put(y+i, 10, line[7:], 'title')
-                y += 6
-            for cmd in ('windows', 'scene', 'jobs', 'doctor', 'ask', 'dev'):
+            banner = top >= 14 and w >= 58
+            if banner:
+                palette.banner(put, 4, w, age, landscape=top >= 18)
+            columns = w >= WIDE_COLUMNS and top >= 18
+            start = 12 if columns else 10 if banner else 3
+            for i, cmd in enumerate(('windows', 'scene', 'jobs', 'doctor', 'ask', 'dev')):
+                y = start + (2*(i % 3) if columns else i)
                 if y >= top:
                     break
-                put(y, 3, '/' + cmd, 'accent')
-                put(y, 16, HELP[cmd][1])
-                self.picks[y] = '/' + cmd
-                y += 1
+                x = w-PICTURE_WIDTH-4 if columns and i >= 3 else 4
+                put(y, x, '/' + cmd, palette.ink(i / 5))
+                put(y, x+12, HELP[cmd][1])
+                self.picks.setdefault(y, []).append((x, '/' + cmd))
         else:
             lines = []
             for style, line in self.rows:
@@ -206,15 +225,21 @@ class Console:
             self.offset = max(0, min(self.offset, len(lines)-space))
             end = len(lines)-self.offset
             for i, (style, line) in enumerate(lines[max(0, end-space):end]):
-                put(i+2, 2 if style == 'accent' else 4, line, style)
+                if style == 'accent' and line.startswith('❯ '):
+                    put(i+2, 2, '❯', 'title')
+                    put(i+2, 4, line[2:], 'accent')
+                else:
+                    put(i+2, 4, line, style)
 
-        put(top, 1, '─' * (w-3), 'muted')
+        for x in range(1, w-2):
+            f = (x-1) / (w-4)
+            put(top, x, '─', 'warning' if self.pending else palette.ink(f, glow(age, f)))
         hint = ' / commands   Tab complete   ↑ history   PgUp scroll   Ctrl+D exit'
         if not self.line and self.actions:
             hint = ' Tab actions   / commands   ↑ history   PgUp scroll   Ctrl+D exit'
         cursor = 4
         if self.pending:
-            put(top+1, 2, ' y  ' + self.pending[0] + '     Esc  Cancel', 'accent')
+            put(top+1, 2, ' y  ' + self.pending[0] + '     Esc  Cancel', 'warning')
             cursor = 1
             hint = ' Review the steps above. Press y to confirm.'
         elif self.live:
@@ -230,13 +255,19 @@ class Console:
             cursor += width(self.line[start:self.pos])
             put(top+1, 4, self.line[start:] or 'Type / to explore commands', 'text' if self.line else 'muted')
             if count:
-                self.selected %= len(self.options)
                 first = max(0, self.selected-count+1)
                 for i, (word, desc) in enumerate(self.options[first:first+count]):
                     y = top+2+i
-                    style = 'chosen' if i+first == self.selected else 'text'
-                    col = 28 if self.browsing else 17
-                    put(y, 2, f' {word:<{col}} {desc} ', style)
+                    col = max(30 if self.browsing else 18, width(word)+2)
+                    if i+first == self.selected:
+                        row = '› ' + word + ' ' * (col-width(word)) + desc
+                        selected = clip(row, w-4)
+                        put(y, 2, selected + ' ' * (w-4-width(selected)),
+                            palette.selection(glow(focus, 0)))
+                        put(y, 1, '▌', palette.ink(i/6, glow(focus, .18)))
+                    else:
+                        put(y, 4, word, 'accent')
+                        put(y, 4+col, desc, 'muted')
                     self.picks[y] = i+first
                 hint = f' ↑↓ choose   Tab complete   Esc dismiss     {self.selected+1}/{len(self.options)}'
             elif self.line:
@@ -244,8 +275,13 @@ class Console:
                 if key in HELP or key in INTERACTIVE:
                     usage, desc = (HELP | INTERACTIVE)[key]
                     hint = f' /{key} {usage}   {desc}'
-        put(h-2, 1, '─' * (w-3), 'muted')
+        put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
+        if hint.startswith((' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
+            for key in ('/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
+                x = hint.find(' ' + key + ' ')
+                if x >= 0:
+                    put(h-1, x+2, key, 'accent')
         screen.move(top+1, min(w-2, cursor))
         screen.refresh()
 
@@ -325,6 +361,7 @@ class Console:
             return True
         if verb == 'clear':
             self.rows.clear()
+            self.sweep.trigger()
             return
         self.append(['', '❯ ' + ('/' + verb if verb in PRIVATE else raw)], 'accent')
         if verb == 'history':
@@ -359,13 +396,13 @@ class Console:
             self.status()
 
     def refresh(self):
-        self.next_tick = time.monotonic()+1
         data = execute([self.live])
+        self.next_tick = time.monotonic()+1
         del self.rows[self.anchor:]
         self.append(data['lines'])
 
     def mouse(self):
-        _, _, y, _, event = curses.getmouse()
+        _, x, y, _, event = curses.getmouse()
         if event & curses.BUTTON4_PRESSED:
             self.offset += 3
         elif event & curses.BUTTON5_PRESSED:
@@ -375,7 +412,10 @@ class Console:
             if isinstance(item, int):
                 self.complete(item)
             else:
-                self.set_line(item + ' ')
+                for left, command in reversed(item):
+                    if x >= left:
+                        self.set_line(command + ' ')
+                        break
 
     def key(self, key):
         if key == curses.KEY_MOUSE:
@@ -435,6 +475,7 @@ class Console:
             self.actions = []
             self.browsing = False
             self.rows.clear()
+            self.sweep.trigger()
         else:
             self.selected = 0
             self.browsing = False
@@ -455,7 +496,12 @@ class Console:
         while True:
             try:
                 self.draw()
-                self.screen.timeout(250 if self.live else -1)
+                delay = -1
+                if self.live and not self.offset:
+                    delay = max(1, round(1000 * (self.next_tick - time.monotonic())))
+                if self.sweep.start is not None or self.focus.start is not None:
+                    delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
+                self.screen.timeout(delay)
                 try:
                     key = self.screen.get_wch()
                 except curses.error:

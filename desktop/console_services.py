@@ -361,7 +361,8 @@ def _jobs(desktop, args):
 
 
 def _status(desktop):
-    workspace = desktop.workspaces.panel_model()['name']
+    panel = desktop.workspaces.panel_model()
+    workspace = panel['name']
     windows = len(desktop.switcher.live_windows)
     scheme = desktop.settings.appearance.effective_scheme()
     jobs = len(desktop.activities.items())
@@ -376,7 +377,8 @@ def _status(desktop):
     personal = 'LUMEN_PERSONAL' in os.environ
     account_socket = bool(installed and personal and runtime and (Path(runtime) / 'library.sock').is_socket())
     return dict(lines=lines, workspace=workspace, window_count=windows, appearance=scheme,
-                installed=installed, personal=personal, account_socket=account_socket,
+                reduced_motion=panel['reducedMotion'], installed=installed, personal=personal,
+                account_socket=account_socket,
                 job_count=jobs, attention=attention, new=new, dnd=desktop.notifications.dnd)
 
 
