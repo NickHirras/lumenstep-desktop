@@ -59,7 +59,7 @@ Install on **Debian 13 (Trixie), on amd64 or arm64,** with systemd-logind. Debia
 
 [![Files browsing the Debian filesystem in a clean LumenStep login](docs/screenshots/files-debian.png)](docs/screenshots/files-debian.png)
 
-Files starts in your home on a fresh installation. Choose **File System** to browse from `/`, or select a file and press **Space** to preview it.
+Files starts in your home on a fresh installation. Choose **File System** to browse from `/`, or select a file and press **Space** to preview it. A USB stick or other drive you plug in appears under **Locations** by name. Press its eject button, or **Ctrl+E** from a folder on the drive, and wait for the confirmation before unplugging. See [External drives](files/README.md#external-drives).
 
 APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
 
