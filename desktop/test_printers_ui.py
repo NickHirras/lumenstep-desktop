@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import copy
-import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time
@@ -18,11 +16,7 @@ if __name__ != '__main__':
 import testenv
 testenv.isolate(integration=True)
 
-import gi
-gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi
-
-APP, THEME, OUT = sys.argv[1:4]
+from settings_ui_driver import APP, OUT, Atspi, Driver, appearance, page
 
 
 def printer(pid, name, **kw):
@@ -63,133 +57,6 @@ def pending(collection, index, operation):
     state = sample(busy=True)
     state[collection][index]['operation'] = operation
     return state
-
-
-class Driver:
-    def __init__(self, app=APP, **env):
-        self.mine, theirs = socket.socketpair()
-        self.process = subprocess.Popen(
-            [app + '/LumenSettings', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES'], stdin=theirs,
-            env=dict(os.environ, LUMEN_SESSION_TEST='1', LUMEN_OUT=OUT, LUMEN_DESKTOP='1', **env))
-        theirs.close()
-        self.mine.settimeout(0.1)
-        self.buffer, self.last = b'', []
-        self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^System Settings$').split()[0]
-        self.xdo('windowfocus', self.window, 'sleep', '.4')
-        self.resize(900, 1240)
-
-    def xdo(self, *args):
-        return subprocess.run(['xdotool', *args], check=True, capture_output=True, text=True).stdout.strip()
-
-    def resize(self, width, height):
-        self.xdo('windowmove', self.window, '10', '10', 'windowsize', self.window, str(width), str(height), 'sleep', '.5')
-
-    def push(self, printers, wait=0.4, **kw):
-        self.mine.sendall(json.dumps(dict(accounts=0, personal=1, seat=1, manager=0, inputs={}, note='',
-                                          printers=printers, **kw)).encode() + b'\n')
-        return self.messages(wait)
-
-    def messages(self, wait=0.5):
-        found, end = [], time.time() + wait
-        while time.time() < end:
-            try:
-                chunk = self.mine.recv(65536)
-            except socket.timeout:
-                continue
-            assert chunk, 'Settings closed its channel unexpectedly'
-            self.buffer += chunk
-            while b'\n' in self.buffer:
-                line, self.buffer = self.buffer.split(b'\n', 1)
-                found.append(json.loads(line))
-        return found
-
-    def key(self, *names):
-        for name in names:
-            self.xdo('key', '--clearmodifiers', name)
-            time.sleep(0.15)
-
-    def type(self, text):
-        self.xdo('type', '--delay', '30', '--clearmodifiers', text)
-        time.sleep(0.2)
-
-    def goto(self, query):
-        """Reach a control the way a keyboard user does. Clear the query so every page stays listed."""
-        self.key('ctrl+f')
-        self.key('ctrl+a')
-        self.type(query)
-        self.key('Return')
-        time.sleep(0.15)
-
-    def press(self, *names):
-        """Everything these keys send."""
-        self.messages(0.1)
-        self.key(*names)
-        self.last = self.messages()
-        return self.last
-
-    def shot(self, name):
-        time.sleep(0.5)
-        subprocess.run(['import', '-window', self.window, f'{OUT}/{name}.png'], check=True)
-
-    def nodes(self):
-        def walk(node):
-            for index in range(node.get_child_count()):
-                child = node.get_child_at_index(index)
-                if child:
-                    yield child
-                    yield from walk(child)
-        desktop = Atspi.get_desktop(0)
-        for index in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(index)
-            if app and app.get_process_id() == self.process.pid:
-                app.clear_cache()
-                return list(walk(app))
-        return []
-
-    def names(self):
-        return [node.get_name() for node in self.nodes()]
-
-    def node(self, name):
-        for _ in range(20):
-            for node in self.nodes():
-                if node.get_name() == name:
-                    return node
-            time.sleep(0.1)
-        raise AssertionError(f'{name!r} is not exposed: {self.names()}')
-
-    def focus(self):
-        time.sleep(0.25)
-        return [node.get_name() for node in self.nodes() if node.get_state_set().contains(Atspi.StateType.FOCUSED)]
-
-    def focused(self, name):
-        assert self.focus() == [name], (name, self.focus())
-
-    def menu(self):
-        """The names in the open menu, or None when no menu is open."""
-        menus = [node for node in self.nodes() if node.get_role() == Atspi.Role.MENU]
-        assert len(menus) <= 1, [node.get_name() for node in menus]
-        if not menus:
-            return None
-        items = [menus[0].get_child_at_index(index) for index in range(menus[0].get_child_count())]
-        roles = (Atspi.Role.MENU_ITEM, Atspi.Role.CHECK_MENU_ITEM)
-        assert all(item.get_role() in roles for item in items), [item.get_role_name() for item in items]
-        return [item.get_name() for item in items]
-
-    def enabled(self, name):
-        return self.node(name).get_state_set().contains(Atspi.StateType.ENABLED)
-
-    def close(self):
-        self.process.terminate()
-        self.process.wait(5)
-
-
-def appearance(mode, accent='4263EB', tint=0):
-    Path(os.environ['XDG_RUNTIME_DIR'], 'lumen-appearance').write_text(f'{mode} {accent} {tint}\n')
-    time.sleep(0.9)
-
-
-def page():
-    return Path(OUT, 'settings-page').read_text().strip()
 
 
 def check_page(d):

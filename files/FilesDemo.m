@@ -19,11 +19,15 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "FilesTypes.inc"
+#import "../kit/LumenRecents.h"
+
 #include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
 
+// Kept outside the filesystem namespace. Never accept this as a transfer target.
+static NSString *const FilesRecents = @"lumen://Recents";
 static BOOL gFilesFolderViewsLoaded = NO;
 static FilesViewMode gFilesDefaultViewMode = ViewList;
 static FilesSortKey gFilesDefaultSortKey = SortByName;
@@ -953,6 +957,13 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSMutableArray *tabs;
     NSUInteger activeTabIndex;
     NSMutableArray *favoritePaths;
+    NSArray *recentRecords;
+    LMSelection *pendingRecentSelection;
+    CGFloat pendingRecentScroll;
+    NSDictionary *recentGroups, *recentTimes;
+    NSUInteger recentGeneration;
+    BOOL recentEnabled, keepRecentOrder;
+    LMBarButton *revealButton;
     NSString *dragFavorite;
     BOOL reordering;
     NSUInteger insertion;
@@ -1112,6 +1123,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)restoreVisit:(NSDictionary *)visit;
 - (NSDictionary *)visit;
 - (NSRect)itemRect:(NSUInteger)i;
+- (BOOL)inRecents;
+- (void)reloadFolder:(id)sender;
 - (LMCollectionLayout)collectionLayout;
 - (void)startBatch:(NSArray *)itemsToRun name:(NSString *)name history:(NSInteger)direction;
 - (void)openNewTabAtPath:(NSString *)path;
@@ -1685,6 +1698,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return separateTabHeight;
 }
 
+#import "FilesRecents.inc"
 #import "FilesArchive.inc"
 #import "FilesWindows.inc"
 
@@ -1731,7 +1745,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (availH <= 1) return NO;
     CGFloat content = (tab->viewMode == ViewGrid)
         ? (([items count] + [self columnsForWidth:bw] - 1) / [self columnsForWidth:bw]) * 124 + 19
-        : ([items count] ? [items count] * 43 + 41 : 0);
+        : ([items count] ? [items count] * 43 + 41 + ([self inRecents] ? [recentGroups count]*LMSizeTarget : 0) : 0);
     return content > availH + 0.5;
 }
 
@@ -1791,6 +1805,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)applyFolderViewForPath:(NSString *)folderPath toTab:(FilesTab *)tab previousPath:(NSString *)prevPath previousMode:(FilesViewMode)prevMode
 {
     if (!tab) return;
+    if ([folderPath isEqual:FilesRecents]) {
+        tab->viewMode = ViewList;
+        tab->sortKey = SortByDate;
+        tab->sortAscending = NO;
+        return;
+    }
     lumenEnsureFolderViewsLoaded([self shouldPersist]);
     FilesViewMode vm = gFilesDefaultViewMode;
     FilesSortKey sk = gFilesDefaultSortKey;
@@ -1904,7 +1924,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             if (LMArchiveIsVirtualPath(real)) {
                 FSNode *vn = [LMFSNode nodeWithPath:real];
                 if (!isInsideRoot(real) || !vn || ![vn isValid] || ![vn isDirectory]) continue;
-            } else {
+            } else if (![real isEqual:FilesRecents]) {
                 BOOL isDir = NO;
                 if (!isInsideRoot(real) || ![fm fileExistsAtPath:real isDirectory:&isDir] || !isDir) continue;
             }
@@ -1918,7 +1938,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 [[history objectAtIndex:[index unsignedIntegerValue]] isEqual:real]) {
                 BOOL valid = YES;
                 for (id path in history)
-                    if (![path isKindOfClass:[NSString class]] || !isInsideRoot(path)) { valid = NO; break; }
+                    if (![path isKindOfClass:[NSString class]] || (![path isEqual:FilesRecents] && !isInsideRoot(path))) { valid = NO; break; }
                 if (valid) {
                     [tab->history setArray:history];
                     tab->historyIndex = [index integerValue];
@@ -1926,7 +1946,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             }
             [self applyFolderViewForPath:real toTab:tab previousPath:nil previousMode:ViewList];
             FilesViewMode dummyM; FilesSortKey dummyK; BOOL dummyA;
-            if (!lumenLookupFolderView(real, &dummyM, &dummyK, &dummyA)) {
+            if (![real isEqual:FilesRecents] && !lumenLookupFolderView(real, &dummyM, &dummyK, &dummyA)) {
                 NSNumber *vm = [d objectForKey:@"viewMode"];
                 if ([vm isKindOfClass:[NSNumber class]] && [vm intValue] == ViewColumns) {
                     tab->viewMode = ViewColumns;
@@ -2049,6 +2069,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)copyCurrentFolderPath:(id)sender
 {
+    if ([self inRecents]) return;
     if (sender != copyLocationButton) [copyLocationButton acknowledgePress];
     [self copyPathString:[self currentPath] label:@"Copied folder path"];
 }
@@ -2272,6 +2293,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [inspectorQuickLookButton setAction:@selector(toggleQuickLook:)];
     [inspectorControlsClip addSubview:inspectorQuickLookButton];
 
+    revealButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [revealButton setIcon:LMIconFolder];
+    [revealButton setOutlined:YES];
+    [revealButton setTarget:self];
+    [revealButton setAction:@selector(revealRecent:)];
+    [inspectorControlsClip addSubview:revealButton];
+
     inspectorArchiveButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [inspectorArchiveButton setIcon:LMIconArchive];
     [inspectorArchiveButton setOutlined:YES];
@@ -2338,6 +2366,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     [inspectorMotion setExpanded:NSWidth([self bounds]) >= 875 && inspectorVisible animated:NO];
+    if ([self inRecents]) [self loadRecentsKeepingOrder:NO];
     [self refresh];
     [self ensureColumnVisible];
     if ([[self currentPath] isEqual:documentsRoot()]) {
@@ -2359,6 +2388,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [inspectorMotion stop]; [inspectorMotion setLayoutDelegate:nil]; [inspectorMotion release];
     [listColumns release];
     [directoryReads release];
+    [pendingRecentSelection release];
+    [recentRecords release]; [recentGroups release]; [recentTimes release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (surfaceHoverTrack) [self removeTrackingRect:surfaceHoverTrack];
     [statusTimer invalidate]; statusTimer = nil;
@@ -2455,7 +2486,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return resolveBrowsePath([n path]);
     }
     if (p.y < top + (vm == ViewGrid ? 1 : 34)) return nil;
-    NSUInteger idx = LMCollectionIndexAtPoint([self collectionLayout], p);
+    NSUInteger idx = [self itemAtPoint:p];
     if (idx == NSNotFound || idx >= [items count]) return nil;
     return resolveBrowsePath([[items objectAtIndex:idx] path]);
 }
@@ -2676,7 +2707,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)refresh
 {
-    loadDriveNames([self currentPath]);
+    if (![self inRecents]) loadDriveNames([self currentPath]);
     FilesTab *tab = [self activeTab];
     NSString *query = [searchField stringValue] ?: @"";
     if (tab) {
@@ -2689,7 +2720,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         tab->searchRecursive = NO;
         [self showStatus:@"Drive searches this folder only"];
     }
-    if ([query length] && tab && tab->searchRecursive) {
+    if ([self inRecents]) {
+        tab->searchRecursive = NO;
+        [self filterRecents:query into:visible];
+    } else if ([query length] && tab && tab->searchRecursive) {
         [self collectRecursiveMatchesInPath:[self currentPath] query:query into:visible depth:0];
     } else {
         NSArray *sourceNodes = [self rawSubnodesOfPath:[self currentPath]];
@@ -2706,7 +2740,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     SortContext sc = { tab ? tab->sortKey : SortByName, tab ? tab->sortAscending : YES };
     [items release];
-    items = [[visible sortedArrayUsingFunction:compareNodes context:&sc] retain];
+    items = [self inRecents] ? [visible copy] : [[visible sortedArrayUsingFunction:compareNodes context:&sc] retain];
 
     if (tab && tab->viewMode != ViewColumns) tab->scrollOffset = MIN(tab->scrollOffset,[self scrollLimit]);
     [collection publish:[items valueForKey:@"path"]];
@@ -2738,6 +2772,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     NSMutableSet *set = [NSMutableSet set];
     if (closingWindow) return set;
+    if ([self inRecents]) {
+        [set addObject:LMRecentDirectory()];
+        return set;
+    }
     [self addWatchDirectoryForPath:[self currentPath] intoSet:set];
     FilesTab *tab = [self activeTab];
     if (tab && tab->viewMode == ViewColumns) {
@@ -2848,6 +2886,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     pendingWatchRefresh = NO;
+    if ([self inRecents]) { [self loadRecentsKeepingOrder:YES]; return; }
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *cur = [self currentPath];
     NSString *arcFile = nil;
@@ -2923,6 +2962,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 shouldRefresh = YES;
                 continue;
             }
+            if ([self inRecents] && ev->len && strcmp(ev->name, "history.json")) continue;
             if (ev->len > 0 && ev->name[0] != '\0' && !showHidden && ev->name[0] == '.') {
                 continue;
             }
@@ -2938,6 +2978,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)reloadFolder:(id)sender
 {
+    if ([self inRecents]) { [self loadRecentsKeepingOrder:NO]; return; }
     (void)sender;
     if (failedPath) {
         [self navigate:failedPath record:NO];
@@ -3013,6 +3054,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     (void)note;
     if (suppressSearchNotify) return;
+    [pendingRecentSelection release]; pendingRecentSelection = nil;
     FilesTab *tab = [self activeTab];
     if (![tab->searchQuery length] && [[searchField stringValue] length]) {
         [tab->beforeSearch release]; tab->beforeSearch = [[self visit] retain];
@@ -3189,6 +3231,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)updateQuickLookIfVisible
 {
     if (!previewWindow || ![previewWindow isVisible]) return;
+    if ([self inRecents] && !selection) { [self quickLookClose]; return; }
     FSNode *target = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     if (!target || ![target isValid]) return;
     NSArray *children = [target isDirectory]
@@ -3415,6 +3458,22 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [searchField setStringValue:[visit objectForKey:@"query"] ?: @""];
     suppressSearchNotify = NO;
     [visit release];
+    [pendingRecentSelection release]; pendingRecentSelection = nil;
+    if ([self inRecents]) {
+        t->viewMode = ViewList;
+        if (!recentRecords) {
+            // A provisional empty list must not discard the saved selection.
+            pendingRecentSelection = collection;
+            pendingRecentScroll = t->scrollOffset;
+            collection = [LMSelection new];
+        }
+        [self loadRecentsKeepingOrder:NO];
+    } else {
+        // Do not redisplay a cached list after history was cleared elsewhere.
+        [recentRecords release]; recentRecords = nil;
+        [recentGroups release]; recentGroups = nil;
+        [recentTimes release]; recentTimes = nil;
+    }
     [self refresh];
     [self ensureColumnVisible];
 }
@@ -3427,7 +3486,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self endPathEditAndFocusSelf:NO];
     [self endRenameAndFocusSelf:NO];
     NSString *real = [[resolveBrowsePath(path) copy] autorelease];
-    if (!isInsideRoot(real)) return;
+    if (![real isEqual:FilesRecents] && !isInsideRoot(real)) return;
     NSString *arcFile = nil, *arcInner = nil;
     BOOL enteringArchive = LMArchiveParseVirtualPath(real, &arcFile, &arcInner);
     if (enteringArchive) {
@@ -3445,7 +3504,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [self showStatus:[NSString stringWithFormat:@"Folder not found in %@", [arcFile lastPathComponent]]];
             return;
         }
-    } else {
+    } else if (![real isEqual:FilesRecents]) {
         FSNode *node = [LMFSNode nodeWithPath:real];
         if (![node isValid] || ![node isDirectory] || access([real fileSystemRepresentation], R_OK|X_OK)) {
             [failedPath release]; failedPath = [real copy];
@@ -3455,6 +3514,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
     FilesTab *tab = [self activeTab];
     NSString *prevPath = tab ? [[tab->currentPath copy] autorelease] : nil;
+    NSString *previousArchive = nil;
+    LMArchiveParseVirtualPath(prevPath, &previousArchive, NULL);
     FilesViewMode prevMode = tab ? tab->viewMode : ViewList;
     [self rememberVisit];
     if (tab) {
@@ -3494,6 +3555,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             }
         }
     }
+    if (enteringArchive && record && ![arcInner length] && ![arcFile isEqual:previousArchive])
+        LMRecentRecord(arcFile, @"Files");
     if (enteringArchive && getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesArchive: browse %@ (%@)", [arcFile lastPathComponent], [arcInner length] ? arcInner : @"/");
     }
@@ -3521,8 +3584,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [directoryProgress setWorkingDelayed:NO];
     activeTabIndex = index;
     FilesTab *tab = [self activeTab];
-    FSNode *node = [LMFSNode nodeWithPath:tab->currentPath];
-    if (!node || ![node isValid] || ![node isDirectory]) {
+    FSNode *node = [tab->currentPath isEqual:FilesRecents] ? nil : [LMFSNode nodeWithPath:tab->currentPath];
+    if (![tab->currentPath isEqual:FilesRecents] && (!node || ![node isValid] || ![node isDirectory])) {
         [tab->currentPath release];
         tab->currentPath = [documentsRoot() copy];
     }
@@ -3543,9 +3606,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)openNewTabAtPath:(NSString *)path
 {
     NSString *real = resolveBrowsePath(path);
-    if (!isInsideRoot(real)) real = documentsRoot();
-    FSNode *node = [LMFSNode nodeWithPath:real];
-    if (!node || ![node isValid] || ![node isDirectory]) real = documentsRoot();
+    if (![real isEqual:FilesRecents]) {
+        if (!isInsideRoot(real)) real = documentsRoot();
+        FSNode *node = [LMFSNode nodeWithPath:real];
+        if (!node || ![node isValid] || ![node isDirectory]) real = documentsRoot();
+        else if (LMArchiveIsVirtualPath(real)) {
+            NSString *archive = nil;
+            if (LMArchiveParseVirtualPath(real, &archive, NULL)) LMRecentRecord(archive, @"Files");
+        }
+    }
 
     FilesTab *current = [self activeTab];
     FilesTab *created = [[[FilesTab alloc] initWithPath:real] autorelease];
@@ -3809,6 +3878,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self quickLookClose];
         return;
     }
+    if ([self inRecents] && !selection) return;
     FSNode *target = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     [self showQuickLookForNode:target];
 }
@@ -3862,11 +3932,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if ([[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) {
             NSArray *args = [NSArray arrayWithObjects:@"-GSBackend", @"libgnustep-wayland", path, nil];
             [NSTask launchedTaskWithLaunchPath:launcher arguments:args];
+            LMRecentRecord(path, @"Files");
             return;
         }
     }
     if (installedSession() && sender != nil) {
-        [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio" arguments:[NSArray arrayWithObjects:@"open", @"--", path, nil]];
+        GError *error = NULL;
+        gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &error);
+        if (uri && g_app_info_launch_default_for_uri(uri, NULL, &error))
+            LMRecentRecord(path, @"Files");
+        else [self showStatus:error ? [NSString stringWithUTF8String:error->message] : @"Could not open file."];
+        g_clear_error(&error);
+        g_free(uri);
         return;
     }
     if (sender == nil && previewWindow && [previewWindow isVisible]) {
@@ -3897,6 +3974,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSString *appID = [rep objectForKey:@"id"];
     if (![path length] || ![appID length] || !isStrictlyInsideRoot(path)) return;
     BOOL ok = filesLaunchPathWithDesktopID(path, appID);
+    if (ok) LMRecentRecord(path, @"Files");
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesOpenWith: mode=once app=%@ path=%@ ok=%d", appID, path, ok ? 1 : 0);
     }
@@ -4123,13 +4201,13 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSString *cur = resolveBrowsePath([self currentPath]);
     NSString *remote = driveRoot(cur);
     NSString *phoneRoot = remote ? nil : continuityMountRoot(cur);
-    NSString *root = remote ?: phoneRoot ?: navigationRoot();
+    NSString *root = [self inRecents] ? FilesRecents : (remote ?: phoneRoot ?: navigationRoot());
     NSMutableArray *allParts = [NSMutableArray array];
     NSString *rootLabel = remote ? displayPathName(remote) : (phoneRoot ? continuityMountName(phoneRoot) : [root lastPathComponent]);
     [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
         rootLabel, @"name", root, @"path", nil]];
     NSMutableArray *segPaths = [NSMutableArray array];
-    lmAppendBrowseSegmentsFromRoot(segPaths, root, cur);
+    if (![self inRecents]) lmAppendBrowseSegmentsFromRoot(segPaths, root, cur);
     for (NSString *segPath in segPaths) {
         [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
             displayPathName(segPath), @"name", segPath, @"path", nil]];
@@ -4400,7 +4478,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     CGFloat contentTop = [self contentTop];
     BOOL gridView = (vm == ViewGrid);
     NSArray *order = nil;
-    if (!gridView) {
+    if ([self inRecents]) {
+        NSRect header = NSMakeRect([self contentItemsStartX]+10,contentTop,[self contentBodyWidth]-20,34);
+        [self drawRecentFields:nil row:header ink:LMRawColor(p.mutedStrong) detail:LMRawColor(p.mutedStrong) active:NO];
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(startX + 14, contentTop + 32, MAX(0, w - 28), LMStrokeRule));
+    } else if (!gridView) {
         [self layoutList];
         order = [listColumns visibleKeys];
         BOOL sorted = tab->sortKey == SortByName;
@@ -4437,7 +4520,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         CGFloat left = itemStartX + 26, y = top + 34;
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
-        LMIcon emptyIcon = searching ? LMIconSearch : (browsingArc ? LMIconArchive : LMIconFolder);
+        LMIcon emptyIcon = searching ? LMIconSearch : [self inRecents] ? LMIconHistory : (browsingArc ? LMIconArchive : LMIconFolder);
         LMDrawIcon(emptyIcon, NSMakeRect(left + 10, y + 10, 20, 20),
                    LMRawColor(p.accentText), rtl);
         NSString *emptyHeading = loadingDirectory ? @"Opening folder…"
@@ -4449,6 +4532,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                        : ((driveRoot([self currentPath]) || (tab && tab->searchRecursive))
                             ? @"Try a shorter search, or press Esc to clear."
                             : @"Try Subfolders, or press Esc to clear.");
+        if ([self inRecents]) {
+            emptyHeading = !recentRecords ? @"Loading recent files…" : !recentEnabled ? @"File history is off"
+                : searching ? @"No matching files" : @"No recent files";
+            hint = !recentRecords ? @"" : !recentEnabled ? @"Turn it on in System Settings → Privacy."
+                : searching ? @"Try another name or folder." : @"Files you open or save will appear here.";
+        }
         LMDrawLabel(emptyHeading, NSMakeRect(left + 54, y - 2, MAX(80, w - 100), 22),
                     LMFont(16, YES), LMRawColor(p.ink));
         LMDrawLabel(hint, NSMakeRect(left + 54, y + 23, MAX(80, w - 100), 20),
@@ -4465,6 +4554,15 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     CGFloat startY = contentTop + (gridView ? 15 : 37) - (tab ? tab->scrollOffset : 0);
     NSUInteger first = (NSUInteger)MAX(0, floor((top - startY) / step)) * across;
     NSUInteger end = (NSUInteger)MAX(0, ceil((height - Footer - startY) / step)) * across;
+    if ([self inRecents]) {
+        first = MAX(0, floor((top-startY-[recentGroups count]*LMSizeTarget)/step));
+        for (NSNumber *start in recentGroups) {
+            NSRect row = [self itemRect:[start unsignedIntegerValue]];
+            row.origin.y -= LMSizeTarget;
+            LMDrawLabel([recentGroups objectForKey:start], NSInsetRect(row,12,7),
+                LMFont(LMTypeCaptionSize,YES), LMRawColor(p.accentText));
+        }
+    }
     end = MIN(end, [items count]);
     for (NSUInteger i = first; i < end; i++) {
         FSNode *node = [items objectAtIndex:i];
@@ -4503,7 +4601,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         unsigned labelHex = LMEnsureContrast(!active && (isCut || isHidden) ? p.mutedStrong : p.ink,
                                              rowBg, p.dark, 4.5);
         unsigned subHex = LMEnsureContrast(p.mutedStrong, rowBg, p.dark, 4.5);
-        if (gridView) {
+        if ([self inRecents]) {
+            [self drawRecentFields:node row:r ink:LMRawColor(labelHex) detail:LMRawColor(subHex) active:active];
+        } else if (gridView) {
             nodeIcon(node, NSMidX(r) - 28, NSMinY(r) + 11, 56);
             if (!isRenaming) tileLabel(displayNodeName(node), r, 77, 12, active, LMRawColor(labelHex));
             tileLabel(isCut ? @"Pending move" : kind(node), r, 94, 10.5, NO, LMRawColor(subHex));
@@ -4599,11 +4699,17 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         LMDrawLabel(fileCount ? formatByteSize(totalBytes) : @"—", NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
         LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
-        LMDrawLabel(relativeDisplayPath([self currentPath]), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        LMDrawLabel(([self inRecents] ? @"Recents" : relativeDisplayPath([self currentPath])), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         [NSGraphicsContext restoreGraphicsState];
         return;
     }
 
+    if ([self inRecents] && !selection) {
+        LMDrawLabel(@"Select a file to preview it.", NSMakeRect(x+inset,top+48,Preview-34,22),
+            LMFont(LMTypeCaptionSize,NO), LMRawColor(p.mutedStrong));
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
     FSNode *inspected = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     NSString *inspectedArcErr = nil;
     LMArchiveIndex *inspectedArcIdx = nil;
@@ -4725,7 +4831,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     rowY += 23;
 
     LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
-    NSString *wherePath = [[inspected path] isEqual:driveRoot([inspected path])]
+    NSString *wherePath = [self inRecents] ? recentWhere([inspected path], Preview-114) : [[inspected path] isEqual:driveRoot([inspected path])]
         ? @"Google Drive" : [[inspected path] isEqual:documentsRoot()]
         ? [documentsRoot() lastPathComponent]
         : relativeDisplayPath([inspected parentPath]);
@@ -4800,7 +4906,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSIntersectsRect(rootIconRect, dropTargetRect)) {
         [self drawDropOutline:rootIconRect radius:5];
     }
-    LMDrawIcon(LMIconFolder, NSMakeRect(NSMidX(rootIconRect) - 8, NSMidY(rootIconRect) - 8, 16, 16),
+    LMDrawIcon([self inRecents] ? LMIconHistory : LMIconFolder, NSMakeRect(NSMidX(rootIconRect) - 8, NSMidY(rootIconRect) - 8, 16, 16),
                LMRawColor(p.accentText), rtl);
 
     NSArray *segs = [self breadcrumbSegmentsForWidth:width height:height];
@@ -5075,7 +5181,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSMakeRect([self navigationWidth], h - Footer, MAX(0, w - [self navigationWidth]), Footer), rtl);
         NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 12, h - Footer + 2, 26, Footer - 4), rtl);
         if (NSPointInRect(p, rootIconRect)) {
-            [self navigate:documentsRoot() record:YES];
+            [self navigate:([self inRecents] ? FilesRecents : documentsRoot()) record:YES];
             return;
         }
         NSArray *segs = [self breadcrumbSegmentsForWidth:w height:h];
@@ -5111,6 +5217,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
     // List header click -> sort or column divider resize
     if (vm == ViewList && p.y >= top && p.y < top + 34) {
+        if ([self inRecents]) return;
         [self layoutList];
         for (NSString *key in [listColumns visibleKeys]) {
             CGFloat edge = [listColumns originForKey:key] + [listColumns columnWidth:key];
@@ -5131,7 +5238,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSUInteger mods = [event modifierFlags];
         BOOL toggleMod = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
         BOOL extendMod = (mods & NSShiftKeyMask) != 0;
-        NSUInteger i = LMCollectionIndexAtPoint([self collectionLayout], p);
+        NSUInteger i = [self itemAtPoint:p];
         if (i != NSNotFound) {
             FSNode *node = [[[items objectAtIndex:i] retain] autorelease];
             NSString *nodePath = [[[node path] copy] autorelease];
@@ -5192,7 +5299,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     contextTargetPath = [[self currentPath] copy];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
     [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
-    [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+    if (![self inRecents]) [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
     [self addContextSeparatorTo:entries];
     [self addContextItemTo:entries title:@"Refresh" shortcut:@"Ctrl+R" action:@selector(reloadFolder:) enabled:YES checked:NO destructive:NO];
     return entries;
@@ -5275,7 +5382,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     [contextTargetPath release];
     contextTargetPath = nil;
 
-    if (!keyboard && vm == ViewList && p.x >= startX && p.x < startX + bw && p.y >= top && p.y < top + 34) {
+    if (![self inRecents] && !keyboard && vm == ViewList && p.x >= startX && p.x < startX + bw && p.y >= top && p.y < top + 34) {
         [self layoutList];
         return [self listMenuFor:[self listKeyAt:p.x] ?: @"name"];
     }
@@ -5288,7 +5395,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             contextTargetPath = [path copy];
             [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openContextBeside:) enabled:YES checked:NO destructive:NO];
-            [self addContextItemTo:entries title:@"Copy Path" shortcut:@"" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+            if (![path isEqual:FilesRecents]) [self addContextItemTo:entries title:@"Copy Path" shortcut:@"" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
             NSString *dockP = [self dockPinnableFolderPath:path];
             if (dockP) {
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
@@ -5319,6 +5426,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     }
     // Footer breadcrumb context menu
     if (p.y >= h - Footer && ![self pointInSidebar:p]) {
+        if ([self inRecents]) return [self locationContextMenu];
         NSString *segPath = nil;
         for (NSDictionary *seg in [self breadcrumbSegmentsForWidth:w height:h]) {
             if ([[seg objectForKey:@"ellipsis"] boolValue]) continue;
@@ -5368,7 +5476,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             }
         }
     } else if (p.y >= top + (vm == ViewGrid ? 1 : 34)) {
-        NSUInteger i = LMCollectionIndexAtPoint([self collectionLayout], p);
+        NSUInteger i = [self itemAtPoint:p];
         if (i != NSNotFound) hitNode = [items objectAtIndex:i];
     }
 
@@ -5413,6 +5521,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 contextTargetPath = [(singleArchive ? LMArchiveVirtualRootPath([lead path]) : [lead path]) copy];
                 [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
             }
+            if ([self inRecents])
+                [self addContextItemTo:entries title:@"Reveal in Folder" shortcut:@"Alt+Up" action:@selector(revealRecent:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openBeside:) enabled:YES checked:NO destructive:NO];
             if (!(inArchive && !singleDir)) {
                 [self addContextItemTo:entries title:@"Quick Look" shortcut:@"Space" action:@selector(toggleQuickLook:) enabled:YES checked:NO destructive:NO];
@@ -5424,6 +5534,13 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             [self addContextSeparatorTo:entries];
         }
 
+        if ([self inRecents]) {
+            [self addContextItemTo:entries title:@"Copy" shortcut:@"Ctrl+C" action:@selector(copy:) enabled:YES checked:NO destructive:NO];
+            [self addContextItemTo:entries title:(single ? @"Copy Path" : @"Copy Paths") shortcut:@"Ctrl+Shift+C" action:@selector(copyPath:) enabled:YES checked:NO destructive:NO];
+            [self addContextSeparatorTo:entries];
+            [self addContextItemTo:entries title:@"Remove from Recents" shortcut:@"" action:@selector(forgetRecents:) enabled:YES checked:NO destructive:NO];
+            return entries;
+        }
         if (inArchive) {
             NSString *extTitle = (selCount > 1)
                 ? [NSString stringWithFormat:@"Extract %lu Items", (unsigned long)selCount]
@@ -5517,6 +5634,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [self addContextItemTo:entries title:@"Delete Permanently…" shortcut:@"Shift+Del" action:@selector(deleteSelectedPermanently:) enabled:anyModifiable checked:NO destructive:YES];
     } else {
         [self select:nil];
+        if ([self inRecents]) return [self locationContextMenu];
         if (inArchive) {
             [self addContextItemTo:entries title:@"Extract All" shortcut:@"" action:@selector(extractAllFromCurrentArchive:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Extract to Folder…" shortcut:@"" action:@selector(presentExtractDestinationSheet:) enabled:YES checked:NO destructive:NO];
@@ -5685,7 +5803,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
 - (BOOL)canDropPaths:(NSArray *)paths intoDirectory:(NSString *)destDir
 {
-    if (![paths count] || ![destDir length] || LMArchiveIsVirtualPath(destDir)) return NO;
+    if (![paths count] || ![destDir length] || [destDir isEqual:FilesRecents] || LMArchiveIsVirtualPath(destDir)) return NO;
     NSString *realDest = [destDir stringByResolvingSymlinksInPath];
     if (!isInsideRoot(realDest)) return NO;
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -5753,6 +5871,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSRect r = [self tabRectAtIndex:i width:w];
             if (!NSIsEmptyRect(r) && NSPointInRect(p, r)) {
                 FilesTab *t = [tabs objectAtIndex:i];
+                if ([t->currentPath isEqual:FilesRecents]) return;
                 NSString *dest = [t->currentPath stringByResolvingSymlinksInPath];
                 if ([self canDropPaths:paths intoDirectory:dest]) {
                     dropTargetKind = DropTargetFolder;
@@ -5763,6 +5882,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             }
         }
     }
+
+    if ([self inRecents]) return;
 
     // 3. Footer breadcrumb targets
     if (p.y >= h - Footer) {
@@ -5864,6 +5985,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 // matches the operation queued for every item.
 - (BOOL)shouldMoveDrop:(NSArray *)paths sender:(id<NSDraggingInfo>)sender
 {
+    // Recents is read-only even for a Shift-drag onto a folder tab.
+    if ([self inRecents]) return NO;
     for (NSString *source in paths) {
         if (LMArchiveIsVirtualPath(source)) return NO;
     }
@@ -6249,7 +6372,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     NSUInteger cols = [self columns];
     CGFloat content = gridView
         ? (([items count] + cols - 1) / cols) * 124 + 19
-        : ([items count] ? [items count] * 43 + 41 : 0);
+        : ([items count] ? [items count] * 43 + 41 + ([self inRecents] ? [recentGroups count]*LMSizeTarget : 0) : 0);
     return MAX(0, content - NSHeight([self bounds]) + [self contentTop] + Footer);
 }
 
@@ -6273,6 +6396,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)useCurrentViewAsDefault:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     FilesTab *tab = [self activeTab];
     if (!tab) return;
@@ -6291,6 +6415,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)resetCurrentFolderView:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     FilesTab *tab = [self activeTab];
     if (!tab) return;
@@ -6312,6 +6437,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)switchViewMode:(FilesViewMode)mode
 {
+    if ([self inRecents]) return;
     FilesTab *tab = [self activeTab];
     if (!tab) return;
     tab->viewMode = mode;
@@ -6359,6 +6485,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle
 {
+    if ([self inRecents]) return;
     FilesTab *tab = [self activeTab];
     if (!tab) return;
     if (tab->sortKey == key && toggle) {
@@ -6377,6 +6504,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)setSortMode:(id)sender
 {
+    if ([self inRecents]) return;
     NSInteger tag = [sender tag];
     if (tag < 0 || tag > SortByGroup) return;
     FilesSortKey key = (FilesSortKey)tag;
@@ -6398,6 +6526,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)searchSubfolders:(id)sender
 {
+    if ([self inRecents]) { [self searchFolder:sender]; return; }
     (void)sender;
     FilesTab *tab = [self activeTab];
     if (tab) tab->searchRecursive = YES;
@@ -6421,6 +6550,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 }
 - (void)goUp:(id)sender
 {
+    if ([self inRecents]) { [self revealRecent:sender]; return; }
     if (sender != upButton) [upButton acknowledgePress];
     NSString *cur = resolveBrowsePath([self currentPath]);
     NSString *arcFile = nil, *arcInner = nil;
@@ -6480,7 +6610,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     LMPalette p = LMPaletteCurrent();
     [pathField setTextColor:LMRawColor(p.ink)];
     [pathField setBackgroundColor:LMRawColor(p.controlBg)];
-    [pathField setStringValue:[self currentPath] ?: @""];
+    [pathField setStringValue:[self inRecents] ? documentsRoot() : [self currentPath]];
     [self layoutControls];
     [[self window] makeFirstResponder:pathField];
     LMSyncTextFieldEditor(pathField);
@@ -6531,7 +6661,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (!pathEditing || committingPathEdit) return;
     committingPathEdit = YES;
     NSString *raw = [pathField stringValue] ?: @"";
-    NSString *target = normalizeUserPathInput(raw, [self currentPath]);
+    NSString *target = normalizeUserPathInput(raw, [self inRecents] ? documentsRoot() : [self currentPath]);
     if (![target length]) {
         committingPathEdit = NO;
         [self endPathEditAndFocusSelf:YES];
@@ -6639,7 +6769,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (tildePrefix) {
         expanded = [home stringByAppendingPathComponent:[raw substringFromIndex:2]];
     } else if (![expanded isAbsolutePath]) {
-        expanded = [[self currentPath] stringByAppendingPathComponent:expanded];
+        expanded = [([self inRecents] ? documentsRoot() : [self currentPath]) stringByAppendingPathComponent:expanded];
     }
 
     NSString *dir = nil;
@@ -6719,6 +6849,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)copyPath:(id)sender
 {
+    if ([self inRecents] && !selection) return;
     if (sender != copyLocationButton) [copyLocationButton acknowledgePress];
     NSArray *sel = [self selectedNodes];
     if ([sel count] > 1) {
@@ -6743,7 +6874,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (NSString *)dockPinnableFolderPath:(NSString *)candidate
 {
-    if (LMArchiveIsVirtualPath(candidate)) return nil;
+    if ([candidate isEqual:FilesRecents] || LMArchiveIsVirtualPath(candidate)) return nil;
     NSString *norm = lumenDockNormalizeFolder(candidate);
     if (!norm || isTrashDirectory(norm)) return nil;
     BOOL isDir = NO;
@@ -6787,7 +6918,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 // A local, non-Trash folder or file of one of the given kinds, resolved.
 - (NSString *)localDesktopPath:(NSString *)candidate kinds:(NSArray *)kinds
 {
-    if (![candidate length] || LMArchiveIsVirtualPath(candidate)) return nil;
+    if (![candidate length] || [candidate isEqual:FilesRecents] || LMArchiveIsVirtualPath(candidate)) return nil;
     NSString *real = [candidate stringByResolvingSymlinksInPath];
     if (!isInsideRoot(real) || driveRoot(real) || continuityMountRoot(real)) return nil;
     for (NSString *parent = real; [parent length] > 1; parent = [parent stringByDeletingLastPathComponent])
@@ -6882,6 +7013,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)beginRenameSelected:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     NSArray *sel = [self selectedNodes];
@@ -7043,6 +7175,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)createNewFolder:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
@@ -7161,6 +7294,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)cut:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     [self stageClipboardWithCut:YES];
 }
@@ -7185,6 +7319,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)paste:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     [self pasteIntoDirectory:[self currentPath]];
 }
@@ -7197,6 +7332,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)duplicateSelected:(id)sender
 {
+    if ([self inRecents]) return;
     (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     [self transfer:[[self selectedNodes] valueForKey:@"path"] to:nil move:NO origin:@"Duplicate"];
@@ -7369,7 +7505,22 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     }
     BOOL inTrash = isTrashDirectory([self currentPath]);
     BOOL inArchive = [self isBrowsingArchive];
-    BOOL writableDir = !inArchive && [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+    if (sel_isEqual(action,@selector(forgetRecents:))) return [self inRecents] && hasSel;
+    if ([self inRecents]) {
+        if (sel_isEqual(action,@selector(goUp:))) { [item setTitle:@"Reveal in Folder"]; return singleSel; }
+        if (sel_isEqual(action,@selector(searchFolder:))) { [item setTitle:@"Search Recents"]; return YES; }
+        if (sel_isEqual(action,@selector(toggleQuickLook:))) return singleSel;
+        if (sel_isEqual(action,@selector(copyPath:)) && !hasSel) return NO;
+        if (sel_isEqual(action,@selector(setLayout:)) || sel_isEqual(action,@selector(chooseColumns:)) ||
+            sel_isEqual(action,@selector(setSortMode:)) || sel_isEqual(action,@selector(searchSubfolders:)) ||
+            sel_isEqual(action,@selector(useCurrentViewAsDefault:)) || sel_isEqual(action,@selector(resetCurrentFolderView:)) ||
+            sel_isEqual(action,@selector(beginRenameSelected:)) || sel_isEqual(action,@selector(toggleHiddenFiles:)) ||
+            sel_isEqual(action,@selector(togglePinDock:))) return NO;
+        anyModifiable = NO;
+    }
+    if (sel_isEqual(action,@selector(goUp:))) [item setTitle:@"Enclosing Folder"];
+    if (sel_isEqual(action,@selector(searchFolder:))) [item setTitle:@"Search This Folder"];
+    BOOL writableDir = ![self inRecents] && !inArchive && [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
 
     if (sel_isEqual(action, @selector(compressSelected:))) {
         NSArray *comp = [self compressibleSelectedPaths];
@@ -7535,6 +7686,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Extract Here" action:@selector(extractSelectedHere:) keyEquivalent:@"u"];
             [menu addItemWithTitle:@"Extract to Folder…" action:@selector(presentExtractDestinationSheet:) keyEquivalent:@"U"];
             [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Remove from Recents" action:@selector(forgetRecents:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Restore from Trash" action:@selector(restoreSelectedFromTrash:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Empty Trash…" action:@selector(emptyTrash:) keyEquivalent:@""];
@@ -7574,6 +7726,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
             [menu addItemWithTitle:@"Enclosing Folder" action:@selector(goUp:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Go to Location…" action:@selector(beginPathEdit:) keyEquivalent:@"l"];
+            [menu addItemWithTitle:@"Recents" action:@selector(goRecents:) keyEquivalent:@""];
             [menu addItemWithTitle:(installedSession() ? @"Home" : [documentsRoot() lastPathComponent]) action:@selector(goHome:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Next Tab" action:@selector(nextTab:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Previous Tab" action:@selector(previousTab:) keyEquivalent:@""];
@@ -7841,6 +7994,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     }
 
     if (c == NSDeleteFunctionKey) {
+        if ([self inRecents]) { [self showStatus:@"Use Remove from Recents to forget a file."]; return; }
         if (shifted) [self deleteSelectedPermanently:self];
         else [self trashSelected:self];
         return;

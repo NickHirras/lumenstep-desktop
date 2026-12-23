@@ -18,7 +18,7 @@ The Inspector shows your effective read and write access. In the sample Studio, 
 
 Files is a standalone GNUstep AppKit + LumenKit application (`LumenFiles.app/LumenFiles`) with the Lumen theme and `LMFSNode` filesystem model. The main list, grid and active column use LumenKit's stable selection model. At narrow widths the Locations and View menus take over from the sidebar and toolbar. The Inspector can open over the content and Escape dismisses it.
 
-- **Favorites** start with Home, Documents, Pictures and Downloads in a login, or the sample workspace, Projects, Assets and Notes in the preview. Every shortcut is editable. Select a folder or navigate into it and use `Ctrl+D`, the File menu or the Inspector. Drag folders anywhere in **Favorites**, including onto an existing shortcut. The line shows where the shortcuts will go. Existing shortcuts change position. Files and mixed selections are rejected there. Nothing is copied or moved on disk.
+- **Favorites** start with Recents, Home, Documents, Pictures and Downloads in a new login, or the sample workspace, Projects, Assets and Notes in the preview. Every shortcut is editable. Select a folder or navigate into it and use `Ctrl+D`, the File menu or the Inspector. Drag folders anywhere in **Favorites**, including onto an existing shortcut. The line shows where the shortcuts will go. Existing shortcuts change position. Files and mixed selections are rejected there. Nothing is copied or moved on disk.
 - **Reordering and removal** work through a secondary click on a shortcut. Drag a shortcut between rows, or open the favorite and use `Ctrl+Shift+Up/Down` to reorder it. Removing a shortcut leaves its folder and the open view untouched. **File → Restore Default Favorites** appends missing defaults and preserves custom shortcuts and their order. Locations lists system destinations and mounts separately.
 - **Saved favorites** use `LumenFilesFavorites` in the `LumenFiles` defaults (migrated automatically on first launch from `GWorkspace.plist` if present). A missing key starts with defaults and imports unique old `LumenFilesPinnedFavorites` paths. An empty array stays empty. An offline shortcut stays in the list, and same-named folders show their parent.
 - **Pin to Dock** (or **Remove from Dock** when already pinned) is available in folder context menus (main view and sidebar) and the **File** menu for local non-Trash folders, updating `$XDG_CONFIG_HOME/lumenstep/dock.json` atomically so the Dock adds or removes the folder stack immediately.
@@ -61,6 +61,18 @@ Use `Ctrl+Z` and `Ctrl+Shift+Z` for Undo and Redo. Local Undo requires a matchin
 In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, attached volumes, `/media`, `/mnt`, the GVfs mount directory and local Trash when available. **File → Move to Trash** uses GIO. Remote shares must already be mounted. Hidden entries are off by default (`Ctrl+H` or **View → Show Hidden Files** toggles them) and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
 
 Nested personal sessions use their own Documents folder. The offline demo starts in a temporary `/tmp/Studio` workspace.
+
+## Recents
+
+Choose **Go → Recents** or click the clock above Home in a new personal profile. Removing or moving the shortcut works like any other Favorite. Existing saved lists stay in place. Press **Ctrl+D** while viewing Recents to add just this shortcut. Use **File → Restore Default Favorites** to append missing shortcuts. The disposable Studio workspace lives in temporary storage and starts without a Recents shortcut.
+
+Recents shows up to 200 local documents, grouped by last use. Type parts of a name and path together in Search, for example `lumenstep readme`. Press **Space** for Quick Look, **Return** to open or **Alt+Up** to reveal the selection in its folder. **Alt+Left** returns to your results. **Open Beside** keeps the list visible. Press **Ctrl+R** to refresh the order. To avoid changing a real file by mistake, use **Remove from Recents** to forget an entry and reveal it in its folder to rename, move or delete it.
+
+Files, Editor and Preview report explicit opens and saves. Apps that publish eligible Freedesktop recent bookmarks can also appear. Builds, copies, extraction, previews and automatic restoration don't generate history in Files. No background crawl is needed. Missing, hidden, temporary, private, credential, network and removable-drive entries are filtered out.
+
+Use **System Settings → Privacy** to exclude folders, change the default 30-day retention, clear recent files or turn recording off. Turning it off clears LumenStep history. Removing the Favorite leaves history enabled. These controls apply to the shared LumenStep history and its display of external entries. Other apps can maintain their own histories independently.
+
+Run `bash files/run-verify recents` for the disposable Wayland walkthrough.
 
 ## External drives
 

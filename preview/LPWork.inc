@@ -352,6 +352,12 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     [ctrl performSelectorOnMainThread:@selector(exportProgressUpdated:) withObject:info waitUntilDone:NO];
 }
 
+- (void)openQueuedDocument:(NSDictionary *)request {
+    [self openDocumentAtPath:[request objectForKey:@"path"]
+        allowPasswordPrompt:[[request objectForKey:@"prompt"] boolValue]
+        recordRecent:[[request objectForKey:@"recent"] boolValue]];
+}
+
 - (void)exportFinished:(NSDictionary *)result {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showProgress) object:nil];
     BOOL canceled = [operation isCancelled];
@@ -367,8 +373,8 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     [bannerDismissBtn setTitle:@"Dismiss"];
     [exportBtn setEnabled:YES];
     [copyImageBtn setEnabled:YES];
-    for (NSString *path in pendingOpen)
-        [self performSelector:@selector(openDocumentAtPath:) withObject:path afterDelay:0];
+    for (NSDictionary *request in pendingOpen)
+        [self performSelector:@selector(openQueuedDocument:) withObject:request afterDelay:0];
     BOOL closeAfterSave = closing && ![pendingOpen count];
     [pendingOpen removeAllObjects];
     closing = NO;
@@ -377,6 +383,8 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
                      isError:!canceled];
         return;
     }
+    NSString *path = [result objectForKey:@"path"];
+    if (path) LMRecentRecord(path, @"Preview");
     if (copyingImage && [[GSTheme theme] respondsToSelector:@selector(lumenShowCopyCue:anchor:)]) {
         NSView *source = [copyImageBtn isHidden] ? (NSView *)canvasView : (NSView *)copyImageBtn;
         [[GSTheme theme] lumenShowCopyCue:source anchor:[source visibleRect]];
@@ -435,7 +443,7 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
         ([error localizedDescription] ?: @"Export failed. Choose another destination.");
     if (copy) message = ok ? @"Image copied with edits." : @"Could not copy the image. Save a PNG copy instead.";
     NSDictionary *result = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ok",
-        message,@"message",[job objectForKey:@"revision"],@"revision",nil];
+        message,@"message",[job objectForKey:@"revision"],@"revision",!copy && ok ? dest : nil,@"path",nil];
     [self performSelectorOnMainThread:@selector(exportFinished:) withObject:result waitUntilDone:NO];
     [pool drain];
 }

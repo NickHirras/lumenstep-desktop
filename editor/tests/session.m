@@ -25,13 +25,17 @@ int main(void)
     NSString *missing = [dir stringByAppendingPathComponent:@"missing.txt"];
     NSFileManager *fm = [NSFileManager defaultManager];
     LESession *s = [[LESession alloc] initAt:dir];
-    assert(s && ![s forward:[NSArray array]]);
+    assert(s && ![s forward:[NSArray array] recordRecent:YES]);
     struct stat st;
     assert(!stat([dir fileSystemRepresentation], &st) && (st.st_mode & 0777) == 0700);
     LESession *second = [[LESession alloc] initAt:dir];
     NSArray *request = [NSArray arrayWithObject:path];
-    assert([second forward:request]);
-    assert([[[s requests] firstObject] isEqual:request]);
+    assert([second forward:request recordRecent:YES]);
+    NSDictionary *forwarded = [[s requests] firstObject];
+    assert([[forwarded objectForKey:@"paths"] isEqual:request] && [[forwarded objectForKey:@"recent"] boolValue]);
+    assert([second forward:request recordRecent:NO]);
+    forwarded = [[s requests] firstObject];
+    assert([[forwarded objectForKey:@"paths"] isEqual:request] && ![[forwarded objectForKey:@"recent"] boolValue]);
     assert(![[s requests] count]);
     [second release];
 
@@ -85,7 +89,7 @@ int main(void)
     assert(!unlink([missing fileSystemRepresentation]));
     assert([@"external" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     s = [[LESession alloc] initAt:dir];
-    assert(![s forward:[NSArray array]]);
+    assert(![s forward:[NSArray array] recordRecent:YES]);
     NSUInteger index = 0;
     NSMutableArray *errors = [NSMutableArray array];
     NSArray *restored = [s restore:&index errors:errors];

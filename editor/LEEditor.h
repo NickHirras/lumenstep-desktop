@@ -84,7 +84,7 @@ typedef enum {
 - (BOOL)selectionIsMatch;
 - (unsigned)matchFill:(NSRange)range;
 @end
-@interface LEEditor : NSObject <LMTransitionLayout> {
+@interface LEEditor : NSObject <LMTransitionLayout, LMPrintSheetDelegate> {
   @public
     LEEditor *root, *front;
     NSMutableArray *windows;
@@ -118,6 +118,7 @@ typedef enum {
     NSUInteger pageLength, flags, revision, searchGeneration;
     NSString *notice, *mode, *pageText;
     NSMenu *recent;
+    NSTimeInterval recentReloadTime;
     NSOperationQueue *queue, *writer;
     NSUInteger writeGeneration;
     BOOL writing;
@@ -180,7 +181,7 @@ typedef enum {
 - (NSMenu *)context;
 - (NSMenu *)options:(NSString *)name;
 - (void)menus;
-- (void)recents:(NSString *)path;
+- (void)recordFileActivity:(NSString *)path;
 - (void)updateMatchCount:(id)sender;
 - (void)search:(NSString *)name;
 - (void)start;

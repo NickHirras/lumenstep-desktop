@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 #import "LESpeller.h"
+#import "../kit/LumenRecents.h"
 
 static NSArray *findOptions(void) {
     return List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
 }
+
+static NSArray *LERecentPaths(void) {
+    NSArray *ordered = [LMRecentItems() sortedArrayUsingDescriptors:List(
+        [NSSortDescriptor sortDescriptorWithKey:@"apps.Editor" ascending:NO],
+        [NSSortDescriptor sortDescriptorWithKey:@"path" ascending:YES])];
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSDictionary *entry in ordered) {
+        if (![[entry objectForKey:@"apps"] objectForKey:@"Editor"]) continue;
+        [paths addObject:[entry objectForKey:@"path"]];
+        if ([paths count] == 12) break;
+    }
+    return paths;
+}
+
 @implementation LEEditor (Menus)
 // A saved document is bound by path; unsaved text is kept as a note.
 - (NSString *)savedDesktopPath {
@@ -63,21 +78,34 @@ static NSArray *findOptions(void) {
     }
     return menu;
 }
-- (void)recents:(NSString *)path {
-    if (root != self) { [root recents:path]; return; }
-    NSMutableArray *files =
-        [NSMutableArray arrayWithArray:[Preferences arrayForKey:@"Recent"] ?: [NSArray array]];
-    if (path) {
-        [files removeObject:path];
-        [files insertObject:path atIndex:0];
-        if ([files count] > 12) [files removeLastObject];
-        [Preferences setObject:files forKey:@"Recent"];
+- (void)recordFileActivity:(NSString *)path {
+    LMRecentRecord(path, @"Editor");
+    root->recentReloadTime = 0;
+}
+- (void)reloadRecentMenu {
+    recentReloadTime = LMMotionNow();
+    NSArray *paths = LERecentPaths();
+    NSUInteger count = [paths count];
+    if ([recent numberOfItems] == count + (count ? 2 : 1)) {
+        NSUInteger matching = 0;
+        while (matching < count && [[[recent itemAtIndex:matching] title] isEqual:[paths objectAtIndex:matching]])
+            matching++;
+        if (matching == count) return;
     }
     while ([recent numberOfItems])
         [recent removeItemAtIndex:0];
-    for (NSString *file in files)
+    for (NSString *file in paths)
         [self add:file to:recent key:nil];
+    if (count) [recent addItem:[NSMenuItem separatorItem]];
     [self add:@"Clear Recent" to:recent key:nil];
+}
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    // DBusMenu validates menus periodically, including while the app is idle.
+    if (menu == recent && LMMotionNow() - recentReloadTime >= LMTimeCheckpoint / 1000.)
+        [self reloadRecentMenu];
+}
+- (void)menuWillOpen:(NSMenu *)menu {
+    if (menu == recent) [self reloadRecentMenu];
 }
 - (void)editing:(NSMenu *)menu {
     [menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
@@ -134,7 +162,10 @@ static NSArray *findOptions(void) {
     [self submenu:[self options:@"Open with Encoding"] in:file];
     recent = [self options:@"Recent Files"];
     [self submenu:recent in:file];
-    [self recents:nil];
+    [recent setDelegate:self];
+    // Earlier releases kept an undated list that included background saves.
+    [Preferences removeObjectForKey:@"Recent"];
+    [self reloadRecentMenu];
     [self add:@"Save" to:file key:@"s"];
     [self add:@"Save As…" to:file key:@"S"];
     [self add:@"Save a Copy…" to:file key:nil];
@@ -191,6 +222,7 @@ static NSArray *findOptions(void) {
     if (self == root && front && front != self) return [front validateMenuItem:item];
     if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if (comparison && ![[[item menu] title] isEqual:@"Appearance"]) return NO;
+    if ([[item title] isEqual:@"Clear Recent"]) return [root->recent numberOfItems] > 1;
     if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window];
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
@@ -327,12 +359,13 @@ static NSArray *findOptions(void) {
         return;
     }
     if ([key isAbsolutePath]) {
-        [self open:key];
+        // An expired, excluded, or forgotten entry may still be on screen.
+        if ([LERecentPaths() containsObject:key]) [self open:key];
         return;
     }
     if (Is("Clear Recent")) {
-        [Preferences removeObjectForKey:@"Recent"];
-        [self recents:nil];
+        if (!LMRecentClearForApp(@"Editor")) [self message:@"Could not clear recent files."];
+        [root reloadRecentMenu];
         return;
     }
     if (Is("Save") || Is("Save As…")) {

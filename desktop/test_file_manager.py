@@ -352,7 +352,7 @@ class OpenDispatchBinaryTests(unittest.TestCase):
             )
             harness = Path(tmp) / 'harness.py'
             harness.write_text(f"""
-import os, subprocess, sys, threading
+import json, os, subprocess, sys, threading
 from gi.repository import Gio, GLib
 
 BIN = {str(binary)!r}
@@ -369,6 +369,8 @@ xml = '''<node><interface name="org.freedesktop.Application">
   <method name="Activate"><arg type="a{{sv}}" name="platform_data" direction="in"/></method>
   <method name="Open"><arg type="as" name="uris" direction="in"/><arg type="a{{sv}}" name="platform_data" direction="in"/></method>
   <method name="ActivateAction"><arg type="s" name="action_name" direction="in"/><arg type="av" name="parameter" direction="in"/><arg type="a{{sv}}" name="platform_data" direction="in"/></method>
+</interface><interface name="org.lumenstep.MCP">
+  <method name="Perform"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 </interface></node>'''
 
 loop = GLib.MainLoop()
@@ -377,9 +379,13 @@ node = Gio.DBusNodeInfo.new_for_xml(xml)
 
 def on_call(conn, sender, path, iface, method, params, inv):
     calls.append((method, params.unpack()))
-    inv.return_value(None)
+    inv.return_value(GLib.Variant('(s)', ('{{"ok":true}}',)) if method == 'Perform' else None)
 
 bus.register_object('/org/lumenstep/files', node.interfaces[0], on_call, None, None)
+bus.register_object('/org/lumenstep/preview', node.interfaces[0], on_call, None, None)
+bus.register_object('/org/lumenstep/preview', node.interfaces[1], on_call, None, None)
+bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
+              GLib.Variant('(su)', ('org.lumenstep.preview', 0)), None, Gio.DBusCallFlags.NONE, -1, None)
 
 def run_clients():
     try:
@@ -388,6 +394,11 @@ def run_clients():
         assert subprocess.run([BIN, 'org.lumenstep.files', '-GSBackend', 'libgnustep-wayland', 'sub/folder'], env=env).returncode == 0
         assert subprocess.run([BIN, 'org.lumenstep.files', '--select', 'note.txt'], env=env).returncode == 0
         assert subprocess.run([BIN, 'org.lumenstep.files', '--expressive-check'], env=env).returncode == 1
+        page = [BIN, 'org.lumenstep.preview', '-Document', 'manual.pdf', '-Page', '2']
+        assert subprocess.run(page, env=env).returncode == 0
+        assert subprocess.run(page + ['-LumenNoRecent', 'YES'], env=env).returncode == 0
+        assert subprocess.run([BIN, 'org.lumenstep.preview', '-LumenNoRecent', 'YES', 'manual.pdf'],
+                              env=env).returncode == 0
     except BaseException as exc:
         errors.append(exc)
     finally:
@@ -402,10 +413,16 @@ loop.run()
 if errors:
     raise errors[0]
 
-assert len(calls) == 3, calls
+assert len(calls) == 6, calls
 assert calls[0][0] == 'Activate' and calls[0][1][0]['activation-token'] == 'tok-xyz'
 assert calls[1][0] == 'Open' and calls[1][1][0] == [f'file://{{TMP}}/sub/folder']
 assert calls[2][0] == 'ActivateAction' and calls[2][1][0] == 'select' and calls[2][1][1] == [[f'file://{{TMP}}/note.txt']]
+for call in calls[3:5]:
+    assert call[0] == 'Perform' and call[1][0] == 'open_page'
+    assert json.loads(call[1][1])['path'] == f'{{TMP}}/manual.pdf' and json.loads(call[1][1])['page'] == 2
+assert json.loads(calls[3][1][1])['user_open'] is True
+assert 'user_open' not in json.loads(calls[4][1][1])
+assert calls[5][0] == 'Open' and calls[5][1][1]['lumen-no-recent'] == 'yes'
 """)
             subprocess.run(['dbus-run-session', '--', sys.executable, str(harness)], check=True)
 

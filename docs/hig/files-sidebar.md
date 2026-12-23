@@ -11,6 +11,17 @@ A person dragging Android over Documents in **Favorites** is choosing where Andr
 * To transfer content, drop on a folder in the main view, a tab, a breadcrumb or a separate **Locations** row. Outline that destination and show **Move to Documents** or **Copy to Documents** before release. For the keyboard path use Cut or Copy, open the destination and Paste.
 * A source badge can show the item type and count. The destination owns the operation. Revalidate the destination, action and eligibility on release. Cancel if the preview no longer applies.
 
+## Recents
+
+Help people return to a document even when they have forgotten its name or location. Put a removable clock shortcut above Home in new personal profiles. Preserve saved Favorites, including an empty list. **Go → Recents** always works. Opening Files still starts at Home unless the person asked to restore tabs or open another location.
+
+* Count successful, intentional opens, saves and exports. Opening an archive counts once. A selection, Quick Look, session restoration, background edit, extraction or bulk transfer must never push documents down the list. Never scan folders to infer usage from modification times.
+* Group by local calendar day and order by last use. Show enough of the containing path to distinguish equal names, including in compact layouts and accessible labels. Search names and paths together. Keep rows steady after Open. Refresh or revisit to adopt a new order.
+* Identify Recents as the current location. **Reveal in Folder** (Alt+Up) selects the real file. Back restores search, selection and scroll. Support Quick Look, copying and Open Beside. Do not offer a paste destination or destructive file commands here. **Remove from Recents** only forgets history.
+* Keep history local and bounded. Respect private bookmarks, excluded folders and the history switch in every consumer. Never wake a network mount or mount a device to populate history. **System Settings → Privacy** explains retention, exclusions and clearing. Clearing or disabling history must not edit documents or another desktop's bookmarks. Unpinning Recents only changes the sidebar.
+
+**Acceptance.** Open two same-named documents under different projects, then build a project and extract an archive. Only deliberate interactions appear. Search by project and filename, preview a match, reveal it and go Back. Try Delete, then remove the entry and verify the file remains. Unpin, reopen through Go and restore the shortcut. Exclude a folder, clear history, disable recording, open a file and enable recording again. Old and disabled-period entries stay absent in Files and the Dock. Repeat with keyboard navigation, compact layout, both appearances and reduced motion.
+
 ## An attached volume has its own row
 
 A person who plugs in a USB stick looks for its name. List each attached volume under **Locations** by that name, with a drive symbol and a trailing eject button that is always visible. Keep the row selected while any folder inside the volume is open. A volume is a local filesystem, so it accepts drops and transfers like any other Location.

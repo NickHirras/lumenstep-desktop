@@ -146,7 +146,7 @@ int main(void) {
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
     c->session = [[LESession alloc] initAt:dir];
     c->versions = [[LMVersions alloc] initAt:[dir stringByAppendingPathComponent:@"Versions"]];
-    assert(c->session && ![c->session forward:[NSArray array]]);
+    assert(c->session && ![c->session forward:[NSArray array] recordRecent:YES]);
     NSString *path = [dir stringByAppendingPathComponent:@"draft.md"];
     assert([source writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     [c open:path];

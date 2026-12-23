@@ -128,11 +128,16 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
                               defaultLineNumbers:tab->numbers];
     }
     CGFloat hdr = LMHeaderClass() ? (LMSizeHeader + ([tabs count] > 1 && ![strip isHidden] && NSMinY([strip frame]) >= LMSizeHeader ? LMSizeHeader : 0)) : 0;
-    LMPrintSheet *sheet = [LMPrintSheet presentIn:window header:hdr source:src delegate:nil];
+    LMPrintSheet *sheet = [LMPrintSheet presentIn:window header:hdr source:src delegate:self];
     if (sheet) {
         CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
         [sheet setTextScale:scale touch:NO rightToLeft:[strip isRTL]];
     }
+}
+
+- (void)printSheetDidFinish:(LMPrintSheet *)sheet outcome:(LMPrintOutcome)outcome jobID:(NSInteger)jobID
+                destination:(NSString *)destination pdfPath:(NSString *)savedPath {
+    if (outcome == LMPrintOutcomeSavedPDF) [self recordFileActivity:savedPath];
 }
 
 - (void)updateChrome {

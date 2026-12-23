@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Verify recent file settings using a disposable profile. Captures go to build/recent-settings/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$PWD/build/recent-settings
+mkdir -p "$out"
+
+podman run --rm --init --network=none --cpus=2 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -v "$PWD:/work:ro" -v "$out:/out" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        cd /work
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+        bash desktop/build-settings /out/LumenSettings.app
+        cd desktop
+        python3 -B -m unittest test_recent_settings
+        export GNUSTEP_USER_ROOT=/tmp/gs NO_AT_BRIDGE=0 MAGICK_THREAD_LIMIT=2
+        defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
+        timeout 120 xvfb-run -a -s "-screen 0 1440x1300x24" dbus-run-session -- \
+            python3 -Bu test_recent_settings_ui.py /out/LumenSettings.app /out/Lumen.theme /out
+    '

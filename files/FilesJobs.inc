@@ -237,6 +237,7 @@
 
 - (void)trashSelected:(id)sender
 {
+    if ([self inRecents]) return;
     if (isTrashDirectory([self currentPath])) return;
     NSMutableArray *batch = [NSMutableArray array];
     for (FSNode *n in [self selectedNodes])
@@ -269,7 +270,7 @@
     [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:message
         confirm:@"Delete Permanently" target:self action:@selector(deleteReviewed:)];
 }
-- (void)deleteSelectedPermanently:(id)sender { [self reviewDeletion:[self selectedNodes]]; }
+- (void)deleteSelectedPermanently:(id)sender { if (![self inRecents]) [self reviewDeletion:[self selectedNodes]]; }
 - (void)emptyTrash:(id)sender
 {
     if (isTrashDirectory([self currentPath])) [self reviewDeletion:[self sortedSubnodesOfPath:[self currentPath]]];

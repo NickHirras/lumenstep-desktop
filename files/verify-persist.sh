@@ -33,6 +33,31 @@ native_launch() {
     sleep .65
 }
 
+invoke_menu_label() {
+    local label=$1 layout item_id
+    for _ in {1..40}; do
+        if grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then break; fi
+        sleep .15
+    done
+    bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
+    path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
+    layout=$(gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.GetLayout -- 0 -1 '["label","type","enabled","toggle-type","toggle-state"]')
+    item_id=$(python3 -c '
+import re, sys
+s, want = sys.argv[1], sys.argv[2]
+m = re.search(r"\((\d+),\s*\{[^}]*'\''label'\'':\s*<'\''" + re.escape(want) + r"'\''>[^}]*'\''enabled'\'':\s*<true>[^}]*\}", s)
+assert m, f"{want} item not found or disabled in layout: {s}"
+print(m.group(1))
+' "$layout" "$label")
+    gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.Event -- "$item_id" clicked '<int32 0>' 0 >/dev/null
+    sleep .35
+}
+
+if [[ -n ${LUMEN_RECENTS_TEST:-} ]]; then
+    source /work/files/verify-recents.sh
+    exit 0
+fi
+
 # A fresh profile keeps these global list preferences independent of the
 # ordinary tab and Favorites migration tests.
 if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
@@ -106,7 +131,7 @@ if [[ -n ${LUMEN_FAVORITES_TEST:-} ]]; then
         defaults read "$domain" LumenFilesFavorites | python3 -c '
 import re, sys
 paths = re.findall(r"\"([^\"]+)\"", sys.stdin.read())
-expected = [sys.argv[1] + suffix for suffix in sys.argv[2:]]
+expected = ["lumen://Recents"] + [sys.argv[1] + suffix for suffix in sys.argv[2:]]
 assert paths == expected, (paths, expected)' "$docs" "$@"
     }
     restore_defaults() {
@@ -119,20 +144,20 @@ assert paths == expected, (paths, expected)' "$docs" "$@"
     }
     native_launch
     sleep 1
-    click 320 419
-    grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
     click 320 453
+    grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
+    click 320 487
     grep -Fq 'Files: Fieldwork, 2 items' /out/Files.log
     point 1599 999
     grim /out/migrated.png
     custom=(/Projects/Fieldwork /Archive/Fieldwork /Offline)
     check_favorites '' /Projects /Assets /Notes "${custom[@]}"
-    click 320 487
+    click 320 521
     sleep 3.4
     grim /out/unavailable.png
     grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 2 items'
     check_favorites '' /Projects /Assets /Notes "${custom[@]}"
-    click 320 317
+    click 320 351
     sleep .25
     wtype -s 40 -M ctrl -k d -m ctrl
     sleep .4
@@ -165,16 +190,16 @@ for _ in {1..60}; do
     sleep .15
 done
 sleep .5
-click 320 317   # Projects
+click 320 351   # Projects
 sleep .25
 click 530 336   # Select Fieldwork
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Pin Fieldwork
 sleep .3
-grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
+grep -Fq 'FilesPin: pinned Fieldwork (count=6)' /out/Files.log
 click 1055 255  # New Tab (2/2)
 sleep .3
-click 320 351   # Assets in tab 2
+click 320 385   # Assets in tab 2
 sleep .3
 click 986 255   # Columns view in tab 2
 sleep .3
@@ -217,41 +242,22 @@ grep -rq 'Fieldwork' "$HOME/GNUstep/Defaults"
 defaults read LumenFiles LumenFilesFolderViews | grep -Fq "$HOME/Documents/Assets"
 
 # Click Fieldwork at the end of Favorites to confirm it is live after restart (and uncustomized -> List)
-click 320 419
+click 320 453
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 
 # Click Assets in sidebar: must restore its saved per-folder Columns view!
-click 320 351
+click 320 385
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Assets,'
 
 # Promote Assets's Columns view to the global default via View -> Use as Default View,
 # verify Projects inherits Columns, override Projects to Grid and reset it via View -> Reset Folder View.
-for _ in {1..40}; do
-    if grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then break; fi
-    sleep .15
-done
-bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
-path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
-invoke_menu_label() {
-    local label=$1 layout item_id
-    layout=$(gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.GetLayout -- 0 -1 '["label","type","enabled","toggle-type","toggle-state"]')
-    item_id=$(python3 -c '
-import re, sys
-s, want = sys.argv[1], sys.argv[2]
-m = re.search(r"\((\d+),\s*\{[^}]*'\''label'\'':\s*<'\''" + re.escape(want) + r"'\''>[^}]*'\''enabled'\'':\s*<true>[^}]*\}", s)
-assert m, f"{want} item not found or disabled in layout: {s}"
-print(m.group(1))
-' "$layout" "$label")
-    gdbus call --session -d "$bus" -o "$path" -m com.canonical.dbusmenu.Event -- "$item_id" clicked '<int32 0>' 0 >/dev/null
-    sleep .35
-}
 invoke_menu_label 'Use as Default View'
 grep -Fq 'FilesDefaultView: view=columns sort=0 asc=1' /out/Files.log
 defaults read LumenFiles LumenFilesViewMode | grep -q ' 2'
 
-click 320 317   # Uncustomized Projects now inherits the new Columns default
+click 320 351   # Uncustomized Projects now inherits the new Columns default
 sleep .3
 wtype -M ctrl -k 2 -m ctrl  # Override Projects to Grid
 sleep .3
@@ -272,11 +278,11 @@ assert m, f"Restore Previous Tabs not checked after toggle: {s}"
 ' "$layout_after"
 
 # Prepare 2 tabs (Tab 1: Projects, Tab 2: Assets) and close
-click 320 317   # Projects in Tab 1
+click 320 351   # Projects in Tab 1
 sleep .3
 click 1055 255  # New Tab (2/2)
 sleep .3
-click 320 351   # Assets in Tab 2
+click 320 385   # Assets in Tab 2
 sleep .3
 click 1331 207  # Close LumenFiles
 sleep .8
@@ -298,7 +304,7 @@ click 389 207
 sleep .35
 grep -Fq 'FilesTab: switched to tab 1/2 (Projects)' /out/Files.log
 # Click pinned Fieldwork in sidebar to confirm pinned favorites remain live
-click 320 419
+click 320 453
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 

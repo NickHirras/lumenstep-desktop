@@ -17,10 +17,12 @@ cleanup() {
 }
 trap cleanup EXIT
 export HOME="$tmp" GNUSTEP_CONFIG_FILE="$tmp/GNUstep.conf"
+export XDG_STATE_HOME="$tmp/state"
 cp /etc/GNUstep/GNUstep.conf "$GNUSTEP_CONFIG_FILE"
 printf 'GNUSTEP_USER_DIR_LIBRARY=%s/Library\nGNUSTEP_USER_DEFAULTS_DIR=%s/Defaults\n' \
     "$tmp" "$tmp" >>"$GNUSTEP_CONFIG_FILE"
 state="$tmp/Library/ApplicationSupport/LumenEditor"
+history="$XDG_STATE_HOME/lumenstep/recents/history.json"
 app=(build/editor/LumenEditor.app/LumenEditor -GSSuppressAppIcon YES
      -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle
      -GSFirstCommandKey Control_L -GSFirstControlKey Super_L)
@@ -49,8 +51,8 @@ has_draft() {
     return 1
 }
 
-touch "$tmp/notes.txt" "$tmp/second file.md"
-start_editor "$tmp/notes.txt"
+touch "$tmp/notes.txt" "$tmp/second file.md" "$tmp/automation.txt"
+start_editor -LumenNoRecent YES "$tmp/notes.txt"
 xdotool type 'unsaved file'
 xdotool key ctrl+n
 xdotool type 'scratch'
@@ -58,7 +60,7 @@ xdotool key ctrl+equal
 wait_for has_draft 'unsaved file'
 wait_for has_draft 'scratch'
 wait_for grep -q 'zoom.*110' "$state/Session.plist"
-[[ ! -s "$tmp/notes.txt" ]]
+[[ ! -s "$tmp/notes.txt" && ! -e "$history" ]]
 kill -KILL "$pid"
 wait "$pid" 2>/dev/null || [[ $? == 137 ]]
 pid=
@@ -71,10 +73,17 @@ wait_for grep -q 'zoom.*110' "$state/Session.plist"
 xdotool key ctrl+bracketleft
 xdotool key ctrl+s
 wait_for grep -Fxq 'unsaved file' "$tmp/notes.txt"
+wait_for grep -Fq 'notes.txt' "$history"
 
 # A second invocation should deliver its arguments, then exit promptly.
+timeout 10 "${app[@]}" -LumenNoRecent YES "$tmp/automation.txt" >>"$tmp/log" 2>&1
+wait_for grep -Fq "$tmp/automation.txt" "$state/Session.plist"
+! grep -Fq 'automation.txt' "$history"
+xdotool windowfocus --sync "$window"
+xdotool key ctrl+w
 timeout 10 "${app[@]}" -- "$tmp/second file.md" >>"$tmp/log" 2>&1
 wait_for grep -Fq "$tmp/second file.md" "$state/Session.plist"
+wait_for grep -Fq 'second file.md' "$history"
 xdotool windowfocus --sync "$window"
 xdotool type 'forwarded'
 xdotool key ctrl+s

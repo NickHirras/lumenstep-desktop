@@ -14,6 +14,7 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenRecents.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <math.h>
 #include <stdlib.h>
@@ -2028,6 +2029,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 - (void)cancelPageWarmup;
 - (void)startPageWarmup;
 - (void)refreshProgressIndicator;
+- (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
 @end
 
 @class LPTabItemButton;
@@ -2463,6 +2465,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [additionalFiles removeAllObjects];
     startupOpenInspector = NO;
     startupOpenMarkup = NO;
+    startupNoRecent = NO;
     startupPage = 0;
     BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
@@ -2490,6 +2493,10 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
         }
         if (!literal && [arg isEqualToString:@"-Markup"] && i + 1 < [args count]) {
             startupOpenMarkup = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
+            continue;
+        }
+        if (!literal && [arg isEqualToString:@"-LumenNoRecent"] && i + 1 < [args count]) {
+            startupNoRecent = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
             continue;
         }
         if (!literal && ([arg isEqualToString:@"-Search"] || [arg isEqualToString:@"-Find"]) && i + 1 < [args count]) {
@@ -2891,7 +2898,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
     if ([startupDocumentPath length] || [additionalFiles count]) {
         if ([startupDocumentPath length]) {
-            [self openDocumentAtPath:startupDocumentPath];
+            [self openDocumentAtPath:startupDocumentPath allowPasswordPrompt:YES recordRecent:!startupNoRecent];
             NSInteger prefPage = -1;
             if (startupPage > 0 && document && [document pageCount] > 0) {
                 NSUInteger clamped = MIN(startupPage, [document pageCount]);
@@ -2903,7 +2910,8 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
                 [self applySearchQuery:startupSearchQuery preferringPage:prefPage];
             }
         }
-        for (NSString *path in additionalFiles) [self openDocumentAtPath:path];
+        for (NSString *path in additionalFiles)
+            [self openDocumentAtPath:path allowPasswordPrompt:YES recordRecent:!startupNoRecent];
         if (startupPage > 0 && [additionalFiles count] > 0 && [tabs count] > 0) {
             [self activateTab:[tabs objectAtIndex:0]];
             if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF && ![document isLocked]) {
@@ -2959,7 +2967,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [NSApp activateIgnoringOtherApps:YES];
 }
 
-- (BOOL)openURLs:(NSArray *)urls {
+- (BOOL)openURLs:(NSArray *)urls recordRecent:(BOOL)recordRecent {
     if (!window || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if (![urls count]) {
         [self activateWindow];
@@ -2968,7 +2976,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     BOOL opened = NO;
     for (NSString *entry in urls) {
         NSString *path = LPDecodeLocalPath(entry);
-        if ([path length] && [self openDocumentAtPath:path]) opened = YES;
+        if ([path length] && [self openDocumentAtPath:path allowPasswordPrompt:YES recordRecent:recordRecent]) opened = YES;
     }
     if (!opened) return NO;
     [self activateWindow];
@@ -3198,21 +3206,31 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 }
 
 - (BOOL)openDocumentAtPath:(NSString *)path {
-    return [self openDocumentAtPath:path allowPasswordPrompt:YES];
+    return [self openDocumentAtPath:path allowPasswordPrompt:YES recordRecent:!restoringSession];
 }
 
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt {
+    return [self openDocumentAtPath:path allowPasswordPrompt:allowPrompt recordRecent:NO];
+}
+
+- (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent {
     if (![path length]) return NO;
     if (window && ([LMReview activeIn:window] || [LMPrintSheet activeIn:window])) return NO;
     if (operation) {
-        if (![pendingOpen containsObject:path]) [pendingOpen addObject:path];
+        NSDictionary *request = [NSDictionary dictionaryWithObjectsAndKeys:path, @"path",
+            [NSNumber numberWithBool:allowPrompt], @"prompt", [NSNumber numberWithBool:recordRecent], @"recent", nil];
+        NSUInteger index = [[pendingOpen valueForKey:@"path"] indexOfObject:path];
+        if (index == NSNotFound) [pendingOpen addObject:request];
+        else if (recordRecent) [pendingOpen replaceObjectAtIndex:index withObject:request];
         return YES;
     }
     NSString *identity = [path stringByResolvingSymlinksInPath];
     for (LPPreviewTab *tab in tabs)
         if ([[[tab->doc filePath] stringByResolvingSymlinksInPath] isEqual:identity]) {
             [self activateTab:tab];
-            return ![tab->doc isLocked];
+            BOOL opened = ![tab->doc isLocked];
+            if (opened && recordRecent) LMRecentRecord(path, @"Preview");
+            return opened;
         }
     BOOL hadNoDoc = (document == nil);
     if (hadNoDoc && window) {
@@ -3257,6 +3275,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     }
 
     [self attachDocumentTab:doc];
+    if (recordRecent) LMRecentRecord(path, @"Preview");
 
     fprintf(stderr, "Opened document: %s (%lu pages, %s)\n",
             [[document fileName] UTF8String],
@@ -4285,11 +4304,16 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     src->initialPage = currentPage + 1;
     src->hasAnnotations = ([document totalAnnotationCount] > 0);
     CGFloat hdr = LMHeaderClass() ? (LMSizeHeader + tabRowHeight) : 0;
-    LMPrintSheet *ps = [LMPrintSheet presentIn:window header:hdr source:src delegate:nil];
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window header:hdr source:src delegate:self];
     if (ps) {
         CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
         [ps setTextScale:scale touch:NO rightToLeft:LPRTL(surface)];
     }
+}
+
+- (void)printSheetDidFinish:(LMPrintSheet *)sheet outcome:(LMPrintOutcome)outcome jobID:(NSInteger)jobID
+                destination:(NSString *)destination pdfPath:(NSString *)savedPath {
+    if (outcome == LMPrintOutcomeSavedPDF) LMRecentRecord(savedPath, @"Preview");
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -4726,7 +4750,8 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
                     @"Invalid document path.", @"error",
                     nil];
             }
-            BOOL ok = [self openDocumentAtPath:decoded allowPasswordPrompt:NO];
+            BOOL recordRecent = [[safeArgs objectForKey:@"user_open"] isEqual:[NSNumber numberWithBool:YES]];
+            BOOL ok = [self openDocumentAtPath:decoded allowPasswordPrompt:NO recordRecent:recordRecent];
             if (!ok) {
                 if (document && [document isLocked] && [[[document filePath] stringByResolvingSymlinksInPath]
                         isEqualToString:[decoded stringByResolvingSymlinksInPath]]) {

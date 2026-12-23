@@ -9,7 +9,7 @@ mkdir -p "$OUT"
 rm -f "$OUT"/*.log "$OUT"/native-*.png "$OUT"/expressive-*.png "$OUT"/saved-*.pdf "$OUT"/img-export.* "$OUT"/pdf-page0.png "$OUT"/passed "$OUT"/wayland-passed "$OUT"/ready
 
 echo "=== [1/4] Generating realistic multi-page PDF and PNG fixtures ==="
-FIX="/tmp/preview-fixtures"
+FIX="$HOME/preview-fixtures"
 rm -rf "$FIX"
 mkdir -p "$FIX"
 

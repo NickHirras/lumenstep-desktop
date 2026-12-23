@@ -178,11 +178,12 @@ static BOOL Sync(NSString *path)
 }
 
 // One writer per user. Other invocations leave atomic open requests.
-- (BOOL)forward:(NSArray *)paths
+- (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent
 {
     if (!flock(lockFD, LOCK_EX | LOCK_NB)) return NO;
     if (errno != EWOULDBLOCK) [NSException raise:@"Editor" format:@"Cannot lock the session."];
-    NSString *name = [@"open-" stringByAppendingString:[[NSUUID UUID] UUIDString]];
+    NSString *prefix = recordRecent ? @"open-" : @"open-quiet-";
+    NSString *name = [prefix stringByAppendingString:[[NSUUID UUID] UUIDString]];
     if (![paths writeToFile:[self file:name] atomically:YES])
         [NSException raise:@"Editor" format:@"Could not forward open request"];
     return YES;
@@ -193,9 +194,12 @@ static BOOL Sync(NSString *path)
     NSMutableArray *result = [NSMutableArray array];
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:NULL]) {
-        if (![name hasPrefix:@"open-"] || [name length] != 41) continue;
+        BOOL recordRecent = [name hasPrefix:@"open-"] && [name length] == 41;
+        if (!recordRecent && !([name hasPrefix:@"open-quiet-"] && [name length] == 47)) continue;
         NSArray *paths = [NSArray arrayWithContentsOfFile:[self file:name]];
-        if (paths && [fm removeItemAtPath:[self file:name] error:NULL]) [result addObject:paths];
+        if (paths && [fm removeItemAtPath:[self file:name] error:NULL])
+            [result addObject:[NSDictionary dictionaryWithObjectsAndKeys:paths, @"paths",
+                [NSNumber numberWithBool:recordRecent], @"recent", nil]];
     }
     return result;
 }

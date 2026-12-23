@@ -66,6 +66,8 @@ static const SettingsPage settingsPages[] = {
      @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
+    {19, System, @"Privacy", @"Manage recent file history in Files, Editor and the Dock",
+     @"privacy recent files history remember retention exclude private folders clear forget"},
     {6, System, @"Power", @"Battery, stay awake, power mode, brightness and sleep rules",
      @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
@@ -142,6 +144,10 @@ static const Destination destinations[]={
     {18,@"printers.queue",@"Print queue",@"printing jobs documents cancel waiting"},
     {18,@"printers.search",@"Search for printers",@"printing add find nearby network usb airprint ipp discover"},
     {18,@"printers.address",@"Add printer by address",@"printing ip host name ipp uri network"},
+    {19,@"recent.enabled",@"Remember recently used files",@"recent files history recording disable"},
+    {19,@"recent.days",@"Keep history for",@"recent files history retention days forever"},
+    {19,@"recent.add",@"Add Excluded Folder…",@"recent files history private folders exclusion ignore"},
+    {19,@"recent.clear",@"Clear Recent Files…",@"recent files history erase forget delete"},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
     {4,@"light",@"Start times",@"automatic schedule light dark"},
     {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
@@ -364,6 +370,14 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path curveToPoint:NSMakePoint(16,14.5) controlPoint1:NSMakePoint(18,13.6) controlPoint2:NSMakePoint(17.1,14.5)];
             [path lineToPoint:NSMakePoint(14.5,14.5)];
             [path appendBezierPathWithRect:NSMakeRect(5.5,11.5,9,6)];
+            break;
+        case 19:
+            [path setLineJoinStyle:NSRoundLineJoinStyle];
+            [path moveToPoint:NSMakePoint(10,2)];
+            [path lineToPoint:NSMakePoint(17,5)];
+            [path curveToPoint:NSMakePoint(10,18) controlPoint1:NSMakePoint(17,12) controlPoint2:NSMakePoint(15,15)];
+            [path curveToPoint:NSMakePoint(3,5) controlPoint1:NSMakePoint(5,15) controlPoint2:NSMakePoint(3,12)];
+            [path closePath];
             break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
@@ -1566,9 +1580,9 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 @end
 
 // Repeated verbs such as Add and Cancel name their object to assistive technology.
-@interface PrinterButton : NSButton
+@interface SettingsObjectButton : NSButton
 @end
-@implementation PrinterButton
+@implementation SettingsObjectButton
 - (NSString *)accessibilityLabel { return [self toolTip] ?: [self title]; }
 @end
 
@@ -3272,6 +3286,35 @@ enum { PrinterRowCompact = 440 };
     NSString *key=[[controls allKeysForObject:sender] firstObject];
     if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
     if ([key isEqual:@"password"]) key=@"join";
+    if ([key isEqual:@"recent.days"]) {
+        NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
+        NSArray *retention=field(field(state,@"recent"),@"retention");
+        if (index>=0 && (NSUInteger)index<[retention count]) [self send:key value:[retention objectAtIndex:index]];
+        return;
+    }
+    if ([key isEqual:@"recent.add"]) {
+        NSOpenPanel *panel=[NSOpenPanel openPanel];
+        [panel setTitle:@"Exclude Folder from Recent Files"];
+        [panel setCanChooseDirectories:YES];
+        [panel setCanChooseFiles:NO];
+        [panel setAllowsMultipleSelection:NO];
+        [panel setNameFieldStringValue:@""];
+        [panel setNameFieldLabel:@"Name:"];
+        [(NSButton *)[[panel contentView] viewWithTag:NSFileHandlingPanelOKButton] setTitle:@"Exclude Folder"];
+        NSInteger result=[panel runModalForDirectory:NSHomeDirectory() file:nil types:nil relativeToWindow:[self window]];
+        if (result==NSOKButton && [[panel filenames] count]) [self send:key value:[[panel filenames] firstObject]];
+        return;
+    }
+    if ([key hasPrefix:@"recent.remove."]) {
+        [self send:@"recent.remove" value:[key substringFromIndex:[@"recent.remove." length]]];
+        return;
+    }
+    if ([key isEqual:@"recent.clear"]) {
+        [self review:@"Clear Recent Files?"
+            reason:@"This clears recent file history in Files, Editor and the Dock. Your files and third-party histories stay intact. You can’t undo this."
+            confirm:@"Clear Recent Files" request:[NSArray arrayWithObject:key]];
+        return;
+    }
     if ([key isEqual:@"nearby"]) {
         [[controls objectForKey:@"password"] setStringValue:@""];
         [self render];
@@ -4540,8 +4583,8 @@ enum { PrinterRowCompact = 440 };
         }
     }
 }
-- (PrinterButton *)printerButton:(NSString *)name key:(NSString *)key object:(NSString *)object enabled:(BOOL)enabled {
-    PrinterButton *b=[self control:[PrinterButton class] key:key];
+- (SettingsObjectButton *)printerButton:(NSString *)name key:(NSString *)key object:(NSString *)object enabled:(BOOL)enabled {
+    SettingsObjectButton *b=[self control:[SettingsObjectButton class] key:key];
     [b setTitle:name]; [b setToolTip:[NSString stringWithFormat:@"%@ %@",name,object]]; [b setEnabled:enabled];
     return b;
 }
@@ -4617,7 +4660,7 @@ enum { PrinterRowCompact = 440 };
         NSString *jobID=[field(job,@"id") description], *title=text(job,@"title"), *operation=text(job,@"operation");
         NSString *meta=text(job,@"printerName");
         if (!number(job,@"mine") && [text(job,@"owner") length]) meta=[NSString stringWithFormat:@"%@ · %@",meta,text(job,@"owner")];
-        PrinterButton *cancel=nil;
+        SettingsObjectButton *cancel=nil;
         if (number(job,@"canCancel") || [operation length])
             cancel=[self printerButton:@"Cancel" key:[@"printers.job.cancel." stringByAppendingString:jobID]
                 object:[NSString stringWithFormat:@"%@ on %@",title,text(job,@"printerName")] enabled:![operation length]];
@@ -4633,7 +4676,7 @@ enum { PrinterRowCompact = 440 };
     if (![nearby count]) [self help:searching ? @"Looking for printers…" : @"Find printers on your network or connected by USB."];
     for (NSDictionary *found in nearby) {
         NSString *foundID=text(found,@"id"), *operation=text(found,@"operation");
-        PrinterButton *add=number(found,@"driverless") ? [self printerButton:@"Add" key:[@"printers.add." stringByAppendingString:foundID]
+        SettingsObjectButton *add=number(found,@"driverless") ? [self printerButton:@"Add" key:[@"printers.add." stringByAppendingString:foundID]
             object:text(found,@"name") enabled:![operation length]] : nil;
         [self printerRow:[@"printers.nearrow." stringByAppendingString:foundID] info:[NSDictionary dictionaryWithObjectsAndKeys:
             text(found,@"name"),@"name",text(found,@"detail"),@"status",text(phrases,operation),@"busy",nil] action:add];
@@ -4648,6 +4691,40 @@ enum { PrinterRowCompact = 440 };
     NSButton *advanced=[self button:@"Advanced…" key:@"printers.advanced"];
     [advanced setEnabled:number(info,@"canAdvanced")];
     [form addRow:nil controls:[NSArray arrayWithObject:advanced]];
+}
+- (void)privacyPage {
+    NSDictionary *recent=field(state,@"recent");
+    if (!recent) {
+        [self help:@"Recent file history is unavailable."];
+        return;
+    }
+    [self heading:@"Recent Files"];
+    [self check:@"Remember recently used files" key:@"recent.enabled" on:number(recent,@"enabled")];
+    [self help:@"Turning this off clears recent file history in Files, Editor and the Dock."];
+
+    NSArray *retention=field(recent,@"retention");
+    NSMutableArray *choices=[NSMutableArray arrayWithCapacity:[retention count]];
+    for (NSNumber *days in retention) {
+        int count=[days intValue];
+        [choices addObject:count==0 ? @"Forever" : count==1 ? @"1 day" :
+            [NSString stringWithFormat:@"%d days",count]];
+    }
+    NSUInteger index=[retention indexOfObject:field(recent,@"days")];
+    [self choice:@"Keep history for" key:@"recent.days" items:choices index:index==NSNotFound ? -1 : (int)index];
+    [self help:[NSString stringWithFormat:@"LumenStep keeps up to %d files in history. Shortening this period removes older entries.",
+        number(recent,@"limit")]];
+    [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recent Files…" key:@"recent.clear"]]];
+
+    [self heading:@"Excluded Folders"];
+    [self help:@"Files in excluded folders and their subfolders are removed from history."];
+    [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Add Excluded Folder…" key:@"recent.add"]]]->gap=LMSpace4;
+    for (NSString *path in field(recent,@"excluded")) {
+        NSString *key=[@"recent.remove." stringByAppendingString:path];
+        SettingsObjectButton *remove=[self control:[SettingsObjectButton class] key:key];
+        [remove setTitle:@"Remove"];
+        [remove setToolTip:[NSString stringWithFormat:@"Remove %@ from excluded folders",path]];
+        [form addRow:[path stringByAbbreviatingWithTildeInPath] controls:[NSArray arrayWithObject:remove]]->gap=LMSpace4;
+    }
 }
 - (void)continuityPage {
     NSDictionary *cont=field(state,@"continuity");
@@ -4931,7 +5008,7 @@ enum { PrinterRowCompact = 440 };
         [sw setToolTip:[NSString stringWithFormat:@"Enable %@ MCP server",sName]];
 
         NSString *rKey=[@"assistant.mcpRemove." stringByAppendingString:sid];
-        NSButton *rBtn=[self control:[PrinterButton class] key:rKey];
+        NSButton *rBtn=[self control:[SettingsObjectButton class] key:rKey];
         [rBtn setTitle:@"Remove"];
         [rBtn setToolTip:[NSString stringWithFormat:@"Remove %@ MCP server",sName]];
 
@@ -5032,10 +5109,13 @@ enum { PrinterRowCompact = 440 };
             NSAccessibilityAnnouncementRequestedNotification,[NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
     }
     [self layoutPanes];
-    if (lostFocus && ![self displaySheet])
-        [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
     if (changed) [form scrollPoint:NSZeroPoint];
     else [form scrollPoint:priorScroll];
+    if (lostFocus && ![self displaySheet]) {
+        NSView *add=[controls objectForKey:@"recent.add"];
+        if (page==19 && !changed && add) [self focusControl:add];
+        else [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
+    }
     if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
     if (visibleCount && page==14 && lastPage!=14 && !number(field(state,@"about"),@"busy")) [self send:@"about.refresh" value:nil];
     if (visibleCount && page==15 && lastPage!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:YES]];
@@ -5231,6 +5311,7 @@ enum { PrinterRowCompact = 440 };
         case 16: [self continuityPage]; break;
         case 17: [self actionsAndAIPage]; break;
         case 18: [self printersPage]; break;
+        case 19: [self privacyPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;

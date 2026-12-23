@@ -119,6 +119,7 @@
 
 - (void)chooseColumns:(id)sender
 {
+    if ([self inRecents]) return;
     if (sender != columnButton) [columnButton acknowledgePress];
     if ([self activeTab]->viewMode != ViewList) [self switchViewMode:ViewList];
     [self layoutList];

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Inside a disposable container with Xvfb and a fresh HOME.
 set -euo pipefail
+export HOME=$(mktemp -d)
 make build/Lumen.theme/Lumen
 bash editor/build.sh
 objects=()

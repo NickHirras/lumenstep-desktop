@@ -1012,7 +1012,7 @@ class LumenMCPUnitTests(unittest.TestCase):
             self.assertTrue(open_res['open_beside'])
             desktop_mock.open.assert_called_once_with(
                 'Preview',
-                args=['-Document', str(pdf_path), '-Page', '14', '-Find', 'alpha-14'],
+                args=['-Document', str(pdf_path), '-Page', '14', '-LumenNoRecent', 'YES', '-Find', 'alpha-14'],
             )
             self.assertEqual(recorded_outcomes[-1]['label'], 'Open p. 14 in Preview')
         finally:

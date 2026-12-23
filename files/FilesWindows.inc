@@ -63,7 +63,9 @@
         id item = [menu addItemWithTitle:title action:@selector(chooseLocation:) keyEquivalent:@""];
         [item setTarget:self]; [item setRepresentedObject:path];
     }
-    if ([favoritePaths count]) [menu addItem:[NSMenuItem separatorItem]];
+    if (![favoritePaths containsObject:FilesRecents])
+        [[menu addItemWithTitle:@"Recents" action:@selector(goRecents:) keyEquivalent:@""] setTarget:self];
+    [menu addItem:[NSMenuItem separatorItem]];
     for (NSString *name in [self locationNames]) {
         id item = [menu addItemWithTitle:name action:@selector(chooseLocation:) keyEquivalent:@""];
         [item setTarget:self]; [item setRepresentedObject:favoritePath(name)];
@@ -87,21 +89,21 @@
     }
     FilesViewMode cur = [self activeTab] ? [self activeTab]->viewMode : ViewList;
     NSArray *titles = [NSArray arrayWithObjects:@"As List", @"As Icons", @"As Columns", nil];
-    for (NSInteger i = 0; i < 3; i++) {
+    for (NSInteger i = 0; ![self inRecents] && i < 3; i++) {
         id item = [menu addItemWithTitle:[titles objectAtIndex:i] action:@selector(setLayout:) keyEquivalent:@""];
         [item setTarget:self];
         [item setTag:i];
         [item setState:(i == (NSInteger)cur) ? NSOnState : NSOffState];
     }
-    [menu addItem:[NSMenuItem separatorItem]];
+    if (![self inRecents]) [menu addItem:[NSMenuItem separatorItem]];
     [[menu addItemWithTitle:@"Refresh" action:@selector(reloadFolder:) keyEquivalent:@"r"] setTarget:self];
     BOOL inspOpen = NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector;
     [[menu addItemWithTitle:inspOpen ? @"Hide Inspector" : @"Show Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"] setTarget:self];
     [[menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"] setTarget:self];
     [[menu addItemWithTitle:@"File Activity" action:@selector(showActivity:) keyEquivalent:@"A"] setTarget:self];
     [[menu addItemWithTitle:@"Go to Location…" action:@selector(beginPathEdit:) keyEquivalent:@"l"] setTarget:self];
-    [[menu addItemWithTitle:@"Search This Folder" action:@selector(searchFolder:) keyEquivalent:@"f"] setTarget:self];
-    [[menu addItemWithTitle:@"Search Subfolders" action:@selector(searchSubfolders:) keyEquivalent:@"F"] setTarget:self];
+    [[menu addItemWithTitle:([self inRecents] ? @"Search Recents" : @"Search This Folder") action:@selector(searchFolder:) keyEquivalent:@"f"] setTarget:self];
+    if (![self inRecents]) [[menu addItemWithTitle:@"Search Subfolders" action:@selector(searchSubfolders:) keyEquivalent:@"F"] setTarget:self];
     [modeButton showMenu:menu];
 }
 
@@ -140,11 +142,13 @@
     BOOL accepting = (w >= 875 ? inspectorVisible : compactInspector) && iw >= Preview - 2;
     [inspectorControlsClip setAcceptingInput:accepting];
     NSUInteger selCount = [[collection selectedKeys] count];
-    if (selCount > 1) {
+    [revealButton setHidden:YES];
+    if (selCount > 1 || ([self inRecents] && !selection)) {
         [inspectorQuickLookButton setHidden:YES];
         [inspectorOpenWithButton setHidden:YES];
         [inspectorFavoriteButton setHidden:YES];
         [inspectorDeleteButton setHidden:YES];
+        if ([self inRecents]) { [inspectorArchiveButton setHidden:YES]; return; }
         NSString *multiArcTitle = nil;
         NSString *multiArcTip = nil;
         BOOL multiPrimary = NO;
@@ -176,7 +180,8 @@
     }
 
     BOOL browsingArc = [self isBrowsingArchive];
-    BOOL selectedDiskArc = (!browsingArc && selection && [selection isArchive]);
+    BOOL showReveal = [self inRecents] && selection;
+    BOOL selectedDiskArc = (!showReveal && !browsingArc && selection && [selection isArchive]);
     BOOL showArchiveBtn = browsingArc || selectedDiskArc;
     NSString *pinTarget = [self pinnableFolderPath];
     BOOL showPin = (!selection || [selection isDirectory]) && pinTarget != nil;
@@ -189,7 +194,7 @@
     BOOL showOpenWith = [openWithHandlers count] > 0;
     BOOL inTrash = isTrashDirectory([self currentPath]);
     BOOL canDeletePerm = inTrash && selection && ![selection isLink] && !isProtectedItemPath([selection path]);
-    NSUInteger buttonCount = 1 + (showArchiveBtn ? 1 : 0) + (showOpenWith ? 1 : 0) + (showPin ? 1 : 0) + (canDeletePerm ? 1 : 0);
+    NSUInteger buttonCount = 1 + (showReveal ? 1 : 0) + (showArchiveBtn ? 1 : 0) + (showOpenWith ? 1 : 0) + (showPin ? 1 : 0) + (canDeletePerm ? 1 : 0);
     CGFloat stackH = buttonCount * 32 + (buttonCount - 1) * 6;
     CGFloat maxY = paneH - stackH - 12;
     CGFloat startY = MIN(maxY, 435);
@@ -210,6 +215,13 @@
     [inspectorQuickLookButton configure:@"Quick Look (Space)" label:@"Quick Look"
                                selected:(previewWindow && [previewWindow isVisible]) palette:p];
     startY += 38;
+
+    if (showReveal) {
+        [revealButton setHidden:NO];
+        [revealButton setFrame:NSMakeRect(bx, startY, bw, 32)];
+        [revealButton configure:@"Reveal in Folder (Alt+Up)" label:@"Reveal in Folder" selected:NO palette:p];
+        startY += 38;
+    }
 
     [inspectorArchiveButton setHidden:!showArchiveBtn];
     if (showArchiveBtn) {
@@ -285,9 +297,10 @@
     NSString *curReal = resolveBrowsePath([self currentPath]);
     BOOL canBack = tab && tab->historyIndex > 0;
     BOOL canFwd = tab && (tab->historyIndex + 1 < (NSInteger)[tab->history count]);
-    BOOL canUp = ![curReal isEqual:(driveRoot([self currentPath]) ?: navigationRoot())];
+    BOOL recents = [self inRecents];
+    BOOL canUp = recents ? [[collection selectedKeys] count] == 1 : ![curReal isEqual:(driveRoot([self currentPath]) ?: navigationRoot())];
 
-    [locationButton setIcon:inArchive ? LMIconArchive : LMIconFolder];
+    [locationButton setIcon:recents ? LMIconHistory : inArchive ? LMIconArchive : LMIconFolder];
     pathContainer->leadIcon = inArchive ? LMIconArchive : LMIconFolder;
 
     [backButton setEnabled:canBack];
@@ -295,7 +308,7 @@
     [upButton setEnabled:canUp];
     [backButton configure:@"Back (Alt+Left)" label:@"" selected:NO palette:p];
     [forwardButton configure:@"Forward (Alt+Right)" label:@"" selected:NO palette:p];
-    [upButton configure:@"Enclosing Folder (Alt+Up)" label:@"" selected:NO palette:p];
+    [upButton configure:(recents ? @"Reveal in Folder (Alt+Up)" : @"Enclosing Folder (Alt+Up)") label:@"" selected:NO palette:p];
 
     FilesActivity *job = [FilesActivity shared];
     BOOL hasLiveJob = (job->registration != nil);
@@ -311,7 +324,7 @@
     searchContainer->palette = p;
     searchContainer->focused = ([searchField currentEditor] != nil);
     searchContainer->hasError = NO;
-    NSString *wantPlaceholder = (tab && tab->searchRecursive) ? @"Search subfolders" : @"Search";
+    NSString *wantPlaceholder = recents ? @"Search Recents" : (tab && tab->searchRecursive) ? @"Search subfolders" : @"Search";
     if (![searchField currentEditor] && ![[[searchField cell] placeholderString] isEqual:wantPlaceholder]) {
         [[searchField cell] setPlaceholderString:wantPlaceholder];
     }
@@ -482,13 +495,13 @@
                 rx -= 8;
             }
 
-            BOOL canShowScope = hasQuery && !driveRoot([self currentPath]) && (rx - leadEnd >= 290);
+            BOOL canShowScope = !recents && hasQuery && !driveRoot([self currentPath]) && (rx - leadEnd >= 290);
             BOOL fullViewLabels = (w >= 1020) && !canShowScope && !showTrashBtns && !showArchiveBtn && (rx - leadEnd >= 380);
             CGFloat segW = fullViewLabels ? 270 : 108;
             NSInteger targetSeg = segmentIndexForViewMode(mode);
-            [viewSegments setHidden:NO];
+            [viewSegments setHidden:recents];
             [viewSegments setSymbolSize:fullViewLabels ? 15 : 16 aboveTitle:NO];
-            rx -= segW;
+            if (!recents) rx -= segW;
             [viewSegments setFrame:LMLogicalRect(band, NSMakeRect(rx, y, segW, LMSizeControl), rtl)];
             if ([viewSegments selectedIndex] != targetSeg) [viewSegments setSelectedIndex:targetSeg];
             NSArray *segNames = [NSArray arrayWithObjects:@"Icons (Ctrl+2)", @"List (Ctrl+1)", @"Columns (Ctrl+3)", nil];
@@ -517,7 +530,7 @@
             }
 
             CGFloat availLoc = rx - leadEnd;
-            BOOL showCopy = availLoc >= 124;
+            BOOL showCopy = !recents && availLoc >= 124;
             CGFloat maxLocW = MAX(56, availLoc - (showCopy ? 36 : 0));
             NSString *folderTitle = displayPathName([self currentPath]) ?: @"Files";
             if (maxLocW < 110 && [[self currentPath] isEqual:driveRoot([self currentPath])]) {
@@ -540,7 +553,7 @@
     }
 
     // List columns button ("List Columns" accessible name preserved for AT-SPI tests).
-    BOOL showColBtn = (mode == ViewList) && !(w < 875 && compactInspector);
+    BOOL showColBtn = !recents && (mode == ViewList) && !(w < 875 && compactInspector);
     [columnButton setHidden:!showColBtn];
     if (showColBtn) {
         CGFloat colX = rtl ? [self contentStartX] : ([self contentStartX] + [self bodyWidth] - LMSizeTarget);
@@ -589,7 +602,7 @@
         restoreTrashButton, emptyTrashButton,
         searchField, clearSearchButton,
         self, columnButton,
-        inspectorQuickLookButton, inspectorArchiveButton, inspectorOpenWithButton, inspectorFavoriteButton, inspectorDeleteButton,
+        inspectorQuickLookButton, revealButton, inspectorArchiveButton, inspectorOpenWithButton, inspectorFavoriteButton, inspectorDeleteButton,
         footerCancelButton, nil];
     NSView *first = nil, *prev = nil;
     for (id item in candidates) {
@@ -855,6 +868,7 @@
 
         NSUInteger existingIdx = [self tabIndexForPath:containerDir];
         if (existingIdx != NSNotFound) {
+            if (LMArchiveIsVirtualPath(containerDir)) LMRecentRecord([groupLogPath objectForKey:containerDir], @"Files");
             BOOL wasActive = (existingIdx == activeTabIndex);
             if (!wasActive) [self selectTabAtIndex:existingIdx];
             if (([selectPaths count] > 0 || !revealMode) && [[searchField stringValue] length] > 0) {
@@ -1076,6 +1090,7 @@
     if ([note object] != [self window]) return;
     if (LMHeaderClass()) [self installCommands];
     [self consumeReveal];
+    if ([self inRecents] && recentRecords) [self loadRecentsKeepingOrder:YES];
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }
@@ -1116,7 +1131,9 @@
 - (void)openBesidePath:(NSString *)path
 {
     BOOL dir = NO;
-    if (LMArchiveIsVirtualPath(path)) {
+    if ([path isEqual:FilesRecents]) {
+        dir = YES;
+    } else if (LMArchiveIsVirtualPath(path)) {
         LMFSNode *vn = [LMFSNode nodeWithPath:path];
         if (!isInsideRoot(path) || !vn || ![vn isValid]) return;
         dir = [vn isDirectory];

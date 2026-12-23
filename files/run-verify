@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 image=${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop:latest}
-mkdir -p build/files/{sidebar,native-verify,workflow,persist-verify,favorites,columns,drag-out}
+mkdir -p build/files/{sidebar,recents,native-verify,workflow,persist-verify,favorites,columns,drag-out}
 
 podman run --rm --network=none \
   -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/files:/work/build/files" \
@@ -40,7 +40,13 @@ run_native() {
     python3 /desktop/decorations.py
     mkdir -p "$HOME"/GNUstep/Library
     if [[ -z ${LUMEN_PERSONAL:-} ]]; then cp /seed/FieldNotes.rtf /tmp; fi
-    LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native -C /desktop/config -S "bash /desktop/session" 2>/out/labwc.log
+    config=/desktop/config
+    if [[ -n ${LUMEN_RECENTS_TEST:-} ]]; then
+      config="$XDG_RUNTIME_DIR/config"
+      cp -r /desktop/config "$config"
+      sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"520\"/></keybind>" "$config/rc.xml"
+    fi
+    LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native -C "$config" -S "bash /desktop/session" 2>/out/labwc.log
     test -s /out/passed && cat /out/passed
   '
 }
@@ -60,6 +66,11 @@ fi
 if [[ $target == all || $target == workflow ]]; then
   echo "==> Running clipboard, collision, retry, Undo and Open Beside verification"
   run_native files/verify-workflow.sh build/files/workflow
+fi
+
+if [[ $target == all || $target == recents ]]; then
+  echo "==> Checking Recents navigation, privacy and file safety"
+  run_native files/verify-persist.sh build/files/recents -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_RECENTS_TEST=1
 fi
 
 if [[ $target == all || $target == persist ]]; then

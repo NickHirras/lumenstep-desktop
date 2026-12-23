@@ -13,7 +13,7 @@ typedef enum {
     LMIconDown, LMIconChevronDown, LMIconEllipsis,
     LMIconRefresh, LMIconUndo, LMIconRedo,
     LMIconPlay, LMIconStop, LMIconMinus, LMIconInfo,
-    LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter
+    LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter, LMIconHistory
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -125,6 +125,10 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
         case LMIconEject:
             LM_MOVE(10,4); LM_LINE(16,11); LM_LINE(4,11); [path closePath];
             LM_MOVE(4,15.5); LM_LINE(16,15.5); break;
+        case LMIconHistory:
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(10.5,10) radius:7.5 startAngle:213 endAngle:510 clockwise:NO];
+            LM_MOVE(3,2.5); LM_LINE(3,6.5); LM_LINE(7,6.5);
+            LM_MOVE(10.5,5.5); LM_LINE(10.5,10); LM_LINE(14,12); break;
         case LMIconPrinter:
             LM_MOVE(6,7); LM_LINE(6,3); LM_LINE(14,3); LM_LINE(14,7);
             LM_MOVE(6,14); LM_LINE(3.5,14); LM_LINE(2.5,13); LM_LINE(2.5,8);

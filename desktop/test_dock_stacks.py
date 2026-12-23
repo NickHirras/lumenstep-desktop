@@ -2,6 +2,7 @@
 """Unit and headless Wayland tests for Pinned Dock Folder Stacks, Desktop Actions & Recent Files."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,12 @@ from dock_stacks import (
     sanitize_exec,
     scan_folder_stack,
     transfer_files_to_folder,
+)
+
+from recent_history import (
+    clear_recent_history,
+    recent_directory,
+    set_recent_preferences,
 )
 
 
@@ -167,6 +174,65 @@ class DockStacksUnitTests(unittest.TestCase):
         evil_xbel.write_text('<!DOCTYPE xbel [<!ENTITY xxe "boom">]><xbel>&xxe;</xbel>')
         evil_store = RecentFilesStore(evil_xbel)
         self.assertEqual(evil_store.recent_for_app('notes.desktop', app_info), [])
+
+    def test_recent_dock_reads_shared_history_and_preserves_external_bookmarks(self):
+        home = self.root / 'home'
+        docs = home / 'Documents'
+        docs.mkdir(parents=True)
+        for name in ('Native.txt', 'External.txt', 'Private.txt', '.Hidden.txt', 'Expired.txt', 'Keys.pem'):
+            (docs / name).write_text(name)
+        (docs / 'Alias.txt').symlink_to(docs / 'Native.txt')
+        xbel = self.root / 'recently-used.xbel'
+        now = time.time()
+
+        def bookmark(name, *, private=False, age=60):
+            timestamp = datetime.fromtimestamp(now - age, timezone.utc).isoformat().replace('+00:00', 'Z')
+            flag = '<b:private/>' if private else ''
+            return (
+                f'<bookmark href="{(docs / name).as_uri()}" modified="{timestamp}">'
+                f'<info><metadata>{flag}<b:applications><b:application name="Editor"/>'
+                '</b:applications></metadata></info></bookmark>'
+            )
+
+        payload = '<xbel xmlns:b="http://www.freedesktop.org/standards/desktop-bookmarks">' + ''.join([
+            bookmark('External.txt'),
+            bookmark('Private.txt', private=True),
+            bookmark('Private.txt'),
+            bookmark('.Hidden.txt'),
+            bookmark('Expired.txt', age=40 * 86400),
+            bookmark('Keys.pem'),
+            bookmark('Alias.txt'),
+            bookmark('Missing.txt'),
+            '<bookmark href="file://example.test/network.txt" modified="2026-12-20T18:00:00Z"/>',
+        ]) + '</xbel>'
+        xbel.write_text(payload)
+        with patch.dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(self.root / 'state')):
+            directory = recent_directory()
+            directory.mkdir(mode=0o700, parents=True)
+            history = directory / 'history.json'
+            items = [
+                {'path': str(docs / 'Native.txt'), 'timestamp': now - 2, 'app': 'Files',
+                 'apps': {'Files': now - 2, 'Editor': now - 5}},
+                {'path': str(docs / 'Private.txt'), 'timestamp': now - 3, 'app': 'Editor'},
+                {'path': str(docs / 'Expired.txt'), 'timestamp': now - 40 * 86400, 'app': 'Editor'},
+            ]
+            history.write_text(json.dumps({'items': items}))
+            history.chmod(0o600)
+            store = RecentFilesStore(xbel)
+            editor, files = 'org.lumenstep.editor.desktop', 'org.lumenstep.files.desktop'
+            self.assertEqual([item.name for item in store.recent_for_app(editor)], ['Native.txt', 'External.txt'])
+            self.assertEqual([item.name for item in store.recent_for_app(files)], ['Native.txt'])
+            self.assertNotIn('Expired.txt', history.read_text())
+            self.assertTrue(store.clear_for_app(editor))
+            restarted = RecentFilesStore(xbel)
+            self.assertEqual(restarted.recent_for_app(editor), [])
+            self.assertEqual([item.name for item in restarted.recent_for_app(files)], ['Native.txt'])
+            self.assertTrue(set_recent_preferences(dict(enabled=False, days=30, excluded=[])))
+            self.assertEqual(restarted.recent_for_app(files), [])
+            self.assertTrue(set_recent_preferences(dict(enabled=True, days=30, excluded=[])))
+            self.assertEqual(restarted.recent_for_app(files), [])
+            self.assertTrue(clear_recent_history())
+            self.assertEqual(xbel.read_text(), payload)
 
     def test_dock_json_persistence_and_migration(self):
         cfg = self.root / 'config'
@@ -329,7 +395,7 @@ def _run_shell_integration(shell_ui: str):
     for i, name in enumerate(recent_docs):
         fp = docs / name
         fp.write_text(f'# {name}\n')
-        ts = f'2026-12-20T18:0{i}:00Z'
+        ts = datetime.fromtimestamp(now - 120 + i, timezone.utc).isoformat().replace('+00:00', 'Z')
         bms.append(
             f'<bookmark href="{GLib.filename_to_uri(str(fp), None)}" added="{ts}" modified="{ts}" visited="{ts}">'
             '<info><metadata owner="http://freedesktop.org">'
@@ -345,7 +411,7 @@ def _run_shell_integration(shell_ui: str):
     tmp_doc = Path('/tmp/lumen-dock-stacks-temp.txt')
     tmp_doc.write_text('temp')
     for fp, extra in [(hidden_doc, ''), (missing_doc, ''), (tmp_doc, ''), (private_doc, '<bookmark:private/>')]:
-        ts = '2026-12-20T19:59:00Z'
+        ts = datetime.fromtimestamp(now - 60, timezone.utc).isoformat().replace('+00:00', 'Z')
         bms.append(
             f'<bookmark href="{GLib.filename_to_uri(str(fp), None)}" added="{ts}" modified="{ts}" visited="{ts}">'
             f'<info><metadata owner="http://freedesktop.org">{extra}'

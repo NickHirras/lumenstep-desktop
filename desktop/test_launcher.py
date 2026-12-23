@@ -763,6 +763,8 @@ assert [a.id for a in actions] == ['new-window', 'private'], actions
 assert list(actions[0].argv) == ['/bin/true', '--new']
 
 # 5. recently-used.xbel parsing, safety filters, 5-item cap, and Clear Recent.
+from datetime import datetime, timezone
+now = time.time()
 valid_files = []
 for i in range(6):
     fp = docs / f'Doc{{i}}.txt'
@@ -779,7 +781,7 @@ try:
     xbel = root / 'recently-used.xbel'
     bms = []
     for i, fp in enumerate(valid_files):
-        ts = f'2026-12-20T12:0{{i}}:00Z'
+        ts = datetime.fromtimestamp(now - 120 + i, timezone.utc).isoformat().replace('+00:00', 'Z')
         bms.append(
             f'<bookmark href="{{GLib.filename_to_uri(str(fp), None)}}" added="{{ts}}" modified="{{ts}}" visited="{{ts}}">'
             '<info><metadata owner="http://freedesktop.org">'
@@ -788,7 +790,7 @@ try:
             '</metadata></info></bookmark>'
         )
     for fp, extra in [(hidden_fp, ''), (missing_fp, ''), (tmp_fp, ''), (private_fp, '<bookmark:private/>')]:
-        ts = '2026-12-20T12:59:00Z'
+        ts = datetime.fromtimestamp(now - 60, timezone.utc).isoformat().replace('+00:00', 'Z')
         bms.append(
             f'<bookmark href="{{GLib.filename_to_uri(str(fp), None)}}" added="{{ts}}" modified="{{ts}}" visited="{{ts}}">'
             f'<info><metadata owner="http://freedesktop.org">{{extra}}'

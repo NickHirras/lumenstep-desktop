@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
+#import "../../kit/LumenRecents.h"
 #include <assert.h>
 
 @interface FailingStore : LMVersions
@@ -19,19 +20,35 @@ static void replace(LEEditor *editor, NSRange range, NSString *value) {
     [editor modified];
     [editor showSelection];
 }
+
+static NSDictionary *recentApps(NSString *path) {
+    for (NSDictionary *item in LMRecentItems())
+        if ([[item objectForKey:@"path"] isEqual:path]) return [item objectForKey:@"apps"];
+    return nil;
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
-    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    NSString *home = [[[NSProcessInfo processInfo] environment] objectForKey:@"HOME"];
+    NSString *dir = [home stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
     LEEditor *app = [LEEditor new];
     app->session = [[LESession alloc] initAt:dir];
     app->versions = [[LMVersions alloc] initAt:[dir stringByAppendingPathComponent:@"Versions"]];
-    [app build];
     NSString *path = [dir stringByAppendingPathComponent:@"Lakes.txt"];
     NSString *original = @"Lake Erie\nLake Superior\n";
     assert([original writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [Preferences setObject:List(path) forKey:@"Recent"];
+    [app build];
+    assert(![Preferences objectForKey:@"Recent"] && !recentApps(path));
     [app open:path];
     LETab *first = app->tab;
+    [app->recent update];
+    assert([app->recent itemWithTitle:path] && [recentApps(path) objectForKey:@"Editor"]);
+    LMRecentRecord(path, @"Preview");
+    [app command:@"Clear Recent"];
+    assert(![app->recent itemWithTitle:path] && app->tab == first);
+    assert(![recentApps(path) objectForKey:@"Editor"] && [recentApps(path) objectForKey:@"Preview"]);
     LEDocument *doc = first->doc;
     [doc->history setGroupsByEvent:NO];
     first->selection = [original rangeOfString:@"Superior"];
@@ -65,10 +82,12 @@ int main(void) {
     LMVersions *working = app->versions;
     app->versions = [[LMVersions alloc] initAt:path]; // a file cannot contain a private history
     assert(![app save:first as:NO] && doc->dirty && doc->saveError);
+    assert(![recentApps(path) objectForKey:@"Editor"]);
     assert([[LEBuffer openPath:path error:NULL] isEqual:original]);
     [app->versions release];
     app->versions = working;
     assert([app save:first as:NO]);
+    assert([recentApps(path) objectForKey:@"Editor"]);
     assert(!doc->dirty);
     NSString *saved = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
     NSString *key = [app->versions keyForPath:path fingerprint:doc->buffer.fingerprint error:NULL];
@@ -110,6 +129,14 @@ int main(void) {
     app->versions = working;
     assert([peer save:second as:NO]);
     assert(!doc->pendingBinding && !doc->saveError && [stamp isEqual:[[LEBuffer openPath:path error:NULL] fingerprint]]);
+    NSString *autoPath = [dir stringByAppendingPathComponent:@"Auto.txt"];
+    assert([original writeToFile:autoPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [peer open:autoPath];
+    assert([recentApps(autoPath) objectForKey:@"Editor"] && LMRecentForget(List(autoPath)));
+    replace(peer, NSMakeRange(0,0), @"Automatically saved. ");
+    assert([peer autoSave:peer->tab] && !recentApps(autoPath));
+    [peer closeTab];
+    assert(peer->tab == second);
     // A changed file must never get a previous object's history or its draft.
     assert([@"other" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     replace(peer,NSMakeRange(0,0),@"New ");

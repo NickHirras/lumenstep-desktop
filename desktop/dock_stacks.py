@@ -14,7 +14,6 @@ import shlex
 import shutil
 import stat
 import subprocess
-from tempfile import NamedTemporaryFile
 import time
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as StdET
@@ -25,6 +24,20 @@ except ImportError:  # pragma: no cover - fallback guards against doctype/entity
     SafeET = None
 
 from gi.repository import Gio, GLib
+
+from recent_history import (
+    RECENT_APPS,
+    blocked_mounts,
+    clear_recent_app,
+    eligible_path,
+    read_bounded,
+    readable_document,
+    recent_path,
+    recent_state,
+    recent_xbel_path,
+    under,
+    xbel_since,
+)
 
 FOLDER_KEY_PREFIX = 'folder:'
 FOLDER_URI_PREFIX = 'folder://'
@@ -38,7 +51,6 @@ MAX_PDF_SCAN_BYTES = 256 * 1024
 SORT_MODES = ('recent', 'name')
 
 _FIELD_DROP_TOKENS = {'%f', '%F', '%u', '%U', '%d', '%D', '%n', '%N', '%v', '%m'}
-_TEMP_SUFFIXES = ('.tmp', '.part', '.swp', '.swo', '.crdownload', '~')
 _XBEL_NS = 'http://www.freedesktop.org/standards/desktop-bookmarks'
 _MIME_NS = 'http://www.freedesktop.org/standards/shared-mime-info'
 _BOOKMARK_APP_TAG = f'{{{_XBEL_NS}}}application'
@@ -494,56 +506,20 @@ def parse_desktop_actions(
 
 
 # ---------------------------------------------------------------------------
-# Per-app Recent Files store (~/.local/share/recently-used.xbel)
+# Recent Files from shared native history and the freedesktop bookmark list
 # ---------------------------------------------------------------------------
 
 def _parse_iso_timestamp(value: str | None) -> float:
-    if not value:
+    if not value or len(value) > 40 or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+                                     r'(\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})', value):
         return 0.0
-    text = value.strip()
+    text = value
     if text.endswith('Z'):
         text = text[:-1] + '+00:00'
     try:
         return datetime.fromisoformat(text).timestamp()
     except ValueError:
         return 0.0
-
-
-def _is_under(path: str, prefix: str) -> bool:
-    norm_prefix = os.path.normpath(prefix)
-    if norm_prefix == '/':
-        return path.startswith('/')
-    return path == norm_prefix or path.startswith(norm_prefix + os.sep)
-
-
-def _is_excluded_recent_path(path: str, *, home_dir: str, runtime_dir: str) -> bool:
-    if not path or not path.startswith('/'):
-        return True
-    if '/.local/share/Trash/' in path or path.endswith('/.local/share/Trash'):
-        return True
-    base = os.path.basename(path)
-    if not base or base.startswith('.') or base.startswith('.#'):
-        return True
-    lower_base = base.lower()
-    if any(lower_base.endswith(suffix) for suffix in _TEMP_SUFFIXES):
-        return True
-    # Check hidden dot-segments relative to HOME when inside HOME so test
-    # profiles under /tmp/.something or /home/.cache stay predictable.
-    if home_dir and _is_under(path, home_dir):
-        rel = os.path.relpath(path, home_dir)
-        parts = rel.split(os.sep)
-        if any(part.startswith('.') for part in parts if part and part != '.'):
-            return True
-    else:
-        parts = path.split(os.sep)
-        if any(part.startswith('.') for part in parts if part):
-            return True
-        for temp_root in ('/tmp', '/var/tmp', '/dev/shm'):
-            if _is_under(path, temp_root):
-                return True
-    if runtime_dir and _is_under(path, runtime_dir):
-        return True
-    return False
 
 
 def _app_match_tokens(desktop_key: str, app_info) -> set[str]:
@@ -584,14 +560,30 @@ def _app_match_tokens(desktop_key: str, app_info) -> set[str]:
 
 
 def _safe_parse_xbel_bytes(raw: bytes):
-    if len(raw) > MAX_XBEL_BYTES:
-        raise ValueError('recently-used.xbel exceeds size limit')
-    if SafeET is not None:
-        return SafeET.fromstring(raw)
-    upper = raw.upper()
-    if b'<!ENTITY' in upper or b'<!DOCTYPE' in upper:
+    if len(raw) > MAX_XBEL_BYTES or b'\x00' in raw:
+        raise ValueError('Invalid recently-used.xbel size or encoding')
+    upper = raw.decode('utf-8').upper()
+    if '<!ENTITY' in upper or '<!DOCTYPE' in upper:
         raise ValueError('Disallowed XML declaration in recently-used.xbel')
-    return StdET.fromstring(raw)
+    return (SafeET or StdET).fromstring(raw)
+
+
+def _local_bookmark_path(href: str) -> str:
+    if not href.startswith('file://') or len(href) >= 3 * 4096 or '?' in href or '#' in href:
+        return ''
+    try:
+        local_path, host = GLib.filename_from_uri(href)
+    except GLib.Error:
+        return ''
+    return recent_path(local_path) if not host or host.lower() == 'localhost' else ''
+
+
+def _recent_native_app(desktop_key: str) -> str:
+    for app in RECENT_APPS:
+        stem = desktop_key.removesuffix('.desktop').casefold()
+        if stem in (f'org.lumenstep.{app.lower()}', f'lumen-{app.lower()}', f'lumen{app.lower()}'):
+            return app
+    return ''
 
 
 @dataclass(frozen=True)
@@ -608,8 +600,7 @@ class _ParsedBookmark:
     path: str
     mime: str
     timestamp: float
-    app_names: frozenset[str]
-    app_execs: frozenset[str]
+    app_times: dict[str, float]
     private: bool
 
 
@@ -620,29 +611,30 @@ class RecentFilesStore:
         self._explicit_path = Path(path) if path is not None else None
         self._cache_sig: tuple | None = None
         self._bookmarks: tuple[_ParsedBookmark, ...] = ()
-        self._cleared_by_app: dict[str, tuple[float, set[str]]] = {}
 
     @property
     def path(self) -> Path:
         if self._explicit_path is not None:
             return self._explicit_path
-        return Path(GLib.get_user_data_dir()) / 'recently-used.xbel'
+        return recent_xbel_path()
 
-    def _load(self) -> tuple[_ParsedBookmark, ...]:
+    def _load(self, mounts: tuple[str, ...]) -> tuple[_ParsedBookmark, ...]:
         xbel = self.path
+        if any(under(str(xbel), mount) for mount in mounts):
+            return ()
         try:
-            st = xbel.stat()
+            st = xbel.lstat()
         except OSError:
             self._cache_sig = None
             self._bookmarks = ()
             return ()
         if st.st_size > MAX_XBEL_BYTES or not stat.S_ISREG(st.st_mode):
             return ()
-        sig = (str(xbel), st.st_mtime_ns, st.st_size)
+        sig = (str(xbel), st.st_ino, st.st_mtime_ns, st.st_size)
         if sig == self._cache_sig:
             return self._bookmarks
         try:
-            raw = xbel.read_bytes()
+            raw = read_bounded(xbel, MAX_XBEL_BYTES)
             root = _safe_parse_xbel_bytes(raw)
         except (OSError, ValueError, StdET.ParseError):
             self._cache_sig = sig
@@ -654,30 +646,20 @@ class RecentFilesStore:
             return ()
 
         parsed: list[_ParsedBookmark] = []
-        for bm in root.findall('bookmark'):
-            href = (bm.attrib.get('href') or '').strip()
-            if not href.startswith('file://'):
+        for bm in root.findall('bookmark') if root.tag == 'xbel' else ():
+            norm = _local_bookmark_path(bm.attrib.get('href', ''))
+            if not norm:
                 continue
-            try:
-                local_path, host = GLib.filename_from_uri(href)
-                if host and host.lower() != 'localhost':
-                    continue
-            except GLib.Error:
-                continue
-            if not local_path or not local_path.startswith('/'):
-                continue
-            norm = os.path.normpath(local_path)
             ts = max(
                 _parse_iso_timestamp(bm.attrib.get('visited')),
                 _parse_iso_timestamp(bm.attrib.get('modified')),
                 _parse_iso_timestamp(bm.attrib.get('added')),
             )
-            info = bm.find('info')
+            infos = bm.findall('info')
             private = False
             mime = ''
-            app_names: set[str] = set()
-            app_execs: set[str] = set()
-            if info is not None:
+            app_times: dict[str, float] = {}
+            for info in infos:
                 for meta in info.findall('metadata'):
                     if meta.find(_BOOKMARK_PRIVATE_TAG) is not None:
                         private = True
@@ -687,38 +669,28 @@ class RecentFilesStore:
                     apps_el = meta.find(_BOOKMARK_APPS_TAG)
                     if apps_el is not None:
                         for app_el in apps_el.findall(_BOOKMARK_APP_TAG):
-                            name = (app_el.attrib.get('name') or '').strip().casefold()
+                            name = (app_el.get('name') or '').strip().casefold()
+                            exec_attr = (app_el.get('exec') or '').strip()
+                            mod_ts = _parse_iso_timestamp(app_el.get('modified'))
+                            # Include command tokens for wrappers such as "lumen-gnustep editor".
+                            app_tokens = {os.path.basename(tok.strip("'\"")).casefold()
+                                          for tok in exec_attr.split() if not tok.startswith(('%', '-'))}
                             if name:
-                                app_names.add(name)
-                            exec_attr = (app_el.attrib.get('exec') or '').strip()
-                            if exec_attr:
-                                first = exec_attr.split()[0].strip('\'"')
-                                if first:
-                                    app_execs.add(os.path.basename(first).casefold())
-                                # Also check command tokens for wrappers like `lumen-gnustep editor`.
-                                for tok in exec_attr.split():
-                                    tok_clean = os.path.basename(tok.strip('\'"')).casefold()
-                                    if tok_clean and not tok_clean.startswith('%') and not tok_clean.startswith('-'):
-                                        app_execs.add(tok_clean)
-                            mod_ts = _parse_iso_timestamp(app_el.attrib.get('modified'))
-                            if mod_ts > ts:
-                                ts = mod_ts
+                                app_tokens.add(name)
+                            for token in app_tokens:
+                                if token:
+                                    app_times[token] = max(app_times.get(token, 0), mod_ts)
+                            ts = max(ts, mod_ts)
             parsed.append(_ParsedBookmark(
                 path=norm,
                 mime=mime,
                 timestamp=ts,
-                app_names=frozenset(app_names),
-                app_execs=frozenset(app_execs),
+                app_times=app_times,
                 private=private,
             ))
         self._cache_sig = sig
         self._bookmarks = tuple(parsed)
         return self._bookmarks
-
-    def _matches_app(self, bm: _ParsedBookmark, tokens: set[str]) -> bool:
-        if not tokens:
-            return False
-        return not tokens.isdisjoint(bm.app_names) or not tokens.isdisjoint(bm.app_execs)
 
     def recent_for_app(
         self,
@@ -727,40 +699,55 @@ class RecentFilesStore:
         *,
         limit: int = MAX_RECENT_FILES,
     ) -> list[RecentFile]:
-        bookmarks = self._load()
-        if not bookmarks or limit <= 0:
+        state = recent_state()
+        if not state or not state['enabled'] or limit <= 0:
             return []
-        home_dir = os.path.normpath(str(Path.home()))
-        runtime_dir = os.path.normpath(os.getenv('XDG_RUNTIME_DIR', '')) if os.getenv('XDG_RUNTIME_DIR') else ''
+        home = recent_path(str(Path.home()))
+        mounts = blocked_mounts(home)
+        bookmarks = self._load(mounts)
+        private = {bookmark.path for bookmark in bookmarks if bookmark.private}
+        now = time.time()
+        since = now - state['days'] * 86400 if state['days'] else 0
         tokens = _app_match_tokens(desktop_key, app_info)
+        native_app = _recent_native_app(desktop_key)
         supported_mimes: set[str] = set()
         if app_info is not None and hasattr(app_info, 'get_supported_types'):
             try:
                 supported_mimes = {t.strip().casefold() for t in (app_info.get_supported_types() or ()) if t}
             except Exception:
-                supported_mimes = set()
-        cleared_at, cleared_paths = self._cleared_by_app.get(desktop_key, (0.0, set()))
+                pass
 
-        ranked: list[tuple[int, float, str]] = []
-        seen: set[str] = set()
+        ranked: dict[str, tuple[int, float, str]] = {}
+
+        def consider(path, timestamp, direct):
+            if path in private or not eligible_path(path, state, home, mounts):
+                return
+            candidate = (0 if direct else 1, -timestamp, path)
+            if path not in ranked or candidate < ranked[path]:
+                ranked[path] = candidate
+
+        if native_app:
+            for item in state['items']:
+                timestamp = item['apps'].get(native_app, 0)
+                if since < timestamp <= now:
+                    consider(item['path'], timestamp, True)
+        app_cutoff = max(state['appCutoffs'].get(desktop_key, 0), state['appCutoffs'].get('app:' + native_app, 0))
         for bm in bookmarks:
-            if bm.private or bm.path in seen:
+            matched = tokens.intersection(bm.app_times)
+            # A different app may update this bookmark without reopening it here.
+            app_timestamp = max((bm.app_times[token] for token in matched), default=0)
+            timestamp = app_timestamp or (0 if matched and app_cutoff else bm.timestamp)
+            if not xbel_since(state, bm.path, since, desktop_key, native_app) < timestamp <= now:
                 continue
-            if _is_excluded_recent_path(bm.path, home_dir=home_dir, runtime_dir=runtime_dir):
-                continue
-            if bm.path in cleared_paths and bm.timestamp <= cleared_at:
-                continue
-            direct = self._matches_app(bm, tokens)
-            mime_hit = bool(bm.mime and bm.mime in supported_mimes)
-            if not direct and not mime_hit:
-                continue
-            if not (os.path.isfile(bm.path) and os.access(bm.path, os.R_OK)):
-                continue
-            seen.add(bm.path)
-            ranked.append((0 if direct else 1, -bm.timestamp, bm.path))
+            if matched or (bm.mime and bm.mime in supported_mimes):
+                consider(bm.path, timestamp, bool(matched))
 
-        ranked.sort()
-        selected = ranked[:limit]
+        selected = []
+        for entry in sorted(ranked.values()):
+            if readable_document(entry[2]):
+                selected.append(entry)
+                if len(selected) == limit:
+                    break
         names = [os.path.basename(path) for _, _, path in selected]
         dup_counts: dict[str, int] = {}
         for name in names:
@@ -780,69 +767,8 @@ class RecentFilesStore:
         return result
 
     def clear_for_app(self, desktop_key: str, app_info=None) -> bool:
-        """Clear matching app entries from recently-used.xbel atomically."""
-        current = self.recent_for_app(desktop_key, app_info, limit=50)
-        cleared_paths = {item.path for item in current}
-        max_ts = max((item.timestamp for item in current), default=time.time())
-        prev_ts, prev_paths = self._cleared_by_app.get(desktop_key, (0.0, set()))
-        self._cleared_by_app[desktop_key] = (max(prev_ts, max_ts), prev_paths | cleared_paths)
-
-        xbel = self.path
-        if not xbel.is_file():
-            return bool(cleared_paths)
-        try:
-            st = xbel.stat()
-            if st.st_size > MAX_XBEL_BYTES:
-                return False
-            raw = xbel.read_bytes()
-            root = _safe_parse_xbel_bytes(raw)
-        except Exception:
-            return False
-
-        tokens = _app_match_tokens(desktop_key, app_info)
-        changed = False
-        for bm in list(root.findall('bookmark')):
-            info = bm.find('info')
-            if info is None:
-                continue
-            for meta in info.findall('metadata'):
-                apps_el = meta.find(_BOOKMARK_APPS_TAG)
-                if apps_el is None:
-                    continue
-                for app_el in list(apps_el.findall(_BOOKMARK_APP_TAG)):
-                    name = (app_el.attrib.get('name') or '').strip().casefold()
-                    exec_attr = (app_el.attrib.get('exec') or '').strip()
-                    exec_tokens = {
-                        os.path.basename(t.strip('\'"')).casefold()
-                        for t in exec_attr.split()
-                        if t and not t.startswith('%') and not t.startswith('-')
-                    }
-                    if (name and name in tokens) or not tokens.isdisjoint(exec_tokens):
-                        apps_el.remove(app_el)
-                        changed = True
-                if len(apps_el.findall(_BOOKMARK_APP_TAG)) == 0:
-                    root.remove(bm)
-                    changed = True
-                    break
-
-        if not changed:
-            return bool(cleared_paths)
-        try:
-            StdET.register_namespace('bookmark', _XBEL_NS)
-            StdET.register_namespace('mime', _MIME_NS)
-            data = StdET.tostring(root, encoding='utf-8', xml_declaration=True)
-            with NamedTemporaryFile('wb', dir=xbel.parent, delete=False) as tmp:
-                try:
-                    tmp.write(data)
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                    os.replace(tmp.name, xbel)
-                finally:
-                    Path(tmp.name).unlink(missing_ok=True)
-            self._cache_sig = None
-        except OSError:
-            return False
-        return True
+        """Clear this app's recents from LumenStep's view."""
+        return clear_recent_app(desktop_key, _recent_native_app(desktop_key))
 
 
 # ---------------------------------------------------------------------------

@@ -20,12 +20,17 @@
     return (LMCollectionLayout){{startX+11,top+15-t->scrollOffset},{cell,124},{cell-5,116},cols,[items count]};
 }
 
-- (NSRect)itemRect:(NSUInteger)i { return LMCollectionRect([self collectionLayout],i); }
+- (NSRect)itemRect:(NSUInteger)i
+{
+    NSRect rect = LMCollectionRect([self collectionLayout],i);
+    if ([self inRecents]) rect.origin.y += [self headingOffsetAtIndex:i];
+    return rect;
+}
 
 - (NSString *)accessibilityLabel
 {
     FilesTab *tab = [self activeTab];
-    NSString *sort = [[listKeys() objectAtIndex:tab->sortKey] lowercaseString];
+    NSString *sort = [self inRecents] ? @"last used" : [[listKeys() objectAtIndex:tab->sortKey] lowercaseString];
     return [NSString stringWithFormat:@"%@, %lu %@, sorted by %@ %@%@",
         displayPathName([self currentPath]),(unsigned long)[items count],[items count] == 1 ? @"item" : @"items",sort,
         tab->sortAscending ? @"ascending" : @"descending",
@@ -37,7 +42,9 @@
     if (i >= [items count]) return nil;
     FSNode *node = [items objectAtIndex:i];
     NSMutableString *label = [NSMutableString stringWithString:displayNodeName(node)];
-    if ([self activeTab]->viewMode == ViewList) {
+    if ([self inRecents]) {
+        [label appendFormat:@", %@, last used %@", [node parentPath], [recentTimes objectForKey:[node path]]];
+    } else if ([self activeTab]->viewMode == ViewList) {
         for (NSString *key in [listColumns visibleKeys]) {
             if ([key isEqual:@"name"]) continue;
             NSString *value = listValue(node,[listKeys() indexOfObject:key],showTime);

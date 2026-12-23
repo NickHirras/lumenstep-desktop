@@ -148,6 +148,7 @@ int main(int argc, char **argv) {
     const char *record_date = NULL;
     size_t record_kind = 0;
     bool literal = false;
+    bool no_recent = false;
 
     const char *caller_pwd = getenv("LUMEN_CALLER_PWD");
     gchar *cwd = (caller_pwd && caller_pwd[0] == '/') ? g_strdup(caller_pwd) : g_get_current_dir();
@@ -174,6 +175,10 @@ int main(int argc, char **argv) {
             }
             if (!strcmp(arg, "-Find") && i + 1 < argc) {
                 mcp_find = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-LumenNoRecent") && i + 1 < argc) {
+                no_recent = !g_ascii_strcasecmp(argv[++i], "YES");
                 continue;
             }
             if (!strcmp(arg, "-SelectDate") && i + 1 < argc) {
@@ -244,6 +249,9 @@ int main(int argc, char **argv) {
     if (startup_id && *startup_id) {
         g_variant_builder_add(&pdata, "{sv}", "desktop-startup-id", g_variant_new_string(startup_id));
     }
+    if (no_recent) {
+        g_variant_builder_add(&pdata, "{sv}", "lumen-no-recent", g_variant_new_string("yes"));
+    }
 
     gchar *obj_path = object_path_for_app(app_id);
 
@@ -258,6 +266,9 @@ int main(int argc, char **argv) {
         if (parsed_page > 0)
             g_string_append_printf(json, "%s\"page\":%ld", json->len > 1 ? "," : "", parsed_page);
         json_add_string(json, "find", mcp_find);
+        /* Page links from the UI use the same endpoint as automated navigation. */
+        if (!no_recent)
+            g_string_append_printf(json, "%s\"user_open\":true", json->len > 1 ? "," : "");
         g_free(first_path);
         if (perform(bus, app_id, obj_path, "open_page", json)) {
             g_variant_builder_clear(&pdata);

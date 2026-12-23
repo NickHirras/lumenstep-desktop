@@ -45,6 +45,8 @@ Fit follows window size and rotation. **Ctrl+scroll** keeps the point under the 
 
 ## Files and recovery
 
+Files shows successfully opened documents and saved copies in **Recents**. Use **System Settings → Privacy → Recent Files** to manage this local history. Preview records explicit opens and file exports after they succeed.
+
 **Ctrl+C** copies an image with all applied edits as PNG. **Ctrl+S** saves a separate PNG for images and a PDF for documents. **Ctrl+Shift+S** always creates a PDF copy. A successful save marks the captured edit revision saved. The open tab keeps the original source and its history. **Ctrl+E** exports a derivative and leaves the tab's modified state alone. PDF includes all pages. PNG, JPEG and TIFF export the current page. Choose the matching filename extension. JPEG flattens transparency onto white. Geometry changes, pen and arrow drawings use a rendered PDF, which can lose interactive features. Exported copies of password-protected documents are unencrypted. Crop limits the visible area and is unsafe for redaction.
 
 Preview checks the source version and destination before publishing a copy. Use **Cancel** or **Escape** during export. An encoder can take time to finish its current work. Keep the source window open until the result appears. Opening a file during export queues it until the worker replies. Success, cancellation and errors use the existing footer space.

@@ -9,6 +9,8 @@
 
 - (void)appendDefaultFavorites
 {
+    // The disposable Studio lives in /tmp and keeps no document history.
+    if ([self shouldPersist] && ![favoritePaths containsObject:FilesRecents]) [favoritePaths addObject:FilesRecents];
     NSArray *names = favorites();
     for (NSUInteger i = 0; i < 4; i++) {
         NSString *path = [favoritePath([names objectAtIndex:i]) stringByResolvingSymlinksInPath];
@@ -25,6 +27,10 @@
         if ([self shouldPersist]) saved = [defaults arrayForKey:@"LumenFilesPinnedFavorites"];
     }
     for (id value in saved) {
+        if ([value isEqual:FilesRecents]) {
+            if (![favoritePaths containsObject:value]) [favoritePaths addObject:value];
+            continue;
+        }
         if (![value isKindOfClass:[NSString class]] || ![value isAbsolutePath]) continue;
         // Do not require a removable or remote folder to be mounted at login.
         NSString *path = [value stringByStandardizingPath];
@@ -53,7 +59,7 @@
 {
     [self appendDefaultFavorites];
     [self saveFavorites];
-    [self showStatus:@"Default folders restored"];
+    [self showStatus:@"Default Favorites restored"];
 }
 
 - (NSString *)favoriteName:(NSString *)path
@@ -64,6 +70,7 @@
 
 - (NSString *)pinnableFolderPath
 {
+    if ([self inRecents]) return FilesRecents;
     if ([[collection selectedKeys] count] > 1) return nil;
     NSString *candidate = (selection && [selection isDirectory]) ? [selection path] : [self currentPath];
     if (LMArchiveIsVirtualPath(candidate)) return nil;
@@ -116,7 +123,8 @@
 
 - (BOOL)pinFolderPath:(NSString *)path
 {
-    NSArray *folders = [self favoriteFolders:[NSArray arrayWithObject:path]];
+    NSArray *folders = [path isEqual:FilesRecents] ? [NSArray arrayWithObject:path]
+        : [self favoriteFolders:[NSArray arrayWithObject:path]];
     if (![folders count] || [favoritePaths containsObject:[folders firstObject]]) return NO;
     [self placeFavorites:folders atSlot:[favoritePaths count]];
     return YES;
@@ -354,7 +362,7 @@
             [self drawDropOutline:pill radius:7];
         }
 
-        LMIcon icon = volume ? LMIconDrive : [path isEqual:documentsRoot()] ? LMIconHome :
+        LMIcon icon = [path isEqual:FilesRecents] ? LMIconHistory : volume ? LMIconDrive : [path isEqual:documentsRoot()] ? LMIconHome :
             [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? LMIconImage :
             [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? LMIconDocument :
             [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? LMIconArchive :

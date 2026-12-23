@@ -14,6 +14,7 @@ import power
 import wifi
 import bluetooth
 import printers
+import recent_history
 import status_controls
 import input_devices
 import user_profile
@@ -75,7 +76,8 @@ POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepA
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18)
+             about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19)
+RECENT_SETTINGS = {'recent.enabled': 'enabled', 'recent.days': 'days', 'recent.excluded': 'excluded'}
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -95,6 +97,8 @@ def setting_page(key):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if prefix == 'dictation':
         return PAGES['input']
+    if prefix == 'recent':
+        return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai'):
         return PAGES['actions']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
@@ -1652,6 +1656,10 @@ class Settings:
             about_data['displays'] = live_displays
             about_data['copyText'] = system_info.format_copy_text(about_data)
         about_data['busy'] = bool(getattr(self, 'system_info_busy', False))
+        recent = recent_history.recent_state()
+        recent_settings = (dict({name: recent[name] for name in RECENT_SETTINGS.values()},
+                                retention=recent_history.RECENT_RETAIN_DAYS, limit=recent_history.RECENT_LIMIT)
+                           if recent is not None else None)
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
@@ -1707,6 +1715,7 @@ class Settings:
                     saved=[name for name, _ in self.saved],
                     bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
+                    recent=recent_settings,
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
                     **self.widget_state())
@@ -1883,6 +1892,8 @@ class Settings:
 
     def values_for_edit(self, key, value):
         """Only reversible preferences enter history. Never copy credentials or device commands."""
+        if key in RECENT_SETTINGS:
+            return {key: recent_history.recent_preferences()[RECENT_SETTINGS[key]]}
         if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
             state = self.appearance.state
             return {'mode': A.VALID_MODES.index(state['mode']),
@@ -1984,7 +1995,20 @@ class Settings:
 
     def apply_preference(self, key, value):
         a = self.appearance
-        if key.startswith('input.') and self.inputs:
+        if key in RECENT_SETTINGS:
+            name = RECENT_SETTINGS[key]
+            if name == 'enabled':
+                if type(value) not in (int, bool) or value not in (0, 1):
+                    raise ValueError()
+                value = bool(value)
+            if name == 'days' and (type(value) is not int or value not in recent_history.RECENT_RETAIN_DAYS):
+                raise ValueError()
+            if name == 'excluded' and not isinstance(value, list):
+                raise ValueError()
+            prefs = recent_history.recent_preferences()
+            if prefs[name] != value and not recent_history.set_recent_preferences(dict(prefs, **{name: value})):
+                raise OSError()
+        elif key.startswith('input.') and self.inputs:
             self.note = self.inputs.change(key[6:], value)
         elif key == 'dictation.enabled':
             dictation = getattr(self.desktop, 'dictation', None)
@@ -2144,6 +2168,22 @@ class Settings:
         source.pop()
         target.append((expected, new))
 
+    def edit_recent_folder(self, key, value):
+        folder = recent_history.recent_path(value)
+        if not folder:
+            raise ValueError()
+        before = recent_history.recent_preferences()['excluded']
+        if key == 'recent.add':
+            if not os.path.isdir(folder):
+                raise ValueError()
+            if folder in before:
+                self.note = 'This folder is already excluded.'
+                return
+            after = [*before, folder]
+        else:
+            after = [path for path in before if path != folder]
+        self.edit('recent.excluded', after, {'recent.excluded': before})
+
     def dispatch(self, channel, message):
         if channel is not self.channel:
             return
@@ -2171,6 +2211,12 @@ class Settings:
                 self.reverse_edit(key == 'redo')
             elif before is not None:
                 self.edit(key, value, before)
+            elif key in ('recent.add', 'recent.remove'):
+                self.edit_recent_folder(key, value)
+            elif key == 'recent.clear':
+                if not recent_history.clear_recent_history():
+                    raise OSError()
+                self.note = 'Recent file history cleared.'
             elif key == 'motion':
                 flag = RUNTIME / 'lumen-reduced-motion'
                 reduced = bool(value)
@@ -2442,6 +2488,11 @@ class Settings:
         except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
             self.note = {
                 'notifications': 'Could not save notification preferences. Check the notification service and try again.',
+                'recent.enabled': 'Could not change whether recent files are remembered. Try again.',
+                'recent.days': 'Could not save the recent file retention period. Try again.',
+                'recent.add': 'Could not exclude that folder. Choose an available folder and try again.',
+                'recent.remove': 'Could not remove that folder from exclusions. Try again.',
+                'recent.clear': 'Could not clear recent file history. Try again.',
                 'accent': 'Use six hexadecimal digits, for example #1766D8.',
                 'schedule': 'Use 24-hour times from 00:00 to 23:59.',
             }.get(key, 'Could not apply this setting. Check the value and availability.')

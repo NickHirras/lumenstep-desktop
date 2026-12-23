@@ -192,7 +192,7 @@ typedef enum {
 - (void)layoutControls;
 @end
 
-@interface LPWindowController : NSObject <NSWindowDelegate, LMSplitButtonMenuProvider> {
+@interface LPWindowController : NSObject <NSWindowDelegate, LMSplitButtonMenuProvider, LMPrintSheetDelegate> {
 @private
     GSTheme *lumenTheme;
     NSWindow *window;
@@ -318,6 +318,7 @@ typedef enum {
     NSString *startupDocumentPath;
     BOOL startupOpenInspector;
     BOOL startupOpenMarkup;
+    BOOL startupNoRecent;
     NSString *startupSearchQuery;
     NSUInteger startupPage;
     BOOL awaitingPassword;
@@ -337,7 +338,7 @@ typedef enum {
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt;
 - (BOOL)attachDocumentTab:(LPDocument *)doc;
 - (void)applySearchQuery:(NSString *)query preferringPage:(NSInteger)preferredPageIndex;
-- (BOOL)openURLs:(NSArray *)urls;
+- (BOOL)openURLs:(NSArray *)urls recordRecent:(BOOL)recordRecent;
 - (void)activateWindow;
 - (NSDictionary *)lumenMCPContext;
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args;

@@ -4912,7 +4912,7 @@ class MCPController:
             return res
         if name == 'editor_open_file':
             target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
-            self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=[str(target)]))
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=['-LumenNoRecent', 'YES', str(target)]))
             return {'ok': True, 'path': str(target)}
         if name == 'editor_new_note_draft':
             res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'new_note', args)
@@ -4928,7 +4928,7 @@ class MCPController:
             if args.get('title') and not body.startswith('#'):
                 body = f"# {args['title']}\n\n{body}"
             _atomic_write_private(note_file, body.encode('utf-8'), 0o600)
-            self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=[str(note_file)]))
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=['-LumenNoRecent', 'YES', str(note_file)]))
             return {'ok': True, 'path': str(note_file)}
         if name == 'editor_edit_tab':
             res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'edit_tab', args)
@@ -5051,7 +5051,7 @@ class MCPController:
             if res is None:
                 if target_path is None:
                     raise ValueError('Provide path when LumenPreview is not already open.')
-                cli_args = ['-Document', str(target_path), '-Page', str(page)]
+                cli_args = ['-Document', str(target_path), '-Page', str(page), '-LumenNoRecent', 'YES']
                 if find_q:
                     cli_args.extend(['-Find', find_q])
                 self._launch_native_app('Preview', cli_args, fallback_script='preview/start')

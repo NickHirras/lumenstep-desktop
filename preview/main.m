@@ -24,8 +24,8 @@
 }
 
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
-    (void)action; (void)options;
-    return controller ? [controller openURLs:urls] : NO;
+    (void)action;
+    return controller ? [controller openURLs:urls recordRecent:![[options objectForKey:@"lumen-no-recent"] isEqual:@"yes"]] : NO;
 }
 
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options {

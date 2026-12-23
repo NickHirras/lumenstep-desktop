@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 
+@interface LEEditor (FileOpening)
+- (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent;
+@end
+
 static NSString *LEDecodeLocalPath(NSString *entry) {
     if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
     if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
@@ -35,7 +39,7 @@ static BOOL LEIsTwoArgFlag(NSString *arg) {
            [arg isEqual:@"-Delay"];
 }
 
-static NSArray *arguments(void) {
+static NSArray *arguments(BOOL *recordRecent) {
     NSMutableArray *paths = [NSMutableArray array];
     NSArray *args = [[NSProcessInfo processInfo] arguments];
     BOOL literal = NO;
@@ -43,6 +47,10 @@ static NSArray *arguments(void) {
         NSString *arg = [args objectAtIndex:i];
         if (!literal && [arg isEqual:@"--"]) {
             literal = YES;
+            continue;
+        }
+        if (!literal && [arg isEqual:@"-LumenNoRecent"] && i + 1 < [args count]) {
+            *recordRecent = ![[[args objectAtIndex:++i] uppercaseString] isEqual:@"YES"];
             continue;
         }
         if (!literal && [arg hasPrefix:@"-"]) {
@@ -146,9 +154,10 @@ static BOOL LEHasSessionContent(NSArray *items) {
     for (LEEditor *peer in windows)
         if (peer->pending && !recoveryError) { [self enqueueCheckpoint]; break; }
     if (front->comparison || [LMReview activeIn:front->window] || [LMPrintSheet activeIn:front->window]) return;
-    for (NSArray *paths in [session requests]) {
-        for (NSString *path in paths)
-            [front open:path];
+    for (NSDictionary *request in [session requests]) {
+        BOOL recordRecent = [[request objectForKey:@"recent"] boolValue];
+        for (NSString *path in [request objectForKey:@"paths"])
+            [front open:path encoding:nil recordRecent:recordRecent];
         [NSApp activateIgnoringOtherApps:YES];
         [front->window makeKeyAndOrderFront:nil];
     }
@@ -159,7 +168,9 @@ static BOOL LEHasSessionContent(NSArray *items) {
     session = [[LESession alloc] initAt:[support stringByAppendingPathComponent:@"LumenEditor"]];
     if (!session)
         [NSException raise:@"Editor" format:@"Cannot create private recovery folder under %@", support];
-    if ([session forward:arguments()]) {
+    BOOL recordRecent = YES;
+    NSArray *paths = arguments(&recordRecent);
+    if ([session forward:paths recordRecent:recordRecent]) {
         [NSApp terminate:nil];
         return;
     }
@@ -172,10 +183,10 @@ static BOOL LEHasSessionContent(NSArray *items) {
     NSUInteger index = 0;
     NSArray *restored = [session restore:&index errors:errors];
     [self restoreWindows:restored active:index];
-    for (NSString *file in arguments())
-        [front open:file];
+    for (NSString *file in paths)
+        [front open:file encoding:nil recordRecent:recordRecent];
     NSString *welcome = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenWelcome"];
-    if (!tab && [welcome isAbsolutePath]) [self open:welcome];
+    if (!tab && [welcome isAbsolutePath]) [self open:welcome encoding:nil recordRecent:NO];
     if (!tab) [self command:@"New Tab"];
     [front->window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -374,11 +385,12 @@ static BOOL LEHasSessionContent(NSArray *items) {
     if (![urls count]) return [self lumenActivateWithOptions:options];
     LEEditor *target = [self openTargetWindow];
     if (!target) return NO;
+    BOOL recordRecent = ![[options objectForKey:@"lumen-no-recent"] isEqual:@"yes"];
     BOOL opened = NO;
     for (NSString *entry in urls) {
         NSString *path = LEDecodeLocalPath(entry);
         if (![path length]) continue;
-        [target open:path];
+        [target open:path encoding:nil recordRecent:recordRecent];
         opened = YES;
     }
     if (!opened) return NO;
@@ -391,6 +403,10 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [self open:path encoding:nil];
 }
 - (void)open:(NSString *)path encoding:(NSString *)name {
+    [self open:path encoding:name recordRecent:YES];
+}
+- (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent {
+    NSString *requestedPath = path;
     path = [path stringByResolvingSymlinksInPath];
     if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
         NSRunAlertPanel(@"Rich text document", @"Preview this file in Files or use a rich-text editor.", @"OK", nil, nil);
@@ -398,7 +414,10 @@ static BOOL LEHasSessionContent(NSArray *items) {
     }
     for (LEEditor *peer in root->windows)
         for (LETab *t in peer->tabs) if ([t->doc->path isEqual:path]) {
-            if (![LMReview activeIn:peer->window] && !peer->comparison) [peer activate:t];
+            if (![LMReview activeIn:peer->window] && !peer->comparison) {
+                [peer activate:t];
+                if (recordRecent) [self recordFileActivity:requestedPath];
+            }
             [peer->window makeKeyAndOrderFront:nil];
             return;
         }
@@ -411,7 +430,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     LETab *t = [[[LETab alloc] initWithBuffer:b path:path] autorelease];
     [tabs insertObject:t atIndex:tab ? [tabs indexOfObject:tab]+1 : [tabs count]];
     [self activate:t];
-    [self recents:path];
+    if (recordRecent) [self recordFileActivity:requestedPath];
 }
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs automatic:(BOOL)automatic {
     if (saving) return NO;
@@ -431,14 +450,15 @@ static BOOL LEHasSessionContent(NSArray *items) {
     }
     saving = YES;
     @try {
-        NSString *file = target->doc->path, *error = nil;
+        NSString *file = target->doc->path, *requestedPath = file, *error = nil;
         if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
             NSSavePanel *panel = [NSSavePanel savePanel];
             NSString *name = file ? [file lastPathComponent]
                                   : LEScratchFilename(target->doc->buffer, target->language);
             if ([panel runModalForDirectory:[file stringByDeletingLastPathComponent] file:name] != NSOKButton)
                 return NO;
-            file = [[panel filename] stringByStandardizingPath];
+            requestedPath = [panel filename];
+            file = [requestedPath stringByStandardizingPath];
             if ([[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
                 NSRunAlertPanel(@"Cannot save rich text", @"Choose a plain text or Markdown filename.", @"OK", nil, nil);
                 return NO;
@@ -466,6 +486,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
                                             forKey:NSAccessibilityAnnouncementKey]);
             return NO;
         }
+        if (!automatic) [self recordFileActivity:requestedPath];
         key = [key copy];
         [target->doc->versionKey release];
         target->doc->versionKey = key;
@@ -482,7 +503,6 @@ static BOOL LEHasSessionContent(NSArray *items) {
         target->doc->dirty = NO;
         [target->doc->timer invalidate];
         target->doc->timer = nil;
-        [self recents:file];
         [self refreshPeers:target->doc];
         [strip arrange];
         if (target == tab) {

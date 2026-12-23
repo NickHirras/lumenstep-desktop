@@ -2561,7 +2561,7 @@ class AssistantBroker:
                 find_q = str(outcome.get('find') or '').strip()
                 mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
                 if (pg > 0 or find_q) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                    perf_args = {'path': raw_path}
+                    perf_args = {'path': raw_path, 'user_open': True}
                     if pg > 0:
                         perf_args['page'] = pg
                     if find_q:

@@ -2,6 +2,7 @@
 // Native integration probe. The caller gives us a disposable state directory.
 #import "LPViews.h"
 #import "../kit/LumenForm.h"
+#import "../kit/LumenRecents.h"
 #include <assert.h>
 #include <sys/stat.h>
 
@@ -39,13 +40,24 @@ static void waitForIdle(void) {
     assert(![[[LMLifetime shared] activities] count]);
 }
 
+static BOOL isRecent(NSString *path) {
+    for (NSDictionary *item in LMRecentItems())
+        if ([[item objectForKey:@"path"] isEqual:path] && [[item objectForKey:@"apps"] objectForKey:@"Preview"])
+            return YES;
+    return NO;
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     LPWindowController *owner = [LPWindowController new];
     [owner startApplication];
-    NSString *file = @"/tmp/preview-fixtures/Large.png";
+    NSString *home = [[[NSProcessInfo processInfo] environment] objectForKey:@"HOME"];
+    NSString *fixtures = [home stringByAppendingPathComponent:@"preview-fixtures"];
+    NSString *file = [fixtures stringByAppendingPathComponent:@"Large.png"];
+    NSString *manualPath = [fixtures stringByAppendingPathComponent:@"LumenFieldManual.pdf"];
     assert([owner openDocumentAtPath:file]);
+    assert(isRecent(file));
     LPDocument *doc = [owner document];
     assert([doc imageWidth]==6000 && [doc imageHeight]==4000);
     LPDocumentCanvasView *canvas = [owner canvasView];
@@ -79,42 +91,61 @@ int main(void) {
     assert(![doc canUndo] && ![doc isDirty] && LPAdjustmentsAreIdentity([doc imageAdjustments]));
     [owner redoAction:nil];
     assert([doc imageAdjustments].brightness==1);
-    assert(![owner openDocumentAtPath:@"/tmp/preview-fixtures/broken.pdf"]);
+    NSString *broken = [fixtures stringByAppendingPathComponent:@"broken.pdf"];
+    assert([@"Broken PDF" writeToFile:broken atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(![owner openDocumentAtPath:broken] && !isRecent(broken));
     assert([owner document]==doc);
-    NSString *out = @"/tmp/preview-fixtures/replace.png";
+    NSString *out = [fixtures stringByAppendingPathComponent:@"replace.png"];
     NSData *sentinel = [@"previous" dataUsingEncoding:NSUTF8StringEncoding];
     assert([sentinel writeToFile:out atomically:YES]);
     assert([owner startExport:out format:LPExportFormatPNG save:NO]);
     assert(![owner startExport:out format:LPExportFormatPNG save:NO]);
     assert(![owner canLeave]);
     assert(![owner lumenPrepareSessionExit]);
-    NSString *pending = @"/tmp/preview-fixtures/CoastalStudio.png";
+    NSString *pending = [fixtures stringByAppendingPathComponent:@"CoastalStudio.png"];
+    assert(!isRecent(pending));
     assert([owner openDocumentAtPath:pending] && [owner document]==doc);
+    assert(!isRecent(pending));
     [[[[LMLifetime shared] activities] firstObject] stop:owner];
     waitForIdle();
-    assert([[NSData dataWithContentsOfFile:out] isEqual:sentinel] && [doc isDirty]);
+    assert([[NSData dataWithContentsOfFile:out] isEqual:sentinel] && [doc isDirty] && !isRecent(out));
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.1]];
     assert([[[owner document] filePath] isEqual:pending]);
+    assert(isRecent(pending));
     [owner closeTab:nil];
     assert([owner document]==doc);
     [owner undoAction:nil];
-    assert([owner openDocumentAtPath:@"/tmp/preview-fixtures/LumenFieldManual.pdf"]);
+    NSDictionary *automation = [owner lumenMCPPerform:@"open_page" arguments:
+        [NSDictionary dictionaryWithObject:manualPath forKey:@"path"]];
+    assert([[automation objectForKey:@"ok"] boolValue] && !isRecent(manualPath));
     LPDocument *manual = [owner document];
     [owner cycleTab:NO];
     assert([owner document]==doc && [owner zoomScale]<.25);
-    assert([owner openDocumentAtPath:@"/tmp/preview-fixtures/LumenFieldManual.pdf"]);
+    assert([owner openDocumentAtPath:manualPath] && isRecent(manualPath));
     assert([owner document]==manual);
     [owner rotateRight:nil];
-    NSString *pdf = @"/tmp/preview-fixtures/saved.pdf";
+    NSString *pdf = [fixtures stringByAppendingPathComponent:@"saved.pdf"];
     assert([owner startExport:pdf format:LPExportFormatPDF save:YES]);
     [owner rotateRight:nil];
     waitForIdle();
-    assert([[owner document] isDirty]);
+    assert([[owner document] isDirty] && isRecent(pdf));
     LPDocument *saved = [[LPDocument alloc] initWithFilePath:pdf password:nil error:NULL];
     assert(saved && [saved displaySizeForPage:0].width==792);
     [saved release];
     [owner undoAction:nil];
     assert(![[owner document] isDirty]);
+    NSString *printCopy = [fixtures stringByAppendingPathComponent:@"printed.pdf"];
+    setenv("LUMEN_PREVIEW_SESSION", "1", 1);
+    setenv("LUMEN_PRINT_SAVE_PDF_PATH", [printCopy fileSystemRepresentation], 1);
+    [owner printDocumentAction:nil];
+    NSWindow *printWindow = [[owner canvasView] window];
+    NSButton *savePDF = findButtonNamed([LMPrintSheet activeIn:printWindow], @"Save PDF…");
+    assert(savePDF && [savePDF isEnabled]);
+    [savePDF performClick:nil];
+    assert(isRecent(printCopy));
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+    unsetenv("LUMEN_PRINT_SAVE_PDF_PATH");
+    unsetenv("LUMEN_PREVIEW_SESSION");
 
     // --- Expressive Motion, Sub-Bar Disclosures, Marks & Search Progress Checks ---
     BOOL reduced = LMReducedMotion();
@@ -326,7 +357,8 @@ int main(void) {
     // Scrollable LumenTabStrip overflow (12+ tabs), All Tabs count pill, wheel scroll & background close
     NSMutableArray *extraFiles = [NSMutableArray array];
     for (int i = 0; i < 11; i++) {
-        NSString *copyPath = [NSString stringWithFormat:@"/tmp/preview-fixtures/OverflowTab-%02d.png", i + 1];
+        NSString *copyPath = [fixtures stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"OverflowTab-%02d.png", i + 1]];
         [[NSFileManager defaultManager] removeItemAtPath:copyPath error:NULL];
         assert([[NSFileManager defaultManager] copyItemAtPath:pending toPath:copyPath error:NULL]);
         [extraFiles addObject:copyPath];
@@ -361,8 +393,10 @@ int main(void) {
     owner = nil;
 
     // Reopen with NO file arguments: restores both tabs, active dirty tab and its rotation draft
+    assert(LMRecentForget([NSArray arrayWithObjects:file, pending, nil]));
     LPWindowController *restored = [LPWindowController new];
     [restored startApplication];
+    assert(!isRecent(file) && !isRecent(pending));
     NSWindow *rwin = [[restored canvasView] window];
     assert([[[restored document] filePath] isEqual:file]);
     assert([[restored document] isDirty]);

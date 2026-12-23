@@ -4,7 +4,7 @@
 
 static NSString *resolveBrowsePath(NSString *path)
 {
-    if (![path length]) return path;
+    if (![path length] || [path isEqual:FilesRecents]) return path;
     NSString *arcFile = nil, *arcInner = nil;
     if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
         NSString *realArc = [arcFile stringByResolvingSymlinksInPath];
@@ -26,7 +26,7 @@ static NSString *resolveBrowsePath(NSString *path)
 
 - (NSArray *)compressibleSelectedPaths
 {
-    if (isTrashDirectory([self currentPath]) || [self isBrowsingArchive]) return [NSArray array];
+    if ([self inRecents] || isTrashDirectory([self currentPath]) || [self isBrowsingArchive]) return [NSArray array];
     NSArray *sel = [self selectedNodes];
     if (![sel count]) return [NSArray array];
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:[sel count]];
@@ -41,7 +41,7 @@ static NSString *resolveBrowsePath(NSString *path)
 
 - (NSArray *)extractableSelectedArchiveFiles
 {
-    if (isTrashDirectory([self currentPath]) || [self isBrowsingArchive]) return [NSArray array];
+    if ([self inRecents] || isTrashDirectory([self currentPath]) || [self isBrowsingArchive]) return [NSArray array];
     NSArray *sel = [self selectedNodes];
     if (![sel count]) return [NSArray array];
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:[sel count]];
@@ -85,7 +85,7 @@ static NSString *resolveBrowsePath(NSString *path)
                          labels:(NSMutableArray *)labels
                           paths:(NSMutableArray *)paths
 {
-    if (![rawDir length] || LMArchiveIsVirtualPath(rawDir)) return;
+    if (![rawDir length] || [rawDir isEqual:FilesRecents] || LMArchiveIsVirtualPath(rawDir)) return;
     NSString *real = [rawDir stringByResolvingSymlinksInPath];
     if (![real length] || [seen containsObject:real]) return;
     if (![self isWritableExtractionDirectory:real]) return;

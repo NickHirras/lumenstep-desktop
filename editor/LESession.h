@@ -38,7 +38,7 @@
  NSMutableArray *unavailable;
 }
 - (id)initAt:(NSString *)folder;
-- (BOOL)forward:(NSArray *)paths;
+- (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent;
 - (NSArray *)requests;
 - (NSArray *)restore:(NSUInteger *)index errors:(NSMutableArray *)errors;
 - (BOOL)checkpoint:(NSArray *)tabs active:(LETab *)active error:(NSString **)error;
