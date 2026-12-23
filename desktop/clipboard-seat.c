@@ -2,6 +2,7 @@
 // One process per shell. Only the inherited control socket can open a picker.
 // No public history API, filenames, clipboard polling or synthetic input.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glib-unix.h>
@@ -31,9 +32,9 @@ static struct wl_seat *seat;
 static struct zwlr_data_control_manager_v1 *manager;
 static struct zwlr_data_control_device_v1 *device;
 static struct zwlr_data_control_offer_v1 *offer;
-static char *mime, *lock_path, *preview_path, *sock_path;
+static char *mime, *lock_path, *preview_path, *sock_path, *store_dir;
 static const char *image_type;
-static gboolean images, offers_image, text_only, clear_on_lock;
+static gboolean images, offers_image, text_only, clear_on_lock, persist, mode_initialized;
 static gboolean excluded, own_offer, enabled, locked, initial = TRUE;
 static char **picker_argv;
 static int control_fd = STDIN_FILENO, server_fd = -1;
@@ -42,7 +43,7 @@ static pid_t picker_pid;
 static guint control_watch, server_watch, orphan_timeout;
 static guint picker_watch, target_watch, target_timeout;
 static guint reported_count = G_MAXUINT;
-static guint64 sequence, chosen, selection_id, published_id;
+static guint64 sequence, chosen, selection_id, published_id, next_blob_id;
 static gboolean setting_requested;
 static unsigned width, height;
 static GQueue entries, pending;
@@ -63,16 +64,293 @@ static void notify_count(gboolean force) {
 
 struct entry {
     guint64 id;
+    guint64 blob_id;
     GBytes *bytes;
     const char *image;
     GBytes *preview;
 };
 
 static void forget(void *item) {
+    if (!item) return;
     struct entry *e = item;
     g_bytes_unref(e->bytes);
     g_clear_pointer(&e->preview, g_bytes_unref);
     g_free(e);
+}
+
+static char *build_store_dir(void) {
+    const char *state = g_getenv("XDG_STATE_HOME");
+    if (state && *state == '/')
+        return g_build_filename(state, "lumenstep", "clipboard-history", NULL);
+    const char *home = g_get_home_dir();
+    if (!home || !*home) return NULL;
+    return g_build_filename(home, ".local", "state", "lumenstep", "clipboard-history", NULL);
+}
+
+static gboolean ensure_store_dir(gboolean create) {
+    if (!store_dir) return FALSE;
+    if (create && g_mkdir_with_parents(store_dir, 0700) != 0) return FALSE;
+    struct stat st;
+    if (lstat(store_dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return FALSE;
+    if (create) {
+        if ((st.st_mode & 0077) != 0 && chmod(store_dir, 0700) != 0) return FALSE;
+    } else if ((st.st_mode & 0077) != 0) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean write_private_file(const char *path, const guint8 *buf, gsize len) {
+    char *tmp = g_build_filename(store_dir, ".tmp-XXXXXX", NULL);
+    mode_t old_mask = umask(0077);
+    int fd = mkostemp(tmp, O_CLOEXEC);
+    umask(old_mask);
+    if (fd < 0) { g_free(tmp); return FALSE; }
+    gsize off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) goto fail;
+        off += (gsize)n;
+    }
+    if (fchmod(fd, 0600) != 0 || fsync(fd) != 0) goto fail;
+    if (close(fd) != 0) { fd = -1; goto fail; }
+    fd = -1;
+    if (rename(tmp, path) != 0) goto fail;
+    g_free(tmp);
+    return TRUE;
+fail:
+    if (fd >= 0) close(fd);
+    unlink(tmp);
+    g_free(tmp);
+    return FALSE;
+}
+
+static guint8 *read_private_file(const char *path, gsize max_size, gsize *out_size) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
+        (st.st_mode & 0077) != 0 || st.st_size <= 0 || (gsize)st.st_size > max_size) {
+        close(fd);
+        return NULL;
+    }
+    gsize total = (gsize)st.st_size;
+    guint8 *buf = g_malloc(total);
+    gsize off = 0;
+    while (off < total) {
+        ssize_t n = read(fd, buf + off, total - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { g_free(buf); close(fd); return NULL; }
+        off += (gsize)n;
+    }
+    close(fd);
+    *out_size = total;
+    return buf;
+}
+
+static gboolean blob_in_use(guint64 blob_id) {
+    for (GList *l = entries.head; l; l = l->next) {
+        struct entry *e = l->data;
+        if (e->image && e->blob_id == blob_id) return TRUE;
+    }
+    return FALSE;
+}
+
+static void gc_store_dir(gboolean wipe_all) {
+    if (!store_dir) return;
+    int dfd = open(store_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return;
+    struct stat st;
+    if (fstat(dfd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) {
+        close(dfd);
+        return;
+    }
+    DIR *dir = fdopendir(dfd);
+    if (!dir) { close(dfd); return; }
+    struct dirent *de;
+    while ((de = readdir(dir))) {
+        const char *name = de->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (wipe_all) {
+            if (!strcmp(name, "index.bin") || g_str_has_prefix(name, ".tmp-") ||
+                (g_str_has_prefix(name, "img-") && g_str_has_suffix(name, ".bin")))
+                unlinkat(dfd, name, 0);
+        } else if (g_str_has_prefix(name, ".tmp-")) {
+            unlinkat(dfd, name, 0);
+        } else if (g_str_has_prefix(name, "img-") && g_str_has_suffix(name, ".bin")) {
+            char *end = NULL;
+            guint64 bid = g_ascii_strtoull(name + 4, &end, 10);
+            if (!bid || !end || strcmp(end, ".bin") != 0 || !blob_in_use(bid))
+                unlinkat(dfd, name, 0);
+        }
+    }
+    fsync(dfd);
+    closedir(dir);
+    if (wipe_all) rmdir(store_dir);
+}
+
+static void wipe_store(void) {
+    gc_store_dir(TRUE);
+}
+
+static void save_store(void) {
+    if (!store_dir || !persist || !enabled) return;
+    if (!entries.length) {
+        wipe_store();
+        return;
+    }
+    if (!ensure_store_dir(TRUE)) return;
+    for (GList *l = entries.head; l; l = l->next) {
+        struct entry *e = l->data;
+        if (!e->image) continue;
+        if (!e->blob_id) e->blob_id = ++next_blob_id;
+        char name[48];
+        g_snprintf(name, sizeof(name), "img-%" G_GUINT64_FORMAT ".bin", e->blob_id);
+        char *path = g_build_filename(store_dir, name, NULL);
+        struct stat st;
+        gsize len;
+        const guint8 *data = g_bytes_get_data(e->bytes, &len);
+        gboolean ok = lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+                      st.st_uid == getuid() && (st.st_mode & 0077) == 0 &&
+                      (gsize)st.st_size == len;
+        if (!ok) ok = write_private_file(path, data, len);
+        g_free(path);
+        if (!ok) return;
+    }
+    GByteArray *buf = g_byte_array_new();
+    g_byte_array_append(buf, (const guint8 *)"LUMENCL1", 8);
+    guint32 count_le = GUINT32_TO_LE(entries.length);
+    g_byte_array_append(buf, (const guint8 *)&count_le, 4);
+    for (GList *l = entries.head; l; l = l->next) {
+        struct entry *e = l->data;
+        gsize orig_len = g_bytes_get_size(e->bytes);
+        gsize data_len;
+        const guint8 *data = g_bytes_get_data(e->image ? e->preview : e->bytes, &data_len);
+        guint8 rec[24] = {0};
+        rec[0] = !e->image ? 0 : (!strcmp(e->image, "image/png") ? 1 : 2);
+        guint32 dlen_le = GUINT32_TO_LE((guint32)data_len);
+        guint64 bid_le = GUINT64_TO_LE(e->image ? e->blob_id : 0);
+        guint64 olen_le = GUINT64_TO_LE((guint64)orig_len);
+        memcpy(rec + 4, &dlen_le, 4);
+        memcpy(rec + 8, &bid_le, 8);
+        memcpy(rec + 16, &olen_le, 8);
+        g_byte_array_append(buf, rec, sizeof(rec));
+        g_byte_array_append(buf, data, data_len);
+    }
+    char *index_path = g_build_filename(store_dir, "index.bin", NULL);
+    gboolean saved = write_private_file(index_path, buf->data, buf->len);
+    g_free(index_path);
+    g_byte_array_unref(buf);
+    if (saved) gc_store_dir(FALSE);
+}
+
+static gboolean valid_image_bytes(const char *kind, const guint8 *buf, gsize len) {
+    static const guint8 png_sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (!strcmp(kind, "image/png")) return len >= sizeof(png_sig) && !memcmp(buf, png_sig, sizeof(png_sig));
+    return len >= 2 && buf[0] == 0xff && buf[1] == 0xd8;
+}
+
+static void load_store(void) {
+    if (!store_dir || !persist || !enabled) return;
+    if (!ensure_store_dir(FALSE)) return;
+    char *index_path = g_build_filename(store_dir, "index.bin", NULL);
+    gsize size = 0;
+    guint8 *raw = read_private_file(index_path, 2 * 1024 * 1024, &size);
+    g_free(index_path);
+    if (!raw) return;
+    if (size < 12 || memcmp(raw, "LUMENCL1", 8) != 0) {
+        g_free(raw);
+        return;
+    }
+    guint32 count_le;
+    memcpy(&count_le, raw + 8, 4);
+    guint32 count = GUINT32_FROM_LE(count_le);
+    if (count > LMClipboardHistoryEntries) {
+        g_free(raw);
+        return;
+    }
+    GPtrArray *loaded = g_ptr_array_new_with_free_func(forget);
+    gsize pos = 12, image_total = 0;
+    gboolean dirty = FALSE;
+    for (guint32 i = 0; i < count; ++i) {
+        if (pos + 24 > size) { dirty = TRUE; break; }
+        guint8 kind = raw[pos];
+        guint32 dlen_le;
+        guint64 bid_le, olen_le;
+        memcpy(&dlen_le, raw + pos + 4, 4);
+        memcpy(&bid_le, raw + pos + 8, 8);
+        memcpy(&olen_le, raw + pos + 16, 8);
+        guint32 data_len = GUINT32_FROM_LE(dlen_le);
+        guint64 blob_id = GUINT64_FROM_LE(bid_le);
+        guint64 orig_len = GUINT64_FROM_LE(olen_le);
+        pos += 24;
+        if (pos + data_len > size) { dirty = TRUE; break; }
+        const guint8 *payload = raw + pos;
+        pos += data_len;
+        if (kind == 0) {
+            if (!data_len || data_len > LMClipboardHistoryEntryBytes || orig_len != data_len ||
+                !g_utf8_validate((const char *)payload, data_len, NULL)) {
+                dirty = TRUE;
+                continue;
+            }
+            struct entry *e = g_new0(struct entry, 1);
+            e->bytes = g_bytes_new(payload, data_len);
+            g_ptr_array_add(loaded, e);
+        } else if (kind == 1 || kind == 2) {
+            const char *mime_kind = kind == 1 ? "image/png" : "image/jpeg";
+            if (!images || !blob_id || !orig_len || orig_len > LMClipboardImageBytes ||
+                data_len <= 16 || data_len > 65536) {
+                dirty = TRUE;
+                continue;
+            }
+            uint32_t dims[2];
+            memcpy(dims, payload, sizeof(dims));
+            static const guint8 png_sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+            if (!dims[0] || !dims[1] || dims[0] > LMClipboardImageEdge || dims[1] > LMClipboardImageEdge ||
+                (guint64)dims[0] * dims[1] > LMClipboardImagePixels ||
+                memcmp(payload + 8, png_sig, sizeof(png_sig)) != 0) {
+                dirty = TRUE;
+                continue;
+            }
+            if (image_total + orig_len > LMClipboardHistoryImageBytes) {
+                dirty = TRUE;
+                continue;
+            }
+            char name[48];
+            g_snprintf(name, sizeof(name), "img-%" G_GUINT64_FORMAT ".bin", blob_id);
+            char *blob_path = g_build_filename(store_dir, name, NULL);
+            gsize blob_len = 0;
+            guint8 *blob = read_private_file(blob_path, LMClipboardImageBytes, &blob_len);
+            g_free(blob_path);
+            if (!blob || blob_len != orig_len || !valid_image_bytes(mime_kind, blob, blob_len)) {
+                g_free(blob);
+                dirty = TRUE;
+                continue;
+            }
+            image_total += blob_len;
+            if (blob_id > next_blob_id) next_blob_id = blob_id;
+            struct entry *e = g_new0(struct entry, 1);
+            e->blob_id = blob_id;
+            e->image = mime_kind;
+            e->bytes = g_bytes_new_take(blob, blob_len);
+            e->preview = g_bytes_new(payload, data_len);
+            g_ptr_array_add(loaded, e);
+        } else {
+            dirty = TRUE;
+        }
+    }
+    if (pos != size) dirty = TRUE;
+    g_free(raw);
+    for (gint i = (gint)loaded->len - 1; i >= 0; --i) {
+        struct entry *e = g_ptr_array_index(loaded, i);
+        e->id = ++sequence;
+        g_queue_push_head(&entries, e);
+    }
+    g_ptr_array_set_free_func(loaded, NULL);
+    g_ptr_array_free(loaded, TRUE);
+    if (dirty) save_store();
+    else gc_store_dir(FALSE);
 }
 
 static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *preview) {
@@ -85,11 +363,12 @@ static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *previ
             e->id = id;
             g_queue_unlink(&entries, l);
             g_queue_push_head_link(&entries, l);
+            save_store();
             return;
         }
     }
     struct entry *e = g_new(struct entry, 1);
-    *e = (struct entry){ id, g_bytes_ref(bytes), image, preview ? g_bytes_ref(preview) : NULL };
+    *e = (struct entry){ id, image ? ++next_blob_id : 0, g_bytes_ref(bytes), image, preview ? g_bytes_ref(preview) : NULL };
     g_queue_push_head(&entries, e);
     // Evict old images before unrelated text if only the byte budget is full.
     gsize total = 0;
@@ -105,6 +384,7 @@ static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *previ
     }
     if (entries.length > LMClipboardHistoryEntries) forget(g_queue_pop_tail(&entries));
     notify_count(FALSE);
+    save_store();
 }
 
 // Bound concurrent reads and commit in offer order, even with slow senders.
@@ -152,10 +432,15 @@ static void complete(struct transfer *t, gboolean success) {
     }
 }
 
-static void purge(void) {
+static void clear_memory(void) {
     while (pending.head) complete(pending.head->data, FALSE);
     g_queue_clear_full(&entries, forget);
     notify_count(FALSE);
+}
+
+static void purge(void) {
+    clear_memory();
+    wipe_store();
 }
 
 static gboolean expire(gpointer data) {
@@ -274,7 +559,8 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
 static void dismiss(void);
 static void cleanup_and_exit(int code) {
     dismiss();
-    purge();
+    clear_memory();
+    if (!persist) wipe_store();
     if (server_fd >= 0) close(server_fd);
     if (sock_path) unlink(sock_path);
     _exit(code);
@@ -405,7 +691,7 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
     guint64 key = g_ascii_strtoull(cmd + 1, NULL, 10);
     if (*cmd == '?') {
         uint32_t state[] = {!device ? 'X' : !enabled ? (text_only ? 'T' : '0') : destination >= 0 ? 'P' : 'C',
-                            width, height, clear_on_lock ? 1 : 0};
+                            width, height, (clear_on_lock ? 1u : 0u) | (persist ? 2u : 0u)};
         if (send(fd, state, sizeof(state), MSG_DONTWAIT) < 0) dismiss();
     } else if (*cmd == '1' || *cmd == '0') {
         if (!device || send_control(cmd, 1) < 0) reply('X');
@@ -433,6 +719,7 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
             if (e->id <= key) { forget(e); g_queue_delete_link(&entries, l); }
         }
         notify_count(FALSE);
+        save_store();
         reply('K');
     } else {
         for (GList *l = entries.head; l; l = l->next) {
@@ -442,6 +729,7 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
                 forget(e);
                 g_queue_delete_link(&entries, l);
                 notify_count(FALSE);
+                save_store();
             } else if (*cmd == 'C') {
                 published_id = e->id;
                 publish(e);
@@ -556,32 +844,45 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
         if (!locked && !g_file_test(lock_path, G_FILE_TEST_EXISTS) &&
             sscanf(cmd+1, "%d %u %u", &pid, &width, &height) == 3) open_picker(pid);
     } else {
+        gboolean was_enabled = enabled;
+        gboolean was_persist = persist;
         clear_on_lock = cmd[1] == 'L';
+        persist = cmd[2] == 'P';
         text_only = *cmd == 'T' || *cmd == '1';
         gboolean include = *cmd == '2' && device;
         if ((*cmd == '1' && !enabled) || (include && !images)) drain_seat();
         enabled = (*cmd == '1' || include) && device;
-        if (enabled && images && !include) {
-            images = FALSE;
-            for (GList *l = pending.head; l; ) {
-                struct transfer *t = l->data;
-                if (!t->image) { l = l->next; continue; }
-                t->image = NULL;
-                complete(t, FALSE);
-                l = pending.head;
-            }
-            for (GList *l = entries.head, *next; l; l = next) {
-                next = l->next;
-                struct entry *e = l->data;
-                if (e->image) { forget(e); g_queue_delete_link(&entries, l); }
-            }
-            notify_count(FALSE);
-        }
-        images = include;
-        if (!enabled || (clear_on_lock && (locked || g_file_test(lock_path, G_FILE_TEST_EXISTS)))) {
+        gboolean lock_active = locked || g_file_test(lock_path, G_FILE_TEST_EXISTS);
+        if (!enabled || (clear_on_lock && lock_active)) {
             purge();
             drop_target();
+        } else if (!mode_initialized && persist) {
+            images = include;
+            load_store();
+            notify_count(TRUE);
+        } else {
+            if (was_enabled && images && !include) {
+                images = FALSE;
+                for (GList *l = pending.head; l; ) {
+                    struct transfer *t = l->data;
+                    if (!t->image) { l = l->next; continue; }
+                    t->image = NULL;
+                    complete(t, FALSE);
+                    l = pending.head;
+                }
+                for (GList *l = entries.head, *next; l; l = next) {
+                    next = l->next;
+                    struct entry *e = l->data;
+                    if (e->image) { forget(e); g_queue_delete_link(&entries, l); }
+                }
+                notify_count(FALSE);
+                save_store();
+            }
+            if (was_persist && !persist) wipe_store();
+            else if (!was_persist && persist && entries.length) save_store();
         }
+        images = include;
+        mode_initialized = TRUE;
         if (picker >= 0) {
             if (setting_requested) {
                 setting_requested = FALSE;
@@ -630,6 +931,7 @@ static void forget_selection(void) {
             g_queue_delete_link(&entries, l);
             forget(e);
             notify_count(FALSE);
+            save_store();
             break;
         }
     }
@@ -668,6 +970,7 @@ int main(int argc, char **argv) {
     g_unix_signal_add(SIGINT, on_terminate, NULL);
     const char *runtime = g_getenv("LUMEN_RUN");
     if (!runtime) runtime = g_get_user_runtime_dir();
+    store_dir = build_store_dir();
     lock_path = g_build_filename(runtime, "locked", NULL);
     int monitor = inotify_init1(IN_CLOEXEC);
     if (monitor < 0 || inotify_add_watch(monitor, runtime, IN_CREATE|IN_DELETE|IN_MOVED_FROM|IN_MOVED_TO) < 0)

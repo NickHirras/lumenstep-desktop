@@ -1387,8 +1387,8 @@ class Settings:
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
                     defaultSections=prefs.sections,
                     clipboard=dict(enabled=history.enabled, images=history.images, panel=history.panel,
-                                   clearOnLock=history.clear_on_lock, available=history.available,
-                                   error=history.error) if history else {},
+                                   clearOnLock=history.clear_on_lock, persist=history.persist,
+                                   available=history.available, error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']),
@@ -1844,6 +1844,8 @@ class Settings:
                 self.desktop.clipboard.set_images(value)
             elif key == 'clipboard.panel':
                 self.desktop.clipboard.set_panel(value)
+            elif key == 'clipboard.persist':
+                self.desktop.clipboard.set_persist(value)
             elif key == 'clipboard.lock':
                 self.desktop.clipboard.set_clear_on_lock(value)
             elif key == 'clipboard.show':

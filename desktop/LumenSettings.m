@@ -189,6 +189,7 @@ static const Destination destinations[]={
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
+    {13,@"clipboard.persist",@"Keep history across logins",@"persist save disk reboot logout crash restart history"},
     {13,@"clipboard.lock",@"Clear when screen locks",@"lock sleep lid erase privacy"},
     {12,@"chime",@"Play a chime",@"sound alerts reminders"},
     {12,@"delivery",@"App delivery",@"panel history only quiet off"},
@@ -4837,9 +4838,10 @@ enum { PrinterRowCompact = 440 };
             NSDictionary *history=field(state,@"clipboard");
             BOOL available=number(history,@"available");
             BOOL enabled=number(history,@"enabled");
+            BOOL persist=[history objectForKey:@"persist"] ? number(history,@"persist") : YES;
             NSSwitch *toggle=[self check:@"Clipboard History" key:@"clipboard" on:enabled];
             [toggle setEnabled:available || enabled];
-            [self help:@"Keep up to 20 copies in memory during this login. Press Super+V to find them."];
+            [self help:@"Keep up to 20 copies for quick recall. Press Super+V to find them."];
             NSSwitch *images=[self check:@"Remember Images" key:@"clipboard.images" on:number(history,@"images")];
             [images setEnabled:available];
             [self help:@"Keep copied screenshots and photos. Turn off to forget images."];
@@ -4847,9 +4849,12 @@ enum { PrinterRowCompact = 440 };
                 on:[history objectForKey:@"panel"] ? number(history,@"panel") : YES];
             [panelToggle setEnabled:available];
             [self help:@"Show a clipboard button in the panel while history is enabled."];
+            NSSwitch *persistToggle=[self check:@"Keep history across logins" key:@"clipboard.persist" on:persist];
+            [persistToggle setEnabled:available];
+            [self help:@"Save history privately in your account so it survives logout, crashes and reboot. Turn off to keep history in memory only and erase any saved copy."];
             NSSwitch *lockToggle=[self check:@"Clear when screen locks" key:@"clipboard.lock" on:number(history,@"clearOnLock")];
             [lockToggle setEnabled:available];
-            [self help:@"Empty history on screen lock as well as logout. Passwords and other secrets can appear if an app doesn’t mark them as private."];
+            [self help:@"Empty history on screen lock, including any saved copy. Passwords and other secrets can appear if an app doesn’t mark them as private."];
             if (!available) [self help:@"Clipboard access is unavailable. Open history to try again."];
             if ([text(history,@"error") length]) [self help:text(history,@"error")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Open Clipboard History…" key:@"clipboard.show"]]];

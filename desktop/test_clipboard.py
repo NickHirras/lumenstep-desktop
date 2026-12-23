@@ -266,7 +266,7 @@ class Clipboard(unittest.TestCase):
         harness.wait(lambda: not h.enabled and not h.indicator_visible())
         self.click(1114, 244)
         harness.wait(lambda: h.enabled and h.indicator_visible())
-        # Search for the new panel preference and toggle it by keyboard, then open the picker.
+        # Search for the panel and persistence preferences and toggle them by keyboard, then open the picker.
         self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl')
         self.keys('show in top panel')
         self.keys('-k', 'Return')
@@ -275,6 +275,14 @@ class Clipboard(unittest.TestCase):
         harness.wait(lambda: not h.panel and not h.indicator_visible())
         self.keys('-k', 'space')
         harness.wait(lambda: h.panel and h.indicator_visible())
+        self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl')
+        self.keys('keep history across logins')
+        self.keys('-k', 'Return')
+        harness.pump(.2)
+        self.keys('-k', 'space')
+        harness.wait(lambda: not h.persist)
+        self.keys('-k', 'space')
+        harness.wait(lambda: h.persist)
         self.keys('-k', 'Tab', '-k', 'Tab', '-k', 'space')
         harness.wait(self.selected)
         self.atspi('0 items')
@@ -333,11 +341,14 @@ class Clipboard(unittest.TestCase):
         self.keys('during lock')
         self.atspi('0 items')
         self.keys('-k', 'Escape')
-        # Opt-in Clear when screen locks purges on lock and persists in the profile.
+        # Opt-in Clear when screen locks purges both RAM and disk on lock and persists in the profile.
+        store_dir = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lumenstep/clipboard-history'
+        self.assertTrue((store_dir / 'index.bin').is_file())
         h.set_clear_on_lock(True)
         self.assertEqual(h.profile.read_bytes(), b'on\nlock-clear\n')
         lock.touch()
         harness.wait(lambda: h.count == 0)
+        self.assertFalse(store_dir.exists())
         lock.unlink()
         harness.pump()
         self.show()
@@ -345,7 +356,7 @@ class Clipboard(unittest.TestCase):
         self.keys('-k', 'Escape')
         h.set_clear_on_lock(False)
         self.assertEqual(h.profile.read_bytes(), b'on\n')
-        # Abnormal shell restarts reconnect to clipboard-seat and retain RAM history.
+        # Abnormal shell restarts reconnect to clipboard-seat and retain history.
         self.copy('survives shell restart')
         harness.wait(lambda: h.count == 1)
         daemon_pid = h.daemon_pid
@@ -357,12 +368,49 @@ class Clipboard(unittest.TestCase):
         self.show()
         self.atspi('1 item')
         self.keys('-k', 'Escape')
-        # Terminating the seat helper itself purges history and restarts empty.
+        # With persistence enabled (default), both text and images survive an abrupt crash (SIGKILL)
+        # and a clean logout/reboot (shutdown + restart).
+        photo_bytes = Path('/seed/Afterglow.png').read_bytes()
+        self.image(photo_bytes)
+        self.copy('survives crash and reboot')
+        harness.wait(lambda: h.count == 3)
+        self.assertEqual(store_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((store_dir / 'index.bin').stat().st_mode & 0o777, 0o600)
+        os.kill(h.daemon_pid, signal.SIGKILL)
+        harness.wait(lambda: not h.available)
+        h.start()
+        harness.wait(lambda: h.available and h.count == 3)
+        self.show()
+        self.atspi('3 items')
+        self.keys('survives crash')
+        self.atspi('1 item')
+        self.keys('-k', 'Escape')
+        # Clean logout + restart restores persisted entries including original image bytes.
+        h.shutdown()
+        harness.wait(lambda: not h.available and not h.socket_path.exists())
+        h.start()
+        harness.wait(lambda: h.available and h.count == 3)
+        self.show()
+        self.atspi('3 items')
+        self.keys('png')
+        self.atspi('1 item')
+        self.keys('-k', 'Return')
+        harness.wait(lambda: not self.selected())
+        self.assertTrue(self.read_image() == photo_bytes)
+        # Disabling persistence erases disk immediately while keeping RAM entries for this session,
+        # and terminating the seat helper then restarts empty.
+        h.set_persist(False)
+        self.assertEqual(h.profile.read_bytes(), b'on\nno-persist\n')
+        harness.pump(.15)
+        self.assertFalse(store_dir.exists())
+        self.assertEqual(h.count, 3)
         os.kill(h.daemon_pid, signal.SIGTERM)
         harness.wait(lambda: not h.available)
         self.show()
         self.atspi('0 items')
         self.keys('-k', 'Escape')
+        h.set_persist(True)
+        self.assertEqual(h.profile.read_bytes(), b'on\n')
         # Panel indicator opens Clipboard History on click and Settings on right-click.
         if self.renderer == 'appkit':
             self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',

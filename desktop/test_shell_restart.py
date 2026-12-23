@@ -244,7 +244,18 @@ class ClipboardRestartAndIndicatorTests(unittest.TestCase):
                 self.assertFalse(instance.images)
                 self.assertFalse(instance.panel)
                 self.assertTrue(instance.clear_on_lock)
-                self.assertEqual(peer.recv(16), b'1L')
+                self.assertTrue(instance.persist)
+                self.assertEqual(peer.recv(16), b'1LP')
+
+                instance.set_persist(False)
+                self.assertEqual((cfg_dir / 'lumenstep-clipboard').read_bytes(),
+                                 b'on-text\nno-panel\nlock-clear\nno-persist\n')
+                self.assertEqual(peer.recv(16), b'1LM')
+
+                instance.set_persist(True)
+                self.assertEqual((cfg_dir / 'lumenstep-clipboard').read_bytes(),
+                                 b'on-text\nno-panel\nlock-clear\n')
+                self.assertEqual(peer.recv(16), b'1LP')
 
                 instance.available = True
                 self.assertFalse(instance.indicator_visible())
@@ -265,9 +276,30 @@ class ClipboardRestartAndIndicatorTests(unittest.TestCase):
                 self.assertNotEqual(populated_bytes, bytes(instance.image.get_data()))
 
                 instance.set_images(True)
+                self.assertEqual(peer.recv(16), b'2LP')
                 instance.set_clear_on_lock(False)
+                self.assertEqual(peer.recv(16), b'2KP')
                 self.assertEqual((cfg_dir / 'lumenstep-clipboard').read_bytes(), b'on\n')
                 instance.disconnect_for_restart()
+
+            # Preview / non-personal mode never enables disk persistence on the seat helper.
+            (cfg_dir / 'lumenstep-clipboard').write_bytes(b'on\nno-persist\n')
+            with patch.dict(os.environ, {'LUMEN_RUN': str(run_dir), 'XDG_CONFIG_HOME': str(cfg_dir)}), \
+                 patch.object(clipboard.subprocess, 'Popen') as popen:
+                instance = clipboard.Clipboard(desktop_stub, root, out, '/theme', personal=True)
+                peer2, _ = listener.accept()
+                self.addCleanup(peer2.close)
+                popen.assert_not_called()
+                self.assertFalse(instance.persist)
+                self.assertEqual(peer2.recv(16), b'2KM')
+                instance.disconnect_for_restart()
+
+                preview = clipboard.Clipboard(desktop_stub, root, out, '/theme', personal=False)
+                peer3, _ = listener.accept()
+                self.addCleanup(peer3.close)
+                self.assertTrue(preview.persist)
+                self.assertEqual(preview.mode(), b'0KM')
+                preview.disconnect_for_restart()
 
 
 if __name__ == '__main__':

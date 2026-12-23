@@ -458,15 +458,18 @@ static NSArray *preview(NSString *s) {
     }
     return NO;
 }
-- (void)build:(char)state clearOnLock:(BOOL)clearOnLock {
+- (void)build:(char)state clearOnLock:(BOOL)clearOnLock persist:(BOOL)persist {
     mode=state=='T' ? '0' : state;
     if (mode=='0' || mode=='X') {
         heading=[self label:mode=='0' ? @"Reuse what you copy" : @"History is unavailable"
             frame:NSZeroRect heading:YES];
-        hint=[self label:mode=='0'
-            ? [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
-                state=='T' ? @"text copies" : @"text and image copies",
-                clearOnLock ? @"until you lock or log out" : @"until you log out"]
+        NSString *kinds=state=='T' ? @"text copies" : @"text and image copies";
+        NSString *offHint=persist
+            ? [NSString stringWithFormat:@"Remember up to 20 %@ across logins%@. Change this in Settings → Clipboard.\n\nCopies are saved privately in your account and can include passwords and other unmarked secrets.",
+                kinds, clearOnLock ? @", clearing on screen lock" : @""]
+            : [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
+                kinds, clearOnLock ? @"until you lock or log out" : @"until you log out"];
+        hint=[self label:mode=='0' ? offHint
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
             frame:NSZeroRect heading:NO];
         primary=[self button:mode=='0' ? @"Enable Clipboard History" : @"Close"
@@ -558,7 +561,7 @@ static NSArray *preview(NSString *s) {
     [[menu addItemWithTitle:@"Search Clipboard" action:@selector(find:) keyEquivalent:@"f"] setTarget:picker];
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Clipboard History"];
     [window center]; [window makeKeyAndOrderFront:nil];
-    [picker build:state clearOnLock:info[3]!=0];
+    [picker build:state clearOnLock:(info[3]&1)!=0 persist:(info[3]&2)!=0];
 }
 @end
 

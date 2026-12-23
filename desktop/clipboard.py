@@ -86,6 +86,7 @@ class Clipboard:
         self.images = True
         self.panel = True
         self.clear_on_lock = False
+        self.persist = True
         self.count = 0
         self.error = ''
         self.channel = None
@@ -130,6 +131,7 @@ class Clipboard:
             flags = set(lines[1:])
             self.panel = b'no-panel' not in flags
             self.clear_on_lock = b'lock-clear' in flags
+            self.persist = b'no-persist' not in flags
 
     def _persist(self):
         self.error = ''
@@ -141,6 +143,8 @@ class Clipboard:
             lines.append(b'no-panel')
         if self.clear_on_lock:
             lines.append(b'lock-clear')
+        if not self.persist:
+            lines.append(b'no-persist')
         try:
             write(self.profile, b'\n'.join(lines) + b'\n')
             return True
@@ -268,11 +272,13 @@ class Clipboard:
         elif event in (b'1', b'0'):
             self.set_enabled(event == b'1')
         elif event.startswith(b'state ') and not self.personal:
-            code = event[6:8]
-            if len(code) == 2:
+            code = event[6:9]
+            if len(code) >= 2:
                 self.enabled = code[:1] in (b'1', b'2')
                 self.images = code[:1] in (b'0', b'2')
                 self.clear_on_lock = code[1:2] == b'L'
+                if len(code) >= 3:
+                    self.persist = code[2:3] == b'P'
                 self.refresh_indicator()
         elif event.startswith(b'count '):
             prev_count = self.count
@@ -290,9 +296,10 @@ class Clipboard:
 
     def mode(self):
         lock = b'L' if self.clear_on_lock else b'K'
+        store = b'P' if (self.personal and self.persist) else b'M'
         if self.enabled:
-            return (b'2' if self.images else b'1') + lock
-        return (b'0' if self.images else b'T') + lock
+            return (b'2' if self.images else b'1') + lock + store
+        return (b'0' if self.images else b'T') + lock + store
 
     def indicator_visible(self):
         return bool(self.enabled and self.available and self.panel)
@@ -398,7 +405,7 @@ class Clipboard:
         self.images = bool(value)
         if not self._persist():
             self.images = previous
-        self.send((b'!' if self.error else self.mode()[:1]) + (b'L' if self.clear_on_lock else b'K'))
+        self.send((b'!' if self.error else self.mode()[:1]) + self.mode()[1:])
         self.refresh_indicator()
 
     def set_panel(self, value):
@@ -410,6 +417,16 @@ class Clipboard:
             self.panel = previous
         self.refresh_indicator()
 
+    def set_persist(self, value):
+        if value not in (0, 1):
+            raise ValueError()
+        previous = self.persist
+        self.persist = bool(value)
+        if not self._persist():
+            self.persist = previous
+            return
+        self.send(self.mode())
+
     def set_clear_on_lock(self, value):
         if value not in (0, 1):
             raise ValueError()
@@ -417,7 +434,7 @@ class Clipboard:
         self.clear_on_lock = bool(value)
         if not self._persist():
             self.clear_on_lock = previous
-        self.send((b'!' if self.error else self.mode()[:1]) + (b'L' if self.clear_on_lock else b'K'))
+        self.send((b'!' if self.error else self.mode()[:1]) + self.mode()[1:])
 
     def set_enabled(self, value):
         if value not in (0, 1) or (value and not self.available):
@@ -428,7 +445,7 @@ class Clipboard:
             self.enabled = False
         elif not self.enabled and previous:
             self.count = 0
-        self.send((b'!' if self.error else self.mode()[:1]) + (b'L' if self.clear_on_lock else b'K'))
+        self.send((b'!' if self.error else self.mode()[:1]) + self.mode()[1:])
         self.refresh_indicator()
 
     def request(self, monitor, file, other, event):
