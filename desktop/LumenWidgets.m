@@ -179,6 +179,29 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
 // UNIX Socket Client to widgets.py ($XDG_RUNTIME_DIR/lumen-widgets.sock)
 // ============================================================================
 
+// Mirrors WidgetBroker.snap_position in widgets.py: a 24-unit grid anchored at the left
+// gap and below the panel reservation. The broker clamps again on widget_move, so this
+// keeps the drag ghost and the released card on the same cell.
+static NSPoint wSnapGridCoord(int rawX, int rawY) {
+    const double gap = LMSizeWidgetGap;
+    const double minX = gap;
+    const double minY = LMSizePanel + gap;
+    double sx = minX + round((fmax(minX, rawX) - minX) / gap) * gap;
+    double sy = minY + round((fmax(minY, rawY) - minY) / gap) * gap;
+    return NSMakePoint(sx, sy);
+}
+
+// File-name stem for an exported `.lumenwidget`: path separators and control characters
+// become hyphens and leading dots are removed so the bundle can never hide or escape.
+static NSString *wSafeFileStem(NSString *name) {
+    NSString *base = [name length] ? name : @"Widget";
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|\r\n\t"];
+    NSString *clean = [[base componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"-"];
+    clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while ([clean hasPrefix:@"."]) clean = [clean substringFromIndex:1];
+    return [clean length] ? clean : @"Widget";
+}
+
 @interface WidgetBrokerClient : NSObject {
 @public
     int sockFD;
@@ -202,10 +225,15 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
     BOOL currentPeekMode;
     NSString *selectedCategory;
     NSString *searchQuery;
+    NSWindow *snapGhostWindow;   // BOTTOM, click-through, shown only while a card is dragged
+    NSSize snapGhostSize;
+    NSString *snapGhostOutput;
 }
 - (void)applyBrokerState:(NSDictionary *)state;
 - (void)quitForIdle;
 - (void)openStudioInMode:(NSString *)mode widgetID:(NSString *)wid;
+- (void)updateSnapGhostOutput:(NSString *)output size:(NSSize)size x:(int)x y:(int)y;
+- (void)hideSnapGhost;
 @end
 
 @implementation WidgetBrokerClient
@@ -685,6 +713,25 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
         nil]];
 }
 
+// Writes a shareable `.lumenwidget` bundle. The broker strips every grant before writing,
+// so the recipient always opens it as a zero-grant preview in Create My Widget.
+- (void)exportWidget:(id)sender {
+    NSString *wid = wStr(widgetModel, @"widget_id");
+    if (![wid length]) return;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    [panel setAllowedFileTypes:[NSArray arrayWithObject:@"lumenwidget"]];
+    [panel setRequiredFileType:@"lumenwidget"];
+    [panel setNameFieldStringValue:[wSafeFileStem(wStr(widgetModel, @"name")) stringByAppendingPathExtension:@"lumenwidget"]];
+    if ([panel runModal] != NSOKButton) return;
+    NSString *dest = [[panel URL] path];
+    if (![dest length]) return;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_export", @"op",
+        wid, @"widget_id",
+        dest, @"dest_path",
+        nil]];
+}
+
 - (NSMenu *)buildContextMenu {
     if (isPreviewDraft) return nil;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Widget"] autorelease];
@@ -741,6 +788,12 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
     [menu addItem:extMon];
 
     [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *exportItem = [[[NSMenuItem alloc] initWithTitle:@"Export Widget…"
+                                                         action:@selector(exportWidget:)
+                                                  keyEquivalent:@""] autorelease];
+    [exportItem setTarget:self];
+    [menu addItem:exportItem];
 
     NSMenuItem *dupItem = [[[NSMenuItem alloc] initWithTitle:@"Duplicate"
                                                       action:@selector(duplicateWidget:)
@@ -809,6 +862,11 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
     int nx = MAX(8, (int)round(dragInitialOrigin.x + dx));
     int ny = MAX(LMSizePanel + 8, (int)round(dragInitialOrigin.y + dy));
     [lw updatePositionX:nx y:ny keyboard:lw->keyboardEnabled];
+    NSPoint snap = wSnapGridCoord(nx, ny);
+    [(WidgetAppController *)[NSApp delegate] updateSnapGhostOutput:lw->outputName
+                                                              size:[lw frame].size
+                                                                 x:(int)snap.x
+                                                                 y:(int)snap.y];
     dragInitialOrigin = NSMakePoint(nx, ny);
     dragStartScreen = NSMakePoint(nx + local.x, ny + local.y);
 }
@@ -817,11 +875,15 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
     if (draggingCard && [[self window] isKindOfClass:[WidgetLayerWindow class]]) {
         WidgetLayerWindow *lw = (WidgetLayerWindow *)[self window];
         draggingCard = NO;
+        // Release onto the ghost's grid cell: hide the ghost, snap the card and persist the snapped cell.
+        NSPoint snap = wSnapGridCoord(lw->posX, lw->posY);
+        [(WidgetAppController *)[NSApp delegate] hideSnapGhost];
+        [lw updatePositionX:(int)snap.x y:(int)snap.y keyboard:lw->keyboardEnabled];
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
             @"widget_move", @"op",
             wStr(widgetModel, @"widget_id"), @"widget_id",
-            [NSNumber numberWithInt:lw->posX], @"x",
-            [NSNumber numberWithInt:lw->posY], @"y",
+            [NSNumber numberWithInt:(int)snap.x], @"x",
+            [NSNumber numberWithInt:(int)snap.y], @"y",
             nil]];
     }
 }
@@ -1235,6 +1297,27 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
 @end
 @implementation FlippedContainerView
 - (BOOL)isFlipped { return YES; }
+@end
+
+// Snap ghost: a 10% accent wash with a 1.5-unit dashed accent outline marking the grid
+// cell a dragged card will land on. It is click-through and never takes keyboard focus.
+@interface WidgetSnapGhostView : NSView
+@end
+@implementation WidgetSnapGhostView
+- (BOOL)isOpaque { return NO; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 0.75, 0.75)
+                                                          xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [[LMRawColor(pal.accentFill) colorWithAlphaComponent:0.10] setFill];
+    [shape fill];
+    CGFloat dash[2] = { 6.0, 4.0 };
+    [shape setLineDash:dash count:2 phase:0];
+    [shape setLineWidth:1.5];
+    [[LMRawColor(pal.accentFocus) colorWithAlphaComponent:0.65] setStroke];
+    [shape stroke];
+}
 @end
 
 @interface QuickPeekBarView : NSView
@@ -1892,6 +1975,7 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
     [[widgetMenu addItemWithTitle:@"Browse Widgets" action:@selector(menuBrowse:) keyEquivalent:@"1"] setTarget:self];
     [[widgetMenu addItemWithTitle:@"Create My Widget…" action:@selector(menuCreate:) keyEquivalent:@"n"] setTarget:self];
     [[widgetMenu addItemWithTitle:@"On My Desktop" action:@selector(menuInstalled:) keyEquivalent:@"3"] setTarget:self];
+    [[widgetMenu addItemWithTitle:@"Import Widget Bundle…" action:@selector(importWidgetBundle:) keyEquivalent:@"o"] setTarget:self];
     [widgetMenu addItem:[NSMenuItem separatorItem]];
     [[widgetMenu addItemWithTitle:@"Toggle Quick Peek" action:@selector(menuTogglePeek:) keyEquivalent:@"p"] setTarget:self];
 
@@ -1935,6 +2019,67 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
         mode ?: @"browse", @"mode",
         wid ?: @"", @"widget_id",
         nil]];
+}
+
+// Opens a `.lumenwidget` bundle as a zero-grant preview in Create My Widget.
+- (void)importWidgetBundle:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setAllowedFileTypes:[NSArray arrayWithObject:@"lumenwidget"]];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setCanChooseDirectories:NO];
+    if ([panel runModal] != NSOKButton || ![[panel filenames] count]) return;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_import_preview", @"op",
+        [[panel filenames] objectAtIndex:0], @"path",
+        [NSNumber numberWithBool:YES], @"raise_studio",
+        nil]];
+}
+
+// Drag ghost: created lazily on the card's output, reused while the output and size match.
+- (void)updateSnapGhostOutput:(NSString *)output size:(NSSize)size x:(int)x y:(int)y {
+    GSDisplayServer *server = GSCurrentServer();
+    if (![output length] || ![server respondsToSelector:@selector(desktopOutputs)]) return;
+    if (snapGhostWindow && (!NSEqualSizes(snapGhostSize, size) || ![snapGhostOutput isEqualToString:output])) {
+        [self hideSnapGhost];
+    }
+    if (!snapGhostWindow) {
+        NSRect rect = NSMakeRect(0, 0, size.width, size.height);
+        NSWindow *ghost = [[NSWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
+                                                        backing:NSBackingStoreBuffered defer:NO];
+        [ghost setReleasedWhenClosed:NO];
+        [ghost setOpaque:NO];
+        [ghost setBackgroundColor:[NSColor clearColor]];
+        [ghost setContentView:[[[WidgetSnapGhostView alloc] initWithFrame:rect] autorelease]];
+        if (![server setDesktopLayer:LMWLayerBottom
+                           forWindow:[ghost windowNumber]
+                              output:output
+                           namespace:@"lumenstep-widget-ghost"
+                             anchors:LMWAnchorTopLeft
+                                size:rect.size
+                                zone:-1
+                              bottom:0
+                        clickThrough:YES]) {
+            [ghost release];
+            return;
+        }
+        [ghost orderFront:nil];
+        [server desktopKeyboard:0 forWindow:[ghost windowNumber] top:y left:x];
+        snapGhostWindow = ghost;
+        snapGhostSize = size;
+        snapGhostOutput = [output copy];
+        return;
+    }
+    [server desktopKeyboard:0 forWindow:[snapGhostWindow windowNumber] top:y left:x];
+}
+
+- (void)hideSnapGhost {
+    if (!snapGhostWindow) return;
+    [snapGhostWindow orderOut:nil];
+    [snapGhostWindow close];
+    [snapGhostWindow release];
+    snapGhostWindow = nil;
+    [snapGhostOutput release];
+    snapGhostOutput = nil;
 }
 
 - (void)closePeekAction:(id)sender {

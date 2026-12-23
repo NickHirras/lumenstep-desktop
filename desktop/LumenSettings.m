@@ -4727,6 +4727,12 @@ enum { PrinterRowCompact = 440 };
             }
             if (personal && number(state,@"checkpointSeconds"))
                 [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
+            if (personal) {
+                [self heading:@"Desktop Widgets"];
+                [self check:@"Show widgets on desktop" key:@"widgets.enabled" on:field(state,@"widgetsEnabled") ? number(state,@"widgetsEnabled") : YES];
+                [self row:@"Placed widgets" detail:number(state,@"widgetsCount") ? [NSString stringWithFormat:@"%ld on desktop", (long)number(state,@"widgetsCount")] : @"None placed"];
+                [self buttons:[NSArray arrayWithObjects:[self button:@"Browse Widgets…" key:@"widgets.browse"], [self button:@"Create My Widget…" key:@"widgets.create"], nil]];
+            }
             break;
         case 8: {
             NSDictionary *defs=field(state,@"defaults");

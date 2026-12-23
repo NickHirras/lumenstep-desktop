@@ -29,6 +29,42 @@ import re
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 RUNTIME = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
+WIDGETS_STATE = Path.home() / '.config/lumenstep/widgets-state.json'
+
+
+def read_widgets_state():
+    """Standalone Widgets state; a missing or damaged file means the defaults."""
+    try:
+        data = json.loads(WIDGETS_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_widgets_state(updates):
+    state = read_widgets_state()
+    state.update(updates)
+    tmp = WIDGETS_STATE.with_suffix('.json.tmp')
+    try:
+        WIDGETS_STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(state, indent=2) + '\n')
+        os.replace(tmp, WIDGETS_STATE)
+    except OSError as error:
+        print('Could not save Widgets settings:', error, flush=True)
+
+
+def send_widget_op(payload):
+    """Send one op to the standalone LumenWidgets host socket; returns False when none is listening."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1.0)
+            sock.connect(str(RUNTIME / 'lumen-widgets.sock'))
+            sock.sendall(json.dumps(payload).encode() + b'\n')
+        return True
+    except OSError:
+        return False
+
+
 TERMINAL = Path.home() / '.config/lumenstep-terminal.json'
 IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800, 0)
@@ -61,7 +97,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'dodge'):
+    if prefix in ('gallery', 'startup', 'size', 'dodge', 'widgets'):
         return PAGES['desktop']
     if key in ('brightness', 'suspend', 'powerProfile', 'autoSaver'):
         return PAGES['power']
@@ -1444,7 +1480,8 @@ class Settings:
                     bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
-                    vpns=list(self.data.get('vpns') or ()))
+                    vpns=list(self.data.get('vpns') or ()),
+                    **self.widget_state())
         if page is not None:
             data['page'] = page
         if tab is not None:
@@ -1456,6 +1493,43 @@ class Settings:
                 self.last = payload
             except OSError:
                 self.closed(self.channel)
+
+    def widget_host(self):
+        """The shell's in-process broker, or None when these settings run standalone."""
+        return getattr(self.desktop, 'widgets', None)
+
+    def widget_state(self):
+        broker = self.widget_host()
+        if broker is not None:
+            placed = [w for w in getattr(broker, '_placed', {}).values() if not getattr(w, 'retired', False)]
+            enabled = bool(getattr(broker, '_desktop_enabled', True))
+            count = len(placed)
+        else:
+            saved = read_widgets_state()
+            enabled = bool(saved.get('desktop_enabled', True))
+            count = len(saved.get('placed') or ())
+        return {'widgetsEnabled': enabled, 'widgetsCount': count}
+
+    def widgets_action(self, action, value):
+        broker = self.widget_host()
+        if action == 'enabled':
+            enabled = bool(value)
+            if broker is not None:
+                broker._handle_client_op({'op': 'set_desktop_enabled', 'enabled': enabled})
+            else:
+                write_widgets_state({'desktop_enabled': enabled})
+                send_widget_op({'op': 'set_desktop_enabled', 'enabled': enabled})
+        elif action in ('browse', 'create'):
+            if broker is not None:
+                broker.show_studio(mode=action)
+            else:
+                # show-notifications maps `browse` and `create` to the studio trigger files.
+                try:
+                    subprocess.Popen(['/usr/lib/lumenstep/show-notifications', action],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError as error:
+                    print('Could not open Widgets:', error, flush=True)
+        self.publish()
 
     def wireless_task(self, key, value):
         channel = self.channel
@@ -2007,6 +2081,9 @@ class Settings:
                 accepted = bool(value[1])
                 secret = str(value[2]) if len(value) >= 3 and value[2] is not None else ''
                 self.bluetooth_service.reply_pairing(req_id, accepted, secret=secret)
+                return
+            elif key.startswith('widgets.'):
+                self.widgets_action(key[8:], value)
                 return
             elif key.startswith('printers.'):
                 self.printer_service.message(key[9:], value)
