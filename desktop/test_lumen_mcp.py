@@ -657,6 +657,30 @@ class LumenMCPUnitTests(unittest.TestCase):
             self.assertTrue(Path(ires['preview_image']).is_file())
             self.assertEqual(recorded[0]['preview_image'], ires['preview_image'])
 
+    def test_full_access_never_grants_private_widget_sources(self):
+        import widget_producers
+        self.ctrl.set_enabled(True)
+        asked = []
+
+        def decline(**request):
+            asked.append(request['tool_name'])
+            return False
+
+        session = self.ctrl.register_session(thread_id='t-widget-grants', mode_getter=lambda: 'full_access',
+                                             permission_requester=decline)
+        silent = self.ctrl.register_session(thread_id='t-widget-silent', mode_getter=lambda: 'full_access')
+        for kind, source in widget_producers.KIND_SOURCES.items():
+            bundle = widget_producers.build_bundle(kind)
+            for candidate in (bundle, {**bundle, 'grants': {}}):
+                for tool, extra in (('widgets_install', {}), ('widgets_update', {'widget_id': 'w-1'})):
+                    with self.subTest(source=source, tool=tool, granted=bool(candidate['grants'])):
+                        asked.clear()
+                        with self.assertRaises(PermissionError):
+                            self.ctrl.execute_tool(tool, {'bundle': candidate, **extra}, session_token=session)
+                        self.assertEqual(asked, [tool])
+                        with self.assertRaises(PermissionError):
+                            self.ctrl.execute_tool(tool, {'bundle': candidate, **extra}, session_token=silent)
+
     def test_stdio_ndjson_and_content_length_framing(self):
         self.ctrl.set_enabled(True)
         tok = self.ctrl.register_session(thread_id='t-stdio', mode_getter=lambda: 'safe')

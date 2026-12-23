@@ -17,20 +17,23 @@ _LIMIT = 32
 _HISTORY = 100
 _SAVED = 16
 _BYTES = 65536
+_LINE = 128
 _NAME = re.compile(r'[\w-](?:[\w -]{0,46}[\w-])?')
 _THREAD = re.compile(r't-[0-9a-f]{8}')
+_WIDGET = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}')
 _CHANGED = 'The session changed. Open it again with /session NAME.'
 _INVALID = 'This session is damaged or unsupported. No commands were loaded.'
 
 # Enumerate entire commands. A permitted verb with just one extra argument
 # (a device, filter, window ID, path, etc.) must never pass this boundary.
+# _query lists the only exceptions, a widget ID and the path of a widget to validate.
 _QUERIES = {
     (verb,) for verb in ('status', 'apps', 'windows', 'workspace', 'scene', 'audio',
                         'network', 'power', 'bluetooth', 'displays', 'privacy', 'settings',
                         'theme', 'notifications', 'quiet', 'jobs', 'doctor', 'packages',
-                        'recover', 'dev', 'workflow', 'run', 'help')
+                        'recover', 'dev', 'workflow', 'run', 'help', 'widgets')
 } | {
-    (verb, 'list') for verb in ('windows', 'workspace', 'scene', 'dev', 'workflow')
+    (verb, 'list') for verb in ('windows', 'workspace', 'scene', 'dev', 'workflow', 'widgets')
 } | {
     (verb, topic) for verb in ('doctor', 'explain') for topic in console_local.TOPICS
 } | {
@@ -47,30 +50,44 @@ _COMMANDS = _QUERIES | {
 } | {('audio', 'mute'), ('audio', 'unmute')}
 
 
+def _query(argv):
+    """Whether these exact words only read. Two widget queries also keep their argument."""
+    if tuple(argv) in _QUERIES:
+        return True
+    match argv:
+        case ['widgets', 'show', wid]:
+            return bool(_WIDGET.fullmatch(wid))
+        case ['widgets', 'validate', path]:
+            return bool(path.strip()) and path.isprintable() and not path.startswith('-')
+    return False
+
+
 def safe_command(argv):
     """Canonical prompt text for the in-memory and persisted recall lists."""
-    if argv and all(isinstance(word, str) for word in argv) and tuple(argv) in _COMMANDS:
-        return '/' + shlex.join(argv)
+    if argv and all(isinstance(word, str) for word in argv) and (tuple(argv) in _COMMANDS or _query(argv)):
+        line = '/' + shlex.join(argv)
+        # A longer line would make the whole saved session unreadable.
+        return line if len(line) <= _LINE else ''
     return ''
 
 
 def _valid_item(line, field):
-    if not isinstance(line, str) or not line.startswith('/') or len(line) > 128:
+    if not isinstance(line, str) or not line.startswith('/') or len(line) > _LINE:
         return False
     argv = shlex.split(line[1:])
     if field == 'pins' and len(argv) == 2 and argv[0] == 'run':
         return bool(_NAME.fullmatch(argv[1])) and line == '/' + shlex.join(argv)
-    return line == safe_command(argv) and (field != 'bookmarks' or tuple(argv) in _QUERIES)
+    return line == safe_command(argv) and (field != 'bookmarks' or _query(argv))
 
 
 _COUNTS = {'status': ('windows', 'activities'), 'jobs': ('activities',), 'windows': ('windows',),
-           'apps': ('apps',), 'workspace': ('workspaces',), 'packages': ('packages',),
+           'apps': ('apps',), 'workspace': ('workspaces',), 'packages': ('packages',), 'widgets': ('widgets',),
            'doctor': ('checks', 'unavailable'), 'explain': ('checks', 'unavailable')}
 
 
 def snapshot(argv, result):
     """Reduce a successful query immediately, before holding it for /bookmark."""
-    if not argv or tuple(argv) not in _QUERIES or not isinstance(result, dict):
+    if not argv or not _query(argv) or not isinstance(result, dict):
         return {}
     counts = {}
     for field in _COUNTS.get(argv[0], ()):
@@ -301,7 +318,7 @@ class Sessions:
                 if len(args) == 2 and args[0] == 'remove':
                     return self._review(self.name, field, args[1])
                 if kind == 'bookmark':
-                    if args or not last or tuple(last) not in _QUERIES:
+                    if args or not last or not _query(last):
                         raise ValueError('Run a read-only command such as /status, then use /bookmark.')
                     line = safe_command(last)
                 else:

@@ -12,6 +12,7 @@ from appearance import VALID_MODES
 import console_scene_options as options
 import console_scenes as scenes
 import console_services as services
+import console_widgets
 
 
 @dataclass
@@ -190,6 +191,37 @@ def _power(desktop, argv):
                 requested=True)
 
 
+def _widgets(desktop, action):
+    broker = console_widgets._broker(desktop)
+    snap = broker.snapshot_for_ui()
+    if action == 'peek':
+        if not snap['widgets']:
+            raise ValueError('Place a widget before using Quick Peek.')
+        field, label, old = 'quick_peek', 'Quick Peek', snap['quick_peek']
+        value = not old
+
+        def change(_):
+            console_widgets.peek(broker)
+    else:
+        field, label, old = 'desktop_enabled', 'Desktop widgets', snap['desktop_enabled']
+        value = action == 'enable'
+
+        def change(enabled):
+            console_widgets.visibility(broker, enabled)
+
+    def show(v):
+        return 'on' if v else 'off'
+
+    if old == value:
+        return Step(f'{label} already {show(value)}', old)
+
+    def restore():
+        _unchanged(broker.snapshot_for_ui()[field] == value)
+        change(old)
+
+    return Step(f'{label} → {show(value)}', old, lambda: change(value), restore, f'Restore {label} · {show(old)}')
+
+
 def _review(desktop, programs, argv):
     match argv:
         case ['theme', mode] if mode in VALID_MODES:
@@ -218,6 +250,8 @@ def _review(desktop, programs, argv):
         case ['power', 'awake', 'on' | 'off' | '30m' | '1h' | '2h' | 'agents'] | [
                 'power', 'profile' | 'brightness' | 'saver', _]:
             return _power(desktop, argv)
+        case ['widgets', 'enable' | 'disable' | 'peek' as action]:
+            return _widgets(desktop, action)
         case ['bluetooth', 'connect' | 'disconnect', target] if target.startswith('@bt-'):
             data = services.handle(desktop, ['bluetooth'])
             matches = [d for d in data['devices'] if d['target'] == target]

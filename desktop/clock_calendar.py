@@ -758,8 +758,13 @@ def fetch_online_events_in_range(
     runtime_dir: str | Path | None = None,
     home: str | Path | None = None,
     timeout: float = 1.0,
+    failed: list[str] | None = None,
 ) -> list[dict]:
-    """Best-effort read-only query against $LUMEN_RUN/library.sock (run off main thread)."""
+    """Best-effort read-only query against $LUMEN_RUN/library.sock (run off main thread).
+
+    `failed` collects each calendar that did not answer, or `*` when the list itself did not, so
+    a caller can tell "no events" from "no answer".
+    """
     run_env = runtime_dir if runtime_dir is not None else os.getenv('LUMEN_RUN')
     if not run_env:
         return []
@@ -768,6 +773,8 @@ def fetch_online_events_in_range(
         return []
     reply = _socket_exchange(sock_path, {'service': 'calendar', 'op': 'sources'}, timeout=timeout)
     if not reply or not isinstance(reply.get('sources'), list):
+        if failed is not None:
+            failed.append('*')
         return []
     base = Path(home) if home is not None else Path.home()
     hidden = _read_hidden_calendars(base)
@@ -796,10 +803,13 @@ def fetch_online_events_in_range(
             timeout=timeout,
         )
         if not listing or not isinstance(listing.get('rows'), list):
+            if failed is not None:
+                failed.append(key)
             continue
         for row in listing['rows']:
             parsed = _parse_online_row(row, color, cal_name)
             if parsed is not None:
+                parsed['source'] = key
                 events.append(parsed)
     return events
 

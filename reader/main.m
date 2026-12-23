@@ -93,6 +93,12 @@
     [self addItemTo:appMenu title:@"Quit Reader" action:@selector(terminate:) target:NSApp
       keyEquivalent:@"q" modifierMask:cmd];
 
+    // File menu
+    NSMenu *fileMenu = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
+    [[mainMenu addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
+    [self addItemTo:fileMenu title:@"Keep on Desktop" action:@selector(keepOnDesktop:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+
     // Edit menu
     NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
     [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];

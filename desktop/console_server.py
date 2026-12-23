@@ -144,35 +144,8 @@ class ConsoleServer(SeatServer):
         if argv[0] in ('assistant', 'ask'):
             return assistant(d.assistant, argv)
         if argv[0] == 'widgets':
-            wb = getattr(d, 'widgets', None)
-            if wb is None:
-                raise RuntimeError('Desktop Widgets service is unavailable.')
-            sub = argv[1:]
-            if not sub or sub == ['browse']:
-                wb.show_browser()
-                return dict(lines=['Opening Browse Widgets'])
-            if sub == ['list']:
-                snap = wb.snapshot_for_ui()
-                rows = snap.get('widgets') or []
-                lines = [f"{r['widget_id']}   {r['name']} ({r['size']}) · ({r['x']}, {r['y']})" for r in rows]
-                return dict(widgets=rows, lines=lines or ['No widgets placed on the desktop.'])
-            if sub == ['peek']:
-                wb.toggle_quick_peek()
-                return dict(lines=['Toggled Widgets Quick Peek'])
-            if sub[0] == 'create':
-                prompt = ' '.join(sub[1:]).strip()
-                if prompt:
-                    res = wb.generate_studio_draft(prompt, refine=False)
-                    wb.show_studio(mode='create')
-                    return dict(draft=res.get('bundle'), lines=[res.get('summary') or 'Opened Create My Widget draft.'])
-                wb.show_studio(mode='create')
-                return dict(lines=['Opening Create My Widget Studio'])
-            if len(sub) == 2 and sub[0] == 'remove':
-                res = wb.remove_widget(sub[1])
-                if not res.get('ok'):
-                    raise ValueError(str(res.get('error') or 'Could not remove widget.'))
-                return dict(removed=sub[1], lines=[f"Removed widget {sub[1]}"])
-            raise ValueError('Use widgets list, browse, create [PROMPT], peek or remove ID.')
+            import console_widgets
+            return console_widgets.handle(d, argv[1:])
         if argv == ['clipboard']:
             d.clipboard.show()
             return dict(lines=['Opening Clipboard History'])

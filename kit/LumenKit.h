@@ -4,6 +4,7 @@
 #pragma once
 #import <AppKit/AppKit.h>
 #import "LumenTokens.h"
+#import "LumenWidgetPin.h"
 #include <ctype.h>
 #include <fcntl.h>
 #include <math.h>

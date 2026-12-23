@@ -177,6 +177,7 @@
 - (void)copySelectedSegment:(id)sender;
 - (void)openTranscriptInEditor:(id)sender;
 - (void)exportMarkdown:(id)sender;
+- (void)keepOnDesktop:(id)sender;
 - (void)summarizeInAssistant:(id)sender;
 - (void)showHelp:(id)sender;
 

@@ -94,6 +94,7 @@ typedef enum {
 - (void)showSubscribePanel:(id)sender;
 - (void)showFeedSettingsPanel:(id)sender;
 - (void)unsubscribeSelectedFeed:(id)sender;
+- (void)keepOnDesktop:(id)sender;
 - (void)importOPMLAction:(id)sender;
 - (void)exportOPMLAction:(id)sender;
 - (void)importLegacyGrrAction:(id)sender;

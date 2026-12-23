@@ -31,6 +31,8 @@ def recordable(step):
             return True
         case ['audio', 'volume' | 'use', _] | ['audio', 'mute' | 'unmute']:
             return True
+        case ['widgets', 'enable' | 'on' | 'disable' | 'off' | 'peek']:
+            return True
     return False
 
 

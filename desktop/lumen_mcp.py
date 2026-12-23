@@ -4460,7 +4460,8 @@ class MCPController:
                 or wgrants.get('hosts')
                 or wgrants.get('paths')
                 or wsrc.get('hosts')
-                or wsrc.get('type') in ('calendar.next', 'files.folder', 'contact.card', 'bookmark.work', 'continuity.peer')
+                or wsrc.get('type') in ('calendar.next', 'files.folder', 'contact.card', 'bookmark.work', 'continuity.peer',
+                                         'reader.feed', 'recorder.memo', 'mail.thread')
             )
             if needs_explicit_owner_grant:
                 if sess is not None and callable(sess.get('permission_requester')):

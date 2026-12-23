@@ -16,6 +16,7 @@ from gi.repository import GLib
 
 from appearance import VALID_MODES
 import console_scene_options as options
+import console_widgets
 import session_restore as restore
 import tile_pairs as tiles
 
@@ -374,7 +375,12 @@ def _scene(desktop, args, windows, overrides=()):
         for wid, slot in targets:
             if slot['app'] not in portable:
                 lines.append(f'@{wid} {slot["app"]} · {_describe(slot)} · this session only')
-        return dict(lines=[*lines, *skipped], scene=scene, skipped=skipped)
+        result = dict(lines=lines, scene=scene, skipped=skipped)
+        if action == 'show' and (widgets := console_widgets.pinned(desktop, name)):
+            lines.append(f'{_count(len(widgets), "widget")} · ' + ', '.join(w['name'] for w in widgets))
+            result['widgets'] = widgets
+        lines.extend(skipped)
+        return result
     return _apply(desktop, windows, scene, name, preview, revision, targets, skipped, overrides)
 
 

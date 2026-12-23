@@ -15,6 +15,7 @@
   - **Open in Editor** (`Ctrl+E`) — writes a `0600` Markdown draft under `~/.local/state/lumenstep/drafts/` and opens it in `LumenEditor`.
   - **Export Markdown…** (`Ctrl+Shift+E`)
   - **Summarize in Assistant…** (`Ctrl+Shift+A`) — stages an unsent transcript attachment and prompt over `$XDG_RUNTIME_DIR/lumen-assistant.sock` without auto-sending.
+- **Keep on Desktop** (**File → Keep on Desktop**) places a [desktop widget](../docs/hig/widgets.md) with the selected recording's title, duration and transcript excerpt. With no recording selected it places **Quick Voice Memo**, which shows the latest recording. **Open** returns to the recording. **New Memo** starts a microphone recording at once and shows Recorder, with the usual privacy indicator.
 - **Privacy & Purposeful Lifetime**:
   - Stores recordings and `index.json` privately (`0700` directory, `0600` files) in `~/GNUstep/Library/LumenRecorder/` (overridable via `LUMEN_RECORDER_DATA_DIR`).
   - Publishes an active microphone privacy lease (`$LUMEN_RUN/lumen-recorder-mic.json`) only while actively capturing Microphone or Meeting audio.

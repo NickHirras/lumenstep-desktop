@@ -828,6 +828,7 @@ static NSString *lrFullDateString(NSDate *date) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Feed"] autorelease];
         [[menu addItemWithTitle:@"Refresh Feed" action:@selector(refreshSelectedFeed:) keyEquivalent:@""] setTarget:owner];
         [[menu addItemWithTitle:@"Feed Settings…" action:@selector(showFeedSettingsPanel:) keyEquivalent:@""] setTarget:owner];
+        [[menu addItemWithTitle:@"Keep on Desktop" action:@selector(keepOnDesktop:) keyEquivalent:@""] setTarget:owner];
         [menu addItem:[NSMenuItem separatorItem]];
         [[menu addItemWithTitle:@"Unsubscribe" action:@selector(unsubscribeSelectedFeed:) keyEquivalent:@""] setTarget:owner];
         return menu;

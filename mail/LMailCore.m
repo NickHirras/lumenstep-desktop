@@ -174,6 +174,30 @@ NSString *LMailCollapse(NSString *text) {
     return trim(out);
 }
 
+static NSString *clipped(NSString *text, NSUInteger limit) {
+    NSString *line = LMailCollapse(text);
+    return [line length] > limit
+        ? [line substringToIndex:[line rangeOfComposedCharacterSequenceAtIndex:limit].location] : line;
+}
+
+NSDictionary *LMailDesktopFields(NSDictionary *row, NSString *mailboxPath) {
+    if (!row || LMailBool([row objectForKey:@"restricted"])) return nil;
+    NSString *correspondent = LMailString([row objectForKey:@"subtitle"]);
+    NSString *address = LMailRecipient(LMailString([row objectForKey:@"address"]), NULL);
+    if (!address) address = LMailRecipient(correspondent, NULL);
+    // A conversation outlives the row number that a mailbox reload can change.
+    NSString *thread = LMailString([row objectForKey:@"thread"]);
+    if (![thread length]) thread = LMailString([row objectForKey:@"flagKey"]);
+    if (![thread length] || [thread hasPrefix:@"idx:"]) thread = LMailString([row objectForKey:@"id"]);
+    NSString *body = LMailString([row objectForKey:@"detail"]);
+    if (![LMailCollapse(body) length]) body = LMailString([row objectForKey:@"preview"]);
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        clipped(LMailString([row objectForKey:@"title"]), 200), @"subject",
+        clipped(LMailDisplayName(correspondent), 120), @"sender",
+        address ?: @"", @"sender_email", thread, @"thread_id",
+        mailboxPath ?: @"", @"mailbox_path", clipped(body, 280), @"snippet", nil];
+}
+
 NSString *LMailSafeFilename(NSString *name) {
     NSString *base = LMailString(name);
     NSRange slash = [base rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\"]
@@ -540,6 +564,12 @@ static NSInteger newestFirst(id a, id b, void *context) {
 }
 
 @end
+
+NSString *LMailDraftURL(NSString *url) {
+    if (![url isKindOfClass:[NSString class]] || ![url hasPrefix:@"lumen-draft:"]) return nil;
+    NSString *identifier = [url substringFromIndex:12];
+    return validIdentifier(identifier) ? identifier : nil;
+}
 
 // ---- Local mbox store ------------------------------------------------------
 

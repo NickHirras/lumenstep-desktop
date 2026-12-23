@@ -69,6 +69,7 @@ enum {
     LMSizeWidgetStudioHeight = 640,
     LMSizeTextMenu = 184,
     LMSizeSubmenuColumn = 248,
+    LMSizeMenuMax = 340,
     LMSizeOpticalDisplayMin = 20,
     LMLayoutNavigationMin = 192,
     LMLayoutNavigationInitial = 224,
