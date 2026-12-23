@@ -13,7 +13,10 @@ if [[ $0 != /src/login/test-layout ]]; then
 fi
 root=/usr/lib/lumenstep
 if [[ $UID == 0 ]]; then
-    for f in /packages/lumenstep-*.deb; do dpkg-deb -x "$f" /; done
+    for f in /packages/lumenstep-*.deb; do
+        # The live session and installer exist on the ISO only.
+        [[ $f == */lumenstep-installer_* ]] || dpkg-deb -x "$f" /
+    done
     runtime=$(mktemp -d)
     chown lumen "$runtime"
     # The compositor can assign a tile smaller than the app's minimum.

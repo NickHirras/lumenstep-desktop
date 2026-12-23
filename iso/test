@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The ISO, installer and restore tests in QEMU. Run through `./lumen iso-test`.
+# Names of scenarios run just those: live install restore small failure.
+#
+# Needs qemu-system-x86, ovmf and tesseract-ocr on this machine, and an ISO from
+# `./lumen iso`. Only virtual drives below build/ are attached; see iso/vm.py.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for tool in qemu-system-x86_64 qemu-img tesseract; do
+    command -v "$tool" >/dev/null || { echo "iso-test needs $tool (apt install qemu-system-x86 qemu-utils ovmf tesseract-ocr)" >&2; exit 2; }
+done
+[[ -f /usr/share/OVMF/OVMF_CODE_4M.ms.fd ]] || { echo 'iso-test needs the ovmf package' >&2; exit 2; }
+exec nice -n 10 python3 -B iso/test.py "$@"

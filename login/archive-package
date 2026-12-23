@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds lumenstep-archive: the APT source for LumenStep updates and the public
+# key that verifies them. Used by the archive signer and by the ISO build.
+#
+#     login/archive-package KEYRING URI OUTPUT-DIRECTORY
+set -euo pipefail
+keyring=${1:?public keyring file} uri=${2:?archive URI} out=${3:?output directory}
+cd "$(dirname "$0")/.."
+source login/suite
+test -s "$keyring"
+pkg=$(mktemp -d)
+trap 'rm -rf "$pkg"' EXIT
+mkdir -p "$pkg"/{DEBIAN,etc/apt/sources.list.d,usr/share/keyrings,usr/share/doc/lumenstep-archive}
+cp LICENSE "$pkg/usr/share/doc/lumenstep-archive/copyright"
+cp -r LICENSES "$pkg/usr/share/doc/lumenstep-archive/"
+install -m644 "$keyring" "$pkg/usr/share/keyrings/lumenstep-archive.gpg"
+cat >"$pkg/etc/apt/sources.list.d/lumenstep.sources" <<SOURCES
+Types: deb
+URIs: $uri
+Suites: ./
+Signed-By: /usr/share/keyrings/lumenstep-archive.gpg
+SOURCES
+echo /etc/apt/sources.list.d/lumenstep.sources >"$pkg/DEBIAN/conffiles"
+cat >"$pkg/DEBIAN/control" <<CONTROL
+Package: lumenstep-archive
+Version: $version
+Architecture: all
+Section: admin
+Priority: optional
+Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
+Depends: ca-certificates
+Description: LumenStep APT source and archive signing key for $distribution
+ Installs a dedicated public key and Deb822 source for LumenStep updates.
+CONTROL
+chmod -R a+rX "$pkg"
+find "$pkg" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" {} +
+dpkg-deb --root-owner-group --build "$pkg" "$out" >/dev/null

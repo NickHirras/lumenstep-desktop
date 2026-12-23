@@ -16,6 +16,12 @@ fi
 if [[ -n ${LUMEN_LOCAL_SUFFIX:-} ]]; then
     opts+=(-e LUMEN_LOCAL_SUFFIX)
 fi
+# The live session and installer are packaged for the ISO alone (iso/build
+# asks for them). Their engine is built against the ISO's Debian snapshot.
+if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
+    bash installer/build-engine
+    opts+=(-e LUMEN_INSTALLER)
+fi
 mkdir -p "$vm" "$packages"
 rm -f "$packages"/lumenstep-*.deb
 registration | podman run "${opts[@]}" --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \

@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Signs the live account back in.
+
+The live account has no password, so after signing out the usual sign-in
+screen would be a dead end. greetd runs this in its place on the USB drive.
+"""
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+
+def receive(channel, size):
+    data = b''
+    while len(data) < size:
+        part = channel.recv(size - len(data))
+        if not part:
+            sys.exit(1)
+        data += part
+    return data
+
+
+def call(channel, **message):
+    data = json.dumps(message).encode()
+    channel.sendall(struct.pack('=I', len(data)) + data)
+    size = struct.unpack('=I', receive(channel, 4))[0]
+    return json.loads(receive(channel, size))
+
+
+# A session that ends at once must not spin the computer in a loop.
+time.sleep(1)
+with socket.socket(socket.AF_UNIX) as channel:
+    channel.connect(os.environ['GREETD_SOCK'])
+    reply = call(channel, type='create_session', username='live')
+    while reply.get('type') == 'auth_message':
+        reply = call(channel, type='post_auth_message_response', response='')
+    if reply.get('type') == 'success':
+        reply = call(channel, type='start_session',
+                     cmd=['/usr/lib/lumenstep/installer/live-session'], env=[])
+    sys.exit(0 if reply.get('type') == 'success' else 1)

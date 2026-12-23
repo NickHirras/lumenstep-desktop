@@ -55,6 +55,7 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Utility with a trailing pane | [LumenLayout.h](LumenLayout.h) · `LMUtilityCanDock`, `LMUtilitySplit` | Supply expanded minimum, pane preference and progress. Use the compact flag to fold controls once as space decreases. |
 | Pane geometry and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMPageInset` | Supply measured minima, compact depth and preferred widths. Implement the visible navigation, keyboard commands, dividers and return path. |
 | Labeled text entry and consistent validation | [LumenForm.h](LumenForm.h) and [LumenForm.inc](LumenForm.inc) · `LMForm` | Provide field definitions, synchronous validation and a single submit command. Supply text scale and coarse input with `setTextScale:touch:`. |
+| One question per page: first run and install | [LumenSetup.h](LumenSetup.h) and [LumenSetup.inc](LumenSetup.inc) · `LMSetupFlow`, `LMSetupPage`, `LMOptionList`, `LMOptionPicker`, `LMSetupEmblem`, `LMSetupCarried`, and the page bodies `LMSetupChooser`, `LMSetupNote`, `LMSetupWaiting`, `LMSetupPane` | [Build each page](#build-a-setup-flow) from your model, decide the order and what Back means, and write the copy. Keep every answer in the app so a page can be rebuilt on return. Do the irreversible work only after the consequence page. |
 | Calendar dates and wall times | [LumenDate.h](LumenDate.h) and [LumenDate.inc](LumenDate.inc) · `LMDatePicker`, `LMParseCivilDay`, `LMWallTimes`, `LMUTCOffset` | Use `openFrom:day:target:action:` in a flipped content view. Read `civilDay` on acceptance. Keep dates as components, persist a named zone and chosen instant for timed values. Zero matches means a gap. Offer every match with its offset when there are two. |
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. |
 | Visual placement in Interface Builder | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
@@ -272,6 +273,37 @@ The view highlights the matching parentheses at the caret. Call `setErrorRange:`
 ### Copy and contextual commands
 
 Call `LMCopyPlainText(text, input, NSZeroRect)` for an editor selection. Pass a control and an anchor rectangle in its coordinates for a result or row. Preserve the range on Copy. On Cut delete only when publishing succeeds. For a custom collection implement `-lumenContextMenuForEvent:` returning an NSMenu or nil and `-lumenContextMenuAnchor` returning an NSRect in local coordinates. The theme presents the menu inside its owner on Wayland. Supply `menuForEvent:` as the AppKit fallback. [Calculator History](../calculator/LMCalcHistory.inc) binds actions to the original entry.
+
+## Build a setup flow
+
+Import `LumenSetup.inc` once. Put one `LMSetupFlow` in an `LMUtilityWindow` sized from `LMLayoutSetupWidth` × `LMLayoutSetupHeight`, and follow [Setup flows](../docs/hig/workflows.md#setup-flows) for what belongs on a page. The flow owns the symbol, the title and explanation, the body's frame, the action buttons, Return and Escape, focus on arrival and the movement between pages. The app owns the pages' order and every answer.
+
+```objc
+LMOptionPicker *picker = [[[LMOptionPicker alloc] initWithFrame:NSZeroRect name:@"Drive"
+                                                     searchable:NO compact:NO] autorelease];
+[picker setOptions:drives selected:chosenDrive];   // LMOption: key, title, detail, icon, disabled
+
+LMSetupPage *page = [LMSetupPage pageWithIdentifier:@"drive" title:@"Where should LumenStep go?"
+                                            message:@"Nothing is erased until you confirm on the next step."];
+page->body = picker;
+page->icon = LMIconComputer;
+page->shape = 3;
+page->primary = @"Continue";
+page->secondary = @"Back";
+[flow present:page forward:YES animated:YES];
+```
+
+`setupFlow:perform:` reports `LMSetupActionPrimary`, `LMSetupActionSecondary` or `LMSetupActionLeading`. Validate there and present the next page, or leave the page and show the reason next to the decision. `primary` is always the way forward and `leading` the way back. On an `LMSetupToneConsequence` page the flow paints `primary` as the page's one red button and holds it disabled for `LMTimeConfirmArm`, and `leading` is the safe default that takes focus, Return and Escape. Use `LMSetupToneStopped` with one next step when the flow cannot continue, and `LMSetupToneDone` for the outcome.
+
+* A body reports the height it needs for a width. `LMOptionList -heightForWidth:` measures without changing anything, and `LMOptionPicker -restingHeightForWidth:` lets a line about the choice sit directly under a short list. Long titles wrap. Below `LMLayoutDetailMin` a list drops its icon tiles.
+* A searchable picker keeps the typed text out of the selection until Return or a click chooses the highlighted match. The flow asks the body `lumenSetupConsumeReturn` first, so the same key never both chooses and continues.
+* Start with the ready-made bodies. `LMSetupChooser` is a list with a line under it for what the choice means or what is missing. `LMSetupNote` is a statement with one quiet action and a status line. `LMSetupWaiting` is a short wait with its reason. Each keeps room for its status line, so showing it moves nothing. Subclass `LMSetupPane` for a body of your own: add labels with `label:font:role:` so they follow the appearance, and lay out in `arrange`.
+* Do privileged or long work in a helper program and run it with `LMHelper` ([LumenHelper.h](LumenHelper.h), import `LumenHelper.inc` once). The helper reports JSON objects, one per line. Secrets go to its standard input, never its arguments. Name the helper through `commandFromEnvironment:standard:action:` so a test can put a stand-in in its place.
+* Call `setBusy:YES` around a short check. Actions keep their place and ignore input until `setBusy:NO`.
+* For a shared element, call `carry:from:to:` with a view that adopts `LMSetupCarried` before `present:…`. Use `bodyFrameForPage:` to find where it will land. The view is removed when the page settles.
+* `LUMEN_REDUCED_MOTION` and the system setting both make `present:…` show the final page at once. Never wait on `setupFlowDidSettle:` for correctness.
+
+[Install LumenStep](../installer/app/main.m) is the reference: it rebuilds each page from its model, so going back never loses an answer. Its [UI test](../installer/app/ui-test.py) drives the flow with the keyboard alone in regular, compact, dark and reduced-motion variants. [Restore LumenStep](../restore/app/main.m) is a second, smaller flow built from the ready-made bodies alone. Run `./lumen kit-test` for option wrapping, measuring, the picker, page actions and the compact layout.
 
 ## Restore a utility
 

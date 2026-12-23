@@ -143,6 +143,12 @@
     <windowRule identifier="LumenCalculator" title="Calculator">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenInstaller" title="Install LumenStep">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenRestore" title="Restore LumenStep">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenDictionary" title="Dictionary">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

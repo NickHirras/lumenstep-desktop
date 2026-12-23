@@ -98,6 +98,22 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 self.assertNotEqual(subprocess.run(args + ['unknown'], env=env).returncode, 0)
                 self.assertEqual(dest.read_text().strip(), '')
 
+    def test_default_pins(self):
+        from launcher import default_pins
+        package = lambda title: 'installer' if title == 'Install LumenStep' else title.split()[0].lower()
+        dock = ['Files', 'Calendar', 'Store']
+        ids = ['org.lumenstep.files.desktop', 'org.lumenstep.calendar.desktop', 'org.lumenstep.store.desktop']
+        self.assertEqual(default_pins(dock, package), ids)
+        # The browser that opens web links sits beside Files, once.
+        self.assertEqual(default_pins(dock, package, 'firefox-esr.desktop'),
+                         [ids[0], 'firefox-esr.desktop', *ids[1:]])
+        self.assertEqual(default_pins(dock, package, ids[2]), ids)
+        self.assertEqual(default_pins(['Store'], package, 'chromium.desktop'),
+                         ['org.lumenstep.store.desktop', 'chromium.desktop'])
+        # On the USB drive the installer leads, under its package's desktop ID.
+        self.assertEqual(default_pins([*dock, 'Install LumenStep'], package, 'firefox-esr.desktop'),
+                         ['org.lumenstep.installer.desktop', ids[0], 'firefox-esr.desktop', *ids[1:]])
+
     def test_package_entries(self):
         sys.path.insert(0, str(LOGIN))
         try:
@@ -110,6 +126,8 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         packages.remove('watch')
         packages.add('tv')  # stable package and desktop ID
         packages.update('calendar contacts mail files store controls interface-builder projectcenter'.split())
+        packages.add('installer')  # live session only, opened from its dock
+        packages.add('restore')  # its own package, for systems that keep saved copies
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -128,6 +146,10 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 if package == 'tv':
                     self.assertIn('Name=Watch (LumenStep)', entry.read_text())
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-watch'), os.readlink(root / 'usr/bin/lumen-tv'))
+                if package == 'installer':
+                    self.assertIn('Name=Install LumenStep\n', entry.read_text())
+                if package == 'restore':
+                    self.assertIn('Name=Restore LumenStep\n', entry.read_text())
                 if package == 'interface-builder':
                     self.assertIn('Name=Interface Builder (LumenStep)', entry.read_text())
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-gorm'), os.readlink(root / 'usr/bin/lumen-interface-builder'))

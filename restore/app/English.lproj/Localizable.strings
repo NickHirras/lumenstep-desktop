@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Restore LumenStep. Every word the app shows. Plain language: a "saved copy"
+   is what LumenStep keeps of itself, and "restore" puts one back. */
+
+"app.name" = "Restore LumenStep";
+"action.continue" = "Continue";
+"action.back" = "Back";
+
+"checking.title" = "Looking for saved copies";
+"checking.working" = "This takes a moment.";
+
+"choose.title" = "Go back to an earlier copy";
+"choose.message" = "LumenStep saves a copy of itself before every update. Pick one to put apps and system settings back the way they were. Your own files stay as they are.";
+"choose.list" = "Saved copies";
+"choose.choose" = "Choose a copy to continue.";
+"choose.count.one" = "1 saved copy. The oldest are removed on their own to save space.";
+"choose.count" = "%d saved copies. The oldest are removed on their own to save space.";
+
+"when.today" = "Today, %@";
+"when.yesterday" = "Yesterday, %@";
+"when.day" = "%@, %@";
+"when.long" = "%@ at %@";
+
+"ask.title" = "Go back to this copy?";
+"ask.message" = "Apps and system settings go back to how they were then. Your own files are kept. Apps and updates added since then are removed.";
+"ask.copy" = "The copy";
+"ask.copyText" = "%@\n%@";
+"ask.keeps" = "LumenStep saves how things are now first, so you can come back.";
+"ask.keeps.started" = "The system you have now is set aside, not erased.";
+"ask.restore" = "Restore";
+"ask.leave" = "Restart Without Restoring";
+"ask.declined" = "Restoring needs an administrator's password. Nothing was changed.";
+
+"working.title" = "Restoring LumenStep";
+"working.message" = "Keep the computer on. This takes less than a minute.";
+"working.reason" = "Putting the saved copy back…";
+"working.approve" = "Waiting for the password…";
+"working.activity" = "Restoring LumenStep";
+
+"done.title" = "LumenStep is restored";
+"done.message" = "Restart to start using the restored copy.";
+"done.note" = "Until you restart, this computer keeps running as it was.";
+"done.note.started" = "Your own files were not changed.";
+"done.restart" = "Restart Now";
+"done.later" = "Later";
+"done.restartFailed" = "The computer didn't restart. Turn it off and on again to finish.";
+
+"stop.next" = "What to do next";
+"stop.close" = "Close";
+"stop.restart" = "Restart";
+"stop.another" = "Choose Another Copy";
+"stop.again" = "Try Again";
+"stop.saveDetails" = "Save Details…";
+"stop.saveName" = "LumenStep restore details.txt";
+"stop.saved" = "Saved to %@";
+"stop.saveFailed" = "The details couldn't be saved there. Try another place.";
+"stop.kept" = "A record of what happened is kept on this computer for anyone who helps you.";
+
+"stop.unsupported.title" = "Saved copies aren't available here";
+"stop.unsupported.message" = "This computer wasn't set up by LumenStep's installer, so LumenStep doesn't keep copies of it.";
+"stop.unsupported.next" = "Nothing was changed. Use the backup that this computer was set up with.";
+
+"stop.off.title" = "Saved copies are turned off";
+"stop.off.message" = "LumenStep isn't keeping copies of itself on this computer.";
+"stop.off.next" = "Nothing was changed. Ask whoever looks after this computer to turn saved copies back on.";
+
+"stop.denied.title" = "This needs an administrator";
+"stop.denied.message" = "Only someone who can approve changes to this computer can see its saved copies and restore one.";
+"stop.denied.next" = "Nothing was changed. Sign in with an administrator's account and open Restore LumenStep again.";
+
+"stop.empty.title" = "No saved copies yet";
+"stop.empty.message" = "LumenStep saves a copy before every update and each time the computer starts. The first one will be here soon.";
+"stop.empty.next" = "Nothing was changed. Look again after the next update or restart.";
+
+"stop.list.title" = "The saved copies couldn't be read";
+"stop.list.message" = "Something went wrong while LumenStep looked for its saved copies.";
+"stop.list.next" = "Nothing was changed. Restart the computer and try again.";
+
+"stop.missing.title" = "That copy is no longer there";
+"stop.missing.message" = "LumenStep removes its oldest copies to save space, and this one has been removed.";
+"stop.missing.next" = "Nothing was changed. Choose another copy.";
+"stop.missing.next.started" = "Nothing was changed. Restart, choose Restore LumenStep on the first screen, and pick another copy.";
+
+"stop.busy.title" = "A restore is already running";
+"stop.busy.message" = "LumenStep is already putting a saved copy back.";
+"stop.busy.next" = "Wait a minute for it to finish, then restart the computer.";
+
+"stop.before.title" = "The copy couldn't be put back";
+"stop.before.message" = "Something went wrong before anything was changed. This computer is the same as before.";
+"stop.before.next" = "Try again, or choose another copy.";
+"stop.before.next.started" = "Restart, choose Restore LumenStep on the first screen, and pick another copy.";
+
+"stop.changed.title" = "The restore didn't finish";
+"stop.changed.message" = "Something went wrong part of the way through, so LumenStep may not start the way it should. Your own files were not changed.";
+"stop.changed.next" = "Restart the computer. If LumenStep doesn't start, choose Restore LumenStep on the first screen and pick another copy.";
+
+"stop.unknown.title" = "The restore stopped";
+"stop.unknown.message" = "Something went wrong and LumenStep can't tell how far it got. Your own files were not changed.";
+"stop.unknown.next" = "Restart the computer. If LumenStep doesn't start, choose Restore LumenStep on the first screen and pick another copy.";

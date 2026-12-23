@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = configure ] || exit 0
+# Turn on saved copies where the drive is arranged for them. Anywhere else
+# this changes nothing, and Restore LumenStep says they are not available.
+/usr/lib/lumenstep/restore/setup || echo 'lumenstep-restore: saved copies could not be turned on' >&2
+systemctl enable lumenstep-restore-menu.path lumenstep-restore-menu.service >/dev/null 2>&1 || true
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl start lumenstep-restore-menu.path >/dev/null 2>&1 || true
+fi

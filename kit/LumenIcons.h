@@ -13,7 +13,9 @@ typedef enum {
     LMIconDown, LMIconChevronDown, LMIconEllipsis,
     LMIconRefresh, LMIconUndo, LMIconRedo,
     LMIconPlay, LMIconStop, LMIconMinus, LMIconInfo,
-    LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter, LMIconHistory
+    LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter, LMIconHistory,
+    LMIconStar, LMIconKeyboard, LMIconWifi, LMIconPerson, LMIconLock,
+    LMIconClock, LMIconWarning, LMIconComputer
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -23,6 +25,7 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
 #define LM_LINE(x,y) [path lineToPoint:NSMakePoint(x,y)]
 #define LM_BOX(x,y,w,h,r) [path appendBezierPathWithRoundedRect:NSMakeRect(x,y,w,h) xRadius:r yRadius:r]
 #define LM_OVAL(x,y,w,h) [path appendBezierPathWithOvalInRect:NSMakeRect(x,y,w,h)]
+#define LM_CURVE(x,y,ax,ay,bx,by) [path curveToPoint:NSMakePoint(x,y) controlPoint1:NSMakePoint(ax,ay) controlPoint2:NSMakePoint(bx,by)]
     switch (icon) {
         case LMIconBack: LM_MOVE(13,4); LM_LINE(7,10); LM_LINE(13,16); break;
         case LMIconForward: case LMIconChevron:
@@ -136,11 +139,44 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_LINE(16.5,14); LM_LINE(14,14);
             LM_BOX(6,11.5,8,5.5,1);
             LM_OVAL(14.2,9.1,1.2,1.2); break;
+        case LMIconStar:
+            // The four-point Lumen star.
+            LM_MOVE(10,2);
+            LM_CURVE(18,10, 10.7,7.2, 12.8,9.3); LM_CURVE(10,18, 12.8,10.7, 10.7,12.8);
+            LM_CURVE(2,10, 9.3,12.8, 7.2,10.7); LM_CURVE(10,2, 7.2,9.3, 9.3,7.2);
+            [path closePath]; break;
+        case LMIconKeyboard:
+            LM_BOX(2,5,16,10,2);
+            for (int x=5; x<=14; x+=3) { LM_MOVE(x+0.45,8.4); LM_LINE(x+0.55,8.4); }
+            LM_MOVE(6.5,11.8); LM_LINE(13.5,11.8); break;
+        case LMIconWifi:
+            for (int i=1; i<=3; i++) {
+                CGFloat r = 3.6*i, d = r*0.7071;
+                LM_MOVE(10-d,15.2-d);
+                [path appendBezierPathWithArcWithCenter:NSMakePoint(10,15.2) radius:r
+                    startAngle:225 endAngle:315 clockwise:NO];
+            }
+            LM_MOVE(9.95,15.2); LM_LINE(10.05,15.2); break;
+        case LMIconPerson:
+            LM_OVAL(6.9,2.8,6.2,6.2);
+            LM_MOVE(3.5,17); LM_CURVE(16.5,17, 3.5,10.8, 16.5,10.8); break;
+        case LMIconLock:
+            LM_BOX(4,9,12,8.5,2);
+            LM_MOVE(6.6,9); LM_LINE(6.6,6.4); LM_CURVE(13.4,6.4, 6.6,1.9, 13.4,1.9); LM_LINE(13.4,9);
+            LM_MOVE(10,12.6); LM_LINE(10,13.9); break;
+        case LMIconClock:
+            LM_OVAL(2.5,2.5,15,15); LM_MOVE(10,5.8); LM_LINE(10,10); LM_LINE(13,12); break;
+        case LMIconWarning:
+            LM_MOVE(10,3); LM_LINE(17.6,16.4); LM_LINE(2.4,16.4); [path closePath];
+            LM_MOVE(10,8); LM_LINE(10,11.6); LM_MOVE(10,14); LM_LINE(10,14.1); break;
+        case LMIconComputer:
+            LM_BOX(4,4,12,9,1.5); LM_MOVE(2,16); LM_LINE(18,16); break;
     }
 #undef LM_MOVE
 #undef LM_LINE
 #undef LM_BOX
 #undef LM_OVAL
+#undef LM_CURVE
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
         icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
         icon == LMIconSliders);

@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs after grub-btrfs has listed the saved copies, and words its entries for
+# people: when each copy was saved and why. Adds nothing to the menu itself.
+set -e
+if [ -x /usr/lib/lumenstep/restore/restore ]; then
+    /usr/lib/lumenstep/restore/restore menu --word >&2 || true
+fi

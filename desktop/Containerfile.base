@@ -19,8 +19,9 @@ RUN curl -fsSL https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.18.2.
 
 FROM labwc-toolchain AS compositor
 COPY desktop/corners.h types/scene/
-COPY desktop/rounded.patch desktop/fractional-scale.patch /tmp/
+COPY desktop/rounded.patch desktop/fractional-scale.patch desktop/software-renderer.patch /tmp/
 RUN patch -p1 < /tmp/rounded.patch && patch -p1 < /tmp/fractional-scale.patch && \
+    patch -p1 < /tmp/software-renderer.patch && \
     meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release -Dc_args=-g
 COPY desktop/protocols/appmenu.xml types/seat/
 RUN cd types/seat && \
@@ -129,3 +130,11 @@ COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whi
 COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
 RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
     chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE
+# grub-btrfs lists Btrfs snapshots in the GRUB menu. Debian 13 does not package
+# it, so lumenstep-restore carries its one script, pinned to a commit and verified.
+RUN mkdir -p /opt/lumen/grub-btrfs && cd /opt/lumen/grub-btrfs && \
+    source=https://raw.githubusercontent.com/Antynea/grub-btrfs/2fcfbe967637166b88dadd49c834807243a941bf && \
+    curl -fsSL "$source/41_snapshots-btrfs" -o 41_snapshots-btrfs && curl -fsSL "$source/LICENSE" -o LICENSE && \
+    printf '%s  %s\n' \
+        7a5dd2a1518856a9071f752fb25770300268c07e314da22d7f9fb214dfa51496 41_snapshots-btrfs \
+        e1c0ad728983d8a57335e52cf1064f1affd1d454173d8cebd3ed8b4a72b48704 LICENSE | sha256sum -c -

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A copy was saved or removed: the list offered at startup follows.
+[Unit]
+Description=Watch for new saved copies of LumenStep
+ConditionKernelCommandLine=!systemd.unit=lumenstep-restore.target
+ConditionPathExists=/etc/snapper/configs/root
+
+[Path]
+PathChanged=/.snapshots
+Unit=lumenstep-restore-menu.service
+
+[Install]
+WantedBy=multi-user.target

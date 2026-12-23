@@ -24,7 +24,9 @@ RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR', '/nonexistent'))
 TERMINAL = RUNTIME / 'lumen-terminal'
 MAX_BYTES = 4 * 1024 * 1024
 CHECKPOINT_SECONDS = 30
-EXCLUDED = {'lumencamera', 'lumencapture', 'org.lumenstep.camera', 'org.lumenstep.capture'}
+EXCLUDED = {'lumencamera', 'lumencapture', 'org.lumenstep.camera', 'org.lumenstep.capture',
+            # Each of these ends by restarting the computer. Reopening one afterwards would only ask again.
+            'lumeninstaller', 'org.lumenstep.installer', 'lumenrestore', 'org.lumenstep.restore'}
 PROMPT_TITLE = 'Welcome back'
 PROMPT_ICON_SIZE = 32
 MAX_PROMPT_ICONS = 6

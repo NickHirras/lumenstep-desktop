@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The LumenStep live system. The installer copies this same tree to the target
+# drive, so nothing here may be specific to running from the USB drive: live
+# behavior belongs to the lumenstep-installer package, which is removed after
+# installation.
+#
+# Every Debian package comes from one dated archive snapshot (iso/snapshot), so
+# the same inputs give the same system.
+FROM docker.io/library/debian@sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f
+ARG SNAPSHOT
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
+    printf '%s\n' \
+        'Types: deb' \
+        "URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT/" \
+        'Suites: trixie trixie-updates' \
+        'Components: main contrib non-free-firmware' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        '' \
+        'Types: deb' \
+        "URIs: http://snapshot.debian.org/archive/debian-security/$SNAPSHOT/" \
+        'Suites: trixie-security' \
+        'Components: main contrib non-free-firmware' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        >/etc/apt/sources.list.d/debian.sources && \
+    printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' \
+        'APT::Install-Recommends "true";' >/etc/apt/apt.conf.d/80lumenstep-iso && \
+    apt-get update && apt-get -y dist-upgrade
+
+# Base system. A system installed from this image must work without the USB drive.
+RUN apt-get -y install --no-install-recommends \
+        systemd-sysv systemd-timesyncd libpam-systemd dbus-user-session udev kmod \
+        sudo locales tzdata console-setup keyboard-configuration ca-certificates \
+        bash-completion less nano curl iproute2 iputils-ping pciutils usbutils util-linux-extra \
+        zstd xz-utils file man-db && \
+    sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && locale-gen && \
+    update-locale LANG=en_US.UTF-8
+
+# Startup: Debian's signed shim, GRUB and kernel, unmodified, so Secure Boot
+# needs no keys enrolled. live-boot is what finds the system on the USB drive.
+RUN apt-get -y install --no-install-recommends \
+        linux-image-amd64 initramfs-tools live-boot live-boot-initramfs-tools \
+        grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr mokutil os-prober \
+        plymouth plymouth-label
+
+# Hardware support for real laptops and desktops.
+RUN apt-get -y install --no-install-recommends \
+        firmware-linux firmware-linux-nonfree firmware-misc-nonfree firmware-amd-graphics \
+        firmware-intel-graphics firmware-intel-misc firmware-iwlwifi firmware-realtek \
+        firmware-atheros firmware-brcm80211 firmware-mediatek firmware-sof-signed \
+        intel-microcode amd64-microcode wireless-regdb
+
+# Storage, snapshots and the install engine.
+RUN apt-get -y install --no-install-recommends \
+        btrfs-progs dosfstools e2fsprogs ntfs-3g exfatprogs parted gdisk rsync squashfs-tools \
+        snapper btrfsmaintenance btrfs-assistant inotify-tools \
+        calamares libqt6svg6 qt6-qpa-plugins python3 python3-yaml
+
+# Services the desktop packages recommend. Installed first so this layer is
+# reused while the LumenStep packages change.
+RUN apt-get -y install \
+        network-manager wpasupplicant polkitd pipewire-audio pipewire-pulse wireplumber rtkit \
+        alsa-utils upower power-profiles-daemon bluez iw udisks2 udiskie gvfs gvfs-backends \
+        gvfs-fuse desktop-base fonts-noto-core fonts-noto-color-emoji firefox-esr \
+        cups ipp-usb python3-cups cups-pk-helper avahi-daemon libnss-mdns \
+        printer-driver-cups-pdf printer-driver-all greetd mate-polkit swaybg
+
+# LumenStep itself, as APT would install it from the published archive. The
+# build script chooses which packages are in this directory.
+COPY packages/ /tmp/lumenstep/
+RUN cd /tmp/lumenstep && apt-get -y install ./*.deb && rm -rf /tmp/lumenstep
+# The install engine is a module for exactly the Calamares it was built against.
+RUN test "$(dpkg-query -W -f '${Version}' calamares)" = "$(cat /usr/lib/lumenstep/installer/calamares-version)"
+
+# The startup image is generated last, once every package that contributes to
+# it is configured.
+RUN systemctl enable greetd.service NetworkManager.service && \
+    systemctl set-default graphical.target && \
+    update-initramfs -u -k all

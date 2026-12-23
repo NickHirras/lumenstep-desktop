@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Refresh the saved copies of LumenStep offered at startup
+ConditionKernelCommandLine=!systemd.unit=lumenstep-restore.target
+ConditionPathExists=/etc/snapper/configs/root
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/lib/lumenstep/restore/restore menu
+ExecStart=/usr/lib/lumenstep/restore/restore tidy
+
+[Install]
+WantedBy=multi-user.target

@@ -152,6 +152,9 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
         LMControlActivate(&motion, self);
     }
 }
+// A key equivalent arrives here. AppKit would highlight the cell by drawing
+// it directly, over this button's own face, and leave it that way.
+- (void)performClick:(id)sender { [self accessibilityPerformPress]; }
 - (NSString *)command { return command; }
 - (void)setTabDirty:(BOOL)modified { tab = YES; dirty = modified; }
 - (BOOL)isFlipped { return YES; }
@@ -260,7 +263,7 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
     BOOL fillSelected = activeState && !hideSelectedBg;
     if (primary) {
         if (enabled) {
-            [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
+            [LMRawColor(barDestructive ? palette.criticalFill : palette.accentFill) set]; [path fill];
             double darken = menuOpen ? MAX(motion.wash.value, LMOpacityPressed) : motion.wash.value;
             if (darken > 0.0) {
                 [[[NSColor blackColor] colorWithAlphaComponent:darken] set]; [path fill];

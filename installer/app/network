@@ -1,0 +1,110 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Network questions for the installer app, answered as JSON lines.
+
+  network status   Is this computer connected, and can it use Wi-Fi?
+  network scan     Nearby Wi-Fi networks, the connected one and the strongest first.
+  network join     Join one. The request arrives on stdin as JSON, so a
+                   password never appears in a command line, a log or an error.
+
+A joined network is saved for every account, which lets the installer carry it
+to the new system. NetworkManager does the work through the shell's own Wi-Fi
+code. Nothing here reads or changes a drive.
+"""
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ.get('LUMEN_INSTALLER_DESKTOP', '/usr/lib/lumenstep/desktop'))
+import gi  # noqa: E402
+
+gi.require_version('Gtk', '3.0')
+import wifi  # noqa: E402
+
+FAILURES = (OSError, subprocess.SubprocessError, ValueError)
+
+
+def say(**report):
+    print(json.dumps(report), flush=True)
+
+
+def fail(code):
+    say(event='failed', code=code)
+    sys.exit(1)
+
+
+def command(*argv):
+    return subprocess.run(argv, text=True, capture_output=True, timeout=10, check=True,
+                          env=dict(os.environ, LC_ALL='C.UTF-8')).stdout.strip()
+
+
+def status():
+    data = dict(manager=False, device='', connection='', deviceType='', ip='', internet='')
+    wifi.read_status(data, command)
+    # A cable or a joined network counts. Installing needs nothing from the
+    # internet, so whether websites answer is not this helper's question.
+    say(event='status', online=bool(data['device']), wifi=wifi.can_scan(data),
+        connection=data['connection'], kind=data['deviceType'])
+
+
+def scan():
+    try:
+        rows = wifi.nearby()
+    except FAILURES:
+        fail('unavailable')
+    networks, seen = [], set()
+    for (name, security), (active, strength, _address) in rows:
+        # One row per name. The connected or stronger one comes first.
+        if name in seen:
+            continue
+        seen.add(name)
+        networks.append(dict(ssid=name, signal=strength, bars=wifi.signal_bars(strength),
+                             mode=wifi.join_mode(security, active)))
+    say(event='networks', networks=networks)
+
+
+def profiles():
+    try:
+        return {uuid for _name, uuid in wifi.saved()}
+    except FAILURES:
+        return set()
+
+
+def join():
+    try:
+        request = json.load(sys.stdin)
+        name, password = request['ssid'], request.get('password')
+        if not isinstance(name, str) or not name or name.startswith('-') or '\0' in name:
+            raise ValueError
+        if password is not None and (not isinstance(password, str) or not password
+                                     or any(c in password for c in '\r\n\0')):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        fail('bad-request')
+    # Saving a network for every account is an administrator's change.
+    lead = [] if os.geteuid() == 0 else ['sudo', '-n']
+    before = profiles()
+    try:
+        subprocess.run([*lead, 'nmcli', '-c', 'no', '-t', '-w', '25', '--ask', 'device', 'wifi', 'connect', name],
+                       input='' if password is None else password + '\n', text=True, capture_output=True,
+                       timeout=40, check=True, env=dict(os.environ, LC_ALL='C.UTF-8'))
+    except FAILURES as problem:
+        # A refused attempt leaves its profile behind, wrong password included.
+        # Remove what this attempt added, so the next try starts clean and the
+        # new system never inherits it.
+        for uuid in profiles() - before:
+            subprocess.run([*lead, 'nmcli', '-c', 'no', 'connection', 'delete', 'uuid', uuid],
+                           capture_output=True, timeout=15, check=False)
+        reason = getattr(problem, 'stderr', '') or ''
+        wrong = password is not None and any(sign in reason for sign in (
+            'Secrets were required', 'secrets', '802-11-wireless-security', 'password'))
+        # The reason stays here. It can quote what was typed.
+        fail('password' if wrong else 'failed')
+    say(event='joined')
+
+
+ACTIONS = dict(status=status, scan=scan, join=join)
+if len(sys.argv) != 2 or sys.argv[1] not in ACTIONS:
+    sys.exit('usage: network status|scan|join')
+ACTIONS[sys.argv[1]]()

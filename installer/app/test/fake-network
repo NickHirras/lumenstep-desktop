@@ -1,0 +1,63 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the installer's network helper in app tests.
+
+$LI_FAKE_STATE/network holds: online | wifi | none. Joining "Harbor House"
+with the password "correct horse" works, and so does the open network.
+"""
+import json
+import os
+import sys
+import time
+
+STATE = os.environ['LI_FAKE_STATE']
+
+
+def delay(default):
+    try:
+        with open(f'{STATE}/scan-delay') as file:
+            return float(file.read())
+    except (OSError, ValueError):
+        return default
+
+
+NETWORKS = [
+    dict(ssid='Harbor House', signal=86, bars=4, mode='password'),
+    dict(ssid='Tidewater Café Guest', signal=61, bars=3, mode='open'),
+    dict(ssid='Fieldwork-Staff', signal=58, bars=3, mode='editor'),
+    dict(ssid='Lighthouse 5G', signal=22, bars=1, mode='password'),
+]
+
+
+def setting(default):
+    try:
+        with open(f'{STATE}/network') as file:
+            return file.read().strip() or default
+    except OSError:
+        return default
+
+
+def say(**report):
+    print(json.dumps(report), flush=True)
+
+
+action = sys.argv[1]
+state = setting('none')
+if action == 'status':
+    say(event='status', online=state == 'online', wifi=state == 'wifi', connection='', kind='')
+elif action == 'scan':
+    time.sleep(delay(0.5))
+    say(event='networks', networks=NETWORKS if state == 'wifi' else [])
+elif action == 'join':
+    request = json.load(sys.stdin)
+    with open(f'{STATE}/join.json', 'w') as file:
+        json.dump(request, file)
+    time.sleep(0.8)
+    known = {n['ssid']: n for n in NETWORKS}.get(request.get('ssid'))
+    if known and (known['mode'] == 'open' or request.get('password') == 'correct horse'):
+        with open(f'{STATE}/network', 'w') as file:
+            file.write('online\n')
+        say(event='joined')
+    else:
+        say(event='failed', code='password' if known and known['mode'] == 'password' else 'failed')
+        sys.exit(1)

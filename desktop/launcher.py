@@ -38,6 +38,23 @@ MORE = ':more'
 SETTINGS = 'org.lumenstep.settings.desktop'
 
 
+def default_pins(dock, package, browser=None):
+    """The dock as it starts out, before anyone rearranges it.
+
+    While LumenStep runs from the USB drive the installer comes first. The app
+    that opens web links sits beside Files, whichever browser that is.
+    """
+    keys = [f'org.lumenstep.{package(name)}.desktop' for name in dock]
+    installer = 'org.lumenstep.installer.desktop'
+    if installer in keys:
+        keys.remove(installer)
+        keys.insert(0, installer)
+    if browser and browser not in keys:
+        files = 'org.lumenstep.files.desktop'
+        keys.insert(keys.index(files) + 1 if files in keys else len(keys), browser)
+    return keys
+
+
 def animations():
     return (os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', 'true', '1')
             and Gtk.Settings.get_default().get_property('gtk-enable-animations'))

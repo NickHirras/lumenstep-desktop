@@ -311,6 +311,66 @@ if [[ ${LUMEN_RELEASE_GOOGLE:-} = 1 ]]; then
 fi
 finish 'Optional direct Google API client' accounts
 
+# Saved copies of the system and the way back to one. The ISO installs it. On
+# a system installed another way it does nothing unless the drive is arranged
+# as the installer arranges it.
+begin restore
+mkdir -p "$root/opt"
+cp -r /opt/LumenRestore.app "$root/opt/"
+install -Dm755 restore/start "$root/work/restore/start"
+install -Dm755 restore/restore "$root/restore/restore"
+install -m755 restore/setup restore/screen "$root/restore/"
+install -m644 restore/rc.xml "$root/restore/"
+# grub-btrfs writes the copies into the startup menu. Ours words them after it.
+install -Dm755 /opt/lumen/grub-btrfs/41_snapshots-btrfs "$dest/etc/grub.d/41_snapshots-btrfs"
+install -m755 restore/42_lumenstep-restore "$dest/etc/grub.d/"
+install -Dm644 restore/grub-btrfs.config "$dest/etc/default/grub-btrfs/config"
+install -m644 /opt/lumen/grub-btrfs/LICENSE "$doc/grub-btrfs.copyright"
+install -Dm644 restore/pam "$dest/etc/pam.d/lumenstep-restore"
+install -Dm644 -t "$dest/usr/lib/systemd/system" restore/systemd/lumenstep-restore*
+for unit in snapper-boot snapper-timeline snapper-cleanup; do
+    install -Dm644 restore/systemd/no-copies-of-a-copy.conf \
+        "$dest/usr/lib/systemd/system/$unit.service.d/lumenstep-restore.conf"
+done
+install -Dm644 restore/org.lumenstep.restore.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.restore.policy"
+install -m644 restore/README.md "$doc/README.md"
+printf '%s\n' /etc/grub.d/41_snapshots-btrfs /etc/grub.d/42_lumenstep-restore /etc/default/grub-btrfs/config \
+    /etc/pam.d/lumenstep-restore >"$dest/DEBIAN/conffiles"
+install -m755 restore/{postinst,prerm,postrm} "$dest/DEBIAN/"
+finish 'Saved copies of LumenStep and the way back to one' runtime compositor
+
+if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
+    # Live session and installer, built for the ISO alone (iso/build). Present
+    # on the USB drive only: the installer removes this package from the system
+    # it installs, and the archive never carries it.
+    engine=build/installer-engine
+    if [[ $native_arch != amd64 || ! -f $engine/modules/partition/libcalamares_viewmodule_lumenpilot.so ]]; then
+        echo "The installer needs its engine in $engine (amd64 only). Run ./lumen iso." >&2
+        exit 1
+    fi
+    begin installer
+    install -Dm755 installer/live/greetd "$root/installer/greetd"
+    install -m755 installer/live/live-user installer/live/live-session installer/live/live-greeter "$root/installer/"
+    install -m644 installer/live/greetd.toml "$root/installer/"
+    install -Dm644 installer/live/greetd.conf "$dest/usr/lib/systemd/system/greetd.service.d/zz-lumenstep-live.conf"
+    install -Dm644 installer/live/lumenstep-live-user.service "$dest/usr/lib/systemd/system/lumenstep-live-user.service"
+    install -Dm644 installer/live/initramfs.conf "$dest/usr/share/initramfs-tools/conf.d/lumenstep-live"
+    # The app, and the helpers it asks about drives and networks.
+    mkdir -p "$root/opt"
+    cp -r /opt/LumenInstaller.app "$root/opt/"
+    install -Dm755 installer/start "$root/work/installer/start"
+    install -m755 installer/app/network installer/engine/engine installer/engine/finish "$root/installer/"
+    # The engine: Debian's Calamares, run out of sight with this configuration
+    # and one module of ours that answers for the pages nobody sees.
+    cp -r installer/engine/calamares "$root/installer/"
+    ln -s /usr/share/calamares/qml "$root/installer/calamares/qml"
+    install -Dm644 "$engine/modules/partition/libcalamares_viewmodule_lumenpilot.so" \
+        "$root/installer/modules/partition/libcalamares_viewmodule_lumenpilot.so"
+    install -m644 "$engine/modules/partition/module.desc" "$root/installer/modules/partition/"
+    install -m644 "$engine/calamares-version" "$root/installer/"
+    finish 'LumenStep live session and installer' session greeter
+fi
+
 begin desktop all
 finish 'LumenStep complete desktop and applications' session boot accounts calendar contacts files mail store controls "${extra[@]}"
 

@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Device continuity](#continue-on-another-device)
+[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Device continuity](#continue-on-another-device)
 
 Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
@@ -123,6 +123,44 @@ After relaunch, keep unsent authorized work visibly paused in Outbox until **Res
 ## Project inputs
 
 Track each referenced asset by identity and version independently of its path. Preserve timing, placement and edits with an offline placeholder if a drive disappears. **Locate Original** verifies the expected source. **Replace Source…** names the affected occurrences and requires an explicit choice. Never silently substitute a same-named file or cached preview. Block final output while required inputs are missing. Keep the previous export intact and return to the saved range and settings when the source is available.
+
+## Setup flows
+
+Use a setup flow when someone who may never have seen LumenStep has to answer a short series of questions before the computer can do something for them, such as installing the system. It should feel like setting up a new phone. Use a [form](controls.md) for settings people return to, and a [sheet](README.md#3-dialogs-and-feedback) for a single decision inside other work.
+
+**One decision per page.** Every page keeps three places stable: what the page is about (a symbol, a title and one or two sentences), the one decision, and the way forward and back. A page with nothing to ask is a statement with actions only.
+
+* Arrive with a default most people can accept by pressing Return. Skip a page that has nothing to ask: no network page when the computer is online, no language page while there is one language.
+* Write for someone who has never installed an operating system. Name a drive by its maker, its size and what is on it. Keep storage and startup terms out of the main flow. They belong in the saved details.
+* Offer choices as an option list: one Tab stop, arrows select, and a mark that shows the choice without relying on color. A long title or detail wraps. A choice that is unavailable stays visible, disabled, with its reason as the detail. A long list gets a search field. Typing highlights the best match and Return chooses it before the page can continue.
+* Validate on Continue, next to the field or list, and clear the message as soon as the answer changes. Keep what was typed when going back.
+
+**Nothing irreversible before the consequence page.** Every earlier page only collects answers. The last page before the change names the target, says exactly what will be lost and what will be left alone, and repeats the answers that matter. Forward and back keep their places. The act is the trailing button, labeled with what it does, such as **Erase and Install**. The way back is the leading button. After the change starts, show honest progress, say what must stay connected and what the person may do meanwhile, and disable actions that could interrupt it.
+
+**One colored button, and red only for a loss.** Each page has at most one filled button. It is accent for the way forward. On a page that confirms a permanent loss it is danger with white text, the way back beside it is plain, and no other page uses danger on a button. A change the flow can undo, such as going back to a saved copy after saving the present one, is an ordinary primary action.
+
+**The safe action keeps the keyboard.** On a consequence page the way back holds focus when the page arrives, and Return and Escape both take it. The act answers a click, or Space or Return once Tab has reached it. Because it sits where **Continue** sat a moment earlier, it stays disabled for 1000 ms (`confirmArm`) after the page appears, with or without reduced motion, so a double click on the page before cannot reach it.
+
+**When it isn't safe, stop.** Explain why in one plain sentence, give one next step and stop. Never guess, and never offer a workaround the flow cannot verify. Every stopped or failed page offers **Save Details…** with a log that carries no password, and a way to check again once the cause is fixed.
+
+| Input | Result |
+| --- | --- |
+| Return | The primary action. On a consequence page, the way back. A focused button answers for itself |
+| Escape | Back |
+| Tab, Shift+Tab | The decision, then the actions. Focus starts in the decision, and on a consequence page on the way back |
+| Arrows, typing | Move within an option list or filter a searchable one |
+
+While a short check runs, actions stay in place and stop responding. They never move or disappear under the pointer.
+
+**Layout.** The window opens at 960 × 640 and narrows to 320 × 520. From 760 units of content the page uses two panes: a 340-unit lead with the symbol, title and explanation, and the decision beside it at no more than 560 units. Below that it is one column with a smaller symbol, which gives way when the decision needs the room. Text wraps instead of truncating. A narrow option list drops its icon tiles so words keep their room. A list scrolls only when it cannot fit.
+
+**Motion.** A page change is one [interruptible](README.md#motion-has-a-destination) movement in the direction of travel: the outgoing decision leaves over 32 units as the next arrives, and the symbol's shape and glyph morph into the next page's. A chosen item may carry into the following page as its subject, such as the selected drive becoming the drive named on the confirmation. Animate nothing else, use no blur, and keep the page usable during the movement so the flow stays smooth with software rendering. With reduced motion the next page appears complete, with focus placed.
+
+Use LumenKit's [setup flow](../../kit/README.md#build-a-setup-flow) for native implementations. The values are the `setup…` and `optionRow…` [tokens](tokens.json).
+
+**Acceptance.** In Install LumenStep with a sample drive list, complete the flow with the keyboard alone. Go back from the confirmation, change the drive and return: every earlier answer is kept and the confirmation names the new drive. Press Return and Escape on the confirmation: neither starts the install. Repeat at 360 × 640, in dark appearance and with reduced motion: nothing truncates, the symbol and actions stay in place and no page animates under reduced motion. Offer no usable drive, then a failing backend: each stops with a reason, a next step and Save Details…, and the saved file contains no password.
+
+**Rejected** — A single long form shows every question at once and makes the destructive step look like one more field. A wizard that writes as it goes cannot be abandoned safely.
 
 ## Continue on another device
 

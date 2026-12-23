@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Used only when LumenStep runs from the USB drive: the temporary account is
+# signed in at once so the desktop is ready immediately, and signed back in
+# after signing out, because it has no password to type at a sign-in screen.
+[terminal]
+vt = 7
+
+[default_session]
+command = "/usr/lib/lumenstep/installer/live-greeter"
+user = "_greetd"
+
+[initial_session]
+command = "/usr/lib/lumenstep/installer/live-session"
+user = "live"

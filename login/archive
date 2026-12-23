@@ -14,35 +14,13 @@ key=${1:?Supply the full signing key fingerprint}
 [[ $key =~ ^[A-F0-9]{40}$ ]] || exit 2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-pkg=$work/installer
-mkdir -p "$pkg"/{DEBIAN,etc/apt/sources.list.d,usr/share/keyrings,usr/share/doc/lumenstep-archive} "$out"
-cp LICENSE "$pkg/usr/share/doc/lumenstep-archive/copyright"
-cp -r LICENSES "$pkg/usr/share/doc/lumenstep-archive/"
-gpg --batch --export-options export-minimal --export "$key" >"$pkg/usr/share/keyrings/lumenstep-archive.gpg"
-test -s "$pkg/usr/share/keyrings/lumenstep-archive.gpg"
-cat >"$pkg/etc/apt/sources.list.d/lumenstep.sources" <<SOURCES
-Types: deb
-URIs: $uri
-Suites: ./
-Signed-By: /usr/share/keyrings/lumenstep-archive.gpg
-SOURCES
-echo /etc/apt/sources.list.d/lumenstep.sources >"$pkg/DEBIAN/conffiles"
-cat >"$pkg/DEBIAN/control" <<CONTROL
-Package: lumenstep-archive
-Version: $version
-Architecture: all
-Section: admin
-Priority: optional
-Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
-Depends: ca-certificates
-Description: LumenStep APT source and archive signing key for $distribution
- Installs a dedicated public key and Deb822 source for LumenStep updates.
-CONTROL
-chmod -R a+rX "$pkg"
-mkdir "$work/repo"
+gpg --batch --export-options export-minimal --export "$key" >"$work/lumenstep-archive.gpg"
+mkdir -p "$work/repo" "$out"
 cp "$packages"/lumenstep-*_"$version"_*.deb "$work/repo/"
+# The live session and installer exist on the ISO only.
+rm -f "$work/repo"/lumenstep-installer_*.deb
+bash login/archive-package "$work/lumenstep-archive.gpg" "$uri" "$work/repo"
 cd "$work/repo"
-dpkg-deb --root-owner-group --build "$pkg" .
 # Keep every architecture. The default retains one entry per package name.
 dpkg-scanpackages --multiversion . /dev/null >Packages
 architectures=$(awk '/^Architecture:/ && $2 != "all" {print $2}' Packages | sort -u | paste -sd' ')
@@ -59,7 +37,7 @@ gzip -n -9 <Packages >Packages.gz
 } >Release
 gpg --local-user "$key" --digest-algo SHA256 --clearsign -o InRelease Release
 gpg --local-user "$key" --armor --detach-sign -o Release.gpg Release
-gpgv --keyring "$pkg/usr/share/keyrings/lumenstep-archive.gpg" InRelease
+gpgv --keyring "$work/lumenstep-archive.gpg" InRelease
 sha256sum ./*.deb >SHA256SUMS
 gpg --local-user "$key" --armor --detach-sign -o SHA256SUMS.asc SHA256SUMS
 rm -f "$out"/lumenstep-*.deb

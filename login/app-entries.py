@@ -31,6 +31,8 @@ APPS = {
     'fonts': ('Fonts', 'Utility', 'typefaces', 'font/ttf;font/otf'),
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),
     'calculator': ('Calculator', 'Utility;Calculator', 'math', ''),
+    'installer': ('Install LumenStep', 'System', 'install;setup;drive', ''),
+    'restore': ('Restore LumenStep', 'System;Settings', 'restore;snapshot;saved copy;go back;undo update;recover;rollback', ''),
     'dictionary': ('Dictionary', 'Office;Dictionary', 'words;definitions', ''),
     'chess': ('Chess', 'Game;BoardGame', 'board game', ''),
     'terminal': ('Terminal', 'System;TerminalEmulator', 'shell;command line', ''),
@@ -55,6 +57,8 @@ WM_CLASSES = {
     'fonts': 'LumenFonts',
     'activity': 'LumenActivity',
     'calculator': 'LumenCalculator',
+    'installer': 'LumenInstaller',
+    'restore': 'LumenRestore',
     'dictionary': 'LumenDictionary',
     'chess': 'LumenChess',
     'terminal': 'LumenTerminal',
@@ -156,9 +160,11 @@ export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{pac
         'X-TerminalArgTitle=-T\n'
         'X-TerminalArgDir=--working-directory=\n'
     ) if package == 'terminal' else ''
+    # Other desktops list these beside their own apps, so the name says whose it is.
+    name = title if 'LumenStep' in title else f'{title} (LumenStep)'
     entry.write_text(f'''[Desktop Entry]
 Type=Application
-Name={title} (LumenStep)
+Name={name}
 Icon={icon}
 Categories={categories};
 Keywords={keywords};

@@ -1,0 +1,520 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Saved copies of LumenStep, and the way back to one.
+
+    restore list            the copies that can be restored, as JSON
+    restore apply NUMBER    go back to that copy (root)
+    restore menu            refresh the copies offered when the computer starts (root)
+    restore tidy            remove what earlier restores set aside, except the newest (root)
+    restore console         ask in plain text, on a computer started from a copy (root)
+
+snapper takes the copies, Btrfs Assistant puts one back and grub-btrfs writes
+the entries that start one. This script asks them, checks their answers and
+reports in plain words. It arranges no drive itself.
+
+A copy holds the system: apps, settings shared by everyone, and updates. Home
+folders are a separate part of the drive and are never copied or put back.
+"""
+import datetime
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+CONFIG = '/etc/snapper/configs/root'
+STATE = '/run/lumenstep-restore'
+LOG = '/var/log/lumenstep-restore.log'
+GRUB = '/boot/grub'
+GENERATOR = '/etc/grub.d/41_snapshots-btrfs'
+SYSTEM = '@rootfs'
+COPIES = '@snapshots'
+COPY = re.compile(r'^/@snapshots/([1-9][0-9]*)/snapshot$')
+SET_ASIDE = re.compile(r'^@rootfs_backup_[0-9TZ:.\-]+$')
+PATH = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'}
+# Btrfs Assistant's first step either happens or changes nothing. When nothing
+# changed, asking again is safe.
+ATTEMPTS = 3
+
+
+class Stop(Exception):
+    """A reason to stop, with what is known about the system."""
+    def __init__(self, code, message, changed=False):
+        super().__init__(message)
+        self.code, self.changed = code, changed
+
+
+def say(**report):
+    try:
+        sys.stdout.write(json.dumps(report) + '\n')
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
+def note(text):
+    """Keep a record on the part of the drive that copies never replace."""
+    try:
+        with open(LOG, 'a') as log:
+            log.write(f'{datetime.datetime.now().isoformat(timespec="seconds")} {text}\n')
+    except OSError:
+        pass
+
+
+def run(command, check=True, env=None):
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            errors='replace', env={**PATH, **(env or {})}, cwd='/')
+    if check and result.returncode:
+        note(f'{command[0]} failed ({result.returncode}): {result.stderr.strip()[-2000:]}')
+        raise Stop('tool', f'{command[0]} failed')
+    return result
+
+
+def mounted(path):
+    """What is mounted at path: (kind, part of the drive, drive identifier)."""
+    result = run(['findmnt', '-n', '-o', 'FSTYPE,FSROOT,UUID', '--mountpoint', path], check=False)
+    fields = result.stdout.split()
+    return tuple(fields) if len(fields) == 3 else ('', '', '')
+
+
+def layout():
+    """Returns (drive identifier, number of the copy this system started from
+    or None). Raises Stop where LumenStep cannot restore: only the arrangement
+    the installer makes is supported, because that is the one that is tested."""
+    kind, part, drive = mounted('/')
+    copies = mounted('/.snapshots')
+    started = COPY.match(part)
+    if kind != 'btrfs' or copies != ('btrfs', '/' + COPIES, drive) or not (part == '/' + SYSTEM or started):
+        raise Stop('unsupported', 'This drive is not arranged the way LumenStep arranges it')
+    if not os.path.isfile(CONFIG):
+        raise Stop('off', 'Saved copies are not turned on')
+    return drive, int(started.group(1)) if started else None
+
+
+LABELS = {
+    ('pre', 'apt'): ('before-update', 'Before an update'),
+    ('post', 'apt'): ('after-update', 'After an update'),
+    ('single', 'boot'): ('startup', 'When the computer started'),
+    ('single', 'timeline'): ('automatic', 'Saved automatically'),
+    ('single', 'installed'): ('installed', 'When LumenStep was installed'),
+    ('single', 'Before restoring'): ('before-restore', 'Before going back to an earlier copy'),
+}
+
+
+def copies():
+    """The copies snapper holds, newest first."""
+    command = ['snapper', '--jsonout', '--iso', '-c', 'root', 'list', '--disable-used-space',
+               '--columns', 'number,type,date,description']
+    if os.geteuid() == 0:
+        # Works while snapper's own service is stopped or unreachable, as it
+        # is when the computer started from a copy.
+        command.insert(1, '--no-dbus')
+    result = run(command, check=False)
+    if result.returncode:
+        denied = 'permission' in result.stderr.lower()
+        raise Stop('denied' if denied else 'tool', 'The saved copies could not be listed')
+    found = []
+    for entry in json.loads(result.stdout).get('root', []):
+        number, date = entry.get('number'), entry.get('date') or ''
+        if not isinstance(number, int) or number < 1 or not date:
+            continue
+        description = str(entry.get('description') or '').strip()
+        kind, label = LABELS.get((entry.get('type'), description), ('named', description or 'Saved copy'))
+        found.append({'number': number, 'date': date.replace(' ', 'T'), 'kind': kind, 'label': label})
+    return sorted(found, key=lambda copy: (copy['date'], copy['number']), reverse=True)
+
+
+def listing():
+    try:
+        _, started = layout()
+        say(event='copies', copies=copies(), started=started)
+    except Stop as stop:
+        say(event='unavailable', code=stop.code, message=str(stop))
+        return 1
+    return 0
+
+
+def parts():
+    """Every part of the drive, as path -> (own identifier, identifier of the
+    part it was copied from)."""
+    found = {}
+    for line in run(['btrfs', 'subvolume', 'list', '-q', '-u', '/']).stdout.splitlines():
+        match = re.search(r'parent_uuid (\S+)\s+uuid (\S+) path (.+)$', line)
+        if match:
+            found[match.group(3).removeprefix('<FS_TREE>/')] = (match.group(2), match.group(1))
+    return found
+
+
+def only_one(wait=0):
+    """One change to the drive at a time, waiting up to that many seconds for
+    another to finish."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    lock = os.open(STATE + '/lock', os.O_WRONLY | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(lock)
+                raise Stop('busy', 'A restore is already running') from None
+            time.sleep(0.2)
+
+
+def apply(number):
+    drive, started = layout()
+    # Saving a copy sets off a refresh of the startup entries. Let one that is
+    # under way finish first.
+    lock = only_one(wait=30)
+    # Whoever asked has been let in, and the work begins.
+    say(event='started', number=number)
+    try:
+        put_back(number, drive, started)
+    finally:
+        os.close(lock)
+    say(event='done', number=number)
+
+
+def held_read_only(drive):
+    """Whether something has the whole drive mounted read-only. Btrfs Assistant
+    works through the first mount of the whole drive it finds and can change
+    nothing through that one. Tools that list the copies, grub-btrfs among
+    them, leave such a mount for a moment."""
+    listed = run(['findmnt', '-rn', '-t', 'btrfs', '-o', 'UUID,FSROOT,OPTIONS'], check=False).stdout
+    return any(fields[:2] == [drive, '/'] and 'ro' in fields[2].split(',')
+               for fields in map(str.split, listed.splitlines()) if len(fields) == 3)
+
+
+def put_back(number, drive, started):
+    chosen = next((copy for copy in copies() if copy['number'] == number), None)
+    source = f'{COPIES}/{number}/snapshot'
+    before = parts()
+    if not chosen or source not in before or SYSTEM not in before:
+        raise Stop('missing', 'That copy no longer exists')
+    note(f'restoring copy {number} ({chosen["date"]}, {chosen["label"]}); started from {started or "the system"}')
+
+    if started is None:
+        # Keep a way back to how things are now. The running system can make
+        # one; a system started from a copy cannot, and what it replaces is
+        # set aside instead.
+        run(['snapper', '--no-dbus', '-c', 'root', 'create', '--description', 'Before restoring',
+             '--cleanup-algorithm', 'number', '--userdata', 'important=yes'], check=False)
+        before = parts()
+
+    quiet = {'QT_QPA_PLATFORM': 'offscreen', 'XDG_RUNTIME_DIR': STATE, 'HOME': STATE}
+    for _ in range(ATTEMPTS):
+        patience = time.monotonic() + 20
+        while held_read_only(drive) and time.monotonic() < patience:
+            time.sleep(0.5)
+        index = None
+        for line in run(['btrfs-assistant-bin', '--list'], env=quiet).stdout.splitlines():
+            fields = line.split('\t')
+            if len(fields) >= 7 and fields[2] == str(number) and fields[5] == source:
+                # Btrfs Assistant must agree on what would be replaced and where.
+                if fields[1] != SYSTEM or fields[6] != drive:
+                    raise Stop('unsupported', 'Btrfs Assistant would not replace the system')
+                index = fields[0]
+        if index is None:
+            raise Stop('missing', 'Btrfs Assistant does not list that copy')
+
+        result = run(['btrfs-assistant-bin', '--restore', index], check=False, env=quiet)
+        note(result.stdout.strip()[-2000:])
+        after = parts()
+        # The system is now a copy of the chosen copy, and the old one is set aside.
+        replaced = after.get(SYSTEM, ('', ''))
+        if not result.returncode and replaced[1] == before[source][0] and replaced[0] != before[SYSTEM][0]:
+            note(f'copy {number} is in place; it starts the next time the computer does')
+            return
+        note(f'restore failed ({result.returncode}): {result.stderr.strip()[-2000:]}')
+        if after != before:
+            # Part of it happened. Trying again could make matters worse.
+            raise Stop('failed', 'The copy could not be put back', changed=after.get(SYSTEM) != before.get(SYSTEM))
+        time.sleep(1)
+    raise Stop('failed', 'The copy could not be put back')
+
+
+def text_mode():
+    """Give the screen and keyboard back to plain text, in case whatever drew
+    last did not."""
+    for request, value in ((0x4B3A, 0), (0x4B45, 3)):   # KDSETMODE KD_TEXT, KDSKBMODE K_UNICODE
+        try:
+            fcntl.ioctl(sys.stdout.fileno(), request, value)
+        except (OSError, ValueError):
+            pass
+
+
+def show(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def typed(prompt):
+    """A line from the keyboard. The prompt goes to the screen: input() would
+    send it to the log."""
+    show(prompt)
+    return input().strip().lower()
+
+
+CONSOLE_STOPS = {
+    False: 'The copy could not be put back. Nothing was changed.\n'
+           'After the restart, choose Restore LumenStep on the first screen and pick another copy.',
+    True: 'The restore did not finish, so LumenStep may not start the way it should.\n'
+          'Your own files were not changed. If LumenStep does not start after the restart,\n'
+          'choose Restore LumenStep on the first screen and pick another copy.',
+    None: 'The restore stopped, and LumenStep cannot tell how far it got.\n'
+          'Your own files were not changed. If LumenStep does not start after the restart,\n'
+          'choose Restore LumenStep on the first screen and pick another copy.',
+}
+
+
+def console():
+    """The restore screen in plain text. A copy may hold a desktop that cannot
+    draw anything, and the person who chose it still needs their answer asked."""
+    try:
+        drive, started = layout()
+    except Stop:
+        return 1
+    if started is None:
+        return 1
+    text_mode()
+    try:
+        chosen = next((copy for copy in copies() if copy['number'] == started), None)
+    except Stop:
+        chosen = None
+    name = f'{friendly(chosen["date"])} - {chosen["label"]}' if chosen else 'A saved copy'
+    show(f'''\033[2J\033[H
+  Restore LumenStep
+
+  This computer was started from a saved copy:
+
+      {name}
+
+  Going back to it puts apps and system settings back the way they were then.
+  Your own files are kept. The system you have now is set aside, not erased.
+
+  Type R and press Enter to restore this copy.
+  Type S and press Enter to restart without restoring.
+
+''')
+    answer = ''
+    while answer not in ('r', 's'):
+        try:
+            answer = typed('  > ')
+        except EOFError:
+            return 1
+    if answer == 'r':
+        show('\n  Restoring LumenStep. Keep the computer on. This takes less than a minute.\n')
+        changed = False
+        try:
+            lock = only_one(wait=30)
+            try:
+                put_back(started, drive, started)
+            finally:
+                os.close(lock)
+            result = 'LumenStep is restored.'
+        except Stop as stop:
+            result = CONSOLE_STOPS[stop.changed]
+        except (OSError, ValueError) as error:
+            note(f'unexpected: {error!r}')
+            result = CONSOLE_STOPS[None]
+        show('\n  ' + result.replace('\n', '\n  ') + '\n')
+    try:
+        typed('\n  Press Enter to restart. ')
+    except EOFError:
+        pass
+    run(['systemctl', 'reboot'], check=False)
+    time.sleep(120)   # The computer goes down under this.
+    return 0
+
+
+def friendly(date):
+    try:
+        moment = datetime.datetime.fromisoformat(date)
+    except ValueError:
+        return date
+    hour = moment.hour % 12 or 12
+    return f'{moment:%a %b} {moment.day}, {hour}:{moment:%M} {"AM" if moment.hour < 12 else "PM"}'
+
+
+OFFERED = 12
+# Copies taken on a schedule may well hold the problem someone is trying to
+# leave behind. A few of each are offered, and copies made for a reason fill
+# the rest of the list.
+ROUTINE = {'startup': 2, 'automatic': 3}
+
+
+def offered(found):
+    """The copies to offer when the computer starts, newest first."""
+    chosen, routine = [], dict(ROUTINE)
+    for copy in found:
+        if copy['kind'] in routine:
+            if not routine[copy['kind']]:
+                continue
+            routine[copy['kind']] -= 1
+        chosen.append(copy)
+    return chosen[:OFFERED]
+
+
+def plain(menu, labels):
+    """grub-btrfs lists each copy as a menu of its own, holding one entry per
+    kernel under file names. Keep its entries exactly as it wrote them, and
+    show one line per copy that says when it was saved and why. labels maps
+    the number of each copy to offer to its line, in the order to show them."""
+    entries, block = {}, None
+    for line in menu.splitlines():
+        if block is None:
+            if line.startswith("submenu '"):
+                block = []
+        elif line == '}':
+            # Each entry of the block ends with a line holding only "    }".
+            chosen, current = None, None
+            for inner in block:
+                if inner.startswith("    menuentry '"):
+                    current = []
+                elif current is not None and inner == '    }':
+                    kernel = re.search(r'^\s+linux "[^"]*/vmlinuz-([^"]+)"[^\n]*subvol="@snapshots/(\d+)/snapshot"',
+                                       '\n'.join(current), re.M)
+                    if kernel:
+                        version = [int(piece) if piece.isdigit() else piece
+                                   for piece in re.split(r'(\d+)', kernel.group(1))]
+                        if chosen is None or version > chosen[0]:
+                            chosen = (version, int(kernel.group(2)), current)
+                    current = None
+                elif current is not None:
+                    current.append(inner)
+            if chosen:
+                entries[chosen[1]] = chosen[2]
+            block = None
+        else:
+            block.append(line)
+    text = []
+    for number, label in labels.items():
+        if number not in entries:
+            continue
+        title = label.replace("'", '').replace('\\', '')
+        text.append(f"menuentry '{title}' --class snapshots --class gnu-linux --class gnu --class os {{")
+        text.extend(line[4:] if line.startswith('    ') else line for line in entries[number])
+        text.append('}')
+    return '\n'.join(text) + '\n' if text else None
+
+
+def menu(generate=True):
+    """Refresh the copies offered when the computer starts. grub-btrfs writes
+    them; with generate off, only word what it has written."""
+    try:
+        _, started = layout()
+    except Stop:
+        return 0
+    # A system started from a copy cannot write to itself, and need not.
+    if started is not None or not os.access(GENERATOR, os.X_OK):
+        return 0
+    target = GRUB + '/grub-btrfs.cfg'
+    if generate:
+        try:
+            with open(GRUB + '/grub.cfg', errors='replace') as file:
+                known = 'grub-btrfs.cfg' in file.read()
+        except OSError:
+            return 0
+        # grub-btrfs adds its line to the main menu the first time. After
+        # that it only rewrites its own file.
+        if run(['update-grub'] if not known else [GENERATOR], check=False).returncode:
+            return 1
+    try:
+        labels = {copy['number']: f'{friendly(copy["date"])} - {copy["label"]}' for copy in offered(copies())}
+        with open(target, errors='replace') as file:
+            worded = plain(file.read(), labels)
+    except (Stop, OSError):
+        return 0
+    if not worded:
+        return 0
+    with tempfile.NamedTemporaryFile('w', dir=GRUB, prefix='.restore-', delete=False) as draft:
+        draft.write(worded)
+    # GRUB reads this file before anything else is running. Only a version it
+    # can parse may replace the one grub-btrfs wrote.
+    if run(['grub-script-check', draft.name], check=False).returncode == 0:
+        os.chmod(draft.name, 0o644)
+        os.replace(draft.name, target)
+    else:
+        os.unlink(draft.name)
+    return 0
+
+
+def tidy():
+    """Each restore sets the replaced system aside. Keep the newest, which is
+    the only record of a system that would not start, and remove the others."""
+    try:
+        drive, started = layout()
+    except Stop:
+        return 0
+    if started is not None:
+        return 0
+    aside = sorted(path for path in parts() if SET_ASIDE.match(path))
+    if len(aside) < 2:
+        return 0
+    top = STATE + '/drive'
+    os.makedirs(top, mode=0o700, exist_ok=True)
+    run(['mount', '-o', 'subvolid=5,noatime', f'UUID={drive}', top])
+    try:
+        for path in aside[:-1]:
+            # A system that held parts of its own needs them removed with it.
+            gone = any(run(['btrfs', 'subvolume', 'delete', *how, f'{top}/{path}'], check=False).returncode == 0
+                       for how in ([], ['--recursive']))
+            note(f'removed {path}' if gone else f'could not remove {path}')
+    finally:
+        run(['umount', top], check=False)
+    return 0
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else ''
+    if action == 'list' and len(sys.argv) == 2:
+        return listing()
+    if action not in ('apply', 'menu', 'tidy', 'ready', 'console'):
+        sys.exit(__doc__)
+    if action == 'ready':
+        try:
+            layout()
+        except Stop:
+            return 1
+        return 0
+    if os.geteuid() != 0:
+        say(event='failed', code='denied', message='This needs an administrator', changed=False)
+        return 1
+    if action == 'console':
+        return console()
+    if action == 'menu' and sys.argv[2:] == ['--word']:
+        # Called while the entries are being written, by whoever is writing them.
+        return menu(generate=False)
+    if action in ('menu', 'tidy'):
+        try:
+            lock = only_one(wait=120)
+        except Stop:
+            return 0   # A restore is under way. The entries are refreshed at the next start.
+        try:
+            return menu() if action == 'menu' else tidy()
+        except Stop:
+            return 1
+        finally:
+            os.close(lock)
+    try:
+        # Anything but the number of a copy names no copy, and changes nothing.
+        number = int(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[2].isascii() and sys.argv[2].isdigit() else 0
+        if number < 1:
+            raise Stop('missing', 'No copy was named')
+        apply(number)
+    except Stop as stop:
+        say(event='failed', code=stop.code, message=str(stop), changed=stop.changed)
+        return 1
+    except (OSError, ValueError) as error:
+        note(f'unexpected: {error!r}')
+        say(event='failed', code='tool', message='The restore stopped unexpectedly', changed=None)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

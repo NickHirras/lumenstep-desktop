@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The one screen a computer shows after it was started from a saved copy:
+# Restore LumenStep, with nothing around it. A copy cannot be written to, so no
+# desktop, account or home folder is opened. lumenstep-restore-screen.service
+# runs this as root on its own display.
+set -euo pipefail
+umask 077
+root=/usr/lib/lumenstep
+[[ $(id -u) == 0 && -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR ]]
+if [[ ${1:-} == --app ]]; then
+    unset LD_LIBRARY_PATH
+    picture=$root/opt/LumenGreeter.app/Resources/Dusk.png
+    if [[ -f $picture ]]; then swaybg -i "$picture" -m fill & else swaybg -c '#1b1d2a' & fi
+    export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
+    "$root/opt/lumen/gpbs" --no-fork &
+    cd "$HOME"
+    # A mark that the screen could be shown. Without one the question is
+    # asked in plain text instead.
+    if "$root/opt/LumenRestore.app/LumenRestore" -GSBackend libgnustep-wayland \
+        -GSTheme "$root/work/build/Lumen.theme" -GSSuppressAppIcon YES -LumenRestoreScreen YES; then
+        touch "$HOME/shown"
+    fi
+    # The app is all there is. When it ends, so does the screen, and the
+    # service starts it again.
+    kill "${LABWC_PID:-$PPID}" 2>/dev/null || :
+    exit 0
+fi
+runtime=$(mktemp -d "$XDG_RUNTIME_DIR/lumen-restore.XXXXXXXX")
+trap 'rm -rf -- "$runtime"' EXIT
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+# Everything the screen writes goes to memory. The copy stays as it was saved.
+export HOME="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data" XDG_CACHE_HOME="$runtime/cache"
+export XDG_SESSION_TYPE=wayland GNUSTEP_USER_ROOT="$runtime/GNUstep"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+cp "$root/restore/rc.xml" "$runtime/"
+# Read only the system keyboard layout identifiers, never source shell code.
+layout=$(sed -nE 's/^XKBLAYOUT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
+export XKB_DEFAULT_LAYOUT="${layout:-us}"
+variant=$(sed -nE 's/^XKBVARIANT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
+export XKB_DEFAULT_VARIANT="$variant"
+printf 'XKB_DEFAULT_LAYOUT=%s\n' "$XKB_DEFAULT_LAYOUT" >"$runtime/environment"
+if [[ -x $root/opt/lumen/labwc-native && -x $root/opt/LumenRestore.app/LumenRestore ]]; then
+    LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
+        -C "$runtime" -S "$root/restore/screen --app" || :
+fi
+[[ ! -e $runtime/shown ]] || exit 0
+# This copy holds a desktop that cannot draw, which may be why it was left
+# behind. Ask on the plain screen it was started on.
+screen=$(tty 2>/dev/null) && [[ -c $screen ]] || screen=/dev/tty7
+rm -rf -- "$runtime"
+trap - EXIT
+exec "$root/restore/restore" console <"$screen" >"$screen"

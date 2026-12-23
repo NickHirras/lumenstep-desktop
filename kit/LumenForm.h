@@ -11,6 +11,8 @@
 - (void)submitForm:(LMForm *)form;
 @optional
 - (BOOL)form:(LMForm *)form acceptsValue:(NSString *)value forKey:(NSString *)key;
+// Follows each edit, for help that depends on the value. Never validate here.
+- (void)form:(LMForm *)form didChangeValueForKey:(NSString *)key;
 @end
 
 // A single-column form. Validation is synchronous and must be side-effect free.
@@ -25,7 +27,7 @@
     NSTextField *accessoryHelp;
     NSString *resultExample;
     CGFloat textScale;
-    BOOL touch, layingOut, submitting;
+    BOOL touch, layingOut, submitting, hosted;
 }
 - (id)initWithFrame:(NSRect)frame title:(NSString *)title action:(NSString *)verb
       resultExample:(NSString *)example delegate:(id<LMFormDelegate>)delegate;
@@ -41,6 +43,10 @@
 - (NSButton *)primaryButton;
 - (void)submit:(id)sender;
 - (void)showResult:(NSString *)message;
+// A host such as LMSetupFlow supplies the title, the margins and the action
+// that calls submit:. Actions added with addAction: stay under the fields.
+- (void)setHosted:(BOOL)flag;
+- (void)setHelp:(NSString *)help forKey:(NSString *)key;
 @end
 
 // One decision per owner. Return cancels unless a safe default is explicitly offered. The target receives one

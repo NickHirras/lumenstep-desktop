@@ -33,6 +33,10 @@ COPY activity activity
 COPY calculator calculator
 COPY dictionary dictionary
 COPY chess chess
+COPY installer/app installer/app
+COPY installer/start installer/start
+COPY restore/app restore/app
+COPY restore/start restore/start
 COPY gorm/sample /work/gorm/sample
 COPY gorm/start /work/gorm/start
 COPY projectcenter /work/projectcenter

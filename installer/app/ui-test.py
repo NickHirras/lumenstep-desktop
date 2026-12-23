@@ -1,0 +1,479 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Drive the installer app by keyboard against stand-in helpers and capture every page.
+
+Nothing here can reach a drive: the engine and the network helper are the
+scripts in installer/app/test. Run through installer/app/ui-test.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+APP, THEME, OUT, FAKES = sys.argv[1:5]
+ONLY = sys.argv[5:]
+RUNTIME = os.environ['XDG_RUNTIME_DIR']
+PASSWORD = 'tide pool 42'
+
+
+class Installer:
+    def __init__(self, drives='windows', network='none', install='ok', size=(960, 640), app=APP, **settings):
+        self.state = tempfile.mkdtemp(prefix='installer-state-')
+        self.saved = f'{self.state}/details.txt'
+        self.set(drives=drives, network=network, install=install, **settings)
+        with open(f'{self.state}/details.log', 'w') as log:
+            log.write('Sample engine log\nuser password hash [hidden]\n')
+        restart = f'{self.state}/restart'
+        with open(restart, 'w') as script:
+            script.write(f'#!/bin/sh\ntouch {self.state}/restarted\n')
+        os.chmod(restart, 0o755)
+        env = dict(os.environ, LUMEN_INSTALLER_ENGINE=f'{FAKES}/fake-engine',
+                   LUMEN_INSTALLER_NETWORK=f'{FAKES}/fake-network', LI_FAKE_STATE=self.state,
+                   LUMEN_INSTALLER_RESTART=restart, LUMEN_INSTALLER_DETAILS=f'{self.state}/details.log',
+                   LUMEN_INSTALLER_SAVE_TO=self.saved)
+        try:
+            os.unlink(f'{RUNTIME}/lumenstep-installer.page')
+        except OSError:
+            pass
+        self.log = open(f'{self.state}/app.log', 'w')
+        self.process = subprocess.Popen(
+            [f'{app}/LumenInstaller', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES',
+             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stderr=self.log, stdout=self.log)
+        self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^Install LumenStep$').split()[0]
+        self.xdo('windowmove', self.window, '40', '40', 'windowsize', self.window, str(size[0]), str(size[1]))
+        self.xdo('windowfocus', self.window, 'sleep', '.5')
+        self.wait('welcome')
+
+    def set(self, **settings):
+        for name, value in settings.items():
+            with open(f'{self.state}/{name.replace("_", "-")}', 'w') as file:
+                file.write(f'{value}\n')
+
+    def xdo(self, *args):
+        return subprocess.run(['xdotool', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def page(self):
+        try:
+            with open(f'{RUNTIME}/lumenstep-installer.page') as file:
+                return file.read().strip()
+        except OSError:
+            return ''
+
+    def wait(self, page, seconds=10, settle=.7):
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.page() == page:
+                # Let the page settle: the transition takes about a third of a second.
+                time.sleep(settle)
+                return
+            if self.process.poll() is not None:
+                raise AssertionError(f'The app exited while waiting for {page}:\n' + open(self.log.name).read())
+            time.sleep(.05)
+        raise AssertionError(f'Expected page {page}, still on {self.page()}')
+
+    def key(self, *names, pause=.2):
+        for name in names:
+            self.xdo('key', '--clearmodifiers', name)
+            time.sleep(pause)
+
+    def type(self, text):
+        self.xdo('type', '--delay', '25', '--clearmodifiers', text)
+        time.sleep(.3)
+
+    def click_erase(self):
+        """Click where the page's trailing action sits."""
+        size = dict(line.split('=') for line in self.xdo('getwindowgeometry', '--shell', self.window).splitlines())
+        self.xdo('mousemove', '--window', self.window, str(int(size['WIDTH']) - 90), str(int(size['HEIGHT']) - 44),
+                 'sleep', '.1', 'mousedown', '1', 'sleep', '.1', 'mouseup', '1')
+        self.xdo('mousemove', '--window', self.window, str(int(size['WIDTH']) // 2), '20')
+
+    def reach_erase(self):
+        """Erasing takes a deliberate reach. The button answers a second after
+        the page appears, and Tab moves to it from the way back."""
+        time.sleep(1.2)
+        self.key('Tab')
+
+    def go(self, page, *keys):
+        """Press the keys, then expect to arrive on the page."""
+        self.key(*(keys or ('Return',)))
+        self.wait(page)
+
+    def shot(self, name, settle=.3):
+        time.sleep(settle)
+        subprocess.run(['import', '-window', self.window, f'{OUT}/{name}.png'], check=True)
+
+    def request(self):
+        with open(f'{self.state}/request.json') as file:
+            return json.load(file)
+
+    def close(self, expect_exit=True):
+        if self.process.poll() is None:
+            self.xdo('key', '--clearmodifiers', 'ctrl+w')
+            try:
+                self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+                if expect_exit:
+                    raise AssertionError('The app did not exit when its window closed')
+        self.log.close()
+        log = open(self.log.name).read()
+        if any(word in log.lower() for word in ('exception', 'unrecognized selector', 'assertion')):
+            raise AssertionError('The app logged a problem:\n' + log)
+
+    # The questions between the welcome and the drive, answered from the keyboard.
+    def answer(self, shots=None, name='Maya Lin'):
+        shots = shots or (lambda _: None)
+        self.go('keyboard')
+        shots('keyboard')
+        self.go('internet.none')
+        shots('offline')
+        self.go('name')
+        self.type(name)
+        shots('name')
+        self.go('password')
+        self.type(PASSWORD)
+        self.key('Tab')
+        self.type(PASSWORD)
+        shots('password')
+        self.go('place')
+        self.type('chic')
+        self.key('Return')
+        shots('place')
+        self.go('drive')
+
+
+def appearance(mode):
+    with open(f'{RUNTIME}/lumen-appearance', 'w') as file:
+        file.write(f'{mode} 4263EB 0\n')
+    time.sleep(.3)
+
+
+def whole_drive():
+    """The whole flow on one drive with Windows, offline, by keyboard alone."""
+    appearance('light')
+    app = Installer(probe_delay=6)
+    app.shot('01-welcome')
+    # The drives are still being looked at, so the app says so instead of guessing.
+    app.go('checking')
+    app.shot('02-checking')
+    app.wait('keyboard', 12)
+    app.shot('03-keyboard')
+    # Typing offers a match without choosing it. Return takes the offer, not the page.
+    app.type('germ')
+    app.shot('04-keyboard-search')
+    app.key('Return')
+    assert app.page() == 'keyboard'
+    app.key('Tab', 'Tab')
+    app.type('zy')
+    app.shot('05-keyboard-chosen')
+    app.go('internet.none')
+    app.shot('06-offline')
+    # Try Again finds no change and says so. Offline is still a way forward.
+    app.key('shift+Tab', 'space', pause=.6)
+    time.sleep(.8)
+    app.shot('07-offline-still')
+    app.key('Tab')
+    app.go('name')
+    app.shot('08-name-empty')
+    # Continuing without a name explains what is missing and stays put.
+    app.key('Return')
+    assert app.page() == 'name'
+    app.shot('09-name-missing')
+    app.type('Maya Lin')
+    app.shot('10-name')
+    app.go('password')
+    app.type('short')
+    app.key('Return')
+    assert app.page() == 'password'
+    app.shot('11-password-short')
+    app.key('ctrl+a')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD + 'x')
+    app.key('Return')
+    assert app.page() == 'password'
+    app.shot('12-password-mismatch')
+    app.key('ctrl+a')
+    app.type(PASSWORD)
+    app.shot('13-password')
+    app.go('place')
+    app.shot('14-place-empty')
+    app.key('Return')
+    assert app.page() == 'place'
+    app.shot('15-place-missing')
+    app.type('chic')
+    app.shot('16-place-search')
+    app.key('Return')
+    app.shot('17-place')
+    app.go('drive')
+    app.shot('18-drive')
+    app.go('confirm')
+    app.shot('19-confirm')
+    # Return and Escape are both the safe way out of the confirmation.
+    app.go('drive')
+    app.go('confirm')
+    app.go('drive', 'Escape')
+    # The button that erases sits where Continue was. A second click that
+    # lands on it as the page arrives does nothing.
+    app.key('Return', pause=0)
+    app.wait('confirm', settle=0)
+    app.click_erase()
+    time.sleep(.3)
+    assert app.page() == 'confirm' and not os.path.exists(f'{app.state}/request.json'), 'An early click erased the drive'
+    app.go('drive', 'Escape')
+    # Escape goes back a page everywhere else. Answers are kept.
+    app.go('place', 'Escape')
+    app.shot('20-place-kept')
+    app.go('drive')
+    app.go('confirm')
+    assert not os.path.exists(f'{app.state}/request.json'), 'The engine was asked to install before the confirmation'
+    # Erasing takes a deliberate reach: move to the action, then press it.
+    app.reach_erase()
+    app.shot('21-confirm-erase-focused')
+    app.set(pace=0.35)
+    app.go('installing', 'space')
+    time.sleep(1.6)
+    app.shot('22-installing')
+    app.wait('done', 30)
+    app.shot('23-done')
+    request = app.request()
+    assert request['action'] == 'install' and request['mode'] == 'erase', request
+    assert request['drive'] == {'path': '/dev/nvme0n1', 'size': 500 * 1000 ** 3, 'model': 'Samsung SSD 980 PRO 500GB'}, request
+    user = request['user']
+    assert (user['name'], user['login'], user['password']) == ('Maya Lin', 'maya', PASSWORD), {**user, 'password': '…'}
+    # Named for the kind of computer this runs on.
+    assert user['computer'] in ('maya-laptop', 'maya-desktop', 'maya-computer'), user['computer']
+    assert request['timezone'] == 'America/Chicago' and request['language'] == 'en_US.UTF-8', request
+    assert request['keyboard'] == {'layout': 'de', 'variant': ''}, request['keyboard']
+    app.key('Return')
+    time.sleep(.8)
+    assert os.path.exists(f'{app.state}/restarted'), 'Restart Now did not restart'
+    app.close()
+
+
+def wifi():
+    """Joining Wi-Fi: a wrong password, then the right one."""
+    appearance('light')
+    app = Installer(network='wifi', scan_delay=2.5)
+    app.go('keyboard')
+    app.go('internet')
+    app.shot('30-internet-looking', settle=0)
+    time.sleep(2.2)
+    app.shot('31-internet')
+    # Connect with nothing chosen asks for a choice.
+    app.key('Return')
+    app.shot('32-internet-choose')
+    app.key('Down')
+    app.shot('33-internet-chosen')
+    app.go('internet.password')
+    app.shot('34-wifi-password')
+    app.type('wrong horse')
+    app.key('Return', pause=.25)
+    app.shot('35-wifi-connecting', settle=0)
+    time.sleep(1.5)
+    assert app.page() == 'internet.password'
+    app.shot('36-wifi-rejected')
+    app.key('ctrl+a')
+    app.type('correct horse')
+    app.go('name')
+    join = json.load(open(f'{app.state}/join.json'))
+    assert join == {'ssid': 'Harbor House', 'password': 'correct horse'}, join
+    # Now online, Back from the name skips the question that is settled.
+    app.go('keyboard', 'Escape')
+    app.close()
+
+
+def stops():
+    """Every way the flow stops, each with its next step and a saved report."""
+    appearance('light')
+    app = Installer(drives='small')
+    app.go('stop.small')
+    app.shot('40-stop-small')
+    # Saving the details writes them where asked, without secrets.
+    app.key('shift+Tab', 'space')
+    time.sleep(.6)
+    app.shot('41-stop-small-saved')
+    details = open(app.saved).read()
+    assert 'DA4016' in details and 'Sample engine log' in details, details
+    assert 'SERIAL-MUST-NOT-BE-SAVED' not in details, 'The saved details hold a serial number'
+    # A larger drive appears. Check Again carries on.
+    app.set(drives='windows')
+    app.key('Tab')
+    app.go('keyboard')
+    app.close()
+
+    for scenario, page, shot in (('none', 'stop.none', '42-stop-none'), ('broken', 'stop.check', '43-stop-check'),
+                                 ('not-live', 'stop.usb', '44-stop-usb')):
+        app = Installer(drives=scenario)
+        app.go(page)
+        app.shot(shot)
+        app.close()
+
+    for scenario, page, shot in (('changed', 'stop.changed', '45-stop-changed'),
+                                 ('before', 'stop.before', '46-stop-before'),
+                                 ('middle', 'stop.failed', '47-stop-failed'),
+                                 ('silent', 'stop.failed', None),
+                                 ('lost', 'stop.unknown', '50-stop-unknown')):
+        app = Installer(install=scenario)
+        app.answer()
+        app.go('confirm')
+        app.reach_erase()
+        app.key('space')
+        app.wait(page, 30)
+        if shot:
+            app.shot(shot)
+        if scenario == 'middle':
+            app.key('shift+Tab', 'space')
+            time.sleep(.6)
+            details = open(app.saved).read()
+            assert 'install-failed' in details and 'Input/output error' in details, details
+            assert PASSWORD not in details and 'SERIAL' not in details, 'The saved details hold a secret'
+            app.shot('48-stop-failed-saved')
+            # Try Again looks at the drives afresh and returns to the choice, answers intact.
+            app.set(install='ok')
+            app.key('Tab')
+            app.go('drive')
+            app.shot('49-drive-after-failure')
+            app.go('confirm')
+            app.reach_erase()
+            app.go('installing', 'space')
+            app.wait('done', 30)
+            assert app.request()['user']['password'] == PASSWORD
+        app.close()
+
+
+def variants():
+    """Other drives, dark, compact and Reduce Motion."""
+    appearance('light')
+    app = Installer(drives='two')
+    app.answer()
+    app.shot('60-drive-several')
+    # Nothing is chosen for you when there is more than one drive.
+    app.key('Return')
+    assert app.page() == 'drive'
+    app.shot('61-drive-choose')
+    app.key('Down', 'Down')
+    app.shot('62-drive-second')
+    app.go('confirm')
+    app.shot('63-confirm-files')
+    app.close()
+
+    for scenario, shot in (('locked', '64-confirm-locked'), ('empty', '65-confirm-empty')):
+        app = Installer(drives=scenario)
+        app.answer()
+        app.go('confirm')
+        app.shot(shot)
+        app.close()
+
+    appearance('dark')
+    app = Installer(network='wifi')
+    app.shot('70-dark-welcome')
+    app.go('keyboard')
+    app.shot('71-dark-keyboard')
+    app.go('internet')
+    time.sleep(1.2)
+    app.key('Down')
+    app.shot('72-dark-internet')
+    app.go('name', 'Tab', 'Tab', 'space')
+    app.type('Zoë Müller')
+    # Changing the sign-in name shows the field for it, filled with the suggestion.
+    app.key('Tab', 'space')
+    app.shot('73-dark-name-login')
+    app.key('ctrl+a')
+    app.type('Root')
+    app.key('Return')
+    assert app.page() == 'name'
+    app.shot('74-dark-login-invalid')
+    app.key('ctrl+a')
+    app.type('zoe')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place')
+    app.type('zurich')
+    app.key('Return')
+    app.go('drive')
+    app.shot('75-dark-drive')
+    app.go('confirm')
+    app.shot('76-dark-confirm')
+    # By pointer this time. The page has been in view for more than a second.
+    app.set(pace=0.3)
+    time.sleep(.5)
+    app.click_erase()
+    app.wait('installing')
+    time.sleep(1.2)
+    app.shot('77-dark-installing')
+    app.wait('done', 30)
+    app.shot('78-dark-done')
+    assert app.request()['user']['login'] == 'zoe' and app.request()['user']['name'] == 'Zoë Müller'
+    assert app.request()['timezone'] == 'Europe/Zurich'
+    app.close()
+
+    appearance('light')
+    app = Installer(size=(360, 640), drives='two')
+    app.shot('80-compact-welcome')
+    app.go('keyboard')
+    app.shot('81-compact-keyboard')
+    app.go('internet.none')
+    app.shot('82-compact-offline')
+    app.go('name')
+    app.type('Maya Lin')
+    app.shot('83-compact-name')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place')
+    app.type('chic')
+    app.key('Return')
+    app.shot('84-compact-place')
+    app.go('drive')
+    app.key('Down')
+    app.shot('85-compact-drive')
+    app.go('confirm')
+    app.shot('86-compact-confirm')
+    app.close()
+
+    os.environ['LUMEN_REDUCED_MOTION'] = '1'
+    app = Installer()
+    app.go('keyboard')
+    app.shot('90-reduced-keyboard', settle=0)
+    app.close()
+    del os.environ['LUMEN_REDUCED_MOTION']
+
+
+def language():
+    """A second language adds the language question. Choosing it changes the copy."""
+    appearance('light')
+    bundle = tempfile.mkdtemp(prefix='installer-app-') + '/LumenInstaller.app'
+    shutil.copytree(APP, bundle)
+    os.mkdir(f'{bundle}/Resources/Deutsch.lproj')
+    with open(f'{bundle}/Resources/Deutsch.lproj/Localizable.strings', 'w') as table:
+        table.write('"language.name" = "Deutsch";\n"language.locale" = "de_DE.UTF-8";\n'
+                    '"keyboard.title" = "Wähle deine Tastatur";\n"action.continue" = "Weiter";\n'
+                    '"action.back" = "Zurück";\n')
+    app = Installer(app=bundle)
+    app.go('language')
+    app.shot('95-language')
+    app.key('Down')
+    app.shot('96-language-chosen')
+    app.go('keyboard')
+    app.shot('97-keyboard-translated')
+    app.close()
+
+
+def main():
+    scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, language=language)
+    for name, scenario in scenarios.items():
+        if ONLY and name not in ONLY:
+            continue
+        scenario()
+        print(f'Installer {name.replace("_", " ")} passed', flush=True)
+
+
+if __name__ == '__main__':
+    main()

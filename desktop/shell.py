@@ -67,6 +67,10 @@ def application_package(title):
         return 'tv'
     if title == 'Interface Builder':
         return 'interface-builder'
+    if title == 'Install LumenStep':
+        return 'installer'
+    if title == 'Restore LumenStep':
+        return 'restore'
     return title.split()[0].lower()
 
 
@@ -88,6 +92,16 @@ PROGRAMS['ProjectCenter'] = ('ProjectCenter', ['bash', 'projectcenter/start'])
 MENU_APPS.append('ProjectCenter')
 PROGRAMS['Interface Builder'] = ('InterfaceBuilder', ['bash', 'gorm/start'])
 MENU_APPS.append('Interface Builder')
+# The installer exists on the live USB drive, whose session keeps it in the dock.
+# The system it installs does not carry it. A preview opens it only on request.
+if ((INSTALLED and (ROOT / 'work/installer/start').is_file())
+        or os.getenv('LUMEN_OPEN') == 'Install LumenStep'):
+    PROGRAMS['Install LumenStep'] = ('LumenInstaller', ['bash', 'installer/start'])
+# Restore LumenStep is a package of its own, for systems that keep saved copies.
+if ((INSTALLED and (ROOT / 'work/restore/start').is_file())
+        or os.getenv('LUMEN_OPEN') == 'Restore LumenStep'):
+    PROGRAMS['Restore LumenStep'] = ('LumenRestore', ['bash', 'restore/start'])
+    MENU_APPS.append('Restore LumenStep')
 if not INSTALLED:
     # The offline catalog only runs trusted fixture commands. Installed sessions
     # use the Terminal=true desktop entry and the user's chosen terminal.
@@ -300,9 +314,10 @@ class Desktop:
         display.connect('monitor-removed', self.monitor_removed)
         for i in range(display.get_n_monitors()):
             self.monitor_added(display, display.get_monitor(i))
-        from launcher import Launcher
+        from launcher import Launcher, default_pins
         from tile_pairs import TilePairsController
-        defaults = [f'org.lumenstep.{name.lower()}.desktop' for name in DOCK]
+        browser = Gio.AppInfo.get_default_for_uri_scheme('https') if INSTALLED else None
+        defaults = default_pins(DOCK, application_package, browser.get_id() if browser else None)
         native = {f'org.lumenstep.{application_package(name)}.desktop': name for name in PROGRAMS}
         self.launcher = Launcher(self, OUT, defaults, native, None if INSTALLED else PROGRAMS)
         self.tile_pairs = TilePairsController(self)

@@ -1,0 +1,76 @@
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -5,6 +5,7 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <time.h>
+ #include <unistd.h>
+ #include <wayland-server-protocol.h>
+@@ -19,6 +20,7 @@
+ #include "render/gles2.h"
+ #include "render/pixel_format.h"
+ #include "types/wlr_matrix.h"
++#include "util/env.h"
+ #include "util/time.h"
+ 
+ #include "common_vert_src.h"
+@@ -521,6 +523,20 @@
+ 		return NULL;
+ 	}
+ 
++	// Mesa presents its software rasterizer on a KMS device (kms_swrast) as an
++	// ordinary device, so the EGL check for software rendering misses it. It
++	// keeps drawing on worker threads after glFlush() returns, and a display
++	// that copies each frame when it is committed, such as virtio-gpu without
++	// 3D acceleration, shows unfinished frames. Leave these to pixman.
++	const char *gl_renderer = (const char *)glGetString(GL_RENDERER);
++	if (gl_renderer != NULL && (strstr(gl_renderer, "llvmpipe") != NULL ||
++			strstr(gl_renderer, "softpipe") != NULL) &&
++			!env_parse_bool("WLR_RENDERER_ALLOW_SOFTWARE")) {
++		wlr_log(WLR_INFO, "Software rendering detected (%s), "
++			"not using the GLES2 renderer", gl_renderer);
++		return NULL;
++	}
++
+ 	struct wlr_gles2_renderer *renderer = calloc(1, sizeof(*renderer));
+ 	if (renderer == NULL) {
+ 		return NULL;
+--- a/render/wlr_renderer.c
++++ b/render/wlr_renderer.c
+@@ -192,23 +192,6 @@
+ 	wlr_log(is_auto ? WLR_DEBUG : WLR_ERROR, "%s%s", msg, is_auto ? ". Skipping!" : "");
+ }
+ 
+-static bool has_render_node(struct wlr_backend *backend) {
+-	if (!backend) {
+-		return false;
+-	}
+-
+-	int backend_drm_fd = wlr_backend_get_drm_fd(backend);
+-	if (backend_drm_fd < 0) {
+-		return false;
+-	}
+-
+-	char *render_node = drmGetRenderDeviceNameFromFd(backend_drm_fd);
+-	bool has_render_node = render_node != NULL;
+-	free(render_node);
+-
+-	return has_render_node;
+-}
+-
+ static struct wlr_renderer *renderer_autocreate(struct wlr_backend *backend, int drm_fd) {
+ 	const char *renderer_options[] = {
+ 		"auto",
+@@ -258,7 +241,9 @@
+ 		}
+ 	}
+ 
+-	if ((is_auto && !has_render_node(backend)) || strcmp(renderer_name, "pixman") == 0) {
++	// Also the fallback for a device with a render node that only software GL
++	// can drive: a desktop drawn by pixman is better than no desktop.
++	if (is_auto || strcmp(renderer_name, "pixman") == 0) {
+ 		renderer = wlr_pixman_renderer_create();
+ 		if (renderer) {
+ 			goto out;

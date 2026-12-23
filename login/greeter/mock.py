@@ -36,6 +36,15 @@ def reply(kind, **args):
     conn.sendall(header[2:] + data)
 
 
+def accounts(*names):
+    """Give the disposable container exactly these local accounts."""
+    assert os.path.exists('/run/.containerenv')
+    kept = [line for line in Path('/etc/passwd').read_text().splitlines()
+            if not 1000 <= int(line.split(':')[2]) < 65534]
+    kept += [f'{name}:x:{1000 + index}:{1000 + index}::/home/{name}:/bin/bash' for index, name in enumerate(names)]
+    Path('/etc/passwd').write_text('\n'.join(kept) + '\n')
+
+
 # Before any client paints, the compositor must cover both outputs with
 # the same centered, cropped landscape, including after a scale change.
 assert 'LUMEN_GREETER_BACKGROUND' not in os.environ
@@ -54,13 +63,27 @@ with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
     server.listen()
     server.settimeout(5)
-    for case in ("invalid", "normal", "preview"):
+    for case in ("invalid", "normal", "preview", "single"):
         invalid = case == "invalid"
+        # With several accounts nothing is chosen. The only account is offered.
+        accounts(*(['fixture'] if case == "single" else ['fixture', 'other']))
         app = subprocess.Popen([program, '-GSBackend', 'libgnustep-wayland',
                                 '-GSTheme', os.environ['ROOT'] + '/work/build/Lumen.theme', '-GSSuppressAppIcon', 'YES'])
         conn, _ = server.accept()
         conn.settimeout(5)
         with conn, conn.makefile('rb') as stream:
+            if case == "single":
+                # Return alone continues with the one account, then its password.
+                submit('')
+                assert request('create_session') == {'username': 'fixture'}
+                reply('auth_message', auth_message_type='secret', auth_message='Password')
+                submit('sample')
+                assert request('post_auth_message_response')['response'] == 'sample'
+                reply('success')
+                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                reply('success')
+                assert app.wait(4) == 0
+                continue
             if not invalid:
                 submit('')  # Empty usernames must stay local.
             if case == "preview":
@@ -115,4 +138,4 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             assert app.wait(4) == 0
 (home / 'passed').touch()
-print('Verified greeter framing, Escape, rejection, retry, prompts, normal and preview session handoff')
+print('Verified greeter framing, Escape, rejection, retry, prompts, the single account, normal and preview session handoff')

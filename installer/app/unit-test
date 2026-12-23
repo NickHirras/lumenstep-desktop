@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The installer app's checks that need no display and no drive: its decisions
+# (tests.m), its words (copy-lint.py) and its network helper against a
+# stand-in nmcli. installer/app/ui-test drives the pages themselves.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/source:ro" -e HOME=/tmp "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    cd /source
+    # shellcheck disable=SC2046
+    nice -n 15 gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -Iinstaller/app -o /tmp/installer-tests \
+        installer/app/tests.m installer/app/LIModel.m $(gnustep-config --base-libs) -lm
+    /tmp/installer-tests installer/app
+    python3 -B installer/app/copy-lint.py
+    python3 -B installer/app/test/network-test.py /source/installer/app/network /source/desktop'

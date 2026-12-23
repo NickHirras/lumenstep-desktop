@@ -1,0 +1,1250 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenSetup.h"
+#import "LumenLayout.h"
+#import "LumenBar.inc"
+#import "LumenProgress.inc"
+#import "LumenSelection.inc"
+#import "LumenRowList.inc"
+#import "LumenScroll.inc"
+
+static NSTextField *LMSetupLabel(NSString *text, NSFont *font) {
+    NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [field setEditable:NO];
+    [field setSelectable:NO];
+    [field setBordered:NO];
+    [field setBezeled:NO];
+    [field setDrawsBackground:NO];
+    [[field cell] setWraps:YES];
+    [field setFont:font];
+    [field setStringValue:text ?: @""];
+    return field;
+}
+
+static CGFloat LMSetupTextHeight(NSString *text, NSFont *font, CGFloat width) {
+    if (![text length]) return 0;
+    NSDictionary *attributes = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    NSRect rect = [text boundingRectWithSize:NSMakeSize(MAX(1, width), CGFLOAT_MAX)
+                                     options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes];
+    return ceil(NSHeight(rect));
+}
+
+// Compare without case or accents, so "zurich" finds "Zürich".
+static NSString *LMSetupFold(NSString *text) {
+    NSMutableString *folded = [[[text ?: @"" decomposedStringWithCanonicalMapping] mutableCopy] autorelease];
+    NSCharacterSet *marks = [NSCharacterSet nonBaseCharacterSet];
+    for (NSUInteger i = [folded length]; i-- > 0;) {
+        if ([marks characterIsMember:[folded characterAtIndex:i]])
+            [folded deleteCharactersInRange:NSMakeRange(i, 1)];
+    }
+    return [folded lowercaseString];
+}
+
+static void LMSetupAnnounce(NSView *view, NSString *text) {
+    if ([text length]) NSAccessibilityPostNotificationWithUserInfo(view,
+        NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
+}
+
+@implementation LMOption
++ (instancetype)optionWithKey:(NSString *)key title:(NSString *)title detail:(NSString *)detail {
+    LMOption *option = [[self new] autorelease];
+    option->key = [key copy];
+    option->title = [title copy];
+    option->detail = [detail copy];
+    option->icon = -1;
+    return option;
+}
+- (void)dealloc {
+    [key release]; [title release]; [detail release]; [note release]; [terms release];
+    [super dealloc];
+}
+@end
+
+@implementation LMOptionList
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        rowRects = [NSMutableArray new];
+        candidate = NSNotFound;
+        [self setTracksHoveredRow:YES];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmRepaint:)
+            name:LMAppearanceDidChangeNotification object:nil];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [options release]; [rowRects release]; [listName release];
+    [super dealloc];
+}
+- (void)lmRepaint:(NSNotification *)note { [self setNeedsDisplay:YES]; }
+- (void)setName:(NSString *)name { [listName autorelease]; listName = [name copy]; }
+- (void)setCompact:(BOOL)flag { compact = flag; [self fitWidth:measuredWidth]; }
+- (NSArray *)options { return options; }
+- (void)setTarget:(id)receiver changed:(SEL)change activated:(SEL)activation {
+    target = receiver; changed = change; activated = activation;
+}
+- (NSUInteger)lmSelectedRow { return [[rowSelection indexes] firstIndex]; }
+- (LMOption *)selectedOption {
+    NSUInteger i = [self lmSelectedRow];
+    return i < [options count] ? [options objectAtIndex:i] : nil;
+}
+- (NSString *)selectedKey {
+    LMOption *option = [self selectedOption];
+    return option ? option->key : nil;
+}
+- (void)setOptions:(NSArray *)list selected:(NSString *)key {
+    [options autorelease];
+    options = [list copy];
+    NSMutableArray *keys = [NSMutableArray array];
+    for (LMOption *option in options) [keys addObject:option->key];
+    candidate = NSNotFound;
+    [self publishRows:keys selected:key];
+    if (key && [self lmSelectedRow] != NSNotFound) [rowSelection focusIndex:[self lmSelectedRow]];
+    bloom = (LMSpring){.value = 1, .destination = 1};
+    [self fitWidth:measuredWidth];
+}
+// A narrow list gives the tiles' room to the words.
+- (BOOL)lmShowsIconsAt:(CGFloat)width { return !compact && width >= LMLayoutDetailMin; }
+- (BOOL)showsIcons { return [self lmShowsIconsAt:measuredWidth]; }
+- (CGFloat)lmTextStart:(LMOption *)option width:(CGFloat)width {
+    return LMSpace4 + (option->icon >= 0 && [self lmShowsIconsAt:width] ? LMSpace8 + LMSpace3 : 0);
+}
+- (CGFloat)lmTextRoom:(LMOption *)option width:(CGFloat)width {
+    return width - [self lmTextStart:option width:width] - LMSpace4 - LMSizeChoiceMark - LMSpace3;
+}
+// A long title wraps, so the words that tell two options apart are never cut.
+- (CGFloat)lmTitleHeight:(LMOption *)option room:(CGFloat)room {
+    return MAX(LMTypeBodyHeight, LMSetupTextHeight(option->title, LMFont(LMTypeBodySize, YES), room));
+}
+- (CGFloat)lmRowHeight:(LMOption *)option width:(CGFloat)width {
+    if (compact) return LMSizeOptionRowCompact;
+    CGFloat room = [self lmTextRoom:option width:width];
+    CGFloat text = [self lmTitleHeight:option room:room];
+    if ([option->detail length]) text += LMSetupTextHeight(option->detail, LMFont(LMTypeLabelSize, NO), room);
+    return MAX(LMSizeOptionRow, LMSpace3 + text + LMSpace3);
+}
+- (CGFloat)heightForWidth:(CGFloat)width {
+    CGFloat y = 0, gap = compact ? 0 : LMSpace2;
+    for (LMOption *option in options) y += [self lmRowHeight:option width:width] + gap;
+    return y > 0 ? y - gap : 0;
+}
+- (CGFloat)fitWidth:(CGFloat)width {
+    measuredWidth = width;
+    [rowRects removeAllObjects];
+    CGFloat y = 0, gap = compact ? 0 : LMSpace2;
+    for (LMOption *option in options) {
+        CGFloat h = [self lmRowHeight:option width:width];
+        [rowRects addObject:[NSValue valueWithRect:NSMakeRect(0, y, width, h)]];
+        y += h + gap;
+    }
+    if (y > 0) y -= gap;
+    [self setFrameSize:NSMakeSize(width, MAX(1, y))];
+    [self setNeedsDisplay:YES];
+    return y;
+}
+- (NSRect)rectForRow:(NSUInteger)i {
+    return i < [rowRects count] ? [[rowRects objectAtIndex:i] rectValue] : NSZeroRect;
+}
+- (NSRect)rectForKey:(NSString *)key {
+    for (NSUInteger i = 0; i < [options count]; i++) {
+        if ([((LMOption *)[options objectAtIndex:i])->key isEqual:key]) return [self rectForRow:i];
+    }
+    return NSZeroRect;
+}
+- (void)setCandidate:(NSUInteger)row {
+    candidate = row < [options count] ? row : NSNotFound;
+    if (candidate != NSNotFound) [self scrollRectToVisible:[self rectForRow:candidate]];
+    [self setNeedsDisplay:YES];
+}
+- (NSUInteger)candidate { return candidate; }
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i >= [options count]) return NO;
+    LMOption *option = [options objectAtIndex:i];
+    if (option->disabled) return NO;
+    BOOL change = i != [self lmSelectedRow];
+    candidate = NSNotFound;
+    [self publishRows:[rowSelection keys] selected:option->key];
+    [rowSelection focusIndex:i];
+    if (change) {
+        // The chosen row opens from the control radius to the selected radius.
+        bloom = (LMSpring){0};
+        LMSpringTargetSpec(&bloom, 1, LMMotionNow(), LMSpringSpatialFast, LMReducedMotion());
+    }
+    [self scrollRectToVisible:[self rectForRow:i]];
+    [self setNeedsDisplay:YES];
+    if (change && changed) [target performSelector:changed withObject:self];
+    return YES;
+}
+- (BOOL)activateRow:(NSUInteger)i {
+    if (![self selectRow:i]) return NO;
+    if (activated) [target performSelector:activated withObject:self];
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    [[self window] makeFirstResponder:self];
+    for (NSUInteger i = 0; i < [rowRects count]; i++) {
+        if (!NSPointInRect(p, [self rectForRow:i])) continue;
+        if ([event clickCount] == 2) [self activateRow:i];
+        else [self selectRow:i];
+        return;
+    }
+}
+- (NSString *)accessibilityLabel { return listName; }
+- (NSString *)accessibilityRole { return NSAccessibilityRadioGroupRole; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [options count]) return nil;
+    LMOption *option = [options objectAtIndex:i];
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:option->title ?: @""];
+    if ([option->note length]) [parts addObject:option->note];
+    if ([option->detail length]) [parts addObject:option->detail];
+    if (option->disabled) [parts addObject:NSLocalizedString(@"Unavailable", nil)];
+    return [parts componentsJoinedByString:@", "];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL keyWindow = [[self window] isKeyWindow];
+    BOOL focused = keyWindow && [[self window] firstResponder] == self;
+    NSUInteger chosen = [self lmSelectedRow], focusRow = [rowSelection focusIndex];
+    NSTimeInterval now = LMMotionNow();
+    if (LMSpringAdvance(&bloom, now)) LMRequestFrame(self, &bloomRequested);
+    if (lmTracksHover && LMSpringAdvance(&lmHoverWash, now)) LMRequestFrame(self, &lmHoverRequested);
+    NSDictionary *detailText = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+        LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+    for (NSUInteger i = 0; i < [options count]; i++) {
+        NSRect row = [self rectForRow:i];
+        if (!NSIntersectsRect(row, dirty)) continue;
+        LMOption *option = [options objectAtIndex:i];
+        BOOL selected = i == chosen;
+        CGFloat radius = selected && !compact
+            ? LMRadiusControl + (LMRadiusControlSelected - LMRadiusControl) * bloom.value : LMRadiusControl;
+        NSRect face = NSInsetRect(row, LMStrokeRule, compact ? LMStrokeRule : LMStrokeRule / 2.0 + 0.5);
+        NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
+        if (selected) {
+            [LMRawColor(p.accentSoft) setFill]; [shape fill];
+            if (!compact) {
+                [LMRawColor(p.accentBorder) setStroke]; [shape setLineWidth:1.5]; [shape stroke];
+            }
+        } else if (!compact) {
+            [LMRawColor(p.controlBg) setFill]; [shape fill];
+            [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
+        }
+        if (!selected && !option->disabled && i == lmHoverRow && keyWindow && lmHoverWash.value > 0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:lmHoverWash.value] setFill]; [shape fill];
+        }
+        if ((focused && i == focusRow) || i == candidate) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(row, LMStrokeFocus / 2.0, LMStrokeFocus / 2.0)
+                xRadius:radius yRadius:radius];
+            [LMRawColor(p.accentFocus) setStroke]; [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+        }
+        unsigned ink = option->disabled ? p.disabledText : p.ink;
+        CGFloat start = [self lmTextStart:option width:NSWidth(row)];
+        CGFloat trail = LMSpace4 + LMSizeChoiceMark;
+        NSRect mark = LMLogicalRect(row, NSMakeRect(NSMaxX(row) - trail, round(NSMidY(row) - LMSizeChoiceMark / 2.0),
+            LMSizeChoiceMark, LMSizeChoiceMark), rtl);
+        if (compact) {
+            if (selected) LMDrawIcon(LMIconCheck, mark, LMRawColor(p.accentText), rtl);
+            CGFloat room = NSWidth(row) - start - trail - LMSpace3;
+            CGFloat noteWidth = 0;
+            if ([option->note length]) {
+                NSFont *noteFont = LMFont(LMTypeLabelSize, NO);
+                noteWidth = MIN(ceil([noteFont widthOfString:option->note]) + LMSpace1, floor(room * 0.5));
+                NSRect noteRect = LMLogicalRect(row, NSMakeRect(NSMaxX(row) - trail - LMSpace3 - noteWidth,
+                    NSMidY(row) - LMTypeLabelHeight / 2.0, noteWidth, LMTypeLabelHeight), rtl);
+                LMDrawLabel(option->note, noteRect, noteFont, LMRawColor(p.muted));
+                noteWidth += LMSpace3;
+            }
+            NSRect titleRect = LMLogicalRect(row, NSMakeRect(start, NSMidY(row) - LMTypeBodyHeight / 2.0,
+                room - noteWidth, LMTypeBodyHeight), rtl);
+            LMDrawLabel(option->title, titleRect, LMFont(LMTypeBodySize, NO), LMRawColor(ink));
+            continue;
+        }
+        if (option->icon >= 0 && [self lmShowsIconsAt:NSWidth(row)]) {
+            NSRect tile = LMLogicalRect(row, NSMakeRect(LMSpace4, NSMinY(row) + LMSpace3, LMSpace8, LMSpace8), rtl);
+            unsigned plate = selected ? LMMixHex(p.accentSoft, p.accentFill, 0.14) : p.surfaceAltBg;
+            [LMRawColor(plate) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControlSelected yRadius:LMRadiusControlSelected] fill];
+            LMDrawIcon(option->icon, NSInsetRect(tile, LMSpace8 / 2.0 - LMSizeIcon / 2.0, LMSpace8 / 2.0 - LMSizeIcon / 2.0),
+                LMRawColor(option->disabled ? p.disabledText : selected ? p.accentText : p.mutedStrong), rtl);
+        }
+        if (!option->disabled) {
+            // Checked and unchecked differ in shape, not only in color.
+            NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(mark, 1, 1)];
+            if (selected) {
+                [LMRawColor(p.accentFill) setFill]; [circle fill];
+                CGFloat dot = 3.5 + 0.5 * MIN(1.2, bloom.value);
+                [LMRawColor(p.onAccent) setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(mark) - dot, NSMidY(mark) - dot,
+                    2 * dot, 2 * dot)] fill];
+            } else {
+                [LMRawColor(p.outline) setStroke]; [circle setLineWidth:1.5]; [circle stroke];
+            }
+        }
+        CGFloat room = [self lmTextRoom:option width:NSWidth(row)];
+        CGFloat titleHeight = [self lmTitleHeight:option room:room];
+        BOOL single = ![option->detail length];
+        NSRect titleRect = LMLogicalRect(row, NSMakeRect(start,
+            single ? round(NSMidY(row) - titleHeight / 2.0) : NSMinY(row) + LMSpace3, room, titleHeight), rtl);
+        [option->title drawInRect:titleRect withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeBodySize, YES), NSFontAttributeName, LMRawColor(ink), NSForegroundColorAttributeName, nil]];
+        if (!single) {
+            NSRect detailRect = LMLogicalRect(row, NSMakeRect(start, NSMinY(row) + LMSpace3 + titleHeight,
+                room, NSHeight(row) - 2 * LMSpace3 - titleHeight), rtl);
+            [option->detail drawInRect:detailRect withAttributes:detailText];
+        }
+    }
+}
+@end
+
+// Words drawn over a field without taking its clicks.
+@interface LMSetupPrompt : NSTextField
+@end
+@implementation LMSetupPrompt
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
+
+@interface LMOptionPicker () <NSTextFieldDelegate>
+- (void)lmRecolor:(NSNotification *)note;
+- (void)lmArrange;
+- (void)lmFilter;
+- (void)lmReveal:(NSRect)row;
+@end
+
+@implementation LMOptionPicker
+- (id)initWithFrame:(NSRect)frame name:(NSString *)name searchable:(BOOL)flag compact:(BOOL)compact {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    searchable = flag;
+    if (searchable) {
+        search = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+        [search setFont:LMFont(LMTypeBodySize, NO)];
+        [search setDelegate:self];
+        [self addSubview:search];
+        // AppKit hides a placeholder while its field has focus, which is when
+        // this one arrives. The prompt stays until something is typed.
+        prompt = [[[LMSetupPrompt alloc] initWithFrame:NSZeroRect] autorelease];
+        [prompt setEditable:NO];
+        [prompt setSelectable:NO];
+        [prompt setBordered:NO];
+        [prompt setBezeled:NO];
+        [prompt setDrawsBackground:NO];
+        [prompt setFont:LMFont(LMTypeBodySize, NO)];
+        [self addSubview:prompt];
+    }
+    scroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [scroll setBorderType:NSNoBorder];
+    [scroll setDrawsBackground:NO];
+    list = [[[LMOptionList alloc] initWithFrame:NSZeroRect] autorelease];
+    [list setName:name];
+    [list setCompact:compact];
+    [list setTarget:self changed:@selector(lmChose:) activated:NULL];
+    [scroll setVerticalLineScroll:compact ? LMSizeOptionRowCompact : LMSizeOptionRow];
+    [scroll setDocumentView:list];
+    [self addSubview:scroll];
+    empty = LMSetupLabel(@"", LMFont(LMTypeBodySize, NO));
+    [empty setHidden:YES];
+    [self addSubview:empty];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmRecolor:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [self lmRecolor:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [all release]; [chosen release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (LMOptionList *)list { return list; }
+- (NSTextField *)searchField { return search; }
+- (NSString *)selectedKey { return chosen; }
+- (LMOption *)selectedOption {
+    for (LMOption *option in all) if ([option->key isEqual:chosen]) return option;
+    return nil;
+}
+- (CGFloat)restingHeightForWidth:(CGFloat)width {
+    return searchable ? CGFLOAT_MAX : [list heightForWidth:width];
+}
+- (void)setTarget:(id)receiver changed:(SEL)change { target = receiver; changed = change; }
+- (void)lmRecolor:(NSNotification *)note {
+    LMPalette p = LMPaletteCurrent();
+    [empty setTextColor:LMRawColor(p.muted)];
+    [prompt setTextColor:LMRawColor(p.muted)];
+    [search setTextColor:LMRawColor(p.ink)];
+    [search setBackgroundColor:LMRawColor(p.controlBg)];
+    [self setNeedsDisplay:YES];
+}
+- (void)setPlaceholder:(NSString *)text empty:(NSString *)none {
+    [prompt setStringValue:text ?: @""];
+    [search setToolTip:text];
+    [empty setStringValue:none ?: @""];
+}
+// Bring a row into view with rows around it, not at the edge.
+- (void)lmReveal:(NSRect)row {
+    if (NSIsEmptyRect(row)) return;
+    CGFloat margin = MAX(0, floor((NSHeight([scroll documentVisibleRect]) - NSHeight(row)) / 2.0));
+    [list scrollRectToVisible:NSIntersectionRect(NSInsetRect(row, 0, -margin), [list bounds])];
+}
+- (void)lmArrange {
+    NSRect b = [self bounds];
+    CGFloat y = 0;
+    if (search) {
+        [search setFrame:NSMakeRect(0, 0, NSWidth(b), LMSpace8)];
+        [prompt setFrame:LMLogicalRect(b, NSMakeRect(LMSpace3, round((LMSpace8 - LMTypeBodyHeight) / 2.0),
+            MAX(1, NSWidth(b) - 2 * LMSpace3), LMTypeBodyHeight), LMViewIsRTL(self))];
+        y = LMSpace8 + LMSpace3;
+    }
+    NSRect area = NSMakeRect(0, y, NSWidth(b), MAX(0, NSHeight(b) - y));
+    [scroll setFrame:area];
+    // The scroller is decided here, from the full width. One that hid itself
+    // would stay after a narrow moment: its rows wrap and no longer fit.
+    BOOL fits = [list heightForWidth:NSWidth(area)] <= NSHeight(area);
+    if ([scroll hasVerticalScroller] == fits) [scroll setHasVerticalScroller:!fits];
+    [list fitWidth:[scroll contentSize].width];
+    [empty setFrame:NSMakeRect(LMSpace4, y + LMSpace4, MAX(1, NSWidth(b) - 2 * LMSpace4), LMTypeBodyHeight * 3)];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self lmArrange];
+    [self lmReveal:[list rectForKey:chosen]];
+}
+- (void)lmFilter {
+    NSString *query = LMSetupFold([[search stringValue] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]]);
+    NSArray *words = [query length] ? [query componentsSeparatedByString:@" "] : nil;
+    NSMutableArray *found = [NSMutableArray array];
+    for (LMOption *option in all) {
+        BOOL match = YES;
+        if (words) {
+            NSString *hay = LMSetupFold([NSString stringWithFormat:@"%@ %@ %@ %@", option->title ?: @"",
+                option->detail ?: @"", option->note ?: @"", option->terms ?: @""]);
+            for (NSString *word in words) {
+                if ([word length] && [hay rangeOfString:word].location == NSNotFound) { match = NO; break; }
+            }
+        }
+        if (match) [found addObject:option];
+    }
+    [list setOptions:found selected:chosen];
+    [self lmArrange];
+    [prompt setHidden:[[search stringValue] length] > 0];
+    [empty setHidden:[found count] > 0];
+    NSRect row = [list rectForKey:chosen];
+    if (words && [found count]) {
+        // Offer the best match without choosing it. Return accepts.
+        if (NSIsEmptyRect(row)) [list setCandidate:0];
+    } else if (!NSIsEmptyRect(row)) {
+        [self lmReveal:row];
+    } else if ([found count]) {
+        [list scrollRectToVisible:[list rectForRow:0]];
+    }
+    if (words && ![found count]) LMSetupAnnounce(empty, [empty stringValue]);
+}
+- (void)setOptions:(NSArray *)options selected:(NSString *)key {
+    [all autorelease]; all = [options copy];
+    [chosen autorelease]; chosen = [key copy];
+    [self lmFilter];
+}
+- (void)lmChose:(LMOptionList *)sender {
+    [chosen autorelease];
+    chosen = [[sender selectedKey] copy];
+    if (changed) [target performSelector:changed withObject:self];
+}
+- (void)controlTextDidChange:(NSNotification *)note { [self lmFilter]; }
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    NSUInteger count = [[list options] count];
+    if (!count) return NO;
+    if (command == @selector(moveDown:) || command == @selector(moveUp:)) {
+        NSUInteger at = [list candidate];
+        if (at == NSNotFound) at = [[list lumenAccessibilitySelection] firstIndex];
+        if (at == NSNotFound) at = command == @selector(moveDown:) ? 0 : count - 1;
+        else if (command == @selector(moveDown:)) at = MIN(count - 1, at + 1);
+        else at = at ? at - 1 : 0;
+        [list setCandidate:at];
+        NSString *label = [list lumenAccessibilityLabelAtIndex:at];
+        LMSetupAnnounce(list, label);
+        return YES;
+    }
+    return NO;
+}
+- (BOOL)lumenSetupConsumeReturn {
+    NSUInteger at = [list candidate];
+    if (at == NSNotFound) return NO;
+    [list selectRow:at];
+    return YES;
+}
+@end
+
+@implementation LMSetupEmblem
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)lmColorsFor:(LMSetupTone)value fill:(unsigned *)fill ink:(unsigned *)ink {
+    LMPalette p = LMPaletteCurrent();
+    unsigned base = p.canvas, mark = p.dark ? p.accentText : p.accentFill;
+    unsigned plate = p.dark ? LMMixHex(p.controlBg, p.accentFill, 0.26) : p.accentSoft;
+    if (value == LMSetupToneConsequence) { plate = LMMixHex(base, p.critical, p.dark ? 0.26 : 0.14); mark = p.critical; }
+    if (value == LMSetupToneDone) { plate = LMMixHex(base, p.success, p.dark ? 0.26 : 0.16); mark = p.success; }
+    if (value == LMSetupToneStopped) { plate = LMMixHex(base, p.warning, p.dark ? 0.24 : 0.22); mark = p.ink; }
+    *fill = plate;
+    *ink = LMEnsureContrast(mark, plate, p.dark, 3.0);
+}
+- (void)lmRecolor:(NSNotification *)note {
+    [self lmColorsFor:tone fill:&toFill ink:&toInk];
+    fromFill = toFill; fromInk = toInk;
+    [self setNeedsDisplay:YES];
+}
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        toShape = fromShape = 5;
+        toIcon = fromIcon = -1;
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmRecolor:)
+            name:LMAppearanceDidChangeNotification object:nil];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [super dealloc];
+}
+- (void)setShape:(NSInteger)shape icon:(NSInteger)icon tone:(LMSetupTone)value animated:(BOOL)animated {
+    BOOL move = animated && ready && !LMReducedMotion();
+    NSTimeInterval now = LMMotionNow();
+    fromShape = toShape; fromIcon = toIcon; fromFill = toFill; fromInk = toInk; fromAngle = toAngle;
+    toShape = ((shape % 7) + 7) % 7; toIcon = icon; tone = value;
+    [self lmColorsFor:tone fill:&toFill ink:&toInk];
+    // Each page turns the shape a little further, like a dial.
+    toAngle = fromAngle + M_PI / 5.0;
+    if (!ready) { fromFill = toFill; fromInk = toInk; }
+    ready = YES;
+    morph = (LMSpring){0};
+    fade = (LMSpring){0};
+    LMSpringTargetSpec(&morph, 1, now, LMSpringSpatialDefault, !move);
+    LMSpringTargetSpec(&fade, 1, now, LMSpringEffectsDefault, !move);
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect bounds = [self bounds];
+    CGFloat side = MIN(NSWidth(bounds), NSHeight(bounds));
+    if (side < 8 || !ready) return;
+    NSTimeInterval now = LMMotionNow();
+    BOOL moving = LMSpringAdvance(&morph, now);
+    moving |= LMSpringAdvance(&fade, now);
+    double blend = morph.value, alpha = MIN(1, MAX(0, fade.value));
+    CGFloat radius = side / 2.0 - 1, cx = NSMidX(bounds), cy = NSMidY(bounds);
+    double angle = fromAngle + (toAngle - fromAngle) * blend;
+    const NSInteger samples = 120;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    for (NSInteger i = 0; i < samples; i++) {
+        double theta = 2.0 * M_PI * i / samples, phi = theta - angle;
+        double r = (1.0 - blend) * lmLoadingProfile(fromShape, phi, radius)
+                 + blend * lmLoadingProfile(toShape, phi, radius);
+        NSPoint point = NSMakePoint(cx + radius * r * cos(theta), cy + radius * r * sin(theta));
+        if (i) [path lineToPoint:point]; else [path moveToPoint:point];
+    }
+    [path closePath];
+    [LMRawColor(LMMixHex(fromFill, toFill, alpha)) setFill];
+    [path fill];
+    CGFloat glyph = round(side * 0.44);
+    if (fromIcon >= 0 && alpha < 0.999) {
+        NSRect box = NSMakeRect(cx - glyph / 2.0, cy - glyph / 2.0, glyph, glyph);
+        LMDrawIcon(fromIcon, box, [LMRawColor(fromInk) colorWithAlphaComponent:1.0 - alpha], LMViewIsRTL(self));
+    }
+    if (toIcon >= 0) {
+        // The arriving symbol grows into place on the same spring as the shape.
+        CGFloat size = glyph * (0.7 + 0.3 * blend);
+        NSRect box = NSMakeRect(cx - size / 2.0, cy - size / 2.0, size, size);
+        LMDrawIcon(toIcon, box, [LMRawColor(toInk) colorWithAlphaComponent:alpha], LMViewIsRTL(self));
+    }
+    if (moving) LMRequestFrame(self, &requested);
+}
+@end
+
+@implementation LMSetupPage
++ (instancetype)pageWithIdentifier:(NSString *)identifier title:(NSString *)title
+                           message:(NSString *)message {
+    LMSetupPage *result = [[self new] autorelease];
+    result->identifier = [identifier copy];
+    result->title = [title copy];
+    result->message = [message copy];
+    result->shape = 5;
+    result->icon = -1;
+    return result;
+}
+- (void)dealloc {
+    [identifier release]; [title release]; [message release];
+    [body release]; [focus release];
+    [primary release]; [leading release]; [secondary release];
+    [super dealloc];
+}
+@end
+
+// Covers the stage in the canvas color while one page hands over to the next.
+@interface LMSetupVeil : NSView {
+@public
+    CGFloat opacity;
+}
+@end
+@implementation LMSetupVeil
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)dirty {
+    if (opacity <= 0.001) return;
+    [[LMRawColor(LMPaletteCurrent().canvas) colorWithAlphaComponent:MIN(1, opacity)] setFill];
+    NSRectFillUsingOperation(dirty, NSCompositeSourceOver);
+}
+@end
+
+@interface LMSetupStage : NSView
+@end
+@implementation LMSetupStage
+- (BOOL)isFlipped { return YES; }
+@end
+
+// The moving part of one page: its words and its body.
+@interface LMSetupSheet : NSView {
+@public
+    LMSetupPage *page;
+    NSTextField *heading, *explanation;
+}
+- (id)initWithPage:(LMSetupPage *)source;
+- (CGFloat)leadHeightForWidth:(CGFloat)width;
+- (void)placeLead:(NSRect)lead body:(NSRect)area;
+@end
+@implementation LMSetupSheet
+- (BOOL)isFlipped { return YES; }
+- (void)lmRecolor:(NSNotification *)note {
+    LMPalette p = LMPaletteCurrent();
+    [heading setTextColor:LMRawColor(p.ink)];
+    [explanation setTextColor:LMRawColor(p.muted)];
+}
+- (id)initWithPage:(LMSetupPage *)source {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    [self setAutoresizesSubviews:NO];
+    page = [source retain];
+    heading = LMSetupLabel(page->title, LMFont(LMTypeTitleSize, YES));
+    explanation = LMSetupLabel(page->message, LMFont(LMTypeBodySize, NO));
+    [self addSubview:heading];
+    [self addSubview:explanation];
+    if (page->body) [self addSubview:page->body];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmRecolor:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [self lmRecolor:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if ([page->body superview] == self) [page->body removeFromSuperview];
+    [page release];
+    [super dealloc];
+}
+- (CGFloat)leadHeightForWidth:(CGFloat)width {
+    CGFloat h = MAX(LMTypeTitleHeight, LMSetupTextHeight(page->title, [heading font], width));
+    if ([page->message length])
+        h += LMSpace2 + MAX(LMTypeBodyHeight, LMSetupTextHeight(page->message, [explanation font], width));
+    return h;
+}
+- (void)placeLead:(NSRect)lead body:(NSRect)area {
+    CGFloat titleHeight = MAX(LMTypeTitleHeight, LMSetupTextHeight(page->title, [heading font], NSWidth(lead)));
+    [heading setFrame:NSMakeRect(NSMinX(lead), NSMinY(lead), NSWidth(lead), titleHeight)];
+    CGFloat y = NSMinY(lead) + titleHeight + LMSpace2;
+    [explanation setFrame:NSMakeRect(NSMinX(lead), y, NSWidth(lead),
+        MAX(LMTypeBodyHeight, LMSetupTextHeight(page->message, [explanation font], NSWidth(lead))))];
+    [explanation setHidden:![page->message length]];
+    if (page->body && !NSEqualRects([page->body frame], area)) [page->body setFrame:area];
+}
+@end
+
+typedef struct {
+    NSRect stage, emblem, lead, body, actions;
+    BOOL twoPane;
+} LMSetupGeometry;
+
+@interface LMSetupFlow ()
+- (void)lmArrange;
+- (void)lmFocus;
+@end
+
+@implementation LMSetupFlow
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (LMBarButton *)lmButton:(SEL)action {
+    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [button setFont:LMFont(LMTypeActionSize, YES)];
+    [button setTarget:self];
+    [button setAction:action];
+    [button setHidden:YES];
+    [self addSubview:button];
+    return button;
+}
+- (id)initWithFrame:(NSRect)frame delegate:(id<LMSetupFlowDelegate>)owner {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    delegate = owner;
+    [self setAutoresizesSubviews:NO];
+    stage = [[[LMSetupStage alloc] initWithFrame:NSZeroRect] autorelease];
+    [stage setAutoresizesSubviews:NO];
+    [self addSubview:stage];
+    veil = [[[LMSetupVeil alloc] initWithFrame:NSZeroRect] autorelease];
+    [veil setHidden:YES];
+    [stage addSubview:veil];
+    emblem = [[[LMSetupEmblem alloc] initWithFrame:NSZeroRect] autorelease];
+    [self addSubview:emblem];
+    leadingButton = [self lmButton:@selector(lmLeading:)];
+    secondaryButton = [self lmButton:@selector(lmSecondary:)];
+    primaryButton = [self lmButton:@selector(lmPrimary:)];
+    armed = YES;
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(lmRecolor:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(lmRecolor:) name:GSThemeDidActivateNotification object:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [clock invalidate];
+    [armTimer invalidate];
+    [carried removeFromSuperview];
+    [carried release];
+    [current release]; [outgoing release]; [page release];
+    [super dealloc];
+}
+- (LMSetupPage *)page { return page; }
+- (BOOL)isBusy { return busy; }
+- (BOOL)isMoving { return clock != nil; }
+- (LMBarButton *)buttonFor:(LMSetupAction)action {
+    return action == LMSetupActionPrimary ? primaryButton
+        : action == LMSetupActionLeading ? leadingButton : secondaryButton;
+}
+- (void)drawRect:(NSRect)dirty {
+    [LMRawColor(LMPaletteCurrent().canvas) setFill];
+    NSRectFill(dirty);
+}
+
+- (void)lmStyle:(LMBarButton *)button title:(NSString *)title {
+    [button setHidden:![title length]];
+    if (![title length]) return;
+    [button setEnabled:!busy && (armed || button != primaryButton)];
+    [button configure:title label:title selected:NO palette:LMPaletteCurrent()];
+}
+// The button Return presses when no other button has focus: the way forward,
+// except on a consequence page, where it is the way back.
+- (LMBarButton *)lmDefaultButton {
+    return page && page->tone == LMSetupToneConsequence ? leadingButton : primaryButton;
+}
+- (void)refreshActions {
+    BOOL consequence = page->tone == LMSetupToneConsequence;
+    // One coloured button per page: the accent, or red where the page confirms a permanent loss.
+    [primaryButton setPrimary:YES];
+    [primaryButton setDestructive:consequence];
+    [leadingButton setOutlined:YES];
+    [leadingButton setIcon:(page->tone == LMSetupTonePlain || consequence) && [page->leading length] ? LMIconBack : -1];
+    [secondaryButton setOutlined:YES];
+    [primaryButton setKeyEquivalent:consequence ? @"" : @"\r"];
+    [leadingButton setKeyEquivalent:consequence ? @"\r" : @""];
+    [self lmStyle:primaryButton title:page->primary];
+    [self lmStyle:leadingButton title:page->leading];
+    [self lmStyle:secondaryButton title:page->secondary];
+    [self lmArrange];
+}
+- (void)lmRecolor:(NSNotification *)note {
+    if (page) [self refreshActions];
+    [self setNeedsDisplay:YES];
+}
+- (void)setBusy:(BOOL)flag {
+    busy = flag;
+    for (LMBarButton *button in [NSArray arrayWithObjects:primaryButton, leadingButton, secondaryButton, nil])
+        [button setEnabled:!busy && (armed || button != primaryButton)];
+}
+// The confirming button sits where Continue sat on the page before. It answers
+// only once the page has been in view long enough to have been seen.
+- (void)lmArm:(NSTimer *)timer {
+    armTimer = nil;
+    armed = YES;
+    [primaryButton setEnabled:!busy];
+}
+- (void)lmDisarm {
+    [armTimer invalidate];
+    armTimer = nil;
+    armed = page->tone != LMSetupToneConsequence;
+    if (armed) return;
+    armTimer = [NSTimer scheduledTimerWithTimeInterval:LMTimeConfirmArm / 1000.0 target:self
+        selector:@selector(lmArm:) userInfo:nil repeats:NO];
+    [[NSRunLoop currentRunLoop] addTimer:armTimer forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:armTimer forMode:NSModalPanelRunLoopMode];
+}
+
+- (CGFloat)lmButtonWidth:(LMBarButton *)button {
+    return [button isHidden] ? 0 : MAX(LMSpace10 + LMSpace8, ceil([button fittingSize].width) + 2 * LMSpace2);
+}
+- (LMSetupGeometry)lmGeometryFor:(LMSetupSheet *)sheet placeButtons:(BOOL)place {
+    LMSetupGeometry g;
+    NSRect b = [self bounds];
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat inset = LMPageInset(NSWidth(b));
+    CGFloat content = MAX(1, MIN(NSWidth(b) - 2 * inset, LMLayoutSetupMax));
+    g.twoPane = content >= LMLayoutSetupTwoPaneMin;
+    CGFloat gap = LMSpace9, bodyWidth, groupWidth;
+    if (g.twoPane) {
+        bodyWidth = MIN(content - LMLayoutSetupLead - gap, LMLayoutSetupBodyMax);
+        groupWidth = LMLayoutSetupLead + gap + bodyWidth;
+    } else {
+        bodyWidth = groupWidth = MIN(content, LMLayoutSetupBodyMax);
+    }
+    CGFloat x = floor((NSWidth(b) - groupWidth) / 2.0);
+    // Actions keep their places from page to page. Stack them when they cannot share a row.
+    CGFloat control = LMSpace8, widths[3], total = 0;
+    LMBarButton *buttons[3] = { leadingButton, secondaryButton, primaryButton };
+    int shown = 0;
+    for (int i = 0; i < 3; i++) {
+        widths[i] = [self lmButtonWidth:buttons[i]];
+        if (widths[i] > 0) { total += widths[i] + (shown ? LMSpace2 : 0); shown++; }
+    }
+    BOOL stacked = total > groupWidth;
+    CGFloat actionsHeight = !shown ? 0 : stacked ? shown * control + (shown - 1) * LMSpace2 : control;
+    CGFloat bottom = NSHeight(b) - (g.twoPane ? LMSpace6 : inset);
+    g.actions = NSMakeRect(x, bottom - actionsHeight, groupWidth, actionsHeight);
+    if (place) {
+        CGFloat y = NSMinY(g.actions), right = NSMaxX(g.actions);
+        for (int i = 0; i < 3; i++) {
+            if (widths[i] <= 0) continue;
+            NSRect frame;
+            if (stacked) { frame = NSMakeRect(x, y, groupWidth, control); y += control + LMSpace2; }
+            else if (i == 0) frame = NSMakeRect(x, y, widths[i], control);
+            else frame = NSZeroRect;
+            if (!NSIsEmptyRect(frame)) [buttons[i] setFrame:LMLogicalRect(b, frame, rtl)];
+        }
+        if (!stacked) {
+            for (int i = 2; i >= 1; i--) {
+                if (widths[i] <= 0) continue;
+                right -= widths[i];
+                [buttons[i] setFrame:LMLogicalRect(b, NSMakeRect(right, y, widths[i], control), rtl)];
+                right -= LMSpace2;
+            }
+        }
+    }
+    CGFloat top = g.twoPane ? LMSpace8 : inset;
+    CGFloat stageBottom = NSMinY(g.actions) - (shown ? LMSpace6 : 0);
+    g.stage = NSMakeRect(0, 0, NSWidth(b), MAX(1, stageBottom));
+    CGFloat available = stageBottom - top;
+    if (g.twoPane) {
+        g.emblem = NSMakeRect(x, top, LMSizeSetupEmblem, LMSizeSetupEmblem);
+        g.lead = NSMakeRect(x, NSMaxY(g.emblem) + LMSpace6, LMLayoutSetupLead,
+            MAX(1, available - LMSizeSetupEmblem - LMSpace6));
+        g.body = NSMakeRect(x + LMLayoutSetupLead + gap, top, bodyWidth, MAX(1, available));
+    } else {
+        CGFloat leadHeight = [sheet leadHeightForWidth:groupWidth];
+        // A short window gives its height to the decision before the ornament.
+        BOOL showEmblem = available - leadHeight - LMSizeSetupEmblemCompact - LMSpace4 - LMSpace6 >= 3 * LMSizeOptionRow;
+        g.emblem = showEmblem ? NSMakeRect(x, top, LMSizeSetupEmblemCompact, LMSizeSetupEmblemCompact) : NSZeroRect;
+        CGFloat y = showEmblem ? NSMaxY(g.emblem) + LMSpace4 : top;
+        g.lead = NSMakeRect(x, y, groupWidth, leadHeight);
+        y += leadHeight + LMSpace6;
+        g.body = NSMakeRect(x, y, groupWidth, MAX(1, stageBottom - y));
+    }
+    g.emblem = LMLogicalRect(b, g.emblem, rtl);
+    g.lead = LMLogicalRect(b, g.lead, rtl);
+    g.body = LMLogicalRect(b, g.body, rtl);
+    return g;
+}
+- (void)lmPlace:(LMSetupSheet *)sheet geometry:(LMSetupGeometry)g offset:(CGFloat)offset {
+    if (!sheet) return;
+    NSRect frame = NSMakeRect(round(offset), 0, NSWidth(g.stage), NSHeight(g.stage));
+    if (!NSEqualRects([sheet frame], frame)) [sheet setFrame:frame];
+    [sheet placeLead:g.lead body:g.body];
+}
+- (void)lmArrange {
+    if (layingOut || !current) return;
+    layingOut = YES;
+    LMSetupGeometry g = [self lmGeometryFor:current placeButtons:YES];
+    [stage setFrame:g.stage];
+    [veil setFrame:[stage bounds]];
+    [emblem setHidden:NSIsEmptyRect(g.emblem)];
+    if (!NSIsEmptyRect(g.emblem)) [emblem setFrame:g.emblem];
+    CGFloat shift = LMSizeSetupTravel * direction;
+    [self lmPlace:current geometry:g offset:phase == 2 ? shift * travel.value : 0];
+    if (outgoing) {
+        LMSetupGeometry old = [self lmGeometryFor:outgoing placeButtons:NO];
+        [self lmPlace:outgoing geometry:old offset:-shift * MIN(1, MAX(0, fade.value))];
+    }
+    layingOut = NO;
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    if (clock) [self settle];
+    [self lmArrange];
+}
+- (NSRect)bodyFrameForPage:(LMSetupPage *)target {
+    LMSetupSheet *probe = [[[LMSetupSheet alloc] initWithPage:target] autorelease];
+    // A probe must not take the body away from the sheet that shows it.
+    NSView *keeper = [target->body superview] == probe ? nil : [target->body superview];
+    LMBarButton *buttons[3] = { leadingButton, secondaryButton, primaryButton };
+    NSString *titles[3] = { target->leading, target->secondary, target->primary };
+    BOOL hidden[3];
+    for (int i = 0; i < 3; i++) { hidden[i] = [buttons[i] isHidden]; [buttons[i] setHidden:![titles[i] length]]; }
+    LMSetupGeometry g = [self lmGeometryFor:probe placeButtons:NO];
+    for (int i = 0; i < 3; i++) [buttons[i] setHidden:hidden[i]];
+    if (target->body && [target->body superview] == probe) {
+        [target->body removeFromSuperview];
+        if (keeper) [keeper addSubview:target->body];
+    }
+    return g.body;
+}
+
+- (void)lmFocus {
+    NSWindow *window = [self window];
+    if (!window) return;
+    NSView *first = page->focus;
+    if (!first && page->tone != LMSetupToneConsequence && [page->body acceptsFirstResponder]) first = page->body;
+    if (!first || [first isHiddenOrHasHiddenAncestor]) {
+        LMBarButton *safe = [self lmDefaultButton];
+        first = [safe isHidden] ? nil : safe;
+    }
+    [window makeFirstResponder:first];
+    [window recalculateKeyViewLoop];
+    NSString *spoken = [page->message length]
+        ? [NSString stringWithFormat:@"%@. %@", page->title, page->message] : page->title;
+    LMSetupAnnounce(self, spoken);
+}
+- (void)lmApplyMotion {
+    veil->opacity = phase ? MIN(1, MAX(0, fade.value)) : 0;
+    [veil setHidden:veil->opacity <= 0.001];
+    [self lmArrange];
+    if (carried) {
+        CGFloat t = carry.value;
+        NSRect a = carryFrom, b = carryTo;
+        [carried setFrame:NSMakeRect(round(NSMinX(a) + (NSMinX(b) - NSMinX(a)) * t),
+            round(NSMinY(a) + (NSMinY(b) - NSMinY(a)) * t),
+            round(NSWidth(a) + (NSWidth(b) - NSWidth(a)) * t),
+            round(NSHeight(a) + (NSHeight(b) - NSHeight(a)) * t))];
+        if ([carried respondsToSelector:@selector(setCarryProgress:)])
+            [(id<LMSetupCarried>)carried setCarryProgress:t];
+        [carried setNeedsDisplay:YES];
+    }
+    [stage setNeedsDisplay:YES];
+}
+- (void)settle {
+    BOOL moved = clock != nil || outgoing != nil || carried != nil;
+    [clock invalidate];
+    clock = nil;
+    BOOL wasLeaving = phase == 1;
+    phase = 0;
+    fade = travel = carry = (LMSpring){0};
+    if (outgoing) {
+        [outgoing removeFromSuperview];
+        [outgoing release];
+        outgoing = nil;
+    }
+    [current setHidden:NO];
+    if (carried) {
+        [carried removeFromSuperview];
+        [carried release];
+        carried = nil;
+    }
+    veil->opacity = 0;
+    [veil setHidden:YES];
+    [self lmArrange];
+    [self setNeedsDisplay:YES];
+    if (wasLeaving) [self lmFocus];
+    if (moved && [delegate respondsToSelector:@selector(setupFlowDidSettle:)]) [delegate setupFlowDidSettle:self];
+}
+- (void)lmTick:(NSTimer *)timer {
+    NSTimeInterval now = LMMotionNow();
+    if (LMReducedMotion()) { [self settle]; return; }
+    BOOL fading = LMSpringAdvance(&fade, now);
+    BOOL flying = carried && LMSpringAdvance(&carry, now);
+    if (phase == 1 && (!fading || fade.value > 0.97)) {
+        // The old page has gone. Bring the new one in from the far side.
+        [outgoing removeFromSuperview];
+        [outgoing release];
+        outgoing = nil;
+        [current setHidden:NO];
+        phase = 2;
+        fade = (LMSpring){.value = 1, .destination = 1};
+        LMSpringTargetSpec(&fade, 0, now, LMSpringEffectsDefault, NO);
+        travel = (LMSpring){.value = 1, .destination = 1};
+        LMSpringTargetSpatial(&travel, 0, now, LMSpringSpatialDefault, 0.25 / LMSizeSetupTravel, NO);
+        [self lmFocus];
+        fading = YES;
+    }
+    BOOL moving = phase == 2 && LMSpringAdvance(&travel, now);
+    if (phase == 2 && !fading && !moving && !flying) { [self settle]; return; }
+    [self lmApplyMotion];
+}
+- (void)carry:(NSView *)view from:(NSRect)start to:(NSRect)end {
+    if (carried) { [carried removeFromSuperview]; [carried release]; }
+    carried = [view retain];
+    carryFrom = start;
+    carryTo = end;
+}
+- (void)present:(LMSetupPage *)next forward:(BOOL)forward animated:(BOOL)animated {
+    NSView *pending = [carried retain];
+    NSRect from = carryFrom, to = carryTo;
+    [carried release]; carried = nil;
+    [self settle];
+    carried = pending; carryFrom = from; carryTo = to;
+    BOOL move = animated && current && [self window] && !LMReducedMotion();
+    [[self window] makeFirstResponder:nil];
+    [page autorelease];
+    page = [next retain];
+    [self lmDisarm];
+    LMSetupSheet *incoming = [[LMSetupSheet alloc] initWithPage:page];
+    [emblem setShape:page->shape icon:page->icon tone:page->tone animated:move];
+    if (!move) {
+        [current removeFromSuperview];
+        [current release];
+        current = incoming;
+        [stage addSubview:current positioned:NSWindowBelow relativeTo:veil];
+        [self refreshActions];
+        if (carried) { [carried removeFromSuperview]; [carried release]; carried = nil; }
+        [self lmFocus];
+        [self setNeedsDisplay:YES];
+        if ([delegate respondsToSelector:@selector(setupFlowDidSettle:)]) [delegate setupFlowDidSettle:self];
+        return;
+    }
+    outgoing = current;
+    current = incoming;
+    [current setHidden:YES];
+    [stage addSubview:current positioned:NSWindowBelow relativeTo:veil];
+    direction = (forward ? 1 : -1) * (LMViewIsRTL(self) ? -1 : 1);
+    phase = 1;
+    NSTimeInterval now = LMMotionNow();
+    fade = (LMSpring){0};
+    LMSpringTargetSpec(&fade, 1, now, LMSpringEffectsFast, NO);
+    if (carried) {
+        [self addSubview:carried];
+        [carried setFrame:carryFrom];
+        carry = (LMSpring){0};
+        LMSpringTargetSpatial(&carry, 1, now, LMSpringSpatialSlow, 0.002, NO);
+    }
+    // Labels, enabled state and key equivalents change at once. Only pixels follow.
+    [self refreshActions];
+    [self lmApplyMotion];
+    clock = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 target:self
+        selector:@selector(lmTick:) userInfo:nil repeats:YES];
+    [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSModalPanelRunLoopMode];
+}
+
+- (void)lmSend:(LMSetupAction)action from:(id)sender {
+    if (busy || !page || (action == LMSetupActionPrimary && !armed)) return;
+    NSEvent *event = [NSApp currentEvent];
+    if ([event type] == NSKeyDown && [event isARepeat]) return;
+    LMBarButton *button = [self buttonFor:action];
+    if ([button isHidden] || ![button isEnabled]) return;
+    if (sender != button) [button acknowledgePress];
+    [delegate setupFlow:self perform:action];
+}
+- (void)lmPrimary:(id)sender { [self lmSend:LMSetupActionPrimary from:sender]; }
+- (void)lmLeading:(id)sender { [self lmSend:LMSetupActionLeading from:sender]; }
+- (void)lmSecondary:(id)sender { [self lmSend:LMSetupActionSecondary from:sender]; }
+// Escape goes back. A stopped page has nowhere to go back to.
+- (void)cancelOperation:(id)sender {
+    if (page->tone != LMSetupToneStopped) [self lmSend:LMSetupActionLeading from:nil];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSString *keys = [event charactersIgnoringModifiers];
+    unichar c = [keys length] == 1 ? [keys characterAtIndex:0] : 0;
+    NSUInteger flags = [event modifierFlags] & (NSControlKeyMask | NSAlternateKeyMask | NSCommandKeyMask);
+    if (!flags && page && [self window]) {
+        NSResponder *focus = [[self window] firstResponder];
+        if ([focus isKindOfClass:[NSTextView class]] && [(NSTextView *)focus hasMarkedText]) return NO;
+        if (c == '\r' || c == 3) {
+            // A focused button answers for itself, and a list's highlighted match comes first.
+            if ([focus isKindOfClass:[NSButton class]] && focus != [self lmDefaultButton]) return NO;
+            if ([page->body respondsToSelector:@selector(lumenSetupConsumeReturn)]
+                && [(id)page->body lumenSetupConsumeReturn]) return YES;
+        }
+        if (c == 27) { [self cancelOperation:nil]; return YES; }
+    }
+    return [super performKeyEquivalent:event];
+}
+- (NSString *)accessibilityLabel { return page->title; }
+@end
+
+@implementation LMSetupPane
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        labels = [NSMutableArray new];
+        roles = [NSMutableArray new];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(recolor:)
+            name:LMAppearanceDidChangeNotification object:nil];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [labels release]; [roles release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (void)recolor:(NSNotification *)note {
+    LMPalette p = LMPaletteCurrent();
+    for (NSUInteger i = 0; i < [labels count]; i++) {
+        LMSetupRole role = [[roles objectAtIndex:i] intValue];
+        unsigned color = role == LMSetupRoleInk ? p.ink : role == LMSetupRoleMuted ? p.muted
+            : (p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
+        [[labels objectAtIndex:i] setTextColor:LMRawColor(color)];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (NSTextField *)label:(NSString *)text font:(NSFont *)font role:(LMSetupRole)role {
+    NSTextField *field = LMSetupLabel(text, font);
+    [labels addObject:field];
+    [roles addObject:[NSNumber numberWithInt:role]];
+    [self addSubview:field];
+    [self recolor:nil];
+    return field;
+}
+- (void)setRole:(LMSetupRole)role forLabel:(NSTextField *)label {
+    NSUInteger i = [labels indexOfObjectIdenticalTo:label];
+    if (i == NSNotFound) return;
+    [roles replaceObjectAtIndex:i withObject:[NSNumber numberWithInt:role]];
+    [self recolor:nil];
+}
+- (CGFloat)place:(NSTextField *)label x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width minimum:(CGFloat)line {
+    CGFloat h = MAX(line, LMSetupTextHeight([label stringValue], [label font], width));
+    [label setFrame:NSMakeRect(x, y, width, h)];
+    return y + h;
+}
+- (CGFloat)heightForWidth:(CGFloat)width { return 0; }
+- (void)arrange {}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self arrange];
+}
+@end
+
+@implementation LMSetupWaiting
+- (id)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    indicator = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
+    [indicator setContained:YES];
+    [self addSubview:indicator];
+    reason = [self label:@"" font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    return self;
+}
+- (void)setReason:(NSString *)text working:(BOOL)working {
+    [reason setStringValue:text ?: @""];
+    [indicator setLabel:text];
+    [indicator setActive:working];
+    [indicator setWorkingDelayed:working];
+    [indicator setHidden:!working];
+    [self arrange];
+}
+- (void)arrange {
+    CGFloat width = NSWidth([self bounds]);
+    BOOL shown = ![indicator isHidden];
+    [indicator setFrame:NSMakeRect(0, 0, LMSizeLoadingContainer, LMSizeLoadingContainer)];
+    CGFloat x = shown ? LMSizeLoadingContainer + LMSpace3 : 0;
+    CGFloat h = LMSetupTextHeight([reason stringValue], [reason font], width - x);
+    [reason setFrame:NSMakeRect(x, shown ? MAX(0, round((LMSizeLoadingContainer - h) / 2.0)) : 0,
+        MAX(1, width - x), MAX(LMTypeBodyHeight, h))];
+}
+@end
+
+@implementation LMSetupChooser
+- (id)initWithName:(NSString *)name searchable:(BOOL)searchable compact:(BOOL)compact {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    picker = [[[LMOptionPicker alloc] initWithFrame:NSZeroRect name:name searchable:searchable compact:compact] autorelease];
+    [self addSubview:picker];
+    waiting = [[[LMSetupWaiting alloc] initWithFrame:NSZeroRect] autorelease];
+    [waiting setHidden:YES];
+    [self addSubview:waiting];
+    caption = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    return self;
+}
+- (LMOptionPicker *)picker { return picker; }
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)lumenSetupConsumeReturn { return ![picker isHidden] && [picker lumenSetupConsumeReturn]; }
+- (void)setCaption:(NSString *)text attention:(BOOL)attention {
+    BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
+    [caption setStringValue:text ?: @""];
+    [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
+    if (changed && attention) LMSetupAnnounce(caption, text);
+}
+- (void)setOptions:(NSArray *)options selected:(NSString *)key {
+    [picker setOptions:options selected:key];
+    [self arrange];
+}
+- (void)setExtra:(LMSetupPane *)view {
+    extra = view;
+    [self addSubview:view];
+    [self arrange];
+}
+- (void)setWaiting:(NSString *)reason {
+    [waiting setReason:reason working:reason != nil];
+    [waiting setHidden:reason == nil];
+    [picker setHidden:reason != nil];
+    [self arrange];
+}
+- (void)arrange {
+    NSRect b = [self bounds];
+    CGFloat width = NSWidth(b), captionHeight = 2 * LMTypeLabelHeight;
+    CGFloat extraHeight = extra ? [extra heightForWidth:width] + LMSpace3 : 0;
+    // The list takes what the lines under it leave. A short list keeps them close.
+    CGFloat room = MAX(1, NSHeight(b) - captionHeight - extraHeight - LMSpace2);
+    CGFloat height = MIN(room, [picker restingHeightForWidth:width]);
+    if (![waiting isHidden]) height = MIN(room, LMSizeLoadingContainer);
+    [picker setFrame:NSMakeRect(0, 0, width, MAX(1, height))];
+    [waiting setFrame:NSMakeRect(0, 0, width, LMSizeLoadingContainer)];
+    CGFloat y = height + LMSpace2;
+    if (extra) [extra setFrame:NSMakeRect(0, y + LMSpace3, width, extraHeight - LMSpace3)];
+    [caption setFrame:NSMakeRect(0, y + extraHeight + LMSpace1, width, captionHeight - LMSpace1)];
+}
+@end
+
+@implementation LMSetupNote
+- (id)initWithHeading:(NSString *)title text:(NSString *)body {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    heading = [self label:title font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleMuted];
+    text = [self label:body font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    status = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    waiting = [[[LMSetupWaiting alloc] initWithFrame:NSZeroRect] autorelease];
+    [waiting setHidden:YES];
+    [self addSubview:waiting];
+    return self;
+}
+- (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector {
+    if (!action) {
+        action = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [action setFont:LMFont(LMTypeActionSize, YES)];
+        [action setOutlined:YES];
+        [self addSubview:action];
+    }
+    [action setTarget:target];
+    [action setAction:selector];
+    [action configure:title label:title selected:NO palette:LMPaletteCurrent()];
+    [self arrange];
+    return action;
+}
+- (void)recolor:(NSNotification *)note {
+    [super recolor:note];
+    if (action) [action configure:[action title] label:[action title] selected:NO palette:LMPaletteCurrent()];
+}
+- (void)setStatus:(NSString *)message attention:(BOOL)attention {
+    [self setWaiting:nil];
+    [status setStringValue:message ?: @""];
+    [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:status];
+    [self arrange];
+    LMSetupAnnounce(status, message);
+}
+- (void)setWaiting:(NSString *)reason {
+    if (reason) [status setStringValue:@""];
+    [waiting setReason:reason working:reason != nil];
+    [waiting setHidden:reason == nil];
+}
+- (void)arrange {
+    CGFloat width = NSWidth([self bounds]), y = 0;
+    [heading setHidden:![[heading stringValue] length]];
+    [text setHidden:![[text stringValue] length]];
+    if (![heading isHidden]) y = [self place:heading x:0 y:y width:width minimum:LMTypeLabelHeight] + LMSpace2;
+    if (![text isHidden]) y = [self place:text x:0 y:y width:width minimum:LMTypeBodyHeight] + LMSpace5;
+    if (action) {
+        CGFloat extent = MIN(width, MAX(LMSpace10 + LMSpace8, ceil([action fittingSize].width) + 2 * LMSpace2));
+        [action setFrame:LMLogicalRect([self bounds], NSMakeRect(0, y, extent, LMSpace8), LMViewIsRTL(self))];
+        y += LMSpace8 + LMSpace4;
+    }
+    // Room for the status is kept, so showing it moves nothing.
+    [status setFrame:NSMakeRect(0, y, width, 3 * LMTypeLabelHeight)];
+    [waiting setFrame:NSMakeRect(0, y, width, LMSizeLoadingContainer)];
+}
+@end

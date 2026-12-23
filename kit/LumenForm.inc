@@ -135,7 +135,27 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSView *previous = accessory;
     for (NSView *field in inputs) { [previous setNextKeyView:field]; previous = field; }
     for (NSView *button in buttons) { [previous setNextKeyView:button]; previous = button; }
-    [previous setNextKeyView:accessory ?: [inputs firstObject]];
+    // A hosted form is one stretch of its host's loop, not a loop of its own.
+    if (!hosted) [previous setNextKeyView:accessory ?: [inputs firstObject]];
+}
+
+- (void)setHosted:(BOOL)flag {
+    hosted = flag;
+    [heading setHidden:flag];
+    [submitButton setHidden:flag];
+    [submitButton setKeyEquivalent:flag ? @"" : @"\r"];
+    [self setDrawsBackground:!flag];
+    [self linkControls];
+    [self setTextScale:textScale touch:touch];
+}
+
+- (void)setHelp:(NSString *)help forKey:(NSString *)key {
+    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
+    if (!input || [input->help isEqual:help]) return;
+    [input->help autorelease];
+    input->help = [help copy];
+    if (!input->invalid) [input->hint setStringValue:help ?: @""];
+    [self setTextScale:textScale touch:touch];
 }
 
 - (void)setLeadingControl:(NSControl *)control help:(NSString *)help {
@@ -197,12 +217,14 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 
 - (CGFloat)arrangeWithWidth:(CGFloat)available {
-    CGFloat inset = LMPageInset(NSWidth([self bounds]));
+    CGFloat inset = hosted ? 0 : LMPageInset(NSWidth([self bounds]));
     CGFloat width = LMFormWidth(available, inset);
     CGFloat x = floor((available - width) / 2);
     CGFloat target = touch ? LMSizeTouchTarget : LMSizeControl;
     CGFloat control = MAX(target, ceil(LMTypeLabelHeight * textScale) + LMSpace3);
-    CGFloat y = LMPlaceLabel(heading, x, inset, width, LMTypeTitleHeight * textScale, nil) + LMSpace6;
+    // The focus ring of the first field needs room inside the clip view.
+    CGFloat y = hosted ? LMStrokeFocus
+        : LMPlaceLabel(heading, x, inset, width, LMTypeTitleHeight * textScale, nil) + LMSpace6;
     if (accessoryHelp) {
         if (accessory) {
             [accessory setFrame:NSMakeRect(x, y, width, control)];
@@ -220,13 +242,17 @@ static void LMAnnounce(NSView *view, NSString *text) {
                          input->invalid ? input->help : input->remedy) + LMSpace4;
     }
     CGFloat next = x;
+    BOOL actions = NO;
     for (NSButton *button in buttons) {
+        if ([button isHidden]) continue;
+        actions = YES;
         CGFloat measured = ceil([[button cell] cellSize].width) + 2 * LMSpace3;
         CGFloat extent = MIN(width, MAX(target, measured));
         if (next + extent > x + width) { next = x; y += control + LMSpace2; }
         [button setFrame:NSMakeRect(next, y, extent, control)];
         next += extent + LMSpace2;
     }
+    if (!actions) return y + inset;
     if (![resultExample length] && ![[result stringValue] length]) return y + control + inset;
     return LMPlaceLabel(result, x, y + control + LMSpace4, width,
                         LMTypeHeadingHeight * textScale, resultExample) + inset;
@@ -260,7 +286,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
         [button setFont:LMFont(LMTypeActionSize * textScale, button == submitButton)];
     for (LMFormInput *input in inputs) {
         [input setFont:LMFont(LMTypeLabelSize * textScale, NO)];
-        [input->fieldLabel setFont:[input font]];
+        // A secure field reports its own font, which is not the label's.
+        [input->fieldLabel setFont:LMFont(LMTypeLabelSize * textScale, NO)];
         [input->hint setFont:LMFont(LMTypeCaptionSize * textScale, NO)];
     }
     [self resizeSubviewsWithOldSize:NSZeroSize];
@@ -288,9 +315,20 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     LMFormInput *input = [note object];
+    // A correction clears its error at once. A new error waits for the field to be left.
+    if (input->invalid) {
+        NSString *value = [input currentValue];
+        BOOL blank = ![[value stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
+        if (blank ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
+                [formDelegate form:self acceptsValue:value forKey:input->key]))
+            [self validateInput:input];
+    }
     input->changed = YES;
     [result setStringValue:@""];
     [input scrollRectToVisible:[input bounds]];
+    if ([formDelegate respondsToSelector:@selector(form:didChangeValueForKey:)])
+        [formDelegate form:self didChangeValueForKey:input->key];
 }
 - (void)controlTextDidEndEditing:(NSNotification *)note {
     LMFormInput *input = [note object];

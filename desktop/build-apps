@@ -58,6 +58,14 @@ task_projectcenter() {
     OUT=/opt bash projectcenter/build.sh
     bash projectcenter/build-gorm-compose /usr/lib/lumenstep/lumen-gorm-compose
 }
+task_installer() {
+    bash installer/app/build.sh
+    cp -r build/installer/LumenInstaller.app /opt/
+}
+task_restore() {
+    bash restore/app/build.sh
+    cp -r build/restore/LumenRestore.app /opt/
+}
 task_editor() {
     bash editor/build.sh
     cp -r build/editor/LumenEditor.app /opt/
@@ -84,6 +92,8 @@ for app in preview reader recorder music tv camera fonts activity calculator dic
     launch_task "$app" task_standard_app "$app"
 done
 launch_task projectcenter task_projectcenter
+launch_task installer task_installer
+launch_task restore task_restore
 launch_task editor task_editor
 launch_task terminal task_terminal
 launch_task mail task_mail

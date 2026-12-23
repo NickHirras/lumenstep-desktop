@@ -231,6 +231,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
 | `lumenstep-boot` | GRUB menu and Plymouth startup, restart and shutdown screens required by the full desktop |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
+| `lumenstep-restore` | Optional [saved copies of the system](../restore/README.md) with snapper, and Restore LumenStep in the desktop and the GRUB menu. Installed by the [ISO](../docs/installer.md). Does nothing unless `/` is the `@rootfs` subvolume of a Btrfs drive with `@snapshots` at `/.snapshots` |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |

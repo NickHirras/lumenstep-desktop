@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Creates the temporary account of the live session. Everything here lands in
+# memory and is gone at shutdown. The installer never copies it to a drive.
+set -euo pipefail
+grep -qw boot=live /proc/cmdline
+if ! id live >/dev/null 2>&1; then
+    useradd --create-home --comment LumenStep --shell /bin/bash --uid 1000 live
+fi
+for group in sudo audio video plugdev netdev lpadmin bluetooth; do
+    if getent group "$group" >/dev/null; then usermod -aG "$group" live; fi
+done
+passwd -d live >/dev/null
+# The installer starts its engine through sudo. Only the live session has this rule.
+printf 'live ALL=(ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/lumenstep-live
+chmod 0440 /etc/sudoers.d/lumenstep-live
+# Never lock or sleep on its own: there is no password to unlock with, and a
+# computer that sleeps while it runs from a USB drive may not wake up intact.
+config=/home/live/.config
+if [[ ! -e $config/lumenstep-power.json ]]; then
+    install -d -o live -g live "$config"
+    printf '%s\n' '{"battery": {"lock_delay": 0, "sleep_delay": 0}, "ac": {"lock_delay": 0, "sleep_delay": 0}}' \
+        >"$config/lumenstep-power.json"
+    echo 0 >"$config/lumenstep-idle"
+    chown live:live "$config/lumenstep-power.json" "$config/lumenstep-idle"
+fi

@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Started in place of greetd while lumenstep-installer is present. A system
+# installed from the USB drive removes this package and its override.
+set -eu
+config=/usr/lib/lumenstep/greeter/greetd.toml
+if grep -qw boot=live /proc/cmdline; then
+    config=/usr/lib/lumenstep/installer/greetd.toml
+fi
+exec /usr/sbin/greetd -c "$config"

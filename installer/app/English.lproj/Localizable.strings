@@ -1,0 +1,189 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Every word the installer shows. Keys name the place; values are what people
+   read. Keep this plain: the tests reject storage and startup jargon here.
+   To translate, copy this file to <language>.lproj and translate the values. */
+
+"language.name" = "English";
+"language.locale" = "en_US.UTF-8";
+
+"app.name" = "Install LumenStep";
+"action.back" = "Back";
+"action.continue" = "Continue";
+"action.checkAgain" = "Check Again";
+"action.tryAgain" = "Try Again";
+"action.saveDetails" = "Save Details…";
+
+/* Welcome */
+"welcome.title" = "Welcome to LumenStep";
+"welcome.message" = "You're trying LumenStep from the USB drive. Nothing on this computer has changed.";
+"welcome.install" = "Install LumenStep";
+"welcome.explore" = "Keep Exploring";
+"welcome.steps" = "What happens next";
+"welcome.step1.title" = "A few questions";
+"welcome.step1.detail" = "Your keyboard, your name and a password. About two minutes.";
+"welcome.step2.title" = "Choose a drive";
+"welcome.step2.detail" = "You'll see exactly what will be erased, and nothing changes until you confirm.";
+"welcome.step3.title" = "LumenStep installs";
+"welcome.step3.detail" = "About ten minutes. You can keep using this desktop while it works.";
+"language.title" = "Choose your language";
+"language.message" = "LumenStep will use it for menus and messages.";
+"language.list" = "Languages";
+
+/* Checking */
+"checking.title" = "Checking this computer";
+"checking.message" = "This takes a few seconds. Nothing is being changed.";
+"checking.working" = "Looking for drives…";
+
+/* Keyboard */
+"keyboard.title" = "Choose your keyboard";
+"keyboard.message" = "Pick the layout that matches the keys in front of you.";
+"keyboard.list" = "Keyboards";
+"keyboard.search" = "Search keyboards";
+"keyboard.empty" = "No keyboards match. Check the spelling, or search for a language.";
+"keyboard.try" = "Type a few characters to check";
+"keyboard.tryHelp" = "If a key gives the wrong character, pick another keyboard.";
+
+/* Internet */
+"internet.title" = "Connect to the internet";
+"internet.message" = "Pick a Wi-Fi network. LumenStep will remember it after installing.";
+"internet.list" = "Wi-Fi networks";
+"internet.connect" = "Connect";
+"internet.skip" = "Skip for Now";
+"internet.looking" = "Looking for networks…";
+"internet.connecting" = "Connecting to %@…";
+"internet.strong" = "Strong signal";
+"internet.good" = "Good signal";
+"internet.weak" = "Weak signal";
+"internet.open" = "No password";
+"internet.connected" = "Connected";
+"internet.choose" = "Choose a network, or skip for now.";
+"internet.detail" = "%@ · %@";
+"internet.secured" = "Needs a password";
+"internet.unsupported" = "Needs extra sign-in details. Connect to it from the top of the screen after installing.";
+"internet.failed" = "LumenStep couldn't connect to %@. Move closer or choose another network.";
+"internet.password.title" = "Enter the Wi-Fi password";
+"internet.password.message" = "For the network “%@”.";
+"internet.password.label" = "Wi-Fi password";
+"internet.password.help" = "It's often printed on the router.";
+"internet.password.remedy" = "That password didn't work. Wi-Fi passwords have at least 8 characters. Check it and try again.";
+"internet.none.title" = "No internet connection";
+"internet.none.message" = "LumenStep installs fine without it. You can connect later from the top of the screen.";
+"internet.none.next" = "To connect now, plug in a network cable or check that the router is on, then try again.";
+"internet.none.offline" = "Continue Offline";
+"internet.none.checking" = "Checking the connection…";
+"internet.none.still" = "Still no connection. Check the cable or the router, or continue offline.";
+
+/* Name */
+"name.title" = "What's your name?";
+"name.message" = "LumenStep greets you with it and names your account after it.";
+"name.label" = "Your name";
+"name.help" = "You'll sign in as %@.";
+"name.helpEmpty" = "For example, Maya Lin.";
+"name.remedy" = "Enter your name to continue.";
+"name.change" = "Change Sign-In Name";
+"login.label" = "Sign-in name";
+"login.help" = "A short name for this computer's account, such as maya.";
+"login.remedy" = "Use lowercase letters and numbers, starting with a letter. A few names are kept for the system.";
+
+/* Password */
+"password.title" = "Create a password";
+"password.message" = "You'll use it to sign in and to approve changes to this computer.";
+"password.label" = "Password";
+"password.help" = "At least 8 characters. A short sentence is easy to remember.";
+"password.remedy" = "Use at least 8 characters.";
+"password.again" = "Type it again";
+"password.againHelp" = "So a slip of the finger can't lock you out.";
+"password.againRemedy" = "The two passwords don't match. Type the same one again.";
+
+/* Place */
+"place.title" = "Where are you?";
+"place.message" = "This sets your clock.";
+"place.list" = "Places";
+"place.search" = "Search for a city or country";
+"place.empty" = "No places match. Try a larger city nearby.";
+"place.time" = "%@, %@. The time there is %@.";
+"place.chosen" = "%@, %@.";
+"place.choose" = "Choose a place to continue.";
+
+/* Drive */
+"drive.title" = "Choose a drive for LumenStep";
+"drive.message" = "LumenStep will use the whole drive. Nothing is erased until you confirm on the next step.";
+"drive.list" = "Drives";
+"drive.choose" = "Choose a drive to continue.";
+"drive.unnamed" = "Drive";
+"drive.name" = "%@ ·\U00A0%@";
+"drive.usb" = "Connected by USB.";
+"drive.systemAndFiles" = "Has %@ and about %@ of files.";
+"drive.system" = "Has %@.";
+"drive.files" = "Has about %@ of files.";
+"drive.empty" = "This drive is empty.";
+"drive.unknown" = "LumenStep can't tell what's on this drive.";
+"drive.locked" = "This drive is locked with a password, so LumenStep can't tell what's on it.";
+"drive.tooSmall" = "Too small. LumenStep needs %@.";
+"drive.and" = "%@ and %@";
+"drive.otherSystem" = "another system";
+
+/* Confirm */
+"confirm.title" = "Erase this drive and install LumenStep?";
+"confirm.eraseSystem" = "Everything on this drive will be permanently erased: %@, apps, photos and documents.";
+"confirm.eraseFiles" = "Everything on this drive will be permanently erased, including about %@ of files.";
+"confirm.eraseUnknown" = "Everything on this drive will be permanently erased. LumenStep can't tell what's on it, so check that it's the right one.";
+"confirm.eraseEmpty" = "This drive looks empty. Anything that is on it will be permanently erased.";
+"confirm.undo" = "This can't be undone.";
+"confirm.others" = "No other drive will be changed.";
+"confirm.erase" = "Erase and Install";
+"confirm.back" = "Go Back";
+"confirm.card" = "The drive that will be erased";
+
+/* Installing */
+"installing.title" = "Installing LumenStep";
+"installing.message" = "Keep the USB drive plugged in and the computer on. You can keep exploring while this finishes.";
+"installing.prepare" = "Preparing the drive…";
+"installing.copy" = "Copying LumenStep…";
+"installing.settings" = "Applying your settings…";
+"installing.startup" = "Getting it ready to start…";
+"installing.finish" = "Finishing up…";
+"installing.activity" = "Installing LumenStep";
+
+/* Done */
+"done.title" = "LumenStep is installed";
+"done.message" = "Restart to start using it. Remove the USB drive when the screen goes dark.";
+"done.restart" = "Restart Now";
+"done.later" = "Later";
+"done.account" = "Sign in as %@ with the password you just created.";
+"done.restartFailed" = "LumenStep couldn't restart the computer. Choose Restart from the star menu at the top of the screen.";
+
+/* Stopped: what happened, then the next step */
+"stop.next" = "What to do next";
+"stop.close" = "Close";
+"stop.small.title" = "This computer needs a bigger drive";
+"stop.small.message" = "LumenStep needs %@. The largest drive here is %@ (%@).";
+"stop.small.next" = "Connect a larger drive, then check again.";
+"stop.none.title" = "No drive found";
+"stop.none.message" = "LumenStep couldn't find a drive in this computer to install on.";
+"stop.none.next" = "If you just connected a drive, wait a moment and check again. If this computer has a drive that isn't listed, save the details and send them to whoever helps you with this computer.";
+"stop.check.title" = "LumenStep couldn't check this computer";
+"stop.check.message" = "The installer couldn't look at this computer's drives. Nothing was changed.";
+"stop.check.next" = "Try again. If this keeps happening, restart from the USB drive, or save the details and send them to whoever helps you with this computer.";
+"stop.usb.title" = "Start from the LumenStep USB drive";
+"stop.usb.message" = "LumenStep can only be installed while the computer is running from its USB drive. Nothing was changed.";
+"stop.usb.next" = "Restart this computer from the LumenStep USB drive, then open Install LumenStep.";
+"stop.busy.title" = "LumenStep is still installing";
+"stop.busy.message" = "An installation that started earlier is still running on this computer. Nothing new was started.";
+"stop.busy.next" = "Wait a few minutes, then check again. If it doesn't finish, restart from the USB drive.";
+"stop.changed.title" = "The drive changed";
+"stop.changed.message" = "%@ isn't the same as it was a moment ago, so LumenStep stopped before changing anything.";
+"stop.changed.next" = "Check the drives and choose again.";
+"stop.changed.choose" = "Choose Again";
+"stop.before.title" = "The installation couldn't start";
+"stop.before.message" = "Something went wrong before LumenStep changed %@. Nothing on your drive was changed. You're still running from the USB drive.";
+"stop.before.next" = "Try again. If it stops at the same place, save the details and send them to whoever helps you with this computer.";
+"stop.unknown.title" = "The installation stopped";
+"stop.unknown.message" = "Something went wrong and LumenStep can't tell how far it got. %@ may already have been changed, so check what is on it before relying on it. You're still running from the USB drive.";
+"stop.unknown.next" = "Try again. If it stops at the same place, save the details and send them to whoever helps you with this computer.";
+"stop.failed.title" = "The installation didn't finish";
+"stop.failed.message" = "Something went wrong while copying LumenStep to %@. That drive has already been erased, so this computer can't start from it yet. You're still running from the USB drive.";
+"stop.failed.next" = "Try again. If it stops at the same place, save the details and send them to whoever helps you with this computer.";
+"stop.saved" = "Details saved to %@.";
+"stop.saveFailed" = "LumenStep couldn't save the details there. Choose another place.";
+"stop.saveName" = "LumenStep install details.txt";

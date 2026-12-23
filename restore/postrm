@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The saved copies and snapper's settings are the owner's and stay. Only the
+# entries this package added to the startup menu go.
+set -eu
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    rm -f /boot/grub/grub-btrfs.cfg
+    if [ "$1" = remove ] && [ -f /boot/grub/grub.cfg ] && command -v update-grub >/dev/null; then
+        update-grub || true
+    fi
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+fi

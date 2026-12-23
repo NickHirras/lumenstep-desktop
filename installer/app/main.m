@@ -1,0 +1,1115 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Install LumenStep. The app asks one question per page and changes nothing
+// itself: the install engine, run through sudo, does the work, and only after
+// the confirmation page. See docs/installer.md.
+#import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSTheme.h>
+#import <fcntl.h>
+#import <signal.h>
+#import <sys/eventfd.h>
+#import <sys/file.h>
+#import <unistd.h>
+#import "../../kit/LumenUtility.inc"
+#import "../../kit/LumenForm.inc"
+#import "../../kit/LumenProgress.inc"
+#import "../../kit/LumenSetup.inc"
+#import "../../kit/LumenHelper.inc"
+#import "../../kit/LumenMenu.h"
+#import "LIModel.h"
+#import "LIViews.inc"
+
+// The pages people move through in order. Others branch off these.
+static NSString *const LIWelcome = @"welcome", *const LILanguage = @"language", *const LIKeyboard = @"keyboard",
+    *const LIInternet = @"internet", *const LIName = @"name", *const LIPassword = @"password",
+    *const LIPlace = @"place", *const LIDriveStep = @"drive", *const LIConfirmStep = @"confirm";
+static NSString *const LIChecking = @"checking", *const LIWifiPassword = @"internet.password",
+    *const LIOffline = @"internet.none", *const LIInstalling = @"installing", *const LIDone = @"done";
+
+static NSString *LIEnvironment(const char *name) {
+    const char *value = getenv(name);
+    return value && *value ? [NSString stringWithUTF8String:value] : nil;
+}
+
+// The engine runs as root through sudo. Tests point these at stand-ins.
+static NSArray *LIEngineCommand(NSString *action) {
+    return [LMHelper commandFromEnvironment:"LUMEN_INSTALLER_ENGINE" standard:[NSArray arrayWithObjects:
+        @"/usr/bin/sudo", @"-n", @"/usr/lib/lumenstep/installer/engine", nil] action:action];
+}
+static NSArray *LINetworkCommand(NSString *action) {
+    return [LMHelper commandFromEnvironment:"LUMEN_INSTALLER_NETWORK"
+        standard:[NSArray arrayWithObject:@"/usr/lib/lumenstep/installer/network"] action:action];
+}
+
+static NSString *LIRead(NSString *path) {
+    return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+}
+
+// The window's content: the flow, below the header the session draws.
+@interface LIRoot : NSView {
+    NSView *flow;
+    CGFloat header;
+}
+- (void)setFlow:(NSView *)view header:(CGFloat)height;
+@end
+@implementation LIRoot
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [LMRawColor(LMPaletteCurrent().canvas) setFill];
+    NSRectFill(dirty);
+}
+- (void)setFlow:(NSView *)view header:(CGFloat)height {
+    flow = view;
+    header = height;
+    [self addSubview:view];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    NSRect b = [self bounds];
+    [flow setFrame:NSMakeRect(0, header, NSWidth(b), MAX(1, NSHeight(b) - header))];
+}
+@end
+
+// One instance. Opening the app again shows the window of the one that runs,
+// which matters when its window was closed while it installs.
+static int LIWakeFD = -1;
+static void LIWake(int signal) {
+    uint64_t one = 1;
+    if (LIWakeFD >= 0 && write(LIWakeFD, &one, sizeof one) < 0) {}
+}
+static BOOL LIClaimInstance(void) {
+    NSString *runtime = LIEnvironment("XDG_RUNTIME_DIR");
+    if (!runtime) return YES;
+    int fd = open([[runtime stringByAppendingPathComponent:@"lumenstep-installer.lock"] fileSystemRepresentation],
+        O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return YES;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        char text[32];
+        int length = snprintf(text, sizeof text, "%ld\n", (long)getpid());
+        if (ftruncate(fd, 0) < 0 || pwrite(fd, text, length, 0) < 0) {}
+        return YES;   // Held until exit.
+    }
+    char text[32] = {0};
+    if (pread(fd, text, sizeof text - 1, 0) > 0 && atol(text) > 1) kill((pid_t)atol(text), SIGUSR1);
+    close(fd);
+    return NO;
+}
+
+@interface LIController : NSObject <LMSetupFlowDelegate, LMHelperDelegate, LMFormDelegate, RunLoopEvents> {
+    GSTheme *theme;
+    LMUtilityWindow *window;
+    LMSetupFlow *flow;
+    LIAnswers *answers;
+    NSArray *languages, *keyboards, *places;
+    NSSet *taken;
+
+    // The engine: what it found, and the installation.
+    LMHelper *probeTask, *installTask;
+    NSDictionary *probe;
+    NSArray *drives;
+    LIStop *stop;                // Why the flow cannot go on, or nil.
+    NSString *afterProbe;        // The page to show once the drives are known.
+    NSMutableArray *events;
+    NSMutableDictionary *failures;   // The code each helper last failed with, by name.
+    LMActivity *activity;
+    double fraction;
+    BOOL probed, started, installing, installed;
+    NSString *driveState;   // What a failed installation knows about the drive.
+
+    // The network.
+    LMHelper *statusTask, *scanTask, *joinTask;
+    NSArray *networks;
+    NSString *network, *rejected, *statusPurpose;
+    BOOL online, wifi;
+
+    // Page bodies live as long as the app, so answers survive Back.
+    LMSetupChooser *languageBody, *keyboardBody, *internetBody, *placeBody, *driveBody;
+    LMForm *nameForm, *passwordForm, *wifiForm;
+    LIFormPane *wifiPane;
+    LIProgress *progressBody;
+    LIConfirm *confirmBody;
+    LMSetupNote *note;
+    NSButton *changeLogin;
+    NSTask *restarting;
+    BOOL placeChosen;
+}
+- (void)show:(NSString *)identifier forward:(BOOL)forward;
+- (void)showWindow:(id)sender;
+- (void)startProbe;
+- (void)probeFinished;
+- (void)checkStatus:(NSString *)purpose;
+- (void)statusFinished;
+- (void)startScan;
+- (void)scanFinished;
+- (void)connect;
+- (void)join:(NSString *)password;
+- (void)joinFinished:(BOOL)joined;
+- (void)install;
+- (void)restart;
+- (void)restartWith:(NSArray *)command;
+@end
+
+@implementation LIController
+
+// Launch
+
+- (void)loadTheme {
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSString *beside = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"] ?: @"",
+        @"/work/build/Lumen.theme", @"/theme/Lumen.theme",
+        [beside stringByAppendingPathComponent:@"Lumen.theme"], nil];
+    for (NSString *path in candidates) {
+        if (![path length] || ![files fileExistsAtPath:path]) continue;
+        GSTheme *found = [GSTheme loadThemeNamed:path];
+        if (!found || ![NSStringFromClass([found class]) isEqual:@"LumenTheme"]) continue;
+        theme = [found retain];
+        [GSTheme setTheme:theme];
+        return;
+    }
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [self loadTheme];
+    answers = [LIAnswers new];
+    events = [NSMutableArray new];
+    failures = [NSMutableDictionary new];
+    languages = [LILanguages() retain];
+    if ([languages count]) answers->language = [((LIChoice *)[languages objectAtIndex:0])->group copy];
+    keyboards = [LIKeyboards(LIRead(@"/usr/share/X11/xkb/rules/evdev.lst")) retain];
+    places = [LIPlaces(LIRead(@"/usr/share/zoneinfo/zone.tab"), LIRead(@"/usr/share/zoneinfo/iso3166.tab")) retain];
+    taken = [LILoginsTaken(LIRead(@"/etc/passwd"), LIRead(@"/etc/group")) retain];
+    NSString *layout = LIEnvironment("XKB_DEFAULT_LAYOUT") ?: @"us", *variant = LIEnvironment("XKB_DEFAULT_VARIANT");
+    // A session with two layouts names them together. The first is the one in use.
+    layout = [[layout componentsSeparatedByString:@","] objectAtIndex:0];
+    variant = [[(variant ?: @"") componentsSeparatedByString:@","] objectAtIndex:0];
+    answers->keyboard = [([variant length] ? [NSString stringWithFormat:@"%@:%@", layout, variant] : layout) copy];
+
+    // The standard menus are all this app has. It needs none of its own.
+    NSMenu *own = LMUtilityMenu(LIText(@"app.name"), @"", YES);
+    [[NSApp mainMenu] removeItemAtIndex:[[NSApp mainMenu] indexOfItemWithSubmenu:own]];
+    CGFloat header = LMHeaderClass() ? LMSizeHeader : 0;
+    NSRect content = NSMakeRect(0, 0, LMLayoutSetupWidth, LMLayoutSetupHeight + header);
+    window = [[LMUtilityWindow alloc] initWithContentRect:content
+        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setTitle:LIText(@"app.name")];
+    [window setReleasedWhenClosed:NO];
+    [window setAcceptsMouseMovedEvents:YES];
+    LIRoot *root = [[[LIRoot alloc] initWithFrame:content] autorelease];
+    [root setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [window setContentView:root];
+    [LMHeaderClass() attachTo:root title:LIText(@"app.name")];
+    flow = [[LMSetupFlow alloc] initWithFrame:NSZeroRect delegate:self];
+    [root setFlow:flow header:header];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, LMLayoutSetupMinHeight + header)];
+    [window restoreUtilityGeometry:nil];
+    [window center];
+
+    [[LMLifetime shared] handleTerminationOnMainThread];
+    struct sigaction wake = {0};
+    wake.sa_handler = LIWake;
+    wake.sa_flags = SA_RESTART;
+    sigemptyset(&wake.sa_mask);
+    LIWakeFD = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (LIWakeFD >= 0 && sigaction(SIGUSR1, &wake, NULL) == 0)
+        [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)LIWakeFD type:ET_RDESC
+                                  watcher:self forMode:NSDefaultRunLoopMode];
+
+    [self show:LIWelcome forward:YES];
+    [window makeKeyAndOrderFront:nil];
+    // Look at the drives while the welcome page is read. Nothing is changed.
+    [self startProbe];
+    [self checkStatus:nil];
+}
+
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    uint64_t count;
+    if ((intptr_t)data == LIWakeFD && read(LIWakeFD, &count, sizeof count) > 0) [self showWindow:nil];
+}
+
+- (void)showWindow:(id)sender {
+    if ([window isMiniaturized]) [window deminiaturize:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyAndOrderFront:nil];
+}
+
+// Quitting half way through would leave a drive that cannot start.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)application {
+    if (installing) {
+        [self showWindow:nil];
+        return NSTerminateCancel;
+    }
+    [probeTask abandon:YES];
+    [statusTask abandon:YES];
+    [scanTask abandon:YES];
+    [joinTask abandon:YES];
+    return NSTerminateNow;
+}
+- (BOOL)lumenValidateSessionExit { return !installing; }
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)application { return NO; }
+
+- (void)trace:(NSString *)identifier {
+    // Where the flow is, for the automated tests that drive it.
+    NSString *runtime = LIEnvironment("XDG_RUNTIME_DIR");
+    if (runtime) [[identifier stringByAppendingString:@"\n"]
+        writeToFile:[runtime stringByAppendingPathComponent:@"lumenstep-installer.page"]
+         atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+// Order
+
+- (BOOL)skips:(NSString *)step {
+    if ([step isEqual:LILanguage]) return [languages count] < 2;
+    if ([step isEqual:LIInternet]) return online;
+    return NO;
+}
+
+- (NSString *)stepFrom:(NSString *)step by:(NSInteger)direction {
+    NSArray *steps = [NSArray arrayWithObjects:LIWelcome, LILanguage, LIKeyboard, LIInternet, LIName,
+        LIPassword, LIPlace, LIDriveStep, LIConfirmStep, nil];
+    NSInteger at = (NSInteger)[steps indexOfObject:step];
+    if (at == NSNotFound) return LIWelcome;
+    for (at += direction; at >= 0 && at < (NSInteger)[steps count]; at += direction) {
+        if (![self skips:[steps objectAtIndex:at]]) return [steps objectAtIndex:at];
+    }
+    return step;
+}
+
+- (void)advanceFrom:(NSString *)step { [self show:[self stepFrom:step by:1] forward:YES]; }
+- (void)backFrom:(NSString *)step { [self show:[self stepFrom:step by:-1] forward:NO]; }
+
+// Pages
+
+- (LMSetupPage *)page:(NSString *)identifier text:(NSString *)prefix shape:(NSInteger)shape icon:(NSInteger)icon {
+    NSString *messageKey = [prefix stringByAppendingString:@".message"], *message = LIText(messageKey);
+    LMSetupPage *page = [LMSetupPage pageWithIdentifier:identifier
+        title:LIText([prefix stringByAppendingString:@".title"])
+        message:[message isEqual:messageKey] ? nil : message];
+    page->shape = shape;
+    page->icon = icon;
+    return page;
+}
+
+- (LMSetupPage *)question:(NSString *)identifier shape:(NSInteger)shape icon:(NSInteger)icon body:(NSView *)body {
+    LMSetupPage *page = [self page:identifier text:identifier shape:shape icon:icon];
+    page->body = [body retain];
+    page->primary = [LIText(@"action.continue") copy];
+    page->leading = [LIText(@"action.back") copy];
+    return page;
+}
+
+- (LMOption *)optionFor:(LIChoice *)choice {
+    LMOption *option = [LMOption optionWithKey:choice->key title:choice->title detail:nil];
+    option->note = [choice->note copy];
+    option->terms = [choice->terms copy];
+    return option;
+}
+
+- (NSArray *)optionsFor:(NSArray *)choices {
+    NSMutableArray *options = [NSMutableArray array];
+    for (LIChoice *choice in choices) [options addObject:[self optionFor:choice]];
+    return options;
+}
+
+- (LMForm *)newForm {
+    LMForm *form = [[LMForm alloc] initWithFrame:NSZeroRect title:@"" action:@"" resultExample:nil delegate:self];
+    [form setHosted:YES];
+    return form;
+}
+
+- (LMSetupNote *)noteWithHeading:(NSString *)heading text:(NSString *)text details:(BOOL)details {
+    [note release];
+    note = [[LMSetupNote alloc] initWithHeading:heading text:text];
+    if (details) [note setAction:LIText(@"action.saveDetails") target:self selector:@selector(saveDetails:)];
+    return note;
+}
+
+- (LMSetupPage *)welcomePage {
+    LMSetupPage *page = [self page:LIWelcome text:LIWelcome shape:5 icon:LMIconStar];
+    page->body = [[LISteps alloc] initWithFrame:NSZeroRect];
+    page->primary = [LIText(@"welcome.install") copy];
+    page->secondary = [LIText(@"welcome.explore") copy];
+    return page;
+}
+
+- (LMSetupPage *)checkingPage {
+    LMSetupPage *page = [self page:LIChecking text:LIChecking shape:1 icon:LMIconComputer];
+    LMSetupWaiting *waiting = [[LMSetupWaiting alloc] initWithFrame:NSZeroRect];
+    [waiting setReason:LIText(@"checking.working") working:YES];
+    page->body = waiting;
+    return page;
+}
+
+- (LMSetupPage *)languagePage {
+    if (!languageBody) {
+        languageBody = [[LMSetupChooser alloc] initWithName:LIText(@"language.list") searchable:NO compact:YES];
+        [[languageBody picker] setTarget:self changed:@selector(languageChanged:)];
+        NSString *current = ((LIChoice *)[languages objectAtIndex:0])->key;
+        for (LIChoice *language in languages) if ([language->group isEqual:answers->language]) current = language->key;
+        [languageBody setOptions:[self optionsFor:languages] selected:current];
+    }
+    LMSetupPage *page = [self question:LILanguage shape:6 icon:LMIconStar body:languageBody];
+    page->focus = [[[languageBody picker] list] retain];
+    return page;
+}
+
+- (void)languageChanged:(LMOptionPicker *)picker {
+    for (LIChoice *language in languages) {
+        if (![language->key isEqual:[picker selectedKey]]) continue;
+        [answers->language autorelease];
+        answers->language = [language->group copy];
+        LIUseLanguage(language->key);
+    }
+    // Pages made so far speak the old language. Their answers were defaults.
+    [keyboardBody release]; keyboardBody = nil;
+    [placeBody release]; placeBody = nil;
+    [driveBody release]; driveBody = nil;
+    [internetBody release]; internetBody = nil;
+    [nameForm release]; nameForm = nil; changeLogin = nil;
+    [passwordForm release]; passwordForm = nil;
+    LMSetupPage *page = [flow page];
+    [page->primary autorelease]; page->primary = [LIText(@"action.continue") copy];
+    [page->leading autorelease]; page->leading = [LIText(@"action.back") copy];
+    [flow refreshActions];
+    [window setTitle:LIText(@"app.name")];
+}
+
+- (LMSetupPage *)keyboardPage {
+    if (!keyboardBody) {
+        keyboardBody = [[LMSetupChooser alloc] initWithName:LIText(@"keyboard.list") searchable:YES compact:YES];
+        LMOptionPicker *picker = [keyboardBody picker];
+        [picker setPlaceholder:LIText(@"keyboard.search") empty:LIText(@"keyboard.empty")];
+        [picker setTarget:self changed:@selector(keyboardChanged:)];
+        [picker setOptions:[self optionsFor:keyboards] selected:answers->keyboard];
+        if (![picker selectedOption]) {
+            [answers->keyboard autorelease];
+            answers->keyboard = @"us";
+            [picker setOptions:[self optionsFor:keyboards] selected:answers->keyboard];
+        }
+        [keyboardBody setExtra:[[[LITryField alloc] initWithFrame:NSZeroRect] autorelease]];
+    }
+    LMSetupPage *page = [self question:LIKeyboard shape:2 icon:LMIconKeyboard body:keyboardBody];
+    page->focus = [[[keyboardBody picker] searchField] retain];
+    return page;
+}
+
+// The choice takes effect at once, so the field under the list tests it. The
+// compositor reads the layout from its environment file when it is told to.
+- (void)keyboardChanged:(LMOptionPicker *)picker {
+    NSString *key = [picker selectedKey];
+    if (!key || [key isEqual:answers->keyboard]) return;
+    [answers->keyboard autorelease];
+    answers->keyboard = [key copy];
+    NSString *layout, *variant;
+    LIKeyboardParts(key, &layout, &variant);
+    NSString *base = LIEnvironment("LUMEN_CONFIG_ROOT") ?: LIEnvironment("XDG_RUNTIME_DIR");
+    NSString *path = [base stringByAppendingPathComponent:@"input-config/environment"];
+    pid_t compositor = (pid_t)[LIEnvironment("LABWC_PID") intValue];
+    if (!base || compositor <= 1 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+    char target[PATH_MAX] = {0};
+    if (readlink([[NSString stringWithFormat:@"/proc/%d/exe", (int)compositor] fileSystemRepresentation],
+                 target, sizeof target - 1) <= 0) return;
+    NSString *program = [[NSString stringWithUTF8String:target] lastPathComponent];
+    if (![[NSSet setWithObjects:@"labwc-native", @"labwc-xwayland", @"labwc", nil] containsObject:program ?: @""]) return;
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *line in [LIRead(path) componentsSeparatedByString:@"\n"]) {
+        if ([line length] && ![line hasPrefix:@"XKB_DEFAULT_LAYOUT="] && ![line hasPrefix:@"XKB_DEFAULT_VARIANT="])
+            [lines addObject:line];
+    }
+    [lines addObject:[@"XKB_DEFAULT_LAYOUT=" stringByAppendingString:layout]];
+    [lines addObject:[@"XKB_DEFAULT_VARIANT=" stringByAppendingString:variant]];
+    NSString *text = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+    if ([text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]) kill(compositor, SIGHUP);
+}
+
+- (LMSetupPage *)namePage {
+    if (!nameForm) {
+        nameForm = [self newForm];
+        [nameForm addField:@"name" label:LIText(@"name.label") required:YES value:answers->name ?: @""
+                      help:LIText(@"name.helpEmpty") remedy:LIText(@"name.remedy")];
+        changeLogin = [nameForm addAction:LIText(@"name.change") target:self selector:@selector(changeLogin:)];
+    }
+    LMSetupPage *page = [self question:LIName shape:3 icon:LMIconPerson body:nameForm];
+    page->focus = [[nameForm fieldForKey:@"name"] retain];
+    return page;
+}
+
+- (NSString *)proposedLogin { return LILoginFromName([nameForm stringForKey:@"name"], taken); }
+
+- (void)changeLogin:(id)sender {
+    if ([nameForm fieldForKey:@"login"]) return;
+    NSString *login = [LIPlainName([nameForm stringForKey:@"name"]) length] ? [self proposedLogin] : @"";
+    NSTextField *field = [nameForm addField:@"login" label:LIText(@"login.label") required:YES value:login
+                                       help:LIText(@"login.help") remedy:LIText(@"login.remedy")];
+    [changeLogin setHidden:YES];
+    [nameForm setHelp:LIText(@"name.helpEmpty") forKey:@"name"];
+    [nameForm setHosted:YES];
+    [window makeFirstResponder:field];
+    [window recalculateKeyViewLoop];
+}
+
+- (LMSetupPage *)passwordPage {
+    if (!passwordForm) {
+        passwordForm = [self newForm];
+        [passwordForm addSecureField:@"password" label:LIText(@"password.label")
+                                help:LIText(@"password.help") remedy:LIText(@"password.remedy")];
+        [passwordForm addSecureField:@"again" label:LIText(@"password.again")
+                                help:LIText(@"password.againHelp") remedy:LIText(@"password.againRemedy")];
+    }
+    LMSetupPage *page = [self question:LIPassword shape:4 icon:LMIconLock body:passwordForm];
+    page->focus = [[passwordForm fieldForKey:@"password"] retain];
+    return page;
+}
+
+- (void)describePlace {
+    LMOption *chosen = [[placeBody picker] selectedOption];
+    if (!chosen) { [placeBody setCaption:nil attention:NO]; return; }
+    NSTimeZone *zone = [NSTimeZone timeZoneWithName:chosen->key];
+    // Only a clock the network has set is worth showing as a check.
+    if (zone && [[NSFileManager defaultManager] fileExistsAtPath:@"/run/systemd/timesync/synchronized"]) {
+        NSDateFormatter *clock = [[NSDateFormatter new] autorelease];
+        [clock setTimeStyle:NSDateFormatterShortStyle];
+        [clock setDateStyle:NSDateFormatterNoStyle];
+        [clock setTimeZone:zone];
+        [placeBody setCaption:LIFormat(@"place.time", chosen->title, chosen->note, [clock stringFromDate:[NSDate date]])
+                    attention:NO];
+    } else {
+        [placeBody setCaption:LIFormat(@"place.chosen", chosen->title, chosen->note) attention:NO];
+    }
+}
+
+- (LMSetupPage *)placePage {
+    if (!placeBody) {
+        placeBody = [[LMSetupChooser alloc] initWithName:LIText(@"place.list") searchable:YES compact:YES];
+        LMOptionPicker *picker = [placeBody picker];
+        [picker setPlaceholder:LIText(@"place.search") empty:LIText(@"place.empty")];
+        [picker setTarget:self changed:@selector(placeChanged:)];
+        [picker setOptions:[self optionsFor:places] selected:nil];
+    }
+    // Until someone chooses, follow the keyboard where it settles the question.
+    if (!placeChosen) {
+        NSString *guess = LIPlaceForKeyboard(places, answers->keyboard);
+        if (![guess isEqual:[[placeBody picker] selectedKey]] && (guess || [[placeBody picker] selectedKey]))
+            [placeBody setOptions:[self optionsFor:places] selected:guess];
+    }
+    [self describePlace];
+    LMSetupPage *page = [self question:LIPlace shape:6 icon:LMIconClock body:placeBody];
+    page->focus = [[[placeBody picker] searchField] retain];
+    return page;
+}
+
+- (void)placeChanged:(LMOptionPicker *)picker {
+    placeChosen = YES;
+    [self describePlace];
+}
+
+- (LIDrive *)driveAt:(NSString *)path {
+    for (LIDrive *drive in drives) if ([drive->path isEqual:path]) return drive;
+    return nil;
+}
+
+- (void)listDrives {
+    NSMutableArray *options = [NSMutableArray array];
+    NSString *chosen = nil, *only = nil;
+    NSUInteger usable = 0;
+    for (LIDrive *drive in drives) {
+        LMOption *option = [LMOption optionWithKey:drive->path title:drive->title detail:drive->contents];
+        option->icon = LMIconDrive;
+        option->disabled = drive->tooSmall;
+        [options addObject:option];
+        if (drive->tooSmall) continue;
+        usable++;
+        only = drive->path;
+        // The same drive as before, if it is still what it was.
+        if (answers->drive && [[drive identity] isEqual:[answers->drive identity]]) chosen = drive->path;
+    }
+    if (!chosen && usable == 1) chosen = only;
+    [driveBody setOptions:options selected:chosen];
+    [answers->drive autorelease];
+    answers->drive = [[self driveAt:chosen] retain];
+    [driveBody setCaption:nil attention:NO];
+}
+
+- (LMSetupPage *)drivePage {
+    if (!driveBody) {
+        driveBody = [[LMSetupChooser alloc] initWithName:LIText(@"drive.list") searchable:NO compact:NO];
+        [[driveBody picker] setTarget:self changed:@selector(driveChanged:)];
+        [self listDrives];
+    }
+    LMSetupPage *page = [self question:LIDriveStep shape:2 icon:LMIconDrive body:driveBody];
+    page->focus = [[[driveBody picker] list] retain];
+    return page;
+}
+
+- (void)driveChanged:(LMOptionPicker *)picker {
+    [answers->drive autorelease];
+    answers->drive = [[self driveAt:[picker selectedKey]] retain];
+    [driveBody setCaption:nil attention:NO];
+}
+
+- (LMSetupPage *)confirmPage {
+    LMSetupPage *page = [self page:LIConfirmStep text:LIConfirmStep shape:1 icon:LMIconWarning];
+    page->tone = LMSetupToneConsequence;
+    [confirmBody release];
+    confirmBody = [[LIConfirm alloc] initWithDrive:answers->drive];
+    page->body = [confirmBody retain];
+    // Going back holds the focus and Return. Erasing takes a deliberate reach.
+    page->primary = [LIText(@"confirm.erase") copy];
+    page->leading = [LIText(@"confirm.back") copy];
+    return page;
+}
+
+- (LMSetupPage *)installingPage {
+    LMSetupPage *page = [self page:LIInstalling text:LIInstalling shape:0 icon:LMIconComputer];
+    if (!progressBody) progressBody = [[LIProgress alloc] initWithFrame:NSZeroRect];
+    [progressBody setStage:LIText(@"installing.prepare") fraction:fraction];
+    page->body = [progressBody retain];
+    return page;
+}
+
+- (LMSetupPage *)donePage {
+    LMSetupPage *page = [self page:LIDone text:LIDone shape:5 icon:LMIconCheck];
+    page->tone = LMSetupToneDone;
+    page->body = [[self noteWithHeading:nil text:LIFormat(@"done.account", answers->login) details:NO] retain];
+    page->primary = [LIText(@"done.restart") copy];
+    page->secondary = [LIText(@"done.later") copy];
+    return page;
+}
+
+- (LMSetupPage *)stopPage {
+    LMSetupPage *page = [LMSetupPage pageWithIdentifier:stop->identifier title:stop->title message:stop->message];
+    page->tone = LMSetupToneStopped;
+    page->shape = 3;
+    page->icon = LMIconWarning;
+    page->body = [[self noteWithHeading:LIText(@"stop.next") text:stop->next details:YES] retain];
+    page->primary = [(stop->primary ?: LIText(@"stop.close")) copy];
+    return page;
+}
+
+- (LMSetupPage *)internetPage {
+    if (!internetBody) {
+        internetBody = [[LMSetupChooser alloc] initWithName:LIText(@"internet.list") searchable:NO compact:NO];
+        [[internetBody picker] setTarget:self changed:@selector(networkChanged:)];
+    }
+    LMSetupPage *page = [self question:LIInternet shape:0 icon:LMIconWifi body:internetBody];
+    [page->primary autorelease];
+    page->primary = [LIText(@"internet.connect") copy];
+    page->secondary = [LIText(@"internet.skip") copy];
+    page->focus = [[[internetBody picker] list] retain];
+    return page;
+}
+
+- (LMSetupPage *)offlinePage {
+    LMSetupPage *page = [self page:LIOffline text:LIOffline shape:0 icon:LMIconWifi];
+    page->body = [[self noteWithHeading:nil text:LIText(@"internet.none.next") details:YES] retain];
+    page->primary = [LIText(@"internet.none.offline") copy];
+    page->secondary = [LIText(@"action.tryAgain") copy];
+    page->leading = [LIText(@"action.back") copy];
+    return page;
+}
+
+- (LMSetupPage *)wifiPasswordPage {
+    [wifiPane release];
+    [wifiForm release];
+    wifiForm = [self newForm];
+    [wifiForm addSecureField:@"wifi" label:LIText(@"internet.password.label")
+                        help:LIText(@"internet.password.help") remedy:LIText(@"internet.password.remedy")];
+    wifiPane = [[LIFormPane alloc] initWithForm:wifiForm];
+    LMSetupPage *page = [LMSetupPage pageWithIdentifier:LIWifiPassword title:LIText(@"internet.password.title")
+        message:LIFormat(@"internet.password.message", network)];
+    page->shape = 4;
+    page->icon = LMIconLock;
+    page->body = [wifiPane retain];
+    page->focus = [[wifiForm fieldForKey:@"wifi"] retain];
+    page->primary = [LIText(@"internet.connect") copy];
+    page->leading = [LIText(@"action.back") copy];
+    return page;
+}
+
+- (LMSetupPage *)pageNamed:(NSString *)identifier {
+    if ([identifier isEqual:LIWelcome]) return [self welcomePage];
+    if ([identifier isEqual:LIChecking]) return [self checkingPage];
+    if ([identifier isEqual:LILanguage]) return [self languagePage];
+    if ([identifier isEqual:LIKeyboard]) return [self keyboardPage];
+    if ([identifier isEqual:LIInternet]) return [self internetPage];
+    if ([identifier isEqual:LIOffline]) return [self offlinePage];
+    if ([identifier isEqual:LIWifiPassword]) return [self wifiPasswordPage];
+    if ([identifier isEqual:LIName]) return [self namePage];
+    if ([identifier isEqual:LIPassword]) return [self passwordPage];
+    if ([identifier isEqual:LIPlace]) return [self placePage];
+    if ([identifier isEqual:LIDriveStep]) return [self drivePage];
+    if ([identifier isEqual:LIConfirmStep]) return [self confirmPage];
+    if ([identifier isEqual:LIInstalling]) return [self installingPage];
+    if ([identifier isEqual:LIDone]) return [self donePage];
+    return [self stopPage];
+}
+
+// The chosen drive travels between its row and the confirmation, so the
+// thing being erased is visibly the thing that was picked.
+- (void)carryDriveTo:(LMSetupPage *)page forward:(BOOL)forward {
+    LIDrive *drive = answers->drive;
+    LMOptionList *list = [[driveBody picker] list];
+    NSRect row = [list rectForKey:drive->path];
+    if (!drive || NSIsEmptyRect(row) || LMReducedMotion()) return;
+    NSRect body = [flow bodyFrameForPage:page], from, to;
+    if (forward) {
+        from = [flow convertRect:row fromView:list];
+        to = NSOffsetRect([confirmBody cardFrameForWidth:NSWidth(body)], NSMinX(body), NSMinY(body));
+        // A row scrolled out of sight has nowhere to travel from.
+        if (!NSIntersectsRect(from, [flow convertRect:[[list enclosingScrollView] bounds]
+                                             fromView:[list enclosingScrollView]])) return;
+    } else {
+        from = [flow convertRect:[[confirmBody card] bounds] fromView:[confirmBody card]];
+        CGFloat scrolled = NSMinY([[list enclosingScrollView] documentVisibleRect]);
+        to = NSOffsetRect(row, NSMinX(body), NSMinY(body) - scrolled);
+    }
+    LIDriveCard *card = [[[LIDriveCard alloc] initWithDrive:drive] autorelease];
+    [card setReturning:!forward];
+    [card setBare:![list showsIcons]];
+    if (forward) [[confirmBody card] setHidden:YES];
+    [flow carry:card from:from to:to];
+}
+
+- (void)setupFlowDidSettle:(LMSetupFlow *)sender {
+    [[confirmBody card] setHidden:NO];
+}
+
+- (void)show:(NSString *)identifier forward:(BOOL)forward {
+    // Without Wi-Fi there is no network to pick, only the fact to state.
+    if ([identifier isEqual:LIInternet] && !wifi) identifier = LIOffline;
+    NSString *from = [flow page] ? [flow page]->identifier : nil;
+    LMSetupPage *page = [self pageNamed:identifier];
+    if ([identifier isEqual:LIConfirmStep] && [from isEqual:LIDriveStep]) [self carryDriveTo:page forward:YES];
+    if ([identifier isEqual:LIDriveStep] && [from isEqual:LIConfirmStep]) [self carryDriveTo:page forward:NO];
+    [flow setBusy:NO];
+    [flow present:page forward:forward animated:from != nil];
+    [self trace:page->identifier];
+    if ([identifier isEqual:LIInternet]) [self startScan];
+}
+
+// Actions
+
+- (void)close { [window performClose:nil]; }
+
+// Everything past the welcome needs to know there is a drive to install on.
+- (void)continueTo:(NSString *)identifier {
+    if (!probed) {
+        [afterProbe autorelease];
+        afterProbe = [identifier copy];
+        if (![[flow page]->identifier isEqual:LIChecking]) [self show:LIChecking forward:YES];
+    } else if (stop) {
+        [self show:stop->identifier forward:YES];
+    } else {
+        [self show:identifier forward:YES];
+    }
+}
+
+- (void)require:(LMSetupChooser *)chooser message:(NSString *)key {
+    [chooser setCaption:LIText(key) attention:YES];
+}
+
+- (void)setupFlow:(LMSetupFlow *)sender perform:(LMSetupAction)action {
+    NSString *at = [flow page]->identifier;
+    BOOL primary = action == LMSetupActionPrimary, leading = action == LMSetupActionLeading;
+    if ([at isEqual:LIWelcome]) {
+        if (primary) [self continueTo:[self stepFrom:LIWelcome by:1]];
+        else [self close];
+    } else if ([at isEqual:LIConfirmStep]) {
+        if (primary) [self install];
+        else [self show:LIDriveStep forward:NO];
+    } else if ([at isEqual:LIDone]) {
+        if (primary) [self restart];
+        else [self close];
+    } else if ([flow page]->tone == LMSetupToneStopped) {
+        if (!stop->retriesProbe) { [self close]; return; }
+        // After a failed installation the answers stand. Only the drive is in question.
+        [self startProbe];
+        [self continueTo:answers->password ? LIDriveStep : [self stepFrom:LIWelcome by:1]];
+    } else if ([at isEqual:LIOffline]) {
+        if (primary) [self show:LIName forward:YES];
+        else if (leading) [self backFrom:LIInternet];
+        else [self checkStatus:@"retry"];
+    } else if ([at isEqual:LIWifiPassword]) {
+        if (primary) [wifiForm submit:nil];
+        else [self show:LIInternet forward:NO];
+    } else if (leading) {
+        [self backFrom:at];
+    } else if ([at isEqual:LIKeyboard]) {
+        // A cable may have been plugged in since the app opened.
+        [self checkStatus:@"advance"];
+    } else if ([at isEqual:LIInternet]) {
+        if (primary) [self connect];
+        else [self show:LIName forward:YES];
+    } else if ([at isEqual:LIName]) {
+        [nameForm submit:nil];
+    } else if ([at isEqual:LIPassword]) {
+        [passwordForm submit:nil];
+    } else if ([at isEqual:LIPlace]) {
+        NSString *place = [[placeBody picker] selectedKey];
+        if (!place) { [self require:placeBody message:@"place.choose"]; return; }
+        [answers->place autorelease];
+        answers->place = [place copy];
+        [self advanceFrom:at];
+    } else if ([at isEqual:LIDriveStep]) {
+        if (!answers->drive) { [self require:driveBody message:@"drive.choose"]; return; }
+        [self advanceFrom:at];
+    } else {
+        [self advanceFrom:at];
+    }
+}
+
+// Forms
+
+- (BOOL)form:(LMForm *)form acceptsValue:(NSString *)value forKey:(NSString *)key {
+    if ([key isEqual:@"name"]) return [LIPlainName(value) length] > 0;
+    if ([key isEqual:@"login"]) return LILoginIsValid(value, taken);
+    if ([key isEqual:@"password"]) return LIPasswordIsValid(value);
+    if ([key isEqual:@"again"]) return [value isEqual:[form stringForKey:@"password"]];
+    if ([key isEqual:@"wifi"]) return [value length] >= 8 && [value length] <= 64 && ![value isEqual:rejected]
+        && [value rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location == NSNotFound;
+    return YES;
+}
+
+- (void)form:(LMForm *)form didChangeValueForKey:(NSString *)key {
+    if (form != nameForm || ![key isEqual:@"name"] || [form fieldForKey:@"login"]) return;
+    BOOL named = [LIPlainName([form stringForKey:@"name"]) length] > 0;
+    [form setHelp:named ? LIFormat(@"name.help", [self proposedLogin]) : LIText(@"name.helpEmpty") forKey:@"name"];
+}
+
+- (void)submitForm:(LMForm *)form {
+    if (form == nameForm) {
+        [answers->name autorelease];
+        answers->name = [LIPlainName([form stringForKey:@"name"]) copy];
+        [answers->login autorelease];
+        answers->login = [([form fieldForKey:@"login"] ? [form stringForKey:@"login"] : [self proposedLogin]) copy];
+        [answers->computer autorelease];
+        answers->computer = [LIComputerName(answers->login, LIRead(@"/sys/class/dmi/id/chassis_type")) copy];
+        [self advanceFrom:LIName];
+    } else if (form == passwordForm) {
+        [answers->password autorelease];
+        answers->password = [[form stringForKey:@"password"] copy];
+        [self advanceFrom:LIPassword];
+    } else if (form == wifiForm) {
+        [self join:[form stringForKey:@"wifi"]];
+    }
+}
+
+// Helpers that answer in reports
+
+- (LMHelper *)run:(NSString *)name command:(NSArray *)command input:(NSData *)input {
+    LMHelper *task = [[LMHelper alloc] initWithName:name delegate:self];
+    if ([task launch:command input:input]) return task;
+    [task release];
+    return nil;
+}
+
+- (void)startProbe {
+    [probeTask abandon:YES];
+    [probeTask release];
+    [probe release]; probe = nil;
+    [stop release]; stop = nil;
+    [failures removeObjectForKey:@"probe"];
+    probed = NO;
+    probeTask = [self run:@"probe" command:LIEngineCommand(@"probe") input:nil];
+    if (!probeTask) [self probeFinished];
+}
+
+- (void)probeFinished {
+    [probeTask release]; probeTask = nil;
+    probed = YES;
+    [drives release];
+    drives = [[LIDrive drivesFromProbe:probe] retain];
+    unsigned long long required = [[probe objectForKey:@"requiredBytes"] unsignedLongLongValue];
+    stop = [(probe ? [LIStop stopForDrives:drives required:required]
+                   : [LIStop stopForProbeFailure:[failures objectForKey:@"probe"] ?: @"engine"]) retain];
+    if (driveBody) [self listDrives];
+    if ([[flow page]->identifier isEqual:LIChecking]) [self continueTo:afterProbe];
+}
+
+- (void)checkStatus:(NSString *)purpose {
+    if (statusTask) return;
+    [statusPurpose autorelease];
+    statusPurpose = [purpose copy];
+    if (purpose) [flow setBusy:YES];
+    if ([purpose isEqual:@"retry"]) [note setWaiting:LIText(@"internet.none.checking")];
+    statusTask = [self run:@"status" command:LINetworkCommand(@"status") input:nil];
+    if (!statusTask) [self statusFinished];
+}
+
+- (void)statusFinished {
+    [statusTask release]; statusTask = nil;
+    NSString *purpose = [[statusPurpose retain] autorelease];
+    [statusPurpose release]; statusPurpose = nil;
+    if (!purpose) return;
+    [flow setBusy:NO];
+    if ([purpose isEqual:@"advance"]) {
+        [self advanceFrom:LIKeyboard];
+    } else if (online) {
+        [self show:LIName forward:YES];
+    } else if (wifi) {
+        [self show:LIInternet forward:YES];
+    } else {
+        [note setStatus:LIText(@"internet.none.still") attention:YES];
+    }
+}
+
+- (NSString *)describeNetwork:(NSDictionary *)found {
+    NSInteger bars = [[found objectForKey:@"bars"] integerValue];
+    NSString *signal = LIText(bars >= 4 ? @"internet.strong" : bars >= 2 ? @"internet.good" : @"internet.weak");
+    NSString *mode = [found objectForKey:@"mode"];
+    if ([mode isEqual:@"editor"]) return LIText(@"internet.unsupported");
+    NSString *access = LIText([mode isEqual:@"connected"] ? @"internet.connected"
+        : [mode isEqual:@"open"] ? @"internet.open" : @"internet.secured");
+    return LIFormat(@"internet.detail", signal, access);
+}
+
+- (void)startScan {
+    if (scanTask) return;
+    if (![networks count]) [internetBody setWaiting:LIText(@"internet.looking")];
+    scanTask = [self run:@"scan" command:LINetworkCommand(@"scan") input:nil];
+    if (!scanTask) [self scanFinished];
+}
+
+- (void)scanFinished {
+    [scanTask release]; scanTask = nil;
+    if (![[flow page]->identifier isEqual:LIInternet] || joinTask) return;
+    [internetBody setWaiting:nil];
+    if (![networks count]) { [self show:LIOffline forward:YES]; return; }
+    NSMutableArray *options = [NSMutableArray array];
+    NSString *chosen = [[internetBody picker] selectedKey], *kept = nil;
+    for (NSDictionary *found in networks) {
+        NSString *name = [found objectForKey:@"ssid"];
+        if (![name isKindOfClass:[NSString class]] || ![name length]) continue;
+        LMOption *option = [LMOption optionWithKey:name title:name detail:[self describeNetwork:found]];
+        option->icon = LMIconWifi;
+        option->disabled = [[found objectForKey:@"mode"] isEqual:@"editor"];
+        [options addObject:option];
+        if ([name isEqual:chosen] && !option->disabled) kept = name;
+    }
+    [internetBody setOptions:options selected:kept];
+    [window recalculateKeyViewLoop];
+    // The list was not there to take the focus when the page arrived.
+    NSResponder *focus = [window firstResponder];
+    if (focus == window || focus == [flow buttonFor:LMSetupActionPrimary])
+        [window makeFirstResponder:[[internetBody picker] list]];
+}
+
+- (void)networkChanged:(LMOptionPicker *)picker { [internetBody setCaption:nil attention:NO]; }
+
+- (NSDictionary *)networkNamed:(NSString *)name {
+    for (NSDictionary *found in networks) if ([[found objectForKey:@"ssid"] isEqual:name]) return found;
+    return nil;
+}
+
+- (void)connect {
+    NSDictionary *found = [self networkNamed:[[internetBody picker] selectedKey]];
+    if (!found) { [self require:internetBody message:@"internet.choose"]; return; }
+    [network autorelease];
+    network = [[found objectForKey:@"ssid"] copy];
+    [rejected release]; rejected = nil;
+    NSString *mode = [found objectForKey:@"mode"];
+    if ([mode isEqual:@"connected"]) { online = YES; [self show:LIName forward:YES]; }
+    else if ([mode isEqual:@"open"]) [self join:nil];
+    else [self show:LIWifiPassword forward:YES];
+}
+
+- (void)join:(NSString *)password {
+    if (joinTask) return;
+    NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObject:network forKey:@"ssid"];
+    if (password) [request setObject:password forKey:@"password"];
+    [failures removeObjectForKey:@"join"];
+    joinTask = [self run:@"join" command:LINetworkCommand(@"join")
+                   input:[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL]];
+    if (!joinTask) { [self joinFinished:NO]; return; }
+    [flow setBusy:YES];
+    NSString *reason = LIFormat(@"internet.connecting", network);
+    if (password) [wifiPane setWaiting:reason];
+    else [internetBody setCaption:reason attention:NO];
+}
+
+- (void)joinFinished:(BOOL)joined {
+    NSString *used = [[[wifiForm stringForKey:@"wifi"] retain] autorelease];
+    BOOL asked = [[flow page]->identifier isEqual:LIWifiPassword];
+    [joinTask release]; joinTask = nil;
+    [flow setBusy:NO];
+    [wifiPane setWaiting:nil];
+    if (joined) {
+        online = YES;
+        [self show:LIName forward:YES];
+    } else if (asked && [[failures objectForKey:@"join"] isEqual:@"password"]) {
+        // The form explains, and gives the field back for another try.
+        [rejected autorelease];
+        rejected = [used copy];
+        [wifiForm submit:nil];
+    } else {
+        if (asked) [self show:LIInternet forward:NO];
+        [internetBody setCaption:LIFormat(@"internet.failed", network) attention:YES];
+    }
+}
+
+- (void)install {
+    NSDictionary *request = [answers request];
+    NSData *input = request ? [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL] : nil;
+    [probeTask abandon:YES];
+    [probeTask release]; probeTask = nil;
+    [failures removeObjectForKey:@"install"];
+    started = installed = NO;
+    [driveState release]; driveState = nil;
+    fraction = 0;
+    installTask = input ? [self run:@"install" command:LIEngineCommand(@"install") input:input] : nil;
+    if (!installTask) {
+        // The engine never ran, so nothing can have been written.
+        [stop release];
+        stop = [[LIStop stopForInstallFailure:@"engine" drive:answers->drive state:@"untouched"] retain];
+        [self show:stop->identifier forward:YES];
+        return;
+    }
+    installing = YES;
+    // Shown with the session's other running work, and it holds the session open.
+    activity = [[LMActivity begin:LIText(@"installing.activity") owner:self show:@selector(showWindow:) stop:NULL] retain];
+    [activity setAppIdentifier:@"org.lumenstep.installer"];
+    [activity setProgressCompleted:0 total:100];
+    [self show:LIInstalling forward:YES];
+}
+
+- (void)installFinished {
+    [installTask release]; installTask = nil;
+    installing = NO;
+    [stop release];
+    // An engine that ended without a word leaves only what was heard before.
+    NSString *state = driveState ?: (started ? @"changed" : @"unknown");
+    stop = installed ? nil : [[LIStop stopForInstallFailure:[failures objectForKey:@"install"] ?: @"engine"
+                                                      drive:answers->drive state:state] retain];
+    [self show:installed ? LIDone : stop->identifier forward:YES];
+    // The outcome is worth interrupting for. Show it before the activity
+    // ends, or an app whose window was closed would have nothing left to do.
+    [self showWindow:nil];
+    [activity finish];
+    [activity release]; activity = nil;
+}
+
+- (void)task:(LMHelper *)task report:(NSDictionary *)report {
+    NSString *event = [report objectForKey:@"event"];
+    if (![event isKindOfClass:[NSString class]]) return;
+    NSString *code = [report objectForKey:@"code"];
+    if ([event isEqual:@"failed"])
+        [failures setObject:[code isKindOfClass:[NSString class]] ? code : @"engine" forKey:[task name]];
+    if (task == probeTask) {
+        if ([event isEqual:@"probe"]) { [probe autorelease]; probe = [report retain]; }
+        else [events addObject:report];
+    } else if (task == installTask) {
+        if ([event isEqual:@"started"]) started = YES;
+        else if ([event isEqual:@"done"]) installed = YES;
+        else if ([event isEqual:@"failed"]) {
+            NSString *state = [report objectForKey:@"drive"];
+            [driveState release];
+            driveState = [state isKindOfClass:[NSString class]] ? [state copy] : nil;
+        }
+        if (![event isEqual:@"progress"]) { [events addObject:report]; return; }
+        fraction = MAX(fraction, MIN(1, [[report objectForKey:@"fraction"] doubleValue]));
+        NSString *stage = [report objectForKey:@"stage"];
+        NSSet *stages = [NSSet setWithObjects:@"prepare", @"copy", @"settings", @"startup", @"finish", nil];
+        NSString *text = LIText([@"installing." stringByAppendingString:[stages containsObject:stage] ? stage : @"prepare"]);
+        [progressBody setStage:text fraction:fraction];
+        [activity setProgressCompleted:(NSInteger)floor(fraction * 100) total:100];
+        [activity setStatusText:text];
+    } else if (task == statusTask) {
+        if (![event isEqual:@"status"]) return;
+        online = [[report objectForKey:@"online"] boolValue];
+        wifi = [[report objectForKey:@"wifi"] boolValue];
+        [events addObject:report];
+    } else if (task == scanTask) {
+        if (![event isEqual:@"networks"]) return;
+        id found = [report objectForKey:@"networks"];
+        [networks autorelease];
+        networks = [([found isKindOfClass:[NSArray class]] ? found : nil) retain];
+    } else if (task == joinTask) {
+        if ([event isEqual:@"joined"]) online = YES;
+        [events addObject:report];
+    }
+}
+
+- (void)task:(LMHelper *)task finished:(int)status {
+    if (task == probeTask) [self probeFinished];
+    else if (task == installTask && installing) [self installFinished];
+    else if (task == statusTask) [self statusFinished];
+    else if (task == scanTask) [self scanFinished];
+    else if (task == joinTask) [self joinFinished:status == 0 && online];
+}
+
+// Outcomes
+
+- (void)restartEnded:(NSNotification *)notification {
+    NSTask *task = [notification object];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:task];
+    BOOL failed = [task terminationStatus] != 0;
+    BOOL asked = [[task launchPath] hasSuffix:@"sudo"];
+    [restarting autorelease]; restarting = nil;
+    if (!failed) return;
+    // The session may not be allowed to restart on its own. The live account is.
+    if (!asked) [self restartWith:[NSArray arrayWithObjects:@"/usr/bin/sudo", @"-n", @"/usr/bin/systemctl", @"reboot", nil]];
+    else { [flow setBusy:NO]; [note setStatus:LIText(@"done.restartFailed") attention:YES]; }
+}
+
+- (void)restartWith:(NSArray *)command {
+    restarting = [NSTask new];
+    [restarting setLaunchPath:[command objectAtIndex:0]];
+    [restarting setArguments:[command subarrayWithRange:NSMakeRange(1, [command count] - 1)]];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(restartEnded:)
+        name:NSTaskDidTerminateNotification object:restarting];
+    @try {
+        [restarting launch];
+    } @catch (NSException *problem) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:restarting];
+        [restarting release]; restarting = nil;
+        [flow setBusy:NO];
+        [note setStatus:LIText(@"done.restartFailed") attention:YES];
+    }
+}
+
+- (void)restart {
+    if (restarting) return;
+    [flow setBusy:YES];
+    NSString *stand = LIEnvironment("LUMEN_INSTALLER_RESTART");
+    [self restartWith:stand ? [NSArray arrayWithObject:stand]
+                            : [NSArray arrayWithObjects:@"/usr/bin/systemctl", @"reboot", nil]];
+}
+
+// The report someone can send for help. It is written only where they choose.
+- (void)saveDetails:(id)sender {
+    NSString *log = LIRead(LIEnvironment("LUMEN_INSTALLER_DETAILS") ?: @"/run/lumenstep-installer/details.log");
+    NSString *text = LIDetails(probe, events, log);
+    NSString *path = LIEnvironment("LUMEN_INSTALLER_SAVE_TO");
+    if (!path) {
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        [panel setTitle:LIText(@"action.saveDetails")];
+        NSString *documents = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+        BOOL folder = NO;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:documents isDirectory:&folder] || !folder)
+            documents = NSHomeDirectory();
+        if ([panel runModalForDirectory:documents file:LIText(@"stop.saveName")] != NSOKButton) return;
+        path = [panel filename];
+    }
+    BOOL saved = [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [note setStatus:saved ? LIFormat(@"stop.saved", [path stringByAbbreviatingWithTildeInPath]) : LIText(@"stop.saveFailed")
+          attention:!saved];
+}
+@end
+
+int main(int argc, const char *argv[]) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    // A helper that exits early must not take the app with it.
+    signal(SIGPIPE, SIG_IGN);
+    if (!LIClaimInstance()) return 0;
+    [[NSUserDefaults standardUserDefaults] registerDefaults:
+        [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
+    [NSApplication sharedApplication];
+    LIController *controller = [LIController new];
+    [NSApp setDelegate:controller];
+    [NSApp run];
+    [controller release];
+    [pool drain];
+    return 0;
+}

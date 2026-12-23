@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What the computer starts instead of the desktop when someone picks a saved
+# copy under "Restore LumenStep". A copy cannot be written to, so it shows one
+# screen that asks whether to go back to it.
+[Unit]
+Description=Restore LumenStep from a saved copy
+Requires=basic.target
+After=basic.target
+Wants=lumenstep-restore-screen.service dbus.socket systemd-logind.service
+AllowIsolate=yes

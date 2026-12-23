@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Finishing touches on a freshly installed system. The install engine runs
+# this from the live system as the last step before the drive is released:
+# Calamares has set up startup and removed what only the USB drive needs. The
+# new system's root directory is the argument. Everything here uses Debian's
+# own tools inside the new system.
+set -euo pipefail
+root=$1
+[[ -x $root/usr/sbin/grub-install && -d $root/boot/efi/EFI/debian ]]
+mode=$(</run/lumenstep-installer/mode)
+zone=$(</run/lumenstep-installer/timezone)
+inside() { chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@"; }
+
+# Other systems on this computer stay reachable from the startup menu.
+install -Dm644 /dev/stdin "$root/etc/default/grub.d/61_lumenstep-other-systems.cfg" <<'END'
+# Written by the LumenStep installer. The startup menu lists other systems
+# found on this computer. Remove this file to stop looking for them.
+GRUB_DISABLE_OS_PROBER=false
+END
+
+if [[ $mode == erase ]]; then
+    # The whole drive is LumenStep's, so Debian also keeps its signed startup
+    # programs at the path every UEFI computer falls back to. The answer is
+    # stored where later GRUB updates read it. A shared drive keeps the other
+    # system's fallback untouched.
+    echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | inside debconf-set-selections
+    inside dpkg-reconfigure grub-efi-amd64
+fi
+inside update-grub
+
+# The time zone, as Debian records it. The engine has checked the name.
+[[ -f $root/usr/share/zoneinfo/$zone && $zone != *..* ]]
+ln -sfn "/usr/share/zoneinfo/$zone" "$root/etc/localtime"
+echo "$zone" >"$root/etc/timezone"
+
+# A Wi-Fi network joined during setup comes along, so the new system starts
+# out connected. Only networks saved for every account are carried: one kept
+# for the live account alone would name an account that does not exist here.
+for saved in /etc/NetworkManager/system-connections/*.nmconnection; do
+    [[ -f $saved ]] || continue
+    grep -qx 'type=wifi' "$saved" || continue
+    if grep -q '^permissions=.' "$saved"; then continue; fi
+    install -Dm600 "$saved" "$root/etc/NetworkManager/system-connections/${saved##*/}"
+done
+
+# Saved copies, starting with the system exactly as installed. This comes
+# last, so that the first copy is the finished system.
+if [[ -x $root/usr/lib/lumenstep/restore/setup ]]; then
+    inside /usr/lib/lumenstep/restore/setup --first
+fi

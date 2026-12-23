@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Shows Restore LumenStep on the display, as the only thing running, when the
+# computer was started from a saved copy. It opens a login session for root
+# without asking who is there: the person at the keyboard chose this copy on
+# the first screen, and all they can do here is restore it or restart.
+[Unit]
+Description=LumenStep restore screen
+ConditionKernelCommandLine=systemd.unit=lumenstep-restore.target
+After=basic.target systemd-user-sessions.service dbus.socket systemd-logind.service plymouth-quit.service
+Wants=systemd-user-sessions.service dbus.socket
+Conflicts=getty@tty7.service
+
+[Service]
+User=root
+PAMName=lumenstep-restore
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty7
+UtmpMode=user
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=7
+ExecStartPre=-/usr/bin/plymouth quit
+ExecStartPre=-/usr/bin/chvt 7
+ExecStart=/usr/lib/lumenstep/restore/screen
+Restart=always
+RestartSec=2

@@ -1,0 +1,106 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the install engine in app tests. It touches no drive.
+
+The scenario comes from files in $LI_FAKE_STATE, read on every run so a test
+can change what the next check or installation does:
+
+    drives    windows | two | empty | locked | small | none | broken | not-live
+    install   ok | changed | before | middle | silent | lost
+"""
+import json
+import os
+import sys
+import time
+
+STATE = os.environ['LI_FAKE_STATE']
+GB = 1000 ** 3
+
+
+def setting(name, default):
+    try:
+        with open(f'{STATE}/{name}') as file:
+            return file.read().strip() or default
+    except OSError:
+        return default
+
+
+def say(**report):
+    print(json.dumps(report), flush=True)
+
+
+def volume(kind, size, used, label='', **more):
+    return {**dict(path='/dev/fake', kind=kind, label=label, size=size, used=used, startup=False, locked=False,
+                   mounted=False, shrinks=False, keepAtLeast=0, keepAtMost=0, system=''), **more}
+
+
+def drive(path, vendor, model, size, volumes=(), systems=(), connection='internal'):
+    return dict(path=path, model=model, vendor=vendor, serial='SERIAL-MUST-NOT-BE-SAVED', size=size,
+                connection=connection, removable=connection != 'internal', spinning=False,
+                layout='gpt' if volumes else '', unused=0, systems=list(systems), volumes=list(volumes))
+
+
+WINDOWS = drive('/dev/nvme0n1', 'Samsung', 'Samsung SSD 980 PRO 500GB', 500 * GB, systems=['Windows Boot Manager', 'Windows 11'],
+                volumes=[volume('fat32', GB // 10, GB // 30, startup=True),
+                         volume('ntfs', 498 * GB, 212 * GB, 'Windows'),
+                         volume('ntfs', GB, GB // 2, 'Recovery')])
+PHOTOS = drive('/dev/sda', 'ATA', 'WDC WD20EZAZ-00L9GB0', 2000 * GB,
+               volumes=[volume('ext4', 2000 * GB, 804 * GB, 'Photos')])
+STICK = drive('/dev/sdc', 'SanDisk', 'Ultra', 16 * GB, connection='usb',
+              volumes=[volume('fat32', 16 * GB, 3 * GB, 'SANDISK')])
+DRIVES = {
+    'windows': [WINDOWS],
+    'two': [WINDOWS, PHOTOS, STICK],
+    'empty': [drive('/dev/nvme0n1', '', 'KINGSTON SNV2S1000G', 1000 * GB)],
+    'locked': [drive('/dev/nvme0n1', 'Samsung', 'Samsung SSD 990 EVO 1TB', 1000 * GB,
+                     volumes=[volume('fat32', GB // 10, GB // 30, startup=True),
+                              volume('bitlocker', 999 * GB, -1, locked=True)])],
+    'small': [drive('/dev/mmcblk0', '', 'DA4016', 16 * GB, volumes=[volume('ext4', 16 * GB, 9 * GB)])],
+    'none': [],
+}
+
+
+def main():
+    action = sys.argv[1]
+    if action == 'probe':
+        time.sleep(float(setting('probe-delay', '0.4')))
+        scenario = setting('drives', 'windows')
+        if scenario in ('broken', 'not-live'):
+            say(event='failed', code='engine' if scenario == 'broken' else 'not-live', message=scenario, details='',
+                drive='untouched')
+            sys.exit(1)
+        say(event='probe', uefi=True, hibernation=False, requiredBytes=24 * 1024 ** 3, secureBoot=True,
+            memory=16 * 1024 ** 3, drives=DRIVES[scenario])
+        return
+    request = json.load(sys.stdin)
+    with open(f'{STATE}/request.json', 'w') as file:
+        json.dump(request, file)
+    scenario = setting('install', 'ok')
+    pace = float(setting('pace', '0.12'))
+    if scenario in ('changed', 'before'):
+        code = 'drive-changed' if scenario == 'changed' else 'bad-request'
+        say(event='failed', code=code, message='A sample failure before anything was written', details='',
+            drive='untouched')
+        sys.exit(1)
+    if scenario == 'lost':
+        # The engine ends without saying how far it got.
+        say(event='failed', code='engine', message='The install engine stopped unexpectedly',
+            details='exit status 0', drive='unknown')
+        sys.exit(1)
+    say(event='started')
+    stages = ['prepare'] * 2 + ['copy'] * 10 + ['settings'] * 2 + ['startup'] * 3 + ['finish'] * 2
+    for step, stage in enumerate(stages):
+        time.sleep(pace)
+        if scenario == 'middle' and stage == 'copy' and step == 7:
+            say(event='failed', code='install-failed', message='A sample failure while copying',
+                details='rsync: write failed on "/tmp/calamares-root/usr/lib": Input/output error (5)',
+                drive='changed')
+            sys.exit(1)
+        if scenario == 'silent' and stage == 'settings':
+            sys.exit(3)
+        say(event='progress', fraction=(step + 1) / len(stages), stage=stage)
+    say(event='done')
+
+
+if __name__ == '__main__':
+    main()

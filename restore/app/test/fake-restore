@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Stands in for restore/restore in the app's tests. Nothing is restored.
+
+Settings are files in $LR_FAKE_STATE, written by the test:
+    list     ok | empty | unsupported | off | denied | broken
+    started  the number of the copy the system "started from", or absent
+    apply    ok | missing | busy | before | changed | unknown | lost | declined
+    delay    seconds a restore takes
+"""
+import datetime
+import json
+import os
+import sys
+import time
+
+STATE = os.environ['LR_FAKE_STATE']
+
+
+def setting(name, default=''):
+    try:
+        with open(f'{STATE}/{name}') as file:
+            return file.read().strip()
+    except OSError:
+        return default
+
+
+def say(**report):
+    sys.stdout.write(json.dumps(report) + '\n')
+    sys.stdout.flush()
+
+
+now = datetime.datetime.now().replace(second=0, microsecond=0)
+COPIES = [
+    (14, now - datetime.timedelta(minutes=50), 'after-update', 'After an update'),
+    (13, now - datetime.timedelta(minutes=52), 'before-update', 'Before an update'),
+    (12, now.replace(hour=8, minute=4), 'startup', 'When the computer started'),
+    (11, now.replace(hour=19, minute=30) - datetime.timedelta(days=1), 'automatic', 'Saved automatically'),
+    (9, now.replace(hour=9, minute=15) - datetime.timedelta(days=3), 'before-restore', 'Before going back to an earlier copy'),
+    (4, now.replace(hour=14, minute=41) - datetime.timedelta(days=12), 'named', 'Before installing the new printer'),
+]
+action = sys.argv[1] if len(sys.argv) > 1 else ''
+if action == 'list':
+    how = setting('list', 'ok')
+    if how in ('unsupported', 'off', 'denied'):
+        say(event='unavailable', code=how, message='Stand-in')
+        sys.exit(1)
+    if how == 'broken':
+        sys.exit(3)
+    started = setting('started')
+    say(event='copies', started=int(started) if started else None,
+        copies=[] if how == 'empty' else [
+            {'number': number, 'date': date.isoformat(timespec='seconds'), 'kind': kind, 'label': label}
+            for number, date, kind, label in COPIES])
+elif action == 'apply':
+    with open(f'{STATE}/applied', 'a') as record:
+        record.write(' '.join(sys.argv[2:]) + '\n')
+    how = setting('apply', 'ok')
+    if how not in ('declined', 'busy'):
+        say(event='started', number=int(sys.argv[2]))
+    time.sleep(float(setting('delay', '1.5')))
+    if how == 'ok':
+        say(event='done', number=int(sys.argv[2]))
+    elif how == 'declined':
+        sys.exit(126)
+    elif how == 'lost':
+        sys.exit(1)
+    else:
+        code = how if how in ('missing', 'busy') else 'failed'
+        changed = {'changed': True, 'unknown': None}.get(how, False)
+        say(event='failed', code=code, message='Stand-in', changed=changed)
+        sys.exit(1)
+else:
+    sys.exit(2)

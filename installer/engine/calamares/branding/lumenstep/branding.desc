@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Calamares requires a branding component even though none of it is shown.
+---
+componentName: lumenstep
+welcomeStyleCalamares: false
+windowExpanding: normal
+windowSize: 800px,520px
+
+strings:
+    productName:         LumenStep
+    shortProductName:    LumenStep
+    version:             "${VERSION_ID}"
+    shortVersion:        "${VERSION_ID}"
+    versionedName:       LumenStep
+    shortVersionedName:  LumenStep
+    # Becomes GRUB_DISTRIBUTOR. Debian's GRUB updates derive the folder on the
+    # startup volume from it, and Debian's signed GRUB only reads EFI/debian,
+    # so this has to stay "Debian" for Secure Boot to keep working.
+    bootloaderEntryName: Debian
+    productUrl:          https://lumenstep.org
+    supportUrl:          https://lumenstep.org
+    knownIssuesUrl:      https://lumenstep.org
+    releaseNotesUrl:     https://lumenstep.org
+
+images:
+    productLogo:         /usr/lib/lumenstep/opt/LumenGreeter.app/Resources/Dusk.png
+    productIcon:         /usr/lib/lumenstep/opt/LumenGreeter.app/Resources/Dusk.png
+    productWelcome:      /usr/lib/lumenstep/opt/LumenGreeter.app/Resources/Dusk.png
+
+slideshow:
+    - /usr/lib/lumenstep/opt/LumenGreeter.app/Resources/Dusk.png
+
+style:
+    SidebarBackground:        "#12286b"
+    SidebarText:              "#ffffff"
+    SidebarTextCurrent:       "#ffffff"
+    SidebarBackgroundCurrent: "#1d3a8f"

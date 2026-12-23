@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Temporary account for LumenStep running from the USB drive
+ConditionKernelCommandLine=boot=live
+After=systemd-sysusers.service systemd-tmpfiles-setup.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lumenstep/installer/live-user

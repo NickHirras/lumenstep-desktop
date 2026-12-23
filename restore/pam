@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The session of the LumenStep restore screen, which a computer shows when it
+# was started from a saved copy. Nobody signs in: lumenstep-restore-screen.service
+# opens it for root, and only on a computer started that way.
+auth     required  pam_deny.so
+account  required  pam_permit.so
+password required  pam_deny.so
+session  required  pam_loginuid.so
+session  optional  pam_keyinit.so force revoke
+session  required  pam_limits.so
+session  required  pam_unix.so
+session  optional  pam_systemd.so class=user type=wayland

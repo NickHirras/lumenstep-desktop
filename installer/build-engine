@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds the install engine's Calamares module against the Debian snapshot the
+# ISO is made from, and leaves it in build/installer-engine for login/package.
+# amd64 only, like the ISO.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $(dpkg --print-architecture) != amd64 ]]; then
+    echo "The LumenStep installer is built for amd64 only." >&2
+    exit 2
+fi
+image=localhost/lumen-installer-engine
+out=build/installer-engine
+podman build -q --build-arg SNAPSHOT="$(cat iso/snapshot)" -t "$image" \
+    -f installer/Containerfile.engine installer/engine >/dev/null
+rm -rf "$out"
+mkdir -p "$out"
+container=$(podman create "$image" /bin/true)
+trap 'podman rm -f "$container" >/dev/null' EXIT
+podman cp "$container:/out/." "$out/"
+chmod -R u+rwX,go+rX "$out"
+echo "Built $out (Calamares $(cat "$out/calamares-version"))"

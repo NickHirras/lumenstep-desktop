@@ -9,6 +9,8 @@ stage=$(mktemp -d "$PWD/build/.bundle.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"
 cp "$packages"/lumenstep-*_"$version"_*.deb "$stage/$name/"
+# The live session and installer exist on the ISO only.
+rm -f "$stage/$name"/lumenstep-installer_*.deb
 cp login/{README.md,recommends,dependencies} "$stage/$name/"
 (
     cd "$stage/$name"

@@ -72,6 +72,7 @@ typedef struct {
     unsigned int onAccent;
     unsigned int warning;
     unsigned int critical;
+    unsigned int criticalFill;   // Behind white text, on the one button that confirms a permanent loss.
     unsigned int star;
     unsigned int canvas;
     unsigned int outline;
@@ -468,6 +469,7 @@ static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
     p.critical = LM_ROLE(Danger);
     p.success = LM_ROLE(Success);
     p.accentFill = LMAccentForWhiteText(p.accent);
+    p.criticalFill = LMAccentForWhiteText(LM_ROLE(DangerFill));
     p.accentPressed = LMMixHex(p.accentFill, 0, LMOpacityPressed);
     p.accentSoft = LMSelectionOnSurface(&p, p.controlBg, YES);
     unsigned text = p.accent == LMAccentSeed ? LM_ROLE(AccentText) : p.accent;

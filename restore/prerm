@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = remove ] || exit 0
+if [ -d /run/systemd/system ]; then
+    systemctl stop lumenstep-restore-menu.path lumenstep-restore-menu.service >/dev/null 2>&1 || true
+fi
+systemctl disable lumenstep-restore-menu.path lumenstep-restore-menu.service >/dev/null 2>&1 || true

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+---
+type: "viewmodule"
+name: "partition"
+interface: "qtplugin"
+load: "libcalamares_viewmodule_lumenpilot.so"

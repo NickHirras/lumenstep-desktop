@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenBar.h"
+#import "LumenIcons.h"
+#import "LumenMotion.h"
+#import "LumenProgress.h"
+#import "LumenRowList.h"
+#import "LumenScroll.h"
+
+// A setup flow asks one question per page and keeps three places stable: what
+// the page is about, the one decision, and the way forward and back. See
+// "Setup flows" in docs/hig/workflows.md. Import LumenSetup.inc once per app.
+
+typedef enum {
+    LMSetupTonePlain,        // A question or a statement.
+    LMSetupToneConsequence,  // The last page before something that cannot be undone.
+    LMSetupToneDone,         // The outcome.
+    LMSetupToneStopped       // The flow cannot continue. The page names the next step.
+} LMSetupTone;
+
+typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondary } LMSetupAction;
+
+// One choice. A long title or detail wraps. A disabled option gives its reason as the detail.
+@interface LMOption : NSObject {
+@public
+    NSString *key, *title, *detail, *note, *terms;
+    NSInteger icon;   // LMIcon, or -1 for none
+    BOOL disabled;
+}
++ (instancetype)optionWithKey:(NSString *)key title:(NSString *)title detail:(NSString *)detail;
+@end
+
+// A radio group drawn as rows: one Tab stop, arrows select, and the mark shows
+// the choice without color. Compact rows suit long lists inside LMOptionPicker.
+@interface LMOptionList : LMRowList {
+    NSArray *options;
+    NSMutableArray *rowRects;
+    NSString *listName;
+    id target;
+    SEL changed, activated;
+    BOOL compact;
+    NSUInteger candidate;
+    LMSpring bloom;
+    NSTimeInterval bloomRequested;
+    CGFloat measuredWidth;
+}
+- (void)setName:(NSString *)name;
+- (void)setCompact:(BOOL)flag;
+- (void)setOptions:(NSArray *)list selected:(NSString *)key;
+- (NSArray *)options;
+- (LMOption *)selectedOption;
+- (NSString *)selectedKey;
+// changed follows every selection. activated follows a double click or Return.
+- (void)setTarget:(id)receiver changed:(SEL)change activated:(SEL)activation;
+// A highlighted row that typing in a search field offers, before it is chosen.
+- (void)setCandidate:(NSUInteger)row;
+- (NSUInteger)candidate;
+// The height every row needs at this width. A long title or detail wraps.
+- (CGFloat)heightForWidth:(CGFloat)width;
+// Sets that height. Call when the enclosing width changes.
+- (CGFloat)fitWidth:(CGFloat)width;
+- (NSRect)rectForKey:(NSString *)key;
+// NO while the list is too narrow for icon tiles. The words take their room.
+- (BOOL)showsIcons;
+@end
+
+// A search field over a scrolling option list. Typing filters and highlights
+// the best match. Return chooses the highlight before the page can continue.
+@interface LMOptionPicker : NSView {
+    NSTextField *search, *prompt, *empty;
+    LMScrollView *scroll;
+    LMOptionList *list;
+    NSArray *all;
+    NSString *chosen;
+    id target;
+    SEL changed;
+    BOOL searchable;
+}
+- (id)initWithFrame:(NSRect)frame name:(NSString *)name searchable:(BOOL)flag compact:(BOOL)compact;
+- (LMOptionList *)list;
+- (NSTextField *)searchField;
+- (void)setPlaceholder:(NSString *)prompt empty:(NSString *)none;
+- (void)setOptions:(NSArray *)options selected:(NSString *)key;
+- (void)setTarget:(id)receiver changed:(SEL)change;
+- (NSString *)selectedKey;
+- (LMOption *)selectedOption;
+// The height at which every option shows, so a line about the choice can sit
+// under a short list. A searchable picker fills the room it is given, because
+// its list changes while typing.
+- (CGFloat)restingHeightForWidth:(CGFloat)width;
+// YES when Return chose the highlighted match instead of leaving the page.
+- (BOOL)lumenSetupConsumeReturn;
+@end
+
+// The page's symbol on a tonal shape. Shape and symbol morph between pages.
+@interface LMSetupEmblem : NSView {
+    NSInteger fromShape, toShape, fromIcon, toIcon;
+    unsigned fromFill, toFill, fromInk, toInk;
+    LMSetupTone tone;
+    LMSpring morph, fade;
+    double fromAngle, toAngle;
+    NSTimeInterval requested;
+    BOOL ready;
+}
+- (void)setShape:(NSInteger)shape icon:(NSInteger)icon tone:(LMSetupTone)value animated:(BOOL)animated;
+@end
+
+// One page. The flow shows a title, a short explanation and at most one body.
+@interface LMSetupPage : NSObject {
+@public
+    NSString *identifier, *title, *message;
+    NSView *body;     // The one decision, or nil for a statement.
+    NSView *focus;    // First responder on arrival. Defaults to the safe action.
+    NSInteger shape;  // 0-6, the loading indicator's shape family.
+    NSInteger icon;   // LMIcon
+    LMSetupTone tone;
+    // Action labels. nil hides the button. Primary is the way forward and
+    // leading the way back on every page. On a consequence page primary is
+    // the act the page confirms, painted as a destructive confirm, and leading
+    // is the safe default that holds focus, Return and Escape.
+    NSString *primary, *leading, *secondary;
+}
++ (instancetype)pageWithIdentifier:(NSString *)identifier title:(NSString *)title
+                           message:(NSString *)message;
+@end
+
+@class LMSetupFlow;
+@protocol LMSetupFlowDelegate <NSObject>
+- (void)setupFlow:(LMSetupFlow *)flow perform:(LMSetupAction)action;
+@optional
+- (void)setupFlowDidSettle:(LMSetupFlow *)flow;
+@end
+
+// An element that continues from one page into the next, such as the chosen
+// item becoming the subject of a confirmation. Progress runs from 0 to 1 and
+// can overshoot slightly.
+@protocol LMSetupCarried
+- (void)setCarryProgress:(CGFloat)progress;
+@end
+
+@class LMSetupSheet, LMSetupVeil;
+@interface LMSetupFlow : NSView {
+    id<LMSetupFlowDelegate> delegate;
+    LMSetupEmblem *emblem;
+    NSView *stage;
+    LMSetupVeil *veil;
+    LMSetupSheet *current, *outgoing;
+    LMSetupPage *page;
+    LMBarButton *primaryButton, *leadingButton, *secondaryButton;
+    LMSpring fade, travel, carry;
+    NSTimer *clock;
+    NSView *carried;
+    NSRect carryFrom, carryTo;
+    int phase, direction;
+    NSTimer *armTimer;
+    BOOL busy, layingOut, armed;
+}
+- (id)initWithFrame:(NSRect)frame delegate:(id<LMSetupFlowDelegate>)owner;
+- (void)present:(LMSetupPage *)next forward:(BOOL)forward animated:(BOOL)animated;
+- (LMSetupPage *)page;
+- (LMBarButton *)buttonFor:(LMSetupAction)action;
+// Refresh labels after changing the current page's action titles.
+- (void)refreshActions;
+// A short check is running. Actions stay in place and stop responding.
+- (void)setBusy:(BOOL)flag;
+- (BOOL)isBusy;
+// Where the body of a page will rest, in the flow's coordinates.
+- (NSRect)bodyFrameForPage:(LMSetupPage *)target;
+// Call before present:. The view flies from one rectangle to the other, both
+// in the flow's coordinates, and is removed when the page settles.
+- (void)carry:(NSView *)view from:(NSRect)start to:(NSRect)end;
+- (BOOL)isMoving;
+- (void)settle;
+@end
+
+// Page bodies. A page shows one of these, or a view of the app's own.
+
+typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupRole;
+
+// A page body that lays itself out and follows the appearance.
+@interface LMSetupPane : NSView {
+    NSMutableArray *labels, *roles;
+}
+- (NSTextField *)label:(NSString *)text font:(NSFont *)font role:(LMSetupRole)role;
+- (void)setRole:(LMSetupRole)role forLabel:(NSTextField *)label;
+- (CGFloat)place:(NSTextField *)label x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width minimum:(CGFloat)line;
+// The height a pane of fixed content needs at a width.
+- (CGFloat)heightForWidth:(CGFloat)width;
+- (void)arrange;
+@end
+
+// A short wait with its reason beside it.
+@interface LMSetupWaiting : LMSetupPane {
+    LMLoadingIndicator *indicator;
+    NSTextField *reason;
+}
+- (void)setReason:(NSString *)text working:(BOOL)working;
+@end
+
+// A list to choose from, a line under it for what the choice means or what is
+// missing, and room for one extra control. The line's space is always kept, so
+// showing it never moves the list.
+@interface LMSetupChooser : LMSetupPane {
+    LMOptionPicker *picker;
+    LMSetupWaiting *waiting;
+    NSTextField *caption;
+    LMSetupPane *extra;
+}
+- (id)initWithName:(NSString *)name searchable:(BOOL)searchable compact:(BOOL)compact;
+- (LMOptionPicker *)picker;
+- (void)setOptions:(NSArray *)options selected:(NSString *)key;
+- (void)setCaption:(NSString *)text attention:(BOOL)attention;
+- (void)setExtra:(LMSetupPane *)view;
+- (void)setWaiting:(NSString *)reason;
+- (BOOL)lumenSetupConsumeReturn;
+@end
+
+// A statement: one or two paragraphs, and a line for something that just happened.
+@interface LMSetupNote : LMSetupPane {
+    NSTextField *heading, *text, *status;
+    LMBarButton *action;
+    LMSetupWaiting *waiting;
+}
+- (id)initWithHeading:(NSString *)title text:(NSString *)body;
+- (void)setStatus:(NSString *)message attention:(BOOL)attention;
+// One quiet action under the text, such as saving the details.
+- (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector;
+- (void)setWaiting:(NSString *)reason;
+@end

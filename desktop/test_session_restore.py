@@ -422,6 +422,14 @@ class RestoreTests(unittest.TestCase):
         apps['other.mousepad.desktop'] = apps['org.xfce.mousepad.desktop']
         self.assertIsNone(self.workspace.identify(window))
 
+    def test_apps_that_end_in_a_restart_are_not_reopened(self):
+        programs = dict(PROGRAMS, **{'Restore LumenStep': ('LumenRestore', []), 'Install LumenStep': ('LumenInstaller', [])})
+        workspace = session.Workspace(self.desktop, programs, self.path)
+        self.addCleanup(workspace.stop_checkpoints)
+        for app_id in ('LumenRestore', 'org.lumenstep.restore', 'LumenInstaller', 'org.lumenstep.installer', 'LumenCamera'):
+            self.assertIsNone(workspace.identify(dict(app_id=app_id)), app_id)
+        self.assertEqual(workspace.identify(dict(app_id='LumenEditor')), 'Editor')
+
     def test_untrusted_coordinates(self):
         for box in (None, [], [0] * 7, [1, 2, 3, '4\nclose_view 1', 5, 6, 7],
                     [1, 2, 3, 4, 5, 6, 1 << 40]):

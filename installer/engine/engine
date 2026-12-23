@@ -1,0 +1,225 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The LumenStep install engine.
+
+Runs Calamares hidden, as root, for the installer app:
+
+    engine probe      look at the drives; changes nothing
+    engine install    install as the request on standard input says
+
+Reports are JSON objects, one per line, on standard output. The request for
+"install" holds the new account's password, which is why it arrives on
+standard input and never in an argument, the environment or the log.
+
+A failed installation says what it knows about the drive: "untouched" when it
+stopped before anything was written, "changed" when writing had begun, and
+"unknown" when the engine cannot tell. Only "untouched" is a promise.
+"""
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+HOME = '/usr/lib/lumenstep/installer'
+STATE = '/run/lumenstep-installer'
+LOG = STATE + '/details.log'
+PROBE_SECONDS = 120
+BUSY_SECONDS = 10
+SECRET = re.compile(r'\$(?:y|6|5|2[aby]|1)\$[./A-Za-z0-9$]{8,}')
+
+
+# Calamares words its progress for people who know how installing works. The
+# app gets one of four stages instead, picked from where Calamares has got to.
+STAGES = (
+    ('unpackfs', 'copy'),
+    ('filling up filesystems', 'copy'),
+    ('machine-id', 'settings'),
+    ('grub', 'startup'),
+    ('bootloader', 'startup'),
+    ('packages', 'finish'),
+)
+
+
+def say(**report):
+    # The app may be gone: closed, crashed or logged out. An installation that
+    # has started must still finish, so a lost listener only ends the reports.
+    try:
+        sys.stdout.write(json.dumps(report) + '\n')
+        sys.stdout.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+
+
+def fail(code, message):
+    # Every refusal made here comes before Calamares is started.
+    say(event='failed', code=code, message=message, details='', drive='untouched')
+    sys.exit(1)
+
+
+def stay_awake():
+    """Closing the lid or an idle timer must not put the computer to sleep half
+    way through. The hold lasts exactly as long as this process: its helper
+    reads from a pipe that closes when the engine ends, however it ends."""
+    try:
+        return subprocess.Popen(
+            ['systemd-inhibit', '--what=sleep:idle:handle-lid-switch', '--who=LumenStep',
+             '--why=Installing LumenStep', '--mode=block', 'cat'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd='/')
+    except OSError:
+        return None
+
+
+def live():
+    with open('/proc/cmdline') as file:
+        return 'boot=live' in file.read().split()
+
+
+def secure_boot():
+    try:
+        with open('/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c', 'rb') as file:
+            return file.read()[4:5] == b'\x01'
+    except OSError:
+        return False
+
+
+def memory():
+    with open('/proc/meminfo') as file:
+        for line in file:
+            if line.startswith('MemTotal:'):
+                return int(line.split()[1]) * 1024
+    return 0
+
+
+def only_one():
+    """One engine at a time: nothing may look at a drive while it is written."""
+    lock = os.open(STATE + '/lock', os.O_WRONLY | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            # A check that was just dismissed takes a moment to leave.
+            if time.monotonic() > deadline:
+                fail('busy', 'Another installation or check is still running')
+            time.sleep(0.2)
+
+
+def scrub(raw):
+    """The details someone may save and send for help: Calamares' own log with
+    password hashes removed."""
+    with open(raw, errors='replace') as source, open(LOG, 'w') as target:
+        for line in source:
+            target.write(SECRET.sub('[hidden]', line))
+    os.chmod(LOG, 0o644)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ''
+    if action not in ('probe', 'install'):
+        sys.exit(__doc__)
+    if os.geteuid() != 0:
+        fail('engine', 'The engine must run as root')
+    # An installed system has no business rewriting drives from here.
+    if not live():
+        fail('not-live', 'The engine only runs from the LumenStep USB drive')
+    if not os.path.isdir('/sys/firmware/efi'):
+        fail('not-uefi', 'This computer did not start in UEFI mode')
+
+    request = {'action': 'probe'}
+    if action == 'install':
+        try:
+            request = json.load(sys.stdin)
+            mode = request['mode']
+            assert request['action'] == 'install' and mode in ('erase', 'beside')
+        except (ValueError, KeyError, AssertionError, TypeError):
+            fail('bad-request', 'The request could not be read')
+
+    os.makedirs(STATE + '/runtime', mode=0o700, exist_ok=True)
+    os.chmod(STATE, 0o755)
+    only_one()
+    if action == 'install':
+        # What the finishing script needs to know. Nothing secret.
+        for name, value in (('mode', mode), ('timezone', str(request.get('timezone', '')))):
+            with open(f'{STATE}/{name}', 'w') as file:
+                file.write(value + '\n')
+
+    environment = {
+        'PATH': '/usr/sbin:/usr/bin:/sbin:/bin',
+        'HOME': STATE + '/runtime',
+        'LANG': 'C.UTF-8',
+        'QT_QPA_PLATFORM': 'offscreen',
+        'XDG_RUNTIME_DIR': STATE + '/runtime',
+    }
+    reader, writer = os.pipe()
+    raw = STATE + '/calamares.log'
+    with open(raw, 'w' if action == 'install' else 'a') as log:
+        os.chmod(raw, 0o600)
+        awake = stay_awake() if action == 'install' else None
+        # Calamares must inherit the report channel, so nothing may stand
+        # between it and this process.
+        engine = subprocess.Popen(
+            ['calamares', '-c', HOME + '/calamares', '-D', '6'],
+            stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=environment,
+            cwd='/', preexec_fn=lambda: os.dup2(writer, 3), pass_fds=(3,), close_fds=True)
+    os.close(writer)
+    engine.stdin.write(json.dumps(request).encode())
+    engine.stdin.close()
+
+    if action == 'probe':
+        # Looking at the drives takes seconds. Never leave the app waiting, and
+        # never leave a check behind when the app stops listening for it.
+        for sign in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sign, lambda *_: engine.kill())
+        signal.alarm(PROBE_SECONDS)
+    else:
+        # Once a drive is being written, only the computer shutting down stops
+        # it. Losing the app or its session does not.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, lambda *_: engine.terminate())
+
+    last = None
+    stage = 'prepare'
+    # Calamares writes nothing before it reports "started".
+    started = False
+    with os.fdopen(reader) as reports:
+        for line in reports:
+            try:
+                report = json.loads(line)
+            except ValueError:
+                continue
+            last = report.get('event')
+            if last == 'probe':
+                report.update(secureBoot=secure_boot(), memory=memory())
+            elif last == 'started':
+                started = True
+            elif last == 'progress':
+                step = report.pop('step', '').lower()
+                stage = next((name for mark, name in STAGES if mark in step), stage)
+                report['stage'] = stage
+            elif last == 'failed':
+                report['drive'] = 'changed' if started else 'untouched'
+            say(**report)
+    status = engine.wait()
+    signal.alarm(0)
+    if awake:
+        awake.stdin.close()
+
+    scrub(raw)
+
+    if last not in ('probe', 'done', 'failed'):
+        # Calamares ended without a word. If it never reported "started", the
+        # drive is probably as it was, but nothing here proves it.
+        say(event='failed', code='engine', message='The install engine stopped unexpectedly',
+            details=f'exit status {status}', drive='changed' if started else 'unknown')
+        sys.exit(1)
+    sys.exit(0 if last in ('probe', 'done') else 1)
+
+
+if __name__ == '__main__':
+    main()

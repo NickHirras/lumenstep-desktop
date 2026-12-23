@@ -1,0 +1,73 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Turns on saved copies of the system, the way this project's own machines keep
+# them: snapper copies the system before and after every update, on a timeline
+# and at each start, and thins old copies out on its own. Runs when LumenStep
+# is installed and when this package is configured. Safe to run again: an
+# existing arrangement is left exactly as it is.
+set -euo pipefail
+[[ $(id -u) == 0 ]] || { echo 'Run as root.' >&2; exit 1; }
+
+part() { findmnt -n -o FSTYPE,FSROOT --mountpoint "$1" 2>/dev/null || :; }
+# Only the arrangement the installer makes: the system and its copies are
+# separate parts of one Btrfs drive, beside Home.
+[[ $(part /) == 'btrfs /@rootfs' && $(part /.snapshots) == 'btrfs /@snapshots' ]] || exit 0
+command -v snapper >/dev/null || exit 0
+
+config=/etc/snapper/configs/root
+if [[ ! -e $config ]]; then
+    # snapper's own create-config insists on making the place for copies,
+    # which the installer has already made. Write what it would have written.
+    install -Dm640 /usr/share/snapper/config-templates/default "$config"
+    set_value() { sed -i "s|^$1=.*|$1=\"$2\"|" "$config"; }
+    set_value SUBVOLUME /
+    set_value FSTYPE btrfs
+    # People who administer the computer may see the list without a password.
+    set_value ALLOW_GROUPS sudo
+    # Never let copies fill the drive.
+    set_value SPACE_LIMIT 0.5
+    set_value FREE_LIMIT 0.2
+    set_value NUMBER_CLEANUP yes
+    set_value NUMBER_MIN_AGE 1800
+    set_value NUMBER_LIMIT 15
+    set_value NUMBER_LIMIT_IMPORTANT 10
+    set_value TIMELINE_CREATE yes
+    set_value TIMELINE_CLEANUP yes
+    set_value TIMELINE_LIMIT_HOURLY 5
+    set_value TIMELINE_LIMIT_DAILY 7
+    set_value TIMELINE_LIMIT_WEEKLY 0
+    set_value TIMELINE_LIMIT_MONTHLY 0
+    set_value TIMELINE_LIMIT_QUARTERLY 0
+    set_value TIMELINE_LIMIT_YEARLY 0
+    set_value EMPTY_PRE_POST_CLEANUP yes
+    if grep -q '^SNAPPER_CONFIGS=' /etc/default/snapper 2>/dev/null; then
+        configs=$(sed -n 's/^SNAPPER_CONFIGS="\(.*\)"$/\1/p' /etc/default/snapper)
+        [[ " $configs " == *' root '* ]] || sed -i "s|^SNAPPER_CONFIGS=.*|SNAPPER_CONFIGS=\"${configs:+$configs }root\"|" /etc/default/snapper
+    else
+        echo 'SNAPPER_CONFIGS="root"' >>/etc/default/snapper
+    fi
+    chmod 750 /.snapshots
+    # A snapper service that started earlier has not seen the new settings.
+    if [[ -d /run/systemd/system ]]; then systemctl try-restart snapperd.service 2>/dev/null || :; fi
+fi
+
+# Tell Btrfs Assistant which part of the drive the copies belong to. It can
+# work that out on a running system, but not on one started from a copy, and
+# that is when a restore matters most.
+assistant=/etc/btrfs-assistant.conf
+drive=$(findmnt -n -o UUID --mountpoint /)
+if [[ -f $assistant && -n $drive ]] && ! grep -q "^[^#]*\"@snapshots,@rootfs,$drive\"" "$assistant"; then
+    grep -q '^\[Subvol-Mapping\]' "$assistant" || printf '\n[Subvol-Mapping]\n' >>"$assistant"
+    sed -i "/^\[Subvol-Mapping\]/a lumenstep = \"@snapshots,@rootfs,$drive\"" "$assistant"
+fi
+
+# The installer asks for a copy of the system exactly as it was installed.
+if [[ ${1:-} == --first ]]; then
+    snapper --no-dbus -c root create --description installed --cleanup-algorithm number \
+        --userdata important=yes
+fi
+
+# The copies offered when the computer starts.
+if [[ -f /boot/grub/grub.cfg ]]; then
+    /usr/lib/lumenstep/restore/restore menu || :
+fi

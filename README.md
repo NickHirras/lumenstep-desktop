@@ -26,6 +26,10 @@ Run `./lumen desktop` for a disposable Wayland demo with local sample data. The 
 
 To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** and run `lumen`.
 
+## Start from a USB drive
+
+`./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests. Installing beside another system and encryption are not built yet. The ISO is not part of a release yet.
+
 ## Install the Debian packages
 
 On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenstep.org/install.sh) and run

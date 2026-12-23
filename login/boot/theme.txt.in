@@ -20,7 +20,7 @@ terminal-border: "@24"
     left = 28%-@148
     top = 46%-@38
     width = 44%+@296
-    height = 2%+@166
+    height = 2%+@258
     item_font = "DejaVu Sans Regular @font"
     item_color = "#E8EDF6"
     selected_item_color = "#171A21"
@@ -38,7 +38,7 @@ terminal-border: "@24"
 + label {
     left = 0
     width = 100%
-    top = 56%+@114
+    top = 56%+@206
     align = "center"
     font = "DejaVu Sans Regular @font"
     color = "#FFFFFF"
@@ -49,7 +49,7 @@ terminal-border: "@24"
     id = "__timeout__"
     left = 0
     width = 100%
-    top = 62%+@118
+    top = 62%+@210
     align = "center"
     font = "DejaVu Sans Regular @font"
     color = "#FFFFFF"

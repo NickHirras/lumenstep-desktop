@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Tools that turn the live system into an ISO. Pinned like the system itself,
+# because their versions decide the exact bytes written.
+FROM docker.io/library/debian@sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f
+ARG SNAPSHOT
+ARG DEBIAN_FRONTEND=noninteractive
+RUN rm -f /etc/apt/sources.list.d/* && \
+    printf '%s\n' 'Types: deb' "URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT/" \
+        'Suites: trixie' 'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        >/etc/apt/sources.list.d/debian.sources && \
+    apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update && \
+    apt-get -y install --no-install-recommends squashfs-tools xorriso mtools dosfstools

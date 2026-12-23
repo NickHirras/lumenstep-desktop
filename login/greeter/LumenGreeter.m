@@ -922,6 +922,11 @@ static NSString *formattedGreeterClock(void) {
             [leds addObject:[NSString stringWithFormat:@"/sys/class/leds/%@/brightness", device]];
     indicators = [leds copy];
     [self tick:nil];
+    // With one local account there is nothing to choose: offer it, ready for Return.
+    if ([accounts numberOfItems] == 2) {
+        [accounts selectItemAtIndex:1];
+        [self selectAccount:nil];
+    }
     [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     return self;
 }
