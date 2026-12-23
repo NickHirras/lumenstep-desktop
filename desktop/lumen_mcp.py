@@ -1249,7 +1249,7 @@ TOOL_DEFINITIONS: list[dict] = [
             {
                 'bundle': {'type': 'object', 'description': 'Optional explicit widget.json bundle.'},
                 'source_py': {'type': 'string', 'description': 'Optional Python 3 source.py.'},
-                'prompt': {'type': 'string', 'description': 'Optional plain-English request to synthesize or refine.'},
+                'prompt': {'type': 'string', 'description': 'Optional plain-English request. It matches the ready-made widgets only (weather, clock, countdown, calendar, folder, habit, system). For anything else write the widget and pass `bundle`.'},
                 'refine': {'type': 'boolean', 'description': 'When true, conversationally refines the active studio draft.'},
                 'open_studio': {'type': 'boolean', 'description': 'Whether to raise the Widget Studio window.'},
             },
@@ -6309,6 +6309,10 @@ class MCPController:
                 )
                 if args.get('open_studio'):
                     self._call_on_main(lambda: wb.show_studio(mode='create'))
+                if isinstance(res, dict) and res.get('ok') is False and res.get('error') in (
+                        widgets_mod.NO_ASSISTANT, widgets_mod.NO_ASSISTANT_CHANGE):
+                    res['error'] = ('No ready-made widget matches this request. Write the widget.json (and source.py '
+                                    'if it needs one) and pass it as `bundle`; widgets_catalog lists what it may use.')
                 if isinstance(res, dict) and res.get('ok') is not False:
                     bnd = res.get('bundle') if isinstance(res.get('bundle'), dict) else getattr(wb, '_draft_bundle', None)
                     if isinstance(bnd, dict):
@@ -6325,7 +6329,8 @@ class MCPController:
             val = widgets_mod.validate_widget_bundle(bnd, source_code=src)
             if not val['valid']:
                 return {'ok': False, 'validation': val}
-            self._call_on_main(lambda: wb.load_into_studio_draft(bnd, src, note='MCP Draft Preview', stamp='Desktop MCP'))
+            self._call_on_main(lambda: wb.load_into_studio_draft(
+                bnd, src, stamp='Desktop MCP', note='An agent drafted this widget. Review it before you add it.'))
             if args.get('open_studio'):
                 self._call_on_main(lambda: wb.show_studio(mode='create'))
             out = {'ok': True, 'validation': val, 'draft': bnd, 'name': str(bnd.get('name') or 'Widget')}

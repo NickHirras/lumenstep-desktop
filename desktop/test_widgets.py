@@ -19,6 +19,8 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -26,7 +28,9 @@ testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([],
 
 import clock_format
 import lumen_mcp
+import widget_author
 import widget_producers
+import widget_weather
 import widgets
 
 
@@ -36,17 +40,14 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
     def setUp(self) -> None:
         self._old_no_spawn = os.environ.get('LUMEN_WIDGETS_NO_SPAWN')
         self._old_sync = os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS')
-        self._old_offline = os.environ.get('LUMEN_WIDGETS_OFFLINE_SYNTH')
         os.environ['LUMEN_WIDGETS_NO_SPAWN'] = '1'
         os.environ['LUMEN_WIDGETS_SYNC_PROVIDERS'] = '1'
-        os.environ['LUMEN_WIDGETS_OFFLINE_SYNTH'] = '1'
         self.enterContext(patch.object(clock_format, '_session_mode', '24h'))
 
     def tearDown(self) -> None:
         for key, prev in (
             ('LUMEN_WIDGETS_NO_SPAWN', self._old_no_spawn),
             ('LUMEN_WIDGETS_SYNC_PROVIDERS', self._old_sync),
-            ('LUMEN_WIDGETS_OFFLINE_SYNTH', self._old_offline),
         ):
             if prev is None:
                 os.environ.pop(key, None)
@@ -223,8 +224,7 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
                 self.assertEqual(snap_r['draft']['size'], 'large')
 
                 # Install custom Python widget, test <100 ms hot-reload & corrupt-save resilience!
-                bnd_py, src_py, _ = widgets.synthesize_widget_locally('Custom Python Sprint Counter')
-                self.assertIsNotNone(src_py)
+                bnd_py, src_py = _counter_widget()
                 inst = broker.install_widget(bnd_py, source_py=src_py)
                 self.assertTrue(inst['ok'])
                 wid = inst['widget_id']
@@ -632,7 +632,7 @@ def load(ctx):
             self.assertFalse(queue.exists())
 
             subprocess.run([launcher, 'widgets', archive], env=env, check=True, timeout=1)
-            self.assertTrue(_wait_until(lambda: len(broker._draft_undo) == 2, timeout=1, step=0.02))
+            self.assertTrue(_wait_until(lambda: len(broker._draft_undo) == 1, timeout=1, step=0.02))
             self.assertFalse((out / 'import-widget-path').exists())
             self.assertEqual(len(broker._placed), 2)
 
@@ -1223,7 +1223,7 @@ def load(ctx):
                 ('Data quota: 42 of 100 GB', 'gauge', 'ring', 'none'),
                 ('Track water with a ring', 'gauge', 'ring', 'habit.checkin'),
                 ('Build a bar chart of my spending', 'sparkline', 'bars', 'none'),
-                ('Weather temperature line chart', 'sparkline', 'line', 'none'),
+                ('Savings line chart', 'sparkline', 'line', 'none'),
                 ('Track my portfolio trend', 'sparkline', 'area', 'none'),
                 ('Daily habit bar chart', 'sparkline', 'bars', 'habit.checkin'),
             ):
@@ -1248,7 +1248,9 @@ def load(ctx):
         self.assertEqual((quota['fraction'], quota['value'], quota['sublabel']), (0.7, '42', 'of 60 GB'))
         # Prompts that merely contain these words keep their own widgets.
         self.assertEqual(widgets.synthesize_widget_locally('Countdown to ring fitting')[0]['source']['type'], 'clock')
-        self.assertEqual(widgets.synthesize_widget_locally('Weather in Chicago')[0]['name'], 'Chicago Sky')
+        self.assertEqual(widgets.synthesize_widget_locally('Daylight in Chicago')[0]['name'], 'Chicago Sky')
+        self.assertEqual(widgets.local_topics('Tide times for my city'), [])
+        self.assertEqual(widgets.local_topics('Stripe payouts this week'), [])
 
     # ---- system telemetry --------------------------------------------------
 
@@ -1616,9 +1618,12 @@ def load(ctx):
             broker._handle_client_op({'op': 'draft_commit', **msg})
             return list(broker._placed.values())[-1]
 
-        broker.load_into_studio_draft(next(c['bundle'] for c in widgets.builtin_catalog()), None)
+        first = next(c['bundle'] for c in widgets.builtin_catalog())
+        broker.load_into_studio_draft(first, None)
         editor['output'] = 'eDP-1'
         self.assertEqual(commit().output, 'eDP-1')
+        self.assertTrue(broker.snapshot_for_ui()['draft']['empty'], 'an added draft leaves Create empty')
+        broker.load_into_studio_draft(first, None)
         new = commit(output='DP-9')
         self.assertEqual((new.output, new.display_id), ('DP-9', 'edid-desk'))
         # An edit stays in its cell, whichever display has focus, unless one is named.
@@ -2117,8 +2122,9 @@ def load(ctx):
         mark = self._install_template(broker, 'work-bookmark')
         broker._placed[mark].state = {'snapshot': {'windows': [], 'saved_iso': tomorrow.isoformat()}}
         habit = self._install_template(broker, 'daily-question')
-        bundle, source, _ = widgets.synthesize_widget_locally('custom python widget')
+        bundle, source = _counter_widget()
         script = broker.install_widget(bundle, source_py=source)['widget_id']
+        broker.load_into_studio_draft(widgets.builtin_catalog()[0]['bundle'], None)
         habit_wakeups = broker._placed[habit].wakeup_count
 
         for mode, event_time, pattern in (('12h', '5:15 PM', r'\d{1,2}:\d\d [AP]M'), ('24h', '17:15', r'\d\d:\d\d')):
@@ -2232,6 +2238,516 @@ def load(ctx):
         self.assertEqual(card.last_error, 'denied')
         placed = next(w for w in broker.snapshot_for_ui()['widgets'] if w['widget_id'] == wid)
         self.assertNotIn('Roadmap', json.dumps(placed['tree']))
+
+    # ---- weather, live sources and Create My Widget ------------------------
+
+    @staticmethod
+    def _weather_service(calls: list[str], failure: list[Exception] | None = None):
+        """Canned Open-Meteo answers: two towns called Springfield, as the real service returns."""
+        def fetch(_fetcher, url, hosts):
+            calls.append(url)
+            if failure:
+                raise failure[0]
+            host = urlparse(url).hostname
+            assert host in hosts, (host, hosts)
+            if host == widget_weather.GEOCODING_HOST:
+                return json.dumps({} if 'name=Nowhere' in url else _SPRINGFIELDS)
+            return json.dumps(_FORECAST)
+        return fetch
+
+    def test_52_weather_reads_the_place_the_owner_names(self) -> None:
+        calls: list[str] = []
+        failure: list[Exception] = []
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', self._weather_service(calls, failure)))
+        broker, _root = self._widget_broker()
+        bundle = widget_weather.bundle('Springfield, IL', 'fahrenheit')
+        self.assertTrue(widgets.validate_widget_bundle(bundle)['valid'])
+        wid = broker.install_widget(bundle, size='wide')['widget_id']
+        w = broker._placed[wid]
+        data = w.last_good_data
+        self.assertEqual((data['location'], data['region']), ('Springfield', 'Illinois, United States'))
+        self.assertEqual((data['temp'], data['condition'], data['icon']), ('72°', 'Partly cloudy', 'cloud-sun'))
+        self.assertEqual(data['later'][0], {'title': 'Thu', 'detail': '70° 58°', 'icon': 'rain', 'summary': 'Light rain'})
+        self.assertIn('latitude=39.8', calls[-1])
+        self.assertIn('temperature_unit=fahrenheit', calls[-1])
+        self.assertEqual(len(calls), 2)
+
+        # The place is looked up once. A later refresh reads only the forecast.
+        broker._refresh_widget(w, reason='retry')
+        self.assertEqual([urlparse(url).hostname for url in calls[2:]], [widget_weather.FORECAST_HOST])
+
+        # Nothing passive reads again until the interval has passed.
+        for reason in ('minute_tick', 'revealed', 'quick_peek'):
+            broker._refresh_widget(w, reason=reason)
+        self.assertEqual(len(calls), 3)
+        w.last_attempt_ts -= widget_weather.REFRESH_SECONDS + 1
+        self.assertTrue(broker._widget_uses_clock(w))
+        broker._refresh_widget(w, reason='minute_tick')
+        self.assertEqual(len(calls), 4)
+
+        # Offline keeps the last reading and tries again sooner.
+        failure.append(URLError('no route'))
+        w.last_attempt_ts -= widget_weather.REFRESH_SECONDS + 1
+        broker._refresh_widget(w, reason='minute_tick')
+        self.assertTrue(w.last_fetch_offline)
+        self.assertEqual(w.last_good_data['temp'], '72°')
+        w.last_attempt_ts -= widgets.REFRESH_RETRY_SECONDS + 1
+        self.assertTrue(broker._refresh_due(w))
+        failure.clear()
+
+        def face(widget_id: str) -> str:
+            row = next(r for r in broker.snapshot_for_ui()['widgets'] if r['widget_id'] == widget_id)
+            return json.dumps(row['tree'], ensure_ascii=False)
+
+        # A place nobody can find is said on the card. Sample readings never stand in for live ones.
+        broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'location', 'value': 'Nowhere'})
+        self.assertIsNone(w.last_good_data)
+        self.assertIn('Couldn’t find “Nowhere”', face(wid))
+        failure.append(URLError('no route'))
+        fresh = broker.install_widget(widget_weather.bundle('Springfield'), size='small')['widget_id']
+        self.assertIn('Waiting for a connection.', face(fresh))
+        self.assertNotIn(widget_weather.sample()['temp'], face(fresh))
+        failure.clear()
+        unset = broker.install_widget(widget_weather.bundle(), size='small')['widget_id']
+        self.assertIn(widget_weather.EMPTY, face(unset))
+
+        origin = broker.snapshot_for_ui()['widgets'][0]['provenance']
+        self.assertIn('Open-Meteo', origin['reads'])
+        self.assertIn('every 30 min', origin['wakes'])
+        self.assertIn(widget_weather.FORECAST_HOST, origin['network'])
+
+        # A forecast names the owner's town, so a presentation hides the card.
+        broker.set_presentation_hidden(True)
+        self.assertFalse(any(w['visible'] for w in broker.snapshot_for_ui()['widgets']))
+        broker.set_presentation_hidden(False)
+        self.assertTrue(all(w['visible'] for w in broker.snapshot_for_ui()['widgets']))
+
+        # Its two hosts are part of the review, so a bundle cannot leave them out.
+        hidden = widget_weather.bundle('Springfield')
+        hidden['grants'] = {}
+        self.assertFalse(widgets.validate_widget_bundle(hidden)['valid'])
+
+    def test_53_weather_places_units_and_request_wording(self) -> None:
+        for prompt, place in (
+            ('weather and forecast for Cedar Falls, IA', 'Cedar Falls, IA'),
+            ('Show the current weather and a five-day forecast for my city', ''),
+            ("a weather widget for my location, I'm in Cedar Falls, Iowa", 'Cedar Falls, Iowa'),
+            ('Lisbon weather', 'Lisbon'),
+            ('What is the weather in St. Louis, MO this week', 'St. Louis, MO'),
+            ('I would like a weather widget that shows me the current weather and forecast for an area', ''),
+            ('Make me a weather widget', ''),
+            ('New York weather with wind', 'New York'),
+            ('A weather widget with the forecast', ''),
+            ('the weather', ''),
+            ("Today's forecast", ''),
+            ('A 5-day forecast for the week', ''),
+            ('The Hague weather', 'The Hague'),
+            ('weather for the weekend in Lisbon', 'Lisbon'),
+            ('weather in the UK', 'the UK'),
+        ):
+            self.assertEqual(widget_weather.place_from_prompt(prompt), place, prompt)
+        for reply, place in (('Cedar Falls, IA', 'Cedar Falls, IA'), ('chicago', 'Chicago'), ('set it to Lisbon', 'Lisbon'),
+                             ('The Hague', 'The Hague'), ('change the font', ''), ('make it blue', ''), ('no', ''), ('the', ''),
+                             ('a new one', '')):
+            self.assertEqual(widget_weather.bare_place(reply), place, reply)
+        self.assertEqual(widget_weather.split_place('Cedar Falls, IA'), ('Cedar Falls', ['ia']))
+        iowa = {'name': 'Cedar Falls', 'admin1': 'Iowa', 'country_code': 'US', 'latitude': 42.5, 'longitude': -92.4}
+        other = {'name': 'Cedar Falls', 'admin1': 'Wisconsin', 'country_code': 'US', 'latitude': 44.9, 'longitude': -91.9}
+        self.assertIs(widget_weather.pick_place([other, iowa], ['ia']), iowa)
+        self.assertIs(widget_weather.pick_place([other, iowa], []), other)
+        self.assertIsNone(widget_weather.pick_place([other], ['fl']))
+        self.assertEqual(widget_weather.default_units({'LANG': 'en_US.UTF-8'}), 'fahrenheit')
+        self.assertEqual(widget_weather.default_units({'LANG': 'pt_PT.UTF-8'}), 'celsius')
+        self.assertEqual(widget_weather.units_from_prompt('weather in Oslo in celsius'), 'celsius')
+        self.assertEqual(widget_weather.condition(95, True), ('Thunderstorm', 'storm'))
+        self.assertEqual(widget_weather.condition(0, False)[1], 'moon')
+        # Every condition has a drawing, and the host falls back for a name it does not know.
+        self.assertLessEqual(widget_weather.SYMBOLS, set(widget_weather.GLYPHS))
+        self.assertLessEqual(widget_weather.SYMBOLS, widgets.ALLOWED_SYMBOLS)
+
+    def test_54_nodes_for_some_sizes_bound_symbols_and_row_icons(self) -> None:
+        bundle = widget_weather.bundle('Lisbon')
+        data = widget_weather.sample('Lisbon')
+
+        def kinds(size: str, node: dict | None = None) -> list[str]:
+            node = node or widgets.solve_widget_layout(bundle, size, data)['tree']
+            return [node['type']] + [kind for child in node.get('children', []) for kind in kinds(size, child)]
+
+        self.assertNotIn('list', kinds('small'))
+        self.assertEqual(kinds('wide').count('list'), 1)
+        self.assertEqual(kinds('large').count('list'), 1)
+
+        def find(node: dict, kind: str) -> dict | None:
+            if node['type'] == kind:
+                return node
+            return next((hit for child in node.get('children', []) if (hit := find(child, kind))), None)
+
+        tree = widgets.solve_widget_layout(bundle, 'large', data)['tree']
+        symbol = find(tree, 'symbol')
+        self.assertEqual(symbol['name'], data['icon'])
+        self.assertEqual(symbol['glyph'], widget_weather.GLYPHS[data['icon']])
+        rows = find(tree, 'list')['rows']
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all(row['glyph'] for row in rows))
+        # A name the data did not supply draws the fallback, never nothing.
+        tree = widgets.solve_widget_layout(bundle, 'small', {**data, 'icon': 'volcano'})['tree']
+        self.assertEqual(find(tree, 'symbol')['name'], widgets.FALLBACK_SYMBOL)
+        bad = widget_weather.bundle('Lisbon')
+        bad['view']['children'][1]['sizes'] = ['huge']
+        self.assertFalse(widgets.validate_widget_bundle(bad)['valid'])
+        bad['view']['children'][1]['sizes'] = ['large']
+        bad['source']['refresh_seconds'] = 5
+        self.assertFalse(widgets.validate_widget_bundle(bad)['valid'])
+
+    def _draft(self, broker: widgets.WidgetBroker) -> dict:
+        return broker.snapshot_for_ui()['draft']
+
+    def test_55_create_starts_empty_and_never_invents_a_widget(self) -> None:
+        calls: list[str] = []
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', self._weather_service(calls)))
+        broker, _root = self._widget_broker()
+        broker.show_studio('create')
+        draft = self._draft(broker)
+        self.assertTrue(draft['empty'])
+        self.assertNotIn('tree', draft)
+        self.assertEqual((draft['agent'], draft['working'], draft['messages']), ('', False, []))
+        self.assertEqual([idea['label'] for idea in draft['ideas']], ['Weather', 'Countdown', 'Water tracker', 'This computer'])
+        for idea in draft['ideas']:     # every idea offered without an assistant is one this desktop can make
+            self.assertEqual(len(widgets.local_topics(idea['prompt'])), 1, idea)
+        self.assertFalse(broker._handle_client_op({'op': 'draft_commit'})['ok'])
+        self.assertFalse(broker.draft_undo())
+
+        # A request the ready-made set cannot meet is refused in plain words. Nothing is made up.
+        result = broker.start_studio_draft('Tide times for the harbour near me')
+        self.assertEqual(result, {'ok': False, 'error': widgets.NO_ASSISTANT})
+        draft = self._draft(broker)
+        self.assertTrue(draft['empty'])
+        self.assertEqual([(m['role'], m['text']) for m in draft['messages']],
+                         [('user', 'Tide times for the harbour near me'), ('error', widgets.NO_ASSISTANT)])
+
+        # The request from the first usability test: a weather widget with no place named.
+        asked = 'I would like a weather widget that shows me the current weather and forecast for an area'
+        result = broker.start_studio_draft(asked)
+        self.assertTrue(result['ok'] and result['validation']['valid'])
+        draft = self._draft(broker)
+        self.assertEqual((draft['name'], draft['stamp'], draft['live'], draft['empty']), ('Weather', 'Ready-made', False, False))
+        self.assertIn('Which place should it show?', draft['messages'][-1]['text'])
+        self.assertIn('This preview shows example values.', draft['facts'])
+        self.assertEqual(calls, [], 'a preview with no place asks nobody')
+
+        # The reply is only a place. It changes the same draft and the preview turns live.
+        broker.start_studio_draft('Springfield, IL')
+        self.assertEqual(self._draft(broker)['settings_values']['location'], 'Springfield, IL')
+        _wait_until(lambda: self._draft(broker)['live'], timeout=5, step=0.02)
+        draft = self._draft(broker)
+        self.assertIn('72°', json.dumps(draft['tree'], ensure_ascii=False))
+        self.assertEqual(draft['messages'][-1]['text'], 'Now showing Springfield, IL.')
+        self.assertIn(f'Gets its data from {widget_weather.GEOCODING_HOST} and {widget_weather.FORECAST_HOST}.', draft['facts'])
+        self.assertIn('Checks again every 30 minutes while you can see it.', draft['facts'])
+        self.assertNotIn('This preview shows example values.', draft['facts'])
+        self.assertIn('"weather.forecast"', draft['code']['manifest'])
+        self.assertTrue(draft['can_undo'])
+
+        # A change the ready-made set cannot make is refused, and the draft stays as it was.
+        before = draft['code']['manifest']
+        self.assertEqual(broker.start_studio_draft('Add the pollen count')['error'], widgets.NO_ASSISTANT_CHANGE)
+        self.assertEqual(self._draft(broker)['code']['manifest'], before)
+
+        self.assertTrue(broker.draft_undo())
+        self.assertEqual(self._draft(broker)['settings_values']['location'], '')
+        self.assertTrue(broker.draft_redo())
+        _wait_until(lambda: self._draft(broker)['live'], timeout=5, step=0.02)   # the restored draft reads again
+        placed = broker._handle_client_op({'op': 'draft_commit'})
+        self.assertTrue(placed['ok'])
+        self.assertEqual(broker._placed[placed['widget_id']].last_good_data['location'], 'Springfield')
+        self.assertTrue(self._draft(broker)['empty'])
+        self.assertEqual(self._draft(broker)['messages'], [])
+
+        # Start Over forgets the draft and its conversation.
+        broker._handle_client_op({'op': 'place_template', 'template_id': 'weather', 'customize_first': True})
+        self.assertEqual(self._draft(broker)['messages'][-1]['role'], 'note')
+        broker._handle_client_op({'op': 'draft_reset'})
+        self.assertTrue(self._draft(broker)['empty'])
+
+        # An imported bundle is shown, but its addresses are not read before the owner adds it.
+        calls.clear()
+        broker.load_into_studio_draft(widget_weather.bundle('Springfield'), None, stamp='Imported Bundle (Review Grants)')
+        time.sleep(0.1)
+        self.assertEqual((calls, self._draft(broker)['live']), ([], False))
+
+    def _assistant_desktop(self, broker: widgets.WidgetBroker, **fixture) -> None:
+        """Connect the fixture assistant that `LUMEN_ASSISTANT_TEST` drives. No provider CLI runs."""
+        self.enterContext(patch.dict(os.environ, {'LUMEN_ASSISTANT_TEST': '1'}))
+        broker.runtime_dir.mkdir(parents=True, exist_ok=True)
+        (broker.runtime_dir / 'lumen-assistant-test.json').write_text(json.dumps(fixture), encoding='utf-8')
+        broker.desktop = SimpleNamespace(settings=None, assistant=SimpleNamespace(
+            provider_id='claude', provider_name='Claude Code', model='claude-test', model_label='Test Model', effort=''))
+        self.addCleanup(setattr, broker, 'desktop', None)
+        self.enterContext(patch.object(widgets, 'GLib', None))   # no main loop here: publish from the worker
+        broker._studio_open = True
+
+    @staticmethod
+    def _rates_service(calls: list[str]):
+        def fetch(_fetcher, url, hosts):
+            calls.append(url)
+            assert urlparse(url).hostname in hosts
+            return json.dumps(_RATES)
+        return fetch
+
+    def test_56_the_connected_assistant_writes_a_widget_in_the_background(self) -> None:
+        answer = {'bundle': widget_author.EXAMPLE_BUNDLE, 'source_py': widget_author.EXAMPLE_SOURCE,
+                  'summary': 'Shows what one US dollar is worth in euros.'}
+        self.assertTrue(widgets.validate_widget_bundle(answer['bundle'], source_code=answer['source_py'])['valid'])
+        calls: list[str] = []
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', self._rates_service(calls)))
+        broker, _root = self._widget_broker()
+        self._assistant_desktop(broker, reply='Here you go:\n```json\n' + json.dumps(answer) + '\n```', hold_ms=400)
+        draft = self._draft(broker)
+        self.assertEqual(draft['agent'], 'Claude Code · Test Model')
+        self.assertIn('Exchange rate', [idea['label'] for idea in draft['ideas']])
+
+        began = time.monotonic()
+        started = broker.start_studio_draft('What one US dollar is worth in euros today')
+        self.assertLess(time.monotonic() - began, 0.3, 'the request returns before the assistant answers')
+        self.assertEqual(started, {'ok': True, 'working': True, 'agent': 'Claude Code · Test Model'})
+        draft = self._draft(broker)
+        self.assertEqual((draft['working'], draft['phase'], draft['empty']), (True, 'Asking Claude Code…', True))
+        self.assertEqual(draft['messages'], [{'role': 'user', 'text': 'What one US dollar is worth in euros today'}])
+        self.assertEqual(broker.start_studio_draft('And another')['error'], 'Still working on your last request.')
+        self.assertFalse(broker._handle_client_op({'op': 'draft_commit'})['ok'])
+
+        _wait_until(lambda: not self._draft(broker)['working'], timeout=10, step=0.02)
+        draft = self._draft(broker)
+        self.assertEqual((draft['name'], draft['stamp'], draft['live']), ('USD to EUR', 'Claude Code · Test Model', True))
+        self.assertIn('0.9365', json.dumps(draft['tree']))
+        self.assertIn('ECB rate · Dec 23', json.dumps(draft['tree'], ensure_ascii=False))
+        self.assertEqual(draft['messages'][-1], {'role': 'assistant', 'text': answer['summary'],
+                                                 'stamp': 'Claude Code · Test Model'})
+        self.assertEqual(calls, ['https://api.frankfurter.dev/v1/latest?base=USD&symbols=EUR'])
+        self.assertIn('Gets its data from api.frankfurter.dev.', draft['facts'])
+        self.assertIn('Runs a small script in a sandbox that cannot see your files.', draft['facts'])
+        self.assertIn('Checks again every hour while you can see it.', draft['facts'])
+        self.assertIn('def load(ctx):', draft['code']['source'])
+
+        # Stop ends the turn and leaves the draft alone.
+        broker.start_studio_draft('Make it about pounds')
+        self.assertTrue(self._draft(broker)['working'])
+        broker._handle_client_op({'op': 'draft_cancel'})
+        draft = self._draft(broker)
+        self.assertEqual((draft['working'], draft['name']), (False, 'USD to EUR'))
+        self.assertEqual(draft['messages'][-1], {'role': 'note', 'text': 'Stopped. Nothing was changed.'})
+        time.sleep(0.6)
+        self.assertEqual(self._draft(broker)['name'], 'USD to EUR', 'a stopped turn that still answers changes nothing')
+
+        # Placed, it refreshes on its own interval and reads the address again.
+        placed = broker._handle_client_op({'op': 'draft_commit'})
+        w = broker._placed[placed['widget_id']]
+        self.assertEqual(w.last_good_data['rate'], '0.9365')
+        self.assertEqual(broker._refresh_interval(w.bundle), 3600)
+
+    def test_57_a_bad_answer_is_sent_back_once_then_reported(self) -> None:
+        good = {'bundle': widget_author.EXAMPLE_BUNDLE, 'source_py': widget_author.EXAMPLE_SOURCE, 'summary': 'Rates.'}
+        marquee = json.loads(json.dumps(good))
+        marquee['bundle']['view']['children'][0]['type'] = 'marquee'
+        crashing = {**good, 'source_py': 'def load(ctx):\n    return {"rate": ctx.http_json("https://api.frankfurter.dev/nope")["x"]}\n'}
+        calls: list[str] = []
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', self._rates_service(calls)))
+        broker, _root = self._widget_broker()
+        self._assistant_desktop(broker)
+
+        def ask(*replies):
+            asked: list[str] = []
+            queue = [reply if isinstance(reply, str) else json.dumps(reply) for reply in replies]
+            with patch.object(broker, '_ask_assistant', lambda _author, request, _handle: (asked.append(request), queue.pop(0))[1]):
+                broker.start_studio_draft('Dollar to euro')
+                _wait_until(lambda: not self._draft(broker)['working'], timeout=10, step=0.02)
+            return asked, self._draft(broker)
+
+        # A part the desktop does not have: the checker's words go back, and the correction is accepted.
+        asked, draft = ask(marquee, good)
+        self.assertEqual(len(asked), 2)
+        self.assertIn('Your previous answer had problems', asked[1])
+        self.assertIn('marquee', asked[1].split('Problems:')[1])
+        self.assertEqual((draft['name'], draft['live']), ('USD to EUR', True))
+        broker.reset_studio_draft()
+
+        # A script that fails when run is caught by trying it, not by the person who adds it.
+        asked, draft = ask(crashing, good)
+        self.assertIn('Running it failed', asked[1])
+        self.assertEqual(draft['name'], 'USD to EUR')
+        broker.reset_studio_draft()
+
+        # Two bad answers: an honest report, the details for the curious, and no draft.
+        asked, draft = ask(marquee, marquee)
+        self.assertEqual(len(asked), 2)
+        self.assertTrue(draft['empty'])
+        report = draft['messages'][-1]
+        self.assertEqual(report['role'], 'error')
+        self.assertIn('did not pass the desktop’s checks', report['text'])
+        self.assertIn('marquee', report['detail'])
+
+        # "I can't" is passed on as the assistant said it.
+        _asked, draft = ask({'cannot': 'Live scores need a paid data service.'})
+        self.assertTrue(draft['empty'])
+        self.assertEqual(draft['messages'][-1], {'role': 'assistant', 'text': 'Live scores need a paid data service.',
+                                                 'stamp': 'Claude Code · Test Model'})
+        _asked, draft = ask('I am not sure what you mean.')
+        self.assertIn('not with a widget', draft['messages'][-1]['text'])
+
+        # The network being down is nobody's mistake: the draft is kept and says its values are examples.
+        def offline(_fetcher, _url, _hosts):
+            raise URLError('no route')
+        with patch.object(widgets.WidgetHttpFetcher, 'fetch', offline):
+            asked, draft = ask(good)
+        self.assertEqual((len(asked), draft['name'], draft['live']), (1, 'USD to EUR', False))
+        self.assertIn('Could not reach its data just now, so this preview shows example values.', draft['facts'])
+        self.assertIn('0.9365', json.dumps(draft['tree']))
+
+        # A change sends the current widget along, and the ready-made rules step aside.
+        asked, draft = ask({**good, 'bundle': {**good['bundle'], 'name': 'Dollar in Euros'}})
+        self.assertIn('The person is changing this widget.', asked[0])
+        self.assertIn('Current source.py:', asked[0])
+        self.assertEqual(draft['name'], 'Dollar in Euros')
+
+        # A provider that fails says so.
+        def broken(*_args):
+            raise RuntimeError('Claude Code CLI (`claude`) is not installed.')
+        with patch.object(broker, '_ask_assistant', broken):
+            broker.start_studio_draft('Add the pound')
+            _wait_until(lambda: not self._draft(broker)['working'], timeout=5, step=0.02)
+        report = self._draft(broker)['messages'][-1]
+        self.assertEqual((report['role'], report['detail']), ('error', 'Claude Code CLI (`claude`) is not installed.'))
+        self.assertEqual(self._draft(broker)['name'], 'Dollar in Euros')
+
+    def test_58_a_script_can_use_what_it_saved_to_choose_the_next_address(self) -> None:
+        source = (
+            'FIND = "https://tides.example/stations?near={settings.town}"\n'
+            'TIDES = "https://tides.example/predictions?station={state.station}"\n'
+            'def load(ctx):\n'
+            '    if not ctx.fetched(TIDES):\n'
+            '        return {"state": {"station": ctx.http_json(FIND)["id"]}, "data": None}\n'
+            '    return {"state": dict(ctx.state), "data": {"next": ctx.http_json(TIDES)["next"]}}\n'
+        )
+        bundle = {
+            'widget': 1, 'name': 'Tides', 'description': 'Next high tide.', 'sizes': ['small'],
+            'source': {'type': 'python', 'file': 'source.py', 'refresh_seconds': 900,
+                       'urls': ['https://tides.example/stations?near={settings.town}',
+                                'https://tides.example/predictions?station={state.station}']},
+            'grants': {'hosts': ['tides.example']},
+            'settings': {'town': {'type': 'text', 'label': 'Town', 'default': 'Port Town'}},
+            'sample': {'next': 'High 14:12'}, 'empty': 'No tides yet',
+            'view': {'type': 'text', 'text': '$next', 'role': 'heading', 'keep': 1},
+        }
+        self.assertTrue(widgets.validate_widget_bundle(bundle, source_code=source)['valid'])
+        self.assertIsNone(widgets._resolve_widget_url(bundle['source']['urls'][1], {}, {}))
+        self.assertEqual(widgets._resolve_widget_url(bundle['source']['urls'][1], {}, {'station': 'A/7'}),
+                         'https://tides.example/predictions?station=A%2F7')
+        moved = dict(bundle, source={**bundle['source'], 'urls': ['https://{state.host}/x']})
+        self.assertFalse(widgets.validate_widget_bundle(moved, source_code=source)['valid'], 'a saved value never picks the host')
+
+        calls: list[str] = []
+
+        def fetch(_fetcher, url, hosts):
+            calls.append(url)
+            assert hosts == ['tides.example']
+            return json.dumps({'id': 'S-42'} if '/stations' in url else {'next': 'High 14:12'})
+
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', fetch))
+        broker, _root = self._widget_broker()
+        w = broker._placed[broker.install_widget(bundle, source_py=source)['widget_id']]
+        self.assertEqual((w.last_good_data, w.state), ({'next': 'High 14:12'}, {'station': 'S-42'}))
+        self.assertEqual(calls, ['https://tides.example/stations?near=Port%20Town',
+                                 'https://tides.example/stations?near=Port%20Town',
+                                 'https://tides.example/predictions?station=S-42'])
+        calls.clear()
+        broker._refresh_widget(w, reason='retry')
+        self.assertEqual(len(calls), 2, 'once the station is known, one pass reads both')
+
+    def test_59_the_assistant_is_told_what_the_desktop_can_draw_and_read(self) -> None:
+        catalog = {item['template_id']: item['bundle'] for item in widgets.builtin_catalog()}
+        guide = widget_author.guide(catalog, sorted(widgets.ALLOWED_SYMBOLS), widgets.TIME_FORMAT_HINT)
+        for word in (*sorted(widgets.PRIMITIVE_TYPES - {'dropTarget', 'image', 'switch'}), *widgets.TEXT_ROLES,
+                     *widgets.TONE_ROLES, 'weather.forecast', '{state.key}', 'refresh_seconds', '"cannot"',
+                     'Never invent', *catalog):
+            self.assertIn(word, guide, word)
+        self.assertLess(len(guide), 60_000)
+        request = widget_author.build_request('Tide times', guide)
+        self.assertTrue(request.endswith('The widget they asked for:\nTide times'))
+
+        self.assertEqual(widget_author.parse_reply('{"cannot": " No  free source. "}'), {'cannot': 'No free source.'})
+        nested = widget_author.parse_reply('Sure. {"note": 1} then {"bundle": {"widget": 1}, "source_py": "", "summary": 3}')
+        self.assertEqual(nested, {'bundle': {'widget': 1}, 'source_py': None, 'summary': ''})
+        for reply in ('', 'no json here', '{"bundle": "text"}', '{"bundle": {}, "source_py": "' + 'x' * 50_000 + '"}'):
+            with self.assertRaises(widget_author.AuthorError, msg=reply[:40]):
+                widget_author.parse_reply(reply)
+
+
+def _counter_widget(title: str = 'Sprint Counter') -> tuple[dict, str]:
+    """A scripted widget with state, two actions and a wall time."""
+    source = f'''from datetime import datetime
+from lumen_widget import Widget
+
+w = Widget()
+
+
+def shown(ctx, count, updated):
+    return {{'headline': str(ctx.settings.get('headline', {title!r})), 'count': count,
+            'goal': max(1, int(ctx.settings.get('goal', 5))), 'updated': updated}}
+
+
+@w.refresh
+def refresh(ctx):
+    return shown(ctx, int(ctx.state.get('count', 1)), 'Updated ' + ctx.format_time(datetime.now()))
+
+
+@w.action('increment')
+def increment(ctx, args):
+    count = int(ctx.state.get('count', 1)) + 1
+    return {{'state': {{'count': count}}, 'data': shown(ctx, count, 'Updated just now')}}
+
+
+@w.action('reset')
+def reset(ctx, args):
+    return {{'state': {{'count': 0}}, 'data': shown(ctx, 0, 'Reset just now')}}
+'''
+    bundle = {
+        'widget': 1, 'name': title, 'description': 'Counts sprints.', 'sizes': ['small', 'wide', 'large'],
+        'source': {'type': 'python', 'file': 'source.py'}, 'grants': {},
+        'settings': {'headline': {'type': 'text', 'label': 'Title', 'default': title},
+                     'goal': {'type': 'number', 'label': 'Target', 'default': 5}},
+        'sample': {'headline': title, 'count': 2, 'goal': 5, 'updated': 'Updated 12:00'},
+        'empty': 'Ready',
+        'view': {'type': 'column', 'gap': 6, 'children': [
+            {'type': 'text', 'text': '$headline', 'role': 'action', 'tone': 'ink', 'icon': 'sparkle', 'keep': 1},
+            {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
+                {'type': 'number', 'value': '$count', 'role': 'title', 'tone': 'accent', 'keep': 1},
+                {'type': 'button', 'label': '+1', 'icon': 'plus', 'style': 'primary',
+                 'action': 'provider:increment', 'keep': 1},
+                {'type': 'button', 'label': 'Reset', 'style': 'subtle', 'action': 'provider:reset', 'keep': 3},
+            ]},
+            {'type': 'progress', 'value': '$count', 'max': '$goal', 'label': '$updated', 'style': 'linear',
+             'tone': 'accent', 'keep': 2},
+        ]},
+    }
+    return bundle, source
+
+
+# Canned answers in the shape the real services return. No test reaches a network.
+_SPRINGFIELDS = {'results': [
+    {'name': 'Springfield', 'admin1': 'Missouri', 'country': 'United States', 'country_code': 'US',
+     'latitude': 37.2, 'longitude': -93.3},
+    {'name': 'Springfield', 'admin1': 'Illinois', 'country': 'United States', 'country_code': 'US',
+     'latitude': 39.8, 'longitude': -89.6},
+]}
+_FORECAST = {
+    'current': {'time': '2026-12-23T14:00', 'temperature_2m': 71.6, 'apparent_temperature': 73.2,
+                'relative_humidity_2m': 60, 'weather_code': 2, 'wind_speed_10m': 8.4, 'is_day': 1},
+    'daily': {'time': [f'2026-12-{day}' for day in range(23, 29)],
+              'temperature_2m_max': [75, 70, 68, 72, 77, 64], 'temperature_2m_min': [60, 58, 51, 55, 62, 48],
+              'weather_code': [2, 61, 0, 3, 95, 71],
+              'precipitation_probability_max': [20, 80, 0, 10, 70, 40]},
+}
+_RATES = {'amount': 1.0, 'base': 'USD', 'date': '2026-12-23', 'rates': {'EUR': 0.9365}}
 
 
 def _buttons(node):
@@ -2385,14 +2901,72 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         time.sleep(0.7)
         _grim(shots_dir / 'widgets-studio-browse.png')
 
-        # 4. Switch to "Create My Widget" Studio, generate a custom widget & capture!
-        _widget_rpc(sock_path, {
-            'op': 'draft_prompt',
-            'prompt': 'Show me the next soccer game for Arsenal',
-            'refine': False,
-        })
-        time.sleep(0.6)
+        # 4. Create My Widget. It starts empty, the assistant writes a widget while its progress shows,
+        #    the code behind the draft can be read, and a reply typed in the field names the weather place.
+        def draft(ready=None) -> dict:
+            if ready is None:
+                return _widget_rpc(sock_path)['draft']
+            return _wait_until(lambda: (lambda d: d if ready(d) else None)(draft()), timeout=20.0)
+
+        answer = {'bundle': widget_author.EXAMPLE_BUNDLE, 'source_py': widget_author.EXAMPLE_SOURCE,
+                  'summary': 'Shows what one US dollar is worth in euros.'}
+        (run_dir / 'lumen-assistant-test.json').write_text(
+            json.dumps({'reply': json.dumps(answer), 'hold_ms': 2500, 'delay_ms': 1}), encoding='utf-8')
+        Path(os.environ[widgets.HTTP_FIXTURE_ENV]).write_text(json.dumps({
+            widget_weather.GEOCODING_HOST: _SPRINGFIELDS, widget_weather.FORECAST_HOST: _FORECAST,
+            'api.frankfurter.dev': _RATES}), encoding='utf-8')
+
+        _widget_rpc(sock_path, {'op': 'studio_mode', 'mode': 'create'})
+        empty = draft(lambda d: d['agent'])
+        assert empty['empty'] and not empty['messages'] and len(empty['ideas']) == 6, empty
+        time.sleep(0.7)
+        _grim(shots_dir / 'widgets-studio-create-empty.png')
+
+        asked = 'Show what one US dollar is worth in euros'
+        _widget_rpc(sock_path, {'op': 'draft_prompt', 'prompt': asked})
+        working = draft(lambda d: d['working'] and d['phase'])
+        assert working['messages'][0] == {'role': 'user', 'text': asked}, working['messages']
+        assert working['phase'].startswith('Asking ') and working['working_agent'] == working['agent'], working
+        time.sleep(1.0)     # the progress bar is revealed after a short delay
+        _grim(shots_dir / 'widgets-studio-create-working.png')
+        written = draft(lambda d: not d['working'] and not d['empty'] and d.get('live'))
+        assert (written['name'], written['has_python']) == ('USD to EUR', True), written
+        assert '0.9365' in json.dumps(written['tree']), written['tree']
+        time.sleep(0.7)
         _grim(shots_dir / 'widgets-studio-create-light.png')
+
+        studio = _wait_until(_find_atspi_widgets_app, timeout=8.0)
+
+        def press(match: str) -> None:
+            found: list = []
+            _collect_atspi_buttons(studio, found)
+            node = next((node for name, node in found if match in name), None)
+            assert node is not None, f'{match!r} not in {[name for name, _ in found]}'
+            assert node.get_action_iface().do_action(0)
+            time.sleep(0.6)
+
+        press('View Code')
+        _grim(shots_dir / 'widgets-studio-create-code.png')
+        press('Preview')
+        press('Start Over')
+        assert draft(lambda d: d['empty'])['messages'] == []
+
+        _widget_rpc(sock_path, {'op': 'draft_prompt', 'prompt': 'A weather widget with the forecast'})
+        weather = draft(lambda d: not d['empty'])
+        assert (weather['name'], weather['stamp'], weather['live']) == ('Weather', 'Ready-made', False), weather
+        assert 'Which place should it show?' in weather['messages'][-1]['text']
+        # The answer is typed into the field and sent with Return, as the owner would.
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenWidgets'], check=False)
+        subprocess.run(['wtype', '-s', '400', 'Springfield, IL', '-s', '150', '-k', 'Return', '-s', '100'], check=True)
+        weather = draft(lambda d: d.get('live') and d['settings_values'].get('location') == 'Springfield, IL')
+        assert '72°' in json.dumps(weather['tree'], ensure_ascii=False), weather['tree']
+        # A setting changed on the back reads the forecast again.
+        _widget_rpc(sock_path, {'op': 'draft_setting', 'key': 'units', 'value': 'fahrenheit'})
+        _widget_rpc(sock_path, {'op': 'draft_size', 'size': 'large'})
+        weather = draft(lambda d: d.get('live') and 'mph' in json.dumps(d['tree']))
+        assert weather['size'] == 'large'
+        time.sleep(0.8)
+        _grim(shots_dir / 'widgets-studio-create-weather.png')
 
         # Switch to Dark mode, flip theplaced Daily Check-In widget to show Back-Face Provenance + LMForm!
         subprocess.run(['/usr/bin/lumen', 'theme', 'dark'], check=True)

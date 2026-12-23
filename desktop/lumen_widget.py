@@ -106,6 +106,10 @@ class WidgetContext:
     def http_text(self, url: str, default: str = '') -> str:
         return self._http_cache.get(url, default)
 
+    def fetched(self, url: str) -> bool:
+        """Whether a declared address was read for this run. One that waits on `{state.key}` is not, at first."""
+        return url in self._http_cache
+
     def http_json(self, url: str) -> Any:
         return self.get_json(url)
 

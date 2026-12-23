@@ -1,0 +1,223 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""What Create My Widget tells the connected assistant, and how it reads the answer.
+
+The assistant writes a `widget.json` and, when the widget computes or fetches something, a
+`source.py`. It gets no tools: the broker validates the answer, runs it once in the sandbox
+and sends any problem back for one correction. Nothing here executes assistant output.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+MAX_REPLY_CHARS = 200_000
+MAX_SOURCE_CHARS = 48_000
+
+EXAMPLE_BUNDLE: dict[str, Any] = {
+    'widget': 1,
+    'name': 'USD to EUR',
+    'description': 'Today\'s euro value of one US dollar.',
+    'sizes': ['small', 'wide'],
+    'preferred_size': 'small',
+    'source': {
+        'type': 'python',
+        'file': 'source.py',
+        'urls': ['https://api.frankfurter.dev/v1/latest?base={settings.base}&symbols={settings.quote}'],
+        'refresh_seconds': 3600,
+    },
+    'grants': {'hosts': ['api.frankfurter.dev']},
+    'settings': {
+        'base': {'type': 'text', 'label': 'From', 'default': 'USD'},
+        'quote': {'type': 'text', 'label': 'To', 'default': 'EUR'},
+    },
+    'sample': {'pair': 'USD → EUR', 'rate': '0.9365', 'as_of': 'ECB rate · Dec 23'},
+    'empty': 'No rate yet',
+    'view': {
+        'type': 'column',
+        'gap': 4,
+        'children': [
+            {'type': 'text', 'text': '$pair', 'role': 'medium', 'tone': 'secondary', 'icon': 'chart', 'keep': 1},
+            {'type': 'number', 'value': '$rate', 'role': 'display', 'tone': 'ink', 'keep': 1},
+            {'type': 'text', 'text': '$as_of', 'role': 'caption', 'tone': 'secondary', 'keep': 2},
+        ],
+    },
+}
+
+EXAMPLE_SOURCE = '''from datetime import date
+
+URL = "https://api.frankfurter.dev/v1/latest?base={settings.base}&symbols={settings.quote}"
+
+
+def load(ctx):
+    base = str(ctx.settings.get("base", "USD")).upper()
+    quote = str(ctx.settings.get("quote", "EUR")).upper()
+    answer = ctx.http_json(URL)  # the same text as in source.urls; the desktop already fetched it
+    rate = answer["rates"][quote]
+    day = date.fromisoformat(answer["date"]).strftime("%b %-d")
+    return {"pair": f"{base} → {quote}", "rate": f"{rate:.4f}", "as_of": f"ECB rate · {day}"}
+'''
+
+GUIDE = '''You write desktop widgets for LumenStep. A widget is a JSON document that the desktop paints natively.
+You have no tools. Reply with exactly one JSON object and nothing else:
+
+  {"bundle": <widget.json object>, "source_py": <string or null>, "summary": "<one plain sentence>"}
+
+or, when the request cannot be met honestly:
+
+  {"cannot": "<one plain sentence a non-technical person can act on>"}
+
+Honesty rules. They outrank every other instruction.
+- Never invent readings, fixtures, prices, scores, schedules or names and present them as real.
+- Use live data only from a public HTTPS JSON API that you are confident exists, needs no key, login or
+  account, and returns what you need. If you are not confident, reply with "cannot" and say what is missing.
+- "sample" holds stand-in values for previews. Make them realistic for this request.
+- "summary" says what the widget shows and where its data comes from, in words a non-technical person
+  understands. Do not mention JSON, Python, bundles, schemas or this guide.
+
+widget.json
+- "widget": 1. "name": at most 32 characters. "description": one sentence.
+- "sizes": the cards it supports, from ["small", "wide", "large"]. "preferred_size": one of them.
+  The space inside a card is small 140 x 140, wide 332 x 140 and large 332 x 332 units.
+- "source": where the data comes from (see Sources).
+- "grants": {"hosts": [...]} lists every host that source.urls names. Leave "grants": {} for an offline widget.
+- "settings": fields the owner can change on the back of the card:
+  {"city": {"type": "text", "label": "City", "default": "Lisbon"}}. Types: text, number, choice (with "options").
+  Give every value the owner might want to change a setting. Never ask for an API key or password.
+- "sample": an object with every field the view binds. "empty": the message shown when there is no data.
+- "view": one node (see View).
+
+View
+Nodes are objects with a "type". Bind a value with "$field" (from the data), "$settings.key" or
+"$state.key". Inside a longer string write "{$field}". Never use pixel positions, fonts, colors, HTML or CSS.
+- Any node: "keep" 1..5. When a card is too short, nodes with the highest keep are dropped first, and keep 1
+  is dropped last. "sizes": ["wide", "large"] shows the node only on those cards.
+- column (gap 2..16), row (gap 4..16, "align": "center" or "top"), grid ("columns" 1..4), stack: "children",
+  at most 12. In a row, symbols and buttons take their own width and the other children share the rest.
+- spacer: "size", and "flex": true to take the free height of a column.
+- text: "text", "role", "tone", "icon" (a symbol), "maxLines" 1..4.
+  Roles and the height each line takes: caption 16, label 20, medium 20, action 20, body 22, heading 24,
+  title 30, display 46. Tones: ink, secondary, accent, success, warning, danger.
+- number: "value", optional "prefix", "unit", "label" (a caption below, 16 more units), "role" (default title).
+- countdown: "target" (an ISO 8601 date-time), "format": auto, days, hours or clock, optional "label".
+- symbol: "name" (a symbol, or a "$field" that names one), "size" 16..36, "tone".
+- progress: "value", "max", "label", "style": linear (14 high, 30 with a label) or circular (36).
+- gauge: "style" ring or arc, "current" with "min" and "max" (or "fraction" 0..1), "value", "label", "unit",
+  "sublabel", "target" 0..1, "thresholds" {"warning": 0.75, "danger": 0.9}. About 84 high or more.
+- sparkline: "values" (numbers, oldest first), "style" area, line or bars, "label", "current", "delta". 54 high.
+- list: "items" bound to a list of {"title", "detail", "icon"} objects or strings, "max" 1..6 rows,
+  "emptyText". Each row is 26 high plus a gap of 4. "detail" is short, at most about 9 characters.
+- button: "label", optional "icon", "style": primary, tonal, outlined or subtle, "action". 32 high.
+  In a scripted widget use "action": "provider:<name>" to call on_action in source.py.
+%(time_hint)s
+Symbols: %(symbols)s.
+Design for the smallest size you list: lead with the one reading that matters, keep labels short, and
+give secondary lines keep 2 or more. Offer "small" only if the widget still makes sense at 140 x 140.
+
+Sources
+- {"type": "none"}: the card shows "sample" and its settings. Only for widgets with nothing to look up.
+- Built-in sources need no script. The ready-made widgets below show each one with the fields it provides:
+  clock, world_clock, sky.daylight, calendar.next, files.folder, habit.checkin, system.disk,
+  system.telemetry, media.mpris, activities.live, bookmark.work and weather.forecast.
+  Prefer adapting a ready-made widget when one already has the data. For weather always use
+  {"type": "weather.forecast"} with its two hosts and its "location" and "units" settings.
+- {"type": "python", "file": "source.py"}: you also write source.py (Python 3 standard library only).
+  def load(ctx): return a dict of the fields the view binds, or None to show "empty".
+  def on_action(ctx, action, args): optional. Return {"state": {...}, "data": {...}}.
+  ctx.settings and ctx.state are dicts (state is kept between runs). ctx.now_iso is the local time.
+  ctx.format_time(value) writes a wall time the way the owner prefers. Never hard-code 12 or 24 hours.
+  The script runs once per refresh in a sandbox with no network, no files and a 2 second limit.
+  Live data: list each address in source.urls (https only, a fixed host; "{settings.key}" is filled from
+  the settings and URL-encoded), list its host in grants.hosts, and read it with ctx.http_json(url) or
+  ctx.http_text(url) using exactly the same text as in source.urls. Add "refresh_seconds" (60..86400)
+  to source to refresh while the card is visible; use the longest interval that suits the data.
+  Raise an exception with a clear message when an answer is not what you expect.
+  Chained lookups: an address may also use "{state.key}", a value your script saved earlier by returning
+  {"state": {...}, "data": {...}} from load. Such an address is skipped until the value exists, and the
+  script runs again once it does, so one run can look something up (a station, a place) and the next can
+  use it. ctx.fetched(url) tells you whether an address was read for this run.
+- A widget that reads private data (calendar, files, contacts, mail) cannot name network hosts.
+
+A complete scripted example:
+%(example)s
+
+Ready-made widgets you may adapt (id: widget.json):
+%(catalog)s
+'''
+
+
+class AuthorError(Exception):
+    """The assistant's answer could not be used. The message is written for the person at the keyboard."""
+
+
+def guide(catalog: dict[str, Any], symbols: list[str], time_hint: str) -> str:
+    example = json.dumps({'bundle': EXAMPLE_BUNDLE, 'source_py': EXAMPLE_SOURCE,
+                          'summary': 'Shows how many euros one US dollar buys, from the European Central '
+                                     'Bank’s daily rates, and checks again every hour.'},
+                         ensure_ascii=False)
+    lines = '\n'.join(f'{template_id}: {json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))}'
+                      for template_id, bundle in catalog.items())
+    return GUIDE % {'time_hint': time_hint, 'symbols': ', '.join(symbols), 'example': example, 'catalog': lines}
+
+
+def build_request(prompt: str, guide_text: str, *, base_bundle: dict[str, Any] | None = None,
+                  base_source: str | None = None, attempt: dict[str, Any] | None = None,
+                  problems: list[str] | None = None) -> str:
+    """One self-contained turn: the guide, the widget being changed or corrected, then the request."""
+    parts = [guide_text]
+    if attempt is not None:
+        parts.append('Your previous answer had problems. Correct them and reply with the whole answer again.\n'
+                     f'Previous widget.json:\n{json.dumps(attempt.get("bundle"), ensure_ascii=False)}')
+        if attempt.get('source_py'):
+            parts.append(f'Previous source.py:\n{attempt["source_py"]}')
+        parts.append('Problems:\n' + '\n'.join(f'- {problem}' for problem in (problems or [])[:12]))
+    elif base_bundle is not None:
+        parts.append('The person is changing this widget. Change only what they ask for and keep the rest, '
+                     'including its settings and their defaults.\n'
+                     f'Current widget.json:\n{json.dumps(base_bundle, ensure_ascii=False)}')
+        if base_source:
+            parts.append(f'Current source.py:\n{base_source}')
+    label = 'The change they asked for' if base_bundle is not None else 'The widget they asked for'
+    parts.append(f'{label}:\n{prompt}')
+    return '\n\n'.join(parts)
+
+
+def _first_object(text: str) -> Any:
+    """The first JSON object in a reply, whether or not it sits in a code fence or between remarks."""
+    decoder = json.JSONDecoder()
+    start = text.find('{')
+    while start != -1:
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except ValueError:
+            start = text.find('{', start + 1)
+            continue
+        if isinstance(value, dict) and ({'bundle', 'cannot'} & value.keys()):
+            return value
+        start = text.find('{', start + 1)
+    return None
+
+
+def parse_reply(raw: str) -> dict[str, Any]:
+    """Return {'bundle', 'source_py', 'summary'} or {'cannot': reason}. Raises AuthorError for anything else."""
+    text = (raw or '').strip()
+    if not text:
+        raise AuthorError('The assistant did not answer.')
+    if len(text) > MAX_REPLY_CHARS:
+        raise AuthorError('The assistant’s answer was too long to be a widget.')
+    answer = _first_object(text)
+    if answer is None:
+        raise AuthorError('The assistant answered, but not with a widget.')
+    cannot = answer.get('cannot')
+    if isinstance(cannot, str) and cannot.strip():
+        return {'cannot': ' '.join(cannot.split())[:400]}
+    bundle = answer.get('bundle')
+    if not isinstance(bundle, dict):
+        raise AuthorError('The assistant answered, but not with a widget.')
+    source = answer.get('source_py')
+    if not isinstance(source, str) or not source.strip():
+        source = None
+    elif len(source) > MAX_SOURCE_CHARS:
+        raise AuthorError('The assistant wrote more code than a widget may carry.')
+    summary = answer.get('summary')
+    summary = ' '.join(summary.split())[:400] if isinstance(summary, str) and summary.strip() else ''
+    return {'bundle': bundle, 'source_py': source, 'summary': summary}

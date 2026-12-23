@@ -1,8 +1,8 @@
 # Desktop Widgets & Create My Widget
 
-Part of the [LumenStep HIG](README.md). This is the design standard for the [native widget host and studio](../../desktop/LumenWidgets.m), the [widget session broker and validator](../../desktop/widgets.py), the [zero-compile Python helper](../../desktop/lumen_widget.py) and the [Desktop MCP widget tools](assistant.md#desktop-mcp-lumen-mcp-consequence-tiers).
+Part of the [LumenStep HIG](README.md). This is the design standard for the [native widget host and studio](../../desktop/LumenWidgets.m), the [widget session broker and validator](../../desktop/widgets.py), the [zero-compile Python helper](../../desktop/lumen_widget.py), the [weather source](../../desktop/widget_weather.py), the [brief the assistant writes widgets from](../../desktop/widget_author.py) and the [Desktop MCP widget tools](assistant.md#desktop-mcp-lumen-mcp-consequence-tiers).
 
-**Right-click empty wallpaper, choose Browse Widgets…, select Create, and describe a custom widget in plain English—or drag a folder, meeting or task straight onto the desktop.** The widget renders natively through LumenKit with zero WebViews and zero compiler dependencies, sleeps at zero wakeups while covered by windows, and flips over to explain its exact data provenance and capabilities.
+**Right-click empty wallpaper, choose Browse Widgets…, select Create, and describe the widget you want in plain English—or drag a folder, meeting or task straight onto the desktop.** The widget renders natively through LumenKit with zero WebViews and zero compiler dependencies, sleeps at zero wakeups while covered by windows, and flips over to explain its exact data provenance and capabilities.
 
 ## 1. Documents the desktop paints, not mini-apps that draw
 
@@ -22,6 +22,9 @@ Widgets compose a small set of semantic primitives—never pixel coordinates, ra
 | Layout | `column`, `row`, `grid`, `stack`, `spacer` | Adaptive token spacing and priority-ordered `keep` collapse (`keep: 1` dropped last) |
 | Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials and `LMChart` traces |
 | Controls | `button`, `switch`, `dropTarget` | `32 × 32` minimum targets, `spatialFast` press feedback, typed action IDs and reversible file/text drop intents |
+
+* **One view, three sizes.** Any node may carry `"sizes": ["wide", "large"]`. It is laid out only at those card sizes, so one view can show a single reading when Small and a forecast when Large without a second bundle.
+* **Symbols follow the data.** A `symbol` takes a fixed `name` or a `$binding`, and a `list` row may carry an `icon`. A name the desktop does not know draws the neutral fallback symbol and is refused by validation when it is fixed in the view.
 
 ### Wall times
 
@@ -82,6 +85,18 @@ A live source for this device's processor, memory and battery. It reads `/proc` 
 * A device without a battery shows **No battery** and **AC power**. A reading the system does not provide shows `—`.
 * **Browse Widgets → System, Tools & Tips → System Telemetry** places the ready-made card. **Create My Widget** uses this source for prompts about processor, memory or battery levels on this device.
 
+### `weather.forecast`
+
+Current conditions and a five-day outlook for one place, from [Open-Meteo](https://open-meteo.com/). It needs no account or key and runs no script.
+
+* The bundle declares a text setting `location` and a choice setting `units` (`auto`, `fahrenheit`, `celsius`), and grants exactly `geocoding-api.open-meteo.com` and `api.open-meteo.com`. Validation refuses any other host for this source.
+* The place is looked up once and kept with the widget. Later refreshes read only the forecast. Changing **Place** on the back looks it up again. A place can be `Springfield, IL` or `Lisbon, Portugal`: the region or country after the comma picks between towns that share a name.
+* `auto` follows the measurement units of the owner's region.
+* Bind `$location`, `$region`, `$temp`, `$condition`, `$icon`, `$feels`, `$high`, `$low`, `$high_low`, `$humidity`, `$wind` and `$rain`, and the lists `$days` (today first) and `$later`. Each list row has `title`, `detail`, `icon` and `summary`.
+* With no place set the card reads **Right-click and choose Flip to set a place**. A place that cannot be found reads **Couldn’t find “*name*”. Check the spelling on the back.** Without a connection it reads **Waiting for a connection**. None of these shows sample weather.
+* The back names both hosts and carries the attribution **Weather data by Open-Meteo.com**.
+* **Browse Widgets → Weather → Weather** places the ready-made card. **Create My Widget** uses this source for a request about weather or a forecast, and asks for the place when the request names none.
+
 **12-cell matrix gate (`< 100 ms`).** Before a widget from **Create My Widget**, `lumen-mcp` or a hot-reloaded bundle is accepted, the validator checks every size (`small`, `wide`, `large`) across Light and Dark palettes, `1×` and `2×` scale, long-string stress (`3×` text expansion and wide tabular numbers) and the `empty` state. Any proposal with `> 0.0 px` overlap, out-of-bounds clipping, `< 4.5:1` text contrast or `< 3.0:1` outline contrast fails with machine-readable JSON-path remedies and a rendered 12-cell contact sheet.
 
 ## 3. Zero-wakeup idle, occlusion and lock behavior
@@ -91,23 +106,47 @@ Widgets exist for the moments the desktop is visible and go completely quiet whi
 * **Event-driven first.** Clocks share one minute-boundary timer (showing seconds only in the final minute of an active countdown). Folder, Calendar, Contacts, Continuity and Live Activity widgets wake on filesystem or service events rather than polling loops.
 * **Occlusion freeze.** When a widget is covered by a maximized, fullscreen or overlapping window on the same display and the active workspace—or sits on an inactive workspace, an inactive [Scene](../console.md#try-a-scene), an unsatisfied moment condition (`external_display`, `continuity_paired`), or under `$LUMEN_RUN/locked`—the broker suspends its visual timers and discretionary refreshes (**`0.0` wakeups/sec** and **`0` surface commits**). Revealing the desktop or pressing `Super+W` refreshes stale sources once.
 * **Screen lock.** Whenever `$LUMEN_RUN/locked` exists, private widgets hide immediately, scripted providers freeze and every widget MCP or studio mutation request is rejected.
-* **Sample data stays in previews.** A placed widget shows its bundle's `sample` only until its source first answers. After that, a source with nothing to show renders the `empty` message, never the sample.
+* **Sample data stays in previews.** A placed widget shows its bundle's `sample` only until its source first answers. After that, a source with nothing to show renders the `empty` message, never the sample. A widget that reads the network never shows its sample on the desktop: before its first answer it reads as loading, and after a failure it says so.
+* **Network sources refresh on an interval, only while visible.** `source.refresh_seconds` (`60` to `86400`) says how often a scripted or network source is read again. Without it, a widget that reaches a host refreshes every `30` minutes and one that does not refreshes only when asked. The shared minute tick starts a due refresh; nothing else wakes for it. A failed read is tried again after `5` minutes. Reads happen off the main loop, so a slow host never stalls the desktop, and a covered, parked or locked card is not refreshed until it is seen again.
 * **Up Next.** `calendar.next` merges calendars on this computer with Online Accounts and refreshes when either changes. Within a day, an appointment with a time leads an all-day event. An all-day event under way reads **Today · All day**, with no countdown.
 
 ## 4. Browse Widgets & Create My Widget Studio
 
 Open **Widgets** from the desktop background menu (**Browse Widgets…**), **`✦ → Widgets…`**, **All Apps → Widgets**, **`Super+/` Actions**, or **`Super+W`**. Build the studio as a standard `LMDocumentWindow` (`920 × 640` initial, `48`-unit unified header) with three modes:
 
-1. **Browse Widgets.** Searchable catalog of ready-to-place widgets and **Create My Widget** prompt cards across **Productivity & Focus**, **Daily Habits**, **Important Dates & Travel**, **World Clock & Sky**, **Weather & Sports**, **Finance**, and **System, Tools & Tips**, with a prominent **`+ Create`** action in the header. With two or more displays, **Place on** beside it picks where new widgets go, here and in **Create My Widget**. It starts on the display in use and forgets the choice when the studio closes. A window too narrow for the caption shows only the pop-up.
-2. **Create My Widget.** Combines curated starter prompt cards, a live interactive native widget preview stage (switchable across **Small**, **Wide** and **Large**, **Front** vs **Back / Settings**, and the **12-cell verification badge**), conversational follow-up history with `Ctrl+Z` / `Ctrl+Shift+Z` revision undo/redo, and a bottom **Describe your widget…** prompt field. Uses the user's signed-in subscription CLI in [Assistant](assistant.md) when connected (stamping `Agent · Model`) and falls back seamlessly to local deterministic synthesis offline or in Preview—with zero API keys required.
+1. **Browse Widgets.** Searchable catalog of ready-to-place widgets and **Create My Widget** prompt cards across **Productivity & Focus**, **Daily Habits**, **Important Dates & Travel**, **World Clock & Sky**, **Weather**, **Sports**, **Finance**, and **System, Tools & Tips**, with a prominent **`+ Create`** action in the header. With two or more displays, **Place on** beside it picks where new widgets go, here and in **Create My Widget**. It starts on the display in use and forgets the choice when the studio closes. A window too narrow for the caption shows only the pop-up.
+2. **Create My Widget.** A conversation beside the widget it produces. See [Create My Widget](#create-my-widget) below.
 3. **On My Desktop.** Lists placed widgets with size, display, scene/moment visibility, capability grants, **Edit**, **Flip**, **Move** and **Remove**. Undo after **Remove** restores the widget's state, display, position, scene and moment.
+
+### Create My Widget
+
+The person describes what they want, sees that the request was taken, and gets a widget they can try before it reaches the desktop. Nothing on this screen is invented to fill space.
+
+* **It starts empty.** The stage reads **Your widget appears here**. The conversation asks **What would you like on your desktop?** and offers a few ideas. Choosing an idea fills the field and sends nothing, so it can be edited first. No draft exists until the person asks for one.
+* **One field, one button.** The field reads **Describe your widget…** and the default button **Create**. Once a draft exists they read **Describe a change…** and **Update**, and every request changes that draft. **Start Over** forgets the draft and its conversation. There is no separate command for a new draft or for refining one.
+* **The request shows at once.** It joins the conversation the moment it is sent, before any answer, and the conversation follows its newest line. An answer never arrives out of view.
+* **Ready-made first.** A request the desktop can meet by itself (weather, clocks, countdowns, calendar, folders, habits, this computer) is answered at once and stamped **Ready-made**. Anything else is written by the agent connected in [Assistant](assistant.md), stamped `Agent · Model`. The line under the field always says which of the two will answer. The desktop adds no API key and no model of its own.
+* **Work in progress is visible and can be stopped.** While the agent works, the line under the field names the step in a verb phrase (**Asking *agent*…**, **Checking the widget…**, **Trying it with *host*…**, **Fixing a problem…**) beside an indeterminate `LMProgress` and **Stop**. The bar appears after `300 ms` and shows no percentage. The work runs in the background: the rest of the studio and the desktop stay responsive, closing the window does not cancel it, and the draft is there on return. An agent that has not answered in four minutes is stopped with a message.
+* **Checked before it is shown.** A written widget passes the 12-cell gate and one real run of its source before it becomes the draft. A widget that fails either is sent back to the agent once with the problems. A second failure leaves the current draft untouched and says, in the conversation, that nothing was changed, with the problems listed under it.
+* **Never a stand-in.** With no agent connected, a request the ready-made set cannot meet is refused in one sentence that names **System Settings → Actions & AI**. An agent may answer that a request cannot be met and say why, for example because the data needs an account. The desktop never substitutes a different widget or example numbers presented as real.
+* **About this widget.** Under the conversation, a short list states in plain words where the draft gets its data, how often it checks and what runs in the sandbox. When the preview could not use real data, the list says **This preview shows example values**.
+* **The stage.** **Small**, **Wide** and **Large**, **Settings** / **Front**, **Undo** and **Redo** (`Ctrl+Z`, `Ctrl+Shift+Z`) for whole revisions, and **Add to Desktop** (**Update Widget** when editing a placed one). A change to a setting on the back reads the source again. Adding the widget empties the screen for the next one.
+* **View Code.** Shows the draft's `widget.json` and `source.py` read-only in place of the preview. **Preview** returns. This is the same text **Show Widget Files** opens once the widget is placed.
+* **Drafts from elsewhere are shown, not run.** A bundle that was imported, opened from a file or drafted over `lumen-mcp` is laid out with its sample data. Its hosts are not contacted until the owner adds it. Only a widget written in this conversation is tried out first, and the host it reads is named while that happens.
+
+### Working on a widget by hand
+
+* **Show Widget Files** in a placed card's menu opens its folder (`~/.local/share/lumenstep/widgets/<id>/`) in **Files**. Saving `widget.json` or `source.py` there reloads the card in under `100 ms`. A save that fails validation leaves the last good card in place.
+* `lumen widgets validate PATH` checks a folder or bundle with no desktop running. **Export Widget…** and **Import Widget Bundle…** move one between machines. **ProjectCenter → Desktop Widget** is the project form of the same files.
+* An agent in a terminal or editor works on widgets through the [`widgets_*` Desktop MCP tools](assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) and writes the same two files. Its drafts open here for review.
 
 ### Every widget has a back
 
 Secondary-clicking a widget (or choosing **Flip** / pressing `I` in Quick Peek) flips the card to reveal:
 * **Plain-language provenance:** what data it reads, whether it contacts any network host, what wakes it, and when it last updated.
 * **Auto-generated `LMForm` inspector:** declared `settings` fields (labels, stops, cities, dates, folders, thresholds) become immediate native controls so non-programmers customize widgets without editing JSON or Python.
-* **Edit in Studio…:** jumps into **Create My Widget** to refine the widget conversationally (*"show days instead of hours"*, *"add a reset button"*).
+* **Edit in Studio…:** opens the widget in **Create My Widget** with its settings and current data, ready for a described change (*"show days instead of hours"*, *"add a reset button"*). **Update Widget** applies it to the placed card.
+* A settings form on a card's back keeps what is being typed while the card's data refreshes.
 
 ## 5. Tear-off objects, Work Bookmarks and retiring widgets
 
@@ -123,6 +162,7 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 2. **Hermetic `bwrap` worker.** Scripted workers run with `--unshare-net`, no `$HOME`, no Wayland socket, no D-Bus session bus, no `lumen-mcp.sock`, private tmpfs `/tmp`, bounded CPU/memory limits and full `_PROTECTED_REL_PREFIXES` (`~/.ssh`, `~/.gnupg`, keyrings, CLI auth) shielding. The broker performs allowlisted HTTPS GET fetches itself and passes bounded JSON into worker `stdin`.
 3. **Widgets never inherit Assistant `Full Access`.** Because a placed widget outlives the conversation that created it, installing a widget or widening its grants (`widgets_install`, `widgets_update`) is always a Tier-3 reviewed action requiring explicit user approval.
 4. **Broker-mediated HTTPS prefetch.** Host-granted widgets fetch declared `source.urls` through `WidgetHttpFetcher` in the broker, never from inside the worker. Responses are cached conditionally via `ETag` / `If-Modified-Since` (`304 Not Modified` reuses the cached body without re-parsing), capped at `256 KiB`, pinned to approved `grants.hosts` across redirects, and fall back to the last good snapshot with an `Offline` age stamp when unreachable. The worker keeps `bwrap --unshare-all`, remaining air-gapped even while its data arrives over HTTPS.
+5. **Addresses may use settings and saved values.** A `source.urls` entry may contain `{settings.key}` and `{state.key}`. An address whose saved value is still missing is skipped, and `ctx.fetched(url)` tells the script which were read. When a run saves a value that completes another address, the source runs again in the same refresh, up to three passes, so a widget can look something up first (a station, a place, an identifier) and then read data for it. Values are percent-encoded and can never supply or change the host: every resolved address is still checked against `grants.hosts`.
 
 ## 7. Keep on Desktop, Assistant cards & Desktop settings
 
@@ -162,7 +202,12 @@ Each connected display is its own widget bay. A widget belongs to the monitor th
 | Exercise | Pass condition |
 | --- | --- |
 | Right-click empty wallpaper with placed widgets active | Compositor desktop menu opens with **Browse Widgets…** first; widget surfaces do not intercept empty wallpaper clicks |
-| Open **Browse Widgets → Create**, generate a custom widget from a plain-English prompt, refine it conversationally, undo/redo, resize **Small → Wide → Large**, and **Add to Desktop** | Passes 12-cell layout/contrast validation in `< 100 ms` (`0.0 px` overlap/clipping, `≥ 4.5:1` text contrast), hot-reloads file edits in `< 100 ms`, flips to show provenance + `LMForm` settings |
+| Open **Browse Widgets → Create** with an agent connected. Ask for something no ready-made widget covers, watch it being written, describe a change, undo/redo, resize **Small → Wide → Large**, **View Code**, and **Add to Desktop** | The screen starts empty. The request appears at once and the conversation stays at its newest line. A named step, a progress bar and **Stop** show within `300 ms` and the window stays responsive. The draft shows real values from its host, passes 12-cell validation in `< 100 ms` (`0.0 px` overlap/clipping, `≥ 4.5:1` text contrast), and its code can be read. After adding, the screen is empty again |
+| In **Create**, ask for *a weather widget* without naming a place, then answer with a town and region. Repeat offline, and with a place that does not exist | A **Ready-made** weather draft asks which place. The answer turns the preview live with that town's conditions and outlook at every size. Offline says the preview shows example values. An unknown place says so. Placed, the card never shows sample weather |
+| In **Create** with no agent connected, ask for something no ready-made widget covers. With an agent, make it answer with an invalid widget twice, press **Stop** during a request, and let a request time out | Each ends in one plain sentence in the conversation. No draft appears where there was none, an existing draft is unchanged, and nothing is presented as real data |
+| Import a `.lumenwidget` that declares a host, and draft one over `lumen-mcp` | The draft is laid out with its sample data and its host is not contacted until **Add to Desktop** |
+| Place a widget whose script looks up a value on one address and uses it in a second (`{state.key}`); try a saved value that names another host | The first refresh reads both addresses and shows data. The other host is refused |
+| Choose **Show Widget Files** on a placed card, edit `widget.json`, save, then save a broken edit | The folder opens in **Files**. The card changes in `< 100 ms`. The broken edit leaves the last good card in place |
 | Place a `gauge` in `ring` and `arc` styles and a `sparkline` in `area`, `line` and `bars` styles at every size, in Light and Dark, with sample, stress, gap and missing data | Dials, captions and header text stay inside their frames without overlap; crossing a threshold changes the tone; gaps stay open; a missing reading shows `—`; the desktop and the contact sheet match; the card's accessible name includes the label, reading and delta |
 | Place **System Telemetry**, watch it for two minutes, cover it, then lock the screen; repeat on a device without a battery | Readings match the device and change on the minute tick with `0` provider processes; a covered or locked card records `0` wakeups; the header reads **AC power** without a battery |
 | Place **Up Next** and a small **Someone's Sky**, then switch **Clock format** between 12-hour and 24-hour | Both cards change at once and show every digit with AM or PM; a card whose **Time format** is set keeps it |

@@ -10,6 +10,7 @@
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenScroll.inc"
+#import "../kit/LumenProgress.inc"
 #import <GNUstepGUI/GSDisplayServer.h>
 #import <GNUstepGUI/GSTheme.h>
 #include <errno.h>
@@ -222,6 +223,59 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
         return;
     }
     LMDrawIcon(wSymbolToIcon(sym), r, color, rtl);
+}
+
+static CGFloat wNum(NSArray *list, NSUInteger index) {
+    id value = index < [list count] ? [list objectAtIndex:index] : nil;
+    return [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : 0.0;
+}
+
+// Strokes the unit-square drawing the broker sends with a symbol, such as a weather condition.
+// widgets.py paints previews from the same description. Angles are degrees and grow clockwise.
+static void wDrawGlyph(NSArray *glyph, NSRect r, NSColor *color) {
+    CGFloat size = MIN(NSWidth(r), NSHeight(r)), x = NSMinX(r), y = NSMinY(r);
+    [NSGraphicsContext saveGraphicsState];
+    [color set];
+    for (NSArray *op in glyph) {
+        if (![op isKindOfClass:[NSArray class]] || [op count] < 3) continue;
+        NSString *kind = [[op objectAtIndex:0] description];
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path setLineWidth:MAX(1.5, size * 0.075)];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        if ([kind isEqualToString:@"c"] || [kind isEqualToString:@"d"]) {
+            CGFloat rad = wNum(op, 3) * size;
+            [path appendBezierPathWithOvalInRect:NSMakeRect(x + wNum(op, 1) * size - rad, y + wNum(op, 2) * size - rad,
+                                                            rad * 2, rad * 2)];
+            if ([kind isEqualToString:@"d"]) [path fill];
+            else [path stroke];
+        } else if ([kind isEqualToString:@"l"]) {
+            [path moveToPoint:NSMakePoint(x + wNum(op, 1) * size, y + wNum(op, 2) * size)];
+            [path lineToPoint:NSMakePoint(x + wNum(op, 3) * size, y + wNum(op, 4) * size)];
+            [path stroke];
+        } else if ([kind isEqualToString:@"p"]) {
+            NSArray *segments = [op objectAtIndex:2];
+            if (![segments isKindOfClass:[NSArray class]]) continue;
+            for (NSArray *seg in segments) {
+                if (![seg isKindOfClass:[NSArray class]] || [seg count] < 3) continue;
+                NSString *step = [[seg objectAtIndex:0] description];
+                NSPoint at = NSMakePoint(x + wNum(seg, 1) * size, y + wNum(seg, 2) * size);
+                if ([step isEqualToString:@"a"]) {
+                    // This view is flipped, so a growing angle already turns clockwise on screen.
+                    [path appendBezierPathWithArcWithCenter:at radius:wNum(seg, 3) * size
+                                                 startAngle:wNum(seg, 4) endAngle:wNum(seg, 5)
+                                                  clockwise:(wNum(seg, 5) < wNum(seg, 4))];
+                } else if ([step isEqualToString:@"m"]) {
+                    [path moveToPoint:at];
+                } else {
+                    [path lineToPoint:at];
+                }
+            }
+            if (wNum(op, 1) != 0) [path closePath];
+            [path stroke];
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
 }
 
 @class WidgetAppController;
@@ -570,6 +624,8 @@ static NSImage *wCachedImage(NSString *path) {
     NSString *dropAction;
     NSDictionary *dropArgs;
     WidgetApertureOverlayView *apertureOverlay;
+    unsigned int formPaletteKey;  // the palette and size the settings form was built for
+    NSSize formSize;
 }
 - (void)configureWithModel:(NSDictionary *)model draft:(BOOL)draft peek:(BOOL)peek;
 - (void)setCardLifted:(BOOL)lifted;
@@ -881,8 +937,23 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)configureWithModel:(NSDictionary *)model draft:(BOOL)draft peek:(BOOL)peek {
+    // The broker republishes whole snapshots, every minute at least. A settings form that has not
+    // changed keeps its fields, so a place being typed on the back of a card is not wiped.
+    LMPalette now = LMPaletteCurrent();
+    unsigned int paletteKey = now.windowBg ^ (now.accentFill << 1) ^ (now.ink << 2);
+    BOOL sameForm = widgetModel && wBool(model, @"flipped") && wBool(widgetModel, @"flipped")
+        && isPreviewDraft == draft && isQuickPeek == peek && formPaletteKey == paletteKey
+        && NSEqualSizes(formSize, [self bounds].size)
+        && [wSub(model, @"settings_schema") isEqual:wSub(widgetModel, @"settings_schema")]
+        && [wSub(model, @"settings_values") isEqual:wSub(widgetModel, @"settings_values")];
     [widgetModel autorelease];
     widgetModel = [model retain];
+    formPaletteKey = paletteKey;
+    formSize = [self bounds].size;
+    if (sameForm) {
+        [self setNeedsDisplay:YES];
+        return;
+    }
     isPreviewDraft = draft;
     isQuickPeek = peek;
     [dropAction release]; dropAction = nil;
@@ -1072,6 +1143,14 @@ static NSImage *wCachedImage(NSString *path) {
         nil]];
 }
 
+// Its widget.json and source.py open in Files. Saved edits appear on the card at once.
+- (void)revealWidgetFiles:(id)sender {
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_reveal_files", @"op",
+        wStr(widgetModel, @"widget_id"), @"widget_id",
+        nil]];
+}
+
 - (void)retireCompletedWidget:(id)sender {
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"widget_remove", @"op",
@@ -1236,6 +1315,12 @@ static NSImage *wCachedImage(NSString *path) {
                                                   keyEquivalent:@""] autorelease];
     [exportItem setTarget:self];
     [menu addItem:exportItem];
+
+    NSMenuItem *filesItem = [[[NSMenuItem alloc] initWithTitle:@"Show Widget Files"
+                                                        action:@selector(revealWidgetFiles:)
+                                                 keyEquivalent:@""] autorelease];
+    [filesItem setTarget:self];
+    [menu addItem:filesItem];
 
     NSMenuItem *dupItem = [[[NSMenuItem alloc] initWithTitle:@"Duplicate"
                                                       action:@selector(duplicateWidget:)
@@ -1530,8 +1615,13 @@ static NSImage *wCachedImage(NSString *path) {
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(fsize, weight), NSFontAttributeName,
             fg, NSForegroundColorAttributeName, nil];
-        [wStr(node, @"text") drawInRect:NSMakeRect(tx, fr.origin.y, MAX(8, NSMaxX(fr) - tx), fr.size.height + 4)
-                         withAttributes:attrs];
+        // The layout estimates widths. One line is fitted again with the real font, so text that is
+        // a little too wide ends in an ellipsis instead of wrapping out of sight.
+        NSString *shown = wStr(node, @"text"), *whole = wStr(node, @"fullText");
+        CGFloat tw = MAX(8, NSMaxX(fr) - tx);
+        if (wInt(node, @"maxLines") <= 1 && [whole length] && [whole rangeOfString:@"\n"].location == NSNotFound)
+            shown = LMFit(whole, tw, attrs);
+        [shown drawInRect:NSMakeRect(tx, fr.origin.y, tw, fr.size.height + 4) withAttributes:attrs];
         return;
     }
 
@@ -1595,7 +1685,9 @@ static NSImage *wCachedImage(NSString *path) {
     if ([ntype isEqualToString:@"symbol"]) {
         CGFloat sz = MAX(16, wDouble(node, @"size"));
         NSRect ir = NSMakeRect(fr.origin.x, fr.origin.y, MIN(sz, fr.size.width), MIN(sz, fr.size.height));
-        wDrawCustomSymbol(wStr(node, @"name"), ir, fg, rtl);
+        NSArray *glyph = wArr(node, @"glyph");
+        if ([glyph count]) wDrawGlyph(glyph, ir, fg);
+        else wDrawCustomSymbol(wStr(node, @"name"), ir, fg, rtl);
         return;
     }
 
@@ -1728,7 +1820,11 @@ static NSImage *wCachedImage(NSString *path) {
                 [[NSBezierPath bezierPathWithRoundedRect:rowBg xRadius:6 yRadius:6] fill];
                 NSString *det = wStr(row, @"detail");
                 CGFloat dw = [det length] ? ceil(LMMeasureTabularString(det, da).width) + 8.0 : 0.0;  // right-aligned
-                [wStr(row, @"title") drawInRect:NSMakeRect(fr.origin.x + 8, ry + 4, MAX(16, fr.size.width - dw - 16), 17)
+                NSArray *glyph = wArr(row, @"glyph");
+                CGFloat lead = [glyph count] ? 22.0 : 0.0;   // LIST_ICON_SLOT in widgets.py
+                if (lead > 0) wDrawGlyph(glyph, NSMakeRect(fr.origin.x + 8, ry + 4, 16, 16), LMRawColor(pal.accentText));
+                [wStr(row, @"title") drawInRect:NSMakeRect(fr.origin.x + 8 + lead, ry + 4,
+                                                           MAX(16, fr.size.width - dw - 16 - lead), 17)
                                  withAttributes:ta];
                 if ([det length]) {
                     LMDrawTabularString(det, NSMakePoint(NSMaxX(fr) - dw, ry + 5), da);
@@ -2028,6 +2124,578 @@ static NSImage *wCachedImage(NSString *path) {
 }
 @end
 
+
+// ============================================================================
+// Create My Widget: the conversation on the left, the draft on the right
+// ============================================================================
+
+static CGFloat wWrappedHeight(NSString *text, NSFont *font, CGFloat width) {
+    NSDictionary *attributes = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    NSRect rect = [text boundingRectWithSize:NSMakeSize(MAX(1, width), CGFLOAT_MAX)
+                                     options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes];
+    return ceil(NSHeight(rect));
+}
+
+static NSTextField *wLabel(NSString *text, CGFloat size, int weight, NSColor *color) {
+    NSTextField *label = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [label setEditable:NO];
+    [label setBezeled:NO];
+    [label setDrawsBackground:NO];
+    [label setFont:LMFontWeight(size, weight)];
+    [label setTextColor:color];
+    [label setStringValue:text ?: @""];
+    return label;
+}
+
+// One part of the conversation: what the owner asked, what came back, a note, a problem,
+// or the facts about the current draft.
+typedef enum { ChatRequest = 0, ChatAnswer, ChatNote, ChatProblem, ChatFacts } ChatTone;
+
+static const CGFloat ChatPad = 12.0;
+
+@interface ChatRowView : NSView {
+@public
+    NSString *text, *caption;   // caption: who answered, or the details of a problem
+    ChatTone tone;
+}
++ (ChatRowView *)rowWithText:(NSString *)text caption:(NSString *)caption tone:(ChatTone)tone width:(CGFloat)width;
+@end
+
+@implementation ChatRowView
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc { [text release]; [caption release]; [super dealloc]; }
+
++ (NSFont *)fontForTone:(ChatTone)tone {
+    return LMFontWeight(tone == ChatNote || tone == ChatFacts ? 12.5 : 13.5, tone == ChatRequest ? 500 : 400);
+}
+
+// A request sits in a bubble on the trailing side. Facts sit in a box. The rest is plain text.
++ (CGFloat)textWidthForTone:(ChatTone)tone width:(CGFloat)width {
+    if (tone == ChatRequest) return floor(width * 0.84) - 2 * ChatPad;
+    if (tone == ChatFacts) return width - 2 * ChatPad;
+    return width - (tone == ChatProblem ? ChatPad : 2);
+}
+
++ (ChatRowView *)rowWithText:(NSString *)text caption:(NSString *)caption tone:(ChatTone)tone width:(CGFloat)width {
+    CGFloat tw = [self textWidthForTone:tone width:width];
+    CGFloat h = wWrappedHeight(text, [self fontForTone:tone], tw);
+    if ([caption length]) h += 4 + wWrappedHeight(caption, LMFontWeight(11.5, tone == ChatFacts ? 600 : 400), tw);
+    if (tone == ChatRequest) h += 16;
+    if (tone == ChatFacts) h += 2 * ChatPad;
+    ChatRowView *row = [[[ChatRowView alloc] initWithFrame:NSMakeRect(0, 0, width, h)] autorelease];
+    row->text = [text copy];
+    row->caption = [caption copy];
+    row->tone = tone;
+    return row;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    CGFloat width = NSWidth([self bounds]), height = NSHeight([self bounds]);
+    CGFloat tw = [ChatRowView textWidthForTone:tone width:width];
+    NSFont *font = [ChatRowView fontForTone:tone];
+    BOOL quiet = tone == ChatNote || tone == ChatFacts;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, LMRawColor(quiet ? pal.mutedStrong : pal.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *small = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(11.5, tone == ChatFacts ? 600 : 400), NSFontAttributeName,
+        LMRawColor(pal.muted), NSForegroundColorAttributeName, nil];
+    CGFloat th = wWrappedHeight(text, font, tw), x = 1, y = 0;
+    if (tone == ChatRequest) {
+        CGFloat bubbleW = MIN(tw, ceil([text sizeWithAttributes:attrs].width) + 2) + 2 * ChatPad;
+        NSRect bubble = NSMakeRect(width - bubbleW, 0, bubbleW, height);
+        [LMRawColor(pal.accentSoft) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bubble xRadius:12 yRadius:12] fill];
+        x = NSMinX(bubble) + ChatPad;
+        y = 8;
+        tw = bubbleW - 2 * ChatPad;
+    } else if (tone == ChatProblem) {
+        [LMRawColor(pal.critical) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 1, 3, height - 2) xRadius:1.5 yRadius:1.5] fill];
+        x = ChatPad;
+    } else if (tone == ChatFacts) {
+        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 0.5, 0.5) xRadius:10 yRadius:10];
+        [LMRawColor(pal.controlBg) setFill];
+        [box fill];
+        [LMRawColor(pal.border) setStroke];
+        [box stroke];
+        x = ChatPad;
+        y = ChatPad;
+        if ([caption length]) {     // its heading comes first
+            CGFloat ch = wWrappedHeight(caption, [small objectForKey:NSFontAttributeName], tw);
+            [caption drawInRect:NSMakeRect(x, y, tw, ch) withAttributes:small];
+            [text drawInRect:NSMakeRect(x, y + ch + 4, tw, th) withAttributes:attrs];
+            return;
+        }
+    }
+    [text drawInRect:NSMakeRect(x, y, tw, th) withAttributes:attrs];
+    if ([caption length]) [caption drawInRect:NSMakeRect(x, y + th + 4, tw, height - th - 4) withAttributes:small];
+}
+
+- (BOOL)accessibilityIsIgnored { return NO; }
+- (NSString *)accessibilityRole { return NSAccessibilityStaticTextRole; }
+- (NSString *)accessibilityLabel {
+    return [caption length] ? [NSString stringWithFormat:@"%@. %@", text, caption] : text;
+}
+@end
+
+@interface CreatePaneView : NSView {
+@public
+    WidgetAppController *controller;
+    NSScrollView *chatScroll;
+    NSTextField *promptField, *statusLabel;
+    LMBarButton *sendBtn, *startOverBtn, *stopBtn;
+    LMProgress *progress;
+    FlippedCardBox *stageBox;
+    LMSegments *sizeSegments;
+    LMBarButton *flipBtn, *undoBtn, *redoBtn, *codeBtn, *commitBtn;
+    NSScrollView *cardScroll;
+    WidgetCardView *cardView;
+    LMLoadingIndicator *previewLoader;
+    NSTextField *previewStatus, *stageTitle, *stageHint;
+    NSScrollView *codeScroll;
+    NSTextView *codeText;
+    NSArray *chatKey;       // what the conversation was last built from
+    BOOL showingCode, wasWorking;
+}
+- (id)initWithFrame:(NSRect)frame controller:(WidgetAppController *)ctrl;
+- (void)applyState:(NSDictionary *)state;
+- (void)focusPrompt;
+- (void)undoDraft:(id)sender;
+- (void)redoDraft:(id)sender;
+@end
+
+@implementation CreatePaneView
+- (BOOL)isFlipped { return YES; }
+
+- (LMBarButton *)button:(NSString *)name label:(NSString *)label action:(SEL)action {
+    LMBarButton *button = [[LMBarButton alloc] initWithFrame:NSZeroRect];
+    [button configure:name label:label selected:NO palette:LMPaletteCurrent()];
+    [button setTarget:self];
+    [button setAction:action];
+    return button;
+}
+
+- (id)initWithFrame:(NSRect)frame controller:(WidgetAppController *)ctrl {
+    if ((self = [super initWithFrame:frame])) {
+        controller = ctrl;
+        LMPalette pal = LMPaletteCurrent();
+
+        chatScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+        [chatScroll setHasVerticalScroller:YES];
+        [chatScroll setAutohidesScrollers:YES];
+        [chatScroll setDrawsBackground:NO];
+        [self addSubview:chatScroll];
+
+        statusLabel = [wLabel(@"", 12.5, 400, LMRawColor(pal.muted)) retain];
+        [self addSubview:statusLabel];
+        progress = [[LMProgress alloc] initWithFrame:NSZeroRect];
+        [progress setActive:NO];
+        [self addSubview:progress];
+        stopBtn = [self button:@"Stop Writing This Widget" label:@"Stop" action:@selector(stopDraft:)];
+        [stopBtn setOutlined:YES];
+        [self addSubview:stopBtn];
+
+        // The field lives as long as the window, so what is being typed survives every update.
+        promptField = [[NSTextField alloc] initWithFrame:NSZeroRect];
+        [promptField setFont:LMFontWeight(13.5, 400)];
+        [promptField setTarget:self];
+        [promptField setAction:@selector(submitPrompt:)];
+        [self addSubview:promptField];
+        sendBtn = [self button:@"Create from Description" label:@"Create" action:@selector(submitPrompt:)];
+        [sendBtn setPrimary:YES];
+        [self addSubview:sendBtn];
+        startOverBtn = [self button:@"Start Over with an Empty Draft" label:@"Start Over" action:@selector(startOver:)];
+        [startOverBtn setOutlined:YES];
+        [self addSubview:startOverBtn];
+
+        stageBox = [[FlippedCardBox alloc] initWithFrame:NSZeroRect];
+        stageBox->sidebarTone = YES;
+        stageBox->radius = 14.0;
+        [self addSubview:stageBox];
+
+        stageTitle = [wLabel(@"Your widget appears here", 15, 600, LMRawColor(pal.ink)) retain];
+        [stageTitle setAlignment:NSCenterTextAlignment];
+        [stageBox addSubview:stageTitle];
+        stageHint = [wLabel(@"Nothing goes on your desktop until you choose Add to Desktop.", 12.5, 400,
+                            LMRawColor(pal.muted)) retain];
+        [stageHint setAlignment:NSCenterTextAlignment];
+        [stageBox addSubview:stageHint];
+
+        sizeSegments = [[LMSegments alloc] initWithFrame:NSMakeRect(16, 14, 210, 32)
+                                                  labels:[NSArray arrayWithObjects:@"Small", @"Wide", @"Large", nil]
+                                                  target:self
+                                                  action:@selector(draftSizeChanged:)];
+        [stageBox addSubview:sizeSegments];
+        flipBtn = [self button:@"Settings for This Widget" label:@"Settings" action:@selector(flipDraft:)];
+        [flipBtn setTonal:YES];
+        [stageBox addSubview:flipBtn];
+
+        cardScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+        [cardScroll setDrawsBackground:NO];
+        [cardScroll setBorderType:NSNoBorder];
+        [stageBox addSubview:cardScroll];
+
+        previewLoader = [[LMLoadingIndicator alloc] initWithFrame:NSZeroRect];
+        [previewLoader setLabel:@"Getting live data"];
+        [previewLoader setActive:NO];
+        [stageBox addSubview:previewLoader];
+        previewStatus = [wLabel(@"", 12, 400, LMRawColor(pal.muted)) retain];
+        [stageBox addSubview:previewStatus];
+
+        codeScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+        [codeScroll setHasVerticalScroller:YES];
+        [codeScroll setBorderType:NSNoBorder];
+        codeText = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)];
+        [codeText setEditable:NO];
+        [codeText setSelectable:YES];
+        [codeText setRichText:NO];
+        [codeText setFont:[NSFont userFixedPitchFontOfSize:12]];
+        [codeText setVerticallyResizable:YES];
+        [codeText setHorizontallyResizable:NO];
+        [[codeText textContainer] setWidthTracksTextView:NO];
+        [codeText setMinSize:NSMakeSize(0, 0)];
+        [codeText setMaxSize:NSMakeSize(1e7, 1e7)];
+        [codeText setTextContainerInset:NSMakeSize(8, 8)];
+        [codeScroll setDocumentView:codeText];
+        [codeScroll setHidden:YES];
+        [stageBox addSubview:codeScroll];
+
+        undoBtn = [self button:@"Undo Last Change" label:@"Undo" action:@selector(undoDraft:)];
+        [undoBtn setOutlined:YES];
+        [stageBox addSubview:undoBtn];
+        redoBtn = [self button:@"Redo Last Change" label:@"Redo" action:@selector(redoDraft:)];
+        [redoBtn setOutlined:YES];
+        [stageBox addSubview:redoBtn];
+        codeBtn = [self button:@"View Code for This Widget" label:@"View Code" action:@selector(toggleCode:)];
+        [codeBtn setOutlined:YES];
+        [stageBox addSubview:codeBtn];
+        commitBtn = [self button:@"Add to Desktop" label:@"Add to Desktop" action:@selector(commitDraft:)];
+        [commitBtn setPrimary:YES];
+        [stageBox addSubview:commitBtn];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    for (id view in [NSArray arrayWithObjects:chatScroll, promptField, statusLabel, sendBtn, startOverBtn, stopBtn,
+                     progress, stageBox, sizeSegments, flipBtn, undoBtn, redoBtn, codeBtn, commitBtn, cardScroll,
+                     previewLoader, previewStatus, stageTitle, stageHint, codeScroll, codeText, nil]) [view release];
+    [cardView release];
+    [chatKey release];
+    [super dealloc];
+}
+
+- (void)send:(NSString *)op {
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:op forKey:@"op"]];
+}
+
+- (void)focusPrompt {
+    [[self window] makeFirstResponder:promptField];
+}
+
+// An idea fills the request and waits. Nothing is sent until the owner chooses Create.
+- (void)useIdea:(LMBarButton *)sender {
+    [promptField setStringValue:[sender command] ?: @""];
+    [self focusPrompt];
+    NSText *editor = [promptField currentEditor];
+    [editor setSelectedRange:NSMakeRange([[editor string] length], 0)];
+}
+
+- (void)submitPrompt:(id)sender {
+    NSString *request = [[promptField stringValue]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![request length] || wBool(wSub(controller->latestState, @"draft"), @"working")) {
+        [self focusPrompt];
+        return;
+    }
+    [promptField setStringValue:@""];
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"draft_prompt", @"op", request, @"prompt", nil]];
+    [self focusPrompt];
+}
+
+- (void)stopDraft:(id)sender { [self send:@"draft_cancel"]; }
+- (void)undoDraft:(id)sender { [self send:@"draft_undo"]; }
+- (void)redoDraft:(id)sender { [self send:@"draft_redo"]; }
+- (void)flipDraft:(id)sender { [self send:@"draft_flip"]; }
+
+- (void)startOver:(id)sender {
+    showingCode = NO;
+    [promptField setStringValue:@""];
+    [self send:@"draft_reset"];
+    [self focusPrompt];
+}
+
+- (void)toggleCode:(id)sender {
+    showingCode = !showingCode;
+    [self applyState:controller->latestState];
+}
+
+- (void)draftSizeChanged:(id)sender {
+    NSInteger idx = [sizeSegments selectedIndex];
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"draft_size", @"op", (idx == 0 ? @"small" : (idx == 2 ? @"large" : @"wide")), @"size", nil]];
+}
+
+- (void)commitDraft:(id)sender {
+    // An edited widget stays on its own display.
+    BOOL editing = [wStr(wSub(controller->latestState, @"draft"), @"editing_id") length] > 0;
+    showingCode = NO;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"draft_commit", @"op", editing ? @"" : [controller placementOutput], @"output", nil]];
+}
+
+// Rebuilt only when what it shows changes, and then it follows the newest line.
+- (void)buildConversation:(NSDictionary *)draft width:(CGFloat)width palette:(LMPalette)pal {
+    NSArray *messages = wArr(draft, @"messages");
+    NSArray *ideas = wArr(draft, @"ideas");
+    NSArray *facts = wArr(draft, @"facts");
+    NSArray *key = [NSArray arrayWithObjects:messages, ideas, facts, wStr(draft, @"name"),
+                    [NSNumber numberWithDouble:width], [NSNumber numberWithUnsignedInt:pal.windowBg ^ pal.accentSoft], nil];
+    if ([key isEqual:chatKey]) return;
+    [chatKey release];
+    chatKey = [key retain];
+
+    CGFloat rowW = width - 14;      // leave the scroller its lane
+    FlippedContainerView *doc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, width, 10)] autorelease];
+    CGFloat y = 4;
+    if (![messages count] && wBool(draft, @"empty")) {
+        NSTextField *title = wLabel(@"What would you like on your desktop?", 17, 600, LMRawColor(pal.ink));
+        [title setFrame:NSMakeRect(0, y, rowW, 24)];
+        [doc addSubview:title];
+        y += 30;
+        ChatRowView *lead = [ChatRowView rowWithText:@"Describe it in your own words, or start from an idea. You can change it afterwards."
+                                             caption:nil tone:ChatNote width:rowW];
+        [lead setFrameOrigin:NSMakePoint(0, y)];
+        [doc addSubview:lead];
+        y += NSHeight([lead frame]) + 14;
+        CGFloat x = 0;
+        for (NSDictionary *idea in ideas) {
+            LMBarButton *chip = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, 0, 120, 30)] autorelease];
+            [chip configure:wStr(idea, @"prompt") label:wStr(idea, @"label") selected:NO palette:pal];
+            [chip setToolTip:wStr(idea, @"prompt")];
+            [chip setTonal:YES];
+            [chip setTarget:self];
+            [chip setAction:@selector(useIdea:)];
+            CGFloat chipW = MIN(rowW, MAX(72, ceil([chip fittingSize].width)));
+            if (x > 0 && x + chipW > rowW) {
+                x = 0;
+                y += 36;
+            }
+            [chip setFrame:NSMakeRect(x, y, chipW, 30)];
+            [doc addSubview:chip];
+            x += chipW + 8;
+        }
+        if ([ideas count]) y += 36;
+    }
+    for (NSDictionary *message in messages) {
+        NSString *role = wStr(message, @"role");
+        ChatTone tone = [role isEqualToString:@"user"] ? ChatRequest
+            : [role isEqualToString:@"error"] ? ChatProblem
+            : [role isEqualToString:@"note"] ? ChatNote : ChatAnswer;
+        NSString *caption = tone == ChatProblem ? wStr(message, @"detail") : (tone == ChatAnswer ? wStr(message, @"stamp") : nil);
+        ChatRowView *row = [ChatRowView rowWithText:wStr(message, @"text") caption:caption tone:tone width:rowW];
+        [row setFrameOrigin:NSMakePoint(0, y)];
+        [doc addSubview:row];
+        y += NSHeight([row frame]) + 14;
+    }
+    if ([facts count]) {
+        ChatRowView *about = [ChatRowView rowWithText:[facts componentsJoinedByString:@"\n"]
+                                              caption:[@"About " stringByAppendingString:wStr(draft, @"name")]
+                                                 tone:ChatFacts width:rowW];
+        [about setFrameOrigin:NSMakePoint(0, y)];
+        [doc addSubview:about];
+        y += NSHeight([about frame]) + 8;
+    }
+    CGFloat clipH = [chatScroll contentSize].height;
+    [doc setFrameSize:NSMakeSize(width, MAX(y, clipH))];
+    [chatScroll setDocumentView:doc];
+    [[chatScroll contentView] scrollToPoint:NSMakePoint(0, MAX(0, y - clipH))];
+    [chatScroll reflectScrolledClipView:[chatScroll contentView]];
+}
+
+- (void)applyState:(NSDictionary *)state {
+    if (!state) return;
+    LMPalette pal = LMPaletteCurrent();
+    NSDictionary *draft = wSub(state, @"draft");
+    BOOL empty = wBool(draft, @"empty"), working = wBool(draft, @"working");
+    BOOL valid = wBool(wSub(draft, @"validation"), @"valid");
+    NSString *agent = wStr(draft, @"agent");
+    CGFloat W = NSWidth([self bounds]), H = NSHeight([self bounds]);
+    CGFloat leftW = MAX(300, floor((W - 20) * 0.44));
+    CGFloat stageX = leftW + 20, stageW = MAX(280, W - stageX);
+    BOOL compact = stageW < 430;
+    if (empty) showingCode = NO;
+
+    // ---- Left: the conversation, a status strip that is always there, and the request field.
+    CGFloat stripH = 46, composerY = H - 74, stripY = composerY - stripH - 6;
+    [chatScroll setFrame:NSMakeRect(0, 0, leftW, MAX(60, stripY - 8))];
+    [self buildConversation:draft width:leftW - [NSScroller scrollerWidth] - 2 palette:pal];
+
+    [stopBtn configure:@"Stop Writing This Widget" label:@"Stop" selected:NO palette:pal];
+    [stopBtn setOutlined:YES];
+    [stopBtn setHidden:!working];
+    [stopBtn setFrame:NSMakeRect(leftW - 64, stripY + 6, 64, 32)];
+    if (working) {
+        NSString *phase = wStr(draft, @"phase");
+        [statusLabel setStringValue:phase];
+        [statusLabel setTextColor:LMRawColor(pal.ink)];
+        [statusLabel setFont:LMFontWeight(13, 500)];
+        [statusLabel setFrame:NSMakeRect(0, stripY + 2, leftW - 76, 18)];
+        [progress setFrame:NSMakeRect(0, stripY + 26, leftW - 76, LMSizeProgressHeight)];
+        [progress setCompleted:0 total:0 label:phase];
+        if (!wasWorking) [progress setWorkingDelayed:YES];
+    } else {
+        if (wasWorking) [progress setActive:NO];
+        NSString *about;
+        if (empty) about = [agent length]
+            ? [NSString stringWithFormat:@"Ready-made widgets appear at once. Anything else is written for you by %@.", agent]
+            : @"No assistant is connected, so only ready-made widgets can be made here. Connect one in System Settings → Actions & AI.";
+        else about = [agent length]
+            ? [NSString stringWithFormat:@"Describe a change and %@ makes it, or add the widget as it is.", agent]
+            : @"Change its name, size, units or place here, or add it as it is. Other changes need an assistant from System Settings → Actions & AI.";
+        [statusLabel setStringValue:about];
+        [statusLabel setTextColor:LMRawColor(pal.muted)];
+        [statusLabel setFont:LMFontWeight(12, 400)];
+        [statusLabel setFrame:NSMakeRect(0, stripY + 4, leftW, 36)];
+    }
+    wasWorking = working;
+
+    [promptField setFrame:NSMakeRect(0, composerY, leftW, 34)];
+    [[promptField cell] setPlaceholderString:(empty ? @"Describe your widget…" : @"Describe a change…")];
+    [sendBtn configure:(empty ? @"Create from Description" : @"Update from Description") label:(empty ? @"Create" : @"Update")
+              selected:NO palette:pal];
+    [sendBtn setPrimary:YES];
+    [sendBtn setEnabled:!working];
+    [sendBtn setFrame:NSMakeRect(0, composerY + 42, 96, 32)];
+    [startOverBtn configure:@"Start Over with an Empty Draft" label:@"Start Over" selected:NO palette:pal];
+    [startOverBtn setOutlined:YES];
+    [startOverBtn setHidden:(empty && ![wArr(draft, @"messages") count])];
+    [startOverBtn setFrame:NSMakeRect(104, composerY + 42, 104, 32)];
+
+    // ---- Right: the draft.
+    [stageBox setFrame:NSMakeRect(stageX, 0, stageW, H)];
+    [stageBox setNeedsDisplay:YES];
+    CGFloat areaY = 58, bottomY = H - 48, areaH = MAX(60, bottomY - 34 - areaY);
+    [stageTitle setHidden:!empty];
+    [stageHint setHidden:!empty];
+    [stageTitle setTextColor:LMRawColor(pal.ink)];
+    [stageHint setTextColor:LMRawColor(pal.muted)];
+    [stageTitle setFrame:NSMakeRect(16, floor(H * 0.5) - 30, stageW - 32, 22)];
+    [stageHint setFrame:NSMakeRect(24, floor(H * 0.5), stageW - 48, 36)];
+    for (NSView *view in [NSArray arrayWithObjects:sizeSegments, flipBtn, undoBtn, redoBtn, codeBtn, commitBtn, nil])
+        [view setHidden:empty];
+    [cardScroll setHidden:(empty || showingCode)];
+    [codeScroll setHidden:!showingCode];
+    [sizeSegments setHidden:(empty || showingCode)];
+    [flipBtn setHidden:(empty || showingCode)];
+    if (empty) {
+        [previewLoader setActive:NO];
+        [previewStatus setHidden:YES];
+        [cardView removeFromSuperview];
+        [cardView release];
+        cardView = nil;
+        return;
+    }
+
+    NSString *size = wStr(draft, @"size");
+    [sizeSegments setFrame:NSMakeRect(16, 14, MIN(210, stageW - 32 - 104), 32)];
+    [sizeSegments setSelectedIndex:([size isEqualToString:@"small"] ? 0 : ([size isEqualToString:@"large"] ? 2 : 1))];
+    BOOL flipped = wBool(draft, @"flipped");
+    [flipBtn configure:(flipped ? @"Front of This Widget" : @"Settings for This Widget")
+                 label:(flipped ? @"Front" : @"Settings") selected:flipped palette:pal];
+    [flipBtn setTonal:YES];
+    [flipBtn setFrame:NSMakeRect(stageW - 16 - 96, 14, 96, 32)];
+
+    CGFloat cw = MAX(168, wDouble(draft, @"width")), ch = MAX(168, wDouble(draft, @"height"));
+    NSRect area = NSMakeRect(8, areaY, stageW - 16, areaH);
+    if (showingCode) {
+        NSDictionary *code = wSub(draft, @"code");
+        NSString *source = wStr(code, @"source");
+        NSString *listing = [NSString stringWithFormat:@"widget.json\n\n%@%@", wStr(code, @"manifest"),
+            [source length] ? [@"\n\n\nsource.py\n\n" stringByAppendingString:source] : @""];
+        if (![[codeText string] isEqualToString:listing]) {
+            [codeText setString:listing];
+            // A long address breaks between characters, so none of it is ever out of sight.
+            NSMutableParagraphStyle *wrap = [[[NSMutableParagraphStyle alloc] init] autorelease];
+            [wrap setLineBreakMode:NSLineBreakByCharWrapping];
+            [[codeText textStorage] addAttribute:NSParagraphStyleAttributeName value:wrap
+                                           range:NSMakeRange(0, [listing length])];
+        }
+        [codeText setBackgroundColor:LMRawColor(pal.controlBg)];
+        [codeText setTextColor:LMRawColor(pal.ink)];
+        [codeScroll setFrame:NSMakeRect(12, 14, stageW - 24, bottomY - 34 - 14)];
+        // The text is exactly as wide as what can be seen, so wrapping happens inside the view.
+        CGFloat codeW = [codeScroll contentSize].width;
+        if (fabs(NSWidth([codeText frame]) - codeW) > 0.5) {
+            [codeText setFrameSize:NSMakeSize(codeW, NSHeight([codeText frame]))];
+            [[codeText textContainer] setContainerSize:NSMakeSize(codeW - 16, 1e7)];
+            [codeText sizeToFit];
+        }
+    } else {
+        // A card taller than the window scrolls inside the stage. It never covers the buttons.
+        [cardScroll setFrame:area];
+        BOOL scrolls = ch > NSHeight(area);
+        [cardScroll setHasVerticalScroller:scrolls];
+        NSSize clip = [cardScroll contentSize];
+        NSRect cardFrame = NSMakeRect(MAX(0, floor((clip.width - cw) * 0.5)), MAX(0, floor((clip.height - ch) * 0.5)), cw, ch);
+        if (!cardView || !NSEqualSizes([cardView frame].size, cardFrame.size)) {
+            [cardView release];
+            cardView = [[WidgetCardView alloc] initWithFrame:cardFrame];
+            FlippedContainerView *holder = [[[FlippedContainerView alloc] initWithFrame:NSZeroRect] autorelease];
+            [holder addSubview:cardView];
+            [cardScroll setDocumentView:holder];
+        }
+        [[cardView superview] setFrameSize:NSMakeSize(MAX(clip.width, cw), MAX(clip.height, ch))];
+        [cardView setFrame:cardFrame];
+        [cardView configureWithModel:draft draft:YES peek:NO];
+        [cardView setNeedsDisplay:YES];
+    }
+
+    // Under the preview: whether it is live, or how to change the files by hand.
+    BOOL loading = wBool(draft, @"loading") && !showingCode;
+    NSString *status = showingCode
+        ? @"To edit these, add the widget and choose Show Widget Files from its menu."
+        : loading ? @"Getting live data…"
+        : !valid ? @"This draft has a layout problem. Describe a change, or start over."
+        : wBool(draft, @"live") ? @"Live preview" : @"";
+    CGFloat statusY = bottomY - 30;
+    [previewLoader setFrame:NSMakeRect(16, statusY, LMSizeLoading, LMSizeLoading)];
+    if (loading != [previewLoader isWorking]) {
+        if (loading) [previewLoader setWorkingDelayed:YES];
+        else [previewLoader setActive:NO];
+    }
+    [previewStatus setHidden:NO];
+    [previewStatus setStringValue:status];
+    [previewStatus setTextColor:LMRawColor(!valid && !showingCode ? pal.critical : pal.muted)];
+    [previewStatus setFrame:NSMakeRect(loading ? 16 + LMSizeLoading + 8 : 16, statusY + 2, stageW - 32 - (loading ? 28 : 0), 18)];
+
+    CGFloat step = compact ? 52 : 60;
+    // Configured on every pass so each button follows a change of appearance.
+    [undoBtn configure:@"Undo Last Change" label:@"Undo" selected:NO palette:pal];
+    [redoBtn configure:@"Redo Last Change" label:@"Redo" selected:NO palette:pal];
+    [undoBtn setOutlined:YES];
+    [redoBtn setOutlined:YES];
+    [undoBtn setEnabled:(wBool(draft, @"can_undo") && !working)];
+    [redoBtn setEnabled:(wBool(draft, @"can_redo") && !working)];
+    [undoBtn setFrame:NSMakeRect(16, bottomY, step, 32)];
+    [redoBtn setFrame:NSMakeRect(16 + step + 4, bottomY, step, 32)];
+    [codeBtn configure:(showingCode ? @"Preview This Widget" : @"View Code for This Widget")
+                 label:(showingCode ? @"Preview" : (compact ? @"Code" : @"View Code")) selected:showingCode palette:pal];
+    [codeBtn setOutlined:YES];
+    [codeBtn setFrame:NSMakeRect(16 + 2 * step + 12, bottomY, compact ? 72 : 96, 32)];
+    BOOL editing = [wStr(draft, @"editing_id") length] > 0;
+    CGFloat commitW = compact ? 132 : 150;
+    [commitBtn configure:(editing ? @"Update Widget on Desktop" : @"Add to Desktop")
+                   label:(editing ? @"Update Widget" : @"Add to Desktop") selected:NO palette:pal];
+    [commitBtn setPrimary:YES];
+    [commitBtn setEnabled:(valid && !working)];
+    [commitBtn setFrame:NSMakeRect(stageW - 16 - commitW, bottomY, commitW, 32)];
+}
+@end
+
 @interface StudioRootView : NSView {
 @public
     WidgetAppController *controller;
@@ -2036,17 +2704,11 @@ static NSImage *wCachedImage(NSString *path) {
     NSTextField *placementLabel;
     PlacementChoice *placementChoice;
     NSScrollView *leftScroll;
-    NSView *leftDoc;
     NSView *rightStage;
     NSTextField *searchField;
-    NSTextField *promptField;
-    LMBarButton *generateBtn;
-    LMBarButton *undoBtn;
-    LMBarButton *redoBtn;
-    LMSegments *sizeSegments;
-    LMBarButton *flipDraftBtn;
-    LMBarButton *commitDraftBtn;
-    WidgetCardView *draftCardView;
+    CreatePaneView *createPane;
+    NSArray *bodyKey;        // what Browse or On My Desktop was last built from
+    NSInteger shownMode;
 }
 - (void)rebuildWithState:(NSDictionary *)state;
 @end
@@ -2090,6 +2752,11 @@ static NSImage *wCachedImage(NSString *path) {
 
         rightStage = [[FlippedContainerView alloc] initWithFrame:NSMakeRect(460, LMSizeHeader + 54, NSWidth(frame) - 484, NSHeight(frame) - LMSizeHeader - 74)];
         [self addSubview:rightStage];
+
+        createPane = [[CreatePaneView alloc] initWithFrame:NSZeroRect controller:ctrl];
+        [createPane setHidden:YES];
+        [self addSubview:createPane];
+        shownMode = -1;
     }
     return self;
 }
@@ -2102,14 +2769,8 @@ static NSImage *wCachedImage(NSString *path) {
     [leftScroll release];
     [rightStage release];
     [searchField release];
-    [promptField release];
-    [generateBtn release];
-    [undoBtn release];
-    [redoBtn release];
-    [sizeSegments release];
-    [flipDraftBtn release];
-    [commitDraftBtn release];
-    [draftCardView release];
+    [createPane release];
+    [bodyKey release];
     [super dealloc];
 }
 
@@ -2208,74 +2869,13 @@ static NSImage *wCachedImage(NSString *path) {
         nil]];
 }
 
-- (void)useStarterPrompt:(LMBarButton *)sender {
-    NSString *p = [sender command];
-    if (![p length]) return;
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"draft_prompt", @"op",
-        p, @"prompt",
-        [NSNumber numberWithBool:NO], @"refine",
-        nil]];
-}
-
-- (void)submitCreatePrompt:(id)sender {
-    NSString *txt = [promptField stringValue];
-    if (![txt length]) return;
-    NSArray *msgs = wArr(wSub(controller->latestState, @"draft"), @"messages");
-    BOOL isRefine = [msgs count] > 0;
-    [promptField setStringValue:@""];
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"draft_prompt", @"op",
-        txt, @"prompt",
-        [NSNumber numberWithBool:isRefine], @"refine",
-        nil]];
-}
-
-- (void)submitFreshPrompt:(id)sender {
-    NSString *txt = [promptField stringValue];
-    if (![txt length]) return;
-    [promptField setStringValue:@""];
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"draft_prompt", @"op",
-        txt, @"prompt",
-        [NSNumber numberWithBool:NO], @"refine",
-        nil]];
-}
-
-- (void)undoDraft:(id)sender {
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"draft_undo" forKey:@"op"]];
-}
-
-- (void)redoDraft:(id)sender {
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"draft_redo" forKey:@"op"]];
-}
-
+// Edit > Undo and Redo act on the draft.
 - (void)undo:(id)sender {
-    [self undoDraft:sender];
+    if (shownMode == 1) [createPane undoDraft:sender];
 }
 
 - (void)redo:(id)sender {
-    [self redoDraft:sender];
-}
-
-- (void)draftSizeChanged:(id)sender {
-    NSInteger idx = [sizeSegments selectedIndex];
-    NSString *sz = idx == 0 ? @"small" : (idx == 2 ? @"large" : @"wide");
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"draft_size", @"op", sz, @"size", nil]];
-}
-
-- (void)flipDraft:(id)sender {
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"draft_flip" forKey:@"op"]];
-}
-
-- (void)commitDraft:(id)sender {
-    // An edited widget stays on its own display.
-    BOOL editing = [wStr(wSub(controller->latestState, @"draft"), @"editing_id") length] > 0;
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"draft_commit", @"op",
-        editing ? @"" : [controller placementOutput], @"output",
-        nil]];
+    if (shownMode == 1) [createPane redoDraft:sender];
 }
 
 - (void)editPlacedWidget:(LMBarButton *)sender {
@@ -2343,11 +2943,40 @@ static NSImage *wCachedImage(NSString *path) {
     [modeSegments setSelectedIndex:modeIdx];
     [self layoutHeaderForMode:modeIdx state:state];
 
-    NSArray *rightSubs = [[[rightStage subviews] copy] autorelease];
-    for (NSView *sv in rightSubs) [sv removeFromSuperview];
-
     CGFloat bodyY = LMSizeHeader + 54;
     CGFloat bodyH = MAX(240, NSHeight(b) - bodyY - 20);
+    BOOL entered = shownMode != modeIdx;
+    shownMode = modeIdx;
+    [createPane setHidden:(modeIdx != 1)];
+    [leftScroll setHidden:(modeIdx != 0)];
+    [rightStage setHidden:(modeIdx == 1)];
+
+    if (modeIdx == 1) {
+        // Create keeps its views between updates. See CreatePaneView.
+        [bodyKey release];
+        bodyKey = nil;
+        [createPane setFrame:NSMakeRect(24, bodyY, NSWidth(b) - 48, bodyH)];
+        [createPane applyState:state];
+        if (entered) [createPane focusPrompt];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    // The broker republishes whole snapshots. Browse and On My Desktop are rebuilt only when
+    // something they show has changed, so a search being typed is not wiped by a clock tick.
+    NSArray *key = [NSArray arrayWithObjects:
+        [NSNumber numberWithInteger:modeIdx], NSStringFromRect(b),
+        [NSNumber numberWithUnsignedInt:pal.windowBg ^ (pal.accentFill << 1)],
+        controller->selectedCategory ?: @"", controller->searchQuery ?: @"",
+        wArr(state, @"outputs"), [NSNumber numberWithBool:wBool(state, @"can_undo_remove")],
+        modeIdx == 0 ? (id)wArr(state, @"catalog") : (id)wArr(state, @"widgets"),
+        modeIdx == 0 ? (id)wArr(state, @"categories") : (id)@"", nil];
+    if ([key isEqual:bodyKey]) return;
+    [bodyKey release];
+    bodyKey = [key retain];
+
+    NSArray *rightSubs = [[[rightStage subviews] copy] autorelease];
+    for (NSView *sv in rightSubs) [sv removeFromSuperview];
 
     if (modeIdx == 0) {
         // ==================== BROWSE WIDGETS ====================
@@ -2469,165 +3098,8 @@ static NSImage *wCachedImage(NSString *path) {
         [gridScroll setDocumentView:cardsDoc];
         [rightStage addSubview:gridScroll];
 
-    } else if (modeIdx == 1) {
-        // ==================== CREATE MY WIDGET STUDIO ====================
-        CGFloat leftW = MAX(360, floor((NSWidth(b) - 64) * 0.46));
-        [leftScroll setFrame:NSMakeRect(24, bodyY, leftW, bodyH - 92)];
-        [rightStage setFrame:NSMakeRect(24, bodyY, NSWidth(b) - 48, bodyH)];
-
-        NSDictionary *draft = wSub(state, @"draft");
-        NSArray *msgs = wArr(draft, @"messages");
-
-        // Left conversation + starter prompt chips inside leftScroll
-        NSArray *starters = [NSArray arrayWithObjects:
-            @"Show me the next soccer game for Arsenal",
-            @"Track daily espresso cups with +1 and 7-day trend",
-            @"Countdown to Kyoto Trip in 14 days",
-            @"Show Tokyo time and daylight sky",
-            @"Watch Downloads folder with Keep Both drop zone",
-            nil];
-
-        CGFloat ldocH = MAX(bodyH - 96, 220 + [msgs count] * 48);
-        FlippedContainerView *chatDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, leftW - 18, ldocH)] autorelease];
-        CGFloat ly = 4;
-
-        NSTextField *hdr = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, ly, leftW - 20, 20)] autorelease];
-        [hdr setEditable:NO]; [hdr setBezeled:NO]; [hdr setDrawsBackground:NO];
-        [hdr setFont:LMFontWeight(13, 600)];
-        [hdr setTextColor:LMRawColor(pal.muted)];
-        [hdr setStringValue:@"Try a prompt card or describe your own below:"];
-        [chatDoc addSubview:hdr];
-        ly += 26;
-
-        for (NSString *sp in starters) {
-            LMBarButton *chip = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, ly, leftW - 20, 30)] autorelease];
-            [chip configure:sp label:sp selected:NO palette:pal];
-            [chip setTonal:YES];
-            [chip setTarget:self];
-            [chip setAction:@selector(useStarterPrompt:)];
-            [chatDoc addSubview:chip];
-            ly += 34;
-        }
-
-        ly += 8;
-        for (NSDictionary *m in msgs) {
-            BOOL isUser = [wStr(m, @"role") isEqualToString:@"user"];
-            NSTextField *ml = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, ly, leftW - 20, 42)] autorelease];
-            [ml setEditable:NO]; [ml setBezeled:NO]; [ml setDrawsBackground:NO];
-            [ml setFont:LMFontWeight(12.5, isUser ? 600 : 400)];
-            [ml setTextColor:LMRawColor(isUser ? pal.ink : pal.accentText)];
-            NSString *prefix = isUser ? @"You: " : [NSString stringWithFormat:@"Studio (%@): ", wStr(m, @"stamp")];
-            [ml setStringValue:[prefix stringByAppendingString:wStr(m, @"text")]];
-            [chatDoc addSubview:ml];
-            ly += 44;
-        }
-        [leftScroll setDocumentView:chatDoc];
-
-        // Bottom composer on Left column (inside rightStage coordinate space)
-        CGFloat compY = bodyH - 82;
-        [promptField release];
-        promptField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, compY, leftW, 34)];
-        [promptField setFont:LMFontWeight(13.5, 400)];
-        if ([promptField respondsToSelector:@selector(cell)] && [[promptField cell] respondsToSelector:@selector(setPlaceholderString:)]) {
-            [[promptField cell] setPlaceholderString:([msgs count] ? @"Describe a follow-up edit (e.g. show days, add reset)…" : @"Describe your widget…")];
-        }
-        [promptField setTarget:self];
-        [promptField setAction:@selector(submitCreatePrompt:)];
-        [rightStage addSubview:promptField];
-
-        [generateBtn release];
-        generateBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(0, compY + 42, 118, 32)];
-        [generateBtn configure:@"Create or refine this draft" label:([msgs count] ? @"Refine Widget" : @"Create Preview") selected:NO palette:pal];
-        [generateBtn setPrimary:YES];
-        [generateBtn setTarget:self];
-        [generateBtn setAction:@selector(submitCreatePrompt:)];
-        [rightStage addSubview:generateBtn];
-
-        LMBarButton *newBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(126, compY + 42, 92, 32)] autorelease];
-        [newBtn configure:@"Start a new draft" label:@"New Draft" selected:NO palette:pal];
-        [newBtn setOutlined:YES];
-        [newBtn setTarget:self];
-        [newBtn setAction:@selector(submitFreshPrompt:)];
-        [rightStage addSubview:newBtn];
-
-        [undoBtn release];
-        undoBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(leftW - 116, compY + 42, 54, 32)];
-        [undoBtn configure:@"Undo draft change" label:@"Undo" selected:NO palette:pal];
-        [undoBtn setOutlined:YES];
-        [undoBtn setEnabled:wBool(draft, @"can_undo")];
-        [undoBtn setTarget:self];
-        [undoBtn setAction:@selector(undoDraft:)];
-        [rightStage addSubview:undoBtn];
-
-        [redoBtn release];
-        redoBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(leftW - 56, compY + 42, 56, 32)];
-        [redoBtn configure:@"Redo draft change" label:@"Redo" selected:NO palette:pal];
-        [redoBtn setOutlined:YES];
-        [redoBtn setEnabled:wBool(draft, @"can_redo")];
-        [redoBtn setTarget:self];
-        [redoBtn setAction:@selector(redoDraft:)];
-        [rightStage addSubview:redoBtn];
-
-        // Right Interactive Preview Stage
-        CGFloat stageX = leftW + 20;
-        CGFloat stageW = MAX(380, NSWidth([rightStage bounds]) - stageX);
-
-        FlippedCardBox *stageBox = [[[FlippedCardBox alloc] initWithFrame:NSMakeRect(stageX, 0, stageW, bodyH - 8)] autorelease];
-        stageBox->sidebarTone = YES;
-        stageBox->radius = 14.0;
-
-        [sizeSegments release];
-        sizeSegments = [[LMSegments alloc] initWithFrame:NSMakeRect(16, 14, 210, 32)
-                                                  labels:[NSArray arrayWithObjects:@"Small", @"Wide", @"Large", nil]
-                                                  target:self
-                                                  action:@selector(draftSizeChanged:)];
-        NSString *dsz = wStr(draft, @"size");
-        [sizeSegments setSelectedIndex:([dsz isEqualToString:@"small"] ? 0 : ([dsz isEqualToString:@"large"] ? 2 : 1))];
-        [stageBox addSubview:sizeSegments];
-
-        [flipDraftBtn release];
-        flipDraftBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(stageW - 146, 14, 130, 32)];
-        [flipDraftBtn configure:@"Flip the preview" label:(wBool(draft, @"flipped") ? @"Show Front" : @"Flip · Info & Form") selected:wBool(draft, @"flipped") palette:pal];
-        [flipDraftBtn setTonal:YES];
-        [flipDraftBtn setTarget:self];
-        [flipDraftBtn setAction:@selector(flipDraft:)];
-        [stageBox addSubview:flipDraftBtn];
-
-        NSDictionary *val = wSub(draft, @"validation");
-        BOOL vOK = wBool(val, @"valid");
-        NSTextField *vBadge = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 54, stageW - 32, 18)] autorelease];
-        [vBadge setEditable:NO]; [vBadge setBezeled:NO]; [vBadge setDrawsBackground:NO];
-        [vBadge setFont:LMFontWeight(12, 600)];
-        [vBadge setTextColor:LMRawColor(vOK ? pal.success : pal.critical)];
-        [vBadge setStringValue:(vOK
-            ? [NSString stringWithFormat:@"✓ 12/12 Layout & Contrast Cells Verified · %@", wStr(draft, @"stamp")]
-            : @"Validation issue detected — inspect back face")];
-        [stageBox addSubview:vBadge];
-
-        CGFloat cw = MAX(168, wDouble(draft, @"width"));
-        CGFloat ch = MAX(168, wDouble(draft, @"height"));
-        CGFloat cx = floor((stageW - cw) * 0.5);
-        CGFloat cy = MAX(80, floor((bodyH - 72 - ch) * 0.5));
-        [draftCardView release];
-        draftCardView = [[WidgetCardView alloc] initWithFrame:NSMakeRect(cx, cy, cw, ch)];
-        [draftCardView configureWithModel:draft draft:YES peek:NO];
-        [stageBox addSubview:draftCardView];
-
-        NSString *editID = wStr(draft, @"editing_id");
-        [commitDraftBtn release];
-        commitDraftBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(stageW - 178, bodyH - 52, 162, 34)];
-        [commitDraftBtn configure:@"Save to your desktop" label:([editID length] ? @"Update Widget" : @"Add to Desktop") selected:NO palette:pal];
-        [commitDraftBtn setPrimary:YES];
-        [commitDraftBtn setEnabled:vOK];
-        [commitDraftBtn setTarget:self];
-        [commitDraftBtn setAction:@selector(commitDraft:)];
-        [stageBox addSubview:commitDraftBtn];
-
-        [rightStage addSubview:stageBox];
-
     } else {
         // ==================== ON MY DESKTOP (INSTALLED) ====================
-        [leftScroll setFrame:NSZeroRect];
         [rightStage setFrame:NSMakeRect(24, bodyY, NSWidth(b) - 48, bodyH)];
         CGFloat rw = NSWidth([rightStage bounds]);
 

@@ -82,7 +82,9 @@ from lumen_mcp import (
     search_contacts_stores,
 )
 import clock_format
+import widget_author
 import widget_producers
+import widget_weather
 
 
 WIDGET_SCHEMA_VERSION = 1
@@ -119,6 +121,7 @@ GAUGE_ROW = 16.0
 MERIDIEM_SIZE = 12            # AM or PM beside clock digits too wide to share their size
 MERIDIEM_GAP = 4.0
 SPARKLINE_ROW = 18.0
+LIST_ICON_SLOT = 22.0          # a row's leading symbol and the gap after it
 MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
 MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
@@ -170,7 +173,8 @@ ALLOWED_SYMBOLS = frozenset({
     'refresh', 'sun', 'moon', 'cloud', 'bolt', 'heart', 'trophy', 'chart',
     'disk', 'phone', 'bookmark', 'play', 'pause', 'mail', 'drop', 'sparkle',
     'music', 'photo',
-})
+}) | widget_weather.SYMBOLS
+FALLBACK_SYMBOL = 'sparkle'  # a bound symbol name that the data did not supply
 
 BUILTIN_SOURCES = frozenset({
     'none',
@@ -187,8 +191,15 @@ BUILTIN_SOURCES = frozenset({
     'system.telemetry',
     'media.mpris',
     'continuity.peer',
+    widget_weather.SOURCE,
     'python',
 }) | widget_producers.SOURCES
+
+# Sources that reach the network through the broker. They refresh off the main loop, on an interval.
+NETWORK_SOURCES = frozenset({widget_weather.SOURCE})
+REFRESH_SECONDS_MIN = 60
+REFRESH_SECONDS_MAX = 86400
+REFRESH_RETRY_SECONDS = 300   # after a failed fetch, while the card is visible
 
 PRIVATE_LOCAL_SOURCES = frozenset({
     'calendar.next',
@@ -243,7 +254,8 @@ CATEGORIES: tuple[tuple[str, str], ...] = (
     ('habits', 'Daily Habits'),
     ('dates', 'Important Dates & Travel'),
     ('clock', 'World Clock & Sky'),
-    ('sports_weather', 'Sports & Weather'),
+    ('weather', 'Weather'),
+    ('sports', 'Sports'),
     ('finance', 'Finance'),
     ('tools', 'System, Tools & Tips'),
 )
@@ -781,6 +793,10 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
     keep = node.get('keep', 1)
     if not isinstance(keep, int) or not (1 <= keep <= 5):
         errors.append({'path': f'{path}.keep', 'error': f'Invalid keep priority {keep!r}.', 'fix': 'Use an integer 1..5 (1 survives longest).'})
+    only = node.get('sizes')
+    if only is not None and (not isinstance(only, list) or not only or any(sz not in SIZE_DIMENSIONS for sz in only)):
+        errors.append({'path': f'{path}.sizes', 'error': f'Invalid sizes {only!r}.',
+                       'fix': 'List the card sizes that show this node, such as ["wide", "large"].'})
 
     if ntype in ('column', 'row', 'grid', 'stack'):
         children = node.get('children')
@@ -818,7 +834,7 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
             errors.append({'path': f'{path}.format', 'error': f'Invalid countdown format {fmt!r}.', 'fix': f'Allowed: {sorted(COUNTDOWN_FORMATS)}'})
     elif ntype == 'symbol':
         sym = node.get('name', 'star')
-        if sym not in ALLOWED_SYMBOLS:
+        if not _is_binding(sym) and sym not in ALLOWED_SYMBOLS:
             errors.append({'path': f'{path}.name', 'error': f'Unknown symbol {sym!r}.', 'fix': f'Allowed symbols: {sorted(ALLOWED_SYMBOLS)}'})
     elif ntype == 'image':
         allowed = {'type', 'path', 'size', 'width', 'height', 'radius', 'fallbackIcon', 'alt', 'keep', 'showIf'}
@@ -1244,6 +1260,9 @@ def _prune_by_keep(node: dict[str, Any], max_keep: int, context: dict[str, Any])
     keep = int(node.get('keep', 1))
     if keep > max_keep:
         return None
+    only = node.get('sizes')
+    if isinstance(only, list) and context.get('layout', {}).get('size') not in only:
+        return None
     ntype = node['type']
     if ntype == 'image' and not _resolve_path_value(node.get('showIf', True), context):
         return None
@@ -1273,9 +1292,11 @@ def solve_widget_layout(
     settings: dict[str, Any] | None = None,
     state: dict[str, Any] | None = None,
     now_ts: float | None = None,
+    notice: str = '',
 ) -> dict[str, Any]:
     """Deterministically resolve bindings, collapse low-priority `keep` items to fit
     `size_name`, compute exact pixel rectangles, and guarantee zero overlap/clipping.
+    With no data the card shows `notice`, or else its own `empty` message.
     """
     now = now_ts if now_ts is not None else time.time()
     card_w, card_h = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
@@ -1291,16 +1312,17 @@ def solve_widget_layout(
         **(data if isinstance(data, dict) else {}),
         'settings': eff_settings,
         'state': eff_state,
-        'layout': {'large': size_name == 'large', 'compact': size_name != 'large'},
+        'layout': {'large': size_name == 'large', 'compact': size_name != 'large', 'size': size_name},
     }
 
-    if is_empty and bundle.get('empty'):
+    if is_empty and (notice or bundle.get('empty')):
         root_view: dict[str, Any] = {
             'type': 'column',
             'gap': 6,
             'children': [
                 {'type': 'text', 'text': str(bundle.get('name') or 'Widget'), 'role': 'caption', 'tone': 'secondary', 'keep': 1},
-                {'type': 'text', 'text': str(bundle.get('empty')), 'role': 'medium', 'tone': 'secondary', 'maxLines': 3, 'keep': 1},
+                {'type': 'text', 'text': str(notice or bundle.get('empty')), 'role': 'medium', 'tone': 'secondary',
+                 'maxLines': 4 if notice else 3, 'keep': 1},
             ],
         }
         if (bundle.get('source') or {}).get('type') == 'media.mpris':
@@ -1594,10 +1616,12 @@ def _layout_node(
         }
 
     if ntype == 'symbol':
+        name = _resolve_path_value(node.get('name', 'star'), context)
         return {
             'type': 'symbol',
             'frame': frame,
-            'name': node.get('name', 'star'),
+            'name': name if name in ALLOWED_SYMBOLS else FALLBACK_SYMBOL,
+            'glyph': widget_weather.GLYPHS.get(name),
             'size': max(16, min(36, int(node.get('size', 20)))),
             'tone': node.get('tone', 'accent'),
         }
@@ -1642,9 +1666,13 @@ def _layout_node(
                 if isinstance(entry, dict):
                     title = str(entry.get('title') or entry.get('name') or '')
                     detail = str(entry.get('detail') or entry.get('time') or '')
+                    icon = entry.get('icon') if entry.get('icon') in ALLOWED_SYMBOLS else ''
+                    title_w = w - (68.0 if detail else 8.0) - (LIST_ICON_SLOT if icon else 0.0)
                     rows_out.append({
-                        'title': _truncate_text_to_width(title, max(24.0, w - (68.0 if detail else 8.0)), 13),
+                        'title': _truncate_text_to_width(title, max(24.0, title_w), 13),
                         'fullTitle': title,
+                        'icon': icon,
+                        'glyph': widget_weather.GLYPHS.get(icon),
                         'detail': _truncate_text_to_width(detail, 64.0, 12, tabular=True) if detail else '',
                         'action': entry.get('action'),
                         'target': entry.get('target'),
@@ -1835,6 +1863,14 @@ def validate_widget_bundle(
             'error': f'Taint-isolation violation: cannot combine private local sources {private_used} with network hosts {hosts} by default.',
             'fix': 'Remove network hosts or remove private local data bindings to prevent exfiltration.',
         })
+
+    if src_type == widget_weather.SOURCE and not set(widget_weather.HOSTS) <= set(hosts):
+        errors.append({'path': 'grants.hosts', 'error': f'{src_type} reads {list(widget_weather.HOSTS)}.',
+                       'fix': f'Set grants.hosts to {list(widget_weather.HOSTS)} for the owner to review.'})
+    every = source_cfg.get('refresh_seconds')
+    if every is not None and (type(every) is not int or not REFRESH_SECONDS_MIN <= every <= REFRESH_SECONDS_MAX):
+        errors.append({'path': 'source.refresh_seconds', 'error': f'Invalid refresh interval {every!r}.',
+                       'fix': f'Use whole seconds from {REFRESH_SECONDS_MIN} to {REFRESH_SECONDS_MAX}, or leave it out.'})
 
     urls = source_cfg.get('urls', [])
     if not isinstance(urls, list):
@@ -2028,6 +2064,36 @@ def _cairo_text(ctx: Any, text: str, x: float, mid_y: float, size: float, color:
         ctx.move_to(x + (advance - ctx.text_extents(run).x_advance) / 2, mid_y + 0.36 * size)
         ctx.show_text(run)
         x += advance
+
+
+def _paint_glyph_cairo(ctx: Any, glyph: list[list[Any]], x: float, y: float, size: float) -> None:
+    """Stroke a unit-square glyph in the current color. The AppKit host paints the same description."""
+    def arc(cx: float, cy: float, radius: float, start: float, end: float) -> None:
+        draw = ctx.arc if end >= start else ctx.arc_negative
+        draw(x + cx * size, y + cy * size, radius * size, math.radians(start), math.radians(end))
+
+    ctx.set_line_width(max(1.5, size * 0.075))
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    for op in glyph:
+        kind = op[0]
+        ctx.new_path()
+        if kind in ('c', 'd'):
+            arc(op[1], op[2], op[3], 0, 360)
+            ctx.fill() if kind == 'd' else ctx.stroke()
+        elif kind == 'l':
+            ctx.move_to(x + op[1] * size, y + op[2] * size)
+            ctx.line_to(x + op[3] * size, y + op[4] * size)
+            ctx.stroke()
+        elif kind == 'p':
+            for seg in op[2]:
+                if seg[0] == 'a':
+                    arc(*seg[1:6])
+                else:
+                    (ctx.move_to if seg[0] == 'm' else ctx.line_to)(x + seg[1] * size, y + seg[2] * size)
+            if op[1]:
+                ctx.close_path()
+            ctx.stroke()
 
 
 def _paint_gauge_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
@@ -2257,11 +2323,14 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.restore()
     elif ntype == 'symbol':
         ctx.save()
-        r = min(w, h) * 0.35
-        ctx.arc(x + w * 0.5, y + h * 0.5, max(4.0, r), 0, 2 * math.pi)
         ctx.set_source_rgb(*fg)
-        ctx.set_line_width(1.75)
-        ctx.stroke()
+        size = min(w, h, float(node.get('size', 20)))
+        if node.get('glyph'):
+            _paint_glyph_cairo(ctx, node['glyph'], x, y, size)
+        else:
+            ctx.arc(x + w * 0.5, y + h * 0.5, max(4.0, min(w, h) * 0.35), 0, 2 * math.pi)
+            ctx.set_line_width(1.75)
+            ctx.stroke()
         ctx.restore()
     elif ntype == 'progress':
         ctx.save()
@@ -2308,8 +2377,13 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         else:
             ry = y
             for row in rows:
+                tx = x
+                if row.get('glyph'):
+                    ctx.set_source_rgb(*_hex_to_rgb(pal['accent']))
+                    _paint_glyph_cairo(ctx, row['glyph'], x, ry + 3, 16.0)
+                    tx += LIST_ICON_SLOT
                 ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
-                ctx.move_to(x, ry + 16)
+                ctx.move_to(tx, ry + 16)
                 ctx.show_text(str(row.get('title') or ''))
                 if row.get('detail'):
                     ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
@@ -2540,6 +2614,24 @@ class _WidgetRedirectHandler(HTTPRedirectHandler):
         return redirected
 
 
+HTTP_FIXTURE_ENV = 'LUMEN_WIDGET_HTTP_TEST'   # a test session names a JSON file of {host: answer}
+
+
+def _canned_answer(url: str) -> str | None:
+    """A test session answers approved hosts from a file. Nothing is fetched and other hosts are unreachable."""
+    path = os.environ.get(HTTP_FIXTURE_ENV)
+    if not path:
+        return None
+    try:
+        answers = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        answers = {}
+    answer = answers.get(urlparse(url).hostname) if isinstance(answers, dict) else None
+    if answer is None:
+        raise URLError('This test session has no answer for the host.')
+    return answer if isinstance(answer, str) else json.dumps(answer)
+
+
 class WidgetHttpFetcher:
     """Read declared widget URLs outside the provider sandbox."""
 
@@ -2558,6 +2650,9 @@ class WidgetHttpFetcher:
 
     def fetch(self, url: str, allowed_hosts: list[str]) -> str:
         _check_widget_url(url, allowed_hosts)
+        canned = _canned_answer(url)
+        if canned is not None:
+            return canned
         request = Request(url, method='GET', headers={'User-Agent': 'LumenStep-Widgets/1.0'})
         self._add_validators(request)
         opener = build_opener(_WidgetRedirectHandler(allowed_hosts, self._add_validators))
@@ -2581,12 +2676,86 @@ class WidgetHttpFetcher:
         return body.decode('utf-8', errors='replace')
 
 
-def _resolve_widget_url(template: str, settings: dict[str, Any]) -> str:
+_URL_FIELD = re.compile(r'\{\$?((?:settings|state)\.[A-Za-z0-9_.-]+)\}')
+SOURCE_PASSES = 3   # a script may save a value that a later address needs, such as a station it looked up
+
+
+def _resolve_widget_url(template: str, settings: dict[str, Any], state: dict[str, Any] | None = None) -> str | None:
+    """Fill `{settings.key}` and `{state.key}`. None while a saved value the address needs is still missing."""
+    context = {'settings': settings, 'state': state or {}}
+    missing = False
+
     def replace(match: re.Match[str]) -> str:
-        value = _lookup_dotted(match.group(1), {'settings': settings})
+        nonlocal missing
+        value = _lookup_dotted(match.group(1), context)
+        if value in (None, '') and match.group(1).startswith('state.'):
+            missing = True
         return quote(str(value), safe='') if value is not None else ''
 
-    return re.sub(r'\{\$?(settings\.[A-Za-z0-9_.-]+)\}', replace, template)
+    url = _URL_FIELD.sub(replace, template)
+    return None if missing else url
+
+
+class WidgetFetchError(Exception):
+    """A declared address could not be read. `offline` means the network, not the widget, is at fault."""
+
+    def __init__(self, message: str, *, offline: bool) -> None:
+        super().__init__(message)
+        self.offline = offline
+
+
+def _fetch_declared(bundle: dict[str, Any], settings: dict[str, Any], state: dict[str, Any],
+                    fetcher: WidgetHttpFetcher) -> tuple[dict[str, str], list[str]]:
+    """Read every declared address that can be formed now. Returns the script's cache and the resolved URLs."""
+    hosts = WidgetBroker._declared_hosts(bundle)
+    source = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
+    cache: dict[str, str] = {}
+    resolved: list[str] = []
+    for template in (source.get('urls') or []) if hosts else ():
+        url = _resolve_widget_url(template, settings, state)
+        if url is None:
+            continue
+        try:
+            body = cache[url] if url in cache else fetcher.fetch(url, hosts)
+        except (URLError, OSError, ValueError, HTTPException) as exc:
+            offline = not isinstance(exc, (HTTPError, ValueError))
+            host = urlparse(url).hostname or 'the data source'
+            raise WidgetFetchError(f'{host}: {exc}'[:220], offline=offline) from exc
+        cache[url] = cache[template] = body
+        resolved.append(url)
+    return cache, resolved
+
+
+def run_scripted_source(
+    bundle: dict[str, Any],
+    script_path: Path,
+    settings: dict[str, Any],
+    state: dict[str, Any],
+    fetcher: WidgetHttpFetcher,
+    *,
+    payload: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Fetch a scripted widget's addresses and run it in the sandbox. Returns its data and saved state.
+
+    The script runs again, at most `SOURCE_PASSES` times, when what it saved changes the addresses to read.
+    Raises `WidgetFetchError` when an address fails and whatever `run_python_provider` raises for the script.
+    """
+    hosts = WidgetBroker._declared_hosts(bundle)
+    payload = {'settings': settings, 'hosts': hosts, 'now_iso': datetime.now().astimezone().isoformat(),
+               'time_format': clock_format.effective_clock_format(), **(payload or {})}
+    data: dict[str, Any] | None = None
+    for _ in range(SOURCE_PASSES):
+        cache, resolved = _fetch_declared(bundle, settings, state, fetcher)
+        result = run_python_provider(script_path, {**payload, 'state': state}, http_cache=cache if hosts else None)
+        state = dict(result.get('state') or state)
+        data = result.get('data')
+        payload = {**payload, 'action': None, 'args': {}}   # an action is delivered once
+        source = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
+        again = [url for template in (source.get('urls') or []) if hosts
+                 if (url := _resolve_widget_url(template, settings, state)) is not None]
+        if again == resolved:
+            break
+    return data, state
 
 
 def _sandbox_preexec() -> None:
@@ -2946,8 +3115,14 @@ def builtin_catalog() -> list[dict[str, Any]]:
             },
         },
         {
+            'template_id': 'weather',
+            'category': 'weather',
+            'prompt_card': 'Show the current weather and a five-day forecast for my city',
+            'bundle': widget_weather.bundle(),
+        },
+        {
             'template_id': 'match-day',
-            'category': 'sports_weather',
+            'category': 'sports',
             'prompt_card': 'Show me the next soccer game countdown with teams and venue',
             'bundle': {
                 'widget': 1,
@@ -3203,7 +3378,20 @@ _OTHER_DEVICE = re.compile(
 _STORAGE_WORDS = re.compile(r'\b(?:disks?|storage|space|podman|worktrees?|drives?|ssd|volume)\b')
 _TREND_WORDS = re.compile(
     r'\b(?:bar (?:chart|graph)s?|bars|histogram|(?:line|area) (?:chart|graph)s?|charts?|graphs?|sparklines?|trends?|trending|'
-    r'finances?|portfolio|stocks?|budget|savings|spending|expenses|revenue|weather|temperatures?|forecast)\b')
+    r'finances?|portfolio|stocks?|budget|savings|spending|expenses|revenue)\b')
+_WEATHER_WORDS = re.compile(r'\b(?:weather|forecasts?|temperatures?|rain(?:fall)?|snow(?:fall)?|humidity)\b')
+_HABIT_WORDS = re.compile(
+    r'\b(?:water|hydrat\w*|coffee|espresso|habits?|sleep|workouts?|exercise|pomodoro|check-in|counter)\b')
+_SPORTS_WORDS = re.compile(r'\b(?:soccer|football|match(?:es)?|games?|kickoff|arsenal|lakers|f1|teams?|scores?)\b')
+_COUNTDOWN_WORDS = re.compile(
+    r'\b(?:countdown|count down|days until|how long until|trips?|vacation|flights?|launch|deadline|birthday|exams?|parcel)\b')
+_SKY_WORDS = re.compile(r'\b(?:world clock|time ?zones?|time in|daylight|sky|sunrise|sunset)\b')
+_CALENDAR_WORDS = re.compile(r'\b(?:calendar|meetings?|appointments?|agenda|schedule|next event)\b')
+_FOLDER_WORDS = re.compile(r'\b(?:folders?|downloads|documents|dropbox|drop zone|recent files)\b')
+_BOOKMARK_WORDS = re.compile(r'\b(?:bookmark|where i left off|resume work|scene)\b')
+_JOB_WORDS = re.compile(r'\b(?:builds?|jobs?|ci|activity|activities|exports?)\b')
+# Topics whose widget shows what the owner types in, where the request may have meant something looked up.
+STAND_IN_TOPICS = frozenset({'sports', 'trend'})
 
 
 def _requested_chart_style(low: str) -> str | None:
@@ -3252,13 +3440,13 @@ def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
                 {'type': 'text', 'text': '$device', 'role': 'caption', 'tone': 'secondary', 'icon': 'phone', 'keep': 1},
                 {'type': 'gauge', 'style': 'ring', 'current': '$battery', 'sublabel': '$status', 'tone': 'success', 'keep': 1},
             ]},
-        }, 'Created a battery gauge for your paired phone.'
+        }, 'Here is a battery gauge for your paired phone.'
 
     topics = [(name, symbol, key) for words, name, symbol, key in _TELEMETRY_TOPICS if words.search(low)]
     if not _OTHER_DEVICE.search(low):
         if len(topics) > 1 or _SYSTEM_WORDS.search(low):
             bundle = next(item['bundle'] for item in builtin_catalog() if item['template_id'] == 'system-telemetry')
-            return bundle, 'Created live CPU and memory gauges with your battery level.'
+            return bundle, 'Here are live CPU and memory gauges for this computer, with its battery level.'
         if topics:
             name, symbol, key = topics[0]
             # A high charge is good, so a battery never escalates.
@@ -3277,7 +3465,7 @@ def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
                     {'type': 'gauge', 'style': 'ring', 'current': f'${key}_pct', 'sublabel': f'${key}_detail',
                      'keep': 1, **look},
                 ]},
-            }, f'Created a live {name} gauge for this computer. It updates once a minute while visible.'
+            }, f'Here is a live {name} gauge for this computer. It updates once a minute while visible.'
 
     title, icon = topics[0][:2] if topics else ('Quota' if re.search(r'\bquotas?\b', low) else 'Usage Gauge', 'chart')
     # "42 of 100", "42/100" or "68%" in the prompt becomes the first reading.
@@ -3315,16 +3503,14 @@ def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
             {'type': 'text', 'text': title, 'role': 'caption', 'tone': 'secondary', 'icon': icon, 'keep': 1},
             gauge,
         ]},
-    }, f'Created a {title} gauge. It shows the reading you enter on its back; it has no live source.'
+    }, f'Here is a {title} gauge. It shows the reading you enter on its back; it does not look anything up.'
 
 
 def _synthesize_trend(low: str, bundle: dict[str, Any]) -> tuple[dict[str, Any], str]:
     chart = bundle['view']['children'][-1]
     chart['style'] = _requested_chart_style(low) or 'area'
     settings, sample = bundle['settings'], bundle['sample']
-    if re.search(r'\b(?:weather|temperatures?|forecast)\b', low):
-        name, current, delta, series = 'Temperature', '21°', '+3°', [16, 17, 19, 18, 20, 22, 21]
-    elif re.search(r'\b(?:finances?|portfolio|stocks?|savings|revenue)\b', low):
+    if re.search(r'\b(?:finances?|portfolio|stocks?|savings|revenue)\b', low):
         name, current, delta, series = 'Portfolio', '$2,450', '+12.4%', sample['series']
     elif re.search(r'\b(?:spending|expenses|budget)\b', low):
         name, current, delta, series = 'Spending', '$340', '-8%', [410, 380, 395, 360, 372, 370, 340]
@@ -3336,7 +3522,40 @@ def _synthesize_trend(low: str, bundle: dict[str, Any]) -> tuple[dict[str, Any],
     settings['delta_note']['default'] = delta
     sample['series'] = series
     chart.update({'label': 'Sample', 'deltaTone': 'secondary', 'tone': 'accent'})
-    return bundle, f'Created a {name.lower()} chart with sample values. Connect a Python source for live data.'
+    return bundle, (f'Here is a {name.lower()} chart with example values. It shows what you enter on its back; '
+                    'it does not look anything up.')
+
+
+def _world_city(low: str) -> str:
+    return next((label for key, (label, _, _, _) in WORLD_CITIES.items() if re.search(rf'\b{re.escape(key)}\b', low)), '')
+
+
+def local_topics(prompt: str) -> list[str]:
+    """The ready-made widgets a request matches, best first. Empty when none does."""
+    low = (prompt or '').strip().lower()
+    wants_python = re.search(r'\b(?:python|script)\b', low) is not None
+    habit = _HABIT_WORDS.search(low) is not None
+    storage = _STORAGE_WORDS.search(low) is not None
+    gauge = (_GAUGE_WORDS.search(low) or _SYSTEM_WORDS.search(low)) is not None and 'countdown' not in low
+    found = [
+        ('gauge', gauge and not (wants_python or habit or storage)),
+        ('weather', _WEATHER_WORDS.search(low) is not None and not wants_python),
+        ('sports', _SPORTS_WORDS.search(low) is not None and not wants_python),
+        ('countdown', _COUNTDOWN_WORDS.search(low) is not None and not wants_python),
+        ('sky', bool(_world_city(low)) or _SKY_WORDS.search(low) is not None),
+        ('calendar', _CALENDAR_WORDS.search(low) is not None),
+        ('folder', _FOLDER_WORDS.search(low) is not None),
+        ('bookmark', _BOOKMARK_WORDS.search(low) is not None),
+        ('storage', storage),
+        ('trend', _TREND_WORDS.search(low) is not None and not (wants_python or habit)),
+        ('jobs', _JOB_WORDS.search(low) is not None),
+        ('habit', habit and not wants_python),
+    ]
+    topics = [name for name, hit in found if hit]
+    # A place name alone does not make a weather or countdown request a world clock.
+    if 'sky' in topics and topics[0] != 'sky' and not _SKY_WORDS.search(low):
+        topics.remove('sky')
+    return topics
 
 
 def synthesize_widget_locally(
@@ -3344,11 +3563,10 @@ def synthesize_widget_locally(
     *,
     base_bundle: dict[str, Any] | None = None,
     base_source_py: str | None = None,
-) -> tuple[dict[str, Any], str | None, str]:
-    """Compile or conversationally refine a plain-English widget request in < 30 ms.
+) -> tuple[dict[str, Any], str | None, str] | None:
+    """Build or change a widget from the ready-made set, without an assistant, in under 30 ms.
 
-    Used immediately for instant drafts, offline/Preview sessions, and whenever no
-    external subscription CLI is active—guaranteed to pass 12-cell validation.
+    Returns None when the request matches nothing here. It never invents a widget to fill the gap.
     """
     text = (prompt or '').strip()
     low = text.lower()
@@ -3356,28 +3574,39 @@ def synthesize_widget_locally(
     if base_bundle is not None:
         return _refine_existing_bundle_locally(text, json.loads(json.dumps(base_bundle)), base_source_py)
 
-    wants_python = ('python' in low or 'script' in low)
+    topics = local_topics(text)
+    if not topics:
+        return None
+    topic = topics[0]
     catalog = {item['template_id']: item for item in builtin_catalog()}
-
-    # 0. Named gauges win over the loose topic words below. Storage and habits have live sources of their own.
-    habit = re.search(r'\b(?:water|hydrat\w*|coffee|espresso|habits?|sleep|workouts?|exercise|pomodoro|check-in)\b', low)
     wants_gauge = (_GAUGE_WORDS.search(low) or _SYSTEM_WORDS.search(low)) is not None and 'countdown' not in low
-    if wants_gauge and not (wants_python or habit or _STORAGE_WORDS.search(low)):
+
+    if topic == 'gauge':
         bnd, summary = _synthesize_gauge(text, low)
         _style_views(bnd['view'], low)
         return bnd, None, summary
 
+    if topic == 'weather':
+        place = widget_weather.place_from_prompt(text)
+        units = widget_weather.units_from_prompt(text) or 'auto'
+        bnd = widget_weather.bundle(place, units)
+        if place:
+            return bnd, None, f'Here is the weather for {place}, with a five-day forecast.'
+        return bnd, None, ('Here is a weather widget. Which place should it show? '
+                           'Reply with a town or city, such as “Lisbon”.')
+
     # 1. Sports / Soccer / Game / Match requests
-    if not wants_python and any(w in low for w in ('soccer', 'football', 'match', 'game', 'kickoff', 'arsenal', 'lakers', 'f1', 'team', 'score')):
+    if topic == 'sports':
         bnd = json.loads(json.dumps(catalog['match-day']['bundle']))
         m_for = re.search(r'(?:for|between|of)\s+([A-Za-z0-9 &vs.-]{2,36})', text, re.IGNORECASE)
         team = m_for.group(1).strip().title() if m_for else 'Home vs Away'
         bnd['name'] = f'{team} Match'[:48]
         bnd['settings']['match']['default'] = team
-        return bnd, None, f'Created a live match countdown widget for {team}.'
+        return bnd, None, (f'Here is a kickoff countdown for {team}. Set the kickoff time on its back; '
+                           'it does not look up fixtures.')
 
     # 2. Countdown / Trip / Launch / Deadline / Birthday / Parcel
-    if not wants_python and any(w in low for w in ('countdown', 'days until', 'how long until', 'trip', 'vacation', 'flight', 'launch', 'deadline', 'birthday', 'exam', 'parcel')):
+    if topic == 'countdown':
         bnd = json.loads(json.dumps(catalog['milestone-countdown']['bundle']))
         m_date = re.search(r'(\d{4}-\d{2}-\d{2})', text)
         m_days = re.search(r'in\s+(\d{1,3})\s+days?', low)
@@ -3403,28 +3632,26 @@ def synthesize_widget_locally(
             bnd['settings']['format']['default'] = 'days'
         if any(w in low for w in ('retire', 'disappear', 'finish', 'until it arrives')):
             bnd['until'] = {'type': 'countdown_reached', 'target_setting': 'target_date', 'auto_retire': True}
-        return bnd, None, f'Created "{title}" countdown targeting {target_d}.'
+        return bnd, None, f'Here is a countdown to {title} on {target_d}.'
 
     # 3. World clock / Daylight / Sky / Timezone
-    for city_key, (city_label, _, _, _) in WORLD_CITIES.items():
-        if city_key in low:
-            bnd = json.loads(json.dumps(catalog['someones-sky']['bundle']))
-            bnd['name'] = f'{city_label} Sky'
-            bnd['settings']['city']['default'] = city_label
-            sky = compute_solar_sky(city_label)
-            bnd['sample'].update(sky)
-            return bnd, None, f'Created offline world clock & daylight widget for {city_label}.'
-    if any(w in low for w in ('world clock', 'timezone', 'time in', 'daylight', 'sky', 'sunrise', 'sunset')):
+    if topic == 'sky':
         bnd = json.loads(json.dumps(catalog['someones-sky']['bundle']))
-        return bnd, None, "Created Someone's Sky world clock widget."
+        city_label = _world_city(low)
+        if not city_label:
+            return bnd, None, 'Here is a world clock with daylight. Set its city on the back.'
+        bnd['name'] = f'{city_label} Sky'
+        bnd['settings']['city']['default'] = city_label
+        bnd['sample'].update(compute_solar_sky(city_label))
+        return bnd, None, f'Here is a clock and daylight card for {city_label}. It works offline.'
 
     # 4. Calendar / Meeting / Schedule / Agenda
-    if any(w in low for w in ('calendar', 'meeting', 'appointment', 'agenda', 'schedule', 'next event')):
+    if topic == 'calendar':
         bnd = json.loads(json.dumps(catalog['up-next-calendar']['bundle']))
-        return bnd, None, 'Created Up Next Calendar widget with meeting-note drop target.'
+        return bnd, None, 'Here is your next calendar event, with the ones after it.'
 
     # 5. Folder / Files / Downloads / Drop zone
-    if any(w in low for w in ('folder', 'downloads', 'documents', 'dropbox', 'drop zone', 'recent files')):
+    if topic == 'folder':
         bnd = json.loads(json.dumps(catalog['folder-watch']['bundle']))
         if 'download' in low:
             dl = str(Path.home() / 'Downloads')
@@ -3432,29 +3659,28 @@ def synthesize_widget_locally(
             bnd['settings']['folder']['default'] = dl
             bnd['grants']['paths'] = [dl]
             bnd['sample']['folder_name'] = 'Downloads'
-        return bnd, None, f'Created {bnd["name"]} widget with Keep Both drop filing.'
+        return bnd, None, f'Here is {bnd["name"]}. It lists the newest files, and you can drop files on it.'
 
     # 6. Work Bookmark / Scene
-    if any(w in low for w in ('bookmark', 'where i left off', 'resume work', 'scene')):
+    if topic == 'bookmark':
         bnd = json.loads(json.dumps(catalog['work-bookmark']['bundle']))
-        return bnd, None, 'Created Work Bookmark widget bound to your active scene.'
+        return bnd, None, 'Here is a work bookmark. It saves your open windows and brings them back.'
 
     # 7. Disk / Storage / Build / System / Python custom calculator
-    if any(w in low for w in ('disk', 'storage', 'space', 'podman', 'worktree', 'drive')):
+    if topic == 'storage':
         bnd = json.loads(json.dumps(catalog['disk-instrument']['bundle']))
         _style_views(bnd['view'], low)
-        return bnd, None, 'Created Storage Gauge instrument.'
+        return bnd, None, 'Here is a gauge of the free space on this computer.'
 
-    if _TREND_WORDS.search(low) and not (wants_python or habit):
+    if topic == 'trend':
         bnd, summary = _synthesize_trend(low, json.loads(json.dumps(catalog['watchlist-sparkline']['bundle'])))
         return bnd, None, summary
 
-    if any(w in low for w in ('build', 'job', 'ci', 'activity', 'activities', 'export')):
+    if topic == 'jobs':
         bnd = json.loads(json.dumps(catalog['live-job-watcher']['bundle']))
-        return bnd, None, 'Created Live Jobs watcher widget.'
+        return bnd, None, 'Here are the jobs running on this desktop, such as exports and builds.'
 
-    # 8. Habit / Water / Coffee / Espresso / Steps / Counter / Question
-    if not wants_python and any(w in low for w in ('water', 'hydrate', 'coffee', 'espresso', 'habit', 'counter', 'track', 'sleep', 'question', 'check-in', 'workout', 'exercise', 'pomodoro')):
+    if topic == 'habit':
         bnd = json.loads(json.dumps(catalog['daily-question']['bundle']))
         subject = 'Daily Habit'
         unit = 'times'
@@ -3486,93 +3712,32 @@ def synthesize_widget_locally(
         elif _TREND_WORDS.search(low):
             bnd['view']['children'][-1]['keep'] = 1     # the requested chart outlasts the goal bar
         _style_views(bnd['view'], low)
-        return bnd, None, f'Created interactive "{subject}" tracker with +1 button and 7-day trend.'
-
-    # 9. Custom Python-powered scripted widget for open-ended custom prompts!
-    clean_title = (text[:36].strip().rstrip('.?!') or 'Custom Widget').title()
-    source_py = (
-        "from datetime import datetime\n"
-        "from lumen_widget import Widget\n\n"
-        "w = Widget()\n\n"
-        "@w.refresh\n"
-        "def refresh(ctx):\n"
-        "    count = int(ctx.state.get('count', 1))\n"
-        "    goal = max(1, int(ctx.settings.get('goal', 5)))\n"
-        "    hist = list(ctx.state.get('history', [1, 2, 2, 3, 4, count]))[-7:]\n"
-        "    return {\n"
-        "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
-        "        'count': count,\n"
-        "        'goal': goal,\n"
-        "        'updated': 'Updated ' + ctx.format_time(datetime.now()),\n"
-        "        'history': hist,\n"
-        "    }\n\n"
-        "@w.action('increment')\n"
-        "def increment(ctx, args):\n"
-        "    count = int(ctx.state.get('count', 1)) + 1\n"
-        "    hist = (list(ctx.state.get('history', [1, 2, 3, 4])) + [count])[-7:]\n"
-        "    state = {'count': count, 'history': hist}\n"
-        "    return {'state': state, 'data': {\n"
-        "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
-        "        'count': count,\n"
-        "        'goal': max(1, int(ctx.settings.get('goal', 5))),\n"
-        "        'updated': 'Updated just now',\n"
-        "        'history': hist,\n"
-        "    }}\n\n"
-        "@w.action('reset')\n"
-        "def reset(ctx, args):\n"
-        "    state = {'count': 0, 'history': [0]}\n"
-        "    return {'state': state, 'data': {\n"
-        "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
-        "        'count': 0,\n"
-        "        'goal': max(1, int(ctx.settings.get('goal', 5))),\n"
-        "        'updated': 'Reset just now',\n"
-        "        'history': [0, 0],\n"
-        "    }}\n"
-    )
-    bundle = {
-        'widget': 1,
-        'name': clean_title,
-        'description': text[:120],
-        'sizes': ['small', 'wide', 'large'],
-        'source': {'type': 'python', 'file': 'source.py', 'refresh_seconds': 300},
-        'grants': {},
-        'settings': {
-            'headline': {'type': 'text', 'label': 'Title', 'default': clean_title},
-            'goal': {'type': 'number', 'label': 'Target', 'default': 5},
-        },
-        'sample': {
-            'headline': clean_title,
-            'count': 2,
-            'goal': 5,
-            'updated': f"Updated {clock_format.format_value('12:00')}",
-            'history': [1, 2, 2, 3, 4, 2],
-        },
-        'empty': 'Ready',
-        'view': {
-            'type': 'column',
-            'gap': 6,
-            'children': [
-                {'type': 'text', 'text': '$headline', 'role': 'action', 'tone': 'ink', 'icon': 'sparkle', 'keep': 1},
-                {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
-                    {'type': 'number', 'value': '$count', 'role': 'title', 'tone': 'accent', 'keep': 1},
-                    {'type': 'button', 'label': '+1', 'icon': 'plus', 'style': 'primary', 'action': 'provider:increment', 'keep': 1},
-                    {'type': 'button', 'label': 'Reset', 'style': 'subtle', 'action': 'provider:reset', 'keep': 3},
-                ]},
-                {'type': 'progress', 'value': '$count', 'max': '$goal', 'label': '$updated', 'style': 'linear', 'tone': 'accent', 'keep': 2},
-                {'type': 'sparkline', 'values': '$history', 'label': 'Trend', 'current': '$count', 'tone': 'accent', 'keep': 3},
-            ],
-        },
-    }
-    return bundle, source_py, f'Generated zero-compile sandboxed Python widget "{clean_title}".'
+        return bnd, None, f'Here is a {subject} tracker with a +1 button and a seven-day trend.'
+    return None
 
 
 def _refine_existing_bundle_locally(
     prompt: str,
     bundle: dict[str, Any],
     source_py: str | None,
-) -> tuple[dict[str, Any], str | None, str]:
+) -> tuple[dict[str, Any], str | None, str] | None:
+    """Apply the few changes that need no assistant. None when the request asks for something else."""
     low = prompt.lower()
     notes: list[str] = []
+
+    if WidgetBroker._source_type(bundle) == widget_weather.SOURCE and isinstance(bundle.get('settings'), dict):
+        fields = bundle['settings']
+        place = widget_weather.place_from_prompt(prompt) or widget_weather.bare_place(prompt)
+        units = widget_weather.units_from_prompt(prompt)
+        if place and isinstance(fields.get('location'), dict):
+            fields['location']['default'] = place
+            bundle['sample'] = widget_weather.sample(place)
+            notes.append(f'Now showing {place}')
+        if units and isinstance(fields.get('units'), dict):
+            fields['units']['default'] = units
+            notes.append(f'Switched to {units.title()}')
+        if notes:
+            return bundle, source_py, ' · '.join(notes) + '.'
 
     # Title rename
     m_title = re.search(r'(?:rename|title|call it|name it)\s+(?:to\s+)?["\']?([A-Za-z0-9 &:\'-]{2,40})["\']?', prompt, re.IGNORECASE)
@@ -3678,10 +3843,77 @@ def _refine_existing_bundle_locally(
                         c['tone'] = 'warning'
             notes.append('Updated accent tone to warning')
         else:
-            bundle['description'] = prompt[:120]
-            notes.append('Refined widget metadata')
+            return None
 
     return bundle, source_py, ' · '.join(notes)
+
+
+DRAFT_TIMEOUT_SECONDS = 240      # an assistant that has not answered by then is stopped
+DRAFT_MESSAGE_LIMIT = 60
+NO_ASSISTANT = ('I can make weather, clock, countdown, calendar, folder, habit and system widgets on my own. '
+                'For anything else, connect an assistant in System Settings → Actions & AI, then ask again.')
+NO_ASSISTANT_CHANGE = ('On my own I can rename a widget, change its size, countdown units, chart shape or city. '
+                       'For other changes, connect an assistant in System Settings → Actions & AI.')
+
+
+def draft_ideas(with_assistant: bool) -> list[dict[str, str]]:
+    """Starting points shown before anything is drafted. Choosing one fills the request; it sends nothing."""
+    trip = (date.today() + timedelta(days=60)).isoformat()
+    ideas = [
+        ('Weather', 'Weather and a five-day forecast for Lisbon'),
+        ('Countdown', f'Count down the days to my trip on {trip}'),
+        ('Water tracker', 'Track the glasses of water I drink each day'),
+        ('This computer', 'CPU and memory gauges for this computer'),
+    ]
+    if with_assistant:
+        ideas += [
+            ('Exchange rate', 'What one US dollar is worth in euros today'),
+            ('Earthquakes', 'The three strongest earthquakes in the world today'),
+        ]
+    return [{'label': label, 'prompt': prompt} for label, prompt in ideas]
+
+
+def try_out_widget(bundle: dict[str, Any], source_py: str | None, fetcher: WidgetHttpFetcher,
+                   state: dict[str, Any] | None = None, size: str = 'wide',
+                   settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run a draft's live source once, with its default settings, the way a placed widget would.
+
+    Returns `live` (whether it has a live source at all), then `data` and `state`, or a `notice` for the
+    owner to act on, or a `problem` with `offline` telling the network's fault from the widget's.
+    """
+    settings = _effective_settings(bundle, settings or {})
+    kind = WidgetBroker._source_type(bundle)
+    state = dict(state or {})
+    try:
+        if kind == widget_weather.SOURCE:
+            data, state = widget_weather.resolve(
+                settings, state, lambda url: fetcher.fetch(url, list(widget_weather.HOSTS)))
+        elif kind == 'python' and source_py:
+            with tempfile.TemporaryDirectory(prefix='lumen-wdraft-') as folder:
+                script = Path(folder) / 'source.py'
+                script.write_text(source_py, encoding='utf-8')
+                data, state = run_scripted_source(bundle, script, settings, state, fetcher,
+                                                  payload={'widget_id': 'draft', 'size': size})
+        else:
+            return {'live': False}
+    except widget_weather.WeatherError as exc:
+        return {'live': True, 'notice': str(exc)}
+    except WidgetFetchError as exc:
+        return {'live': True, 'problem': str(exc), 'offline': exc.offline}
+    except (URLError, HTTPException, OSError) as exc:
+        return {'live': True, 'problem': str(exc)[:220], 'offline': not isinstance(exc, HTTPError)}
+    except Exception as exc:     # whatever the script raised, reported to its author
+        return {'live': True, 'problem': str(exc)[:220], 'offline': False}
+    return {'live': True, 'data': data, 'state': state}
+
+
+@dataclass
+class DraftJob:
+    """One request the connected assistant is working on."""
+    agent: str
+    handle: Any
+    phase: str = ''
+    started: float = field(default_factory=time.time)
 
 
 # ============================================================================
@@ -3717,6 +3949,8 @@ class PlacedWidget:
     last_updated_ts: float = 0.0
     last_error: str = ''
     last_fetch_offline: bool = False
+    last_attempt_ts: float = 0.0  # a live source last tried to refresh, whether or not it answered
+    notice: str = ''              # shown on the face in place of `empty` when the owner can fix the problem
     http_fetcher: WidgetHttpFetcher = field(default_factory=WidgetHttpFetcher)
     crash_count: int = 0
     occluded: bool = False
@@ -3811,18 +4045,26 @@ class WidgetBroker:
         self._continuity_attach_id = 0
         self._continuity_refresh_id = 0
 
-        # Studio draft session ("Create My Widget") with full Undo / Redo stack
-        first_tpl = builtin_catalog()[0]
-        self._draft_bundle: dict[str, Any] = json.loads(json.dumps(first_tpl['bundle']))
+        # Create My Widget. Nothing is drafted until the owner asks for something.
+        self._draft_bundle: dict[str, Any] | None = None
         self._draft_source_py: str | None = None
         self._draft_size: str = 'wide'
         self._draft_flipped: bool = False
         self._draft_editing_id: str = ''
         self._draft_messages: list[dict[str, str]] = []
-        self._draft_validation: dict[str, Any] = validate_widget_bundle(self._draft_bundle)
-        self._draft_provider_stamp: str = 'Local Instant Synthesis'
-        self._draft_undo: list[tuple[dict[str, Any], str | None, str, str]] = []
-        self._draft_redo: list[tuple[dict[str, Any], str | None, str, str]] = []
+        self._draft_validation: dict[str, Any] = {}
+        self._draft_provider_stamp: str = ''
+        self._draft_trusted = False          # the owner asked for it here, so its preview may read live data
+        self._draft_settings: dict[str, Any] = {}   # what the owner set on the placed widget being edited
+        self._draft_data: dict[str, Any] | None = None
+        self._draft_state: dict[str, Any] = {}
+        self._draft_notice = ''
+        self._draft_loading = False
+        self._draft_serial = 0               # moves with every change to the draft; stale results are dropped
+        self._draft_job: DraftJob | None = None
+        self._draft_fetcher = WidgetHttpFetcher()
+        self._draft_undo: list[tuple[dict[str, Any], str | None, str, str, bool]] = []
+        self._draft_redo: list[tuple[dict[str, Any], str | None, str, str, bool]] = []
 
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='lumen-widget')
         self._online_events: list[dict[str, Any]] = []
@@ -4591,8 +4833,11 @@ class WidgetBroker:
         self._minute_timer_id = GLib.timeout_add_seconds(delay_s, self._on_minute_tick)
 
     def _widget_uses_clock(self, w: PlacedWidget) -> bool:
+        """Whether the shared minute tick has work for this widget: a clock reading or a source on an interval."""
         src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
         if src_t in ('clock', 'world_clock', 'calendar.next', 'sky.daylight', 'system.telemetry'):
+            return True
+        if self._refresh_interval(w.bundle):
             return True
         return '"countdown"' in json.dumps(w.bundle.get('view') or {})
 
@@ -4839,18 +5084,91 @@ class WidgetBroker:
                 w.last_good_data = widget_producers.resolve(src_type, eff_settings, self.home_dir)
                 w.last_updated_ts = time.time()
                 w.last_error = ''
-            elif src_type == 'python':
-                if w.crash_count >= 3 and reason not in ('hot_reload', 'retry', 'install'):
+            elif src_type == 'python' or src_type in NETWORK_SOURCES:
+                if src_type == 'python' and w.crash_count >= 3 and reason not in ('hot_reload', 'retry', 'install'):
                     return
-                if sync_python or os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') == '1':
-                    self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
+                if reason in ('minute_tick', 'revealed', 'startup', 'quick_peek', 'scene_switch', 'unlocked',
+                              'desktop_enabled') and not self._refresh_due(w):
+                    return
+                # A fetch can take seconds, so under the shell it never runs on the main loop.
+                threaded = self.desktop is not None and GLib is not None and self._reaches_network(w.bundle)
+                if os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') == '1' or (sync_python and not threaded):
+                    self._run_live_source_sync(w, eff_settings, action=action, action_args=action_args)
                 else:
-                    self._executor.submit(self._run_widget_python_async, w, eff_settings, reason, action, action_args)
+                    self._executor.submit(self._run_live_source_async, w, eff_settings, reason, action, action_args)
                     return
         except Exception as exc:
             w.last_error = str(exc)[:200]
 
         self._evaluate_until_predicate(w)
+
+    @staticmethod
+    def _source_type(bundle: dict[str, Any]) -> str:
+        src_cfg = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
+        return str(src_cfg.get('type') or ('python' if src_cfg.get('file') else 'none'))
+
+    @staticmethod
+    def _declared_hosts(bundle: dict[str, Any]) -> list[str]:
+        grants = bundle.get('grants') if isinstance(bundle.get('grants'), dict) else {}
+        src_cfg = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
+        return [str(h).strip().lower() for h in (grants.get('hosts') or src_cfg.get('hosts') or []) if str(h).strip()]
+
+    def _reaches_network(self, bundle: dict[str, Any]) -> bool:
+        return self._source_type(bundle) in NETWORK_SOURCES or bool(self._declared_hosts(bundle))
+
+    def _refresh_interval(self, bundle: dict[str, Any]) -> int:
+        """Seconds between refreshes of a scripted or network source while its card is visible. 0 means never."""
+        src_cfg = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
+        src_type = self._source_type(bundle)
+        if src_type != 'python' and src_type not in NETWORK_SOURCES:
+            return 0
+        every = src_cfg.get('refresh_seconds')
+        if type(every) is not int:
+            every = widget_weather.REFRESH_SECONDS if self._reaches_network(bundle) else 0
+        return max(REFRESH_SECONDS_MIN, min(REFRESH_SECONDS_MAX, every)) if every else 0
+
+    def _refresh_due(self, w: PlacedWidget) -> bool:
+        """Whether a scripted or network source is stale enough to read again without being asked."""
+        if not w.last_attempt_ts:
+            return True
+        every = self._refresh_interval(w.bundle)
+        if not every:
+            return False
+        if w.last_fetch_offline:
+            every = min(every, REFRESH_RETRY_SECONDS)
+        return time.time() - w.last_attempt_ts >= every
+
+    def _run_live_source_sync(
+        self,
+        w: PlacedWidget,
+        eff_settings: dict[str, Any],
+        *,
+        action: str | None = None,
+        action_args: dict[str, Any] | None = None,
+    ) -> None:
+        w.last_attempt_ts = time.time()
+        if self._source_type(w.bundle) == widget_weather.SOURCE:
+            self._run_weather_sync(w, eff_settings)
+        else:
+            self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
+
+    def _run_weather_sync(self, w: PlacedWidget, eff_settings: dict[str, Any]) -> None:
+        hosts = [h for h in self._declared_hosts(w.bundle) if h in widget_weather.HOSTS]
+        try:
+            data, state = widget_weather.resolve(eff_settings, w.state, lambda url: w.http_fetcher.fetch(url, hosts))
+        except widget_weather.WeatherError as exc:
+            w.last_good_data, w.notice, w.last_error = None, str(exc), ''
+            w.last_updated_ts, w.last_fetch_offline = time.time(), False
+            return
+        except (URLError, OSError, ValueError, HTTPException) as exc:
+            w.last_fetch_offline = not isinstance(exc, (HTTPError, ValueError))
+            w.last_error = '' if w.last_fetch_offline else str(exc)[:220]
+            if w.last_good_data is None:
+                w.notice = 'Waiting for a connection.' if w.last_fetch_offline else 'The forecast is unavailable right now.'
+            return
+        w.state, w.last_good_data = state, data
+        w.notice, w.last_error, w.last_fetch_offline = '', '', False
+        w.last_updated_ts = time.time()
 
     def _run_widget_python_sync(
         self,
@@ -4870,55 +5188,35 @@ class WidgetBroker:
             spath = Path(temp_dir.name) / 'source.py'
             spath.write_text(w.source_py, encoding='utf-8')
         try:
-            grants = w.bundle.get('grants') if isinstance(w.bundle.get('grants'), dict) else {}
-            src_cfg = w.bundle.get('source') if isinstance(w.bundle.get('source'), dict) else {}
-            hosts = list(grants.get('hosts') or src_cfg.get('hosts') or [])
-            http_cache: dict[str, str] = {}
-            try:
-                for template in (src_cfg.get('urls') or []) if hosts else ():
-                    url = _resolve_widget_url(template, eff_settings)
-                    body = http_cache.get(url)
-                    if body is None:
-                        body = w.http_fetcher.fetch(url, hosts)
-                    http_cache[url] = http_cache[template] = body
-            except (URLError, OSError, ValueError, HTTPException) as exc:
-                w.last_fetch_offline = not isinstance(exc, (HTTPError, ValueError))
-                w.last_error = '' if w.last_fetch_offline else str(exc)[:220]
-                if w.last_good_data is None:
-                    w.last_good_data = dict(w.bundle.get('sample') or {})
-                return
-            w.last_fetch_offline = False
             scheme = 'light'
             if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
                 scheme = self.desktop.settings.appearance.effective_scheme()
-            payload = {
-                'widget_id': w.widget_id,
-                'size': w.size,
-                'appearance': scheme,
-                'action': action,
-                'args': action_args or {},
-                'settings': eff_settings,
-                'state': w.state,
-                'hosts': hosts,
-                'now_iso': datetime.now().astimezone().isoformat(),
-                'time_format': clock_format.effective_clock_format(),
-            }
-            res = run_python_provider(spath, payload, http_cache=http_cache if hosts else None)
-            w.state = dict(res.get('state') or w.state)
-            w.last_good_data = res.get('data')
+            data, w.state = run_scripted_source(
+                w.bundle, spath, eff_settings, w.state, w.http_fetcher,
+                payload={'widget_id': w.widget_id, 'size': w.size, 'appearance': scheme,
+                         'action': action, 'args': action_args or {}})
+            w.last_good_data = data
             w.last_updated_ts = time.time()
-            w.last_error = ''
+            w.last_error = w.notice = ''
+            w.last_fetch_offline = False
             w.crash_count = 0
+        except WidgetFetchError as exc:
+            w.last_fetch_offline = exc.offline
+            w.last_error = '' if exc.offline else str(exc)
+            if w.last_good_data is None:
+                w.notice = ('Waiting for a connection.' if exc.offline
+                            else 'Its data source did not answer. Flip the card for details.')
         except Exception as exc:
             w.crash_count += 1
             w.last_error = str(exc)[:220]
+            w.last_fetch_offline = False
             if w.last_good_data is None:
-                w.last_good_data = dict(w.bundle.get('sample') or {})
+                w.notice = 'This widget ran into a problem. Flip the card for details.'
         finally:
             if temp_dir is not None:
                 temp_dir.cleanup()
 
-    def _run_widget_python_async(
+    def _run_live_source_async(
         self,
         w: PlacedWidget,
         eff_settings: dict[str, Any],
@@ -4931,15 +5229,12 @@ class WidgetBroker:
                 return
             if not self._widgets_shown() and reason != 'action':
                 return
-        self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
+        self._run_live_source_sync(w, eff_settings, action=action, action_args=action_args)
         with self._lock:
             if self._placed.get(w.widget_id) is w:
                 self._evaluate_until_predicate(w)
                 self._save_persisted()
-        if self.desktop is not None and GLib is not None:
-            GLib.idle_add(lambda: (self.publish_state(), False)[1])
-        else:
-            self.publish_state()
+        self._publish_soon()
 
     def _evaluate_until_predicate(self, w: PlacedWidget) -> None:
         until = w.bundle.get('until')
@@ -5877,6 +6172,8 @@ class WidgetBroker:
             w = None if is_draft else self._placed.get(widget_id)
             if not is_draft and w is None:
                 return {'ok': False, 'error': f'Unknown widget {widget_id!r}'}
+            if is_draft and self._draft_bundle is None:
+                return {'ok': False, 'error': 'There is no draft yet.'}
 
             target_state = {} if is_draft else w.state
             target_bundle = self._draft_bundle if is_draft else w.bundle
@@ -6208,6 +6505,19 @@ class WidgetBroker:
             return {'ok': False, 'error': str(exc)}
         return {'ok': True, 'path': str(dest)}
 
+    def reveal_widget_files(self, widget_id: str) -> dict[str, Any]:
+        """Open a placed widget's folder in Files. Saved edits to its files appear on the card at once."""
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            if widget_id not in self._placed:
+                return {'ok': False, 'error': 'That widget is no longer on the desktop.'}
+            folder = self._bundle_dir(widget_id)
+        if not folder.is_dir():
+            return {'ok': False, 'error': 'This session does not keep widget files.'}
+        self._launch_desktop_target('lumen-files', [str(folder)])
+        return {'ok': True, 'opened': str(folder)}
+
     def import_widget_preview(self, raw_path: str | Path, *, raise_studio: bool = True) -> dict[str, Any]:
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
@@ -6249,6 +6559,79 @@ class WidgetBroker:
             self.show_studio(mode='create')
         return {'ok': True, 'validation': validation}
 
+    # ------------------------------------------------------------------
+    # Create My Widget: the draft, its conversation and the assistant's job
+    # ------------------------------------------------------------------
+
+    def _publish_soon(self) -> None:
+        """Publish from a worker thread."""
+        if self.desktop is not None and GLib is not None:
+            GLib.idle_add(lambda: (self.publish_state(), False)[1])
+        else:
+            self.publish_state()
+
+    def _author(self) -> dict[str, Any] | None:
+        """The connected assistant that writes custom widgets, or None."""
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is None:
+            return None
+        import assistant_drivers
+        return assistant_drivers.connected_provider(assistant)
+
+    @staticmethod
+    def _author_label(author: dict[str, Any]) -> str:
+        return f"{author['provider_name']} · {author['model_label']}"
+
+    def _draft_say(self, role: str, text: str, stamp: str = '', detail: str = '') -> None:
+        entry = {'role': role, 'text': text}
+        if stamp:
+            entry['stamp'] = stamp
+        if detail:
+            entry['detail'] = detail
+        self._draft_messages.append(entry)
+        del self._draft_messages[:-DRAFT_MESSAGE_LIMIT]
+
+    def _draft_version(self) -> tuple[dict[str, Any], str | None, str, str, bool]:
+        return (deepcopy(self._draft_bundle), self._draft_source_py, self._draft_provider_stamp,
+                self._draft_size, self._draft_trusted)
+
+    def _draft_put(self, version: tuple[dict[str, Any], str | None, str, str, bool]) -> None:
+        bundle, self._draft_source_py, self._draft_provider_stamp, size, self._draft_trusted = version
+        self._draft_bundle = bundle
+        sizes = bundle.get('sizes') or ['small']
+        size = size or bundle.get('preferred_size') or ('wide' if 'wide' in sizes else sizes[0])
+        self._draft_size = size if size in sizes else sizes[0]
+        self._draft_validation = validate_widget_bundle(bundle, source_code=self._draft_source_py)
+        self._draft_live_reset()
+
+    def _draft_live_reset(self) -> None:
+        self._draft_data, self._draft_state, self._draft_notice = None, {}, ''
+        self._draft_loading = False
+        self._draft_serial += 1
+
+    def _draft_replace(self, bundle: dict[str, Any], source_py: str | None, stamp: str, *, trusted: bool) -> None:
+        if self._draft_bundle is not None:
+            self._draft_undo.append(self._draft_version())
+        self._draft_redo.clear()
+        self._draft_put((deepcopy(bundle), source_py, stamp, '', trusted))
+
+    def _draft_clear(self) -> None:
+        self._draft_bundle, self._draft_source_py = None, None
+        self._draft_validation, self._draft_provider_stamp = {}, ''
+        self._draft_editing_id, self._draft_flipped, self._draft_trusted = '', False, False
+        self._draft_settings = {}
+        self._draft_messages.clear()
+        self._draft_undo.clear()
+        self._draft_redo.clear()
+        self._draft_live_reset()
+
+    def reset_studio_draft(self) -> None:
+        """Start Over: forget the draft and its conversation, and stop any request in flight."""
+        self.cancel_studio_draft(quiet=True)
+        with self._lock:
+            self._draft_clear()
+        self.publish_state()
+
     def load_into_studio_draft(
         self,
         bundle: dict[str, Any],
@@ -6257,191 +6640,252 @@ class WidgetBroker:
         editing_id: str = '',
         note: str = '',
         stamp: str = 'Template',
+        trusted: bool = False,
     ) -> None:
+        """Show a widget from outside the conversation as the draft. Only a `trusted` one is tried out live."""
+        self.cancel_studio_draft(quiet=True)
         with self._lock:
-            self._draft_undo.append((json.loads(json.dumps(self._draft_bundle)), self._draft_source_py, self._draft_provider_stamp, self._draft_size))
-            self._draft_redo.clear()
-            self._draft_bundle = json.loads(json.dumps(bundle))
-            self._draft_source_py = source_py
+            self._draft_replace(bundle, source_py, stamp, trusted=trusted)
             self._draft_editing_id = editing_id
-            sizes = bundle.get('sizes') or ['small']
-            pref = bundle.get('preferred_size') or ('wide' if 'wide' in sizes else sizes[0])
-            self._draft_size = pref if pref in sizes else sizes[0]
-            self._draft_validation = validate_widget_bundle(self._draft_bundle, source_code=self._draft_source_py)
-            self._draft_provider_stamp = stamp
+            self._draft_settings = {}
             if note:
-                self._draft_messages.append({'role': 'assistant', 'text': note, 'stamp': stamp})
+                self._draft_say('note', note, stamp)
             self._studio_mode = 'create'
+        self._draft_refresh_live()
         self.publish_state()
 
-    def generate_studio_draft(
-        self,
-        prompt: str,
-        *,
-        refine: bool = False,
-        use_connected_agent: bool = True,
-    ) -> dict[str, Any]:
-        """Generate or conversationally refine the Studio's Create My Widget draft."""
+    def _draft_refresh_live(self) -> None:
+        """Read live data for the preview, off the main loop. A stale answer is dropped."""
+        with self._lock:
+            bundle = self._draft_bundle
+            if bundle is None or not self._draft_trusted or not self._draft_validation.get('valid'):
+                return
+            kind = self._source_type(bundle)
+            if kind != 'python' and kind not in NETWORK_SOURCES:
+                return
+            settings = dict(self._draft_settings)
+            if kind == widget_weather.SOURCE and not str(
+                    _effective_settings(bundle, settings).get('location') or '').strip():
+                return      # no place yet: the preview shows the example
+            self._draft_loading = True
+            args = (self._draft_serial, deepcopy(bundle), self._draft_source_py, dict(self._draft_state),
+                    self._draft_size, settings)
+        self._executor.submit(self._draft_trial, *args)
+
+    def _draft_trial(self, serial: int, bundle: dict[str, Any], source_py: str | None,
+                     state: dict[str, Any], size: str, settings: dict[str, Any]) -> None:
+        result = try_out_widget(bundle, source_py, self._draft_fetcher, state, size, settings)
+        with self._lock:
+            if serial != self._draft_serial:
+                return
+            self._draft_apply_trial(result)
+        self._publish_soon()
+
+    def _draft_apply_trial(self, result: dict[str, Any]) -> None:
+        self._draft_loading = False
+        self._draft_data = result.get('data')
+        self._draft_state = dict(result.get('state') or self._draft_state)
+        if result.get('offline'):
+            self._draft_notice = 'offline'
+        else:
+            self._draft_notice = str(result.get('notice') or result.get('problem') or '')
+
+    def _draft_local(self, text: str, base: dict[str, Any] | None, base_source: str | None,
+                     has_author: bool) -> tuple[dict[str, Any], str | None, str] | None:
+        """What the ready-made set can do with a request at once. With an assistant connected it steps
+        aside unless the request is plainly its own."""
+        if base is not None:
+            weather_edit = self._source_type(base) == widget_weather.SOURCE and bool(
+                widget_weather.place_from_prompt(text) or widget_weather.bare_place(text)
+                or widget_weather.units_from_prompt(text))
+            if has_author and not weather_edit:
+                return None
+            return synthesize_widget_locally(text, base_bundle=base, base_source_py=base_source)
+        topics = local_topics(text)
+        if has_author and (len(topics) != 1 or topics[0] in STAND_IN_TOPICS):
+            return None
+        return synthesize_widget_locally(text)
+
+    def start_studio_draft(self, prompt: str, *, refine: bool | None = None,
+                           use_connected_agent: bool = True) -> dict[str, Any]:
+        """Act on a request typed in Create My Widget. Returns at once; an assistant works in the background.
+
+        A request changes the current draft when there is one, unless `refine` is False.
+        """
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
-        clean_p = (prompt or '').strip()
-        if not clean_p:
-            return {'ok': False, 'error': 'Describe the widget you want to build.'}
-
+        text = ' '.join((prompt or '').split())
+        if not text:
+            return {'ok': False, 'error': 'Describe the widget you want.'}
         with self._lock:
-            prev_bundle = json.loads(json.dumps(self._draft_bundle))
-            prev_src = self._draft_source_py
-            prev_stamp = self._draft_provider_stamp
-            prev_size = self._draft_size
-            self._draft_messages.append({'role': 'user', 'text': clean_p})
-
-        # First try connected subscription CLI agent if explicitly available & signed in (and not in offline unit tests).
-        agent_result = None
-        if use_connected_agent and os.environ.get('LUMEN_WIDGETS_OFFLINE_SYNTH') != '1':
-            agent_result = self._try_subscription_agent_synthesis(
-                clean_p,
-                base_bundle=prev_bundle if refine else None,
-                base_source_py=prev_src if refine else None,
-            )
-
-        if agent_result is not None:
-            new_bundle, new_src, summary, stamp = agent_result
-        else:
-            new_bundle, new_src, summary = synthesize_widget_locally(
-                clean_p,
-                base_bundle=prev_bundle if refine else None,
-                base_source_py=prev_src if refine else None,
-            )
-            stamp = 'Local Instant Synthesis'
-
-        val = validate_widget_bundle(new_bundle, source_code=new_src)
-        if not val['valid']:
-            # Deterministic self-heal fallback if an external LLM proposed an invalid key
-            new_bundle, new_src, summary = synthesize_widget_locally(
-                clean_p,
-                base_bundle=prev_bundle if refine else None,
-                base_source_py=prev_src if refine else None,
-            )
-            val = validate_widget_bundle(new_bundle, source_code=new_src)
-            stamp = 'Local Verified Fallback'
-
-        with self._lock:
-            self._draft_undo.append((prev_bundle, prev_src, prev_stamp, prev_size))
-            self._draft_redo.clear()
-            self._draft_bundle = new_bundle
-            self._draft_source_py = new_src
-            sizes = new_bundle.get('sizes') or ['small']
-            pref = new_bundle.get('preferred_size') or self._draft_size
-            self._draft_size = pref if pref in sizes else sizes[0]
-            self._draft_validation = val
-            self._draft_provider_stamp = stamp
-            self._draft_messages.append({'role': 'assistant', 'text': summary, 'stamp': stamp})
+            if self._draft_job is not None:
+                return {'ok': False, 'error': 'Still working on your last request.'}
+            changing = self._draft_bundle is not None and refine is not False
+            if not changing:
+                self._draft_editing_id, self._draft_settings = '', {}
+            base = deepcopy(self._draft_bundle) if changing else None
+            base_source = self._draft_source_py if changing else None
+            self._draft_say('user', text)
             self._studio_mode = 'create'
+        author = self._author() if use_connected_agent else None
+        local = self._draft_local(text, base, base_source, author is not None)
+        if local is not None:
+            bundle, source_py, summary = local
+            with self._lock:
+                self._draft_replace(bundle, source_py, 'Ready-made', trusted=True)
+                self._draft_say('assistant', summary, 'Ready-made')
+                validation = self._draft_validation
+            self._draft_refresh_live()
+            self.publish_state()
+            return {'ok': True, 'bundle': bundle, 'validation': validation, 'summary': summary, 'stamp': 'Ready-made'}
+        if author is None:
+            sorry = NO_ASSISTANT_CHANGE if changing else NO_ASSISTANT
+            with self._lock:
+                self._draft_say('error', sorry)
+            self.publish_state()
+            return {'ok': False, 'error': sorry}
 
+        import assistant_drivers
+        job = DraftJob(agent=self._author_label(author), handle=assistant_drivers.BaseTurnHandle(),
+                       phase=f"Asking {author['provider_name']}…")
+        with self._lock:
+            self._draft_job = job
+        threading.Thread(target=self._draft_job_run, args=(job, text, base, base_source, author),
+                         name='lumen-widget-author', daemon=True).start()
         self.publish_state()
-        return {'ok': True, 'bundle': new_bundle, 'validation': val, 'summary': summary, 'stamp': stamp}
+        return {'ok': True, 'working': True, 'agent': job.agent}
 
-    def _try_subscription_agent_synthesis(
-        self,
-        prompt: str,
-        *,
-        base_bundle: dict[str, Any] | None,
-        base_source_py: str | None,
-    ) -> tuple[dict[str, Any], str | None, str, str] | None:
-        if self.desktop is None or getattr(self.desktop, 'assistant', None) is None:
-            return None
-        assistant = self.desktop.assistant
+    def generate_studio_draft(self, prompt: str, *, refine: bool = False,
+                              use_connected_agent: bool = False) -> dict[str, Any]:
+        """Draft from the ready-made set and return the result. It never waits on an assistant."""
+        del use_connected_agent    # callers that want the assistant use start_studio_draft
+        return self.start_studio_draft(prompt, refine=refine, use_connected_agent=False)
+
+    def cancel_studio_draft(self, *, quiet: bool = False) -> bool:
+        """Stop: end the assistant's turn and keep the draft as it was."""
+        with self._lock:
+            job, self._draft_job = self._draft_job, None
+            if job is None:
+                return False
+            if not quiet:
+                self._draft_say('note', 'Stopped. Nothing was changed.')
+        job.handle.cancel()
+        if not quiet:
+            self.publish_state()
+        return True
+
+    def _draft_job_expire(self, job: DraftJob) -> None:
+        with self._lock:
+            if self._draft_job is not job:
+                return
+            self._draft_job = None
+            self._draft_say('error', f'{job.agent} took too long to answer. Nothing was changed. Try again, '
+                                     'or ask for something simpler.')
+        job.handle.cancel()
+        self._publish_soon()
+
+    def _draft_phase(self, job: DraftJob, phase: str) -> None:
+        with self._lock:
+            if self._draft_job is not job or job.phase == phase:
+                return
+            job.phase = phase
+        self._publish_soon()
+
+    def _ask_assistant(self, author: dict[str, Any], request: str, handle: Any) -> str:
+        """One turn with no tools, no folders and no desktop access: text in, text out."""
+        import assistant_drivers
+        scratch = self.runtime_dir / 'lumen-widget-author'
+        scratch.mkdir(parents=True, exist_ok=True)
+        os.chmod(scratch, 0o700)
+        with tempfile.TemporaryDirectory(prefix='draft-', dir=str(scratch)) as cwd:
+            turn = assistant_drivers.TurnRequest(
+                prompt=request, cwd=cwd, full_access=False, mcp_command='',
+                model=str(author.get('model') or ''), effort=str(author.get('effort') or ''))
+            callbacks = assistant_drivers.TurnCallbacks(on_permission_request=lambda *_: False)
+            return assistant_drivers.execute_provider_turn(author['spec'], turn, callbacks, handle, self.runtime_dir)
+
+    def _draft_author(self, job: DraftJob, prompt: str, base: dict[str, Any] | None,
+                      base_source: str | None, author: dict[str, Any]) -> dict[str, Any]:
+        """Ask for the widget, check it, try it out, and send any problem back once for a correction."""
+        guide = widget_author.guide({item['template_id']: item['bundle'] for item in builtin_catalog()},
+                                    sorted(ALLOWED_SYMBOLS), TIME_FORMAT_HINT)
+        attempt: dict[str, Any] | None = None
+        problems: list[str] = []
+        for correcting in (False, True):
+            self._draft_phase(job, 'Fixing a problem…' if correcting else f"Asking {author['provider_name']}…")
+            request = widget_author.build_request(prompt, guide, base_bundle=base, base_source=base_source,
+                                                  attempt=attempt, problems=problems)
+            answer = widget_author.parse_reply(self._ask_assistant(author, request, job.handle))
+            if 'cannot' in answer:
+                return answer
+            bundle, source_py = answer['bundle'], answer['source_py']
+            if isinstance(bundle.get('grants'), dict):
+                bundle['grants'].pop('cross_taint_owner_approved', None)
+            self._draft_phase(job, 'Checking the widget…')
+            try:
+                problems = [' '.join(str(error.get(key) or '') for key in ('path', 'error', 'fix')).strip()
+                            for error in validate_widget_bundle(bundle, source_code=source_py)['errors']]
+            except (ValueError, TypeError, AttributeError, KeyError, OverflowError) as exc:
+                problems = [f'widget.json is malformed: {exc}']
+            trial: dict[str, Any] = {}
+            if not problems:
+                hosts = self._declared_hosts(bundle)
+                self._draft_phase(job, f'Trying it with {hosts[0]}…' if hosts else 'Trying it out…')
+                trial = try_out_widget(bundle, source_py, self._draft_fetcher, settings=self._draft_settings)
+                if trial.get('problem') and not trial.get('offline'):
+                    problems = [f"Running it failed: {trial['problem']}"]
+            if not problems:
+                name = str(bundle.get('name') or 'your widget')
+                return {'bundle': bundle, 'source_py': source_py, 'trial': trial,
+                        'summary': answer['summary'] or f'Here is {name}.'}
+            attempt = answer
+        return {'error': f'{job.agent} wrote a widget, but it did not pass the desktop’s checks. '
+                         'Nothing was changed. Try describing it another way.',
+                'detail': '\n'.join(problems[:4])}
+
+    def _draft_job_run(self, job: DraftJob, prompt: str, base: dict[str, Any] | None,
+                       base_source: str | None, author: dict[str, Any]) -> None:
+        watchdog = threading.Timer(DRAFT_TIMEOUT_SECONDS, self._draft_job_expire, args=(job,))
+        watchdog.daemon = True
+        watchdog.start()
         try:
-            statuses = getattr(assistant, 'provider_statuses', None)
-            if callable(statuses):
-                prov_list = statuses()
+            outcome = self._draft_author(job, prompt, base, base_source, author)
+        except widget_author.AuthorError as exc:
+            outcome = {'error': f'{exc} Nothing was changed. Try again.'}
+        except Exception as exc:     # the provider's CLI failed; its message is the most useful thing to show
+            outcome = {'error': f'{job.agent} could not finish. Nothing was changed.', 'detail': str(exc)[:300]}
+        finally:
+            watchdog.cancel()
+        with self._lock:
+            if self._draft_job is not job:
+                return      # stopped or timed out, and already reported
+            self._draft_job = None
+            if 'bundle' in outcome:
+                self._draft_replace(outcome['bundle'], outcome['source_py'], job.agent, trusted=True)
+                self._draft_apply_trial(outcome['trial'])
+                self._draft_say('assistant', outcome['summary'], job.agent)
+            elif 'cannot' in outcome:
+                self._draft_say('assistant', outcome['cannot'], job.agent)
             else:
-                return None
-            default_id = getattr(assistant.config, 'default_provider', 'claude')
-            connected = [p for p in prov_list if isinstance(p, dict) and p.get('signedIn')]
-            if not connected:
-                return None
-            chosen = next((p for p in connected if p.get('id') == default_id), connected[0])
-            import assistant_drivers
-            schema_prompt = (
-                "Output ONLY valid JSON with keys {\"bundle\": <widget.json>, \"source_py\": <optional string or null>, \"summary\": <1 sentence>}.\n"
-                f"Allowed primitives: {sorted(PRIMITIVE_TYPES)}. Roles: {sorted(TEXT_ROLES)}. Tones: {sorted(TONE_ROLES)}. "
-                f"Symbols: {sorted(ALLOWED_SYMBOLS)}. Built-in sources: {sorted(BUILTIN_SOURCES)}.\n"
-                "gauge: style ring|arc, fraction 0..1 or current with min/max, value, label, unit, sublabel, target 0..1, "
-                "thresholds {\"warning\": 0.75, \"danger\": 0.9}. "
-                f"{TIME_FORMAT_HINT} "
-                "sparkline: values, style area|line|bars, label, current, delta, deltaTone, min, max.\n"
-                "Never combine private local sources with network hosts. Always include sample and empty.\n"
-            )
-            if base_bundle is not None:
-                schema_prompt += f"Current widget.json:\n{json.dumps(base_bundle)}\n"
-                if base_source_py:
-                    schema_prompt += f"Current source.py:\n{base_source_py}\n"
-            schema_prompt += f"User request: {prompt}"
+                self._draft_say('error', outcome['error'], detail=outcome.get('detail', ''))
+        self._publish_soon()
 
-            chunks: list[str] = []
-            with tempfile.TemporaryDirectory(prefix='lumen-wstudio-') as tmp_ws:
-                req = assistant_drivers.TurnRequest(
-                    provider_id=str(chosen['id']),
-                    prompt=schema_prompt,
-                    workspace_dir=Path(tmp_ws),
-                    model=str(chosen.get('defaultModel') or ''),
-                    effort='',
-                    full_access=False,
-                    mcp_command=None,
-                )
-                done_ev = threading.Event()
-                cbs = assistant_drivers.TurnCallbacks(
-                    on_text_delta=lambda d: chunks.append(d),
-                    on_done=lambda *_a: done_ev.set(),
-                    on_error=lambda *_a: done_ev.set(),
-                )
-                handle = assistant_drivers.execute_provider_turn(req, cbs)
-                if not done_ev.wait(timeout=18.0):
-                    handle.cancel()
-                    return None
-            raw_reply = ''.join(chunks).strip()
-            m_json = re.search(r'\{.*\}', raw_reply, re.DOTALL)
-            if not m_json:
-                return None
-            parsed = json.loads(m_json.group(0))
-            bnd = parsed.get('bundle')
-            if not isinstance(bnd, dict):
-                return None
-            src = parsed.get('source_py') if isinstance(parsed.get('source_py'), str) else None
-            summ = str(parsed.get('summary') or 'Generated custom widget.')
-            stamp = f"{chosen.get('name', chosen['id'])} · {chosen.get('defaultModel') or 'Default'}"
-            return (bnd, src, summ, stamp)
-        except Exception:
-            return None
+    def _draft_step(self, taken: list[Any], given: list[Any]) -> bool:
+        self.cancel_studio_draft(quiet=True)
+        with self._lock:
+            if not taken or self._draft_bundle is None:
+                return False
+            given.append(self._draft_version())
+            self._draft_put(taken.pop())
+        self._draft_refresh_live()
+        self.publish_state()
+        return True
 
     def draft_undo(self) -> bool:
-        with self._lock:
-            if not self._draft_undo:
-                return False
-            self._draft_redo.append((json.loads(json.dumps(self._draft_bundle)), self._draft_source_py, self._draft_provider_stamp, self._draft_size))
-            bnd, src, stamp, sz = self._draft_undo.pop()
-            self._draft_bundle = bnd
-            self._draft_source_py = src
-            self._draft_provider_stamp = stamp
-            self._draft_size = sz
-            self._draft_validation = validate_widget_bundle(bnd, source_code=src)
-        self.publish_state()
-        return True
+        return self._draft_step(self._draft_undo, self._draft_redo)
 
     def draft_redo(self) -> bool:
-        with self._lock:
-            if not self._draft_redo:
-                return False
-            self._draft_undo.append((json.loads(json.dumps(self._draft_bundle)), self._draft_source_py, self._draft_provider_stamp, self._draft_size))
-            bnd, src, stamp, sz = self._draft_redo.pop()
-            self._draft_bundle = bnd
-            self._draft_source_py = src
-            self._draft_provider_stamp = stamp
-            self._draft_size = sz
-            self._draft_validation = validate_widget_bundle(bnd, source_code=src)
-        self.publish_state()
-        return True
+        return self._draft_step(self._draft_redo, self._draft_undo)
 
     # ------------------------------------------------------------------
     # Studio, Quick Peek, Scenes & Provenance Serialization
@@ -6453,13 +6897,18 @@ class WidgetBroker:
         with self._lock:
             self._studio_open = True
             self._studio_mode = mode if mode in ('browse', 'create', 'installed') else 'browse'
-            if edit_widget_id and edit_widget_id in self._placed:
-                pw = self._placed[edit_widget_id]
-                self._draft_bundle = json.loads(json.dumps(pw.bundle))
-                self._draft_source_py = pw.source_py
+            pw = self._placed.get(edit_widget_id) if edit_widget_id else None
+        if pw is not None:
+            self.cancel_studio_draft(quiet=True)
+            with self._lock:
+                # The owner placed it, so the preview may show what the card shows.
+                self._draft_clear()
+                self._draft_put((deepcopy(pw.bundle), pw.source_py, 'On your desktop', pw.size, True))
                 self._draft_editing_id = edit_widget_id
-                self._draft_size = pw.size
-                self._draft_validation = validate_widget_bundle(self._draft_bundle, source_code=self._draft_source_py)
+                self._draft_settings = dict(pw.settings)
+                self._draft_data, self._draft_state = pw.last_good_data, dict(pw.state)
+                self._draft_say('note', f"Editing {pw.bundle.get('name') or 'this widget'}. Describe a change, "
+                                        'then choose Update Widget.')
                 self._studio_mode = 'create'
         self._ensure_host_process()
         self.publish_state(raise_studio=True)
@@ -6538,6 +6987,7 @@ class WidgetBroker:
             'media.mpris': 'Reads playback state and local album artwork.',
             'continuity.peer': 'Reads your paired phone status and recent received files.',
             'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
+            widget_weather.SOURCE: 'Reads the forecast for the place you set. Weather data by Open-Meteo.com.',
             **widget_producers.READS,
         }
         wake_map = {
@@ -6558,6 +7008,10 @@ class WidgetBroker:
             'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
             **widget_producers.WAKES,
         }
+        every = self._refresh_interval(bundle)
+        if every:
+            span = f'{every // 3600} h' if every % 3600 == 0 else f'{max(1, every // 60)} min'
+            wake_map[src_t] = f'Wakes every {span} while visible; never while covered.'
         net_line = f"Contacts HTTPS: {', '.join(hosts)}." if hosts else 'Contacts nobody (offline).'
         updated_line = 'Draft preview'
         if w is not None:
@@ -6590,12 +7044,92 @@ class WidgetBroker:
             'error': w.last_error if w is not None else '',
         }
 
+    def _draft_facts(self, bundle: dict[str, Any], live: bool) -> list[str]:
+        """What a person should know before adding the draft, in plain words."""
+        origin = self.provenance_summary(bundle, None)
+        hosts = self._declared_hosts(bundle)
+        kind = self._source_type(bundle)
+        facts = []
+        if hosts:
+            facts.append(f"Gets its data from {' and '.join(hosts)}.")
+        elif kind == 'python':
+            facts.append('Works out what it shows on this computer. It contacts nobody.')
+        else:
+            facts.append(f"{origin['reads']} It contacts nobody.")
+        if kind == widget_weather.SOURCE:
+            facts.append('Weather data by Open-Meteo.com.')
+        if kind == 'python':
+            facts.append('Runs a small script in a sandbox that cannot see your files.')
+        every = self._refresh_interval(bundle)
+        if every:
+            span = (f'{every // 3600} hours' if every % 7200 == 0 else 'hour' if every == 3600
+                    else f'{max(1, every // 60)} minutes')
+            facts.append(f'Checks again every {span} while you can see it.')
+        if self._draft_notice == 'offline':
+            facts.append('Could not reach its data just now, so this preview shows example values.')
+        elif not live and (kind == 'python' or kind in NETWORK_SOURCES) and not self._draft_loading:
+            facts.append('This preview shows example values.')
+        return facts
+
+    def _draft_snapshot(self) -> dict[str, Any]:
+        author = self._author() if self._studio_open else None
+        job = self._draft_job
+        payload: dict[str, Any] = {
+            'empty': self._draft_bundle is None,
+            'working': job is not None,
+            'phase': job.phase if job else '',
+            'working_agent': job.agent if job else '',
+            'agent': self._author_label(author) if author else '',
+            'ideas': draft_ideas(author is not None) if self._draft_bundle is None else [],
+            'messages': list(self._draft_messages),
+            'editing_id': self._draft_editing_id,
+            'can_undo': bool(self._draft_undo) and self._draft_bundle is not None,
+            'can_redo': bool(self._draft_redo) and self._draft_bundle is not None,
+        }
+        bundle = self._draft_bundle
+        if bundle is None:
+            return payload
+        data = self._draft_data
+        notice = '' if self._draft_notice == 'offline' else self._draft_notice
+        live = data is not None
+        if data is None and not notice:
+            data = bundle.get('sample')
+        solved = solve_widget_layout(bundle, self._draft_size, data, settings=self._draft_settings,
+                                     state=self._draft_state, notice='' if data is not None else notice)
+        payload.update({
+            'name': str(bundle.get('name') or 'Custom Widget'),
+            'description': str(bundle.get('description') or ''),
+            'size': self._draft_size,
+            'sizes': list(bundle.get('sizes') or ['small', 'wide']),
+            'width': solved['width'],
+            'height': solved['height'],
+            'flipped': self._draft_flipped,
+            'tree': solved['tree'],
+            'provenance': self.provenance_summary(bundle, None),
+            'settings_schema': bundle.get('settings') or {},
+            'settings_values': _effective_settings(bundle, self._draft_settings),
+            'validation': {
+                'valid': bool(self._draft_validation.get('valid')),
+                'cell_count': int(self._draft_validation.get('cell_count', 12)),
+                'elapsed_ms': self._draft_validation.get('elapsed_ms', 0.0),
+                'errors': self._draft_validation.get('errors', []),
+            },
+            'stamp': self._draft_provider_stamp,
+            'has_python': bool(self._draft_source_py),
+            'live': live,
+            'loading': self._draft_loading,
+            'facts': self._draft_facts(bundle, live),
+            'code': {'manifest': json.dumps(bundle, indent=2, ensure_ascii=False),
+                     'source': self._draft_source_py or ''},
+        })
+        return payload
+
     @staticmethod
     def _shows_sample(w: PlacedWidget, src_type: Any, locked: bool) -> bool:
         """Sample data belongs to previews. Once a live source has answered or failed, no data means empty."""
-        if src_type in ('media.mpris', 'continuity.peer'):
+        if src_type in ('media.mpris', 'continuity.peer') or src_type in NETWORK_SOURCES:
             return False
-        return src_type == 'none' or not (w.last_updated_ts or w.last_error or locked)
+        return src_type == 'none' or not (w.last_updated_ts or w.last_attempt_ts or w.last_error or locked)
 
     def set_presentation_hidden(self, hidden):
         with self._lock:
@@ -6626,18 +7160,24 @@ class WidgetBroker:
                 visible_now = (self._widgets_shown() and self._matches_context(w)
                                and not (locked and personal)
                                and not (self._presentation_hidden and
-                                        (personal or src_type in ('habit.checkin', 'activities.live', 'media.mpris', 'python'))))
+                                        (personal or src_type in NETWORK_SOURCES   # a forecast names the owner's town
+                                         or src_type in ('habit.checkin', 'activities.live', 'media.mpris', 'python'))))
                 data_for_render = w.last_good_data
+                notice = w.notice
                 if locked and src_type == 'continuity.peer':
                     data_for_render = None
-                elif data_for_render is None and self._shows_sample(w, src_type, locked):
-                    data_for_render = w.bundle.get('sample')
+                elif data_for_render is None and not notice:
+                    if self._reaches_network(w.bundle) and not w.last_attempt_ts:
+                        notice = 'Loading…'  # never sample readings passed off as live ones
+                    elif self._shows_sample(w, src_type, locked):
+                        data_for_render = w.bundle.get('sample')
                 solved = solve_widget_layout(
                     w.bundle,
                     w.size,
                     data_for_render,
                     settings=w.settings,
                     state=w.state,
+                    notice='' if data_for_render is not None else notice,
                 )
                 widgets_payload.append({
                     'widget_id': w.widget_id,
@@ -6665,36 +7205,7 @@ class WidgetBroker:
                     'wakeup_count': w.wakeup_count,
                 })
 
-            draft_solved = solve_widget_layout(
-                self._draft_bundle,
-                self._draft_size,
-                self._draft_bundle.get('sample'),
-            )
-            draft_payload = {
-                'editing_id': self._draft_editing_id,
-                'name': str(self._draft_bundle.get('name') or 'Custom Widget'),
-                'description': str(self._draft_bundle.get('description') or ''),
-                'size': self._draft_size,
-                'sizes': list(self._draft_bundle.get('sizes') or ['small', 'wide']),
-                'width': draft_solved['width'],
-                'height': draft_solved['height'],
-                'flipped': self._draft_flipped,
-                'tree': draft_solved['tree'],
-                'provenance': self.provenance_summary(self._draft_bundle, None),
-                'settings_schema': self._draft_bundle.get('settings') or {},
-                'settings_values': _effective_settings(self._draft_bundle, {}),
-                'validation': {
-                    'valid': bool(self._draft_validation.get('valid')),
-                    'cell_count': int(self._draft_validation.get('cell_count', 12)),
-                    'elapsed_ms': self._draft_validation.get('elapsed_ms', 0.0),
-                    'errors': self._draft_validation.get('errors', []),
-                },
-                'stamp': self._draft_provider_stamp,
-                'messages': list(self._draft_messages[-10:]),
-                'can_undo': len(self._draft_undo) > 0,
-                'can_redo': len(self._draft_redo) > 0,
-                'has_python': bool(self._draft_source_py),
-            }
+            draft_payload = self._draft_snapshot()
 
             return {
                 'op': 'state',
@@ -6864,18 +7375,22 @@ class WidgetBroker:
             item = next((c for c in builtin_catalog() if c['template_id'] == tid), None)
             if item is not None:
                 if bool(msg.get('customize_first')):
-                    self.load_into_studio_draft(item['bundle'], None, note=item['prompt_card'], stamp='Curated Template')
+                    self.load_into_studio_draft(
+                        item['bundle'], None, stamp='Ready-made', trusted=True,
+                        note=f"Started from {item['bundle']['name']}. Describe a change, or add it as it is.")
                 else:
                     self.install_widget(item['bundle'], output=str(msg.get('output') or ''))
         elif op == 'draft_prompt':
-            self.generate_studio_draft(
-                str(msg.get('prompt') or ''),
-                refine=bool(msg.get('refine')),
-            )
+            self.start_studio_draft(str(msg.get('prompt') or ''),
+                                    refine=None if msg.get('refine') is None else bool(msg['refine']))
+        elif op == 'draft_cancel':
+            self.cancel_studio_draft()
+        elif op == 'draft_reset':
+            self.reset_studio_draft()
         elif op == 'draft_size':
             sz = str(msg.get('size') or 'wide')
             with self._lock:
-                if sz in SIZE_DIMENSIONS:
+                if sz in SIZE_DIMENSIONS and self._draft_bundle is not None:
                     self._draft_size = sz
                     if sz not in (self._draft_bundle.get('sizes') or []):
                         self._draft_bundle.setdefault('sizes', []).append(sz)
@@ -6888,11 +7403,16 @@ class WidgetBroker:
             skey = str(msg.get('key') or '')
             sval = msg.get('value')
             with self._lock:
-                if skey and isinstance(self._draft_bundle.get('settings', {}).get(skey), dict):
-                    self._draft_bundle['settings'][skey]['default'] = sval
-                    if isinstance(self._draft_bundle.get('sample'), dict) and skey in self._draft_bundle['sample']:
-                        self._draft_bundle['sample'][skey] = sval
-                    self._draft_validation = validate_widget_bundle(self._draft_bundle, source_code=self._draft_source_py)
+                draft = self._draft_bundle or {}
+                if skey and isinstance((draft.get('settings') or {}).get(skey), dict):
+                    draft['settings'][skey]['default'] = sval
+                    if skey in self._draft_settings:
+                        self._draft_settings[skey] = sval
+                    if isinstance(draft.get('sample'), dict) and skey in draft['sample']:
+                        draft['sample'][skey] = sval
+                    self._draft_validation = validate_widget_bundle(draft, source_code=self._draft_source_py)
+                    self._draft_live_reset()
+            self._draft_refresh_live()
             self.publish_state()
         elif op == 'draft_undo':
             self.draft_undo()
@@ -6900,7 +7420,9 @@ class WidgetBroker:
             self.draft_redo()
         elif op == 'draft_commit':
             with self._lock:
-                bnd = json.loads(json.dumps(self._draft_bundle))
+                if self._draft_bundle is None or self._draft_job is not None:
+                    return {'ok': False, 'error': 'There is no finished draft to add.'}
+                bnd = deepcopy(self._draft_bundle)
                 src = self._draft_source_py
                 edit_id = self._draft_editing_id
                 sz = self._draft_size
@@ -6911,9 +7433,12 @@ class WidgetBroker:
                 if edit_id and output:  # An edit keeps its cell unless it changes displays.
                     self.set_widget_output(edit_id, output)
                 with self._lock:
-                    self._draft_editing_id = ''
+                    self._draft_clear()     # the next visit to Create starts fresh
                     self._studio_mode = 'installed'
                 self.publish_state()
+            return res
+        elif op == 'widget_reveal_files':
+            return self.reveal_widget_files(str(msg.get('widget_id') or ''))
         elif op == 'widget_move':
             wid = str(msg.get('widget_id') or '')
             with self._lock:
@@ -7088,7 +7613,7 @@ class WidgetBroker:
                 if not w.occluded and self._matches_context(w) and self._shows_wall_time(w):
                     self._refresh_widget(w, reason='clock_format')
             # A draft made from a template carries the catalog's sample times.
-            sample = self._draft_bundle.get('sample') or {}
+            sample = (self._draft_bundle or {}).get('sample') or {}
             fresh = next(item['bundle']['sample'] for item in builtin_catalog()
                          if item['template_id'] == 'up-next-calendar')
             if [clock_format.parse_time(str(sample.get('when_label')).rpartition(' · ')[2]),

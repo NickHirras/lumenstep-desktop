@@ -297,8 +297,11 @@ def _create(broker, prompt):
     if not prompt:
         broker.show_studio(mode='create')
         return dict(lines=['Opening Create My Widget'])
-    result = _ok(broker.generate_studio_draft(prompt, refine=False), 'Could not create a draft.')
-    broker.show_studio(mode='create')
+    broker.show_studio(mode='create')   # first, so a connected assistant is found
+    result = _ok(broker.start_studio_draft(prompt, refine=False), 'Could not create a draft.')
+    if result.get('working'):
+        return dict(working=True, agent=result['agent'],
+                    lines=[f"{result['agent']} is making it. Create My Widget shows the draft when it is ready."])
     bundle, validation = result['bundle'], result['validation']
     return dict(draft=bundle, summary=result['summary'], stamp=result['stamp'],
                 validation=dict(valid=validation['valid'], elapsed_ms=validation['elapsed_ms'],

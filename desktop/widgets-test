@@ -42,6 +42,8 @@ if [[ ${1:-} == session ]]; then
             --output HEADLESS-2 --custom-mode 1536x960 --pos 1920,0
         python3 -Bu /desktop/test_widgets.py displays /shots | tee "$out/widgets.log"
     else
+        # The assistant and the services a widget reads are canned here. The two-display session has neither.
+        export LUMEN_ASSISTANT_TEST=1 LUMEN_WIDGET_HTTP_TEST="$XDG_RUNTIME_DIR/lumen-widget-http-test.json"
         wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
         python3 -Bu /desktop/test_widgets.py wayland "$suite" /shots | tee "$out/widgets.log"
     fi

@@ -328,7 +328,7 @@ Type `/widgets` to see each placed widget with its ID, size, display, position, 
 | `/widgets disable` and `/widgets enable` | Hide or show every widget. The layout and settings stay. `off` and `on` also work |
 | `/widgets peek` | Toggle Quick Peek |
 | `/widgets browse` | Open Browse Widgets |
-| `/widgets create Countdown to Mom's birthday` | Draft a widget and open it in Studio for review. Leave out the description to start in Studio |
+| `/widgets create Countdown to Mom's birthday` | Open Create My Widget with a draft for review. A ready-made widget appears at once. Anything else is written in the background by the assistant you connected, and the console says so. Leave out the description to start empty |
 | `/widgets validate PATH` | Check a widget’s fields, contrast and all 12 layout cells |
 | `/widgets import PATH` | Preview a `.lumenwidget` bundle or widget folder in Studio. Nothing is placed or granted until you add it |
 | `/widgets move ID DISPLAY` | Move a widget to another display, by connector such as `DP-9` or part of its name. Press **Tab** to list the displays |

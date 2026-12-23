@@ -1521,58 +1521,7 @@ class ActionsBroker:
 
     def _active_ai_provider_info(self) -> dict | None:
         """Resolve the connected Assistant provider/model and On-this-device vs Online provenance."""
-        if not self._assistant_available():
-            return None
-        assistant = self.desktop.assistant
-        on_device = assistant_drivers.test_mode_enabled()
-        if hasattr(assistant, 'providers_snapshot'):
-            provs = assistant.providers_snapshot() or []
-            signed_in = [p for p in provs if isinstance(p, dict) and p.get('authState') == 'signed_in']
-            if not signed_in:
-                return None
-            def_id = getattr(getattr(assistant, 'config', None), 'default_provider', 'claude')
-            chosen = next((p for p in signed_in if p.get('id') == def_id), signed_in[0])
-            pid = str(chosen.get('id') or 'claude')
-            pname = str(chosen.get('name') or pid)
-            mid = str(chosen.get('defaultModel') or '')
-            mlabel = str(chosen.get('defaultModelLabel') or mid or 'Default')
-            effort = str(chosen.get('defaultEffort') or '')
-            if hasattr(assistant, '_provider_spec'):
-                spec = dict(assistant._provider_spec(pid))
-            else:
-                spec = {'id': pid, 'name': pname, 'binary': pid, 'protocol': chosen.get('protocol', 'acp')}
-        else:
-            pid = str(getattr(assistant, 'provider_id', 'claude'))
-            pname = str(getattr(assistant, 'provider_name', 'Claude Code'))
-            mid = str(getattr(assistant, 'model', 'claude-opus-5-5'))
-            mlabel = str(getattr(assistant, 'model_label', 'Opus 5.5'))
-            effort = str(getattr(assistant, 'effort', 'high'))
-            spec = dict(
-                getattr(
-                    assistant,
-                    'provider_spec',
-                    {'id': pid, 'name': pname, 'binary': pid, 'protocol': 'claude_stream'},
-                )
-            )
-        location = 'local' if on_device else 'online'
-        if on_device:
-            badge = f'{pname} · {mlabel} · On this device'
-            destination = f'{pname} · {mlabel} · On this device'
-        else:
-            badge = f'Online · {pname} · {mlabel}'
-            destination = f'{pname} · {mlabel} (Online)'
-        return {
-            'provider_id': pid,
-            'provider_name': pname,
-            'model': mid,
-            'model_label': mlabel,
-            'effort': effort,
-            'on_device': on_device,
-            'location': location,
-            'badge': badge,
-            'destination': destination,
-            'spec': spec,
-        }
+        return assistant_drivers.connected_provider(getattr(self.desktop, 'assistant', None))
 
     def providers_snapshot(self) -> list[dict]:
         """Snapshot all registered selection service providers for System Settings → Actions & AI."""

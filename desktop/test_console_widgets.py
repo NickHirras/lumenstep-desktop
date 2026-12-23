@@ -41,7 +41,7 @@ class Fixture(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), XDG_CONFIG_HOME=str(self.root/'config'),
                                      XDG_STATE_HOME=str(self.root/'state'), XDG_RUNTIME_DIR=str(self.root),
                                      WAYLAND_DISPLAY='fixture', LUMEN_WIDGETS_NO_SPAWN='1',
-                                     LUMEN_WIDGETS_SYNC_PROVIDERS='1', LUMEN_WIDGETS_OFFLINE_SYNTH='1'))
+                                     LUMEN_WIDGETS_SYNC_PROVIDERS='1'))
         self.bundle = deepcopy(widgets.builtin_catalog()[0]['bundle'])
 
     def write(self, name, data):
