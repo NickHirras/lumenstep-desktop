@@ -32,7 +32,7 @@ rm -rf "$root_out" && mkdir -p "$root_out"
 
 echo "=== Suite 1: Subscription CLI Drivers & AssistantBroker Unit Tests ==="
 python3 -B desktop/test_assistant_drivers.py unit
-python3 -B -m unittest desktop/test_lumen_mcp.py
+python3 -B -m unittest desktop/test_assistant_playbooks.py desktop/test_assistant_mentions.py desktop/test_lumen_mcp.py
 
 if [[ ! -d build/Lumen.theme ]]; then
     podman run --rm --init --network=none --cpus=4 \

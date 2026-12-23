@@ -1450,6 +1450,36 @@ class LumenMCPUnitTests(unittest.TestCase):
                         self.assertTrue(console_tools._supported(dl_chip), dl_chip)
                         r_dl = broker.activate_outcome(tid, dl_chip)
                         self.assertTrue(r_dl['ok'], r_dl)
+
+                    # 4. Wave 5: Dictionary, Fonts, and Interface Builder (.gorm) MCP tools, Safe Mode approval & chips
+                    d_res = self.ctrl.execute_tool('dictionary_lookup', {'word': 'harbor'}, session_token=tok)
+                    self.assertTrue(d_res['ok'])
+                    if d_res.get('found'):
+                        self.assertEqual(recorded_outcomes[-1]['action'], 'open_dictionary')
+                        self.assertTrue(console_tools._supported(recorded_outcomes[-1]))
+
+                    f_res = self.ctrl.execute_tool('fonts_list_families', {'limit': 5}, session_token=tok)
+                    self.assertTrue(f_res['ok'])
+
+                    # projectcenter_compose_gorm is Tier 3 (requires approval in Safe Mode!)
+                    with self.assertRaisesRegex(PermissionError, 'approval'):
+                        self.ctrl.execute_tool(
+                            'projectcenter_compose_gorm',
+                            {'path': str(self.project), 'spec': {'windows': [{'title': 'Demo', 'width': 320, 'height': 200}]}},
+                            session_token=tok,
+                        )
+
+                    gorm_dir = self.project / 'Resources/MainMenu.gorm'
+                    gorm_dir.mkdir(parents=True, exist_ok=True)
+                    (gorm_dir / 'objects.gorm').write_bytes(b'GORM')
+                    for w5_chip in (
+                        {'action': 'open_dictionary', 'label': 'Open “harbor” in Dictionary', 'word': 'harbor'},
+                        {'action': 'open_fonts', 'label': 'Open DejaVu Sans in Fonts', 'family': 'DejaVu Sans'},
+                        {'action': 'open_gorm', 'label': 'Open MainMenu.gorm in Interface Builder', 'path': str(gorm_dir)},
+                    ):
+                        self.assertTrue(console_tools._supported(w5_chip), w5_chip)
+                        r_w5 = broker.activate_outcome(tid, w5_chip)
+                        self.assertTrue(r_w5['ok'], r_w5)
             finally:
                 broker.shutdown()
         finally:

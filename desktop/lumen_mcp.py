@@ -1441,6 +1441,8 @@ TOOL_DEFINITIONS: list[dict] = [
     },
     *__import__('terminal_mcp').TERMINAL_MCP_TOOLS,
     *__import__('camera_mcp').CAMERA_MCP_TOOLS,
+    *__import__('project_studio').GORM_STUDIO_MCP_TOOLS,
+    *__import__('reference_mcp').REFERENCE_MCP_TOOLS,
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1662,6 +1664,16 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
         import camera_mcp
 
         return camera_mcp.outcomes_for_camera_mcp_tool(name, args, result)
+
+    if name in ('projectcenter_compose_gorm', 'gorm_open_interface', 'gorm_get_active_window'):
+        import project_studio
+
+        return project_studio.outcomes_for_gorm_studio_tool(name, args, result)
+
+    if name.startswith(('dictionary_', 'fonts_')):
+        import reference_mcp
+
+        return reference_mcp.outcomes_for_reference_mcp_tool(name, args, result)
 
     if name == 'files_reveal':
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -5586,6 +5598,40 @@ class MCPController:
                 ),
                 full_access=full_access,
                 allowed_roots=None if full_access else allowed_folders,
+                is_locked=self.is_locked,
+            )
+
+        # --- Interface Builder (.gorm) Synthesis & Live Bridge ---
+        if name in ('projectcenter_compose_gorm', 'gorm_get_active_window', 'gorm_open_interface'):
+            import project_studio
+
+            return project_studio.dispatch_gorm_studio_tool(
+                name,
+                args,
+                home_dir=self.home_dir,
+                check_path=lambda p: self._check_safe_path(
+                    p, full_access=full_access, allowed_folders=allowed_folders
+                ),
+                get_context=self._dbus_app_mcp_get_context,
+                perform=self._dbus_app_mcp_perform,
+                launch=lambda argv: self._launch_native_app(
+                    'Interface Builder', argv, fallback_script='gorm/start'
+                ),
+                is_locked=self.is_locked,
+            )
+
+        # --- Dictionary & Fonts Offline Reference Bridges ---
+        if name.startswith(('dictionary_', 'fonts_')):
+            import reference_mcp
+
+            return reference_mcp.dispatch_reference_mcp_tool(
+                name,
+                args,
+                get_context=self._dbus_app_mcp_get_context,
+                perform=self._dbus_app_mcp_perform,
+                launch=lambda app, argv: self._launch_native_app(
+                    app, argv, fallback_script=f'{app.lower()}/start'
+                ),
                 is_locked=self.is_locked,
             )
 

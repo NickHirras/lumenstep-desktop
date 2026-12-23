@@ -2574,6 +2574,8 @@ class AssistantBroker:
                         or outcome.get('contact_id')
                         or outcome.get('message_id')
                         or outcome.get('session_id')
+                        or outcome.get('word')
+                        or outcome.get('family')
                         or outcome.get('package')
                         or outcome.get('query')
                         or ''
@@ -2592,6 +2594,8 @@ class AssistantBroker:
                             or x.get('contact_id')
                             or x.get('message_id')
                             or x.get('session_id')
+                            or x.get('word')
+                            or x.get('family')
                             or x.get('package')
                             or x.get('query')
                             or ''
@@ -2854,9 +2858,68 @@ class AssistantBroker:
                 perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
                 launch=lambda argv: self._run_on_desktop_main(
                     lambda: self.desktop
-                    and hasattr(self._broker if hasattr(self, '_broker') else self.desktop, 'open')
+                    and hasattr(self.desktop, 'open')
                     and self.desktop.open('Camera', args=argv)
                 ),
+                is_locked=lambda: self.lock_path.exists(),
+            )
+            if not res.get('ok') and res.get('error'):
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = str(res['error'])
+                self._broadcast_state()
+            return res
+
+        if action == 'open_gorm':
+            from lumen_mcp import is_protected_credential_path
+            import project_studio
+
+            if raw_path and is_protected_credential_path(raw_path, home=self.home_dir):
+                return {'ok': False, 'error': 'Access to credential directories is blocked.'}
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+
+            def _launch_gorm(argv):
+                if mcp is not None and hasattr(mcp, '_launch_native_app'):
+                    return mcp._launch_native_app('Interface Builder', argv, fallback_script='gorm/start')
+                if self.desktop is not None and hasattr(self.desktop, 'open'):
+                    self._run_on_desktop_main(lambda: self.desktop.open('Interface Builder', args=argv))
+                    return True
+                return False
+
+            res = project_studio.activate_gorm_outcome(
+                outcome,
+                get_context=getattr(mcp, '_dbus_app_mcp_get_context', lambda _bus: None),
+                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                launch=_launch_gorm,
+                home_dir=self.home_dir,
+                is_locked=lambda: self.lock_path.exists(),
+            )
+            if not res.get('ok') and res.get('error'):
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = str(res['error'])
+                self._broadcast_state()
+            return res
+
+        if action in ('open_dictionary', 'open_fonts'):
+            import reference_mcp
+
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+
+            def _launch_ref(app_name, argv):
+                if mcp is not None and hasattr(mcp, '_launch_native_app'):
+                    return mcp._launch_native_app(app_name, argv, fallback_script=f'{app_name.lower()}/start')
+                if self.desktop is not None and hasattr(self.desktop, 'open'):
+                    self._run_on_desktop_main(lambda: self.desktop.open(app_name, args=(argv or None)))
+                    return True
+                return False
+
+            res = reference_mcp.activate_reference_outcome(
+                outcome,
+                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                launch=_launch_ref,
                 is_locked=lambda: self.lock_path.exists(),
             )
             if not res.get('ok') and res.get('error'):
@@ -2882,7 +2945,10 @@ class AssistantBroker:
                 'Watch': ('LumenWatch', 'org.lumenstep.tv'),
                 'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
                 'ProjectCenter': ('ProjectCenter', 'org.lumenstep.projectcenter'),
+                'Interface Builder': ('InterfaceBuilder', 'org.lumenstep.gorm'),
                 'Camera': ('LumenCamera', 'org.lumenstep.camera'),
+                'Dictionary': ('LumenDictionary', 'org.lumenstep.dictionary'),
+                'Fonts': ('LumenFonts', 'org.lumenstep.fonts'),
             }
             if app_name not in allowed_apps:
                 return {'ok': False, 'error': f'Unsupported app target: {app_name}'}

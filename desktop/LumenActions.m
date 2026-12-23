@@ -2333,8 +2333,8 @@ int main(int argc, char **argv) {
         [gSelectionMeta setObject:[NSNumber numberWithBool:NO] forKey:@"editable"];
     }
 
-    // Send ONLY classification metadata to the broker — zero selection bytes!
-    NSDictionary *metaMsg = [NSDictionary dictionaryWithObjectsAndKeys:
+    // Send classification metadata only. One exception follows: a short word.
+    NSMutableDictionary *metaMsg = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"selection_meta", @"op",
         [gSelectionMeta objectForKey:@"protected"] ?: [NSNumber numberWithBool:NO], @"protected",
         [gSelectionMeta objectForKey:@"types"] ?: [NSArray array], @"types",
@@ -2343,6 +2343,14 @@ int main(int argc, char **argv) {
         [gSelectionMeta objectForKey:@"revision"] ?: [NSNumber numberWithInt:0], @"revision",
         [gSelectionMeta objectForKey:@"line_count"] ?: [NSNumber numberWithInt:1], @"line_count",
         [gSelectionMeta objectForKey:@"char_count"] ?: [NSNumber numberWithInt:0], @"char_count", nil];
+    // The local shell shows this word's offline definition. It never stores, logs or forwards it.
+    if ([[gSelectionMeta objectForKey:@"types"] containsObject:@"word"] &&
+        ![[gSelectionMeta objectForKey:@"protected"] boolValue]) {
+        NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 250);
+        NSString *word = [peek objectForKey:@"text"];
+        if ([[peek objectForKey:@"ok"] boolValue] && [word isKindOfClass:[NSString class]] && [word length] <= 48)
+            [metaMsg setObject:word forKey:@"word"];
+    }
     sendBrokerJSON(metaMsg);
 
     for (int i = 0; i < 8; i++) {
