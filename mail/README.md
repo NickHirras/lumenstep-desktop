@@ -57,5 +57,5 @@ Run these commands from the repository root.
 - `bash calendar/test-deep-links` opens exact messages, local and online, on native Wayland.
 - `./lumen mail-test` builds and exercises the offline preview.
 - After [building the account test image](../docs/connected-apps.md#repeat-the-isolated-checks), run `bash mail/online-test` for LumenMail with synthetic accounts. Use `LUMEN_TEST_APPEARANCE=dark bash mail/online-test` for dark mode.
-- `bash google/connected-test` exercises the packaged apps on a private Wayland desktop. Run `LUMEN_MAIL_NOTIFICATIONS_TEST=1 bash google/connected-test` to verify grouping and activation with a synthetic burst. Repeat with `LUMEN_SHELL_UI=appkit` for the alternate panel.
+- `bash google/connected-test` exercises the packaged apps on a private Wayland desktop. Run `LUMEN_MAIL_NOTIFICATIONS_TEST=1 bash google/connected-test` to verify grouping and activation with a synthetic burst.
 - For native keyboard, live appearance, AT-SPI, Orca focus and clean exit, build the theme and run `bash mail/native-test` with `LUMEN_TEST_IMAGE` set to the image described in [desktop/accessibility-test](../desktop/accessibility-test). The test runs a private labwc seat and a fake account service with external networking disabled.

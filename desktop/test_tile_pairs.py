@@ -31,7 +31,6 @@ from tile_pairs import (
     LAYOUT_QUARTERS,
     LAYOUT_STACK,
     LAYOUT_THIRDS,
-    TILE_UNIT,
     TilePairsController,
     default_cuts,
     pair_accessible_label,
@@ -370,13 +369,8 @@ def _run_shell_integration(shell_ui: str):
         desktop = shell.Desktop()
 
     try:
-        if shell_ui == 'appkit':
-            pump(6.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-            out_name = next(iter(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.5)
-            out_name = 'HEADLESS-1'
+        pump(6.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
+        out_name = next(iter(desktop.layers.sizes))
 
         if desktop.settings.appearance.effective_scheme() == 'dark':
             desktop.toggle_scheme()
@@ -534,29 +528,16 @@ def _run_shell_integration(shell_ui: str):
 
         # Capture restored 60/40 split-screen app pair + Dock Tile Pair context menu (Light & Dark)!
         pk = pair_key(saved_pair['id'])
-        if shell_ui == 'gtk':
-            view = next(iter(desktop.views.values()))
-            desktop.launcher.popup(view, pk, context=True)
-            pump(0.45)
-            capture(f'{shell_ui}-pair-restored-menu-light.png')
-            desktop.toggle_scheme()
-            pump(0.45)
-            desktop.launcher.popup(view, pk, context=True)
-            pump(0.35)
-            capture(f'{shell_ui}-pair-restored-menu-dark.png')
-            desktop.toggle_scheme()
-            desktop.launcher.close_menu()
-        else:
-            desktop.layers.launcher.menu(pk, {'output': out_name, 'offset': 210, 'bottom': 80}, context=True)
-            pump(0.45)
-            capture(f'{shell_ui}-pair-restored-menu-light.png')
-            desktop.toggle_scheme()
-            pump(0.45)
-            desktop.layers.launcher.menu(pk, {'output': out_name, 'offset': 210, 'bottom': 80}, context=True)
-            pump(0.35)
-            capture(f'{shell_ui}-pair-restored-menu-dark.png')
-            desktop.toggle_scheme()
-            desktop.layers.launcher.close_menu()
+        desktop.layers.launcher.menu(pk, {'output': out_name, 'offset': 210, 'bottom': 80}, context=True)
+        pump(0.45)
+        capture(f'{shell_ui}-pair-restored-menu-light.png')
+        desktop.toggle_scheme()
+        pump(0.45)
+        desktop.layers.launcher.menu(pk, {'output': out_name, 'offset': 210, 'bottom': 80}, context=True)
+        pump(0.35)
+        capture(f'{shell_ui}-pair-restored-menu-dark.png')
+        desktop.toggle_scheme()
+        desktop.layers.launcher.close_menu()
         print(f'[{shell_ui}] 5. Closed & relaunched pinned Tile Pair into exact 60/40 group + no duplicate on re-click')
 
         # Close Alpha & Beta before testing min-size fallback.
@@ -596,8 +577,7 @@ def _run_shell_integration(shell_ui: str):
         assert desktop.launcher.pins.pairs == []
         print(f'[{shell_ui}] 7. Rename, Reduce Motion (0 ms), and Remove Tile Pair verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None
+        assert desktop.layers is not None
     finally:
         for w in list(desktop.switcher.live_windows):
             if w.get('app_id') in ('AlphaNotes', 'BetaCanvas', 'WideStudio'):

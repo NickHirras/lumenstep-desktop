@@ -207,13 +207,12 @@ class Notifications(Store):
         super().__init__(profile if personal else None)
         self.desktop, self.out = desktop, out
         self.runtime = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
-        self.history = self.cue = self.panel_focus = None
+        self.history = self.cue = None
         self.gaps = {}
-        self.pending = self.animation = self._bell_timer = 0
-        self._bell_swing = Spring(0.0, (34.0, 0.42), quantum=0.008)
+        self.pending = self.animation = 0
         self.known = set()
         self.theme = None
-        desktop.global_menu.borrowed_focus = lambda: self.history or self.panel_focus
+        desktop.global_menu.borrowed_focus = lambda: self.history
         self.start(desktop.global_menu.bus)
         if personal and os.getenv('LUMEN_INSTALLED') and Path('/usr/lib/lumenstep/work/mail/start').is_file():
             from mail_alerts import MailAlerts
@@ -238,21 +237,6 @@ class Notifications(Store):
         else:
             self._fast_poll = GLib.timeout_add(200, self.poll)
 
-    def attach(self, view, bar):
-        view.panel.connect("focus-in-event", self.panel_focused)
-        view.cue = Gtk.DrawingArea()
-        view.cue.set_has_window(False)
-        view.cue.connect('draw', self.draw, view.monitor)
-        view.cue.get_accessible().set_role(Atk.Role.STATUSBAR)
-        bar.pack_start(view.cue, True, True, 0)
-        view.bell = Gtk.Button()
-        view.bell.set_name('notifications')
-        view.bell.add(Gtk.Image())
-        view.bell.set_size_request(SIZE['target'], -1)
-        view.bell.connect('clicked', lambda *_: self.toggle(view.monitor))
-        bar.pack_end(view.bell, False, False, 0)
-        self.changed()
-
     def changed(self):
         console = getattr(self.desktop, 'console', None)
         if console:
@@ -273,17 +257,8 @@ class Notifications(Store):
         self.label = f'Notifications, {counts[0]} {verb} attention, {counts[1]} new {groups}'
         if live_count > 0:
             self.label += f', {live_count} live activit{"y" if live_count == 1 else "ies"}'
-        swing = 0.0 if reduced_motion() else self._bell_swing.value
-        self.image = bell(palette, counts, swing)
-        if self.desktop.layers:
-            self.desktop.layers.panel.redraw()
-        else:
-            for view in self.desktop.views.values():
-                view.bell.get_child().set_from_surface(self.image)
-                view.bell.get_accessible().set_name(self.label)
-                view.bell.get_accessible().set_description('Show notifications (Super+N)')
-                if act is not None:
-                    act.sync_view(view)
+        self.image = bell(palette, counts)
+        self.desktop.layers.panel.redraw()
         if self.history:
             self.history.dnd.set_active(self.dnd)
             self.history.sync()
@@ -355,10 +330,9 @@ class Notifications(Store):
 
     def quiet(self):
         d = self.desktop
-        return (self.dnd or self.history or self.panel_focus or self.private()
+        return (self.dnd or self.history or self.private()
                 or (self.runtime/'locked').exists() or self.focused().get('fullscreen')
-                or Gtk.grab_get_current() or (d.menu and d.menu.get_visible())
-                or (d.settings.popover and d.settings.popover.get_visible())
+                or Gtk.grab_get_current()
                 or (getattr(d, 'clock_popover', None) and d.clock_popover.is_open())
                 or (getattr(d, 'privacy', None) and d.privacy.is_open())
                 or (d.layers and (d.layers.panel.popup or d.layers.controls.output or d.settings.power_controls.output)))
@@ -400,11 +374,7 @@ class Notifications(Store):
         return True
 
     def available(self, monitor):
-        view = self.desktop.views.get(monitor)
-        if not view:
-            return 0
-        width = (self.gaps.get(monitor, 0) if self.desktop.layers
-                 else view.cue.get_allocated_width())
+        width = self.gaps.get(monitor, 0)
         return min(POLICY['cueMax'], width - 2*GAP)
 
     def activate(self, entry, key):
@@ -450,37 +420,6 @@ class Notifications(Store):
         level = 'critical' if entry.hazard_level == 'critical' else 'low'
         return power.play_battery_tone(level, runtime_dir=self.runtime)
 
-    def ring_bell(self):
-        if self.desktop.layers or not self.desktop.views or reduced_motion():
-            return
-        now = time.monotonic()
-        self._bell_swing.destination = 0.0
-        self._bell_swing.velocity = 10.5
-        self._bell_swing.updated = now
-        self._bell_swing.end = now + 1.5
-        if not self._bell_timer:
-            self._bell_timer = GLib.timeout_add(16, self._tick_bell)
-
-    def _tick_bell(self):
-        if reduced_motion() or not self.desktop.views:
-            self._bell_swing.target(0.0, reduced=True)
-            self._bell_timer = 0
-            self._paint_bell_views()
-            return False
-        moving = self._bell_swing.advance()
-        self._paint_bell_views()
-        if not moving:
-            self._bell_timer = 0
-            return False
-        return True
-
-    def _paint_bell_views(self):
-        palette = self.desktop.settings.appearance.effective_palette()
-        swing = 0.0 if reduced_motion() else self._bell_swing.value
-        self.image = bell(palette, self.counts(), swing)
-        for view in self.desktop.views.values():
-            view.bell.get_child().set_from_surface(self.image)
-
     def present(self, entry, hints):
         active = self.desktop.global_menu.current
         if entry.mail_target and active and active[1] == 'Mail':
@@ -495,14 +434,9 @@ class Notifications(Store):
         self.cue = (entry, monitor, width, image, self.output())
         self._watch_visibility()
         self.cue_text = text
-        if not self.desktop.layers:
-            status = self.desktop.views[monitor].cue.get_accessible()
-            status.set_name(text)
-            status.emit('visible-data-changed')
         self.started = time.monotonic()
         self.animate = (Gtk.Settings.get_default().get_property('gtk-enable-animations')
                         and os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', '1', 'true'))
-        self.ring_bell()
         self.frame()
         return True
 
@@ -531,24 +465,11 @@ class Notifications(Store):
             if self.animation:
                 GLib.source_remove(self.animation)
                 self.animation = 0
-            view = self.desktop.views.get(self.cue[1])
-            if view and not self.desktop.layers:
-                view.cue.get_accessible().set_name('')
             self.cue = None
             self.paint()
 
     def paint(self):
-        if self.desktop.layers:
-            self.desktop.layers.panel.redraw()
-        else:
-            for view in self.desktop.views.values():
-                view.cue.queue_draw()
-
-    def draw(self, area, context, monitor):
-        if self.cue and monitor == self.cue[1] and self.available(monitor) >= self.cue[2]:
-            context.set_source_surface(self.cue[3], area.get_allocated_width()-GAP-self.cue[2],
-                                       (area.get_allocated_height()-SIZE['control'])/2)
-            context.paint_with_alpha(self.alpha)
+        self.desktop.layers.panel.redraw()
 
     def hide(self):
         if self.history:
@@ -559,8 +480,6 @@ class Notifications(Store):
                 act.sync_appearance()
 
     def toggle(self, monitor=None, *, focus_activities=False):
-        self.release_panel()
-        self.ring_bell()
         if self.history:
             if focus_activities and getattr(self.history, 'activity_rows', None):
                 self.history.set_activities_open(True)
@@ -576,44 +495,14 @@ class Notifications(Store):
             self.desktop.layers.send('panelDismiss')
         self.history = History(self, monitor, focus_activities=focus_activities)
         self._watch_visibility()
-        view = self.desktop.views.get(monitor)
-        if view is not None and not self.desktop.layers:
-            appearance.highlight_panel_anchor(self.history.window, view.bell)
         act = _activities_controller(self.desktop)
         if act is not None:
             act.sync_appearance()
 
-    def release_panel(self):
-        if self.panel_focus:
-            Layer.set_keyboard_mode(self.panel_focus, Layer.KeyboardMode.NONE)
-            self.panel_focus = None
-
     def focus_panel(self):
         self.hide()
         self.stop_cue()
-        if self.desktop.layers:
-            self.desktop.layers.send('panelFocus', output=self.output())
-        elif (view := self.desktop.views.get(self.monitor())):
-            self.release_panel()
-            self.panel_focus = view.panel
-            Layer.set_keyboard_mode(view.panel, Layer.KeyboardMode.EXCLUSIVE)
-            # The change takes effect on the next layer commit. Grabbing a
-            # popup before keyboard enter sends Return to the previous app.
-            view.panel.queue_draw()
-            if view.panel.has_toplevel_focus():
-                self.panel_focused(view.panel)
-
-    def panel_focused(self, panel, event=None):
-        if panel != self.panel_focus:
-            return False
-        if self.desktop.menu and self.desktop.menu.get_visible():
-            return False
-        star = panel.get_child().get_children()[0]
-        star.grab_focus()
-        star.clicked()
-        self.desktop.menu.connect('deactivate', lambda *_: self.release_panel())
-        self.desktop.menu.select_first(True)
-        return False
+        self.desktop.layers.send('panelFocus', output=self.output())
 
 
 

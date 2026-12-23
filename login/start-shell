@@ -26,7 +26,7 @@ exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
     --setenv USER "$LUMEN_SEAT_USER" --setenv LOGNAME "$LUMEN_SEAT_USER" --setenv HOME /home/lumen --setenv XDG_RUNTIME_DIR /run/lumen \
     --setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY" --setenv XDG_SESSION_TYPE wayland \
     --setenv LUMEN_RUN /run/lumen --setenv XDG_CURRENT_DESKTOP LumenStep --setenv LUMEN_LOGIN 1 --setenv LUMEN_NATIVE 1 \
-    --setenv LUMEN_SHELL_UI "${LUMEN_SHELL_UI:-}" --setenv LUMEN_SESSION 1 --setenv PYTHONDONTWRITEBYTECODE 1 \
+    --setenv LUMEN_SESSION 1 --setenv PYTHONDONTWRITEBYTECODE 1 \
     /bin/bash -ec '
         mkdir -p "$HOME/GNUstep/Library" "$HOME/.local/share"
         if [[ -z ${LUMEN_PERSONAL:-} ]]; then cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp/; fi

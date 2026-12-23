@@ -151,10 +151,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
 
     # Verify shell backend initialized as requested
     pump(1.2, lambda: desktop.workspaces.sock is not None and desktop.switcher.sock is not None)
-    if shell_ui == 'appkit':
-        pump(3.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-    else:
-        assert desktop.layers is None
+    pump(3.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
     # Helper client for direct workspace commands (matches shell protocol)
     def ws_cmd(payload: dict):
@@ -199,12 +196,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         # 1. Calm single-desk start
         st = read_ws_state()
         assert st['count'] == 1 and st['active'] == 0 and st['workspaces'][0]['name'] == 'Desk 1', st
-        if shell_ui == 'gtk':
-            view = next(iter(desktop.views.values()))
-            pill = desktop.workspaces._pills[view]['button']
-            assert not pill.get_visible(), 'Workspace pill must stay hidden at 1 workspace'
-        else:
-            assert not desktop.workspaces.panel_model()['visible']
+        assert not desktop.workspaces.panel_model()['visible']
         print(f'[{mode}/{shell_ui}] 1. Calm single-desk default verified')
 
         # Open first window on Desk 1
@@ -219,20 +211,14 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         # 2. Create Desk 2 via Ctrl+Super+N (keybind -> compositor) and verify pill reveals
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'n', '-m', 'logo', '-m', 'ctrl')
         pump(1.5, lambda: desktop.workspaces.count == 2 and desktop.workspaces.active == 1)
-        if shell_ui == 'gtk':
-            assert pill.get_visible(), 'Workspace pill must appear at 2+ workspaces'
-        else:
-            assert desktop.workspaces.panel_model()['visible']
+        assert desktop.workspaces.panel_model()['visible']
         # Also create Desk 3 to verify AT-SPI "Workspaces, Desk 2 of 3"
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'n', '-m', 'logo', '-m', 'ctrl')
         pump(1.5, lambda: desktop.workspaces.count == 3 and desktop.workspaces.active == 2)
         keys('-M', 'ctrl', '-M', 'logo', '-k', '2', '-m', 'logo', '-m', 'ctrl')
         pump(1.5, lambda: desktop.workspaces.active == 1)
         assert desktop.workspaces.accessible_label() == 'Workspaces, Desk 2 of 3', desktop.workspaces.accessible_label()
-        if shell_ui == 'gtk':
-            assert pill.get_accessible().get_name() == 'Workspaces, Desk 2 of 3'
-        else:
-            assert desktop.workspaces.panel_model()['accessibleLabel'] == 'Workspaces, Desk 2 of 3'
+        assert desktop.workspaces.panel_model()['accessibleLabel'] == 'Workspaces, Desk 2 of 3'
         # Toggle popover with Ctrl+Super+W and dismiss with Escape
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'w', '-m', 'logo', '-m', 'ctrl')
         pump(1.0, lambda: desktop.workspaces.is_open())
@@ -334,29 +320,17 @@ def _run_integration(mode: str, shell_ui: str) -> None:
                 desktop.toggle_scheme()
                 pump(0.5)
             desktop.workspaces.sync_appearance()
-            if shell_ui == 'gtk':
-                mon = next(iter(desktop.views))
-                desktop.workspaces.toggle(mon)
-                pump(0.6)
-                capture('gtk-light-pill-popover.png')
-                desktop.toggle_scheme()
-                pump(0.6)
-                desktop.workspaces.sync_appearance()
-                pump(0.3)
-                capture('gtk-dark-pill-popover.png')
-                desktop.workspaces.hide()
-            else:
-                out_name = next(iter(desktop.layers.sizes))
-                w = desktop.layers.sizes[out_name][0]
-                desktop.workspaces.toggle_native(desktop.layers, out_name, max(160, w - 260))
-                pump(0.6)
-                capture('appkit-light-pill-popover.png')
-                desktop.toggle_scheme()
-                pump(0.6)
-                desktop.workspaces.sync_appearance()
-                pump(0.4)
-                capture('appkit-dark-pill-popover.png')
-                desktop.workspaces.hide()
+            out_name = next(iter(desktop.layers.sizes))
+            w = desktop.layers.sizes[out_name][0]
+            desktop.workspaces.toggle_native(desktop.layers, out_name, max(160, w - 260))
+            pump(0.6)
+            capture('appkit-light-pill-popover.png')
+            desktop.toggle_scheme()
+            pump(0.6)
+            desktop.workspaces.sync_appearance()
+            pump(0.4)
+            capture('appkit-dark-pill-popover.png')
+            desktop.workspaces.hide()
             # Switch back to Light mode
             if desktop.settings.appearance.effective_scheme() == 'dark':
                 desktop.toggle_scheme()
@@ -375,10 +349,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         assert 'Alpha Notes' in post_rm and 'Beta Canvas' in post_rm, f'Windows lost on remove: {post_rm}'
         assert post_rm['Beta Canvas']['workspace'] == 0, post_rm
         assert post_rm['Alpha Notes']['workspace'] == 0, post_rm
-        if shell_ui == 'gtk':
-            assert not pill.get_visible(), 'Pill must hide again when back to 1 workspace'
-        else:
-            assert not desktop.workspaces.panel_model()['visible']
+        assert not desktop.workspaces.panel_model()['visible']
         print(f'[{mode}/{shell_ui}] 5. Zero-data-loss workspace removal verified')
 
         # 7. Reduce Motion (0 ms) check
@@ -392,7 +363,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
             assert desktop.workspaces.is_reduced_motion() is True
             desktop.workspaces.switch(index=0)
             pump(0.6, lambda: desktop.workspaces.active == 0)
-            assert not desktop.workspaces._dot_spring.active, 'Dot spring must settle immediately under Reduce Motion'
+            assert desktop.workspaces.panel_model()['reducedMotion']
         finally:
             rm_flag.unlink(missing_ok=True)
         desktop.workspaces.remove(1)
@@ -426,8 +397,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         assert read_ws_state()['active'] == 1
         print(f'[{mode}/{shell_ui}] 7. Session restore round-trip verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None, 'AppKit layers dropped during workspaces test'
+        assert desktop.layers is not None, 'AppKit layers dropped during workspaces test'
     finally:
         desktop.workspaces.shutdown()
         if desktop.layers:

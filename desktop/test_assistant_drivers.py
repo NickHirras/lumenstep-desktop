@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -1755,9 +1753,8 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         return any(w.get('app_id') == app_id for w in desktop.switcher.live_windows)
 
     def save_shot(name: str) -> None:
-        if shell_ui == 'gtk':
-            dest = shots_dir / f'{name}.png'
-            subprocess.run(['grim', str(dest)], check=True)
+        dest = shots_dir / f'{name}.png'
+        subprocess.run(['grim', str(dest)], check=True)
 
     def assistant_ui_ctx() -> dict:
         res = desktop.mcp._dbus_app_mcp_get_context('org.lumenstep.assistant')
@@ -1768,8 +1765,6 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         return res if isinstance(res, dict) else {}
 
     def both_shots(name: str) -> None:
-        if shell_ui != 'gtk':
-            return
         harness.pump(0.35)
         save_shot(f'{name}-light')
         desktop.settings.appearance.set_mode('dark')
@@ -1802,12 +1797,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         assert '"lumenstep"' in clip_txt and 'lumen-mcp' in clip_txt, f'Unexpected MCP config snippet: {clip_txt}'
 
         # Dark mode Settings screenshot
-        if shell_ui == 'gtk':
-            desktop.settings.appearance.set_mode('dark')
-            harness.pump(0.45)
-            save_shot('settings-actions-ai-dark')
-            desktop.settings.appearance.set_mode('light')
-            harness.pump(0.35)
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.45)
+        save_shot('settings-actions-ai-dark')
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.35)
 
         subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
         harness.wait(lambda: not exists('LumenSettings'), timeout=6)
@@ -1948,12 +1942,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         harness.wait(lambda: assistant_ui_ctx().get('has_pending_approval') is True, timeout=8)
         harness.pump(0.35)
         save_shot('assistant-tiled-inline-approval-light')
-        if shell_ui == 'gtk':
-            desktop.settings.appearance.set_mode('dark')
-            harness.pump(0.45)
-            save_shot('assistant-tiled-inline-approval-dark')
-            desktop.settings.appearance.set_mode('light')
-            harness.pump(0.35)
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.45)
+        save_shot('assistant-tiled-inline-approval-dark')
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.35)
 
         # Purposeful Lifetime: close LumenAssistant window while approval/turn is active!
         subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenAssistant'], check=False)
@@ -2010,19 +2003,18 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         code_end = transcript.index('done') + len('done')
         assistant_ui_perform('select_feed_range', {'location': span_start, 'length': code_end - span_start})
         harness.pump(0.2)
-        if shell_ui == 'gtk':
-            desktop.settings.appearance.set_mode('dark')
-            harness.pump(0.4)
-            subprocess.run(['wlrctl', 'pointer', 'move', '-9999', '-9999'], check=False)
-            subprocess.run(['wlrctl', 'pointer', 'move', '1120', '290'], check=False)
-            harness.pump(0.15)
-            subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=False)
-            harness.pump(0.35)
-            save_shot('assistant-markdown-selection-menu-dark')
-            harness.Session.keys(None, '-k', 'Escape')
-            harness.pump(0.2)
-            desktop.settings.appearance.set_mode('light')
-            harness.pump(0.3)
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.4)
+        subprocess.run(['wlrctl', 'pointer', 'move', '-9999', '-9999'], check=False)
+        subprocess.run(['wlrctl', 'pointer', 'move', '1120', '290'], check=False)
+        harness.pump(0.15)
+        subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=False)
+        harness.pump(0.35)
+        save_shot('assistant-markdown-selection-menu-dark')
+        harness.Session.keys(None, '-k', 'Escape')
+        harness.pump(0.2)
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.3)
         assistant_ui_perform('select_feed_range', {'location': 0, 'length': 0})
 
         # ----------------------------------------------------------------
@@ -2091,12 +2083,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         )
         harness.pump(0.35)
         save_shot('assistant-context-starters-light')
-        if shell_ui == 'gtk':
-            desktop.settings.appearance.set_mode('dark')
-            harness.pump(0.4)
-            save_shot('assistant-context-starters-dark')
-            desktop.settings.appearance.set_mode('light')
-            harness.pump(0.3)
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.4)
+        save_shot('assistant-context-starters-dark')
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.3)
 
         # Clicking starter 0 pre-fills the composer without auto-sending
         assistant_ui_perform('click_starter', {'index': 0})
@@ -2157,12 +2148,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         assistant_ui_perform('set_composer', {'text': 'Include performance budgets too'})
         harness.wait(lambda: assistant_ui_ctx().get('send_button_label') == 'Answer', timeout=5)
         save_shot('assistant-ask-question-light')
-        if shell_ui == 'gtk':
-            desktop.settings.appearance.set_mode('dark')
-            harness.pump(0.4)
-            save_shot('assistant-ask-question-dark')
-            desktop.settings.appearance.set_mode('light')
-            harness.pump(0.3)
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.4)
+        save_shot('assistant-ask-question-dark')
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.3)
 
         assistant_ui_perform('set_composer', {'text': ''})
         harness.wait(lambda: assistant_ui_ctx().get('send_button_label') == 'Stop', timeout=5)
@@ -2181,12 +2171,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
             f'Expected verified Editor outcome chip on completed turn, got {out_ctx}'
         )
         save_shot('assistant-outcome-chips-light')
-        if shell_ui == 'gtk':
-            desktop.settings.appearance.set_mode('dark')
-            harness.pump(0.4)
-            save_shot('assistant-outcome-chips-dark')
-            desktop.settings.appearance.set_mode('light')
-            harness.pump(0.3)
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.4)
+        save_shot('assistant-outcome-chips-dark')
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.3)
 
         # Click the 1-click outcome chip -> focuses LumenEditor!
         subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'], check=False)

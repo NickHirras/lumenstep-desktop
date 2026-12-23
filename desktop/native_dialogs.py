@@ -147,6 +147,13 @@ class NativeDialogs:
 
     def dispatch(self, message):
         name, action = message.get('name'), message.get('action')
+        if name == 'overview':
+            # Typing and dragging can span several model refreshes within one opening.
+            overview = self.desktop.switcher.overview
+            serial = int(message.get('serial') or 0)
+            if overview.is_open and overview._open_serial <= serial <= self.visible.get(name, -1):
+                overview.dispatch_native(message)
+            return
         if name not in self.visible or message.get('serial') != self.visible[name]:
             return
         if name == 'switcher':
@@ -174,15 +181,3 @@ class NativeDialogs:
                 self.desktop.workspace.answer_prompt(True, brief_me=True)
             else:
                 self.desktop.workspace.answer_prompt(action == 'primary')
-
-    def fallback(self):
-        if 'logout' in self.visible:
-            self.desktop.leaving.answer(False)
-        if 'restore' in self.visible:
-            self.desktop.workspace.present_gtk_prompt()
-        if 'switcher' in self.visible:
-            self.desktop.switcher._reveal()
-        if 'force' in self.visible:
-            self.desktop.unresponsive._present()
-        # A failed helper never confirms a pending logout.
-        self.visible.clear()

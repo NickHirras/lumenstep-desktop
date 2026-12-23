@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -20,7 +20,7 @@ import gi
 gi.require_version('Gdk', '3.0')
 gi.require_version('Gio', '2.0')
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gio, GLib, Gtk
 
 import bluetooth
 import wifi
@@ -543,137 +543,6 @@ class ConnectivityUnitTests(unittest.TestCase):
         self.assertNotIn(secret, wifi.redact_error(RuntimeError(f'failed: {secret}'), secret=secret))
         self.assertNotIn(secret, wifi.redact_error(ValueError(f'bad {secret}'), secret=secret))
 
-    def test_network_controls_gtk_connecting_spinner_and_retry(self):
-        from concurrent.futures import Future
-        import status_controls as sc
-
-        fake_settings = Mock()
-        fake_settings.desktop = None
-        fake_settings.popover = None
-        fake_settings.power_controls = None
-        fake_settings.bluetooth_controls = None
-        fake_settings.continuity_service = None
-        fake_settings.appearance = None
-        fake_settings.data = {
-            'manager': True,
-            'device': 'wlan0',
-            'deviceType': 'wifi',
-            'connection': 'Studio Wi-Fi',
-            'ip': '192.168.1.42',
-            'internet': 'Full',
-            'wifiHardware': True,
-            'wireless': True,
-            'wifiAllowed': True,
-            'vpns': [],
-        }
-
-        submitted = []
-
-        def fake_submit(fn):
-            fut = Future()
-            submitted.append((fn, fut))
-            return fut
-
-        fake_settings.pool.submit.side_effect = fake_submit
-        net = sc.NetworkControls(fake_settings)
-        self.addCleanup(net.hide)
-        net._networks = [
-            {
-                'ssid': 'Studio Wi-Fi', 'bssid': '00:11:22:33:44:01', 'signal': 90,
-                'bars': 4, 'security': 'WPA2', 'secured': True, 'connected': True,
-                'saved': True, 'uuid': 'uuid-studio', 'joinMode': 'connected',
-            },
-            {
-                'ssid': 'Neighbor Net', 'bssid': '00:11:22:33:44:04', 'signal': 64,
-                'bars': 3, 'security': 'WPA2', 'secured': True, 'connected': False,
-                'saved': False, 'uuid': '', 'joinMode': 'password',
-            },
-        ]
-
-        # Build GTK container directly without requiring a live layer-shell compositor
-        win = net.window = Gtk.OffscreenWindow()
-        net.card = Gtk.EventBox()
-        net.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        net.card.add(net.content)
-        win.add(net.card)
-        win.show_all()
-
-        with patch.object(sc, 'load_network_fixture', return_value=None), \
-             patch.object(sc, 'reduced_motion', return_value=False):
-            # 1. Click unsaved WPA2 network -> opens password prompt
-            target = net._networks[1]
-            net._on_network_clicked(target)
-            self.assertIsNotNone(net._password_widget)
-            self.assertEqual(net._prompt_entry['ssid'], 'Neighbor Net')
-
-            # 2. Empty submit validates synchronously without spawning worker
-            net._password_widget.set_text('')
-            net._submit_prompt()
-            self.assertEqual(len(submitted), 0)
-            self.assertEqual(net._error, 'Enter a valid Wi-Fi password.')
-            self.assertIsNotNone(net._password_widget)
-
-            # 3. Valid password submit arms spinner timer without AttributeError,
-            #    hides prompt while connecting, exposes "Connecting…" in AT-SPI,
-            #    and blocks duplicate submissions.
-            net._password_widget.set_text('CorrectHorseBatteryStaple')
-            net._submit_prompt()
-            self.assertEqual(len(submitted), 1)
-            self.assertEqual(net._connecting_ssid, 'Neighbor Net')
-            self.assertIsNone(net._prompt_entry)
-            self.assertEqual(len(net._spinner_areas), 1)
-            self.assertNotEqual(net._spin_timer, 0)
-            self.assertTrue(net.content.get_visible())
-            acc_names = [w.get_accessible().get_name() for w in net._focusables]
-            self.assertIn('Neighbor Net, Connecting…', acc_names)
-
-            # Advance spinner tick and trigger status update mid-connect
-            phase0 = net._spin_phase
-            self.assertTrue(net._tick_spinner())
-            self.assertNotEqual(net._spin_phase, phase0)
-            net.on_status_updated()
-            self.assertEqual(len(net._spinner_areas), 1)
-            self.assertNotEqual(net._spin_timer, 0)
-
-            # Duplicate connect call while busy is ignored
-            net.connect_wifi(target, password='SecondAttemptIgnored')
-            self.assertEqual(len(submitted), 1)
-
-            # 4. Simulate failed join -> restores password prompt for immediate retry
-            _fn, join_fut = submitted.pop(0)
-            join_fut.set_exception(RuntimeError('Secrets were required'))
-            _pump_until(lambda: not net._connecting_ssid)
-            # Complete the follow-up refresh_popover probe future if queued
-            while submitted:
-                _pfn, pfut = submitted.pop(0)
-                pfut.set_result((net._networks, []))
-            _pump_until(lambda: not net._busy)
-            self.assertEqual(net._spin_timer, 0)
-            self.assertEqual(len(net._spinner_areas), 0)
-            self.assertIsNotNone(net._prompt_entry)
-            self.assertEqual(net._prompt_entry['ssid'], 'Neighbor Net')
-            self.assertIsNotNone(net._password_widget)
-            self.assertIn('NetworkManager could not complete', net._error)
-
-        # 5. Reduce Motion keeps spinner stationary (no 40ms timer)
-        with patch.object(sc, 'load_network_fixture', return_value=None), \
-             patch.object(sc, 'reduced_motion', return_value=True):
-            net._password_widget.set_text('CorrectHorseBatteryStaple')
-            net._submit_prompt()
-            self.assertEqual(net._connecting_ssid, 'Neighbor Net')
-            self.assertEqual(len(net._spinner_areas), 1)
-            self.assertEqual(net._spin_timer, 0)
-            _fn, join_fut = submitted.pop(0)
-            join_fut.set_result('ok')
-            _pump_until(lambda: not net._connecting_ssid)
-            while submitted:
-                _pfn, pfut = submitted.pop(0)
-                pfut.set_result((net._networks, []))
-            _pump_until(lambda: not net._busy)
-            self.assertIsNone(net._prompt_entry)
-            self.assertEqual(net._error, '')
-
-
 def _sample_bt_settings_state(**overrides):
     bt = {
         'present': True,
@@ -916,19 +785,15 @@ def _run_shell_integration(shell_ui: str):
         desktop = shell.Desktop()
 
     try:
-        if shell_ui == 'appkit':
-            pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.5)
+        pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
-        pump(4.0, lambda: desktop.settings.bluetooth_service.state['present'] and desktop.settings.bluetooth.get_visible())
+        pump(4.0, lambda: desktop.settings.bluetooth_service.state['present'] and desktop.settings.bluetooth is not None)
         desktop.settings.refresh_once()
         pump(1.0, lambda: desktop.settings.data.get('connection') == 'Studio Wi-Fi')
 
         # 1. Verify indicator AT-SPI labels
-        bt_acc = desktop.settings.bluetooth.get_accessible().get_name()
-        net_acc = desktop.settings.network.get_accessible().get_name()
+        bt_acc = desktop.settings.bluetooth.title
+        net_acc = desktop.settings.network.title
         assert 'Studio Headphones' in bt_acc and '85%' in bt_acc, bt_acc
         assert 'Studio Wi-Fi' in net_acc and '192.168.1.42' in net_acc, net_acc
         print(f'[{shell_ui}] 1. Indicators & AT-SPI labels verified: {bt_acc!r} | {net_acc!r}')
@@ -938,15 +803,12 @@ def _run_shell_integration(shell_ui: str):
             desktop.toggle_scheme()
             pump(0.4)
 
-        out_name = next(iter(desktop.layers.sizes)) if shell_ui == 'appkit' else None
+        out_name = next(iter(desktop.layers.sizes))
         mon = next(iter(desktop.views))
         panel_w = desktop.layers.sizes[out_name][0] if out_name else mon.get_geometry().width
 
         # 2. Bluetooth Popover (Light + Dark + 1-click Disconnect/Connect + Escape)
-        if shell_ui == 'gtk':
-            desktop.settings.open_bluetooth(desktop.settings.bluetooth)
-        else:
-            desktop.settings.bluetooth_controls.toggle_native(desktop.layers, out_name, panel_w - 230)
+        desktop.settings.bluetooth_controls.toggle_native(desktop.layers, out_name, panel_w - 230)
         pump(0.7, lambda: desktop.settings.bluetooth_controls.is_open())
         pump(0.45)  # let spatialFast reveal animation finish before screenshot
         capture(f'{shell_ui}-bluetooth-popover-light.png')
@@ -968,10 +830,7 @@ def _run_shell_integration(shell_ui: str):
         print(f'[{shell_ui}] 2. Bluetooth popover (Light/Dark, D-Bus Disconnect/Connect, Escape) verified')
 
         # 3. Network Popover (native card — NOT nm-applet! + VPN toggle + mutual dismissal)
-        if shell_ui == 'gtk':
-            desktop.settings.open_network(desktop.settings.network)
-        else:
-            desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
+        desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
         pump(0.7, lambda: desktop.settings.network_controls.is_open())
         pump(0.45)
         assert not desktop.settings.bluetooth_controls.is_open()
@@ -991,10 +850,7 @@ def _run_shell_integration(shell_ui: str):
         assert vpns['vpn-wg-work'] is False and vpns['vpn-home'] is True, vpns
 
         # Mutual dismissal: opening Bluetooth closes Network
-        if shell_ui == 'gtk':
-            desktop.settings.open_bluetooth(desktop.settings.bluetooth)
-        else:
-            desktop.settings.bluetooth_controls.toggle_native(desktop.layers, out_name, panel_w - 230)
+        desktop.settings.bluetooth_controls.toggle_native(desktop.layers, out_name, panel_w - 230)
         pump(0.6, lambda: desktop.settings.bluetooth_controls.is_open() and not desktop.settings.network_controls.is_open())
         pump(0.25)
         subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
@@ -1004,21 +860,15 @@ def _run_shell_integration(shell_ui: str):
         # 4. Reduce Motion (0 ms settle)
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
-            if shell_ui == 'gtk':
-                desktop.settings.open_network(desktop.settings.network)
-            else:
-                desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
+            desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
             pump(0.4, lambda: desktop.settings.network_controls.is_open())
             assert desktop.settings.network_controls.popover_state()['reducedMotion'] is True
-            if desktop.settings.network_controls._pop_spring is not None:
-                assert not desktop.settings.network_controls._pop_spring.active
             desktop.settings.network_controls.hide()
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
         print(f'[{shell_ui}] 4. Reduce Motion (0 ms settle) verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None, 'AppKit layers dropped!'
+        assert desktop.layers is not None, 'AppKit layers dropped!'
     finally:
         desktop.settings.bluetooth_controls.hide()
         desktop.settings.network_controls.hide()

@@ -339,7 +339,7 @@ class Session(unittest.TestCase):
 
     def shot(self, name):
         pump()
-        path = f'/out/{self.renderer}-{name}.png'
+        path = f'/out/appkit-{name}.png'
         subprocess.run(['grim', path], check=True)
         return path
 
@@ -362,7 +362,7 @@ class Session(unittest.TestCase):
         pump()
 
     def busy_day(self, n):
-        """Exercise both renderers with several fixture desktop IDs on the bus."""
+        """Exercise the shell with several fixture desktop IDs on the bus."""
         def send(app, subject, body, **hints):
             extra = {'desktop-entry': GLib.Variant('s', 'org.lumenstep.' + app)}
             extra.update({'x-lumenstep-' + k: GLib.Variant('s', v) for k, v in hints.items()})
@@ -741,16 +741,14 @@ class Session(unittest.TestCase):
     def test_session(self):
         import shell
         from PIL import Image, ImageChops
-        self.renderer = os.environ['LUMEN_SHELL_UI']
         external = client()
         external.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
                            'org.freedesktop.DBus', 'RequestName', GLib.Variant('(su)', (NAME, 4)),
                            None, Gio.DBusCallFlags.NONE, 1000, None)
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
-        if self.renderer == 'appkit':
-            self.assertIsNotNone(desktop.layers)
-            self.addCleanup(lambda: desktop.layers and desktop.layers.stop())
+        self.assertIsNotNone(desktop.layers)
+        self.addCleanup(lambda: desktop.layers and desktop.layers.stop())
         n = desktop.notifications
         self.assertFalse(n.owned)
         external.close_sync(None)
@@ -929,17 +927,13 @@ class Session(unittest.TestCase):
         self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         pump(.45)
         self.shot('system')
-        if self.renderer == 'appkit':
-            self.assertIsNotNone(desktop.layers)
+        self.assertIsNotNone(desktop.layers)
         self.keys('l', '-k', 'Return')
         wait(lambda: selected == ['logout'])
         self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         pump(.45)
         self.keys('-k', 'Escape')
-        if desktop.layers:
-            self.assertFalse(desktop.layers.panel.popup)
-        else:
-            self.assertFalse(desktop.menu.get_visible())
+        self.assertFalse(desktop.layers.panel.popup)
 
 
 def inspect(expected):

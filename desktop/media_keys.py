@@ -21,13 +21,10 @@ try:
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
-    gi.require_version('GtkLayerShell', '0.1')
-    gi.require_version('PangoCairo', '1.0')
-    from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
+    from gi.repository import Gdk, Gio, GLib, Gtk
 except (ImportError, ValueError):  # pragma: no cover - headless unit env without GTK
-    Gdk = Gio = GLib = Gtk = Layer = Pango = PangoCairo = None
+    Gdk = Gio = GLib = Gtk = None
 
-from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette
 import power
 
 
@@ -86,14 +83,6 @@ def volume_icon_name(volume, muted: bool, *, kind: str = 'sink') -> str:
     return 'audio-volume-high'
 
 
-def _sound_tooltip(data: dict) -> str:
-    vol = data.get('volume')
-    if vol is None:
-        return 'Sound unavailable'
-    if data.get('mute') or not vol:
-        return 'Sound: Muted'
-    return f'Sound: {vol}%'
-
 VOLUME_STEP = 5
 FINE_STEP = 1
 BRIGHTNESS_STEP = 5
@@ -102,16 +91,6 @@ OSD_TIMEOUT_MS = 1600
 OPTIMISTIC_TTL = 2.5
 BRIGHTNESS_REPEAT_DEBOUNCE_MS = 35
 DISPLAYS_SETTINGS_PAGE = 3
-
-OSD_WIDTH = 284
-OSD_HEIGHT = 74
-OSD_RADIUS = 18
-SHADOW_TOP = 14
-SHADOW_SIDE = 22
-SHADOW_BOTTOM = 24
-OSD_PAD_X = 18
-ICON_SIZE = 26
-BAR_HEIGHT = 6
 
 VALID_ACTIONS = frozenset({
     'now-playing',
@@ -145,10 +124,6 @@ class OsdState:
     level: float | None = None
     muted: bool = False
     subtitle: str = ''
-
-
-def _rgb(color: tuple[int, int, int]) -> tuple[float, float, float]:
-    return (color[0] / 255.0, color[1] / 255.0, color[2] / 255.0)
 
 
 def _rounded_rect(ctx, x: float, y: float, w: float, h: float, r: float) -> None:
@@ -504,251 +479,12 @@ def _load_symbolic_surface(icon_name: str, size: int, scale: int, rgba):
     return surf
 
 
-def render_osd(
-    ctx,
-    state: OsdState,
-    *,
-    scheme: str = 'light',
-    accent: str = DEFAULT_ACCENT,
-    tinted: bool = False,
-    palette: dict | None = None,
-    font_family: str = DEFAULT_FONT_FAMILY,
-    scale: int = 1,
-) -> None:
-    """Render the frosted-glass LumenStep media OSD pill onto a Cairo context."""
-    if palette is None:
-        palette = compute_palette(scheme, accent, tinted)
-    is_dark = palette.get('scheme', scheme) == 'dark'
-    fg_primary = _rgb(palette.get('fg_primary') or ((239, 243, 251) if is_dark else (25, 34, 55)))
-    fg_secondary = _rgb(palette.get('fg_secondary') or ((168, 180, 204) if is_dark else (89, 103, 130)))
-    surface_rgb = _rgb(palette.get('card_bg') or ((30, 36, 48) if is_dark else (250, 251, 255)))
-    border_rgb = _rgb(palette.get('card_border') or ((64, 74, 96) if is_dark else (203, 211, 224)))
-    accent_rgb = _rgb(palette.get('accent') or (22, 108, 228))
-
-    cx = float(SHADOW_SIDE)
-    cy = float(SHADOW_TOP)
-    cw = float(OSD_WIDTH)
-    ch = float(OSD_HEIGHT)
-
-    ctx.save()
-    ctx.set_operator(cairo.OPERATOR_CLEAR)
-    ctx.paint()
-    ctx.set_operator(cairo.OPERATOR_OVER)
-
-    # Soft layered drop shadow matching switcher.py and unresponsive.py.
-    shadows = (
-        (12, 9, 0.04 if not is_dark else 0.13),
-        (7, 5, 0.06 if not is_dark else 0.17),
-        (3, 2, 0.075 if not is_dark else 0.21),
-    )
-    for spread, dy, alpha in shadows:
-        _rounded_rect(
-            ctx,
-            cx - spread, cy - spread + dy,
-            cw + 2 * spread, ch + 2 * spread,
-            OSD_RADIUS + spread * 0.4,
-        )
-        ctx.set_source_rgba(0.03, 0.05, 0.10, alpha)
-        ctx.fill()
-
-    # Frosted-glass pill body.
-    _rounded_rect(ctx, cx, cy, cw, ch, OSD_RADIUS)
-    grad = cairo.LinearGradient(0, cy, 0, cy + ch)
-    if is_dark:
-        grad.add_color_stop_rgba(0, *surface_rgb, 0.92)
-        grad.add_color_stop_rgba(1, *surface_rgb, 0.96)
-    else:
-        grad.add_color_stop_rgba(0, *surface_rgb, 0.95)
-        grad.add_color_stop_rgba(1, *surface_rgb, 0.92)
-    ctx.set_source(grad)
-    ctx.fill_preserve()
-
-    # Outer crisp rim.
-    ctx.set_line_width(1.0)
-    if is_dark:
-        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.14)
-    else:
-        ctx.set_source_rgba(*border_rgb, 0.72)
-    ctx.stroke()
-
-    # Inner highlight hairline.
-    _rounded_rect(ctx, cx + 1.0, cy + 1.0, cw - 2.0, ch - 2.0, OSD_RADIUS - 1.0)
-    ctx.set_line_width(1.0)
-    ctx.set_source_rgba(1.0, 1.0, 1.0, 0.08 if is_dark else 0.55)
-    ctx.stroke()
-
-    # Symbolic icon on left.
-    icon_rgba = (*fg_secondary, 0.85) if state.muted else (*fg_primary, 0.96)
-    ix = cx + OSD_PAD_X
-    iy = cy + (ch - ICON_SIZE) / 2.0
-    icon_surf = _load_symbolic_surface(state.icon, ICON_SIZE, scale, icon_rgba)
-    if icon_surf is not None:
-        ctx.save()
-        ctx.translate(ix, iy)
-        ctx.set_source_surface(icon_surf, 0, 0)
-        ctx.paint()
-        ctx.restore()
-    else:
-        _draw_fallback_icon(ctx, state.icon, ix, iy, float(ICON_SIZE), icon_rgba)
-
-    # Content region to the right of the icon.
-    tx = ix + ICON_SIZE + 14.0
-    tw = cx + cw - OSD_PAD_X - tx
-    top_y = cy + 16.0
-
-    # Title label (left) and optional value label (right).
-    val_w = 0.0
-    if state.value_text and PangoCairo is not None:
-        v_layout = PangoCairo.create_layout(ctx)
-        v_layout.set_font_description(Pango.FontDescription(f'{font_family} Medium 12.5px'))
-        v_layout.set_text(state.value_text, -1)
-        _, v_ext = v_layout.get_pixel_extents()
-        val_w = float(v_ext.width) + 8.0
-        ctx.set_source_rgba(*fg_secondary, 0.94)
-        ctx.move_to(tx + tw - v_ext.width, top_y + 0.5)
-        PangoCairo.show_layout(ctx, v_layout)
-
-    if PangoCairo is not None:
-        t_layout = PangoCairo.create_layout(ctx)
-        t_layout.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 13px'))
-        t_layout.set_width(int(max(20.0, tw - val_w) * Pango.SCALE))
-        t_layout.set_ellipsize(Pango.EllipsizeMode.END)
-        t_layout.set_text(state.title, -1)
-        ctx.set_source_rgba(*fg_primary, 0.98)
-        ctx.move_to(tx, top_y)
-        PangoCairo.show_layout(ctx, t_layout)
-
-    # Progress bar or subtitle on the lower row.
-    if state.level is not None:
-        bar_y = cy + ch - 22.0
-        _rounded_rect(ctx, tx, bar_y, tw, BAR_HEIGHT, BAR_HEIGHT / 2.0)
-        if is_dark:
-            ctx.set_source_rgba(1.0, 1.0, 1.0, 0.14)
-        else:
-            ctx.set_source_rgba(0.08, 0.14, 0.26, 0.12)
-        ctx.fill()
-
-        frac = max(0.0, min(1.0, float(state.level)))
-        if frac > 0.0:
-            fill_w = max(float(BAR_HEIGHT), tw * frac)
-            _rounded_rect(ctx, tx, bar_y, fill_w, BAR_HEIGHT, BAR_HEIGHT / 2.0)
-            if state.muted:
-                ctx.set_source_rgba(*fg_secondary, 0.45)
-            else:
-                ctx.set_source_rgba(*accent_rgb, 0.96)
-            ctx.fill()
-    elif state.subtitle and PangoCairo is not None:
-        s_layout = PangoCairo.create_layout(ctx)
-        s_layout.set_font_description(Pango.FontDescription(f'{font_family} 12px'))
-        s_layout.set_width(int(tw * Pango.SCALE))
-        s_layout.set_ellipsize(Pango.EllipsizeMode.END)
-        s_layout.set_text(state.subtitle, -1)
-        ctx.set_source_rgba(*fg_secondary, 0.92)
-        ctx.move_to(tx, cy + ch - 29.0)
-        PangoCairo.show_layout(ctx, s_layout)
-
-    ctx.restore()
-
-
-class MediaOsd:
-    """Click-through, non-focusing Wayland layer-shell OSD pill."""
-
-    def __init__(self, desktop, surface_factory, *, timeout_ms: int = OSD_TIMEOUT_MS):
-        self.desktop = desktop
-        self.timeout_ms = timeout_ms
-        self.state: OsdState | None = None
-        self._hide_timer: int = 0
-        self.surface_w = OSD_WIDTH + 2 * SHADOW_SIDE
-        self.surface_h = OSD_HEIGHT + SHADOW_TOP + SHADOW_BOTTOM
-
-        edge = Layer.Edge
-        self.window = surface_factory('osd', Layer.Layer.OVERLAY, [edge.BOTTOM])
-        Layer.set_exclusive_zone(self.window, -1)
-        Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.NONE)
-        Layer.set_margin(self.window, edge.BOTTOM, 104)
-        self.window.set_app_paintable(True)
-        self.window.set_decorated(False)
-        self.window.set_resizable(False)
-        self.window.set_accept_focus(False)
-        self.window.set_size_request(self.surface_w, self.surface_h)
-        self.window.connect('realize', self._make_click_through)
-        self.window.connect('map', self._make_click_through)
-
-        self.area = Gtk.DrawingArea()
-        self.area.set_size_request(self.surface_w, self.surface_h)
-        self.area.connect('draw', self._on_draw)
-        self.window.add(self.area)
-        self.area.show()
-
-    def _make_click_through(self, *_):
-        if cairo is None:
-            return
-        empty = cairo.Region()
-        self.window.input_shape_combine_region(empty)
-        gdk_win = self.window.get_window()
-        if gdk_win is not None:
-            gdk_win.input_shape_combine_region(empty, 0, 0)
-
-    def _theme_params(self) -> dict:
-        settings = getattr(self.desktop, 'settings', None)
-        appearance = getattr(settings, 'appearance', None)
-        if appearance is not None:
-            state = appearance.state
-            scheme = appearance.effective_scheme()
-            accent = state.get('accent', DEFAULT_ACCENT)
-            tinted = bool(state.get('tinted', False))
-            font_family = state.get('font_family', DEFAULT_FONT_FAMILY)
-            return dict(scheme=scheme, accent=accent, tinted=tinted, font_family=font_family)
-        return dict(scheme='light', accent=DEFAULT_ACCENT, tinted=False, font_family=DEFAULT_FONT_FAMILY)
-
-    def _on_draw(self, widget, ctx):
-        if self.state is None:
-            return False
-        scale = max(1, widget.get_scale_factor())
-        params = self._theme_params()
-        render_osd(ctx, self.state, scale=scale, **params)
-        return True
-
-    def show(self, state: OsdState) -> None:
-        layers = getattr(self.desktop, 'layers', None)
-        if layers:
-            layers.show_osd(state, self.timeout_ms)
-            return
-        self.state = state
-        if self._hide_timer:
-            GLib.source_remove(self._hide_timer)
-            self._hide_timer = 0
-        if not self.window.get_visible():
-            self.window.show()
-            self._make_click_through()
-        self.area.queue_draw()
-        if self.timeout_ms > 0:
-            self._hide_timer = GLib.timeout_add(self.timeout_ms, self._on_timeout)
-
-    def _on_timeout(self) -> bool:
-        self._hide_timer = 0
-        self.hide()
-        return False
-
-    def hide(self) -> None:
-        if self._hide_timer:
-            GLib.source_remove(self._hide_timer)
-            self._hide_timer = 0
-        if self.window.get_visible():
-            self.window.hide()
-
-    def shutdown(self) -> None:
-        self.hide()
-        self.window.destroy()
-
-
 class MediaKeys:
     """Listens on a private Unix datagram socket for media key events and dispatches actions."""
 
     def __init__(
         self,
         desktop,
-        surface_factory,
         *,
         runtime: Path | None = None,
         socket_path: Path | None = None,
@@ -798,9 +534,7 @@ class MediaKeys:
         self.mpris = mpris or MprisController()
         from now_playing import NowPlaying
         self.playing = NowPlaying(self)
-        self.osd = osd if osd is not None else (
-            MediaOsd(desktop, surface_factory) if surface_factory is not None else None
-        )
+        self.osd = osd
         env_state = os.getenv('LUMEN_MEDIA_KEYS_STATE', '').strip()
         self._state_file = state_file or (Path(env_state) if env_state else None)
 
@@ -866,6 +600,8 @@ class MediaKeys:
         self.last_osd = state
         if self.osd is not None:
             self.osd.show(state)
+        elif getattr(self.desktop, 'layers', None):
+            self.desktop.layers.show_osd(state, OSD_TIMEOUT_MS)
         if self._state_file is not None:
             try:
                 payload = {
@@ -944,27 +680,7 @@ class MediaKeys:
             sink['volume'] = volume
             sink['mute'] = muted
         self.settings.revision += 1
-        sound_btn = getattr(self.settings, 'sound', None)
-        if sound_btn is not None and Gtk is not None:
-            icon_name = volume_icon_name(volume, muted, kind='sink') + '-symbolic'
-            sound_btn.set_image(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU))
-            sound_btn.set_tooltip_text(_sound_tooltip(data))
-        popover = getattr(self.settings, 'media_popover', None)
-        if popover is not None:
-            popover.update(data)
-        else:
-            sliders = getattr(self.settings, 'sliders', None)
-            mutes = getattr(self.settings, 'mutes', None)
-            if sliders is not None or mutes is not None:
-                prev_updating = getattr(self.settings, 'updating', False)
-                self.settings.updating = True
-                try:
-                    for s in sliders or ():
-                        s.set_value(volume)
-                    for m in mutes or ():
-                        m.set_active(muted)
-                finally:
-                    self.settings.updating = prev_updating
+        self.settings.publish_media()
         if getattr(self.settings, 'channel', None):
             self.settings.publish()
 
@@ -1089,12 +805,7 @@ class MediaKeys:
         if isinstance(source, dict):
             source['mute'] = muted
         self.settings.revision += 1
-        popover = getattr(self.settings, 'media_popover', None)
-        if popover is not None:
-            popover.update(data)
-        sound_btn = getattr(self.settings, 'sound', None)
-        if sound_btn is not None:
-            sound_btn.set_tooltip_text(_sound_tooltip(data))
+        self.settings.publish_media()
         if getattr(self.settings, 'channel', None):
             self.settings.publish()
 

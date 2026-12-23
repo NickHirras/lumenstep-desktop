@@ -180,7 +180,7 @@ elif phase == 'save':
     before = snapshot()
     assert before['LumenTerminal']['placement'][0] != before['LumenFiles']['placement'][0]
 
-    # Both renderers default to Cancel and return focus without a snapshot.
+    # The dialog defaults to Cancel and returns focus without a snapshot.
     for key in ('Return', 'Escape'):
         desktop.logout()
         wait(.5)
@@ -252,6 +252,5 @@ else:
         history = app_layout('Files', windows['LumenFiles']['pid'])
         assert history == saved['files'], history
     desktop.switcher.shutdown()
-if os.getenv('LUMEN_SHELL_UI') == 'appkit':
-    assert desktop.layers, 'AppKit helper unavailable'
+assert desktop.layers and not desktop.layers.recovering, 'AppKit helper unavailable'
 print('Verified', phase)

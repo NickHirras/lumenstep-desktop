@@ -107,40 +107,23 @@ class Clipboard(unittest.TestCase):
         self.assertTrue(result == text.encode(), 'Unexpected clipboard contents')
 
     def check_menu_shortcut(self):
-        if self.renderer == 'appkit':
-            rows = self.desktop.layers.panel.active.rows()
-            edit = next((r for r in rows if r.get('title') == 'Edit'), None)
-            self.assertIsNotNone(edit)
-            history = next((r for r in edit.get('children', ()) if r.get('title') == 'Paste from History…'), None)
-            self.assertIsNotNone(history)
-            self.assertEqual(history.get('shortcut'), 'Super+V')
-        else:
-            from gi.repository import DbusmenuGtk3, Gtk
-            client = self.desktop.global_menu.views[0].client
-            self.assertIsNotNone(client)
-            edit = next((i for i in client.get_root().get_children()
-                         if (i.property_get('label') or '').replace('_', '') == 'Edit'), None)
-            self.assertIsNotNone(edit)
-            history = next((i for i in edit.get_children()
-                            if (i.property_get('label') or '').replace('_', '') == 'Paste from History…'), None)
-            self.assertIsNotNone(history)
-            key, mods = DbusmenuGtk3.menuitem_property_get_shortcut(history)
-            self.assertEqual(Gtk.accelerator_get_label(key, mods), 'Super+V')
-            gtk_item = client.menuitem_get(history)
-            self.assertIsNotNone(gtk_item)
-            self.assertEqual(len(gtk_item.list_accel_closures()), 1)
+        rows = self.desktop.layers.panel.active.rows()
+        edit = next((r for r in rows if r.get('title') == 'Edit'), None)
+        self.assertIsNotNone(edit)
+        history = next((r for r in edit.get('children', ()) if r.get('title') == 'Paste from History…'), None)
+        self.assertIsNotNone(history)
+        self.assertEqual(history.get('shortcut'), 'Super+V')
 
     def test_session(self):
         import shell
-        self.renderer = os.environ['LUMEN_SHELL_UI']
         with patch.object(shell, 'choose_startup_app', return_value=None):
             self.desktop = shell.Desktop()
         h = self.desktop.clipboard
         harness.wait(lambda: h.available)
         self.assertFalse(h.enabled)
-        if self.renderer == 'appkit':
-            self.assertIsNotNone(self.desktop.layers)
-        self.assertTrue(any('Clipboard History' in (label or '') for label, _ in self.desktop.build_system_menu()))
+        self.assertIsNotNone(self.desktop.layers)
+        menu = [label for label, action in self.desktop.build_system_menu() if action]
+        history = next(i for i, label in enumerate(menu) if (label or '').startswith('Clipboard History'))
         keyboard = subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '180000'])
         self.addCleanup(keyboard.wait, 3)
         self.addCleanup(keyboard.terminate)
@@ -156,7 +139,7 @@ class Clipboard(unittest.TestCase):
         self.assertFalse(h.profile.exists())
         self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         harness.pump(.35)
-        self.keys('-k', 'Home', '-k', 'Down', '-k', 'Down', '-k', 'Down', '-k', 'Return')
+        self.keys('-k', 'Home', *(['-k', 'Down'] * history), '-k', 'Return')
         harness.wait(self.selected)
         self.keys('-k', 'Escape')
         self.copy('only primary', '--primary')
@@ -238,7 +221,10 @@ class Clipboard(unittest.TestCase):
             self.keys('-k', 'Return')
             harness.wait(lambda: pending and self.selected('LumenEditor'))
             self.keys('-k', 'Right')
-        self.desktop.switcher.snapshot_session(pending[0])
+        # Widgets can request geometry while the picker closes. Release every
+        # queued callback so the seat also receives its paste validation.
+        for callback in pending:
+            self.desktop.switcher.snapshot_session(callback)
         harness.pump(.45)
         self.keys('-M', 'ctrl', '-k', 'a', '-k', 'c', '-m', 'ctrl')
         self.clipboard_is('replace this')
@@ -417,19 +403,13 @@ class Clipboard(unittest.TestCase):
         h.set_persist(True)
         self.assertEqual(h.profile.read_bytes(), b'on\n')
         # Panel indicator opens Clipboard History on click and Settings on right-click.
-        if self.renderer == 'appkit':
-            self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',
-                                                   'button': 3, 'output': 'HEADLESS-1', 'x': 1200})
-            harness.wait(lambda: self.selected('LumenSettings'))
-            self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',
-                                                   'button': 1, 'output': 'HEADLESS-1', 'x': 1200})
-            harness.wait(self.selected)
-            self.keys('-k', 'Escape')
-        else:
-            alloc = h.buttons[0].get_allocation()
-            self.click(alloc.x + alloc.width // 2, alloc.y + alloc.height // 2)
-            harness.wait(self.selected)
-            self.keys('-k', 'Escape')
+        self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',
+                                               'button': 3, 'output': 'HEADLESS-1', 'x': 1200})
+        harness.wait(lambda: self.selected('LumenSettings'))
+        self.desktop.layers.controls.dispatch({'kind': 'panelIndicator', 'key': 'clipboard',
+                                               'button': 1, 'output': 'HEADLESS-1', 'x': 1200})
+        harness.wait(self.selected)
+        self.keys('-k', 'Escape')
         self.desktop.settings.appearance.set_mode('dark')
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1600x1200', '--scale', '2'], check=True)
         harness.pump(.6)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Opt-in 100% offline system-wide On-Device Live Captions across GTK and AppKit shells."""
+"""Opt-in 100% offline system-wide On-Device Live Captions."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -29,18 +29,9 @@ except ImportError:  # pragma: no cover
     _appearance_mod = None
 
 try:
-    import cairo
-    import gi
-    gi.require_version('Atk', '1.0')
-    gi.require_version('Gdk', '3.0')
-    gi.require_version('Gio', '2.0')
-    gi.require_version('Gtk', '3.0')
-    gi.require_version('GtkLayerShell', '0.1')
-    gi.require_version('Pango', '1.0')
-    gi.require_version('PangoCairo', '1.0')
-    from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
-except (ImportError, ValueError):  # pragma: no cover - headless stdlib unit env
-    cairo = Atk = Gdk = Gio = GLib = Gtk = Layer = Pango = PangoCairo = None
+    from gi.repository import Gio, GLib
+except (ImportError, ValueError):  # Headless model tests can run without GI.
+    Gio = GLib = None
 
 
 # ---------------------------------------------------------------------------
@@ -686,40 +677,6 @@ def strip_dimensions(font_scale: str) -> tuple[int, int, int, int]:
     return (STRIP_CANVAS_W, STRIP_NORMAL_CANVAS_H, STRIP_BODY_W, STRIP_NORMAL_BODY_H)
 
 
-def strip_button_rects(
-    canvas_w: float,
-    body_w: float,
-    source: str,
-) -> dict[str, tuple[float, float, float, float]]:
-    """Compute exact logical button hit rectangles inside the caption strip header."""
-    px = round((canvas_w - body_w) * 0.5)
-    py = 8.0
-    btn_y = py + 8.0
-    btn_h = 26.0
-    gap = 6.0
-
-    close_w = 28.0
-    editor_w = 58.0
-    copy_w = 56.0
-    scale_w = 38.0
-    source_w = 104.0 if source == SOURCE_SYSTEM else 62.0
-
-    close_x = px + body_w - 10.0 - close_w
-    # Anti-slip 10-unit gap before Close button, matching LumenStep window-control safety principle.
-    editor_x = close_x - 10.0 - editor_w
-    copy_x = editor_x - gap - copy_w
-    scale_x = copy_x - gap - scale_w
-    source_x = scale_x - gap - source_w
-
-    return {
-        'source': (source_x, btn_y, source_w, btn_h),
-        'fontScale': (scale_x, btn_y, scale_w, btn_h),
-        'copy': (copy_x, btn_y, copy_w, btn_h),
-        'editor': (editor_x, btn_y, editor_w, btn_h),
-        'close': (close_x, btn_y, close_w, btn_h),
-    }
-
-
 def _srgb_channel_lum(c: int) -> float:
     v = max(0, min(255, int(c))) / 255.0
     return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
@@ -756,29 +713,14 @@ def _ensure_wcag_aa(
     return opp if contrast_ratio(opp, bg) > contrast_ratio(target, bg) else target
 
 
-def _rounded_rect(ctx, x: float, y: float, w: float, h: float, r: float) -> None:
-    r = max(0.0, min(r, w * 0.5, h * 0.5))
-    ctx.new_sub_path()
-    ctx.arc(x + w - r, y + r, r, -math.pi * 0.5, 0.0)
-    ctx.arc(x + w - r, y + h - r, r, 0.0, math.pi * 0.5)
-    ctx.arc(x + r, y + h - r, r, math.pi * 0.5, math.pi)
-    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
-    ctx.close_path()
-
-
-# ---------------------------------------------------------------------------
-# CaptionsController (Core Service + GTK Strip + AppKit captionsBar Bridge)
-# ---------------------------------------------------------------------------
-
 class CaptionsController:
-    """Orchestrates system-wide On-Device Live Captions across GTK and AppKit shells."""
+    """Orchestrates system-wide On-Device Live Captions."""
 
     _is_captions_controller = True
 
     def __init__(
         self,
         desktop,
-        surface_factory=None,
         *,
         out_dir: Path | None = None,
         runtime_dir: Path | None = None,
@@ -796,7 +738,6 @@ class CaptionsController:
         enable_watchers: bool = True,
     ):
         self.desktop = desktop
-        self.surface_factory = surface_factory
         self.run_dir = Path(runtime_dir) if runtime_dir is not None else default_run_dir()
         if xdg_runtime_dir is not None:
             self.xdg_runtime_dir = Path(xdg_runtime_dir)
@@ -868,12 +809,6 @@ class CaptionsController:
         self._poll_timer = 0
         self._tick_timer = 0
 
-        # GTK Layer-Shell OVERLAY strip state
-        self.window = None
-        self.area = None
-        self._hover_btn = ''
-        self._pressed_btn = ''
-        self._gtk_output_monitor = None
 
         # AppKit captionsBar bridge state
         self.native_output: str | None = None
@@ -1575,7 +1510,7 @@ class CaptionsController:
         cur_margin = self._desired_bottom_margin()
         if cur_margin != self._last_bottom_margin:
             self._last_bottom_margin = cur_margin
-            self._update_strip_margin(cur_margin)
+            self._resize_and_refresh_strip()
 
         self._refresh_strip()
         return True
@@ -1758,13 +1693,6 @@ class CaptionsController:
         self._trigger_monitor = None
         self._out_trigger_monitor = None
         self._lock_monitor = None
-        if self.window is not None:
-            try:
-                self.window.destroy()
-            except Exception:
-                pass
-            self.window = None
-            self.area = None
         self._pool.shutdown(wait=False)
 
     # --- Shared Strip Payload, Contrast & Appearance ---
@@ -1914,9 +1842,7 @@ class CaptionsController:
         self._refresh_strip()
 
     def is_open(self) -> bool:
-        if self.native_output is not None:
-            return True
-        return self.window is not None and self.window.get_visible()
+        return self.native_output is not None
 
     def _active_output_name(self) -> str:
         layers = getattr(self.desktop, 'layers', None)
@@ -1931,51 +1857,28 @@ class CaptionsController:
     def _show_strip(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
-            self._hide_gtk_strip()
             output = self._active_output_name()
             if output:
                 self.native_serial += 1
                 self.native_output = output
                 layers.send('captionsBar', present=True, serial=self.native_serial, output=output, **self.strip_payload())
-                return
-        self._show_gtk_strip()
 
     def _resize_and_refresh_strip(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None and self.native_output is not None:
             self.native_serial += 1
             layers.send('captionsBar', present=True, serial=self.native_serial, output=self.native_output, **self.strip_payload())
-            return
-        if self.window is not None and self.area is not None:
-            cw, ch, _, _ = strip_dimensions(self.config.font_scale)
-            self.area.set_size_request(cw, ch)
-            self.window.resize(cw, ch)
-            self.area.queue_draw()
-
-    def _update_strip_margin(self, bottom_margin: int) -> None:
-        layers = getattr(self.desktop, 'layers', None)
-        if layers is not None and self.native_output is not None:
-            self.native_serial += 1
-            layers.send('captionsBar', present=True, serial=self.native_serial, output=self.native_output, **self.strip_payload())
-            return
-        if self.window is not None and Layer is not None:
-            Layer.set_margin(self.window, Layer.Edge.BOTTOM, int(bottom_margin))
 
     def _refresh_strip(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None and self.native_output is not None:
             layers.send('captionsBar', present=True, serial=self.native_serial, output=self.native_output, **self.strip_payload())
-            return
-        if self.window is not None and self.area is not None:
-            self.area.get_accessible().set_name(self._accessible_label())
-            self.area.queue_draw()
 
     def _hide_strip(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None and self.native_output is not None:
             layers.send('captionsBar', present=False, serial=self.native_serial)
         self.native_output = None
-        self._hide_gtk_strip()
 
     def dispatch_native(self, message: dict) -> None:
         if message.get('serial') != self.native_serial:
@@ -1997,327 +1900,6 @@ class CaptionsController:
     def on_native_reset(self) -> None:
         self.native_output = None
 
-    def on_native_fallback(self) -> None:
-        self.native_output = None
-        if self.enabled:
-            self._show_gtk_strip()
-
-    def on_monitor_removed(self, monitor) -> None:
-        if self.window is not None and Layer is not None and Layer.get_monitor(self.window) == monitor:
-            self._hide_gtk_strip()
-            if self.enabled:
-                self._show_gtk_strip()
-
-    # --- GTK Layer-Shell OVERLAY Floating Caption Strip ---
-
-    def _ensure_gtk_strip(self) -> bool:
-        if self.window is not None:
-            return True
-        if self.surface_factory is None or Gtk is None or Layer is None:
-            return False
-        cw, ch, _, _ = strip_dimensions(self.config.font_scale)
-        win = self.surface_factory('captions', Layer.Layer.OVERLAY, [Layer.Edge.BOTTOM])
-        Layer.set_margin(win, Layer.Edge.BOTTOM, self._desired_bottom_margin())
-        Layer.set_exclusive_zone(win, -1)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.NONE)
-        win.set_app_paintable(True)
-        win.set_decorated(False)
-        win.set_resizable(False)
-        win.set_default_size(cw, ch)
-        win.add_events(Gdk.EventMask.KEY_PRESS_MASK)
-        win.connect('key-press-event', self._on_gtk_key)
-        win.connect('delete-event', lambda *_: (self.stop(reason='closed'), True)[1])
-
-        area = Gtk.DrawingArea()
-        area.set_size_request(cw, ch)
-        area.set_can_focus(True)
-        area.add_events(
-            Gdk.EventMask.POINTER_MOTION_MASK
-            | Gdk.EventMask.LEAVE_NOTIFY_MASK
-            | Gdk.EventMask.BUTTON_PRESS_MASK
-            | Gdk.EventMask.BUTTON_RELEASE_MASK
-        )
-        area.connect('draw', self._draw_gtk_strip)
-        area.connect('motion-notify-event', self._on_gtk_motion)
-        area.connect('leave-notify-event', self._on_gtk_leave)
-        area.connect('button-press-event', self._on_gtk_press)
-        area.connect('button-release-event', self._on_gtk_release)
-        acc = area.get_accessible()
-        if Atk is not None:
-            acc.set_role(Atk.Role.STATUSBAR)
-        acc.set_name(self._accessible_label())
-        acc.set_description('Live Captions strip. Toggle source, text size, copy transcript, open in Editor, or close.')
-        win.add(area)
-        area.show()
-        self.window = win
-        self.area = area
-        return True
-
-    def _show_gtk_strip(self) -> None:
-        if not self._ensure_gtk_strip():
-            return
-        cw, ch, _, _ = strip_dimensions(self.config.font_scale)
-        display = Gdk.Display.get_default()
-        if display is not None and display.get_n_monitors() > 0:
-            mon = next(iter(getattr(self.desktop, 'views', None) or {}), display.get_monitor(0))
-            Layer.set_monitor(self.window, mon)
-            self._gtk_output_monitor = mon
-            geom = mon.get_geometry()
-            if geom.width > 80 and cw > geom.width - 16:
-                cw = max(320, geom.width - 16)
-        Layer.set_margin(self.window, Layer.Edge.BOTTOM, self._desired_bottom_margin())
-        self.area.set_size_request(cw, ch)
-        self.window.resize(cw, ch)
-        self.area.get_accessible().set_name(self._accessible_label())
-        self.window.show_all()
-        self.area.queue_draw()
-
-    def _hide_gtk_strip(self) -> None:
-        self._hover_btn = ''
-        self._pressed_btn = ''
-        if self.window is not None:
-            self.window.hide()
-
-    def _current_gtk_rects(self) -> dict[str, tuple[float, float, float, float]]:
-        w = float(self.area.get_allocated_width()) if self.area is not None else float(STRIP_CANVAS_W)
-        if w < 100:
-            w = float(STRIP_CANVAS_W)
-        body_w = min(float(STRIP_BODY_W), max(280.0, w - 24.0))
-        return strip_button_rects(w, body_w, self.config.source)
-
-    def _hit_gtk_button(self, x: float, y: float) -> str:
-        has_tx = self.has_transcript()
-        for name, (bx, by, bw, bh) in self._current_gtk_rects().items():
-            if bx <= x <= bx + bw and by <= y <= by + bh:
-                if name in ('copy', 'editor') and not has_tx:
-                    return ''
-                return name
-        return ''
-
-    def _on_gtk_key(self, _win, event) -> bool:
-        if event.keyval == Gdk.KEY_Escape:
-            self.stop(reason='closed')
-            return True
-        return False
-
-    def _on_gtk_motion(self, _area, event) -> bool:
-        nxt = self._hit_gtk_button(event.x, event.y)
-        if nxt != self._hover_btn:
-            self._hover_btn = nxt
-            self.area.queue_draw()
-        return True
-
-    def _on_gtk_leave(self, _area, _event) -> bool:
-        if self._hover_btn:
-            self._hover_btn = ''
-            self.area.queue_draw()
-        return True
-
-    def _on_gtk_press(self, _area, event) -> bool:
-        if event.button != 1:
-            return False
-        self._pressed_btn = self._hit_gtk_button(event.x, event.y)
-        self.area.queue_draw()
-        return True
-
-    def _on_gtk_release(self, _area, event) -> bool:
-        if event.button != 1:
-            return False
-        target = self._hit_gtk_button(event.x, event.y)
-        was = self._pressed_btn
-        self._pressed_btn = ''
-        if target and target == was:
-            self._activate_strip_action(target)
-        else:
-            self.area.queue_draw()
-        return True
-
-    def _draw_pango(
-        self,
-        ctx,
-        text: str,
-        x: float,
-        y: float,
-        max_w: float,
-        *,
-        size: float,
-        bold: bool,
-        rgba,
-        font_family: str,
-        tabular: bool = True,
-        align_center: bool = False,
-    ) -> float:
-        layout = PangoCairo.create_layout(ctx)
-        desc = Pango.FontDescription()
-        desc.set_family(font_family or 'Inter')
-        desc.set_absolute_size(size * Pango.SCALE)
-        desc.set_weight(Pango.Weight.SEMIBOLD if bold else Pango.Weight.NORMAL)
-        layout.set_font_description(desc)
-        if tabular:
-            attrs = Pango.AttrList()
-            attrs.insert(Pango.attr_font_features_new('tnum=1'))
-            layout.set_attributes(attrs)
-        layout.set_ellipsize(Pango.EllipsizeMode.END)
-        layout.set_single_paragraph_mode(True)
-        layout.set_width(int(max(8.0, max_w) * Pango.SCALE))
-        if align_center:
-            layout.set_alignment(Pango.Alignment.CENTER)
-        layout.set_text(text, -1)
-        _ink_r, log_r = layout.get_pixel_extents()
-        ctx.save()
-        ctx.set_source_rgba(*rgba)
-        ctx.move_to(round(x), round(y - log_r.height * 0.5))
-        PangoCairo.show_layout(ctx, layout)
-        ctx.restore()
-        return float(log_r.width)
-
-    def _draw_gtk_strip(self, area, ctx) -> bool:
-        data = self.strip_payload()
-        w = float(area.get_allocated_width())
-        h = float(area.get_allocated_height())
-        ctx.save()
-        ctx.set_operator(cairo.OPERATOR_CLEAR)
-        ctx.paint()
-        ctx.restore()
-
-        pw = min(float(data['bodyWidth']), max(280.0, w - 24.0))
-        ph = float(data['bodyHeight'])
-        px = round((w - pw) * 0.5)
-        py = 8.0
-        radius = float(data['radius'])  # HIG Temporary raised surface radius = 12
-        dark = bool(data['dark'])
-        reduced = bool(data['reducedMotion'])
-
-        if not reduced:
-            for i in range(6, 0, -1):
-                _rounded_rect(ctx, px - i * 0.85, py + i * 1.15, pw + i * 1.7, ph + i * 0.9, radius + i * 0.65)
-                ctx.set_source_rgba(0.03, 0.06, 0.14, (0.046 if dark else 0.026) * (7 - i) / 6.0)
-                ctx.fill()
-
-        surf_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['surface']))
-        border_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['border']))
-        ink_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['ink']))
-        muted_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['muted']))
-        accent_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['accent']))
-        accent_txt_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['accentText']))
-        success_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['success']))
-        warning_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['warning']))
-
-        _rounded_rect(ctx, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, radius)
-        ctx.set_source_rgba(*surf_rgba)
-        ctx.fill_preserve()
-        ctx.set_source_rgba(*border_rgba)
-        ctx.set_line_width(1.0)
-        ctx.stroke()
-
-        state_col = (
-            warning_rgba if data['state'] in ('muted', 'unavailable')
-            else success_rgba if data['source'] == SOURCE_MICROPHONE
-            else accent_rgba
-        )
-
-        # Leading mini level bars + status title
-        well_x, well_y, well_w, well_h = px + 12.0, py + 9.0, 34.0, 24.0
-        _rounded_rect(ctx, well_x, well_y, well_w, well_h, 7.0)
-        ctx.set_source_rgba(state_col[0], state_col[1], state_col[2], 0.16 if dark else 0.12)
-        ctx.fill()
-        levels = data['levels']
-        bar_w, bar_gap = 2.8, 2.7
-        total_bw = MINI_BAR_COUNT * bar_w + (MINI_BAR_COUNT - 1) * bar_gap
-        bx0 = well_x + (well_w - total_bw) * 0.5
-        for idx in range(MINI_BAR_COUNT):
-            amp = max(0.16, min(1.0, float(levels[idx] if idx < len(levels) else 0.16)))
-            bh = max(3.5, amp * 15.0)
-            by = well_y + (well_h - bh) * 0.5
-            _rounded_rect(ctx, bx0 + idx * (bar_w + bar_gap), by, bar_w, bh, bar_w * 0.5)
-            ctx.set_source_rgba(state_col[0], state_col[1], state_col[2], 0.94 if data['state'] == 'listening' else 0.58)
-            ctx.fill()
-
-        rects = strip_button_rects(w, pw, data['source'])
-        header_mid_y = py + 21.0
-        font_family = data['font']
-        title_max_w = max(60.0, rects['source'][0] - (well_x + well_w + 14.0))
-        self._draw_pango(
-            ctx, data['title'], well_x + well_w + 10.0, header_mid_y, title_max_w,
-            size=12.5, bold=True, rgba=ink_rgba, font_family=font_family,
-        )
-
-        # Action pills: Source, Aa, Copy, Editor, Close
-        has_tx = bool(data['hasTranscript'])
-        for key, label in (
-            ('source', data['sourceLabel']),
-            ('fontScale', 'Aa'),
-            ('copy', data['copyLabel']),
-            ('editor', 'Editor'),
-            ('close', '×'),
-        ):
-            bx, by, bw, bh = rects[key]
-            enabled = has_tx if key in ('copy', 'editor') else True
-            toggled = (
-                (key == 'source' and data['source'] == SOURCE_MICROPHONE)
-                or (key == 'fontScale' and data['fontScale'] == FONT_SCALE_LARGE)
-                or (key == 'copy' and bool(data['copiedActive']))
-            )
-            hovered = enabled and (self._hover_btn == key)
-            pressed = enabled and (self._pressed_btn == key)
-            btn_r = bh * 0.5 if key == 'close' else 8.0
-            _rounded_rect(ctx, bx, by, bw, bh, btn_r)
-
-            if key == 'close' and (hovered or pressed):
-                ctx.set_source_rgba(0.82, 0.18, 0.28, 0.20 if pressed else 0.13)
-                ctx.fill_preserve()
-                ctx.set_source_rgba(0.82, 0.18, 0.28, 0.45)
-            elif toggled:
-                ctx.set_source_rgba(accent_rgba[0], accent_rgba[1], accent_rgba[2], 0.24 if pressed else (0.19 if dark else 0.13))
-                ctx.fill_preserve()
-                ctx.set_source_rgba(accent_txt_rgba[0], accent_txt_rgba[1], accent_txt_rgba[2], 0.65)
-            else:
-                wash = 0.16 if pressed else (0.10 if hovered else (0.07 if dark else 0.045))
-                if not enabled:
-                    wash = 0.03
-                ctx.set_source_rgba(ink_rgba[0], ink_rgba[1], ink_rgba[2], wash)
-                ctx.fill_preserve()
-                ctx.set_source_rgba(border_rgba[0], border_rgba[1], border_rgba[2], 0.72 if enabled else 0.35)
-            ctx.set_line_width(1.0)
-            ctx.stroke()
-
-            fg = (
-                (muted_rgba[0], muted_rgba[1], muted_rgba[2], 0.46) if not enabled
-                else accent_txt_rgba if toggled
-                else ink_rgba
-            )
-            self._draw_pango(
-                ctx, label, bx, by + bh * 0.5, bw,
-                size=14.0 if key == 'close' else 11.5,
-                bold=True, rgba=fg, font_family=font_family, align_center=True,
-            )
-
-        # Hairline rule
-        div_y = py + 40.5
-        ctx.set_source_rgba(ink_rgba[0], ink_rgba[1], ink_rgba[2], 0.10)
-        ctx.rectangle(px + 12.0, div_y, pw - 24.0, 1.0)
-        ctx.fill()
-
-        # Up to 2 crisp wrapped lines of live captions
-        cap_size = float(data['captionFontSize'])
-        line_h = 25.0 if data['fontScale'] == FONT_SCALE_LARGE else 21.0
-        lines = data['lines']
-        text_x = px + 14.0
-        text_w = pw - 28.0
-        first_mid_y = div_y + 15.0 + (2.0 if data['fontScale'] == FONT_SCALE_LARGE else 1.0)
-
-        if lines:
-            for idx, ln in enumerate(lines[:STRIP_VISIBLE_LINES]):
-                self._draw_pango(
-                    ctx, ln, text_x, first_mid_y + idx * line_h, text_w,
-                    size=cap_size, bold=False, rgba=ink_rgba, font_family=font_family,
-                    tabular=True,
-                )
-        else:
-            ph_col = warning_rgba if data['state'] in ('muted', 'unavailable') else muted_rgba
-            self._draw_pango(
-                ctx, data['placeholder'], text_x, first_mid_y + line_h * 0.42, text_w,
-                size=cap_size - 0.5, bold=False, rgba=ph_col, font_family=font_family,
-                tabular=True,
-            )
-        return True
+    def on_outputs_changed(self):
+        if self.enabled and self.native_output not in self.desktop.layers.sizes:
+            self._show_strip()

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Real-time hardware privacy monitor (microphone, camera, screen) and GTK pill/popover."""
+"""Real-time hardware privacy monitor (microphone, camera, screen) and panel model."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -21,21 +21,10 @@ import time
 import media
 
 try:
-    import cairo
-    import gi
-    gi.require_version('Atk', '1.0')
-    gi.require_version('Gdk', '3.0')
-    gi.require_version('Gio', '2.0')
-    gi.require_version('Gtk', '3.0')
-    gi.require_version('GtkLayerShell', '0.1')
-    gi.require_version('Pango', '1.0')
-    gi.require_version('PangoCairo', '1.0')
-    from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
-    from notification_ui import SPATIAL_FAST, Spring, reduced_motion as _ui_reduced_motion
-except (ImportError, ValueError):  # pragma: no cover - headless unit env without GTK
-    cairo = Atk = Gdk = Gio = GLib = Gtk = Layer = Pango = PangoCairo = None
-    SPATIAL_FAST = (38.0, 0.72)
-    Spring = None
+    from gi.repository import Gio, GLib
+    from notification_ui import reduced_motion as _ui_reduced_motion
+except (ImportError, ValueError):  # Headless model tests can run without GI.
+    Gio = GLib = None
     _ui_reduced_motion = None
 
 CAP_MIC = 'mic'
@@ -1355,107 +1344,11 @@ class SystemProbeBackend:
         return stopped_any
 
 
-# ---------------------------------------------------------------------------
-# Vector symbol helpers (Cairo)
-# ---------------------------------------------------------------------------
-
-def _rounded_rect(ctx, x: float, y: float, w: float, h: float, r: float) -> None:
-    r = max(0.0, min(r, w / 2.0, h / 2.0))
-    ctx.new_sub_path()
-    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
-    ctx.close_path()
-
-
-def _draw_mic_icon(ctx, cx: float, cy: float, size: float = 14.0, muted: bool = False) -> None:
-    s = size / 14.0
-    ctx.save()
-    ctx.translate(cx, cy)
-    ctx.set_line_width(1.5 * max(0.8, s))
-    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
-    # Capsule
-    _rounded_rect(ctx, -2.3 * s, -5.5 * s, 4.6 * s, 7.2 * s, 2.3 * s)
-    ctx.stroke()
-    # Cradle arc
-    ctx.new_sub_path()
-    ctx.arc(0, -0.5 * s, 4.3 * s, 0.12 * math.pi, 0.88 * math.pi)
-    ctx.stroke()
-    # Stem & base
-    ctx.move_to(0, 3.8 * s)
-    ctx.line_to(0, 5.6 * s)
-    ctx.move_to(-2.5 * s, 5.6 * s)
-    ctx.line_to(2.5 * s, 5.6 * s)
-    ctx.stroke()
-    if muted:
-        ctx.move_to(-5.2 * s, -5.0 * s)
-        ctx.line_to(5.2 * s, 5.0 * s)
-        ctx.stroke()
-    ctx.restore()
-
-
-def _draw_camera_icon(ctx, cx: float, cy: float, size: float = 14.0) -> None:
-    s = size / 14.0
-    ctx.save()
-    ctx.translate(cx, cy)
-    ctx.set_line_width(1.5 * max(0.8, s))
-    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
-    _rounded_rect(ctx, -5.8 * s, -3.7 * s, 8.2 * s, 7.4 * s, 1.8 * s)
-    ctx.stroke()
-    ctx.move_to(2.4 * s, -1.6 * s)
-    ctx.line_to(5.8 * s, -3.4 * s)
-    ctx.line_to(5.8 * s, 3.4 * s)
-    ctx.line_to(2.4 * s, 1.6 * s)
-    ctx.close_path()
-    ctx.stroke()
-    ctx.restore()
-
-
-def _draw_screen_icon(ctx, cx: float, cy: float, size: float = 14.0) -> None:
-    s = size / 14.0
-    ctx.save()
-    ctx.translate(cx, cy)
-    ctx.set_line_width(1.5 * max(0.8, s))
-    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
-    _rounded_rect(ctx, -5.8 * s, -4.6 * s, 11.6 * s, 7.4 * s, 1.5 * s)
-    ctx.stroke()
-    # Stand
-    ctx.move_to(0, 2.8 * s)
-    ctx.line_to(0, 5.0 * s)
-    ctx.move_to(-3.0 * s, 5.0 * s)
-    ctx.line_to(3.0 * s, 5.0 * s)
-    ctx.stroke()
-    # Upward share chevron inside screen
-    ctx.move_to(-2.1 * s, 0.2 * s)
-    ctx.line_to(0, -1.9 * s)
-    ctx.line_to(2.1 * s, 0.2 * s)
-    ctx.stroke()
-    ctx.restore()
-
-
-def _draw_cap_icon(ctx, cap: str, cx: float, cy: float, size: float = 13.5, muted: bool = False) -> None:
-    if cap == CAP_MIC:
-        _draw_mic_icon(ctx, cx, cy, size, muted=muted)
-    elif cap == CAP_CAMERA:
-        _draw_camera_icon(ctx, cx, cy, size)
-    elif cap == CAP_SCREEN:
-        _draw_screen_icon(ctx, cx, cy, size)
-
-
-# ---------------------------------------------------------------------------
-# Controller + GTK Panel Pill & Temporary-Plane Popover
-# ---------------------------------------------------------------------------
-
 class PrivacyController:
-    """Shared privacy monitor, automatic sharing-DND hook, GTK pill/popover, and AppKit bridge."""
+    """Shared privacy monitor, automatic sharing-DND hook and AppKit bridge."""
 
-    def __init__(self, desktop, surface_factory=None, *, backend=None, linger_seconds: float = RECENT_LINGER_SECONDS):
+    def __init__(self, desktop, *, backend=None, linger_seconds: float = RECENT_LINGER_SECONDS):
         self.desktop = desktop
-        self.surface_factory = surface_factory
         self.backend = backend or SystemProbeBackend()
         self.tracker = PrivacyTracker(linger_seconds=linger_seconds)
         self._pool = ThreadPoolExecutor(max_workers=1)
@@ -1472,22 +1365,6 @@ class PrivacyController:
         self._leases: dict[str, PrivacyAccess] = {}
         self._leases_lock = threading.Lock()
 
-        # GTK pill state keyed by MonitorView
-        self._pills: dict[object, dict] = {}
-        self._reveal_spring = Spring(0.0, SPATIAL_FAST, quantum=0.005) if Spring else None
-        self._reveal_timer = 0
-        self._pop_spring = Spring(1.0, SPATIAL_FAST, quantum=0.004) if Spring else None
-        self._pop_timer = 0
-
-        # GTK popover state
-        self.window = None
-        self._monitor = None
-        self.css = None
-        self.card = None
-        self.content = None
-        self._action_buttons: list = []
-
-        # AppKit bridge state
         self.native_output: str | None = None
         self.native_anchor = 0
         self.serial = 0
@@ -1726,39 +1603,13 @@ class PrivacyController:
             notifications.set_sharing_privacy(sharing)
 
     def _on_state_updated(self, prev: dict, snap: dict) -> None:
-        if not prev.get('visible') and not snap['visible'] and self.window is None and self.native_output is None:
+        if not prev.get('visible') and not snap['visible'] and self.native_output is None:
             return
-        if self._reveal_spring is not None:
-            target = 1.0 if snap['visible'] else 0.0
-            reduced = self.is_reduced_motion()
-            if prev.get('visible') != snap['visible'] or reduced:
-                self._reveal_spring.target(target, spec=SPATIAL_FAST, reduced=reduced)
-                if self._reveal_spring.active and not self._reveal_timer and GLib is not None:
-                    self._reveal_timer = GLib.timeout_add(16, self._tick_reveal)
-        self._sync_all_pills()
-        if self.window is not None:
-            self._render_gtk()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.panel.redraw()
             if self.native_output is not None:
                 self._send_native(present=True)
-
-    def _tick_reveal(self) -> bool:
-        if self._reveal_spring is None or self._stopped:
-            self._reveal_timer = 0
-            return False
-        if self.is_reduced_motion():
-            self._reveal_spring.target(self._reveal_spring.destination, reduced=True)
-            self._reveal_timer = 0
-            self._sync_all_pills()
-            return False
-        moving = self._reveal_spring.advance()
-        self._sync_all_pills()
-        if not moving:
-            self._reveal_timer = 0
-            return False
-        return True
 
     def is_reduced_motion(self) -> bool:
         return is_reduced_motion()
@@ -1806,7 +1657,7 @@ class PrivacyController:
         with self._leases_lock:
             self._leases.clear()
         self.hide()
-        for attr in ('_poll_timer', '_expiry_timer', '_debounce_timer', '_reveal_timer', '_pop_timer'):
+        for attr in ('_poll_timer', '_expiry_timer', '_debounce_timer'):
             tid = getattr(self, attr, 0)
             if tid and GLib is not None:
                 GLib.source_remove(tid)
@@ -1824,160 +1675,7 @@ class PrivacyController:
             self._sync_sharing_dnd(False)
         self._pool.shutdown(wait=False, cancel_futures=True)
 
-    # --- GTK Top-Panel Pill ---
-
-    def _palette(self) -> dict:
-        appearance = getattr(getattr(self.desktop, 'settings', None), 'appearance', None)
-        if appearance is not None:
-            return appearance.effective_palette()
-        return {
-            'scheme': 'dark',
-            'panel_fg': (255, 255, 255),
-            'card_bg': (36, 41, 53),
-            'card_border': (55, 63, 82),
-            'fg_primary': (232, 237, 246),
-            'fg_secondary': (184, 197, 219),
-            'accent': (66, 99, 235),
-            'accent_outline': (181, 197, 255),
-        }
-
-    def attach(self, view, bar) -> None:
-        if Gtk is None:
-            return
-        btn = Gtk.Button()
-        btn.set_name('privacy-pill')
-        btn.set_no_show_all(True)
-        btn.set_tooltip_text('Hardware privacy controls')
-        area = Gtk.DrawingArea()
-        area.set_size_request(56, 24)
-        area.show()
-        btn.add(area)
-        btn.connect('clicked', lambda b: self.toggle(view.monitor, b))
-        area.connect('draw', self._draw_pill, view)
-        bar.pack_end(btn, False, False, 4)
-        self._pills[view] = {'button': btn, 'area': area, 'compact': False}
-        self.sync_view(view)
-
-    def _measure_pill_width(self, area, compact: bool, snap: dict) -> tuple[int, str]:
-        mode = snap.get('mode', 'hidden')
-        caps = snap.get('active_caps') if mode == 'active' else (snap.get('recent_caps') or [])
-        label = format_pill_text(mode, caps, compact=compact)
-        icon_w = len(caps) * 16 + max(0, len(caps) - 1) * 3
-        width = 8 + icon_w + 8
-        if label:
-            layout = area.create_pango_layout(label)
-            layout.set_font_description(Pango.FontDescription('Inter Semi-Bold 11.5px'))
-            tw, _ = layout.get_pixel_size()
-            width += 6 + tw
-        return max(34, min(168, width)), label
-
-    def sync_view(self, view) -> None:
-        info = self._pills.get(view)
-        if not info:
-            return
-        btn = info['button']
-        area = info['area']
-        snap = self.tracker.snapshot
-        alloc_w = view.panel.get_allocated_width()
-        compact = 1 < alloc_w <= 1152
-        info['compact'] = compact
-        visible = bool(snap.get('visible')) and not getattr(self.desktop, 'layers', None)
-        btn.set_visible(visible)
-        label = snap.get('accessible_label') or 'Privacy indicator'
-        acc = btn.get_accessible()
-        acc.set_name(label)
-        acc.set_description('Open Hardware Privacy popover')
-        btn.set_tooltip_text(label)
-        if visible:
-            w, _ = self._measure_pill_width(area, compact, snap)
-            area.set_size_request(w, 24)
-            area.queue_draw()
-
-    def _sync_all_pills(self) -> None:
-        for view in list(self._pills):
-            if view.panel.get_toplevel():
-                self.sync_view(view)
-            else:
-                self._pills.pop(view, None)
-
-    def _draw_pill(self, area, ctx, view) -> bool:
-        snap = self.tracker.snapshot
-        mode = snap.get('mode', 'hidden')
-        if mode == 'hidden':
-            return False
-        info = self._pills.get(view)
-        compact = bool(info and info.get('compact'))
-        btn = info['button'] if info else None
-        state_flags = btn.get_state_flags() if btn else Gtk.StateFlags.NORMAL
-        pressed = bool(state_flags & Gtk.StateFlags.ACTIVE)
-        hovered = bool(state_flags & Gtk.StateFlags.PRELIGHT)
-        is_open = self.window is not None and self._monitor == view.monitor
-        pal = self._palette()
-        fg_panel = tuple(c / 255.0 for c in pal['panel_fg'][:3])
-        green_fill = tuple(c / 255.0 for c in SUCCESS_LIGHT)
-        green_border = tuple(c / 255.0 for c in SUCCESS_DARK)
-
-        w = float(area.get_allocated_width())
-        h = float(area.get_allocated_height())
-        radius = h * 0.5
-        if pressed:
-            ctx.save()
-            ctx.translate(w * 0.5, h * 0.5)
-            ctx.scale(0.95, 0.95)
-            ctx.translate(-w * 0.5, -h * 0.5)
-        elif self._reveal_spring is not None and not self.is_reduced_motion():
-            sv = max(0.85, min(1.06, self._reveal_spring.value))
-            if abs(sv - 1.0) > 1e-3:
-                ctx.save()
-                ctx.translate(w * 0.5, h * 0.5)
-                ctx.scale(sv, sv)
-                ctx.translate(-w * 0.5, -h * 0.5)
-            else:
-                ctx.save()
-        else:
-            ctx.save()
-
-        _rounded_rect(ctx, 0.5, 0.5, w - 1.0, h - 1.0, radius)
-        if mode == 'active':
-            ctx.set_source_rgba(*green_fill, 0.98 if not hovered else 1.0)
-            ctx.fill_preserve()
-            ctx.set_source_rgba(*green_border, 0.85 if is_open else 0.58)
-            ctx.set_line_width(1.3 if is_open else 1.0)
-            ctx.stroke()
-            content_rgba = (1.0, 1.0, 1.0, 0.98)
-        else:
-            ctx.set_source_rgba(*fg_panel, 0.20 if is_open else (0.16 if hovered else 0.10))
-            ctx.fill_preserve()
-            ctx.set_source_rgba(*green_border, 0.85 if is_open else 0.72)
-            ctx.set_line_width(1.2)
-            ctx.stroke()
-            content_rgba = (*fg_panel, 0.92)
-
-        caps = snap.get('active_caps') if mode == 'active' else (snap.get('recent_caps') or [])
-        mic_muted = bool(snap.get('mic_muted', False))
-        x = 8.0
-        cy = h * 0.5
-        ctx.set_source_rgba(*content_rgba)
-        for cap in caps:
-            _draw_cap_icon(ctx, cap, x + 7.5, cy, 13.0, muted=(cap == CAP_MIC and mic_muted and mode == 'active'))
-            x += 18.0
-        _, label = self._measure_pill_width(area, compact, snap)
-        if label:
-            layout = PangoCairo.create_layout(ctx)
-            layout.set_font_description(Pango.FontDescription('Inter Semi-Bold 11.5px'))
-            layout.set_text(label, -1)
-            _, th = layout.get_pixel_size()
-            ctx.set_source_rgba(*content_rgba)
-            ctx.move_to(x + 2.0, (h - th) * 0.5)
-            PangoCairo.show_layout(ctx, layout)
-        ctx.restore()
-        return True
-
     def sync_appearance(self) -> None:
-        self._sync_all_pills()
-        if self.window is not None:
-            self._style_gtk()
-            self._render_gtk()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.panel.redraw()
@@ -1987,17 +1685,9 @@ class PrivacyController:
     # --- Popover coordination ---
 
     def is_open(self) -> bool:
-        return self.window is not None or self.native_output is not None
+        return self.native_output is not None
 
     def hide(self) -> None:
-        if self._pop_timer and GLib is not None:
-            GLib.source_remove(self._pop_timer)
-            self._pop_timer = 0
-        if self.window is not None:
-            self.window.destroy()
-            self.window = None
-            self._action_buttons = []
-            self._sync_all_pills()
         if self.native_output is not None:
             layers = getattr(self.desktop, 'layers', None)
             self.native_output = None
@@ -2006,20 +1696,12 @@ class PrivacyController:
                 layers.panel.redraw()
 
     def _close_competing(self) -> None:
-        if getattr(self.desktop, 'menu', None) and self.desktop.menu.get_visible():
-            self.desktop.menu.cancel()
         if getattr(self.desktop, 'notifications', None) and self.desktop.notifications.history:
             self.desktop.notifications.hide()
         if getattr(self.desktop, 'clock_popover', None) and self.desktop.clock_popover.is_open():
             self.desktop.clock_popover.hide()
         if getattr(self.desktop, 'workspaces', None) and self.desktop.workspaces.is_open():
             self.desktop.workspaces.hide()
-        if getattr(self.desktop, 'settings', None):
-            if self.desktop.settings.popover and self.desktop.settings.popover.get_visible():
-                self.desktop.settings.popover.popdown()
-            pc = self.desktop.settings.power_controls
-            if pc.popup is not None:
-                pc.popup.close()
 
     # --- AppKit popover bridge ---
 
@@ -2072,328 +1754,3 @@ class PrivacyController:
             self.stop_sharing()
         elif action == 'openSettings':
             self.open_sound_settings()
-
-    # --- GTK layer-shell popover ---
-
-    def toggle(self, monitor, _button=None) -> None:
-        if Gtk is None:
-            return
-        if self.window is not None:
-            same = self._monitor == monitor
-            self.hide()
-            if same:
-                return
-        self._close_competing()
-        self._monitor = monitor
-        self._build_gtk(monitor)
-        self._sync_all_pills()
-
-    def _style_gtk(self) -> None:
-        pal = self._palette()
-        dark = pal.get('scheme') == 'dark'
-        p = {k: '#%02x%02x%02x' % v for k, v in pal.items() if isinstance(v, tuple) and len(v) == 3}
-        succ_hex = '#%02x%02x%02x' % (SUCCESS_DARK if dark else SUCCESS_LIGHT)
-        succ_bg = 'rgba(115,222,173,0.16)' if dark else 'rgba(18,105,68,0.11)'
-        hover = 'rgba(255,255,255,0.09)' if dark else 'rgba(15,23,42,0.06)'
-        badge_bg = 'rgba(255,255,255,0.10)' if dark else 'rgba(15,23,42,0.06)'
-        if self.css is None:
-            self.css = Gtk.CssProvider()
-        self.css.load_from_data(f"""
-          #privacy-overlay {{ background: transparent; }}
-          #privacy-card {{
-            background: {p['card_bg']};
-            color: {p['fg_primary']};
-            border: 1px solid {p['card_border']};
-            border-radius: 12px;
-            box-shadow: 0 12px 32px rgba(0, 0, 0, {0.42 if dark else 0.22});
-          }}
-          #privacy-card .priv-title {{ font-size: 13px; font-weight: 700; color: {p['fg_primary']}; }}
-          #privacy-card .priv-section {{ font-size: 11px; font-weight: 600; color: {p['fg_secondary']}; }}
-          #privacy-card .priv-app {{ font-size: 13px; font-weight: 600; color: {p['fg_primary']}; }}
-          #privacy-card .priv-meta {{ font-size: 11.5px; color: {p['fg_secondary']}; }}
-          #privacy-card .priv-divider {{ background: {p['card_border']}; min-height: 1px; }}
-          #privacy-card .priv-status-active {{
-            background: {succ_bg};
-            color: {succ_hex};
-            border: 1px solid {succ_hex};
-            border-radius: 999px;
-            padding: 1px 8px;
-            font-size: 11px;
-            font-weight: 600;
-          }}
-          #privacy-card .priv-status-recent {{
-            background: {badge_bg};
-            color: {p['fg_secondary']};
-            border: 1px solid {p['card_border']};
-            border-radius: 999px;
-            padding: 1px 8px;
-            font-size: 11px;
-            font-weight: 600;
-          }}
-          #privacy-card .priv-dnd-banner {{
-            background: {succ_bg};
-            color: {p['fg_primary']};
-            border: 1px solid {succ_hex};
-            border-radius: 8px;
-            padding: 6px 8px;
-            font-size: 11.5px;
-          }}
-          #privacy-card .priv-chip-active {{
-            background: {succ_bg};
-            color: {succ_hex};
-            border-radius: 6px;
-            padding: 2px 6px;
-            font-size: 11px;
-            font-weight: 600;
-          }}
-          #privacy-card .priv-chip-recent {{
-            background: {badge_bg};
-            color: {p['fg_secondary']};
-            border-radius: 6px;
-            padding: 2px 6px;
-            font-size: 11px;
-            font-weight: 600;
-          }}
-          #privacy-card button.priv-action {{
-            background: transparent;
-            color: {p['fg_primary']};
-            border: 1px solid {p['card_border']};
-            border-radius: 8px;
-            padding: 6px 10px;
-            min-height: 32px;
-            font-size: 13px;
-            font-weight: 600;
-            box-shadow: none;
-          }}
-          #privacy-card button.priv-action:hover {{ background: {hover}; }}
-          #privacy-card button.priv-action:focus {{
-            border-color: {p['accent_outline']};
-            box-shadow: inset 0 0 0 1px {p['accent_outline']};
-          }}
-          #privacy-card button.priv-stop {{
-            color: {'#ff9ba9' if dark else '#ac2039'};
-            border-color: {'rgba(255,155,169,0.55)' if dark else 'rgba(172,32,57,0.45)'};
-          }}
-          #privacy-card button.priv-stop:hover {{
-            background: {'rgba(255,155,169,0.14)' if dark else 'rgba(172,32,57,0.08)'};
-          }}
-        """.encode('utf-8'))
-
-    def _build_gtk(self, monitor) -> None:
-        win = self.window = Gtk.Window()
-        win.set_title('Hardware Privacy')
-        win.set_name('privacy-overlay')
-        win.get_accessible().set_name('Hardware Privacy')
-        win.get_accessible().set_role(Atk.Role.PANEL)
-        visual = win.get_screen().get_rgba_visual()
-        if visual:
-            win.set_visual(visual)
-        Layer.init_for_window(win)
-        Layer.set_namespace(win, 'lumenstep-privacy')
-        Layer.set_monitor(win, monitor)
-        Layer.set_layer(win, Layer.Layer.OVERLAY)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.EXCLUSIVE)
-        Layer.set_exclusive_zone(win, -1)
-        for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
-            Layer.set_anchor(win, edge, True)
-
-        self._style_gtk()
-        Gtk.StyleContext.add_provider_for_screen(win.get_screen(), self.css, 858)
-        win.connect('destroy', lambda *_: Gtk.StyleContext.remove_provider_for_screen(win.get_screen(), self.css))
-        win.connect('key-press-event', self._on_key)
-
-        backdrop = Gtk.EventBox()
-        backdrop.set_visible_window(False)
-        backdrop.connect('button-press-event', lambda *_: (self.hide(), True)[1])
-        win.add(backdrop)
-
-        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        backdrop.add(layout)
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        card_w = min(POPOVER_WIDTH, max(240, monitor.get_geometry().width - 24))
-        mon_w = monitor.get_geometry().width
-        margin_end = 12
-        for mv, info in self._pills.items():
-            if getattr(mv, 'monitor', None) == monitor:
-                btn = info['button']
-                coords = btn.translate_coordinates(mv.panel, 0, 0)
-                if coords is not None:
-                    px, _ = coords
-                    pw = max(1, btn.get_allocated_width())
-                    center_x = px + pw // 2
-                    left = max(12, min(mon_w - card_w - 12, center_x - card_w // 2))
-                    margin_end = max(12, mon_w - left - card_w)
-                break
-        top_row.set_margin_top(42)
-        top_row.set_margin_end(margin_end)
-        top_row.set_margin_start(12)
-        layout.pack_start(top_row, False, False, 0)
-
-        self.card = Gtk.EventBox()
-        self.card.set_name('privacy-card')
-        self.card.set_size_request(card_w, -1)
-        self.card.connect('button-press-event', lambda *_: True)
-        top_row.pack_end(self.card, False, False, 0)
-
-        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.content.set_margin_top(12)
-        self.content.set_margin_bottom(12)
-        self.content.set_margin_start(12)
-        self.content.set_margin_end(12)
-        self.card.add(self.content)
-        self._render_gtk()
-
-        if self.is_reduced_motion() or self._pop_spring is None:
-            if self._pop_spring is not None:
-                self._pop_spring.target(1.0, reduced=True)
-            self.card.set_opacity(1.0)
-            top_row.set_margin_top(42)
-        else:
-            self._pop_spring = Spring(0.0, SPATIAL_FAST, quantum=0.004)
-            self._pop_spring.target(1.0, spec=SPATIAL_FAST, reduced=False)
-            self.card.set_opacity(0.0)
-            self._top_row = top_row
-            top_row.set_margin_top(34)
-            self._pop_timer = GLib.timeout_add(16, self._tick_pop)
-        win.show_all()
-        if self._action_buttons:
-            self._action_buttons[0].grab_focus()
-
-    def _tick_pop(self) -> bool:
-        if self.window is None or self.card is None or self._pop_spring is None:
-            self._pop_timer = 0
-            return False
-        if self.is_reduced_motion():
-            self._pop_spring.target(1.0, reduced=True)
-            self.card.set_opacity(1.0)
-            if hasattr(self, '_top_row'):
-                self._top_row.set_margin_top(42)
-            self._pop_timer = 0
-            return False
-        moving = self._pop_spring.advance()
-        self.card.set_opacity(max(0.0, min(1.0, self._pop_spring.value)))
-        if hasattr(self, '_top_row'):
-            self._top_row.set_margin_top(int(round(34 + 8 * self._pop_spring.value)))
-        if not moving:
-            self._pop_timer = 0
-            return False
-        return True
-
-    def _on_key(self, _widget, event) -> bool:
-        key = event.keyval
-        if key == Gdk.KEY_Escape:
-            self.hide()
-            return True
-        if key in (Gdk.KEY_Down, Gdk.KEY_Up) and self._action_buttons:
-            focused = next((i for i, b in enumerate(self._action_buttons) if b.has_focus()), -1)
-            step = 1 if key == Gdk.KEY_Down else -1
-            target = (focused + step) % len(self._action_buttons)
-            self._action_buttons[target].grab_focus()
-            return True
-        return False
-
-    def _build_app_row(self, app: dict, *, active: bool) -> object:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        name_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        name_lbl = Gtk.Label(label=app['appName'], xalign=0)
-        name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-        name_lbl.get_style_context().add_class('priv-app')
-        name_box.pack_start(name_lbl, False, False, 0)
-        if not active:
-            sec = int(app.get('secondsAgo', 0))
-            sub_txt = 'Used just now' if sec < 1 else f'Used {sec}s ago'
-            sub = Gtk.Label(label=sub_txt, xalign=0)
-            sub.get_style_context().add_class('priv-meta')
-            name_box.pack_start(sub, False, False, 0)
-        row.pack_start(name_box, True, True, 0)
-
-        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        chips.set_valign(Gtk.Align.CENTER)
-        for cap_label in app['capLabels']:
-            chip = Gtk.Label(label=cap_label)
-            chip.get_style_context().add_class('priv-chip-active' if active else 'priv-chip-recent')
-            chips.pack_start(chip, False, False, 0)
-        row.pack_end(chips, False, False, 0)
-        return row
-
-    def _render_gtk(self) -> None:
-        if self.window is None or self.content is None:
-            return
-        self._style_gtk()
-        for child in self.content.get_children():
-            self.content.remove(child)
-        self._action_buttons = []
-
-        st = build_popover_state(self.tracker.snapshot, reduced_motion=self.is_reduced_motion())
-
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        title = Gtk.Label(label='Hardware Privacy', xalign=0)
-        title.get_style_context().add_class('priv-title')
-        badge_text = 'Sharing' if st['screenSharing'] else ('Active' if st['mode'] == 'active' else ('Recently used' if st['mode'] == 'recent' else 'Idle'))
-        badge = Gtk.Label(label=badge_text)
-        badge.get_style_context().add_class('priv-status-active' if st['mode'] == 'active' else 'priv-status-recent')
-        head.pack_start(title, True, True, 0)
-        head.pack_end(badge, False, False, 0)
-        self.content.pack_start(head, False, False, 0)
-
-        if st['screenSharing']:
-            banner = Gtk.Label(
-                label='Do Not Disturb is active while sharing your screen. Notification cues and previews are suppressed.',
-                xalign=0,
-            )
-            banner.set_line_wrap(True)
-            banner.set_max_width_chars(34)
-            banner.get_style_context().add_class('priv-dnd-banner')
-            self.content.pack_start(banner, False, False, 0)
-
-        if st['activeApps']:
-            sec_lbl = Gtk.Label(label='ACTIVE NOW', xalign=0)
-            sec_lbl.get_style_context().add_class('priv-section')
-            self.content.pack_start(sec_lbl, False, False, 0)
-            for app in st['activeApps']:
-                self.content.pack_start(self._build_app_row(app, active=True), False, False, 0)
-
-        if st['recentApps']:
-            sec_lbl = Gtk.Label(label='RECENTLY USED', xalign=0)
-            sec_lbl.get_style_context().add_class('priv-section')
-            self.content.pack_start(sec_lbl, False, False, 0)
-            for app in st['recentApps']:
-                self.content.pack_start(self._build_app_row(app, active=False), False, False, 0)
-
-        if not st['activeApps'] and not st['recentApps']:
-            empty = Gtk.Label(label='No apps are using your microphone, camera, or screen.', xalign=0)
-            empty.set_line_wrap(True)
-            empty.get_style_context().add_class('priv-meta')
-            self.content.pack_start(empty, False, False, 2)
-
-        div = Gtk.Box()
-        div.get_style_context().add_class('priv-divider')
-        self.content.pack_start(div, False, False, 2)
-
-        actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        mic_label = 'Unmute Microphone' if st['micMuted'] else 'Mute Microphone'
-        mute_btn = Gtk.Button(label=mic_label)
-        mute_btn.get_style_context().add_class('priv-action')
-        mute_btn.get_accessible().set_name(mic_label)
-        mute_btn.connect('clicked', lambda *_: self.toggle_mic_mute())
-        actions.pack_start(mute_btn, False, False, 0)
-        self._action_buttons.append(mute_btn)
-
-        if st['canStopSharing']:
-            stop_btn = Gtk.Button(label='Stop Sharing')
-            stop_btn.get_style_context().add_class('priv-action')
-            stop_btn.get_style_context().add_class('priv-stop')
-            stop_btn.get_accessible().set_name('Stop Sharing')
-            stop_btn.connect('clicked', lambda *_: self.stop_sharing())
-            actions.pack_start(stop_btn, False, False, 0)
-            self._action_buttons.append(stop_btn)
-
-        settings_btn = Gtk.Button(label='Sound & Media Settings…')
-        settings_btn.get_style_context().add_class('priv-action')
-        settings_btn.get_accessible().set_name('Sound and Media Settings')
-        settings_btn.connect('clicked', lambda *_: self.open_sound_settings())
-        actions.pack_start(settings_btn, False, False, 0)
-        self._action_buttons.append(settings_btn)
-
-        self.content.pack_start(actions, False, False, 0)
-        self.content.show_all()

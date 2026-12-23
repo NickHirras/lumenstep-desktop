@@ -5,14 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time
 import unittest
 import unittest.mock
-
-import cairo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
@@ -22,9 +19,7 @@ testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] != ['unit']
 class OverviewUnitTests(unittest.TestCase):
     def setUp(self):
         sys.path.insert(0, '/desktop')
-        import appearance
         import switcher
-        self.appearance = appearance
         self.switcher = switcher
         self.resolver = switcher.AppResolver()
 
@@ -103,40 +98,6 @@ class OverviewUnitTests(unittest.TestCase):
             self.assertGreaterEqual(rect[0], 0)
             self.assertLessEqual(rect[0] + rect[2], 1024)
             self.assertLessEqual(rect[1] + rect[3], 768)
-
-    def test_draw_overview_light_dark_tinted_and_drag(self):
-        ws = [
-            {'index': 0, 'name': 'Desk 1', 'windows': 2},
-            {'index': 1, 'name': 'Studio', 'windows': 2},
-        ]
-        raw = [
-            {'id': 1, 'app_id': 'LumenFiles', 'title': 'Alpha Notes', 'workspace': 0, 'group_id': 3, 'cell': 0},
-            {'id': 2, 'app_id': 'LumenEditor', 'title': 'Beta Canvas', 'workspace': 0, 'group_id': 3, 'cell': 1},
-            {'id': 3, 'app_id': 'LumenPreview', 'title': 'Gamma Fullscreen', 'workspace': 1, 'fullscreen': True},
-            {'id': 4, 'app_id': 'LumenMail', 'title': 'Delta Docs', 'workspace': 1, 'minimized': True},
-        ]
-        items = self.switcher.filter_overview_windows(raw, ws, active_workspace=0, query='', resolver=self.resolver)
-        lay = self.switcher.compute_overview_layout(items, ws, 1600, 1000)
-        out_dir = Path(os.environ.get('LUMEN_OUT', '/tmp'))
-        for scheme, accent, tinted, drag in (
-            ('light', '4263EB', False, None),
-            ('dark', '4263EB', False, {'active': True, 'index': 1, 'x': lay['pill_rects'][1][0] + 40, 'y': lay['pill_rects'][1][1] + 20}),
-            ('dark', 'E11D48', True, None),
-        ):
-            pal = self.appearance.compute_palette(scheme, accent, tinted)
-            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, lay['canvas_w'], lay['canvas_h'])
-            ctx = cairo.Context(surf)
-            self.switcher.draw_overview(
-                ctx, lay, items, ws,
-                active_workspace=0, selected=0, hover_card=1, hover_close=None,
-                hover_pill=1 if drag else None, drop_pill=1 if drag else None,
-                drag_state=drag, query='', opacity=1.0, scale_factor=1,
-                palette=pal, font_family='Inter', resolver=self.resolver,
-            )
-            data = bytes(surf.get_data())
-            self.assertGreater(data[(500 * 1600 + 800) * 4 + 3], 180)
-            if out_dir.is_dir() and os.access(out_dir, os.W_OK) and drag:
-                surf.write_to_png(str(out_dir / 'overview-unit-drag-dark.png'))
 
 
 def _fixture_client():
@@ -311,10 +272,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
             and desktop.switcher.sock is not None
             and desktop.switcher.overview.sock is not None
         ))
-        if shell_ui == 'appkit':
-            pump(3.5, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
+        pump(3.5, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
         # Verify socket permissions are strictly 0600
         assert (ov_sock_path.stat().st_mode & 0o777) == 0o600
@@ -357,8 +315,6 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         assert ui['backend'] == shell_ui, ui
         assert len(ui['items']) == 2, ui
         assert len(ui['layout']['group_boxes']) == 1, ui['layout']
-        if shell_ui == 'gtk':
-            assert desktop.switcher.overview.window.get_accessible().get_name() == 'Spatial Overview'
         if mode == 'native':
             pump(0.45)
             capture(f'{shell_ui}-light-overview.png')
@@ -514,8 +470,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
             rm_flag.unlink(missing_ok=True)
         print(f'[{mode}/{shell_ui}] 5. 4-finger boundary, rebound, full, flick & Reduce Motion swipes verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None, 'AppKit layers dropped during overview-gestures test'
+        assert desktop.layers is not None, 'AppKit layers dropped during overview-gestures test'
     finally:
         desktop.switcher.shutdown()
         desktop.workspaces.shutdown()

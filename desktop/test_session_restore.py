@@ -127,9 +127,9 @@ class RestoreTests(unittest.TestCase):
 
         # Accept ('Restore') unlinks the snapshot first, restores apps, and starts checkpoints.
         session.save(state, self.path)
-        with patch.object(self.workspace, '_present_gtk_prompt') as show_gtk:
+        with patch.object(self.workspace, '_show_native_prompt') as show_native:
             self.assertTrue(self.workspace.offer_restore(state))
-            show_gtk.assert_called_once()
+            show_native.assert_called_once()
         self.assertTrue(self.path.exists())
         self.assertIsNone(self.workspace.timer)
         self.workspace.answer_prompt(True)
@@ -142,7 +142,7 @@ class RestoreTests(unittest.TestCase):
 
         # Start Fresh ('Escape') retires the snapshot without opening saved windows.
         session.save(state, self.path)
-        with patch.object(self.workspace, '_present_gtk_prompt'):
+        with patch.object(self.workspace, '_show_native_prompt'):
             self.assertTrue(self.workspace.offer_restore(state))
         self.workspace.answer_prompt(False)
         self.assertFalse(self.path.exists())
@@ -152,7 +152,7 @@ class RestoreTests(unittest.TestCase):
 
         # Launching a live window while the card is waiting dismisses as Start Fresh.
         session.save(state, self.path)
-        with patch.object(self.workspace, '_present_gtk_prompt'):
+        with patch.object(self.workspace, '_show_native_prompt'):
             self.assertTrue(self.workspace.offer_restore(state))
         self.workspace._watch_prompt_windows([{'id': 9, 'app_id': 'GWorkspace', 'transient': True}])
         self.assertIsNotNone(self.workspace.prompt_state)
@@ -216,6 +216,7 @@ class RestoreTests(unittest.TestCase):
     def test_session_choice_is_never_written_by_logout(self):
         from session_exit import SessionExit
         desktop = self.desktop
+        desktop.layers = Mock()
         desktop.switcher.live_windows = []
         desktop.workspace = self.workspace
         leave = SessionExit(desktop, True, True, False)
@@ -237,7 +238,7 @@ class RestoreTests(unittest.TestCase):
         saved = self.workspace.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX)])
         session.save(saved, self.path)
         desktop.preferences.startup = preferences.ASK_RESTORE
-        with patch.object(self.workspace, '_present_gtk_prompt'):
+        with patch.object(self.workspace, '_show_native_prompt'):
             self.assertTrue(self.workspace.offer_restore(saved))
         leave.request('logout')
         leave.commit([])
@@ -506,18 +507,15 @@ class NativeDialogTests(unittest.TestCase):
 
     def test_cancelled_logout_cannot_be_accepted_later(self):
         self.desktop.switcher.live_windows = []
-        for decision in ('cancel','primary','fallback'):
+        for decision in ('cancel', 'primary'):
             self.dialogs.offer_logout('Restart this computer?', 'Open apps will close.', 'Restart')
             serial = self.dialogs.serial
-            if decision == 'fallback':
-                self.dialogs.fallback()
-            else:
-                self.dialogs.dispatch(dict(name='logout', serial=serial, action=decision))
+            self.dialogs.dispatch(dict(name='logout', serial=serial, action=decision))
             self.dialogs.dispatch(dict(name='logout', serial=serial, action='primary'))
             self.desktop.leaving.answer.assert_called_once_with(decision == 'primary')
             self.desktop.leaving.answer.reset_mock()
 
-    def test_native_restore_prompt_dispatch_and_fallback(self):
+    def test_native_restore_prompt_dispatch(self):
         self.layers.sizes = {'HEADLESS-1': (1600, 1000)}
         self.layers.scales = {'HEADLESS-1': 2}
         self.desktop.switcher.resolver = AppResolver()
@@ -529,9 +527,6 @@ class NativeDialogTests(unittest.TestCase):
             self.dialogs.dispatch(dict(name='restore', serial=serial, action='primary'))
             self.desktop.workspace.answer_prompt.assert_called_once_with(decision == 'primary')
             self.desktop.workspace.answer_prompt.reset_mock()
-        self.dialogs.offer_restore('Welcome back', 'Reopen Editor?', apps[:1])
-        self.dialogs.fallback()
-        self.desktop.workspace.present_gtk_prompt.assert_called_once()
 
     def test_native_restore_recap_rows_and_brief_me_dispatch(self):
         self.layers.sizes = {'HEADLESS-1': (1600, 1000)}
@@ -760,7 +755,7 @@ class WelcomeRecapTests(unittest.TestCase):
         saved = ws.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX)])
         session.save(saved, path)
 
-        with patch.object(ws, '_present_gtk_prompt'):
+        with patch.object(ws, '_show_native_prompt'):
             self.assertTrue(ws.offer_restore(saved, recap={'schedule': [], 'unfinished': [], 'scenes': [], 'empty': True}))
 
         ws.answer_prompt(True, brief_me=True)

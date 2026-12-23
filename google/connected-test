@@ -10,7 +10,7 @@ if [[ $0 != /src/google/connected-test && $0 != /tmp/connected-test ]]; then
     if [[ -n ${LUMEN_MAIL_NOTIFICATIONS_TEST:-} ]]; then out=build/mail-alerts; fi
     mkdir -p "$out"
     exec podman run --rm --init --network=none --security-opt mask=/usr/bin/Xwayland \
-        -v "$PWD:/src:ro" -v "$packages:/packages:ro" -v "$PWD/$out:/out" -e LUMEN_MAIL_NOTIFICATIONS_TEST -e LUMEN_SHELL_UI \
+        -v "$PWD:/src:ro" -v "$packages:/packages:ro" -v "$PWD/$out:/out" -e LUMEN_MAIL_NOTIFICATIONS_TEST \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" bash /src/google/connected-test
 fi
 root=/usr/lib/lumenstep

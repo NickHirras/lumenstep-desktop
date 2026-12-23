@@ -28,7 +28,7 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro" \
     -v "$out:/out" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e GDK_BACKEND=wayland \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
-    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_SHELL_UI=appkit \
+    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 \
     -e LUMEN_SHELL_RESTART=1 -e LUMEN_PERSONAL=1 -e LUMEN_LOGIN=1 -e LUMEN_POWER_SYSFS=/tmp/power \
     -e LUMEN_PROFILE_BYTECODE="${LUMEN_PROFILE_BYTECODE:-1}" localhost/lumen-desktop bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/power

@@ -8,7 +8,7 @@ Security & privacy invariants:
 - Authenticates local UNIX domain socket peers (`$XDG_RUNTIME_DIR/lumen-mcp.sock`,
   mode `0600`) via `SO_PEERCRED` same-UID verification.
 - Screen inspection and screenshot tools publish an active screen-capture lease
-  (`$LUMEN_RUN/sharing`) so both GTK and AppKit panels light the green Hardware
+  (`$LUMEN_RUN/sharing`) so the panel lights the green Hardware
   Privacy Pill with the standard 5-second linger.
 - Safe Mode enforces 3 consequence tiers (`Read & Inspect`, `Drafts & Window
   Control`, `Writes` with inline user approval), shields sensitive credential

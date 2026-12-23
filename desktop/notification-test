@@ -18,28 +18,26 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
         bash desktop/build-settings /out/LumenSettings.app
         python3 -B /desktop/test_notification_store.py -v
         python3 -B /desktop/test_notifications.py -v'
-for renderer in ${LUMEN_NOTIFICATION_RENDERERS:-gtk appkit}; do
-    "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
-        -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
-        -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
-        -v "$out/LumenShell.app:/opt/LumenShell.app:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
-        -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
-        -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
-        -e LUMEN_PODMAN_INTEGRATION=1 "$image" dbus-run-session -- bash -ec '
-        mkdir -m700 "$XDG_RUNTIME_DIR"
-        mkdir -p "$HOME/.local/share/applications"
-        printf "[Desktop Entry]\nName=Mail\nExec=true\nType=Application\nIcon=mail-unread\n" >"$HOME/.local/share/applications/sample.mail.desktop"
-        for app in Mail Store Files Calendar Editor; do
-            printf "[Desktop Entry]\nName=%s\nExec=true\nType=Application\n" "$app" >"$HOME/.local/share/applications/org.lumenstep.${app,,}.desktop"
-        done
-        cp -r /desktop/config /tmp/config
-        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/tmp/labwc.log 2>&1 &
-        export WAYLAND_DISPLAY=wayland-0
-        for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
-        wlr-randr --output HEADLESS-1 --custom-mode 1440x900
-        source /desktop/toolkit-env
-        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
-        mkdir -p "$HOME/GNUstep/Library"
-        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
-        python3 -B /desktop/test_notifications.py -v'
-done
+"${run[@]}" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+    -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
+    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e LUMEN_PODMAN_INTEGRATION=1 "$image" dbus-run-session -- bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/.local/share/applications"
+    printf "[Desktop Entry]\nName=Mail\nExec=true\nType=Application\nIcon=mail-unread\n" >"$HOME/.local/share/applications/sample.mail.desktop"
+    for app in Mail Store Files Calendar Editor; do
+        printf "[Desktop Entry]\nName=%s\nExec=true\nType=Application\n" "$app" >"$HOME/.local/share/applications/org.lumenstep.${app,,}.desktop"
+    done
+    cp -r /desktop/config /tmp/config
+    LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/tmp/labwc.log 2>&1 &
+    export WAYLAND_DISPLAY=wayland-0
+    for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+    source /desktop/toolkit-env
+    export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+    mkdir -p "$HOME/GNUstep/Library"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    python3 -B /desktop/test_notifications.py -v'

@@ -12,7 +12,9 @@ The benchmark starts a fresh Podman container with a private home, runtime direc
 - PSS is the proportional share of resident memory. Other processes mapping the same libraries can move this number. The anonymous part of PSS helps isolate changes in retained allocations. The memory fields under each interval in the JSON are changes from its start. The top-level memory values are absolute samples.
 - An audit hook counts direct launches of `pactl` during each interval. It runs only in the benchmark. A recording, hotplug or a server reconnect should cause more queries.
 
-## Results
+## Initial service audit
+
+These measurements predate removal of the GTK fallback. The updated column covers the service improvements in `a39d9b6`.
 
 The figures below are medians of three fresh sessions per build on a Ryzen 9 PRO 6950H laptop in balanced mode, using Debian 13 amd64, Python 3.13.5 and a four-CPU container quota. Both used the same labwc and Pixman image, 23 catalog entries and a 1600 × 1000 virtual output at 1×. The virtual output reported no refresh rate. The baseline was `474d31b` with source imports. The updated build used precompiled modules. The rows have independent medians.
 
@@ -40,10 +42,24 @@ These are workload measurements. No input latency, electrical power, package sle
 - Debian compiles the shell modules once during package configuration and cleans them before upgrade or removal. The login still uses `-B -E -s` and reads the system cache. Preview also sees the read-only cache.
 - Settings and the privacy monitor share five read-only PulseAudio queries after the subscriber receives its first event. Device changes and explicit actions invalidate replies. They expire after 15 seconds even without an event. Live recording lists and failures are never cached. Losing the subscriber restores direct queries. Camera and screen checks still run every second, with less allocation per descriptor and fewer reads of unrelated processes' arguments.
 - Shortcut files use their existing file monitors. The short polling timers remain available if watch setup fails. Notification visibility checks run at their fast cadence while history or a cue is open. An idle player list waits for D-Bus name changes. The shell itself skips the application menu exporter and its 25 Hz timer. The accessibility bridge remains active.
-- AppKit sessions keep one shared set of indicators. They no longer build a GTK wallpaper, panel and dock per display. GTK All Apps and Media Controls are built only when opened. Scrolling the sound indicator uses the selected device directly.
+- At the time of the benchmark, AppKit sessions shared one set of indicators and stopped constructing an unused GTK desktop on each output. Scrolling the sound indicator uses the selected device directly.
 
-## GTK retirement and next measurements
+## Removing the GTK fallback
 
-The [recovery renderer](../DESKTOP.md#appkit-shell-migration) is part of this service. Removing it outright would also remove the in-place desktop after an unrecoverable renderer crash. First move notification history and its activity cards to AppKit and replace the remaining tray, Settings and icon adapters with service data. Exercise accessibility, input, lock redaction and mixed-scale displays. Provide bounded native recovery that keeps applications and session state alive even after a failed restart. Then retire the renderer switch, associated tests and dependencies together. Keep application GTK menu interoperability and portal integration independent.
+Three alternating pairs compared the Python sources at `d4be36a` with the service after removing the fallback. Both used the same LumenShell binary, theme, container image and compiled bytecode policy. The earlier service ran in AppKit mode with its required DBusMenu GTK bindings mounted. Values below are medians.
+
+| Workload | Before removal | After removal |
+| --- | ---: | ---: |
+| Python anonymous PSS at idle | 41.36 MiB | 39.83 MiB |
+| Combined anonymous PSS at idle | 73.98 MiB | 72.45 MiB |
+| Idle CPU, total, 30 s | 495 ms | 520 ms |
+| Idle `pactl` launches, 30 s | 8 | 8 |
+| CPU for 20 All Apps cycles | 876 ms | 830 ms |
+
+Python used about 1.5 MiB less anonymous memory in every pair. Total PSS varied from 101 to 127 MiB across these six runs as other processes shared libraries. The CPU ranges overlapped for both workloads. The measurements show a small memory saving and do not establish a battery-life improvement.
+
+## Renderer recovery and next measurements
+
+The service now [restarts LumenShell](../DESKTOP.md#appkit-shell-migration) with rate limiting. It no longer constructs a second set of shell surfaces or hidden indicator widgets. Tray menus use DBusMenu GLib. GTK remains in the process for notification history, activity cards and other shared integrations. Moving history to AppKit would require separate checks for accessibility, input, lock redaction and mixed scales.
 
 On an isolated physical seat, measure camera descriptor scans with many open files, `pw-dump` with a real graph and NetworkManager status commands. Compare wall power or battery discharge at fixed brightness, refresh rate and power mode. Prioritize event-driven device updates if these probes dominate. Revisit a native worker only for a measured CPU or memory cost that persists after removing unnecessary work.

@@ -588,34 +588,14 @@ class ActionsSessionTests(unittest.TestCase):
         harness.pump(.15)
 
     def check_help_menu(self):
-        if self.renderer == 'appkit':
-            def ready():
-                rows = self.desktop.layers.panel.active.rows()
-                help_menu = next((r for r in rows if r.get('title') == 'Help'), None)
-                if not help_menu:
-                    return False
-                act = next((r for r in help_menu.get('children', ()) if r.get('title') == 'Actions…'), None)
-                return bool(act and act.get('shortcut') in ('Super+/', 'Super+slash') and not act.get('disabled', False))
-            harness.wait(ready)
-        else:
-            from gi.repository import DbusmenuGtk3, Gtk
-            def ready():
-                views = self.desktop.global_menu.views
-                client = views[0].client if views else None
-                root = client.get_root() if client else None
-                if not root:
-                    return False
-                help_menu = next((i for i in root.get_children()
-                                  if (i.property_get('label') or '').replace('_', '') == 'Help'), None)
-                if not help_menu:
-                    return False
-                act = next((i for i in help_menu.get_children()
-                            if (i.property_get('label') or '').replace('_', '') == 'Actions…'), None)
-                if not act:
-                    return False
-                key, mods = DbusmenuGtk3.menuitem_property_get_shortcut(act)
-                return Gtk.accelerator_get_label(key, mods) == 'Super+/' and bool(act.property_get_bool('enabled'))
-            harness.wait(ready)
+        def ready():
+            rows = self.desktop.layers.panel.active.rows()
+            help_menu = next((r for r in rows if r.get('title') == 'Help'), None)
+            if not help_menu:
+                return False
+            act = next((r for r in help_menu.get('children', ()) if r.get('title') == 'Actions…'), None)
+            return bool(act and act.get('shortcut') in ('Super+/', 'Super+slash') and not act.get('disabled', False))
+        harness.wait(ready)
 
     def find_atspi_names(self, app_substring='LumenActions', timeout=3.0):
         script = r"""
@@ -717,7 +697,6 @@ sys.exit(1)
 
     def test_acceptance_all_rows(self):
         import shell
-        self.renderer = os.environ['LUMEN_SHELL_UI']
         with patch.object(shell, 'choose_startup_app', return_value=None):
             self.desktop = shell.Desktop()
         h = self.desktop.clipboard
@@ -739,8 +718,7 @@ sys.exit(1)
         # Context menu shows Actions… when text is selected
         self.keys('-M', 'shift', '-k', 'F10', '-m', 'shift')
         harness.pump(.25)
-        if self.renderer == 'gtk':
-            self.shot('context-menu')
+        self.shot('context-menu')
         self.keys('-k', 'Escape')
         harness.pump(.15)
 
@@ -756,14 +734,12 @@ sys.exit(1)
         self.keys('-k', 'Return')
         harness.pump(.2)
         self.assertTrue(self.selected('LumenActions'))
-        if self.renderer == 'gtk':
-            self.shot('light-selection-date')
+        self.shot('light-selection-date')
 
         # Type "find" -> highlights first enabled non-destructive match with menu path & shortcut
         self.keys('find')
         harness.pump(.2)
-        if self.renderer == 'gtk':
-            self.shot('light-search-match')
+        self.shot('light-search-match')
         self.assertIn('Edit → Find…', ' | '.join(self.find_atspi_names('LumenActions')))
 
         # Empty results offer Clear Search
@@ -782,18 +758,17 @@ sys.exit(1)
         self.assertEqual(broker.discovery_provider_calls, 0)
 
         # Dark mode screenshots for date & search match
-        if self.renderer == 'gtk':
-            self.desktop.settings.appearance.set_mode('dark')
-            harness.pump(.35)
-            self.open_actions()
-            self.shot('dark-selection-date')
-            self.keys('find')
-            harness.pump(.2)
-            self.shot('dark-search-match')
-            self.keys('-k', 'Escape')
-            self.wait_editor()
-            self.desktop.settings.appearance.set_mode('light')
-            harness.pump(.3)
+        self.desktop.settings.appearance.set_mode('dark')
+        harness.pump(.35)
+        self.open_actions()
+        self.shot('dark-selection-date')
+        self.keys('find')
+        harness.pump(.2)
+        self.shot('dark-search-match')
+        self.keys('-k', 'Escape')
+        self.wait_editor()
+        self.desktop.settings.appearance.set_mode('light')
+        harness.pump(.3)
 
         # Reopen Super+/, type "New Event", invoke with --network=none -> Calendar draft with 2026-12-24 alone!
         self.open_actions()
@@ -833,18 +808,10 @@ sys.exit(1)
         harness.wait(lambda: self.selected('standalone-probe'))
         self.check_help_menu()
         # Trigger Help -> Actions… through live DBusMenu
-        if self.renderer == 'appkit':
-            rows = self.desktop.layers.panel.active.rows()
-            hm = next(r for r in rows if r.get('title') == 'Help')
-            ai = next(r for r in hm['children'] if r.get('title') == 'Actions…')
-            self.desktop.layers.panel.active.dispatch(ai['id'], 'clicked')
-        else:
-            client = self.desktop.global_menu.views[0].client
-            hm = next(i for i in client.get_root().get_children()
-                      if (i.property_get('label') or '').replace('_', '') == 'Help')
-            ai = next(i for i in hm.get_children()
-                      if (i.property_get('label') or '').replace('_', '') == 'Actions…')
-            ai.handle_event('clicked', __import__('gi.repository.GLib', fromlist=['GLib']).Variant('i', 0), 0)
+        rows = self.desktop.layers.panel.active.rows()
+        hm = next(r for r in rows if r.get('title') == 'Help')
+        ai = next(r for r in hm['children'] if r.get('title') == 'Actions…')
+        self.desktop.layers.panel.active.dispatch(ai['id'], 'clicked')
         harness.pump(.4)
         self.keys('Export')
         harness.pump(.2)
@@ -1063,8 +1030,7 @@ sys.exit(1)
         sheet_names = ' | '.join(self.find_atspi_names('LumenActions'))
         self.assertIn('translate.example.invalid (Online)', sheet_names)
         self.assertIn('Hello world', sheet_names)
-        if self.renderer == 'gtk':
-            self.shot('light-transfer-review')
+        self.shot('light-transfer-review')
         self.keys('-k', 'Return')  # Cancel is default!
         harness.pump(.25)
         self.assertEqual(len(translate_calls), 0)
@@ -1072,21 +1038,20 @@ sys.exit(1)
         self.wait_editor()
 
         # Dark screenshot of Transfer Review Sheet
-        if self.renderer == 'gtk':
-            self.desktop.settings.appearance.set_mode('dark')
-            harness.pump(.35)
-            self.open_actions()
-            self.keys('Translate')
-            harness.pump(.2)
-            self.keys('-k', 'Return')
-            harness.pump(.3)
-            self.shot('dark-transfer-review')
-            self.keys('-k', 'Return')
-            harness.pump(.2)
-            self.keys('-k', 'Escape')
-            self.wait_editor()
-            self.desktop.settings.appearance.set_mode('light')
-            harness.pump(.3)
+        self.desktop.settings.appearance.set_mode('dark')
+        harness.pump(.35)
+        self.open_actions()
+        self.keys('Translate')
+        harness.pump(.2)
+        self.keys('-k', 'Return')
+        harness.pump(.3)
+        self.shot('dark-transfer-review')
+        self.keys('-k', 'Return')
+        harness.pump(.2)
+        self.keys('-k', 'Escape')
+        self.wait_editor()
+        self.desktop.settings.appearance.set_mode('light')
+        harness.pump(.3)
 
         # 2) Confirm transfer, edit source mid-flight, release late result -> NEVER overwrites!
         broker.last_outcome = None
@@ -1203,18 +1168,17 @@ sys.exit(1)
             self.assertIn('Replace Selection', card_names)
             self.assertIn('Insert Below', card_names)
             self.assertIn('Open in Assistant…', card_names)
-            if self.renderer == 'gtk':
-                self.shot('light-inline-ai-diff')
-                self.press_atspi('Compare', 'LumenActions')
-                harness.pump(.2)
-                self.shot('light-inline-ai-compare')
-                self.press_atspi('Proposed', 'LumenActions')
-                harness.pump(.15)
-                self.desktop.settings.appearance.set_mode('dark')
-                harness.pump(.35)
-                self.shot('dark-inline-ai-diff')
-                self.desktop.settings.appearance.set_mode('light')
-                harness.pump(.3)
+            self.shot('light-inline-ai-diff')
+            self.press_atspi('Compare', 'LumenActions')
+            harness.pump(.2)
+            self.shot('light-inline-ai-compare')
+            self.press_atspi('Proposed', 'LumenActions')
+            harness.pump(.15)
+            self.desktop.settings.appearance.set_mode('dark')
+            harness.pump(.35)
+            self.shot('dark-inline-ai-diff')
+            self.desktop.settings.appearance.set_mode('light')
+            harness.pump(.3)
             # Commit Replace Selection via Return -> 1 Ctrl+Z undo step, clipboard untouched!
             self.press_atspi('Replace Selection', 'LumenActions')
             self.wait_editor()
@@ -1303,8 +1267,7 @@ sys.exit(1)
             self.assertIn('Copy Result', mismatch_names)
             self.assertIn('Open in Editor', mismatch_names)
             self.assertIn('Late generated revision.', mismatch_names)
-            if self.renderer == 'gtk':
-                self.shot('light-inline-ai-mismatch')
+            self.shot('light-inline-ai-mismatch')
             self.press_atspi('Cancel', 'LumenActions')
             self.wait_editor()
             self.assertEqual(self.editor_text(), 'Initial draft text USER_EDITED_MID_FLIGHT')

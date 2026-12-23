@@ -441,7 +441,6 @@ def _wait_atspi(substr, timeout=6.0):
 
 def _run_shell_integration(shell_ui: str):
     import shell
-    from notifications import NAME, PATH
 
     shots_dir = Path('/shots')
     out_dir = Path('/out')
@@ -474,11 +473,7 @@ def _run_shell_integration(shell_ui: str):
 
     worker = None
     try:
-        if shell_ui == 'appkit':
-            pump(6.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.5)
+        pump(6.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
         if desktop.settings.appearance.effective_scheme() == 'dark':
             desktop.toggle_scheme()
@@ -551,12 +546,8 @@ def _run_shell_integration(shell_ui: str):
         capture(f'{shell_ui}-activities-panel-dock-light.png')
 
         # 5. Open Super+N via the Live Update Pill path (expanded + focused on Activities).
-        if shell_ui == 'gtk':
-            view = next(iter(desktop.views.values()))
-            desktop.activities._on_pill_clicked(view)
-        else:
-            out_name = next(iter(desktop.layers.sizes))
-            desktop.layers.panel.dispatch({'kind': 'panelIndicator', 'key': 'activity', 'button': 1, 'output': out_name, 'x': 1100})
+        out_name = next(iter(desktop.layers.sizes))
+        desktop.layers.panel.dispatch({'kind': 'panelIndicator', 'key': 'activity', 'button': 1, 'output': out_name, 'x': 1100})
         pump(2.0, lambda: desktop.notifications.history is not None)
         pump(0.45)
 
@@ -626,8 +617,6 @@ def _run_shell_integration(shell_ui: str):
             )])
             pump(0.2)
             assert desktop.activities.panel_model()['reducedMotion'] is True
-            if desktop.activities._reveal_spring is not None:
-                assert not desktop.activities._reveal_spring.active
             desktop.notifications.toggle(focus_activities=True)
             pump(0.15)
             rh = desktop.notifications.history
@@ -641,8 +630,7 @@ def _run_shell_integration(shell_ui: str):
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
         print(f'[{shell_ui}] 7. Reduce Motion (0 ms settle) verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None
+        assert desktop.layers is not None
     finally:
         if worker is not None and worker.poll() is None:
             worker.terminate()

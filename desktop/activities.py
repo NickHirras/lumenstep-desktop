@@ -1,34 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Live Activities broker (SO_PEERCRED UNIX socket + MPRIS2) and GTK Live Update pill."""
+"""Live Activities broker (SO_PEERCRED UNIX socket + MPRIS2) and panel model."""
 from __future__ import annotations
 
 import configparser
 from dataclasses import dataclass, field
 import json
-import math
 import os
 from pathlib import Path
 import re
 import shlex
 import socket
 import struct
-import time
 
 try:
-    import cairo
-    import gi
-    gi.require_version('Atk', '1.0')
-    gi.require_version('Gdk', '3.0')
-    gi.require_version('Gio', '2.0')
-    gi.require_version('Gtk', '3.0')
-    gi.require_version('Pango', '1.0')
-    gi.require_version('PangoCairo', '1.0')
-    from gi.repository import Atk, Gdk, Gio, GLib, Gtk, Pango, PangoCairo
-    from notification_ui import SPATIAL_FAST, Spring, reduced_motion as _ui_reduced_motion
-except (ImportError, ValueError):  # pragma: no cover - headless unit env without GTK
-    cairo = Atk = Gdk = Gio = GLib = Gtk = Pango = PangoCairo = None
-    SPATIAL_FAST = (38.0, 0.72)
-    Spring = None
+    from gi.repository import Gio, GLib
+    from notification_ui import reduced_motion as _ui_reduced_motion
+except (ImportError, ValueError):  # Headless model tests can run without GI.
+    Gio = GLib = None
     _ui_reduced_motion = None
 
 try:
@@ -119,26 +107,6 @@ _BUILTIN_DISPLAY_NAMES = {
     'org.lumenstep.interface-builder': 'Interface Builder',
     'org.lumenstep.settings': 'System Settings',
 }
-
-_STYLE_DATA = b"""
-#bar button#activity-pill { padding: 0 2px; background: transparent; border: none; box-shadow: none; }
-#bar button#activity-pill:hover { background: transparent; }
-"""
-_CSS_INSTALLED = False
-
-
-def _install_css() -> None:
-    global _CSS_INSTALLED
-    if _CSS_INSTALLED or Gtk is None or Gdk is None:
-        return
-    screen = Gdk.Screen.get_default()
-    if screen is None:
-        return
-    provider = Gtk.CssProvider()
-    provider.load_from_data(_STYLE_DATA)
-    Gtk.StyleContext.add_provider_for_screen(screen, provider, 825)
-    _CSS_INSTALLED = True
-
 
 def default_socket_path() -> Path:
     explicit = os.getenv('LUMEN_ACTIVITIES_SOCKET', '').strip()
@@ -556,80 +524,12 @@ def verify_peer_identity(
     return index.verify_peer(claimed_app_id, info.get('exe', ''), info.get('cmdline') or [], info.get('comm', ''))
 
 
-def _rounded_rect(ctx, x: float, y: float, w: float, h: float, r: float) -> None:
-    r = max(0.0, min(r, w / 2.0, h / 2.0))
-    ctx.new_sub_path()
-    ctx.arc(x + w - r, y + r, r, -math.pi / 2.0, 0.0)
-    ctx.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
-    ctx.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
-    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
-    ctx.close_path()
-
-
-def draw_play_icon(ctx, cx: float, cy: float, size: float = 10.0) -> None:
-    half_h = size * 0.46
-    left = cx - size * 0.28
-    right = cx + size * 0.40
-    ctx.save()
-    ctx.new_path()
-    ctx.move_to(left, cy - half_h)
-    ctx.line_to(right, cy)
-    ctx.line_to(left, cy + half_h)
-    ctx.close_path()
-    ctx.fill()
-    ctx.restore()
-
-
-def draw_gear_icon(ctx, cx: float, cy: float, size: float = 11.0) -> None:
-    outer_r = size * 0.48
-    inner_r = size * 0.34
-    hole_r = size * 0.16
-    teeth = 6
-    ctx.save()
-    ctx.new_path()
-    step = math.tau / teeth
-    for i in range(teeth):
-        a0 = i * step
-        for frac, rad in ((0.0, inner_r), (0.22, outer_r), (0.48, outer_r), (0.70, inner_r)):
-            angle = a0 + frac * step - math.pi / 2.0
-            px = cx + rad * math.cos(angle)
-            py = cy + rad * math.sin(angle)
-            if i == 0 and frac == 0.0:
-                ctx.move_to(px, py)
-            else:
-                ctx.line_to(px, py)
-    ctx.close_path()
-    ctx.new_sub_path()
-    ctx.arc_negative(cx, cy, hole_r, math.tau, 0.0)
-    ctx.close_path()
-    ctx.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
-    ctx.fill()
-    ctx.restore()
-
-
-def draw_progress_ring(ctx, cx: float, cy: float, radius: float, progress: float, track_rgba, arc_rgba, line_width: float = 2.0) -> None:
-    p = max(0.0, min(1.0, float(progress)))
-    ctx.save()
-    ctx.set_line_width(line_width)
-    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    ctx.set_source_rgba(*track_rgba)
-    ctx.new_path()
-    ctx.arc(cx, cy, radius, 0.0, math.tau)
-    ctx.stroke()
-    if p > 0.005:
-        ctx.set_source_rgba(*arc_rgba)
-        ctx.new_path()
-        ctx.arc(cx, cy, radius, -math.pi / 2.0, -math.pi / 2.0 + p * math.tau)
-        ctx.stroke()
-    ctx.restore()
-
-
 def _format_activity_percent_speech(pct: int) -> str:
     return f'{int(pct)} percent'
 
 
 class ActivitiesController:
-    """Hosts live LMActivity socket + MPRIS2 observer and draws the GTK Live Update pill."""
+    """Hosts live LMActivity socket + MPRIS2 observer and updates the Live Update pill."""
 
     _is_activities_controller = True
 
@@ -665,10 +565,6 @@ class ActivitiesController:
         self._listeners: list = []
         self._stopped = False
 
-        # GTK Live Update Pill state
-        self._pills: dict[object, dict] = {}
-        self._reveal_spring = Spring(0.0, SPATIAL_FAST, quantum=0.005) if Spring else None
-        self._reveal_timer = 0
 
         if self._enable_socket:
             self._start_socket_server()
@@ -1230,7 +1126,7 @@ class ActivitiesController:
         return meta
 
     def panel_model(self) -> dict:
-        """Build calm top-panel Live Update pill state shared by GTK and AppKit."""
+        """Build calm top-panel Live Update pill state for the panel."""
         live = self.items()
         reduced = is_reduced_motion()
         if not live:
@@ -1338,14 +1234,6 @@ class ActivitiesController:
 
     def _flush_changed(self) -> bool:
         self._notify_idle = 0
-        if self._reveal_spring is not None:
-            model = self.panel_model()
-            dest = 1.0 if model['visible'] else 0.0
-            reduced = is_reduced_motion()
-            self._reveal_spring.target(dest, spec=SPATIAL_FAST, reduced=reduced)
-            if self._reveal_spring.active and not self._reveal_timer and GLib is not None:
-                self._reveal_timer = GLib.timeout_add(16, self._tick_reveal)
-        self._sync_all_pills()
 
         notifications = getattr(self.desktop, 'notifications', None)
         if notifications is not None and hasattr(notifications, 'changed'):
@@ -1369,14 +1257,13 @@ class ActivitiesController:
         return False
 
     def sync_appearance(self) -> None:
-        self._sync_all_pills()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None and getattr(layers, 'panel', None) is not None:
             layers.panel.redraw()
 
     def shutdown(self) -> None:
         self._stopped = True
-        for attr in ('_notify_idle', '_reveal_timer', '_mpris_poll_timer', '_server_watch'):
+        for attr in ('_notify_idle', '_mpris_poll_timer', '_server_watch'):
             tid = getattr(self, attr, 0)
             if tid and GLib is not None:
                 try:
@@ -1405,222 +1292,3 @@ class ActivitiesController:
                 self.socket_path.unlink(missing_ok=True)
             except OSError:
                 pass
-
-    # --- GTK Top-Panel Live Update Pill ---
-
-    def _palette(self) -> dict:
-        appearance = getattr(getattr(self.desktop, 'settings', None), 'appearance', None)
-        if appearance is not None:
-            return appearance.effective_palette()
-        return {
-            'scheme': 'dark',
-            'panel_fg': (255, 255, 255),
-            'accent': (66, 99, 235),
-            'accent_outline': (181, 197, 255),
-        }
-
-    def attach(self, view, bar) -> None:
-        if Gtk is None:
-            return
-        _install_css()
-        btn = Gtk.Button()
-        btn.set_name('activity-pill')
-        btn.set_no_show_all(True)
-        area = Gtk.DrawingArea()
-        area.set_size_request(64, PILL_HEIGHT)
-        area.show()
-        btn.add(area)
-        btn.connect('clicked', lambda _b: self._on_pill_clicked(view))
-        area.connect('draw', self._draw_pill, view)
-        bar.pack_end(btn, False, False, 4)
-        self._pills[view] = {'button': btn, 'area': area, 'compact': False}
-        self.sync_view(view)
-
-    def _on_pill_clicked(self, view) -> None:
-        settings = getattr(self.desktop, 'settings', None)
-        for attr in ('bluetooth_controls', 'network_controls'):
-            ctrl = getattr(settings, attr, None)
-            if ctrl is not None:
-                ctrl.hide()
-        for attr in ('clock_popover', 'privacy', 'workspaces'):
-            ctrl = getattr(self.desktop, attr, None)
-            if ctrl is not None and hasattr(ctrl, 'hide'):
-                ctrl.hide()
-        notifications = getattr(self.desktop, 'notifications', None)
-        if notifications is not None:
-            notifications.toggle(view.monitor, focus_activities=True)
-
-    def _make_tnum_layout(self, area, text: str, font_desc):
-        layout = area.create_pango_layout(text)
-        layout.set_font_description(font_desc)
-        attrs = Pango.AttrList()
-        attrs.insert(Pango.attr_font_features_new('tnum=1'))
-        layout.set_attributes(attrs)
-        return layout
-
-    def _measure_pill_width(self, area, compact: bool, model: dict) -> int:
-        font = Pango.FontDescription('Inter Semi-Bold 12px')
-        max_w = PILL_COMPACT_MAX_WIDTH if compact else PILL_MAX_WIDTH
-        icon_w = 18.0
-        if compact:
-            text = model.get('compactText', '')
-            lay = self._make_tnum_layout(area, text, font)
-            tw, _ = lay.get_pixel_size()
-            return int(max(44, min(max_w, 8 + icon_w + 4 + tw + 9)))
-        prefix = model.get('text', '')
-        suffix = model.get('suffix', '')
-        pl = self._make_tnum_layout(area, prefix, font)
-        pw, _ = pl.get_pixel_size()
-        sw = 0
-        if suffix:
-            sl = self._make_tnum_layout(area, suffix, font)
-            sw, _ = sl.get_pixel_size()
-        return int(max(64, min(max_w, 8 + icon_w + 6 + pw + sw + 10)))
-
-    def sync_view(self, view) -> None:
-        info = self._pills.get(view)
-        if not info:
-            return
-        btn = info['button']
-        area = info['area']
-        model = self.panel_model()
-        alloc_w = view.panel.get_allocated_width()
-        compact = 1 < alloc_w <= 1152
-        info['compact'] = compact
-        visible = bool(model.get('visible')) and not getattr(self.desktop, 'layers', None)
-        btn.set_visible(visible)
-        acc_label = model.get('accessibleLabel') or 'Live activity'
-        acc = btn.get_accessible()
-        acc.set_name(acc_label)
-        acc.set_description('Open Activities in Notifications (Super+N)')
-        notifications = getattr(self.desktop, 'notifications', None)
-        btn.set_tooltip_text(None if (notifications and notifications.history) else acc_label)
-        if visible:
-            w = self._measure_pill_width(area, compact, model)
-            area.set_size_request(w, PILL_HEIGHT)
-            area.queue_draw()
-
-    def _sync_all_pills(self) -> None:
-        for view in list(self._pills):
-            if view.panel.get_toplevel():
-                self.sync_view(view)
-            else:
-                self._pills.pop(view, None)
-
-    def _tick_reveal(self) -> bool:
-        if self._reveal_spring is None or self._stopped:
-            self._reveal_timer = 0
-            return False
-        if is_reduced_motion():
-            self._reveal_spring.target(self._reveal_spring.destination, reduced=True)
-            self._reveal_timer = 0
-            self._sync_all_pills()
-            return False
-        moving = self._reveal_spring.advance()
-        self._sync_all_pills()
-        if not moving:
-            self._reveal_timer = 0
-            return False
-        return True
-
-    def _draw_pill(self, area, ctx, view) -> bool:
-        model = self.panel_model()
-        if not model.get('visible'):
-            return False
-        info = self._pills.get(view)
-        compact = bool(info and info.get('compact'))
-        btn = info['button'] if info else None
-        flags = btn.get_state_flags() if btn else Gtk.StateFlags.NORMAL
-        pressed = bool(flags & Gtk.StateFlags.ACTIVE)
-        hovered = bool(flags & Gtk.StateFlags.PRELIGHT)
-        notifications = getattr(self.desktop, 'notifications', None)
-        is_open = bool(notifications and notifications.history)
-
-        pal = self._palette()
-        dark = pal.get('scheme') == 'dark'
-        fg = tuple(c / 255.0 for c in pal['panel_fg'][:3])
-        accent = tuple(c / 255.0 for c in pal.get('accent_outline', pal['accent'])[:3])
-
-        w = float(area.get_allocated_width())
-        h = float(area.get_allocated_height())
-        r = h * 0.5
-
-        ctx.save()
-        if pressed:
-            ctx.translate(w * 0.5, h * 0.5)
-            ctx.scale(0.96, 0.96)
-            ctx.translate(-w * 0.5, -h * 0.5)
-        elif self._reveal_spring is not None and not is_reduced_motion():
-            sv = max(0.88, min(1.05, self._reveal_spring.value))
-            if abs(sv - 1.0) > 1e-3:
-                ctx.translate(w * 0.5, h * 0.5)
-                ctx.scale(sv, sv)
-                ctx.translate(-w * 0.5, -h * 0.5)
-
-        _rounded_rect(ctx, 0.5, 0.5, w - 1.0, h - 1.0, r)
-        base_alpha = 0.28 if dark else 0.18
-        if is_open:
-            fill_alpha = base_alpha + 0.14
-        elif hovered:
-            fill_alpha = base_alpha + 0.08
-        else:
-            fill_alpha = base_alpha
-        ctx.set_source_rgba(*accent, min(0.55, fill_alpha))
-        ctx.fill_preserve()
-        ctx.set_source_rgba(*accent, 0.78 if is_open else (0.58 if dark else 0.52))
-        ctx.set_line_width(1.2 if is_open else 1.0)
-        ctx.stroke()
-
-        # Leading glyph: progress ring (measurable job), gear (indeterminate job), play triangle (playback)
-        cx, cy = 14.5, h * 0.5
-        kind = model.get('kind', 'job')
-        if kind == 'progress' and model.get('progress') is not None:
-            draw_progress_ring(
-                ctx, cx, cy, 5.5, model['progress'],
-                (*fg, 0.24), (*accent, 1.0), line_width=1.8,
-            )
-            ctx.set_source_rgba(*fg, 0.92)
-            ctx.new_path()
-            ctx.arc(cx, cy, 1.7, 0.0, math.tau)
-            ctx.fill()
-        elif kind == 'playback':
-            ctx.set_source_rgba(*fg, 0.95)
-            draw_play_icon(ctx, cx, cy, 9.5)
-        else:
-            ctx.set_source_rgba(*fg, 0.95)
-            draw_gear_icon(ctx, cx, cy, 10.5)
-
-        # Text with tabular numerals; keep suffix (` · 42%`) unclipped.
-        font = Pango.FontDescription('Inter Semi-Bold 12px')
-        tx = 25.0
-        right_pad = 9.0
-        avail = max(8.0, w - tx - right_pad)
-        ctx.set_source_rgba(*fg, 0.98)
-        if compact:
-            lay = self._make_tnum_layout(area, model.get('compactText', ''), font)
-            lay.set_width(int(avail * Pango.SCALE))
-            lay.set_ellipsize(Pango.EllipsizeMode.END)
-            _, th = lay.get_pixel_size()
-            ctx.move_to(tx, (h - th) * 0.5)
-            PangoCairo.show_layout(ctx, lay)
-        else:
-            suffix = model.get('suffix', '')
-            prefix = model.get('text', '')
-            sw = 0.0
-            sl = None
-            if suffix:
-                sl = self._make_tnum_layout(area, suffix, font)
-                sw, _ = sl.get_pixel_size()
-            prefix_avail = max(8.0, avail - sw)
-            pl = self._make_tnum_layout(area, prefix, font)
-            pl.set_width(int(prefix_avail * Pango.SCALE))
-            pl.set_ellipsize(Pango.EllipsizeMode.END)
-            pw, ph = pl.get_pixel_size()
-            ctx.move_to(tx, (h - ph) * 0.5)
-            PangoCairo.show_layout(ctx, pl)
-            if sl is not None:
-                _, sh = sl.get_pixel_size()
-                ctx.move_to(tx + min(prefix_avail, pw), (h - sh) * 0.5)
-                PangoCairo.show_layout(ctx, sl)
-        ctx.restore()
-        return False

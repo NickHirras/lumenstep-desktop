@@ -31,7 +31,7 @@ class ControlTests(unittest.TestCase):
                                            x=1050, output='screen'))
 
     def test_status_notifier(self):
-        item = Mock(menu=True, menu_path='/Menu', only_menu=False, buttons=[Mock()])
+        item = Mock(menu_path='/Menu', only_menu=False, indicator=Mock())
         item.name = ':1.42'
         key = item.name + '/Item'
         self.desktop.tray.items = {key: item}
@@ -44,7 +44,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual((method, args.unpack()), ('Scroll', (-120, 'vertical')))
         item.only_menu = True
         self.assertEqual(self.indicator(key), (item.name, '/Menu'))
-        item.buttons[0].get_visible.return_value = False
+        item.indicator = None
         self.assertIsNone(self.indicator(key))
         self.desktop.tray.items.clear()
         self.assertIsNone(self.indicator(key))
@@ -199,8 +199,8 @@ class ControlTests(unittest.TestCase):
             done.reset_mock()
             self.controls.start_pick('selection', [], outputs, done)
             self.desktop.layers = None
-            self.controls.fallback()
-            self.controls.fallback()
+            self.controls.reset()
+            self.controls.reset()
             done.assert_called_once_with(None)
 
 
@@ -236,7 +236,7 @@ class ControlIntegration(unittest.TestCase):
 
     def test_media_and_capture(self):
         import capture
-        with patch.dict(os.environ, LUMEN_NATIVE='1', LUMEN_SHELL_UI='appkit'):
+        with patch.dict(os.environ, LUMEN_NATIVE='1'):
             import shell
             with patch.object(shell, 'choose_startup_app', return_value=None):
                 desktop = shell.Desktop()
@@ -277,7 +277,7 @@ class ControlIntegration(unittest.TestCase):
             layers.controls.dispatch(dict(kind='panelIndicator', key='sound', button=4))
             set_volume.assert_called_once_with('sink', 40)
             set_volume.reset_mock()
-            self.assertIsNone(desktop.settings.media_popover)
+            self.assertFalse(hasattr(desktop.settings, 'media_popover'))
             layers.controls.dispatch(dict(kind='panelIndicator', key='sound', x=450, button=1,
                                           output=right['name']))
             # Wait for the layer to map before the first synthetic keyboard
@@ -294,7 +294,9 @@ class ControlIntegration(unittest.TestCase):
                             '-s', '100', '-k', 'Right'], check=True)
             pump(2, lambda: set_volume.called)
             set_volume.assert_called_once_with('sink', 36)
-            subprocess.run(['wtype', '-s', '80', '64', '-k', 'Return'], check=True)
+            # An unhandled accelerator must not loop between the slider and its card.
+            subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl',
+                            '-s', '80', '64', '-k', 'Return'], check=True)
             pump(2, lambda: set_volume.call_count == 2)
             set_volume.assert_called_with('sink', 64)
             # Right output, center of the output slider. Only release sends

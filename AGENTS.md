@@ -17,7 +17,7 @@ These rules apply to every agent working on the maintainer's machine, including 
 
 ## Human Interface Guidelines
 
-The current [LumenStep HIG](docs/hig/README.md) is the required design standard for all new and changed user-facing behavior, including fixes to existing apps, Settings, the greeter, both shell renderers and the compositor.
+The current [LumenStep HIG](docs/hig/README.md) is the required design standard for all new and changed user-facing behavior, including fixes to existing apps, Settings, the greeter, LumenShell and the compositor.
 
 - Before designing, implementing or reviewing a change, read the applicable HIG sections, [Controls and navigation](docs/hig/controls.md) and [Shared workflows](docs/hig/workflows.md). Where shipped behavior differs, follow the HIG for the affected interaction. Keep unrelated migration work out of scope.
 - Read [Native app architecture and quality](docs/hig/native-apps.md) and the [LumenKit component map and examples](kit/README.md) before building or refactoring native UI. Start with the ProjectCenter form, collection or visual template where applicable. Use LMForm for single-column text forms, LMReader for a plain-text collection, LMColumns for pane geometry and LumenTokens.h for generated HIG values. Keep model identity, command state and persistence in the app. Interface Builder (`.gorm`) owns archived views and connections. Avoid duplicating them in code. Follow [Purposeful Lifetime](docs/hig/README.md#purposeful-lifetime). Use LMUtilityWindow for single-purpose apps. Register other independent windows and live work with LMLifetime. Test clean process exit, cancellation and reopening during a job.
@@ -27,7 +27,7 @@ The current [LumenStep HIG](docs/hig/README.md) is the required design standard 
 
 ## Architecture
 
-- Build user-facing applications and preferences in Objective-C with GNUstep AppKit. Reuse kit/LumenKit.h and the existing theme, global menu and Wayland conventions. System Settings lives in desktop/LumenSettings.m. The GTK shell launches it and keeps the service bridge in desktop/settings.py. Use the existing private socket pair for new settings. Keep shell integration and service bridges separate from app UI.
+- Build user-facing applications and preferences in Objective-C with GNUstep AppKit. Reuse kit/LumenKit.h and the existing theme, global menu and Wayland conventions. System Settings lives in desktop/LumenSettings.m. The Python shell service launches it and keeps the service bridge in desktop/settings.py. Use the existing private socket pair for new settings. Keep shell integration and service bridges separate from app UI.
 - Follow one app from its start script through desktop/Containerfile, desktop/shell.py, login/package and login/dependencies. Keep login/README.md and the top-level install commands in sync with metapackage dependencies. A changed header must reach every container that compiles it.
 - The real installed login uses the user's HOME, session bus and files. Preview runs in Bubblewrap with private sample data. The nested desktop uses Podman. Keep these boundaries intact. Never use a real home, an existing account, or a live service as a test fixture.
 - Use isolated containers for builds. Avoid host installs, privileged containers and unrelated configuration changes. Build outputs go in ignored build/. Keep private data outside the checkout and container contexts.

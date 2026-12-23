@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Opt-in on-device push-to-talk Voice Dictation, Rambler prose refiner & GTK floating pill."""
+"""Opt-in on-device push-to-talk Voice Dictation, Rambler prose refiner & AppKit floating pill."""
 from __future__ import annotations
 
 import array
@@ -26,19 +26,12 @@ import urllib.request
 import wave
 
 try:
-    import cairo
     import gi
-    gi.require_version('Atk', '1.0')
     gi.require_version('Gdk', '3.0')
-    gi.require_version('Gio', '2.0')
-    gi.require_version('Gtk', '3.0')
-    gi.require_version('GtkLayerShell', '0.1')
-    gi.require_version('Pango', '1.0')
-    gi.require_version('PangoCairo', '1.0')
-    from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
+    from gi.repository import Gdk, Gio, GLib
     from notification_ui import reduced_motion as _ui_reduced_motion
-except (ImportError, ValueError):  # pragma: no cover - pure stdlib unit env
-    cairo = Atk = Gdk = Gio = GLib = Gtk = Layer = Pango = PangoCairo = None
+except (ImportError, ValueError):  # Headless model tests can run without GI.
+    Gdk = Gio = GLib = None
     _ui_reduced_motion = None
 
 
@@ -2471,37 +2464,12 @@ def _status_colors(dark: bool) -> dict[str, tuple[int, int, int]]:
     }
 
 
-def _rounded_rect(ctx, x: float, y: float, w: float, h: float, r: float) -> None:
-    r = max(0.0, min(r, w / 2.0, h / 2.0))
-    ctx.new_sub_path()
-    ctx.arc(x + w - r, y + r, r, -math.pi / 2.0, 0.0)
-    ctx.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
-    ctx.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
-    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
-    ctx.close_path()
-
-
-def _button_rects() -> tuple[tuple[float, float, float, float], tuple[float, float, float, float]]:
-    px = (PILL_CANVAS_W - PILL_BODY_W) / 2.0
-    py = 6.0
-    done_w, cancel_w, btn_h = 64.0, 68.0, 28.0
-    done_x = px + PILL_BODY_W - 14.0 - done_w
-    cancel_x = done_x - 8.0 - cancel_w
-    btn_y = py + 11.0
-    return (cancel_x, btn_y, cancel_w, btn_h), (done_x, btn_y, done_w, btn_h)
-
-
-# ---------------------------------------------------------------------------
-# DictationController (State Machine + SO_PEERCRED Socket + GTK/AppKit Pill)
-# ---------------------------------------------------------------------------
-
 class DictationController:
-    """Orchestrates push-to-talk dictation across GTK and AppKit shells."""
+    """Orchestrates push-to-talk dictation."""
 
     def __init__(
         self,
         desktop,
-        surface_factory=None,
         *,
         out_dir: Path | None = None,
         runtime_dir: Path | None = None,
@@ -2512,7 +2480,6 @@ class DictationController:
         on_commit=None,
     ):
         self.desktop = desktop
-        self.surface_factory = surface_factory
         self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else default_runtime_dir()
         self.out_dir = Path(out_dir) if out_dir is not None else Path(os.getenv('LUMEN_OUT', str(self.runtime_dir)))
         self.pref_path = Path(pref_path) if pref_path is not None else default_pref_path()
@@ -2585,13 +2552,6 @@ class DictationController:
         self._lock_monitor = None
         self._poll_timer = 0
         self._tick_timer = 0
-
-        # GTK floating pill state
-        self.window = None
-        self.area = None
-        self._hover_btn = ''
-        self._pressed_btn = ''
-        self._gtk_output_monitor = None
 
         # AppKit bridge state
         self.native_output: str | None = None
@@ -3695,9 +3655,7 @@ class DictationController:
         self._refresh_pill()
 
     def is_open(self) -> bool:
-        if self.native_output is not None:
-            return True
-        return self.window is not None and self.window.get_visible()
+        return self.native_output is not None
 
     def _active_output_name(self) -> str:
         layers = getattr(self.desktop, 'layers', None)
@@ -3712,30 +3670,22 @@ class DictationController:
     def _show_pill(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
-            self._hide_gtk_pill()
             output = self._active_output_name()
             if output:
                 self.native_serial += 1
                 self.native_output = output
                 layers.send('dictationPill', present=True, serial=self.native_serial, output=output, **self.pill_payload())
-                return
-        self._show_gtk_pill()
 
     def _refresh_pill(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None and self.native_output is not None:
             layers.send('dictationPill', present=True, serial=self.native_serial, output=self.native_output, **self.pill_payload())
-            return
-        if self.window is not None and self.area is not None:
-            self.area.get_accessible().set_name(self._accessible_label())
-            self.area.queue_draw()
 
     def _hide_pill(self) -> None:
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None and self.native_output is not None:
             layers.send('dictationPill', present=False, serial=self.native_serial)
         self.native_output = None
-        self._hide_gtk_pill()
 
     def dispatch_native(self, message: dict) -> None:
         if message.get('serial') != self.native_serial:
@@ -3749,285 +3699,6 @@ class DictationController:
     def on_native_reset(self) -> None:
         self.native_output = None
 
-    def on_native_fallback(self) -> None:
-        self.native_output = None
-        if self.state != 'idle':
-            self._show_gtk_pill()
-
-    def on_monitor_removed(self, monitor) -> None:
-        if self.window is not None and Layer is not None and Layer.get_monitor(self.window) == monitor:
-            self._hide_gtk_pill()
-            if self.state != 'idle':
-                self._show_gtk_pill()
-
-    # --- GTK Floating Waveform Pill ---
-
-    def _ensure_gtk_pill(self) -> bool:
-        if self.window is not None:
-            return True
-        if self.surface_factory is None or Gtk is None or Layer is None:
-            return False
-        win = self.surface_factory('dictation', Layer.Layer.OVERLAY, [Layer.Edge.BOTTOM])
-        Layer.set_margin(win, Layer.Edge.BOTTOM, PILL_BOTTOM_MARGIN)
-        Layer.set_exclusive_zone(win, -1)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.NONE)
-        win.set_app_paintable(True)
-        win.set_decorated(False)
-        win.set_resizable(False)
-        win.set_default_size(PILL_CANVAS_W, PILL_CANVAS_H)
-        win.add_events(Gdk.EventMask.KEY_PRESS_MASK)
-        win.connect('key-press-event', self._on_gtk_key)
-        win.connect('delete-event', lambda *_: (self.cancel(), True)[1])
-
-        area = Gtk.DrawingArea()
-        area.set_size_request(PILL_CANVAS_W, PILL_CANVAS_H)
-        area.set_can_focus(True)
-        area.add_events(
-            Gdk.EventMask.POINTER_MOTION_MASK
-            | Gdk.EventMask.LEAVE_NOTIFY_MASK
-            | Gdk.EventMask.BUTTON_PRESS_MASK
-            | Gdk.EventMask.BUTTON_RELEASE_MASK
-        )
-        area.connect('draw', self._draw_gtk_pill)
-        area.connect('motion-notify-event', self._on_gtk_motion)
-        area.connect('leave-notify-event', self._on_gtk_leave)
-        area.connect('button-press-event', self._on_gtk_press)
-        area.connect('button-release-event', self._on_gtk_release)
-        acc = area.get_accessible()
-        if Atk is not None:
-            acc.set_role(Atk.Role.STATUSBAR)
-        acc.set_name(self._accessible_label())
-        acc.set_description('Press Return to finish dictating or Escape to cancel')
-        win.add(area)
-        area.show()
-        self.window = win
-        self.area = area
-        return True
-
-    def _show_gtk_pill(self) -> None:
-        if not self._ensure_gtk_pill():
-            return
-        display = Gdk.Display.get_default()
-        if display is not None and display.get_n_monitors() > 0:
-            mon = next(iter(getattr(self.desktop, 'views', None) or {}), display.get_monitor(0))
-            Layer.set_monitor(self.window, mon)
-            self._gtk_output_monitor = mon
-        self.area.get_accessible().set_name(self._accessible_label())
-        self.window.show_all()
-        self.area.queue_draw()
-
-    def _hide_gtk_pill(self) -> None:
-        self._hover_btn = ''
-        self._pressed_btn = ''
-        if self.window is not None:
-            self.window.hide()
-
-    def _hit_gtk_button(self, x: float, y: float) -> str:
-        cancel_r, done_r = _button_rects()
-        for name, (bx, by, bw, bh) in (('cancel', cancel_r), ('done', done_r)):
-            if bx <= x <= bx + bw and by <= y <= by + bh:
-                if name == 'done' and self.state != 'listening':
-                    return ''
-                return name
-        return ''
-
-    def _on_gtk_key(self, _win, event) -> bool:
-        if event.keyval == Gdk.KEY_Escape:
-            self.cancel()
-            return True
-        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.commit()
-            return True
-        return False
-
-    def _on_gtk_motion(self, _area, event) -> bool:
-        nxt = self._hit_gtk_button(event.x, event.y)
-        if nxt != self._hover_btn:
-            self._hover_btn = nxt
-            self.area.queue_draw()
-        return True
-
-    def _on_gtk_leave(self, _area, _event) -> bool:
-        if self._hover_btn:
-            self._hover_btn = ''
-            self.area.queue_draw()
-        return True
-
-    def _on_gtk_press(self, _area, event) -> bool:
-        if event.button != 1:
-            return False
-        self._pressed_btn = self._hit_gtk_button(event.x, event.y)
-        self.area.queue_draw()
-        return True
-
-    def _on_gtk_release(self, _area, event) -> bool:
-        if event.button != 1:
-            return False
-        target = self._hit_gtk_button(event.x, event.y)
-        pressed = self._pressed_btn
-        self._pressed_btn = ''
-        if target and target == pressed:
-            if target == 'done':
-                self.commit()
-            elif target == 'cancel':
-                self.cancel()
-        else:
-            self.area.queue_draw()
-        return True
-
-    def _draw_pango(self, ctx, text: str, x: float, y: float, max_w: float, *, size: float, bold: bool, rgba, font_family: str, tabular: bool = False, align_right: bool = False, align_center: bool = False) -> float:
-        layout = PangoCairo.create_layout(ctx)
-        desc = Pango.FontDescription()
-        desc.set_family(font_family or 'Inter')
-        desc.set_absolute_size(size * Pango.SCALE)
-        desc.set_weight(Pango.Weight.SEMIBOLD if bold else Pango.Weight.NORMAL)
-        layout.set_font_description(desc)
-        if tabular:
-            attrs = Pango.AttrList()
-            attrs.insert(Pango.attr_font_features_new('tnum=1'))
-            layout.set_attributes(attrs)
-        layout.set_ellipsize(Pango.EllipsizeMode.END)
-        layout.set_single_paragraph_mode(True)
-        layout.set_width(int(max(8.0, max_w) * Pango.SCALE))
-        if align_center:
-            layout.set_alignment(Pango.Alignment.CENTER)
-        elif align_right:
-            layout.set_alignment(Pango.Alignment.RIGHT)
-        layout.set_text(text, -1)
-        _ink_r, log_r = layout.get_pixel_extents()
-        draw_x = x
-        draw_y = y - log_r.height * 0.5
-        ctx.save()
-        ctx.set_source_rgba(*rgba)
-        ctx.move_to(round(draw_x), round(draw_y))
-        PangoCairo.show_layout(ctx, layout)
-        ctx.restore()
-        return float(log_r.width)
-
-    def _draw_gtk_pill(self, area, ctx) -> bool:
-        data = self.pill_payload()
-        w = area.get_allocated_width()
-        h = area.get_allocated_height()
-        ctx.save()
-        ctx.set_operator(cairo.OPERATOR_CLEAR)
-        ctx.paint()
-        ctx.restore()
-
-        px = (w - PILL_BODY_W) / 2.0
-        py = 6.0
-        pw = float(PILL_BODY_W)
-        ph = float(PILL_BODY_H)
-        radius = 18.0
-        dark = bool(data['dark'])
-
-        # Soft raised floating shadow (0/12/32 feel)
-        for i in range(6, 0, -1):
-            _rounded_rect(ctx, px - i * 0.9, py + i * 1.15, pw + i * 1.8, ph + i * 0.9, radius + i * 0.7)
-            ctx.set_source_rgba(0.03, 0.06, 0.14, (0.045 if dark else 0.025) * (7 - i) / 6.0)
-            ctx.fill()
-
-        surf_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['surface']))
-        border_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['border']))
-        ink_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['ink']))
-        muted_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['muted']))
-        accent_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['accent']))
-        success_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['success']))
-        warning_rgba = tuple(v / 255.0 if i < 3 else v for i, v in enumerate(data['warning']))
-
-        _rounded_rect(ctx, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, radius)
-        ctx.set_source_rgba(*surf_rgba)
-        ctx.fill_preserve()
-        ctx.set_source_rgba(*border_rgba)
-        ctx.set_line_width(1.0)
-        ctx.stroke()
-
-        state_col = (
-            warning_rgba if data['state'] == 'muted'
-            else accent_rgba if data['state'] == 'refining'
-            else success_rgba
-        )
-
-        # 7-bar live waveform well
-        well_x, well_y, well_w, well_h = px + 14.0, py + 11.0, 52.0, 28.0
-        _rounded_rect(ctx, well_x, well_y, well_w, well_h, 9.0)
-        ctx.set_source_rgba(state_col[0], state_col[1], state_col[2], 0.16 if dark else 0.12)
-        ctx.fill()
-        levels = data['levels']
-        bar_w = 3.2
-        bar_gap = 3.3
-        total_bw = WAVEFORM_BARS * bar_w + (WAVEFORM_BARS - 1) * bar_gap
-        bx0 = well_x + (well_w - total_bw) / 2.0
-        for idx in range(WAVEFORM_BARS):
-            amp = max(0.12, min(1.0, float(levels[idx] if idx < len(levels) else 0.12)))
-            bh = max(4.0, amp * 19.0)
-            by = well_y + (well_h - bh) / 2.0
-            _rounded_rect(ctx, bx0 + idx * (bar_w + bar_gap), by, bar_w, bh, bar_w / 2.0)
-            ctx.set_source_rgba(state_col[0], state_col[1], state_col[2], 0.96 if data['state'] == 'listening' else 0.60)
-            ctx.fill()
-
-        # Status dot + label + tabular elapsed seconds
-        dot_x = well_x + well_w + 13.0
-        mid_y = py + 25.0
-        ctx.arc(dot_x, mid_y, 3.6, 0.0, math.tau)
-        ctx.set_source_rgba(*state_col)
-        ctx.fill()
-
-        font_family = data['font']
-        self._draw_pango(
-            ctx, data['statusLabel'], dot_x + 9.0, mid_y, 134.0,
-            size=13.0, bold=True, rgba=ink_rgba, font_family=font_family,
-        )
-
-        cancel_r, done_r = _button_rects()
-        self._draw_pango(
-            ctx, data['elapsedText'], cancel_r[0] - 58.0, mid_y, 48.0,
-            size=12.5, bold=False, rgba=muted_rgba, font_family=font_family,
-            tabular=True, align_right=True,
-        )
-
-        # Cancel & Done pill buttons
-        cx, cy, cw, ch = cancel_r
-        c_alpha = 0.16 if self._pressed_btn == 'cancel' else (0.11 if self._hover_btn == 'cancel' else (0.10 if dark else 0.06))
-        _rounded_rect(ctx, cx, cy, cw, ch, 8.0)
-        ctx.set_source_rgba(ink_rgba[0], ink_rgba[1], ink_rgba[2], c_alpha)
-        ctx.fill_preserve()
-        ctx.set_source_rgba(border_rgba[0], border_rgba[1], border_rgba[2], 0.72)
-        ctx.set_line_width(1.0)
-        ctx.stroke()
-        self._draw_pango(
-            ctx, 'Cancel', cx, cy + ch / 2.0, cw,
-            size=12.0, bold=True, rgba=ink_rgba, font_family=font_family, align_center=True,
-        )
-
-        dx, dy, dw, dh = done_r
-        can_done = bool(data['canDone'])
-        _rounded_rect(ctx, dx, dy, dw, dh, 8.0)
-        if can_done:
-            shade = 0.86 if self._pressed_btn == 'done' else (0.93 if self._hover_btn == 'done' else 1.0)
-            ctx.set_source_rgba(accent_rgba[0] * shade, accent_rgba[1] * shade, accent_rgba[2] * shade, 1.0)
-            ctx.fill()
-            done_fg = (1.0, 1.0, 1.0, 1.0)
-        else:
-            ctx.set_source_rgba(ink_rgba[0], ink_rgba[1], ink_rgba[2], 0.08)
-            ctx.fill()
-            done_fg = (muted_rgba[0], muted_rgba[1], muted_rgba[2], 0.52)
-        self._draw_pango(
-            ctx, 'Done', dx, dy + dh / 2.0, dw,
-            size=12.0, bold=True, rgba=done_fg, font_family=font_family, align_center=True,
-        )
-
-        # Hairline divider + live partial / cleaned preview line
-        div_y = py + 48.5
-        ctx.set_source_rgba(ink_rgba[0], ink_rgba[1], ink_rgba[2], 0.10)
-        ctx.rectangle(px + 14.0, div_y, pw - 28.0, 1.0)
-        ctx.fill()
-
-        preview = ' '.join((data['preview'] or '').split())
-        if preview:
-            self._draw_pango(
-                ctx, preview, px + 16.0, py + 66.0, pw - 32.0,
-                size=12.5, bold=False,
-                rgba=muted_rgba if data['state'] != 'muted' else warning_rgba,
-                font_family=font_family,
-            )
-        return True
+    def on_outputs_changed(self):
+        if self.state != 'idle' and self.native_output not in self.desktop.layers.sizes:
+            self._show_pill()

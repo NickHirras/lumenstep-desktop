@@ -306,7 +306,7 @@ For **/trigger**, incoming updates may run only the frozen steps of an explicitl
 
 Keep terminal effects inside fixed character cells. Respect the available palette and `NO_COLOR`. Show the selected row immediately with a visible mark. Stop requesting frames when feedback settles or Reduce Motion is on. Redrawing must leave the cursor, completion targets and live query schedule alone.
 
-**Acceptance.** Navigate during the opening effect and check that Tab completes the current selection. Repeat with Reduce Motion and in monochrome. Verify the idle prompt waits for input without periodic redraws. Use [Lumen](../console.md) in a compact terminal and in both shell renderers. Complete an app name with spaces, paste two lines, cancel a scene preview and change a target during a second preview. Verify that the paste stays in the prompt and neither preview moves the changed window. Review and apply a fresh preview, then undo it after a manual change. Check that exiting restores normal input and the previous screen.
+**Acceptance.** Navigate during the opening effect and check that Tab completes the current selection. Repeat with Reduce Motion and in monochrome. Verify the idle prompt waits for input without periodic redraws. Use [Lumen](../console.md) in a compact terminal and in the shell. Complete an app name with spaces, paste two lines, cancel a scene preview and change a target during a second preview. Verify that the paste stays in the prompt and neither preview moves the changed window. Review and apply a fresh preview, then undo it after a manual change. Check that exiting restores normal input and the previous screen.
 
 ## Live conversations and feeds
 

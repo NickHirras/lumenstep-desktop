@@ -25,28 +25,26 @@ run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gi
     wayland-scanner private-code "$xml" /tmp/control.c
     gcc -Wall -I/tmp desktop/clipboard-fixture.c /tmp/control.c -o /out/offer $(pkg-config --cflags --libs wayland-client gio-2.0)
     /out/offer --limits'
-for renderer in ${LUMEN_CLIPBOARD_RENDERERS:-gtk appkit}; do
-    "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
-    -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
-    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
-    -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
-    -v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
-    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
-    -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
-    -e LUMEN_CLIPBOARD_TEST=1 -e LUMEN_REDUCED_MOTION=1 "$image" nice -n 15 dbus-run-session -- bash -ec '
-        mkdir -m700 "$XDG_RUNTIME_DIR"
-        cp -r /desktop/config /tmp/config
-        python3 /desktop/decorations.py
-        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
-        export WAYLAND_DISPLAY=wayland-0
-        for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
-        wlr-randr --output HEADLESS-1 --custom-mode 1440x900
-        source /desktop/toolkit-env
-        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
-        mkdir -p "$HOME/GNUstep/Library"
-        # Exercise named-seat discovery as well as the default first-seat path.
-        if [[ $LUMEN_SHELL_UI == appkit ]]; then export LUMEN_WAYLAND_SEAT=seat0; fi
-        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
-        export PYTHONPATH=/desktop
-        python3 -u -B /desktop/test_clipboard.py -v'
-done
+"${run[@]}" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+-v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+-v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+-v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+-v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+-e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+-e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+-e LUMEN_CLIPBOARD_TEST=1 -e LUMEN_REDUCED_MOTION=1 "$image" nice -n 15 dbus-run-session -- bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    cp -r /desktop/config /tmp/config
+    python3 /desktop/decorations.py
+    LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
+    export WAYLAND_DISPLAY=wayland-0
+    for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+    source /desktop/toolkit-env
+    export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+    mkdir -p "$HOME/GNUstep/Library"
+    # Exercise named-seat discovery as well as the default first-seat path.
+    export LUMEN_WAYLAND_SEAT=seat0
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    export PYTHONPATH=/desktop
+    python3 -u -B /desktop/test_clipboard.py -v'

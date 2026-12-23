@@ -968,11 +968,7 @@ def _run_shell_integration(shell_ui: str) -> None:
         desktop = shell.Desktop()
 
     try:
-        if shell_ui == 'appkit':
-            pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.6)
+        pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
         # 1. Opt-in Off default: trigger file does NOT open mic or show pill
         assert desktop.dictation.config.enabled is False
@@ -1152,8 +1148,7 @@ def _run_shell_integration(shell_ui: str) -> None:
         capture_file.unlink(missing_ok=True)
         print(f'[{shell_ui}] 10. Multi-utterance Enter/New Line/Bullet & cross-pause edit verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None, 'AppKit layers dropped!'
+        assert desktop.layers is not None, 'AppKit layers dropped!'
     finally:
         fixture_path.unlink(missing_ok=True)
         (runtime / 'locked').unlink(missing_ok=True)

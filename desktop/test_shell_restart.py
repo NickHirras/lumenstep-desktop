@@ -27,21 +27,6 @@ import tray
 
 
 class ShellRestartFlagTests(unittest.TestCase):
-    def test_renderer_selection(self):
-        with tempfile.TemporaryDirectory() as root:
-            env = dict(XDG_CONFIG_HOME=root, LUMEN_INSTALLED='1')
-            folder = Path(root) / 'lumenstep'
-            folder.mkdir()
-            self.assertEqual(shell.shell_renderer(env), 'appkit')
-            (folder / 'appkit-shell').touch()
-            self.assertEqual(shell.shell_renderer(env), 'appkit')
-            (folder / 'gtk-shell').touch()
-            self.assertEqual(shell.shell_renderer(env), 'gtk')
-            self.assertEqual(shell.shell_renderer(dict(env, LUMEN_SHELL_UI='appkit')), 'appkit')
-            del env['LUMEN_INSTALLED']
-            self.assertEqual(shell.shell_renderer(dict(env, LUMEN_SHELL_UI='')), 'appkit')
-            self.assertEqual(shell.shell_renderer(dict(env, LUMEN_SHELL_UI='gtk')), 'gtk')
-
     def test_is_restart(self) -> None:
         self.assertFalse(shell.is_restart({}))
         self.assertFalse(shell.is_restart({'LUMEN_SHELL_RESTART': ''}))
@@ -232,11 +217,9 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
                      patch.object(settings, 'Gtk', MagicMock()), \
                      patch.object(settings, 'Gdk', MagicMock()), \
                      patch.object(settings, 'GLib', MagicMock()), \
-                     patch.object(settings.media, 'MediaPopover') as media_popover, \
                      patch.object(settings.media, 'load_selected_webcam', return_value=None), \
                      patch.object(settings.Settings, 'refresh', return_value=True):
-                    settings.Settings(MagicMock(), desktop_stub, Path('/usr/lib/lumenstep'), '/theme')
-                    media_popover.assert_not_called()
+                    settings.Settings(desktop_stub, Path('/usr/lib/lumenstep'), '/theme')
                 if expect_restore:
                     outputs_mock.restore.assert_called_once()
                 else:

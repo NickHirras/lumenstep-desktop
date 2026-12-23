@@ -28,7 +28,7 @@ if [[ ${1:-} != seat ]]; then
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 GDK_BACKEND=wayland
     mkdir -p "$LUMEN_OUT"
     python3 -IB "$root/desktop/input_devices.py"
-    LD_LIBRARY_PATH="$root/opt/lumen" timeout 85 dbus-run-session -- "$root/opt/lumen/labwc-native" \
+    LD_LIBRARY_PATH="$root/opt/lumen" timeout 130 dbus-run-session -- "$root/opt/lumen/labwc-native" \
         -C "$LUMEN_RUN/input-config" -S "bash /src/google/panel-test seat"
     test -e "$LUMEN_OUT/passed"
     exit
@@ -89,7 +89,11 @@ def check():
                     args.extend(('-s', '110', '-k', key))
                 subprocess.run(args, check=True)
                 time.sleep(.4)
-            activate('full name', 'Return')  # Save the fixture name
+            deadline = time.monotonic() + 5
+            while desktop.settings.profile.get('name') != 'Robin Hill' and time.monotonic() < deadline:
+                time.sleep(.1)
+            assert desktop.settings.profile.get('name') == 'Robin Hill'
+            click(1056, 436)  # Save Full name on the 1600×1000 fixture
             # The initial profile read can still be the latest call on a slow runner.
             deadline = time.monotonic() + 5
             while call('name', 'Robin Hill') not in profile_service.mock_calls and time.monotonic() < deadline:
@@ -111,7 +115,7 @@ def check():
                     if box:
                         return box[0]
                     time.sleep(.05)
-                raise AssertionError('Timed out waiting for GTK main loop')
+                raise AssertionError('Timed out waiting for the shell main loop')
 
             def wait_until(predicate, timeout=3.0):
                 deadline = time.monotonic() + timeout
@@ -121,96 +125,64 @@ def check():
                     time.sleep(.1)
                 raise AssertionError('Timed out waiting for media state update')
 
-            def sound_center():
-                # The model button lives in an unmapped box. Click its actual panel copy.
-                bar = next(iter(desktop.views.values())).panel.get_child()
-                button = next(b for b in bar.get_children()
-                              if b.get_accessible().get_name() == 'Media controls')
-                bounds = button.get_allocation()
-                return bounds.x + bounds.width // 2
-            sound_x = ui_call(sound_center)
-            click(sound_x, 18)
+            # The packaged AppKit panel hosts a fullscreen layer for media.
+            # Exercise real pointer and keyboard input against its live device list.
+            controls = desktop.layers.controls
+            click(1333, 18)
+            wait_until(lambda: controls.output == 'HEADLESS-1')
             time.sleep(.4)
-
-            def widget_screen_center(widget):
-                pop = desktop.settings.popover
-                pa = pop.get_allocation()
-                wa = widget.get_allocation()
-                rel = widget.translate_coordinates(pop, wa.width // 2, wa.height // 2)
-                assert rel is not None, 'Widget not mapped inside popover'
-                # Gtk.Popover on GtkLayerShell anchors centered below self.sound (36 px panel).
-                panel_w = next(iter(desktop.views.values())).panel.get_allocated_width()
-                panel_h = next(iter(desktop.views.values())).panel.get_allocated_height()
-                pop_x = max(0, min(panel_w - pa.width, sound_x - pa.width // 2))
-                return pop_x + rel[0], panel_h + rel[1]
-
             subprocess.run(['grim', str(OUT / 'media-popover.png')], check=True)
+            anchor = controls.anchor
+            mute_x = anchor - 180 + 12 + 24
 
-            # Output Mute / Unmute via real Wayland pointer below the 36 px panel
-            out_mx, out_my = ui_call(lambda: widget_screen_center(desktop.settings.media_popover.output_mute_btn))
-            assert out_my > 40, f'Expected popover below 36 px panel, got y={out_my}'
-            for expected in ('yes', 'no'):
-                click(out_mx, out_my)
-                wait_until(lambda exp=expected: exp in audio('get-sink-mute', 'speaker'))
+            def level(y, value):
+                # Clicking the value field, then typing an exact percentage, commits on Return.
+                click(anchor + 135, y)
+                subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '120',
+                                str(value), '-k', 'Return'], check=True)
 
-            # Output volume adjustment
-            ui_call(lambda: desktop.settings.media_popover.output_scale.set_value(45))
-            wait_until(lambda: '45%' in audio('get-sink-volume', 'speaker'))
+            def choose(kind, device, y, bottom):
+                sections, _ = controls.sections
+                group = next(group for group in sections if group['key'] == kind)
+                index = next(i for i, row in enumerate(group['devices']) if row['id'] == device)
+                click(anchor, y)
+                if kind == 'sink':
+                    subprocess.run(['grim', str(OUT / 'media-popover-expanded.png')], check=True)
+                click(anchor, bottom + index * 36 + 18)
 
-            # Input Mute / Unmute via real Wayland pointer
-            in_mx, in_my = ui_call(lambda: widget_screen_center(desktop.settings.media_popover.input_mute_btn))
-            assert in_my > out_my, f'Expected input mute below output mute ({in_my} <= {out_my})'
-            for expected in ('yes', 'no'):
-                click(in_mx, in_my)
-                wait_until(lambda exp=expected: exp in audio('get-source-mute', 'mic1'))
-
-            # Input volume adjustment (then restore 100% for the System Settings check below)
-            ui_call(lambda: desktop.settings.media_popover.input_scale.set_value(60))
-            wait_until(lambda: '60%' in audio('get-source-volume', 'mic1'))
-            ui_call(lambda: desktop.settings.media_popover.input_scale.set_value(100))
-            wait_until(lambda: '100%' in audio('get-source-volume', 'mic1'))
-
-            # Output device switching (speaker -> headphones -> speaker)
-            ui_call(lambda: desktop.settings.media_popover.output_picker.button.clicked())
-            time.sleep(.25)
-            subprocess.run(['grim', str(OUT / 'media-popover-expanded.png')], check=True)
-            ui_call(lambda: desktop.settings.media_popover.output_picker.list_box.get_children()[1].clicked())
-            wait_until(lambda: audio('get-default-sink') == 'headphones')
-            ui_call(lambda: desktop.settings.media_popover.output_picker.button.clicked())
-            time.sleep(.2)
-            ui_call(lambda: desktop.settings.media_popover.output_picker.list_box.get_children()[0].clicked())
-            wait_until(lambda: audio('get-default-sink') == 'speaker')
-
-            # Input device switching (mic1 -> mic2 -> mic1)
-            ui_call(lambda: desktop.settings.media_popover.input_picker.button.clicked())
-            time.sleep(.2)
-            ui_call(lambda: desktop.settings.media_popover.input_picker.list_box.get_children()[1].clicked())
-            wait_until(lambda: audio('get-default-source') == 'mic2')
-            ui_call(lambda: desktop.settings.media_popover.input_picker.button.clicked())
-            time.sleep(.2)
-            ui_call(lambda: desktop.settings.media_popover.input_picker.list_box.get_children()[0].clicked())
-            wait_until(lambda: audio('get-default-source') == 'mic1')
-
-            # Webcam device switching + persistence
-            ui_call(lambda: desktop.settings.media_popover.webcam_picker.button.clicked())
-            time.sleep(.2)
-            ui_call(lambda: desktop.settings.media_popover.webcam_picker.list_box.get_children()[1].clicked())
+            # At 1600x1000 the synthetic speaker and microphone both have Test rows.
+            for kind, name, y in [('sink', 'speaker', 80), ('source', 'mic1', 216)]:
+                for expected in ('yes', 'no'):
+                    click(mute_x, y)
+                    wait_until(lambda: expected in audio(f'get-{kind}-mute', name))
+            for kind, name, y, percent in [('sink', 'speaker', 126, 45),
+                                            ('source', 'mic1', 262, 60),
+                                            ('source', 'mic1', 262, 100)]:
+                level(y, percent)
+                wait_until(lambda: f'{percent}%' in audio(f'get-{kind}-volume', name))
+            for device in ('headphones', 'speaker'):
+                choose('sink', device, 80, 176)
+                wait_until(lambda: audio('get-default-sink') == device)
+            for device in ('mic2', 'mic1'):
+                choose('source', device, 216, 312)
+                wait_until(lambda: audio('get-default-source') == device)
+            choose('webcam', '/dev/video2', 352, 376)
             media_cfg = Path.home() / '.config/lumenstep-media.json'
             wait_until(lambda: media_cfg.is_file() and json.loads(media_cfg.read_text()).get('webcam') == '/dev/video2')
 
             # Also verify Dark mode rendering of the Media popover (with Output muted)
             ui_call(lambda: desktop.settings.appearance.set_mode('dark'))
-            click(out_mx, out_my)
+            click(mute_x, 80)
             wait_until(lambda: 'yes' in audio('get-sink-mute', 'speaker'))
             time.sleep(.3)
             subprocess.run(['grim', str(OUT / 'media-popover-dark.png')], check=True)
-            click(out_mx, out_my)
+            click(mute_x, 80)
             wait_until(lambda: 'no' in audio('get-sink-mute', 'speaker'))
             ui_call(lambda: desktop.settings.appearance.set_mode('light'))
             time.sleep(.2)
 
             click(480,338)
-            ui_call(lambda: desktop.settings.popover.popdown())
+            wait_until(lambda: controls.output is None)
             ui_call(lambda: desktop.settings.show(2))
             wait_until(lambda: (OUT/'settings-page').is_file() and (OUT/'settings-page').read_text() == 'Lock Screen')
             time.sleep(.35)
@@ -292,7 +264,8 @@ def check():
             subprocess.run(['wtype','-k','Escape','-s','200','-k','Escape','-s','200','-k','Escape'], check=True)
             print('Verified wallpaper gallery selection and profile persistence')
             # Pin one app so we can exercise right-clicking a dock icon while dodging.
-            pin_key = next(k for k in sorted(desktop.launcher.catalog.apps) if k != 'org.lumenstep.settings.desktop')
+            pin_key = next(k for k in sorted(desktop.launcher.catalog.apps)
+                           if k != settings_id and k not in desktop.launcher.pins.order)
             GLib.idle_add(desktop.launcher.change, pin_key)
             for _ in range(30):
                 if pin_key in desktop.launcher.pins.order:
@@ -312,23 +285,23 @@ def check():
             move('800 999')
             assert dock_visible()
             def find_pinned_icon():
-                dock = next(iter(desktop.views.values())).dock
-                # Drag previews put pinned buttons inside a separate container.
-                button = next(iter(desktop.views.values())).buttons[pin_key].get_parent()
-                x, _ = button.translate_coordinates(dock, button.get_allocated_width() // 2, 0)
-                return 800 - dock.get_allocated_width() // 2 + x, 1000 - 13 - dock.get_allocated_height()
+                launcher = desktop.launcher
+                pins = launcher._pinned_keys()
+                running = launcher._transient_order
+                pitch = desktop.preferences.size + 16
+                width = (len(pins) + len(running) + 2) * pitch + (12 if running else 0)
+                return 800 - width // 2 + (1 + pins.index(pin_key)) * pitch + pitch // 2
+
             def menu_visible():
-                menu = desktop.launcher.menu
-                return menu is not None and menu.get_visible()
-            px, dock_top = ui_call(find_pinned_icon)
+                return bool(desktop.layers.launcher.actions)
+            px = ui_call(find_pinned_icon)
             move(f'{px} 960')
             move('rdown')
             move('rup')
             time.sleep(.25)
             assert ui_call(menu_visible), 'Dock context menu did not open'
-            mh = ui_call(lambda: desktop.launcher.menu.card.get_allocated_height())
             # Move well above the dock dodge zone into the top of the context menu.
-            move(f'{px + 20} {dock_top - mh + 18}')
+            move(f'{px + 20} 883')
             assert dock_visible(), 'Dock hid while pointer moved up into its context menu'
             assert ui_call(menu_visible), 'Dock context menu disappeared after moving up into it'
             # Escape must close the focused context menu and let the dock hide without pointer movement.
@@ -344,7 +317,7 @@ def check():
             move('rup')
             time.sleep(.25)
             assert ui_call(menu_visible), 'Dock context menu did not re-open'
-            move(f'{px + 20} {dock_top - mh - 40}')
+            move(f'{px + 20} 600')
             assert dock_visible(), 'Dock hid while context menu was open'
             subprocess.run(['wtype', '-s', '100', '-k', 'End', '-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L'], check=True)
             for _ in range(30):
@@ -381,6 +354,7 @@ def check():
             time.sleep(.6)
             assert ET.parse(config).findtext('.//device[@category="touchpad"]/sendEventsMode') == 'disabledOnExternalMouse'
             print('Verified independent Settings sidebar and content scrolling at 1024x540')
+        assert not desktop.layers.had_failure, 'LumenShell exited during panel test'
         (OUT / 'passed').touch()
     except Exception:
         import traceback

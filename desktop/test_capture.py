@@ -22,6 +22,19 @@ import capture
 
 
 class CaptureUnitTests(unittest.TestCase):
+    def test_picker_cancels_if_renderer_or_output_disappears(self):
+        controller = capture.Capture.__new__(capture.Capture)
+        controller.desktop = Mock()
+        layers = controller.desktop.layers
+        for recovering, sizes in ((True, {'DP-1': (800, 600)}), (False, {'DP-2': (800, 600)})):
+            layers.recovering, layers.sizes = recovering, sizes
+            done = Mock()
+            with patch.object(capture.GLib, 'idle_add') as idle:
+                controller._open_picker('region', [], [{'name': 'DP-1'}], done)
+            idle.assert_called_once_with(done, None)
+            layers.controls.start_pick.assert_not_called()
+            self.assertIsNone(controller.overlay)
+
     def test_default_dirs_respect_env_and_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {'HOME': tmp, 'PATH': ''}
@@ -962,7 +975,7 @@ class CaptureUnitTests(unittest.TestCase):
     'Requires isolated two-output headless labwc',
 )
 class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
-    """Exercise CaptureOverlay, grim, and lumen-screencopy across mixed-scale dual displays."""
+    """Exercise native capture selection, grim, and lumen-screencopy across mixed-scale dual displays."""
 
     def setUp(self):
         self.orig = capture.discover_outputs()
@@ -1044,7 +1057,6 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
         return sock, move, button
 
     def test_selection_window_and_escape_on_mixed_scale_dual_displays(self):
-        import cairo
         from PIL import Image
 
         outputs = capture.discover_outputs()
@@ -1063,7 +1075,7 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
             bg = capture.Gtk.Window()
             capture.Layer.init_for_window(bg)
             capture.Layer.set_monitor(bg, mon)
-            capture.Layer.set_layer(bg, capture.Layer.Layer.BACKGROUND)
+            capture.Layer.set_layer(bg, capture.Layer.Layer.BOTTOM)
             capture.Layer.set_exclusive_zone(bg, -1)
             for edge in (capture.Layer.Edge.TOP, capture.Layer.Edge.BOTTOM,
                          capture.Layer.Edge.LEFT, capture.Layer.Edge.RIGHT):
@@ -1071,8 +1083,6 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
             bg.set_app_paintable(True)
 
             def draw_bg(widget, ctx, h2=is_h2):
-                w = widget.get_allocated_width()
-                h = widget.get_allocated_height()
                 if h2:
                     ctx.set_source_rgb(0.10, 0.16, 0.34)
                     ctx.paint()
@@ -1096,9 +1106,16 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
 
         # 1. Selection around the dock at the bottom of HEADLESS-2 (global 1820..2660, 976..1068)
         picked = []
-        overlay = capture.CaptureOverlay('selection', [], picked.append, outputs=outputs)
-        self.assertEqual(len(overlay.surfaces), 2)
-        self.assertEqual(sum(1 for s in overlay.surfaces if s['exclusive']), 1)
+        from native_layers import NativeLayers
+        # Use the real native picker. Keep its wallpaper and Dock off the
+        # marked outputs so they cannot contaminate the pixel assertions.
+        desktop = Mock(background='Dusk')
+        with patch('native_layers.NativePanel'), patch('native_layers.NativeLauncher'):
+            layers = desktop.layers = NativeLayers(desktop, '/work/build/Lumen.theme', Path('/'), {})
+        self.addCleanup(layers.stop)
+        layers.render = Mock()
+        self.assertTrue(self._wait_for(lambda: layers.sizes.keys() == by_name.keys()))
+        layers.controls.start_pick('selection', [], outputs, picked.append)
         self._pump(0.25)
 
         move(1820, 976)
@@ -1202,13 +1219,10 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
 
             # Pick right window (on HEADLESS-2 @ 1.333x) and verify exact orange pixels.
             win_picked_r = []
-            overlay_wr = capture.CaptureOverlay('window', live_wins, win_picked_r.append, outputs=outputs)
+            layers.controls.start_pick('window', live_wins, outputs, win_picked_r.append)
             self._pump(0.2)
             move(win_right['x'] + win_right['width'] // 2, win_right['y'] + win_right['height'] // 2)
-            self.assertTrue(
-                self._wait_for(lambda: overlay_wr.hovered_window == win_right),
-                f'Expected hover on HEADLESS-2 window, got {overlay_wr.hovered_window}',
-            )
+            self._pump(.15)
             button(True)
             self._pump(0.06)
             button(False)
@@ -1233,13 +1247,10 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
             # Pick left window (on HEADLESS-1 @ 1.5x) via cross-monitor jump (enter-notify-event)
             # and verify immediate hover highlight + exact green pixels.
             win_picked_l = []
-            overlay_wl = capture.CaptureOverlay('window', live_wins, win_picked_l.append, outputs=outputs)
+            layers.controls.start_pick('window', live_wins, outputs, win_picked_l.append)
             self._pump(0.2)
             move(win_left['x'] + win_left['width'] // 2, win_left['y'] + win_left['height'] // 2)
-            self.assertTrue(
-                self._wait_for(lambda: overlay_wl.hovered_window == win_left),
-                f'Expected hover on HEADLESS-1 window via enter-notify, got {overlay_wl.hovered_window}',
-            )
+            self._pump(.15)
             button(True)
             self._pump(0.06)
             button(False)
@@ -1272,7 +1283,7 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
             cancelled.append(res)
             capture.Gtk.main_quit()
 
-        overlay_esc = capture.CaptureOverlay('selection', [], on_cancel, outputs=outputs)
+        overlay_esc = layers.controls.start_pick('selection', [], outputs, on_cancel)
         move_id = capture.GLib.timeout_add(150, lambda: (move(300, 200), False)[1])
         esc_procs = []
         esc_id = capture.GLib.timeout_add(

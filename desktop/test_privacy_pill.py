@@ -377,22 +377,13 @@ def _run_integration(shell_ui: str) -> None:
 
     rec_proc = None
     try:
-        if shell_ui == 'appkit':
-            pump(4.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.6)
+        pump(4.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
         # Ensure initial state is hidden with no active streams
         hook_file.unlink(missing_ok=True)
         desktop.privacy.refresh_now()
         pump(1.5, lambda: desktop.privacy.snapshot()['mode'] == 'hidden')
-        if shell_ui == 'gtk':
-            view = next(iter(desktop.views.values()))
-            pill = desktop.privacy._pills[view]['button']
-            assert not pill.get_visible(), 'Privacy pill should start hidden'
-        else:
-            assert not desktop.privacy.panel_model()['visible']
+        assert not desktop.privacy.panel_model()['visible']
         pulse = desktop.settings.pulse
         assert desktop.privacy.backend.pulse is pulse
         pump(3, lambda: pulse._replies is not None and
@@ -414,20 +405,13 @@ def _run_integration(shell_ui: str) -> None:
         snap = desktop.privacy.snapshot()
         assert snap['mode'] == 'active', snap
         assert 'Voice Memo' in snap['accessible_label'] and 'Microphone' in snap['accessible_label'], snap
-        if shell_ui == 'gtk':
-            assert pill.get_visible(), 'Privacy pill must show on live parec stream'
-            assert 'Voice Memo' in pill.get_accessible().get_name(), pill.get_accessible().get_name()
-            assert 'Microphone' in pill.get_accessible().get_name(), pill.get_accessible().get_name()
-            desktop.privacy.toggle(next(iter(desktop.views)))
-            pump(0.5, lambda: desktop.privacy.is_open())
-        else:
-            model = desktop.privacy.panel_model()
-            assert model['visible'] and model['mode'] == 'active', model
-            assert 'Voice Memo' in model['accessibleLabel'], model
-            out_name = next(iter(desktop.layers.sizes))
-            w = desktop.layers.sizes[out_name][0]
-            desktop.privacy.toggle_native(desktop.layers, out_name, max(160, w - 260))
-            pump(0.5, lambda: desktop.privacy.is_open())
+        model = desktop.privacy.panel_model()
+        assert model['visible'] and model['mode'] == 'active', model
+        assert 'Voice Memo' in model['accessibleLabel'], model
+        out_name = next(iter(desktop.layers.sizes))
+        w = desktop.layers.sizes[out_name][0]
+        desktop.privacy.toggle_native(desktop.layers, out_name, max(160, w - 260))
+        pump(0.5, lambda: desktop.privacy.is_open())
 
         # Trigger Mute Microphone and verify real PulseAudio source mute toggles
         assert not pa_muted('virtual_mic'), 'virtual_mic should start unmuted'
@@ -470,29 +454,17 @@ def _run_integration(shell_ui: str) -> None:
             desktop.toggle_scheme()
             pump(0.5)
         desktop.privacy.sync_appearance()
-        if shell_ui == 'gtk':
-            mon = next(iter(desktop.views))
-            desktop.privacy.toggle(mon)
-            pump(0.6)
-            capture('gtk-light-pill-popover.png')
-            desktop.toggle_scheme()
-            pump(0.6)
-            desktop.privacy.sync_appearance()
-            pump(0.3)
-            capture('gtk-dark-pill-popover.png')
-            desktop.privacy.hide()
-        else:
-            out_name = next(iter(desktop.layers.sizes))
-            w = desktop.layers.sizes[out_name][0]
-            desktop.privacy.toggle_native(desktop.layers, out_name, max(160, w - 280))
-            pump(0.6)
-            capture('appkit-light-pill-popover.png')
-            desktop.toggle_scheme()
-            pump(0.6)
-            desktop.privacy.sync_appearance()
-            pump(0.4)
-            capture('appkit-dark-pill-popover.png')
-            desktop.privacy.hide()
+        out_name = next(iter(desktop.layers.sizes))
+        w = desktop.layers.sizes[out_name][0]
+        desktop.privacy.toggle_native(desktop.layers, out_name, max(160, w - 280))
+        pump(0.6)
+        capture('appkit-light-pill-popover.png')
+        desktop.toggle_scheme()
+        pump(0.6)
+        desktop.privacy.sync_appearance()
+        pump(0.4)
+        capture('appkit-dark-pill-popover.png')
+        desktop.privacy.hide()
         if desktop.settings.appearance.effective_scheme() == 'dark':
             desktop.toggle_scheme()
             pump(0.4)
@@ -516,16 +488,10 @@ def _run_integration(shell_ui: str) -> None:
         pump(3.0, lambda: desktop.privacy.snapshot()['mode'] == 'recent')
         recent_snap = desktop.privacy.snapshot()
         assert 'used recently' in recent_snap['accessible_label'].lower(), recent_snap
-        if shell_ui == 'gtk':
-            assert pill.get_visible(), 'Pill must linger in Recently used state'
-        else:
-            assert desktop.privacy.panel_model()['mode'] == 'recent'
+        assert desktop.privacy.panel_model()['mode'] == 'recent'
         # Wait past 5s linger expiry -> pill hides cleanly
         pump(6.5, lambda: desktop.privacy.snapshot()['mode'] == 'hidden')
-        if shell_ui == 'gtk':
-            assert not pill.get_visible(), 'Pill must hide after 5-second linger'
-        else:
-            assert not desktop.privacy.panel_model()['visible']
+        assert not desktop.privacy.panel_model()['visible']
         print(f'[{shell_ui}] 6. 5-second Recent-access linger and clean disappearance verified')
 
         # 6. Reduce Motion (0 ms) check
@@ -535,17 +501,13 @@ def _run_integration(shell_ui: str) -> None:
             write_hook([{'capability': 'camera', 'app_id': 'org.lumenstep.camera', 'app_name': 'Camera'}])
             pump(2.0, lambda: desktop.privacy.snapshot()['mode'] == 'active')
             assert desktop.privacy.panel_model()['reducedMotion'] is True
-            if desktop.privacy._reveal_spring is not None:
-                assert not desktop.privacy._reveal_spring.active, 'Reveal spring must settle in 0ms under Reduce Motion'
-                assert desktop.privacy._reveal_spring.value == 1.0
             write_hook([])
             pump(1.0, lambda: desktop.privacy.snapshot()['mode'] == 'recent')
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
         print(f'[{shell_ui}] 7. Reduce Motion (0 ms) settle verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None, 'AppKit layers dropped during privacy pill test'
+        assert desktop.layers is not None, 'AppKit layers dropped during privacy pill test'
     finally:
         if rec_proc is not None and rec_proc.poll() is None:
             rec_proc.terminate()

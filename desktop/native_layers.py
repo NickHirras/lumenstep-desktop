@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Private bridge for the opt-in AppKit layers."""
+"""Private bridge for the AppKit layers."""
 from contextlib import suppress
 from io import BytesIO
 import json
 import os
 import queue
-import signal
 import socket
 import subprocess
 import threading
@@ -25,9 +24,9 @@ HEARTBEAT_TIMEOUT_SECONDS = 8.0
 TICK_STALL_SECONDS = 2.5
 WAKE_GRACE_SECONDS = 15.0
 QUEUE_MAXSIZE = 256
-MAX_WAKE_RESTARTS = 2
-WAKE_RESTART_WINDOW_SECONDS = 60.0
-WAKE_RESTART_DELAY_MS = 250
+MAX_FAST_RESTARTS = 2
+RESTART_WINDOW_SECONDS = 60.0
+RESTART_DELAY_MS = 250
 LOGIN1_SERVICE = 'org.freedesktop.login1'
 LOGIN1_PATH = '/org/freedesktop/login1'
 LOGIN1_MANAGER = 'org.freedesktop.login1.Manager'
@@ -61,7 +60,8 @@ class NativeLayers:
         self.recovering = False
         self._stopped = False
         self._recover_timer = 0
-        self._wake_restarts = []
+        self._restarts = []
+        self.had_failure = False
         self._system_bus = None
         self._sleep_sub = 0
         now = self.clock()
@@ -70,8 +70,11 @@ class NativeLayers:
         self.awaiting_ping = False
         self.silence = 0.0
         self.grace_until = 0.0
-        self._start_helper()
         self.panel = NativePanel(self)
+        try:
+            self._start_helper()
+        except OSError as error:
+            self._schedule_restart(error)
         self._subscribe_sleep(system_bus)
 
     def _helper_env(self):
@@ -229,7 +232,7 @@ class NativeLayers:
             GLib.idle_add(self._on_helper_failed, gen)
 
     def send(self, kind, data=b'', **fields):
-        if self.recovering or self.pending is None:
+        if self._stopped or self.recovering or self.pending is None:
             return
         try:
             self.pending.put_nowait((dict(kind=kind, length=len(data), **fields), data))
@@ -273,20 +276,29 @@ class NativeLayers:
             scale = message.get('scale', 1)
             if (not 1 <= scale <= 4 or min(size) < 1 or max(size) * scale > 16384
                     or size[0] * size[1] * scale**2 > 40000000):
-                self.failed()
+                self._on_helper_failed()
                 return
             self.scales[output] = scale
             self.sizes[output] = size
             self.dock()
             self.render(output, size)
+            self._sync_overlays()
         elif kind == 'removed':
             self.sizes.pop(message['output'], None)
             self.scales.pop(message['output'], None)
+            self._sync_overlays()
             self.dock()
         elif kind in ('activate', 'reorder') or kind.startswith('launcher'):
             self.launcher.dispatch(message)
 
+    def _sync_overlays(self):
+        for name in ('dictation', 'captions'):
+            controller = getattr(self.desktop, name, None)
+            if controller is not None:
+                controller.on_outputs_changed()
+
     def render(self, output, size):
+        generation = self.generation
         name = self.background
         scale = self.scales[output]
         pixels = tuple(n * scale for n in size)
@@ -299,10 +311,10 @@ class NativeLayers:
             return png(image)
 
         def ready(job):
-            if (self.desktop.layers is self and self.background == name
+            if (generation == self.generation and self.desktop.layers is self and self.background == name
                     and self.sizes.get(output) == size and self.scales.get(output) == scale):
                 if job.exception():
-                    self.failed()
+                    self._on_helper_failed()
                 else:
                     self.send('wallpaper', job.result(), output=output, width=size[0], height=size[1], scale=scale)
 
@@ -313,6 +325,7 @@ class NativeLayers:
         self.background = self.desktop.background
         for output, size in self.sizes.items():
             self.render(output, size)
+            self._sync_overlays()
 
     def dock(self):
         self.launcher.dock()
@@ -359,113 +372,91 @@ class NativeLayers:
         self.panel.tick()
         self.dock()
 
-    def _can_wake_recover(self, now):
-        if not self.in_sleep_grace(now):
-            return False
-        if self.process is not None and self.process.poll() == -signal.SIGKILL:
-            return False
-        self._wake_restarts = [
-            t for t in self._wake_restarts if now - t <= WAKE_RESTART_WINDOW_SECONDS
-        ]
-        return len(self._wake_restarts) < MAX_WAKE_RESTARTS
+    def _schedule_restart(self, reason):
+        self.had_failure = True
+        # Bound crash loops without throwing away the session or giving up
+        # permanently after a failed exec (e.g. a package upgrade).
+        now = self.clock()
+        self._restarts = [t for t in self._restarts if now - t < RESTART_WINDOW_SECONDS]
+        delay = RESTART_DELAY_MS
+        if len(self._restarts) >= MAX_FAST_RESTARTS:
+            delay = max(delay, int((self._restarts[0] + RESTART_WINDOW_SECONDS - now) * 1000) + 1)
+        self.recovering = True
+        print(f'LumenShell unavailable ({reason}), restarting in {delay} ms', flush=True)
+        self._recover_timer = GLib.timeout_add(delay, self._attempt_recover)
 
     def _reset_for_recovery(self):
         self.sizes.clear()
         self.scales.clear()
         self.controls.sections = None
-        self.controls.fallback()
+        self.controls.reset()
         if 'logout' in self.dialogs.visible:
             self.desktop.leaving.answer(False)
         self.dialogs.visible.clear()
         self.dialogs.tiles = None
         self.launcher.signature = None
         self.launcher.close_menu()
+        self.launcher.close_stack()
         self.launcher.search = None
         self.panel.signature = None
         self.panel.popup = False
         self.panel.active.grabbed.clear()
         self.panel.tray.stop()
         self.panel.tray_key = None
-        popover = getattr(self.desktop, 'clock_popover', None)
-        if popover is not None and getattr(popover, 'native_output', None) is not None:
-            popover.native_output = None
-        ws_ctrl = getattr(self.desktop, 'workspaces', None)
-        if ws_ctrl is not None and getattr(ws_ctrl, 'native_output', None) is not None:
-            ws_ctrl.native_output = None
-        priv_ctrl = getattr(self.desktop, 'privacy', None)
-        if priv_ctrl is not None and getattr(priv_ctrl, 'native_output', None) is not None:
-            priv_ctrl.native_output = None
-        dict_ctrl = getattr(self.desktop, 'dictation', None)
-        if dict_ctrl is not None and hasattr(dict_ctrl, 'on_native_reset'):
-            dict_ctrl.on_native_reset()
-        cap_ctrl = getattr(self.desktop, 'captions', None)
-        if cap_ctrl is not None and hasattr(cap_ctrl, 'on_native_reset'):
-            cap_ctrl.on_native_reset()
-        power_controls = getattr(getattr(self.desktop, 'settings', None), 'power_controls', None)
-        if power_controls is not None:
-            power_controls.output = None
-        for attr in ('bluetooth_controls', 'network_controls'):
-            ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)
-            if ctrl is not None:
-                ctrl.native_output = None
+        for name in ('clock_popover', 'workspaces', 'privacy'):
+            controller = getattr(self.desktop, name, None)
+            if controller is not None:
+                controller.hide()
+        for name in ('dictation', 'captions'):
+            controller = getattr(self.desktop, name, None)
+            if controller is not None:
+                controller.on_native_reset()
+        settings = self.desktop.settings
+        settings.power_controls.output = None
+        settings.bluetooth_controls.hide()
+        settings.network_controls.hide()
 
     def _attempt_recover(self):
-        if self.desktop.layers is not self:
+        if self._stopped or self.desktop.layers is not self:
             self._recover_timer = 0
-            self.recovering = False
             return False
-        now = self.clock()
-        if not self.desktop.views and now < self.grace_until:
+        if self.sleeping or (not self.desktop.views and self.in_sleep_grace()):
             return True
         self._recover_timer = 0
+        self._restarts.append(self.clock())
         try:
             self._start_helper()
-        except OSError:
-            self.recovering = False
-            self.failed()
+        except OSError as error:
+            self._schedule_restart(error)
             return False
+        # During a delayed retry the compositor can change its open views.
+        # Discard any unsent UI state and rebuild from the live controllers.
+        if 'logout' in self.dialogs.visible:
+            self.desktop.leaving.answer(False)
+        self.dialogs.visible.clear()
+        self.dialogs.tiles = None
+        self.panel.signature = None
+        self.launcher.signature = None
         self.recovering = False
-        print('AppKit layers restarted after sleep/wake interruption', flush=True)
+        print('LumenShell restarted', flush=True)
         self.panel.refresh()
         self.dock()
-        workspace = getattr(self.desktop, 'workspace', None)
-        if workspace is not None:
-            workspace.sync_appearance()
+        self.desktop.workspace.sync_appearance()
+        self.desktop.switcher.resume_dialogs()
+        self.desktop.unresponsive.resume_dialog()
         return False
 
     def _on_helper_failed(self, gen=None):
-        if self.desktop.layers is not self:
+        if self._stopped or self.recovering or self.desktop.layers is not self:
             return False
         if gen is not None and gen != self.generation:
             return False
-        if self.recovering:
-            return False
-        now = self.clock()
-        if self._can_wake_recover(now):
-            self._wake_restarts.append(now)
-            self.recovering = True
-            self.generation += 1
-            self._stop_helper()
-            self._reset_for_recovery()
-            self._recover_timer = GLib.timeout_add(WAKE_RESTART_DELAY_MS, self._attempt_recover)
-            return False
-        self.failed()
+        self.recovering = True
+        self.generation += 1
+        self._stop_helper()
+        self._reset_for_recovery()
+        self._schedule_restart('renderer exited or stopped responding')
         return False
-
-    def failed(self):
-        if self.desktop.layers is self:
-            print('AppKit layers unavailable, restoring GTK surfaces', flush=True)
-            self.desktop.layers = None
-            self.stop()
-            self.dialogs.fallback()
-            self.controls.fallback()
-            dict_ctrl = getattr(self.desktop, 'dictation', None)
-            if dict_ctrl is not None and hasattr(dict_ctrl, 'on_native_fallback'):
-                dict_ctrl.on_native_fallback()
-            cap_ctrl = getattr(self.desktop, 'captions', None)
-            if cap_ctrl is not None and hasattr(cap_ctrl, 'on_native_fallback'):
-                cap_ctrl.on_native_fallback()
-            self.desktop.restore_gtk()
 
     def stop(self):
         if self._stopped:

@@ -3,13 +3,12 @@
 # Automated headless Wayland verification for Hardware Privacy Indicator Pill (W2.2):
 #   - Unit tests: source-output parsing, IR camera filtering, PipeWire/proc/marker probes,
 #                 .desktop attribution, 5-second recent linger, sharing DND transitions
-#   - Headless integration on labwc-native with live PulseAudio parec + pactl for BOTH
-#     LUMEN_SHELL_UI=gtk and LUMEN_SHELL_UI=appkit
+#   - Headless integration on labwc-native with live PulseAudio parec + pactl
 #   - Light & Dark PNG screenshots under build/privacy-pill/
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
-    shell_ui=${2:-gtk}
+    shell_ui=appkit
     out=/out
     pa_pid=''
     cleanup() {
@@ -17,7 +16,7 @@ if [[ ${1:-} == session ]]; then
         /opt/lumen/labwc-native --exit 2>/dev/null || true
     }
     trap cleanup EXIT
-    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_SHELL_UI="$shell_ui"
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
     export LUMEN_PRIVACY_TEST=1 LUMEN_RUN="$XDG_RUNTIME_DIR"
     export PATH="/opt/lumen:$PATH"
     export NO_AT_BRIDGE=0 GTK_A11Y=atspi
@@ -66,7 +65,7 @@ EOF
 fi
 
 cd "$(dirname "$0")/.."
-image=${LUMEN_TEST_IMAGE:-localhost/lumen-test-w22}
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 root_out=$PWD/build/privacy-pill
 mkdir -p "$root_out"
 
@@ -86,36 +85,35 @@ podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 
         python3 -B test_privacy_pill.py unit
     '
 
-for shell_ui in gtk appkit; do
-    out=$root_out/native-${shell_ui}
-    mkdir -p "$out"
-    rm -f "$out/passed" "$out/ready"
-    echo "=== Running privacy-pill-test ($shell_ui) ==="
-    podman run --rm --init --network=none \
-        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-        --security-opt mask=/usr/bin/Xwayland \
-        -e HOME=/home/lumen \
-        -e XDG_RUNTIME_DIR=/tmp/runtime \
-        -e WLR_RENDERER=pixman \
-        -e WLR_BACKENDS=headless \
-        -e WLR_HEADLESS_OUTPUTS=1 \
-        -e LUMEN_SESSION=1 \
-        -e NO_AT_BRIDGE=0 \
-        -e GTK_A11Y=atspi \
-        -v "$PWD/desktop:/desktop:ro" \
-        -v "$PWD/docs/hig:/docs/hig:ro" \
-        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
-        -v "$out:/out" \
-        -v "$root_out:/shots" \
-        "$image" bash -ec '
-            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
-            python3 /desktop/decorations.py
-            cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-                -S "bash /desktop/privacy-pill-test session '"$shell_ui"'" 2>/out/labwc.log
-        '
-    test -f "$out/passed" || { tail -40 "$out/labwc.log"; exit 1; }
-    echo "=== privacy-pill-test ($shell_ui) PASSED ==="
-done
+shell_ui=appkit
+out=$root_out/native-${shell_ui}
+mkdir -p "$out"
+rm -f "$out/passed" "$out/ready"
+echo "=== Running privacy-pill-test ($shell_ui) ==="
+podman run --rm --init --network=none \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen \
+    -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman \
+    -e WLR_BACKENDS=headless \
+    -e WLR_HEADLESS_OUTPUTS=1 \
+    -e LUMEN_SESSION=1 \
+    -e NO_AT_BRIDGE=0 \
+    -e GTK_A11Y=atspi \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out:/out" \
+    -v "$root_out:/shots" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /desktop/privacy-pill-test session '"$shell_ui"'" 2>/out/labwc.log
+    '
+test -f "$out/passed" || { tail -40 "$out/labwc.log"; exit 1; }
+echo "=== privacy-pill-test ($shell_ui) PASSED ==="
 
 ls -la "$root_out"/*.png

@@ -16,7 +16,6 @@ testenv.isolate()
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
-from gi.repository import Gdk, Gtk
 
 import settings
 import status_controls as controls
@@ -44,26 +43,6 @@ class NetworkTests(unittest.TestCase):
         wifi.read_status(data, Mock(side_effect=OSError()))
         self.assertFalse(data['manager'])
         self.assertFalse(wifi.can_scan(data))
-
-    def test_network_footer_keeps_exported_choices(self):
-        settings = Mock(data=self.read())
-        original = [dict(title='VPN', children=[dict(title='Studio')])]
-        rows = controls.network_rows(original, settings.data)
-        self.assertEqual(rows[:1], original)
-        self.assertEqual(rows[-1]['id'], 'network-settings')
-        menu = Gtk.Menu()
-        self.addCleanup(menu.destroy)
-        vpn = Gtk.MenuItem(label='VPN')
-        menu.append(vpn)
-        for _ in range(2):
-            controls.network_footer(menu, settings)
-            menu.show_all()
-            first, rule, info, action = menu.get_children()
-            self.assertEqual(first, vpn)
-            self.assertFalse(info.get_sensitive())
-            self.assertEqual(action.get_label(), controls.NETWORK_SETTINGS)
-        action.activate()
-        settings.show.assert_called_once_with()
 
     def test_join_modes_and_guards(self):
         self.assertEqual(wifi.join_mode('WPA2', True), 'connected')
@@ -180,27 +159,12 @@ class PowerTests(unittest.TestCase):
                                                serial=1, profile='invalid'))
         self.settings.set_power_mode.assert_not_called()
 
-    def test_time_estimate_summary_and_open_popover_tooltip_suppression(self):
+    def test_time_estimate_summary(self):
         self.state['battery']['time_to_empty'] = 4500
         self.controls.update(self.state)
         sent = self.layers.send.call_args.kwargs
         self.assertEqual(sent['summary'], '68% · 1 hr 15 min left')
         self.assertEqual(sent['timeToEmpty'], 4500)
-
-        # Simulate an active GTK PowerPopover anchor receiving periodic tooltip refreshes.
-        anchor = Gtk.Button()
-        anchor.set_tooltip_text('Power · 68% · 1 hr 15 min left')
-        self.assertTrue(anchor.get_has_tooltip())
-        popup = Mock(anchor=anchor)
-        anchor.set_has_tooltip(False)
-        self.controls.popup = popup
-        try:
-            anchor.set_tooltip_text('Power · 67% · 1 hr 10 min left')
-            self.controls.update(self.state)
-            self.assertFalse(anchor.get_has_tooltip())
-        finally:
-            self.controls.popup = None
-            anchor.destroy()
 
 
 class ManagedPowerTests(unittest.TestCase):
@@ -342,71 +306,6 @@ class ManagedPowerTests(unittest.TestCase):
                          ('AC power · Keep Awake', 'Awake while Claude Code runs'))
         self.assertEqual((state['profiles'], state['tlpActive']), ([], True))
 
-    def popover(self):
-        window = Gtk.Window(type=Gtk.WindowType.POPUP)
-        button = Gtk.Button(label='Power')
-        window.add(button)
-        window.show_all()
-        self.addCleanup(window.destroy)
-        for name in ('get_keyboard_mode', 'set_keyboard_mode'):
-            self.enterContext(patch.object(controls.Layer, name))
-        self.controls.open(button)
-        self.addCleanup(lambda: self.controls.popup and self.controls.popup.close())
-        return self.controls.popup
-
-    def key(self, popup, name, state=0):
-        return popup.key(None, Mock(keyval=getattr(Gdk, 'KEY_' + name), state=state))
-
-    @unittest.skipUnless(Gdk.Display.get_default(), 'requires a display')
-    def test_gtk_popover_rows_follow_the_hardware(self):
-        self.start(laptop=True)
-        popup = self.popover()
-        self.assertTrue(popup.gauge.get_visible() and popup.line.get_visible() and popup.modes.get_visible())
-        self.assertFalse(popup.saver.get_visible() or popup.duration.get_visible())
-        self.assertEqual(popup.source.get_text(), 'On battery · 11.4 W')
-        self.assertEqual(popup.order(), [popup.stay.stop, popup.modes.stop, popup.scale, popup.exact, popup.button])
-        popup.stay.buttons['unlocked'].clicked()
-        self.assertEqual(self.controls.state['stayAwakeMode'], 'unlocked')
-        self.assertTrue(popup.duration.get_visible() and popup.detail.get_visible())
-        popup.duration.buttons['2h'].clicked()
-        self.assertEqual(self.controls.state['stayAwakeRemaining'], 7200)
-        name = popup.stay.buttons['unlocked'].get_accessible().get_name()
-        self.assertEqual(name, 'Stay awake: Keep Unlocked')
-        self.allowed.return_value = False
-        self.controls.update(self.power)
-        self.assertFalse(popup.stay.get_visible() or popup.duration.get_visible())
-        self.assertEqual(popup.stay_label.get_text(), 'Stay awake · Keep Unlocked')
-        self.assertTrue(self.key(popup, 'Escape'))
-        self.assertIsNone(self.controls.popup)
-
-    @unittest.skipUnless(Gdk.Display.get_default(), 'requires a display')
-    def test_gtk_popover_on_a_desktop_and_keyboard_path(self):
-        self.start(laptop=False)
-        popup = self.popover()
-        for widget in (popup.gauge, popup.line, popup.label, popup.saver, popup.duration):
-            self.assertFalse(widget.get_visible())
-        focus = [popup.stay.stop]
-        with patch.object(popup.panel, 'get_focus', side_effect=lambda: focus[0], create=True), \
-                patch.object(Gtk.Widget, 'grab_focus', lambda widget: focus.__setitem__(0, widget)):
-            self.assertTrue(self.key(popup, 'Right'))
-            self.assertEqual(self.controls.state['stayAwakeMode'], 'awake')
-            self.assertIs(focus[0], popup.stay.buttons['awake'])
-            for expected in (popup.duration.stop, popup.modes.stop, popup.button, popup.stay.stop):
-                self.key(popup, 'Tab')
-                self.assertIs(focus[0], expected)
-            self.key(popup, 'ISO_Left_Tab')
-            self.assertIs(focus[0], popup.button)
-
-    @unittest.skipUnless(Gdk.Display.get_default(), 'requires a display')
-    def test_gtk_battery_saver_replaces_missing_power_modes(self):
-        self.start(laptop=True, profiles=dict(available=False, profiles=[], active=None))
-        popup = self.popover()
-        self.assertTrue(popup.saver.get_visible())
-        self.assertFalse(popup.modes.get_visible())
-        popup.saver.clicked()
-        self.assertTrue(self.controls.state['manualSaver'])
-        self.assertTrue(popup.saver.get_active())
-
 
 class PowerSettingsTests(unittest.TestCase):
     """Settings edits real rules and never touches a live seat."""
@@ -432,7 +331,6 @@ class PowerSettingsTests(unittest.TestCase):
         s.request, s.publish = Mock(), Mock()
         s.can_control_power = lambda: True
         s.power_profiles = dict(available=True, profiles=['balanced', 'performance'], active='balanced')
-        s.battery = Gtk.Button()
         s.charge_limit_pending, s._lid_timer = False, 0
         s._auto_set_power_profile = Mock()
         s.battery_saver = settings.power.BatterySaver(pref_path=self.root / 'power.json', send_seat=s.request)
@@ -515,12 +413,12 @@ class PowerSettingsTests(unittest.TestCase):
         self.assertEqual(data['sources']['battery']['ruleProfile'], 0)
         json.dumps(data)
         self.settings.sync_power_indicator(self.power['battery'])
-        self.assertEqual(self.settings.battery.get_image().get_storage_type(), Gtk.ImageType.ICON_NAME)
+        self.assertIsNone(self.settings.battery.pixbuf)
         self.edit('stayAwake', 2)
-        self.assertEqual(self.settings.battery.get_image().get_storage_type(), Gtk.ImageType.PIXBUF)
-        self.assertEqual(self.settings.battery.get_tooltip_text(), 'Power · 70% · Discharging · Keep Unlocked')
+        self.assertIsNotNone(self.settings.battery.pixbuf)
+        self.assertEqual(self.settings.battery.title, 'Power · 70% · Discharging · Keep Unlocked')
         self.settings.sync_power_indicator(dict(present=False))
-        self.assertEqual(self.settings.battery.get_accessible().get_name(), 'Power · AC power · Keep Unlocked')
+        self.assertEqual(self.settings.battery.title, 'Power · AC power · Keep Unlocked')
 
     def test_suspend_releases_stay_awake_first(self):
         self.edit('stayAwake', 1)

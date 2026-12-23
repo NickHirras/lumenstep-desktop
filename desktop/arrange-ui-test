@@ -4,15 +4,15 @@
 set -euo pipefail
 if [[ ${1:-} != session ]]; then
     cd "$(dirname "$0")/.."
-    for mode in native appkit; do
+    for mode in standard reduced; do
         out=$PWD/build/arrange-$mode
         mkdir -p "$out"
         rm -f "$out/passed"
         opts=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
-        if [[ $mode == appkit ]]; then
+        if [[ $mode == reduced ]]; then
             opts+=(-e LUMEN_REDUCED_MOTION=1)
         else
-            opts+=(-e LUMEN_SHELL_UI=gtk)
+            opts+=(-e)
         fi
         podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
             -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
@@ -45,7 +45,7 @@ window_menu() {
     sleep .2
 }
 
-if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ ${LUMEN_SHELL_UI:-} == gtk ]]; then
+if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ ${LUMEN_REDUCED_MOTION:-0} != 1 ]]; then
     Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
     sleep .3
     DISPLAY=:72 orca --debug-file=/out/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
@@ -151,7 +151,7 @@ shot calendar-shrink
 wlr-randr --output HEADLESS-1 --scale 1
 sleep .6
 shot calendar-restore
-if [[ ${LUMEN_SHELL_UI:-} == gtk ]]; then
+if [[ ${LUMEN_REDUCED_MOTION:-0} != 1 ]]; then
     wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
     grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
     # Free both halves before placing Qt. The previous pair owns them.
@@ -185,7 +185,7 @@ assert split('divider') == split('resize')-8
 assert split('undo') == split('cancel') == split('resize')
 assert windows('pair')['LumenFiles']['active'] and not windows('pair')['LumenEditor']['active']
 # Compare the palette area with the same window after Escape, excluding
-# the title bar, pointer and clock. Both renderers draw over this region.
+# the title bar, pointer and clock. The renderer draws over this region.
 def palette_changes(name, baseline, top):
     def region(shot):
         return Image.open('/out/'+shot+'.png').convert('RGB').crop((500,top,1550,top+100))
@@ -198,7 +198,7 @@ assert palette_changes('held-restore', 'maximize', 110) > 10000
 assert windows('held-restore')['LumenFiles'] == windows('maximize')['LumenFiles']
 assert windows('maximize')['LumenFiles']['width'] == 1600
 assert windows('restore')['LumenFiles']['width'] == windows('start')['LumenFiles']['width']
-if os.getenv('LUMEN_SHELL_UI') == 'gtk':
+if os.getenv('LUMEN_REDUCED_MOTION') != '1':
     assert windows('qt')['featherpad']['width'] == 800
 pixels = Image.open('/out/pair.png').convert('RGB')
 def underline(left):

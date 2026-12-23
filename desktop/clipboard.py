@@ -12,11 +12,10 @@ import subprocess
 import cairo
 import gi
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gio, GLib, Gtk
+from gi.repository import Gio, GLib
 
 from actions_broker import ActionsBroker
 from input_devices import write
-from notification_ui import SPATIAL_FAST, Spring, reduced_motion
 
 
 def _rounded_rect(ctx, x, y, w, h, r):
@@ -93,11 +92,8 @@ class Clipboard:
         self.process = None
         self.daemon_pid = 0
         self.watch = 0
-        self.buttons = []
         self.image = None
         self._icon_key = None
-        self._clasp = Spring(0.0, SPATIAL_FAST, quantum=0.01)
-        self._clasp_timer = 0
         self.command = [str(root/'opt/LumenClipboard.app'/name)
                         for name in ('clipboard-seat', 'LumenClipboard')]
         self.command += ['-GSBackend', 'libgnustep-wayland', '-GSTheme', theme,
@@ -211,9 +207,6 @@ class Clipboard:
         self.actions.shutdown()
         self.dismiss_quick_insert()
         self.qi_recents.clear()
-        if self._clasp_timer:
-            GLib.source_remove(self._clasp_timer)
-            self._clasp_timer = 0
         if self.watch:
             GLib.source_remove(self.watch)
             self.watch = 0
@@ -281,14 +274,11 @@ class Clipboard:
                     self.persist = code[2:3] == b'P'
                 self.refresh_indicator()
         elif event.startswith(b'count '):
-            prev_count = self.count
             try:
                 self.count = max(0, int(event[6:]))
             except ValueError:
                 pass
             self.refresh_indicator()
-            if self.count > prev_count:
-                self.pulse_clasp()
         settings = getattr(self.desktop, 'settings', None)
         if settings is not None:
             settings.publish()
@@ -312,57 +302,6 @@ class Clipboard:
     def indicator_tooltip(self):
         return f'{self.indicator_label()} (Super+V · right-click for Settings)'
 
-    def attach(self, bar):
-        button = Gtk.Button()
-        button.set_name('clipboard-indicator')
-        button.set_no_show_all(True)
-        button.get_style_context().add_class('indicator')
-        image = Gtk.Image()
-        image.show()
-        button.add(image)
-        button.image = image
-        button.connect('clicked', lambda *_: (self.pulse_clasp(), self.show()))
-
-        def on_press(_widget, event):
-            if event.button == 3:
-                self.desktop.settings.show('clipboard')
-                return True
-            return False
-
-        button.connect('button-press-event', on_press)
-        bar.pack_end(button, False, False, 0)
-        self.buttons.append(button)
-        button.connect('destroy', lambda b: self.buttons.remove(b) if b in self.buttons else None)
-        self.refresh_indicator()
-
-    def pulse_clasp(self):
-        if getattr(self.desktop, 'layers', None) or not self.buttons or reduced_motion():
-            return
-        self._clasp.value = 1.0
-        self._clasp.velocity = 0.0
-        self._clasp.target(0.0, spec=SPATIAL_FAST, reduced=False)
-        if not self._clasp_timer:
-            self._clasp_timer = GLib.timeout_add(16, self._tick_clasp)
-
-    def _tick_clasp(self):
-        settings = getattr(self.desktop, 'settings', None)
-        appearance = getattr(settings, 'appearance', None)
-        if appearance is None or not self.buttons or reduced_motion():
-            self._clasp.target(0.0, reduced=True)
-            self._clasp_timer = 0
-            self._icon_key = None
-            self.refresh_indicator()
-            return False
-        moving = self._clasp.advance()
-        palette = appearance.effective_palette()
-        surf = clipboard_icon(palette, bool(self.count), self._clasp.value if moving else 0.0)
-        for button in self.buttons:
-            button.image.set_from_surface(surf)
-        if not moving:
-            self._clasp_timer = 0
-            self.image = surf
-            return False
-        return True
 
     def sync_appearance(self):
         settings = getattr(self.desktop, 'settings', None)
@@ -383,17 +322,6 @@ class Clipboard:
             if key != self._icon_key or self.image is None:
                 self._icon_key = key
                 self.image = clipboard_icon(palette, bool(self.count))
-        visible = self.indicator_visible()
-        label = self.indicator_label()
-        tooltip = self.indicator_tooltip()
-        for button in self.buttons:
-            if self.image is not None:
-                button.image.set_from_surface(self.image)
-            button.set_tooltip_text(tooltip)
-            acc = button.get_accessible()
-            acc.set_name(label)
-            acc.set_description('Open Clipboard History (Super+V)')
-            button.set_visible(visible)
         layers = getattr(self.desktop, 'layers', None)
         if layers and getattr(layers, 'panel', None):
             layers.panel.redraw()

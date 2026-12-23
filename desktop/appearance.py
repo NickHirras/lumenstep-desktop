@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Appearance and Typography settings panes and live GTK3 shell theme engine."""
+"""Appearance and Typography settings panes and shared palette."""
 from __future__ import annotations
 
 import colorsys
@@ -341,7 +341,7 @@ def describe_auto_schedule(
 
 
 # ---------------------------------------------------------------------------
-# Palette derivation & live GTK3 shell CSS
+# Palette derivation and GTK styles
 # ---------------------------------------------------------------------------
 
 def _accent_tint_bases(accent_rgb: tuple[int, int, int]) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
@@ -648,30 +648,6 @@ def compute_palette(
     }
 
 
-def highlight_panel_anchor(surface, anchor):
-    """Keep the invoking button lit until its card disappears."""
-    if anchor is None:
-        return
-    context = anchor.get_style_context()
-    context.add_class('panel-open')
-
-    def clear(widget):
-        context.remove_class('panel-open')
-        widget.disconnect(handler)
-
-    handler = surface.connect('unmap', clear)
-
-
-def panel_popover(anchor):
-    """Keep GTK's popup grab and positioning, painting the card inside the tail."""
-    popup = Gtk.Popover.new(anchor)
-    popup.set_position(Gtk.PositionType.BOTTOM)
-    popup.set_constrain_to(Gtk.PopoverConstraint.NONE)
-    popup.get_style_context().add_class('panel-popup')
-    popup.connect('map', lambda widget: highlight_panel_anchor(widget, widget.get_relative_to()))
-    return popup
-
-
 def build_shell_css(
     scheme: str,
     accent_hex: str = DEFAULT_ACCENT,
@@ -679,15 +655,12 @@ def build_shell_css(
     font_family: str = DEFAULT_FONT_FAMILY,
     font_size: int = DEFAULT_FONT_SIZE,
 ) -> str:
-    """Build valid GTK 3.24 CSS covering panel, menus, dock, settings, displays, power, and dialogs."""
+    """Build valid GTK 3.24 CSS for menus, settings and dialogs."""
     p = compute_palette(scheme, accent_hex, tinted)
     family = sanitize_font_family(font_family)
     size = sanitize_font_size(font_size)
 
     css_family = f'"{family}", "Inter", sans-serif'
-    bar_size = max(10, size - 1)       # 13px at default 14px
-    logo_size = size + 1               # 15px at default 14px
-    indicator_size = max(10, size - 2) # 12px at default 14px
     heading_size = size + 10           # 24px at default 14px
     note_size = max(10, size - 1)      # 13px at default 14px
     subtle_size = max(10, size - 2)    # 12px at default 14px
@@ -711,12 +684,6 @@ def build_shell_css(
         'fg': _css_hex(p['fg_primary']),
         'fg_note': _css_hex(p['fg_secondary']),
         'fg_disabled': _css_hex(p['fg_disabled']),
-        'panel_bg': p['panel_bg'],
-        'panel_fg': _css_hex(p['panel_fg']),
-        'panel_hover': p['panel_hover'],
-        'dock_bg': p['dock_bg'],
-        'dock_border': p['dock_border'],
-        'dock_hover': p['dock_hover'],
         'menu_bg': _css_hex(p['menu_bg']),
         'menu_border': _css_hex(p['menu_border']),
         'menu_fg': _css_hex(p['menu_fg']),
@@ -754,145 +721,9 @@ def build_shell_css(
         if p['accent_outline'] != p['accent']
         else '1px solid transparent'
     )
-    if p['scheme'] == 'light':
-        dock_edge = _css_rgba(_mix_rgb(p['card_border'], p['fg_secondary'], 0.22), 0.72)
-        dock_top_highlight = 'rgba(255, 255, 255, 0.62)'
-        dock_btn_highlight = 'rgba(255, 255, 255, 0.36)'
-        dock_active = 'rgba(20, 40, 70, 0.16)'
-    else:
-        dock_edge = c['dock_border']
-        dock_top_highlight = 'rgba(255, 255, 255, 0.12)'
-        dock_btn_highlight = 'rgba(255, 255, 255, 0.10)'
-        dock_active = 'rgba(255, 255, 255, 0.24)'
 
     return f"""
 /* LumenStep live appearance theme ({p['scheme']} · #{p['accent_hex']} · tinted={int(p['tinted'])}) */
-
-/* Panel */
-#bar {{
-    background: {c['panel_bg']};
-    padding: 0 14px;
-}}
-#bar menubar > menuitem {{
-    padding: 0 10px;
-    min-width: 0;
-    border-radius: 6px;
-}}
-#bar menubar > menuitem > check,
-#bar menubar > menuitem > radio {{
-    min-width: 0;
-    min-height: 0;
-    margin: 0;
-    padding: 0;
-    border: none;
-}}
-#bar button > label,
-#bar button > box > label,
-#bar > label,
-#bar menubar > menuitem > label,
-#bar #active-app {{
-    color: {c['panel_fg']};
-    font-family: {css_family};
-    font-size: {bar_size}px;
-}}
-#bar #logo {{
-    min-width: 28px;
-}}
-#bar #active-app > label,
-#bar #logo > label,
-#bar #logo > box > label {{
-    font-weight: bold;
-    font-size: {logo_size}px;
-}}
-#bar button.indicator > label,
-#bar button.indicator > box > label,
-#bar button.indicator > widget > box > label {{
-    color: {c['panel_fg']};
-    font-family: {css_family};
-    font-size: {indicator_size}px;
-}}
-#bar button > image,
-#bar button > box > image,
-#bar button > widget > box > image,
-#bar button.indicator > image,
-#bar button.indicator > box > image,
-#bar button.indicator > widget > box > image {{
-    color: {c['panel_fg']};
-    -gtk-icon-palette: success #73dead, warning #ffcb80, error #ff9ba9;
-}}
-#bar button.panel-open,
-#bar button:hover,
-#bar menubar > menuitem:hover {{
-    background: {c['panel_hover']};
-}}
-
-/* Dock */
-#dock {{
-    background: {c['dock_bg']};
-    border: 1px solid {dock_edge};
-    box-shadow: inset 0 1px 0 {dock_top_highlight};
-    border-radius: 16px;
-    padding: 3px;
-    color: {c['fg']};
-}}
-#dock button {{
-    padding: 0;
-    border: none;
-    border-radius: 13px;
-    transition: background-color 90ms ease-out, border-radius 90ms ease-out, box-shadow 90ms ease-out;
-}}
-#dock button:hover {{
-    background: {c['dock_hover']};
-    border-radius: 13px;
-    box-shadow: inset 0 1px 0 {dock_btn_highlight};
-}}
-#dock button:focus {{
-    box-shadow: inset 0 0 0 2px {c['accent_outline']};
-}}
-#dock button:active {{
-    background: {dock_active};
-    border-radius: 9px;
-    box-shadow: none;
-}}
-#dock .dock-sep {{
-    background: alpha({c['fg']},0.24);
-    min-width: 2px;
-    margin: 0 5px;
-}}
-
-#library {{
-    background:{c['window_bg']};
-    border:1px solid {c['card_border']};
-}}
-#library label {{color:{c['fg']}; font-family:{css_family}; font-size:{size}px;}}
-#library #hint {{color:{c['fg_note']}; font-size:{subtle_size}px;}}
-#library entry, #library button {{
-    background:{c['input_bg']};
-    color:{c['fg']};
-    border:1px solid {c['input_border']};
-    text-shadow:none;
-    font-family:{css_family};
-    font-size:{preview_title_size}px;
-}}
-#library entry:focus, #library button:focus {{border-color:{c['accent_outline']};}}
-#library entry image, #library entry placeholder {{color:{c['fg_note']};}}
-#library button:hover, #library flowboxchild:hover {{background:{c['sidebar_hover']};}}
-#library flowboxchild:selected {{
-    background:alpha({c['accent_outline']},.13);
-    box-shadow:inset 0 0 0 2px {c['accent_outline']};
-}}
-#dock-menu {{
-    background: {c['menu_bg']};
-    border: 1px solid {c['menu_border']};
-    border-radius: 12px;
-    padding: 5px;
-}}
-#dock-menu list, #dock-menu viewport {{background:transparent;}}
-#dock-menu row {{min-height:36px; padding:0 10px; border-radius:8px;}}
-#dock-menu label {{color:{c['menu_fg']}; font-family:{css_family}; font-size:{size}px;}}
-#dock-menu row:hover {{background:{c['dock_hover']};}}
-#dock-menu row:selected {{background:{c['accent']};}}
-#dock-menu row:selected label {{color:{c['accent_fg']};}}
 
 /* Menus */
 menu {{
@@ -937,350 +768,6 @@ menu separator {{
     background: {c['card_border']};
     min-height: 1px;
     margin: 4px 8px;
-}}
-
-/* Popovers (including panel Media Controls popover) */
-popover,
-popover.background {{
-    background: {c['popover_bg']};
-    color: {c['fg']};
-    border: 1px solid {c['popover_border']};
-    border-radius: 12px;
-    font-family: {css_family};
-    font-size: {size}px;
-}}
-popover.background.panel-popup {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    padding: 0;
-}}
-popover.panel-popup > box {{
-    background: {c['card_bg']};
-    border: 1px solid {c['card_border']};
-    border-radius: 14px;
-    padding: 12px;
-}}
-popover label,
-#bar popover label {{
-    color: {c['fg']};
-}}
-popover .note,
-#bar popover .note {{
-    color: {c['fg_note']};
-    font-size: {note_size}px;
-}}
-popover separator {{
-    background: {c['card_border']};
-    min-height: 1px;
-}}
-popover button,
-#bar popover button {{
-    background: {c['btn_bg']};
-    color: {c['btn_fg']};
-    border: 1px solid transparent;
-    border-radius: 8px;
-    box-shadow: none;
-    text-shadow: none;
-    transition: background-color 80ms ease-out, border-radius 80ms ease-out;
-    padding: 6px 12px;
-}}
-popover button label,
-popover button > label,
-popover button image,
-#bar popover button label,
-#bar popover button > label,
-#bar popover button image {{
-    color: {c['btn_fg']};
-}}
-popover button:hover {{
-    background: {c['btn_hover']};
-}}
-popover button:active {{
-    background: {c['btn_hover']};
-    border-radius: 5px;
-}}
-popover button:disabled {{
-    background: {c['disabled_bg']};
-    color: {c['disabled_fg']};
-}}
-popover button:disabled label,
-popover button:disabled image {{
-    color: {c['disabled_fg']};
-}}
-popover .media-section-title {{
-    color: {c['fg_note']};
-    font-weight: 600;
-    font-size: {note_size}px;
-}}
-popover button.media-mute {{
-    padding: 3px 10px;
-    border-radius: 99px;
-    font-size: {subtle_size}px;
-    border: 1px solid transparent;
-}}
-popover button.media-mute:active {{
-    border-radius: 12px;
-}}
-popover button.media-mute label,
-popover button.media-mute image {{
-    color: {c['btn_fg']};
-}}
-popover button.media-mute.muted,
-popover button.media-mute.muted:hover {{
-    background: {c['error_bg']};
-    color: {c['error_fg']};
-    border: 1px solid {c['error_border']};
-}}
-popover button.media-mute.muted label,
-popover button.media-mute.muted image {{
-    color: {c['error_fg']};
-}}
-popover button.media-test-btn {{
-    background: {c['btn_bg']};
-    color: {c['btn_fg']};
-    border: 1px solid {c['banner_border']};
-    border-radius: 8px;
-    font-weight: 600;
-}}
-popover button.media-test-btn:hover {{
-    background: {c['btn_hover']};
-}}
-popover button.media-test-btn:active {{
-    border-radius: 5px;
-}}
-popover button.media-settings-btn,
-popover button.media-selector {{
-    background: transparent;
-    color: {c['fg']};
-    font-weight: 600;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 6px 10px;
-}}
-popover button.media-settings-btn:hover,
-popover button.media-selector:hover {{
-    background: {c['btn_bg']};
-}}
-popover button.media-selector:active {{
-    border-radius: 5px;
-}}
-popover button.media-now-playing-btn {{
-    background: {c['btn_bg']};
-    color: {c['btn_fg']};
-    border: 1px solid {c['banner_border']};
-    border-radius: 99px;
-    padding: 6px 12px;
-}}
-popover button.media-now-playing-btn label,
-popover button.media-now-playing-btn image {{
-    color: {c['btn_fg']};
-}}
-popover button.media-now-playing-btn:hover {{
-    background: {c['btn_hover']};
-}}
-popover button.media-now-playing-btn:active {{
-    border-radius: 10px;
-}}
-popover button.media-footer-outlined {{
-    background: {c['card_bg']};
-    color: {c['fg']};
-    border: 1px solid {c['input_border']};
-    border-radius: 99px;
-    padding: 6px 12px;
-}}
-popover button.media-footer-outlined label,
-popover button.media-footer-outlined image {{
-    color: {c['fg']};
-}}
-popover button.media-footer-outlined:hover {{
-    background: {c['strip_hover']};
-    border-color: {c['accent_outline']};
-}}
-popover button.media-footer-outlined:active {{
-    border-radius: 10px;
-}}
-popover button.media-selector label,
-popover button.media-selector image {{
-    color: {c['fg']};
-}}
-popover button.media-selector:disabled {{
-    background: {c['disabled_bg']};
-    border-color: {c['card_border']};
-}}
-popover button.media-selector:disabled label,
-popover button.media-selector:disabled image {{
-    color: {c['disabled_fg']};
-}}
-popover button.media-selector label.media-section-title {{
-    color: {c['fg_note']};
-    font-weight: 400;
-}}
-popover .media-device-scroll {{
-    background: {c['card_bg']};
-    border: 1px solid {c['card_border']};
-    border-radius: 8px;
-}}
-popover .media-device-scroll viewport {{
-    background: transparent;
-}}
-popover .media-device-list {{
-    padding: 4px;
-}}
-popover button.media-device-row {{
-    background: transparent;
-    color: {c['fg']};
-    border-radius: 8px;
-    padding: 5px 8px;
-}}
-popover button.media-device-row:hover {{
-    background: {c['sidebar_hover']};
-}}
-popover button.media-device-row:active {{
-    border-radius: 5px;
-}}
-popover button.media-device-row label,
-popover button.media-device-row image {{
-    color: {c['fg']};
-}}
-popover button.media-device-row.active,
-popover button.media-device-row.active:hover {{
-    background: {c['accent']};
-    color: {c['accent_fg']};
-}}
-popover button.media-device-row.active label,
-popover button.media-device-row.active image {{
-    color: {c['accent_fg']};
-    font-weight: 600;
-}}
-popover button.media-device-row:disabled,
-popover button.media-device-row.unplugged {{
-    background: transparent;
-    border-color: transparent;
-    color: {c['disabled_fg']};
-}}
-popover button.media-device-row:disabled label,
-popover button.media-device-row.unplugged label {{
-    color: {c['disabled_fg']};
-}}
-popover button.media-device-row.unplugged-first {{
-    border-top: 1px solid {c['card_border']};
-    border-radius: 0 0 8px 8px;
-    margin-top: 3px;
-    padding-top: 7px;
-}}
-popover label.media-unplugged-pill {{
-    background: {c['btn_bg']};
-    color: {c['disabled_fg']};
-    border: 1px solid {c['card_border']};
-    border-radius: 999px;
-    padding: 1px 7px;
-    font-size: 10px;
-    font-weight: 600;
-}}
-popover scale trough {{
-    background: {c['scale_trough']};
-    border-radius: 4px;
-    min-height: 6px;
-}}
-popover scale highlight {{
-    background: {c['accent_control']};
-    border-radius: 4px;
-}}
-popover scale.muted highlight {{
-    background: {c['fg_disabled']};
-}}
-popover scale slider {{
-    background: {c['knob_bg']};
-    border: 1px solid {c['accent_outline']};
-    border-radius: 99px;
-}}
-popover switch {{
-    background: {c['switch_trough']};
-    border: 1px solid {c['card_border']};
-    border-radius: 99px;
-    color: transparent;
-}}
-popover switch:checked {{
-    background: {c['accent_control']};
-    border-color: {c['accent_outline']};
-}}
-popover switch slider {{
-    background: {c['knob_bg']};
-    border-radius: 99px;
-}}
-popover switch image {{
-    color: transparent;
-}}
-popover entry,
-popover spinbutton,
-popover spinbutton entry,
-popover spinbutton text {{
-    background: {c['input_bg']};
-    color: {c['fg']};
-    border-color: {c['input_border']};
-    caret-color: {c['accent_text']};
-    box-shadow: none;
-    text-shadow: none;
-    transition: none;
-    font-family: {css_family};
-    font-size: {size}px;
-}}
-popover entry {{
-    border: 1px solid {c['input_border']};
-    border-radius: 8px;
-    padding: 4px 10px;
-}}
-popover spinbutton {{
-    border: 1px solid {c['input_border']};
-    border-radius: 8px;
-    padding: 0;
-}}
-popover spinbutton entry {{
-    background: transparent;
-    border: none;
-    border-radius: 7px 0 0 7px;
-    padding: 0 6px;
-    min-height: 0;
-}}
-popover entry:focus,
-popover spinbutton:focus,
-popover spinbutton entry:focus {{
-    border-color: {c['accent_outline']};
-}}
-popover spinbutton button,
-#bar popover spinbutton button {{
-    background: transparent;
-    color: {c['fg_note']};
-    border: none;
-    border-left: 1px solid {c['input_border']};
-    border-radius: 0;
-    padding: 2px 7px;
-    min-width: 24px;
-}}
-popover spinbutton button image,
-#bar popover spinbutton button image {{
-    color: {c['fg_note']};
-}}
-popover spinbutton button.up,
-#bar popover spinbutton button.up {{
-    border-radius: 0 7px 7px 0;
-}}
-popover spinbutton button:hover,
-#bar popover spinbutton button:hover {{
-    background: {c['btn_hover']};
-    color: {c['btn_fg']};
-}}
-popover spinbutton button:hover image,
-#bar popover spinbutton button:hover image {{
-    color: {c['btn_fg']};
-}}
-popover spinbutton button:disabled,
-popover spinbutton:disabled,
-popover spinbutton entry:disabled,
-popover entry:disabled {{
-    background: {c['disabled_bg']};
-    color: {c['disabled_fg']};
 }}
 
 /* System Settings window & shared controls */
@@ -1630,46 +1117,7 @@ dialog .displays-primary:disabled label {{
     font-size: {subtle_size}px;
 }}
 
-/* A transparent shell margin gives the session decision a real shadow. */
-#session-review {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-}}
-#session-card {{
-    margin: 24px;
-    padding: 20px 24px;
-    background: {c['dialog_bg']};
-    border: 1px solid {c['card_border']};
-    border-radius: 18px;
-    box-shadow: 0 6px 18px rgba(0,0,0,.24);
-}}
-#session-title {{
-    font-size: {size+3}px;
-    font-weight: bold;
-    margin-bottom: 8px;
-}}
-#session-card .dialog-action-area {{
-    padding: 22px 0 0;
-}}
-#session-card button {{
-    min-width: 80px;
-    padding: 6px 12px;
-    color: {c['btn_fg']};
-    background: {c['btn_bg']};
-    border-radius: 10px;
-}}
-#session-card button label {{ color: {c['btn_fg']}; }}
-#session-card button:hover {{ background: {c['btn_hover']}; }}
-#session-card button:focus {{
-    outline: 2px solid {c['accent']};
-    outline-offset: 2px;
-}}
-#session-card #session-accept {{ background: {c['accent']}; }}
-#session-card #session-accept label {{ color: {c['accent_fg']}; }}
-#session-card button:active {{ box-shadow: inset 0 0 0 22px rgba(0,0,0,.12); }}
-
-/* Dialogs & MessageDialogs (logout, suspend, errors, display confirm, color/font choosers) */
+/* Dialogs and message dialogs */
 dialog,
 dialog.background,
 messagedialog,
@@ -1760,7 +1208,7 @@ tooltip.background {{
     border: 1px solid {c['menu_border']};
     border-radius: 7px;
     font-family: {css_family};
-    font-size: {bar_size}px;
+    font-size: {note_size}px;
 }}
 tooltip label {{
     text-shadow: none;

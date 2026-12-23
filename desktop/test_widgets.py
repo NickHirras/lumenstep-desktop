@@ -2181,16 +2181,14 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenEditor'], check=False)
         time.sleep(0.5)
 
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-desktop-light.png')
+        _grim(shots_dir / 'widgets-desktop-light.png')
 
         # 3. Verify Empty Wallpaper Right-Click Passthrough -> opens labwc `root-menu` with "Browse Widgets…"!
         subprocess.run(['wlrctl', 'pointer', 'move', '-10000', '-10000'], check=False)
         subprocess.run(['wlrctl', 'pointer', 'move', '120', '220'], check=True)
         subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=True)
         time.sleep(0.45)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-wallpaper-menu.png')
+        _grim(shots_dir / 'widgets-wallpaper-menu.png')
         # Click first item ("Browse Widgets…") in labwc root-menu (relative offset +55, +16 from cursor)!
         subprocess.run(['wlrctl', 'pointer', 'move', '55', '16'], check=True)
         subprocess.run(['wlrctl', 'pointer', 'click', 'left'], check=True)
@@ -2204,8 +2202,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             timeout=10.0,
         )
         time.sleep(0.7)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-studio-browse.png')
+        _grim(shots_dir / 'widgets-studio-browse.png')
 
         # 4. Switch to "Create My Widget" Studio, generate a custom widget & capture!
         _widget_rpc(sock_path, {
@@ -2214,8 +2211,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             'refine': False,
         })
         time.sleep(0.6)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-studio-create-light.png')
+        _grim(shots_dir / 'widgets-studio-create-light.png')
 
         # Switch to Dark mode, flip theplaced Daily Check-In widget to show Back-Face Provenance + LMForm!
         subprocess.run(['/usr/bin/lumen', 'theme', 'dark'], check=True)
@@ -2223,14 +2219,12 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         habit_id = snap_now['widgets'][1]['widget_id']
         _widget_rpc(sock_path, {'op': 'widget_flip', 'widget_id': habit_id})
         time.sleep(0.8)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-studio-create-dark.png')
+        _grim(shots_dir / 'widgets-studio-create-dark.png')
 
         # Close Studio to capture clean Dark desktop with flipped provenance back face + front cards!
         _widget_rpc(sock_path, {'op': 'studio_close'})
         time.sleep(0.7)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-desktop-dark-flipped.png')
+        _grim(shots_dir / 'widgets-desktop-dark-flipped.png')
         _widget_rpc(sock_path, {'op': 'widget_flip', 'widget_id': habit_id})
 
         # 4b. Secondary click opens a card's menu over its buttons, and moves straight from one card's
@@ -2245,8 +2239,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             subprocess.run(['wlrctl', 'pointer', 'move', str(int(x)), str(int(y))], check=True)
             subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=True)
             time.sleep(0.7)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-card-menu.png')
+        _grim(shots_dir / 'widgets-card-menu.png')
         # The headless seat has no keyboard until wtype attaches one, so let it settle first.
         subprocess.run(['wtype', '-s', '300', 'rem', '-s', '150', '-k', 'Return', '-s', '100'], check=True)
         left = _wait_until(lambda: (lambda ids: ids if habit_id not in ids else None)(
@@ -2317,8 +2310,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             subprocess.run(['/usr/lib/lumenstep/show-notifications', 'widgets-peek'], check=True)
             _wait_until(lambda: _widget_rpc(sock_path)['quick_peek'] is True, timeout=6.0)
             time.sleep(0.8)
-            if shell_ui == 'appkit':
-                _grim(shots_dir / 'widgets-quick-peek.png')
+            _grim(shots_dir / 'widgets-quick-peek.png')
 
             app_node = _wait_until(_find_atspi_widgets_app, timeout=8.0)
             buttons: list = []
@@ -2360,19 +2352,18 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         _widget_rpc(sock_path, {'op': 'set_desktop_enabled', 'enabled': True})
         _wait_until(lambda: _widget_rpc(sock_path)['desktop_enabled'] is True, timeout=4.0)
 
-        if shell_ui == 'appkit':
-            Path('/out/show-settings').write_text('desktop\n', encoding='utf-8')
-            _wait_until(
-                lambda: subprocess.run(
-                    ['wlrctl', 'toplevel', 'find', 'app_id:LumenSettings'],
-                    capture_output=True, check=False,
-                ).returncode == 0,
-                timeout=12.0,
-            )
-            time.sleep(0.9)
-            _grim(shots_dir / 'widgets-settings-desktop-dock.png')
-            subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
-            time.sleep(0.4)
+        Path('/out/show-settings').write_text('desktop\n', encoding='utf-8')
+        _wait_until(
+            lambda: subprocess.run(
+                ['wlrctl', 'toplevel', 'find', 'app_id:LumenSettings'],
+                capture_output=True, check=False,
+            ).returncode == 0,
+            timeout=12.0,
+        )
+        time.sleep(0.9)
+        _grim(shots_dir / 'widgets-settings-desktop-dock.png')
+        subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
+        time.sleep(0.4)
 
         # 8. Purposeful Lifetime on removal: remove all widgets -> LumenWidgets exits (0 processes)!
         final_snap = _widget_rpc(sock_path)
@@ -2410,8 +2401,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         _widget_rpc(sock_path, {'op': 'wallpaper_drop_wake', 'active': True, 'paths': ['/desktop/FieldNotes.md']})
         _wait_until(lambda: _widget_rpc(sock_path)['wallpaper_drop_active'] is True, timeout=4.0)
         time.sleep(0.8)
-        if shell_ui == 'appkit':
-            _grim(shots_dir / 'widgets-phase3-media-continuity-drop.png')
+        _grim(shots_dir / 'widgets-phase3-media-continuity-drop.png')
         _widget_rpc(sock_path, {'op': 'wallpaper_drop_wake', 'active': False})
         _wait_until(lambda: _widget_rpc(sock_path)['wallpaper_drop_active'] is False, timeout=4.0)
         for wm in _widget_rpc(sock_path)['widgets']:
@@ -2419,13 +2409,12 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
 
         # 2x Fractional/HiDPI Output Verification on AppKit
-        if shell_ui == 'appkit':
-            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '2240x1400', '--scale', '2'], check=True)
-            _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'someones-sky', 'customize_first': False})
-            _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'daily-question', 'customize_first': False})
-            _wait_until(lambda: len(_pgrep_widgets()) == 1, timeout=8.0)
-            time.sleep(1.0)
-            _grim(shots_dir / 'widgets-desktop-2x.png')
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '2240x1400', '--scale', '2'], check=True)
+        _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'someones-sky', 'customize_first': False})
+        _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'daily-question', 'customize_first': False})
+        _wait_until(lambda: len(_pgrep_widgets()) == 1, timeout=8.0)
+        time.sleep(1.0)
+        _grim(shots_dir / 'widgets-desktop-2x.png')
 
     finally:
         shell_proc.terminate()

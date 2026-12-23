@@ -35,7 +35,7 @@ wait_login() {
 }
 logout() {
     # Use the menu to log out, exercising the complete desktop lifecycle.
-    if [[ ! -e /mnt/gtk ]]; then pgrep -ax -u tester LumenShell; fi
+    pgrep -ax -u tester LumenShell
     guest wtype -M logo -k F10 -m logo -s 500 -k l -s 250 -k Return
     sleep .7
     guest wtype -k Tab -s 200 -k Return || true
@@ -45,6 +45,15 @@ logout() {
 }
 click() {
     { echo "$1 $2"; sleep .2; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+}
+wait_appearance() {
+    local state=/run/user/1000/lumen-appearance
+    for _ in {1..50}; do
+        if grep -Fxq "$1" "$state"; then return 0; fi
+        sleep .1
+    done
+    echo "Expected $1, got $(cat "$state")"
+    return 1
 }
 profile=/home/tester
 logs="$profile/.local/state/lumenstep/logs/latest"
@@ -230,49 +239,49 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wlrctl toplevel close app_id:LumenSettings
     sleep .6
     test -S "$runtime/library.sock"
-    if [[ ! -e /mnt/gtk ]]; then
-        pgrep -ax -u tester LumenShell
-        # Drag Files one slot right and back using the real compositor.
-        for x in 604 660; do
-            { echo "$x 960"; sleep .2; echo down; sleep .1; echo "$((1264-x)) 960";
-              sleep .3; echo up; sleep .4; } | guest python3 /mnt/pointer.py
-            expected=files
-            if [[ $x = 604 ]]; then expected=calendar; fi
-            grep -q "^\[\"org.lumenstep.$expected.desktop\"" "$profile/.config/lumenstep/dock.json"
-        done
-        echo LUMEN_APPKIT_REORDER_PASS
-        # Super opens the installed catalog. Keep the account's custom order
-        # while the helper and then its service are restarted independently.
-        guest wtype -k Super_L
-        sleep .5
-        guest wtype -d 65 'calculator' -k Return
-        sleep 1
-        guest wlrctl toplevel list state:active | grep '^LumenCalculator:'
-        guest wlrctl toplevel close state:active
-        sleep .6
-        helper=$(pgrep -x -u tester LumenShell)
-        kill -KILL "$helper"
-        for _ in {1..40}; do
-            if grep -q 'restoring GTK surfaces' "$logs/session.log"; then break; fi
-            sleep .1
-        done
-        grep -q 'restoring GTK surfaces' "$logs/session.log"
-        kill -0 "$shellpid"
-        click 23 18
-        click 100 56
-        sleep 1
-        guest wlrctl toplevel list state:active | grep 'System Settings'
-        guest wlrctl toplevel close state:active
-        kill -KILL "$shellpid"
-        for _ in {1..60}; do
-            if pgrep -x -u tester LumenShell; then break; fi
-            sleep .2
-        done
-        sleep 1
-        pgrep -ax -u tester LumenShell
-        guest wlrctl toplevel list | grep '^LumenEditor:'
-        echo LUMEN_APPKIT_RECOVERY_PASS
-    fi
+    pgrep -ax -u tester LumenShell
+    # Drag Files one slot right and back using the real compositor.
+    for x in 604 660; do
+        { echo "$x 960"; sleep .2; echo down; sleep .1; echo "$((1264-x)) 960";
+          sleep .3; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+        expected=files
+        if [[ $x = 604 ]]; then expected=calendar; fi
+        grep -q "^\[\"org.lumenstep.$expected.desktop\"" "$profile/.config/lumenstep/dock.json"
+    done
+    echo LUMEN_APPKIT_REORDER_PASS
+    # Super opens the installed catalog. Keep the account's custom order
+    # while the helper and then its service are restarted independently.
+    guest wtype -k Super_L
+    sleep .5
+    guest wtype -d 65 'calculator' -k Return
+    sleep 1
+    guest wlrctl toplevel list state:active | grep '^LumenCalculator:'
+    guest wlrctl toplevel close state:active
+    sleep .6
+    helper=$(pgrep -x -u tester LumenShell)
+    kill -KILL "$helper"
+    for _ in {1..40}; do
+        if grep -q 'LumenShell restarted' "$logs/session.log"; then break; fi
+        sleep .1
+    done
+    grep -q 'LumenShell restarted' "$logs/session.log"
+    kill -0 "$shellpid"
+    test "$(pgrep -x -u tester LumenShell)" != "$helper"
+    sleep .5
+    click 23 18
+    click 100 56
+    sleep 1
+    guest wlrctl toplevel list state:active | grep 'System Settings'
+    guest wlrctl toplevel close state:active
+    kill -KILL "$shellpid"
+    for _ in {1..60}; do
+        if pgrep -x -u tester LumenShell; then break; fi
+        sleep .2
+    done
+    sleep 1
+    pgrep -ax -u tester LumenShell
+    guest wlrctl toplevel list | grep '^LumenEditor:'
+    echo LUMEN_APPKIT_RECOVERY_PASS
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=604
     for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor LumenAssistant Gallery LumenStore; do
@@ -304,10 +313,13 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep .8
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
     sleep .8
+    # Appearance changes are delivered asynchronously by the Settings bridge.
     click 900 325
-    click 1000 509
-    click 645 610
-    grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
+    wait_appearance 'dark 1766D8 0'
+    click 1007 519
+    wait_appearance 'dark E11D48 0'
+    click 1185 610
+    wait_appearance 'dark E11D48 1'
     test -s "$profile/.config/lumenstep-appearance.json"
     guest wlrctl toplevel close state:active
     sleep .5
@@ -357,8 +369,8 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 23 18
-    click 100 304
-    grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
+    click 100 335  # Switch to Light Mode below New Workspace
+    wait_appearance 'light E11D48 1'
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     click 682 960
     sleep 2

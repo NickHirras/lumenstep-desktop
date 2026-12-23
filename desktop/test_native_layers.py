@@ -82,13 +82,17 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             background='Dusk',
             layers=None,
             views={'mon-1': object()},
-            restore_gtk=MagicMock(),
             global_menu=types.SimpleNamespace(views=[], attach=MagicMock(), current=None),
             launcher=MagicMock(),
             leaving=MagicMock(),
-            clock_popover=types.SimpleNamespace(native_output=None, dispatch_native=MagicMock()),
+            workspace=MagicMock(),
+            switcher=MagicMock(),
+            unresponsive=MagicMock(),
+            clock_popover=MagicMock(native_output=None),
             settings=types.SimpleNamespace(
                 power_controls=types.SimpleNamespace(output=None),
+                bluetooth_controls=MagicMock(),
+                network_controls=MagicMock(),
                 stop_microphone=MagicMock(),
             ),
             wall_pool=MagicMock(),
@@ -142,7 +146,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             'NativeControls',
             side_effect=lambda layers: types.SimpleNamespace(
                 tick=MagicMock(),
-                fallback=MagicMock(),
+                reset=MagicMock(),
                 dispatch=MagicMock(),
                 sections=None,
             ),
@@ -151,7 +155,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             self.nl,
             'NativeDialogs',
             side_effect=lambda layers: types.SimpleNamespace(
-                fallback=MagicMock(),
+                reset=MagicMock(),
                 dispatch=MagicMock(),
                 visible={},
                 tiles=None,
@@ -163,12 +167,13 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             side_effect=lambda layers: types.SimpleNamespace(
                 dock=MagicMock(),
                 close_menu=MagicMock(),
+                close_stack=MagicMock(),
                 dispatch=MagicMock(),
                 signature='sig',
                 search=None,
             ),
         )
-        popen_patch = patch.object(self.nl.subprocess, 'Popen', side_effect=self._spawn_fake_helper)
+        popen_patch = patch.object(self.nl, 'subprocess', MagicMock(wraps=subprocess, Popen=MagicMock(side_effect=self._spawn_fake_helper)))
         idle_patch = patch.object(self.nl.GLib, 'idle_add', side_effect=fake_idle_add)
         timeout_patch = patch.object(self.nl.GLib, 'timeout_add', side_effect=fake_timeout_add)
         remove_patch = patch.object(self.nl.GLib, 'source_remove', side_effect=fake_source_remove)
@@ -211,7 +216,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             time.sleep(0.005)
         self.fail('Timed out waiting for NativeLayers.listen() to record pong')
 
-    def test_sleep_freeze_monotonic_jump_does_not_fallback(self):
+    def test_sleep_freeze_monotonic_jump_keeps_helper(self):
         """Reproduces Dec 20 (13.65s s2idle monotonic jump) and Dec 19 (7.7s jump)."""
         layers = self._make_layers()
         helper = self.helpers[-1]
@@ -248,10 +253,10 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             self._reply_pong(helper, layers)
             self._drain_idle()
 
-        self.desktop.restore_gtk.assert_not_called()
+        self.assertFalse(layers.recovering)
 
-    def test_genuine_helper_hang_triggers_gtk_fallback_after_active_timeout(self):
-        """A deadlocked helper during active 1s ticks still falls back after 8s."""
+    def test_hung_helper_restarts_after_active_timeout(self):
+        """A deadlocked helper during active 1s ticks restarts after 8s."""
         layers = self._make_layers()
 
         # First tick sends the initial ping.
@@ -260,17 +265,17 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         self.assertIs(self.desktop.layers, layers)
 
         # Next 8 active 1-second ticks with no reply accumulate 8s of silence;
-        # the 9th active tick (>8s unanswered) triggers GTK fallback.
+        # the 9th active tick (>8s unanswered) triggers recovery.
         for step in range(8):
             self.clock.advance(1.0)
             layers.tick()
-            self.assertIs(self.desktop.layers, layers, f'Fell back early at step {step + 1}')
+            self.assertIs(self.desktop.layers, layers, f'Restarted early at step {step + 1}')
 
         self.clock.advance(1.0)
         layers.tick()
         self._drain_idle()
-        self.assertIsNone(self.desktop.layers)
-        self.desktop.restore_gtk.assert_called_once()
+        self.assertIs(self.desktop.layers, layers)
+        self.assertTrue(layers.recovering)
 
     def test_idle_callback_delay_does_not_false_positive_when_socket_replied(self):
         """Socket replies update heartbeat immediately even if GLib idle dispatch lags."""
@@ -329,8 +334,19 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         self._drain_idle()
         self.assertTrue(predicate())
 
-    def test_bounded_wake_recovery_restarts_helper_and_falls_back_when_exhausted(self):
-        """Transient helper exits during sleep/wake grace recover up to MAX_WAKE_RESTARTS."""
+    def test_initial_exec_failure_retries_without_replacing_service(self):
+        with patch.object(self.nl.NativeLayers, '_start_helper', side_effect=FileNotFoundError()):
+            layers = self._make_layers()
+        self.assertTrue(layers.recovering)
+        timer, = [t for t in self.timeouts if t[4]]
+        timer[4] = False
+        self.assertFalse(timer[2](*timer[3]))
+        self.assertFalse(layers.recovering)
+        self.assertIs(self.desktop.layers, layers)
+        self.assertEqual(len(self.helpers), 1)
+
+    def test_bounded_recovery_throttles_crash_loop(self):
+        """Transient helper exits during sleep/wake grace recover up to MAX_FAST_RESTARTS."""
         layers = self._make_layers()
         layers.prepare_for_sleep(False)
         self.assertEqual(len(self.helpers), 1)
@@ -349,20 +365,42 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             self.assertFalse(layers.recovering)
             self.assertEqual(len(self.helpers), expected_count)
             self.assertIs(self.desktop.layers, layers)
-            self.desktop.restore_gtk.assert_not_called()
+            self.assertFalse(layers.recovering)
 
-        # Third exit within the 60s window exhausts the budget and restores GTK.
-        self.helpers[-1].exit_with(1)
-        self._wait_idle_until(lambda: self.desktop.layers is None)
-        self.desktop.restore_gtk.assert_called_once()
-
-    def test_sigkill_falls_back_immediately_even_during_wake_grace(self):
-        layers = self._make_layers()
-        layers.prepare_for_sleep(False)
+        # A third failure waits out the rolling budget. A failed exec must
+        # leave exactly one new retry and shutdown must cancel it.
         self.helpers[-1].kill()
-        self._wait_idle_until(lambda: self.desktop.layers is None)
-        self.assertEqual(len(self.helpers), 1)
-        self.desktop.restore_gtk.assert_called_once()
+        self._wait_idle_until(lambda: layers.recovering)
+        timer, = [t for t in self.timeouts if t[4]]
+        self.assertGreaterEqual(timer[1], 60000)
+        self.clock.advance(timer[1] / 1000)
+        timer[4] = False
+        with patch.object(layers, '_start_helper', side_effect=FileNotFoundError()):
+            self.assertFalse(timer[2](*timer[3]))
+        self.assertTrue(layers.recovering)
+        self.assertEqual(len([t for t in self.timeouts if t[4]]), 1)
+        layers.stop()
+        self.assertFalse(any(t[4] for t in self.timeouts))
+
+    def test_sigkill_restarts_and_rejects_stale_messages(self):
+        layers = self._make_layers()
+        generation = layers.generation
+        layers.dialogs.visible['logout'] = 1
+        self.helpers[-1].kill()
+        self._wait_idle_until(lambda: layers.recovering)
+        self.desktop.leaving.answer.assert_called_once_with(False)
+        timer, = [t for t in self.timeouts if t[4]]
+        self.assertEqual(timer[1], self.nl.RESTART_DELAY_MS)
+        self.assertFalse(timer[2](*timer[3]))
+        self.desktop.settings.network_controls.hide.assert_called_once_with()
+        self.desktop.switcher.resume_dialogs.assert_called_once_with()
+        self.desktop.unresponsive.resume_dialog.assert_called_once_with()
+        self.desktop.workspace.sync_appearance.assert_called_once_with()
+        layers._on_helper_failed(generation)
+        layers._dispatch_gen(generation, {'kind': 'panelClick'})
+        layers.panel.dispatch.assert_not_called()
+        self.assertFalse(layers.recovering)
+        self.assertEqual(len(self.helpers), 2)
 
     def test_wake_burst_above_32_messages_does_not_overflow_queue(self):
         layers = self._make_layers()
@@ -422,12 +460,10 @@ class LayerTest(unittest.TestCase):
         bundles = Path(f'/proc/{layers.process.pid}/maps').read_text()
         self.assertIn('LumenAccessibility.bundle', bundles)
         self.assertNotIn('LumenMenus.bundle', bundles)
-        for view in desktop.views.values():
-            self.assertEqual((view.wall, view.panel, view.dock), (None, None, None))
-        self.assertIsNone(desktop.launcher.window)
-        self.assertIsNone(desktop.settings.media_popover)
-        self.assertEqual(len(desktop.tray.boxes), 1)
-        self.assertFalse(desktop.capture.indicators)
+        self.assertEqual(desktop.global_menu.views, [layers.panel])
+        self.assertFalse(hasattr(desktop.launcher, 'window'))
+        self.assertFalse(hasattr(desktop.settings, 'media_popover'))
+        self.assertFalse(hasattr(desktop.tray, 'boxes'))
         self.assertFalse(subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip())
         for output in outputs:
             wait_for(lambda: has_dock(capture(output)))
@@ -627,25 +663,37 @@ class LayerTest(unittest.TestCase):
             and layers.process.pid != old_pid
             and layers.sizes.keys() == outputs
         ))
-        for view in desktop.views.values():
-            self.assertEqual((view.wall, view.panel, view.dock), (None, None, None))
+        self.assertEqual(desktop.global_menu.views, [layers.panel])
         wait_for(lambda: capture('HEADLESS-2').getpixel((100, 200))[0] > 120)
         wait_for(lambda: has_dock(capture('HEADLESS-2')))
 
-        layers.process.kill()
-        wait_for(lambda: desktop.layers is None and len(desktop.views) == 2 and all(
-            v.bg and v.panel.get_mapped() and v.dock.get_mapped() and v.wall.get_mapped()
-            for v in desktop.views.values()))
-        self.assertEqual(len(desktop.global_menu.views), 2)
-        self.assertTrue(all(v.buttons and v.clock_label.get_text() for v in desktop.views.values()))
-        self.assertEqual(len(desktop.tray.boxes), 2)
-        self.assertEqual(len(desktop.capture.indicators), 2)
+        # A crash cannot authorize logout, drop the app, or leave the
+        # session waiting for a decision on a surface that no longer exists.
+        probe = shell.Gtk.Window(title='Recovery probe')
+        probe.show()
+        try:
+            wait_for(lambda: any(w.get('title') == 'Recovery probe'
+                                 for w in desktop.switcher.live_windows))
+            desktop.leaving.request(desktop.leaving.logout_action)
+            wait_for(lambda: 'logout' in layers.dialogs.visible)
+            old_pid = layers.process.pid
+            layers.process.kill()
+            wait_for(lambda: not layers.recovering and layers.process.pid != old_pid
+                     and layers.sizes.keys() == outputs)
+            self.assertIs(desktop.layers, layers)
+            self.assertIsNone(desktop.leaving.pending)
+            self.assertNotIn('logout', layers.dialogs.visible)
+            self.assertIn(b'Recovery probe', subprocess.check_output(['wlrctl', 'toplevel', 'list']))
+        finally:
+            probe.destroy()
+        wait_for(lambda: not desktop.launcher._transient_order)
+        wait_for(lambda: has_dock(capture('HEADLESS-2')))
         desktop.launcher.toggle()
-        wait_for(lambda: desktop.launcher.window.get_mapped())
-        pump(.15)
-        subprocess.run(['grim', '-s', '1', str(shell.OUT/'gtk-recovery.png')], check=True)
+        wait_for(lambda: layers.launcher.search is not None)
+        pump(.35)
+        subprocess.run(['grim', '-s', '1', str(shell.OUT/'native-recovery.png')], check=True)
         desktop.launcher.toggle()
-        self.assertFalse(desktop.launcher.window.get_visible())
+        wait_for(lambda: layers.launcher.search is None)
 
 
 if __name__ == '__main__':

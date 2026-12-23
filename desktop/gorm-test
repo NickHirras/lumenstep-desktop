@@ -26,7 +26,7 @@ grim /out/editing.png
 wtype -s 200 "Sandhill Crane"
 wtype -k Return
 sleep .4
-menu_heading 232 223
+click 223 18
 grim /out/gorm-menu.png
 click 265 176 # Document → Save
 sleep 2

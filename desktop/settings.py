@@ -7,7 +7,7 @@ import shutil
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from gi.repository import Gtk, GLib, Gdk, GtkLayerShell as Layer
+from gi.repository import Gtk, GLib, Gdk
 import displays as D
 import media
 import power
@@ -16,6 +16,7 @@ import bluetooth
 import printers
 import recent_history
 import status_controls
+from tray import Indicator
 import input_devices
 import user_profile
 import system_info
@@ -126,17 +127,6 @@ audio_devices = media.audio_devices
 audio_request = media.audio_request
 
 
-_INDICATOR_CSS = b"""
-#bar button > image,
-#bar button > box > image,
-#bar button > widget > box > image {
-    color:white;
-    -gtk-icon-palette: success #73dead, warning #ffcb80, error #ff9ba9;
-}
-#bar button.indicator {padding:0 6px;}
-"""
-
-
 def status(selected_webcam=None, audio_query=command):
     data = dict(device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
                 volume=None, mute=False, input_volume=None, input_mute=False)
@@ -210,10 +200,6 @@ def request_charge_limit(exits, limit):
             return reply
 
 
-def icon(name, size=Gtk.IconSize.MENU):
-    return Gtk.Image.new_from_icon_name(name+'-symbolic', size)
-
-
 def label(text, style=''):
     widget = Gtk.Label(label=text, xalign=0)
     widget.set_line_wrap(True)
@@ -239,7 +225,7 @@ def button(text, action):
 
 
 class Settings:
-    def __init__(self, bar, desktop, root, theme):
+    def __init__(self, desktop, root, theme):
         self.desktop, self.root, self.theme = desktop, root, theme
         self.inputs = (input_devices.Profile(RUNTIME, Path.home()) if os.getenv("LUMEN_INSTALLED")
                        and (RUNTIME / "input-config/rc.xml").is_file() else None)
@@ -290,7 +276,7 @@ class Settings:
         self.charge_limit_pending = False
         self._lid_timer = 0
         self.power_controls = status_controls.PowerControls(self, self.can_control_power)
-        self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.power_controls.open(self.battery))
+        self.battery = Indicator('Power', 'battery-symbolic')
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.media_errors = {}
         self.level_writes = {}
@@ -306,16 +292,10 @@ class Settings:
         self.revision = 0
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
         self.data = {}
-        css = Gtk.CssProvider()
-        css.load_from_data(_INDICATOR_CSS)
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 801)
-        self.sound = self.indicator(bar, 'audio-volume-high', 'Media controls', self.quick_sound)
-        self.sound.add_events(Gdk.EventMask.SCROLL_MASK)
-        self.sound.connect('scroll-event', self.scroll)
+        self.sound = Indicator('Media controls', 'audio-volume-high-symbolic')
         self.network_applet = self.applet_symbol = None
         self.network_symbol = 'network-offline'
-        self.network = self.indicator(bar, self.network_symbol, 'Network', self.open_network)
-        self.network.connect('button-press-event', self.network_press)
+        self.network = Indicator('Network', 'network-offline-symbolic')
         self._bt_active_page = False
         self.continuity_service = None
         self._continuity_timer = 0
@@ -332,141 +312,15 @@ class Settings:
         )
         self.bluetooth_controls = status_controls.BluetoothControls(self)
         self.network_controls = status_controls.NetworkControls(self)
-        self.bluetooth = self.indicator(bar, 'bluetooth-disabled', 'Bluetooth', self.open_bluetooth)
-        self.bluetooth.set_no_show_all(True)
-        self.bluetooth.connect('button-press-event', self.bluetooth_press)
         self._sync_bluetooth_indicator(self.bluetooth_service.state)
-        self.media_popover = self.popover = self._panel_keyboard = None
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh, True)
 
-    def _build_media_popover(self):
-        self.media_popover = media.MediaPopover(
-            self.sound,
-            on_volume=self.set_media_volume,
-            on_mute=self.set_media_mute,
-            on_device=self.set_media_device,
-            on_test=self.test_microphone,
-            on_auto_level=self.auto_level_microphone,
-            on_cancel_auto_level=self.cancel_auto_level_microphone,
-            on_test_output=self.test_output,
-            on_settings=lambda: self.show(1),
-            on_playing=lambda: self.desktop.media_keys.playing.show(),
-            on_captions=self.toggle_captions,
-        )
-        self.popover = self.media_popover.popover
-        self.popover.connect('closed', self._restore_panel_keyboard)
-        self.popover.connect('hide', self._restore_panel_keyboard)
-        self.popover.connect('unmap', self._restore_panel_keyboard)
-        self.popover.connect('closed', lambda *_: (self.stop_microphone(), self.stop_output()))
-        self.popover.connect('hide', lambda *_: (self.stop_microphone(), self.stop_output()))
-        self.media_popover.update(self.data)
-
-    def attach(self, bar):
-        # Keep one service model and media popover. Each panel needs its own
-        # button and image, with popups anchored to the actual click target.
-        def copy_indicator(source, action):
-            button = Gtk.Button()
-            button.set_no_show_all(True)
-            button.get_style_context().add_class('indicator')
-            button.get_accessible().set_name(source.get_accessible().get_name())
-            def sync(*_):
-                image = source.get_image()
-                if image.get_storage_type() == Gtk.ImageType.PIXBUF:
-                    # The Power icon carries its status dot at twice the logical size.
-                    button.set_image(Gtk.Image.new_from_surface(
-                        Gdk.cairo_surface_create_from_pixbuf(image.get_pixbuf(), 2, None)))
-                else:
-                    button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
-                button.set_tooltip_text(source.get_tooltip_text())
-                button.get_accessible().set_name(source.get_accessible().get_name())
-                if ((self.popover and self.popover.get_visible() and self.media_popover.anchor == button)
-                        or (self.power_controls.popup is not None and self.power_controls.popup.anchor == button)
-                        or (self.bluetooth_controls._anchor == button)
-                        or (self.network_controls._anchor == button)):
-                    button.set_has_tooltip(False)
-                button.set_visible(source.get_visible())
-            ids = [source.connect('notify::' + prop, sync)
-                   for prop in ('image', 'tooltip-text', 'visible')]
-            def detach(*_):
-                for handler in ids:
-                    source.disconnect(handler)
-                if self.media_popover and self.media_popover.anchor == button:
-                    self.popover.hide()
-                    self._restore_panel_keyboard()
-                    self.popover.set_relative_to(self.sound)
-                    self.media_popover.anchor = self.sound
-            button.connect('destroy', detach)
-            button.connect('clicked', action)
-            bar.pack_end(button, False, False, 0)
-            sync()
-            return button
-        battery = copy_indicator(self.battery, self.power_controls.open)
-        battery.connect('button-press-event', self.power_press)
-        sound = copy_indicator(self.sound, self.quick_sound)
-        sound.add_events(Gdk.EventMask.SCROLL_MASK)
-        sound.connect('scroll-event', self.scroll)
-        network = copy_indicator(self.network, self.open_network)
-        network.connect('button-press-event', self.network_press)
-        bt = copy_indicator(self.bluetooth, self.open_bluetooth)
-        bt.connect('button-press-event', self.bluetooth_press)
-
-    def _monitor_for_anchor(self, anchor):
-        views = getattr(self.desktop, 'views', None) or {}
-        if anchor is not None:
-            toplevel = anchor.get_toplevel()
-            for monitor, view in views.items():
-                if view.panel is toplevel:
-                    return monitor
-        return next(iter(views), None)
-
-    def open_network(self, anchor=None):
-        btn = anchor or self.network
-        monitor = self._monitor_for_anchor(btn)
-        if monitor is not None:
-            self.network_controls.toggle(monitor, anchor=btn)
-        else:
-            self.show(0)
-
-    def open_bluetooth(self, anchor=None):
-        btn = anchor or self.bluetooth
-        monitor = self._monitor_for_anchor(btn)
-        if monitor is not None and self.bluetooth_service.state.get('present'):
-            self.bluetooth_controls.toggle(monitor, anchor=btn)
-        else:
-            self.show(PAGES['bluetooth'])
-
-    def power_press(self, widget, event):
-        if event.button == 3:
-            self.show(6)
-            return True
-        return False
-
-    def network_press(self, widget, event):
-        if event.button == 3:
-            self.network_controls.hide()
-            self.show(0)
-            return True
-        return False
-
-    def bluetooth_press(self, widget, event):
-        if event.button == 3:
-            self.bluetooth_controls.hide()
-            self.show(PAGES['bluetooth'])
-            return True
-        return False
-
     def _sync_bluetooth_indicator(self, bt_state):
-        present = bool(bt_state and bt_state.get('present'))
-        self.bluetooth.set_visible(present)
-        if present:
-            sym = bluetooth.panel_icon_name(bt_state) or 'bluetooth-disabled'
-            self.bluetooth.set_image(icon(sym))
-            self.bluetooth.set_tooltip_text(bluetooth.format_tooltip(bt_state))
-            self.bluetooth.get_accessible().set_name(bluetooth.format_accessible_label(bt_state))
-        else:
-            self.bluetooth.set_tooltip_text('Bluetooth unavailable')
-            self.bluetooth.get_accessible().set_name('Bluetooth unavailable')
+        self.bluetooth = None
+        if bt_state and bt_state.get('present'):
+            symbol = bluetooth.panel_icon_name(bt_state) or 'bluetooth-disabled'
+            self.bluetooth = Indicator(bluetooth.format_tooltip(bt_state), symbol + '-symbolic')
 
     def _on_bluetooth_changed(self, bt_state):
         self._sync_bluetooth_indicator(bt_state)
@@ -525,55 +379,12 @@ class Settings:
 
     def set_network_applet(self, applet, symbol=None):
         if self.network_applet and applet is not self.network_applet:
-            menu = self.network_applet.menu
-            if menu and menu.get_visible():
-                menu.popdown()
             layers = getattr(self.desktop, 'layers', None)
             if layers and layers.panel.tray_key == 'network':
                 layers.send('panelDismiss')
         self.network_applet = applet
         self.applet_symbol = symbol if symbol and Gtk.IconTheme.get_default().has_icon(symbol+'-symbolic') else None
-        self.network.set_image(icon(self.applet_symbol or self.network_symbol))
-
-    def indicator(self, bar, symbol, title, action):
-        b = Gtk.Button(image=icon(symbol))
-        b.get_style_context().add_class('indicator')
-        b.set_tooltip_text(title)
-        b.get_accessible().set_name(title)
-        b.connect('clicked', lambda *_: action())
-        bar.pack_end(b, False, False, 0)
-        return b
-
-    def quick_sound(self, anchor=None):
-        if self.media_popover is None:
-            self._build_media_popover()
-        bt = getattr(self, 'bluetooth_controls', None)
-        if bt is not None:
-            bt.hide()
-        net = getattr(self, 'network_controls', None)
-        if net is not None:
-            net.hide()
-        if anchor and anchor != self.media_popover.anchor:
-            self._restore_panel_keyboard()
-            self.media_popover.anchor = anchor
-            self.popover.set_relative_to(anchor)
-        self.refresh()
-        # Use ON_DEMAND so Escape works while focused without grabbing keyboard
-        # focus away from other windows if the user clicks outside the popover.
-        panel = self.media_popover.anchor.get_toplevel()
-        if self._panel_keyboard is None and isinstance(panel, Gtk.Window) and Layer.is_layer_window(panel):
-            self._panel_keyboard = (panel, Layer.get_keyboard_mode(panel))
-            Layer.set_keyboard_mode(panel, Layer.KeyboardMode.ON_DEMAND)
-        self.media_popover.popup()
-
-    def _restore_panel_keyboard(self, *_):
-        if getattr(self, '_panel_keyboard', None) is not None:
-            # The anchor may already be unparented during monitor removal.
-            panel, mode = self._panel_keyboard
-            self._panel_keyboard = None
-            if not panel.in_destruction():
-                Layer.set_keyboard_mode(panel, mode)
-                panel.queue_draw()
+        self.network = Indicator(self.network.title, (self.applet_symbol or self.network_symbol) + '-symbolic')
 
     def request(self, action):
         try:
@@ -615,14 +426,14 @@ class Settings:
             self.publish_media()
 
     def publish_media(self):
+        self._sync_sound_indicator()
         captions = getattr(self.desktop, 'captions', None)
         if getattr(captions, '_is_captions_controller', False) is True:
             self.data = dict(self.data, captions=captions.media_control_state())
-        if self.media_popover is not None:
-            self.media_popover.update(self.data)
         layers = getattr(self.desktop, 'layers', None)
         if layers:
             layers.controls.tick()
+            layers.panel.redraw()
 
     def _stop_feedback_proc(self):
         proc = getattr(self, 'feedback_proc', None)
@@ -914,8 +725,6 @@ class Settings:
                 layers = getattr(self.desktop, 'layers', None)
                 if layers and layers.controls.output is not None:
                     layers.send('mediaControls', serial=layers.controls.serial, peak=level)
-                elif self.media_popover is not None:
-                    self.media_popover.show_peak(level)
                 self._send_settings_mic_peak(level / 255.0)
                 active_leveler = self.mic_auto_leveler
                 if active_leveler is not None:
@@ -964,10 +773,8 @@ class Settings:
         current = group['selected']
         if kind == 'sink':
             self.data.update(volume=current['volume'], mute=current['mute'])
-            self.sound.set_image(icon(media.volume_icon_name(current['volume'], current['mute'])))
         else:
             self.data.update(input_volume=current['volume'], input_mute=current['mute'])
-        self.sound.set_tooltip_text(media.format_tooltip(self.data))
         self.publish_media()
         if getattr(self, 'channel', None):
             self.publish()
@@ -1032,7 +839,6 @@ class Settings:
         group['selected'] = chosen
         media.save_selected_webcam(PERSONAL, device_id)
         self.publish_media()
-        self.sound.set_tooltip_text(media.format_tooltip(self.data))
         capture = getattr(self.desktop, 'capture', None)
         if capture is not None and getattr(capture, 'channel', None) is not None:
             capture._refresh_environment()
@@ -1050,9 +856,9 @@ class Settings:
             if target != sink['volume']:
                 self.set_media_volume('sink', target)
 
-    def scroll(self, widget, event):
-        self.step_output_volume(5 if event.direction == Gdk.ScrollDirection.UP else -5)
-        return True
+    def _sync_sound_indicator(self):
+        name = media.volume_icon_name(self.data.get('volume'), self.data.get('mute'), kind='sink')
+        self.sound = Indicator(media.format_tooltip(self.data), name + '-symbolic')
 
     def refresh_once(self):
         self.refresh()
@@ -1116,24 +922,15 @@ class Settings:
             )
         if not wifi.can_scan(data):
             self.networks = []
-        menu = self.network_applet.menu if self.network_applet else None
-        if menu and menu.get_visible():
-            status_controls.update_network_detail(menu, data)
         dev = data['device']
         title = data['connection'] or dev or ('Offline preview' if not PERSONAL else 'No default route')
         symbol = 'network-wireless' if data.get('deviceType') == 'wifi' or dev.startswith('wl') else 'network-wired'
         self.network_symbol = symbol if dev else 'network-offline'
-        self.network.set_image(icon(self.applet_symbol or self.network_symbol))
         net_detail = status_controls.connection_detail(data)
-        self.network.set_tooltip_text(' · '.join(filter(None, ('Network', title, net_detail))))
-        self.network.get_accessible().set_name(' · '.join(filter(None, ('Network', title, net_detail))))
+        self.network = Indicator(' · '.join(filter(None, ('Network', title, net_detail))),
+                                 (self.applet_symbol or self.network_symbol) + '-symbolic')
         self.network_controls.on_status_updated()
         self._sync_bluetooth_indicator(self.bluetooth_service.state)
-        volume = data['volume']
-        self.sound.set_image(icon(media.volume_icon_name(volume, data['mute'], kind='sink')))
-        self.sound.set_tooltip_text(media.format_tooltip(data))
-        if self.popover and self.popover.get_visible():
-            self.media_popover.anchor.set_has_tooltip(False)
         self.publish_media()
         if isinstance(data.get('power_profiles'), dict):
             self.power_profiles = data['power_profiles']
@@ -1177,15 +974,12 @@ class Settings:
                 page, tab = PAGES['input'], 4
             else:
                 page = PAGES.get(norm, 0)
-        if self.popover:
-            self.popover.popdown()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
             bt.hide()
         net = getattr(self, 'network_controls', None)
         if net is not None:
             net.hide()
-        self._restore_panel_keyboard()
         if page == PAGES['accounts']:
             self.online.refresh()
         if page == PAGES['about']:
@@ -1237,7 +1031,7 @@ class Settings:
                 self.terminal.update(face=config['face'], size=config['size'])
         except (KeyError, OSError, ValueError, TypeError):
             pass
-        self.fonts = A.discover_font_families(self.network, current=self.appearance.state['font_family'])
+        self.fonts = A.discover_font_families(Gtk.Label(), current=self.appearance.state['font_family'])
         self.displays.reset()
         self.displays.refresh()
         env = dict(os.environ)
@@ -1333,7 +1127,6 @@ class Settings:
         self.system_info_busy = True
         can_reveal = bool(SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
                           and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
-        shell_ui = 'appkit' if getattr(self.desktop, 'layers', None) else 'gtk'
         xwayland = bool(os.getenv('DISPLAY'))
         displays = self._about_displays()
         revealed = getattr(self, 'revealed_serial', '')
@@ -1344,7 +1137,6 @@ class Settings:
                 can_reveal_serial=can_reveal,
                 revealed_serial=revealed,
                 displays=displays,
-                shell_ui=shell_ui,
                 xwayland=xwayland,
             )
 
@@ -1395,7 +1187,6 @@ class Settings:
         return list(dict.fromkeys([*power.desktop_agent_reasons(self.desktop), *data.get('agents', ())]))
 
     def sync_power_indicator(self, battery):
-        """Update the source button that both panel renderers copy."""
         manager = self.power_manager
         status = power.format_battery(battery) if battery['present'] else 'AC power'
         if self.battery_saver.saver_active and power.is_discharging(battery):
@@ -1405,16 +1196,7 @@ class Settings:
         elif manager.keep_awake:
             status += ' · Keep Awake'
         pixbuf = power.panel_icon(battery, keep_awake=manager.keep_awake, keep_unlocked=manager.keep_unlocked)
-        if pixbuf is not None:
-            image = Gtk.Image.new_from_pixbuf(pixbuf)
-        else:
-            image = Gtk.Image.new_from_icon_name(power.panel_icon_name(battery), Gtk.IconSize.MENU)
-        self.battery.get_accessible().set_name('Power · ' + status)
-        self.battery.set_tooltip_text('Power · ' + status)
-        self.battery.set_image(image)
-        popup = self.power_controls.popup
-        if popup is not None:
-            popup.anchor.set_has_tooltip(False)
+        self.battery = Indicator('Power · ' + status, power.panel_icon_name(battery), pixbuf)
 
     def _watch_lid(self, lid):
         """Poll the lid often enough to lock promptly, and only while a rule needs it."""
@@ -1643,9 +1425,6 @@ class Settings:
         net = getattr(self, 'network_controls', None)
         if net is not None:
             net.sync_appearance()
-        pwr = getattr(self, 'power_controls', None)
-        if pwr is not None:
-            pwr.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences
@@ -1842,11 +1621,7 @@ class Settings:
                 result = task.result()
                 if action == 'pick' and self.desktop.background != result['current']:
                     self.desktop.background = result['current']
-                    if self.desktop.layers:
-                        self.desktop.layers.update_wallpaper()
-                    else:
-                        for view in self.desktop.views.values():
-                            view.wall.queue_draw()
+                    self.desktop.layers.update_wallpaper()
                 if channel is self.channel:
                     self.gallery = result
             if channel is self.channel:

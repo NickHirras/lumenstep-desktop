@@ -193,34 +193,32 @@ EOF
     gcc $(gnustep-config --objc-flags) -std=gnu11 -o /out/dynamic-probe /tmp/dynamic-probe.m $(gnustep-config --gui-libs)
     rm -f /tmp/secure-probe.m /tmp/standalone-probe.m /tmp/dynamic-probe.m'
 
-for renderer in ${LUMEN_ACTIONS_RENDERERS:-gtk appkit}; do
-    echo "=== Running LumenStep Actions tests ($renderer) ==="
-    "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
-    -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
-    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
-    -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" \
-    -v "$out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
-    -v "$out/LumenActions.app:/opt/LumenActions.app:ro" \
-    -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
-    -v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" \
-    -v "$out/calendar/LumenCalendar.app:/opt/LumenCalendar.app:ro" \
-    -v "$PWD/calendar/start:/calendar/start:ro" \
-    -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
-    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
-    -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
-    -e LUMEN_ACTIONS_TEST=1 -e LUMEN_REDUCED_MOTION=YES "$image" nice -n 15 dbus-run-session -- bash -ec '
-        mkdir -m700 "$XDG_RUNTIME_DIR"
-        mkdir -p "$HOME/.config/gtk-3.0" "$HOME/Pictures" "$HOME/GNUstep/Library/LumenCalendar/Stores"
-        printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
-        cp -r /desktop/config /tmp/config
-        python3 /desktop/decorations.py
-        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
-        export WAYLAND_DISPLAY=wayland-0
-        for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
-        wlr-randr --output HEADLESS-1 --custom-mode 1440x900
-        source /desktop/toolkit-env
-        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
-        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
-        export PYTHONPATH=/desktop
-        python3 -u -B /desktop/test_actions.py -v'
-done
+echo "=== Running LumenStep Actions tests (AppKit) ==="
+"${run[@]}" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+-v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+-v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+-v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" \
+-v "$out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
+-v "$out/LumenActions.app:/opt/LumenActions.app:ro" \
+-v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+-v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" \
+-v "$out/calendar/LumenCalendar.app:/opt/LumenCalendar.app:ro" \
+-v "$PWD/calendar/start:/calendar/start:ro" \
+-v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+-e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+-e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+-e LUMEN_ACTIONS_TEST=1 -e LUMEN_REDUCED_MOTION=YES "$image" nice -n 15 dbus-run-session -- bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/.config/gtk-3.0" "$HOME/Pictures" "$HOME/GNUstep/Library/LumenCalendar/Stores"
+    printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
+    cp -r /desktop/config /tmp/config
+    python3 /desktop/decorations.py
+    LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
+    export WAYLAND_DISPLAY=wayland-0
+    for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+    source /desktop/toolkit-env
+    export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    export PYTHONPATH=/desktop
+    python3 -u -B /desktop/test_actions.py -v'

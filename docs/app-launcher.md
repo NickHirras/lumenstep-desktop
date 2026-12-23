@@ -57,4 +57,4 @@ To add a packaged application, update `login/app-entries.py` and `login/app_icon
 package definition. Run `/usr/bin/python3 -B desktop/test_launcher.py` with Python GI, GMenu 3 and
 desktop-file-utils installed, `bash desktop/dock-stacks-test` to verify pinned folder stacks,
 Desktop Actions and recent files, and `bash desktop/tile-pairs-test` to verify drag-to-tile and
-saved tile pairs across both GTK and AppKit shells. The tests use temporary XDG locations and package roots.
+saved tile pairs. The tests use temporary XDG locations and package roots.

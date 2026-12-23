@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Input-transparent layer shared by the GTK and AppKit shells."""
+"""Input-transparent layer for window arrangement guides."""
 import math
 import os
 from pathlib import Path

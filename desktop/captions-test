@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Verification for System-Wide On-Device Live Captions (desktop/captions.py + GTK/AppKit shells):
+# Verification for System-Wide On-Device Live Captions (desktop/captions.py + LumenShell):
 #   1. Runs desktop/test_captions.py and related shell/controls/privacy regression suites
 #   2. Verifies clean native compilation of LumenShell.app (with nice -n 15 and 2-CPU cap)
 set -euo pipefail

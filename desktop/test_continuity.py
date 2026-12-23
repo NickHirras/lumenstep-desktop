@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -943,7 +943,7 @@ def _run_settings_ui(app: str, theme: str, out: str):
 
 
 # ---------------------------------------------------------------------------
-# Headless Dual-Shell Wayland Integration (GTK + AppKit)
+# Headless Wayland Integration
 # ---------------------------------------------------------------------------
 
 def _run_shell_integration(shell_ui: str):
@@ -1037,11 +1037,7 @@ def _run_shell_integration(shell_ui: str):
         desktop = shell.Desktop()
 
     try:
-        if shell_ui == 'appkit':
-            pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.5)
+        pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
         desktop.settings.refresh_once()
         pump(1.0, lambda: desktop.settings.data.get('connection') == 'Studio Wi-Fi')
@@ -1052,17 +1048,14 @@ def _run_shell_integration(shell_ui: str):
             desktop.toggle_scheme()
             pump(0.4)
 
-        out_name = next(iter(desktop.layers.sizes)) if shell_ui == 'appkit' else None
+        out_name = next(iter(desktop.layers.sizes))
         mon = next(iter(desktop.views))
         panel_w = desktop.layers.sizes[out_name][0] if out_name else mon.get_geometry().width
 
         # 1. Verify Phone Hotspot inside native Network Popover (Light + Dark + Toggle!)
         hs = desktop.continuity.phone_hotspot()
         assert hs and hs['name'] == 'Pixel 9' and hs['battery'] == 84 and hs['networkType'] == '5G', hs
-        if shell_ui == 'gtk':
-            desktop.settings.open_network(desktop.settings.network)
-        else:
-            desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
+        desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
         pump(0.7, lambda: desktop.settings.network_controls.is_open())
         pump(0.45)
         capture(f'{shell_ui}-network-hotspot-light.png')
@@ -1089,13 +1082,7 @@ def _run_shell_integration(shell_ui: str):
         assert any('Continue from Pixel 9' in lbl for lbl in labels), labels
         assert any(lbl == 'Dismiss Handoff' for lbl in labels), labels
 
-        if shell_ui == 'gtk':
-            view = desktop.views[mon]
-            acc = view.buttons[reader_key].get_parent().get_accessible().get_name()
-            assert 'Continue from Pixel 9' in acc, acc
-            desktop.launcher.popup(view, reader_key, context=True)
-        else:
-            desktop.layers.launcher.menu(reader_key, dict(output=out_name, offset=110, bottom=80), context=True)
+        desktop.layers.launcher.menu(reader_key, dict(output=out_name, offset=110, bottom=80), context=True)
         pump(0.6)
         capture(f'{shell_ui}-dock-handoff-light.png')
         desktop.toggle_scheme()
@@ -1105,11 +1092,8 @@ def _run_shell_integration(shell_ui: str):
         pump(0.3)
 
         # Dismiss handoff -> unpinned Reader leaves the Dock!
-        if shell_ui == 'gtk':
-            desktop.launcher.close_menu()
-        else:
-            desktop.layers.launcher.close_menu()
-            desktop.layers.send('launcherHide')
+        desktop.layers.launcher.close_menu()
+        desktop.layers.send('launcherHide')
         desktop.continuity.dismiss_handoff('ho-shell-1')
         pump(0.5)
         assert reader_key not in desktop.launcher._transient_order, desktop.launcher._transient_order
@@ -1132,10 +1116,7 @@ def _run_shell_integration(shell_ui: str):
         # 4. Reduce motion (0 ms settle)
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
-            if shell_ui == 'gtk':
-                desktop.settings.open_network(desktop.settings.network)
-            else:
-                desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
+            desktop.settings.network_controls.toggle_native(desktop.layers, out_name, panel_w - 195)
             pump(0.4, lambda: desktop.settings.network_controls.is_open())
             assert desktop.settings.network_controls.popover_state()['reducedMotion'] is True
             desktop.settings.network_controls.hide()

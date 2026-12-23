@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +25,7 @@ gi.require_version('Gdk', '3.0')
 gi.require_version('Gio', '2.0')
 gi.require_version('GLib', '2.0')
 gi.require_version('GtkLayerShell', '0.1')
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gio, GLib
 
 from catalog import Pins
 from dock_stacks import (
@@ -295,30 +294,8 @@ def _atomic_write_json(path: Path, data):
     os.replace(tmp, path)
 
 
-def _check_gtk_menu(menu, ids):
-    rows = menu.rows
-    assert [row.identity for row in rows] == ids
-    headers = [row.get_header() for row in rows if row.get_header()]
-    assert any(isinstance(child, Gtk.Separator) and child.get_allocated_height() == 1
-               for header in headers for child in header)
-    assert any(isinstance(child, Gtk.Label) for header in headers for child in header)
-
-    # A bubbled list press is relative to its own window, far from the card's
-    # position in the overlay. It must reach release before GTK activates it.
-    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
-    event.window = rows.get_window()
-    event.x = event.y = 10
-    event.button = 1
-    assert not menu.get_child().emit('button-press-event', event)
-
-    for identity in ids[1:]:
-        rows.emit('move-cursor', Gtk.MovementStep.DISPLAY_LINES, 1)
-        assert rows.get_selected_row().identity == identity
-
-
 def _run_shell_integration(shell_ui: str):
     import shell
-    from dock_stacks import open_folder_in_files
 
     shots_dir = Path('/shots')
     out_dir = Path('/out')
@@ -448,11 +425,7 @@ def _run_shell_integration(shell_ui: str):
         desktop = shell.Desktop()
 
     try:
-        if shell_ui == 'appkit':
-            pump(6.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
-        else:
-            assert desktop.layers is None
-            pump(0.5)
+        pump(6.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
 
         if desktop.settings.appearance.effective_scheme() == 'dark':
             desktop.toggle_scheme()
@@ -489,93 +462,52 @@ def _run_shell_integration(shell_ui: str):
         assert dl_key in desktop.launcher._folder_keys()
 
         # 3. Open Folder Stack Popover, capture Light & Quick Look & Dark screenshots.
-        if shell_ui == 'gtk':
-            view = next(iter(desktop.views.values()))
-            desktop.launcher.open_folder_stack(dl_key, view)
-            pump(0.6)
-            pop = desktop.launcher.stack_popover
-            assert pop is not None and len(pop.entries) == 4
-            assert pop.entries[0].name == 'Afterglow.png', [e.name for e in pop.entries]
-            capture(f'{shell_ui}-stack-popover-light.png')
+        out_name = next(iter(desktop.layers.sizes))
+        desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
+        pump(0.6)
+        assert desktop.layers.launcher.stack is not None
+        capture(f'{shell_ui}-stack-popover-light.png')
 
-            # Toggle Recent -> Name sort and verify persistence.
-            pop.sort_name_btn.clicked()
-            pump(0.25)
-            assert desktop.launcher.pins.folder_sort(str(dl)) == 'name'
-            assert json.loads(dock_json.read_text())['folders'][0]['sort'] == 'name'
-            assert [e.name for e in pop.entries] == ['Afterglow.png', 'Architecture.pdf', 'Checklist.txt', 'Field Notes.md']
+        # Toggle sort -> Name and verify persistence.
+        desktop.layers.launcher.dispatch({
+            'kind': 'launcherStack', 'action': 'sort', 'mode': 'name',
+            'serial': desktop.layers.launcher.stack_serial,
+        })
+        pump(0.3)
+        assert desktop.launcher.pins.folder_sort(str(dl)) == 'name'
+        assert json.loads(dock_json.read_text())['folders'][0]['sort'] == 'name'
 
-            # Press Space -> Quick Look preview card (Afterglow.png image preview).
-            pop.toggle_quick_look(True)
-            pump(0.4)
-            assert pop.quick_look_open and pop.ql_card.get_visible()
-            assert pop.quick_look_payload['image_png_b64']
-            capture(f'{shell_ui}-stack-quicklook-light.png')
+        # Toggle Quick Look via Space dispatch.
+        desktop.layers.launcher.dispatch({
+            'kind': 'launcherStack', 'action': 'quickLook', 'open': True, 'index': 0,
+            'serial': desktop.layers.launcher.stack_serial,
+        })
+        pump(0.45)
+        capture(f'{shell_ui}-stack-quicklook-light.png')
 
-            # Dark mode capture with popover open.
-            desktop.toggle_scheme()
-            pump(0.45)
-            capture(f'{shell_ui}-stack-popover-dark.png')
-            desktop.toggle_scheme()
-            pump(0.35)
+        # Dark mode capture with stack + Quick Look open.
+        desktop.toggle_scheme()
+        pump(0.45)
+        capture(f'{shell_ui}-stack-popover-dark.png')
+        desktop.toggle_scheme()
+        pump(0.35)
 
-            # Open selected item (default handler writes to opened.log).
-            pop.open_selected()
-            pump(2.0, lambda: opened_log.exists() and 'Afterglow.png' in opened_log.read_text())
+        # Open item in default handler.
+        desktop.layers.launcher.dispatch({
+            'kind': 'launcherStack', 'action': 'openItem', 'path': str(dl / 'Afterglow.png'),
+            'serial': desktop.layers.launcher.stack_serial,
+        })
+        pump(2.0, lambda: opened_log.exists() and 'Afterglow.png' in opened_log.read_text())
 
-            # Reopen and trigger Open in Files.
-            desktop.launcher.open_folder_stack(dl_key, view)
-            pump(0.35)
-            desktop.launcher.stack_popover.open_in_files()
-            pump(0.3)
-            assert files_dispatched and str(dl) in files_dispatched[-1][0]
-        else:
-            out_name = next(iter(desktop.layers.sizes))
-            desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
-            pump(0.6)
-            assert desktop.layers.launcher.stack is not None
-            capture(f'{shell_ui}-stack-popover-light.png')
-
-            # Toggle sort -> Name and verify persistence.
-            desktop.layers.launcher.dispatch({
-                'kind': 'launcherStack', 'action': 'sort', 'mode': 'name',
-                'serial': desktop.layers.launcher.stack_serial,
-            })
-            pump(0.3)
-            assert desktop.launcher.pins.folder_sort(str(dl)) == 'name'
-            assert json.loads(dock_json.read_text())['folders'][0]['sort'] == 'name'
-
-            # Toggle Quick Look via Space dispatch.
-            desktop.layers.launcher.dispatch({
-                'kind': 'launcherStack', 'action': 'quickLook', 'open': True, 'index': 0,
-                'serial': desktop.layers.launcher.stack_serial,
-            })
-            pump(0.45)
-            capture(f'{shell_ui}-stack-quicklook-light.png')
-
-            # Dark mode capture with stack + Quick Look open.
-            desktop.toggle_scheme()
-            pump(0.45)
-            capture(f'{shell_ui}-stack-popover-dark.png')
-            desktop.toggle_scheme()
-            pump(0.35)
-
-            # Open item in default handler.
-            desktop.layers.launcher.dispatch({
-                'kind': 'launcherStack', 'action': 'openItem', 'path': str(dl / 'Afterglow.png'),
-                'serial': desktop.layers.launcher.stack_serial,
-            })
-            pump(2.0, lambda: opened_log.exists() and 'Afterglow.png' in opened_log.read_text())
-
-            # Open in Files footer action.
-            desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
-            pump(0.3)
-            desktop.layers.launcher.dispatch({
-                'kind': 'launcherStack', 'action': 'openInFiles',
-                'serial': desktop.layers.launcher.stack_serial,
-            })
-            pump(0.3)
-            assert files_dispatched and str(dl) in files_dispatched[-1][0]
+        # Open in Files footer action.
+        desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
+        pump(0.3)
+        desktop.layers.launcher.dispatch({
+            'kind': 'launcherStack', 'action': 'openInFiles',
+            'serial': desktop.layers.launcher.stack_serial,
+        })
+        pump(0.3)
+        assert files_dispatched and str(dl) in files_dispatched[-1][0]
         print(f'[{shell_ui}] 2. Folder Stack Popover, sort persistence, Quick Look, Open item, and Open in Files verified')
 
         # 4. Drop duplicate file onto Downloads stack -> Keep Both numbering, zero overwrite, live AT-SPI update.
@@ -607,31 +539,17 @@ def _run_shell_integration(shell_ui: str):
         assert not any('.hidden' in r or 'Private' in r or 'Deleted' in r or '/tmp/' in r for r in recent_ids), recent_ids
         assert 'recent-clear' in ids
 
-        if shell_ui == 'gtk':
-            view = next(iter(desktop.views.values()))
-            desktop.launcher.popup(view, app_key, context=True)
-            pump(0.45)
-            capture(f'{shell_ui}-app-menu-light.png')
-            _check_gtk_menu(desktop.launcher.menu, ids)
-            desktop.toggle_scheme()
-            pump(0.45)
-            desktop.launcher.popup(view, app_key, context=True)
-            pump(0.35)
-            capture(f'{shell_ui}-app-menu-dark.png')
-            desktop.toggle_scheme()
-            desktop.launcher.close_menu()
-        else:
-            out_name = next(iter(desktop.layers.sizes))
-            desktop.layers.launcher.menu(app_key, {'output': out_name, 'offset': -120, 'bottom': 80}, context=True)
-            pump(0.45)
-            capture(f'{shell_ui}-app-menu-light.png')
-            desktop.toggle_scheme()
-            pump(0.45)
-            desktop.layers.launcher.menu(app_key, {'output': out_name, 'offset': -120, 'bottom': 80}, context=True)
-            pump(0.35)
-            capture(f'{shell_ui}-app-menu-dark.png')
-            desktop.toggle_scheme()
-            desktop.layers.launcher.close_menu()
+        out_name = next(iter(desktop.layers.sizes))
+        desktop.layers.launcher.menu(app_key, {'output': out_name, 'offset': -120, 'bottom': 80}, context=True)
+        pump(0.45)
+        capture(f'{shell_ui}-app-menu-light.png')
+        desktop.toggle_scheme()
+        pump(0.45)
+        desktop.layers.launcher.menu(app_key, {'output': out_name, 'offset': -120, 'bottom': 80}, context=True)
+        pump(0.35)
+        capture(f'{shell_ui}-app-menu-dark.png')
+        desktop.toggle_scheme()
+        desktop.layers.launcher.close_menu()
 
         # Dispatch Quick Action & confirm handler ran.
         priv_action = next(fn for ident, _, fn in items if ident == 'action:new-private-window')
@@ -648,23 +566,15 @@ def _run_shell_integration(shell_ui: str):
         # 7. Reduce Motion settles popover instantaneously (0 ms).
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
-            if shell_ui == 'gtk':
-                view = next(iter(desktop.views.values()))
-                desktop.launcher.open_folder_stack(dl_key, view)
-                assert desktop.launcher.stack_popover is not None
-                assert not desktop.launcher.stack_popover.entrance_active
-                desktop.launcher.close_stack()
-            else:
-                out_name = next(iter(desktop.layers.sizes))
-                desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
-                pump(0.2)
-                desktop.layers.launcher.close_stack()
+            out_name = next(iter(desktop.layers.sizes))
+            desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
+            pump(0.2)
+            desktop.layers.launcher.close_stack()
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
         print(f'[{shell_ui}] 5. Reduce Motion (0 ms settle) verified')
 
-        if shell_ui == 'appkit':
-            assert desktop.layers is not None
+        assert desktop.layers is not None
     finally:
         tmp_doc.unlink(missing_ok=True)
         desktop.launcher.shutdown()

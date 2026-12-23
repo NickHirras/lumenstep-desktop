@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
@@ -272,68 +271,6 @@ class AppearancePaneGtkTests(unittest.TestCase):
                 color = context.get_color(Gtk.StateFlags.NORMAL)
                 self.assertEqual(_rgba_to_rgb255(color), palette['accent_fg' if hovered else 'menu_fg'])
 
-    def test_panel_card_and_anchor_follow_popup_lifetime(self):
-        window = Gtk.Window()
-        self._windows.append(window)
-        anchor = Gtk.Button(label='Sound')
-        window.add(anchor)
-        window.show_all()
-        _pump_gtk(0.1)
-        popup = appearance.panel_popover(anchor)
-        card = Gtk.Box()
-        card.add(Gtk.Label(label='Output'))
-        popup.add(card)
-        provider = Gtk.CssProvider()
-        screen = window.get_screen()
-        Gtk.StyleContext.add_provider_for_screen(screen, provider, 850)
-        try:
-            for scheme in ('light', 'dark'):
-                provider.load_from_data(appearance.build_shell_css(scheme).encode())
-                popup.show_all()
-                popup.popup()
-                _pump_gtk(0.3)
-                self.assertTrue(anchor.get_style_context().has_class('panel-open'))
-                self.assertEqual(_bg_rgba(popup).alpha, 0)
-                self.assertEqual(_rgba_to_rgb255(_bg_rgba(card)),
-                                 appearance.compute_palette(scheme)['card_bg'])
-                popup.popdown()
-                _pump_gtk(0.3)
-                self.assertFalse(anchor.get_style_context().has_class('panel-open'))
-        finally:
-            popup.destroy()
-            Gtk.StyleContext.remove_provider_for_screen(screen, provider)
-
-    def test_popover_spinbutton_and_entry_follow_light_and_dark_palette(self):
-        provider = Gtk.CssProvider()
-        screen = Gdk.Screen.get_default()
-        Gtk.StyleContext.add_provider_for_screen(screen, provider, 950)
-        try:
-            for scheme in ('light', 'dark'):
-                provider.load_from_data(appearance.build_shell_css(scheme).encode())
-                pal = appearance.compute_palette(scheme)
-                window = Gtk.Window()
-                self._windows.append(window)
-                anchor = Gtk.Button(label='Power')
-                window.add(anchor)
-                window.show_all()
-                popup = appearance.panel_popover(anchor)
-                card = Gtk.Box()
-                spin = Gtk.SpinButton.new_with_range(1, 100, 1)
-                entry = Gtk.Entry()
-                card.add(spin)
-                card.add(entry)
-                popup.add(card)
-                popup.show_all()
-                popup.popup()
-                _pump_gtk(0.1)
-                for widget in (spin, entry):
-                    self.assertEqual(_rgba_to_rgb255(_bg_rgba(widget)), pal['input_bg'])
-                    self.assertEqual(_rgba_to_rgb255(_fg_rgba(widget)), pal['fg_primary'])
-                popup.popdown()
-                popup.destroy()
-        finally:
-            Gtk.StyleContext.remove_provider_for_screen(screen, provider)
-
     def test_css_parses_cleanly_across_all_combinations(self):
         screen = Gdk.Screen.get_default()
         self.assertIsNotNone(screen)
@@ -435,7 +372,7 @@ class AppearancePaneGtkTests(unittest.TestCase):
         screen = Gdk.Screen.get_default()
         base_providers = []
         for prio, css in (
-            (800, b'window {background: transparent;} #bar {background: rgba(17,28,64,.82);}'),
+            (800, b'window {background: transparent;}'),
             (801, b'#preferences {background: #f3f5f9; color: #192237;}'),
             (802, b'#preferences .power-warning {color: #9a3412;} .displays-primary {background: #1766d8; color: white;}'),
         ):
@@ -448,7 +385,7 @@ class AppearancePaneGtkTests(unittest.TestCase):
             win, app_box, _typo_box, pane = self._make_settings_shell(personal=False)
             self.assertEqual(pane._css_errors, [])
 
-            # Add representative widgets from power, displays, panel, and dialogs.
+            # Add representative widgets from power, displays, overlays and dialogs.
             power_warn = Gtk.Label(label='Warning')
             power_warn.get_style_context().add_class('power-warning')
             disp_primary = Gtk.Button(label='Apply')
@@ -456,12 +393,9 @@ class AppearancePaneGtkTests(unittest.TestCase):
             app_box.pack_start(power_warn, False, False, 0)
             app_box.pack_start(disp_primary, False, False, 0)
 
-            panel_win = Gtk.Window()
-            bar = Gtk.Box()
-            bar.set_name('bar')
-            panel_win.add(bar)
-            panel_win.show_all()
-            self._windows.append(panel_win)
+            overlay_win = Gtk.Window()
+            overlay_win.show_all()
+            self._windows.append(overlay_win)
 
             msg = Gtk.MessageDialog(transient_for=win, text='Confirm action', buttons=Gtk.ButtonsType.OK)
             msg.show_all()
@@ -472,7 +406,7 @@ class AppearancePaneGtkTests(unittest.TestCase):
 
             # Default light mode matches #f3f5f9 and keeps layer-shell window transparent.
             self.assertEqual(_rgba_to_rgb255(_bg_rgba(win)), (243, 245, 249))
-            self.assertAlmostEqual(_bg_rgba(panel_win).alpha, 0.0, places=2)
+            self.assertAlmostEqual(_bg_rgba(overlay_win).alpha, 0.0, places=2)
 
             # Switch to Dark mode with bright yellow custom accent (#FACC15) + tinted surfaces!
             pane.set_mode('dark')
@@ -484,7 +418,7 @@ class AppearancePaneGtkTests(unittest.TestCase):
             # Settings window, dialog, power warning, and displays primary button all update live!
             dark_win_bg = _rgba_to_rgb255(_bg_rgba(win))
             self.assertLess(appearance.relative_luminance(dark_win_bg), 0.06)
-            self.assertAlmostEqual(_bg_rgba(panel_win).alpha, 0.0, places=2)
+            self.assertAlmostEqual(_bg_rgba(overlay_win).alpha, 0.0, places=2)
 
             dlg_bg = _rgba_to_rgb255(_bg_rgba(msg))
             self.assertLess(appearance.relative_luminance(dlg_bg), 0.08)
@@ -565,205 +499,6 @@ class AppearancePaneGtkTests(unittest.TestCase):
         self.assertEqual(pane.effective_accent(), '1766D8')
         self.assertFalse(pane.state['tinted'])
         self.assertFalse(pane.schedule_card.get_visible())
-
-    def test_menubar_check_items_have_symmetric_padding(self):
-        # DbusmenuGtk3 creates Genericmenuitem instances derived from GtkCheckMenuItem.
-        # Top-level #bar menubar titles must collapse their unused check/radio indicator
-        # gadget and keep symmetric 10px horizontal padding, without affecting dropdown menus.
-        _win, _app_box, _typo_box, pane = self._make_settings_shell(personal=False)
-        self.assertEqual(pane._css_errors, [])
-
-        panel_win = Gtk.Window()
-        bar = Gtk.Box()
-        bar.set_name('bar')
-        menubar = Gtk.MenuBar()
-
-        plain = Gtk.MenuItem(label='View')
-        dbus_like = Gtk.CheckMenuItem(label='View')
-        radio_like = Gtk.CheckMenuItem(label='View')
-        radio_like.set_draw_as_radio(True)
-
-        submenu = Gtk.Menu()
-        sub_check = Gtk.CheckMenuItem(label='Show bookmarks bar')
-        submenu.append(sub_check)
-        submenu.show_all()
-        dbus_like.set_submenu(submenu)
-
-        for item in (plain, dbus_like, radio_like):
-            item.set_reserve_indicator(False)
-            menubar.append(item)
-
-        bar.pack_start(menubar, False, False, 0)
-        panel_win.add(bar)
-        panel_win.show_all()
-        self._windows.append(panel_win)
-        _pump_gtk()
-
-        # Check- and radio-derived top-level items match plain GtkMenuItem width (no ghost indicator gutter).
-        self.assertEqual(dbus_like.get_allocated_width(), plain.get_allocated_width())
-        self.assertEqual(radio_like.get_allocated_width(), plain.get_allocated_width())
-
-        # Label sits symmetrically inside the 10px horizontal padding (not clobbered by menuitem { padding: 6px 16px }).
-        item_alloc = dbus_like.get_allocation()
-        label_alloc = dbus_like.get_child().get_allocation()
-        left_gap = label_alloc.x - item_alloc.x
-        right_gap = (item_alloc.x + item_alloc.width) - (label_alloc.x + label_alloc.width)
-        self.assertEqual(left_gap, right_gap)
-        self.assertEqual(left_gap, 10)
-
-        ctx = dbus_like.get_style_context()
-        pad = ctx.get_padding(ctx.get_state())
-        self.assertEqual((pad.left, pad.right, pad.top, pad.bottom), (10, 10, 0, 0))
-
-        # Dropdown menu items keep their normal 16px horizontal padding.
-        sub_ctx = sub_check.get_style_context()
-        sub_pad = sub_ctx.get_padding(sub_ctx.get_state())
-        self.assertEqual((sub_pad.left, sub_pad.right), (16, 16))
-
-    def test_attached_panel_indicator_menu_keeps_light_and_dark_contrast(self):
-        # StatusNotifier menus (such as nm-applet) attach to panel indicator/tray buttons
-        # under #bar. Panel indicator rules must not bleed white panel_fg or indicator_size
-        # into attached menus or their submenus while keeping panel icons/labels styled.
-        gi.require_version('GtkLayerShell', '0.1')
-        import power
-        import settings
-        import shell
-
-        screen = Gdk.Screen.get_default()
-        base_providers = []
-        for prio, css in (
-            (800, shell._STYLE_DATA),
-            (801, settings._INDICATOR_CSS),
-            (802, power._STYLE_DATA),
-        ):
-            p = Gtk.CssProvider()
-            p.load_from_data(css)
-            Gtk.StyleContext.add_provider_for_screen(screen, p, prio)
-            base_providers.append(p)
-
-        menus = []
-        try:
-            _win, _app_box, _typo_box, pane = self._make_settings_shell(personal=False)
-            self.assertEqual(pane._css_errors, [])
-
-            panel_win = Gtk.Window()
-            bar = Gtk.Box()
-            bar.set_name('bar')
-
-            net_btn = Gtk.Button()
-            net_btn.get_style_context().add_class('indicator')
-            net_img = Gtk.Image.new_from_icon_name('network-wireless-signal-excellent-symbolic', Gtk.IconSize.MENU)
-            net_btn.set_image(net_img)
-            bar.pack_end(net_btn, False, False, 0)
-
-            bat_btn = Gtk.Button()
-            bat_btn.get_style_context().add_class('indicator')
-            bat_box = Gtk.Box(spacing=4)
-            bat_img = Gtk.Image.new_from_icon_name('battery-good-symbolic', Gtk.IconSize.MENU)
-            bat_lbl = Gtk.Label(label='85%')
-            bat_box.pack_start(bat_img, False, False, 0)
-            bat_box.pack_start(bat_lbl, False, False, 0)
-            bat_btn.add(bat_box)
-            bar.pack_end(bat_btn, False, False, 0)
-
-            cap_btn = Gtk.Button()
-            cap_btn.get_style_context().add_class('indicator')
-            cap_img = Gtk.Image.new_from_icon_name('camera-photo-symbolic', Gtk.IconSize.MENU)
-            cap_btn.add(cap_img)
-            bar.pack_end(cap_btn, False, False, 0)
-
-            tray_btn = Gtk.Button()
-            tray_img = Gtk.Image.new_from_icon_name('application-x-executable-symbolic', Gtk.IconSize.MENU)
-            tray_btn.set_image(tray_img)
-            bar.pack_end(tray_btn, False, False, 0)
-
-            panel_win.add(bar)
-
-            # Menu attached to #bar button.indicator (NetworkManager applet path)
-            net_menu = Gtk.Menu()
-            net_menu.attach_to_widget(net_btn, None)
-            menus.append(net_menu)
-
-            mi_header = Gtk.MenuItem(label='Wi-Fi Networks')
-            mi_header.set_sensitive(False)
-            net_menu.append(mi_header)
-
-            mi_net = Gtk.MenuItem()
-            mi_net_box = Gtk.Box(spacing=6)
-            mi_net_img = Gtk.Image.new_from_icon_name('network-wireless-signal-excellent-symbolic', Gtk.IconSize.MENU)
-            mi_net_lbl = Gtk.Label(label='homeweb')
-            mi_net_box.pack_start(mi_net_img, False, False, 0)
-            mi_net_box.pack_start(mi_net_lbl, False, False, 0)
-            mi_net.add(mi_net_box)
-            net_menu.append(mi_net)
-
-            mi_check = Gtk.CheckMenuItem(label='Enable Wi-Fi')
-            mi_check.set_active(True)
-            net_menu.append(mi_check)
-
-            submenu = Gtk.Menu()
-            mi_sub = Gtk.MenuItem(label='Guest Wi-Fi')
-            submenu.append(mi_sub)
-            mi_parent = Gtk.MenuItem(label='Available networks')
-            mi_parent.set_submenu(submenu)
-            net_menu.append(mi_parent)
-
-            # Menu attached to plain #bar button (other tray items)
-            tray_menu = Gtk.Menu()
-            tray_menu.attach_to_widget(tray_btn, None)
-            menus.append(tray_menu)
-            tray_mi = Gtk.MenuItem()
-            tray_mi_box = Gtk.Box(spacing=6)
-            tray_mi_img = Gtk.Image.new_from_icon_name('dialog-information-symbolic', Gtk.IconSize.MENU)
-            tray_mi_lbl = Gtk.Label(label='Tray Action')
-            tray_mi_box.pack_start(tray_mi_img, False, False, 0)
-            tray_mi_box.pack_start(tray_mi_lbl, False, False, 0)
-            tray_mi.add(tray_mi_box)
-            tray_menu.append(tray_mi)
-
-            panel_win.show_all()
-            net_menu.show_all()
-            submenu.show_all()
-            tray_menu.show_all()
-            self._windows.append(panel_win)
-            _pump_gtk()
-
-            for scheme, tinted in (('light', False), ('light', True), ('dark', False)):
-                pane.set_mode(scheme)
-                pane.set_tinted(tinted)
-                _pump_gtk()
-                pal = appearance.compute_palette(scheme, pane.effective_accent(), tinted)
-
-                # Panel indicator icons & labels remain styled with panel_fg.
-                for w in (net_btn.get_image(), bat_img, bat_lbl, cap_img, tray_btn.get_image()):
-                    self.assertEqual(_rgba_to_rgb255(_fg_rgba(w)), pal['panel_fg'])
-
-                # Menu background and all attached menu labels/icons match menu palette.
-                menu_bg = _rgba_to_rgb255(_bg_rgba(net_menu))
-                self.assertEqual(menu_bg, pal['menu_bg'])
-                for w in (mi_net_lbl, mi_net_img, mi_check.get_child(), mi_sub.get_child(),
-                          tray_mi_lbl, tray_mi_img):
-                    fg = _rgba_to_rgb255(_fg_rgba(w))
-                    self.assertEqual(fg, pal['menu_fg'])
-                    self.assertGreaterEqual(appearance.contrast_ratio(menu_bg, fg), 7.0)
-
-                # Disabled section header keeps fg_disabled (never white panel_fg in light mode).
-                self.assertEqual(_rgba_to_rgb255(_fg_rgba(mi_header.get_child())), pal['fg_disabled'])
-
-                # Menu labels keep the menu font size, not indicator_size.
-                menu_font_px = mi_net_lbl.get_style_context().get_property(
-                    'font', mi_net_lbl.get_style_context().get_state()
-                ).get_size() / 1024.0
-                bat_font_px = bat_lbl.get_style_context().get_property(
-                    'font', bat_lbl.get_style_context().get_state()
-                ).get_size() / 1024.0
-                self.assertGreater(menu_font_px, bat_font_px)
-        finally:
-            for menu in menus:
-                if menu.get_attach_widget():
-                    menu.detach()
-            for p in base_providers:
-                Gtk.StyleContext.remove_provider_for_screen(screen, p)
 
 
 if __name__ == '__main__':

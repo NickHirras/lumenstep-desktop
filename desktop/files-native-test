@@ -38,7 +38,7 @@ wlrctl toplevel list state:active | grep -q '^LumenFiles: Field Notes.rtf'
 grim /out/native-rtf.png
 wlrctl toplevel close state:active
 sleep .7
-menu_heading 230 212
+click 212 18
 point 325 87
 grim /out/global-menu.png
 click 325 86

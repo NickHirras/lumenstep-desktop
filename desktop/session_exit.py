@@ -6,11 +6,7 @@ import os
 import socket
 import time
 
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("GtkLayerShell", "0.1")
-
-from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer
+from gi.repository import Gio, GLib
 
 from preferences import RESTORE_MODES
 import session_restore
@@ -203,58 +199,7 @@ class SessionExit:
         self.dialog(title, body, verb)
 
     def dialog(self, title, body, primary):
-        if self.desktop.layers:
-            self.desktop.layers.dialogs.offer_logout(title, body, primary)
-            return
-        dialog = Gtk.Dialog(modal=True, use_header_bar=0)
-        # A shell decision is not an application window. It must never enter
-        # the workspace snapshot or invalidate its own confirmation.
-        Layer.init_for_window(dialog)
-        Layer.set_namespace(dialog, 'lumenstep-session-review')
-        Layer.set_layer(dialog, Layer.Layer.OVERLAY)
-        Layer.set_keyboard_mode(dialog, Layer.KeyboardMode.EXCLUSIVE)
-        output = next((w.get('output') for w in self.desktop.switcher.live_windows if w.get('focused')), None)
-        if output:
-            monitor = self.desktop.monitor_for_output(output)
-            if monitor:
-                Layer.set_monitor(dialog, monitor)
-        dialog.set_title(title)
-        dialog.set_name('session-review')
-        dialog.set_decorated(False)
-        dialog.set_resizable(False)
-        dialog.set_visual(dialog.get_screen().get_rgba_visual())
-        card = dialog.get_content_area()
-        card.set_name('session-card')
-        heading = Gtk.Label(label=title, xalign=0)
-        heading.set_name('session-title')
-        detail = Gtk.Label(label=body, xalign=0)
-        detail.set_line_wrap(True)
-        detail.set_max_width_chars(44)
-        card.pack_start(heading, False, False, 0)
-        card.pack_start(detail, False, False, 0)
-        dialog.get_accessible().set_description(body)
-        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        dialog.add_button(primary, Gtk.ResponseType.ACCEPT).set_name('session-accept')
-        buttons = dialog.get_action_area()
-        buttons.set_layout(Gtk.ButtonBoxStyle.END)
-        buttons.set_spacing(12)
-        dialog.set_default_response(Gtk.ResponseType.CANCEL)
-        def respond(widget, response):
-            widget.destroy()
-            self.answer(response == Gtk.ResponseType.ACCEPT)
-        def key(widget, event):
-            if event.keyval == Gdk.KEY_Escape:
-                widget.response(Gtk.ResponseType.CANCEL)
-            elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-                accept = widget.get_widget_for_response(Gtk.ResponseType.ACCEPT)
-                widget.response(Gtk.ResponseType.ACCEPT if widget.get_focus() == accept else Gtk.ResponseType.CANCEL)
-            else:
-                return False
-            return True
-        dialog.connect('key-press-event', key)
-        dialog.connect('response', respond)
-        dialog.show_all()
-        dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).grab_focus()
+        self.desktop.layers.dialogs.offer_logout(title, body, primary)
 
     def answer(self, accepted):
         if not accepted or not self.pending:

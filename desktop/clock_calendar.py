@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Shared read-only Calendar & Agenda popover model and GTK layer-shell view."""
+"""Read-only Calendar & Agenda popover model."""
 from __future__ import annotations
 
 import calendar as pycal
@@ -632,7 +632,7 @@ def build_state(
     limit: int = 4,
     focus: dict | None = None,
 ) -> dict:
-    """Build the full JSON-serializable popover state shared by GTK and AppKit shells."""
+    """Build the full JSON-serializable popover state for the panel."""
     full_date, tz_label = format_header(now)
     grid_start, grid_end = month_bounds(year, month)
     grouped = group_events_by_day(events, grid_start, grid_end)
@@ -815,14 +815,12 @@ def fetch_online_events_in_range(
 
 
 class CalendarPopover:
-    """Controller for both the GTK layer-shell popover and the AppKit shell card."""
+    """Controller for the AppKit calendar card."""
 
-    def __init__(self, desktop, surface_factory=None, *, now_fn=None, home=None):
+    def __init__(self, desktop, *, now_fn=None, home=None):
         self.desktop = desktop
-        self.surface_factory = surface_factory
         self._now_fn = now_fn or (lambda: datetime.now().astimezone())
         self._home = home
-        self.window = None
         self.css = None
         self.native_output = None
         self.native_anchor = 0
@@ -867,8 +865,6 @@ class CalendarPopover:
                 self._online_inflight.discard(key)
                 self._online_cache[key] = (pytime.monotonic(), rows)
                 if self.year == year and self.month == month:
-                    if self.window is not None:
-                        self._render_gtk()
                     if self.native_output is not None and self.desktop.layers:
                         self._send_native(present=True)
                 return False
@@ -882,8 +878,6 @@ class CalendarPopover:
         return ctrl if ctrl is not None and callable(getattr(ctrl, 'popover_model', None)) else None
 
     def on_focus_changed(self):
-        if self.window is not None:
-            self._render_gtk()
         if self.native_output is not None and getattr(self.desktop, 'layers', None):
             self._send_native(present=True)
 
@@ -907,12 +901,9 @@ class CalendarPopover:
         self.desktop.open('Calendar')
 
     def is_open(self) -> bool:
-        return self.window is not None or self.native_output is not None
+        return self.native_output is not None
 
     def hide(self):
-        if self.window is not None:
-            self.window.destroy()
-            self.window = None
         if self.native_output is not None:
             layers = getattr(self.desktop, 'layers', None)
             self.native_output = None
@@ -988,8 +979,6 @@ class CalendarPopover:
         if pc.output is not None:
             pc.output = None
             layers.send('powerControls', present=False, serial=pc.serial)
-        if pc.popup is not None:
-            pc.popup.close()
         self.serial += 1
         self.native_output = output
         self.native_anchor = int(anchor_x)
@@ -1014,370 +1003,3 @@ class CalendarPopover:
         self._apply_action(action, message.get('date'))
         if self.native_output is not None:
             self._send_native(present=True)
-
-    # --- GTK layer-shell popover -------------------------------------------
-
-    def toggle(self, monitor, _button=None):
-        if self.window is not None:
-            same = self._monitor == monitor
-            self.hide()
-            if same:
-                return
-        if getattr(self.desktop, 'menu', None) and self.desktop.menu.get_visible():
-            self.desktop.menu.cancel()
-        if getattr(self.desktop, 'notifications', None) and self.desktop.notifications.history:
-            self.desktop.notifications.hide()
-        if getattr(self.desktop, 'privacy', None) and self.desktop.privacy.is_open():
-            self.desktop.privacy.hide()
-        if getattr(self.desktop, 'settings', None):
-            if self.desktop.settings.popover and self.desktop.settings.popover.get_visible():
-                self.desktop.settings.popover.popdown()
-            if self.desktop.settings.power_controls.popup is not None:
-                self.desktop.settings.power_controls.popup.close()
-        self._monitor = monitor
-        self._reset_to_today()
-        self._build_gtk(monitor)
-        from appearance import highlight_panel_anchor
-        highlight_panel_anchor(self.window, _button)
-
-    def _style_gtk(self):
-        import gi
-        gi.require_version('Gtk', '3.0')
-        from gi.repository import Gtk
-        import appearance
-
-        palette = self.desktop.settings.appearance.effective_palette()
-        p = {k: '#%02x%02x%02x' % v for k, v in palette.items() if isinstance(v, tuple) and len(v) == 3}
-        dark = palette.get('scheme') == 'dark'
-        hover_rgba = 'rgba(255,255,255,0.10)' if dark else 'rgba(15,23,42,0.06)'
-        active_rgba = 'rgba(255,255,255,0.16)' if dark else 'rgba(15,23,42,0.12)'
-        selected_bg = '#' + appearance.rgb_to_hex(
-            appearance._mix_rgb(palette['card_bg'], palette['accent'], 0.28 if dark else 0.16)
-        ).lower()
-        selected_fg = '#' + appearance.rgb_to_hex(
-            appearance.ensure_contrast(palette['accent'], appearance._mix_rgb(
-                palette['card_bg'], palette['accent'], 0.28 if dark else 0.16
-            ), 4.5)
-        ).lower()
-        if self.css is None:
-            self.css = Gtk.CssProvider()
-        self.css.load_from_data(f"""
-          #clock-calendar-overlay {{ background: transparent; }}
-          #calendar-card {{
-            background: {p['card_bg']};
-            color: {p['fg_primary']};
-            border: 1px solid {p['card_border']};
-            border-radius: 16px;
-            padding: 0;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, {0.38 if dark else 0.16});
-          }}
-          #calendar-card .cal-date {{ font-size: 16px; font-weight: 700; color: {p['fg_primary']}; }}
-          #calendar-card .cal-tz {{ font-size: 12px; color: {p['fg_secondary']}; }}
-          #calendar-card .cal-month {{ font-size: 14px; font-weight: 600; color: {p['fg_primary']}; }}
-          #calendar-card .cal-weekday {{ font-size: 11px; font-weight: 600; color: {p['fg_secondary']}; }}
-          #calendar-card .cal-heading {{ font-size: 13px; font-weight: 700; color: {p['fg_primary']}; }}
-          #calendar-card .cal-muted {{ font-size: 12px; color: {p['fg_secondary']}; }}
-          #calendar-card .cal-event-title {{ font-size: 13px; font-weight: 600; color: {p['fg_primary']}; }}
-          #calendar-card .cal-event-meta {{ font-size: 12px; color: {p['fg_secondary']}; }}
-          #calendar-card .cal-divider {{ background: {p['card_border']}; min-height: 1px; }}
-          #calendar-card button.cal-nav,
-          #calendar-card button.cal-focus,
-          #calendar-card button.cal-open {{
-            background: transparent;
-            color: {p['fg_primary']};
-            border: 1px solid {p['card_border']};
-            border-radius: 8px;
-            padding: 4px 10px;
-            min-height: 28px;
-            box-shadow: none;
-            transition: background-color 80ms ease-out, border-radius 80ms ease-out;
-          }}
-          #calendar-card button.cal-focus {{
-            border-radius: 14px;
-            padding: 3px 10px;
-            font-size: 12px;
-            font-weight: 600;
-          }}
-          #calendar-card button.cal-nav:hover,
-          #calendar-card button.cal-focus:hover,
-          #calendar-card button.cal-open:hover {{ background: {hover_rgba}; }}
-          #calendar-card button.cal-nav:active,
-          #calendar-card button.cal-focus:active,
-          #calendar-card button.cal-open:active {{ background: {active_rgba}; border-radius: 5px; }}
-          #calendar-card .cal-focus-active {{
-            font-size: 12.5px;
-            font-weight: 700;
-            color: {p['fg_primary']};
-          }}
-          #calendar-card button.cal-day {{
-            background: transparent;
-            color: {p['fg_primary']};
-            border: 1px solid transparent;
-            border-radius: 8px;
-            padding: 2px 0;
-            min-width: 38px;
-            min-height: 32px;
-            font-size: 12px;
-            box-shadow: none;
-            transition: background-color 80ms ease-out, border-radius 80ms ease-out;
-          }}
-          #calendar-card button.cal-day.other-month {{ color: {p['fg_secondary']}; opacity: 0.62; }}
-          #calendar-card button.cal-day:hover {{ background: {hover_rgba}; }}
-          #calendar-card button.cal-day:active {{ background: {active_rgba}; border-radius: 5px; }}
-          #calendar-card button.cal-day.today {{ border: 1px solid {p['accent']}; font-weight: 700; }}
-          #calendar-card button.cal-day.selected {{
-            background: {selected_bg};
-            color: {selected_fg};
-            border: 1px solid {p['accent_outline']};
-            font-weight: 700;
-            border-radius: 10px;
-          }}
-          #calendar-card .cal-dot {{ background: {p['accent']}; border-radius: 99px; min-width: 4px; min-height: 4px; }}
-          #calendar-card .cal-dot-spacer {{ min-width: 4px; min-height: 4px; }}
-          #calendar-card .cal-event-row {{ padding: 4px 0; }}
-          #calendar-card .cal-event-bar {{ border-radius: 2px; min-width: 3px; }}
-        """.encode('utf-8'))
-
-    def _build_gtk(self, monitor):
-        import gi
-        gi.require_version('Gdk', '3.0')
-        gi.require_version('Gtk', '3.0')
-        gi.require_version('GtkLayerShell', '0.1')
-        from gi.repository import Gdk, Gtk, GtkLayerShell as Layer
-
-        win = self.window = Gtk.Window()
-        win.set_title('Calendar Popover')
-        win.set_name('clock-calendar-overlay')
-        visual = win.get_screen().get_rgba_visual()
-        if visual:
-            win.set_visual(visual)
-        Layer.init_for_window(win)
-        Layer.set_namespace(win, 'lumenstep-calendar')
-        Layer.set_monitor(win, monitor)
-        Layer.set_layer(win, Layer.Layer.OVERLAY)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.EXCLUSIVE)
-        Layer.set_exclusive_zone(win, -1)
-        for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
-            Layer.set_anchor(win, edge, True)
-
-        self._style_gtk()
-        Gtk.StyleContext.add_provider_for_screen(win.get_screen(), self.css, 856)
-        win.connect('destroy', lambda *_: Gtk.StyleContext.remove_provider_for_screen(win.get_screen(), self.css))
-        win.connect('key-press-event', self._on_key)
-
-        backdrop = Gtk.EventBox()
-        backdrop.set_visible_window(False)
-        backdrop.connect('button-press-event', self._on_backdrop_press)
-        win.add(backdrop)
-
-        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        backdrop.add(layout)
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        top_row.set_margin_top(44)
-        top_row.set_margin_end(8)
-        top_row.set_margin_start(8)
-        layout.pack_start(top_row, False, False, 0)
-
-        self.card = Gtk.EventBox()
-        self.card.set_name('calendar-card')
-        self.card.set_size_request(min(360, max(280, monitor.get_geometry().width - 16)), -1)
-        self.card.connect('button-press-event', lambda *_: True)
-        top_row.pack_end(self.card, False, False, 0)
-
-        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.content.set_margin_top(16)
-        self.content.set_margin_bottom(16)
-        self.content.set_margin_start(16)
-        self.content.set_margin_end(16)
-        self.card.add(self.content)
-        self._render_gtk()
-        win.show_all()
-
-    def _on_backdrop_press(self, _widget, _event):
-        self.hide()
-        return True
-
-    def _on_key(self, _widget, event):
-        from gi.repository import Gdk
-
-        if event.keyval == Gdk.KEY_Escape:
-            self.hide()
-            return True
-        if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
-            delta = {
-                Gdk.KEY_Left: -1,
-                Gdk.KEY_Right: 1,
-                Gdk.KEY_Up: -7,
-                Gdk.KEY_Down: 7,
-            }[event.keyval]
-            self.selected_day = self.selected_day + timedelta(days=delta)
-            self.year, self.month = self.selected_day.year, self.selected_day.month
-            self._render_gtk()
-            return True
-        return False
-
-    def _render_gtk(self):
-        from gi.repository import Gtk, Pango
-
-        if self.window is None:
-            return
-        self._style_gtk()
-        for child in self.content.get_children():
-            self.content.remove(child)
-
-        st = self.state()
-
-        # Header: full date & timezone
-        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        date_lbl = Gtk.Label(label=st['fullDate'], xalign=0)
-        date_lbl.get_style_context().add_class('cal-date')
-        tz_lbl = Gtk.Label(label=st['tzLabel'], xalign=0)
-        tz_lbl.get_style_context().add_class('cal-tz')
-        head.pack_start(date_lbl, False, False, 0)
-        head.pack_start(tz_lbl, False, False, 0)
-        self.content.pack_start(head, False, False, 0)
-
-        # Month navigation bar
-        nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        month_lbl = Gtk.Label(label=st['monthTitle'], xalign=0)
-        month_lbl.get_style_context().add_class('cal-month')
-        nav.pack_start(month_lbl, True, True, 0)
-
-        for label_text, a11y, action in (
-            ('\u2039', 'Previous month', 'prevMonth'),
-            ('Today', 'Jump to today', 'today'),
-            ('\u203a', 'Next month', 'nextMonth'),
-        ):
-            btn = Gtk.Button(label=label_text)
-            btn.get_style_context().add_class('cal-nav')
-            btn.get_accessible().set_name(a11y)
-            btn.connect('clicked', lambda _, act=action: (self._apply_action(act), self._render_gtk()))
-            nav.pack_start(btn, False, False, 0)
-        self.content.pack_start(nav, False, False, 0)
-
-        # 6x7 Sunday-first month grid
-        grid = Gtk.Grid()
-        grid.set_row_spacing(2)
-        grid.set_column_spacing(2)
-        grid.set_column_homogeneous(True)
-        for col, wd in enumerate(st['weekdays']):
-            lbl = Gtk.Label(label=wd)
-            lbl.get_style_context().add_class('cal-weekday')
-            grid.attach(lbl, col, 0, 1, 1)
-        for idx, cell in enumerate(st['cells']):
-            row, col = divmod(idx, 7)
-            btn = Gtk.Button()
-            btn.get_style_context().add_class('cal-day')
-            if not cell['inMonth']:
-                btn.get_style_context().add_class('other-month')
-            if cell['isToday']:
-                btn.get_style_context().add_class('today')
-            if cell['isSelected']:
-                btn.get_style_context().add_class('selected')
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, valign=Gtk.Align.CENTER)
-            box.pack_start(Gtk.Label(label=str(cell['day'])), False, False, 0)
-            dot = Gtk.Box(halign=Gtk.Align.CENTER)
-            dot.get_style_context().add_class('cal-dot' if cell['hasEvents'] else 'cal-dot-spacer')
-            box.pack_start(dot, False, False, 0)
-            btn.add(box)
-            btn.get_accessible().set_name(cell['date'])
-            btn.connect('clicked', lambda _, iso=cell['date']: (self._apply_action('selectDay', iso), self._render_gtk()))
-            grid.attach(btn, col, row + 1, 1, 1)
-        self.content.pack_start(grid, False, False, 0)
-
-        divider = Gtk.Box()
-        divider.get_style_context().add_class('cal-divider')
-        self.content.pack_start(divider, False, False, 0)
-
-        # Selected day heading & agenda list
-        heading = Gtk.Label(label=st['selectedHeading'], xalign=0)
-        heading.get_style_context().add_class('cal-heading')
-        self.content.pack_start(heading, False, False, 0)
-
-        if not st['events']:
-            empty = Gtk.Label(label=st['emptyText'], xalign=0)
-            empty.get_style_context().add_class('cal-muted')
-            self.content.pack_start(empty, False, False, 0)
-        else:
-            for ev in st['events']:
-                row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                row_box.get_style_context().add_class('cal-event-row')
-                swatch = Gtk.DrawingArea()
-                swatch.set_size_request(3, 28)
-                color_hex = ev['color']
-
-                def draw_bar(_area, ctx, hex_c=color_hex):
-                    r = int(hex_c[1:3], 16) / 255.0
-                    g = int(hex_c[3:5], 16) / 255.0
-                    b = int(hex_c[5:7], 16) / 255.0
-                    ctx.set_source_rgb(r, g, b)
-                    ctx.rectangle(0, 2, 3, max(12, _area.get_allocated_height() - 4))
-                    ctx.fill()
-                    return True
-
-                swatch.connect('draw', draw_bar)
-                row_box.pack_start(swatch, False, False, 0)
-
-                text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-                title_lbl = Gtk.Label(label=ev['title'], xalign=0)
-                title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-                title_lbl.get_style_context().add_class('cal-event-title')
-                meta_text = ev['time'] + (f" \u00b7 {ev['location']}" if ev['location'] else '')
-                meta_lbl = Gtk.Label(label=meta_text, xalign=0)
-                meta_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-                meta_lbl.get_style_context().add_class('cal-event-meta')
-                text_col.pack_start(title_lbl, False, False, 0)
-                text_col.pack_start(meta_lbl, False, False, 0)
-                row_box.pack_start(text_col, True, True, 0)
-                self.content.pack_start(row_box, False, False, 0)
-            if st['moreCount'] > 0:
-                more = Gtk.Label(label=f"+{st['moreCount']} more in Calendar", xalign=0)
-                more.get_style_context().add_class('cal-muted')
-                self.content.pack_start(more, False, False, 0)
-
-        # Compact Focus Session row (zero vertical shift between idle and active)
-        focus_div = Gtk.Box()
-        focus_div.get_style_context().add_class('cal-divider')
-        self.content.pack_start(focus_div, False, False, 0)
-
-        focus_st = st.get('focus') if isinstance(st.get('focus'), dict) else {'active': False}
-        focus_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        if focus_st.get('active'):
-            focus_lbl = Gtk.Label(label=str(focus_st.get('label') or 'Focus'), xalign=0)
-            focus_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            focus_lbl.get_style_context().add_class('cal-focus-active')
-            focus_row.pack_start(focus_lbl, True, True, 0)
-
-            ext_btn = Gtk.Button(label='+15m')
-            ext_btn.get_style_context().add_class('cal-focus')
-            ext_btn.set_sensitive(bool(focus_st.get('canExtend', True)))
-            ext_btn.get_accessible().set_name('Extend Focus session by 15 minutes')
-            ext_btn.connect('clicked', lambda *_: (self._apply_action('focusExtend'), self._render_gtk()))
-            focus_row.pack_start(ext_btn, False, False, 0)
-
-            end_btn = Gtk.Button(label='End')
-            end_btn.get_style_context().add_class('cal-focus')
-            end_btn.get_accessible().set_name('End Focus session')
-            end_btn.connect('clicked', lambda *_: (self._apply_action('focusStop'), self._render_gtk()))
-            focus_row.pack_start(end_btn, False, False, 0)
-        else:
-            focus_lbl = Gtk.Label(label='Focus', xalign=0)
-            focus_lbl.get_style_context().add_class('cal-heading')
-            focus_row.pack_start(focus_lbl, True, True, 0)
-
-            for btn_label, a11y_name, act in (
-                ('Focus 25m', 'Start 25 minute Focus session', 'focusStart25'),
-                ('45m', 'Start 45 minute Focus session', 'focusStart45'),
-            ):
-                fbtn = Gtk.Button(label=btn_label)
-                fbtn.get_style_context().add_class('cal-focus')
-                fbtn.get_accessible().set_name(a11y_name)
-                fbtn.connect('clicked', lambda _, a=act: (self._apply_action(a), self._render_gtk()))
-                focus_row.pack_start(fbtn, False, False, 0)
-        self.content.pack_start(focus_row, False, False, 0)
-
-        open_btn = Gtk.Button(label='Open Calendar')
-        open_btn.get_style_context().add_class('cal-open')
-        open_btn.connect('clicked', lambda *_: self.open_calendar_app())
-        self.content.pack_start(open_btn, False, False, 2)
-        self.content.show_all()

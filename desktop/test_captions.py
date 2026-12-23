@@ -6,12 +6,11 @@ import json
 import os
 from pathlib import Path
 import socket
-import struct
 import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,7 +18,6 @@ import testenv
 testenv.isolate()
 
 import captions
-import media
 import privacy
 
 try:
@@ -524,26 +522,6 @@ class CaptionsUnitTests(unittest.TestCase):
                 self.assertFalse(ctrl.enabled)
                 self.assertFalse(desktop.layers.send.call_args.kwargs['present'])
 
-                # Verify GTK Cairo/Pango strip rendering & button hit-testing on an offscreen surface
-                if captions.cairo is not None and captions.PangoCairo is not None:
-                    ctrl.start()
-                    ctrl.ingest_caption('Live Cairo and Pango render check in both Light and Dark themes.')
-                    cw, ch, _, _ = captions.strip_dimensions(ctrl.config.font_scale)
-                    fake_area = types.SimpleNamespace(
-                        get_allocated_width=lambda w=cw: w,
-                        get_allocated_height=lambda h=ch: h,
-                    )
-                    ctrl.area = fake_area
-                    img = captions.cairo.ImageSurface(captions.cairo.FORMAT_ARGB32, cw, ch)
-                    ctx = captions.cairo.Context(img)
-                    self.assertTrue(ctrl._draw_gtk_strip(fake_area, ctx))
-                    self.assertTrue(any(img.get_data()), f'Expected rendered strip pixels in {scheme}')
-                    rects = ctrl._current_gtk_rects()
-                    for btn_name in ('source', 'fontScale', 'copy', 'editor', 'close'):
-                        bx, by, bw, bh = rects[btn_name]
-                        self.assertEqual(ctrl._hit_gtk_button(bx + bw * 0.5, by + bh * 0.5), btn_name)
-                    ctrl.area = None
-                    ctrl.stop()
 
     def test_native_controls_media_popover_and_rc_xml_keybinding(self):
         # 1. Verify rc.xml binds W-S-c with zero duplicate keybind conflicts
@@ -588,28 +566,6 @@ class CaptionsUnitTests(unittest.TestCase):
                 )
                 self.assertEqual(ctrl.config.source, 'microphone')
 
-        # 4. Verify GTK MediaPopover Live Captions toggle row when display is available
-        if media.Gtk is not None and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
-            toggled = []
-            win = media.Gtk.Window()
-            anchor = media.Gtk.Button(label='Sound')
-            win.add(anchor)
-            pop = media.MediaPopover(
-                anchor,
-                on_volume=lambda *_: None,
-                on_mute=lambda *_: None,
-                on_device=lambda *_: None,
-                on_settings=lambda *_: None,
-                on_captions=lambda: toggled.append(True),
-            )
-            pop.update({'captions': {'enabled': True, 'subtitle': 'On · System Audio'}})
-            self.assertTrue(pop.captions_button.get_active())
-            self.assertEqual(pop.captions_status_label.get_text(), 'On · System Audio')
-            pop.captions_button.clicked()
-            self.assertEqual(len(toggled), 1)
-            win.destroy()
-
-    # 7. UNIX socket 0600 permissions, SO_PEERCRED auth & deterministic test injection
     def test_unix_socket_auth_and_commands(self):
         with patch.dict(os.environ, {'LUMEN_CAPTIONS_TEST': '1', 'XDG_RUNTIME_DIR': str(self.xdg_rt)}):
             ctrl, _ = self._make_controller(enable_watchers=False)

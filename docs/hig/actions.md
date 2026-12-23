@@ -62,7 +62,7 @@ Core commands require no agent, model or AI account. Keep local workflows usable
 
 ## Acceptance
 
-Use sample documents and instrumented test providers. Repeat with the keyboard, pointer and Orca in both shells.
+Use sample documents and instrumented test providers. Repeat with the keyboard, pointer and Orca.
 
 | Exercise | Pass condition |
 | --- | --- |

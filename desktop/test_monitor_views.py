@@ -35,19 +35,12 @@ class MonitorViewTest(unittest.TestCase):
         with patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
 
+        self.addCleanup(desktop.layers.stop)
+
         def check(count):
-            wait_for(lambda: len(desktop.views) == count and all(
-                v.bg and v.panel.get_mapped() and v.dock.get_mapped()
-                for v in desktop.views.values()))
-            self.assertEqual(len(desktop.global_menu.views), count)
-            self.assertEqual(len(desktop.capture.indicators), count)
-            self.assertEqual(len(desktop.tray.boxes), count)
-            for monitor, view in desktop.views.items():
-                for window in (view.wall, view.panel, view.dock):
-                    self.assertEqual(shell.Layer.get_monitor(window), monitor)
-                self.assertTrue(view.buttons)
-                self.assertTrue(view.clock_label.get_text())
-                self.assertLessEqual(view.dock.get_allocated_width(), monitor.get_geometry().width)
+            wait_for(lambda: len(desktop.views) == len(desktop.layers.sizes) == count)
+            self.assertEqual(desktop.global_menu.views, [desktop.layers.panel])
+            self.assertTrue(all(view.monitor == key for key, view in desktop.views.items()))
 
         check(2)
         wait_for(lambda: desktop.monitor_for_output('HEADLESS-1') is not None)
@@ -55,21 +48,17 @@ class MonitorViewTest(unittest.TestCase):
         self.assertEqual(desktop.switcher._resolve_monitor('HEADLESS-1')[0], target)
         self.assertEqual(desktop.unresponsive._find_monitor('HEADLESS-1'), target)
         desktop.identify(live)
-        self.assertTrue(all(v.badge for v in desktop.views.values()))
-        for view in desktop.views.values():
-            view.hide_badge()
-        buttons = desktop.views[target].panel.get_child().get_children()
-        sound = next(b for b in buttons if b.get_accessible().get_name() == 'Media controls')
-        sound.clicked()
-        self.assertTrue(desktop.settings.popover.get_visible())
+        desktop.layers.controls.dispatch(dict(kind='panelIndicator', key='sound',
+                                               button=1, output='HEADLESS-1', x=1000))
+        self.assertEqual(desktop.layers.controls.output, 'HEADLESS-1')
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--off'], check=True)
         check(1)
-        self.assertIsNone(desktop.settings._panel_keyboard)
-        self.assertFalse(desktop.settings.popover.get_visible())
+        desktop.layers.controls.tick()
+        self.assertIsNone(desktop.layers.controls.output)
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--on', '--transform', '90',
                         '--pos', '1280,0'], check=True)
         check(2)
-        wait_for(lambda: any(v.bg.get_width() < v.bg.get_height() for v in desktop.views.values()))
+        wait_for(lambda: any(w < h for w, h in desktop.layers.sizes.values()))
 
 
 if __name__ == '__main__':

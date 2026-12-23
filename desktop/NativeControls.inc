@@ -1140,8 +1140,13 @@ enum {
                 if (picker>=0) { first = MAX(index+1-[self capacity],MIN(first,index)); [self arrange]; }
                 [[self window] makeFirstResponder:row]; break;
             }
-        } else if (level) [target keyDown:event];
-        else if ((c=='\r' || c=='\n' || c==' ') && [target isKindOfClass:[MediaButton class]] &&
+        } else if (level) {
+            // Unhandled slider keys bubble back to this card. Forward only
+            // numeric edits and use the slider's navigation API for the rest.
+            if ((c>='0' && c<='9') || c==NSDeleteCharacter || c==NSBackspaceCharacter ||
+                c=='\r' || c=='\n') [target keyDown:event];
+            else [(LMLevelSlider *)target adjustForKey:c];
+        } else if ((c=='\r' || c=='\n' || c==' ') && [target isKindOfClass:[MediaButton class]] &&
                  ![event isARepeat]) {
             LMControlActivate(&((MediaButton *)target)->motion, target);
             [self activate:target];

@@ -5,19 +5,18 @@
 #     and LumenAccessibility.bundle into build/continuity/ using localhost/lumen-desktop.
 #   - Runs protocol security unit tests + mock org.kde.kdeconnect D-Bus + regressions
 #   - Exercises System Settings -> Continuity on Xvfb (Light, Dark, Pairing sheet, Ctrl+F, 320px)
-#   - Exercises BOTH LUMEN_SHELL_UI=gtk and LUMEN_SHELL_UI=appkit on headless labwc-native
 #     for Phone Hotspot in Network Popover, Continue from Pixel 9 in Dock, and Live Peer Drop Activities
 #   - Exercises LumenFiles with paired Pixel 9 storage under Locations if build/files/LumenFiles.app exists
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
-    shell_ui=${2:-gtk}
+    shell_ui=appkit
     out=/out
     cleanup() {
         /opt/lumen/labwc-native --exit 2>/dev/null || true
     }
     trap cleanup EXIT
-    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_SHELL_UI="$shell_ui"
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
     export LUMEN_RUN="$XDG_RUNTIME_DIR"
     export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
     export NO_AT_BRIDGE=0 GTK_A11Y=atspi
@@ -76,51 +75,50 @@ podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime \
     -v "$PWD/desktop:/desktop:ro" \
-    -v "$root_out/Lumen.theme:/theme/Lumen.theme:ro" \
+    -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$root_out:/out" \
     "$image" bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         export GNUSTEP_USER_ROOT=/tmp/gs
         defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
         MAGICK_THREAD_LIMIT=2 timeout 120 xvfb-run -a -s "-screen 0 1440x1100x24" \
-            python3 -B /desktop/test_continuity.py settings /out/LumenSettings.app /theme/Lumen.theme /out
+            python3 -B /desktop/test_continuity.py settings /out/LumenSettings.app /work/build/Lumen.theme /out
     '
 
-for shell_ui in gtk appkit; do
-    out=$root_out/native-${shell_ui}
-    mkdir -p "$out"
-    rm -f "$out/passed"
-    echo "=== Suite 3: Headless Wayland shell ($shell_ui) ==="
-    podman run --rm --init --network=none --cpus=4 \
-        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-        --security-opt mask=/usr/bin/Xwayland \
-        -e HOME=/home/lumen \
-        -e XDG_RUNTIME_DIR=/tmp/runtime \
-        -e WLR_RENDERER=pixman \
-        -e WLR_BACKENDS=headless \
-        -e WLR_HEADLESS_OUTPUTS=1 \
-        -e LUMEN_SESSION=1 \
-        -e NO_AT_BRIDGE=0 \
-        -e GTK_A11Y=atspi \
-        -v "$PWD/desktop:/desktop:ro" \
-        -v "$PWD/docs/hig:/docs/hig:ro" \
-        -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
-        -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
-        -v "$root_out/LumenSettings.app:/opt/LumenSettings.app:ro" \
-        -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
-        -v "$root_out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
-        -v "$out:/out" \
-        -v "$root_out:/shots" \
-        "$image" bash -ec '
-            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
-            python3 /desktop/decorations.py
-            cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-                -S "bash /desktop/continuity-test session '"$shell_ui"'" 2>/out/labwc.log
-        '
-    test -f "$out/passed" || { cat "$out/continuity.log" 2>/dev/null || true; tail -40 "$out/labwc.log"; exit 1; }
-    echo "=== Wayland shell ($shell_ui) PASSED ==="
-done
+shell_ui=appkit
+out=$root_out/native-${shell_ui}
+mkdir -p "$out"
+rm -f "$out/passed"
+echo "=== Suite 3: Headless Wayland shell ($shell_ui) ==="
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen \
+    -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman \
+    -e WLR_BACKENDS=headless \
+    -e WLR_HEADLESS_OUTPUTS=1 \
+    -e LUMEN_SESSION=1 \
+    -e NO_AT_BRIDGE=0 \
+    -e GTK_A11Y=atspi \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+    -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$root_out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+    -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$root_out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
+    -v "$out:/out" \
+    -v "$root_out:/shots" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /desktop/continuity-test session '"$shell_ui"'" 2>/out/labwc.log
+    '
+test -f "$out/passed" || { cat "$out/continuity.log" 2>/dev/null || true; tail -40 "$out/labwc.log"; exit 1; }
+echo "=== Wayland shell ($shell_ui) PASSED ==="
 
 if [[ -d build/files/LumenFiles.app ]]; then
     echo "=== Suite 4: LumenFiles Continuity Locations check ==="
@@ -129,13 +127,13 @@ if [[ -d build/files/LumenFiles.app ]]; then
         -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime \
         -v "$PWD/desktop:/desktop:ro" \
         -v "$PWD/build/files/LumenFiles.app:/opt/LumenFiles.app:ro" \
-        -v "$root_out/Lumen.theme:/theme/Lumen.theme:ro" \
+        -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$root_out:/out" \
         "${LUMEN_FILES_IMAGE:-localhost/lumen-files}" bash -ec '
             mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/Studio
             mkdir -p /tmp/Studio/Projects /tmp/Studio/Assets /tmp/Studio/Notes /tmp/Studio/Archive
             xvfb-run -a -s "-screen 0 1440x960x24" \
-                python3 -B /desktop/test_continuity.py files /opt/LumenFiles.app /theme/Lumen.theme /out
+                python3 -B /desktop/test_continuity.py files /opt/LumenFiles.app /work/build/Lumen.theme /out
         '
 fi
 

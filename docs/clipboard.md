@@ -24,4 +24,4 @@ The [seat helper](../desktop/clipboard-seat.c) observes the explicit selection u
 
 [Native destinations](../desktop/LumenMenus.m) keep the original view, selection and revision in the app. Editors that reuse one view for multiple documents can also supply `lumenInsertionIdentity`, as [Editor](../editor/LEViews.m) does. The shell checks the focused compositor view and process again after dismissal. The app verifies keyboard focus and its original insertion point before using its text insertion path. There is no keystroke injection.
 
-Run `bash desktop/clipboard-test` with the desktop image available. It uses rootless Podman, a private headless compositor, fake offers, a disposable profile and both shell renderers. Screenshots go in `build/clipboard/`. See the [acceptance cases](hig/README.md#clipboard-history).
+Run `bash desktop/clipboard-test` with the desktop image available. It uses rootless Podman, a private headless compositor, fake offers, a disposable profile and the shell. Screenshots go in `build/clipboard/`. See the [acceptance cases](hig/README.md#clipboard-history).

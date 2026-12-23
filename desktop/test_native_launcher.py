@@ -67,6 +67,23 @@ class NativeLauncherTest(unittest.TestCase):
         self.apps.activate_app.assert_called_once_with(self.keys[1])
         self.assertIsNone(self.launcher.search)
 
+    def test_overflow_folder_keeps_the_invoking_output_and_anchor(self):
+        from dock_stacks import folder_key
+        from launcher import Launcher, MORE
+
+        folder = folder_key('/tmp/Downloads')
+        self.apps.menu_items.side_effect = lambda *a, **kw: Launcher.menu_items(self.apps, *a, **kw)
+        self.apps.title.return_value = 'Downloads'
+        self.launcher.overflow['other'] = [folder]
+        self.layers.launcher = self.launcher
+        self.apps.desktop = self.desktop
+        self.launcher.open_stack = Mock()
+        self.launcher.menu(MORE, dict(output='other', offset=120, bottom=73), context=False)
+        self.launcher.dispatch(dict(kind='launcherAction', generation=self.launcher.generation, index=0))
+        key, anchor = self.launcher.open_stack.call_args.args
+        self.assertEqual(key, folder)
+        self.assertEqual((anchor['output'], anchor['offset'], anchor['bottom']), ('other', 120, 73))
+
     def test_chooser_revalidates_live_rows(self):
         action = Mock()
         self.apps.status.return_value = (2, True)

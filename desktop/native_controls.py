@@ -69,14 +69,12 @@ def themed_icon(name):
     return ''
 
 
-def indicator(key, button):
-    image = button.get_image()
-    if image.get_storage_type() == Gtk.ImageType.PIXBUF:
-        # Tray.Item already validated the SNI pixmap and converted ARGB to RGBA.
-        icon = artwork(Gdk.cairo_surface_create_from_pixbuf(image.get_pixbuf(), 1, None))
+def indicator(key, model):
+    if model.pixbuf is not None:
+        icon = artwork(Gdk.cairo_surface_create_from_pixbuf(model.pixbuf, 1, None))
     else:
-        icon = themed_icon(image.get_icon_name()[0])
-    return dict(key=key, title=button.get_tooltip_text() or '', image=icon, size=18)
+        icon = themed_icon(model.icon)
+    return dict(key=key, title=model.title, image=icon, size=18)
 
 
 def media_sections(data):
@@ -191,7 +189,7 @@ class NativeControls:
         if callable(stop_out):
             stop_out()
 
-    def fallback(self):
+    def reset(self):
         self.output = None
         self._stop_media_tests()
         if self.pick:
@@ -203,8 +201,8 @@ class NativeControls:
         settings = d.settings
         icons = []
         for key, item in d.tray.items.items():
-            if item.buttons and item.buttons[0].get_visible():
-                icons.append(indicator(key, item.buttons[0]))
+            if item.indicator:
+                icons.append(indicator(key, item.indicator))
         clipboard = getattr(d, 'clipboard', None)
         if clipboard and clipboard.indicator_visible() and clipboard.image is not None:
             icons.append(dict(key='clipboard', title=clipboard.indicator_label(),
@@ -224,10 +222,10 @@ class NativeControls:
         state, caption, title = capture.indicator()
         icons.append(dict(key='capture', title=title, text=caption, size=22,
                           image=camera_icon(state, capture.countdown_left, False)))
-        for key in ('network', 'sound', 'battery'):
-            button = getattr(settings, key)
-            if button.get_visible():
-                icons.append(indicator(key, button))
+        for key in ('bluetooth', 'network', 'sound', 'battery'):
+            model = getattr(settings, key)
+            if model:
+                icons.append(indicator(key, model))
         return icons
 
     def tick(self):
@@ -299,11 +297,11 @@ class NativeControls:
                 settings.show()
         else:
             item = self.desktop.tray.items.get(key)
-            if not item or not item.buttons or not item.buttons[0].get_visible():
+            if not item or not item.indicator:
                 return
             if button in (4, 5):
                 item.send('Scroll', GLib.Variant('(is)', (120 if button == 4 else -120, 'vertical')))
-            elif item.menu and (item.only_menu or button == 3):
+            elif item.menu_path and (button == 3 or (button == 1 and item.only_menu)):
                 return item.name, item.menu_path
             else:
                 item.activate(button)

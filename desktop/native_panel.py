@@ -368,12 +368,6 @@ class NativePanel:
             'sound': self.layers.controls.output,
         }
         indicators = self.layers.controls.indicators()
-        bt_button = getattr(getattr(self.desktop, 'settings', None), 'bluetooth', None)
-        if bt_button is not None and bt_button.get_visible():
-            from native_controls import indicator as make_indicator
-            bt_item = make_indicator('bluetooth', bt_button)
-            net_idx = next((i for i, it in enumerate(indicators) if it.get('key') == 'network'), len(indicators))
-            indicators.insert(net_idx, bt_item)
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
                      calendarOpen=clock_open,

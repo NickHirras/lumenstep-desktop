@@ -891,7 +891,7 @@ def _read_uptime(procfs=PROC_ROOT):
 def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_path='/',
                      pci_ids_paths=PCI_IDS_PATHS, udev_runner=None, personal=True,
                      can_reveal_serial=False, revealed_serial='', displays=None,
-                     shell_ui='', xwayland=False):
+                     xwayland=False):
     """Collect a snapshot of hardware, firmware, storage and OS details."""
     udev_props = _udev_dmi_properties(runner=udev_runner)
     dmi = _read_dmi(sysfs=sysfs, udev_props=udev_props)
@@ -909,7 +909,7 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
     hostname = socket.gethostname() if personal else 'lumenstep-preview'
 
     windowing = 'Wayland (XWayland compatibility)' if xwayland else 'Wayland (native)'
-    renderer = 'AppKit (native)' if shell_ui == 'appkit' else 'GTK 3'
+    renderer = 'AppKit (native)'
     uptime = _read_uptime(procfs=procfs)
 
     # Privacy boundary: never expose host hardware serials in Preview sessions.

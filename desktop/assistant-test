@@ -6,13 +6,13 @@ set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
     exec </dev/null
-    shell_ui=${2:-gtk}
+    shell_ui=appkit
     out=/out
     cleanup() {
         /opt/lumen/labwc-native --exit 2>/dev/null || true
     }
     trap cleanup EXIT
-    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_SHELL_UI="$shell_ui"
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
     export LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT="$out" LUMEN_ASSISTANT_TEST=1
     export LUMEN_TRASH="$HOME/.local/share/Trash/files"
     export PATH="/opt/lumen:$PATH"
@@ -62,48 +62,47 @@ podman run --rm --init --network=none --cpus=4 \
         cp -r build/editor/LumenEditor.app /out/
     '
 
-for shell_ui in gtk appkit; do
-    out=$root_out/native-${shell_ui}
-    mkdir -p "$out"
-    echo "=== Suite 3: Headless Wayland Assistant Integration ($shell_ui) ==="
-    podman run --rm --init --network=none --cpus=4 \
-        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-        --security-opt mask=/usr/bin/Xwayland \
-        -e HOME=/home/lumen \
-        -e XDG_RUNTIME_DIR=/tmp/runtime \
-        -e WLR_RENDERER=pixman \
-        -e WLR_BACKENDS=headless \
-        -e WLR_HEADLESS_OUTPUTS=1 \
-        -e LUMEN_SESSION=1 \
-        -e NO_AT_BRIDGE=0 \
-        -e GTK_A11Y=atspi \
-        -v "$PWD/desktop:/desktop:ro" \
-        -v "$PWD/docs/hig:/docs/hig:ro" \
-        -v "$PWD/editor:/work/editor:ro" \
-        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
-        -v "$root_out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" \
-        -v "$root_out/LumenAssistant.app:/opt/LumenAssistant.app:ro" \
-        -v "$root_out/LumenSettings.app:/opt/LumenSettings.app:ro" \
-        -v "$root_out/LumenActions.app:/opt/LumenActions.app:ro" \
-        -v "$root_out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
-        -v "$root_out/LumenCapture.app:/opt/LumenCapture.app:ro" \
-        -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
-        -v "$root_out/LumenEditor.app:/opt/LumenEditor.app:ro" \
-        -v "$PWD/desktop/lumen-mcp:/usr/bin/lumen-mcp:ro" \
-        -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
-        -v "$PWD/login/show-apps:/usr/lib/lumenstep/show-apps:ro" \
-        -v "$out:/out" \
-        -v "$root_out:/shots" \
-        "$image" nice -n 15 bash -ec '
-            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
-            python3 /desktop/decorations.py
-            cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 180 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-                -S "bash /desktop/assistant-test session '"$shell_ui"'" 2>/out/labwc.log
-        '
-    test -f "$out/passed" || { tail -50 "$out/labwc.log"; exit 1; }
-    echo "=== Wayland Assistant ($shell_ui) PASSED ==="
-done
+shell_ui=appkit
+out=$root_out/native-${shell_ui}
+mkdir -p "$out"
+echo "=== Suite 3: Headless Wayland Assistant Integration ($shell_ui) ==="
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen \
+    -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman \
+    -e WLR_BACKENDS=headless \
+    -e WLR_HEADLESS_OUTPUTS=1 \
+    -e LUMEN_SESSION=1 \
+    -e NO_AT_BRIDGE=0 \
+    -e GTK_A11Y=atspi \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/editor:/work/editor:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$root_out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" \
+    -v "$root_out/LumenAssistant.app:/opt/LumenAssistant.app:ro" \
+    -v "$root_out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+    -v "$root_out/LumenActions.app:/opt/LumenActions.app:ro" \
+    -v "$root_out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
+    -v "$root_out/LumenCapture.app:/opt/LumenCapture.app:ro" \
+    -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$root_out/LumenEditor.app:/opt/LumenEditor.app:ro" \
+    -v "$PWD/desktop/lumen-mcp:/usr/bin/lumen-mcp:ro" \
+    -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+    -v "$PWD/login/show-apps:/usr/lib/lumenstep/show-apps:ro" \
+    -v "$out:/out" \
+    -v "$root_out:/shots" \
+    "$image" nice -n 15 bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 180 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /desktop/assistant-test session '"$shell_ui"'" 2>/out/labwc.log
+    '
+test -f "$out/passed" || { tail -50 "$out/labwc.log"; exit 1; }
+echo "=== Wayland Assistant ($shell_ui) PASSED ==="
 
 ls -la "$root_out"/*.png
 echo "=== desktop/assistant-test PASSED ==="

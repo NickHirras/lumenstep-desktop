@@ -463,7 +463,6 @@ class Workspace:
         self.prompt_state = None
         self.prompt_apps = ()
         self.prompt_recap = None
-        self.prompt_dialog = None
         self.prompt_hidden = False
         self.saved_workspaces = None
 
@@ -562,16 +561,9 @@ class Workspace:
     def _show_prompt_ui(self):
         if self.prompt_state is None or self.prompt_hidden:
             return
-        layers = getattr(self.desktop, 'layers', None)
-        if layers is not None:
-            self._show_native_prompt()
-            return
-        self._present_gtk_prompt()
+        self._show_native_prompt()
 
     def _show_native_prompt(self):
-        if self.prompt_dialog is not None:
-            dialog, self.prompt_dialog = self.prompt_dialog, None
-            dialog.destroy()
         body = format_restore_summary(self.prompt_apps)
         recap = self.prompt_recap
         can_brief = self._assistant_available()
@@ -586,203 +578,10 @@ class Workspace:
         else:
             self.desktop.layers.dialogs.offer_restore(PROMPT_TITLE, body, self.prompt_apps)
 
-    def present_gtk_prompt(self):
-        if self.prompt_state is not None and not self.prompt_hidden:
-            self._present_gtk_prompt()
-
-    def _present_gtk_prompt(self):
-        if self.prompt_dialog is not None:
-            return
-        import cairo
-        import gi
-        gi.require_version('Gtk', '3.0')
-        gi.require_version('GtkLayerShell', '0.1')
-        from gi.repository import Gdk, Gtk, GtkLayerShell as Layer
-
-        screen = Gdk.Screen.get_default()
-        if screen is None:
-            return
-        body = format_restore_summary(self.prompt_apps)
-        dialog = Gtk.Dialog(modal=True, use_header_bar=0)
-        self.prompt_dialog = dialog
-        Layer.init_for_window(dialog)
-        Layer.set_namespace(dialog, 'lumenstep-session-restore')
-        Layer.set_layer(dialog, Layer.Layer.TOP)
-        Layer.set_keyboard_mode(dialog, Layer.KeyboardMode.EXCLUSIVE)
-        views = getattr(self.desktop, 'views', None) or {}
-        monitor = next(iter(views), None)
-        if monitor is not None:
-            Layer.set_monitor(dialog, monitor)
-        dialog.set_title(PROMPT_TITLE)
-        dialog.set_name('session-review')
-        dialog.set_decorated(False)
-        dialog.set_resizable(False)
-        rgba = screen.get_rgba_visual()
-        if rgba is not None:
-            dialog.set_visual(rgba)
-        card = dialog.get_content_area()
-        card.set_name('session-card')
-        heading = Gtk.Label(label=PROMPT_TITLE, xalign=0)
-        heading.set_name('session-title')
-        detail = Gtk.Label(label=body, xalign=0)
-        detail.set_line_wrap(True)
-        detail.set_max_width_chars(44)
-        card.pack_start(heading, False, False, 0)
-        card.pack_start(detail, False, False, 0)
-
-        apps = self.prompt_apps
-        limit = MAX_PROMPT_ICONS if len(apps) <= MAX_PROMPT_ICONS else MAX_PROMPT_ICONS - 1
-        visible_apps = apps[:limit]
-        more = max(0, len(apps) - limit)
-        strip = Gtk.DrawingArea()
-        slots = len(visible_apps) + (1 if more else 0)
-        strip.set_size_request(max(48, slots * 48 + max(0, slots - 1) * 10), 54)
-        strip.set_margin_top(14)
-        strip.set_halign(Gtk.Align.START)
-
-        def draw_strip(widget, ctx):
-            appearance = getattr(getattr(self.desktop, 'settings', None), 'appearance', None)
-            palette = appearance.effective_palette() if appearance else {
-                'fg_primary': (28, 36, 52), 'fg_secondary': (92, 102, 122), 'scheme': 'light',
-            }
-            ink = palette['fg_primary']
-            muted = palette['fg_secondary']
-            dark = palette.get('scheme') == 'dark'
-            scale = max(1, widget.get_scale_factor())
-            resolver = getattr(self.switcher, 'resolver', None)
-            for idx, (_, app_id, label, count) in enumerate(visible_apps):
-                x, y = idx * 58.0, 4.0
-                ctx.set_source_rgba(*(c / 255.0 for c in ink), 0.06)
-                _rounded_box(ctx, x, y, 48.0, 48.0, 12.0)
-                ctx.fill_preserve()
-                ctx.set_source_rgba(*(c / 255.0 for c in ink), 0.12)
-                ctx.set_line_width(1.0)
-                ctx.stroke()
-                if resolver is not None:
-                    surf = resolver.icon_surface(app_id, label, PROMPT_ICON_SIZE, scale)
-                    ctx.save()
-                    ctx.set_source_surface(surf, x + 8.0, y + 8.0)
-                    ctx.paint()
-                    ctx.restore()
-                if count > 1:
-                    text = str(count) if count <= 99 else '99+'
-                    ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-                    ctx.set_font_size(10.5)
-                    xb, yb, tw, th, *_ = ctx.text_extents(text)
-                    bw = max(17.0, math.ceil(tw) + 9.0)
-                    bh = 17.0
-                    bx = x + 48.0 - bw + 3.0
-                    by = y - 3.0
-                    halo = 0.08 if dark else 1.0
-                    ctx.set_source_rgba(halo, halo, halo, 0.88)
-                    _rounded_box(ctx, bx - 1.2, by - 1.2, bw + 2.4, bh + 2.4, (bh + 2.4) / 2.0)
-                    ctx.fill()
-                    ctx.set_source_rgb(*(c / 255.0 for c in ink))
-                    _rounded_box(ctx, bx, by, bw, bh, bh / 2.0)
-                    ctx.fill()
-                    fg = 0.06 if dark else 1.0
-                    ctx.set_source_rgb(fg, fg, fg)
-                    ctx.move_to(bx + bw / 2.0 - tw / 2.0 - xb, by + bh / 2.0 - th / 2.0 - yb)
-                    ctx.show_text(text)
-            if more:
-                x, y = len(visible_apps) * 58.0, 4.0
-                ctx.set_source_rgba(*(c / 255.0 for c in ink), 0.06)
-                _rounded_box(ctx, x, y, 48.0, 48.0, 12.0)
-                ctx.fill_preserve()
-                ctx.set_source_rgba(*(c / 255.0 for c in ink), 0.12)
-                ctx.set_line_width(1.0)
-                ctx.stroke()
-                text = f'+{more}'
-                ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-                ctx.set_font_size(13.0)
-                xb, yb, tw, th, *_ = ctx.text_extents(text)
-                ctx.set_source_rgb(*(c / 255.0 for c in muted))
-                ctx.move_to(x + 24.0 - tw / 2.0 - xb, y + 24.0 - th / 2.0 - yb)
-                ctx.show_text(text)
-            return False
-
-        strip.connect('draw', draw_strip)
-        card.pack_start(strip, False, False, 0)
-
-        recap = self.prompt_recap if isinstance(self.prompt_recap, dict) else {}
-        if not recap.get('empty', True):
-            recap_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            recap_box.set_margin_top(12)
-            sections = []
-            if recap.get('schedule'):
-                sections.append(("Today's Schedule", list(recap['schedule'][:3])))
-            if recap.get('unfinished'):
-                sections.append(('Unfinished Work', [' \u00b7 '.join(recap['unfinished'])]))
-            if recap.get('scenes'):
-                sections.append(('Saved Scenes', [', '.join(recap['scenes'][:3])]))
-            for sec_title, sec_lines in sections:
-                sec_lbl = Gtk.Label(xalign=0)
-                sec_lbl.set_markup(f'<b>{GLib.markup_escape_text(sec_title)}</b>')
-                recap_box.pack_start(sec_lbl, False, False, 0)
-                for line_txt in sec_lines:
-                    row_lbl = Gtk.Label(label=line_txt, xalign=0)
-                    row_lbl.set_line_wrap(True)
-                    row_lbl.set_max_width_chars(46)
-                    recap_box.pack_start(row_lbl, False, False, 0)
-            card.pack_start(recap_box, False, False, 0)
-
-        acc = dialog.get_accessible()
-        acc.set_name(PROMPT_TITLE)
-        acc.set_description(body)
-        brief_btn = None
-        if self._assistant_available():
-            brief_btn = dialog.add_button('Brief Me\u2026', RESPONSE_BRIEF_ME)
-        fresh = dialog.add_button('Start Fresh', Gtk.ResponseType.CANCEL)
-        accept = dialog.add_button('Restore', Gtk.ResponseType.ACCEPT)
-        accept.set_name('session-accept')
-        buttons = dialog.get_action_area()
-        buttons.set_layout(Gtk.ButtonBoxStyle.END)
-        buttons.set_spacing(12)
-        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
-
-        focus_order = [b for b in (brief_btn, fresh, accept) if b is not None]
-
-        def respond(widget, response):
-            if self.prompt_dialog is widget:
-                self.prompt_dialog = None
-            widget.destroy()
-            if response == RESPONSE_BRIEF_ME:
-                self.answer_prompt(True, brief_me=True)
-            else:
-                self.answer_prompt(response == Gtk.ResponseType.ACCEPT)
-
-        def key(widget, event):
-            if event.keyval == Gdk.KEY_Escape:
-                widget.response(Gtk.ResponseType.CANCEL)
-            elif event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
-                cur = widget.get_focus()
-                idx = focus_order.index(cur) if cur in focus_order else len(focus_order) - 1
-                step = -1 if event.keyval == Gdk.KEY_Left else 1
-                focus_order[(idx + step) % len(focus_order)].grab_focus()
-            elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-                focused = widget.get_focus()
-                if focused == fresh:
-                    widget.response(Gtk.ResponseType.CANCEL)
-                elif brief_btn is not None and focused == brief_btn:
-                    widget.response(RESPONSE_BRIEF_ME)
-                else:
-                    widget.response(Gtk.ResponseType.ACCEPT)
-            else:
-                return False
-            return True
-
-        dialog.connect('key-press-event', key)
-        dialog.connect('response', respond)
-        dialog.show_all()
-        accept.grab_focus()
-
     def _hide_prompt_ui(self):
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.dialogs.hide('restore')
-        if self.prompt_dialog is not None:
-            dialog, self.prompt_dialog = self.prompt_dialog, None
-            dialog.destroy()
 
     def set_prompt_visible(self, visible):
         if self.prompt_state is None:
@@ -799,13 +598,10 @@ class Workspace:
     def sync_appearance(self):
         if self.prompt_state is None or self.prompt_hidden:
             return
-        if getattr(self.desktop, 'layers', None) is not None:
-            self._show_native_prompt()
-        elif self.prompt_dialog is not None:
-            self.prompt_dialog.queue_draw()
+        self._show_native_prompt()
 
     def close_prompt(self, *, discard_saved=True):
-        was_open = self.prompt_state is not None or self.prompt_dialog is not None
+        was_open = self.prompt_state is not None
         self.prompt_state = None
         self.prompt_apps = ()
         self.prompt_recap = None

@@ -462,7 +462,7 @@ class FocusSessionController:
         }
 
     def popover_model(self) -> dict:
-        """Compact Focus control model shared by GTK and AppKit Date & Clock popovers."""
+        """Compact Focus control model for the Date & Clock popover."""
         st = self.status()
         if not st['active']:
             return {

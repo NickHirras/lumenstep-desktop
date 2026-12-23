@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import socket
 import sys
@@ -29,11 +28,12 @@ class _FakeSettings:
         self.data = data if data is not None else {}
         self.revision = 0
         self.channel = None
-        self.sound = None
-        self.media_popover = None
         self.shown_pages: list[int] = []
         self.refreshed = 0
         self.published = 0
+
+    def publish_media(self):
+        self.published += 1
 
     def show(self, page=0):
         self.shown_pages.append(page)
@@ -221,7 +221,6 @@ class MediaKeysControllerTests(unittest.TestCase):
 
         self.ctrl = media_keys.MediaKeys(
             _FakeDesktop(self.settings),
-            None,
             runtime=self.runtime,
             sysfs=self.sysfs,
             audio_enabled=True,
@@ -345,27 +344,6 @@ class MediaKeysControllerTests(unittest.TestCase):
         _write(self.sysfs / 'class/leds/dell::kbd_backlight/max_brightness', '2\n')
         kbd = power.read_kbd_backlight(self.sysfs)
         self.assertEqual(kbd, {'device': 'dell::kbd_backlight', 'percent': 100, 'raw': 2, 'max': 2})
-
-
-class OsdRenderTests(unittest.TestCase):
-    def test_render_osd_light_and_dark_cairo(self):
-        if media_keys.cairo is None:
-            self.skipTest('pycairo not installed')
-        w = media_keys.OSD_WIDTH + 2 * media_keys.SHADOW_SIDE
-        h = media_keys.OSD_HEIGHT + media_keys.SHADOW_TOP + media_keys.SHADOW_BOTTOM
-        states = [
-            media_keys.OsdState('audio-volume-high', 'Volume', '75%', level=0.75),
-            media_keys.OsdState('display-brightness', 'Brightness', '40%', level=0.40),
-            media_keys.OsdState('media-playback-pause', 'Paused', subtitle='Miles Davis — Blue in Green'),
-        ]
-        for scheme in ('light', 'dark'):
-            for state in states:
-                surf = media_keys.cairo.ImageSurface(media_keys.cairo.FORMAT_ARGB32, w, h)
-                ctx = media_keys.cairo.Context(surf)
-                media_keys.render_osd(ctx, state, scheme=scheme, tinted=(scheme == 'dark'))
-                data = bytes(surf.get_data())
-                # Ensure non-empty rendered pixels exist inside the surface.
-                self.assertTrue(any(data))
 
 
 if __name__ == '__main__':

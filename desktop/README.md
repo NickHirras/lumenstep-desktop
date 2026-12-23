@@ -1,6 +1,6 @@
 # LumenStep Desktop Shell & System Settings
 
-The `desktop/` directory contains the Wayland shell (the default AppKit `LumenShell` renderer and the GTK 3 fallback), the `labwc` compositor patches and configuration, the unified 48-unit `LumenHeader`, the **System Settings** app (`LumenSettings.m`), **Clipboard History** (`LumenClipboard.m`), **Screen Capture** (`LumenCapture.m`), **Clip** (`desktop/clip/`), and the **Now Playing** overlay (`LumenNowPlaying.m`).
+The `desktop/` directory contains the Wayland shell (the Python service and its AppKit renderer `LumenShell`), the `labwc` compositor patches and configuration, the unified 48-unit `LumenHeader`, the **System Settings** app (`LumenSettings.m`), **Clipboard History** (`LumenClipboard.m`), **Screen Capture** (`LumenCapture.m`), **Clip** (`desktop/clip/`), and the **Now Playing** overlay (`LumenNowPlaying.m`).
 
 ![LumenStep desktop with Files, Settings, dock, and top panel](../docs/screenshots/desktop.png)
 
@@ -18,7 +18,6 @@ The `desktop/` directory contains the Wayland shell (the default AppKit `LumenSh
 
 ```sh
 ./lumen desktop                  # Disposable Wayland demo (AppKit shell)
-LUMEN_SHELL_UI=gtk ./lumen desktop  # GTK recovery renderer
 PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_*.py'
 ./lumen desktop-native-test      # Native Wayland shell, menus, and apps
 bash desktop/profile-shell       # Isolated idle and launcher CPU, memory and pactl counts

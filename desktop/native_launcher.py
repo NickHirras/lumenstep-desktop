@@ -327,7 +327,8 @@ class NativeLauncher:
         if not self.context:
             return
         ctx = self.context
-        items = self.apps.menu_items(ctx['key'], ctx['context'], self.overflow.get(ctx['output'], ()))
+        items = self.apps.menu_items(ctx['key'], ctx['context'], self.overflow.get(ctx['output'], ()),
+                                     anchor=ctx)
         if not items:
             self.close_menu()
             self.layers.send('launcherHide')

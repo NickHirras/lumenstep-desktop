@@ -165,7 +165,7 @@ cp "$rec_mp4" /out/capture-result-recording.mp4
 ffprobe -v error -show_format -show_streams -of json "$rec_mp4" | tee /out/capture-recording-probe.json
 grep -q '"codec_name": "h264"' /out/capture-recording-probe.json
 
-# Keyboard-only region selection on either renderer. Keep the existing
+# Keyboard-only region selection. Keep the existing
 # 3-second delay and verify that Escape returns to the utility first.
 wtype -k Print
 expect_active LumenCapture

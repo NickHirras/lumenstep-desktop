@@ -132,27 +132,13 @@ class QuickInsertSessionTests(unittest.TestCase):
         return content
 
     def check_menu_item(self, expect_enabled=True):
-        if self.renderer == 'appkit':
-            rows = self.desktop.layers.panel.active.rows()
-            edit = next((r for r in rows if r.get('title') == 'Edit'), None)
-            self.assertIsNotNone(edit)
-            qi = next((r for r in edit.get('children', ()) if r.get('title') == 'Quick Insert…'), None)
-            self.assertIsNotNone(qi)
-            self.assertIn(qi.get('shortcut'), ('Super+.', 'Super+period'))
-            self.assertEqual(not qi.get('disabled', False), expect_enabled)
-        else:
-            from gi.repository import DbusmenuGtk3, Gtk
-            client = self.desktop.global_menu.views[0].client
-            self.assertIsNotNone(client)
-            edit = next((i for i in client.get_root().get_children()
-                         if (i.property_get('label') or '').replace('_', '') == 'Edit'), None)
-            self.assertIsNotNone(edit)
-            qi = next((i for i in edit.get_children()
-                       if (i.property_get('label') or '').replace('_', '') == 'Quick Insert…'), None)
-            self.assertIsNotNone(qi)
-            key, mods = DbusmenuGtk3.menuitem_property_get_shortcut(qi)
-            self.assertEqual(Gtk.accelerator_get_label(key, mods), 'Super+.')
-            self.assertEqual(bool(qi.property_get_bool('enabled')), expect_enabled)
+        rows = self.desktop.layers.panel.active.rows()
+        edit = next((r for r in rows if r.get('title') == 'Edit'), None)
+        self.assertIsNotNone(edit)
+        qi = next((r for r in edit.get('children', ()) if r.get('title') == 'Quick Insert…'), None)
+        self.assertIsNotNone(qi)
+        self.assertIn(qi.get('shortcut'), ('Super+.', 'Super+period'))
+        self.assertEqual(not qi.get('disabled', False), expect_enabled)
 
     def wait_editor(self):
         harness.wait(lambda: self.selected('LumenEditor'))
@@ -160,7 +146,6 @@ class QuickInsertSessionTests(unittest.TestCase):
 
     def test_session(self):
         import shell
-        self.renderer = os.environ['LUMEN_SHELL_UI']
         with patch.object(shell, 'choose_startup_app', return_value=None):
             self.desktop = shell.Desktop()
         h = self.desktop.clipboard
@@ -182,8 +167,7 @@ class QuickInsertSessionTests(unittest.TestCase):
         # Verify context menu exposes Quick Insert…
         self.keys('-M', 'shift', '-k', 'F10', '-m', 'shift')
         harness.pump(.25)
-        if self.renderer == 'gtk':
-            self.shot('context-menu')
+        self.shot('context-menu')
         self.keys('-k', 'Escape')
         harness.pump(.15)
 
@@ -197,8 +181,7 @@ class QuickInsertSessionTests(unittest.TestCase):
         harness.pump(.2)
         self.atspi('Insert')
         self.atspi('Em Dash · U+2014')
-        if self.renderer == 'gtk':
-            self.shot('light-symbols')
+        self.shot('light-symbols')
         self.keys('-k', 'Return')
         self.wait_editor()
         self.assertEqual(self.get_clipboard(), b'KEEP_CLIPBOARD_SAFE')
@@ -213,8 +196,7 @@ class QuickInsertSessionTests(unittest.TestCase):
         self.keys('(144 + 56) * 1.5')
         harness.pump(.2)
         self.atspi('= 300')
-        if self.renderer == 'gtk':
-            self.shot('light-math')
+        self.shot('light-math')
         self.keys('-k', 'Return')
         self.wait_editor()
         self.assertEqual(self.editor_text(), 'Notes:300')
@@ -244,8 +226,7 @@ class QuickInsertSessionTests(unittest.TestCase):
         harness.pump(.15)
         self.keys('-k', 'Tab')
         harness.pump(.25)
-        if self.renderer == 'gtk':
-            self.shot('light-emoji')
+        self.shot('light-emoji')
         self.keys('rocket')
         harness.pump(.2)
         self.atspi('Rocket · U+1F680')
@@ -260,8 +241,7 @@ class QuickInsertSessionTests(unittest.TestCase):
         self.keys('-M', 'ctrl', '-k', 'Left', '-m', 'ctrl')
         harness.pump(.25)
         self.atspi('Insert Link')
-        if self.renderer == 'gtk':
-            self.shot('light-captures')
+        self.shot('light-captures')
         self.keys('-k', 'Return')
         self.wait_editor()
         self.assertIn(f'![Screenshot 2026-12-21 00-10-00]({cap_path})', self.editor_text())
@@ -280,20 +260,17 @@ class QuickInsertSessionTests(unittest.TestCase):
         self.open_super_period()
         self.keys('128 * 1.0825')
         harness.pump(.2)
-        if self.renderer == 'gtk':
-            self.shot('dark-math')
+        self.shot('dark-math')
         self.keys('-k', 'Escape')
         harness.wait(lambda: not self.selected())
 
         self.open_super_period()
         self.keys('-M', 'ctrl', '-k', 'Right', '-m', 'ctrl', '-M', 'ctrl', '-k', 'Right', '-m', 'ctrl')
         harness.pump(.25)
-        if self.renderer == 'gtk':
-            self.shot('dark-emoji')
+        self.shot('dark-emoji')
         self.keys('-M', 'ctrl', '-k', 'Right', '-m', 'ctrl')
         harness.pump(.25)
-        if self.renderer == 'gtk':
-            self.shot('dark-captures')
+        self.shot('dark-captures')
         self.keys('-k', 'Escape')
         harness.wait(lambda: not self.selected())
         self.desktop.settings.appearance.set_mode('light')

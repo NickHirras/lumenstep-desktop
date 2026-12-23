@@ -48,7 +48,7 @@ def sample_about(brand_id, badge, accent, vendor, model, model_num, cpu, gpus, m
         os='Debian GNU/Linux 13 (trixie)',
         kernel='Linux 6.12.22-amd64',
         windowing='Wayland (native)',
-        renderer='GTK 3',
+        renderer='AppKit (native)',
         hostname=hostname,
         uptime='3 hours, 18 minutes',
         heroSpecs=hero_specs,

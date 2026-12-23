@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import time
 
-from gi.repository import Gdk, GLib, Gtk, GtkLayerShell as Layer
+from gi.repository import GLib, Gtk
 
 TILE_UNIT = 6_000_000
 LAYOUT_PAIR = 0
@@ -415,7 +415,6 @@ class TilePairsController:
         self._output_info: dict[str, tuple[int, int, int]] = {}
         self._notice_timer: int | None = None
         self.last_notice = ''
-        self._rename_dialog = None
         self._windows_subscribed = False
         self._last_target: SnapTarget | None = None
         self._sync_generation = 0
@@ -1238,74 +1237,23 @@ class TilePairsController:
         pair = self.desktop.launcher.pins.get_pair(pair_id)
         if pair is None:
             return
-        layers = getattr(self.desktop, 'layers', None)
-        if layers is not None:
-            pal = self.desktop.settings.appearance.effective_palette()
-            out_name = self._active_output_name()
-            layers.send(
-                'launcherPairRename',
-                show=True,
-                pairId=pair['id'],
-                name=pair['name'],
-                output=out_name,
-                dark=pal['scheme'] == 'dark',
-                bg=(*pal['menu_bg'], 1),
-                cardBg=(*pal['card_bg'], 1),
-                border=(*pal['menu_border'], 1),
-                ink=(*pal['fg_primary'], 1),
-                muted=(*pal['fg_secondary'], 1),
-                accent=(*pal['accent_outline'], 1),
-                accentFg=(*pal['accent_fg'], 1),
-            )
-            return
-        self._open_gtk_rename_dialog(pair)
-
-    def _open_gtk_rename_dialog(self, pair: dict) -> None:
-        if self._rename_dialog is not None:
-            self._rename_dialog.destroy()
-            self._rename_dialog = None
-        dialog = Gtk.Dialog(modal=True, use_header_bar=0)
-        self._rename_dialog = dialog
-        Layer.init_for_window(dialog)
-        Layer.set_namespace(dialog, 'lumenstep-pair-rename')
-        Layer.set_layer(dialog, Layer.Layer.TOP)
-        Layer.set_keyboard_mode(dialog, Layer.KeyboardMode.EXCLUSIVE)
-        mon = self.desktop.launcher.target()
-        if mon is not None:
-            Layer.set_monitor(dialog, mon)
-        dialog.set_title('Rename Tile Pair')
-        dialog.set_decorated(False)
-        dialog.set_resizable(False)
-        card = dialog.get_content_area()
-        card.set_spacing(10)
-        card.set_margin_top(16)
-        card.set_margin_bottom(12)
-        card.set_margin_start(18)
-        card.set_margin_end(18)
-        heading = Gtk.Label(label='Rename Tile Pair', xalign=0)
-        entry = Gtk.Entry()
-        entry.set_text(pair['name'])
-        entry.set_activates_default(True)
-        entry.set_width_chars(28)
-        card.pack_start(heading, False, False, 0)
-        card.pack_start(entry, False, False, 0)
-        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        save_btn = dialog.add_button('Save', Gtk.ResponseType.ACCEPT)
-        save_btn.set_can_default(True)
-        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
-
-        def _respond(widget, response):
-            new_name = entry.get_text().strip()
-            if self._rename_dialog is widget:
-                self._rename_dialog = None
-            widget.destroy()
-            if response == Gtk.ResponseType.ACCEPT and new_name:
-                self.rename_pair(pair['id'], new_name)
-
-        dialog.connect('response', _respond)
-        dialog.show_all()
-        entry.grab_focus()
-        entry.select_region(0, -1)
+        pal = self.desktop.settings.appearance.effective_palette()
+        out_name = self._active_output_name()
+        self.desktop.layers.send(
+            'launcherPairRename',
+            show=True,
+            pairId=pair['id'],
+            name=pair['name'],
+            output=out_name,
+            dark=pal['scheme'] == 'dark',
+            bg=(*pal['menu_bg'], 1),
+            cardBg=(*pal['card_bg'], 1),
+            border=(*pal['menu_border'], 1),
+            ink=(*pal['fg_primary'], 1),
+            muted=(*pal['fg_secondary'], 1),
+            accent=(*pal['accent_outline'], 1),
+            accentFg=(*pal['accent_fg'], 1),
+        )
 
     # --- Accessible Notice & Lifecycle ---
 
@@ -1345,9 +1293,6 @@ class TilePairsController:
         self._clear_notice_timer()
         for job in list(self._jobs):
             self._finish_job(job)
-        if self._rename_dialog is not None:
-            self._rename_dialog.destroy()
-            self._rename_dialog = None
         if self._windows_subscribed and getattr(self.desktop, 'switcher', None) is not None:
             self.desktop.switcher.remove_windows_listener(self._on_windows_update)
             self._windows_subscribed = False

@@ -127,8 +127,7 @@ def main():
         finally:
             lock.unlink()
             proc.terminate()
-    if os.environ['LUMEN_SHELL_UI'] == 'appkit':
-        call('theme', 'dark')
+    call('theme', 'dark')
 
     def type_in(text='', *keys):
         command = ['wtype', '-s', '160']

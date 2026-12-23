@@ -2,22 +2,21 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Automated headless Wayland verification for Dynamic Virtual Desktops (W2.1):
 #   - Unit tests: workspaces.py, session_restore.py, native_panel.py, native_layers.py
-#   - Integration: LUMEN_SHELL_UI=gtk (labwc-native), LUMEN_SHELL_UI=appkit (labwc-native),
 #                  and labwc-xwayland compatibility mode
-#   - Light & Dark screenshots of Workspace Pill & open Workspace Popover for both shells
+#   - Light & Dark screenshots of Workspace Pill & open Workspace Popover
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
     mode=${2:-native}
-    shell_ui=${3:-gtk}
+    shell_ui=appkit
     out=/out
     trap 'if [[ -n ${shell_pid:-} ]]; then kill "$shell_pid" 2>/dev/null || true; fi; "$COMPOSITOR" --exit' EXIT
-    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_SHELL_UI="$shell_ui"
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
     export PATH="/opt/lumen:$PATH"
     export NO_AT_BRIDGE=0 GTK_A11Y=atspi
     /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
-    if [[ $mode == native && $shell_ui == gtk ]]; then
+    if [[ $mode == native ]]; then
         (cd /desktop && python3 -B test_session_restore.py)
     fi
     python3 -Bu /desktop/test_workspaces.py "$mode" "$shell_ui" | tee "$out/workspaces.log"
@@ -26,7 +25,7 @@ if [[ ${1:-} == session ]]; then
 fi
 
 cd "$(dirname "$0")/.."
-image=${LUMEN_TEST_IMAGE:-localhost/lumen-test-w21}
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 root_out=$PWD/build/workspaces
 mkdir -p "$root_out"
 
@@ -50,8 +49,8 @@ podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 
     '
 
 # 2. Headless Wayland integration tests
-for combo in "native gtk" "native appkit" "xwayland gtk"; do
-    read -r mode shell_ui <<< "$combo"
+for mode in native xwayland; do
+    shell_ui=appkit
     out=$root_out/${mode}-${shell_ui}
     mkdir -p "$out"
     rm -f "$out/passed" "$out/ready"

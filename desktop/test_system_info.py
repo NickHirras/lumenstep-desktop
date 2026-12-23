@@ -164,7 +164,7 @@ class SystemInfoTest(unittest.TestCase):
                 sysfs=sysfs, procfs=procfs, etc=etc, root_path=str(root),
                 pci_ids_paths=(pci_ids,), udev_runner=lambda: udev_out,
                 personal=True, displays=['Built-in Display (eDP-1) · 3840 × 2400 @ 60 Hz'],
-                shell_ui='appkit', xwayland=False,
+                xwayland=False,
             )
 
             self.assertEqual(info['brand']['id'], 'lenovo-thinkpad')

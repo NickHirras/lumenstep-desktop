@@ -23,8 +23,7 @@ sleep 0.5
 
 # Check the AppKit ring itself while Alt is still held. A correct title and
 # final focus can hide a ring that only advances on whole-second ticks.
-if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-    python3 - <<'PY'
+python3 - <<'PY'
 from io import BytesIO
 import subprocess
 import time
@@ -32,10 +31,11 @@ from PIL import Image
 
 start = time.monotonic()
 with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
-                       '-k', 'Tab', '-s', '300', '-k', 'Tab', '-s', '300',
-                       '-M', 'shift', '-k', 'Tab', '-m', 'shift', '-s', '300',
+                       '-k', 'Tab', '-s', '400', '-k', 'Tab', '-s', '400',
+                       '-M', 'shift', '-k', 'Tab', '-m', 'shift', '-s', '400',
                        '-k', 'Escape', '-m', 'alt']) as keys:
-    for deadline, center in ((.25, 692), (.58, 800), (.88, 908), (1.18, 800)):
+    # Allow the selection spring to settle on each step before measuring.
+    for deadline, center in ((.29, 692), (.69, 800), (1.09, 908), (1.49, 800)):
         time.sleep(max(0, start + deadline - time.monotonic()))
         # Sample the blue top edge above the icons on the 1600x1000 output.
         strip = subprocess.check_output(['grim', '-t', 'ppm', '-g', '540,408 520x6', '-'])
@@ -46,12 +46,11 @@ with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
         assert actual is not None and abs(actual - center) < 3, (actual, center)
     assert keys.wait(timeout=2) == 0
 PY
-    expect_active LumenMail
-    # A panel popup borrows keyboard focus. Alt+Tab must release its grab
-    # even if the user never clicks outside or presses Escape.
-    click 32 18
-    test ! -s "$XDG_RUNTIME_DIR/lumen-active"
-fi
+expect_active LumenMail
+# A panel popup borrows keyboard focus. Alt+Tab must release its grab
+# even if the user never clicks outside or presses Escape.
+click 32 18
+test ! -s "$XDG_RUNTIME_DIR/lumen-active"
 
 # 3. Hold Alt+Tab (1 step -> LumenContacts), capture Light mode desktop screenshot.
 wtype -M alt -k Tab -s 900 -m alt &
@@ -60,25 +59,19 @@ sleep 0.45
 grim /out/switcher-light.png
 wait "$wpid"
 expect_active LumenContacts
-if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-    grep -aq LumenContacts "$XDG_RUNTIME_DIR/lumen-active"
-fi
+grep -aq LumenContacts "$XDG_RUNTIME_DIR/lumen-active"
 
 # 4. Hold Alt+Tab + Tab (2 steps -> LumenCalendar) and verify focus commits on release.
 wtype -M alt -k Tab -s 220 -k Tab -s 350 -m alt
 expect_active LumenCalendar
 
 # 5. Hold Alt+Tab + Escape -> must cancel and keep LumenCalendar active.
-if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-    click 32 18
-    test ! -s "$XDG_RUNTIME_DIR/lumen-active"
-fi
+click 32 18
+test ! -s "$XDG_RUNTIME_DIR/lumen-active"
 wtype -M alt -k Tab -s 250 -k Escape -s 150 -m alt
 sleep 0.25
 expect_active LumenCalendar
-if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-    grep -aq LumenCalendar "$XDG_RUNTIME_DIR/lumen-active"
-fi
+grep -aq LumenCalendar "$XDG_RUNTIME_DIR/lumen-active"
 
 # 6. Hold Alt+Tab + M -> minimizes highlighted window (LumenContacts), capture badge!
 wtype -M alt -k Tab -s 250 -k m -s 750 -k Escape -m alt &
@@ -89,10 +82,8 @@ wait "$wpid"
 expect_active LumenCalendar
 
 # 7. Switch to Dark mode via the LumenStep menu and capture Dark switcher.
-click 32 18
-sleep 0.25
-click 100 274
-sleep 0.6
+wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
+grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 
 # Open switcher and click the rightmost tile (LumenEditor or last open window) with the mouse!
 wtype -M alt -k Tab -s 1200 -m alt &

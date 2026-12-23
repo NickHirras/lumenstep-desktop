@@ -17,8 +17,6 @@ mkdir -p "$out/input"
     bash login/archive --test "$key"
 )
 cp login/{vm-install,vm-check,vm-wifi} desktop/pointer.py "$out/input/"
-rm -f "$out/input/gtk"
-if [[ ${LUMEN_SHELL_UI:-} == gtk ]]; then touch "$out/input/gtk"; fi
 rm -f "$out/input.raw"
 truncate -s "$(($(du -sm "$out/input" | cut -f1) * 5 / 4 + 16))M" "$out/input.raw"
 /usr/sbin/mkfs.ext4 -q -F -d "$out/input" "$out/input.raw"

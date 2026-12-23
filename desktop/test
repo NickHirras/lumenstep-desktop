@@ -16,12 +16,6 @@ click() {
     echo down >&3; sleep .06; echo up >&3
     sleep .35
 }
-# Click a menu heading at its GTK or AppKit position on the test output.
-menu_heading() {
-    local x=$1
-    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then x=$2; fi
-    click "$x" 18
-}
 expect_active() {
     for _ in {1..50}; do
         if wlrctl toplevel list state:active | grep -q "^$1:"; then return; fi
@@ -82,9 +76,8 @@ source /desktop/native-apps-test
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
     sleep .35
     # Opening, closing, and re-opening a top-bar menu without moving the pointer
-    # must register every click in both GTK and AppKit shell renderers.
-    star_x=26
-    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then star_x=22; fi
+    # must register every click.
+    star_x=22
     point "$star_x" 18
     grim -g '0,40 180x140' /out/panel-menu-closed-0.png
     echo down >&3; sleep .06; echo up >&3; sleep .35
@@ -132,7 +125,7 @@ PY
     sleep .4
     test "$(timeout 3 wl-paste -n)" = "North Shore — Café"
     wl-paste --list-types | grep -q application/x-lumen-gnustep-owner
-    menu_heading 214 200
+    click 200 18
     point 300 86
     grim /out/native-gallery.png
     click 300 86
@@ -149,10 +142,10 @@ PY
     point 1450 700
     grim /out/native-editor.png
     python3 /desktop/check-editor-menu.py Formatted
-    menu_heading 238 226
+    click 226 18
     click 337 86
     python3 /desktop/check-editor-menu.py Source
-    menu_heading 238 226
+    click 226 18
     grim /out/native-editor-checkmarks.png
     click 337 55
     python3 /desktop/check-editor-menu.py Formatted
@@ -228,16 +221,14 @@ PY
         point 821 218
         point 998 185
         echo up >&3; sleep .3
-        menu_heading 161 158
-        if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
-            # Cross back over the app name. It shares the star's system menu
-            # in both editors. Returning to File must restore its own popup.
-            point 70 18
-            grim -t ppm -g '20,50 108x24' "/out/$app-name.ppm"
-            point 32 18
-            grim -t ppm -g '20,50 108x24' - | cmp - "/out/$app-name.ppm"
-            point 158 18
-        fi
+        click 158 18
+        # Cross back over the app name. It shares the star's system menu
+        # in both editors. Returning to File must restore its own popup.
+        point 70 18
+        grim -t ppm -g '20,50 108x24' "/out/$app-name.ppm"
+        point 32 18
+        grim -t ppm -g '20,50 108x24' - | cmp - "/out/$app-name.ppm"
+        point 158 18
         point 235 55
         grim "/out/native-$app-drop.png"
         click 235 55
@@ -251,7 +242,7 @@ PY
         expect_active "$app"
         click 921 411
         if [[ $app == mousepad ]]; then
-            menu_heading 199 200
+            click 200 18
             click 263 185   # Edit → Paste
         else
             wtype -M ctrl -k v -m ctrl
@@ -260,9 +251,9 @@ PY
         wtype -d 25 " $app"
         sleep .25
         if [[ $app == mousepad ]]; then
-            menu_heading 199 200
+            click 200 18
             click 263 314   # Edit → Select All
-            menu_heading 199 200
+            click 200 18
             click 263 155   # Edit → Copy
         else
             wtype -M ctrl -k a -s 200 -k c -m ctrl

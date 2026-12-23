@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Unit and offscreen Cairo rendering tests for the Force Quit overlay card."""
+"""Unit and shell integration tests for the Force Quit overlay card."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -11,15 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
-import cairo
-from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette
-from switcher import AppResolver, compute_layout, draw_switcher
+from switcher import AppResolver, compute_layout
 from unresponsive import (
     PromptState,
     build_prompt_copy,
     compute_card_anchor,
     compute_card_layout,
-    render_card,
 )
 
 
@@ -93,43 +89,23 @@ class TestUnresponsiveOverlay(unittest.TestCase):
         self.assertLessEqual(left3 + 476 - 28, 1600)
         self.assertLessEqual(top3 + 220 - 34, 1000)
 
-    def test_render_light_and_dark_cards(self):
-        resolver = AppResolver()
-        out_dir = Path(os.environ['LUMEN_OUT']) if 'LUMEN_OUT' in os.environ else None
-        for scheme, reason, shared in (
-            ('light', 'unresponsive', 1),
-            ('dark', 'force_quit', 2),
-        ):
-            prompt = _sample_prompt(reason, shared)
-            layout = compute_card_layout(prompt)
-            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, layout.surface_w, layout.surface_h)
-            ctx = cairo.Context(surf)
-            render_card(ctx, layout, prompt, resolver, scheme=scheme, hover='primary')
-            data = bytes(surf.get_data())
-            non_zero = sum(1 for b in data[3::4] if b > 0)
-            self.assertGreater(non_zero, layout.card.w * layout.card.h * 0.8)
-            if out_dir and out_dir.is_dir():
-                surf.write_to_png(str(out_dir / f'unit-unresponsive-{scheme}.png'))
 
-    def test_switcher_renders_unresponsive_badge(self):
-        resolver = AppResolver()
+    def test_switcher_marks_only_the_unresponsive_window(self):
+        from unittest.mock import Mock, patch
+        from native_dialogs import NativeDialogs
+        layers = Mock(scales={})
+        dialogs = NativeDialogs(layers)
+        dialogs.show = Mock()
         windows = [
-            {'app_id': 'LumenEditor', 'title': 'Notes', 'minimized': False, 'focused': True, 'unresponsive': True},
-            {'app_id': 'GWorkspace', 'title': 'Files', 'minimized': False, 'focused': False, 'unresponsive': False},
+            dict(app_id='LumenEditor', title='Notes', focused=True, unresponsive=True),
+            dict(app_id='GWorkspace', title='Files'),
         ]
-        layout = compute_layout(len(windows), 1600, has_duplicates=False)
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, layout.canvas_w, layout.canvas_h)
-        ctx = cairo.Context(surf)
-        draw_switcher(
-            ctx, layout, windows,
-            selected=0, anim_sel=0.0, scroll=0.0, hover=None, opacity=1.0,
-            palette=compute_palette('light', DEFAULT_ACCENT, False),
-            font_family=DEFAULT_FONT_FAMILY,
-            resolver=resolver,
-        )
-        data = bytes(surf.get_data())
-        non_zero = sum(1 for b in data[3::4] if b > 0)
-        self.assertGreater(non_zero, 10000)
+        switcher = Mock(windows=windows, layout=compute_layout(2, 1600, has_duplicates=False),
+                        resolver=AppResolver(), output_name='test', selected=0, target_scroll=0)
+        with patch('native_dialogs.Gtk.Settings') as settings:
+            settings.get_default.return_value.get_property.return_value = True
+            dialogs.switcher(switcher)
+        self.assertEqual([t['hung'] for t in dialogs.show.call_args.kwargs['tiles']], [True, False])
 
 
 if __name__ == '__main__':
