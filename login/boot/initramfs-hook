@@ -4,13 +4,20 @@
 # administrator's replacement init-premount script alone.
 set -eu
 if [ "${1-}" = prereqs ]; then echo plymouth; exit 0; fi
-early="$DESTDIR/scripts/init-top/lumenstep"
+stock=/usr/share/initramfs-tools/scripts
+udev="$DESTDIR/scripts/init-top/udev"
 premount="$DESTDIR/scripts/init-premount/plymouth"
 if [ ! -f "$DESTDIR/usr/share/plymouth/themes/lumenstep/lumenstep.plymouth" ] ||
-   ! cmp -s /usr/share/initramfs-tools/scripts/init-premount/plymouth "$premount"; then
-    rm -f "$early"
+   ! cmp -s "$stock/init-premount/plymouth" "$premount" ||
+   ! cmp -s "$stock/init-top/udev" "$udev" ||
+   ! grep -Fxq 'udevadm trigger --type=devices --action=add' "$udev"; then
     exit 0
 fi
+
+# Start only after udev has queued device events. Waiting until the end
+# of init-top would also wait for slow GPU probes in udevadm settle.
+install -m755 /usr/lib/lumenstep/boot/early-splash "$DESTDIR/scripts/lumenstep-early"
+sed -i '/^udevadm trigger --type=devices --action=add$/a /scripts/lumenstep-early || true' "$udev"
 
 # Debian's script unconditionally creates /run/plymouth and starts the
 # daemon. Retry at the normal point only if the early daemon isn't alive.

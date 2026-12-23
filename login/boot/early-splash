@@ -2,12 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run before init-top/udev waits for every device to settle. The hook
 # leaves the normal init-premount entry point available as a fallback.
-[ "${1-}" != prereqs ] || exit 0
 [ -x /scripts/lumenstep-plymouth ] || exit 0
 [ -f /usr/share/plymouth/themes/lumenstep/lumenstep.plymouth ] || exit 0
 [ -c /dev/fb0 ] && [ -r /sys/class/graphics/fb0/name ] || exit 0
-read -r driver </sys/class/graphics/fb0/name || exit 0
-[ "$driver" = "EFI VGA" ] || exit 0
 
 read -r args </proc/cmdline || exit 0
 case " $args " in
@@ -15,6 +12,13 @@ case " $args " in
 esac
 case " $args " in *" quiet "*) ;; *) exit 0 ;; esac
 case " $args " in *" splash "*) ;; *) exit 0 ;; esac
+
+# A devtmpfs node can exist before libudev sees an initialized device.
+# Plymouth falls back to text permanently if its first scan finds none.
+# Recheck the owner after the wait in case native DRM replaced EFI.
+udevadm wait --initialized=yes --timeout=1 /dev/fb0 2>/dev/null || exit 0
+read -r driver 2>/dev/null </sys/class/graphics/fb0/name || exit 0
+[ "$driver" = "EFI VGA" ] || exit 0
 
 # A DRM device wins as soon as it appears. On slow GPUs let Plymouth
 # use the EFI framebuffer after one second and follow udev to native DRM.

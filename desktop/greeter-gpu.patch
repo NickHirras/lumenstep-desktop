@@ -1,0 +1,26 @@
+--- a/backend/session/session.c
++++ b/backend/session/session.c
+@@ -15,6 +15,7 @@
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
+ #include "backend/session/session.h"
++#include "greeter-gpu.h"
+ #include "util/time.h"
+ 
+ #include <libseat.h>
+@@ -527,6 +528,15 @@
+ 			}
+ 		}
+ 
++		// Opening a render-only laptop GPU here can wake it from runtime
++		// suspend. Keep the regular device monitor and explicit GPU lists.
++		if (getenv("LUMEN_GREETER_DIR") && pci && !is_boot_vga &&
++				lumen_writeback_only(path, udev_device_get_sysname(dev))) {
++			wlr_log(WLR_INFO, "Greeter skipping writeback-only %s", path);
++			udev_device_unref(dev);
++			continue;
++		}
++
+ 		struct wlr_device *wlr_dev =
+ 			session_open_if_kms(session, udev_device_get_devnode(dev));
+ 		if (!wlr_dev) {

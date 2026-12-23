@@ -8,6 +8,11 @@ if [[ ${1:-} != container ]]; then
 fi
 test -f /run/.containerenv
 python3 -B /src/login/greeter/test_power.py
+(
+    cd "$(mktemp -d)"
+    cc -Wall -Wextra -Werror -I/src/desktop /src/login/greeter/test-gpu.c -o test-gpu
+    ./test-gpu
+)
 export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2
 dpkg-deb -x /src/build/packages/lumenstep-greeter_*.deb /tmp/greeter

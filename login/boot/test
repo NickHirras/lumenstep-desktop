@@ -40,22 +40,40 @@ scripts=/usr/share/initramfs-tools/scripts
 image=$(mktemp -d)
 cp -r "$scripts" "$image/"
 DESTDIR="$image" "$hook"
-test ! -e "$image/scripts/init-top/lumenstep"
+test ! -e "$image/scripts/lumenstep-early"
+cmp "$scripts/init-top/udev" "$image/scripts/init-top/udev"
 cmp "$scripts/init-premount/plymouth" "$image/scripts/init-premount/plymouth"
 mkdir -p "$image/usr/share/plymouth/themes"
 cp -r /usr/share/plymouth/themes/lumenstep "$image/usr/share/plymouth/themes/"
-cp "$scripts/init-top/lumenstep" "$image/scripts/init-top/"
+# Never rewrite a local udev override.
+echo '# local override' >>"$image/scripts/init-top/udev"
+DESTDIR="$image" "$hook"
+test ! -e "$image/scripts/lumenstep-early"
+cp "$scripts/init-top/udev" "$image/scripts/init-top/"
 DESTDIR="$image" "$hook"
 cmp "$scripts/init-premount/plymouth" "$image/scripts/lumenstep-plymouth"
 (
     cd "$image"
-    for entry in init-top/lumenstep init-premount/plymouth; do
+    awk '/^udevadm trigger --type=devices/ {trigger=NR}
+         /^\/scripts\/lumenstep-early/ {early=NR}
+         /^udevadm settle/ {settle=NR}
+         END {exit !(trigger && trigger < early && early < settle)}' scripts/init-top/udev
+    for entry in lumenstep-early init-premount/plymouth; do
         sed -i -e 's|/scripts/|./scripts/|g' -e 's|/dev/fb0|/dev/null|g' \
             -e 's|/sys/class/graphics/fb0/name|driver|g' -e 's|/proc/cmdline|cmdline|g' \
             -e 's|/run/plymouth|./runtime|g' -e 's|/usr/sbin/plymouthd|./daemon|g' \
             -e 's|/usr/bin/plymouth|./client|g' "scripts/$entry"
     done
-    early=scripts/init-top/lumenstep
+    early=scripts/lumenstep-early
+    export PATH="$PWD:$PATH"
+    cat >udevadm <<'WAIT'
+#!/bin/sh
+[ "$*" = 'wait --initialized=yes --timeout=1 /dev/null' ] || exit 1
+[ -f ready ] || exit 1
+if [ -f takeover ]; then echo virtio_gpudrmfb >driver; fi
+WAIT
+    chmod +x udevadm
+    touch ready
     later=scripts/init-premount/plymouth
     test "$("$later" prereqs)" = udev
     printf '#!/bin/sh\necho retried >>calls\n' >scripts/lumenstep-plymouth
@@ -72,7 +90,13 @@ cmp "$scripts/init-premount/plymouth" "$image/scripts/lumenstep-plymouth"
     echo virtio_gpudrmfb >driver
     "$early"
     echo 'EFI VGA' >driver
-    "$early" prereqs
+    rm ready
+    "$early"
+    touch ready takeover
+    "$early"
+    test "$(cat driver)" = virtio_gpudrmfb
+    rm takeover
+    echo 'EFI VGA' >driver
     test ! -e calls
     mkdir -p runtime
     echo custom >runtime/plymouthd.defaults

@@ -68,8 +68,8 @@
 <p>The boot theme applies to the whole computer, even if you use several desktops. The minimal session and windowed demo leave your boot settings alone.</p></div>
 <div><p>Starting with 0.11, the full desktop requires <code>lumenstep-boot</code>. APT includes it on new installs and upgrades even if you skip recommended packages.</p>
 <p>The package keeps any GRUB theme you’ve chosen, selects LumenStep in Plymouth and rebuilds the startup files (initramfs). Let APT finish before restarting.</p>
-<p><strong>In development</strong> · On high-resolution displays, LumenStep can double the size of the GRUB menu text and loading messages automatically. Dusk stays on screen while GRUB loads Linux. On many UEFI computers, the startup screen can appear while Linux loads the graphics driver. Plymouth enlarges labels and prompts on high-resolution screens.</p>
-<p>On a quiet boot, Lumen Greeter switches consoles before Plymouth closes and draws Dusk as soon as it takes control of the display. You may still see early diagnostics or a brief blank screen when the graphics driver or greeter takes over.</p>
+<p><strong>In development</strong> · On high-resolution displays, LumenStep can double the size of the GRUB menu text and loading messages automatically. Dusk stays on screen while GRUB loads Linux. On supported UEFI computers, LumenStep checks that the firmware display is ready so it can show Dusk while Linux loads the graphics driver. Plymouth enlarges labels and prompts on high-resolution screens.</p>
+<p>On a quiet boot, Lumen Greeter switches consoles before Plymouth closes and draws Dusk as soon as it takes control of the display. On laptops with two GPUs, the greeter can leave the second GPU asleep when it has no display ports. You may still see early diagnostics or a brief blank screen when the graphics driver or greeter takes over.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/login/README.md#startup-and-shutdown">Boot settings and recovery ↗</a></div>
 </section>
 </main>
