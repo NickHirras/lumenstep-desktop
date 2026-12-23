@@ -4628,15 +4628,19 @@ class MCPController:
         sw = getattr(self.desktop, 'switcher', None)
         if sw is None:
             return False
+        needle = target_app_id.casefold()
+        short_needle = needle[5:] if needle.startswith('lumen') and len(needle) > 5 else needle
+
+        def _matches_target(w: dict) -> bool:
+            aid = str(w.get('app_id') or '').casefold()
+            return needle in aid or (bool(short_needle) and short_needle in aid)
+
         wins = self._tool_windows_list()
         asst_win = next(
             (w for w in wins if 'assistant' in w['app_id'].casefold() or 'assistant' in w['title'].casefold()),
             None,
         )
-        tgt_win = next(
-            (w for w in wins if target_app_id.casefold() in w['app_id'].casefold()),
-            None,
-        )
+        tgt_win = next((w for w in wins if _matches_target(w)), None)
         if not os.environ.get('WAYLAND_DISPLAY'):
             if tgt_win and tgt_win.get('view_id') and hasattr(sw, 'focus_view'):
                 sw.focus_view(tgt_win['view_id'])
@@ -4647,6 +4651,22 @@ class MCPController:
             tiled = True
         if tgt_win and tgt_win.get('view_id'):
             self._tool_windows_arrange({'view_id': tgt_win['view_id'], 'placement': 'right'})
+            tiled = True
+        elif GLib is not None:
+            attempts = {'left': 25}
+
+            def _retry_tile_right() -> bool:
+                if self.desktop is None or attempts['left'] <= 0:
+                    return False
+                attempts['left'] -= 1
+                cur_wins = self._tool_windows_list()
+                found = next((w for w in cur_wins if _matches_target(w) and w.get('view_id')), None)
+                if found is None:
+                    return True
+                self._tool_windows_arrange({'view_id': found['view_id'], 'placement': 'right'})
+                return False
+
+            GLib.timeout_add(150, _retry_tile_right)
             tiled = True
         return tiled
 
