@@ -21,9 +21,10 @@ rm -rf "$bundle"
 mkdir -p "$bundle/Resources"
 echo '{ NSExecutable = ProjectCenterLumen; NSPrincipalClass = ProjectCenterLumen; }' >"$bundle/Resources/Info-gnustep.plist"
 # shellcheck disable=SC2046
-gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Wno-deprecated-declarations -shared \
+gcc $(gnustep-config --objc-flags) $(pkg-config --cflags gio-2.0) -std=gnu11 -O2 -Wall -Wno-deprecated-declarations -shared \
     -I "$headers" -I "$source" ${KIT_INCLUDE:+-I "$KIT_INCLUDE"} \
-    -o "$bundle/ProjectCenterLumen" "$here"/src/*.m $(gnustep-config --gui-libs)
+    -o "$bundle/ProjectCenterLumen" "$here"/src/*.m $(gnustep-config --gui-libs) $(pkg-config --libs gio-2.0)
+rm -f "$bundle/ProjectCenterLumen.d"
 mkdir -p "$bundle/Resources/Samples" "$bundle/Resources/Templates"
 cp -r "$here/sample/Tidewatch" "$bundle/Resources/Samples/"
 cp -r "$here/template/Application" "$here/template/Visual" "$here/template/Reader" \

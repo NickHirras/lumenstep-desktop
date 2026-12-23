@@ -13,7 +13,7 @@ root_out=$PWD/build/mcp-test
 rm -rf "$root_out" && mkdir -p "$root_out"
 
 echo "=== Suite 1: lumen-mcp Unit, Security Tier & Offline Store Tests ==="
-python3 -B -m unittest desktop/test_lumen_mcp.py
+python3 -B -m unittest desktop/test_lumen_mcp.py desktop/test_project_studio.py
 
 if [[ ! -d build/Lumen.theme ]]; then
     podman run --rm --init --network=none --cpus=4 \

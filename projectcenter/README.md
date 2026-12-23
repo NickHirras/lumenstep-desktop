@@ -55,6 +55,14 @@ that plots a day of tide levels. It also builds with `make` alone.
 
 Install [Interface Builder](../gorm/README.md) for visual editing. The form, reader, widget and Tidewatch need only ProjectCenter and the developer headers.
 
+## Assistant & Desktop MCP
+
+`ProjectCenterLumen.bundle` exports `org.lumenstep.MCP` (`GetContext` and `Perform`) on the session bus under `org.lumenstep.projectcenter` while ProjectCenter is running, and `lumen-mcp` exposes `projectcenter_*` tools (`desktop/project_studio.py`) so coding agents in **Assistant** (`Super+A`) and external MCP clients can scaffold, compile, inspect and launch native Objective-C / LumenKit applications:
+
+- `projectcenter_list_templates` and `projectcenter_get_active_window` (Tier 1 · Read) list first-party starters (`form`, `reader`, `visual`, `tidewatch`) and user projects, and query live workspace paths, active tab, dirty buffers, build/run phase and parsed `LPCIssue` diagnostics (`path`, `line`, `column`, `level`, `message`).
+- `projectcenter_open_project` (Tier 2 · Draft & Window Control) opens a project in ProjectCenter at an optional file and 1-based line (`open_project` / `open_file_line`), or runs the built `.app` on native Wayland (`action: "run_app"`).
+- `projectcenter_create_project` and `projectcenter_build_project` (Tier 3 · Write, inline approval in Safe Mode) scaffold validated PascalCase `.pcproj` + `GNUmakefile` + LumenKit sources (with optional `app_controller_h` / `app_controller_m` overrides) and run `nice -n 15 make -j2` with structured GCC / linker line-and-column diagnostics, attaching **Open \<Name\> in ProjectCenter** and **Launch \<Name\>.app** outcome chips in Assistant.
+
 ## Closing a project
 
 Ctrl+W closes a tab when several are open. With a single tab it requests window close. Ctrl+Shift+W addresses the whole window. After save checks, closing the last idle project exits ProjectCenter. Minimized projects still count. Use ProjectCenter → Welcome to open the launcher explicitly.
@@ -133,6 +141,7 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 | `src/Workspace.m`, `Navigator.m`, `Editor.m`, `Panel.m` | The project window |
 | `src/Welcome.m`, `NewFile.m`, `Commands.m`, `Menu.m` | Other windows, main menu, menu drawing |
 | `src/Core.m`, `Core.h` | Icons, compiler message and symbol parsing, colors |
+| `src/MCP.m` | Session D-Bus `org.lumenstep.MCP` (`org.lumenstep.projectcenter`) live workspace and build bridge |
 | `sample/`, `template/`, `src/Visual.m` | Tidewatch, starter sources and the Gorm archive writer |
 | `run`, `session`, `test.sh`, `window_rules.py` | Container scripts |
 

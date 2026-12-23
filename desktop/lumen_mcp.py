@@ -1153,6 +1153,90 @@ TOOL_DEFINITIONS: list[dict] = [
             ['widget_id'],
         ),
     },
+    # --- ProjectCenter Personal Software Studio (Native LumenKit App Builder) ---
+    {
+        'name': 'projectcenter_list_templates',
+        'tier': TIER_READ,
+        'description': 'List first-party native Objective-C / LumenKit application templates (form, reader, visual, tidewatch) and existing ProjectCenter projects in allowed project folders.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Optional project root directory inside allowed folders to inspect.'},
+            }
+        ),
+    },
+    {
+        'name': 'projectcenter_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Inspect live ProjectCenter IDE state over org.lumenstep.MCP: open workspace project paths, active editor tab file, dirty unsaved files, active build/run status, and parsed compiler issues (path, line, column, level, message).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'projectcenter_create_project',
+        'tier': TIER_WRITE,
+        'description': 'Scaffold a complete native Objective-C / LumenKit Wayland application project (.pcproj, GNUmakefile, main.m, AppController.h/.m, Info-gnustep.plist, plus MainMenu.gorm when template is visual). Supports optional app_controller_h and app_controller_m custom Objective-C source overrides.',
+        'inputSchema': _schema(
+            {
+                'project_name': {
+                    'type': 'string',
+                    'description': 'PascalCase project name matching ^[A-Z][A-Za-z0-9]{1,31}$ (no spaces, hyphens, or path separators).',
+                },
+                'template': {
+                    'type': 'string',
+                    'enum': ['form', 'reader', 'visual', 'tidewatch'],
+                    'description': 'Starter template: form (LMForm), reader (LMReader), visual (.gorm Interface Builder), or tidewatch (chart sample). Defaults to form.',
+                },
+                'directory': {
+                    'type': 'string',
+                    'description': 'Optional space-free parent folder inside allowed folders (defaults to ~/LumenStep/Documents/Projects, ~/Documents/Projects, or the active workspace folder).',
+                },
+                'app_controller_h': {
+                    'type': 'string',
+                    'description': 'Optional custom Objective-C header source for AppController.h.',
+                },
+                'app_controller_m': {
+                    'type': 'string',
+                    'description': 'Optional custom Objective-C implementation source for AppController.m.',
+                },
+                'keep_both': {
+                    'type': 'boolean',
+                    'description': 'If true and the project folder already exists, allocate a space-free sibling name (e.g. MyApp2) instead of failing (default false).',
+                },
+            },
+            ['project_name'],
+        ),
+    },
+    {
+        'name': 'projectcenter_build_project',
+        'tier': TIER_WRITE,
+        'description': 'Compile a LumenKit / ProjectCenter project (`nice -n 15 make -j2`, 45 s timeout) and parse GCC / Objective-C compiler and linker output into structured line/column diagnostics.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Path to the project folder (or its .pcproj).'},
+                'clean': {'type': 'boolean', 'description': 'Run make clean before building (default false).'},
+            },
+            ['path'],
+        ),
+    },
+    {
+        'name': 'projectcenter_open_project',
+        'tier': TIER_DRAFT,
+        'description': "Open a project in ProjectCenter at an optional source file and 1-based line ('open_ide'), or launch the built native Wayland .app ('run_app').",
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Path to the project folder (or .pcproj / .app) inside allowed folders.'},
+                'action': {
+                    'type': 'string',
+                    'enum': ['open_ide', 'run_app'],
+                    'description': "Open in ProjectCenter ('open_ide', default) or run the built .app on native Wayland ('run_app').",
+                },
+                'file': {'type': 'string', 'description': 'Optional source file (relative to project or absolute) to focus in ProjectCenter.'},
+                'line': {'type': 'integer', 'description': 'Optional 1-based line number to jump to in ProjectCenter.'},
+                'column': {'type': 'integer', 'description': 'Optional 1-based column number to jump to in ProjectCenter.'},
+                'open_beside': {'type': 'boolean', 'description': 'Tile ProjectCenter or the launched app beside Assistant (default false).'},
+            },
+            ['path'],
+        ),
+    },
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1463,6 +1547,58 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
                 'icon': 'sliders',
             },
         ]
+
+    if name in ('projectcenter_create_project', 'projectcenter_build_project', 'projectcenter_open_project'):
+        proj_path = str(result.get('project_path') or result.get('path') or args.get('path') or '').strip()
+        if not proj_path:
+            return []
+        p_obj = Path(proj_path)
+        if p_obj.name == 'PC.project':
+            p_obj = p_obj.parent
+        if p_obj.suffix in ('.pcproj', '.app'):
+            p_obj = p_obj.parent
+        proj_dir_str = str(p_obj)
+        proj_name = (
+            str(result.get('project_name') or result.get('name') or args.get('project_name') or p_obj.name).strip()
+            or p_obj.name
+        )
+        open_chip: dict = {
+            'label': f'Open {proj_name} in ProjectCenter',
+            'action': 'open_projectcenter',
+            'path': proj_dir_str,
+            'project_name': proj_name,
+            'icon': 'document',
+        }
+        opt_file = str(result.get('file') or args.get('file') or '').strip()
+        raw_ln = result.get('line') if result.get('line') is not None else args.get('line')
+        ln = int(raw_ln) if isinstance(raw_ln, (int, float)) and not isinstance(raw_ln, bool) and int(raw_ln) > 0 else 0
+        if opt_file:
+            open_chip['file'] = opt_file
+        if ln > 0:
+            open_chip['line'] = ln
+        chips = [open_chip]
+
+        exe_path = str(result.get('executable') or '').strip()
+        is_built = bool(result.get('built'))
+        if not exe_path and (p_obj / f'{proj_name}.app' / proj_name).is_file():
+            cand_exe = p_obj / f'{proj_name}.app' / proj_name
+            if os.access(cand_exe, os.X_OK):
+                exe_path = str(cand_exe)
+                is_built = True
+        elif exe_path and not is_built:
+            is_built = Path(exe_path).is_file() and os.access(exe_path, os.X_OK)
+        if is_built and exe_path:
+            chips.append(
+                {
+                    'label': f'Launch {proj_name}.app',
+                    'action': 'launch_project_app',
+                    'path': exe_path,
+                    'project_path': proj_dir_str,
+                    'project_name': proj_name,
+                    'icon': 'forward',
+                }
+            )
+        return chips
 
     return []
 
@@ -4870,7 +5006,194 @@ class MCPController:
                 allowed_folders=allowed_folders,
             )
 
+        # --- ProjectCenter Personal Software Studio ---
+        if name.startswith('projectcenter_'):
+            return self._dispatch_projectcenter_tool(
+                name,
+                args,
+                full_access=full_access,
+                allowed_folders=allowed_folders,
+            )
+
         raise ValueError(f'Unhandled tool: {name}')
+
+    def _dispatch_projectcenter_tool(
+        self,
+        name: str,
+        args: dict,
+        *,
+        full_access: bool,
+        allowed_folders: list[Path] | None,
+    ) -> dict:
+        import project_studio
+
+        eff_allowed = None if full_access else allowed_folders
+
+        if name == 'projectcenter_list_templates':
+            extra_roots: list[Path] | None = None
+            if args.get('path'):
+                raw_checked = project_studio.reject_symlinks_in_path(args['path'], home_dir=self.home_dir)
+                safe_root = self._check_safe_path(raw_checked, full_access=full_access, allowed_folders=allowed_folders)
+                extra_roots = [safe_root]
+            return project_studio.list_templates_and_projects(
+                home_dir=self.home_dir,
+                allowed_folders=eff_allowed,
+                extra_roots=extra_roots,
+            )
+
+        if name == 'projectcenter_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.projectcenter')
+            if isinstance(ctx, dict):
+                if not full_access:
+                    for key in ('project_paths', 'open_files', 'dirty_files'):
+                        if isinstance(ctx.get(key), list):
+                            ctx[key] = [
+                                p for p in ctx[key]
+                                if isinstance(p, str) and not is_protected_credential_path(p, home=self.home_dir)
+                            ]
+                    for s_key in ('active_project_path', 'active_file', 'active_tab_path'):
+                        val = ctx.get(s_key)
+                        if isinstance(val, str) and val and is_protected_credential_path(val, home=self.home_dir):
+                            ctx[s_key] = ''
+                return ctx
+            return {
+                'ok': True,
+                'running': False,
+                'project_paths': [],
+                'active_project_path': '',
+                'active_project_name': '',
+                'active_file': '',
+                'open_files': [],
+                'dirty_files': [],
+                'phase': 'idle',
+                'building': False,
+                'app_running': False,
+                'status': 'Closed',
+                'error_count': 0,
+                'warning_count': 0,
+                'issues': [],
+            }
+
+        if name == 'projectcenter_create_project':
+            clean_name = project_studio.validate_project_name(args.get('project_name'))
+            if args.get('directory'):
+                raw_parent = project_studio.reject_symlinks_in_path(args['directory'], home_dir=self.home_dir)
+            else:
+                def_root = project_studio.default_project_root(home_dir=self.home_dir, allowed_folders=eff_allowed)
+                raw_parent = project_studio.reject_symlinks_in_path(def_root, home_dir=self.home_dir)
+            safe_parent = self._check_safe_path(raw_parent, full_access=full_access, allowed_folders=allowed_folders)
+            return project_studio.create_lumenkit_project(
+                clean_name,
+                template=str(args.get('template') or 'form'),
+                parent_dir=safe_parent,
+                app_controller_h=args.get('app_controller_h'),
+                app_controller_m=args.get('app_controller_m'),
+                overwrite=False,
+                keep_both=bool(args.get('keep_both', False)),
+                home_dir=self.home_dir,
+                allowed_folders=eff_allowed,
+            )
+
+        if name == 'projectcenter_build_project':
+            raw_pdir = project_studio.normalize_project_dir_arg(args['path'], home_dir=self.home_dir)
+            safe_pdir = self._check_safe_path(raw_pdir, full_access=full_access, allowed_folders=allowed_folders)
+            return project_studio.build_lumenkit_project(
+                safe_pdir,
+                clean=bool(args.get('clean', False)),
+                timeout=45.0,
+                home_dir=self.home_dir,
+            )
+
+        if name == 'projectcenter_open_project':
+            action = str(args.get('action') or 'open_ide').strip().lower()
+            if action not in ('open_ide', 'run_app'):
+                raise ValueError(f'Unsupported projectcenter_open_project action: {action}')
+            raw_target = project_studio.reject_symlinks_in_path(args['path'], home_dir=self.home_dir)
+            self._check_safe_path(raw_target, full_access=full_access, allowed_folders=allowed_folders)
+            raw_pdir = project_studio.normalize_project_dir_arg(raw_target, home_dir=self.home_dir)
+            safe_pdir = self._check_safe_path(raw_pdir, full_access=full_access, allowed_folders=allowed_folders)
+            if not safe_pdir.is_dir():
+                raise FileNotFoundError(f'Project directory not found: {safe_pdir}')
+
+            if action == 'run_app':
+                res = project_studio.launch_lumenkit_app(safe_pdir, home_dir=self.home_dir)
+                if args.get('open_beside') and res.get('ok'):
+                    res['open_beside'] = True
+                    res['tiled_beside'] = self._call_on_main(
+                        lambda: self._tile_app_beside_assistant(str(res.get('project_name') or ''))
+                    )
+                return res
+
+            info = project_studio.inspect_project_dir(safe_pdir)
+            opt_file_raw = str(args.get('file') or '').strip()
+            resolved_file: Path | None = None
+            raw_ln = args.get('line')
+            line = max(0, int(raw_ln)) if isinstance(raw_ln, (int, float)) and not isinstance(raw_ln, bool) else 0
+            raw_col = args.get('column')
+            col = max(1, int(raw_col)) if isinstance(raw_col, (int, float)) and not isinstance(raw_col, bool) else 1
+            if opt_file_raw:
+                cand_file = Path(opt_file_raw)
+                full_raw = cand_file if cand_file.is_absolute() else (safe_pdir / cand_file)
+                checked_file = project_studio.reject_symlinks_in_path(full_raw, home_dir=self.home_dir)
+                resolved_file = self._check_safe_path(checked_file, full_access=full_access, allowed_folders=allowed_folders)
+                if not resolved_file.is_file():
+                    raise FileNotFoundError(f'Source file not found: {resolved_file}')
+
+            perform_args: dict = {'path': str(safe_pdir)}
+            if resolved_file is not None:
+                perform_args['file'] = str(resolved_file)
+                if line > 0:
+                    perform_args['line'] = line
+                    perform_args['column'] = col
+
+            res = self._dbus_app_mcp_perform('org.lumenstep.projectcenter', 'open_project', perform_args)
+            if res is not None and resolved_file is not None and line > 0:
+                line_res = self._dbus_app_mcp_perform(
+                    'org.lumenstep.projectcenter',
+                    'open_file_line',
+                    {'path': str(resolved_file), 'line': line, 'column': col},
+                )
+                if isinstance(line_res, dict) and line_res.get('ok'):
+                    res = line_res
+            if res is None:
+                launched = self._launch_native_app('ProjectCenter', [str(safe_pdir)], fallback_script='projectcenter/start')
+                if (
+                    launched
+                    and resolved_file is not None
+                    and line > 0
+                    and Gio is not None
+                    and os.environ.get('WAYLAND_DISPLAY')
+                    and threading.current_thread() is not threading.main_thread()
+                ):
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        time.sleep(0.12)
+                        line_res = self._dbus_app_mcp_perform(
+                            'org.lumenstep.projectcenter',
+                            'open_file_line',
+                            {'path': str(resolved_file), 'line': line, 'column': col},
+                        )
+                        if isinstance(line_res, dict) and line_res.get('ok'):
+                            break
+
+            out = {
+                'ok': True,
+                'action': 'open_ide',
+                'project_name': info['name'],
+                'project_path': str(safe_pdir),
+                'pcproj': info['pcproj'],
+                'built': info['built'],
+                'app_bundle': info['app_bundle'],
+                'executable': info['executable'],
+                'file': str(resolved_file) if resolved_file is not None else '',
+                'line': line,
+            }
+            if args.get('open_beside'):
+                out['open_beside'] = True
+                out['tiled_beside'] = self._call_on_main(lambda: self._tile_app_beside_assistant('ProjectCenter'))
+            return out
+
+        raise ValueError(f'Unknown ProjectCenter tool: {name}')
 
     def _get_focus_controller(self):
         if self.desktop is not None and getattr(self.desktop, 'focus_session', None) is not None:

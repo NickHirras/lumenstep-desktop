@@ -324,6 +324,10 @@ PCProjectManager *LPCManager(void);
 id LPCMenuController(void);
 void LPCInstallEditorHooks(void);
 void LPCInstallMenus(void);
+void LPCStartMCP(void);
+void LPCStopMCP(void);
+NSDictionary *LPCMCPGetContext(void);
+NSDictionary *LPCMCPPerform(NSString *operation, NSDictionary *arguments);
 // Softens the rules, wells and gray labels of an upstream panel.
 void LPCPolish(NSView *view);
 // A text color that follows later changes of the desktop appearance.

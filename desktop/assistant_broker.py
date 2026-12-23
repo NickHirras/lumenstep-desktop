@@ -2143,6 +2143,7 @@ class AssistantBroker:
                 'Recorder': ('LumenRecorder', 'org.lumenstep.recorder'),
                 'Watch': ('LumenWatch', 'org.lumenstep.tv'),
                 'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
+                'ProjectCenter': ('ProjectCenter', 'org.lumenstep.projectcenter'),
             }
             if app_name not in allowed_apps:
                 return {'ok': False, 'error': f'Unsupported app target: {app_name}'}
@@ -2164,6 +2165,78 @@ class AssistantBroker:
 
             self._run_on_desktop_main(_focus_or_open)
             return {'ok': True, 'action': action, 'app': app_name}
+
+        if action == 'open_projectcenter':
+            from lumen_mcp import is_protected_credential_path
+            import project_studio
+
+            if not raw_path or not Path(raw_path).exists():
+                msg = f"Project is no longer at {Path(raw_path).name if raw_path else 'that location'}."
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = msg
+                self._broadcast_state()
+                return {'ok': False, 'error': msg}
+            try:
+                checked = project_studio.normalize_project_dir_arg(raw_path, home_dir=self.home_dir)
+            except ValueError as exc:
+                return {'ok': False, 'error': str(exc)}
+            if is_protected_credential_path(checked, home=self.home_dir):
+                return {'ok': False, 'error': 'Access to credential directories is blocked.'}
+            opt_file = str(outcome.get('file') or '').strip()
+            raw_ln = outcome.get('line')
+            ln = int(raw_ln) if isinstance(raw_ln, (int, float)) and not isinstance(raw_ln, bool) and int(raw_ln) > 0 else 0
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                perf_args: dict = {'path': str(checked)}
+                if opt_file:
+                    perf_args['file'] = opt_file
+                if ln > 0:
+                    perf_args['line'] = ln
+                res = mcp._dbus_app_mcp_perform('org.lumenstep.projectcenter', 'open_project', perf_args)
+                if isinstance(res, dict) and res.get('ok'):
+                    return {'ok': True, 'action': action, 'path': str(checked)}
+            self._run_on_desktop_main(
+                lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('ProjectCenter', args=[str(checked)])
+            )
+            return {'ok': True, 'action': action, 'path': str(checked)}
+
+        if action == 'launch_project_app':
+            from lumen_mcp import is_protected_credential_path
+            import project_studio
+
+            target_str = raw_path or str(outcome.get('project_path') or '').strip()
+            if not target_str or not Path(target_str).exists():
+                msg = f"Application binary is no longer at {Path(target_str).name if target_str else 'that location'}."
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = msg
+                self._broadcast_state()
+                return {'ok': False, 'error': msg}
+            try:
+                checked = project_studio.reject_symlinks_in_path(target_str, home_dir=self.home_dir)
+            except ValueError as exc:
+                return {'ok': False, 'error': str(exc)}
+            if is_protected_credential_path(checked, home=self.home_dir):
+                return {'ok': False, 'error': 'Access to credential directories is blocked.'}
+            try:
+                launch_res = project_studio.launch_lumenkit_app(checked, home_dir=self.home_dir)
+            except FileNotFoundError as exc:
+                msg = str(exc)
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = msg
+                self._broadcast_state()
+                return {'ok': False, 'error': msg}
+            return {
+                'ok': True,
+                'action': action,
+                'path': str(checked),
+                'launched': bool(launch_res.get('launched')),
+            }
 
         if action == 'show_focus':
             def _open_focus():

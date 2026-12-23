@@ -28,6 +28,7 @@ static void finishLaunching(id self, SEL cmd, NSNotification *note) {
     if ([[self prefController] boolForKey:@"DisplayLog"]) [[self logController] showPanel];
     [[NSNotificationCenter defaultCenter] postNotificationName:PCAppDidInitNotification object:nil];
     [[LPCCommands shared] install];
+    LPCStartMCP();
     if (![[[self projectManager] loadedProjects] count] && !opening) [LPCWelcome show];
 }
 
@@ -130,6 +131,7 @@ static BOOL askToSave(id self, SEL cmd, id manager, NSString *save, NSString *di
 }
 
 static void willTerminate(id self, SEL cmd, NSNotification *note) {
+    LPCStopMCP();
     // Upstream also deletes ~/PCExample here. The rest of its cleanup stays.
     id preferences=[self prefController];
     NSString *root=[preferences stringForKey:@"RootBuildDirectory"];
@@ -143,6 +145,11 @@ static void willTerminate(id self, SEL cmd, NSNotification *note) {
 static BOOL reopen(id self, SEL cmd, NSApplication *app, BOOL visible) {
     if (!visible && !terminating && ![[LMLifetime shared] hasWorkOrWindows]) [LPCWelcome show];
     return YES;
+}
+
+static NSDictionary *appMCPContext(id self, SEL cmd) { return LPCMCPGetContext(); }
+static NSDictionary *appMCPPerform(id self, SEL cmd, NSString *op, NSDictionary *args) {
+    return LPCMCPPerform(op, args);
 }
 
 @interface LPCObserver : NSObject
@@ -331,6 +338,8 @@ static void ended(id self, SEL cmd, NSNotification *note) {
     saveModified=LPCHook(NSClassFromString(@"PCSaveModified"),
         NSSelectorFromString(@"saveFilesWithEditorManager:defaultButtonText:alternateButtonText:otherButtonText:"),(IMP)askToSave);
     class_addMethod(app,@selector(applicationShouldHandleReopen:hasVisibleWindows:),(IMP)reopen,"c@:@c");
+    class_addMethod(app,NSSelectorFromString(@"lumenMCPContext"),(IMP)appMCPContext,"@@:");
+    class_addMethod(app,NSSelectorFromString(@"lumenMCPPerform:arguments:"),(IMP)appMCPPerform,"@@:@@");
     preferenceBool=LPCHook(NSClassFromString(@"PCPrefController"),@selector(boolForKey:),(IMP)boolForKey);
 
     removeOriginal=LPCHook([PCProjectManager class],@selector(removeProjectFiles),(IMP)removeFiles);
