@@ -199,7 +199,7 @@ From the checkout root, `./lumen console` runs the client directly. Try `/doctor
 
 ### Developer tools
 
-Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal sends pasted text with bracketed paste and blocks unsafe control sequences (enable **Edit → Confirm Multiline Paste** for an optional review prompt on line breaks). Closing the Terminal window or quitting keeps running shells alive and reopens your tabs and split panes automatically next time; closing an individual tab retires it to the background where **Ctrl+Shift+R** resumes it. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).
+Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal sends pasted text with bracketed paste and blocks unsafe control sequences (enable **Edit → Confirm Multiline Paste** for an optional review prompt on line breaks). Copied images paste into programs that read them from the clipboard, such as Claude Code. Closing the Terminal window or quitting keeps running shells alive and reopens your tabs and split panes automatically next time; closing an individual tab retires it to the background where **Ctrl+Shift+R** resumes it. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
@@ -267,7 +267,7 @@ History starts off. It keeps up to 20 different text and image copies. In person
 
 ### More offline demo features
 
-Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
+Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. GNUstep apps can also read images copied in other apps. Rich text, and images copied from GNUstep apps, are outside the clipboard bridge’s scope.
 
 [![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
 
