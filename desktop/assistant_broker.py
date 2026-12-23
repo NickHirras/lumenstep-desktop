@@ -21,6 +21,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import socket
 import stat
@@ -62,6 +64,163 @@ FOLDER_MODE_LABELS: tuple[str, ...] = (
     'Home Folder (~/)',
     'Custom Folder…',
 )
+
+MAX_EXTERNAL_MCP_SERVERS = 16
+EXTERNAL_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
+RESERVED_EXTERNAL_MCP_IDS = frozenset({'lumenstep'})
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text)
+
+
+def slugify_external_mcp_id(raw_name: str) -> str:
+    cleaned = re.sub(r'[^a-zA-Z0-9_-]+', '-', (raw_name or '').strip().lower()).strip('-_')
+    return cleaned[:32]
+
+
+def validate_external_mcp_entry(
+    entry: dict,
+    *,
+    fallback_id: str = '',
+    allow_derive_id: bool = False,
+) -> dict:
+    """Validate and normalize one external stdio MCP server definition."""
+    if not isinstance(entry, dict):
+        raise ValueError('MCP server entry must be a JSON object.')
+    raw_id = entry.get('id')
+    if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        if fallback_id:
+            sid = str(fallback_id).strip()
+        elif allow_derive_id and isinstance(entry.get('name'), str):
+            sid = slugify_external_mcp_id(entry['name'])
+        else:
+            raise ValueError('MCP server ID is required.')
+    elif isinstance(raw_id, str):
+        sid = raw_id.strip()
+    else:
+        raise ValueError('MCP server ID must be a string.')
+
+    if _has_control_chars(sid) or not EXTERNAL_MCP_ID_RE.fullmatch(sid):
+        raise ValueError('MCP server ID must use 1–32 letters, digits, hyphens, or underscores.')
+    if sid.lower() in RESERVED_EXTERNAL_MCP_IDS:
+        raise ValueError("The 'lumenstep' MCP server ID is reserved for Desktop MCP.")
+
+    raw_cmd = entry.get('command')
+    if not isinstance(raw_cmd, str):
+        raise ValueError(f"MCP server '{sid}' is missing a stdio executable command.")
+    if _has_control_chars(raw_cmd):
+        raise ValueError(f"MCP server '{sid}' command contains unsafe control characters.")
+    cmd = raw_cmd.strip()
+    if not cmd or len(cmd) > 512:
+        raise ValueError(f"MCP server '{sid}' command must not be empty.")
+
+    raw_args = entry.get('args', [])
+    if raw_args is None:
+        args_list: list[str] = []
+    elif isinstance(raw_args, str):
+        if _has_control_chars(raw_args):
+            raise ValueError(f"MCP server '{sid}' arguments contain unsafe control characters.")
+        try:
+            args_list = shlex.split(raw_args) if raw_args.strip() else []
+        except ValueError as exc:
+            raise ValueError(f"Invalid argument quoting for MCP server '{sid}': {exc}") from exc
+    elif isinstance(raw_args, list):
+        if len(raw_args) > 64:
+            raise ValueError(f"MCP server '{sid}' has too many arguments (max 64).")
+        args_list = []
+        for item in raw_args:
+            if not isinstance(item, str):
+                raise ValueError(f"MCP server '{sid}' arguments must all be strings.")
+            if _has_control_chars(item) or len(item) > 512:
+                raise ValueError(f"MCP server '{sid}' arguments contain unsafe or oversized values.")
+            args_list.append(item)
+    else:
+        raise ValueError(f"MCP server '{sid}' args must be a list of strings.")
+
+    raw_name = entry.get('name')
+    if raw_name is None or (isinstance(raw_name, str) and not raw_name.strip()):
+        disp_name = sid
+    elif isinstance(raw_name, str):
+        if _has_control_chars(raw_name):
+            raise ValueError(f"MCP server '{sid}' display name contains control characters.")
+        disp_name = raw_name.strip()[:80]
+    else:
+        raise ValueError(f"MCP server '{sid}' name must be a string.")
+
+    raw_enabled = entry.get('enabled', True)
+    if not isinstance(raw_enabled, bool):
+        raise ValueError(f"MCP server '{sid}' enabled flag must be a boolean.")
+
+    return {
+        'id': sid,
+        'name': disp_name,
+        'command': cmd,
+        'args': args_list,
+        'enabled': raw_enabled,
+    }
+
+
+def parse_external_mcp_json_entries(raw_json: str) -> tuple[list[dict], bool]:
+    """Parse either `{"mcpServers": {...}}` or a single server object.
+
+    Returns `(validated_entries, skipped_reserved_lumenstep)`.
+    """
+    if not isinstance(raw_json, str) or not raw_json.strip():
+        raise ValueError('Clipboard does not contain MCP server JSON.')
+    text_in = raw_json.strip()
+    if len(text_in) > 131072:
+        raise ValueError('MCP JSON snippet is too large.')
+    try:
+        parsed = json.loads(text_in)
+    except ValueError:
+        if text_in.startswith('"mcpServers"'):
+            try:
+                parsed = json.loads('{' + text_in.rstrip(',') + '}')
+            except ValueError as exc:
+                raise ValueError('Invalid MCP server JSON syntax.') from exc
+        else:
+            raise ValueError('Invalid MCP server JSON syntax.') from None
+
+    if not isinstance(parsed, dict):
+        raise ValueError('MCP config must be a JSON object.')
+
+    skipped_lumenstep = False
+    validated: list[dict] = []
+    seen_lower: set[str] = set()
+
+    if 'mcpServers' in parsed:
+        servers_map = parsed.get('mcpServers')
+        if not isinstance(servers_map, dict) or not servers_map:
+            raise ValueError('mcpServers must be a non-empty JSON object.')
+        for key, spec in servers_map.items():
+            if not isinstance(key, str):
+                raise ValueError('MCP server keys must be strings.')
+            clean_key = key.strip()
+            if clean_key.lower() in RESERVED_EXTERNAL_MCP_IDS:
+                skipped_lumenstep = True
+                continue
+            if not isinstance(spec, dict):
+                raise ValueError(f"MCP server '{clean_key}' definition must be an object.")
+            merged = dict(spec)
+            merged['id'] = clean_key
+            item = validate_external_mcp_entry(merged)
+            low = item['id'].lower()
+            if low in seen_lower:
+                raise ValueError(f"Duplicate MCP server ID '{item['id']}' in JSON.")
+            seen_lower.add(low)
+            validated.append(item)
+    else:
+        cand_id = str(parsed.get('id') or '').strip()
+        cand_name = str(parsed.get('name') or '').strip()
+        if cand_id.lower() in RESERVED_EXTERNAL_MCP_IDS or (not cand_id and slugify_external_mcp_id(cand_name) in RESERVED_EXTERNAL_MCP_IDS):
+            skipped_lumenstep = True
+        else:
+            validated.append(validate_external_mcp_entry(parsed, allow_derive_id=True))
+
+    if len(validated) > MAX_EXTERNAL_MCP_SERVERS:
+        raise ValueError(f'At most {MAX_EXTERNAL_MCP_SERVERS} external MCP servers can be configured.')
+    return validated, skipped_lumenstep
 
 
 def default_pref_path() -> Path:
@@ -197,6 +356,7 @@ class AssistantConfig:
     custom_default_folder: str = ''
     full_access_default: bool = False
     custom_agents: list[dict] = field(default_factory=list)
+    external_mcp_servers: list[dict] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path | None = None, *, personal: bool = True) -> 'AssistantConfig':
@@ -238,6 +398,25 @@ class AssistantConfig:
                         }
                     )
             cfg.custom_agents = cleaned
+        raw_ext_mcp = data.get('externalMcpServers')
+        if not isinstance(raw_ext_mcp, list):
+            raw_ext_mcp = data.get('external_mcp_servers')
+        if isinstance(raw_ext_mcp, list):
+            cleaned_mcp: list[dict] = []
+            seen_ids: set[str] = set()
+            for entry in raw_ext_mcp:
+                if len(cleaned_mcp) >= MAX_EXTERNAL_MCP_SERVERS:
+                    break
+                try:
+                    valid = validate_external_mcp_entry(entry)
+                except ValueError:
+                    continue
+                low_id = valid['id'].lower()
+                if low_id in seen_ids:
+                    continue
+                seen_ids.add(low_id)
+                cleaned_mcp.append(valid)
+            cfg.external_mcp_servers = cleaned_mcp
         return cfg
 
     def save(self, path: Path | None = None, *, personal: bool = True) -> bool:
@@ -251,6 +430,7 @@ class AssistantConfig:
                 'customDefaultFolder': self.custom_default_folder,
                 'fullAccessDefault': bool(self.full_access_default),
                 'customAgents': self.custom_agents,
+                'externalMcpServers': self.external_mcp_servers,
             },
             indent=2,
         ).encode('utf-8') + b'\n'
@@ -532,7 +712,182 @@ class AssistantBroker:
                 return s
         return dict(BUILTIN_PROVIDERS[0])
 
-    # --- Settings Snapshot & Mutations ---
+    # --- External MCP Hub & Settings Snapshot ---
+
+    def external_mcp_snapshot(self) -> list[dict]:
+        """Return configured external MCP servers with binary resolution status."""
+        rows: list[dict] = []
+        with self._lock:
+            entries = [dict(e, args=list(e.get('args') or ())) for e in self.config.external_mcp_servers]
+        for entry in entries:
+            resolved = assistant_drivers.find_cli_binary(str(entry.get('command') or ''))
+            available = bool(resolved)
+            enabled = bool(entry.get('enabled', True))
+            args_list = [str(a) for a in (entry.get('args') or ())]
+            args_text = ' '.join(shlex.quote(a) if (' ' in a or not a) else a for a in args_list)
+            cmd_summary = f"{entry['command']} {args_text}".strip()[:160]
+            if not self.personal:
+                status_label = 'Disabled in Preview'
+            elif not enabled:
+                status_label = 'Off'
+            elif available:
+                status_label = 'Ready'
+            else:
+                status_label = 'Command not found'
+            rows.append(
+                {
+                    'id': entry['id'],
+                    'name': entry['name'],
+                    'command': entry['command'],
+                    'args': args_list,
+                    'argsText': args_text,
+                    'commandSummary': cmd_summary,
+                    'enabled': enabled,
+                    'available': available,
+                    'binaryPath': resolved or '',
+                    'statusLabel': status_label,
+                }
+            )
+        return rows
+
+    def active_external_mcp_servers(self) -> list[dict]:
+        """Return external MCP servers active for agent turns (always empty in Preview sessions)."""
+        if not self.personal:
+            return []
+        with self._lock:
+            active: list[dict] = []
+            for entry in self.config.external_mcp_servers:
+                if not entry.get('enabled', True):
+                    continue
+                sid = str(entry.get('id') or '').strip()
+                if not sid or sid.lower() in RESERVED_EXTERNAL_MCP_IDS:
+                    continue
+                active.append(
+                    {
+                        'id': sid,
+                        'name': str(entry.get('name') or sid),
+                        'command': str(entry.get('command') or ''),
+                        'args': [str(a) for a in (entry.get('args') or ())],
+                        'enabled': True,
+                    }
+                )
+            return active
+
+    def add_external_mcp_server(
+        self,
+        name: str,
+        command: str,
+        args: str | list[str] = '',
+        *,
+        server_id: str | None = None,
+        enabled: bool = True,
+    ) -> dict:
+        """Validate and add or update an external stdio MCP server."""
+        with self._lock:
+            raw_name = (name or '').strip() if isinstance(name, str) else ''
+            if server_id is not None:
+                candidate_id = server_id.strip() if isinstance(server_id, str) else server_id
+            else:
+                base_slug = slugify_external_mcp_id(raw_name)
+                if not base_slug:
+                    raise ValueError('Enter a valid server name (letters, digits, hyphens, or underscores).')
+                if base_slug.lower() in RESERVED_EXTERNAL_MCP_IDS:
+                    raise ValueError("The 'lumenstep' MCP server ID is reserved for Desktop MCP.")
+                existing_lows = {str(s.get('id') or '').lower() for s in self.config.external_mcp_servers}
+                candidate_id = base_slug
+                suffix = 2
+                while candidate_id.lower() in existing_lows:
+                    stem = base_slug[: max(1, 32 - len(f'-{suffix}'))]
+                    candidate_id = f'{stem}-{suffix}'
+                    suffix += 1
+
+            valid = validate_external_mcp_entry(
+                {
+                    'id': candidate_id,
+                    'name': raw_name or candidate_id,
+                    'command': command,
+                    'args': args,
+                    'enabled': enabled,
+                }
+            )
+            existing_idx = next(
+                (i for i, s in enumerate(self.config.external_mcp_servers) if str(s.get('id') or '').lower() == valid['id'].lower()),
+                -1,
+            )
+            if existing_idx >= 0:
+                valid['id'] = self.config.external_mcp_servers[existing_idx]['id']
+                self.config.external_mcp_servers[existing_idx] = valid
+            else:
+                if len(self.config.external_mcp_servers) >= MAX_EXTERNAL_MCP_SERVERS:
+                    raise ValueError(f'At most {MAX_EXTERNAL_MCP_SERVERS} external MCP servers can be configured.')
+                self.config.external_mcp_servers.append(valid)
+            self.config.save(self.pref_path, personal=self.personal)
+            self._last_note = f"Added external MCP server “{valid['name']}”."
+            self._last_error = ''
+        self._emit_change()
+        return dict(valid, args=list(valid['args']))
+
+    def set_external_mcp_enabled(self, server_id: str, enabled: bool) -> bool:
+        clean_id = (server_id or '').strip()
+        if not clean_id:
+            return False
+        with self._lock:
+            target = next((s for s in self.config.external_mcp_servers if s.get('id') == clean_id), None)
+            if target is None:
+                return False
+            target['enabled'] = bool(enabled)
+            self.config.save(self.pref_path, personal=self.personal)
+            state_word = 'Enabled' if target['enabled'] else 'Disabled'
+            self._last_note = f"{state_word} external MCP server “{target['name']}”."
+            self._last_error = ''
+        self._emit_change()
+        return True
+
+    def remove_external_mcp_server(self, server_id: str) -> bool:
+        clean_id = (server_id or '').strip()
+        if not clean_id:
+            return False
+        with self._lock:
+            removed = next((s for s in self.config.external_mcp_servers if s.get('id') == clean_id), None)
+            if removed is None:
+                return False
+            self.config.external_mcp_servers = [s for s in self.config.external_mcp_servers if s.get('id') != clean_id]
+            self.config.save(self.pref_path, personal=self.personal)
+            self._last_note = f"Removed external MCP server “{removed['name']}”."
+            self._last_error = ''
+        self._emit_change()
+        return True
+
+    def import_external_mcp_json(self, raw_json: str) -> list[dict]:
+        """Import external stdio MCP server definitions from a JSON config snippet."""
+        parsed_entries, skipped_lumenstep = parse_external_mcp_json_entries(raw_json)
+        if not parsed_entries:
+            if skipped_lumenstep:
+                raise ValueError("Skipped reserved 'lumenstep' server; no external MCP servers found to import.")
+            raise ValueError('No external MCP servers found in JSON.')
+        with self._lock:
+            updated_list = [dict(s, args=list(s.get('args') or ())) for s in self.config.external_mcp_servers]
+            imported_out: list[dict] = []
+            for item in parsed_entries:
+                hit_idx = next(
+                    (i for i, s in enumerate(updated_list) if str(s.get('id') or '').lower() == item['id'].lower()),
+                    -1,
+                )
+                if hit_idx >= 0:
+                    item = dict(item, id=updated_list[hit_idx]['id'])
+                    updated_list[hit_idx] = item
+                else:
+                    if len(updated_list) >= MAX_EXTERNAL_MCP_SERVERS:
+                        raise ValueError(f'At most {MAX_EXTERNAL_MCP_SERVERS} external MCP servers can be configured.')
+                    updated_list.append(item)
+                imported_out.append(dict(item, args=list(item['args'])))
+            self.config.external_mcp_servers = updated_list
+            self.config.save(self.pref_path, personal=self.personal)
+            names = ', '.join(x['name'] for x in imported_out)
+            self._last_note = f'Imported {len(imported_out)} external MCP server(s): {names}.'
+            self._last_error = ''
+        self._emit_change()
+        return imported_out
 
     def snapshot(self) -> dict:
         provs = self.providers_snapshot()
@@ -540,6 +895,8 @@ class AssistantBroker:
         def_id = self.config.default_provider if self.config.default_provider in prov_ids else (prov_ids[0] if prov_ids else 'claude')
         def_idx = prov_ids.index(def_id) if def_id in prov_ids else 0
         f_idx = FOLDER_MODES.index(self.config.default_folder_mode) if self.config.default_folder_mode in FOLDER_MODES else 0
+        ext_snap = self.external_mcp_snapshot()
+        active_ext = self.active_external_mcp_servers()
         return {
             'providers': provs,
             'providerNames': [p['name'] for p in provs],
@@ -550,6 +907,9 @@ class AssistantBroker:
             'folderModeNames': list(FOLDER_MODE_LABELS),
             'customDefaultFolder': self.config.custom_default_folder,
             'fullAccessDefault': bool(self.config.full_access_default),
+            'externalMcpServers': ext_snap,
+            'activeExternalMcpCount': len(active_ext),
+            'activeExternalMcpNames': [s['name'] for s in active_ext],
             'note': self._last_note,
             'error': self._last_error,
         }
@@ -987,17 +1347,24 @@ class AssistantBroker:
         elif (spec.get('id') != provider or status.get('id') != provider
               or status.get('authState') != 'signed_in'):
             problem = 'Connect this provider in System Settings → Actions & AI.'
+        ext_mcp = self.active_external_mcp_servers()
+        ext_names = [s['name'] for s in ext_mcp]
+        ext_ids = [s['id'] for s in ext_mcp]
         scope = dict(id=thread['id'], title=thread['title'], provider=provider,
                      name=spec['name'] if spec.get('id') == provider else provider,
                      model=model, label=label, effort=effort, mode=thread.get('mode'),
                      vision=spec.get('protocol') in ('claude_stream', 'codex_app_server', 'acp'),
                      folders=self._get_thread_allowed_folders(thread['id']),
-                     mcp=bool(mcp and mcp.config.enabled), problem=problem,
+                     mcp=bool(mcp and mcp.config.enabled),
+                     external_mcp_count=len(ext_mcp),
+                     external_mcp_names=ext_names,
+                     external_mcp_ids=ext_ids,
+                     problem=problem,
                      location='On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online',
                      last=messages[-1]['id'] if messages else '')
         context = [scope, spec, thread.get('remote_session_id'), thread.get('cwd'),
                    thread.get('attached_folders'), status.get('binaryPath'),
-                   thread.get('model'), thread.get('effort')]
+                   thread.get('model'), thread.get('effort'), ext_mcp]
         scope['revision'] = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
         return scope
 
@@ -1401,6 +1768,9 @@ class AssistantBroker:
                 if img_dir and img_dir not in staged_dirs:
                     staged_dirs.append(img_dir)
 
+            ext_servers = self.active_external_mcp_servers()
+            if ext_servers:
+                asst_msg['external_mcp_ids'] = [s['id'] for s in ext_servers]
             turn_req = TurnRequest(
                 prompt=full_prompt,
                 image=console_image or b'',
@@ -1414,6 +1784,7 @@ class AssistantBroker:
                 model=mid,
                 effort=eff,
                 image_paths=image_paths,
+                external_mcp_servers=ext_servers,
             )
             self._save_threads_locked()
 
@@ -2168,11 +2539,15 @@ class AssistantBroker:
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
         mcp_snap = mcp.snapshot() if mcp is not None else {'enabled': False}
         open_apps = self._open_desktop_app_ids()
+        active_ext = self.active_external_mcp_servers()
+        ext_names = [s['name'] for s in active_ext]
         with self._lock:
             threads_out = []
             for t in self.threads:
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
                 pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
+                pub_t['external_mcp_count'] = len(active_ext)
+                pub_t['external_mcp_names'] = list(ext_names)
                 threads_out.append(pub_t)
             active_id = self.active_thread_id or (threads_out[0]['id'] if threads_out else '')
         return {
@@ -2183,6 +2558,8 @@ class AssistantBroker:
             'providers': self.providers_snapshot(),
             'default_provider': self.config.default_provider,
             'mcp_enabled': bool(mcp_snap.get('enabled')),
+            'external_mcp_count': len(active_ext),
+            'external_mcp_names': ext_names,
         }
 
     def _broadcast_state(self, *, raise_window: bool = False) -> None:

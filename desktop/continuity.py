@@ -13,8 +13,10 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -529,12 +531,146 @@ def _atomic_write_json(path: Path, data, mode: int = 0o600) -> None:
     tmp = path.parent / f'.{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp'
     raw = json.dumps(data, indent=2).encode('utf-8')
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    try:
-        os.write(fd, raw)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    with os.fdopen(fd, 'wb') as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
     os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------
+# Zero-Latency Local Drop Intake Classifier
+# ---------------------------------------------------------------------------
+
+DROP_IMAGE_EXTENSIONS = frozenset({'.png', '.jpg', '.jpeg', '.webp'})
+DROP_AUDIO_EXTENSIONS = frozenset({'.wav', '.mp3', '.m4a', '.ogg', '.opus', '.flac'})
+DROP_DOC_EXTENSIONS = frozenset({'.pdf', '.md', '.txt'})
+
+
+def _read_local_header_bytes(path: Path, limit: int = 64) -> bytes | None:
+    """Read up to `limit` header bytes from a regular non-symlink local file."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        return os.read(fd, limit)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _detect_header_category(header: bytes) -> str:
+    """Classify obvious magic headers to block disguised executables or spoofed formats."""
+    if not header:
+        return 'unknown'
+    if (
+        header.startswith(b'\x7fELF')
+        or header.startswith(b'#!')
+        or header.startswith(b'MZ\x90')
+        or header.startswith(b'MZ\x00')
+        or header.startswith(b'PK\x03\x04')
+        or header[:4] in (
+            b'\xfe\xed\xfa\xce',
+            b'\xfe\xed\xfa\xcf',
+            b'\xce\xfa\xed\xfe',
+            b'\xcf\xfa\xed\xfe',
+            b'\xca\xfe\xba\xbe',
+        )
+    ):
+        return 'unsafe'
+    if (
+        header.startswith(b'\x89PNG\r\n\x1a\n')
+        or header.startswith(b'\xff\xd8\xff')
+        or (len(header) >= 12 and header[:4] == b'RIFF' and header[8:12] == b'WEBP')
+    ):
+        return 'image'
+    if (
+        (len(header) >= 12 and header[:4] == b'RIFF' and header[8:12] == b'WAVE')
+        or header.startswith(b'ID3')
+        or (len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0)
+        or (len(header) >= 8 and header[4:8] == b'ftyp')
+        or header.startswith(b'OggS')
+        or header.startswith(b'fLaC')
+    ):
+        return 'audio'
+    if header.startswith(b'%PDF-'):
+        return 'pdf'
+    return 'unknown'
+
+
+def classify_drop_intake(file_path: Path | str) -> list[dict]:
+    """Zero-latency, zero-network local drop intake classifier inspecting extension + header."""
+    if not file_path:
+        return []
+    p = Path(str(file_path))
+    try:
+        validate_drop_filename(p.name)
+    except ValueError:
+        return []
+    _, ext = _split_filename_stem_ext(p.name)
+    ext = ext.lower()
+    if ext not in (DROP_IMAGE_EXTENSIONS | DROP_AUDIO_EXTENSIONS | DROP_DOC_EXTENSIONS):
+        return []
+
+    if p.is_symlink():
+        return []
+    if p.exists():
+        header = _read_local_header_bytes(p, 64)
+        if header is None:
+            return []
+        detected = _detect_header_category(header)
+        if detected == 'unsafe':
+            return []
+        if ext in DROP_IMAGE_EXTENSIONS and detected in ('audio', 'pdf'):
+            return []
+        if ext in DROP_AUDIO_EXTENSIONS and detected in ('image', 'pdf'):
+            return []
+        if ext == '.pdf' and detected in ('image', 'audio'):
+            return []
+        if ext in ('.md', '.txt') and (detected in ('image', 'audio', 'pdf') or b'\x00' in header):
+            return []
+
+    if ext in DROP_IMAGE_EXTENSIONS:
+        return [
+            {'id': 'stage_assistant', 'action': 'stage_assistant', 'label': 'Ask Assistant…', 'kind': 'image'},
+            {'id': 'inspect_ocr', 'action': 'inspect_ocr', 'label': 'Extract Text (OCR)', 'kind': 'image'},
+            {'id': 'open_preview', 'action': 'open_preview', 'label': 'Open in Preview', 'kind': 'image'},
+        ]
+    if ext in DROP_AUDIO_EXTENSIONS:
+        return [
+            {'id': 'transcribe_editor', 'action': 'transcribe_editor', 'label': 'Transcribe to Editor', 'kind': 'audio'},
+            {'id': 'open_listen', 'action': 'open_listen', 'label': 'Play in Listen', 'kind': 'audio'},
+        ]
+    return [
+        {'id': 'stage_assistant', 'action': 'stage_assistant', 'label': 'Ask Assistant…', 'kind': 'document'},
+        {'id': 'open_default', 'action': 'open_default', 'label': 'Open', 'kind': 'document'},
+    ]
+
+
+def _open_desktop_app(desktop, app_name: str, args: list[str] | None = None) -> bool:
+    if desktop is None or not callable(getattr(desktop, 'open', None)):
+        return False
+    if args:
+        try:
+            desktop.open(app_name, args=list(args))
+            return True
+        except TypeError:
+            desktop.open(app_name)
+            return True
+    desktop.open(app_name)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1083,6 +1219,60 @@ class ContinuityService:
             except Exception:
                 pass
 
+    def _post_drop_completed_notice(self, rec: dict) -> None:
+        if self.locked or self.sharing_privacy:
+            return
+        host = getattr(self.desktop, 'notifications', None) if self.desktop is not None else None
+        if host is None:
+            return
+        oid = str(rec.get('offer_id') or '')
+        fname = str(rec.get('filename') or 'File')
+        sender = str(rec.get('source_name') or 'Paired Device')
+        sz_label = str(rec.get('sizeLabel') or format_bytes(int(rec.get('size') or 0)))
+        actions = rec.get('intake_actions') or []
+        primary = actions[0] if actions else {'action': 'reveal_files', 'label': 'Show in Files'}
+        act_id = str(primary.get('action') or 'reveal_files')
+        act_label = str(primary.get('label') or 'Show in Files')
+        summary = f'Received {fname}'
+        body = f'From {sender} · Saved to Downloads ({sz_label})'
+        if callable(getattr(host, 'shell_notice', None)):
+            try:
+                host.shell_notice(
+                    f'continuity-saved-{oid}',
+                    source=CONTINUITY_SOURCE,
+                    level='new',
+                    summary=summary,
+                    body=body,
+                    action=act_label,
+                    opens=lambda offer=oid, action_name=act_id: self.run_drop_intake_action(offer, action_name),
+                )
+                return
+            except Exception:
+                pass
+        if callable(getattr(host, 'notify', None)):
+            try:
+                host.notify(
+                    None,
+                    'Continuity',
+                    0,
+                    'org.lumenstep.files',
+                    summary,
+                    body,
+                    ['default', act_label],
+                    {'desktop-entry': 'org.lumenstep.files'},
+                    5000,
+                )
+            except Exception:
+                pass
+
+    def _clear_drop_completed_notice(self, offer_id: str) -> None:
+        host = getattr(self.desktop, 'notifications', None) if self.desktop is not None else None
+        if host is not None and callable(getattr(host, 'clear_notice', None)):
+            try:
+                host.clear_notice(f'continuity-saved-{offer_id}')
+            except Exception:
+                pass
+
     # --- State & Visibility Controls ---
 
     def set_enabled(self, enabled: bool) -> None:
@@ -1154,6 +1344,8 @@ class ContinuityService:
                 self.everyone_expires_at = None
             for oid in list(self._pending_drops):
                 self._clear_hazard(f'continuity-drop-{oid}')
+            for d in self._completed_drops:
+                self._clear_drop_completed_notice(str(d.get('offer_id') or ''))
         self._emit_change()
 
     def set_sharing_privacy(self, active: bool) -> None:
@@ -1889,18 +2081,396 @@ class ContinuityService:
         self._active_transfers.pop(offer_id, None)
         self._remember_seen(offer_id, self.wall_clock())
         self._activities.finish(f'drop-{offer_id}')
+        intake_actions = classify_drop_intake(saved)
         rec = {
             'offer_id': offer_id,
             'filename': saved.name,
             'path': str(saved),
             'size': tx.received_bytes,
+            'sizeLabel': format_bytes(tx.received_bytes),
+            'source_id': tx.peer_id,
             'source_name': tx.peer_name,
+            'intake_actions': intake_actions,
         }
         self._completed_drops.append(rec)
         del self._completed_drops[:-20]
         self.note = f'Saved {saved.name} to Downloads.'
+        self._post_drop_completed_notice(rec)
         self._emit_change()
         return {'status': 'saved', **rec}
+
+    def _is_session_locked(self) -> bool:
+        if self.locked:
+            return True
+        if (self.runtime_dir / 'locked').exists():
+            return True
+        parent = self.runtime_dir.parent
+        if parent != Path('/tmp') and (parent / 'locked').exists():
+            return True
+        env_run = (os.getenv('LUMEN_RUN') or '').strip()
+        if env_run and Path(env_run) != Path('/tmp') and (Path(env_run) / 'locked').exists():
+            return True
+        return False
+
+    def _revalidate_completed_drop_file(self, offer_id: str) -> tuple[dict, Path, os.stat_result]:
+        self.check_timers()
+        if not self.enabled:
+            raise ValueError('Continuity is disabled')
+        if self._is_session_locked():
+            raise ValueError('Unlock the desktop before opening received files')
+        rec = next((d for d in reversed(self._completed_drops) if d.get('offer_id') == offer_id), None)
+        if rec is None:
+            raise ValueError('Completed drop is no longer available')
+        raw_path = str(rec.get('path') or '').strip()
+        if not raw_path:
+            raise ValueError('Completed drop path is missing')
+        p = Path(raw_path)
+        if p.is_symlink() or p.parent.is_symlink():
+            raise ValueError('Refusing to open symlinked drop path')
+        try:
+            st = os.lstat(p)
+        except OSError as err:
+            raise ValueError('Received file is no longer in Downloads') from err
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError('Received path is not a regular file')
+        if st.st_uid != os.getuid():
+            raise ValueError('Received file is not owned by the current user')
+        try:
+            if p.resolve().parent != self.downloads_dir.resolve():
+                raise ValueError('Received file moved outside Downloads')
+        except OSError as err:
+            raise ValueError('Could not verify received file location') from err
+        return rec, p, st
+
+    @staticmethod
+    def _read_regular_bytes_nofollow(path: Path, max_bytes: int) -> bytes:
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(str(path), flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                raise ValueError('File failed ownership or regular-file check')
+            if st.st_size > max_bytes:
+                raise ValueError('Received file is too large for inline staging')
+            chunks: list[bytes] = []
+            rem = max_bytes
+            while rem > 0:
+                buf = os.read(fd, min(65536, rem))
+                if not buf:
+                    break
+                chunks.append(buf)
+                rem -= len(buf)
+            return b''.join(chunks)
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _prepare_image_bytes_for_assistant(self, image_path: Path) -> tuple[bytes, int, int]:
+        raw = self._read_regular_bytes_nofollow(image_path, 16 * 1024 * 1024)
+        if len(raw) >= 24 and raw[:8] == b'\x89PNG\r\n\x1a\n' and raw[12:16] == b'IHDR':
+            w, h = struct.unpack('>II', raw[16:24])
+            return raw, int(w), int(h)
+        try:
+            from io import BytesIO
+            from PIL import Image
+            with Image.open(BytesIO(raw)) as im:
+                w, h = im.size
+                buf = BytesIO()
+                im.save(buf, format='PNG')
+                return buf.getvalue(), int(w), int(h)
+        except Exception:
+            return raw, 0, 0
+
+    def _read_document_excerpt_offline(self, doc_path: Path, size_bytes: int, source_name: str) -> str:
+        ext = doc_path.suffix.lower()
+        if ext in ('.md', '.txt'):
+            raw = self._read_regular_bytes_nofollow(doc_path, 65536)
+            txt = raw.decode('utf-8', errors='replace')
+            cleaned = ''.join(ch for ch in txt if ch in ('\n', '\t') or (ord(ch) >= 0x20 and ord(ch) != 0x7f))
+            return cleaned[:8000].strip() or f'Document: {doc_path.name}'
+        if ext == '.pdf':
+            header = _read_local_header_bytes(doc_path, 8) or b''
+            pdftotext = shutil.which('pdftotext')
+            if pdftotext and header.startswith(b'%PDF-'):
+                try:
+                    proc = subprocess.run(
+                        [pdftotext, '-f', '1', '-l', '3', '-nopgbrk', str(doc_path), '-'],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=2.5,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and (proc.stdout or '').strip():
+                        excerpt = ''.join(
+                            ch for ch in proc.stdout if ch in ('\n', '\t') or (ord(ch) >= 0x20 and ord(ch) != 0x7f)
+                        ).strip()[:8000]
+                        if excerpt:
+                            return excerpt
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            return f'PDF document from {source_name}: {doc_path.name} ({format_bytes(size_bytes)})'
+        return f'Document from {source_name}: {doc_path.name}'
+
+    def _transcribe_audio_memo_offline(self, audio_path: Path, source_name: str) -> str:
+        """Transcribe an audio memo 100% locally via whisper-cli / test fixture (zero cloud upload)."""
+        if os.getenv('LUMEN_CONTINUITY_TEST') == '1':
+            fix = load_continuity_fixture() or {}
+            per_file = fix.get('transcripts') if isinstance(fix.get('transcripts'), dict) else {}
+            if isinstance(per_file.get(audio_path.name), str) and per_file[audio_path.name].strip():
+                return per_file[audio_path.name].strip()
+            if isinstance(fix.get('transcript'), str) and fix['transcript'].strip():
+                return fix['transcript'].strip()
+            return f'Offline transcript of {audio_path.name} from {source_name}.'
+
+        import dictation
+
+        backend = dictation.discover_backend(runtime_dir=self.runtime_dir)
+        if not backend.get('ready') or backend.get('backend') == 'unavailable':
+            raise ValueError('Prepare an offline speech model in System Settings → Input Devices → Voice Dictation first.')
+
+        tmp_wav: Path | None = None
+        target_wav = audio_path
+        try:
+            ffmpeg_bin = shutil.which('ffmpeg')
+            if audio_path.suffix.lower() != '.wav' or ffmpeg_bin:
+                if not ffmpeg_bin and audio_path.suffix.lower() != '.wav':
+                    raise ValueError('ffmpeg is required to decode compressed audio memos offline.')
+                if ffmpeg_bin:
+                    self.runtime_dir.mkdir(parents=True, exist_ok=True)
+                    fd, tmp_name = tempfile.mkstemp(prefix='.lumen-memo-', suffix='.wav', dir=str(self.runtime_dir))
+                    os.fchmod(fd, 0o600)
+                    os.close(fd)
+                    tmp_wav = Path(tmp_name)
+                    conv = subprocess.run(
+                        [
+                            ffmpeg_bin, '-nostdin', '-v', 'error', '-y',
+                            '-i', str(audio_path),
+                            '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le',
+                            str(tmp_wav),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=60.0,
+                        check=False,
+                    )
+                    if conv.returncode == 0 and tmp_wav.is_file() and tmp_wav.stat().st_size > 44:
+                        target_wav = tmp_wav
+
+            if backend['backend'] == 'whisper_vulkan':
+                cfg = backend.get('config') or {}
+                cmd = [
+                    'nice', '-n', '15',
+                    *dictation.build_whisper_cli_command(
+                        backend['binary'],
+                        backend['model_path'],
+                        target_wav,
+                        use_gpu=bool(cfg.get('use_gpu', True)),
+                    ),
+                ]
+                run_env = os.environ.copy()
+                if cfg.get('vk_visible_devices'):
+                    run_env['GGML_VK_VISIBLE_DEVICES'] = str(cfg['vk_visible_devices'])
+                proc = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=120.0,
+                    check=False,
+                    env=run_env,
+                )
+                if proc.returncode != 0:
+                    raise ValueError('Local whisper-cli transcription failed.')
+                cleaned = dictation.clean_whisper_raw_output(proc.stdout or '')
+            elif backend['backend'] == 'faster_whisper':
+                cmd = dictation.build_faster_whisper_command(target_wav, str(backend.get('model') or 'small.en'))
+                proc = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=120.0,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    raise ValueError('Local faster-whisper transcription failed.')
+                cleaned = dictation.clean_whisper_raw_output(proc.stdout or '')
+            else:
+                cleaned = f'Offline transcript of {audio_path.name} from {source_name}.'
+            return cleaned or '(No speech detected in audio memo.)'
+        finally:
+            if tmp_wav is not None:
+                tmp_wav.unlink(missing_ok=True)
+
+    def run_drop_intake_action(self, offer_id: str, action: str) -> dict:
+        """Execute one user-chosen intake action on a completed Continuity drop."""
+        rec, saved_path, st = self._revalidate_completed_drop_file(offer_id)
+        live_actions = classify_drop_intake(saved_path)
+        clean_action = (action or '').strip()
+        matched = next((a for a in live_actions if a['action'] == clean_action), None)
+        if matched is None and clean_action != 'reveal_files':
+            raise ValueError(f'Intake action {clean_action!r} is not supported for {saved_path.name}')
+        self.error = ''
+
+        if clean_action == 'stage_assistant':
+            kind = matched['kind'] if matched else 'document'
+            assistant = getattr(self.desktop, 'assistant', None) if self.desktop is not None else None
+            if kind == 'image':
+                img_bytes, w, h = self._prepare_image_bytes_for_assistant(saved_path)
+                if assistant is not None and callable(getattr(assistant, 'stage_inspect_attachment', None)) and img_bytes:
+                    staged = assistant.stage_inspect_attachment(
+                        png_bytes=img_bytes,
+                        width=w,
+                        height=h,
+                        region_label=saved_path.name,
+                        open_ui=True,
+                    )
+                    self.note = f'Staged {saved_path.name} in Assistant.'
+                    self._emit_change()
+                    return {
+                        'ok': True,
+                        'action': 'stage_assistant',
+                        'kind': 'image',
+                        'path': str(saved_path),
+                        'thread_id': staged.get('thread_id', ''),
+                        'attachment': staged.get('attachment'),
+                    }
+                if assistant is not None and callable(getattr(assistant, 'show', None)):
+                    att = {'kind': 'image', 'title': saved_path.name, 'image_path': str(saved_path)}
+                    assistant.show(attachment=att, auto_send=False)
+                    self.note = f'Staged {saved_path.name} in Assistant.'
+                    self._emit_change()
+                    return {'ok': True, 'action': 'stage_assistant', 'kind': 'image', 'path': str(saved_path), 'attachment': att}
+                if self.desktop is not None and callable(getattr(self.desktop, 'show_assistant', None)):
+                    self.desktop.show_assistant()
+                    self.note = f'Opened Assistant for {saved_path.name}.'
+                    self._emit_change()
+                    return {'ok': True, 'action': 'stage_assistant', 'kind': 'image', 'path': str(saved_path)}
+                raise ValueError('Assistant is unavailable in this session')
+
+            excerpt = self._read_document_excerpt_offline(saved_path, int(st.st_size), str(rec.get('source_name') or 'Phone'))
+            att = {
+                'id': f'att-{secrets.token_hex(4)}',
+                'kind': 'document',
+                'title': saved_path.name,
+                'path': str(saved_path),
+                'folder': str(saved_path.parent),
+                'text': excerpt,
+            }
+            if assistant is not None and callable(getattr(assistant, 'show', None)):
+                assistant.show(attachment=att, auto_send=False)
+                tid = str(getattr(assistant, 'active_thread_id', '') or '')
+                if tid and callable(getattr(assistant, '_dispatch_ui_op', None)):
+                    assistant._dispatch_ui_op({'op': 'attach_folder', 'thread_id': tid, 'path': str(saved_path.parent)})
+                self.note = f'Staged {saved_path.name} in Assistant.'
+                self._emit_change()
+                return {
+                    'ok': True,
+                    'action': 'stage_assistant',
+                    'kind': 'document',
+                    'path': str(saved_path),
+                    'thread_id': tid,
+                    'attachment': att,
+                }
+            if self.desktop is not None and callable(getattr(self.desktop, 'show_assistant', None)):
+                self.desktop.show_assistant()
+                self.note = f'Opened Assistant for {saved_path.name}.'
+                self._emit_change()
+                return {'ok': True, 'action': 'stage_assistant', 'kind': 'document', 'path': str(saved_path), 'attachment': att}
+            raise ValueError('Assistant is unavailable in this session')
+
+        if clean_action == 'inspect_ocr':
+            cap = getattr(self.desktop, 'capture', None) if self.desktop is not None else None
+            if cap is not None and callable(getattr(cap, 'inspect_file', None)):
+                ocr_res = cap.inspect_file(saved_path)
+            else:
+                import capture as capture_mod
+                ocr_res = capture_mod.inspect_image(saved_path)
+                if cap is not None:
+                    if isinstance(getattr(cap, 'prefs', None), dict):
+                        cap.prefs['kind'] = 'inspect'
+                    cap.last_inspect = ocr_res
+                    cap.last_inspect_png = (
+                        self._read_regular_bytes_nofollow(saved_path, 16 * 1024 * 1024)
+                        if st.st_size <= 16 * 1024 * 1024
+                        else None
+                    )
+                    cap.inspect_seq = int(getattr(cap, 'inspect_seq', 0)) + 1
+                    cap.status_note = str(ocr_res.get('summary') or f'Inspected {saved_path.name} offline.')
+                    if callable(getattr(cap, 'show_dialog', None)) and not getattr(cap, 'channel', None):
+                        cap.show_dialog()
+                    elif callable(getattr(cap, 'publish', None)):
+                        cap.publish()
+            self.note = f'Extracted text from {saved_path.name} offline.'
+            self._emit_change()
+            return {'ok': True, 'action': 'inspect_ocr', 'path': str(saved_path), 'inspect': ocr_res}
+
+        if clean_action == 'transcribe_editor':
+            sender = str(rec.get('source_name') or 'Paired Phone')
+            transcript = self._transcribe_audio_memo_offline(saved_path, sender)
+            drafts_dir = self.runtime_dir / 'transcripts'
+            drafts_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(drafts_dir, 0o700)
+            except OSError:
+                pass
+            draft_path = drafts_dir / f'{_safe_slug(saved_path.stem)}-transcript-{secrets.token_hex(4)}.md'
+            md_body = (
+                f'# Voice Memo Transcript — {saved_path.name}\n\n'
+                f'- **From:** {sender}\n'
+                f'- **Audio:** `{saved_path}`\n\n'
+                f'{transcript}\n'
+            ).encode('utf-8')
+            fd = os.open(str(draft_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(md_body)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except Exception:
+                draft_path.unlink(missing_ok=True)
+                raise
+            os.chmod(draft_path, 0o600)
+            _open_desktop_app(self.desktop, 'Editor', args=[str(draft_path)])
+            self.note = f'Opened transcript of {saved_path.name} in Editor.'
+            self._emit_change()
+            return {
+                'ok': True,
+                'action': 'transcribe_editor',
+                'app': 'Editor',
+                'path': str(saved_path),
+                'draft_path': str(draft_path),
+                'transcript': transcript,
+            }
+
+        if clean_action == 'open_preview':
+            _open_desktop_app(self.desktop, 'Preview', args=[str(saved_path)])
+            self.note = f'Opened {saved_path.name} in Preview.'
+            self._emit_change()
+            return {'ok': True, 'action': 'open_preview', 'app': 'Preview', 'path': str(saved_path)}
+
+        if clean_action == 'open_listen':
+            _open_desktop_app(self.desktop, 'Listen', args=[str(saved_path)])
+            self.note = f'Playing {saved_path.name} in Listen.'
+            self._emit_change()
+            return {'ok': True, 'action': 'open_listen', 'app': 'Listen', 'path': str(saved_path)}
+
+        if clean_action == 'open_default':
+            target_app = 'Preview' if saved_path.suffix.lower() == '.pdf' else 'Editor'
+            _open_desktop_app(self.desktop, target_app, args=[str(saved_path)])
+            self.note = f'Opened {saved_path.name} in {target_app}.'
+            self._emit_change()
+            return {'ok': True, 'action': 'open_default', 'app': target_app, 'path': str(saved_path)}
+
+        _open_desktop_app(self.desktop, 'Files', args=['--select', str(saved_path)])
+        self.note = f'Revealed {saved_path.name} in Files.'
+        self._emit_change()
+        return {'ok': True, 'action': 'reveal_files', 'app': 'Files', 'path': str(saved_path)}
 
     def cancel_transfer(self, offer_id: str, *, notify: bool = True) -> bool:
         tx = self._active_transfers.pop(offer_id, None)
@@ -2184,6 +2754,31 @@ class ContinuityService:
             }
             for h in self._pending_handoffs.values()
         ]
+        latest_drop = None
+        if self.enabled and not redacted:
+            for d in reversed(self._completed_drops):
+                raw_dp = str(d.get('path') or '').strip()
+                if not raw_dp:
+                    continue
+                dp = Path(raw_dp)
+                if dp.is_symlink() or dp.parent.is_symlink():
+                    continue
+                try:
+                    st = os.lstat(dp)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                    continue
+                actions = classify_drop_intake(dp)
+                latest_drop = {
+                    'offer_id': d['offer_id'],
+                    'filename': d['filename'],
+                    'size': d['size'],
+                    'sizeLabel': d.get('sizeLabel') or format_bytes(d['size']),
+                    'source_name': d['source_name'],
+                    'intake_actions': actions,
+                }
+                break
         return {
             'enabled': bool(self.enabled),
             'available': True,
@@ -2201,6 +2796,7 @@ class ContinuityService:
             'pendingDrops': pending_drops,
             'activeTransfers': active_tx,
             'pendingHandoffs': pending_ho,
+            'latestDrop': latest_drop,
             'pairingRequest': None if self.locked else self._public_pairing_request(),
             'note': self.note,
             'error': self.error,

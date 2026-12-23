@@ -30,8 +30,9 @@ MAIL = 'org.lumenstep.mail'
 POWER = 'org.lumenstep.power'
 PRINTERS = 'org.lumenstep.printers'
 FOCUS = 'org.lumenstep.focus'
+CONTINUITY = 'org.lumenstep.continuity'
 # Sources the shell speaks for. Only Mail is also an app that sends its own.
-INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus'}
+INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity'}
 MODES = ('panel', 'history', 'off')
 TOPICS = ('promotions', 'news', 'social', 'suggested')
 MAX_SENDER = 256

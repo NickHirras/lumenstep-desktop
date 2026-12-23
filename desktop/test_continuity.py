@@ -152,6 +152,7 @@ class _FakeActivities:
 class _FakeNotifications:
     def __init__(self):
         self.hazards = {}
+        self.notices = {}
 
     def system_hazard(self, key, **kwargs):
         self.hazards[key] = kwargs
@@ -159,15 +160,25 @@ class _FakeNotifications:
     def clear_hazard(self, key):
         self.hazards.pop(key, None)
 
+    def shell_notice(self, key, **kwargs):
+        self.notices[key] = kwargs
+
+    def clear_notice(self, key):
+        self.notices.pop(key, None)
+
 
 class _FakeDesktop:
     def __init__(self):
         self.activities = _FakeActivities()
         self.notifications = _FakeNotifications()
         self.launched = []
+        self.launched_with_args = []
+        self.assistant = None
+        self.capture = None
 
-    def open(self, name):
+    def open(self, name, args=None):
         self.launched.append(name)
+        self.launched_with_args.append((name, list(args or ())))
 
 
 class ContinuityUnitTests(unittest.TestCase):
@@ -446,6 +457,232 @@ class ContinuityUnitTests(unittest.TestCase):
         self.assertIsNone(self.a.phone_hotspot())
         self.assertNotIn('continuity:drop-drop-mid', self.desktop_a.activities._native_items)
 
+    @staticmethod
+    def _minimal_png(width: int = 320, height: int = 180) -> bytes:
+        import struct as _st
+        import zlib
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+            return _st.pack('>I', len(data)) + tag + data + _st.pack('>I', crc)
+        ihdr = _st.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+        idat = zlib.compress((b'\x00' + (b'\x20\x60\xd0' * width)) * 2)
+        return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
+
+    def test_classify_drop_intake_extensions_and_header_guards(self):
+        d = self.base / 'intake-samples'
+        d.mkdir(parents=True, exist_ok=True)
+
+        # 1. Images (.png, .jpg, .jpeg, .webp)
+        png_p = d / 'Camera.png'
+        png_p.write_bytes(self._minimal_png())
+        for img_name, payload in (
+            ('Camera.png', self._minimal_png()),
+            ('Snap.jpg', b'\xff\xd8\xff\xe0\x00\x10JFIF'),
+            ('Portrait.JPEG', b'\xff\xd8\xff\xe1\x00\x10Exif'),
+            ('Board.webp', b'RIFF\x24\x00\x00\x00WEBPVP8 '),
+        ):
+            fp = d / img_name
+            fp.write_bytes(payload)
+            acts = C.classify_drop_intake(fp)
+            self.assertEqual([a['action'] for a in acts], ['stage_assistant', 'inspect_ocr', 'open_preview'], img_name)
+
+        # 2. Audio memos (.wav, .mp3, .m4a, .ogg, .opus, .flac)
+        for aud_name, payload in (
+            ('Memo.wav', b'RIFF\x24\x00\x00\x00WAVEfmt '),
+            ('Voice.mp3', b'ID3\x04\x00\x00\x00\x00\x00\x00'),
+            ('Note.m4a', b'\x00\x00\x00\x18ftypM4A '),
+            ('Clip.ogg', b'OggS\x00\x02'),
+            ('Talk.opus', b'OggS\x00\x02OpusHead'),
+            ('Studio.flac', b'fLaC\x00\x00\x00"'),
+        ):
+            fp = d / aud_name
+            fp.write_bytes(payload)
+            acts = C.classify_drop_intake(fp)
+            self.assertEqual([a['action'] for a in acts], ['transcribe_editor', 'open_listen'], aud_name)
+
+        # 3. Documents / Text / PDFs (.pdf, .md, .txt)
+        for doc_name, payload in (
+            ('Agenda.pdf', b'%PDF-1.7\n1 0 obj\n'),
+            ('Notes.md', b'# Field Notes\n- Ridge trail\n'),
+            ('Todo.txt', b'Buy batteries\n'),
+        ):
+            fp = d / doc_name
+            fp.write_bytes(payload)
+            acts = C.classify_drop_intake(fp)
+            self.assertEqual([a['action'] for a in acts], ['stage_assistant', 'open_default'], doc_name)
+
+        # 4. Unsafe / unknown extensions, dotfiles, symlinks & disguised headers -> []
+        for unsafe_name, payload in (
+            ('install.sh', b'#!/bin/sh\necho hi\n'),
+            ('payload.exe', b'MZ\x90\x00\x03'),
+            ('archive.zip', b'PK\x03\x04'),
+            ('bundle.tar.gz', b'\x1f\x8b\x08'),
+            ('app.desktop', b'[Desktop Entry]\nExec=sh\n'),
+            ('.hidden.png', self._minimal_png()),
+            ('disguised-elf.jpg', b'\x7fELF\x02\x01\x01\x00'),
+            ('disguised-script.txt', b'#!/usr/bin/env bash\nrm -rf /\n'),
+            ('nul-binary.md', b'Hello\x00World'),
+            ('pdf-in-png.png', b'%PDF-1.7\nspoof'),
+            ('png-in-wav.wav', self._minimal_png()),
+        ):
+            fp = d / unsafe_name
+            fp.write_bytes(payload)
+            self.assertEqual(C.classify_drop_intake(fp), [], f'Expected empty intake for {unsafe_name}')
+
+        sym = d / 'Linked.png'
+        sym.symlink_to(png_p)
+        self.assertEqual(C.classify_drop_intake(sym), [])
+
+    def test_run_drop_intake_action_assistant_ocr_whisper_and_security(self):
+        from assistant_broker import AssistantBroker
+
+        self._pair_ab()
+        orig_env = os.environ.copy()
+        os.environ['HOME'] = str(self.base / 'home-a')
+        os.environ['LUMEN_RUN'] = str(self.base / 'rt-a')
+        os.environ['XDG_RUNTIME_DIR'] = str(self.base / 'rt-a')
+        os.environ['LUMEN_CONTINUITY_TEST'] = '1'
+        os.environ['LUMEN_ASSISTANT_TEST'] = '1'
+        (self.base / 'home-a').mkdir(parents=True, exist_ok=True)
+        (self.base / 'rt-a').mkdir(parents=True, exist_ok=True)
+        (self.base / 'rt-a' / 'lumen-continuity-test.json').write_text(
+            json.dumps({
+                'transcripts': {
+                    'Standup.m4a': 'Ship the external MCP hub and Continuity phone intake.',
+                }
+            }),
+            encoding='utf-8',
+        )
+
+        broker = AssistantBroker(
+            self.desktop_a,
+            runtime_dir=self.base / 'rt-a',
+            out_dir=self.base / 'rt-a',
+            pref_path=self.base / 'home-a/.config/lumenstep-assistant.json',
+            threads_path=self.base / 'home-a/.local/share/lumenstep/assistant/threads.json',
+            home_dir=self.base / 'home-a',
+            personal=True,
+        )
+        self.desktop_a.assistant = broker
+
+        class _FakeCapture:
+            def __init__(self):
+                self.inspected = []
+
+            def inspect_file(self, path):
+                self.inspected.append(Path(path))
+                return {'text': 'OCR SAMPLE', 'codes': [], 'summary': 'Recognized 2 words'}
+
+        fake_cap = _FakeCapture()
+        self.desktop_a.capture = fake_cap
+
+        try:
+            # 1. Image drop -> completion notice + stage_assistant (no auto-send!) + inspect_ocr + open_preview
+            png_bytes = self._minimal_png(400, 240)
+            off_img = self.a.offer_incoming_drop(
+                source_id='pixel-9', source_name='Pixel 9',
+                filename='Whiteboard.png', size=len(png_bytes), offer_id='drop-img-1',
+            )
+            saved_img = self.a.accept_drop(off_img['offer_id'], payload_bytes=png_bytes)
+            self.assertEqual([a['action'] for a in saved_img['intake_actions']], ['stage_assistant', 'inspect_ocr', 'open_preview'])
+            self.assertEqual(self.a.snapshot()['latestDrop']['filename'], 'Whiteboard.png')
+
+            notice = self.desktop_a.notifications.notices.get('continuity-saved-drop-img-1')
+            self.assertIsNotNone(notice)
+            self.assertEqual(notice['action'], 'Ask Assistant…')
+            self.assertTrue(callable(notice['opens']))
+
+            # Stage in Assistant via notification callback -> 0600 staged image, zero turns auto-started!
+            st_res = notice['opens']()
+            self.assertTrue(st_res['ok'])
+            self.assertEqual(broker.active_turn_count(), 0)
+            active_t = broker._find_thread_locked(st_res['thread_id'])
+            self.assertEqual(active_t['messages'], [])
+            self.assertEqual(len(active_t['attachments']), 1)
+            self.assertEqual(active_t['attachments'][0]['kind'], 'image')
+            self.assertTrue(Path(active_t['attachments'][0]['image_path']).is_file())
+
+            ocr_res = self.a.run_drop_intake_action('drop-img-1', 'inspect_ocr')
+            self.assertTrue(ocr_res['ok'])
+            self.assertEqual(len(fake_cap.inspected), 1)
+            self.assertEqual(ocr_res['inspect']['text'], 'OCR SAMPLE')
+
+            prev_res = self.a.run_drop_intake_action('drop-img-1', 'open_preview')
+            self.assertEqual(prev_res['app'], 'Preview')
+            self.assertEqual(self.desktop_a.launched_with_args[-1][0], 'Preview')
+
+            # 2. Audio memo drop -> offline transcription to 0600 Markdown draft in LumenEditor + Play in Listen
+            memo_bytes = b'\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00'
+            self.a.offer_incoming_drop(
+                source_id='pixel-9', source_name='Pixel 9',
+                filename='Standup.m4a', size=len(memo_bytes), offer_id='drop-aud-1',
+            )
+            saved_aud = self.a.accept_drop('drop-aud-1', payload_bytes=memo_bytes)
+            self.assertEqual([a['action'] for a in saved_aud['intake_actions']], ['transcribe_editor', 'open_listen'])
+            self.assertEqual(self.desktop_a.notifications.notices['continuity-saved-drop-aud-1']['action'], 'Transcribe to Editor')
+
+            tr_res = self.a.run_drop_intake_action('drop-aud-1', 'transcribe_editor')
+            self.assertTrue(tr_res['ok'])
+            draft_md = Path(tr_res['draft_path'])
+            self.assertTrue(draft_md.is_file())
+            self.assertEqual(draft_md.lstat().st_mode & 0o777, 0o600)
+            md_text = draft_md.read_text(encoding='utf-8')
+            self.assertIn('Ship the external MCP hub and Continuity phone intake.', md_text)
+            self.assertEqual(self.desktop_a.launched_with_args[-1], ('Editor', [str(draft_md)]))
+
+            listen_res = self.a.run_drop_intake_action('drop-aud-1', 'open_listen')
+            self.assertEqual(listen_res['app'], 'Listen')
+
+            # 3. Document drop -> stage excerpt & folder in Assistant without auto-send + Open default
+            md_payload = b'# Architecture Plan\nVerify Safe Mode invariants.\n'
+            self.a.offer_incoming_drop(
+                source_id='pixel-9', source_name='Pixel 9',
+                filename='Plan.md', size=len(md_payload), offer_id='drop-doc-1',
+            )
+            self.a.accept_drop('drop-doc-1', payload_bytes=md_payload)
+            doc_stage = self.a.run_drop_intake_action('drop-doc-1', 'stage_assistant')
+            self.assertTrue(doc_stage['ok'])
+            self.assertEqual(broker.active_turn_count(), 0)
+            doc_t = broker._find_thread_locked(doc_stage['thread_id'])
+            self.assertEqual(doc_t['messages'], [])
+            self.assertIn(str((self.base / 'dl-a').resolve()), doc_t['attached_folders'])
+            self.assertIn('Verify Safe Mode invariants.', doc_stage['attachment']['text'])
+
+            doc_open = self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+            self.assertEqual(doc_open['app'], 'Editor')
+
+            # 4. Security guards: lock-screen rejection, symlink replacement rejection & missing-file rejection
+            self.a.set_locked(True)
+            self.assertIsNone(self.a.snapshot()['latestDrop'])
+            with self.assertRaisesRegex(ValueError, 'Unlock'):
+                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+            self.a.set_locked(False)
+
+            lock_flag = self.base / 'rt-a' / 'locked'
+            lock_flag.write_text('1\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Unlock'):
+                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+            lock_flag.unlink()
+
+            # Replace saved file with a symlink -> snapshot redacts latestDrop & run_drop_intake_action rejects
+            plan_path = self.base / 'dl-a' / 'Plan.md'
+            outside_secret = self.base / 'outside-secret.txt'
+            outside_secret.write_text('top-secret', encoding='utf-8')
+            plan_path.unlink()
+            plan_path.symlink_to(outside_secret)
+            self.assertNotEqual((self.a.snapshot()['latestDrop'] or {}).get('offer_id'), 'drop-doc-1')
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+
+            # Missing file -> rejected cleanly
+            plan_path.unlink()
+            with self.assertRaisesRegex(ValueError, 'no longer'):
+                self.a.run_drop_intake_action('drop-doc-1', 'open_default')
+        finally:
+            broker.shutdown()
+            os.environ.clear()
+            os.environ.update(orig_env)
+
     def test_kdeconnect_dbus_adapter(self):
         if Gio is None:
             self.skipTest('Gio unavailable')
@@ -560,6 +797,18 @@ def _sample_continuity_state(**overrides):
                 'ttlLabel': '04:31',
             },
         ],
+        'latestDrop': {
+            'offer_id': 'drop-done-1',
+            'source_name': 'Pixel 9',
+            'filename': 'Whiteboard.png',
+            'size': 842100,
+            'sizeLabel': '822.4 KB',
+            'intake_actions': [
+                {'id': 'stage_assistant', 'action': 'stage_assistant', 'label': 'Ask Assistant…', 'kind': 'image'},
+                {'id': 'inspect_ocr', 'action': 'inspect_ocr', 'label': 'Extract Text (OCR)', 'kind': 'image'},
+                {'id': 'open_preview', 'action': 'open_preview', 'label': 'Open in Preview', 'kind': 'image'},
+            ],
+        },
         'pairingRequest': None,
         'note': '',
         'error': '',

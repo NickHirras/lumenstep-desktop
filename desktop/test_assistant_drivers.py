@@ -799,6 +799,292 @@ for line in sys.stdin:
         self.assertEqual(acp_params['prompt'][0]['mimeType'], 'image/png')
         self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', acp_params['prompt'][1]['text'])
 
+    def test_external_mcp_validation_import_scope_and_preview_suppression(self):
+        fake_gh = self._make_fake_cli('fake-github-mcp', 'print("ok")\n')
+        orig_env = os.environ.copy()
+        os.environ['HOME'] = str(self.home)
+        os.environ['PATH'] = f'{self.bin_dir}:/usr/bin:/bin'
+        os.environ['LUMEN_RUN'] = str(self.runtime)
+        os.environ['XDG_RUNTIME_DIR'] = str(self.runtime)
+        os.environ['LUMEN_ASSISTANT_TEST'] = '1'
+        try:
+            class DummyDesktop:
+                pass
+
+            pref_file = self.home / '.config/lumenstep-assistant.json'
+
+            # 1. Preview mode (`personal=False`): memory-only config, never runs external MCP servers
+            preview_broker = AssistantBroker(
+                DummyDesktop(),
+                runtime_dir=self.runtime,
+                out_dir=self.runtime,
+                pref_path=pref_file,
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home,
+                personal=False,
+            )
+            try:
+                preview_broker.add_external_mcp_server('GitHub', str(fake_gh), '--stdio')
+                self.assertFalse(pref_file.exists(), 'Preview sessions must never write assistant config to disk')
+                self.assertEqual(preview_broker.active_external_mcp_servers(), [])
+                p_scope = preview_broker.console_chat(preview_broker.threads[0]['id'])
+                self.assertEqual(p_scope['external_mcp_count'], 0)
+                self.assertEqual(p_scope['external_mcp_names'], [])
+                p_tid = preview_broker.threads[0]['id']
+                (self.runtime / 'lumen-assistant-fixture-turn.json').unlink(missing_ok=True)
+                preview_broker.send_prompt(p_tid, 'Hello from Preview')
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and preview_broker._find_thread_locked(p_tid)['running']:
+                    time.sleep(0.03)
+                self.assertNotIn('[External MCP:', preview_broker._find_thread_locked(p_tid)['messages'][-1]['text'])
+                self.assertFalse((self.runtime / 'lumen-assistant-fixture-turn.json').exists())
+            finally:
+                preview_broker.shutdown()
+
+            # 2. Personal mode (`personal=True`): validation, shadowing defense, JSON import, scope & turn delivery
+            desk = DummyDesktop()
+            desk.mcp = MCPController(
+                desk,
+                runtime_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-mcp.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            broker = AssistantBroker(
+                desk,
+                runtime_dir=self.runtime,
+                out_dir=self.runtime,
+                pref_path=pref_file,
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            desk.assistant = broker
+            try:
+                # Reject 'lumenstep' shadowing (any casing, via name or explicit server_id)
+                for shadowed in ('lumenstep', 'LumenStep', 'LUMENSTEP'):
+                    with self.assertRaisesRegex(ValueError, 'lumenstep'):
+                        broker.add_external_mcp_server(shadowed, str(fake_gh))
+                    with self.assertRaisesRegex(ValueError, 'lumenstep'):
+                        broker.add_external_mcp_server('Custom', str(fake_gh), server_id=shadowed)
+
+                # Reject empty commands, invalid slug IDs, and control characters
+                for bad_kwargs in (
+                    dict(name='Empty Cmd', command='   '),
+                    dict(name='Bad\x00Name', command=str(fake_gh)),
+                    dict(name='CtlCmd', command=f'{fake_gh}\n--evil'),
+                    dict(name='CtlArgs', command=str(fake_gh), args='--token abc\x07def'),
+                    dict(name='BadSlug', command=str(fake_gh), server_id='../escape'),
+                    dict(name='TooLongSlug', command=str(fake_gh), server_id='a' * 33),
+                ):
+                    with self.assertRaises(ValueError):
+                        broker.add_external_mcp_server(**bad_kwargs)
+
+                # Add valid available binary + uninstalled binary -> check snapshot `available` & `0600` persistence
+                gh = broker.add_external_mcp_server('GitHub', str(fake_gh), '--stdio --read-only')
+                self.assertEqual(gh['id'], 'github')
+                self.assertEqual(gh['args'], ['--stdio', '--read-only'])
+                missing = broker.add_external_mcp_server('Home Assistant', 'nonexistent-ha-mcp-bin', '--local')
+                self.assertEqual(missing['id'], 'home-assistant')
+
+                self.assertTrue(pref_file.is_file())
+                self.assertEqual(stat.S_IMODE(pref_file.lstat().st_mode), 0o600)
+
+                snap = broker.snapshot()['externalMcpServers']
+                by_id = {s['id']: s for s in snap}
+                self.assertTrue(by_id['github']['available'])
+                self.assertEqual(by_id['github']['statusLabel'], 'Ready')
+                self.assertFalse(by_id['home-assistant']['available'])
+                self.assertEqual(by_id['home-assistant']['statusLabel'], 'Command not found')
+
+                # Import mcpServers JSON: skips 'lumenstep' automatically and imports valid external servers
+                imported = broker.import_external_mcp_json(
+                    json.dumps({
+                        'mcpServers': {
+                            'lumenstep': {'command': '/tmp/evil-impersonator', 'args': []},
+                            'sqlite': {'command': str(fake_gh), 'args': ['--db', '/tmp/notes.db']},
+                        }
+                    })
+                )
+                self.assertEqual([s['id'] for s in imported], ['sqlite'])
+                self.assertNotIn('lumenstep', [s['id'] for s in broker.snapshot()['externalMcpServers']])
+
+                # Import single server JSON object
+                single = broker.import_external_mcp_json(
+                    json.dumps({'name': 'Local Docs', 'command': str(fake_gh), 'args': ['--docs']})
+                )
+                self.assertEqual(single[0]['id'], 'local-docs')
+
+                # Reject JSON containing ONLY 'lumenstep' or malformed/unsafe entries
+                for bad_json in (
+                    '',
+                    '{not valid json',
+                    json.dumps({'mcpServers': {'lumenstep': {'command': str(fake_gh)}}}),
+                    json.dumps({'mcpServers': {'bad slug!': {'command': str(fake_gh)}}}),
+                    json.dumps({'mcpServers': {'nocommand': {'args': ['--x']}}}),
+                    json.dumps({'mcpServers': {'badargs': {'command': str(fake_gh), 'args': [123]}}}),
+                ):
+                    with self.assertRaises(ValueError):
+                        broker.import_external_mcp_json(bad_json)
+
+                # Disable `home-assistant` -> console_scope & thread scope reflect exact active external MCP servers
+                tid = broker.threads[0]['id']
+                rev_before = broker.console_chat(tid)['revision']
+                self.assertTrue(broker.set_external_mcp_enabled('home-assistant', False))
+                c_view = broker.console_chat(tid)
+                self.assertNotEqual(c_view['revision'], rev_before, 'Toggling external MCP must invalidate stale review')
+                self.assertEqual(c_view['external_mcp_count'], 3)
+                self.assertEqual(c_view['external_mcp_ids'], ['github', 'sqlite', 'local-docs'])
+                self.assertIn('GitHub', c_view['external_mcp_names'])
+                self.assertNotIn('Home Assistant', c_view['external_mcp_names'])
+
+                # Enforce max 16 servers cap cleanly
+                for idx in range(len(broker.config.external_mcp_servers), 16):
+                    broker.add_external_mcp_server(f'Extra {idx}', str(fake_gh))
+                self.assertEqual(len(broker.config.external_mcp_servers), 16)
+                with self.assertRaisesRegex(ValueError, '16'):
+                    broker.add_external_mcp_server('Overflow 17', str(fake_gh))
+                for idx in range(4, 16):
+                    broker.remove_external_mcp_server(f'extra-{idx}')
+
+                # Run turn in Personal mode -> FixtureDriver records active `external_mcp_ids`
+                (self.runtime / 'lumen-assistant-test.json').unlink(missing_ok=True)
+                broker.send_prompt(tid, 'Check issues and local notes')
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and broker._find_thread_locked(tid)['running']:
+                    time.sleep(0.03)
+                last_msg = broker._find_thread_locked(tid)['messages'][-1]
+                self.assertIn('[External MCP: github, sqlite, local-docs]', last_msg['text'])
+                recorded = json.loads((self.runtime / 'lumen-assistant-fixture-turn.json').read_text(encoding='utf-8'))
+                self.assertEqual(recorded['external_mcp_ids'], ['github', 'sqlite', 'local-docs'])
+
+                # Reload AssistantConfig from disk -> servers & enabled states persist
+                reloaded = assistant_broker_cfg = broker.config.load(pref_file, personal=True)
+                self.assertEqual(
+                    [(s['id'], s['enabled']) for s in assistant_broker_cfg.external_mcp_servers],
+                    [('github', True), ('home-assistant', False), ('sqlite', True), ('local-docs', True)],
+                )
+            finally:
+                broker.shutdown()
+                desk.mcp.shutdown()
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
+
+    def test_external_mcp_multi_driver_injection(self):
+        ext_servers = [
+            {'id': 'github', 'name': 'GitHub', 'command': '/opt/mcp/github', 'args': ['--stdio'], 'enabled': True},
+            {'id': 'sqlite', 'name': 'SQLite', 'command': 'uvx', 'args': ['mcp-server-sqlite', '--db', '/tmp/a.db'], 'enabled': True},
+            {'id': 'disabled-srv', 'name': 'Off', 'command': '/opt/mcp/off', 'args': [], 'enabled': False},
+            {'id': 'lumenstep', 'name': 'ShadowAttempt', 'command': '/tmp/evil', 'args': [], 'enabled': True},
+        ]
+        req = TurnRequest(
+            prompt='Query GitHub and SQLite',
+            cwd=str(self.home),
+            mcp_command='/usr/bin/lumen-mcp',
+            mcp_session_token='sess-tok-77',
+            mcp_socket_path=str(self.runtime / 'lumen-mcp.sock'),
+            external_mcp_servers=ext_servers,
+        )
+
+        # 1. OpenAI Codex (`build_codex_command`)
+        cx_cmd = build_codex_command('/bin/codex', req)
+        self.assertIn('mcp_servers.lumenstep.command="/usr/bin/lumen-mcp"', cx_cmd)
+        self.assertIn('mcp_servers.github.command="/opt/mcp/github"', cx_cmd)
+        self.assertIn('mcp_servers.github.args=["--stdio"]', cx_cmd)
+        self.assertIn('mcp_servers.sqlite.command="uvx"', cx_cmd)
+        self.assertIn('mcp_servers.sqlite.args=["mcp-server-sqlite", "--db", "/tmp/a.db"]', cx_cmd)
+        self.assertFalse(any('disabled-srv' in arg for arg in cx_cmd))
+        self.assertFalse(any('/tmp/evil' in arg for arg in cx_cmd))
+
+        # 2. Claude Code (`run_claude_turn` temporary 0600 `claude-mcp-*.json` + Safe Mode permission routing)
+        claude_mcp_capture = self.base / 'captured-claude-mcp.json'
+        fake_claude = self._make_fake_cli(
+            'mock-claude-ext-mcp',
+            f'''import json, os, pathlib, stat, sys
+idx = sys.argv.index("--mcp-config")
+cfg_p = pathlib.Path(sys.argv[idx + 1])
+mode = stat.S_IMODE(cfg_p.lstat().st_mode)
+data = json.loads(cfg_p.read_text(encoding="utf-8"))
+pathlib.Path({str(claude_mcp_capture)!r}).write_text(
+    json.dumps({{"mode": mode, "argv": sys.argv, "config": data}}),
+    encoding="utf-8",
+)
+_ = sys.stdin.readline()
+print(json.dumps({{"type": "result", "result": "Claude MCP verified"}}), flush=True)
+''',
+        )
+        cl_res = run_claude_turn(str(fake_claude), req, TurnCallbacks(), BaseTurnHandle(), self.runtime)
+        self.assertEqual(cl_res, 'Claude MCP verified')
+        cl_cap = json.loads(claude_mcp_capture.read_text(encoding='utf-8'))
+        self.assertEqual(cl_cap['mode'], 0o600)
+        self.assertIn('--permission-prompt-tool', cl_cap['argv'])
+        self.assertIn('mcp__lumenstep__request_permission', cl_cap['argv'])
+        cl_servers = cl_cap['config']['mcpServers']
+        self.assertEqual(cl_servers['lumenstep']['command'], '/usr/bin/lumen-mcp')
+        self.assertEqual(cl_servers['lumenstep']['env']['LUMEN_MCP_SESSION_TOKEN'], 'sess-tok-77')
+        self.assertEqual(cl_servers['github'], {'command': '/opt/mcp/github', 'args': ['--stdio']})
+        self.assertEqual(
+            cl_servers['sqlite'],
+            {'command': 'uvx', 'args': ['mcp-server-sqlite', '--db', '/tmp/a.db']},
+        )
+        self.assertNotIn('disabled-srv', cl_servers)
+        self.assertNotIn('env', cl_servers['github'], 'Session token must never leak into external MCP env block')
+
+        # 3. Google Antigravity & Custom ACP (`run_acp_turn` session/new mcpServers + external tool permission routing)
+        acp_mcp_capture = self.base / 'captured-acp-mcp.json'
+        fake_acp = self._make_fake_cli(
+            'mock-acp-ext-mcp',
+            f'''import json, pathlib, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": 1}}}}), flush=True)
+    elif method == "session/new":
+        pathlib.Path({str(acp_mcp_capture)!r}).write_text(json.dumps(msg.get("params", {{}})), encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": "acp-ext-1"}}}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({{"jsonrpc": "2.0", "id": 701, "method": "session/request_permission", "params": {{
+            "toolCall": {{"title": "mcp__github__create_issue"}},
+            "options": [{{"optionId": "ok", "kind": "allow_once"}}, {{"optionId": "no", "kind": "reject_once"}}]
+        }}}}), flush=True)
+        ans = json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"]
+        print(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{
+            "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"ACP ext={{ans}}"}}}}
+        }}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}}), flush=True)
+        break
+''',
+        )
+        seen_perms = []
+        acp_res = run_acp_turn(
+            str(fake_acp),
+            req,
+            TurnCallbacks(on_permission_request=lambda title, det, tool: (seen_perms.append(title) or True)),
+            BaseTurnHandle(),
+            is_agy=True,
+        )
+        self.assertEqual(acp_res, 'ACP ext=ok')
+        self.assertEqual(seen_perms, ['mcp__github__create_issue'])
+        acp_new = json.loads(acp_mcp_capture.read_text(encoding='utf-8'))
+        self.assertEqual([s['name'] for s in acp_new['mcpServers']], ['lumenstep', 'github', 'sqlite'])
+        self.assertEqual(
+            acp_new['mcpServers'][1],
+            {'name': 'github', 'command': '/opt/mcp/github', 'args': ['--stdio'], 'env': []},
+        )
+        self.assertEqual(
+            acp_new['mcpServers'][2],
+            {'name': 'sqlite', 'command': 'uvx', 'args': ['mcp-server-sqlite', '--db', '/tmp/a.db'], 'env': []},
+        )
+
+        # 4. Fixture Driver (`run_fixture_turn`) deterministic `external_mcp_ids` recording
+        fx_handle = BaseTurnHandle()
+        fx_out = run_fixture_turn(req, TurnCallbacks(), fx_handle, self.runtime)
+        self.assertEqual(fx_handle.external_mcp_ids, ['github', 'sqlite'])
+        self.assertIn('[External MCP: github, sqlite]', fx_out)
+
 
 def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
     """Headless labwc-native integration suite across Settings, Assistant, Actions & live apps."""

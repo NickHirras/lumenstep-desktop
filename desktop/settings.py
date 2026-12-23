@@ -1916,6 +1916,15 @@ class Settings:
             if key == 'assistant.defaultFolderMode':
                 return {key: snap['defaultFolderModeIndex']}
             return {key: int(bool(snap['fullAccessDefault']))}
+        if key == 'assistant.mcpToggle':
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None or not isinstance(value, list) or len(value) != 2:
+                raise ValueError()
+            sid = str(value[0])
+            hit = next((s for s in assistant.external_mcp_snapshot() if s['id'] == sid), None)
+            if hit is None:
+                raise ValueError()
+            return {key: [sid, int(bool(hit['enabled']))]}
         if key in ('mcp.enabled', 'mcp.tierRead', 'mcp.tierDraft', 'mcp.tierWrite', 'mcp.allowExternalCLIs'):
             mcp = getattr(self.desktop, 'mcp', None)
             if mcp is None:
@@ -1986,6 +1995,12 @@ class Settings:
             if assistant is None or value not in (0, 1, False, True):
                 raise ValueError()
             assistant.set_full_access_default(bool(value))
+        elif key == 'assistant.mcpToggle':
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None or not isinstance(value, list) or len(value) != 2:
+                raise ValueError()
+            if not assistant.set_external_mcp_enabled(str(value[0]), bool(value[1])):
+                raise ValueError()
         elif key == 'mcp.enabled':
             mcp = getattr(self.desktop, 'mcp', None)
             if mcp is None or value not in (0, 1, False, True):
@@ -2197,6 +2212,59 @@ class Settings:
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:
                     assistant.remove_custom_agent(value)
+            elif key == 'assistant.mcpAdd' and isinstance(value, list) and len(value) >= 2:
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    try:
+                        assistant.add_external_mcp_server(
+                            str(value[0]),
+                            str(value[1]),
+                            str(value[2]) if len(value) > 2 else '',
+                        )
+                    except ValueError as err:
+                        assistant._last_error = str(err)
+                        assistant._last_note = ''
+                        self.note_page = PAGES['actions']
+                        self.note = str(err)
+            elif key == 'assistant.mcpRemove' and isinstance(value, str):
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.remove_external_mcp_server(value)
+            elif key == 'assistant.mcpImportClipboard':
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    raw_clip = ''
+                    if os.environ.get('WAYLAND_DISPLAY') and shutil.which('wl-paste'):
+                        try:
+                            proc = subprocess.run(
+                                ['wl-paste', '-n'],
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True,
+                                text=True,
+                                timeout=1.5,
+                                check=False,
+                            )
+                            if proc.returncode == 0 and (proc.stdout or '').strip():
+                                raw_clip = proc.stdout
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                    if not raw_clip.strip() and Gdk.Display.get_default() is not None:
+                        try:
+                            gtkc = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                            fetched = gtkc.wait_for_text() if gtkc is not None else None
+                            if isinstance(fetched, str) and fetched.strip():
+                                raw_clip = fetched
+                        except Exception:
+                            pass
+                    if not raw_clip.strip() and isinstance(value, str):
+                        raw_clip = value
+                    try:
+                        assistant.import_external_mcp_json(raw_clip)
+                    except ValueError as err:
+                        assistant._last_error = str(err)
+                        assistant._last_note = ''
+                        self.note_page = PAGES['actions']
+                        self.note = str(err)
             elif key == 'mcp.copyConfig':
                 mcp = getattr(self.desktop, 'mcp', None)
                 snippet = mcp.snapshot().get('configSnippet', '') if mcp is not None else ''
@@ -2334,6 +2402,12 @@ class Settings:
                     svc.accept_handoff(value, desktop=self.desktop)
                 elif key == 'continuity.handoff.dismiss' and isinstance(value, str):
                     svc.dismiss_handoff(value)
+                elif key == 'continuity.drop.intake' and isinstance(value, list) and len(value) >= 2:
+                    try:
+                        svc.run_drop_intake_action(str(value[0]), str(value[1]))
+                    except ValueError as err:
+                        svc.error = str(err)
+                        self.publish()
                 return
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)

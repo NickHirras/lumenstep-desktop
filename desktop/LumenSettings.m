@@ -43,7 +43,7 @@ static const SettingsPage settingsPages[] = {
     {15, Hardware, @"Bluetooth", @"Pair and manage Bluetooth devices",
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
     {16, Hardware, @"Continuity", @"Share files, hand off work and connect your phone",
-     @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone"},
+     @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone drop ocr transcribe"},
     {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
@@ -63,7 +63,7 @@ static const SettingsPage settingsPages[] = {
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
-     @"actions services super slash providers assistant ai agent mcp lumen-mcp claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
+     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {6, System, @"Power", @"Battery, stay awake, power mode, brightness and sleep rules",
@@ -196,6 +196,7 @@ static const Destination destinations[]={
     {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings"},
     {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox"},
     {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy"},
+    {17,@"assistant.externalMcp",@"External MCP Servers",@"external mcp servers stdio json import clipboard github sqlite workspace tools"},
     {17,@"assistant.fullAccessDefault",@"Unsupervised Mode (Full Access)",@"yolo full access unsupervised danger skip permissions"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
@@ -1408,6 +1409,162 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
 }
 @end
 
+@interface ExternalMCPRow : NSView {
+    NSDictionary *server;
+    NSSwitch *toggleSwitch;
+    NSButton *removeBtn;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSDictionary *)srv toggle:(NSSwitch *)sw remove:(NSButton *)rBtn
+            scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+- (void)layoutControls;
+@end
+
+@implementation ExternalMCPRow
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [server release];
+    [super dealloc];
+}
+- (void)configure:(NSDictionary *)srv toggle:(NSSwitch *)sw remove:(NSButton *)rBtn
+            scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [server release]; server=[srv retain];
+    toggleSwitch=sw; removeBtn=rBtn;
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    if (toggleSwitch && [toggleSwitch superview]!=self) [self addSubview:toggleSwitch];
+    if (removeBtn && [removeBtn superview]!=self) [self addSubview:removeBtn];
+    for (NSView *sub in [[[self subviews] copy] autorelease]) {
+        if (sub!=toggleSwitch && sub!=removeBtn) [sub removeFromSuperview];
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    NSString *name=text(server,@"name");
+    BOOL enabled=number(server,@"enabled");
+    BOOL avail=number(server,@"available");
+    NSString *st=avail ? @"Ready" : @"Not found";
+    NSString *cmd=text(server,@"commandSummary");
+    return [NSString stringWithFormat:@"%@, %@, %@, %@",name ?: @"",st,enabled ? @"On" : @"Off",cmd ?: @""];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    if (width<430) return ceil(92.0*sc);
+    return ceil(58.0*sc);
+}
+- (void)layoutControls {
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    if (w<10) return;
+    BOOL compact=(w<430);
+    CGFloat pad=LMSpace3;
+    CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
+    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    CGFloat rW=removeBtn ? MAX(76.0,ceil([btnFont widthOfString:[removeBtn title]])+LMSpace6) : 0;
+    CGFloat swW=LMSizeSwitchWidth, swH=LMSizeSwitchHeight;
+    if (compact) {
+        CGFloat by=h-pad-btnH;
+        if (toggleSwitch) {
+            CGFloat sy=by+floor((btnH-swH)/2);
+            [toggleSwitch setFrame:LMLogicalRect(b,NSMakeRect(pad,sy,swW,swH),rtl)];
+        }
+        if (removeBtn) {
+            CGFloat rx=MAX(pad+swW+LMSpace2,w-pad-rW);
+            [removeBtn setFrame:LMLogicalRect(b,NSMakeRect(rx,by,MIN(rW,MAX(60,w-pad-rx)),btnH),rtl)];
+        }
+    } else {
+        CGFloat right=w-pad;
+        if (removeBtn) {
+            right-=rW;
+            [removeBtn setFrame:LMLogicalRect(b,NSMakeRect(right,floor((h-btnH)/2),rW,btnH),rtl)];
+            right-=LMSpace3;
+        }
+        if (toggleSwitch) {
+            right-=swW;
+            [toggleSwitch setFrame:LMLogicalRect(b,NSMakeRect(right,floor((h-swH)/2),swW,swH),rtl)];
+        }
+    }
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutControls];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutControls];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b);
+    BOOL compact=(w<430);
+    BOOL enabled=number(server,@"enabled");
+    BOOL avail=number(server,@"available");
+
+    NSRect card=NSInsetRect(b,0.5,0.5);
+    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill];
+    [bg fill];
+    [LMRawColor(p.border) setStroke];
+    [bg setLineWidth:LMStrokeRule];
+    [bg stroke];
+
+    CGFloat pad=LMSpace3;
+    CGFloat headerH=compact ? 48.0*textScale : h;
+    NSFont *nameFont=LMFont(LMTypeLabelSize*textScale,YES);
+    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
+    CGFloat nameH=ceil([nameFont defaultLineHeightForFont]);
+    CGFloat subH=ceil([subFont defaultLineHeightForFont]);
+    CGFloat ty=floor((headerH-(nameH+subH+2))/2);
+
+    CGFloat dotSize=9.0;
+    unsigned int dotHex=!enabled ? p.outline : (avail ? p.success : p.warning);
+    NSRect dotRect=LMLogicalRect(b,NSMakeRect(pad+2,ty+floor((nameH-dotSize)/2)+1,dotSize,dotSize),rtl);
+    [LMRawColor(dotHex) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:dotRect] fill];
+
+    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    CGFloat reserveRight=pad;
+    if (!compact) {
+        if (removeBtn) reserveRight+=MAX(76.0,ceil([btnFont widthOfString:[removeBtn title]])+LMSpace6)+LMSpace3;
+        if (toggleSwitch) reserveRight+=LMSizeSwitchWidth+LMSpace3;
+        NSFont *badgeFont=LMFont(LMTypeCaptionSize*textScale,YES);
+        NSString *badgeStr=avail ? @"Ready" : @"Not found";
+        unsigned int badgeHex=!enabled ? p.muted : (avail ? p.success : p.warning);
+        NSDictionary *badgeAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            badgeFont, NSFontAttributeName,
+            LMRawColor(badgeHex), NSForegroundColorAttributeName, nil];
+        CGFloat bw=ceil([badgeStr sizeWithAttributes:badgeAttrs].width)+4.0;
+        CGFloat bh=ceil([badgeFont defaultLineHeightForFont]);
+        CGFloat bx=w-reserveRight-bw-LMSpace2;
+        NSRect br=LMLogicalRect(b,NSMakeRect(bx,floor((headerH-bh)/2)+1,bw,bh+2),rtl);
+        [badgeStr drawInRect:br withAttributes:badgeAttrs];
+        reserveRight+=bw+LMSpace3;
+    }
+
+    CGFloat tx=pad+dotSize+LMSpace3;
+    CGFloat tw=MAX(40,w-tx-reserveRight);
+    NSString *titleStr=compact
+        ? [NSString stringWithFormat:@"%@ · %@",text(server,@"name"),avail ? @"Ready" : @"Not found"]
+        : text(server,@"name");
+    NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    [LMFit(titleStr,tw,nameAttrs)
+        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl)
+        withAttributes:nameAttrs];
+
+    NSString *subText=text(server,@"commandSummary");
+    if (![subText length]) subText=text(server,@"command");
+    NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+        subFont, NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+    [LMFit(subText,tw,subAttrs)
+        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty+nameH+2,tw,subH+2),rtl)
+        withAttributes:subAttrs];
+}
+@end
+
 // Repeated verbs such as Add and Cancel name their object to assistive technology.
 @interface PrinterButton : NSButton
 @end
@@ -1632,6 +1789,7 @@ enum { PrinterRowCompact = 440 };
     NSMutableData *pending;
     NSTextField *profileName, *profileEmail, *search, *light, *dark, *password, *defaultsFilter;
     NSTextField *acpNameField, *acpCmdField, *acpArgsField, *assistantCustomFolderField;
+    NSTextField *mcpSrvNameField, *mcpSrvCmdField, *mcpSrvArgsField;
     BOOL showAllFileTypes, addingCustomAgent;
     LMLabeledField *custom;
     NSPopUpButton *networks, *saved;
@@ -2722,6 +2880,10 @@ enum { PrinterRowCompact = 440 };
     if (!v && d && [d->key isEqual:@"continuity.nearby"]) {
         v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
+    if (!v && d && [d->key isEqual:@"assistant.externalMcp"]) {
+        v=[controls objectForKey:@"assistant.mcpSrvName"]
+            ?: ([controls objectForKey:@"assistant.mcpImportClipboard"] ?: [controls objectForKey:@"assistant.open"]);
+    }
     if (!v && d && [d->key isEqual:@"printers.queue"]) {
         for (NSDictionary *job in field(field(state,@"printers"),@"jobs"))
             if (!v) v=[controls objectForKey:[@"printers.job.cancel." stringByAppendingString:[field(job,@"id") description]]];
@@ -2934,6 +3096,9 @@ enum { PrinterRowCompact = 440 };
     if (edited==acpNameField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpName"]; return; }
     if (edited==acpCmdField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpCmd"]; return; }
     if (edited==acpArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"acpArgs"]; return; }
+    if (edited==mcpSrvNameField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvName"]; return; }
+    if (edited==mcpSrvCmdField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvCmd"]; return; }
+    if (edited==mcpSrvArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvArgs"]; return; }
     if (edited==assistantCustomFolderField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"assistantCustomFolder"]; return; }
     if (edited==[controls objectForKey:@"printers.address"]) { [draft setObject:[edited stringValue] ?: @"" forKey:@"printerAddress"]; return; }
     if ([note object]==search) [self filterForSearchChange:YES];
@@ -3258,6 +3423,46 @@ enum { PrinterRowCompact = 440 };
     }
     if ([key hasPrefix:@"continuity.handoff.dismiss."]) {
         [self send:@"continuity.handoff.dismiss" value:[key substringFromIndex:27]];
+        return;
+    }
+    if ([key hasPrefix:@"continuity.drop.intake."]) {
+        NSString *tail=[key substringFromIndex:23];
+        NSRange sep=[tail rangeOfString:@"|" options:NSBackwardsSearch];
+        if (sep.location!=NSNotFound) {
+            NSString *oid=[tail substringToIndex:sep.location];
+            NSString *act=[tail substringFromIndex:sep.location+1];
+            [self send:@"continuity.drop.intake" value:[NSArray arrayWithObjects:oid,act,nil]];
+        }
+        return;
+    }
+    if ([key hasPrefix:@"assistant.mcpToggle."]) {
+        NSString *sid=[key substringFromIndex:20];
+        BOOL on=[(NSSwitch *)sender state]==NSOnState;
+        [self send:@"assistant.mcpToggle" value:[NSArray arrayWithObjects:sid,[NSNumber numberWithBool:on],nil]];
+        return;
+    }
+    if ([key hasPrefix:@"assistant.mcpRemove."]) {
+        [self send:@"assistant.mcpRemove" value:[key substringFromIndex:20]];
+        return;
+    }
+    if ([key isEqual:@"assistant.mcpAdd"]) {
+        NSString *nm=[[mcpSrvNameField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        NSString *cmd=[[mcpSrvCmdField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        NSString *args=[[mcpSrvArgsField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        if (![nm length] || ![cmd length]) {
+            [status setStringValue:@"Enter both a server name and a stdio executable command."];
+            [self layoutPanes];
+            return;
+        }
+        [draft removeObjectForKey:@"mcpSrvName"];
+        [draft removeObjectForKey:@"mcpSrvCmd"];
+        [draft removeObjectForKey:@"mcpSrvArgs"];
+        [self send:@"assistant.mcpAdd" value:[NSArray arrayWithObjects:nm,cmd,args,nil]];
+        return;
+    }
+    if ([key isEqual:@"assistant.mcpImportClipboard"]) {
+        NSString *clip=[[NSPasteboard generalPasteboard] stringForType:NSStringPboardType] ?: @"";
+        [self send:@"assistant.mcpImportClipboard" value:clip];
         return;
     }
     if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"] ||
@@ -4510,6 +4715,27 @@ enum { PrinterRowCompact = 440 };
         }
     }
 
+    NSDictionary *latestDrop=field(cont,@"latestDrop");
+    NSArray *intakeActions=field(latestDrop,@"intake_actions");
+    if ([latestDrop count] && [intakeActions count]) {
+        [self heading:@"Recent Drop"];
+        NSString *oid=text(latestDrop,@"offer_id");
+        NSString *label=[NSString stringWithFormat:@"%@ · From %@ (%@)",
+            text(latestDrop,@"filename"),text(latestDrop,@"source_name"),text(latestDrop,@"sizeLabel")];
+        NSMutableArray *intakeBtns=[NSMutableArray array];
+        for (NSDictionary *act in intakeActions) {
+            NSString *aid=text(act,@"action");
+            NSString *alabel=text(act,@"label");
+            if (![aid length] || ![alabel length]) continue;
+            NSString *bKey=[NSString stringWithFormat:@"continuity.drop.intake.%@|%@",oid,aid];
+            [intakeBtns addObject:[self button:alabel key:bKey]];
+        }
+        if ([intakeBtns count]) {
+            LMPreferenceRow *r=[form addRow:label controls:intakeBtns];
+            r->gap=LMSpace4; r->stacked=YES;
+        }
+    }
+
     [self heading:@"Paired Devices"];
     NSArray *paired=field(cont,@"pairedDevices");
     if (![paired count]) {
@@ -4688,6 +4914,53 @@ enum { PrinterRowCompact = 440 };
     [[self check:@"External Terminal & IDE Agents (MCP)" key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
     [self help:@"Allow standalone CLI or editor agents launched outside Assistant to connect to LumenStep over Desktop MCP."];
     [self buttons:[NSArray arrayWithObject:[self button:@"Copy MCP Config JSON" key:@"mcp.copyConfig"]]];
+
+    [self heading:@"External MCP Servers"];
+    [self help:number(state,@"personal")
+        ? @"Configure external stdio MCP servers once and attach enabled servers automatically across Claude Code, OpenAI Codex, Google Antigravity, Custom ACP agents and Terminal /chat."
+        : @"Preview sessions keep external MCP servers paused so demo turns stay isolated."];
+    NSArray *extServers=field(asst,@"externalMcpServers");
+    for (NSDictionary *srv in extServers) {
+        NSString *sid=text(srv,@"id");
+        if (![sid length]) continue;
+        NSString *sName=text(srv,@"name");
+        BOOL srvOn=number(srv,@"enabled");
+        NSString *tKey=[@"assistant.mcpToggle." stringByAppendingString:sid];
+        NSSwitch *sw=[self control:[NSSwitch class] key:tKey];
+        [sw setState:srvOn ? NSOnState : NSOffState];
+        [sw setToolTip:[NSString stringWithFormat:@"Enable %@ MCP server",sName]];
+
+        NSString *rKey=[@"assistant.mcpRemove." stringByAppendingString:sid];
+        NSButton *rBtn=[self control:[PrinterButton class] key:rKey];
+        [rBtn setTitle:@"Remove"];
+        [rBtn setToolTip:[NSString stringWithFormat:@"Remove %@ MCP server",sName]];
+
+        NSString *rowKey=[@"assistant.mcpRow." stringByAppendingString:sid];
+        ExternalMCPRow *rowView=[controls objectForKey:rowKey];
+        if (![rowView isKindOfClass:[ExternalMCPRow class]])
+            rowView=[[[ExternalMCPRow alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextControls setObject:rowView forKey:rowKey];
+        [rowView configure:srv toggle:sw remove:rBtn scale:scale rtl:rtl];
+        LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+        row->gap=LMSpace2;
+        [cardRows addObject:row];
+    }
+
+    mcpSrvNameField=[self input:[draft objectForKey:@"mcpSrvName"] ?: @"" key:@"assistant.mcpSrvName"];
+    [[mcpSrvNameField cell] setPlaceholderString:@"GitHub, SQLite, Local Docs…"];
+    [form addRow:@"Name" controls:[NSArray arrayWithObject:mcpSrvNameField]];
+
+    mcpSrvCmdField=[self input:[draft objectForKey:@"mcpSrvCmd"] ?: @"" key:@"assistant.mcpSrvCmd"];
+    [[mcpSrvCmdField cell] setPlaceholderString:@"Executable or path (for example, npx or uvx)"];
+    [form addRow:@"Command" controls:[NSArray arrayWithObject:mcpSrvCmdField]];
+
+    mcpSrvArgsField=[self input:[draft objectForKey:@"mcpSrvArgs"] ?: @"" key:@"assistant.mcpSrvArgs"];
+    [[mcpSrvArgsField cell] setPlaceholderString:@"-y @modelcontextprotocol/server-github"];
+    [form addRow:@"Arguments" controls:[NSArray arrayWithObject:mcpSrvArgsField]];
+
+    [self buttons:[NSArray arrayWithObjects:
+        [self button:@"Add Server" key:@"assistant.mcpAdd"],
+        [self button:@"Import JSON from Clipboard" key:@"assistant.mcpImportClipboard"], nil]];
 
     NSArray *providers=field(state,@"actionsProviders");
     if ([providers count]) {

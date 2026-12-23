@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
@@ -862,6 +863,102 @@ class TurnRequest:
     effort: str = ''
     image: bytes = field(default=b'', repr=False)
     image_paths: list[str] = field(default_factory=list)
+    external_mcp_servers: list[dict] = field(default_factory=list)
+
+
+_EXT_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
+
+
+def _has_ctl(text: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text)
+
+
+def sanitize_external_mcp_servers(servers: list[dict] | tuple[dict, ...] | None) -> list[dict]:
+    """Return enabled, validated external stdio MCP servers (never shadowing `lumenstep`)."""
+    if not servers:
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for raw in servers:
+        if len(out) >= 16:
+            break
+        if not isinstance(raw, dict):
+            continue
+        if not bool(raw.get('enabled', True)):
+            continue
+        sid = str(raw.get('id') or '').strip()
+        if not sid or sid.lower() == 'lumenstep' or _has_ctl(sid) or not _EXT_MCP_ID_RE.fullmatch(sid):
+            continue
+        low = sid.lower()
+        if low in seen:
+            continue
+        cmd = raw.get('command')
+        if not isinstance(cmd, str) or _has_ctl(cmd) or not cmd.strip() or len(cmd.strip()) > 512:
+            continue
+        raw_args = raw.get('args', [])
+        if not isinstance(raw_args, (list, tuple)) or len(raw_args) > 64:
+            continue
+        if any(not isinstance(a, str) or _has_ctl(a) or len(a) > 512 for a in raw_args):
+            continue
+        seen.add(low)
+        out.append(
+            {
+                'id': sid,
+                'name': str(raw.get('name') or sid)[:80],
+                'command': cmd.strip(),
+                'args': [str(a) for a in raw_args],
+            }
+        )
+    return out
+
+
+def build_claude_mcp_payload(req: TurnRequest) -> dict:
+    """Build the `mcpServers` config map for Claude Code (`lumenstep` + enabled external servers)."""
+    mcp_env = {}
+    if req.mcp_session_token:
+        mcp_env['LUMEN_MCP_SESSION_TOKEN'] = req.mcp_session_token
+    if req.mcp_socket_path:
+        mcp_env['LUMEN_MCP_SOCKET'] = req.mcp_socket_path
+    servers_map: dict[str, dict] = {
+        'lumenstep': {
+            'command': req.mcp_command or resolve_lumen_mcp_command(),
+            'args': [],
+            'env': mcp_env,
+        }
+    }
+    for srv in sanitize_external_mcp_servers(req.external_mcp_servers):
+        servers_map[srv['id']] = {
+            'command': srv['command'],
+            'args': list(srv['args']),
+        }
+    return {'mcpServers': servers_map}
+
+
+def build_acp_mcp_servers(req: TurnRequest) -> list[dict]:
+    """Build `session/new`'s `mcpServers` list for Google Antigravity and Custom ACP agents."""
+    mcp_env = []
+    if req.mcp_session_token:
+        mcp_env.append({'name': 'LUMEN_MCP_SESSION_TOKEN', 'value': req.mcp_session_token})
+    if req.mcp_socket_path:
+        mcp_env.append({'name': 'LUMEN_MCP_SOCKET', 'value': req.mcp_socket_path})
+    mcp_servers = [
+        {
+            'name': 'lumenstep',
+            'command': req.mcp_command or resolve_lumen_mcp_command(),
+            'args': [],
+            'env': mcp_env,
+        }
+    ]
+    for srv in sanitize_external_mcp_servers(req.external_mcp_servers):
+        mcp_servers.append(
+            {
+                'name': srv['id'],
+                'command': srv['command'],
+                'args': list(srv['args']),
+                'env': [],
+            }
+        )
+    return mcp_servers
 
 
 def read_png_dimensions(source: bytes | Path | str) -> tuple[int, int]:
@@ -1030,6 +1127,12 @@ def build_codex_command(binary: str, req: TurnRequest) -> list[str]:
             '-c',
             f'mcp_servers.lumenstep.env={{LUMEN_MCP_SESSION_TOKEN={json.dumps(req.mcp_session_token)}}}',
         ])
+    for srv in sanitize_external_mcp_servers(req.external_mcp_servers):
+        sid = srv['id']
+        cmd.extend([
+            '-c', f'mcp_servers.{sid}.command={json.dumps(srv["command"])}',
+            '-c', f'mcp_servers.{sid}.args={json.dumps(list(srv["args"]))}',
+        ])
     return cmd
 
 
@@ -1120,20 +1223,7 @@ def run_claude_turn(
     os.chmod(cfg_dir, 0o700)
     fd, cfg_name = tempfile.mkstemp(prefix='claude-mcp-', suffix='.json', dir=str(cfg_dir))
     cfg_path = Path(cfg_name)
-    mcp_env = {}
-    if req.mcp_session_token:
-        mcp_env['LUMEN_MCP_SESSION_TOKEN'] = req.mcp_session_token
-    if req.mcp_socket_path:
-        mcp_env['LUMEN_MCP_SOCKET'] = req.mcp_socket_path
-    mcp_payload = {
-        'mcpServers': {
-            'lumenstep': {
-                'command': req.mcp_command or resolve_lumen_mcp_command(),
-                'args': [],
-                'env': mcp_env,
-            }
-        }
-    }
+    mcp_payload = build_claude_mcp_payload(req)
     proc = None
     try:
         os.fchmod(fd, 0o600)
@@ -1390,19 +1480,7 @@ def run_acp_turn(
         supports_acp_image = bool(hello.get('agentCapabilities', {}).get('promptCapabilities', {}).get('image'))
         if req.image and not supports_acp_image:
             raise RuntimeError('The connected ACP agent does not accept images.')
-        mcp_env = []
-        if req.mcp_session_token:
-            mcp_env.append({'name': 'LUMEN_MCP_SESSION_TOKEN', 'value': req.mcp_session_token})
-        if req.mcp_socket_path:
-            mcp_env.append({'name': 'LUMEN_MCP_SOCKET', 'value': req.mcp_socket_path})
-        mcp_servers = [
-            {
-                'name': 'lumenstep',
-                'command': req.mcp_command or resolve_lumen_mcp_command(),
-                'args': [],
-                'env': mcp_env,
-            }
-        ]
+        mcp_servers = build_acp_mcp_servers(req)
         sess_res = _rpc('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
         session_id = str(sess_res.get('sessionId') or '')
         if not session_id:
@@ -1733,8 +1811,21 @@ def run_fixture_turn(
                 return 'Stopped.'
             time.sleep(0.05)
 
+    ext_ids = [srv['id'] for srv in sanitize_external_mcp_servers(req.external_mcp_servers)]
+    handle.external_mcp_ids = list(ext_ids)
+    if ext_ids:
+        try:
+            (runtime_dir / 'lumen-assistant-fixture-turn.json').write_text(
+                json.dumps({'external_mcp_ids': ext_ids, 'model': req.model, 'effort': req.effort}),
+                encoding='utf-8',
+            )
+        except OSError:
+            pass
+
     full_prompt = prompt_with_attached_images(req)
     reply_text = str(spec.get('model_replies', {}).get(req.model) or spec.get('reply') or f'Completed: {full_prompt}')
+    if ext_ids:
+        reply_text = f"[External MCP: {', '.join(ext_ids)}]\n{reply_text}"
     if req.image_paths:
         img_labels = []
         for raw_p in req.image_paths:
