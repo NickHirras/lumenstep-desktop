@@ -20,19 +20,19 @@ echo '{"Google Drive · alex@studio.example":{"provider":"rclone","path":"/tmp/w
 bash files/start >/out/files.log 2>&1 &
 win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
 test -n "$win"
-xdotool windowfocus "$win" sleep .6 mousemove --window "$win" 89 266 click 1 sleep .7
+xdotool windowfocus "$win" sleep .6 mousemove --window "$win" 89 286 click 1 sleep .7
 import -window "$win" /out/drive.png
-xdotool mousemove --window "$win" 90 300 click 1 sleep .7
+xdotool mousemove --window "$win" 90 320 click 1 sleep .7
 import -window "$win" /out/other.png
 # Exercise a large root and search beyond the first screen. Switching away
 # and back forces a new enumeration through the same code as a mounted Drive.
-xdotool mousemove --window "$win" 89 266 click 1 sleep .6
+xdotool mousemove --window "$win" 89 286 click 1 sleep .6
 python3 -c 'from pathlib import Path
 for i in range(9998): Path(f"/tmp/home/Archive-{i:05d}.txt").touch()'
-xdotool mousemove --window "$win" 90 300 click 1
+xdotool mousemove --window "$win" 90 320 click 1
 for _ in {1..150}; do grep -Fq '10000 items, query <>' /out/files.log && break; sleep .1; done
 grep -F '10000 items, query <>' /out/files.log
-xdotool mousemove --window "$win" 995 24 click 1 sleep .2 type --delay 70 '09997'
+xdotool mousemove --window "$win" 995 45 click 1 sleep .2 type --delay 70 '09997'
 for _ in {1..150}; do grep -Fq '1 items, query <09997>' /out/files.log && break; sleep .1; done
 grep -F '1 items, query <09997>' /out/files.log
 import -window "$win" /out/search.png

@@ -376,6 +376,7 @@ static NSArray *favorites(void)
     if (installedSession()) {
         NSMutableArray *names = [NSMutableArray arrayWithObjects:@"Home", @"Documents", @"Pictures", @"Downloads", @"File System", nil];
         if (driveRoots) [names addObjectsFromArray:[[driveRoots allKeys] sortedArrayUsingSelector:@selector(compare:)]];
+        [names addObjectsFromArray:[[volumeRoots allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]];
         for (NSString *entry in [NSArray arrayWithObjects:@"Devices", @"Mounts", @"Network", @"Trash", nil]) {
             NSString *path = nil;
             if ([entry isEqual:@"Devices"]) path = @"/media";
@@ -394,6 +395,7 @@ static NSString *favoritePath(NSString *name)
 {
     if (installedSession()) {
         if ([driveRoots objectForKey:name]) return [[driveRoots objectForKey:name] objectForKey:@"path"];
+        if ([volumeRoots objectForKey:name]) return [[volumeRoots objectForKey:name] objectForKey:@"path"];
         if ([name isEqual:@"Home"]) return NSHomeDirectory();
         if ([name isEqual:@"File System"]) return @"/";
         if ([name isEqual:@"Devices"]) return @"/media";

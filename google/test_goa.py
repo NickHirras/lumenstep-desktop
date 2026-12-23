@@ -11,7 +11,7 @@ import profiles
 from eds import Goa, contact_vcard, sources
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
-from drives import locations
+from drives import locations, volumes
 
 
 class Routing(unittest.TestCase):
@@ -48,6 +48,28 @@ class Routing(unittest.TestCase):
                   mount(path), mount(path + "2")]
         result = locations(mounts, Path("/runtime/gvfs"))
         self.assertEqual([item["path"] for item in result.values()], [path, path + "2"])
+
+    def test_volumes(self):
+        def mount(name, path, scheme="file", eject=False, stop=False, unmount=True, shadowed=False, device="/dev/sdz"):
+            root = NS(get_path=lambda: path, has_uri_scheme=lambda s: s == scheme)
+            drive = NS(can_stop=lambda: stop, get_identifier=lambda kind: device)
+            return NS(get_root=lambda: root, get_name=lambda: name, is_shadowed=lambda: shadowed,
+                      can_eject=lambda: eject, can_unmount=lambda: unmount, get_drive=lambda: drive if device else None)
+        result = volumes([
+            mount("Stick", "/media/me/Stick", stop=True), mount("Disc", "/media/me/Disc", eject=True, stop=True),
+            mount("Share", "/media/me/Share", device=None), mount("Trash", "/media/me/Trash"),
+            mount("Stick", "/media/me/Stick1"), mount("Taken", "/media/me/Taken"),
+            mount("Root", "/"), mount("Cloud", "/runtime/gvfs/x", "google-drive"),
+            mount("Hidden", "/media/me/Hidden", shadowed=True), mount("Fixed", "/srv", unmount=False),
+        ], {"Taken": {}})
+        self.assertEqual(result, {
+            "Stick": dict(path="/media/me/Stick", action="stop", device="/dev/sdz"),
+            "Disc": dict(path="/media/me/Disc", action="eject"),
+            "Share": dict(path="/media/me/Share", action="unmount"),
+            "Trash (2)": dict(path="/media/me/Trash", action="unmount"),
+            "Stick (2)": dict(path="/media/me/Stick1", action="unmount"),
+            "Taken (2)": dict(path="/media/me/Taken", action="unmount"),
+        })
 
     def test_contact_vcard_compat(self):
         old_card = Mock()

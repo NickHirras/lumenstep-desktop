@@ -33,6 +33,29 @@ int main(void) {
     assert([@"URL=https://drive.google.com.evil.invalid/" writeToFile:doc atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert(!driveDocumentURL(doc));
     assert([[NSFileManager defaultManager] removeItemAtPath:doc error:NULL]);
+    // Attached volumes are local: listed and released, never treated as a cloud drive.
+    NSString *volumes=[dir stringByAppendingPathComponent:@"volumes.json"];
+    NSString *base=[dir stringByAppendingString:@"-volumes"];
+    NSString *json=[NSString stringWithFormat:@"{\"Stick\":{\"path\":\"%@/stick\",\"action\":\"stop\",\"device\":\"/dev/sdz\"},"
+        "\"Disc\":{\"path\":\"%@/disc\",\"action\":\"eject\"},\"Share\":{\"path\":\"%@/share\",\"action\":\"unmount\"},"
+        "\"Odd\":{\"path\":\"%@/odd\",\"action\":\"format\"},\"Bare\":{\"path\":\"%@/bare\",\"action\":\"stop\",\"device\":\"sdz\"},"
+        "\"Root\":{\"path\":\"/\",\"action\":\"unmount\"},\"Relative\":{\"path\":\"media\"},\"%@\":{\"path\":\"/x\"},\"Junk\":7}",
+        base,base,base,base,base,label];
+    assert([json writeToFile:volumes atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(updateVolumeRoots() && !updateVolumeRoots() && [volumeRoots count]==5);
+    NSString *stick=[base stringByAppendingPathComponent:@"stick"];
+    assert([favorites() containsObject:@"Stick"] && [favoritePath(@"Stick") isEqual:stick]);
+    assert([favoritePath(label) isEqual:dir] && !driveRoot(stick));
+    assert([volumeName(stick) isEqual:@"Stick"] && [volumeName([stick stringByAppendingString:@"/a/b"]) isEqual:@"Stick"]);
+    assert(!volumeName([stick stringByAppendingString:@"2"]));
+    NSArray *stop=[NSArray arrayWithObjects:@"mount",@"--stop",@"/dev/sdz",nil];
+    assert([volumeReleaseArguments(@"Stick") isEqual:stop]);
+    assert([[volumeReleaseArguments(@"Disc") objectAtIndex:1] isEqual:@"--eject"]);
+    assert([[volumeReleaseArguments(@"Disc") lastObject] hasPrefix:@"file:///"]);
+    assert([[volumeReleaseArguments(@"Share") objectAtIndex:1] isEqual:@"--unmount"]);
+    assert(!volumeReleaseArguments(@"Odd") && !volumeReleaseArguments(@"Bare") && !volumeReleaseArguments(@"Missing"));
+    assert([[NSFileManager defaultManager] removeItemAtPath:volumes error:NULL]);
+    assert(updateVolumeRoots() && ![favorites() containsObject:@"Stick"]);
     assert([[NSFileManager defaultManager] removeItemAtPath:manifest error:NULL]);
     assert(updateDriveRoots() && ![favorites() containsObject:label]);
     [pool drain];

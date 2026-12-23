@@ -259,6 +259,7 @@ static BOOL lumenMigrateFolderViewPaths(NSString *oldPath, NSString *newPath)
 }
 
 static NSDictionary *continuityMounts;
+static NSMutableDictionary *ejecting; // Volume name to the task releasing it, shared by every window.
 static NSDictionary *continuityPathToName;
 
 static NSString *continuityBaseDir(void)
@@ -1930,6 +1931,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (!secondary) [self loadFavorites];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(favoritesChanged:)
         name:@"FilesFavoritesChanged" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(volumesChanged:)
+        name:@"FilesVolumesChanged" object:nil];
     collection = [LMSelection new];
     [FilesActivity shared];
     tabs = [[NSMutableArray alloc] initWithObjects:
@@ -1938,6 +1941,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self applyFolderViewForPath:documentsRoot() toTab:[tabs objectAtIndex:0] previousPath:nil previousMode:ViewList];
     if (installedSession()) {
         updateDriveRoots();
+        updateVolumeRoots();
         driveTimer = [NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(checkDrives:)
             userInfo:nil repeats:YES];
     }
@@ -2428,6 +2432,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)checkDrives:(NSTimer *)timer
 {
     if (!installedSession()) { [timer invalidate]; return; }
+    (void)timer;
     BOOL wasDrive=driveRoot([self currentPath]) != nil;
     if (updateDriveRoots()) {
         remoteNavigation++;
@@ -2436,7 +2441,76 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if (wasDrive && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
         [self setNeedsDisplay:YES];
     }
+    // The list is shared, so every window hears about a change from whichever one read it.
+    NSDictionary *before = [[volumeRoots retain] autorelease];
+    if (updateVolumeRoots())
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesVolumesChanged" object:before];
 }
+
+- (void)volumesChanged:(NSNotification *)note
+{
+    NSString *cur = [self currentPath];
+    if (!volumeName(cur)) for (NSDictionary *mount in [[note object] allValues]) {
+        NSString *root = [mount objectForKey:@"path"];
+        if ([cur isEqual:root] || [cur hasPrefix:[root stringByAppendingString:@"/"]]) {
+            [self navigate:NSHomeDirectory() record:YES];
+            break;
+        }
+    }
+    [self setNeedsDisplay:YES];
+}
+
+// Release an attached volume so it can be unplugged. Leaving it first closes
+// this window's own watches. Anything else still using it makes the release
+// fail, and the volume stays listed.
+- (void)ejectVolume:(NSString *)name
+{
+    NSArray *arguments = volumeReleaseArguments(name);
+    if (!arguments || [ejecting objectForKey:name]) return;
+    if ([volumeName([self currentPath]) isEqual:name]) [self navigate:NSHomeDirectory() record:YES];
+    NSTask *task = [[[NSTask alloc] init] autorelease];
+    [task setLaunchPath:@"/usr/bin/gio"];
+    [task setArguments:arguments];
+    [task setStandardError:[NSPipe pipe]];
+    [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
+    @try { [task launch]; }
+    @catch (NSException *error) {
+        [self showStatus:[NSString stringWithFormat:@"Could not eject %@", name]];
+        return;
+    }
+    if (!ejecting) ejecting = [NSMutableDictionary new];
+    [ejecting setObject:task forKey:name];
+    [[NSNotificationCenter defaultCenter] addObserver:[FilesDemo class] selector:@selector(ejectFinished:)
+        name:NSTaskDidTerminateNotification object:task];
+    [self showStatus:[NSString stringWithFormat:@"Ejecting %@…", name]];
+    [self setNeedsDisplay:YES];
+}
+
+// The window that asked may have closed by now, so the class reports the outcome.
++ (void)ejectFinished:(NSNotification *)note
+{
+    NSTask *task = [note object];
+    NSString *name = [[[[ejecting allKeysForObject:task] lastObject] retain] autorelease];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:task];
+    [[task retain] autorelease];
+    [ejecting removeObjectForKey:name];
+    FilesDemo *view = [FilesDemo bestWindow];
+    if ([task terminationStatus] == 0) {
+        [view showStatus:[NSString stringWithFormat:@"%@ can be removed", name]];
+    } else {
+        NSData *bytes = [[[task standardError] fileHandleForReading] availableData];
+        NSString *reason = [[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] autorelease];
+        BOOL busy = [reason rangeOfString:@"busy" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        [view showStatus:[NSString stringWithFormat:busy ? @"%@ is in use. Close its files and try again."
+                                                         : @"Could not eject %@", name]];
+        NSLog(@"Files: eject %@ failed: %@", name, reason);
+    }
+    [view checkDrives:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesVolumesChanged" object:nil];
+}
+
+- (void)ejectContextVolume:(id)sender { (void)sender; [self ejectVolume:volumeName(contextTargetPath)]; }
+- (void)ejectCurrentVolume:(id)sender { (void)sender; [self ejectVolume:volumeName([self currentPath])]; }
 
 - (void)refresh
 {
@@ -4576,9 +4650,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)mouseUp:(NSEvent *)event
 {
     if (pressedSidebarKey) {
-        [pressedSidebarKey release];
+        NSString *pressed = [pressedSidebarKey autorelease];
         pressedSidebarKey = nil;
         [self setNeedsDisplay:YES];
+        if ([pressed hasPrefix:@"eject:"]) {
+            NSPoint up = [self convertPoint:[event locationInWindow] fromView:nil];
+            if ([pressed isEqual:[self sidebarRowKeyAt:up outPath:NULL]]) [self ejectVolume:[pressed substringFromIndex:6]];
+            return;
+        }
     }
     if (resizingColumn) {
         resizingColumn = nil;
@@ -4625,7 +4704,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [pressedSidebarKey release];
         pressedSidebarKey = [rowKey copy];
         [self setNeedsDisplay:YES];
-        if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) {
+        if ([rowKey hasPrefix:@"eject:"]) {
+            // Acts on release over the same control, like any button.
+        } else if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) {
             [pressedSidebarKey release]; pressedSidebarKey = nil;
             [self openNewTabAtPath:path];
         } else if ([rowKey hasPrefix:@"fav:"] && [self favoriteSlotAt:p] != NSNotFound) {
@@ -4867,6 +4948,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
                 [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
                               shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
+            }
+            NSString *volume = volumeName(path);
+            if ([[[volumeRoots objectForKey:volume] objectForKey:@"path"] isEqual:path]) {
+                [self addContextSeparatorTo:entries];
+                [self addContextItemTo:entries title:@"Eject" shortcut:@"" action:@selector(ejectContextVolume:)
+                    enabled:![ejecting objectForKey:volume] checked:NO destructive:NO];
             }
             [self addContextSeparatorTo:entries];
             NSUInteger i = [favoritePaths indexOfObject:path];
@@ -6641,6 +6728,11 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (sel_isEqual(action, @selector(goUp:))) {
         return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
     }
+    if (sel_isEqual(action, @selector(ejectCurrentVolume:))) {
+        NSString *volume = volumeName([self currentPath]);
+        [item setTitle:volume ? [NSString stringWithFormat:@"Eject “%@”", volume] : @"Eject"];
+        return volume && ![ejecting objectForKey:volume];
+    }
     if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
         return hasSel && !inTrash && continuityBaseDir() != nil;
     }
@@ -6761,6 +6853,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Send to Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Eject" action:@selector(ejectCurrentVolume:) keyEquivalent:@"e"];
             [menu addItemWithTitle:@"Move Favorite Up" action:@selector(raiseCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move Favorite Down" action:@selector(lowerCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Restore Default Favorites" action:@selector(restoreFavorites:) keyEquivalent:@""];
@@ -6906,6 +6999,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         if ([lower isEqual:@"v"]) { [self paste:self]; return YES; }
         if ([lower isEqual:@"a"]) { [self selectAll:self]; return YES; }
         if ([lower isEqual:@"h"]) { [self toggleHiddenFiles:self]; return YES; }
+        if ([lower isEqual:@"e"] && !shifted) { if (![event isARepeat]) [self ejectCurrentVolume:self]; return YES; }
         if ([lower isEqual:@"n"] && shifted) { [self createNewFolder:self]; return YES; }
         if ([lower isEqual:@"t"]) { [self newTab:self]; return YES; }
         if ([lower isEqual:@"w"]) { [self closeTab:self]; return YES; }

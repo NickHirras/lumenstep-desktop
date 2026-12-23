@@ -213,6 +213,13 @@
     return MIN([favoritePaths count], slot);
 }
 
+// The trailing eject target of a volume row, a square as tall as the row.
+- (NSRect)ejectRectInRow:(NSRect)pill
+{
+    return LMLogicalRect(pill, NSMakeRect(NSMaxX(pill) - NSHeight(pill), NSMinY(pill), NSHeight(pill), NSHeight(pill)),
+        LMViewIsRTL(self));
+}
+
 - (NSString *)sidebarRowKeyAt:(NSPoint)p outPath:(NSString **)outPath
 {
     if (outPath) *outPath = nil;
@@ -229,6 +236,8 @@
         if (NSPointInRect(p, [self sideRow:i favorite:NO])) {
             NSString *name = [places objectAtIndex:i];
             if (outPath) *outPath = favoritePath(name);
+            if ([volumeRoots objectForKey:name] && NSPointInRect(p, [self ejectRectInRow:[self sideRow:i favorite:NO]]))
+                return [@"eject:" stringByAppendingString:name];
             return [@"loc:" stringByAppendingString:name];
         }
     }
@@ -307,7 +316,9 @@
                                     : [@"loc:" stringByAppendingString:name];
         if (favorite) name = [self favoriteName:path];
         BOOL remote = !favorite && [driveRoots objectForKey:name] != nil;
-        BOOL active = remote ? [driveRoot([self currentPath]) isEqual:path] : [[self currentPath] isEqual:path];
+        BOOL volume = !favorite && [volumeRoots objectForKey:name] != nil;
+        BOOL active = remote ? [driveRoot([self currentPath]) isEqual:path]
+            : volume ? [volumeName([self currentPath]) isEqual:name] : [[self currentPath] isEqual:path];
         if (active && !drewActive) {
             selectedPill = pill;
             drewActive = YES;
@@ -341,7 +352,7 @@
             [self drawDropOutline:pill radius:7];
         }
 
-        LMIcon icon = [path isEqual:documentsRoot()] ? LMIconHome :
+        LMIcon icon = volume ? LMIconDrive : [path isEqual:documentsRoot()] ? LMIconHome :
             [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? LMIconImage :
             [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? LMIconDocument :
             [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? LMIconArchive :
@@ -366,6 +377,25 @@
             LMDrawStar(starRect, YES, palette, rowBg);
         }
 
+        if (volume) {
+            // Always visible: the control is how a person learns the volume can be released.
+            NSString *ejectKey = [@"eject:" stringByAppendingString:name];
+            BOOL over = canHover && [hoveredSidebarKey isEqual:ejectKey], down = canHover && [pressedSidebarKey isEqual:ejectKey];
+            FilesMotionBox *box = [self motionBoxForSidebarKey:ejectKey create:(over || down)];
+            NSRect target = [self ejectRectInRow:pill];
+            if (box) {
+                LMControlUpdate(&box->motion, self, YES, over, down, NO);
+                CGFloat wash = box->motion.wash.value;
+                if (wash > 0.001) {
+                    [[LMRawColor(palette.ink) colorWithAlphaComponent:wash] setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(target, 4, 4)] fill];
+                }
+            }
+            BOOL busy = [ejecting objectForKey:name] != nil;
+            LMDrawIcon(LMIconEject, NSInsetRect(target, 9, 9),
+                [LMRawColor(over && !busy ? rowInk : rowSub) colorWithAlphaComponent:busy ? LMOpacityDisabledInk : 1.0], rtl);
+            starReserve = NSHeight(pill) - 8;
+        }
         CGFloat textLead = 34.0;
         CGFloat textW = MAX(16, NSWidth(pill) - textLead - 8 - starReserve);
         if (favorite && ([failedPath isEqual:path] || [names countForObject:name] > 1)) {

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Publish GVfs and rclone mount points to the native Files sidebar, without credentials."""
+"""Publish GVfs, rclone and attached-volume mount points to the native Files sidebar, without credentials."""
 import json
 import os
 from pathlib import Path
@@ -25,12 +25,45 @@ def locations(mounts, fuse):
     return result
 
 
+# Names the Files sidebar already gives its own rows.
+BUILT_IN = ("Home", "Documents", "Pictures", "Downloads", "File System", "Devices", "Mounts", "Network", "Trash")
+
+
+def volumes(mounts, taken=()):
+    """Local volumes a person attached, each with the way to release it."""
+    result = {}
+    for mount in mounts:
+        root = mount.get_root()
+        path = root.get_path()
+        if not root.has_uri_scheme("file") or not path or path == "/" or mount.is_shadowed():
+            continue
+        drive = mount.get_drive()
+        device = drive.get_identifier("unix-device") if drive else None
+        if mount.can_eject():
+            action = "eject"
+        elif device and drive.can_stop():
+            # A USB stick has no tray to open. Stopping it powers the port down.
+            action = "stop"
+        elif mount.can_unmount():
+            action = "unmount"
+        else:
+            continue
+        name = mount.get_name() or Path(path).name
+        label = name
+        index = 1
+        while label in result or label in taken or label in BUILT_IN:
+            index += 1
+            label = f"{name} ({index})"
+        result[label] = dict(path=path, action=action, **({"device": device} if action == "stop" else {}))
+    return result
+
+
 class Drives:
     def __init__(self):
         self.monitor = Gio.VolumeMonitor.get()
-        self.path = Path(os.environ["LUMEN_RUN"]) / "drives.json"
+        self.run = Path(os.environ["LUMEN_RUN"])
         self.fuse = Path(os.environ["XDG_RUNTIME_DIR"]) / "gvfs"
-        self.last = None
+        self.last = {}
         for name in ("mount-added", "mount-changed", "mount-removed"):
             self.monitor.connect(name, self.update)
         self.update()
@@ -38,16 +71,23 @@ class Drives:
         GLib.timeout_add_seconds(5, self.update)
 
     def update(self, *_):
-        current = locations(self.monitor.get_mounts(), self.fuse)
+        mounts = self.monitor.get_mounts()
+        current = locations(mounts, self.fuse)
         try:
-            mounts = json.loads((self.path.parent / "drive-mounts.json").read_text())
-            if isinstance(mounts, dict):
-                current.update(mounts)
+            rclone = json.loads((self.run / "drive-mounts.json").read_text())
+            if isinstance(rclone, dict):
+                current.update(rclone)
         except (OSError, ValueError):
             pass
-        if current != self.last:
-            temp = self.path.with_suffix(".tmp")
-            temp.write_text(json.dumps(current))
-            temp.replace(self.path)
-            self.last = current
+        self.publish("drives.json", current)
+        self.publish("volumes.json", volumes(mounts, current))
         return True
+
+    def publish(self, name, current):
+        if current == self.last.get(name):
+            return
+        path = self.run / name
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(current))
+        temp.replace(path)
+        self.last[name] = current

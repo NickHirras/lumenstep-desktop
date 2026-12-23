@@ -30,6 +30,52 @@ static BOOL updateDriveRoots(void)
     return YES;
 }
 
+// Attached volumes are ordinary local filesystems. The shell names them and
+// says how each is released. Files chooses the command itself.
+static NSDictionary *volumeRoots;
+
+static BOOL updateVolumeRoots(void)
+{
+    if (!installedSession() || !getenv("LUMEN_RUN")) return NO;
+    NSString *file=[NSString stringWithFormat:@"%s/volumes.json",getenv("LUMEN_RUN")];
+    NSData *data=[NSData dataWithContentsOfFile:file];
+    id entries=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    NSMutableDictionary *next=[NSMutableDictionary dictionary];
+    if ([entries isKindOfClass:[NSDictionary class]]) for (NSString *label in entries) {
+        NSDictionary *mount=[entries objectForKey:label];
+        if (![mount isKindOfClass:[NSDictionary class]] || [driveRoots objectForKey:label]) continue;
+        NSString *path=[mount objectForKey:@"path"];
+        if ([path isKindOfClass:[NSString class]] && [path isAbsolutePath] && [path length]>1)
+            [next setObject:mount forKey:label];
+    }
+    if ([next isEqual:volumeRoots] || (!volumeRoots && ![next count])) return NO;
+    [volumeRoots release]; volumeRoots=[next copy];
+    return YES;
+}
+
+static NSString *volumeName(NSString *path)
+{
+    for (NSString *label in volumeRoots) {
+        NSString *root=[[volumeRoots objectForKey:label] objectForKey:@"path"];
+        if ([path isEqual:root] || [path hasPrefix:[root stringByAppendingString:@"/"]]) return label;
+    }
+    return nil;
+}
+
+// Arguments for gio(1), or nil when the shell described no supported release.
+static NSArray *volumeReleaseArguments(NSString *label)
+{
+    NSDictionary *mount=[volumeRoots objectForKey:label];
+    NSString *action=[mount objectForKey:@"action"], *device=[mount objectForKey:@"device"];
+    if (![action isKindOfClass:[NSString class]]) return nil;
+    NSString *uri=[[NSURL fileURLWithPath:[mount objectForKey:@"path"]] absoluteString];
+    if ([action isEqual:@"stop"] && [device isKindOfClass:[NSString class]] && [device hasPrefix:@"/dev/"])
+        return [NSArray arrayWithObjects:@"mount",@"--stop",device,nil];
+    if ([action isEqual:@"eject"]) return [NSArray arrayWithObjects:@"mount",@"--eject",uri,nil];
+    if ([action isEqual:@"unmount"]) return [NSArray arrayWithObjects:@"mount",@"--unmount",uri,nil];
+    return nil;
+}
+
 static void loadDriveNames(NSString *path)
 {
     NSString *root=driveRoot(path);

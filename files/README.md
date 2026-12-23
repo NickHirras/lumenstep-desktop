@@ -53,9 +53,15 @@ Use `Ctrl+Z` and `Ctrl+Shift+Z` for Undo and Redo. Local Undo requires a matchin
 
 ## Filesystem access
 
-In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, `/media`, `/mnt`, the GVfs mount directory and local Trash when available. **File → Move to Trash** uses GIO. Remote shares must already be mounted. Hidden entries are off by default (`Ctrl+H` or **View → Show Hidden Files** toggles them) and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
+In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, attached volumes, `/media`, `/mnt`, the GVfs mount directory and local Trash when available. **File → Move to Trash** uses GIO. Remote shares must already be mounted. Hidden entries are off by default (`Ctrl+H` or **View → Show Hidden Files** toggles them) and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
 
 Nested personal sessions use their own Documents folder. The offline demo starts in a temporary `/tmp/Studio` workspace.
+
+## External drives
+
+Plug in a USB stick, card or disk and it appears under **Locations** by its own name within a few seconds. The desktop mounts it with udiskie and lists whatever GVfs reports as an attached volume. Press the eject button on its row, use the row's context menu, or press `Ctrl+E` (**File → Eject**) from any folder on the drive. Wait for **Name can be removed** before unplugging. A USB stick is powered down, a disc is ejected and other mounts are unmounted. If something still has a file open, Files says the drive is in use and leaves it mounted.
+
+**Devices** still opens `/media` for mounts that have no volume entry. Run `bash files/volume-ui-test` to exercise the rows and eject with sample data. It never touches a real device.
 
 ## Google Drive
 
