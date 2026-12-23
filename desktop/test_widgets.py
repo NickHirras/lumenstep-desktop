@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lumen_mcp
@@ -371,6 +374,259 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
 # ============================================================================
 # Headless Live Wayland Session Verification (`labwc-native`)
 # ============================================================================
+
+    def test_08_broker_prefetch_and_networkless_provider(self) -> None:
+        requests = []
+        modified = 'Wed, 23 Dec 2026 10:00:00 GMT'
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                requests.append((self.path, self.headers.get('If-None-Match'),
+                                 self.headers.get('If-Modified-Since')))
+                if self.path in ('/redirect', '/approved-redirect'):
+                    host = 'localhost' if self.path == '/redirect' else '127.0.0.1'
+                    self.send_response(302)
+                    self.send_header('Location', f'http://{host}:{self.server.server_port}/weather/Des%20Moines')
+                    self.end_headers()
+                    return
+                if self.headers.get('If-None-Match') == '"weather-v1"':
+                    self.send_response(304)
+                    self.end_headers()
+                    return
+                body = b'x' * 262145 if self.path == '/large' else b'{"value": "Cloudy"}'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('ETag', '"weather-v1"')
+                self.send_header('Last-Modified', modified)
+                self.end_headers()
+                self.wfile.write(body)
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_WIDGETS_ALLOW_LOOPBACK_HTTP': '1'}):
+            root = Path(td)
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', out_dir=root / 'out')
+            self.addCleanup(broker.shutdown)
+            with HTTPServer(('127.0.0.1', 0), Handler) as server:
+                worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
+                worker.start()
+                try:
+                    address = f'http://127.0.0.1:{server.server_port}'
+                    template = address + '/weather/{settings.city}'
+                    url = address + '/weather/Des%20Moines'
+                    bundle = {
+                        'widget': 1, 'name': 'Weather', 'sizes': ['small', 'wide'],
+                        'source': {'file': 'source.py', 'urls': [template]},
+                        'grants': {'hosts': ['127.0.0.1']},
+                        'settings': {'city': {'type': 'text', 'default': 'Des Moines'}},
+                        'sample': {'value': 'Sample'}, 'empty': 'Weather unavailable',
+                        'view': {'type': 'text', 'text': '$value'},
+                    }
+                    with patch.dict(os.environ, {'LUMEN_WIDGETS_ALLOW_LOOPBACK_HTTP': '0'}):
+                        self.assertFalse(widgets.validate_widget_bundle(bundle)['valid'])
+                    unapproved = {**bundle, 'grants': {'hosts': ['localhost']}}
+                    self.assertFalse(widgets.validate_widget_bundle(unapproved)['valid'])
+
+                    source = f"""import socket
+def load(ctx):
+    for open_socket in (
+        lambda: socket.create_connection(('127.0.0.1', {server.server_port}), timeout=0.2),
+        lambda: socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP),
+    ):
+        try:
+            with open_socket():
+                raise AssertionError('Provider opened a network connection or a raw socket')
+        except OSError:
+            pass
+    assert ctx.http_text({url!r}) == ctx.http_text({template!r})
+    assert ctx.http_text({(address + '/private')!r}, 'missing') == 'missing'
+    assert ctx.get_json({template!r}) == ctx.http_json({url!r})
+    return ctx.http_json({template!r})
+"""
+                    result = broker.install_widget(bundle, source_py=source)
+                    self.assertTrue(result['ok'], result)
+                    widget = broker._placed[result['widget_id']]
+                    self.assertEqual(widget.last_good_data, {'value': 'Cloudy'}, widget.last_error)
+                    broker._refresh_widget(widget, reason='retry', sync_python=True)
+                    self.assertEqual(requests, [
+                        ('/weather/Des%20Moines', None, None),
+                        ('/weather/Des%20Moines', '"weather-v1"', modified),
+                    ])
+                    self.assertEqual(widget.last_good_data, {'value': 'Cloudy'}, widget.last_error)
+                    self.assertEqual(widget.crash_count, 0)
+                    with self.assertRaisesRegex(ValueError, 'redirect blocked.*localhost'):
+                        widget.http_fetcher.fetch(address + '/redirect', ['127.0.0.1'])
+                    with self.assertRaisesRegex(ValueError, '256 KiB'):
+                        widget.http_fetcher.fetch(address + '/large', ['127.0.0.1'])
+                    body = widget.http_fetcher.fetch(address + '/approved-redirect', ['127.0.0.1'])
+                    self.assertEqual(json.loads(body), {'value': 'Cloudy'})
+                    self.assertEqual(requests[2:], [
+                        ('/redirect', None, None), ('/large', None, None),
+                        ('/approved-redirect', None, None),
+                        ('/weather/Des%20Moines', '"weather-v1"', modified),
+                    ])
+                finally:
+                    server.shutdown()
+                    worker.join()
+            updated = widget.last_updated_ts
+            broker._refresh_widget(widget, reason='retry', sync_python=True)
+            self.assertEqual(widget.last_good_data, {'value': 'Cloudy'})
+            self.assertEqual(widget.last_updated_ts, updated)
+            self.assertEqual(widget.crash_count, 0)
+            self.assertTrue(widget.last_fetch_offline)
+            self.assertTrue(broker.provenance_summary(bundle, widget)['updated'].endswith(' · Offline'))
+
+    def test_09_export_strips_private_values_and_import_stages_studio(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', out_dir=root / 'out')
+            self.addCleanup(broker.shutdown)
+            bundle = {
+                'widget': 1, 'name': 'Café', 'sizes': ['small'],
+                'grants': {'cross_taint_owner_approved': True, 'paths': [str(root / 'private'), 'relative']},
+                'settings': {'folder': {'type': 'text', 'default': str(root / 'private')}},
+                'sample': {'value': 'Sample'}, 'empty': 'No value',
+                'view': {'type': 'text', 'text': '$value'},
+            }
+            source = "def load(ctx):\n    return {'value': 'Sample'}\n"
+            installed = broker.install_widget(bundle, source_py=source, settings={'folder': 'personal override'})
+            self.assertTrue(installed['ok'], installed)
+            widget = broker._placed[installed['widget_id']]
+            widget.state['history'] = ['private history']
+            dest = root / 'café.lumenwidget'
+            result = broker._handle_client_op({'op': 'widget_export', 'widget_id': widget.widget_id,
+                                               'dest_path': str(dest)})
+            self.assertTrue(result['ok'], result)
+            self.assertFalse(broker.export_widget_bundle(widget.widget_id, '/etc/shadow')['ok'])
+            exported = dest.read_text(encoding='utf-8')
+            archive = json.loads(exported)
+            self.assertEqual(archive['format'], 'lumenwidget/1')
+            self.assertEqual(archive['source_py'], source)
+            self.assertEqual(archive['bundle']['grants'], {'paths': ['relative']})
+            self.assertEqual(archive['bundle']['settings']['folder']['default'], '')
+            for private_value in (str(root), 'personal override', 'private history'):
+                self.assertNotIn(private_value, exported)
+            self.assertEqual(widget.bundle, bundle)
+            self.assertIn('Café', exported)
+
+            archive['bundle']['grants']['cross_taint_owner_approved'] = True
+            dest.write_text(json.dumps(archive), encoding='utf-8')
+            result = broker._handle_client_op({'op': 'widget_import_preview', 'path': str(dest),
+                                               'raise_studio': False})
+            self.assertTrue(result['ok'], result)
+            state = broker.snapshot_for_ui()
+            self.assertEqual(state['placed_count'], 1)
+            self.assertFalse(state['studio_open'])
+            self.assertEqual(state['draft']['stamp'], 'Imported Bundle (Review Grants)')
+            self.assertNotIn('cross_taint_owner_approved', broker._draft_bundle['grants'])
+            self.assertEqual(broker._draft_source_py, source)
+
+            folder = root / 'folder'
+            folder.mkdir()
+            (folder / 'widget.json').write_text(json.dumps(archive['bundle']), encoding='utf-8')
+            (folder / 'source.py').write_text(source, encoding='utf-8')
+            self.assertTrue(broker.import_widget_preview(folder)['ok'])
+            self.assertEqual(broker.snapshot_for_ui()['studio_mode'], 'create')
+            self.assertTrue(broker.snapshot_for_ui()['studio_open'])
+            self.assertEqual(len(broker._placed), 1)
+
+            archive['bundle']['grants'].update({'local_sources': ['contact.card'], 'hosts': ['example.org']})
+            dest.write_text(json.dumps(archive), encoding='utf-8')
+            rejected = broker.import_widget_preview(dest)
+            self.assertFalse(rejected['ok'])
+            self.assertIn('Taint-isolation', str(rejected['validation']['errors']))
+
+    def test_10_structured_pins_visibility_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            options = {'widgets_dir': root / 'widgets', 'runtime_dir': root / 'run', 'out_dir': root / 'out'}
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            event_start = (datetime.now().astimezone() + timedelta(hours=2)).isoformat()
+            pins = (
+                {'kind': 'event', 'title': 'Design review', 'start_iso': event_start, 'location': 'Studio B'},
+                {'kind': 'contact', 'name': 'Alex', 'email': 'alex@example.org', 'phone': '0100', 'city': 'Tokyo'},
+                {'kind': 'contact', 'name': 'Morgan', 'email': 'morgan@example.org', 'phone': '0200'},
+                {'kind': 'note', 'title': 'Errands', 'text': 'Buy milk\nPick up package'},
+            )
+            for pin in pins:
+                with self.subTest(pin=pin):
+                    result = broker._handle_client_op({'op': 'pin_object', **pin})
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(result['validation']['cell_count'], 12)
+                    widget = broker._placed[result['widget_id']]
+                    resolved = broker.snapshot_for_ui()['widgets'][-1]['tree']['children']
+                    if pin['kind'] == 'event':
+                        self.assertEqual(widget.bundle['until']['target_setting'], 'start_iso')
+                        self.assertEqual(resolved[0]['text'], pin['title'])
+                        self.assertEqual(resolved[2]['text'], pin['location'])
+                    elif pin['kind'] == 'contact':
+                        self.assertEqual(resolved[1]['text'], pin['email'])
+                        self.assertEqual(resolved[2]['text'], pin['phone'])
+                        if pin.get('city'):
+                            self.assertIn('Tokyo', resolved[3]['text'])
+                            self.assertIn('phase', widget.last_good_data)
+                    else:
+                        self.assertEqual(resolved[1]['text'], pin['text'])
+
+            self.assertTrue(broker._handle_client_op({'op': 'set_desktop_enabled', 'enabled': False})['ok'])
+            wakeups = [w.wakeup_count for w in broker._placed.values()]
+            broker._on_minute_tick()
+            broker._refresh_all_visible(reason='fs_event')
+            state = broker.snapshot_for_ui()
+            self.assertFalse(state['desktop_enabled'])
+            self.assertEqual(state['placed_count'], len(pins))
+            self.assertTrue(all(not w['visible'] for w in state['widgets']))
+            self.assertEqual([w.wakeup_count for w in broker._placed.values()], wakeups)
+            broker.toggle_quick_peek()
+            self.assertTrue(all(w['visible'] for w in broker.snapshot_for_ui()['widgets']))
+            broker.toggle_quick_peek()
+            self.assertTrue(all(not w['visible'] for w in broker.snapshot_for_ui()['widgets']))
+
+            broker.shutdown()
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            self.assertFalse(broker.snapshot_for_ui()['desktop_enabled'])
+            self.assertTrue(broker.set_desktop_enabled(True)['ok'])
+            self.assertTrue(all(w['visible'] for w in broker.snapshot_for_ui()['widgets']))
+
+    def test_11_widget_launcher_delivers_imports_and_drains_queued_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            runtime = root / 'run'
+            runtime.mkdir()
+            out = runtime / 'out'
+            launcher = Path(__file__).resolve().parents[1] / 'login/show-notifications'
+            env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'LUMEN_RUN': str(runtime), 'LUMEN_OUT': str(out)}
+            queue = runtime / 'lumen-widgets-pending.jsonl'
+            folder = root / 'A Folder'
+            folder.mkdir()
+            archive = root / 'example.lumenwidget'
+            archive.write_text(json.dumps({
+                'format': 'lumenwidget/1', 'bundle': widgets.builtin_catalog()[0]['bundle'], 'source_py': None,
+            }), encoding='utf-8')
+            subprocess.run([launcher, 'widgets', archive], env=env, check=True, timeout=1)
+            self.assertEqual((out / 'import-widget-path').read_text(encoding='utf-8'), str(archive))
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=runtime, out_dir=out)
+            self.addCleanup(broker.shutdown)
+            self.assertTrue(broker.snapshot_for_ui()['studio_open'])
+            self.assertFalse((out / 'import-widget-path').exists())
+            self.assertEqual(len(broker._placed), 0)
+
+            queue.write_text('bad json\n' + '\n'.join(map(json.dumps, (
+                {'op': 'pin_object', 'kind': 'note', 'title': 'Queued note', 'text': 'Text'},
+                {'op': 'drop_bind', 'paths': [str(folder)]},
+            ))) + '\n', encoding='utf-8')
+            subprocess.run([launcher, 'widgets', '--background-drain'], env=env, check=True, timeout=1)
+            self.assertTrue(_wait_until(lambda: len(broker._placed) == 2, timeout=1, step=0.02))
+            self.assertFalse(queue.exists())
+
+            subprocess.run([launcher, 'widgets', archive], env=env, check=True, timeout=1)
+            self.assertTrue(_wait_until(lambda: len(broker._draft_undo) == 2, timeout=1, step=0.02))
+            self.assertFalse((out / 'import-widget-path').exists())
+            self.assertEqual(len(broker._placed), 2)
+
 
 def _wait_until(predicate, timeout: float = 12.0, step: float = 0.1):
     deadline = time.monotonic() + timeout

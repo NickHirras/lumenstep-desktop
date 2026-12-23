@@ -4,12 +4,67 @@ set -eu
 out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
 case "${0##*/}" in
     lumen-assistant) set -- assistant ;;
-    lumen-widgets) set -- "${1:-widgets}" ;;
+    lumen-widgets)
+        case ${1:-} in
+            widgets|browse|widgets-create|create|widgets-peek|peek) ;;
+            *) set -- widgets "$@" ;;
+        esac
+        ;;
 esac
 case ${1:-} in
     '') name=show-notifications ;;
     assistant) name=show-assistant ;;
-    widgets|browse) name=show-widgets ;;
+    widgets|browse|--background-drain)
+        arg=${2:-}
+        if [ "$1" = --background-drain ]; then
+            arg=--background-drain
+        fi
+        case "$arg" in
+            --background-drain|*.lumenwidget) widget_request=1 ;;
+            *) widget_request=0
+               if [ -f "$arg" ] || [ -d "$arg" ]; then widget_request=1; fi ;;
+        esac
+        if [ "$widget_request" = 1 ]; then
+            exec /usr/bin/python3 -B - "$arg" "${out:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/out}}" <<'PY'
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+
+argument, output = sys.argv[1:]
+drain = argument == '--background-drain'
+if drain:
+    message = {'op': 'background_drain'}
+else:
+    path = os.path.abspath(argument)
+    message = {'op': 'widget_import_preview', 'path': path, 'raise_studio': True}
+
+for runtime in dict.fromkeys((os.environ.get('XDG_RUNTIME_DIR'), os.environ.get('LUMEN_RUN'))):
+    if not runtime:
+        continue
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(str(Path(runtime) / 'lumen-widgets.sock'))
+            client.sendall((json.dumps(message) + '\n').encode('utf-8'))
+        sys.exit(0)
+    except OSError:
+        pass
+
+out = Path(output or '/out')
+out.mkdir(parents=True, exist_ok=True)
+if drain:
+    (out / 'drain-widget-requests').touch()
+else:
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=out, delete=False) as trigger:
+        trigger.write(path)
+    os.replace(trigger.name, out / 'import-widget-path')
+PY
+        fi
+        name=show-widgets
+        ;;
     widgets-create|create) name=show-widgets-create ;;
     widgets-peek|peek) name=toggle-widgets-peek ;;
     clipboard) name=show-clipboard ;;

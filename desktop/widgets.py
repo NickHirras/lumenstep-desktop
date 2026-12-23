@@ -25,8 +25,10 @@ Core architecture invariants:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 import ipaddress
 import json
 import math
@@ -43,10 +45,10 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
-from urllib.error import URLError
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -131,6 +133,7 @@ BUILTIN_SOURCES = frozenset({
     'calendar.next',
     'files.folder',
     'contact.card',
+    'sky.daylight',
     'activities.live',
     'bookmark.work',
     'habit.checkin',
@@ -652,6 +655,8 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
         max_lines = max(1, min(4, int(node.get('maxLines', 1))))
         if max_lines == 1 or not txt:
             return float(line_h)
+        if '\n' in txt:
+            return float(min(max_lines, txt.count('\n') + 1) * line_h)
         est_w = _estimate_text_width(txt, fsize) + (24 if node.get('icon') else 0)
         lines = max(1, min(max_lines, int(math.ceil(est_w / max(40.0, avail_w)))))
         return float(lines * line_h)
@@ -995,6 +1000,11 @@ def _layout_node(
         max_lines = max(1, min(4, int(node.get('maxLines', 1))))
         if max_lines == 1:
             fitted = _truncate_text_to_width(txt, max(12.0, w - icon_reserve), fsize)
+        elif '\n' in txt:
+            fitted = '\n'.join(
+                _truncate_text_to_width(line, max(12.0, w - icon_reserve), fsize)
+                for line in txt.split('\n', max_lines)[:max_lines]
+            )
         else:
             fitted = _truncate_text_to_width(txt, max(12.0, (w - icon_reserve) * max_lines * 0.92), fsize)
         return {
@@ -1312,6 +1322,18 @@ def validate_widget_bundle(
             'fix': 'Remove network hosts or remove private local data bindings to prevent exfiltration.',
         })
 
+    urls = source_cfg.get('urls', [])
+    if not isinstance(urls, list):
+        errors.append({'path': 'source.urls', 'error': 'urls must be a list.',
+                       'fix': 'Declare the HTTPS URLs this widget needs to read.'})
+    else:
+        for idx, url in enumerate(urls):
+            try:
+                _check_widget_url(url, hosts)
+            except ValueError as exc:
+                errors.append({'path': f'source.urls[{idx}]', 'error': str(exc),
+                               'fix': 'Use an HTTPS URL with a hostname listed in grants.hosts.'})
+
     # Protected credential path shield on settings & grants.paths
     for p_idx, raw_p in enumerate(grants.get('paths') or []):
         if isinstance(raw_p, str) and raw_p.strip():
@@ -1501,7 +1523,12 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
             ctx.fill()
             ctx.set_source_rgb(*fg)
         max_lines = max(1, int(node.get('maxLines', 1)))
-        if max_lines > 1 and ctx.text_extents(txt).width > tw:
+        if max_lines > 1 and '\n' in txt:
+            lh = float(node.get('lineHeight', fsize + 5))
+            for li, line in enumerate(txt.split('\n')[:max_lines]):
+                ctx.move_to(tx, y + fsize + li * lh)
+                ctx.show_text(line)
+        elif max_lines > 1 and ctx.text_extents(txt).width > tw:
             words = txt.split()
             lines_out: list[str] = []
             cur = ''
@@ -1724,54 +1751,101 @@ def render_contact_sheet(
 # Hermetic One-Shot Bubblewrap (`bwrap`) Python 3 Runner
 # ============================================================================
 
-def _is_public_https_url(url: str, allowed_hosts: list[str]) -> tuple[bool, str]:
-    parsed = urlparse(url)
-    if parsed.scheme != 'https':
-        return False, 'Only https:// URLs are permitted.'
-    host = (parsed.hostname or '').strip().lower()
-    if not host:
-        return False, 'Missing hostname.'
-    if host not in {h.lower() for h in allowed_hosts}:
-        return False, f'Host {host!r} is not in declared grants.hosts.'
-    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
-        return False, f'Loopback/local host {host!r} is blocked.'
+def _check_widget_url(url: Any, allowed_hosts: list[str]) -> None:
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise ValueError('Expected an HTTPS URL without whitespace or control characters.')
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname or ''
+        parsed.port  # Validate a supplied port even during manifest validation.
+    except ValueError as exc:
+        raise ValueError('Invalid widget URL.') from exc
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError('Credentials in widget URLs are blocked.')
+    loopback = host in ('127.0.0.1', 'localhost')
+    test_loopback = loopback and os.environ.get('LUMEN_WIDGETS_ALLOW_LOOPBACK_HTTP') == '1'
+    if parsed.scheme != 'https' and not (parsed.scheme == 'http' and test_loopback):
+        raise ValueError('Only https:// URLs are permitted.')
+    if not host or '{' in parsed.netloc or '}' in parsed.netloc:
+        raise ValueError('Widget URLs must declare a fixed hostname and port.')
+    if host not in {h.strip().lower() for h in allowed_hosts}:
+        raise ValueError(f'Host {host!r} is not in declared grants.hosts.')
+    if test_loopback:
+        return
+    if loopback or host == 'localhost.localdomain' or host.endswith('.local'):
+        raise ValueError(f'Loopback/local host {host!r} is blocked.')
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
-            return False, f'Private IP {host!r} is blocked.'
     except ValueError:
-        pass
-    return True, ''
+        return
+    if not ip.is_global:
+        raise ValueError(f'Private IP {host!r} is blocked.')
 
 
-def prefetch_declared_urls(
-    urls: list[str],
-    allowed_hosts: list[str],
-    *,
-    timeout_s: float = 3.0,
-    max_bytes: int = 262144,
-) -> dict[str, dict[str, Any]]:
-    """Broker-mediated read-only HTTPS GET prefetch for declared widget URLs."""
-    results: dict[str, dict[str, Any]] = {}
-    for raw_url in urls[:4]:
-        url = str(raw_url or '').strip()
-        if not url:
-            continue
-        ok, reason = _is_public_https_url(url, allowed_hosts)
-        if not ok:
-            results[url] = {'error': reason}
-            continue
+class _WidgetRedirectHandler(HTTPRedirectHandler):
+    def __init__(self, allowed_hosts: list[str], add_validators: Callable[[Request], None]) -> None:
+        self.allowed_hosts = allowed_hosts
+        self.add_validators = add_validators
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         try:
-            req = Request(url, method='GET', headers={'User-Agent': 'LumenStep-Widgets/1.0'})
-            with urlopen(req, timeout=timeout_s) as resp:
-                body = resp.read(max_bytes + 1)
-                if len(body) > max_bytes:
-                    results[url] = {'error': 'Response exceeded 256 KiB cap.'}
-                else:
-                    results[url] = {'status': getattr(resp, 'status', 200), 'body': body.decode('utf-8', errors='replace')}
-        except (URLError, OSError, ValueError) as exc:
-            results[url] = {'error': str(exc)}
-    return results
+            _check_widget_url(newurl, self.allowed_hosts)
+        except ValueError as exc:
+            fp.close()
+            raise ValueError(f'Widget redirect blocked: {exc}') from exc
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            self.add_validators(redirected)
+        return redirected
+
+
+class WidgetHttpFetcher:
+    """Read declared widget URLs outside the provider sandbox."""
+
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[bytes, str | None, str | None]] = {}
+
+    def _add_validators(self, request: Request) -> None:
+        cached = self._cache.get(request.full_url)
+        if cached:
+            _, etag, modified = cached
+            # A redirect gets its own validators for the approved destination URL.
+            if etag:
+                request.add_unredirected_header('If-None-Match', etag)
+            if modified:
+                request.add_unredirected_header('If-Modified-Since', modified)
+
+    def fetch(self, url: str, allowed_hosts: list[str]) -> str:
+        _check_widget_url(url, allowed_hosts)
+        request = Request(url, method='GET', headers={'User-Agent': 'LumenStep-Widgets/1.0'})
+        self._add_validators(request)
+        opener = build_opener(_WidgetRedirectHandler(allowed_hosts, self._add_validators))
+        try:
+            with opener.open(request, timeout=4.0) as response:
+                body = response.read(262145)
+                if len(body) > 262144:
+                    raise ValueError('Response exceeded 256 KiB cap.')
+                final_url = response.geturl()
+                etag = response.headers.get('ETag')
+                modified = response.headers.get('Last-Modified')
+        except HTTPError as exc:
+            with exc:
+                cached = self._cache.get(exc.geturl())
+                if exc.code == 304 and cached is not None:
+                    return cached[0].decode('utf-8', errors='replace')
+                raise
+        if len(self._cache) >= 16 and final_url not in self._cache:
+            self._cache.pop(next(iter(self._cache)), None)
+        self._cache[final_url] = (body, etag, modified)
+        return body.decode('utf-8', errors='replace')
+
+
+def _resolve_widget_url(template: str, settings: dict[str, Any]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        value = _lookup_dotted(match.group(1), {'settings': settings})
+        return quote(str(value), safe='') if value is not None else ''
+
+    return re.sub(r'\{\$?(settings\.[A-Za-z0-9_.-]+)\}', replace, template)
 
 
 def _sandbox_preexec() -> None:
@@ -1794,6 +1868,7 @@ def run_python_provider(
     payload: dict[str, Any],
     *,
     timeout_s: float = 2.0,
+    http_cache: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Execute a widget's `source.py` as a one-shot hermetic worker inside `bwrap`.
 
@@ -1843,6 +1918,8 @@ def run_python_provider(
         '/usr/bin/python3', '-IB', '/opt/lumen_widget.py', '--run', '/widget/source.py',
     ])
 
+    if http_cache is not None:
+        payload = {**payload, 'http_cache': http_cache}
     stdin_bytes = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     try:
         proc = subprocess.run(
@@ -1857,52 +1934,7 @@ def run_python_provider(
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f'Widget provider timed out after {timeout_s:.1f}s.') from exc
 
-    # Rootless container fallback ONLY when unprivileged nested userns is blocked
-    # by an outer container runtime during isolated CI tests—still enforces empty
-    # HOME, stripped env, unlinked runtime sockets, RLIMITs, and Python -I isolated mode.
     stderr_txt = proc.stderr.decode('utf-8', errors='replace').strip()
-    if proc.returncode != 0 and (
-        'Creating new namespace failed' in stderr_txt
-        or 'Operation not permitted' in stderr_txt
-        or 'loopback' in stderr_txt
-    ) and os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK') == '1':
-        with tempfile.TemporaryDirectory(prefix='lumen-wbox-') as empty_home:
-            clean_env = {
-                'PATH': '/usr/bin:/bin',
-                'HOME': empty_home,
-                'PYTHONPATH': str(helper_path.parent),
-                'PYTHONDONTWRITEBYTECODE': '1',
-                'LANG': 'C.UTF-8',
-                'LUMEN_WIDGET_NO_NET': '1',
-            }
-            guard_code = (
-                "import builtins, os, socket, sys; "
-                "real_open = builtins.open; "
-                f"real_home = {os.path.realpath(str(Path.home()))!r}; "
-                f"allowed_files = ({{os.path.realpath({str(script_path)!r}), os.path.realpath({str(helper_path)!r})}}); "
-                "def _guarded_open(file, *a, **kw):\n"
-                "  p = os.path.realpath(str(file))\n"
-                "  if (p.startswith(real_home) or p.startswith('/tmp/runtime') or p.startswith('/run/user')) and p not in allowed_files:\n"
-                "    raise PermissionError('Sandbox denied path: ' + str(file))\n"
-                "  return real_open(file, *a, **kw)\n"
-                "builtins.open = _guarded_open; "
-                "def _no_sock(*a, **kw): raise PermissionError('Network disabled in widget sandbox')\n"
-                "socket.socket = _no_sock; socket.create_connection = _no_sock; "
-                "import lumen_widget; raise SystemExit(lumen_widget._bootstrap_main(sys.argv[1]))"
-            )
-            proc = subprocess.run(
-                ['/usr/bin/python3', '-IB', '-c', guard_code, str(script_path.resolve())],
-                input=stdin_bytes,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=empty_home,
-                env=clean_env,
-                timeout=timeout_s,
-                preexec_fn=_sandbox_preexec,
-                check=False,
-            )
-            stderr_txt = proc.stderr.decode('utf-8', errors='replace').strip()
-
     if proc.returncode != 0:
         short_err = (stderr_txt.splitlines()[-1] if stderr_txt else f'Exit code {proc.returncode}')[:220]
         raise RuntimeError(f'Provider error: {short_err}')
@@ -2640,6 +2672,8 @@ class PlacedWidget:
     last_good_data: dict[str, Any] | None = None
     last_updated_ts: float = 0.0
     last_error: str = ''
+    last_fetch_offline: bool = False
+    http_fetcher: WidgetHttpFetcher = field(default_factory=WidgetHttpFetcher)
     crash_count: int = 0
     occluded: bool = False
     completed: bool = False
@@ -2682,8 +2716,13 @@ class WidgetBroker:
         self.out_dir = out_dir or Path('/out')
         self.theme = theme
         self.personal = personal
+        self.home_dir = Path.home()
         self.widgets_dir = widgets_dir or default_widgets_dir()
         self.runtime_dir = runtime_dir or default_runtime_dir()
+        xdg_runtime = os.environ.get('XDG_RUNTIME_DIR')
+        self._pending_dirs = {self.runtime_dir}
+        if runtime_dir is None and xdg_runtime:
+            self._pending_dirs.add(Path(xdg_runtime))
         self.socket_path = self.runtime_dir / SOCKET_FILENAME
 
         self._lock = threading.RLock()
@@ -2691,6 +2730,7 @@ class WidgetBroker:
         self._removed_undo: list[tuple[PlacedWidget, dict[str, Any]]] = []
         self._active_scene: str = ''
         self._quick_peek: bool = False
+        self._desktop_enabled: bool = True
         self._studio_open: bool = False
         self._studio_mode: str = 'browse'  # 'browse' | 'create' | 'installed'
 
@@ -2726,6 +2766,7 @@ class WidgetBroker:
         if self._placed:
             self._refresh_all_visible(reason='startup')
             self._ensure_host_process()
+        self._drain_trigger_files()
 
     # ------------------------------------------------------------------
     # Lifecycle, Purposeful Lifetime & Lock Checks
@@ -2736,12 +2777,17 @@ class WidgetBroker:
 
     def _active_visible_widgets(self) -> list[PlacedWidget]:
         with self._lock:
+            if not self._widgets_shown():
+                return []
             if self.is_locked():
                 return [
                     w for w in self._placed.values()
                     if not w.retired and not self._is_private_widget(w) and self._matches_context(w)
                 ]
             return [w for w in self._placed.values() if not w.retired and self._matches_context(w)]
+
+    def _widgets_shown(self) -> bool:
+        return self._desktop_enabled or self._quick_peek
 
     def _is_private_widget(self, w: PlacedWidget) -> bool:
         grants = w.bundle.get('grants') if isinstance(w.bundle.get('grants'), dict) else {}
@@ -2795,6 +2841,8 @@ class WidgetBroker:
         """
         changed = False
         with self._lock:
+            if not self._widgets_shown():
+                return False
             if self._quick_peek:
                 for w in self._placed.values():
                     if w.occluded:
@@ -2912,6 +2960,13 @@ class WidgetBroker:
         return self.widgets_dir / safe
 
     def _load_persisted(self) -> None:
+        if self.personal:
+            try:
+                state = json.loads((self.widgets_dir / 'widgets-state.json').read_text(encoding='utf-8'))
+                if isinstance(state, dict) and isinstance(state.get('desktop_enabled'), bool):
+                    self._desktop_enabled = state['desktop_enabled']
+            except (OSError, ValueError):
+                pass
         reg = self._registry_path()
         if not self.personal or not reg.is_file():
             return
@@ -3012,7 +3067,7 @@ class WidgetBroker:
                 eff_s = _effective_settings(w.bundle, w.settings)
                 fpath = Path(os.path.expanduser(str(eff_s.get('folder') or '')))
                 fkey = f'folder:{widget_id}'
-                if fpath.is_dir() and not is_protected_path(fpath) and fkey not in self._file_monitors:
+                if eff_s.get('folder') and fpath.is_dir() and not is_protected_path(fpath) and fkey not in self._file_monitors:
                     try:
                         fmon = Gio.File.new_for_path(str(fpath)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
                         fmon.connect('changed', lambda *_a, wid=widget_id: self._on_source_data_event(wid))
@@ -3034,7 +3089,7 @@ class WidgetBroker:
     def _on_source_data_event(self, widget_id: str) -> None:
         with self._lock:
             w = self._placed.get(widget_id)
-            if not w or w.retired or w.occluded or self.is_locked():
+            if not w or w.retired or w.occluded or self.is_locked() or not self._widgets_shown():
                 return
             self._refresh_widget(w, reason='fs_event')
         self.publish_state()
@@ -3136,7 +3191,7 @@ class WidgetBroker:
         # Zero-wakeup optimization: arm a minute timer ONLY while at least one
         # un-occluded, unlocked time/countdown widget is actually visible!
         with self._lock:
-            if self.is_locked():
+            if self.is_locked() or not self._widgets_shown():
                 return
             needs_clock = any(
                 not w.retired and not w.occluded and self._matches_context(w) and self._widget_uses_clock(w)
@@ -3150,13 +3205,13 @@ class WidgetBroker:
 
     def _widget_uses_clock(self, w: PlacedWidget) -> bool:
         src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
-        if src_t in ('clock', 'world_clock', 'calendar.next'):
+        if src_t in ('clock', 'world_clock', 'calendar.next', 'sky.daylight'):
             return True
         return '"countdown"' in json.dumps(w.bundle.get('view') or {})
 
     def _on_minute_tick(self) -> bool:
         self._minute_timer_id = 0
-        if self._stopping or self.is_locked():
+        if self._stopping or self.is_locked() or not self._widgets_shown():
             return False
         self.compute_occlusion()
         any_changed = False
@@ -3171,7 +3226,7 @@ class WidgetBroker:
         return False
 
     def _drain_trigger_files(self) -> None:
-        if self._stopping:
+        if self._stopping or self.is_locked():
             return
         for name, mode in (
             ('show-widgets', 'browse'),
@@ -3188,6 +3243,40 @@ class WidgetBroker:
                     self.toggle_quick_peek()
                 else:
                     self.show_studio(mode=mode)
+        import_path = self.out_dir / 'import-widget-path'
+        try:
+            with self._lock:
+                raw_path = import_path.read_text(encoding='utf-8').rstrip('\n')
+                import_path.unlink()
+        except (OSError, ValueError):
+            pass
+        else:
+            if raw_path:
+                self.import_widget_preview(raw_path)
+        try:
+            (self.out_dir / 'drain-widget-requests').unlink(missing_ok=True)
+        except OSError:
+            pass
+
+        for directory in self._pending_dirs:
+            pending = directory / 'lumen-widgets-pending.jsonl'
+            if not pending.is_file():
+                continue
+            # Claim the current batch without unlinking a new queue created by a writer.
+            try:
+                with tempfile.TemporaryDirectory(prefix='.widgets-pending-', dir=pending.parent) as claim:
+                    batch = Path(claim) / pending.name
+                    pending.replace(batch)
+                    lines = batch.read_bytes().splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get('op') in ('pin_object', 'drop_bind'):
+                    self._handle_client_op(msg)
 
     def _poll_triggers(self) -> bool:
         if self._stopping:
@@ -3196,7 +3285,7 @@ class WidgetBroker:
         return True
 
     def _refresh_all_visible(self, *, reason: str) -> None:
-        if self.is_locked():
+        if self.is_locked() or not self._widgets_shown():
             return
         self.compute_occlusion()
         with self._lock:
@@ -3214,6 +3303,8 @@ class WidgetBroker:
         action_args: dict[str, Any] | None = None,
     ) -> None:
         if self.is_locked() or w.retired:
+            return
+        if not self._widgets_shown() and reason not in ('install', 'action', 'retry'):
             return
         if w.occluded and reason not in ('install', 'action', 'hot_reload', 'revealed'):
             return
@@ -3240,9 +3331,12 @@ class WidgetBroker:
                 w.last_good_data = sample
                 w.last_updated_ts = time.time()
                 w.last_error = ''
-            elif src_type == 'world_clock':
+            elif src_type in ('world_clock', 'sky.daylight'):
                 city = str(eff_settings.get('city') or 'Tokyo')
-                w.last_good_data = compute_solar_sky(city)
+                if src_type == 'sky.daylight' and city.strip().lower() not in WORLD_CITIES:
+                    w.last_good_data = {'phase': 'Daylight unavailable'}
+                else:
+                    w.last_good_data = compute_solar_sky(city)
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'calendar.next':
@@ -3254,7 +3348,9 @@ class WidgetBroker:
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'contact.card':
-                w.last_good_data = self._resolve_contact_card(eff_settings)
+                w.last_good_data = (
+                    dict(w.bundle['sample']) if src_cfg.get('pinned') else self._resolve_contact_card(eff_settings)
+                )
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'activities.live':
@@ -3283,7 +3379,7 @@ class WidgetBroker:
                 if sync_python or os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') == '1':
                     self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
                 else:
-                    self._executor.submit(self._run_widget_python_async, w.widget_id, eff_settings, action, action_args)
+                    self._executor.submit(self._run_widget_python_async, w, eff_settings, reason, action, action_args)
                     return
         except Exception as exc:
             w.last_error = str(exc)[:200]
@@ -3313,11 +3409,21 @@ class WidgetBroker:
             grants = w.bundle.get('grants') if isinstance(w.bundle.get('grants'), dict) else {}
             src_cfg = w.bundle.get('source') if isinstance(w.bundle.get('source'), dict) else {}
             hosts = list(grants.get('hosts') or src_cfg.get('hosts') or [])
-            urls = [
-                str(_resolve_path_value(u, {'settings': eff_settings, 'state': w.state}))
-                for u in (src_cfg.get('urls') or [])
-            ]
-            http_map = prefetch_declared_urls(urls, hosts) if urls and hosts else {}
+            http_cache: dict[str, str] = {}
+            try:
+                for template in (src_cfg.get('urls') or []) if hosts else ():
+                    url = _resolve_widget_url(template, eff_settings)
+                    body = http_cache.get(url)
+                    if body is None:
+                        body = w.http_fetcher.fetch(url, hosts)
+                    http_cache[url] = http_cache[template] = body
+            except (URLError, OSError, ValueError, HTTPException) as exc:
+                w.last_fetch_offline = not isinstance(exc, (HTTPError, ValueError))
+                w.last_error = '' if w.last_fetch_offline else str(exc)[:220]
+                if w.last_good_data is None:
+                    w.last_good_data = dict(w.bundle.get('sample') or {})
+                return
+            w.last_fetch_offline = False
             scheme = 'light'
             if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
                 scheme = self.desktop.settings.appearance.effective_scheme()
@@ -3329,11 +3435,10 @@ class WidgetBroker:
                 'args': action_args or {},
                 'settings': eff_settings,
                 'state': w.state,
-                'http': http_map,
                 'hosts': hosts,
                 'now_iso': datetime.now().astimezone().isoformat(),
             }
-            res = run_python_provider(spath, payload)
+            res = run_python_provider(spath, payload, http_cache=http_cache if hosts else None)
             w.state = dict(res.get('state') or w.state)
             w.last_good_data = res.get('data')
             w.last_updated_ts = time.time()
@@ -3350,20 +3455,21 @@ class WidgetBroker:
 
     def _run_widget_python_async(
         self,
-        widget_id: str,
+        w: PlacedWidget,
         eff_settings: dict[str, Any],
+        reason: str,
         action: str | None,
         action_args: dict[str, Any] | None,
     ) -> None:
         with self._lock:
-            w = self._placed.get(widget_id)
-            if w is None or w.retired or self.is_locked():
+            if self._placed.get(w.widget_id) is not w or w.retired or self.is_locked():
+                return
+            if not self._widgets_shown() and reason != 'action':
                 return
         self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
         with self._lock:
-            w2 = self._placed.get(widget_id)
-            if w2 is not None:
-                self._evaluate_until_predicate(w2)
+            if self._placed.get(w.widget_id) is w:
+                self._evaluate_until_predicate(w)
                 self._save_persisted()
         if self.desktop is not None and GLib is not None:
             GLib.idle_add(lambda: (self.publish_state(), False)[1])
@@ -3738,7 +3844,9 @@ class WidgetBroker:
         """Tear-Off / Drop-to-Bind: turn a folder, .ics, .vcf, or note into a live widget."""
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
-        p = Path(os.path.expanduser(str(raw_path or '').strip()))
+        if not raw_path:
+            return {'ok': False, 'error': 'A path is required.'}
+        p = Path(os.path.expanduser(raw_path))
         if is_protected_path(p):
             return {'ok': False, 'error': f'Protected credential path denied: {raw_path}'}
         if not p.exists():
@@ -3828,6 +3936,65 @@ class WidgetBroker:
             return self.install_widget(bnd, size='wide')
         self.load_into_studio_draft(bnd, None, note=f'Bound to {p.name}')
         return {'ok': True, 'draft': bnd}
+
+    def pin_structured_object(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Pin a snapshot of an object supplied by a native app."""
+        kind = msg.get('kind')
+        if kind == 'folder' or 'path' in msg:
+            return self.bind_dropped_object(str(msg.get('path') or ''), place_immediately=True)
+
+        bundle: dict[str, Any] = {
+            'widget': 1, 'private': True, 'sizes': ['small', 'wide'],
+            'source': {'type': 'none'}, 'sample': {}, 'empty': 'Pinned item unavailable',
+        }
+        if kind == 'event':
+            bundle['name'] = 'Up Next'
+            defaults = {'title': 'Design Review', 'location': 'Studio B',
+                        'start_iso': (datetime.now().astimezone() + timedelta(days=1)).isoformat()}
+            start = str(msg.get('start_iso') or '').strip()
+            bundle['sample']['start_iso'] = defaults['start_iso']
+            if format_countdown_value(start)[0] != '--':
+                bundle['until'] = {'type': 'countdown_reached', 'target_setting': 'start_iso'}
+            children = [
+                {'type': 'text', 'role': 'heading', 'text': '$settings.title'},
+                {'type': 'countdown', 'target': '$settings.start_iso', 'tone': 'accent'},
+                {'type': 'text', 'role': 'caption', 'text': '$settings.location'},
+            ]
+        elif kind == 'contact':
+            bundle['name'] = 'Contact'
+            defaults = {'name': 'Contact', 'email': 'alex@example.org', 'phone': '555-0100', 'city': ''}
+            children = [
+                {'type': 'text', 'role': 'heading', 'text': '$settings.name'},
+                {'type': 'text', 'role': 'caption', 'text': '$settings.email'},
+                {'type': 'text', 'role': 'caption', 'text': '$settings.phone'},
+            ]
+            if str(msg.get('city') or '').strip():
+                bundle['source'] = {'type': 'sky.daylight'}
+                bundle['sample'] = {'phase': 'Daylight'}
+                children.append({'type': 'text', 'role': 'caption', 'tone': 'accent',
+                                 'text': '{$settings.city} · {$phase}'})
+            else:
+                bundle['source'] = {'type': 'contact.card', 'pinned': True}
+        elif kind == 'note':
+            bundle['name'] = 'Note'
+            defaults = {'title': 'Note', 'text': 'First line\nSecond line'}
+            children = [
+                {'type': 'text', 'role': 'heading', 'text': '$settings.title'},
+                {'type': 'text', 'role': 'caption', 'text': '$settings.text', 'maxLines': 3},
+            ]
+        else:
+            return {'ok': False, 'error': 'Choose an event, contact, note or folder to pin.'}
+
+        bundle['settings'] = {
+            key: {'type': 'text', 'label': key.replace('_', ' ').capitalize(), 'default': value}
+            for key, value in defaults.items()
+        }
+        bundle['view'] = {'type': 'column', 'gap': 4, 'children': children}
+        settings = {key: str(msg.get(key) or '') for key in defaults}
+        for key in ('title', 'name'):
+            if key in defaults and not settings[key].strip():
+                settings[key] = defaults[key]
+        return self.install_widget(bundle, size='wide', settings=settings)
 
     def perform_widget_action(
         self,
@@ -4065,6 +4232,86 @@ class WidgetBroker:
     # "Create My Widget" Studio Conversational Flow (Agent + Local)
     # ------------------------------------------------------------------
 
+    def export_widget_bundle(self, widget_id: str, dest_path: str | Path) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        if not dest_path:
+            return {'ok': False, 'error': 'An export path is required.'}
+        try:
+            dest = Path(dest_path).expanduser()
+            if is_protected_path(dest, self.home_dir):
+                return {'ok': False, 'error': 'Protected credential path denied.'}
+            with self._lock:
+                w = self._placed.get(widget_id)
+                if w is None:
+                    return {'ok': False, 'error': f'Unknown widget {widget_id!r}'}
+                bundle = deepcopy(w.bundle)
+                source_py = w.source_py
+
+            def strip_path(value: Any) -> Any:
+                if isinstance(value, str) and value.strip().startswith(('/', '~', str(self.home_dir))):
+                    return ''
+                if isinstance(value, list):
+                    return [strip_path(item) for item in value]
+                if isinstance(value, dict):
+                    return {key: strip_path(item) for key, item in value.items()}
+                return value
+
+            grants = bundle.get('grants')
+            if isinstance(grants, dict):
+                grants.pop('cross_taint_owner_approved', None)
+                if 'paths' in grants:
+                    grants['paths'] = [p for p in strip_path(grants['paths'] or []) if p]
+            for spec in (bundle.get('settings') or {}).values():
+                if 'default' in spec:
+                    spec['default'] = strip_path(spec['default'])
+            archive = {'format': 'lumenwidget/1', 'bundle': bundle, 'source_py': source_py}
+            _atomic_write_private(dest, (json.dumps(archive, indent=2, ensure_ascii=False) + '\n').encode('utf-8'))
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {'ok': False, 'error': str(exc)}
+        return {'ok': True, 'path': str(dest)}
+
+    def import_widget_preview(self, raw_path: str | Path, *, raise_studio: bool = True) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        if not raw_path:
+            return {'ok': False, 'error': 'A widget bundle path is required.'}
+        try:
+            path = Path(raw_path).expanduser()
+            if is_protected_path(path, self.home_dir):
+                return {'ok': False, 'error': 'Protected credential path denied.'}
+            if path.is_dir():
+                manifest = path / 'widget.json'
+                source = path / 'source.py'
+                if any(is_protected_path(p, self.home_dir) for p in (manifest, source)):
+                    return {'ok': False, 'error': 'Protected credential path denied.'}
+                if not manifest.is_file():
+                    return {'ok': False, 'error': 'The widget folder needs a widget.json file.'}
+                bundle = json.loads(manifest.read_text(encoding='utf-8'))
+                source_py = source.read_text(encoding='utf-8') if source.is_file() else None
+            else:
+                if not path.is_file():
+                    return {'ok': False, 'error': 'The widget bundle file does not exist.'}
+                archive = json.loads(path.read_text(encoding='utf-8'))
+                if not isinstance(archive, dict) or archive.get('format') != 'lumenwidget/1':
+                    return {'ok': False, 'error': 'Expected a lumenwidget/1 bundle.'}
+                bundle = archive.get('bundle')
+                source_py = archive.get('source_py')
+            if not isinstance(bundle, dict) or (source_py is not None and not isinstance(source_py, str)):
+                return {'ok': False, 'error': 'Invalid widget bundle or Python source.'}
+            grants = bundle.get('grants')
+            if isinstance(grants, dict):
+                grants.pop('cross_taint_owner_approved', None)
+            validation = validate_widget_bundle(bundle, source_code=source_py)
+        except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
+            return {'ok': False, 'error': str(exc)}
+        if not validation['valid']:
+            return {'ok': False, 'error': 'Widget failed 12-cell validation.', 'validation': validation}
+        self.load_into_studio_draft(bundle, source_py, stamp='Imported Bundle (Review Grants)')
+        if raise_studio:
+            self.show_studio(mode='create')
+        return {'ok': True, 'validation': validation}
+
     def load_into_studio_draft(
         self,
         bundle: dict[str, Any],
@@ -4292,9 +4539,32 @@ class WidgetBroker:
                 self.publish_state(raise_studio=True)
                 return
             self._quick_peek = not self._quick_peek
-        self.compute_occlusion()
+        if self._quick_peek and not self._desktop_enabled:
+            self._refresh_all_visible(reason='quick_peek')
+        else:
+            self.compute_occlusion()
+        self._schedule_next_minute_tick()
         self._ensure_host_process()
         self.publish_state()
+
+    def set_desktop_enabled(self, enabled: bool) -> dict[str, Any]:
+        if self.is_locked() or not isinstance(enabled, bool):
+            return {'ok': False, 'error': 'Changing desktop visibility requires an unlocked session and a boolean value.'}
+        with self._lock:
+            if self._desktop_enabled == enabled:
+                return {'ok': True}
+            if self.personal:
+                try:
+                    _atomic_write_private(self.widgets_dir / 'widgets-state.json',
+                                          json.dumps({'desktop_enabled': enabled}).encode('utf-8'))
+                except OSError as exc:
+                    return {'ok': False, 'error': str(exc)}
+            self._desktop_enabled = enabled
+        if enabled:
+            self._refresh_all_visible(reason='desktop_enabled')
+        self._schedule_next_minute_tick()
+        self.publish_state()
+        return {'ok': True}
 
     def set_active_scene(self, scene_name: str) -> None:
         with self._lock:
@@ -4318,6 +4588,7 @@ class WidgetBroker:
             'calendar.next': 'Reads your upcoming Calendar events.',
             'files.folder': f"Reads folder {paths[0] if paths else 'in your account'}.",
             'contact.card': 'Reads selected Contact card.',
+            'sky.daylight': 'Reads pinned contact details and estimates daylight for the selected city.',
             'activities.live': 'Reads active desktop Live Activities.',
             'bookmark.work': 'Reads saved window layout snapshot.',
             'habit.checkin': 'Stores daily check-ins privately on this device.',
@@ -4329,6 +4600,7 @@ class WidgetBroker:
             'none': 'Wakes only on your click.',
             'clock': 'Wakes once per minute while visible.',
             'world_clock': 'Wakes once per minute while visible.',
+            'sky.daylight': 'Wakes once per minute while visible.',
             'calendar.next': 'Wakes when calendar events change.',
             'files.folder': 'Wakes on folder file changes (inotify).',
             'contact.card': 'Wakes on interaction or drop.',
@@ -4346,6 +4618,8 @@ class WidgetBroker:
                 updated_line = f'Updated {_relative_age(w.last_updated_ts)}'
             else:
                 updated_line = 'Waiting for first sample'
+            if w.last_fetch_offline:
+                updated_line += ' · Offline'
 
         chips = []
         if src_t in PRIVATE_LOCAL_SOURCES:
@@ -4360,7 +4634,8 @@ class WidgetBroker:
             chips.append('Zero-Process')
 
         return {
-            'reads': reads_map.get(src_t, 'Reads local widget data.'),
+            'reads': ('Reads pinned contact details.' if src_t == 'contact.card' and src_cfg.get('pinned')
+                      else reads_map.get(src_t, 'Reads local widget data.')),
             'network': net_line,
             'wakes': wake_map.get(src_t, 'Zero wakeups while covered.'),
             'updated': updated_line,
@@ -4384,7 +4659,9 @@ class WidgetBroker:
             for w in self._placed.values():
                 if w.retired:
                     continue
-                visible_now = (not locked or not self._is_private_widget(w)) and self._matches_context(w)
+                visible_now = (self._widgets_shown()
+                               and (not locked or not self._is_private_widget(w))
+                               and self._matches_context(w))
                 data_for_render = w.last_good_data if w.last_good_data is not None else w.bundle.get('sample')
                 solved = solve_widget_layout(
                     w.bundle,
@@ -4454,6 +4731,8 @@ class WidgetBroker:
                 'accent': accent,
                 'tint': tint,
                 'active_scene': self._active_scene,
+                'desktop_enabled': self._desktop_enabled,
+                'placed_count': len(self._placed),
                 'quick_peek': self._quick_peek and not locked,
                 'studio_open': self._studio_open and not locked,
                 'studio_mode': self._studio_mode,
@@ -4534,9 +4813,9 @@ class WidgetBroker:
                         continue
                     if isinstance(msg, dict):
                         if self.desktop is not None and GLib is not None:
-                            GLib.idle_add(lambda m=msg: (self._handle_client_op(m), False)[1])
+                            GLib.idle_add(self._dispatch_client_op, conn, msg)
                         else:
-                            self._handle_client_op(msg)
+                            self._dispatch_client_op(conn, msg)
         except OSError:
             pass
         finally:
@@ -4548,13 +4827,32 @@ class WidgetBroker:
             except OSError:
                 pass
 
-    def _handle_client_op(self, msg: dict[str, Any]) -> None:
+    def _dispatch_client_op(self, conn: socket.socket, msg: dict[str, Any]) -> bool:
+        result = self._handle_client_op(msg)
+        if result is not None:
+            self._send_to_client(conn, {'op': 'result', 'request_op': msg['op'], **result})
+        return False
+
+    def _handle_client_op(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         op = str(msg.get('op') or '')
         if self.is_locked() and op != 'hello':
-            return
+            return None
 
         if op == 'hello':
             self.publish_state()
+        elif op == 'widget_export':
+            return self.export_widget_bundle(str(msg.get('widget_id') or ''), str(msg.get('dest_path') or ''))
+        elif op == 'widget_import_preview':
+            return self.import_widget_preview(str(msg.get('path') or ''), raise_studio=bool(msg.get('raise_studio', True)))
+        elif op == 'pin_object':
+            return self.pin_structured_object(msg)
+        elif op == 'set_desktop_enabled':
+            enabled = msg.get('enabled')
+            if not isinstance(enabled, bool):
+                return {'ok': False, 'error': 'enabled must be a boolean.'}
+            return self.set_desktop_enabled(enabled)
+        elif op == 'background_drain':
+            self._drain_trigger_files()
         elif op == 'studio_close':
             with self._lock:
                 self._studio_open = False
@@ -4724,8 +5022,10 @@ class WidgetBroker:
             )
         elif op == 'drop_bind':
             paths = msg.get('paths')
-            if isinstance(paths, list) and paths:
-                self.bind_dropped_object(str(paths[0]), place_immediately=bool(msg.get('place', True)))
+            raw_path = paths[0] if isinstance(paths, list) and paths else msg.get('path')
+            if isinstance(raw_path, str) and raw_path:
+                return self.bind_dropped_object(raw_path, place_immediately=bool(msg.get('place', True)))
+        return None
 
     def _send_to_client(self, conn: socket.socket, payload: dict[str, Any]) -> bool:
         try:
@@ -4755,7 +5055,7 @@ class WidgetBroker:
     def publish_state(self, *, raise_studio: bool = False) -> None:
         with self._lock:
             # Zero surface commits when locked or when every placed widget is occluded and studio/peek are closed!
-            any_visible_unoccluded = any(
+            any_visible_unoccluded = self._widgets_shown() and any(
                 not w.retired and not w.occluded and self._matches_context(w)
                 for w in self._placed.values()
             )
@@ -4776,6 +5076,7 @@ class WidgetBroker:
                 GLib.source_remove(self._minute_timer_id)
                 self._minute_timer_id = 0
         else:
+            self._drain_trigger_files()
             self._refresh_all_visible(reason='unlocked')
             self._schedule_next_minute_tick()
         self.publish_state()

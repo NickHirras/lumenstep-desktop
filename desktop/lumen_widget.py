@@ -18,9 +18,10 @@ Widget authors may either:
         count = int(ctx.state.get("count", 0)) + 1
         return {"state": {"count": count}, "data": {"value": str(count)}}
 
-No network sockets, HOME files, Wayland display, D-Bus bus or lumen-mcp socket
-exist inside the one-shot Bubblewrap sandbox. Declared `https://` hosts are
-fetched by the outside broker and passed via `ctx.http` / `ctx.get_json(url)`.
+The one-shot Bubblewrap sandbox has no external network access, user HOME
+files, Wayland display, D-Bus bus or lumen-mcp socket. Declared `https://` hosts are
+fetched by the outside broker and read with `ctx.http_text(url)` or
+`ctx.http_json(url)`.
 """
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ class WidgetContext:
         raw_settings = payload.get('settings')
         raw_state = payload.get('state')
         raw_http = payload.get('http')
+        raw_cache = payload.get('http_cache')
         raw_hosts = payload.get('hosts')
         self.widget_id: str = str(payload.get('widget_id') or '')
         self.size: str = str(payload.get('size') or 'small')
@@ -48,12 +50,19 @@ class WidgetContext:
         self.settings = MappingProxyType(dict(raw_settings) if isinstance(raw_settings, dict) else {})
         self.state = MappingProxyType(dict(raw_state) if isinstance(raw_state, dict) else {})
         self._http: dict[str, Any] = dict(raw_http) if isinstance(raw_http, dict) else {}
+        self._http_cache: dict[str, str] = (
+            {url: body for url, body in raw_cache.items() if isinstance(body, str)}
+            if isinstance(raw_cache, dict) else {}
+        )
         self.allowed_hosts: tuple[str, ...] = tuple(
             str(h).strip().lower() for h in (raw_hosts if isinstance(raw_hosts, list) else ()) if str(h).strip()
         )
         self.now_iso: str = str(payload.get('now_iso') or '')
 
     def get_text(self, url: str) -> str:
+        # A cache key is itself a broker approval for this exact URL.
+        if url in self._http_cache:
+            return self._http_cache[url]
         parsed = urlparse(str(url or ''))
         host = (parsed.hostname or '').lower()
         if parsed.scheme != 'https' or not host:
@@ -74,6 +83,12 @@ class WidgetContext:
     def get_json(self, url: str) -> Any:
         text = self.get_text(url)
         return json.loads(text)
+
+    def http_text(self, url: str, default: str = '') -> str:
+        return self._http_cache.get(url, default)
+
+    def http_json(self, url: str) -> Any:
+        return self.get_json(url)
 
 
 class Widget:
