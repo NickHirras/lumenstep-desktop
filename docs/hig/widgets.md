@@ -15,13 +15,53 @@ Widgets are validated declarative documents painted by one standalone Objective-
 
 ## 2. Closed primitive vocabulary & 12-cell verification
 
-Widgets compose ~14 semantic primitives—never pixel coordinates, raw fonts or hex colors:
+Widgets compose a small set of semantic primitives—never pixel coordinates, raw fonts or hex colors:
 
 | Category | Primitives | Behavior |
 | --- | --- | --- |
 | Layout | `column`, `row`, `grid`, `stack`, `spacer` | Adaptive token spacing and priority-ordered `keep` collapse (`keep: 1` dropped last) |
-| Readouts | `text`, `number`, `countdown`, `symbol`, `progress`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings and `LMChart` traces |
+| Readouts | `text`, `number`, `countdown`, `symbol`, `progress`, `gauge`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials and `LMChart` traces |
 | Controls | `button`, `switch`, `dropTarget` | `32 × 32` minimum targets, `spatialFast` press feedback, typed action IDs and reversible file/text drop intents |
+
+### `gauge`
+
+A dial for one bounded reading. The solver computes the fraction, tone and all geometry, and the Cairo and AppKit renderers paint the same result.
+
+| Key | Value |
+| --- | --- |
+| `style` | `ring` (default): a full circle from 12 o'clock. `arc`: a 270° instrument dial open at the bottom |
+| `fraction` | `0.0..1.0` or a `$binding`. Takes precedence over `current` |
+| `current` (or `valueNumeric`), `min`, `max` | Computes the fraction. Numbers or `$bindings`; `min` defaults to `0` and `max` to `100` |
+| `value` | Center text. Defaults to the rounded percentage |
+| `label`, `unit`, `sublabel` | Caption above the dial, short line below the value, and caption below the dial. On a dial smaller than `64` units, `unit` joins the caption below |
+| `target` | `0.0..1.0` or a `$binding`. Draws an ink tick across the band |
+| `tone`, `thresholds` | Semantic tone (default `accent`). `{"warning": 0.75, "danger": 0.90}` raises the tone once the fraction reaches a limit |
+
+* Out-of-range readings clamp to the ends of the dial. A missing or unusable reading shows `—` on an empty track, never `0%`, and is announced as **No reading**.
+* Use `thresholds` only where a high reading is bad. For a battery or a goal, set `tone` instead.
+* The center text shrinks to fit. A dial under `44` units, such as one in a four-column grid, hides a value that cannot fit; assistive technology still announces it.
+* In a column, dials grow into the free height of a larger card and shrink to `44` units before the layout overflows. Beside other content in a row, a gauge takes at most `96` units.
+
+```json
+{"type": "gauge", "style": "arc", "current": "$used_pct", "unit": "used", "sublabel": "$free_detail",
+ "thresholds": {"warning": 0.80, "danger": 0.92}}
+```
+
+### `sparkline`
+
+A trace of the latest `32` samples under one header row.
+
+| Key | Value |
+| --- | --- |
+| `values` | Numbers, oldest first. `null` is a gap: lines and areas break and a bar slot stays empty |
+| `style` | `area` (default), `line`, or `bars` (the latest bar at full tone, earlier bars at `48%`) |
+| `label`, `current`, `unit` | Header text. `current` defaults to the latest sample |
+| `delta`, `deltaTone` | Change shown beside `current`, such as `+12%`. The tone defaults to `secondary`: a rise is not always good, so set `success` or `danger` only when the direction has a meaning |
+| `min`, `max` | Scale bounds, as numbers or `$bindings`. The automatic scale includes zero and leaves `8%` headroom |
+
+```json
+{"type": "sparkline", "style": "bars", "values": "$week", "label": "Spending", "current": "$total", "delta": "-8%"}
+```
 
 **12-cell matrix gate (`< 100 ms`).** Before a widget from **Create My Widget**, `lumen-mcp` or a hot-reloaded bundle is accepted, the validator checks every size (`small`, `wide`, `large`) across Light and Dark palettes, `1×` and `2×` scale, long-string stress (`3×` text expansion and wide tabular numbers) and the `empty` state. Any proposal with `> 0.0 px` overlap, out-of-bounds clipping, `< 4.5:1` text contrast or `< 3.0:1` outline contrast fails with machine-readable JSON-path remedies and a rendered 12-cell contact sheet.
 
@@ -84,6 +124,7 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 | --- | --- |
 | Right-click empty wallpaper with placed widgets active | Compositor desktop menu opens with **Browse Widgets…** first; widget surfaces do not intercept empty wallpaper clicks |
 | Open **Browse Widgets → Create**, generate a custom widget from a plain-English prompt, refine it conversationally, undo/redo, resize **Small → Wide → Large**, and **Add to Desktop** | Passes 12-cell layout/contrast validation in `< 100 ms` (`0.0 px` overlap/clipping, `≥ 4.5:1` text contrast), hot-reloads file edits in `< 100 ms`, flips to show provenance + `LMForm` settings |
+| Place a `gauge` in `ring` and `arc` styles and a `sparkline` in `area`, `line` and `bars` styles at every size, in Light and Dark, with sample, stress, gap and missing data | Dials, captions and header text stay inside their frames without overlap; crossing a threshold changes the tone; gaps stay open; a missing reading shows `—`; the desktop and the contact sheet match; the card's accessible name includes the label, reading and delta |
 | Bind a folder and calendar widget, quit **Files** and **Calendar**, add a file externally, and drop a PDF onto a Contact widget | Folder widget updates via filesystem events with `0` provider subprocesses; Contact drop prepares one unsent draft without sending |
 | Save a **Work Bookmark** and an `until`-predicate widget, rearrange windows, click the bookmark, and satisfy `until` | Bookmark restores the saved layout; finished widget transitions to completed state and retires cleanly |
 | Probe `bwrap` provider with `~/.ssh` read, undeclared host fetch, private+network taint mix, infinite loop, malformed JSON, `SIGKILL` of `LumenWidgets`, `Full Access` grant bypass, and `$LUMEN_RUN/locked` | Every exploit/fault fails closed; last-good widget snapshot survives crashes; `LumenShell` stays uninterrupted; occluded/locked widgets record `0` wakeups over 10 s; `Super+W` Quick Peek exposes full AT-SPI tree and keyboard actions |

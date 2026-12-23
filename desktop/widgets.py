@@ -95,6 +95,12 @@ PANEL_RESERVATION = 36
 DOCK_RESERVATION = 72
 CARD_PADDING = 14
 MIN_TARGET = 32
+GAUGE_DIAL_HEIGHT = 84.0      # resting dial height; a column may stretch or squeeze it
+GAUGE_DIAL_MIN = 44.0
+GAUGE_DIAL_MAX = 200.0
+GAUGE_UNIT_MIN = 64.0         # smaller dials move the unit line below the value to the caption row
+GAUGE_ROW = 16.0
+SPARKLINE_ROW = 18.0
 MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
 MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
@@ -111,7 +117,7 @@ WALLPAPER_DRAG_FILE = 'lumen-widget-drag.json'
 PRIMITIVE_TYPES = frozenset({
     'column', 'row', 'grid', 'stack', 'spacer',
     'text', 'number', 'countdown', 'symbol', 'image',
-    'progress', 'sparkline', 'list',
+    'progress', 'gauge', 'sparkline', 'list',
     'button', 'switch', 'dropTarget',
 })
 
@@ -129,6 +135,8 @@ TEXT_ROLES: dict[str, tuple[int, int, int]] = {
 TONE_ROLES = frozenset({'ink', 'secondary', 'accent', 'success', 'warning', 'danger'})
 BUTTON_STYLES = frozenset({'tonal', 'primary', 'outlined', 'subtle'})
 PROGRESS_STYLES = frozenset({'linear', 'circular'})
+GAUGE_STYLES = frozenset({'ring', 'arc'})
+SPARKLINE_STYLES = frozenset({'area', 'line', 'bars'})
 DROP_ACCEPTS = frozenset({'files', 'text', 'any'})
 COUNTDOWN_FORMATS = frozenset({'auto', 'days', 'hours', 'clock'})
 
@@ -277,6 +285,17 @@ def _percent(value: Any) -> float:
     except (TypeError, ValueError, OverflowError):
         return 0.0
     return max(0.0, min(100.0, number)) if math.isfinite(number) else 0.0
+
+
+def _finite_number(value: Any) -> float | None:
+    """A finite float from a number or numeric string; None for anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[float, float, float]:
@@ -587,6 +606,33 @@ def _palette_colors(scheme: str, accent_seed: str = '#4263EB', tint: bool = Fals
     }
 
 
+def _is_binding(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'\$[A-Za-z0-9_.-]+', value) is not None
+
+
+def _check_numeric_keys(node: dict[str, Any], keys: tuple[str, ...], path: str, errors: list[dict[str, str]],
+                        *, unit_interval: bool = False) -> None:
+    """Each present key must be a `$binding` or a finite number (0..1 when `unit_interval`)."""
+    for key in keys:
+        value = node.get(key)
+        if value is None or _is_binding(value):
+            continue
+        number = None if isinstance(value, str) else _finite_number(value)
+        if number is None or (unit_interval and not 0.0 <= number <= 1.0):
+            wanted = 'a number from 0.0 to 1.0' if unit_interval else 'a finite number'
+            errors.append({'path': f'{path}.{key}', 'error': f'Invalid {node["type"]} {key} {value!r}.',
+                           'fix': f'Use {wanted} or a $binding.'})
+
+
+def _check_numeric_range(node: dict[str, Any], path: str, errors: list[dict[str, str]],
+                         low: Any, high: Any) -> None:
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (low, high)):
+        return
+    if low >= high:
+        errors.append({'path': f'{path}.max', 'error': f'{node["type"]} max {high!r} must exceed min {low!r}.',
+                       'fix': 'Set "max" above "min".'})
+
+
 def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth: int = 0) -> None:
     if depth > 8:
         errors.append({'path': path, 'error': 'Nesting exceeds maximum depth of 8.', 'fix': 'Flatten nested containers.'})
@@ -673,6 +719,33 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
         pstyle = node.get('style', 'linear')
         if pstyle not in PROGRESS_STYLES:
             errors.append({'path': f'{path}.style', 'error': f'Invalid progress style {pstyle!r}.', 'fix': 'Use "linear" or "circular".'})
+    elif ntype == 'gauge':
+        gstyle = node.get('style', 'ring')
+        if not isinstance(gstyle, str) or gstyle not in GAUGE_STYLES:
+            errors.append({'path': f'{path}.style', 'error': f'Invalid gauge style {gstyle!r}.', 'fix': 'Use "ring" or "arc".'})
+        if all(node.get(key) is None for key in ('fraction', 'current', 'valueNumeric')):
+            errors.append({'path': f'{path}.fraction', 'error': 'gauge requires a reading.',
+                           'fix': 'Set "fraction" (0.0..1.0), or "current" with optional "min" and "max".'})
+        _check_numeric_keys(node, ('fraction', 'target'), path, errors, unit_interval=True)
+        _check_numeric_keys(node, ('current', 'valueNumeric', 'min', 'max'), path, errors)
+        _check_numeric_range(node, path, errors, node.get('min', 0), node.get('max', 100))
+        limits = node.get('thresholds')
+        if limits is not None:
+            good = isinstance(limits, dict) and bool(limits) and limits.keys() <= {'warning', 'danger'} and all(
+                not isinstance(v, (bool, str)) and _finite_number(v) is not None and 0.0 <= v <= 1.0
+                for v in limits.values())
+            if not good or limits.get('warning', 0.0) > limits.get('danger', 1.0):
+                errors.append({'path': f'{path}.thresholds', 'error': f'Invalid gauge thresholds {limits!r}.',
+                               'fix': 'Use {"warning": 0.75, "danger": 0.90} with values in 0..1 and warning at or below danger.'})
+    elif ntype == 'sparkline':
+        sstyle = node.get('style', 'area')
+        if not isinstance(sstyle, str) or sstyle not in SPARKLINE_STYLES:
+            errors.append({'path': f'{path}.style', 'error': f'Invalid sparkline style {sstyle!r}.', 'fix': 'Use "area", "line", or "bars".'})
+        dtone = node.get('deltaTone', 'secondary')
+        if not isinstance(dtone, str) or dtone not in TONE_ROLES:
+            errors.append({'path': f'{path}.deltaTone', 'error': f'Invalid deltaTone {dtone!r}.', 'fix': f'Allowed tones: {sorted(TONE_ROLES)}'})
+        _check_numeric_keys(node, ('min', 'max'), path, errors)
+        _check_numeric_range(node, path, errors, node.get('min'), node.get('max'))
     elif ntype == 'button':
         bstyle = node.get('style', 'tonal')
         if bstyle not in BUTTON_STYLES:
@@ -727,6 +800,9 @@ def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
             widths.append(min(sw, avail))
         elif ct == 'progress' and c.get('style') == 'circular':
             widths.append(36.0)
+        elif ct == 'gauge' and any(sib.get('type') != 'gauge' for sib in children):
+            # Beside other content a gauge hugs its dial; a row of gauges shares the width evenly.
+            widths.append(min(96.0, avail / n))
         elif ct == 'spacer' and not c.get('flex', True):
             widths.append(float(max(4, min(32, int(c.get('size', 8))))))
         else:
@@ -748,6 +824,213 @@ def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
         for idx in flex_slots:
             widths[idx] = per
     return widths
+
+
+def _gauge_text(node: dict[str, Any], context: dict[str, Any]) -> tuple[str, str, str]:
+    label, unit, sublabel = (_resolve_path_value(node.get(key), context) for key in ('label', 'unit', 'sublabel'))
+    return tuple('' if v is None else str(v).strip() for v in (label, unit, sublabel))
+
+
+def _gauge_aspect(node: dict[str, Any]) -> float:
+    """Height over width of the painted dial. The arc's open bottom needs no space of its own."""
+    return 0.87 if node.get('style') == 'arc' else 1.0
+
+
+def _gauge_height(node: dict[str, Any], w: float, context: dict[str, Any], dial_h: float) -> float:
+    label, unit, sublabel = _gauge_text(node, context)
+    aspect = _gauge_aspect(node)
+    dial = min(w, dial_h / aspect)
+    below = bool(sublabel) or bool(unit and dial < GAUGE_UNIT_MIN)
+    return dial * aspect + GAUGE_ROW * (bool(label) + below)
+
+
+def _resolve_gauge(node: dict[str, Any], frame: dict[str, float], context: dict[str, Any]) -> dict[str, Any]:
+    """Resolve a gauge's reading and all of its geometry, so that Cairo and AppKit only paint."""
+    fraction = _finite_number(_resolve_path_value(node.get('fraction'), context))
+    if fraction is None:
+        current = _finite_number(_resolve_path_value(node.get('current'), context))
+        if current is None:
+            current = _finite_number(_resolve_path_value(node.get('valueNumeric'), context))
+        low = _finite_number(_resolve_path_value(node.get('min', 0), context))
+        high = _finite_number(_resolve_path_value(node.get('max', 100), context))
+        if None not in (current, low, high) and high > low:
+            fraction = (current - low) / (high - low)
+    has_data = fraction is not None
+    fraction = max(0.0, min(1.0, fraction)) if has_data else 0.0
+
+    tone = node.get('tone', 'accent')
+    limits = node.get('thresholds') or {}
+    for level in ('warning', 'danger'):
+        if has_data and level in limits and fraction >= limits[level]:
+            tone = level
+
+    raw_value = _resolve_path_value(node.get('value'), context)
+    if isinstance(raw_value, float):
+        raw_value = f'{raw_value:g}' if math.isfinite(raw_value) else None
+    value = '' if raw_value is None else str(raw_value).strip()
+    if not value:
+        value = f'{int(round(fraction * 100))}%' if has_data else '—'
+
+    x, y, w, h = (frame[key] for key in 'xywh')
+    aspect = _gauge_aspect(node)
+    full_label, full_unit, full_sublabel = _gauge_text(node, context)
+    label, unit, sublabel = full_label, full_unit, full_sublabel
+
+    def fit_dial() -> float:
+        rows = GAUGE_ROW * (bool(label) + bool(sublabel))
+        return max(0.0, min(w, GAUGE_DIAL_MAX / aspect, (h - rows) / aspect))
+
+    dial = fit_dial()
+    if unit and dial < GAUGE_UNIT_MIN:
+        sublabel = ' · '.join(filter(None, (unit, sublabel)))
+        unit = ''
+        dial = fit_dial()
+
+    top = y + max(0.0, h - dial * aspect - GAUGE_ROW * (bool(label) + bool(sublabel))) / 2
+    label_y = top
+    if label:
+        top += GAUGE_ROW
+    cx, cy = x + w / 2, top + dial / 2
+    stroke = max(4.0, min(12.0, dial * 0.09))
+    radius = max(1.0, (dial - stroke) / 2 - 2.0)    # 2 px keeps the target tick inside the frame
+    arc = node.get('style') == 'arc'
+    start, sweep = (135.0, 270.0) if arc else (-90.0, 360.0)
+    active = fraction * sweep if fraction > 0.005 else 0.0
+    if not arc and 0.0 < fraction < 1.0:
+        # Round caps must not close the ring before the reading is actually full.
+        active = min(active, 360.0 - math.degrees((stroke + 2.0) / radius))
+
+    # Largest value size whose cap height fits the dial's inner chord, with the unit line under it.
+    inner = max(1.0, radius - stroke / 2 - max(1.5, dial * 0.035))
+    smallest = 11 if dial >= 52 else 9
+    size = max(smallest, min(40, int(round(dial * 0.27))))
+    while True:
+        block = 0.72 * size + (13.0 if unit else 0.0)
+        chord = 2 * math.sqrt(max(0.0, inner ** 2 - (block / 2) ** 2))
+        # Bold Inter runs up to 15% wider than the shared estimate.
+        if size <= smallest or 1.2 * _estimate_text_width(value, size, tabular=True) <= chord:
+            break
+        size -= 1
+    block_top = cy - block / 2
+    shown = _truncate_text_to_width(value, chord, size, tabular=True)
+    if dial < GAUGE_DIAL_MIN and shown != value:
+        shown = ''      # a shortened number on a tiny dial misleads; assistive technology still gets it
+
+    dial_out = {'cx': cx, 'cy': cy, 'radius': radius, 'stroke': stroke, 'start': start, 'sweep': sweep, 'active': active}
+    target = _finite_number(_resolve_path_value(node.get('target'), context))
+    if target is not None:
+        target = max(0.0, min(1.0, target))
+        dial_out['targetAngle'] = start + target * sweep
+    return {
+        'type': 'gauge',
+        'frame': frame,
+        'style': 'arc' if arc else 'ring',
+        'fraction': round(fraction, 4),
+        'hasData': has_data,
+        'target': target,
+        'tone': tone,
+        'value': shown,
+        'fullValue': value,
+        'label': _truncate_text_to_width(label, w, 12),
+        'fullLabel': full_label,
+        'unit': _truncate_text_to_width(unit, chord, 11),
+        'fullUnit': full_unit,
+        'sublabel': _truncate_text_to_width(sublabel, w, 12),
+        'fullSublabel': full_sublabel,
+        'dial': {key: round(v, 2) for key, v in dial_out.items()},
+        'valueFontSize': size,
+        'valueW': round(chord, 2),
+        'valueY': round(block_top + 0.36 * size, 2),
+        'unitY': round(block_top + 0.72 * size + 9.0, 2),
+        'labelY': round(label_y + GAUGE_ROW / 2, 2),
+        'sublabelY': round(top + dial * aspect + GAUGE_ROW / 2, 2),
+    }
+
+
+def _resolve_sparkline(node: dict[str, Any], frame: dict[str, float], context: dict[str, Any]) -> dict[str, Any]:
+    raw_vals = _resolve_path_value(node.get('values', []), context)
+    pts = [_finite_number(v) for v in raw_vals[-32:]] if isinstance(raw_vals, list) else []
+    valid = [p for p in pts if p is not None]
+    lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+    unit = str(_resolve_path_value(node.get('unit', ''), context) or '')
+    cur = _resolve_path_value(node.get('current', ''), context)
+    if cur is None or cur == '':
+        cur = f'{valid[-1]:g}{unit}' if valid else ''
+    elif unit and not str(cur).endswith(unit):
+        cur = f'{cur}{unit}'
+    cur = str(cur or '')
+    delta = _resolve_path_value(node.get('delta'), context)
+    if isinstance(delta, (int, float)) and not isinstance(delta, bool):
+        delta = f'{delta:+g}' if math.isfinite(delta) else ''
+    delta = str(delta or '').strip()
+
+    # Header boxes, right to left: current, delta, then whatever width is left for the label.
+    # The slack covers glyphs such as "+" and "%" that run wider than the shared estimate.
+    x, y, w, h = (frame[key] for key in 'xywh')
+    right = x + w
+    boxes: dict[str, dict[str, float]] = {}
+    fitted: dict[str, str] = {}
+    for key, text, share, slack in (('current', cur, 0.40, 1.1), ('delta', delta, 0.38, 1.2)):
+        fitted[key] = _truncate_text_to_width(text, w * share / slack, 12, tabular=True)
+        box_w = min(w * share, _estimate_text_width(fitted[key], 12, tabular=True) * slack)
+        boxes[f'{key}Box'] = {'x': round(right - box_w, 2), 'w': round(box_w, 2)}
+        right -= box_w + (6.0 if box_w else 0.0)
+    label_w = max(0.0, right - x)
+    boxes['labelBox'] = {'x': x, 'w': round(label_w, 2)}
+
+    # Zero anchors the automatic scale, with 8% headroom. Explicit bounds are exact.
+    low = _finite_number(_resolve_path_value(node.get('min'), context))
+    high = _finite_number(_resolve_path_value(node.get('max'), context))
+    if low is None:
+        low = min([0.0, *valid])
+    if high is None:
+        high = low + (max([1.0, *valid]) - low) * 1.08
+    if high <= low:
+        high = low + 1.0
+
+    plot = {'x': x + 2, 'y': y + SPARKLINE_ROW, 'w': max(12.0, w - 4), 'h': max(14.0, h - SPARKLINE_ROW - 2)}
+    style = node.get('style', 'area')
+    bars: list[dict[str, Any]] = []
+    if style == 'bars' and pts:
+        slot = plot['w'] / len(pts)
+        bar_w = min(24.0, slot - max(1.0, min(4.0, slot * 0.25)))
+
+        def at(v: float) -> float:
+            return plot['y'] + plot['h'] * (1.0 - max(0.0, min(1.0, (v - low) / (high - low))))
+
+        base = at(0.0)
+        for idx, value in enumerate(pts):
+            if value is None:
+                continue
+            # An observed value at the baseline stays visible; only a missing one leaves its slot empty.
+            top, bottom = sorted((at(value), base))
+            if bottom - top < 2.0:
+                top = max(plot['y'], bottom - 2.0)
+                bottom = top + 2.0
+            bars.append({'x': round(plot['x'] + slot * idx + (slot - bar_w) / 2, 2), 'y': round(top, 2),
+                         'w': round(bar_w, 2), 'h': round(bottom - top, 2), 'latest': False})
+        if bars:
+            bars[-1]['latest'] = True
+
+    return {
+        'type': 'sparkline',
+        'frame': frame,
+        'style': style,
+        'values': pts,
+        'low': low,
+        'high': high,
+        'plot': {key: round(v, 2) for key, v in plot.items()},
+        'bars': bars,
+        'label': _truncate_text_to_width(lbl, label_w, 12) if label_w >= 20 else '',
+        'fullLabel': lbl,
+        'current': fitted['current'],
+        'fullCurrent': cur,
+        'delta': fitted['delta'],
+        'fullDelta': delta,
+        'deltaTone': node.get('deltaTone', 'secondary'),
+        **boxes,
+        'tone': node.get('tone', 'accent'),
+    }
 
 
 def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dict[str, Any], now_ts: float) -> float:
@@ -782,6 +1065,8 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
             return 36.0
         lbl = _resolve_path_value(node.get('label', ''), context)
         return 30.0 if lbl else 14.0
+    if ntype == 'gauge':
+        return _gauge_height(node, avail_w, context, GAUGE_DIAL_HEIGHT)
     if ntype == 'sparkline':
         return 54.0
     if ntype == 'list':
@@ -989,6 +1274,12 @@ def _layout_node(
             per_flex = extra / len(flex_indices)
             for idx in flex_indices:
                 intrinsic[idx] += per_flex
+        elif extra > 0:
+            # With no flexible spacer, dials grow into the free height of a larger card.
+            gauges = [i for i, c in enumerate(children) if c.get('type') == 'gauge']
+            for idx in gauges:
+                ceiling = _gauge_height(children[idx], w, context, GAUGE_DIAL_MAX)
+                intrinsic[idx] = max(intrinsic[idx], min(ceiling, intrinsic[idx] + extra / len(gauges)))
         # If tight by a few pixels on flexible lists/spacers, shrink spacer/list before overflowing.
         if used > h:
             deficit = used - h
@@ -998,8 +1289,9 @@ def _layout_node(
                     cut = min(deficit, intrinsic[idx] - 2)
                     intrinsic[idx] -= cut
                     deficit -= cut
-                elif ctype == 'sparkline' and intrinsic[idx] > 36 and deficit > 0:
-                    cut = min(deficit, intrinsic[idx] - 36)
+                elif ctype in ('sparkline', 'gauge') and deficit > 0:
+                    floor = 36.0 if ctype == 'sparkline' else _gauge_height(children[idx], w, context, GAUGE_DIAL_MIN)
+                    cut = min(deficit, max(0.0, intrinsic[idx] - floor))
                     intrinsic[idx] -= cut
                     deficit -= cut
         cur_y = y
@@ -1191,35 +1483,11 @@ def _layout_node(
             'tone': node.get('tone', 'accent'),
         }
 
+    if ntype == 'gauge':
+        return _resolve_gauge(node, frame, context)
+
     if ntype == 'sparkline':
-        raw_vals = _resolve_path_value(node.get('values', []), context)
-        pts: list[float | None] = []
-        if isinstance(raw_vals, list):
-            for item in raw_vals[-32:]:
-                if item is None:
-                    pts.append(None)
-                else:
-                    try:
-                        pts.append(float(item))
-                    except (TypeError, ValueError):
-                        pts.append(None)
-        lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
-        cur = _resolve_path_value(node.get('current', ''), context)
-        unit = str(_resolve_path_value(node.get('unit', ''), context) or '')
-        if (cur is None or cur == '') and pts:
-            valid_pts = [p for p in pts if p is not None]
-            if valid_pts:
-                cur = f'{valid_pts[-1]:g}{unit}'
-        elif cur is not None and cur != '' and unit and not str(cur).endswith(unit):
-            cur = f'{cur}{unit}'
-        return {
-            'type': 'sparkline',
-            'frame': frame,
-            'values': pts,
-            'label': _truncate_text_to_width(lbl, max(20.0, w * 0.58), 12),
-            'current': _truncate_text_to_width(str(cur or ''), max(20.0, w * 0.40), 14, tabular=True),
-            'tone': node.get('tone', 'accent'),
-        }
+        return _resolve_sparkline(node, frame, context)
 
     if ntype == 'list':
         raw_items = _resolve_path_value(node.get('items', []), context)
@@ -1580,6 +1848,125 @@ def _cairo_rounded_rect(ctx: Any, x: float, y: float, w: float, h: float, r: flo
     ctx.close_path()
 
 
+def _cairo_text(ctx: Any, text: str, x: float, mid_y: float, size: float, color: str,
+                max_w: float, *, bold: bool = False, align: float = 0.0) -> None:
+    """Draw tabular text with its cap height centered on `mid_y`; `align` is 0 left, 0.5 center, 1 right.
+    Like LMFitTabular, shorten it when the real font is wider than the solver's estimate."""
+    if not text:
+        return
+    ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
+    ctx.set_font_size(size)
+    ctx.set_source_rgb(*_hex_to_rgb(color))
+    digit = max(ctx.text_extents(d).x_advance for d in '0123456789')
+
+    def measure(value: str) -> list[tuple[str, float]]:
+        return [(run, digit if run in '0123456789' else ctx.text_extents(run).x_advance)
+                for run in re.findall(r'[0-9]|[^0-9]+', value)]
+
+    runs = measure(text)
+    stem = text
+    while stem and sum(advance for _, advance in runs) > max_w:
+        stem = stem[:-1].rstrip('… ')
+        runs = measure(stem + '…')
+    x -= align * sum(advance for _, advance in runs)
+    for run, advance in runs:
+        ctx.move_to(x + (advance - ctx.text_extents(run).x_advance) / 2, mid_y + 0.36 * size)
+        ctx.show_text(run)
+        x += advance
+
+
+def _paint_gauge_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
+    dial = node['dial']
+    cx, cy, radius, stroke = ox + dial['cx'], oy + dial['cy'], dial['radius'], dial['stroke']
+
+    def band(color: str, sweep: float) -> None:
+        ctx.new_path()
+        ctx.arc(cx, cy, radius, math.radians(dial['start']), math.radians(dial['start'] + sweep))
+        ctx.set_source_rgb(*_hex_to_rgb(color))
+        ctx.set_line_width(stroke)
+        ctx.stroke()
+
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    band(pal['rule'], dial['sweep'])
+    if dial['active'] > 0:
+        band(pal.get(node['tone'], pal['accent']), dial['active'])
+    if 'targetAngle' in dial:
+        # A card-colored gap keeps the ink tick crisp over both the track and the active band.
+        angle = math.radians(dial['targetAngle'])
+        ctx.set_line_cap(cairo.LINE_CAP_BUTT)
+        for color, width in ((pal['surface'], 6.0), (pal['ink'], 2.0)):
+            ctx.new_path()
+            for reach in (-1, 1):
+                r = radius + reach * (stroke / 2 + 1.5)
+                ctx.line_to(cx + r * math.cos(angle), cy + r * math.sin(angle))
+            ctx.set_source_rgb(*_hex_to_rgb(color))
+            ctx.set_line_width(width)
+            ctx.stroke()
+    _cairo_text(ctx, node['value'], cx, oy + node['valueY'], node['valueFontSize'],
+                pal['ink'] if node['hasData'] else pal['secondary'], node['valueW'], bold=True, align=0.5)
+    for key, size, max_w in (('unit', 11, node['valueW']), ('label', 11.5, node['frame']['w']),
+                             ('sublabel', 11.5, node['frame']['w'])):
+        _cairo_text(ctx, node[key], cx, oy + node[f'{key}Y'], size, pal['secondary'], max_w, align=0.5)
+    ctx.restore()
+
+
+def _paint_sparkline_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
+    fg = _hex_to_rgb(pal.get(node['tone'], pal['accent']))
+    mid = oy + node['frame']['y'] + 7.5
+    ctx.save()
+    for key, size, color, bold, align in (
+            ('label', 11.5, pal['secondary'], False, 0.0),
+            ('delta', 11.5, pal.get(node['deltaTone'], pal['secondary']), False, 1.0),
+            ('current', 12, pal['ink'], True, 1.0)):
+        box = node[f'{key}Box']
+        _cairo_text(ctx, node[key], ox + box['x'] + align * box['w'], mid, size, color, box['w'], bold=bold, align=align)
+
+    for bar in node['bars']:
+        _cairo_rounded_rect(ctx, ox + bar['x'], oy + bar['y'], bar['w'], bar['h'], 2.5)
+        ctx.set_source_rgba(*fg, 1.0 if bar['latest'] else 0.48)
+        ctx.fill()
+    if node['style'] != 'bars':
+        # Mirrors LMChartDraw: no path crosses a gap, and isolated and latest samples get a dot.
+        plot, values = node['plot'], node['values']
+        left, bottom = ox + plot['x'], oy + plot['y'] + plot['h']
+        span = node['high'] - node['low']
+
+        def point(idx: int) -> tuple[float, float]:
+            level = max(0.0, min(1.0, (values[idx] - node['low']) / span))
+            across = idx / (len(values) - 1) if len(values) > 1 else 1.0
+            return left + across * plot['w'], bottom - level * plot['h']
+
+        ctx.set_line_width(1.75)
+        ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+        segment: list[tuple[float, float]] = []
+        for idx in range(len(values) + 1):
+            if idx < len(values) and values[idx] is not None:
+                segment.append(point(idx))
+                continue
+            if not segment:
+                continue
+            (first_x, _), (last_x, last_y) = segment[0], segment[-1]
+            ctx.new_path()
+            for px, py in segment:
+                ctx.line_to(px, py)
+            if node['style'] == 'area' and len(segment) > 1:
+                outline = ctx.copy_path()
+                ctx.line_to(last_x, bottom)
+                ctx.line_to(first_x, bottom)
+                ctx.close_path()
+                ctx.set_source_rgba(*fg, 0.14)
+                ctx.fill()
+                ctx.append_path(outline)
+            ctx.set_source_rgb(*fg)
+            ctx.stroke()
+            if len(segment) == 1 or idx == len(values):
+                ctx.arc(last_x, last_y, 2.0, 0, 2 * math.pi)
+                ctx.fill()
+            segment = []
+    ctx.restore()
+
+
 def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
     ntype = node.get('type')
     fr = node.get('frame') or {'x': 0, 'y': 0, 'w': 0, 'h': 0}
@@ -1746,32 +2133,10 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
                 ctx.set_source_rgb(*fg)
                 ctx.fill()
         ctx.restore()
+    elif ntype == 'gauge':
+        _paint_gauge_cairo(ctx, node, ox, oy, pal)
     elif ntype == 'sparkline':
-        ctx.save()
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-        ctx.set_font_size(11)
-        ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
-        ctx.move_to(x, y + 11)
-        ctx.show_text(str(node.get('label') or ''))
-        ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
-        ctx.move_to(x + w * 0.62, y + 11)
-        ctx.show_text(str(node.get('current') or ''))
-        vals = [v for v in (node.get('values') or []) if isinstance(v, (int, float))]
-        if len(vals) >= 2:
-            lo, hi = min(vals), max(vals)
-            span = (hi - lo) if hi > lo else 1.0
-            gy, gh = y + 18, max(14.0, h - 20.0)
-            ctx.set_source_rgb(*fg)
-            ctx.set_line_width(1.8)
-            for idx, val in enumerate(vals):
-                px = x + (idx / (len(vals) - 1)) * w
-                py = gy + gh - ((val - lo) / span) * gh
-                if idx == 0:
-                    ctx.move_to(px, py)
-                else:
-                    ctx.line_to(px, py)
-            ctx.stroke()
-        ctx.restore()
+        _paint_sparkline_cairo(ctx, node, ox, oy, pal)
     elif ntype == 'list':
         ctx.save()
         rows = node.get('rows') or []
@@ -2454,7 +2819,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'settings': {
                     'symbol_name': {'type': 'text', 'label': 'Label', 'default': 'Monthly Savings'},
                     'current_val': {'type': 'text', 'label': 'Current value', 'default': '$2,450'},
-                    'delta_note': {'type': 'text', 'label': 'Note', 'default': '+12.4% vs target'},
+                    'delta_note': {'type': 'text', 'label': 'Change', 'default': '+12.4%'},
                 },
                 'sample': {
                     'series': [1820, 1950, 2100, 2040, 2280, 2390, 2450],
@@ -2466,8 +2831,8 @@ def builtin_catalog() -> list[dict[str, Any]]:
                     'children': [
                         {'type': 'text', 'text': '$settings.symbol_name', 'role': 'caption', 'tone': 'secondary', 'icon': 'chart', 'keep': 1},
                         {'type': 'number', 'value': '$settings.current_val', 'role': 'title', 'tone': 'ink', 'keep': 1},
-                        {'type': 'text', 'text': '$settings.delta_note', 'role': 'caption', 'tone': 'success', 'keep': 2},
-                        {'type': 'sparkline', 'values': '$series', 'label': '7-period trend', 'current': '', 'tone': 'success', 'keep': 1},
+                        {'type': 'sparkline', 'values': '$series', 'label': 'Trend', 'current': '', 'delta': '$settings.delta_note',
+                         'deltaTone': 'success', 'style': 'area', 'tone': 'success', 'keep': 1},
                     ],
                 },
             },
@@ -2480,7 +2845,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Storage Gauge',
                 'description': 'Deterministic local disk space instrument with zero background polling.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'wide', 'large'],
                 'source': {'type': 'system.disk'},
                 'grants': {},
                 'settings': {
@@ -2490,15 +2855,16 @@ def builtin_catalog() -> list[dict[str, Any]]:
                     'free_gb': '142.6',
                     'used_pct': 64,
                     'detail': '254 GB of 396 GB used',
+                    'free_detail': '142 GB free of 396 GB',
                 },
                 'empty': 'Volume unavailable',
                 'view': {
                     'type': 'column',
-                    'gap': 6,
+                    'gap': 4,
                     'children': [
                         {'type': 'text', 'text': '$settings.mount_label', 'role': 'caption', 'tone': 'secondary', 'icon': 'disk', 'keep': 1},
-                        {'type': 'number', 'value': '$free_gb', 'unit': 'GB free', 'role': 'title', 'tone': 'ink', 'keep': 1},
-                        {'type': 'progress', 'value': '$used_pct', 'max': 100, 'label': '$detail', 'style': 'linear', 'tone': 'accent', 'keep': 1},
+                        {'type': 'gauge', 'style': 'arc', 'current': '$used_pct', 'unit': 'used', 'sublabel': '$free_detail',
+                         'thresholds': {'warning': 0.80, 'danger': 0.92}, 'keep': 1},
                     ],
                 },
             },
@@ -2625,6 +2991,127 @@ def builtin_catalog() -> list[dict[str, Any]]:
 # "Create My Widget" Local & Agent Prompt Synthesizer + Conversational Refiner
 # ============================================================================
 
+_GAUGE_WORDS = re.compile(
+    r'\b(?:gauges?|rings?|dials?|meters?|speedometer|quotas?|battery|cpu|processor|ram|memory (?:usage|use|pressure))\b')
+_STORAGE_WORDS = re.compile(r'\b(?:disks?|storage|space|podman|worktrees?|drives?|ssd|volume)\b')
+_TREND_WORDS = re.compile(
+    r'\b(?:bar (?:chart|graph)s?|bars|histogram|(?:line|area) (?:chart|graph)s?|charts?|graphs?|sparklines?|trends?|trending|'
+    r'finances?|portfolio|stocks?|budget|savings|spending|expenses|revenue|weather|temperatures?|forecast)\b')
+
+
+def _requested_chart_style(low: str) -> str | None:
+    for style, words in (('bars', r'bar (?:chart|graph)s?|bars|histogram'),
+                         ('line', r'line (?:chart|graph)s?|unfilled|plain line'),
+                         ('area', r'area (?:chart|graph)s?|filled')):
+        if re.search(rf'\b(?:{words})\b', low):
+            return style
+    return None
+
+
+def _requested_gauge_style(low: str) -> str | None:
+    if re.search(r'\b(?:dial|arc|speedometer)\b', low):
+        return 'arc'
+    return 'ring' if re.search(r'\brings?\b', low) else None
+
+
+def _style_views(node: dict[str, Any], low: str) -> list[str]:
+    """Apply chart and gauge shapes named in a prompt to every matching primitive."""
+    styles = {'sparkline': _requested_chart_style(low), 'gauge': _requested_gauge_style(low)}
+    style = styles.get(node.get('type', ''))
+    changed = []
+    if style and node.get('style') != style:
+        node['style'] = style
+        changed.append(f"Switched {node['type']} style to {style}")
+    children = node.get('children')
+    for child in children if isinstance(children, list) else []:
+        if isinstance(child, dict):
+            changed += _style_views(child, low)
+    return changed
+
+
+def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
+    """A phone battery gauge with live data, or a gauge for a reading that the user enters."""
+    if 'battery' in low and re.search(r'\b(?:phone|android|pixel|iphone|mobile)\b', low):
+        return {
+            'widget': 1,
+            'name': 'Phone Battery',
+            'description': 'Charge of your paired phone.',
+            'sizes': ['small', 'wide', 'large'],
+            'source': {'type': 'continuity.peer'},
+            'grants': {'local_sources': ['continuity.peer']},
+            'sample': {'device': 'Pixel 9', 'battery': 84, 'status': 'Connected · 5G'},
+            'empty': 'Pair a phone in System Settings → Continuity',
+            'view': {'type': 'column', 'gap': 6, 'children': [
+                {'type': 'text', 'text': '$device', 'role': 'caption', 'tone': 'secondary', 'icon': 'phone', 'keep': 1},
+                {'type': 'gauge', 'style': 'ring', 'current': '$battery', 'sublabel': '$status', 'tone': 'success', 'keep': 1},
+            ]},
+        }, 'Created a battery gauge for your paired phone.'
+
+    title, icon = 'Usage Gauge', 'chart'
+    for words, name, symbol in ((r'cpu|processor', 'CPU', 'bolt'), (r'ram|memory', 'Memory', 'chart'),
+                                (r'battery', 'Battery', 'bolt'), (r'quotas?', 'Quota', 'chart')):
+        if re.search(rf'\b(?:{words})\b', low):
+            title, icon = name, symbol
+            break
+    # "42 of 100", "42/100" or "68%" in the prompt becomes the first reading.
+    number = r'(\d+(?:\.\d+)?)'
+    pair = re.search(rf'{number}\s*(?:[kmgt]b)?\s*(?:/|of|out of)\s*{number}\s*([kmgt]b)?', low)
+    percent = re.search(rf'{number}\s*(?:%|percent)', low)
+    reading, limit, unit = pair.groups() if pair else (percent.group(1) if percent else '', '100', '')
+    if float(limit) <= 0:
+        reading, limit = '', '100'
+    gauge = {'type': 'gauge', 'style': 'ring', 'current': '$settings.reading', 'max': '$settings.limit',
+             'keep': 1}
+    settings = {
+        'reading': {'type': 'number', 'label': 'Reading', 'default': reading},
+        'limit': {'type': 'number', 'label': 'Maximum', 'default': limit},
+    }
+    if pair or title in ('Quota', 'Usage Gauge'):
+        # A counted amount reads as "42 of 100 GB"; the others read as a percentage.
+        settings['unit'] = {'type': 'text', 'label': 'Unit', 'default': (unit or '').upper()}
+        gauge.update({'value': '$settings.reading', 'sublabel': 'of {$settings.limit} {$settings.unit}'})
+    if title == 'Battery':
+        gauge['tone'] = 'success'       # a high charge is good, so it never escalates
+    else:
+        gauge['thresholds'] = {'warning': 0.75, 'danger': 0.90}
+    return {
+        'widget': 1,
+        'name': title,
+        'description': text[:120],
+        'sizes': ['small', 'wide', 'large'],
+        'source': {'type': 'none'},
+        'grants': {},
+        'settings': settings,
+        'sample': {},
+        'empty': 'No reading yet',
+        'view': {'type': 'column', 'gap': 6, 'children': [
+            {'type': 'text', 'text': title, 'role': 'caption', 'tone': 'secondary', 'icon': icon, 'keep': 1},
+            gauge,
+        ]},
+    }, f'Created a {title} gauge. It shows the reading you enter on its back; it has no live source.'
+
+
+def _synthesize_trend(low: str, bundle: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    chart = bundle['view']['children'][-1]
+    chart['style'] = _requested_chart_style(low) or 'area'
+    settings, sample = bundle['settings'], bundle['sample']
+    if re.search(r'\b(?:weather|temperatures?|forecast)\b', low):
+        name, current, delta, series = 'Temperature', '21°', '+3°', [16, 17, 19, 18, 20, 22, 21]
+    elif re.search(r'\b(?:finances?|portfolio|stocks?|savings|revenue)\b', low):
+        name, current, delta, series = 'Portfolio', '$2,450', '+12.4%', sample['series']
+    elif re.search(r'\b(?:spending|expenses|budget)\b', low):
+        name, current, delta, series = 'Spending', '$340', '-8%', [410, 380, 395, 360, 372, 370, 340]
+    else:
+        name, current, delta, series = 'Trend', '18', '+4', [9, 12, 11, 15, 13, 14, 18]
+    bundle['name'] = name if name == 'Trend' else f'{name} Trend'
+    settings['symbol_name']['default'] = name
+    settings['current_val']['default'] = current
+    settings['delta_note']['default'] = delta
+    sample['series'] = series
+    chart.update({'label': 'Sample', 'deltaTone': 'secondary', 'tone': 'accent'})
+    return bundle, f'Created a {name.lower()} chart with sample values. Connect a Python source for live data.'
+
+
 def synthesize_widget_locally(
     prompt: str,
     *,
@@ -2644,6 +3131,14 @@ def synthesize_widget_locally(
 
     wants_python = ('python' in low or 'script' in low)
     catalog = {item['template_id']: item for item in builtin_catalog()}
+
+    # 0. Named gauges win over the loose topic words below. Storage and habits have live sources of their own.
+    habit = re.search(r'\b(?:water|hydrat\w*|coffee|espresso|habits?|sleep|workouts?|exercise|pomodoro|check-in)\b', low)
+    wants_gauge = _GAUGE_WORDS.search(low) is not None and 'countdown' not in low
+    if wants_gauge and not (wants_python or habit or _STORAGE_WORDS.search(low)):
+        bnd, summary = _synthesize_gauge(text, low)
+        _style_views(bnd['view'], low)
+        return bnd, None, summary
 
     # 1. Sports / Soccer / Game / Match requests
     if not wants_python and any(w in low for w in ('soccer', 'football', 'match', 'game', 'kickoff', 'arsenal', 'lakers', 'f1', 'team', 'score')):
@@ -2720,7 +3215,12 @@ def synthesize_widget_locally(
     # 7. Disk / Storage / Build / System / Python custom calculator
     if any(w in low for w in ('disk', 'storage', 'space', 'podman', 'worktree', 'drive')):
         bnd = json.loads(json.dumps(catalog['disk-instrument']['bundle']))
+        _style_views(bnd['view'], low)
         return bnd, None, 'Created Storage Gauge instrument.'
+
+    if _TREND_WORDS.search(low) and not (wants_python or habit):
+        bnd, summary = _synthesize_trend(low, json.loads(json.dumps(catalog['watchlist-sparkline']['bundle'])))
+        return bnd, None, summary
 
     if any(w in low for w in ('build', 'job', 'ci', 'activity', 'activities', 'export')):
         bnd = json.loads(json.dumps(catalog['live-job-watcher']['bundle']))
@@ -2749,6 +3249,16 @@ def synthesize_widget_locally(
         bnd['sample']['question'] = subject
         bnd['sample']['unit'] = unit
         bnd['sample']['goal'] = goal
+        if wants_gauge:
+            # The dial replaces both the number and the linear bar, and stays in every size.
+            title_row, controls, _progress, trend = bnd['view']['children']
+            gauge = {'type': 'gauge', 'style': 'ring', 'current': '$count', 'max': '$goal', 'value': '$count',
+                     'sublabel': 'of {$goal} {$unit}', 'tone': 'success', 'keep': 1}
+            controls['children'] = controls['children'][1:]
+            bnd['view']['children'] = [title_row, gauge, controls, trend]
+        elif _TREND_WORDS.search(low):
+            bnd['view']['children'][-1]['keep'] = 1     # the requested chart outlasts the goal bar
+        _style_views(bnd['view'], low)
         return bnd, None, f'Created interactive "{subject}" tracker with +1 button and 7-day trend.'
 
     # 9. Custom Python-powered scripted widget for open-ended custom prompts!
@@ -2868,6 +3378,8 @@ def _refine_existing_bundle_locally(
     if isinstance(bundle.get('view'), dict):
         _walk(bundle['view'])
 
+        notes.extend(_style_views(bundle['view'], low))
+
     # Size tweaks
     if 'large' in low:
         if 'large' not in bundle.get('sizes', []):
@@ -2929,13 +3441,13 @@ def _refine_existing_bundle_locally(
         if any(t in low for t in ('green', 'success')):
             if isinstance(bundle.get('view', {}).get('children'), list):
                 for c in bundle['view']['children']:
-                    if isinstance(c, dict) and c.get('type') in ('number', 'countdown', 'progress'):
+                    if isinstance(c, dict) and c.get('type') in ('number', 'countdown', 'progress', 'gauge', 'sparkline'):
                         c['tone'] = 'success'
             notes.append('Updated accent tone to success')
         elif any(t in low for t in ('warn', 'amber', 'gold')):
             if isinstance(bundle.get('view', {}).get('children'), list):
                 for c in bundle['view']['children']:
-                    if isinstance(c, dict) and c.get('type') in ('number', 'countdown', 'progress'):
+                    if isinstance(c, dict) and c.get('type') in ('number', 'countdown', 'progress', 'gauge', 'sparkline'):
                         c['tone'] = 'warning'
             notes.append('Updated accent tone to warning')
         else:
@@ -4046,6 +4558,7 @@ class WidgetBroker:
             'free_gb': f'{free / (1024 ** 3):.1f}',
             'used_pct': pct,
             'detail': f'{used / (1024 ** 3):.0f} GB of {total / (1024 ** 3):.0f} GB used',
+            'free_detail': f'{free / (1024 ** 3):.0f} GB free of {total / (1024 ** 3):.0f} GB',
         }
 
     def _read_widget_fixture(self, name: str) -> dict[str, Any] | None:
@@ -5122,6 +5635,9 @@ class WidgetBroker:
                 "Output ONLY valid JSON with keys {\"bundle\": <widget.json>, \"source_py\": <optional string or null>, \"summary\": <1 sentence>}.\n"
                 f"Allowed primitives: {sorted(PRIMITIVE_TYPES)}. Roles: {sorted(TEXT_ROLES)}. Tones: {sorted(TONE_ROLES)}. "
                 f"Symbols: {sorted(ALLOWED_SYMBOLS)}. Built-in sources: {sorted(BUILTIN_SOURCES)}.\n"
+                "gauge: style ring|arc, fraction 0..1 or current with min/max, value, label, unit, sublabel, target 0..1, "
+                "thresholds {\"warning\": 0.75, \"danger\": 0.9}. "
+                "sparkline: values, style area|line|bars, label, current, delta, deltaTone, min, max.\n"
                 "Never combine private local sources with network hosts. Always include sample and empty.\n"
             )
             if base_bundle is not None:
