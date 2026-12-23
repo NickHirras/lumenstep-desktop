@@ -558,6 +558,105 @@ class LumenMCPUnitTests(unittest.TestCase):
             'Show Mail Draft',
         )
 
+    def test_widget_outcome_chips_and_previews(self):
+        # Pure helper checks for all widget outcome actions
+        self.assertEqual(outcomes_for_mcp_tool('widgets_validate', {}, {'valid': False}), [])
+        val_chips = outcomes_for_mcp_tool(
+            'widgets_validate',
+            {},
+            {'valid': True, 'preview_image': '/tmp/v.png'},
+        )
+        self.assertEqual(len(val_chips), 1)
+        self.assertEqual(val_chips[0]['label'], 'Stage in Create My Widget')
+        self.assertEqual(val_chips[0]['action'], 'open_widget_studio')
+        self.assertEqual(val_chips[0]['mode'], 'create')
+        self.assertEqual(val_chips[0]['icon'], 'grid')
+        self.assertEqual(val_chips[0]['preview_image'], '/tmp/v.png')
+
+        prev_chips = outcomes_for_mcp_tool(
+            'widgets_preview',
+            {},
+            {'ok': True, 'name': 'Desk Clock', 'preview_image': '/tmp/p.png'},
+        )
+        self.assertEqual(len(prev_chips), 1)
+        self.assertEqual(prev_chips[0]['label'], 'Open Desk Clock in Create My Widget')
+        self.assertEqual(prev_chips[0]['action'], 'open_widget_studio')
+        self.assertEqual(prev_chips[0]['preview_image'], '/tmp/p.png')
+
+        inst_chips = outcomes_for_mcp_tool(
+            'widgets_install',
+            {'bundle': {'name': 'Desk Clock'}},
+            {'ok': True, 'widget_id': 'w-123', 'name': 'Desk Clock', 'preview_image': '/tmp/i.png'},
+        )
+        self.assertEqual([c['action'] for c in inst_chips], ['peek_widgets', 'open_widget_studio'])
+        self.assertEqual(inst_chips[0]['label'], 'Peek Widgets (Super+W)')
+        self.assertEqual(inst_chips[0]['preview_image'], '/tmp/i.png')
+        self.assertEqual(inst_chips[0]['icon'], 'grid')
+        self.assertEqual(inst_chips[1]['label'], 'Edit Desk Clock in Studio')
+        self.assertEqual(inst_chips[1]['widget_id'], 'w-123')
+        self.assertEqual(inst_chips[1]['icon'], 'sliders')
+
+        # End-to-end execute_tool recording with a real valid widget bundle
+        self.ctrl.set_enabled(True)
+        recorded = []
+        tok = self.ctrl.register_session(
+            thread_id='t-widgets-outcomes',
+            mode_getter=lambda: 'full_access',
+            permission_requester=lambda **kw: True,
+            outcome_recorder=recorded.append,
+        )
+        bundle = {
+            'schema_version': 1,
+            'id': 'test-status-card',
+            'name': 'Status Card',
+            'sizes': ['small', 'wide'],
+            'preferred_size': 'wide',
+            'source': {'type': 'clock'},
+            'sample': {'label': 'Status Card', 'detail': 'All systems nominal'},
+            'empty': 'No status available',
+            'view': {
+                'type': 'column',
+                'gap': 4,
+                'children': [
+                    {'type': 'text', 'text': 'Status Card', 'role': 'heading', 'keep': 1},
+                    {'type': 'text', 'text': 'All systems nominal', 'role': 'caption', 'tone': 'secondary', 'keep': 1},
+                ],
+            },
+        }
+        # 1. widgets_validate
+        recorded.clear()
+        vres = self.ctrl.execute_tool('widgets_validate', {'bundle': bundle}, session_token=tok)
+        self.assertTrue(vres['valid'], vres)
+        self.assertEqual([c['action'] for c in recorded], ['open_widget_studio'])
+        if vres.get('preview_image'):
+            p = Path(vres['preview_image'])
+            self.assertTrue(p.is_file())
+            self.assertEqual(recorded[0]['preview_image'], str(p))
+            self.assertEqual(p.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(p.parent.stat().st_mode & 0o777, 0o700)
+
+        # 2. widgets_preview (bundle)
+        recorded.clear()
+        pres = self.ctrl.execute_tool('widgets_preview', {'bundle': bundle}, session_token=tok)
+        self.assertTrue(pres['ok'], pres)
+        self.assertEqual([c['action'] for c in recorded], ['open_widget_studio'])
+        self.assertIn('Status Card', recorded[0]['label'])
+        if pres.get('preview_image'):
+            self.assertTrue(Path(pres['preview_image']).is_file())
+            self.assertEqual(recorded[0]['preview_image'], pres['preview_image'])
+
+        # 3. widgets_install
+        recorded.clear()
+        ires = self.ctrl.execute_tool('widgets_install', {'bundle': bundle, 'size': 'wide'}, session_token=tok)
+        self.assertTrue(ires['ok'], ires)
+        self.assertEqual([c['action'] for c in recorded], ['peek_widgets', 'open_widget_studio'])
+        self.assertEqual(recorded[0]['widget_id'], ires['widget_id'])
+        self.assertEqual(recorded[1]['widget_id'], ires['widget_id'])
+        if ires.get('preview_image'):
+            self.assertTrue(Path(ires['preview_image']).is_file())
+            self.assertEqual(recorded[0]['preview_image'], ires['preview_image'])
+
     def test_stdio_ndjson_and_content_length_framing(self):
         self.ctrl.set_enabled(True)
         tok = self.ctrl.register_session(thread_id='t-stdio', mode_getter=lambda: 'safe')

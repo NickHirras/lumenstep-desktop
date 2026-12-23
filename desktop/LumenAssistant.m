@@ -354,8 +354,121 @@ static LMIcon assistantOutcomeIcon(NSString *name) {
     if ([name isEqualToString:@"video"]) return LMIconVideo;
     if ([name isEqualToString:@"sliders"]) return LMIconSliders;
     if ([name isEqualToString:@"list"]) return LMIconList;
+    if ([name isEqualToString:@"grid"]) return LMIconGrid;
     return LMIconForward;
 }
+
+static void assistantLaunchShowNotifications(NSString *arg) {
+    NSString *exe = @"/usr/lib/lumenstep/show-notifications";
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:exe]) return;
+    @try {
+        NSTask *task = [[NSTask new] autorelease];
+        [task setLaunchPath:exe];
+        [task setArguments:[NSArray arrayWithObject:arg]];
+        [task launch];
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+}
+
+static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallbackArg) {
+    const char *runDir = getenv("XDG_RUNTIME_DIR");
+    BOOL sent = NO;
+    if (runDir && runDir[0]) {
+        NSString *sockPath = [[NSString stringWithUTF8String:runDir]
+            stringByAppendingPathComponent:@"lumen-widgets.sock"];
+        const char *cpath = [sockPath fileSystemRepresentation];
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        if (cpath && strlen(cpath) < sizeof(addr.sun_path)) {
+            int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (fd >= 0) {
+                addr.sun_family = AF_UNIX;
+                memcpy(addr.sun_path, cpath, strlen(cpath));
+                if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                    NSData *json = [NSJSONSerialization dataWithJSONObject:opDict options:0 error:NULL];
+                    if (json && [json length] > 0) {
+                        NSMutableData *wire = [NSMutableData dataWithData:json];
+                        [wire appendBytes:"\n" length:1];
+                        const uint8_t *bytes = (const uint8_t *)[wire bytes];
+                        size_t rem = [wire length];
+                        while (rem > 0) {
+                            ssize_t w = send(fd, bytes, rem, MSG_NOSIGNAL);
+                            if (w < 0) {
+                                if (errno == EINTR) continue;
+                                break;
+                            }
+                            bytes += w;
+                            rem -= (size_t)w;
+                        }
+                        sent = (rem == 0);
+                    }
+                }
+                close(fd);
+            }
+        }
+    }
+    if (!sent && [fallbackArg length]) {
+        assistantLaunchShowNotifications(fallbackArg);
+    }
+}
+
+@interface AssistantWidgetPreviewView : NSImageView {
+@public
+    NSColor *borderColor;
+    NSColor *bgColor;
+}
+@end
+
+@implementation AssistantWidgetPreviewView
+- (void)dealloc {
+    [borderColor release];
+    [bgColor release];
+    [super dealloc];
+}
+- (BOOL)isFlipped {
+    return YES;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect bounds = [self bounds];
+    if (bounds.size.width <= 2.0 || bounds.size.height <= 2.0) return;
+    NSRect cardRect = NSInsetRect(bounds, 0.5, 0.5);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:cardRect xRadius:12.0 yRadius:12.0];
+    [NSGraphicsContext saveGraphicsState];
+    [clip addClip];
+    if (bgColor) {
+        [bgColor setFill];
+        NSRectFill(bounds);
+    }
+    NSImage *img = [self image];
+    if (img) {
+        NSSize isz = [img size];
+        if (isz.width > 0.0 && isz.height > 0.0) {
+            CGFloat sx = bounds.size.width / isz.width;
+            CGFloat sy = bounds.size.height / isz.height;
+            CGFloat s = MIN(sx, sy);
+            CGFloat dw = floor(isz.width * s);
+            CGFloat dh = floor(isz.height * s);
+            NSRect dst = NSMakeRect(floor((bounds.size.width - dw) * 0.5),
+                                    floor((bounds.size.height - dh) * 0.5),
+                                    dw, dh);
+            [img drawInRect:dst
+                   fromRect:NSZeroRect
+                  operation:NSCompositeSourceOver
+                   fraction:1.0
+             respectFlipped:YES
+                      hints:nil];
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    if (borderColor) {
+        [borderColor setStroke];
+        [clip setLineWidth:1.0];
+        [clip stroke];
+    }
+}
+@end
 
 @interface AssistantFeedCard : NSObject {
 @public
@@ -1121,6 +1234,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSMutableArray *starterButtons;
     NSMutableArray *questionButtons;
     NSMutableArray *outcomeButtons;
+    NSMutableArray *previewViews;
     LMBarButton *questionSkipBtn;
     NSArray *providerIDs;
     NSArray *modelIDs;
@@ -1268,6 +1382,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         starterButtons = [NSMutableArray new];
         questionButtons = [NSMutableArray new];
         outcomeButtons = [NSMutableArray new];
+        previewViews = [NSMutableArray new];
         stickToBottom = YES;
 
         NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
@@ -1427,6 +1542,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [starterButtons release];
     [questionButtons release];
     [outcomeButtons release];
+    [previewViews release];
     [providerIDs release];
     [modelIDs release];
     [effortIDs release];
@@ -1811,6 +1927,22 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSDictionary *t = [self currentThread];
     if (!t || !sender || !sender->payload) return;
     [sender pulseSymbol];
+    NSString *action = dictStr(sender->payload, @"action");
+    if ([action isEqualToString:@"open_widget_studio"]) {
+        NSString *mode = dictStr(sender->payload, @"mode");
+        if (![mode length]) mode = @"create";
+        NSString *wid = dictStr(sender->payload, @"widget_id");
+        assistantSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
+            @"studio_open", @"op",
+            mode, @"mode",
+            wid ? wid : @"", @"widget_id", nil], @"widgets");
+        return;
+    }
+    if ([action isEqualToString:@"peek_widgets"]) {
+        assistantSendWidgetBrokerOp([NSDictionary dictionaryWithObject:@"peek_toggle" forKey:@"op"],
+                                    @"widgets-peek");
+        return;
+    }
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"open_outcome", @"op",
         dictStr(t, @"id"), @"thread_id",
@@ -2052,6 +2184,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSString *curThreadID = dictStr(t, @"id");
     for (NSButton *b in feedButtons) [b removeFromSuperview];
     [feedButtons removeAllObjects];
+    for (NSView *pv in previewViews) [pv removeFromSuperview];
+    [previewViews removeAllObjects];
     [starterButtons removeAllObjects];
     [questionButtons removeAllObjects];
     [outcomeButtons removeAllObjects];
@@ -2258,6 +2392,37 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
                 NSArray *outcomes = dictArr(m, @"outcomes");
                 if ([outcomes count] > 0) {
+                    NSString *previewPath = nil;
+                    for (NSDictionary *oc in outcomes) {
+                        NSString *cand = dictStr(oc, @"preview_image");
+                        if ([cand length] &&
+                            [[[cand pathExtension] lowercaseString] isEqualToString:@"png"] &&
+                            [[NSFileManager defaultManager] isReadableFileAtPath:cand]) {
+                            previewPath = cand;
+                            break;
+                        }
+                    }
+                    if ([previewPath length]) {
+                        NSImage *img = [[[NSImage alloc] initWithContentsOfFile:previewPath] autorelease];
+                        NSSize isz = img ? [img size] : NSZeroSize;
+                        if (img && isz.width > 0.0 && isz.height > 0.0) {
+                            CGFloat maxW = MIN(320.0, laneW);
+                            CGFloat maxH = 180.0;
+                            CGFloat scale = MIN(1.0, MIN(maxW / isz.width, maxH / isz.height));
+                            CGFloat pw = MAX(64.0, floor(isz.width * scale));
+                            CGFloat ph = MAX(48.0, floor(isz.height * scale));
+                            y += 8.0;
+                            AssistantWidgetPreviewView *pv = [[[AssistantWidgetPreviewView alloc]
+                                initWithFrame:NSMakeRect(laneX, y, pw, ph)] autorelease];
+                            [pv setImage:img];
+                            [pv setImageScaling:NSImageScaleProportionallyUpOrDown];
+                            pv->bgColor = [LMRawColor(p.surfaceAltBg) retain];
+                            pv->borderColor = [LMRawColor(p.border) retain];
+                            [feedDoc addSubview:pv];
+                            [previewViews addObject:pv];
+                            y += ph;
+                        }
+                    }
                     y += 8.0;
                     CGFloat ox = laneX;
                     CGFloat rowH = 32.0;

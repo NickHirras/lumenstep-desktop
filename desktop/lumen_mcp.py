@@ -1134,6 +1134,68 @@ _TEXT_OUTCOME_EXTS = frozenset({
 })
 
 
+def _render_widget_outcome_preview(bundle: dict, size_name: str = 'wide') -> str:
+    """Render a crisp 1x single-card PNG preview for Assistant outcome chips.
+
+    Returns an empty string if Cairo or the widgets module is unavailable.
+    """
+    try:
+        if not isinstance(bundle, dict):
+            return ''
+        import cairo
+        import widgets as widgets_mod
+
+        sizes = [s for s in (bundle.get('sizes') or []) if s in widgets_mod.SIZE_DIMENSIONS]
+        pref = str(bundle.get('preferred_size') or '').strip()
+        if size_name in widgets_mod.SIZE_DIMENSIONS and (not sizes or size_name in sizes):
+            sz = size_name
+        elif pref in widgets_mod.SIZE_DIMENSIONS and (not sizes or pref in sizes):
+            sz = pref
+        elif sizes:
+            sz = sizes[0]
+        else:
+            sz = 'wide'
+
+        card_w, card_h = widgets_mod.SIZE_DIMENSIONS.get(sz, widgets_mod.SIZE_DIMENSIONS['wide'])
+        margin = 16
+        surf_w = int(card_w + 2 * margin)
+        surf_h = int(card_h + 2 * margin)
+
+        sample_data = bundle.get('sample') if isinstance(bundle.get('sample'), dict) else {}
+        solved = widgets_mod.solve_widget_layout(bundle, sz, sample_data)
+        pal = widgets_mod._palette_colors('light')
+
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, surf_w, surf_h)
+        ctx = cairo.Context(surface)
+        ctx.set_source_rgba(0, 0, 0, 0)
+        ctx.set_operator(cairo.OPERATOR_SOURCE)
+        ctx.paint()
+        ctx.set_operator(cairo.OPERATOR_OVER)
+
+        widgets_mod._cairo_rounded_rect(ctx, float(margin), float(margin), float(card_w), float(card_h), 12.0)
+        ctx.set_source_rgb(*widgets_mod._hex_to_rgb(pal['surface']))
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*widgets_mod._hex_to_rgb(pal['rule']))
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+
+        widgets_mod._paint_resolved_tree_cairo(ctx, solved['tree'], float(margin), float(margin), pal)
+
+        base_dir = Path(os.environ['XDG_RUNTIME_DIR']) if os.environ.get('XDG_RUNTIME_DIR') else Path(tempfile.gettempdir())
+        preview_dir = base_dir / 'lumen-widget-previews'
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(preview_dir, 0o700)
+
+        raw_id = str(bundle.get('id') or bundle.get('widget_id') or bundle.get('name') or 'widget')
+        safe_id = re.sub(r'[^A-Za-z0-9_.-]+', '_', raw_id).strip('._')[:64] or 'widget'
+        out_path = preview_dir / f'{safe_id}.png'
+        surface.write_to_png(str(out_path))
+        os.chmod(out_path, 0o600)
+        return str(out_path)
+    except Exception:
+        return ''
+
+
 def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
     """Return concrete, verified 1-click UI outcome descriptors for a completed `lumen-mcp` call."""
     if not isinstance(result, dict) or result.get('ok') is False:
@@ -1261,6 +1323,57 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
     if name in ('settings_open_page', 'settings_set_preference', 'appearance_set'):
         pg = str(result.get('page') or args.get('page') or '').strip()
         return [{'label': 'System Settings', 'action': 'open_settings_page', 'page': pg, 'icon': 'sliders'}]
+
+    if name == 'widgets_preview':
+        bnd = (
+            result.get('bundle')
+            or result.get('draft')
+            or args.get('bundle')
+            or {}
+        )
+        wname = str(result.get('name') or (bnd.get('name') if isinstance(bnd, dict) else '') or 'Widget').strip() or 'Widget'
+        png = str(result.get('preview_image') or '').strip()
+        return [{
+            'label': f'Open {wname} in Create My Widget',
+            'action': 'open_widget_studio',
+            'mode': 'create',
+            'icon': 'grid',
+            **({'preview_image': png} if png else {}),
+        }]
+
+    if name == 'widgets_validate':
+        if result.get('valid') is not True:
+            return []
+        png = str(result.get('preview_image') or '').strip()
+        return [{
+            'label': 'Stage in Create My Widget',
+            'action': 'open_widget_studio',
+            'mode': 'create',
+            'icon': 'grid',
+            **({'preview_image': png} if png else {}),
+        }]
+
+    if name in ('widgets_install', 'widgets_update'):
+        bnd = args.get('bundle') if isinstance(args.get('bundle'), dict) else {}
+        wid = str(result.get('widget_id') or args.get('widget_id') or '').strip()
+        wname = str(result.get('name') or bnd.get('name') or 'Widget').strip() or 'Widget'
+        png = str(result.get('preview_image') or '').strip()
+        return [
+            {
+                'label': 'Peek Widgets (Super+W)',
+                'action': 'peek_widgets',
+                'widget_id': wid,
+                'icon': 'grid',
+                **({'preview_image': png} if png else {}),
+            },
+            {
+                'label': f'Edit {wname} in Studio',
+                'action': 'open_widget_studio',
+                'mode': 'create',
+                'widget_id': wid,
+                'icon': 'sliders',
+            },
+        ]
 
     return []
 
@@ -4527,11 +4640,20 @@ class MCPController:
                     full_access=full_access,
                     allowed_folders=allowed_folders,
                 )
-            return widgets_mod.validate_widget_bundle(
+            val = widgets_mod.validate_widget_bundle(
                 args.get('bundle'),
                 source_code=args.get('source_py'),
                 contact_sheet_path=sheet_p,
             )
+            if isinstance(val, dict) and val.get('valid') is True and isinstance(args.get('bundle'), dict):
+                bnd = args['bundle']
+                png = _render_widget_outcome_preview(
+                    bnd,
+                    size_name=str(args.get('size') or bnd.get('preferred_size') or 'wide'),
+                )
+                if png:
+                    val['preview_image'] = png
+            return val
 
         if name == 'widgets_preview':
             prompt = str(args.get('prompt') or '').strip()
@@ -4541,6 +4663,16 @@ class MCPController:
                 )
                 if args.get('open_studio'):
                     self._call_on_main(lambda: wb.show_studio(mode='create'))
+                if isinstance(res, dict) and res.get('ok') is not False:
+                    bnd = res.get('bundle') if isinstance(res.get('bundle'), dict) else getattr(wb, '_draft_bundle', None)
+                    if isinstance(bnd, dict):
+                        res.setdefault('name', str(bnd.get('name') or 'Widget'))
+                        png = _render_widget_outcome_preview(
+                            bnd,
+                            size_name=str(args.get('size') or bnd.get('preferred_size') or 'wide'),
+                        )
+                        if png:
+                            res['preview_image'] = png
                 return res
             bnd = args.get('bundle')
             src = args.get('source_py') if isinstance(args.get('source_py'), str) else None
@@ -4550,12 +4682,19 @@ class MCPController:
             self._call_on_main(lambda: wb.load_into_studio_draft(bnd, src, note='MCP Draft Preview', stamp='Desktop MCP'))
             if args.get('open_studio'):
                 self._call_on_main(lambda: wb.show_studio(mode='create'))
-            return {'ok': True, 'validation': val, 'draft': bnd}
+            out = {'ok': True, 'validation': val, 'draft': bnd, 'name': str(bnd.get('name') or 'Widget')}
+            png = _render_widget_outcome_preview(
+                bnd,
+                size_name=str(args.get('size') or bnd.get('preferred_size') or 'wide'),
+            )
+            if png:
+                out['preview_image'] = png
+            return out
 
         if name == 'widgets_install':
             bnd = args['bundle']
             src = args.get('source_py') if isinstance(args.get('source_py'), str) else None
-            return self._call_on_main(
+            res = self._call_on_main(
                 lambda: wb.install_widget(
                     bnd,
                     source_py=src,
@@ -4564,12 +4703,21 @@ class MCPController:
                     y=args.get('y'),
                 )
             )
+            if isinstance(res, dict) and res.get('ok') is not False and isinstance(bnd, dict):
+                res.setdefault('name', str(bnd.get('name') or 'Widget'))
+                png = _render_widget_outcome_preview(
+                    bnd,
+                    size_name=str(res.get('size') or args.get('size') or bnd.get('preferred_size') or 'wide'),
+                )
+                if png:
+                    res['preview_image'] = png
+            return res
 
         if name == 'widgets_update':
             wid = str(args['widget_id'])
             bnd = args['bundle']
             src = args.get('source_py') if isinstance(args.get('source_py'), str) else None
-            return self._call_on_main(
+            res = self._call_on_main(
                 lambda: wb.install_widget(
                     bnd,
                     source_py=src,
@@ -4578,6 +4726,15 @@ class MCPController:
                     settings=args.get('settings') if isinstance(args.get('settings'), dict) else None,
                 )
             )
+            if isinstance(res, dict) and res.get('ok') is not False and isinstance(bnd, dict):
+                res.setdefault('name', str(bnd.get('name') or 'Widget'))
+                png = _render_widget_outcome_preview(
+                    bnd,
+                    size_name=str(res.get('size') or args.get('size') or bnd.get('preferred_size') or 'wide'),
+                )
+                if png:
+                    res['preview_image'] = png
+            return res
 
         if name == 'widgets_remove':
             return self._call_on_main(lambda: wb.remove_widget(str(args['widget_id'])))
