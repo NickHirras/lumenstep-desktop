@@ -1,0 +1,78 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise the native shell package in clean Debian, including a pre-console upgrade.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+arch=$(dpkg --print-architecture)
+case $arch in
+    amd64) digest=6312bca90de0b70355df05d5a0dfd5ff6e2ed50179f1c2a246f09a14392f5d46 ;;
+    arm64) digest=2d22f35f5a23810293a9fd3658c919025bf2541bef4eb28ce08e1414d36a9daf ;;
+    *) echo "Unsupported architecture: $arch" >&2; exit 2 ;;
+esac
+version=0.10.0-1
+name=lumenstep-trixie-$version-$arch
+test -d build/packages
+# Keep the baseline out of build/*.tar.gz, which the release job publishes.
+mkdir -p build/console-upgrade
+bundle=build/console-upgrade/$name.tar.gz
+if [[ ! -f $bundle ]]; then
+    curl -fsSL --retry 3 --max-time 180 "https://github.com/NickHirras/lumenstep-desktop/releases/download/v$version/$name.tar.gz" -o "$bundle.part"
+    echo "$digest  $bundle.part" | sha256sum -c -
+    mv "$bundle.part" "$bundle"
+fi
+echo "$digest  $bundle" | sha256sum -c -
+stage=$(mktemp -d "$PWD/build/upgrade.XXXXXXXX")
+cache=$(podman volume create)
+trap 'podman volume rm "$cache" >/dev/null; rm -rf "$stage"' EXIT
+tar xzf "$bundle" -C "$stage" --strip-components=1 "$name"/lumenstep-{theme,runtime,shell}_"${version}_$arch.deb"
+run=(podman run --rm --init --cpus=3 -v "$cache:/cache"
+     -v "$stage:/old:ro" -v "$PWD/build/packages:/new:ro"
+     -e DEBIAN_FRONTEND=noninteractive)
+image=docker.io/library/debian:trixie-slim
+# Only the downloader has network access. Keep lists and packages between containers.
+"${run[@]}" "$image" nice -n 15 bash -ec '
+    mkdir -p /cache/{lists,archives}/partial
+    apt=(apt-get -qq -o Acquire::Retries=3 -o Dir::State::lists=/cache/lists -o Dir::Cache::archives=/cache/archives)
+    "${apt[@]}" -o APT::Update::Error-Mode=any update
+    for dir in /old /new; do
+        "${apt[@]}" --download-only --no-install-recommends -y install "$dir"/lumenstep-{theme,runtime,shell}_*.deb
+    done'
+"${run[@]}" --network=none -i -v "$PWD/desktop:/source:ro" "$image" nice -n 15 bash -seuo pipefail <<'CONTAINER'
+install -d /tmp/check
+install -m644 /source/{test_console_cli,check_installed_console}.py /tmp/check/
+ln -s /usr/bin/lumen /tmp/check/lumen
+install -d -m700 -o 1000 -g 1000 /tmp/console-home
+cd /tmp/console-home
+client=(setpriv --reuid=1000 --regid=1000 --clear-groups env -i HOME="$PWD" XDG_RUNTIME_DIR="$PWD"
+        WAYLAND_DISPLAY=offline PATH=/usr/bin:/bin LC_ALL=C.UTF-8 NO_COLOR=1 TERM=xterm-256color LUMEN_REDUCED_MOTION=1)
+install_set() {
+    apt-get -qq --no-install-recommends -o Dir::State::lists=/cache/lists \
+        -o Dir::Cache::archives=/cache/archives -y install "$1"/lumenstep-{theme,runtime,shell}_*.deb > /tmp/apt.log ||
+        { tail -80 /tmp/apt.log; exit 1; }
+    test "$(dpkg-query -W -f='${Version}' lumenstep-shell)" = "$(dpkg-deb -f "$1"/lumenstep-shell_*.deb Version)"
+}
+verify() {
+    dpkg-query -W lumenstep-shell
+    dpkg-query -S /usr/bin/lumen
+    "${client[@]}" python3 -IB /tmp/check/check_installed_console.py "$(dpkg-query -W -f='${Depends}' lumenstep-shell)" "$@"
+}
+install_set /new
+verify
+dpkg --purge lumenstep-shell lumenstep-runtime lumenstep-theme
+test ! -e /usr/bin/lumen
+test ! -e /usr/share/bash-completion/completions/lumen
+install_set /old
+test ! -e /usr/bin/lumen
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' lumenstep-shell)" lt "$(dpkg-deb -f /new/lumenstep-shell_*.deb Version)"
+# A user's own project launcher and private settings must survive the upgrade.
+"${client[@]}" bash -ec '
+    umask 077
+    mkdir -p project .config/lumenstep/commands
+    echo "development launcher" > project/lumen
+    echo "[\"Summarize\", \"{topic}\"]" > .config/lumenstep/commands/recap.json'
+install_set /new
+test "$(cat project/lumen)" = 'development launcher'
+"${client[@]}" /usr/bin/lumen commands show recap --json | grep -q 'topic'
+verify recap
+echo "Clean install, purge and upgrade passed on $(dpkg --print-architecture)"
+CONTAINER

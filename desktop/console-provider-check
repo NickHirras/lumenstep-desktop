@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Check installed CLI transports against an empty account and no network.
+# Check installed CLI transports with disposable homes and loopback-only test endpoints.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mounts=()
@@ -17,6 +17,7 @@ if (( ! ${#mounts[@]} )); then echo 'No provider executables found.' >&2; exit 1
 exec podman run --rm --init -i --pull=never --network=none --cpus=2 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     "${mounts[@]}" -v "$PWD/desktop/assistant_drivers.py:/check/assistant_drivers.py:ro" \
+    -v "$PWD/desktop/provider_roundtrip.py:/check/provider_roundtrip.py:ro" \
     -w /home/lumen "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" nice -n 15 \
     env -i HOME=/home/lumen PATH=/opt/bin:/usr/bin:/bin LC_ALL=C.UTF-8 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 timeout 90 python3 -IB - <<'PY'
@@ -31,6 +32,7 @@ from PIL import Image
 
 sys.path.insert(0, '/check')
 import assistant_drivers as drivers
+import provider_roundtrip
 
 
 def run(command, data=None):
@@ -78,13 +80,20 @@ def check(tool, binary, work):
                 assert any(set(item['required']) <= block.keys() for item in alternatives), 'Input variant changed'
             else:
                 assert block.keys() <= fields.keys()
-        return 'app-server initialized, text and image input schema checked'
+        provider_roundtrip.check(tool, work, req.image)
+        return 'schema checked, loopback image, resume and authorization rejection passed'
     if tool == 'agy':
         reply = handshake(drivers.build_acp_command(binary, req),
                           dict(protocolVersion=1, clientCapabilities={}, clientInfo=client))
         assert reply['protocolVersion'] == 1
         image = reply['agentCapabilities'].get('promptCapabilities', {}).get('image') is True
-        return 'ACP initialized, image input ' + ('advertised' if image else 'unavailable')
+        try:
+            drivers.run_acp_turn(binary, req, drivers.TurnCallbacks(), drivers.BaseTurnHandle())
+        except RuntimeError as exc:
+            assert 'authentication required' in str(exc).lower() or (not image and 'does not accept images' in str(exc))
+        else:
+            raise AssertionError('Antigravity accepted a signed-out request')
+        return 'ACP initialized, ' + ('image input advertised, sign-in checked' if image else 'image input refused')
     if tool == 'claude':
         cfg = work/'empty.json'
         cfg.write_text('{"mcpServers":{}}')
@@ -95,7 +104,8 @@ def check(tool, binary, work):
             event.get('type') == 'result' and event.get('is_error')
             and (event.get('api_error') == 'no_credential' or 'not logged in' in str(event.get('result')).lower())
             for event in events), 'Expected a structured sign-in error'
-        return 'streamed image request reached the sign-in check'
+        provider_roundtrip.check(tool, work, req.image)
+        return 'sign-in check, loopback image, resume and authorization rejection passed'
     req.image = b''
     result = run(drivers.build_grok_command(binary, req))
     assert result.returncode and 'not signed in' in result.stderr.lower(), 'Expected a sign-in error'

@@ -225,7 +225,8 @@ for line in sys.stdin:
     elif method == "session/prompt":
         print(json.dumps({"jsonrpc": "2.0", "id": 500, "method": "session/request_permission", "params": {
             "title": "Run tool?",
-            "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]
+            "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"},
+                        {"optionId": "forever", "kind": "allow_always"}, {"optionId": "never", "kind": "reject_always"}]
         }}), flush=True)
         perm_reply = json.loads(sys.stdin.readline())
         chosen = perm_reply.get("result", {}).get("outcome", {}).get("optionId")
@@ -245,6 +246,40 @@ for line in sys.stdin:
         acp_out = run_acp_turn(str(fake_acp), req, cb_acp, BaseTurnHandle(), is_agy=False)
         self.assertEqual(acp_out, 'ACP outcome=allow')
         self.assertEqual(acp_perms, ['Run tool?'])
+        for callback in (None, lambda *_: False):
+            denied = run_acp_turn(str(fake_acp), req, TurnCallbacks(on_permission_request=callback),
+                                  BaseTurnHandle(), is_agy=False)
+            self.assertEqual(denied, 'ACP outcome=deny')
+
+    def test_no_acp_permission_without_an_unambiguous_one_time_choice(self):
+        req = TurnRequest(prompt='Help', cwd=str(self.home))
+        grant = dict(kind='allow_once', optionId='grant')
+        for options in ([], [dict(kind='allow_always', optionId='always')],
+                        [grant, dict(kind='reject_once', optionId='grant')], [grant, None]):
+            for decision in (False, True):
+                cb = TurnCallbacks(on_permission_request=lambda *_: decision)
+                self.assertEqual(assistant_drivers._acp_permission(options, req, cb, 'Action?', {}),
+                                 {'outcome': 'cancelled'})
+
+    def test_codex_approval_requires_a_decision_in_safe_mode(self):
+        req = TurnRequest(prompt='Help', cwd=str(self.home))
+        agent = self._make_fake_cli('codex', '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg:
+        continue
+    print(json.dumps(dict(id=msg['id'], result=dict(id='new'))), flush=True)
+    if msg['method'] == 'turn/start':
+        print(json.dumps(dict(id=500, method='item/commandExecution/requestApproval',
+                              params=dict(command='echo hello'))), flush=True)
+        answer = json.loads(sys.stdin.readline())['result']['decision']
+        print(json.dumps(dict(method='item/agentMessage/delta', params=dict(delta=answer))), flush=True)
+        print(json.dumps(dict(method='turn/completed', params=dict(turn=dict(status='completed')))), flush=True)
+        break
+''')
+        for callback, expected in ((None, 'decline'), (lambda *_: False, 'decline'), (lambda *_: True, 'accept')):
+            cb = TurnCallbacks(on_permission_request=callback)
+            self.assertEqual(assistant_drivers.run_codex_turn(str(agent), req, cb, BaseTurnHandle()), expected)
 
     def test_cli_failure_after_text_is_not_a_completed_reply(self):
         req = TurnRequest(prompt='Help', cwd=str(self.home))

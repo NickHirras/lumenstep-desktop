@@ -185,6 +185,7 @@ class Compare:
         self.index = self.scroll = 0
         self.next_tick = None
         self.page = 1
+        self._columns = {}
         self.picks = []
         self.targets = []
         if restored:
@@ -524,6 +525,7 @@ class Compare:
         n = len(self.picks)
         columns = n if w >= 35*n else 1
         span = (w-2)//columns
+        previous, self._columns = self._columns, {}
         longest = 0
         for col in range(columns):
             i = col if columns > 1 else self.index
@@ -556,9 +558,13 @@ class Compare:
                 put(6, x+c, '━' if self.index == i else '─', palette.ink(f, glow(age, f)))
             if not row:
                 continue
-            lines = [part for line in row['text'].splitlines() for part in wrap(line, cells, True)]
-            if row.get('more'):
-                lines.append('… Open for more')
+            key = (cells, row['text'], row.get('more'))
+            lines = previous.get(key)
+            if lines is None:
+                lines = [part for line in row['text'].splitlines() for part in wrap(line, cells, True)]
+                if row.get('more'):
+                    lines.append('… Open for more')
+            self._columns[key] = lines
             longest = max(longest, len(lines))
             start = min(self.scroll, max(0, len(lines)-self.page))
             for y, part in enumerate(lines[start:start+self.page], start_row):

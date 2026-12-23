@@ -1,15 +1,51 @@
 # Lumen in Terminal
 
-Open Terminal and type `lumen`. Press **/** and type part of a command or its description. Try `/wndws` for `/windows`. Use ↑ and ↓ to choose, then Tab or click to fill the prompt. **→** accepts a dimmed suggestion at the end of a line. Return runs the completed command. For names containing spaces, use quotes or choose a completion.
+Lumen lets you check what’s running, troubleshoot a problem and plan desktop changes from the keyboard. These tools work without an AI account. [Chat](#connect-a-chat-provider) is optional.
 
-* **@** opens a target picker. After a result, press Tab at the empty prompt for actions on the returned items. Choosing one fills the prompt for inspection.
-* **Shift+Return** inserts a line in LumenStep Terminal. Use **Ctrl+N** if your terminal sends ordinary Return for both keys. In chat or `/ask`, line breaks stay in the message. At the main prompt, separate lines of instructions become one editable plan. Run direct slash commands one at a time. Bracketed paste folds line breaks into spaces and never submits.
-* **Ctrl+R** searches eligible commands, newest first. Type to filter, move with ↑ and ↓, then use Return or Tab to recall a command. Escape restores the draft. In chat Ctrl+R refreshes the conversation.
-* **Escape** backs out of a list, review or live view. Page Up and Page Down scroll. Use Ctrl+D at the empty prompt or `/quit` to exit.
+## Try Lumen without an account
 
-In a 256-color terminal the sunrise, wordmark and prompt light up briefly on launch. Wider windows show the full landscape and two columns of clickable shortcuts. The desktop accent sets the gradient. The palette follows the terminal background when known, then the desktop appearance. LumenStep Terminal has a dark canvas in both modes. For a still display, turn on **Reduce motion** in System Settings or start with `LUMEN_REDUCED_MOTION=1 lumen`. Use `NO_COLOR=1 lumen` for monochrome output. Selection stays visible with either setting.
+**From a checkout**, run `./lumen console` in the project root. This starts the client in your current terminal without building or installing the desktop. Type `/doctor storage` and press **Return** to see how much space is free on the disk holding your home folder. Local checks also work on a text console. Use **Ctrl+D** at an empty prompt to quit.
 
-From a checkout, run `./lumen console`. Its local tools work on a TTY or in another desktop. Live commands need the corresponding LumenStep shell running on this Wayland display. Try `./lumen desktop` for a disposable preview, open Terminal inside it and run `lumen`.
+**For live commands**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, open **All Apps → Terminal** and run `lumen`. Live commands need the LumenStep shell on the same Wayland display.
+
+1. Press **F5** or enter `/status`. The demo labels its graphs as samples. Press **Esc** to return to the prompt.
+2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Use **↑** and **↓** to explore, then press **Esc**.
+3. Type `Switch to dark mode and silence notifications for 30 minutes` and press **Return**. Lumen turns the request into two editable steps locally. Press **Return** again to review them.
+4. Press **Esc** to return to the steps and **Esc** again to discard the plan. Only **y** at the plan review applies it. Direct commands such as `/theme dark` take effect on **Return**.
+
+## What’s new for the next release
+
+The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debian) will install `/usr/bin/lumen`, Bash completion and an [SSH greeting](#sign-in-over-ssh). Run `lumen` to open the console or [use it in scripts](#use-your-shell) with commands like `lumen windows --json`. The `./lumen` development launcher stays in the checkout. Running [developer tasks](#developer-tools) requires a trusted source tree.
+
+* [Live dashboards](#live-dashboards) show the desktop at a glance. [Local troubleshooting](#troubleshoot-a-problem) explains what Lumen found before suggesting a fix.
+* [Scenes](#try-a-scene) restore window layouts. [Recipes](#save-a-reusable-plan) let you reuse a plan with different values, and [named sessions](#save-and-resume-a-session) remember eligible commands and bookmarks.
+* [Terminal chat](#chat-in-terminal) shares conversations with Assistant. You can [review a screenshot](#attach-a-document-or-screenshot), [compare replies](#compare-replies-from-several-models) or [give models different roles](#ask-a-team).
+
+## Keyboard basics
+
+Press **F1** at the command prompt or while drafting a chat message to see the shortcuts for that view. **Esc** returns to your draft.
+
+| At the main prompt | What happens |
+| --- | --- |
+| **/** or **@** | Browse commands or choose a live target. Type to filter, move with **↑** and **↓**, then press **Tab** to fill the prompt. |
+| **→** or **Return** | **→** accepts a dimmed suggestion at the end of the line. **Return** submits the text in the prompt. |
+| **Ctrl+R** | Search command history. **Return** or **Tab** recalls the selection. **Esc** restores your draft. |
+| **Shift+Return** | Insert a line break. Use **Ctrl+N** if your terminal treats **Shift+Return** as **Return**. |
+| **Page Up** and **Page Down** | Scroll through a long result or review. |
+| **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. **Ctrl+D** at an empty prompt or `/quit` exits Lumen. |
+
+Use quotes around names with spaces or choose a completion. After a result, press **Tab** at an empty prompt for actions on those items. In chat or `/ask`, line breaks stay in the message. At the main prompt, separate lines of instructions become one editable plan. Run direct slash commands one at a time. Bracketed paste folds line breaks into spaces and never submits.
+
+## Connect a chat provider
+
+Use an installed personal LumenStep session for this step. The disposable demo is offline. LumenStep uses your existing subscription. Install the provider’s command-line tool separately.
+
+1. Open **System Settings → Actions & AI → AI Accounts**. Choose **Install Guide…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity or Grok Build.
+2. Choose **Sign In…** and follow the provider’s instructions in Terminal and your browser. Once the account shows **Connected**, select it under **Default Assistant**. Keep passwords, API keys and sign-in codes out of chat.
+3. At an empty Lumen prompt, press **F4** or enter `/chat new`. The new conversation starts in Safe Mode with its own scratch folder. Try `Suggest three titles for a field journal.` and press **Return**.
+4. Review the exact message, provider, model, folder access and Desktop MCP status. Press **Esc** to edit or **y** to send. The provider may retain what you send and count it against your quota. Sending from the console does not enable Desktop MCP.
+
+Press **Esc** at an empty chat prompt to leave a request running. Use **F3** at the main prompt to [check its progress](#find-conversations-and-monitor-agents) or **Ctrl+X** in the chat to review stopping it. Before [attaching a file](#attach-a-document-or-screenshot), check for private details. Sent messages stay in [Assistant history](#assistant-and-privacy) even if you use a private console session.
 
 ## Personalize Lumen
 
@@ -20,6 +56,8 @@ Use `/preferences` or **F6** at an empty command prompt. Select a row with the a
 * **Shortcuts** open views from an empty command prompt. The defaults are **F2** Conversations, **F3** Background agents, **F4** New chat, **F5** Status and **F6** Preferences. Remap or disable individual keys here. A shortcut cannot send a prompt or run an arbitrary command.
 
 Preferences are stored in `$XDG_CONFIG_HOME/lumenstep/console/preferences.json`, normally under `~/.config`. They contain model identifiers and console settings. Credentials stay with the provider.
+
+In a 256-color terminal the sunrise and wordmark light up briefly on launch. Wider windows show the full landscape and two columns of clickable shortcuts. Start with `LUMEN_REDUCED_MOTION=1 lumen` for a still display or `NO_COLOR=1 lumen` for monochrome output.
 
 ## Sign in over SSH
 
@@ -321,7 +359,7 @@ Choose up to 32 private bookmarks with names of 1–48 letters, digits, dashes o
 
 ## Chat in Terminal
 
-Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conversation in an isolated scratch folder using your default Assistant provider. Use `/chat` for the active Assistant thread or `/chat ID` for one from `/assistant list`. Type `/chat ` with a trailing space to browse. New terminal conversations leave the focused thread in Assistant alone.
+Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conversation in an isolated scratch folder using your [preferred model](#personalize-lumen) or the [default Assistant provider](#connect-a-chat-provider). Use `/chat` for the active Assistant thread or `/chat ID` for one from `/assistant list`. Type `/chat ` with a trailing space to browse. New terminal conversations leave the focused thread in Assistant alone.
 
 * Type a message and press Return to review the exact text, destination, model, effort, folders and Desktop MCP status. Press **y** to send, or Escape to edit. Text in chat is always a message, including slash commands. The console never sends a prompt from a pipeline, history or workflow.
 * Type **@** in chat or an `/ask` draft, choose a category with Tab, then filter and choose a target. For example, `@window:editor` inserts the app name and window ID. Titles help you choose locally. The provider sees only the reference text you send. Selecting a folder inserts its path without reading files or granting access.
@@ -377,8 +415,23 @@ Run `./lumen console-test` to exercise the checkout’s client and shell in a di
 
 Run `bash desktop/console-provider-check` from the checkout with a local desktop image. It mounts the installed provider executables read-only in a disposable container with a clean home and networking disabled. Standalone executables are required. Package-manager wrappers may rely on files outside the executable. Missing CLIs are skipped.
 
-The check initializes Codex and inspects the app server’s generated turn schema, reads Antigravity’s ACP image capability and verifies that synthetic Claude and Grok requests reach their signed-out responses. It uses no subscriptions and makes no claims about signed-in model availability, billing or output quality.
+The check reads the Codex app server’s turn schema and Antigravity’s ACP image capability. It also checks how Claude, Antigravity and Grok handle a signed-out request.
+
+For Codex and Claude, the real command-line tools connect to temporary servers on the container’s loopback interface. The test checks that the text and JPEG arrive intact, the streamed answer reaches Lumen, a second turn resumes the same conversation and a rejected credential fails the turn. It uses disposable tokens and predetermined answers. Provider sign-in, subscription access and cloud responses remain outside this test.
 
 ### Check the installed console
 
 With a local desktop image, run `bash desktop/console-release-check` to stage the console files from the Debian packaging script and verify the desktop image copy rules. After `./lumen packages`, run `bash desktop/console-release-check build/packages/lumenstep-shell_*.deb` to check the matching package for your architecture. The checks run offline in a disposable container. They compare the launcher and modules with the checkout, check dependencies, load the installed modules and exercise help, JSON errors, Bash completion and a compact terminal session. They leave the installed desktop alone.
+
+Run `bash desktop/console-upgrade-check` after building packages for the current architecture. The test downloads the checksummed 0.10.0-1 bundle and Debian dependencies, then disables network access for installation. It installs, tests and purges the theme, runtime and shell in clean Debian 13. It then installs the older packages, upgrades them and checks that a private command and a project’s own `lumen` file survived. The Debian packages workflow runs these checks on native amd64 and arm64 runners.
+
+### Measure redraw time
+
+With the desktop image available, run this command from the project root.
+
+```sh
+podman run --rm --network=none --cpus=1 -v "$PWD/desktop:/desktop:ro" \
+    localhost/lumen-desktop nice -n 15 python3 -B /desktop/benchmark_console.py
+```
+
+Compare runs on the same machine. Each result is the median of 25 redraws of a 120-column, 30-row screen with synthetic messages. The benchmark simulates typing, streaming and switching between three active replies. It excludes terminal output and provider wait time.

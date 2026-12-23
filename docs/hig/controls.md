@@ -234,7 +234,9 @@ Find, Replace and Go to Line share one disclosure below the document bars. Use `
 
 Allow remapping of navigation shortcuts from an empty command prompt. An active draft, picker or review owns its keys. Keep focus and status legible without color. Theme previews and streamed highlights must respect the terminal palette and Reduce Motion. File drops into a local Terminal pane follow the same input path as paste. Accept one local path without control characters, quote it and omit Return.
 
-**Acceptance.** Remap a shortcut, save, then reopen the console. Use it on an empty prompt and verify that it leaves an active draft untouched. Drop a path containing spaces into a local chat. Check that no file is read until Return and that no message is sent until confirmation.
+Offer keyboard help from the command and chat prompts. Show the current shortcut assignments. Closing help must restore the draft, caret and selected suggestion. Always show the selected suggestion when Return or Tab can pick it.
+
+**Acceptance.** In a 24-column, seven-row terminal, move to the second suggestion, open keyboard help, paste a line and dismiss help. Tab must complete the same second suggestion without running it. Remap a shortcut, save, then reopen the console. Use it on an empty prompt and verify that it leaves an active draft untouched. Drop a path containing spaces into a local chat. Check that no file is read until Return and that no message is sent until confirmation.
 
 Use the terminal’s own font and palette. Keep the prompt, active target and keyboard help visible. Filter commands locally, present live candidates by stable ID and fill the prompt on Tab or click. A completion or paste must never run a command or approve a review. Keep references explicit. In chat insert only visible text, without attaching content or changing permissions. Escape backs out. Leave ordinary shell commands available as plain text and structured output without requiring cursor control, color or a mouse.
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
-import base64
 import json
 import os
 from pathlib import Path
@@ -1245,6 +1244,28 @@ def run_claude_turn(
             pass
 
 
+def _acp_permission(options, req, cb, title, tool_call):
+    # The broker owns any thread-scoped grant. Never persist a decision in
+    # an agent, even if it puts an "always" option after the one-time option.
+    choices = {}
+    ids = set()
+    for option in options:
+        oid = option.get('optionId') if isinstance(option, dict) else None
+        if not isinstance(oid, str) or not oid or oid in ids:
+            return {'outcome': 'cancelled'}
+        ids.add(oid)
+        kind = option.get('kind')
+        if kind in ('allow_once', 'reject_once'):
+            choices.setdefault(kind, oid)
+    approved = req.full_access
+    if not approved and 'allow_once' in choices and callable(cb.on_permission_request):
+        approved = bool(cb.on_permission_request(title, json.dumps(tool_call)[:300], title))
+    chosen = choices.get('allow_once' if approved else 'reject_once')
+    if not chosen:
+        return {'outcome': 'cancelled'}
+    return {'outcome': 'selected', 'optionId': chosen}
+
+
 def run_acp_turn(
     binary: str,
     req: TurnRequest,
@@ -1347,21 +1368,8 @@ def run_acp_turn(
                 options = params.get('options') if isinstance(params.get('options'), list) else []
                 tc = params.get('toolCall') if isinstance(params.get('toolCall'), dict) else {}
                 title = str(tc.get('title') or params.get('title') or 'Allow agent tool?')
-                approved = True
-                if not req.full_access and callable(cb.on_permission_request):
-                    approved = bool(cb.on_permission_request(title, json.dumps(tc)[:300], title))
-                allow_id = 'allow_once'
-                reject_id = 'reject_once'
-                for opt in options:
-                    if isinstance(opt, dict):
-                        okind = str(opt.get('kind') or '')
-                        oid = str(opt.get('optionId') or '')
-                        if 'allow' in okind and oid:
-                            allow_id = oid
-                        elif 'reject' in okind and oid:
-                            reject_id = oid
-                chosen = allow_id if approved else reject_id
-                _send({'jsonrpc': '2.0', 'id': req_id, 'result': {'outcome': {'outcome': 'selected', 'optionId': chosen}}})
+                outcome = _acp_permission(options, req, cb, title, tc)
+                _send({'jsonrpc': '2.0', 'id': req_id, 'result': {'outcome': outcome}})
 
         for _rid, (ev, box) in list(pending.items()):
             box['error'] = {'message': 'ACP process exited.'}
@@ -1517,7 +1525,7 @@ def run_codex_turn(
                         '',
                     )
             elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval') and 'id' in msg:
-                approved = True
+                approved = req.full_access
                 if not req.full_access and callable(cb.on_permission_request):
                     detail = str(params.get('command') or params.get('reason') or json.dumps(params)[:280])
                     approved = bool(cb.on_permission_request('Allow Codex action?', detail, method))

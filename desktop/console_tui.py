@@ -88,6 +88,97 @@ def actions(data):
             yield f'/workflow {action} ' + shlex.quote(name), f'{action.capitalize()} step'
 
 
+class Shortcuts:
+    """A read-only layer over the current draft and its completion selection."""
+    def __init__(self, view):
+        self.offset = 0
+        self.page, self.last = 1, 0
+        self.rows = list(self._rows(view))
+
+    @staticmethod
+    def _rows(view):
+        if view.chat:
+            yield '', 'Chat'
+            yield 'Return', 'Review the message'
+            yield 'Ctrl+K', 'Chat actions'
+            yield 'Ctrl+V', 'Attach or remove a file'
+            yield 'Ctrl+W', 'Browse reply results'
+            yield 'Ctrl+G', 'Choose an agent and model'
+            yield 'Ctrl+P', 'Review a permission or answer a question'
+            yield 'Ctrl+X', 'Review stopping the turn'
+            yield 'Ctrl+T', 'Toggle tool details'
+            yield 'Ctrl+Y', 'Request or inspect a plan'
+            yield 'Ctrl+O', 'Open in Assistant'
+            yield 'Ctrl+R', 'Refresh the conversation'
+        else:
+            yield '', 'Command prompt'
+            yield '/', 'Browse commands'
+            yield '@', 'Pick a target'
+            yield 'Ctrl+R', 'Search command history'
+            yield 'Ctrl+L', 'Clear the screen'
+            yield 'Ctrl+D', 'Exit from an empty prompt'
+            yield '', 'Empty prompt'
+            for i, action in enumerate(view.prefs['shortcuts'], 2):
+                yield f'F{i}', action or 'Off'
+        yield '', 'Editing'
+        yield 'Tab', 'Complete the selected item'
+        yield '↑ ↓', 'Move through suggestions'
+        yield '→', 'Accept suggested text at the end'
+        yield 'Shift+Return', 'Insert a new line'
+        yield 'Ctrl+N', 'Also insert a new line'
+        yield 'Ctrl+A / E', 'Move to the start or end'
+        yield 'Ctrl+U', 'Clear the draft'
+        yield 'PgUp / PgDn', 'Scroll output'
+        yield 'Esc', 'Dismiss suggestions or back out'
+
+    def key(self, key):
+        if key in (curses.KEY_F1, '\x1b', '\x03', '\x04', '\n', '\r', curses.KEY_ENTER):
+            return 'back'
+        if key == curses.KEY_MOUSE:
+            button = curses.getmouse()[4]
+            if button & curses.BUTTON4_PRESSED:
+                key = curses.KEY_UP
+            elif button & curses.BUTTON5_PRESSED:
+                key = curses.KEY_DOWN
+        if key == curses.KEY_HOME:
+            self.offset = 0
+        elif key == curses.KEY_END:
+            self.offset = self.last
+        else:
+            self.offset += {curses.KEY_UP: -1, curses.KEY_DOWN: 1,
+                            curses.KEY_PPAGE: -self.page, curses.KEY_NPAGE: self.page}.get(key, 0)
+
+    def draw(self, view, put, h, w, age=None):
+        put(0, 2, 'Keyboard shortcuts', 'title')
+        put(1, 1, '─' * (w-3), 'rule')
+        rows = []
+        for key, label in self.rows:
+            if not key:
+                rows.append([(2, label, 'title')])
+                continue
+            rows.append([(3, key, 'accent')])
+            x = 17 if w >= 49 else 5
+            for i, line in enumerate(wrap(label, w-x-2)):
+                if i or w < 49:
+                    rows.append([])
+                rows[-1].append((x, line, 'text'))
+        self.page = h-4
+        self.last = max(0, len(rows)-self.page)
+        self.offset = min(max(0, self.offset), self.last)
+        if w >= 38:
+            end = min(self.offset+self.page, len(rows))
+            count = f'{self.offset+1}–{end} / {len(rows)}'
+            put(0, w-len(count)-2, count, 'muted')
+        for y, row in enumerate(rows[self.offset:self.offset+self.page], 2):
+            for x, line, style in row:
+                put(y, x, line, style)
+        view.palette.rail(put, h-2, w, age)
+        hint = '↑↓ Move   PgUp/PgDn Scroll   Esc Back' if w >= 42 else '↑↓ Scroll   Esc Back'
+        put(h-1, 2, hint, 'accent')
+        view.screen.move(h-1, 1)
+        view.screen.refresh()
+
+
 class Console:
     def __init__(self, screen):
         self.screen = screen
@@ -102,7 +193,7 @@ class Console:
         self.steps = []
         self.live = self.stream = self.trigger = None
         self.chat = None
-        self.image_view = self.results = self.compare = None
+        self.shortcuts = self.image_view = self.results = self.compare = None
         self.library = self.preferences = None
         self.prefs = prefs.load()
         self.pending = None
@@ -276,8 +367,12 @@ class Console:
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
             self.focus.start = None
-            put(0, 0, 'Enlarge · Esc to back out' if panel else 'Enlarge · Ctrl+D exits')
+            put(0, 0, 'Enlarge · Esc Back' if panel or self.shortcuts else 'Enlarge · Ctrl+D exits')
             screen.refresh()
+            return
+        if self.shortcuts:
+            self.focus.start = None
+            self.shortcuts.draw(self, put, h, w, age)
             return
         if overlay:
             self.focus.start = None
@@ -320,7 +415,8 @@ class Console:
             palette.stream(put, w, self.chat.next_tick, self.sweep.enabled and not self.offset)
         if not reviewing and not self.live:
             self.options = self.actions if self.browsing else self.suggest()
-        count = min(6, len(self.options), max(0, h-9))
+        # A completion must be visible whenever Return or Tab can choose it.
+        count = min(6, len(self.options), max(1, h-9))
         draft, cy, cx = composer.layout(self.line, self.pos, w-7, min(5, max(1, h-6-count)))
         if reviewing or self.live:
             draft, cy = [''], 0
@@ -373,12 +469,14 @@ class Console:
                 else:
                     lines.extend((style, part) for part in wrap(line, w-6, bool(reviewing)))
             space = top-2
-            if self.chat and reviewing and reviewing[1][1] == 'menu':
-                # A wrapped choice can fill a compact pane. Follow keyboard
-                # selection once, then let Page Up and the wheel scroll freely.
-                focus_row = (id(self.chat.menu.items), self.chat.menu.index, h, w)
+            if self.chat and reviewing and reviewing[1][1] in ('menu', 'picker'):
+                # Follow either picker on selection or resize, then let Page Up
+                # and the wheel scroll freely through a wrapped choice.
+                menu = reviewing[1][1] == 'menu'
+                picker = self.chat.menu if menu else self.chat
+                focus_row = (id(picker.items if menu else picker.options), picker.index, h, w)
                 if getattr(self, 'menu_focus', None) != focus_row:
-                    selected = f'item-{self.chat.menu.index}'
+                    selected = f'item-{picker.index}' if menu else 'chosen'
                     first = next(i for i, (style, _) in enumerate(lines) if style == selected)
                     self.offset = max(0, len(lines)-space-first)
                     self.menu_focus = focus_row
@@ -416,9 +514,15 @@ class Console:
         self.ghost = ''
         if reviewing:
             prompt = self.chat.review_prompt() if self.chat else ' y  ' + reviewing[0] + '     Esc  Cancel'
+            if self.chat and width(prompt) > w-4:
+                action = reviewing[1][1]
+                if action == 'answer':
+                    prompt = 'y Allow once  n Deny'
+                elif action in ('picker', 'menu'):
+                    prompt = '↑↓ Move  Enter Pick'
             put(top+1, 2, prompt, 'warning')
             cursor = 1
-            hint = ' Review the steps above. Press y to confirm.'
+            hint = ' PgUp/PgDn  Review   Esc  Cancel' if w >= 36 else ' PgUp/PgDn  Esc Back'
         elif self.live:
             label = f'Armed · {self.plan["name"]} · {self.live}' if self.trigger else 'Watching ' + self.live
             put(top+1, 2, '●  ' + label, 'accent')
@@ -459,12 +563,9 @@ class Console:
                 if key in HELP or key in INTERACTIVE:
                     usage, desc = (HELP | INTERACTIVE)[key]
                     hint = f' /{key} {usage}   {desc}'
-        if self.search is not None:
-            hint = (' ↑↓ select   Return recall   Esc back' if count else ' No matches   Esc back')
-        if self.chat and not count:
-            hint = self.chat.hint()
-            while width(hint) > w-3 and '   ' in hint:
-                hint = hint.rsplit('   ', 1)[0]
+        hint, guide = self._footer(hint, w, count, reviewing)
+        if guide:
+            put(h-1, w-9, 'F1 Help', 'accent')
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
         if hint.startswith((' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
@@ -475,6 +576,34 @@ class Console:
                     put(h-1, x+2, key, 'accent')
         screen.move(top+1+cy, min(w-2, cursor))
         screen.refresh()
+
+    def _footer(self, hint, w, count, reviewing):
+        """Keep whole shortcuts visible. Reviews and file prompts own their keys."""
+        if self.chat and self.chat.path_draft is not None:
+            mode = 'Image' if self.chat.image_mode else 'Text'
+            if self.chat.state.get('vision'):
+                return (f' {mode} mode   Tab Switch   Return Read locally   Esc Back' if w >= 58
+                        else f' {mode}  Tab Swap  Esc'), False
+            return (f' {mode}   Enter Read   Esc Back' if w >= 32 else f' {mode}  Enter  Esc'), False
+        if reviewing or self.live:
+            if self.chat:
+                full = self.chat.hint()
+                if width(full) <= w-3:
+                    hint = full
+                elif reviewing[1][1] == 'send' and self.chat.attachment and self.chat.attachment['kind'] == 'image':
+                    hint = ' i Preview  Esc Back'
+            return hint, False
+        if self.search is not None:
+            hint = ' ↑↓ select   Return recall   Esc back' if count else ' No matches  Esc Back'
+        if count and width(hint) > w-3:
+            hint = ' ↑↓  Tab Pick  Esc'
+        elif self.chat and not count:
+            hint = self.chat.hint() if w >= 36 else ' Ctrl+K  Esc'
+        if not count and not self.diagnosis and self.search is None:
+            reserve = 11 if self.chat or not self.line else 3
+            while width(hint) > w-reserve and '   ' in hint:
+                hint = hint.rsplit('   ', 1)[0]
+        return hint, width(hint)+11 <= w
 
     def complete(self, index):
         word = self.options[index][0]
@@ -844,7 +973,7 @@ class Console:
         self.refresh()
 
     def stop(self):
-        self.image_view = self.compare = self.results = None
+        self.shortcuts = self.image_view = self.compare = self.results = None
         self.library = self.preferences = None
         self.dashboard = None
         if self.stream:
@@ -888,6 +1017,10 @@ class Console:
 
     def key(self, key):
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
+            return
+        if self.shortcuts:
+            if self.shortcuts.key(key) == 'back':
+                self.shortcuts = None
             return
         if self.image_view:
             if self.image_view.key(key) == 'back':
@@ -933,10 +1066,16 @@ class Console:
             elif target:
                 self.open_chat(target)
             return
-        if not (self.chat or self.line or self.live or self.pending or self.record or self.search is not None):
-            if target := prefs.shortcut(self.prefs, key):
+        if key == curses.KEY_F1:
+            if not (self.live or self.pending or self.chat and (self.chat.review or self.chat.path_draft is not None)):
+                self.shortcuts = Shortcuts(self)
+            return
+        if target := prefs.shortcut(self.prefs, key):
+            if not (self.chat or self.line or self.live or self.pending or self.record or self.browsing
+                    or self.diagnosis or self.search is not None):
                 self.set_line(target)
                 return self.submit()
+            return
         if self.search is not None:
             if key in ('\x1b', '\x03'):
                 line, pos = self.search
@@ -1140,7 +1279,7 @@ class Console:
             self.edit(key)
 
     def deadline(self):
-        if self.planner or self.preferences or self.results or self.image_view:
+        if self.planner or self.preferences or self.results or self.image_view or self.shortcuts:
             return None
         if self.compare and not self.chat:
             return self.compare.next_tick
@@ -1247,7 +1386,7 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
-        if self.image_view:
+        if self.image_view or self.shortcuts:
             return True
         if self.results:
             self.results.paste(text)

@@ -135,6 +135,10 @@ jobs:
           fi
       - run: ./lumen test
       - run: ./lumen packages
+      - name: Check installed Lumen console and upgrade from Debian packages
+        run: |
+          bash desktop/console-release-check build/packages/lumenstep-shell_*.deb
+          bash desktop/console-upgrade-check
       - name: Prepare GOA test container
         run: bash google/check --prepare-only
       - name: Verify packaged greeter, locker, and Online Accounts in parallel

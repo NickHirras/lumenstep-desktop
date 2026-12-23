@@ -24,6 +24,8 @@ The personal window has network access. Use your host desktop to manage Wi-Fi, s
 
 Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name, **Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window.
 
+To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** and run `lumen`.
+
 ## Install the Debian packages
 
 On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenstep.org/install.sh) and run
@@ -183,17 +185,15 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Lumen console
 
-From an empty Lumen prompt, **F2** opens [conversations](docs/console.md#find-conversations-and-monitor-agents), **F3** shows running agents and **F4** starts a new chat. Drop a document or screenshot into an idle chat to [review its text](docs/console.md#attach-a-document-or-screenshot). For visual questions, press **Tab** in the attachment field to review and share the picture instead. Use **F6** or `/preferences` to change the console theme, shortcuts and model for new chats.
+**Coming in the next release.** Start the disposable desktop with `./lumen desktop`. Open **All Apps → Terminal** inside it and run `lumen`. Press **F1** for keyboard shortcuts and **Esc** to return. Try these steps without an AI account.
 
-Try `/compare Which trail should I take before lunch?` to [compare two or three models](docs/console.md#compare-replies-from-several-models). Use [`/team`](docs/console.md#ask-a-team) to assign different roles, then press **m** to review a combined answer request. Press **s** to save a comparison and reopen it with `/comparisons open NAME`. When reviewing an image, press **i** to zoom and pan before sharing.
+1. Press **F5** to see sample system graphs, then **Esc** to go back.
+2. Type `/wndws` and press **Tab** to fill in `/windows`. Press **Return** to see which windows are open, then **Esc**.
+3. Type `Switch to dark mode and silence notifications for 30 minutes`. Press **Return** to see the steps and **Return** again to review them. Press **Esc** twice to leave everything as it was.
 
-**Ctrl+W** in a completed chat lets you [search a reply](docs/console.md#find-part-of-a-reply-and-open-it-in-editor) and open a text, code or table excerpt in Editor. To [save a custom command](docs/console.md#make-a-custom-slash-command), try `/commands save recap Summarize {topic}` followed by `/recap topic="this week's notes"`. Check the editable draft before sending.
+From the checkout root, `./lumen console` runs the client directly. Try `/doctor storage` even outside LumenStep. Press **Ctrl+D** at an empty prompt to quit.
 
-Use `/chat new` and press **Tab** for suggested prompts. **Ctrl+K** opens [chat actions](docs/console.md#add-context-or-try-another-direction) for inserting desktop context, opening tool results or branching after a reply. Save a [reusable plan](docs/console.md#save-a-reusable-plan) with **s** while editing it.
-
-Type `lumen` in Terminal. Press **/** to browse commands or **@** to pick a live target. Open [live dashboards](docs/console.md#live-dashboards) with `/status`, `/windows`, `/audio`, `/network` or `/jobs`. Try “Why aren't my headphones working?” for a local diagnosis. Use **Ctrl+R** to search command history or `/session Studio` to opt into [saved sessions](docs/console.md#save-and-resume-a-session).
-
-[Plan a desktop task](docs/console.md#plan-a-desktop-task) by typing “Switch to dark mode and pause notifications for 30 minutes”, then edit and review the steps before running. Try `/scene save Writing` or `/record Focus`. Edit saved steps with `/workflow` and arm them with `/trigger`. Use `/chat new` for a reviewed conversation with your Assistant provider or `/ask` to prepare an unsent draft. From a shell use `lumen windows --json` or `lumen recover report`. Local diagnostics also work on a TTY. From a checkout use `./lumen console` and `/dev` for developer tools. [Scenes, workflows, scripting and privacy](docs/console.md)
+[What’s new in Lumen](docs/console.md#whats-new-for-the-next-release) · [Connect an optional chat provider](docs/console.md#connect-a-chat-provider) · [Developer tools](docs/console.md#developer-tools)
 
 ### Developer tools
 

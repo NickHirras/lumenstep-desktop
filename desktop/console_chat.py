@@ -11,15 +11,28 @@ import console_attachments
 import console_image_view
 import console_tools
 import console_results
-from console_rich import markdown
+from console_rich import markdown, wrap
 
 
 def model_line(provider, model, effort):
     return ' · '.join(str(v) for v in (provider, model, effort) if v)
 
 
+def _body(text, user, cells):
+    """Message bodies are static between streamed updates, unlike tool state and labels."""
+    source = (('text', line) for line in text.splitlines()) if user else markdown(text, cells)
+    for style, line in source:
+        if cells is None or isinstance(style, tuple):
+            yield style, line
+        else:
+            # Like fenced code, mark these rows as already wrapped for Console.draw.
+            for part in wrap(line, cells):
+                yield ((style, part),), part
+
+
 class Chat:
     def __init__(self, target, preferred=()):
+        self._bodies = {}
         self.image_mode = False
         self.attachment = None
         self.path_draft = None
@@ -248,19 +261,25 @@ class Chat:
                     yield 'text', '  ›  ' + prompt
                 yield 'text', ''
                 yield 'muted', 'Use @context: to add a desktop summary to your draft.'
+        # Keep at most the current broker window (12 messages), at one width.
+        previous, self._bodies = self._bodies, {}
         for m in s['messages']:
             yield 'text', ''
-            if m['role'] == 'user':
+            user = m['role'] == 'user'
+            if user:
                 label = 'Attached image' if m.get('image') else 'Attached text'
                 yield 'accent', 'You   ·   ' + label if m.get('attached') else 'You'
-                for line in m['text'].splitlines():
-                    yield 'text', line
-                continue
-            provider = s['name'] if m['provider'] == s['provider'] else m['provider']
-            yield 'title', model_line(provider, m['model_label'], m['effort']) or 'Assistant'
-            yield from console_tools.rows(m, self.expanded, cells, motion and s['running'])
-            yield from markdown(m['text'], cells)
-            if m['failed']:
+            else:
+                provider = s['name'] if m['provider'] == s['provider'] else m['provider']
+                yield 'title', model_line(provider, m['model_label'], m['effort']) or 'Assistant'
+                yield from console_tools.rows(m, self.expanded, cells, motion and s['running'])
+            key = (m['text'], user, cells)
+            body = previous.get(key)
+            if body is None:
+                body = tuple(_body(*key))
+            self._bodies[key] = body
+            yield from body
+            if not user and m['failed']:
                 yield 'error', 'Turn failed. Open Assistant with Ctrl+O for details.'
         if q := s.get('question'):
             yield 'text', ''

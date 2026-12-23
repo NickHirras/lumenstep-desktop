@@ -105,12 +105,27 @@ def main():
     def shot(name):
         subprocess.run(['grim', f'/out/{name}.png'], check=True)
 
+    # Read the actual Terminal pane, including the confirmation boundaries.
+    def pane():
+        return subprocess.check_output(['tmux', '-L', 'lumenstep-terminal', 'capture-pane', '-p'], text=True)
+
+    def expect(label):
+        try:
+            wait_for(lambda: label in pane())
+        except AssertionError:
+            raise AssertionError((label, pane())) from None
+
     time.sleep(.6)
     type_in(' lumen && touch /tmp/console-exited', 'Return')
     time.sleep(.5)
     shot('home')
     type_in('/sta')
     shot('completion')
+    type_in('', 'F1')
+    expect('Keyboard shortcuts')
+    shot('keyboard')
+    type_in('', 'Escape')
+    expect('/sta')
     ctrl('u')
     type_in('/')
     shot('commands')
@@ -378,16 +393,6 @@ def main():
     wait_for(lambda: not call('assistant', 'read', tid)['running'])
     assert len(call('assistant', 'read', tid)['messages']) == 6
     type_in('', 'Escape')
-    # Read the actual Terminal pane, including the confirmation boundaries.
-    def pane():
-        return subprocess.check_output(['tmux', '-L', 'lumenstep-terminal', 'capture-pane', '-p'], text=True)
-
-    def expect(label):
-        try:
-            wait_for(lambda: label in pane())
-        except AssertionError:
-            raise AssertionError((label, pane())) from None
-
     type_in('/recipe save Night Switch to dark mode and silence notifications for {duration}', 'Return')
     shot('recipe-save')
     type_in('y')
@@ -406,6 +411,11 @@ def main():
     parent = call('assistant', 'list')['threads'][0]['id']
     expect('Ideas for this desktop')
     shot('starters')
+    type_in('', 'F1')
+    expect('Chat actions')
+    shot('keyboard-chat')
+    type_in('', 'F1')
+    expect('Ideas for this desktop')
     type_in('', 'Tab', 'Return')
     ctrl('u')
     type_in('Explain @context:')

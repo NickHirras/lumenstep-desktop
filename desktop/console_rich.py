@@ -8,11 +8,15 @@ from console_cli import clean
 
 
 def width(text):
+    if text.isascii():
+        return len(text)
     return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in 'WF' else 1
                for c in text)
 
 
 def clip(text, limit):
+    if text.isascii():
+        return text[:max(0, limit)]
     cells = 0
     for i, char in enumerate(text):
         cells += width(char)
@@ -25,7 +29,13 @@ def wrap(line, cells, preserve=False):
     # textwrap counts characters. A wide path or name must keep its final
     # cells, particularly in reviews where the exact argument matters.
     cells = max(2, cells)
-    for part in textwrap.wrap(clean(line), cells, replace_whitespace=False, drop_whitespace=not preserve) or ['']:
+    if line.isascii() and line.isprintable():
+        if len(line) <= cells:
+            yield line if preserve else line.rstrip()
+            return
+    else:
+        line = clean(line)
+    for part in textwrap.wrap(line, cells, replace_whitespace=False, drop_whitespace=not preserve) or ['']:
         while True:
             visible = clip(part, cells)
             yield visible
