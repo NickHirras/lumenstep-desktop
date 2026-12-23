@@ -56,7 +56,7 @@ class AssistantDriversUnitTests(unittest.TestCase):
 
     def _make_fake_cli(self, name: str, script_body: str) -> Path:
         p = self.bin_dir / name
-        p.write_text('#!/usr/bin/env python3\n' + script_body, encoding='utf-8')
+        p.write_text(f'#!{sys.executable}\n' + script_body, encoding='utf-8')
         p.chmod(0o755)
         return p
 

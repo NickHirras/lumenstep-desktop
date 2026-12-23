@@ -346,7 +346,8 @@ def normalize_image(raw: bytes) -> tuple[bytes, str, int, int]:
 
 def _run_clipboard(args: list[str], limit: int) -> bytes:
     """Read `wl-paste` output, bounded in size and time."""
-    proc = subprocess.Popen(['wl-paste', *args], stdin=subprocess.DEVNULL,
+    exe = shutil.which('wl-paste') or 'wl-paste'
+    proc = subprocess.Popen([exe, *args], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     timer = threading.Timer(3.0, proc.kill)
     timer.start()
@@ -2485,7 +2486,17 @@ class AssistantBroker:
                     str(outcome.get('app') or ''),
                     str(outcome.get('path') or ''),
                     str(outcome.get('page') or ''),
-                    str(outcome.get('article_id') or outcome.get('recording_id') or outcome.get('package') or outcome.get('query') or ''),
+                    str(
+                        outcome.get('article_id')
+                        or outcome.get('recording_id')
+                        or outcome.get('event_id')
+                        or outcome.get('contact_id')
+                        or outcome.get('message_id')
+                        or outcome.get('session_id')
+                        or outcome.get('package')
+                        or outcome.get('query')
+                        or ''
+                    ),
                 )
                 already = any(
                     (
@@ -2493,7 +2504,17 @@ class AssistantBroker:
                         str(x.get('app') or ''),
                         str(x.get('path') or ''),
                         str(x.get('page') or ''),
-                        str(x.get('article_id') or x.get('recording_id') or x.get('package') or x.get('query') or ''),
+                        str(
+                            x.get('article_id')
+                            or x.get('recording_id')
+                            or x.get('event_id')
+                            or x.get('contact_id')
+                            or x.get('message_id')
+                            or x.get('session_id')
+                            or x.get('package')
+                            or x.get('query')
+                            or ''
+                        ),
                     ) == dedup_key
                     for x in outcomes
                 )
@@ -2678,6 +2699,92 @@ class AssistantBroker:
                 self._broadcast_state()
                 return {'ok': False, 'error': error}
             return {'ok': True, 'action': action, 'path': raw_path}
+
+        if action in ('open_calendar', 'open_contacts', 'open_mail'):
+            import recall
+
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+
+            class _MainDesktopProxy:
+                def __init__(self, broker):
+                    self._broker = broker
+                    self.mcp = mcp
+
+                def open(self, app_name, args=None):
+                    self._broker._run_on_desktop_main(
+                        lambda: self._broker.desktop
+                        and hasattr(self._broker.desktop, 'open')
+                        and self._broker.desktop.open(app_name, args=args)
+                    )
+
+            res = recall.activate_deep_link_outcome(
+                outcome,
+                desktop=_MainDesktopProxy(self) if self.desktop is not None else None,
+                mcp=mcp,
+                lock_path=self.lock_path,
+            )
+            if not res.get('ok') and res.get('error'):
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = str(res['error'])
+                self._broadcast_state()
+            return res
+
+        if action == 'open_terminal':
+            import terminal_mcp
+
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+
+            class _TerminalDesktopProxy:
+                def __init__(self, broker):
+                    self._broker = broker
+
+                def open(self, app_name, args=None):
+                    self._broker._run_on_desktop_main(
+                        lambda: self._broker.desktop
+                        and hasattr(self._broker.desktop, 'open')
+                        and self._broker.desktop.open(app_name, args=args)
+                    )
+
+            res = terminal_mcp.activate_terminal_outcome(
+                outcome,
+                desktop=_TerminalDesktopProxy(self) if self.desktop is not None else None,
+                mcp=mcp,
+            )
+            if not res.get('ok') and res.get('error'):
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = str(res['error'])
+                self._broadcast_state()
+            return res
+
+        if action == 'open_camera':
+            import camera_mcp
+            from lumen_mcp import is_protected_credential_path
+
+            if raw_path and is_protected_credential_path(raw_path, home=self.home_dir):
+                return {'ok': False, 'error': 'Access to credential directories is blocked.'}
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            res = camera_mcp.activate_camera_outcome(
+                outcome,
+                get_context=getattr(mcp, '_dbus_app_mcp_get_context', lambda _bus: None),
+                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                launch=lambda argv: self._run_on_desktop_main(
+                    lambda: self.desktop
+                    and hasattr(self._broker if hasattr(self, '_broker') else self.desktop, 'open')
+                    and self.desktop.open('Camera', args=argv)
+                ),
+                is_locked=lambda: self.lock_path.exists(),
+            )
+            if not res.get('ok') and res.get('error'):
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = str(res['error'])
+                self._broadcast_state()
+            return res
 
         if action == 'focus_app':
             app_name = str(outcome.get('app') or '').strip()
@@ -3539,7 +3646,7 @@ class AssistantBroker:
             if mcp is not None:
                 mcp.set_enabled(True)
             self._broadcast_state()
-        elif op in ('stage_attachment', 'stage_transcript'):
+        elif op in ('stage_attachment', 'stage_transcript', 'show'):
             att = msg.get('attachment') if isinstance(msg.get('attachment'), dict) else None
             prompt = str(msg.get('prompt') or '').strip() or None
             new_thr = bool(msg.get('new_thread', True))

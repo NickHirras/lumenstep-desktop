@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Assistant — LumenStep</title>
-<meta name="description" content="Work across open apps with your existing AI subscription. Local context-aware starters, inline clarifying choice cards, 1-click outcome chips, Super+/ selection diffs, ProjectCenter native app building and on-device Vulkan Whisper.">
+<meta name="description" content="Work across open apps with your existing AI subscription. Drop files and images, expand /playbook routines, branch threads safely, jump straight to cited records, review Super+/ selection diffs and build native apps.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -14,14 +14,20 @@
 <header>
 <h1>Assistant</h1>
 <p>Work across your open apps with the AI subscription you already have—with zero stored API keys, scoped folder grants and reviewable actions.</p>
-<div class="links"><a href="#starters">Context starters</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
+<div class="links"><a href="#starters">Context starters</a><a href="#playbooks">Files &amp; playbooks</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
 </header>
 <a class="shot" href="../../screenshots/tour/assistant-outcomes.webp"><img src="../../screenshots/tour/assistant-outcomes.webp" width="1440" height="900" alt="Assistant completing an architecture note draft over Editor with verified tool badges and a one-click Show in Editor outcome chip"></a>
 <section id="starters">
 <div><h2>Start from what’s in front of you.</h2>
-<p>Press <kbd>Super+A</kbd> to open Assistant, send a selection from <kbd>Super+/</kbd> <strong>Actions</strong>, or hand off a cropped image and OCR excerpt from <kbd>Print Screen</kbd> <strong>Inspect</strong>. Empty threads offer local, zero-token starter prompts tailored to an attached error, screen capture, project folder or open apps.</p>
+<p>Press <kbd>Super+A</kbd> to open Assistant, send a selection from <kbd>Super+/</kbd> <strong>Actions</strong>, hand off recent redacted shell output from <strong>Terminal</strong> (<kbd>Ctrl+Shift+A</kbd>), or stage a cropped region from <kbd>Print Screen</kbd> <strong>Inspect</strong> and saved photos from <strong>Camera</strong>. Empty threads offer local, zero-token starter prompts tailored to an attached error, image, project folder or open apps.</p>
 <p>Choosing a starter pre-fills and focuses the composer without sending anything online until you review or edit the prompt.</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-starters.webp"><img loading="lazy" src="../../screenshots/tour/assistant-starters.webp" width="1440" height="900" alt="An empty Assistant thread with a Selected Error attachment and three local starter prompts tailored to troubleshooting and bug notes"></a>
+</section>
+<section id="playbooks">
+<div><h2>Drop files, run playbooks and branch safely.</h2>
+<p>Drag images, unlocked PDFs, notes or project folders straight onto Assistant—or press <kbd>Ctrl+O</kbd> to attach files and <kbd>Ctrl+V</kbd> to stage a copied screenshot as a private <code>0600</code> chip with zero network traffic before <strong>Send</strong>. Type <code>/</code> in the composer to expand built-in routines (<code>/briefing</code>, <code>/triage-mail</code>, <code>/meeting-notes</code>, <code>/fix-build</code>, <code>/summarize-doc</code>) or your own plain Markdown templates in <code>~/.config/lumenstep/playbooks/</code>.</p>
+<p>Fork any conversation from an earlier reply with <strong>Branch</strong> (<kbd>Ctrl+Shift+B</kbd>, always resetting the new tab to Safe Mode) or save clean notes to <strong>Editor</strong> with <strong>Export Markdown…</strong> (<kbd>Ctrl+Shift+E</kbd>).</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-playbooks.webp"><img loading="lazy" src="../../screenshots/tour/assistant-playbooks.webp" width="1440" height="900" alt="Dark-mode Assistant showing the slash playbook selector above the composer with built-in routines for briefings, mail triage, meeting notes and build errors"></a>
 </section>
 <section id="questions">
 <div><h2>Clarifying questions, not filler chat.</h2>
@@ -30,9 +36,9 @@
 <a class="shot" href="../../screenshots/tour/assistant-question.webp"><img loading="lazy" src="../../screenshots/tour/assistant-question.webp" width="1440" height="900" alt="Dark-mode Assistant paused on an inline Clarification Needed card with three options, Skip, and a custom reply switching the composer button to Answer"></a>
 </section>
 <section id="read">
-<div><h2>Search locally and jump straight to the page.</h2>
-<p>Type three or more characters in <kbd>Super+/</kbd> <strong>Actions</strong>—or let an agent call <code>desktop_search</code>—to query an owner-only local SQLite FTS5 <strong>Recall</strong> index across notes, unlocked PDFs, <strong>Recorder</strong> transcripts, <strong>Reader</strong> articles, <strong>Calendar</strong>, <strong>Contacts</strong> and local <strong>Mail</strong> with zero cloud embeddings.</p>
-<p>Ask about open archives or batch renames in <strong>Files</strong>, PDFs in <strong>Preview</strong>, recordings in <strong>Clip</strong>, live process and thermal snapshots in <strong>Activity Monitor</strong> or offline package previews in <strong>Store</strong>. Replies cite exact pages or timestamps and attach one-click outcome chips—such as <strong>Open p. 14 in Preview</strong> or <strong>Open in Clip</strong>.</p></div>
+<div><h2>Search locally and jump straight to the record.</h2>
+<p>Type three or more characters in <kbd>Super+/</kbd> <strong>Actions</strong>—or let an agent call <code>desktop_search</code>—to query an owner-only local SQLite FTS5 <strong>Recall</strong> index across notes, unlocked PDFs, <strong>Recorder</strong> transcripts, <strong>Reader</strong> articles, <strong>Calendar</strong>, <strong>Contacts</strong> and local <strong>Mail</strong> with zero cloud embeddings. Selecting a hit opens the exact event, contact card, email message, PDF page or spoken timestamp.</p>
+<p>Agents can also inspect archives or preview undoable batch renames in <strong>Files</strong>, read offline photo OCR and QR codes in <strong>Camera</strong>, inspect credential-scrubbed <strong>Terminal</strong> scrollback and type a proposed fix onto an idle prompt without pressing <kbd>Enter</kbd>, or check snapshots in <strong>Activity Monitor</strong> and <strong>Store</strong>.</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-preview.webp"><img loading="lazy" src="../../screenshots/tour/assistant-preview.webp" width="1440" height="900" alt="Assistant cross-checking an inspected chart against Page 14 of FieldManual.pdf tiled beside Preview in dark mode"></a>
 </section>
 <section id="write">
@@ -48,10 +54,10 @@
 <a class="shot" href="../../screenshots/tour/assistant-studio.webp"><img loading="lazy" src="../../screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="A newly compiled native LumenKit FieldConverter app tiled beside Assistant with ProjectCenter outcome chips"></a>
 </section>
 <section id="local">
-<div><h2>On-device captions and focus sessions.</h2>
+<div><h2>On-device captions, focus sessions and quiet digests.</h2>
 <p>Not every smart feature needs a cloud model. Press <kbd>Super+Shift+C</kbd> (or open <strong>Media Controls → Live Captions</strong>) to caption system audio or your microphone completely offline through Vulkan-accelerated <code>whisper.cpp</code>, lighting the green <strong>Hardware Privacy Pill</strong> whenever a microphone or screen is read.</p>
-<p>Start a 25- or 45-minute <strong>Focus Session</strong> from the panel clock to quiet alerts and track remaining time in the top-panel Live Update Pill, or press <kbd>Print Screen</kbd> → <strong>Inspect</strong> (<kbd>I</kbd>) for offline OCR smart chips and cropped-image vision staging.</p></div>
-<a class="shot" href="../../screenshots/tour/live-captions-focus.webp"><img loading="lazy" src="../../screenshots/tour/live-captions-focus.webp" width="1440" height="900" alt="Floating on-device Live Captions strip above the Dock alongside an active Writing Focus Session in the top panel and clock popover"></a>
+<p>Start a 25- or 45-minute <strong>Focus Session</strong> from the panel clock to quiet alerts and track remaining time in the Live Update Pill. When Focus or Do Not Disturb ends with missed updates, <strong>Notifications</strong> (<kbd>Super+N</kbd>) presents a local, zero-token <strong>While You Were Focused</strong> card—with an optional <strong>Summarize in Assistant…</strong> button that stages an unsent draft locally.</p></div>
+<a class="shot" href="../../screenshots/tour/focus-digest.webp"><img loading="lazy" src="../../screenshots/tour/focus-digest.webp" width="1440" height="900" alt="Notifications drawer showing a local While You Were Focused summary card grouping missed Mail and Calendar alerts with Summarize in Assistant and Dismiss actions"></a>
 </section>
 <section id="recap">
 <div><h2>Pick up where you left off.</h2>

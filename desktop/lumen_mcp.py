@@ -1439,6 +1439,8 @@ TOOL_DEFINITIONS: list[dict] = [
             ['package'],
         ),
     },
+    *__import__('terminal_mcp').TERMINAL_MCP_TOOLS,
+    *__import__('camera_mcp').CAMERA_MCP_TOOLS,
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1650,6 +1652,16 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
     if name == 'store_open_package':
         pkg = str(result.get('package') or '').strip()
         return [{'label': f'View {pkg} in Store', 'action': 'open_store', 'package': pkg, 'icon': 'grid'}] if pkg else []
+
+    if name.startswith('terminal_'):
+        import terminal_mcp
+
+        return terminal_mcp.outcomes_for_terminal_mcp_tool(name, args, result)
+
+    if name.startswith('camera_'):
+        import camera_mcp
+
+        return camera_mcp.outcomes_for_camera_mcp_tool(name, args, result)
 
     if name == 'files_reveal':
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -5539,6 +5551,42 @@ class MCPController:
                 args,
                 full_access=full_access,
                 allowed_folders=allowed_folders,
+            )
+
+        # --- Terminal Scrollback & Draft Command Staging ---
+        if name.startswith('terminal_'):
+            import terminal_mcp
+
+            return terminal_mcp.dispatch_terminal_mcp_tool(
+                name,
+                args,
+                dbus_get_context=self._dbus_app_mcp_get_context,
+                dbus_perform=self._dbus_app_mcp_perform,
+                lock_path=self.lock_path,
+                home_dir=self.home_dir,
+                allowed_roots=None if full_access else allowed_folders,
+                full_access=full_access,
+            )
+
+        # --- Camera Offline Photo Library, OCR & Loupe Navigation ---
+        if name.startswith('camera_'):
+            import camera_mcp
+
+            return camera_mcp.dispatch_camera_mcp_tool(
+                name,
+                args,
+                home_dir=self.home_dir,
+                check_path=lambda p: self._check_safe_path(
+                    p, full_access=full_access, allowed_folders=allowed_folders
+                ),
+                get_context=self._dbus_app_mcp_get_context,
+                perform=self._dbus_app_mcp_perform,
+                launch=lambda argv: self._launch_native_app(
+                    'Camera', argv, fallback_script='camera/start'
+                ),
+                full_access=full_access,
+                allowed_roots=None if full_access else allowed_folders,
+                is_locked=self.is_locked,
             )
 
         # --- ProjectCenter Personal Software Studio ---

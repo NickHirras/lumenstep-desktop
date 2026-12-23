@@ -95,6 +95,14 @@ def _supported(outcome):
         return label == 'Open Activity Monitor'
     if action in ('open_reader', 'open_recorder'):
         return label == ('Open in Reader' if action == 'open_reader' else 'Open in Recorder')
+    if action == 'open_terminal':
+        return label == 'Open in Terminal'
+    if action == 'open_calendar':
+        return label.startswith('Open ') and label.endswith(' in Calendar')
+    if action == 'open_contacts':
+        return label.startswith('Open ') and label.endswith(' in Contacts')
+    if action == 'open_mail':
+        return label == 'Open in Mail' or (label.startswith('Open ') and label.endswith(' in Mail'))
     if action == 'open_store':
         pkg = outcome.get('package', '')
         return isinstance(pkg, str) and bool(re.fullmatch('[a-z0-9][a-z0-9+.-]{0,127}', pkg)) and label == f'View {pkg} in Store'
@@ -109,6 +117,7 @@ def _supported(outcome):
     valid_page = type(page) is int and page > 0
     return bool(name and name != '..' and (
         (action == 'open_editor' and label == f'Open {name} in Editor') or
+        (action == 'open_camera' and label == f'Open {name} in Camera') or
         (action == 'open_preview' and (
             label in ('Open Capture in Preview', 'Open Verification Sheet in Preview', f'Open {name} in Preview') or
             (valid_page and label == f'Open p. {page} in Preview'))) or

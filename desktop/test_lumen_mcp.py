@@ -1344,6 +1344,115 @@ class LumenMCPUnitTests(unittest.TestCase):
         finally:
             lock_file.unlink(missing_ok=True)
 
+    def test_wave4_terminal_camera_and_deep_link_outcomes(self):
+        import assistant_broker
+        import console_tools
+
+        self.ctrl.set_enabled(True)
+        recorded_outcomes: list[dict] = []
+        pics = self.home / 'Pictures'
+        pics.mkdir(parents=True, exist_ok=True)
+        photo = pics / 'Whiteboard.png'
+        # Minimal valid 1x1 PNG
+        photo.write_bytes(
+            bytes.fromhex(
+                '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de'
+                '0000000c4944415408d763f8cfc000000301010018dd8db00000000049454e44ae426082'
+            )
+        )
+
+        tok = self.ctrl.register_session(
+            thread_id='t-wave4',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.project), str(pics)],
+            outcome_recorder=recorded_outcomes.append,
+        )
+
+        # 1. Terminal tools registered, redacted, and emitting verified Open in Terminal chip
+        fake_term_ctx = {
+            'ok': True,
+            'window_count': 1,
+            'sessions': [
+                {
+                    'session_id': 'pane-1',
+                    'title': 'bash',
+                    'cwd': str(self.project),
+                    'shell_cwd': str(self.project),
+                    'active': True,
+                    'running': True,
+                    'password_prompt_active': False,
+                }
+            ],
+        }
+        with patch.object(self.ctrl, '_dbus_app_mcp_get_context', return_value=fake_term_ctx), \
+             patch.object(
+                 self.ctrl,
+                 '_dbus_app_mcp_perform',
+                 side_effect=lambda bus, op, args: (
+                     {'ok': True, 'text': 'TOKEN=supersecret999\nbuild failed\n', 'cwd': str(self.project)}
+                     if op == 'read_scrollback'
+                     else {'ok': True}
+                 ),
+             ):
+            sb = self.ctrl.execute_tool('terminal_read_scrollback', {'max_lines': 20}, session_token=tok)
+            self.assertTrue(sb['ok'])
+            self.assertNotIn('supersecret999', sb['text'])
+            self.assertIn('[redacted]', sb['text'])
+
+            staged = self.ctrl.execute_tool('terminal_stage_command', {'command': 'make test'}, session_token=tok)
+            self.assertTrue(staged['ok'])
+            self.assertFalse(staged['executed'])
+
+        self.assertEqual(recorded_outcomes[-1]['action'], 'open_terminal')
+        self.assertTrue(console_tools._supported(recorded_outcomes[-1]))
+
+        # 2. Camera tools registered, webcam blocked, and Open <photo> in Camera chip verified
+        desktop_mock = Mock()
+        desktop_mock.mcp = self.ctrl
+        self.ctrl.desktop = desktop_mock
+        try:
+            with patch.object(self.ctrl, '_dbus_app_mcp_get_context', return_value=None):
+                listed = self.ctrl.execute_tool('camera_list_photos', {'query': 'Whiteboard'}, session_token=tok)
+                self.assertEqual(listed['count'], 1)
+                cam_open = self.ctrl.execute_tool('camera_open_photo', {'path': str(photo)}, session_token=tok)
+                self.assertTrue(cam_open['ok'])
+                cam_webcam = self.ctrl.execute_tool('camera_open_photo', {'query': 'webcam'}, session_token=tok)
+                self.assertFalse(cam_webcam['ok'])
+                self.assertIn('Webcam hardware cannot be controlled', cam_webcam['error'])
+
+            cam_chip = recorded_outcomes[-1]
+            self.assertEqual(cam_chip['action'], 'open_camera')
+            self.assertEqual(cam_chip['label'], 'Open Whiteboard.png in Camera')
+            self.assertTrue(console_tools._supported(cam_chip))
+
+            # 3. AssistantBroker.activate_outcome handles open_terminal, open_camera, and deep links
+            broker = assistant_broker.AssistantBroker(
+                desktop_mock,
+                home_dir=self.home,
+                runtime_dir=self.runtime,
+                personal=False,
+            )
+            try:
+                tid = broker.threads[0]['id']
+                with patch.object(self.ctrl, '_dbus_app_mcp_get_context', return_value=None), \
+                     patch.object(self.ctrl, '_dbus_app_mcp_perform', return_value=None):
+                    r_term = broker.activate_outcome(tid, {'action': 'open_terminal', 'label': 'Open in Terminal', 'session_id': 'pane-1'})
+                    self.assertTrue(r_term['ok'])
+                    r_cam = broker.activate_outcome(tid, cam_chip)
+                    self.assertTrue(r_cam['ok'])
+                    for dl_chip in (
+                        {'action': 'open_calendar', 'label': 'Open Standup in Calendar', 'event_id': 'ev-1', 'query': 'Standup'},
+                        {'action': 'open_contacts', 'label': 'Open Tessa Vance in Contacts', 'contact_id': 'c-1', 'query': 'Tessa Vance'},
+                        {'action': 'open_mail', 'label': 'Open in Mail', 'message_id': 'mbox:Inbox:1', 'query': 'Zephyr'},
+                    ):
+                        self.assertTrue(console_tools._supported(dl_chip), dl_chip)
+                        r_dl = broker.activate_outcome(tid, dl_chip)
+                        self.assertTrue(r_dl['ok'], r_dl)
+            finally:
+                broker.shutdown()
+        finally:
+            self.ctrl.desktop = None
+
 
 def run_live_wayland_bridge_test() -> None:
     """Exercise live D-Bus `org.lumenstep.MCP` against a real `LumenEditor` Wayland client."""
