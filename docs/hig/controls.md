@@ -248,6 +248,10 @@ In [terminal conversations](assistant.md#terminal-conversations), keep attachmen
 
 **Acceptance.** Drop the same screenshot twice. Check the extracted text on the first pass and switch to image input on the second. Cancel the preview. Verify that the next attachment starts in text mode and that an agent without image support receives no image.
 
+An expanded terminal image preview shows the JPEG prepared for the current review. Keep zoom and pan local. Preserve the send review while inspecting the image, mark the current zoom level, offer a fit command and support monochrome terminals.
+
+**Acceptance.** Zoom and pan a wide image, resize the terminal, fit the image and return to the review. Press and paste a confirmation character inside the preview. Neither action sends the attachment. Replace the file, then confirm in the original review and check that the changed file is rejected.
+
 In a comparison, separate focus, selection and approval. Mark each chosen model visibly in monochrome. Keep the question and all destinations available for review. Show the progress of each reply independently. When only one reply fits, retain the selected model and make its position clear.
 
 **Acceptance.** Mark three models and cancel the review. Deselect one and confirm once. Narrow the window, switch replies, open a conversation and return. Leave the comparison while a reply is pending and verify that the turn remains available in the agent monitor.

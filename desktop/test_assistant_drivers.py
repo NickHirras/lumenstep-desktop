@@ -244,6 +244,57 @@ for line in sys.stdin:
         self.assertEqual(acp_out, 'ACP outcome=allow')
         self.assertEqual(acp_perms, ['Run tool?'])
 
+    def test_cli_failure_after_text_is_not_a_completed_reply(self):
+        req = TurnRequest(prompt='Help', cwd=str(self.home))
+        claude = self._make_fake_cli('claude', '''import sys
+sys.stdin.readline()
+print('{"type":"result","api_error":"no_credential","is_error":true,"result":"Not logged in"}')
+''')
+        with self.assertRaisesRegex(RuntimeError, 'Sign in'):
+            run_claude_turn(str(claude), req, TurnCallbacks(), BaseTurnHandle(), self.runtime)
+        grok = self._make_fake_cli('grok', '''import sys
+print('{"text":"Partial"}')
+sys.exit(1)
+''')
+        with self.assertRaisesRegex(RuntimeError, 'Grok exited'):
+            assistant_drivers.run_grok_turn(str(grok), req, TurnCallbacks(), BaseTurnHandle())
+
+    def test_failed_codex_turn_and_unexpected_exit(self):
+        req = TurnRequest(prompt='Help', cwd=str(self.home))
+        for mode in ('disconnect', 'failed'):
+            fake = self._make_fake_cli(mode, '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    print(json.dumps(dict(id=msg["id"], result=dict(id="new"))), flush=True)
+    if msg["method"] == "turn/start":
+        print('{"method":"item/agentMessage/delta","params":{"delta":"Partial"}}', flush=True)
+        if sys.argv[0].endswith("failed"):
+            print('{"method":"turn/completed","params":{"turn":{"status":"failed"}}}', flush=True)
+        break
+''')
+            with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, 'Codex'):
+                assistant_drivers.run_codex_turn(str(fake), req, TurnCallbacks(), BaseTurnHandle())
+
+    def test_acp_cannot_fall_back_to_an_unreviewed_model(self):
+        agent = self._make_fake_cli('acp', '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    reply = dict(id=msg["id"])
+    if msg["method"] == "session/set_model":
+        reply["error"] = {"message":"Unavailable model"}
+    else:
+        reply["result"] = {"sessionId":"example"}
+    if msg["method"] == "session/prompt":
+        open("sent", "w").close()
+    print(json.dumps(reply), flush=True)
+''')
+        req = TurnRequest(prompt='Private', cwd=str(self.home), model='chosen')
+        with self.assertRaisesRegex(RuntimeError, 'Unavailable model'):
+            run_acp_turn(str(agent), req, TurnCallbacks(), BaseTurnHandle())
+        self.assertFalse((self.home/'sent').exists())
+
     def test_broker_threads_mcp_roundtrip_approvals_and_lock(self):
         orig_env = os.environ.copy()
         os.environ['HOME'] = str(self.home)

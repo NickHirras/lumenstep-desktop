@@ -297,6 +297,28 @@ At the main prompt, try `/compare How should I organize a week of project notes?
 
 Wide terminals show replies side by side. In a narrow window, use the arrows to switch replies. Each preview shows up to 1,500 characters. Page Up and Page Down scroll, and Ctrl+R refreshes the results. Press Return to open the selected conversation for the full reply or a follow-up. Escape from an empty chat returns to the comparison. Leaving the comparison keeps active turns running. If a submission is interrupted, check `/agents` before trying again.
 
+### Ask a team
+
+Try `/team How should we plan a morning hike?` from the main prompt. Mark two or three distinct models with Space. The first model takes the **Designer** role and proposes a solution. The second is the **Critic** and challenges it. An optional third model acts as **Verifier** and suggests checks. To change an assignment, unmark the model and select it again in the order you want.
+
+Press Return and review the exact instructions for each role. **y** starts an independent Safe Mode chat for each model. The instructions ask for advice only. The normal Desktop MCP and permission rules still apply. Each model gets the original question and its own assignment. Use Return on a result to ask a follow-up, then Escape from an empty prompt to return to the team.
+
+After the replies finish, **m** shows a separate synthesis request. Review the first model’s destination, the question and the complete quoted answers with Page Up and Page Down. The initial replies can include private information from other providers. **y** shares those replies with the first model in a new conversation and can use additional quota. Escape cancels. A changed, missing, failed or oversized answer can prevent synthesis. Later follow-ups stay in their original conversations.
+
+### Save and reopen a comparison
+
+Press **s** in `/compare` or `/team` results. Type a name, press Return to review and **y** to save. Try these commands with a bookmark named `Morning walk`.
+
+```text
+/comparisons
+/comparisons open "Morning walk"
+/comparisons remove "Morning walk"
+```
+
+Opening a bookmark loads the original replies without starting another request. Active turns continue independently. A synthesis lives in its own conversation in `/chats`. Removing the bookmark requires confirmation and leaves the linked conversations intact. From a shell, `lumen comparisons list --json` lists the names.
+
+Choose up to 32 private bookmarks with names of 1–48 letters, digits, dashes or underscores and optional internal spaces. Use names you are comfortable seeing in a list. Each file in `$XDG_STATE_HOME/lumenstep/comparisons` (normally `~/.local/state/lumenstep/comparisons`) holds the comparison type and conversation and message IDs. The messages remain in Assistant history. A bookmark can stop working if a conversation is removed, falls out of retained history or leaves Safe Mode. Preview data lasts only for the preview session.
+
 ## Chat in Terminal
 
 Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conversation in an isolated scratch folder using your default Assistant provider. Use `/chat` for the active Assistant thread or `/chat ID` for one from `/assistant list`. Type `/chat ` with a trailing space to browse. New terminal conversations leave the focused thread in Assistant alone.
@@ -323,7 +345,7 @@ Drop one local file into an idle Safe Mode chat, paste its path or use **Ctrl+V*
 
 * Choose a UTF-8 document up to 8 KiB with a `.txt`, `.md`, `.markdown`, `.rst`, `.csv`, `.tsv`, `.json` or `.log` extension.
 * Choose a still PNG or JPEG up to 16 MiB, 24 megapixels and 16,000 pixels per side. By default Lumen uses local optical character recognition (OCR) and sends only the extracted text, up to 8 KiB. Check it for recognition errors.
-* To ask about visual details, press **Tab** in the path field to switch to sending the image. Tab switches back to OCR. Lumen can send images through Codex and Claude. Choose a model that accepts images. An ACP agent must advertise image support or the send will fail. Lumen scales the image down to fit within 1,568 × 1,568 pixels, places it on a white background and strips metadata. The resulting JPEG can be up to 4 MiB. Use the thumbnail to confirm which image you picked. Inspect the original for private details because small text may disappear in the thumbnail. The provider may retain the image.
+* To ask about visual details, press **Tab** in the path field to switch to sending the image. Tab switches back to OCR. Lumen can send images through Codex and Claude. Choose a model that accepts images. An ACP agent must advertise image support or the send will fail. Lumen scales the image down to fit within 1,568 × 1,568 pixels, places it on a white background and strips metadata. The resulting JPEG can be up to 4 MiB. Press **i** during review to inspect the prepared JPEG locally. Use **+** and **−** or the wheel to zoom, arrow keys to pan and **0** to fit the image. Return or Escape goes back to the send review. Zooming leaves the attachment unchanged. Inspect the original for private details because terminal cells can hide small text. The provider may retain the image.
 
 Add a message and press Return to review it with the attached text or image preview. Scroll with Page Up and Page Down. Press **y** to send, or Escape to edit. **Ctrl+V** removes a staged attachment. A changed file needs a fresh review. Hidden files, linked files and protected credentials are excluded. Lumen sends no local path and grants no folder access. Local conversation history keeps an attachment marker. A branch copies only the visible messages.
 
@@ -349,7 +371,13 @@ Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/
 * `/dev local-packages` builds timestamped packages. `/dev local-install` prints the proposed upgrade. The separate `/dev upgrade-local` runs `./lumen local-install --apply` after confirmation and leaves APT in control of installation.
 * `lumen dev TASK --json` prints the plan without running it. For unattended builds, use the original `./lumen TASK` entry point.
 
-Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input including Shift+Return, dashboards, session recall, local diagnosis and Bluetooth verification, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. The walkthrough also saves a custom command, reviews an image, browses a reply and compares two simulated models. Screenshots go to `build/console/`.
+Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input including Shift+Return, dashboards, session recall, local diagnosis and Bluetooth verification, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. The walkthrough also saves a custom command, zooms and pans a prepared image, browses a reply and compares two simulated models. It saves and reopens a three-model team, cancels a synthesis review and then confirms a fresh one. Screenshots go to `build/console/`.
+
+### Check provider compatibility offline
+
+Run `bash desktop/console-provider-check` from the checkout with a local desktop image. It mounts the installed provider executables read-only in a disposable container with a clean home and networking disabled. Standalone executables are required. Package-manager wrappers may rely on files outside the executable. Missing CLIs are skipped.
+
+The check initializes Codex and inspects the app server’s generated turn schema, reads Antigravity’s ACP image capability and verifies that synthetic Claude and Grok requests reach their signed-out responses. It uses no subscriptions and makes no claims about signed-in model availability, billing or output quality.
 
 ### Check the installed console
 

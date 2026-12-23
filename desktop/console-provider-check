@@ -1,0 +1,117 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Check installed CLI transports against an empty account and no network.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mounts=()
+for tool in codex claude agy grok; do
+    if path=$(type -P "$tool"); then
+        binary=$(realpath -- "$path")
+        [[ -f $binary && -x $binary ]] || exit 1
+        mounts+=(-v "$binary:/opt/bin/$tool:ro")
+    else
+        echo "Skipping $tool (not installed)"
+    fi
+done
+if (( ! ${#mounts[@]} )); then echo 'No provider executables found.' >&2; exit 1; fi
+exec podman run --rm --init -i --pull=never --network=none --cpus=2 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    "${mounts[@]}" -v "$PWD/desktop/assistant_drivers.py:/check/assistant_drivers.py:ro" \
+    -w /home/lumen "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" nice -n 15 \
+    env -i HOME=/home/lumen PATH=/opt/bin:/usr/bin:/bin LC_ALL=C.UTF-8 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 timeout 90 python3 -IB - <<'PY'
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image
+
+sys.path.insert(0, '/check')
+import assistant_drivers as drivers
+
+
+def run(command, data=None):
+    return subprocess.run(command, input=data or '', capture_output=True, text=True, timeout=18)
+
+
+def handshake(command, params):
+    request = dict(jsonrpc='2.0', id=1, method='initialize', params=params)
+    # Keep stdin open for asynchronous servers. Bound the wait and child lifetime.
+    import select
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True) as child:
+        try:
+            child.stdin.write(json.dumps(request) + '\n')
+            child.stdin.flush()
+            if not select.select([child.stdout], [], [], 12)[0]:
+                raise ValueError('No response to initialize')
+            packet = json.loads(child.stdout.readline())
+            assert packet.get('id') == 1 and isinstance(packet.get('result'), dict), 'Initialize rejected'
+            return packet['result']
+        finally:
+            child.kill()
+
+
+def check(tool, binary, work):
+    buf = io.BytesIO()
+    Image.new('RGB', (16, 16), 'blue').save(buf, 'JPEG')
+    req = drivers.TurnRequest(prompt='Name this color.', image=buf.getvalue(),
+                              cwd=str(work), mcp_command='/bin/false')
+    client = dict(name='LumenAssistant', version='0.10.0')
+    if tool == 'codex':
+        reply = handshake(drivers.build_codex_command(binary, req), dict(clientInfo=client))
+        assert reply.get('userAgent'), 'Missing app-server identity'
+        schema = work/'schema'
+        run([binary, 'app-server', 'generate-json-schema', '--out', str(schema)]).check_returncode()
+        turn = json.loads((schema/'v2/TurnStartParams.json').read_text())
+        assert {'threadId', 'input', 'approvalPolicy', 'cwd', 'model', 'effort'} <= turn['properties'].keys()
+        variants = turn['definitions']['UserInput']['oneOf']
+        for block in drivers._content(req, 'codex_app_server'):
+            spec = next(item for item in variants if block['type'] in item['properties']['type']['enum'])
+            fields = spec['properties']
+            assert set(spec['required']) <= block.keys()
+            alternatives = spec.get('anyOf') or spec.get('oneOf')
+            if alternatives:
+                assert any(set(item['required']) <= block.keys() for item in alternatives), 'Input variant changed'
+            else:
+                assert block.keys() <= fields.keys()
+        return 'app-server initialized, text and image input schema checked'
+    if tool == 'agy':
+        reply = handshake(drivers.build_acp_command(binary, req),
+                          dict(protocolVersion=1, clientCapabilities={}, clientInfo=client))
+        assert reply['protocolVersion'] == 1
+        image = reply['agentCapabilities'].get('promptCapabilities', {}).get('image') is True
+        return 'ACP initialized, image input ' + ('advertised' if image else 'unavailable')
+    if tool == 'claude':
+        cfg = work/'empty.json'
+        cfg.write_text('{"mcpServers":{}}')
+        message = dict(type='user', message=dict(role='user', content=drivers._content(req, 'claude_stream')))
+        result = run(drivers.build_claude_command(binary, req, cfg), json.dumps(message) + '\n')
+        events = [json.loads(line) for line in result.stdout.splitlines() if line]
+        assert result.returncode and any(
+            event.get('type') == 'result' and event.get('is_error')
+            and (event.get('api_error') == 'no_credential' or 'not logged in' in str(event.get('result')).lower())
+            for event in events), 'Expected a structured sign-in error'
+        return 'streamed image request reached the sign-in check'
+    req.image = b''
+    result = run(drivers.build_grok_command(binary, req))
+    assert result.returncode and 'not signed in' in result.stderr.lower(), 'Expected a sign-in error'
+    return 'headless text request reached the sign-in check'
+
+
+failed = False
+for path in sorted(Path('/opt/bin').iterdir()):
+    try:
+        version = run([str(path), '--version'])
+        version.check_returncode()
+        with tempfile.TemporaryDirectory(dir=Path.home()) as folder:
+            outcome = check(path.name, str(path), Path(folder))
+        print(path.name, version.stdout.strip().splitlines()[0].removeprefix(path.name + ' '), '·', outcome, flush=True)
+    except Exception as exc:
+        print(path.name, 'failed', type(exc).__name__, str(exc)[:180], file=sys.stderr)
+        failed = True
+sys.exit(int(failed))
+PY

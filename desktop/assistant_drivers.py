@@ -1131,6 +1131,10 @@ def run_claude_turn(
                             '',
                         )
             elif etype == 'result':
+                if ev.get('is_error'):
+                    if ev.get('api_error') == 'no_credential':
+                        raise RuntimeError('Sign in to Claude Code in Actions & AI.')
+                    raise RuntimeError('Claude Code could not complete the request.')
                 res_txt = ev.get('result')
                 if isinstance(res_txt, str) and res_txt and not collected:
                     collected.append(res_txt)
@@ -1138,7 +1142,7 @@ def run_claude_turn(
                         cb.on_text_delta(res_txt)
 
         proc.wait(timeout=5.0)
-        if not collected and proc.returncode not in (0, None) and not handle._cancel_event.is_set():
+        if proc.returncode not in (0, None) and not handle._cancel_event.is_set():
             err_out = (proc.stderr.read() if proc.stderr else '').strip()
             raise RuntimeError(err_out or f'Claude CLI exited with code {proc.returncode}')
         return ''.join(collected)
@@ -1302,9 +1306,11 @@ def run_acp_turn(
         ]
         sess_res = _rpc('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
         session_id = str(sess_res.get('sessionId') or '')
-        if session_id and callable(cb.on_remote_session):
+        if not session_id:
+            raise RuntimeError('The ACP agent did not create a session.')
+        if callable(cb.on_remote_session):
             cb.on_remote_session(session_id)
-        if session_id and req.model and req.model != 'default':
+        if req.model and req.model != 'default':
             target_mid = req.model
             avail_list = (sess_res.get('models') or {}).get('availableModels') or ()
             avail_ids = {str(m.get('modelId')) for m in avail_list if isinstance(m, dict) and m.get('modelId')}
@@ -1312,15 +1318,16 @@ def run_acp_turn(
                 combined = f'{target_mid}-{req.effort}'
                 if combined in avail_ids:
                     target_mid = combined
-            try:
+            # Never route the reviewed question to an unapproved fallback model.
+            if (sess_res.get('models') or {}).get('currentModelId') != target_mid:
                 _rpc('session/set_model', {'sessionId': session_id, 'modelId': target_mid}, timeout=10.0)
-            except Exception:
-                pass
-        _rpc(
+        result = _rpc(
             'session/prompt',
             {'sessionId': session_id, 'prompt': _content(req, 'acp')},
             timeout=600.0,
         )
+        if result.get('stopReason') in ('cancelled', 'max_tokens', 'max_turn_requests', 'refusal'):
+            raise RuntimeError('The ACP agent stopped before finishing the request.')
         return ''.join(collected)
     finally:
         _finish_driver(proc, reader_thread)
@@ -1351,6 +1358,7 @@ def run_codex_turn(
     next_id = 1
     pending: dict[int, tuple[threading.Event, dict]] = {}
     turn_done = threading.Event()
+    completed = False
     collected: list[str] = []
 
     def _send(obj: dict) -> None:
@@ -1376,6 +1384,7 @@ def run_codex_turn(
         return box.get('result') if isinstance(box.get('result'), dict) else {}
 
     def _reader() -> None:
+        nonlocal completed
         for line in proc.stdout:
             raw = line.strip()
             if not raw:
@@ -1423,6 +1432,9 @@ def run_codex_turn(
                     approved = bool(cb.on_permission_request('Allow Codex action?', detail, method))
                 _send({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'decision': 'accept' if approved else 'decline'}})
             elif method == 'turn/completed':
+                turn = params.get('turn', {})
+                completed = (isinstance(turn, dict) and turn.get('status', 'completed') == 'completed'
+                             and not turn.get('error'))
                 turn_done.set()
 
         turn_done.set()
@@ -1462,6 +1474,8 @@ def run_codex_turn(
         while not turn_done.wait(0.25):
             if handle._cancel_event.is_set():
                 break
+        if not completed and not handle._cancel_event.is_set():
+            raise RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
         return ''.join(collected)
     finally:
         _finish_driver(proc, reader_thread)
@@ -1480,39 +1494,46 @@ def run_grok_turn(
         cwd=req.cwd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True,
         env=_child_env(req),
     )
     with handle._lock:
         handle._proc = proc
-    collected: list[str] = []
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        if handle._cancel_event.is_set():
-            break
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            ev = json.loads(raw)
-        except ValueError:
-            collected.append(line)
-            if callable(cb.on_text_delta):
-                cb.on_text_delta(line)
-            continue
-        if not isinstance(ev, dict):
-            continue
-        sid = ev.get('session_id') or ev.get('sessionId')
-        if isinstance(sid, str) and sid and callable(cb.on_remote_session):
-            cb.on_remote_session(sid)
-        txt = ev.get('delta') or ev.get('text') or ev.get('result')
-        if isinstance(txt, str) and txt:
-            collected.append(txt)
-            if callable(cb.on_text_delta):
-                cb.on_text_delta(txt)
-    proc.wait(timeout=5.0)
-    return ''.join(collected)
+    try:
+        collected: list[str] = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if handle._cancel_event.is_set():
+                break
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                collected.append(line)
+                if callable(cb.on_text_delta):
+                    cb.on_text_delta(line)
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get('is_error') or ev.get('type') == 'error':
+                raise RuntimeError('Grok could not complete the request.')
+            sid = ev.get('session_id') or ev.get('sessionId')
+            if isinstance(sid, str) and sid and callable(cb.on_remote_session):
+                cb.on_remote_session(sid)
+            txt = ev.get('delta') or ev.get('text') or ev.get('result')
+            if isinstance(txt, str) and txt:
+                collected.append(txt)
+                if callable(cb.on_text_delta):
+                    cb.on_text_delta(txt)
+        proc.wait(timeout=5.0)
+        if proc.returncode and not handle._cancel_event.is_set():
+            raise RuntimeError('Grok exited without completing the request. Check sign-in in Actions & AI.')
+        return ''.join(collected)
+    finally:
+        _finish_driver(proc)
 
 
 def run_fixture_turn(

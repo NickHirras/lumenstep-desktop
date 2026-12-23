@@ -8,6 +8,7 @@ from console_chat_menu import ChatMenu
 from console_cli import execute, rpc
 import console_context
 import console_attachments
+import console_image_view
 import console_tools
 import console_results
 from console_rich import markdown
@@ -176,9 +177,10 @@ class Chat:
             if item := self.attachment:
                 yield 'accent', f"{item['title']}   ·   {item['name']}   ·   {item['size']:,} bytes"
                 if item['kind'] == 'image':
-                    for row in item['preview']:
-                        if cells and len(row) > cells:
-                            row = tuple(row[x * len(row) // cells] for x in range(cells))
+                    rows = item['preview']
+                    if cells and sum(len(text) for _, text in rows[0]) > cells:
+                        rows = console_image_view.thumbnail(item['pixels'], cells)
+                    for row in rows:
                         yield row, ''
                     yield 'warning', 'The provider receives the picture and may retain it. File metadata is removed.'
                 elif item['kind'] == 'ocr':
@@ -305,6 +307,8 @@ class Chat:
             return ' Return  Read locally   Esc  Back to message'
         if self.review:
             action = self.review[1][1]
+            if action == 'send' and self.attachment and self.attachment['kind'] == 'image':
+                return ' i  Image preview   PgUp/PgDn  Review   Esc  Back to editing'
             if action == 'menu':
                 return ' ↑↓ select   Return choose   Esc dismiss   PgUp/PgDn scroll'
             if action == 'confirm-menu':

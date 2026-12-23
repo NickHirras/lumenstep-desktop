@@ -34,6 +34,12 @@ A comparison sends one reviewed question to two or three distinct models. Show e
 
 **Acceptance.** Change the model catalog between review and confirmation. No turn should start. Simulate a failure after the first submission. Identify which turns started, leave them available in the monitor and avoid retrying a submission automatically.
 
+For a team, show the assigned role next to each marked model and include the exact per-role prompts in the review. Send each assignment independently. Combining answers requires a new review with the destination and complete quoted replies. Never send a shortened preview, failed turn or private reasoning. Open the synthesis in a fresh Safe Mode conversation.
+
+Keep comparison bookmarks separate from history. Save only the group type and original turn references under a user-chosen name. Reopening a comparison must never send a request. Removing the bookmark preserves the conversations.
+
+**Acceptance.** Cancel synthesis, change a source reply during a second review and verify that neither action shares anything. Save a team, restart the broker, confirm the same original replies and verify that reopening consumes no model turns. Remove one conversation and check that its bookmark cannot be retargeted.
+
 Insert suggestions and desktop summaries as editable text only on selection. Hide desktop suggestions and summaries while sharing. Keep tool status legible without color or motion. Show counts in place of raw tool arguments and output. Offer only results recorded by the broker and revalidate the selected result before opening it.
 
 Keep a question separate from an approval. Review an option, custom answer or explicit skip against the same pending question. A click selects a row. Escape leaves the question unanswered. A branch starts in Safe Mode with a fresh scratch folder and a visible, editable excerpt. Leave grants, actions, attachments and remote sessions behind.

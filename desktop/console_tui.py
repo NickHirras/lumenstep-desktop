@@ -43,8 +43,8 @@ SESSION_COMMANDS = ('session', 'resume', 'pin', 'bookmark')
 
 def parse(text):
     raw = text.strip().removeprefix('/')
-    if raw.startswith('compare '):
-        return ['compare', raw[8:]]
+    if raw.startswith(('compare ', 'team ')):
+        return raw.split(' ', 1)
     if raw.startswith('plan '):
         return ['plan', raw[5:]]
     if raw.startswith('ask '):
@@ -55,6 +55,8 @@ def parse(text):
 def actions(data):
     """Offer commands for the exact returned IDs. Completion never submits them."""
     yield from console_services.device_actions(data)
+    if 'comparisons' in data:
+        yield from data['actions']
     for w in data.get('windows', ()):
         target = f"@{w['id']}"
         yield f'/windows focus {target}', w['title']
@@ -100,7 +102,7 @@ class Console:
         self.steps = []
         self.live = self.stream = self.trigger = None
         self.chat = None
-        self.results = self.compare = None
+        self.image_view = self.results = self.compare = None
         self.library = self.preferences = None
         self.prefs = prefs.load()
         self.pending = None
@@ -262,14 +264,14 @@ class Console:
 
         def put(y, x, value, style='text'):
             if 0 <= y < h and 0 <= x < w-1:
-                if isinstance(style, str) and style.startswith('pixel-'):
-                    color = int(style[6:])
-                    attr = palette.pair(color, color) if palette.rich else palette.styles['text']
+                if isinstance(style, tuple):
+                    from console_image_view import cell
+                    value, attr = cell(palette, style, value)
                 else:
                     attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        overlay = self.results or (self.compare if not self.chat else None)
+        overlay = self.image_view or self.results or (self.compare if not self.chat else None)
         panel = overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
@@ -341,7 +343,7 @@ class Console:
             columns = w >= WIDE_COLUMNS and top >= 18
             start = 12 if columns else 10 if banner else 3
             shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
-                         'chats', 'agents', 'preferences', 'diagnose')
+                         'compare', 'team', 'preferences', 'diagnose')
             for i, cmd in enumerate(shortcuts):
                 y = start + (i - i%2 if columns else i)
                 if y >= top:
@@ -631,7 +633,7 @@ class Console:
             template = '\n'.join([head, *rest])
             self.recipe(['save', fields[2], template])
             return
-        if '\n' in raw and not self.message and not raw.removeprefix('/').startswith('compare '):
+        if '\n' in raw and not self.message and not raw.removeprefix('/').startswith(('compare ', 'team ')):
             # Only a reviewed plan may contain several operations.
             rows = [line.strip() for line in raw.splitlines() if line.strip()]
             if raw.startswith('/plan '):
@@ -659,10 +661,32 @@ class Console:
             self.set_line('/')
             return
         verb, *args = argv
-        if verb == 'compare':
+        if verb == 'comparisons' and args and args != ['list']:
+            if self.record:
+                raise ValueError('Finish recording before managing comparisons.')
+            import console_comparisons
+            if len(args) != 2 or args[0] not in ('open', 'remove'):
+                raise ValueError('Use /comparisons list, open NAME or remove NAME.')
+            name = args[1]
+            if args[0] == 'open':
+                self.compare = Compare.restore(name, rpc)
+                self.sweep.trigger()
+            else:
+                remove = console_comparisons.remove(name)
+
+                def forget():
+                    remove()
+                    self.append([f'Forgot {name}. Conversations are still in /chats.'])
+                    self.actions = []
+
+                self.append([f'Remove the saved comparison “{name}”?', 'All conversations will remain in /chats.'])
+                self.pending = 'Remove bookmark', forget
+            self.set_line('')
+            return
+        if verb in ('compare', 'team'):
             if self.record:
                 raise ValueError('Finish recording before comparing models.')
-            self.compare = Compare(' '.join(args), rpc)
+            self.compare = Compare(' '.join(args), rpc, kind=verb)
             self.set_line('')
             self.sweep.trigger()
             return
@@ -820,7 +844,7 @@ class Console:
         self.refresh()
 
     def stop(self):
-        self.compare = self.results = None
+        self.image_view = self.compare = self.results = None
         self.library = self.preferences = None
         self.dashboard = None
         if self.stream:
@@ -865,16 +889,23 @@ class Console:
     def key(self, key):
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
+        if self.image_view:
+            if self.image_view.key(key) == 'back':
+                self.image_view = None
+            return
         if self.results:
             if self.results.key(key) == 'back':
                 self.results = None
                 self.sweep.trigger()
             return
         if self.compare and not self.chat:
+            phase, index = self.compare.phase, self.compare.index
             target = self.compare.key(key)
+            if (phase, index) != (self.compare.phase, self.compare.index):
+                self.sweep.trigger()
             if target == 'back':
                 if self.compare.phase == 'choose':
-                    self.set_line('/compare ' + self.compare.question)
+                    self.set_line('/' + self.compare.kind + ' ' + self.compare.question)
                 self.compare = None
                 self.sweep.trigger()
             elif target:
@@ -1031,6 +1062,11 @@ class Console:
         chat = self.chat
         if chat.path_draft is not None:
             return self.file_key(key)
+        if (key == 'i' and chat.review and chat.review[1][1] == 'send'
+                and chat.attachment and chat.attachment['kind'] == 'image'):
+            from console_image_view import ImageView
+            self.image_view = ImageView(chat.attachment)
+            return
         if key == '\x17' and not chat.review:
             self.results = console_results.Results(chat.state, rpc)
             self.sweep.trigger()
@@ -1104,7 +1140,7 @@ class Console:
             self.edit(key)
 
     def deadline(self):
-        if self.planner or self.preferences or self.results:
+        if self.planner or self.preferences or self.results or self.image_view:
             return None
         if self.compare and not self.chat:
             return self.compare.next_tick
@@ -1211,6 +1247,8 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
+        if self.image_view:
+            return True
         if self.results:
             self.results.paste(text)
             return True

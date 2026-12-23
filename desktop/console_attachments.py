@@ -107,22 +107,10 @@ def _image(raw, ext):
         from console_image import MAX_BYTES
         if output.tell() > MAX_BYTES:
             raise ValueError('Use a smaller image or crop.')
-        # Derive the terminal preview from the exact re-encoded bytes.
-        with Image.open(BytesIO(output.getvalue())) as preview:
-            preview.thumbnail((42, 18))
-            preview = preview.resize((preview.width, max(1, preview.height // 2)))
-            rows = []
-            for y in range(preview.height):
-                row = []
-                for x in range(preview.width):
-                    rgb = preview.getpixel((x, y))
-                    r, g, b = ((0, 2, 3, 5)[v // 64] for v in rgb)
-                    tone = 16 + 36*r + 6*g + b
-                    shade = ' ·░▒▓█'[sum(rgb) // 128]
-                    row.append((f'pixel-{tone}', shade))
-                rows.append(tuple(row))
+        from console_image_view import thumbnail
+        pixels = output.getvalue()
         return dict(kind='image', title=f'Image · {clean.width}×{clean.height} JPEG',
-                    size=output.tell(), pixels=output.getvalue(), preview=rows)
+                    size=len(pixels), pixels=pixels, preview=thumbnail(pixels))
     except (OSError, SyntaxError, Image.DecompressionBombError):
         raise ValueError('Cannot read this image. Choose a valid PNG or JPEG.') from None
 

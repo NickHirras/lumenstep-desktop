@@ -542,28 +542,39 @@ def main():
     type_in('', 'Escape', 'Escape')
     # Custom commands open an unsent draft. Only an explicit mode switch
     # shares pixels with the offline provider.
-    from test_capture_ocr import render_synthetic_inspect_card
+    import art
     fixture = runtime / 'lumen-assistant-test.json'
     fixture.write_text(json.dumps({'expect_image': True, 'reply': (
-        '## Field notes\nThe inspection card has a link and a short checklist.\n'
-        '```python\nfrom pathlib import Path\n\ncard = Path("Inspection.png")\n'
+        '## Field notes\nThe picture shows mountain ridges under a clear sky.\n'
+        '```python\nfrom pathlib import Path\n\ncard = Path("Dusk.png")\n'
         'print(card.name, card.stat().st_size)\n```\n'
-        '| Item | Status |\n| --- | --- |\n| Heading | Clear |\n| Link | Visible |')}))
+        '| Item | Status |\n| --- | --- |\n| Sky | Clear |\n| Ridges | Visible |')}))
     type_in('/commands save recap Summarize {topic} in three points', 'Return')
     expect('Save command')
     shot('command-save')
     type_in('y')
     assert call('commands', 'show', 'recap')['parameters'] == ['topic']
-    type_in('/recap topic="the inspection card"', 'Return')
-    expect('Summarize the inspection card')
+    type_in('/recap topic="the mountain scene"', 'Return')
+    expect('Summarize the mountain scene')
     tid = call('assistant', 'list')['threads'][0]['id']
-    card = render_synthetic_inspect_card(Path.home()/'Inspection.png')
+    card = Path.home()/'Dusk.png'
+    art.wallpaper(960, 540, False).write_to_png(str(card))
     ctrl('v')
     type_in(str(card), 'Tab')
     expect('Image mode')
     type_in('', 'Return', 'Return')
     expect('Send image to')
     shot('image-review')
+    type_in('i')
+    expect('Image preview')
+    shot('image-fit')
+    type_in('=', 'Right')
+    expect('2×')
+    shot('image-zoom')
+    type_in('y')
+    expect('Image preview')
+    type_in('', 'Escape')
+    expect('Send image to')
     assert not call('assistant', 'read', tid)['messages']
     type_in('y')
     expect('Ctrl+W')
@@ -596,6 +607,56 @@ def main():
     type_in('', 'Escape')
     expect('Compare replies')
     type_in('', 'Escape')
+    # Team replies stay separate until an explicit second review.
+    fixture.write_text(json.dumps({
+        'reply': 'Check the park noticeboard for trail closures and the time of the last return shuttle.',
+        'model_replies': {
+            'claude-opus-5-5': 'Start by the lake at 8 am.\n\nFollow the shaded path to the old bridge. '
+                               'Stop for breakfast there and return along the same route.',
+            'gpt-6.3-astra': 'The bridge can be busy on weekends.\n\n'
+                             'If the path is crowded, take the east loop instead. Allow another 15 minutes.',
+        },
+    }))
+    type_in('/team How should we plan a morning hike?', 'Return')
+    expect('Choose a team')
+    type_in(' ', 'Down')
+    type_in(' ', 'Down')
+    type_in(' ', 'Return')
+    expect('Review team')
+    shot('team-review')
+    type_in('y')
+    expect('Team replies')
+    expect('3/3 done')
+    shot('team')
+    type_in('s')
+    expect('Bookmark name')
+    type_in('Morning', 'Return')
+    expect('y Save')
+    assert not call('comparisons')['comparisons']
+    type_in('y')
+    assert call('comparisons')['comparisons'] == ['Morning']
+    type_in('', 'Escape')
+    before = len(call('assistant', 'list')['threads'])
+    type_in('/comparisons open Morning', 'Return')
+    expect('Team replies')
+    expect('Morning')
+    shot('team-restored')
+    type_in('m')
+    expect('Review synthesis')
+    shot('synthesis')
+    type_in('', 'Escape')
+    assert len(call('assistant', 'list')['threads']) == before
+    fixture.write_text(json.dumps({'reply': 'Choose the shaded lakeside path and turn back at the bridge.'}))
+    type_in('m')
+    type_in('y')
+    expect('Choose the shaded')
+    type_in('', 'Escape')
+    expect('Team replies')
+    type_in('', 'Escape')
+    type_in('/comparisons remove Morning', 'Return')
+    expect('Remove bookmark')
+    type_in('y')
+    assert not call('comparisons')['comparisons']
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())

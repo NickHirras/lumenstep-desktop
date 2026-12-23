@@ -25,6 +25,7 @@ WATCH = ('status', 'jobs', 'windows', 'workspace', 'audio', 'network', 'power',
 HELP = {
     'status': COMMAND_HELP['status'],
     'plan': ('REQUEST [--dry-run]', 'Turn a request into editable desktop steps'),
+    'comparisons': ('[list]', 'List saved comparisons and teams'),
     'commands': ('[list|show NAME]', 'Inspect custom slash commands'),
     'recipe': ('[list|show NAME|run NAME [key=value…]]', 'Preview a reusable desktop plan'),
     'apps': ('[SEARCH]', 'Find applications in All Apps'),
@@ -58,6 +59,7 @@ HELP = {
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'team': ('QUESTION', 'Assign roles and combine replies'),
     'compare': ('QUESTION', 'Compare replies from two or three models'),
     'preferences': ('', 'Choose colors, shortcuts and a model'),
     'session': ('[NAME|list|off|forget NAME]', 'Start or resume a named session'),
@@ -155,6 +157,13 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if custom is not None:
         return custom
     cmd, *args = words
+    if cmd == 'comparisons':
+        if not args:
+            return ('list', 'open', 'remove') if interactive else ('list',)
+        if interactive and args in (['open'], ['remove']):
+            import console_comparisons
+            return console_comparisons.names()
+        return ()
     if cmd == 'recipe':
         import console_recipes as recipes
         if not args:
@@ -263,6 +272,9 @@ def usage(args):
         if cmd == 'diagnose':
             lines.extend(["Try “Why aren't my headphones working?”",
                           'This report is read-only. Use /diagnose in Lumen to review a proposed fix.'])
+        if cmd == 'comparisons':
+            lines.extend(['In Lumen, use /compare QUESTION or /team QUESTION, then press s to save.',
+                          'Use /comparisons open NAME to resume or /comparisons remove NAME to forget.'])
         if cmd == 'commands':
             lines.extend(['In Lumen, use /commands save recap Summarize {topic} and /recap topic=Notes.',
                           'Use /commands remove NAME to review removal. Custom commands fill an editable draft.'])
@@ -326,6 +338,13 @@ def execute(argv, *, interactive=False):
     verb, *args = argv
     if verb in ('chats', 'agents'):
         return rpc(['_chat', 'library', verb, ' '.join(args)])
+    if verb == 'comparisons':
+        import console_comparisons
+        if args and args != ['list']:
+            raise ValueError('Use /comparisons open or /comparisons remove inside Lumen.')
+        names = console_comparisons.names()
+        return dict(comparisons=names, lines=names or ['No saved comparisons. Use s in /compare or /team results.'],
+                    actions=[('/comparisons open ' + shlex.quote(n), 'Resume comparison') for n in names])
     if verb == 'commands':
         import console_commands
         if args and args[0] not in ('list', 'show'):

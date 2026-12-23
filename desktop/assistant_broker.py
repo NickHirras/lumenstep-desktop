@@ -964,6 +964,12 @@ class AssistantBroker:
         """Private interactive requests. Review and apply against the same locked state."""
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
+        if args[:1] == ['team']:
+            import console_team
+            return console_team.request(self, args)
+        if args[:1] == ['comparisons']:
+            import console_comparisons
+            return console_comparisons.request(self, args)
         if args[:1] == ['compare']:
             import console_compare
             return console_compare.request(self, args)
