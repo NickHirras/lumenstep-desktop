@@ -186,6 +186,17 @@ ln -s /usr/bin/lumen-settings "$root/bin/SystemPreferences"
 install -Dm644 login/org.lumenstep.settings.desktop "$root/applications/org.lumenstep.settings.desktop"
 install -Dm644 login/org.lumenstep.assistant.desktop "$dest/usr/share/applications/org.lumenstep.assistant.desktop"
 install -Dm644 login/org.lumenstep.widgets.desktop "$dest/usr/share/applications/org.lumenstep.widgets.desktop"
+mkdir -p "$dest/usr/share/mime/packages"
+cat >"$dest/usr/share/mime/packages/org.lumenstep.widgets.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-lumenstep-widget">
+    <comment>LumenStep Widget Bundle</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.lumenwidget"/>
+  </mime-type>
+</mime-info>
+EOF
 mkdir -p "$dest/usr/share/icons/hicolor/scalable/apps"
 PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets'))"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"

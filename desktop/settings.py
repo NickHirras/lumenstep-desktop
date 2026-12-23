@@ -70,7 +70,7 @@ IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
-             desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
+             desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
              about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)

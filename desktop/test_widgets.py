@@ -882,6 +882,43 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             else:
                 subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenEditor'], check=False)
 
+        # 7b. Structured Keep on Desktop pin_object, .lumenwidget Export/Import,
+        #     desktop_enabled toggle, and System Settings -> Desktop & Dock verification!
+        _widget_rpc(sock_path, {
+            'op': 'pin_object',
+            'kind': 'note',
+            'title': 'Sprint Checklist',
+            'text': '1. Ship Desktop Widgets\n2. Verify Debian packages',
+        })
+        _wait_until(lambda: len(_widget_rpc(sock_path)['widgets']) >= 4, timeout=6.0)
+        first_wid = _widget_rpc(sock_path)['widgets'][0]['widget_id']
+        exported_bundle = Path('/tmp/exported-up-next.lumenwidget')
+        _widget_rpc(sock_path, {'op': 'widget_export', 'widget_id': first_wid, 'dest_path': str(exported_bundle)})
+        _wait_until(lambda: exported_bundle.is_file(), timeout=4.0)
+        subprocess.run(['/usr/lib/lumenstep/show-notifications', 'widgets', str(exported_bundle)], check=True)
+        _wait_until(lambda: _widget_rpc(sock_path)['studio_open'] is True, timeout=6.0)
+        _widget_rpc(sock_path, {'op': 'studio_close'})
+
+        _widget_rpc(sock_path, {'op': 'set_desktop_enabled', 'enabled': False})
+        _wait_until(lambda: _widget_rpc(sock_path)['desktop_enabled'] is False, timeout=4.0)
+        assert all(not w['visible'] for w in _widget_rpc(sock_path)['widgets'])
+        _widget_rpc(sock_path, {'op': 'set_desktop_enabled', 'enabled': True})
+        _wait_until(lambda: _widget_rpc(sock_path)['desktop_enabled'] is True, timeout=4.0)
+
+        if shell_ui == 'appkit':
+            Path('/out/show-settings').write_text('desktop\n', encoding='utf-8')
+            _wait_until(
+                lambda: subprocess.run(
+                    ['wlrctl', 'toplevel', 'find', 'app_id:LumenSettings'],
+                    capture_output=True, check=False,
+                ).returncode == 0,
+                timeout=12.0,
+            )
+            time.sleep(0.9)
+            _grim(shots_dir / 'widgets-settings-desktop-dock.png')
+            subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
+            time.sleep(0.4)
+
         # 8. Purposeful Lifetime on removal: remove all widgets -> LumenWidgets exits (0 processes)!
         final_snap = _widget_rpc(sock_path)
         for wm in final_snap['widgets']:

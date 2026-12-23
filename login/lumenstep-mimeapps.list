@@ -47,3 +47,4 @@ text/x-vcard=org.lumenstep.contacts.desktop
 application/vnd.debian.binary-package=org.lumenstep.store.desktop
 text/x-opml=org.lumenstep.reader.desktop
 text/x-opml+xml=org.lumenstep.reader.desktop
+application/x-lumenstep-widget=org.lumenstep.widgets.desktop
