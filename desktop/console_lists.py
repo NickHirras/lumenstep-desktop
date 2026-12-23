@@ -32,6 +32,7 @@ class Item:
     id: object
     label: str
     detail: str = ''
+    search: str = ''
 
 
 @dataclass
@@ -60,7 +61,7 @@ def action_command(line):
         return None
     match argv:
         case ('status' | 'windows' | 'jobs' | 'audio' | 'network' | 'power' | 'apps' | 'workspace'
-              | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'preferences' | 'widgets'
+              | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'find' | 'transcript' | 'preferences' | 'widgets'
               | 'bluetooth' | 'remote' | 'comparisons' | 'schedule' | 'workflow' | 'recipe'
               | 'commands' | 'scene' | 'settings' | 'dev',):
             return Command(argv)
@@ -95,7 +96,7 @@ class Browser:
         self.positions = {row.id: i for i, row in enumerate(spec.rows)}
         words = self.query.casefold().split()
         self.visible = spec.rows if not words else [
-            row for row in spec.rows if all(word in (row.label + ' ' + row.detail).casefold() for word in words)]
+            row for row in spec.rows if all(word in (row.label + ' ' + row.detail + ' ' + row.search).casefold() for word in words)]
         if reset:
             self.selected = self.visible[0].id if self.visible else None
         self.index = next((i for i, r in enumerate(self.visible) if r.id == self.selected), -1)

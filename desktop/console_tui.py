@@ -30,6 +30,7 @@ import console_plans as plans
 import console_recipes as recipes
 import console_commands
 import console_results
+import console_transcript
 from console_compare import Compare
 from console_plan_view import Planner
 import console_refs
@@ -165,6 +166,8 @@ class Shortcuts:
             yield 'Ctrl+O', 'Choose a file or project folder'
             yield '↑ ↓', 'Recall older or newer commands to edit'
             yield 'Ctrl+R', 'Search command history'
+            yield '/find', 'Search across the desktop'
+            yield 'Ctrl+T', 'Browse command output at an empty prompt'
             yield 'Ctrl+L', 'Clear the screen'
             yield 'Ctrl+D', 'Exit at an empty prompt, or use /exit or /quit'
             yield '', 'Lists'
@@ -183,6 +186,13 @@ class Shortcuts:
         yield 'Shift+Return', 'Insert a new line'
         yield 'Ctrl+N', 'Also insert a new line'
         yield 'Ctrl+A / E', 'Move to the start or end'
+        if not view.chat:
+            yield 'Ctrl+← / →', 'Move by word'
+            yield 'Ctrl+W', 'Delete the previous word'
+            yield 'Ctrl+K', 'Delete to the end of the line'
+            yield 'Ctrl+Y', 'Restore deleted text'
+            yield 'Ctrl+_', 'Undo an edit'
+            yield 'Alt+.', 'Insert the last argument from history'
         yield 'Ctrl+U', 'Clear the draft'
         yield 'PgUp / PgDn', 'Scroll output'
         yield 'Esc', 'Dismiss suggestions or back out'
@@ -238,7 +248,8 @@ class Shortcuts:
 class Console:
     def __init__(self, screen):
         self.screen = screen
-        self.rows = []
+        self.output = console_transcript.Output()
+        self.rows = self.output.rows
         self.sessions = Sessions()
         self.last = self.last_result = None
         self.panel = self.picker = self.project_root = self.browser = None
@@ -423,7 +434,7 @@ class Console:
     def append(self, lines, style='text'):
         self.rows.extend((style, clean(part)) for line in lines
                          for part in str(line).splitlines() or [''])
-        del self.rows[:-600]
+        self.output.trim()
         self.offset = 0
         if not self.live and not self.pending:
             self.sweep.trigger()
@@ -784,7 +795,7 @@ class Console:
 
     def session_result(self, data, previous):
         if previous != self.sessions.name:
-            self.rows.clear()
+            self.output.clear()
             self.last = self.last_result = None
             self.plan_undo = []
         self.append(data['lines'])
@@ -846,6 +857,7 @@ class Console:
         report = console_diagnose.diagnose(question, execute)
         self.set_line('')
         self.actions = []
+        self.output.begin('Local diagnosis')
         self.append(['', '❯ Local diagnosis'], 'accent')
         self.append(report['lines'])
         if report['steps']:
@@ -888,6 +900,7 @@ class Console:
 
     def submit(self):
         raw = self.line.strip()
+        self.output.begin()
         self.diagnosis = None
         if raw.removeprefix('/').startswith('recipe save ') and '\n' in raw:
             first, *rest = raw.removeprefix('/').splitlines()
@@ -926,6 +939,8 @@ class Console:
         if not argv:
             self.set_line('/')
             return
+        if argv[0] in HELP or argv[0] in INTERACTIVE:
+            self.output.begin('/' + argv[0])
         result = self._submit_command(raw, argv)
         if local_recall(argv):
             self.sessions.remember_local('/' + raw.removeprefix('/'))
@@ -933,10 +948,15 @@ class Console:
 
     def _submit_command(self, raw, argv):
         verb, *args = argv
-        if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board'):
+        if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript'):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
-            if verb == 'home':
+            if verb == 'find':
+                from console_find import Find
+                self.panel = Find(self, args)
+            elif verb == 'transcript':
+                self.panel = console_transcript.Transcript(self, args, execute)
+            elif verb == 'home':
                 self.panel = console_home.Home(self, args)
             elif verb == 'health':
                 from console_health import Health
@@ -1065,7 +1085,7 @@ class Console:
                 raise ValueError('Save or cancel the recording first.')
             return True
         if verb == 'clear':
-            self.rows.clear()
+            self.output.clear()
             self.status()
             self.sweep.trigger()
             return
@@ -1078,7 +1098,10 @@ class Console:
             return
         private = (verb in PRIVATE or verb == 'history' or (verb == 'scene' and args[:1] == ['edit'] and 'document' in args)
                    or (verb == 'workflow' and args[:1] == ['insert']))
-        self.append(['', '❯ ' + ('/' + verb if private else raw)], 'accent')
+        title = '/' + verb if private else raw
+        command = '/' + raw.removeprefix('/') if not private and (safe_command(argv) or local_recall(argv)) else ''
+        self.output.begin(title, command)
+        self.append(['', '❯ ' + title], 'accent')
         if verb == 'history':
             query = ' '.join(args).casefold()
             self.append([line for line in self.history if query in line.casefold()] or ['No matching commands.'])
@@ -1239,6 +1262,9 @@ class Console:
         if result != 'back':
             action, value = result
             if action == 'run':
+                if panel is self.panel:
+                    panel.close()
+                    self.panel = None
                 return self.choose_command(value)
             if action == 'open_chat':
                 self.open_chat(value)
@@ -1433,6 +1459,10 @@ class Console:
             elif target:
                 self.open_chat(target)
             return
+        if key == '\x14' and not (self.chat or self.line or self.live or self.pending or self.record
+                                  or self.browsing or self.search is not None):
+            self.set_line('/transcript')
+            return self.submit()
         if key in ('\x10', '\x0f') and not (self.live or self.pending or self.search is not None or self.browsing):
             if not self.chat or (key == '\x0f' and self.chat.path_draft is not None):
                 self.picker = Picker(self, files=key == '\x0f')
@@ -1547,7 +1577,7 @@ class Console:
             self.actions = []
             self.browsing = False
             if not self.chat:
-                self.rows.clear()
+                self.output.clear()
             self.sweep.trigger()
         else:
             self.selected = 0

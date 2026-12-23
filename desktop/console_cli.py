@@ -83,6 +83,8 @@ INTERACTIVE = {
     'resume': ('', 'Return to the most recently saved session'),
     'pin': ('[/COMMAND|list|remove N]', 'Pin a command or workflow in this session'),
     'bookmark': ('[list|remove N]', 'Save the last query and available counts'),
+    'find': ('[QUERY]', 'Search windows, files, apps, settings, chats and workflows'),
+    'transcript': ('[QUERY]', 'Browse, search and copy command output'),
     'history': ('[SEARCH]', 'Find commands from this session'),
     'record': ('NAME|stop|cancel', 'Record desktop actions as a workflow'),
     'clear': ('', 'Clear the transcript'),

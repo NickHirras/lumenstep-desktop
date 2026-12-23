@@ -14,6 +14,7 @@ from console_composer import matches
 from console_rich import clip, resize_split, width, wrap
 
 _EXAMPLES = {
+    'find': '/find Editor', 'transcript': '/transcript storage',
     'health': '/health save Morning', 'home': '/home customize',
     'diagnose': '/diagnose Why is my laptop running hot?',
     'board': '/board Trails', 'project': '/project ~/Studio',
