@@ -61,11 +61,13 @@ class ToolDisplayTests(unittest.TestCase):
     def test_bounded_and_supported_outcomes(self):
         message = dict(id='m', role='assistant', tools=[dict(label='Read', state='done')]*400)
         self.assertEqual(len(tools.summarize(message, True)['tools']), 12)
-        for name in ('editor_new_note_draft', 'files_reveal', 'mail_open_compose_draft',
-                     'calendar_open_event_draft', 'calendar_save_event', 'contacts_open_draft',
-                     'contacts_save_person', 'watch_play_channel', 'settings_open_page', 'screen_capture_image'):
+        for name in ('editor_new_note_draft', 'files_reveal', 'files_inspect_archive',
+                     'activity_get_snapshot', 'store_open_package', 'clip_open_trim_draft',
+                     'mail_open_compose_draft', 'calendar_open_event_draft', 'calendar_save_event',
+                     'contacts_open_draft', 'contacts_save_person', 'watch_play_channel',
+                     'settings_open_page', 'screen_capture_image'):
             with self.subTest(name=name):
-                outcomes = outcomes_for_mcp_tool(name, {}, dict(ok=True, page='sound', path='/private/報告.png'))
+                outcomes = outcomes_for_mcp_tool(name, {}, dict(ok=True, page='sound', package='htop', path='/private/報告.png'))
                 message['outcomes'] = [dict(o, id=f'out-{i}') for i, o in enumerate(outcomes, 1)]
                 row = tools.summarize(message, tid='t')
                 self.assertEqual([o['label'] for o in row['outcomes']], [o['label'] for o in outcomes])

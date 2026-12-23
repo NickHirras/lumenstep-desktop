@@ -2008,6 +2008,8 @@ def search_contacts_stores(home: Path, query: str = '', max_results: int = 40) -
                     records = raw['records']
                 elif isinstance(raw.get('People'), list):
                     records = raw['People']
+                elif isinstance(raw.get('people'), list):
+                    records = raw['people']
                 else:
                     records = [v for v in raw.values() if isinstance(v, dict)]
             elif isinstance(raw, list):

@@ -75,7 +75,8 @@ _KEY = secrets.token_bytes(32)
 _FOCUS = {
     'Editor': ('Show in Editor',), 'Files': ('Show Files',), 'Mail': ('Show Mail Draft',),
     'Calendar': ('Show Event Draft', 'Open Calendar'), 'Contacts': ('Show Contact Draft', 'Open Contacts'),
-    'Watch': ('Show Watch',),
+    'Watch': ('Show Watch',), 'Listen': ('Show Listen',),
+    'Preview': ('Show in Preview',), 'Reader': ('Open in Reader',), 'Recorder': ('Open in Recorder',),
 }
 
 
@@ -88,6 +89,15 @@ def _supported(outcome):
     if action == 'focus_app':
         app = outcome.get('app')
         return isinstance(app, str) and label in _FOCUS.get(app, ())
+    if action == 'show_focus':
+        return label == 'Show Focus Session'
+    if action == 'open_activity':
+        return label == 'Open Activity Monitor'
+    if action in ('open_reader', 'open_recorder'):
+        return label == ('Open in Reader' if action == 'open_reader' else 'Open in Recorder')
+    if action == 'open_store':
+        pkg = outcome.get('package', '')
+        return isinstance(pkg, str) and bool(re.fullmatch('[a-z0-9][a-z0-9+.-]{0,127}', pkg)) and label == f'View {pkg} in Store'
     if action == 'open_settings_page':
         page = outcome.get('page', '')
         return label == 'System Settings' and isinstance(page, str) and bool(re.fullmatch('[a-z_]{0,40}', page))
@@ -95,10 +105,18 @@ def _supported(outcome):
     if not isinstance(raw, str) or not raw.startswith('/') or not raw.isprintable() or raw != raw.strip():
         return False
     name = Path(raw).name
+    page = outcome.get('page')
+    valid_page = type(page) is int and page > 0
     return bool(name and name != '..' and (
         (action == 'open_editor' and label == f'Open {name} in Editor') or
-        (action == 'open_preview' and label == 'Open Capture in Preview') or
-        (action == 'reveal_file' and label in ('Reveal in Files', f'Reveal {name} in Files'))))
+        (action == 'open_preview' and (
+            label in ('Open Capture in Preview', 'Open Verification Sheet in Preview', f'Open {name} in Preview') or
+            (valid_page and label == f'Open p. {page} in Preview'))) or
+        (action == 'reveal_file' and label in ('Reveal in Files', f'Reveal {name} in Files')) or
+        (action == 'open_files' and label == 'Open in Files') or
+        (action == 'open_clip' and label == 'Open in Clip') or
+        (action == 'open_projectcenter' and label == f'Open {name} in ProjectCenter') or
+        (action == 'launch_project_app' and label == f'Launch {Path(raw).parent.name}')))
 
 
 def _verified(tid, message):
@@ -161,7 +179,7 @@ def activate(broker, tid, revision, token):
     # Do not hold the thread lock over D-Bus or window activation. The native
     # dispatcher checks the lock screen and file existence again at handoff.
     try:
-        if selected['action'] in ('open_editor', 'open_preview', 'reveal_file'):
+        if isinstance(selected.get('path'), str) and selected['path']:
             from lumen_mcp import is_protected_credential_path
 
             if is_protected_credential_path(selected['path'], home=broker.home_dir):
