@@ -56,6 +56,19 @@ class WelcomeTests(unittest.TestCase):
             (cell / 'capacity').write_text('81\n')
             (cell / 'status').write_text('Discharging\n')
             self.assertEqual(welcome.battery(tmp), (81, 'discharging'))
+            for name, value in (('current_now', '-1000000'), ('voltage_now', '11400000')):
+                (cell / name).write_text(value)
+            self.assertEqual(welcome.battery(tmp), (81, 'discharging, 11.4 W'))
+            (cell / 'power_now').write_text('8250000\n')
+            self.assertEqual(welcome.battery(tmp), (81, 'discharging, 8.2 W'))
+            (cell / 'capacity').write_text('9')
+            with patch.object(welcome, 'battery', return_value=welcome.battery(tmp)):
+                self.assertIn(('battery', .09, '9% (discharging, 8.2 W)', True), welcome.facts())
+            (cell / 'status').write_text('Not charging')
+            (cell / 'charge_control_end_threshold').write_text('80')
+            self.assertEqual(welcome.battery(tmp), (9, 'not charging'))
+            (cell / 'capacity').write_text('80')
+            self.assertEqual(welcome.battery(tmp), (80, 'not charging, 80% limit'))
         with patch.object(welcome, 'output', return_value='a.service loaded failed failed A'):
             self.assertEqual(welcome.notices()[0], ('Failed: a.service', 'systemctl --failed'))
 

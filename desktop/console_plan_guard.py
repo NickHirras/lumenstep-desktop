@@ -136,6 +136,60 @@ def _audio(desktop, argv):
                 f'{prior} · {current["label"]}', requested=True)
 
 
+def _power(desktop, argv):
+    settings = desktop.settings
+    # Validate against the live controls. Only the returned call has effects.
+    services.power_request(settings, argv[1:])
+    action, target = argv[1:]
+
+    def send(value):
+        services.power_request(settings, [action, value])()
+
+    if action == 'awake':
+        prior, deadline = services.awake_state(settings)
+        value = ('off', None) if target == 'off' else ('awake', 'indefinite' if target == 'on' else target)
+        label = 'Allow automatic sleep' if target == 'off' else 'Keep Awake · ' + {
+            'on': 'until turned off', 'agents': 'while agents run'}.get(target, target)
+        if prior[0] == 'unlocked':
+            label += ' · ends Keep Unlocked'
+        # Choosing the same length again restarts a timer.
+        if value == prior and target not in services.AWAKE_TIMES:
+            return Step(label + ' · No change', prior)
+
+        def restore():
+            _unchanged(services.awake_state(settings)[0] == value)
+            services.restore_awake(settings, prior, deadline)
+
+        old = services.AWAKE_MODES.get(prior[0])
+        return Step(label, prior, lambda: send(target), restore,
+                    f'Restore {old} · {prior[1]}' if old else 'Turn off Keep Awake', requested=True)
+
+    field, label = {'profile': ('profile', 'Power mode'), 'brightness': ('brightness', 'Display brightness'),
+                    'saver': ('saverActive', 'Battery Saver')}[action]
+    state = settings.power_controls.state
+    old = state.get(field)
+    value = {'brightness': int, 'saver': 'on'.__eq__}.get(action, str)(target)
+
+    def show(v):
+        return f'{v}%' if action == 'brightness' else ('on' if v else 'off') if action == 'saver' else v
+
+    # Battery Saver and the brightness keys also move the backlight. Bind the
+    # device, not its level, so an earlier step cannot expire this review.
+    bound = state['device'] if action == 'brightness' else old
+    if old == value:
+        return Step(f'{label} already {show(value)}', bound)
+
+    def restore():
+        current = settings.power_controls.state
+        _unchanged(current.get(field) == value and (action != 'brightness' or current.get('device') == bound))
+        send(str(old) if action != 'saver' else show(old))
+
+    known = old not in (None, '')
+    return Step(f'{label} → {show(value)}', bound, lambda: send(target), restore if known else None,
+                f'Restore {label.lower() if action != "saver" else label} · {show(old)}' if known else '',
+                requested=True)
+
+
 def _review(desktop, programs, argv):
     match argv:
         case ['theme', mode] if mode in VALID_MODES:
@@ -161,6 +215,9 @@ def _review(desktop, programs, argv):
             return _audio(desktop, argv)
         case ['audio', 'volume', _] | ['audio', 'mute' | 'unmute']:
             return _audio(desktop, argv)
+        case ['power', 'awake', 'on' | 'off' | '30m' | '1h' | '2h' | 'agents'] | [
+                'power', 'profile' | 'brightness' | 'saver', _]:
+            return _power(desktop, argv)
         case ['bluetooth', 'connect' | 'disconnect', target] if target.startswith('@bt-'):
             data = services.handle(desktop, ['bluetooth'])
             matches = [d for d in data['devices'] if d['target'] == target]

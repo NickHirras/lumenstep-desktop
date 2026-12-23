@@ -4,7 +4,10 @@ from collections import deque
 import curses
 from pathlib import Path
 import shutil
+import textwrap
 import time
+
+import console_services as services
 
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
@@ -49,6 +52,37 @@ def _placement(name):
     else:
         line = '██████'
     return ('      ' if 'bottom' in name else line, '      ' if 'top' in name else line)
+
+
+def _power_items(data):
+    """Rows for the controls this computer has. Each command is a draft until submitted."""
+    if not data.get('available'):
+        return
+    for ident, field, cmd, label in (('brightness', 'brightness', 'brightness', 'Display brightness'),
+                                     ('keyboard', 'kbdBrightness', 'kbd-brightness', 'Keyboard backlight')):
+        level = data.get(field)
+        if level is not None:
+            editable = bool(data.get('editable' if ident == 'brightness' else 'kbdEditable'))
+            yield dict(id=ident, label=label, level=level, low=int(ident == 'brightness'), verb=cmd,
+                       editable=editable, value='' if editable else 'Read only')
+    mode = data.get('stayAwakeMode')
+    if mode:
+        yield dict(id='awake', label='Stay awake', value=services.power_awake(data),
+                   command='/power awake ' + ('1h' if mode == 'off' else 'off'))
+        # Only the prompt's review can pause the idle lock.
+        yield dict(id='unlocked', label='Keep Unlocked', value='On' if mode == 'unlocked' else 'Off',
+                   command='/power keep-unlocked ' + ('off' if mode == 'unlocked' else '1h'))
+    if profile := services.power_profile(data):
+        others = [p for p in data.get('profiles') or () if p != profile] if data.get('profileEditable') else []
+        labels = dict(zip(services.POWER_PROFILES, ('Power Saver', 'Balanced', 'Performance')))
+        order = list(data.get('profiles') or ())
+        following = order[(order.index(profile) + 1) % len(order)] if others and profile in order else None
+        yield dict(id='profile', label='Power mode', value=labels.get(profile, profile),
+                   command=f'/power profile {following}' if following else None)
+    if data['hasBattery'] and data.get('saverActive') is not None:
+        yield dict(id='saver', label='Battery Saver', value='On' if data['saverActive'] else 'Off',
+                   command='/power saver ' + ('off' if data['saverActive'] else 'on'))
+    yield dict(id='open', label='Open Power Settings', value='', command='/power open')
 
 
 class Samples:
@@ -132,6 +166,8 @@ class Dashboard:
         self.items = []
         self.index = self.scroll = 0
         self.cells = {}
+        self.levels = {}
+        self.peek = False
         self.page = 1
         self.note = ''
 
@@ -164,6 +200,17 @@ class Dashboard:
                           for kind in ('outputs', 'inputs') for d in data.get(kind, ())]
         elif self.topic == 'windows':
             self.items = sorted(data.get('windows', ()), key=lambda w: w['workspace'])
+        elif self.topic == 'power':
+            self.items = list(_power_items(data))
+            now = time.monotonic()
+            for row in self.items:
+                # The backlight settles after a short delay. Keep repeated
+                # arrow presses relative to the level already requested.
+                level, due = self.levels.get(row['id'], (None, 0))
+                if row.get('level') == level or now >= due:
+                    self.levels.pop(row['id'], None)
+                else:
+                    row['level'] = level
         else:
             self.items = data.get('jobs', [])
         if previous is not None:
@@ -185,7 +232,9 @@ class Dashboard:
         if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE):
             step = 1 if key in (curses.KEY_UP, curses.KEY_DOWN) else self.page
             delta = step if key in (curses.KEY_DOWN, curses.KEY_NPAGE) else -step
-            if self.items:
+            # A short terminal may not fit the readings above the first control.
+            self.peek = bool(self.items and self.index == 0 and delta < 0 and (self.scroll or self.peek))
+            if self.items and not self.peek:
                 self.index = min(len(self.items)-1, max(0, self.index + delta))
             else:
                 self.scroll = max(0, self.scroll + delta)
@@ -194,9 +243,21 @@ class Dashboard:
             return
         if self.topic == 'network' and key in ENTER:
             return '/network open'
+        if self.topic == 'power' and self.items and key in ('a', 's'):
+            mode, saver = self.data.get('stayAwakeMode'), self.data.get('saverActive')
+            if key == 'a' and mode:
+                self.fetch(['power', 'awake', '1h' if mode == 'off' else 'off'])
+            elif key == 's' and self.data['hasBattery'] and saver is not None:
+                self.fetch(['power', 'saver', 'off' if saver else 'on'])
+            else:
+                return
+            self.refresh()
+            return
         if not self.items or self.index < 0:
             return
         row = self.items[self.index]
+        if self.topic == 'power':
+            return self._power_key(row, key)
         if self.topic == 'windows' and key in ENTER:
             return f"/windows focus @{row['id']}"
         if self.topic == 'jobs' and row['can_show'] and key in ENTER:
@@ -222,6 +283,21 @@ class Dashboard:
         self.fetch([*cmd, row['target']])
         self.refresh()
 
+    def _power_key(self, row, key):
+        if 'level' not in row:
+            return row['command'] if key in ENTER else None
+        if not row['editable']:
+            return
+        if key in ENTER:
+            return f"/power {row['verb']} {row['level']}"
+        if key not in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            return
+        level = max(row['low'], min(100, row['level'] + (-5 if key == curses.KEY_LEFT else 5)))
+        if level != row['level']:
+            self.fetch(['power', row['verb'], str(level)])
+            self.levels[row['id']] = level, time.monotonic() + 1.5
+            self.refresh()
+
     def _controls(self, w):
         if self.data.get('redacted'):
             return ''
@@ -238,6 +314,18 @@ class Dashboard:
             return '↑↓ Select  Enter Focus' if w < 34 else '↑↓ Select   Enter Fill focus'
         if self.topic == 'jobs':
             return '↑↓ Select' + ('  Enter Show' if row['can_show'] else '')
+        if self.topic == 'power':
+            hint = '↑↓' if w < 42 else '↑↓ Select '
+            if row.get('editable'):
+                hint += '  ←→ ±5'
+            elif row.get('command'):
+                hint += '  Enter Fill'
+            if self.data.get('stayAwakeMode'):
+                hint += '  a Awake' if w < 60 else '   a ' + (
+                    'Keep Awake 1 hr' if self.data['stayAwakeMode'] == 'off' else 'Allow sleep')
+            if self.data['hasBattery'] and self.data.get('saverActive') is not None and w >= 32:
+                hint += '  s Saver' if w < 60 else '   s Battery Saver'
+            return hint
         if not row['available']:
             return '↑↓ Select  Unavailable'
         if not row['selected']:
@@ -268,6 +356,29 @@ class Dashboard:
             signal = f'{level} dBm' if level is not None else 'Unavailable'
             rows.append(('Signal    ' + signal, None, ''))
         rows.extend((line, None, '') for line in lines[0 if demo else 1:])
+        return summary, rows
+
+    def _power(self, w, roomy):
+        data = self.data
+        if not self.items:
+            return '', [(line, None, '') for line in data.get('lines', ())]
+        summary = services.power_source(data)
+        rows = []
+        if data['hasBattery'] and data.get('capacity') is not None:
+            rows.append(('Battery', None, self._bar(data['capacity'], 100, w)))
+        for line in (services.power_health(data), services.power_rule(data)):
+            rows.extend((part, None, '') for part in textwrap.wrap(line, w-6))
+        rows.append(('', None, ''))
+        for i, row in enumerate(self.items):
+            meter = self._bar(row['level'], 100, w) if 'level' in row else ''
+            if w >= 54:
+                rows.append((f"{row['label']:<22}{row['value']}", i, meter))
+            else:
+                rows.append((row['label'], i, meter))
+                if row['value']:
+                    rows.append((row['value'], i, ''))
+            if roomy and i + 1 < len(self.items):
+                rows.append(('', None, ''))
         return summary, rows
 
     def _cards(self, w, roomy):
@@ -331,13 +442,20 @@ class Dashboard:
             rows = [(part, None, '') for part in wrap('Details hidden while sharing', w-6)]
         elif self.topic in ('status', 'network'):
             summary, rows = self._graphs(w, roomy)
+        elif self.topic == 'power':
+            # Keep every control on one screen when a single gap would not fit.
+            summary, rows = self._power(w, roomy)
+            if roomy and len(rows) > space:
+                summary, rows = self._power(w, False)
         else:
             summary, rows = self._cards(w, roomy)
 
         self.page = max(1, space // (3 if roomy else 2)) if self.items else space
         selected = [j for j, (_, i, _) in enumerate(rows) if i == self.index]
-        if selected:
-            self.scroll = min(selected[0], max(self.scroll, selected[-1]+1-space))
+        if selected and not self.peek:
+            # Show the readings above the first control again on the way back up.
+            first = 0 if self.index == 0 and selected[-1] < space else selected[0]
+            self.scroll = min(first, max(self.scroll, selected[-1]+1-space))
         self.scroll = max(0, min(self.scroll, len(rows)-space))
         put(2, 2, clip(summary, w-(7 if len(rows) > space else 3)), 'accent')
         if len(rows) > space:

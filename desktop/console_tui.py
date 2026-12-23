@@ -37,7 +37,7 @@ ERRORS = (OSError, RuntimeError, ValueError)
 PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
 
 
-DASHBOARDS = ('status', 'audio', 'windows', 'jobs', 'network')
+DASHBOARDS = ('status', 'audio', 'windows', 'jobs', 'network', 'power')
 SESSION_COMMANDS = ('session', 'resume', 'pin', 'bookmark')
 
 
@@ -686,7 +686,8 @@ class Console:
         self.actions = [(command, label) for command, label in actions(data) if command.isprintable()]
         if argv == ['status'] and not data.get('redacted'):
             self.actions.extend([('/jobs', 'Live activities'), ('/network', 'Connection details'),
-                                 ('/audio', 'Sound controls'), ('/windows', 'Workspace layout')])
+                                 ('/audio', 'Sound controls'), ('/power', 'Battery and Keep Awake'),
+                                 ('/windows', 'Workspace layout')])
         if argv == ['doctor']:
             self.actions.extend(('/doctor ' + topic, 'Inspect service') for topic in CHOICES['doctor'])
 

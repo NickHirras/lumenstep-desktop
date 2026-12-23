@@ -117,8 +117,18 @@ def update_network_detail(menu, data):
     info.set_visible(bool(detail))
 
 
+# What the panel shows until the power manager has observed the hardware.
+IDLE_POWER = dict(
+    manualSaver=False, autoSaver=True, autoSaverPercent=power.LOW_BATTERY_PERCENT,
+    stayAwakeMode='off', stayAwakeDuration='1h', stayAwakeRemaining=None,
+    effectiveKeepAwake=False, effectiveKeepUnlocked=False, autoAwakeReasons=[],
+    agentKeepAwake=True, sshKeepAwakeAc=True, activeRuleSource='ac',
+    displayOffSeconds=0, lockDelaySeconds=0, sleepDelaySeconds=0, lidAction='suspend',
+)
+
+
 class PowerControls:
-    """One live battery snapshot and seat request path for both renderers."""
+    """One live power snapshot and request path for both renderers and the console."""
     def __init__(self, settings, can_edit):
         self.settings = settings
         self.can_edit = can_edit
@@ -126,7 +136,8 @@ class PowerControls:
         self.popup = None
         self.output = self.sent = None
         self.serial = 0
-        self.timer = 0
+        self.timer = self.kbd_timer = 0
+        self.notice = ''
 
     def _live_context(self):
         profiles = None
@@ -139,6 +150,11 @@ class PowerControls:
         saver_active = getattr(saver, 'saver_active', None) is True
         return profiles, saver_active
 
+    def _manager_state(self):
+        snapshot = getattr(getattr(self.settings, 'power_manager', None), 'snapshot', None)
+        live = snapshot() if callable(snapshot) else None
+        return dict(IDLE_POWER, **live) if isinstance(live, dict) else dict(IDLE_POWER)
+
     def update(self, state, *, profiles=None, saver_active=None):
         if profiles is None or saver_active is None:
             live_profiles, live_saver = self._live_context()
@@ -147,90 +163,153 @@ class PowerControls:
             if saver_active is None:
                 saver_active = live_saver
         battery = state['battery']
-        light = state['backlight'] or {}
+        light = state.get('backlight') or {}
+        keyboard = state.get('kbd_backlight') or {}
+        manager = self._manager_state()
+        has_battery = bool(battery['present'])
         adapter = battery.get('ac_online')
-        source = 'Plugged in' if adapter else 'On battery' if adapter is False else 'Battery'
-        if saver_active and not adapter and battery.get('status') not in ('Charging', 'Full'):
-            source = f'{source} · Battery Saver'
-        # Source is labeled separately here, unlike the one-line tooltip.
-        summary = power.format_battery(dict(battery, ac_online=None))
-        avail_profiles = list(profiles.get('profiles', ())) if isinstance(profiles, dict) and profiles.get('available') else []
+        discharging = power.is_discharging(battery)
+        if not has_battery:
+            source, summary = 'AC power', 'Desktop power · Plugged in'
+        else:
+            source = 'Plugged in' if adapter else 'On battery' if adapter is False else 'Battery'
+            # Source is labeled separately here, unlike the one-line tooltip.
+            summary = power.format_battery(dict(battery, ac_online=None))
+        if manager['effectiveKeepUnlocked']:
+            source += ' · Keep Unlocked'
+        elif saver_active and discharging:
+            source += ' · Battery Saver'
+        elif manager['effectiveKeepAwake']:
+            source += ' · Keep Awake'
+        available = isinstance(profiles, dict) and profiles.get('available')
+        avail_profiles = list(profiles.get('profiles', ())) if available else []
         active_profile = profiles.get('active') if avail_profiles and profiles.get('active') in avail_profiles else ''
         editable = bool(self.can_edit())
         self.state = dict(
-            present=battery['present'],
+            manager,
+            # Every computer has power controls. False still dismisses the native popover.
+            present=True,
+            hasBattery=has_battery,
             source=source,
             summary=summary,
             capacity=battery.get('capacity'),
             charging=battery.get('status') in ('Charging', 'Full'),
+            acOnline=power.on_external_power(battery),
+            powerWatts=battery.get('power_watts') if battery.get('status') in ('Charging', 'Discharging') else None,
+            healthPercent=battery.get('health_percent'),
+            cycleCount=battery.get('cycle_count'),
+            chargeLimitSupported=bool(battery.get('charge_limit_supported')),
+            chargeLimit=battery.get('charge_limit'),
             timeToEmpty=battery.get('time_to_empty'),
             timeToFull=battery.get('time_to_full'),
             saverActive=bool(saver_active),
             device=light.get('device', ''),
             brightness=light.get('percent', 0),
             editable=bool(light and editable),
+            kbdDevice=keyboard.get('device', ''),
+            kbdBrightness=keyboard.get('percent', 0),
+            kbdEditable=bool(keyboard and editable),
             profiles=avail_profiles,
             profileLabels=[power.PROFILE_SHORT_LABELS.get(p, p) for p in avail_profiles],
             profile=active_profile,
             profileEditable=bool(len(avail_profiles) >= 2 and editable),
+            tlpActive=bool(profiles.get('tlp_active')) if isinstance(profiles, dict) else False,
+            sessionEditable=editable,
+            stayAwakeDetail=self.notice or power.stay_awake_detail(manager),
         )
         if self.popup:
-            if battery['present']:
-                self.popup.anchor.set_has_tooltip(False)
-                self.popup.update(self.state)
-            else:
-                self.popup.close()
+            self.popup.anchor.set_has_tooltip(False)
+            self.popup.update(self.state)
         if self.output:
             self.sync()
 
+    def refresh(self):
+        state = power.read_power_state()
+        self.update(state)
+        self.settings.sync_power_indicator(state['battery'])
+
     def change(self, device, value):
-        if not (self.state.get('editable') and self.state['present'] and device == self.state['device']
+        if not (self.state.get('editable') and device == self.state['device']
                 and type(value) is int and 1 <= value <= 100):
             return
         if self.timer:
             GLib.source_remove(self.timer)
         self.timer = GLib.timeout_add(100, self.commit, device, value)
 
+    def change_kbd_brightness(self, value):
+        if not (self.state.get('kbdEditable') and type(value) is int and 0 <= value <= 100):
+            return
+        if self.kbd_timer:
+            GLib.source_remove(self.kbd_timer)
+        self.kbd_timer = GLib.timeout_add(100, self.commit_kbd, self.state['kbdDevice'], value)
+
     def change_profile(self, profile):
-        if not (self.state.get('profileEditable') and self.state.get('present')
+        if not (self.state.get('profileEditable')
                 and isinstance(profile, str) and profile in self.state.get('profiles', ())):
             return
-        setter = getattr(self.settings, 'set_power_mode', None)
-        if callable(setter):
-            setter(profile)
+        self.settings.set_power_mode(profile)
+
+    def set_battery_saver(self, enabled):
+        if type(enabled) is not bool or not self.state.get('hasBattery') or not self.can_edit():
+            return
+        profiles, _ = self._live_context()
+        try:
+            self.settings.power_manager.set_manual_saver(enabled, profiles=profiles)
+        except OSError as error:
+            self.settings.error(f'Battery Saver could not be saved. {error}')
+        self.settings.power_changed()
+
+    def set_stay_awake(self, mode, duration=None):
+        if (mode not in power.STAY_AWAKE_MODES or duration not in (None, *power.STAY_AWAKE_DURATIONS)
+                or not self.can_edit()):
+            return
+        accepted = self.settings.power_manager.set_stay_awake(mode, duration)
+        self.notice = '' if accepted else 'The battery is too low. Connect a power source first.'
+        self.settings.power_changed()
 
     def commit(self, device, value):
         self.timer = 0
         # Hotplug between press and release must never retarget a drag.
         current = power.read_power_state()
         light = current['backlight']
-        if current['battery']['present'] and light and light['device'] == device and self.can_edit():
-            saver = getattr(self.settings, 'battery_saver', None)
-            note = getattr(saver, 'note_manual_brightness', None)
-            if callable(note):
-                note(value)
-            self.settings.request(f'brightness {value}'.encode())
-            # Publish actual hardware readback even if the request was denied
-            # or rounded back to the previous setting on a coarse display.
-            self.sent = None
-            GLib.timeout_add(450, self.settings.refresh_once)
+        if light and light['device'] == device and self.can_edit():
+            self.settings.power_manager.note_brightness(value)
+            self._request(f'brightness {value}')
         else:
             self.update(current)
         return False
 
+    def commit_kbd(self, device, value):
+        self.kbd_timer = 0
+        current = power.read_power_state()
+        keyboard = current.get('kbd_backlight')
+        if keyboard and keyboard['device'] == device and self.can_edit():
+            self.settings.battery_saver.note_manual_kbd_brightness(value)
+            self._request(f'kbd-brightness {value}')
+        else:
+            self.update(current)
+        return False
+
+    def _request(self, command):
+        self.settings.request(command.encode('ascii'))
+        # Publish actual hardware readback even if the request was denied
+        # or rounded back to the previous setting on a coarse display.
+        self.sent = None
+        GLib.timeout_add(450, self.settings.refresh_once)
+
     def open(self, button):
+        self.notice = ''
         self.update(power.read_power_state())
-        if self.state['present']:
-            bt = getattr(self.settings, 'bluetooth_controls', None)
-            if bt is not None:
-                bt.hide()
-            net = getattr(self.settings, 'network_controls', None)
-            if net is not None:
-                net.hide()
-            if self.popup:
-                self.popup.close()
-            self.popup = PowerPopover(self, button)
-            self.popup.show()
+        bt = getattr(self.settings, 'bluetooth_controls', None)
+        if bt is not None:
+            bt.hide()
+        net = getattr(self.settings, 'network_controls', None)
+        if net is not None:
+            net.hide()
+        if self.popup:
+            self.popup.close()
+        self.popup = PowerPopover(self, button)
+        self.popup.show()
 
     def native(self, layers, message):
         if message['kind'] == 'powerControls':
@@ -240,8 +319,16 @@ class PowerControls:
             action = message.get('action')
             if action == 'brightness':
                 self.change(message.get('device'), message.get('value'))
+            elif action == 'kbdBrightness':
+                self.change_kbd_brightness(message.get('value'))
             elif action == 'profile':
                 self.change_profile(message.get('profile'))
+            elif action == 'batterySaver':
+                # Property lists carry numbers, so accept 0 and 1 as well.
+                if message.get('enabled') in (0, 1):
+                    self.set_battery_saver(bool(message['enabled']))
+            elif action == 'stayAwake':
+                self.set_stay_awake(message.get('mode'), message.get('duration'))
             elif action in ('dismiss', 'settings'):
                 self.output = None
                 if action == 'settings':
@@ -251,6 +338,7 @@ class PowerControls:
         self.output, self.anchor = message['output'], message['x']
         self.serial += 1
         self.sent = None
+        self.notice = ''
         self.update(power.read_power_state())
 
     def sync(self):
@@ -260,8 +348,76 @@ class PowerControls:
         if self.sent != self.state:
             self.layers.send('powerControls', output=self.output, x=self.anchor, serial=self.serial, **self.state)
             self.sent = self.state
-        if not self.state['present']:
-            self.output = None
+
+
+def _choice_css(pal):
+    accent, focus = _hex(pal['accent']), _hex(pal['fg_primary'])
+    ink = _hex(pal.get('accent_fg', (255, 255, 255)))
+    return f"""
+      popover button.power-choice {{ border: 2px solid transparent; padding: 4px 6px; }}
+      popover button.power-choice label {{ font-size: 12px; }}
+      popover button.power-choice:checked {{ background: {accent}; }}
+      popover button.power-choice:checked label {{ color: {ink}; font-weight: 600; }}
+      popover button.power-choice:focus {{ border-color: {focus}; }}
+    """.encode()
+
+
+class ChoiceRow(Gtk.Box):
+    """Joined choices with one Tab stop, matching the native segments."""
+    def __init__(self, group, choose):
+        super().__init__(spacing=4)
+        self.set_homogeneous(True)
+        self.group, self.choose = group, choose
+        self.buttons = {}
+        self.active = None
+        self.syncing = False
+
+    def update(self, values, titles, names, active, sensitive=True):
+        if list(self.buttons) != list(values):
+            for child in self.get_children():
+                child.destroy()
+            self.buttons = {}
+            for value, title, name in zip(values, titles, names):
+                button = Gtk.ToggleButton(label=title)
+                button.set_size_request(-1, 32)
+                button.get_style_context().add_class('power-choice')
+                button.get_accessible().set_name(f'{self.group}: {name}')
+                if title != name:
+                    button.set_tooltip_text(name)
+                button.connect('toggled', self._toggled, value)
+                button.show()
+                self.pack_start(button, True, True, 0)
+                self.buttons[value] = button
+        self.active = active
+        self.syncing = True
+        for value, button in self.buttons.items():
+            button.set_active(value == active)
+            button.set_sensitive(sensitive)
+        self.syncing = False
+
+    def _toggled(self, button, value):
+        if self.syncing:
+            return
+        focused = button.has_focus() or self.stop.has_focus()
+        changed, self.active = value != self.active, value
+        self.syncing = True
+        for other, choice in self.buttons.items():
+            choice.set_active(other == value)
+        self.syncing = False
+        if focused:
+            button.grab_focus()
+        if changed:
+            self.choose(value)
+
+    @property
+    def stop(self):
+        return self.buttons.get(self.active) or next(iter(self.buttons.values()))
+
+    def step(self, focus, delta):
+        order = list(self.buttons.values())
+        target = order[(order.index(focus) + delta) % len(order)]
+        target.grab_focus()
+        target.clicked()
 
 
 class PowerPopover:
@@ -280,15 +436,25 @@ class PowerPopover:
         self.summary = Gtk.Label(xalign=0)
         self.summary.set_line_wrap(True)
         self.summary.set_max_width_chars(32)
-        self.mode_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.mode_section.set_no_show_all(True)
+        self.gauge = Gtk.DrawingArea()
+        self.gauge.set_size_request(-1, 8)
+        self.gauge.connect('draw', self.draw_gauge)
+
+        self.stay_label = Gtk.Label(xalign=0)
+        self.stay = ChoiceRow('Stay awake', self.choose_stay)
+        self.duration = ChoiceRow('Stay awake duration', self.choose_duration)
+        self.detail = Gtk.Label(xalign=0)
+        self.detail.set_ellipsize(Pango.EllipsizeMode.END)
+        self.detail.get_style_context().add_class('note')
+
         self.mode_label = Gtk.Label(label='Power mode', xalign=0)
-        self.mode_box = Gtk.Box(spacing=4)
-        self.mode_box.set_homogeneous(True)
-        self.mode_section.pack_start(self.mode_label, False, False, 0)
-        self.mode_section.pack_start(self.mode_box, False, False, 0)
-        self.mode_buttons = {}
-        self._syncing_modes = False
+        self.modes = ChoiceRow('Power mode', owner.change_profile)
+        self.saver = Gtk.ToggleButton(label='Battery Saver')
+        self.saver.set_size_request(-1, 32)
+        self.saver.get_style_context().add_class('power-choice')
+        self.saver.get_accessible().set_name('Battery Saver')
+        self.saver_changed = self.saver.connect('toggled', lambda b: owner.set_battery_saver(b.get_active()))
+
         self.label = Gtk.Label(label='Display brightness (%)', xalign=0)
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
         self.scale.set_draw_value(False)
@@ -308,14 +474,27 @@ class PowerPopover:
         self.button.set_size_request(-1, 32)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_size_request(min(POPOVER_WIDTH, self.panel.get_allocated_width()-48), -1)
-        for widget in (self.source, self.summary, Gtk.Separator(), self.mode_section, self.label, self.line, self.button):
+        for widget in (self.source, self.summary, self.gauge, Gtk.Separator(),
+                       self.stay_label, self.stay, self.duration, self.detail,
+                       self.mode_label, self.modes, self.saver,
+                       self.label, self.line, self.button):
             box.pack_start(widget, False, False, 0)
         self.view.add(box)
+        self.css = Gtk.CssProvider()
+        self.css.load_from_data(_choice_css(_conn_palette(owner.settings)))
+        self.screen = anchor.get_screen()
+        Gtk.StyleContext.add_provider_for_screen(self.screen, self.css, 950)
         self.changed = self.scale.connect('value-changed', self.edit)
         self.device = None
         self.tracking = False
         self.scale.connect('button-press-event', self.track)
         self.scale.connect('button-release-event', self.release)
+
+    def draw_gauge(self, area, ctx):
+        state = self.owner.state
+        if state.get('capacity') is not None:
+            power.draw_battery_gauge(area, ctx, state['capacity'], state['charging'])
+        return True
 
     def track(self, *_):
         self.tracking = True
@@ -327,56 +506,53 @@ class PowerPopover:
     def edit(self, scale):
         self.owner.change(self.device, round(scale.get_value()))
 
-    def _select_mode(self, btn, profile):
-        if self._syncing_modes:
-            return
-        if not btn.get_active():
-            if self.owner.state.get('profile') == profile:
-                self._syncing_modes = True
-                btn.set_active(True)
-                self._syncing_modes = False
-            return
-        self.owner.change_profile(profile)
+    def choose_stay(self, mode):
+        self.owner.set_stay_awake(mode, self.owner.state['stayAwakeDuration'])
 
-    def _sync_modes(self, state):
-        profiles = state.get('profiles') or []
-        labels = state.get('profileLabels') or []
-        editable = bool(state.get('profileEditable'))
-        if len(profiles) < 2:
-            self.mode_section.set_visible(False)
-            return
-        if list(self.mode_buttons) != list(profiles):
-            for child in list(self.mode_box.get_children()):
-                self.mode_box.remove(child)
-            self.mode_buttons.clear()
-            for prof, title in zip(profiles, labels):
-                btn = Gtk.ToggleButton(label=title)
-                btn.set_size_request(-1, 32)
-                btn.get_accessible().set_name(f'Power mode: {power.PROFILE_LABELS.get(prof, title)}')
-                btn.connect('toggled', self._select_mode, prof)
-                btn.show()
-                self.mode_box.pack_start(btn, True, True, 0)
-                self.mode_buttons[prof] = btn
-        active = state.get('profile')
-        self._syncing_modes = True
-        for prof, btn in self.mode_buttons.items():
-            btn.set_active(prof == active)
-            btn.set_sensitive(editable)
-        self._syncing_modes = False
-        self.mode_label.show()
-        self.mode_box.show()
-        self.mode_section.show()
+    def choose_duration(self, duration):
+        self.owner.set_stay_awake(self.owner.state['stayAwakeMode'], duration)
+
+    def update_stay(self, state):
+        editable, mode = state['sessionEditable'], state['stayAwakeMode']
+        name = power.STAY_AWAKE_NAMES[power.STAY_AWAKE_MODES.index(mode)]
+        self.stay_label.set_text('Stay awake' if editable else f'Stay awake · {name}')
+        self.stay.update(power.STAY_AWAKE_MODES, power.STAY_AWAKE_TITLES, power.STAY_AWAKE_NAMES, mode)
+        self.duration.update(power.STAY_AWAKE_DURATIONS, power.STAY_AWAKE_DURATION_TITLES,
+                             power.STAY_AWAKE_DURATION_NAMES, state['stayAwakeDuration'])
+        self.stay.set_visible(editable)
+        self.duration.set_visible(editable and mode != 'off')
+        self.detail.set_text(state['stayAwakeDetail'])
+        self.detail.set_tooltip_text(', '.join(state['autoAwakeReasons']) or None)
+        self.detail.set_visible(bool(state['stayAwakeDetail']))
 
     def update(self, state):
         self.summary.set_markup('<b>' + GLib.markup_escape_text(state['summary']) + '</b>')
-        self.source.set_text(state['source'])
-        self._sync_modes(state)
-        self.line.set_visible(state['editable'])
+        self.source.set_text(power.power_caption(state))
+        self.gauge.set_visible(state['hasBattery'] and state['capacity'] is not None)
+        self.gauge.queue_draw()
+        self.update_stay(state)
+
+        modes = len(state['profiles']) >= 2
+        if modes:
+            names = [power.PROFILE_LABELS.get(p, p) for p in state['profiles']]
+            self.modes.update(state['profiles'], state['profileLabels'], names,
+                              state['profile'], state['profileEditable'])
+        self.mode_label.set_visible(modes)
+        self.modes.set_visible(modes)
+        with self.saver.handler_block(self.saver_changed):
+            self.saver.set_active(state['saverActive'] or state['manualSaver'])
+        self.saver.set_sensitive(state['sessionEditable'])
+        self.saver.set_visible(state['hasBattery'] and not modes)
+
         value = state['brightness']
+        self.line.set_visible(state['editable'])
+        self.label.set_visible(bool(state['hasBattery'] or state['editable'] or value))
         self.label.set_text('Display brightness (%)' if state['editable'] else
                             f'Display brightness · {value}%' if value else 'Display brightness unavailable')
-        if not state['editable'] and self.panel.get_focus() in (self.scale, self.exact):
-            self.button.grab_focus()
+        focus = self.panel.get_focus()
+        if focus is not None and focus not in self.order() and self.view.get_visible():
+            if not any(focus in row.buttons.values() for row in self.rows()):
+                self.button.grab_focus()
         if self.tracking or self.owner.timer or self.exact.has_focus():
             return
         self.device = state['device']
@@ -393,31 +569,55 @@ class PowerPopover:
         self.view.show_all()
         self.update(self.owner.state)
         self.view.popup()
-        (self.scale if self.owner.state['editable'] else self.button).grab_focus()
+        self.order()[0].grab_focus()
+
+    def rows(self):
+        """Choice rows that accept input now."""
+        return [row for row in (self.stay, self.duration, self.modes)
+                if row.get_visible() and row.buttons and row.stop.get_sensitive()]
+
+    def order(self):
+        stops = [row.stop for row in self.rows()]
+        if self.saver.get_visible() and self.saver.get_sensitive():
+            stops.append(self.saver)
+        if self.line.get_visible():
+            stops += [self.scale, self.exact]
+        return [*stops, self.button]
 
     def key(self, _, event):
         if event.keyval == Gdk.KEY_Escape:
             self.close()
             return True
         focus = self.panel.get_focus()
+        row = next((row for row in self.rows() if focus in row.buttons.values()), None)
         if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
-            modes = [btn for btn in self.mode_buttons.values()
-                     if self.mode_section.get_visible() and btn.get_sensitive()]
-            order = [*modes, *([self.scale, self.exact] if self.line.get_visible() else []), self.button]
-            step = -1 if event.state & Gdk.ModifierType.SHIFT_MASK else 1
-            index = order.index(focus) if focus in order else -1
-            order[(index + step) % len(order)].grab_focus()
+            order = self.order()
+            back = event.keyval == Gdk.KEY_ISO_Left_Tab or event.state & Gdk.ModifierType.SHIFT_MASK
+            current = row.stop if row else focus
+            index = order.index(current) if current in order else -1
+            order[(index + (-1 if back else 1)) % len(order)].grab_focus()
             return True
         # Layer-shell sends key presses to the popup grab, before its child.
+        if row:
+            step = {Gdk.KEY_Left: -1, Gdk.KEY_Up: -1, Gdk.KEY_Right: 1, Gdk.KEY_Down: 1}.get(event.keyval)
+            if step:
+                if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and row.get_direction() == Gtk.TextDirection.RTL:
+                    step = -step
+                row.step(focus, step)
+                return True
         if focus == self.scale:
             values = {Gdk.KEY_Home: 1, Gdk.KEY_End: 100, Gdk.KEY_Left: self.scale.get_value()-1,
                       Gdk.KEY_Right: self.scale.get_value()+1}
             if event.keyval in values:
                 self.scale.set_value(values[event.keyval])
                 return True
-        if focus == self.button and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
-            self.settings()
-            return True
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            if focus == self.button:
+                self.settings()
+                return True
+            if focus == self.saver or row:
+                focus.clicked()
+                return True
         if focus == self.exact:
             return focus.event(event)
         return False
@@ -432,6 +632,7 @@ class PowerPopover:
         self.owner.popup = None
         self.anchor.disconnect(self.detach)
         self.anchor.set_has_tooltip(True)
+        Gtk.StyleContext.remove_provider_for_screen(self.screen, self.css)
         self.view.destroy()
         if not self.panel.in_destruction():
             Layer.set_keyboard_mode(self.panel, self.mode)

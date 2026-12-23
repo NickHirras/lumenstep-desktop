@@ -112,11 +112,33 @@ def memory(text):
     return (total-free, total) if total else None
 
 
+def reading(folder, *names):
+    """Return the first positive reading. Some drivers report a discharge as negative."""
+    for name in names:
+        value = read(folder / name).removeprefix('-')
+        if value.isdecimal() and int(value):
+            return int(value)
+    return 0
+
+
 def battery(root='/sys/class/power_supply'):
+    """Return the level and the status, with the live draw or the charge limit."""
     for supply in sorted(Path(root).glob('BAT*')):
         level = read(supply / 'capacity')
-        if level.isdecimal():
-            return min(100, int(level)), read(supply / 'status').lower()
+        if not level.isdecimal():
+            continue
+        level, state, note = min(100, int(level)), read(supply / 'status').lower(), ''
+        if state in ('charging', 'discharging'):
+            # Microwatts, or microamperes times microvolts.
+            watts = reading(supply, 'power_now', 'power_avg') / 10**6 or (
+                reading(supply, 'current_now', 'current_avg') * reading(supply, 'voltage_now') / 10**12)
+            note = f'{watts:.1f} W' if watts >= .05 else ''
+        elif state == 'not charging':
+            limit = reading(supply, 'charge_control_end_threshold', 'charge_stop_threshold')
+            # Charging resumes only a few points below the limit.
+            if limit < 100 and limit - 5 <= level:
+                note = f'{limit}% limit' if limit else ''
+        return level, ', '.join(filter(None, (state, note)))
     return None
 
 
@@ -148,8 +170,8 @@ def facts():
     cell = battery()
     if cell:
         level, state = cell
-        rows.append(('battery', level/100, f'{level}%' + (f' · {state}' if state else ''),
-                     level <= 15 and state == 'discharging'))
+        rows.append(('battery', level/100, f'{level}%' + (f' ({state})' if state else ''),
+                     level <= 15 and state.startswith('discharging')))
     return rows
 
 

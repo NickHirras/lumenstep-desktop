@@ -81,7 +81,6 @@ CHOICES = {
     'capture': ('screenshot', 'record', 'inspect', 'outputs', 'status', 'stop', 'pick-color'),
     'doctor': console_local.TOPICS, 'explain': console_local.TOPICS, 'dev': tuple(console_local.DEV_TASKS),
     'settings': ('get', 'set', 'open'), **console_services.DEVICE_CHOICES,
-    'power': ('profile', 'brightness'),
     'displays': ('open',),
     'jobs': ('show', 'cancel'), 'assistant': ('list', 'search', 'read', 'open'),
     'widgets': ('list', 'browse', 'create', 'peek', 'remove'),
@@ -97,9 +96,31 @@ def clean(text):
 
 SCENE_FIELDS = {
     'launch': ('on', 'off'), 'document': ('off',), 'audio': ('current', 'off'),
-    'theme': CHOICES['theme'], 'quiet': ('on', 'off', 'keep'), 'workspace': (),
+    'theme': CHOICES['theme'], 'quiet': ('on', 'off', 'keep'), 'awake': ('on', 'off', 'keep'),
+    'workspace': (),
 }
 WORKFLOW_EDITS = ('insert', 'delete', 'move', 'remove')
+
+
+def _address():
+    """SSH logins have no display variable. Reach this user's only desktop, never guess between several."""
+    if os.getenv('WAYLAND_DISPLAY') or not os.getenv('SSH_CONNECTION'):
+        return endpoint('console')
+    runtime = Path(os.getenv('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+    found = []
+    for path in runtime.glob('lumen-console-*.sock'):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(str(path))
+                if same_user(probe):
+                    found.append(path)
+            except OSError:
+                continue  # Left behind by an earlier session.
+    if len(found) != 1:
+        raise RuntimeError('Several desktops are running. Set WAYLAND_DISPLAY to choose one.' if found else
+                           'No LumenStep desktop is running for this user.')
+    return found[0]
 
 
 def connect(argv, *, image=None):
@@ -111,7 +132,7 @@ def connect(argv, *, image=None):
     peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     try:
         peer.settimeout(5)
-        peer.connect(str(endpoint('console')))
+        peer.connect(str(_address()))
         if not same_user(peer):
             raise ValueError('The desktop belongs to another user.')
         if image is None:
@@ -296,6 +317,10 @@ def usage(args):
                           'Positions · left, right, top, bottom, maximize, restore'])
         if cmd == 'settings':
             lines.append(' · '.join(KEYS))
+        if cmd == 'power':
+            lines.extend(['TIME · 30m, 1h or 2h. Keep Awake prevents automatic sleep and still locks the screen.',
+                          'Keep Unlocked also pauses the idle lock. Use --dry-run to review it first.',
+                          'In Lumen, /power opens a live view. Use /undo plan to reverse planned changes.'])
         if cmd == 'capture':
             lines.append('See lumen-capture COMMAND --help for capture options.')
     else:
@@ -489,9 +514,11 @@ def main(args):
             last = None
             while True:
                 data = execute([topic])
-                if last != data:
+                # A running timer is not a change. Its label still updates each minute.
+                state = {k: v for k, v in data.items() if k != 'stayAwakeRemaining'}
+                if last != state:
                     emit({'topic': topic, **data}, as_json)
-                    last = data
+                    last = state
                 time.sleep(1)
         data = execute(args)
         if 'capture' in data and args[0] == 'capture' and len(args) > 1:

@@ -18,7 +18,9 @@ COMMAND_HELP = {
     'status': ('', 'Summarize this desktop session'),
     'audio': ('[input] [volume N [@ID]|mute [@ID]|unmute [@ID]|use DEVICE]', 'Inspect or adjust sound devices'),
     'network': ('[wifi (on|off)|vpn (connect|disconnect) PROFILE|open] [--dry-run]', 'Control Wi-Fi and saved VPNs'),
-    'power': ('[profile NAME|brightness N]', 'Check the battery and adjust power controls'),
+    'power': ('[brightness N|kbd-brightness N|profile NAME|saver (on|off)|awake (on|off|TIME|agents)'
+              '|keep-unlocked (off|TIME|agents|indefinite) [--dry-run]|open]',
+              'Check power, brightness and Keep Awake'),
     'bluetooth': ('[connect DEVICE|disconnect DEVICE|open] [--dry-run]', 'Manage paired Bluetooth devices'),
     'displays': ('[open]', 'Show live display modes, placement and scale'),
     'privacy': ('', 'See which apps are using the microphone, camera or screen'),
@@ -34,6 +36,17 @@ DEVICE_CHOICES = {
     'audio': ('volume', 'mute', 'unmute', 'use', 'input'),
     'network': ('wifi', 'vpn', 'open'),
     'bluetooth': ('connect', 'disconnect', 'open'),
+    'power': ('brightness', 'kbd-brightness', 'profile', 'saver', 'awake', 'keep-unlocked', 'open'),
+}
+AWAKE_TIMES = {'30m': 1800, '1h': 3600, '2h': 7200}
+AWAKE_DURATIONS = (*AWAKE_TIMES, 'agents', 'indefinite')
+POWER_PROFILES = ('power-saver', 'balanced', 'performance')
+POWER_CHOICES = {
+    'brightness': tuple(str(n) for n in range(10, 101, 10)),
+    'kbd-brightness': tuple(str(n) for n in range(0, 101, 10)),
+    'saver': ('on', 'off'),
+    'awake': ('on', 'off', *AWAKE_DURATIONS),
+    'keep-unlocked': ('off', *AWAKE_DURATIONS),
 }
 
 
@@ -49,6 +62,13 @@ def device_candidates(words, fetch):
             return {d['target']: ('', _audio_label(d)) for d in fetch(['audio'])[field] if d['available']}
         if args in (['volume'], ['input', 'volume']):
             return tuple(str(n) for n in range(0, 101, 10))
+    elif cmd == 'power':
+        if args == ['profile']:
+            return tuple(fetch(['power']).get('profiles') or ())
+        if len(args) == 1:
+            return POWER_CHOICES.get(args[0], ())
+        if len(args) == 2 and args[0] == 'keep-unlocked' and args[1] in AWAKE_DURATIONS:
+            return ('--dry-run',)
     elif cmd == 'network' and args == ['wifi']:
         return ('on', 'off')
     elif cmd == 'network' and args == ['vpn']:
@@ -98,9 +118,33 @@ def device_actions(data):
             if d['action']:
                 yield f"/bluetooth {d['action']} {d['target']}", d['name']
         yield '/bluetooth open', 'Pair a device in System Settings'
+    elif kind == 'power':
+        mode = data.get('stayAwakeMode')
+        if mode == 'off':
+            yield '/power awake 1h', 'Keep Awake for an hour'
+            yield '/power awake agents', 'Keep Awake while agents run'
+            yield '/power keep-unlocked 1h', 'Review pausing the idle lock'
+        elif mode:
+            yield '/power awake off', f'Turn off {AWAKE_MODES.get(mode, "Keep Awake")}'
+        if data['hasBattery'] and data.get('saverActive') is not None:
+            yield '/power saver ' + ('off' if data['saverActive'] else 'on'), 'Battery Saver'
+        if data.get('profileEditable'):
+            for profile in data.get('profiles') or ():
+                if profile != data.get('profile'):
+                    yield f'/power profile {profile}', 'Power mode'
+        for field, cmd, low, label in (('brightness', 'brightness', 1, 'Display brightness'),
+                                       ('kbdBrightness', 'kbd-brightness', 0, 'Keyboard brightness')):
+            level = data.get(field)
+            if level is not None and data.get('editable' if field == 'brightness' else 'kbdEditable'):
+                for step in (-5, 5):
+                    if (value := max(low, min(100, level + step))) != level:
+                        yield f'/power {cmd} {value}', label
+        yield '/power open', 'Power settings'
 
 
 def device_review(argv):
+    if argv[:2] == ['power', 'keep-unlocked']:
+        return argv[2:] != ['off'] and argv[-1] != '--dry-run'
     return (len(argv) > 1 and argv[0] in ('network', 'bluetooth') and
             argv[1] != 'open' and argv[-1] != '--dry-run')
 
@@ -403,41 +447,247 @@ def _connectivity(settings, command, args):
                 requested=True)
 
 
-def _power(settings, args):
+AWAKE_MODES = {'awake': 'Keep Awake', 'unlocked': 'Keep Unlocked'}
+
+
+def has_battery(state):
+    """Desktops also have power controls. Older snapshots describe batteries only."""
+    if 'hasBattery' in state:
+        return bool(state['hasBattery'])
+    return bool(state.get('present'))
+
+
+def _minutes(seconds):
+    if seconds <= 0:
+        return 'Never'
+    if seconds < 60:
+        return f'{math.ceil(seconds)} sec'
+    minutes = math.ceil(seconds / 60)
+    hours, rest = divmod(minutes, 60)
+    return ' '.join(filter(None, (f'{hours} hr' if hours else '', f'{rest} min' if rest else '')))
+
+
+def power_source(data):
+    """One line for the battery, or for a desktop without one."""
+    if data['hasBattery']:
+        return ' · '.join(filter(None, (data.get('summary'), data.get('source'), power_watts(data))))
+    return ' · '.join(filter(None, ('AC Power · Desktop', power_watts(data))))
+
+
+def power_watts(data):
+    watts = data.get('powerWatts')
+    return f'{watts:.1f} W' if watts else ''
+
+
+def power_health(data):
+    if not data['hasBattery']:
+        return ''
+    health, cycles, limit = (data.get(k) for k in ('healthPercent', 'cycleCount', 'chargeLimit'))
+    return ' · '.join(filter(None, (
+        f'{health}% health' if health is not None else '',
+        f"{cycles} {'cycle' if cycles == 1 else 'cycles'}" if cycles is not None else '',
+        f'{limit}% limit' if limit and limit < 100 else '')))
+
+
+def power_rule(data):
+    rule = {'battery': 'On Battery', 'ac': 'Plugged In'}.get(data.get('activeRuleSource'))
+    if not rule:
+        return ''
+    return ' · '.join([rule, *(f'{label} {_minutes(data[key])}' for label, key in (
+        ('Display off', 'displayOffSeconds'), ('Lock', 'lockDelaySeconds'), ('Sleep', 'sleepDelaySeconds'))
+        if data.get(key) is not None)])
+
+
+def power_profile(data):
+    return data.get('profile') or ('TLP' if data.get('tlpActive') else '')
+
+
+def power_awake(data):
+    """Describe the manual choice and anything else that is holding off sleep."""
+    if not data.get('stayAwakeMode') and not data.get('effectiveKeepAwake'):
+        return ''
+    mode = AWAKE_MODES.get(data.get('stayAwakeMode'))
+    parts = [mode or 'Off']
+    if mode:
+        remaining, duration = data.get('stayAwakeRemaining'), data.get('stayAwakeDuration')
+        if duration == 'agents':
+            parts.append('While agents run')
+        elif remaining is not None and duration != 'indefinite':
+            parts.append(_minutes(max(1, remaining)) + ' left')
+    if reasons := data.get('autoAwakeReasons'):
+        auto = 'Auto: ' + ', '.join(reasons)
+        parts = [*parts, auto] if mode else [auto]
+    elif not mode and data.get('effectiveKeepAwake'):
+        parts = ['Keep Awake · Automatic']
+    return ' · '.join(parts)
+
+
+def charge_limited(data):
+    """The battery is plugged in and holding at its configured limit."""
+    limit, level = data.get('chargeLimit'), data.get('capacity')
+    return bool(data.get('hasBattery') and limit and limit < 100 and level is not None and level >= limit - 1
+                and data.get('acOnline') is not False and not data.get('discharging'))
+
+
+def draining(data):
+    """Performance mode is a likely cause only while the battery supplies the power."""
+    return bool(data.get('discharging') and data.get('profile') == 'performance')
+
+
+def _power_controls(settings):
     from settings import PERSONAL, SEAT
     if not (PERSONAL and SEAT):
-        message = 'Power information requires a personal login.'
-        if args:
-            raise ValueError(message)
-        return dict(lines=[message], available=False)
-    controls = settings.power_controls
+        raise ValueError('Power information requires a personal login.')
+    return settings.power_controls
+
+
+def awake_state(settings):
+    """Return the manual mode, its duration and a local deadline for a timer."""
+    state = _power_controls(settings).state
+    mode, duration = state.get('stayAwakeMode'), state.get('stayAwakeDuration')
+    if mode not in ('off', *AWAKE_MODES):
+        raise ValueError('Keep Awake is unavailable in this session.')
+    remaining = state.get('stayAwakeRemaining')
+    timed = mode != 'off' and duration in AWAKE_TIMES and remaining is not None
+    return (mode, None if mode == 'off' else duration), time.monotonic() + remaining if timed else None
+
+
+def restore_awake(settings, prior, deadline):
+    """Resume a prior choice. An expired timer stays off, and undo never extends an unlocked period."""
+    mode, duration = prior
+    left = None if deadline is None else deadline - time.monotonic()
+    if left is not None:
+        if mode == 'unlocked':
+            # Only fixed durations exist. Allow a minute of slack to undo at once.
+            duration = next((d for d, seconds in reversed(AWAKE_TIMES.items()) if seconds <= left + 60), None)
+        if left <= 0 or duration is None:
+            mode, duration = 'off', None
+    _set_awake(settings.power_controls, mode, duration)
+
+
+def _set_awake(controls, mode, duration=None):
+    if mode == 'off':
+        controls.set_stay_awake('off')
+    else:
+        controls.set_stay_awake(mode, duration)
+
+
+def power_request(settings, args):
+    """Validate one change against the live snapshot. Return the call that applies it."""
+    controls = _power_controls(settings)
     state = controls.state
-    if args:
-        if len(args) == 2 and args[0] == 'brightness':
-            value = _number(args[1], 1, 100)
+    match args:
+        case ['brightness', value]:
+            value = _number(value, 1, 100)
             if not state.get('editable') or not state.get('present'):
                 raise ValueError('Display brightness control is unavailable in this session.')
-            controls.change(state['device'], value)
-        elif len(args) == 2 and args[0] == 'profile':
+            return lambda: controls.change(state['device'], value)
+        case ['kbd-brightness', value]:
+            value = _number(value, 0, 100)
+            if not state.get('kbdDevice') or not state.get('kbdEditable', True):
+                raise ValueError('Keyboard brightness control is unavailable in this session.')
+            return lambda: controls.change_kbd_brightness(value)
+        case ['profile', profile]:
             if not state.get('profileEditable') or not state.get('present'):
-                raise ValueError('Power profiles are unavailable in this session.')
-            if args[1] not in state['profiles']:
+                raise ValueError('TLP manages power on this computer. Power profiles are unavailable.'
+                                 if state.get('tlpActive') else
+                                 'Power profiles are unavailable in this session.')
+            if profile not in state['profiles']:
                 raise ValueError('Choose ' + ', '.join(state['profiles']))
-            controls.change_profile(args[1])
-        else:
+            return lambda: controls.change_profile(profile)
+        case ['saver', 'on' | 'off' as value]:
+            if not has_battery(state) or state.get('saverActive') is None:
+                raise ValueError('Battery Saver requires a battery.')
+            return lambda: controls.set_battery_saver(value == 'on')
+        case ['awake', value] if value in POWER_CHOICES['awake']:
+            awake_state(settings)
+            mode = 'off' if value == 'off' else 'awake'
+            return lambda: _set_awake(controls, mode, 'indefinite' if value == 'on' else value)
+        case ['keep-unlocked', value] if value in POWER_CHOICES['keep-unlocked']:
+            awake_state(settings)
+            if value == 'off':
+                return lambda: _set_awake(controls, 'off')
+            return lambda: _set_awake(controls, 'unlocked', value)
+    _usage('power')
+
+
+def _keep_unlocked(settings, args):
+    """Pausing the idle lock gets the same bound review as a network interruption."""
+    preview = args[-1:] == ['--dry-run']
+    revision = None
+    if preview:
+        args = args[:-1]
+    elif len(args) >= 2 and args[-2] == '--revision':
+        revision, args = args[-1], args[:-2]
+    dispatch = power_request(settings, args)
+    current, _ = awake_state(settings)
+    if args[1] == 'off':
+        # Restoring the lock needs no review. Never cancel an unrelated Keep Awake.
+        if preview or revision is not None:
             _usage('power')
+        if current[0] != 'unlocked':
+            return dict(lines=['Keep Unlocked is already off.'], requested=False)
+        dispatch()
+        return dict(lines=['Keep Unlocked off · Requested'], requested=True)
+    period = {'agents': 'while agents run', 'indefinite': 'until turned off'}.get(
+        args[1], 'for ' + _minutes(AWAKE_TIMES.get(args[1], 0)))
+    confirm = 'Turn on Keep Unlocked'
+    lines = [f'{confirm} · {period}',
+             'The screen will not lock automatically while idle. Anyone nearby can use this session.',
+             'Super+L and locking before sleep stay active.']
+    if current[0] != 'off':
+        lines.append(f'Replaces {AWAKE_MODES[current[0]]}.')
+    fingerprint = hashlib.sha256(json.dumps([lines, args, current]).encode()).hexdigest()
+    if revision is not None and revision != fingerprint:
+        raise ValueError('Keep Awake changed. Review the request again.')
+    if preview:
+        return dict(lines=lines, preview=True, confirm=confirm, revision=fingerprint)
+    dispatch()
+    return dict(lines=[lines[0] + ' · Requested', *lines[1:3]], requested=True)
+
+
+def _power(settings, args):
+    if args[:1] == ['keep-unlocked']:
+        return _keep_unlocked(settings, args)
+    if args:
+        power_request(settings, args)()
         return dict(lines=['Power change requested.'], requested=True)
-    result = _fields(state, 'present', 'capacity', 'charging', 'source', 'profile', 'profiles', 'saverActive')
+    try:
+        state = _power_controls(settings).state
+    except ValueError as exc:
+        return dict(lines=[str(exc)], available=False)
+    result = _fields(state, 'present', 'capacity', 'charging', 'source', 'summary', 'acOnline', 'powerWatts',
+                     'healthPercent', 'cycleCount', 'chargeLimitSupported', 'chargeLimit', 'profile', 'profiles',
+                     'profileEditable', 'tlpActive', 'saverActive', 'manualSaver', 'autoSaver', 'autoSaverPercent',
+                     'editable', 'kbdEditable', 'stayAwakeMode', 'stayAwakeDuration', 'stayAwakeRemaining',
+                     'effectiveKeepAwake', 'effectiveKeepUnlocked', 'autoAwakeReasons', 'agentKeepAwake',
+                     'sshKeepAwakeAc', 'activeRuleSource', 'displayOffSeconds', 'lockDelaySeconds',
+                     'sleepDelaySeconds', 'lidAction')
+    result['hasBattery'] = has_battery(state)
+    result['discharging'] = bool(result['hasBattery'] and not state.get('charging') and (
+        state.get('acOnline') is False or str(state.get('source')).startswith('On battery')))
     result['brightness'] = state.get('brightness') if state.get('device') else None
-    if state.get('present'):
-        lines = [f"{state['summary']} · {state['source']}"]
-    else:
+    result['kbdBrightness'] = state.get('kbdBrightness') if state.get('kbdDevice') else None
+    if not state.get('present'):
         lines = ['No battery detected' if state else 'Power status unavailable']
-    if result['profile']:
-        lines.append(f"Power profile  {result['profile']}")
-    if result['brightness'] is not None:
-        lines.append(f"Brightness  {result['brightness']}%")
-    return dict(result, lines=lines, available=bool(state))
+    else:
+        lines = [power_source(result)]
+    if health := power_health(result):
+        lines.append('Battery  ' + health)
+    if rule := power_rule(result):
+        lines.append(rule)
+    if profile := power_profile(result):
+        lines.append('Power profile  ' + profile)
+    for label, key in (('Brightness', 'brightness'), ('Keyboard brightness', 'kbdBrightness')):
+        if result[key] is not None:
+            lines.append(f'{label}  {result[key]}%')
+    if result['hasBattery'] and result['saverActive'] is not None:
+        auto = f" · Automatic at {result['autoSaverPercent']}%" if (
+            result['autoSaver'] and result['autoSaverPercent']) else ''
+        lines.append('Battery Saver  ' + ('On' if result['saverActive'] else 'Off') + auto)
+    if awake := power_awake(result):
+        lines.append('Stay awake  ' + awake)
+    return dict(result, lines=lines, available=bool(state), device_list='power' if state else None)
 
 
 def _displays(desktop):
@@ -591,7 +841,7 @@ def _status(desktop):
     if personal_login and not sharing:
         power = desktop.settings.power_controls.state
         metrics = dict(device=desktop.settings.data.get('device'),
-                       battery=power.get('capacity') if power.get('present') else None)
+                       battery=power.get('capacity') if has_battery(power) else None)
     account_socket = bool(installed and personal and runtime and (Path(runtime) / 'library.sock').is_socket())
     return dict(lines=lines, workspace=workspace, window_count=windows, appearance=scheme,
                 accent=desktop.settings.appearance.state.get('accent'),
@@ -605,7 +855,7 @@ def handle(desktop, argv: list[str]) -> dict:
     settings = desktop.settings
     if command not in COMMAND_HELP:
         raise ValueError('Unknown desktop command.')
-    if command in ('network', 'bluetooth', 'displays') and args == ['open']:
+    if command in ('network', 'bluetooth', 'displays', 'power') and args == ['open']:
         return _settings(desktop, ['open', command])
     if args and COMMAND_HELP[command][0] in ('', '[open]') and command != 'notifications':
         _usage(command)

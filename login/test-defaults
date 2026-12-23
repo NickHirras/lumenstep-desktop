@@ -23,7 +23,9 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     desktop-file-validate /usr/share/applications/org.lumenstep.tv.desktop
     test -x /usr/lib/lumenstep/opt/LumenEditor.app/LumenEditor
     test -x /usr/lib/lumenstep/opt/LumenWatch.app/LumenWatch
-    for pkg in lumenstep-boot greetd lumenstep-greeter firefox-esr mate-polkit cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
+    test -x /usr/libexec/lumen-power-helper
+    test -f /usr/share/polkit-1/actions/org.lumenstep.power.policy
+    for pkg in lumenstep-boot greetd lumenstep-greeter firefox-esr mate-polkit pkexec wlopm cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         desktop-base pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav; do

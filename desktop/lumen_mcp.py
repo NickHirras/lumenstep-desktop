@@ -3216,6 +3216,9 @@ class MCPController:
         self._sessions: dict[str, dict] = {}
         self._privacy_leases_lock = threading.Lock()
         self._privacy_leases = 0
+        self._calls_lock = threading.Lock()
+        self.active_tool_calls = 0
+        self.last_external_call: float | None = None
         self._pool = ThreadPoolExecutor(max_workers=6)
         self._server_sock: socket.socket | None = None
         self._server_watch = 0
@@ -3592,13 +3595,23 @@ class MCPController:
             if isinstance(raw_f, (list, tuple)):
                 allowed_folders = [Path(p).expanduser().resolve() for p in raw_f if p]
 
-        result = self._dispatch_tool_impl(
-            name,
-            args,
-            full_access=full_access,
-            external=is_external,
-            allowed_folders=allowed_folders,
-        )
+        with self._calls_lock:
+            self.active_tool_calls += 1
+            if is_external:
+                self.last_external_call = time.monotonic()
+        try:
+            result = self._dispatch_tool_impl(
+                name,
+                args,
+                full_access=full_access,
+                external=is_external,
+                allowed_folders=allowed_folders,
+            )
+        finally:
+            with self._calls_lock:
+                self.active_tool_calls = max(0, self.active_tool_calls - 1)
+                if is_external:
+                    self.last_external_call = time.monotonic()
         if sess is not None and callable(sess.get('outcome_recorder')) and isinstance(result, dict):
             for oc in outcomes_for_mcp_tool(name, args, result):
                 try:

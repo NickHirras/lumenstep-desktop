@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Power settings page and panel battery indicator for the LumenStep shell."""
+"""Battery telemetry, power rules, Battery Saver and Stay Awake for the LumenStep shell."""
 import io
 import json
 import math
@@ -44,6 +44,30 @@ CRITICAL_BATTERY_PERCENT = int(POWER_TOKENS['criticalPercent'])
 SAVER_BRIGHTNESS_PERCENT = int(POWER_TOKENS['saverBrightnessPercent'])
 SAVER_BRIGHTNESS_FLOOR = int(POWER_TOKENS['saverBrightnessFloor'])
 CRITICAL_BRIGHTNESS_CAP = int(POWER_TOKENS['criticalBrightnessCap'])
+CRITICAL_ACTION_PERCENT = int(POWER_TOKENS.get('criticalActionPercent', 5))
+
+# Rule choices. Zero means Never.
+DISPLAY_OFF_DELAYS = (60, 120, 300, 600, 900, 1800, 3600, 0)
+LOCK_DELAYS = (60, 300, 600, 900, 1800, 0)
+SLEEP_DELAYS = (300, 600, 900, 1800, 3600, 7200, 0)
+LID_ACTIONS = {'battery': ('suspend', 'lock', 'ignore'), 'ac': ('docked', 'suspend', 'lock')}
+LID_ACTION_NAMES = {'suspend': 'Suspend', 'lock': 'Lock screen', 'ignore': 'Do nothing',
+                    'docked': 'Stay awake with an external display'}
+CRITICAL_ACTIONS = ('suspend', 'hybrid-sleep')
+AUTO_SAVER_PERCENTS = (15, 20, 30)
+SAVER_DISPLAY_OFF = 120
+SAVER_SLEEP_DELAY = 300
+STAY_AWAKE_MODES = ('off', 'awake', 'unlocked')
+STAY_AWAKE_SECONDS = {'30m': 1800, '1h': 3600, '2h': 7200}
+STAY_AWAKE_DURATIONS = (*STAY_AWAKE_SECONDS, 'agents', 'indefinite')
+STAY_AWAKE_TITLES = ('Normal', 'Awake', 'Unlocked')
+STAY_AWAKE_NAMES = ('Normal sleep and lock', 'Keep Awake', 'Keep Unlocked')
+STAY_AWAKE_DURATION_TITLES = ('30m', '1h', '2h', 'Agents', '∞')
+STAY_AWAKE_DURATION_NAMES = ('30 minutes', '1 hour', '2 hours', 'While AI agents run', 'Until turned off')
+AGENT_GRACE_SECONDS = 30
+# Long enough for logind to act on an explicit Suspend once our own inhibitor
+# is released. CLOCK_MONOTONIC stops during sleep, so the rest runs on resume.
+SUSPEND_RELEASE_SECONDS = 15
 
 PROFILE_ORDER = ('power-saver', 'balanced', 'performance')
 PROFILE_LABELS = {
@@ -291,7 +315,18 @@ def read_battery(sysfs=SYS_ROOT, *, bus=None, upower=None):
                     threshold_full = round(target_full * stop_pct / 100)
                     if now < threshold_full:
                         target_full = threshold_full
+            volt = _read_positive_magnitude(entry / 'voltage_now')
+            if not rate:
+                watts = None
+            elif unit == 'energy':
+                watts = rate / 1_000_000
+            else:
+                watts = rate * volt / 1e12 if volt else None
             batteries.append({
+                'watts': watts,
+                'design': _read_int(entry / f'{unit}_full_design'),
+                'cycles': _read_int(entry / 'cycle_count'),
+                'limit': _read_charge_limit(entry),
                 'name': entry.name,
                 'status': status,
                 'capacity': cap,
@@ -311,6 +346,9 @@ def read_battery(sysfs=SYS_ROOT, *, bus=None, upower=None):
         return {
             'present': False, 'capacity': None, 'status': 'None', 'ac_online': ac_online,
             'time_to_empty': None, 'time_to_full': None,
+            'power_watts': None, 'health_percent': None, 'cycle_count': None,
+            'full_wh': None, 'design_wh': None,
+            'charge_limit_supported': False, 'charge_limit': None,
         }
 
     statuses = [b['status'] for b in batteries]
@@ -376,7 +414,73 @@ def read_battery(sysfs=SYS_ROOT, *, bus=None, upower=None):
         'ac_online': ac_online,
         'time_to_empty': time_to_empty,
         'time_to_full': time_to_full,
+        **_battery_details(batteries, status),
     }
+
+
+def _read_charge_limit(battery_dir):
+    """Return (supported, percent) for one battery's end-of-charge threshold."""
+    for name in ('charge_control_end_threshold', 'charge_stop_threshold'):
+        path = battery_dir / name
+        if not path.exists():
+            continue
+        value = _read_int(path)
+        if value is None or not 0 <= value <= 100:
+            return True, None
+        # Firmware reports 0 when no threshold is set.
+        if value == 0 or value >= 95:
+            return True, 100
+        return True, 80 if value <= 85 else value
+    return False, None
+
+
+def _battery_details(batteries, status):
+    watts = [b['watts'] for b in batteries if b['watts'] and b['status'] == status]
+    rated = [b for b in batteries if b['full'] and b['design'] and b['design'] > 0]
+    health = None
+    if rated and len({b['unit'] for b in rated}) == 1:
+        health = max(1, min(100, round(
+            sum(b['full'] for b in rated) * 100 / sum(b['design'] for b in rated))))
+    energy = [b for b in batteries if b['unit'] == 'energy' and b['full']]
+    designed = [b for b in energy if b['design'] and b['design'] > 0]
+    limits = [b['limit'] for b in batteries if b['limit'][0]]
+    return {
+        'power_watts': round(sum(watts), 1) if watts else None,
+        'health_percent': health,
+        'cycle_count': max((b['cycles'] for b in batteries if b['cycles'] and b['cycles'] > 0), default=None),
+        'full_wh': round(sum(b['full'] for b in energy) / 1_000_000, 1) if energy else None,
+        'design_wh': round(sum(b['design'] for b in designed) / 1_000_000, 1) if designed else None,
+        'charge_limit_supported': bool(limits),
+        'charge_limit': next((value for _, value in limits if value is not None), None),
+    }
+
+
+def on_external_power(battery):
+    """Classify the active source. A machine without a battery always has power."""
+    if not battery.get('present'):
+        return True
+    status = battery.get('status')
+    if battery.get('ac_online') is True or status in ('Charging', 'Full'):
+        return True
+    return battery.get('ac_online') is None and status != 'Discharging'
+
+
+def is_discharging(battery):
+    return bool(battery.get('present') and not on_external_power(battery))
+
+
+def read_external_display(sysfs=SYS_ROOT):
+    """Report whether a display other than the built-in panel is connected."""
+    try:
+        connectors = sorted((Path(sysfs) / 'class' / 'drm').glob('card*-*'))
+    except OSError:
+        return False
+    for connector in connectors:
+        kind = connector.name.split('-', 1)[1]
+        if not kind.startswith(('eDP', 'LVDS', 'DSI', 'Writeback')) \
+                and _read_text(connector / 'status') == 'connected':
+            return True
+    return False
 
 
 def read_backlight(sysfs=SYS_ROOT):
@@ -480,7 +584,181 @@ def read_power_state(sysfs=SYS_ROOT, procfs=PROC_ROOT):
         'backlight': read_backlight(sysfs),
         'kbd_backlight': read_kbd_backlight(sysfs),
         'lid': read_lid(sysfs, procfs),
+        'external_display': read_external_display(sysfs),
     }
+
+
+# Command names and package directories used by agent CLIs and ACP adapters.
+AGENT_COMMANDS = {
+    'claude': 'Claude Code', 'claude-code': 'Claude Code',
+    'codex': 'Codex',
+    'antigravity-acp': 'Antigravity', 'agy': 'Antigravity',
+    'aider': 'Aider',
+    'opencode': 'OpenCode',
+    'goose': 'Goose',
+    'gemini-cli': 'Gemini CLI', 'gemini': 'Gemini CLI',
+}
+AGENT_PACKAGES = {'claude-code', 'codex', 'gemini-cli', 'opencode-ai', 'aider'}
+# Node 22 and later name the main thread instead of the program.
+AGENT_RUNTIMES = ('node', 'nodejs', 'MainThread', 'bun', 'deno', 'python')
+# The browser extension keeps this helper running without an agent.
+AGENT_HELPER_FLAGS = {b'--chrome-native-host'}
+PROCESS_SCAN_LIMIT = 4096
+
+
+def _read_proc(path, size=4096):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return b''
+    try:
+        return os.read(fd, size)
+    except OSError:
+        return b''
+    finally:
+        os.close(fd)
+
+
+def _process_ids(procfs, uid):
+    """List numeric process directories, skipping other users where procfs says so."""
+    live = str(procfs) == '/proc'
+    found = []
+    try:
+        with os.scandir(procfs) as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    if live and entry.stat().st_uid != uid:
+                        continue
+                except OSError:
+                    continue
+                found.append(entry.name)
+                if len(found) >= PROCESS_SCAN_LIMIT:
+                    break
+    except OSError:
+        pass
+    return found
+
+
+def _owned_and_running(directory, uid):
+    owner = state = None
+    for line in _read_proc(f'{directory}/status').splitlines():
+        if line.startswith(b'State:'):
+            state = line.split()[1:2]
+        elif line.startswith(b'Uid:'):
+            owner = line.split()[1:2]
+            break
+    return owner == [str(uid).encode()] and state not in ([b'Z'], [b'X'])
+
+
+def _agent_name(comm, argv):
+    if AGENT_HELPER_FLAGS.intersection(argv):
+        return None
+    if comm in AGENT_COMMANDS:
+        return AGENT_COMMANDS[comm]
+    # A runtime hosts the agent. Its script is the first plain argument.
+    script = next((a for a in argv[1:] if a and not a.startswith(b'-')), b'').decode('utf-8', 'replace')
+    parts = script.split('/')
+    name = parts[-1].rsplit('.', 1)[0] if parts[-1].endswith(('.js', '.mjs', '.cjs', '.py')) else parts[-1]
+    if name in AGENT_COMMANDS:
+        return AGENT_COMMANDS[name]
+    package = next((part for part in parts[:-1] if part in AGENT_PACKAGES), None)
+    return AGENT_COMMANDS.get('opencode' if package == 'opencode-ai' else package)
+
+
+def scan_agent_processes(procfs=PROC_ROOT, uid=None):
+    """Name the user's running agent CLIs. Reads command names, never their output."""
+    uid = os.getuid() if uid is None else uid
+    found = set()
+    for pid in _process_ids(procfs, uid):
+        directory = f'{procfs}/{pid}'
+        comm = _read_proc(f'{directory}/comm', 64).strip().decode('utf-8', 'replace')
+        if comm not in AGENT_COMMANDS and not comm.startswith(AGENT_RUNTIMES):
+            continue
+        name = _agent_name(comm, _read_proc(f'{directory}/cmdline').split(b'\0'))
+        if name and name not in found and _owned_and_running(directory, uid):
+            found.add(name)
+    return [name for name in dict.fromkeys(AGENT_COMMANDS.values()) if name in found]
+
+
+def desktop_agent_reasons(desktop, *, now=None):
+    """Name agent work that the shell's own controllers report as running."""
+    now = time.monotonic() if now is None else now
+    reasons = []
+    threads = getattr(getattr(desktop, 'assistant', None), 'threads', ())
+    if isinstance(threads, (list, tuple)) and any(
+            isinstance(t, dict) and t.get('running') is True for t in list(threads)):
+        reasons.append('Assistant')
+    mcp = getattr(desktop, 'mcp', None)
+    calls = [getattr(mcp, name, 0) for name in ('active_tool_calls', '_privacy_leases')]
+    seen = getattr(mcp, 'last_external_call', None)
+    if (any(type(count) is int and count > 0 for count in calls)
+            or type(seen) in (int, float) and 0 <= now - seen <= 60):
+        reasons.append('Desktop MCP')
+    items = getattr(getattr(desktop, 'activities', None), 'items', None)
+    live = items() if callable(items) else ()
+    for item in live if isinstance(live, (list, tuple)) else ():
+        if getattr(item, 'source', '') == 'mpris' or getattr(item, 'kind', '') == 'playback':
+            continue
+        # Assistant turns publish an activity too. Name them once.
+        if 'Assistant' in reasons and 'assistant' in str(getattr(item, 'app_id', '')).casefold():
+            continue
+        reasons.append('Live Activity')
+        break
+    return reasons
+
+
+def detect_active_ai_agents(*, desktop=None, procfs=PROC_ROOT, uid=None):
+    """Return the reasons agent work is running, most specific to LumenStep first."""
+    reasons = desktop_agent_reasons(desktop) if desktop is not None else []
+    return list(dict.fromkeys([*reasons, *scan_agent_processes(procfs, uid)]))
+
+
+LOGIND = 'org.freedesktop.login1'
+
+
+def detect_active_ssh_sessions(*, bus=None, procfs=PROC_ROOT, uid=None, enabled=True):
+    """Count this user's connected SSH logins."""
+    if not enabled:
+        return 0
+    uid = os.getuid() if uid is None else uid
+    try:
+        conn = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        sessions = conn.call_sync(
+            LOGIND, '/org/freedesktop/login1', LOGIND + '.Manager', 'ListSessions', None,
+            GLib.VariantType.new('(a(susso))'), Gio.DBusCallFlags.NO_AUTO_START, 500, None,
+        ).unpack()[0]
+    except (GLib.Error, TypeError, ValueError, IndexError):
+        return _count_ssh_processes(procfs, uid)
+    count = 0
+    for row in sessions:
+        if row[1] != uid:
+            continue
+        try:
+            props = conn.call_sync(
+                LOGIND, row[4], 'org.freedesktop.DBus.Properties', 'GetAll',
+                GLib.Variant('(s)', (LOGIND + '.Session',)), GLib.VariantType.new('(a{sv})'),
+                Gio.DBusCallFlags.NO_AUTO_START, 500, None,
+            ).unpack()[0]
+        except (GLib.Error, TypeError, ValueError, IndexError):
+            continue  # The session ended between the two calls.
+        if ((props.get('Remote') is True or props.get('Service') in ('sshd', 'ssh'))
+                and props.get('State') in ('active', 'online') and props.get('Class') == 'user'):
+            count += 1
+    return count
+
+
+def _count_ssh_processes(procfs, uid):
+    count = 0
+    for pid in _process_ids(procfs, uid):
+        directory = f'{procfs}/{pid}'
+        # OpenSSH titles each interactive worker “sshd-session: user@pts/3”.
+        if (_read_proc(f'{directory}/comm', 64).startswith(b'sshd')
+                and b'@pts/' in _read_proc(f'{directory}/cmdline', 512)
+                and _owned_and_running(directory, uid)):
+            count += 1
+    return count
 
 
 def battery_icon_name(capacity, status):
@@ -561,13 +839,17 @@ def send_seat_control(action, runtime=None):
 
 
 def _atomic_write_json(path, payload):
+    _atomic_write_text(path, json.dumps(payload))
+
+
+def _atomic_write_text(path, text):
     target = Path(path)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix='.power-')
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(payload, handle)
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_name, target)
@@ -594,17 +876,89 @@ def load_power_preferences(path=None):
 
 
 def save_power_preferences(prefs, path=None):
+    """Update the Automatic Battery Saver switch, leaving other power rules alone."""
     target = Path(path) if path is not None else default_power_pref_path()
     clean = {'auto_saver': bool(prefs.get('auto_saver', True))}
+    _atomic_write_json(target, dict(_read_json(target), **clean))
+    return clean
+
+
+def _read_json(path):
+    try:
+        raw = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _choice(value, allowed, default):
+    # JSON booleans compare equal to 0 and 1.
+    return value if type(value) is not bool and value in allowed else default
+
+
+def sanitize_power_config(raw, *, has_battery=True, legacy_idle_delay=None):
+    raw = raw if isinstance(raw, dict) else {}
+    legacy = _choice(legacy_idle_delay, LOCK_DELAYS, None)
+    defaults = {
+        'battery': dict(display_off=300, lock_delay=300, sleep_delay=900),
+        # Keep machines without a battery on the lock timer they already had.
+        'ac': dict(display_off=900 if has_battery else 0, lock_delay=600, sleep_delay=0),
+    }
+    config = {
+        'auto_saver_percent': _choice(raw.get('auto_saver_percent'), AUTO_SAVER_PERCENTS, 20),
+        'critical_action': _choice(raw.get('critical_action'), CRITICAL_ACTIONS, 'suspend'),
+    }
+    for key, default in (('auto_saver', True), ('manual_saver', False),
+                         ('agent_keep_awake', True), ('ssh_keep_awake_ac', True)):
+        config[key] = raw[key] if isinstance(raw.get(key), bool) else default
+    for source, base in defaults.items():
+        rule = raw.get(source) if isinstance(raw.get(source), dict) else {}
+        brightness = rule.get('brightness')
+        config[source] = {
+            'profile': _choice(rule.get('profile'), PROFILE_ORDER, 'balanced'),
+            'brightness': brightness if type(brightness) is int and 1 <= brightness <= 100 else None,
+            'display_off': _choice(rule.get('display_off'), DISPLAY_OFF_DELAYS, base['display_off']),
+            'lock_delay': _choice(rule.get('lock_delay'), LOCK_DELAYS,
+                                  base['lock_delay'] if legacy is None else legacy),
+            'sleep_delay': _choice(rule.get('sleep_delay'), SLEEP_DELAYS, base['sleep_delay']),
+            'lid_action': _choice(rule.get('lid_action'), LID_ACTIONS[source], LID_ACTIONS[source][0]),
+        }
+    return config
+
+
+def load_power_config(path=None, *, has_battery=True, legacy_idle_delay=None):
+    """Load every power preference, replacing missing or damaged values with defaults."""
+    target = Path(path) if path is not None else default_power_pref_path()
+    return sanitize_power_config(_read_json(target), has_battery=has_battery,
+                                 legacy_idle_delay=legacy_idle_delay)
+
+
+def save_power_config(config, path=None):
+    target = Path(path) if path is not None else default_power_pref_path()
+    clean = sanitize_power_config(config)
     _atomic_write_json(target, clean)
     return clean
 
 
-def read_power_profiles(*, bus=None, enabled=True):
+def tlp_is_active(available, *, runtime=Path('/run/tlp'), config=Path('/etc/tlp.conf'), which=None):
+    """Detect TLP from files alone. Its status command needs root and is slow."""
+    if Path(runtime).exists():
+        return True
+    return bool(not available and Path(config).is_file() and (which or shutil.which)('tlp'))
+
+
+def read_power_profiles(*, bus=None, enabled=True, tlp_active=None):
     """Query power-profiles-daemon without auto-starting an absent service."""
+    snapshot = {'available': False, 'profiles': [], 'active': None}
+    if enabled:
+        snapshot = _query_power_profiles(bus)
+    if tlp_active is None:
+        tlp_active = enabled and tlp_is_active(snapshot['available'])
+    return dict(snapshot, tlp_active=bool(tlp_active))
+
+
+def _query_power_profiles(bus):
     empty = {'available': False, 'profiles': [], 'active': None}
-    if not enabled:
-        return empty
     try:
         conn = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     except GLib.Error:
@@ -773,6 +1127,10 @@ class BatterySaver:
 
         prefs = load_power_preferences(self.pref_path) if self.pref_path else {'auto_saver': True}
         self.auto_saver = prefs['auto_saver']
+        self.auto_percent = LOW_BATTERY_PERCENT
+        self.manual = False
+        # Turning off an automatic saver lasts until power returns or charge recovers.
+        self.dismissed = False
         self.saver_active = False
         self.alert_stage = 'none'
         self.saved_brightness = None
@@ -800,6 +1158,7 @@ class BatterySaver:
         except (OSError, ValueError):
             return
         self.saver_active = raw.get('saver_active') is True
+        self.dismissed = raw.get('dismissed') is True
         stage = raw.get('alert_stage')
         if stage in ('none', 'low', 'critical'):
             self.alert_stage = stage
@@ -822,7 +1181,7 @@ class BatterySaver:
     def _save_runtime_state(self):
         if self.state_path is None:
             return
-        if not self.saver_active and self.alert_stage == 'none':
+        if not self.saver_active and not self.dismissed and self.alert_stage == 'none':
             try:
                 self.state_path.unlink(missing_ok=True)
             except OSError:
@@ -830,6 +1189,7 @@ class BatterySaver:
             return
         payload = {
             'saver_active': self.saver_active,
+            'dismissed': self.dismissed,
             'alert_stage': self.alert_stage,
             'saved_brightness': self.saved_brightness,
             'applied_brightness': self.applied_brightness,
@@ -877,6 +1237,11 @@ class BatterySaver:
             self._brightness_grace = 0
             self._save_runtime_state()
 
+    def note_manual_kbd_brightness(self, percent):
+        if self.saver_active and type(percent) is int and 0 <= percent <= 100:
+            self.kbd_overridden = True
+            self._save_runtime_state()
+
     def note_manual_profile(self, profile):
         if self.saver_active and profile in PROFILE_ORDER:
             self.profile_overridden = True
@@ -888,13 +1253,36 @@ class BatterySaver:
         if self.pref_path is not None:
             save_power_preferences({'auto_saver': enabled}, self.pref_path)
         self.auto_saver = enabled
-        if not enabled and self.saver_active:
+        self.dismissed = False
+        self._reconsider(power_state, profiles, can_edit)
+
+    def set_auto_percent(self, percent, *, power_state=None, profiles=None, can_edit=False):
+        self.auto_percent = percent
+        self.dismissed = False
+        self._reconsider(power_state, profiles, can_edit)
+
+    def set_manual(self, enabled, *, power_state=None, profiles=None, can_edit=False):
+        """Turn Battery Saver on or off now. Off also overrides an automatic start."""
+        self.manual = bool(enabled)
+        self.dismissed = not self.manual and self.saver_active
+        self._reconsider(power_state, profiles, can_edit)
+
+    def _wanted(self, capacity):
+        if self.manual:
+            return True
+        return bool(self.auto_saver and not self.dismissed
+                    and capacity is not None and capacity <= self.auto_percent)
+
+    def _reconsider(self, power_state, profiles, can_edit):
+        """Apply an explicit change immediately, without waiting for hysteresis."""
+        capacity = ((power_state or {}).get('battery') or {}).get('capacity')
+        if self.saver_active and not self._wanted(capacity):
             if can_edit and power_state is not None:
                 self._revert(power_state, profiles or {})
             else:
                 self._clear_saver_fields()
-            self._save_runtime_state()
-        elif enabled and power_state is not None:
+        self._save_runtime_state()
+        if power_state is not None:
             self.observe(power_state, profiles, can_edit=can_edit)
 
     def _detect_external_overrides(self, power_state, profiles):
@@ -1002,37 +1390,38 @@ class BatterySaver:
         ac_online = battery.get('ac_online')
         on_ac = bool(ac_online is True or status in ('Charging', 'Full'))
         discharging = bool(
-            present and capacity is not None and not on_ac
+            present and not on_ac
             and (status == 'Discharging' or ac_online is False)
         )
 
         self._detect_external_overrides(power_state, profiles)
         dirty = False
 
-        if not present or on_ac or (capacity is not None and capacity >= RECOVER_BATTERY_PERCENT):
-            if self.saver_active:
+        recovered = capacity is not None and capacity >= max(RECOVER_BATTERY_PERCENT, self.auto_percent + 5)
+        if not present or on_ac or recovered:
+            if self.saver_active and not (recovered and discharging and self.manual):
                 if can_edit and present:
                     self._revert(power_state, profiles)
                 else:
                     self._clear_saver_fields()
+                dirty = True
+            if self.dismissed:
+                self.dismissed = False
                 dirty = True
             if self.alert_stage != 'none':
                 self.alert_stage = 'none'
                 dirty = True
                 if callable(self._on_clear_hazard):
                     self._on_clear_hazard('battery')
-            if dirty:
-                self._save_runtime_state()
-            return self.snapshot()
 
         if discharging:
             actions = []
-            if capacity <= LOW_BATTERY_PERCENT and can_edit and self.auto_saver and not self.saver_active:
+            if can_edit and not self.saver_active and self._wanted(capacity):
                 actions = self._engage(power_state, profiles)
                 dirty = True
 
-            if capacity <= CRITICAL_BATTERY_PERCENT:
-                if can_edit and self.auto_saver and self._clamp_critical_brightness(power_state):
+            if capacity is not None and capacity <= CRITICAL_BATTERY_PERCENT:
+                if can_edit and self._clamp_critical_brightness(power_state):
                     if 'dimmed the display' not in actions:
                         actions.append('dimmed the display')
                     dirty = True
@@ -1041,7 +1430,7 @@ class BatterySaver:
                     dirty = True
                     if callable(self._on_hazard):
                         self._on_hazard('critical', capacity, actions)
-            elif capacity <= LOW_BATTERY_PERCENT and self.alert_stage == 'none':
+            elif capacity is not None and capacity <= LOW_BATTERY_PERCENT and self.alert_stage == 'none':
                 self.alert_stage = 'low'
                 dirty = True
                 if callable(self._on_hazard):
@@ -1057,6 +1446,598 @@ class BatterySaver:
             'saver_active': self.saver_active,
             'alert_stage': self.alert_stage,
         }
+
+
+class StayAwakeState:
+    """One session's Keep Awake or Keep Unlocked choice. Never saved as a preference."""
+
+    def __init__(self, *, clock=time.monotonic):
+        self.clock = clock
+        self.mode = 'off'
+        self.duration = '1h'
+        self.started_at = 0.0
+        self.expires_at = None
+
+    def set(self, mode, duration=None):
+        if mode not in STAY_AWAKE_MODES or duration not in (None, *STAY_AWAKE_DURATIONS):
+            raise ValueError('Unknown stay awake choice')
+        self.mode = mode
+        self.duration = duration or self.duration
+        self.started_at = self.clock()
+        seconds = STAY_AWAKE_SECONDS.get(self.duration)
+        self.expires_at = self.started_at + seconds if seconds and mode != 'off' else None
+
+    def reset(self):
+        self.mode = 'off'
+        self.expires_at = None
+
+    def evaluate(self, agents_running):
+        """End a choice whose time or agent work is over."""
+        if self.mode == 'off':
+            return
+        now = self.clock()
+        if self.expires_at is not None and now >= self.expires_at:
+            self.reset()
+        elif (self.duration == 'agents' and not agents_running
+              and now - self.started_at >= AGENT_GRACE_SECONDS):
+            self.reset()
+
+    @property
+    def remaining(self):
+        if self.mode == 'off' or self.expires_at is None:
+            return None
+        return max(0, math.ceil(self.expires_at - self.clock()))
+
+    def dump(self):
+        return dict(mode=self.mode, duration=self.duration,
+                    started_at=self.started_at, expires_at=self.expires_at)
+
+    def restore(self, raw):
+        """Resume after a shell restart. Monotonic times stay valid within one boot."""
+        if (not isinstance(raw, dict) or raw.get('mode') not in STAY_AWAKE_MODES
+                or raw.get('duration') not in STAY_AWAKE_DURATIONS
+                or type(raw.get('started_at')) not in (int, float)):
+            return
+        expires = raw.get('expires_at')
+        timed = raw['duration'] in STAY_AWAKE_SECONDS and raw['mode'] != 'off'
+        if timed and type(expires) not in (int, float):
+            return
+        self.mode, self.duration, self.started_at = raw['mode'], raw['duration'], raw['started_at']
+        self.expires_at = expires if timed else None
+
+
+class PowerManager:
+    """Resolve the two source rules, Battery Saver and Stay Awake into one seat policy."""
+
+    def __init__(self, saver, *, pref_path=None, runtime_dir=None, idle_path=None, send_seat=None,
+                 set_profile=None, lock=None, restore=False, clock=time.monotonic):
+        self.saver = saver
+        self.pref_path = Path(pref_path) if pref_path is not None else None
+        self.idle_path = Path(idle_path) if idle_path is not None else None
+        runtime = Path(runtime_dir) if runtime_dir is not None else None
+        self.policy_path = runtime / 'power-policy.json' if runtime else None
+        self.state_path = runtime / 'power-session.json' if runtime else None
+        self._send_seat = send_seat or send_seat_control
+        self._set_profile = set_profile or (lambda profile: set_power_profile(profile))
+        self._lock = lock
+        self.clock = clock
+
+        self.stay_awake = StayAwakeState(clock=clock)
+        self.source = None
+        self.agents = []
+        self.ssh_sessions = 0
+        self.can_edit = False
+        self._config = None
+        self._first_use = False
+        self._state = {}
+        self._rule_pending = False
+        self._critical_done = False
+        self._baseline = None
+        self._settling = 0
+        self._lid = None
+        self._suspend_until = 0.0
+        self._written = None
+        self.policy_revision = 0
+        self._session_saved = None
+        # Only a shell restart resumes. A new login must never start unlocked.
+        if restore:
+            self._restore_session()
+
+    # Preferences
+
+    @property
+    def config(self):
+        if self._config is None:
+            self._load(bool(read_battery(upower=False)['present']))
+        return self._config
+
+    def _load(self, has_battery):
+        legacy = _read_int(self.idle_path) if self.idle_path else None
+        raw = _read_json(self.pref_path) if self.pref_path else {}
+        self._config = sanitize_power_config(raw, has_battery=has_battery, legacy_idle_delay=legacy)
+        self._first_use = 'battery' not in raw and 'ac' not in raw
+        self.saver.manual = self._config['manual_saver']
+        self.saver.auto_percent = self._config['auto_saver_percent']
+
+    def _save(self):
+        if self.pref_path is not None:
+            save_power_config(self.config, self.pref_path)
+
+    def _edit(self, target, key, value):
+        """Commit one preference, or leave the working copy as it was."""
+        previous = target[key]
+        if previous == value:
+            return
+        target[key] = value
+        try:
+            self._save()
+        except OSError:
+            target[key] = previous
+            raise
+
+    def set_option(self, key, value):
+        allowed = {
+            'agent_keep_awake': (False, True), 'ssh_keep_awake_ac': (False, True),
+            'critical_action': CRITICAL_ACTIONS,
+        }[key]
+        if value not in allowed:
+            raise ValueError('Unknown power preference')
+        self._edit(self.config, key, value)
+        self.apply_policy()
+
+    def set_rule(self, source, key, value):
+        allowed = {'profile': PROFILE_ORDER, 'display_off': DISPLAY_OFF_DELAYS, 'lock_delay': LOCK_DELAYS,
+                   'sleep_delay': SLEEP_DELAYS, 'lid_action': LID_ACTIONS.get(source, ())}
+        if source not in LID_ACTIONS or type(value) is bool or value not in allowed[key]:
+            raise ValueError('Unknown power rule')
+        self._edit(self.config[source], key, value)
+        if key == 'profile' and source == self.source and self.can_edit and not self.saver.saver_active:
+            self._set_profile(value)
+        self.apply_policy()
+
+    def set_auto_saver(self, enabled, *, profiles=None):
+        # The saver writes this switch itself. Keep both copies in step.
+        self._run_saver(self.saver.set_auto_saver, enabled, profiles)
+        self.config['auto_saver'] = bool(enabled)
+
+    def set_auto_saver_percent(self, percent, *, profiles=None):
+        if percent not in AUTO_SAVER_PERCENTS:
+            raise ValueError('Unknown Battery Saver threshold')
+        self._edit(self.config, 'auto_saver_percent', percent)
+        self._run_saver(self.saver.set_auto_percent, percent, profiles)
+
+    def set_manual_saver(self, enabled, *, profiles=None):
+        self._edit(self.config, 'manual_saver', bool(enabled))
+        self._run_saver(self.saver.set_manual, enabled, profiles)
+
+    def _run_saver(self, action, value, profiles):
+        state = self._undimmed(self._state) if self._state else None
+        self._follow_saver(lambda: action(value, power_state=state, profiles=profiles, can_edit=self.can_edit))
+        self.apply_policy()
+
+    def _follow_saver(self, action):
+        """Run a saver step and adopt the brightness it requested."""
+        saver = self.saver
+        active, applied, saved = saver.saver_active, saver.applied_brightness, saver.saved_brightness
+        kept = saver.brightness_overridden
+        action()
+        if saver.applied_brightness not in (None, applied):
+            self._baseline = saver.applied_brightness
+        elif active and not saver.saver_active and saved is not None and not kept:
+            self._baseline = saved
+        else:
+            return
+        self._settling = 2
+
+    def note_brightness(self, percent):
+        """Remember a deliberate brightness for the active source."""
+        self.saver.note_manual_brightness(percent)
+        self._baseline = percent
+        self._settling = 2
+        self._remember_brightness(percent)
+
+    def _remember_brightness(self, percent):
+        # Changes made under Battery Saver last only for that discharge.
+        if self.source and not self.saver.saver_active:
+            self._remember('brightness', percent)
+
+    def _remember(self, key, value):
+        # The change itself still applies when the preference cannot be saved.
+        try:
+            self._edit(self.config[self.source], key, value)
+        except OSError:
+            pass
+
+    def note_profile(self, profile):
+        self.saver.note_manual_profile(profile)
+        if self.source and not self.saver.saver_active:
+            self._remember('profile', profile)
+
+    # Stay Awake
+
+    def set_stay_awake(self, mode, duration=None):
+        """Change the session choice. Return False when a low battery refuses it."""
+        self.stay_awake.set(mode, duration)
+        self._release_on_low_battery()
+        self._save_session()
+        self.apply_policy()
+        return self.stay_awake.mode == mode
+
+    def _release_on_low_battery(self):
+        battery = self._state.get('battery') or {}
+        capacity = battery.get('capacity')
+        if capacity is None or not is_discharging(battery):
+            return
+        if (self.stay_awake.mode == 'unlocked' and capacity <= CRITICAL_BATTERY_PERCENT
+                or capacity <= CRITICAL_ACTION_PERCENT):
+            self.stay_awake.reset()
+
+    def note_lock(self):
+        """An explicit or observed lock always ends Keep Unlocked."""
+        if self.stay_awake.mode == 'unlocked':
+            self.stay_awake.reset()
+            self._save_session()
+            self.apply_policy()
+
+    def prepare_suspend(self):
+        """Release our own sleep inhibitor so an explicit Suspend can proceed."""
+        if self.stay_awake.mode == 'unlocked':
+            self.stay_awake.reset()
+            self._save_session()
+        self._suspend_until = self.clock() + SUSPEND_RELEASE_SECONDS
+        self.apply_policy()
+
+    @property
+    def auto_reasons(self):
+        battery = self._state.get('battery') or {}
+        capacity = battery.get('capacity')
+        discharging = is_discharging(battery)
+        reasons = []
+        if self.config['agent_keep_awake'] and not (
+                discharging and capacity is not None and capacity <= CRITICAL_BATTERY_PERCENT):
+            reasons.extend(self.agents)
+        if self.config['ssh_keep_awake_ac'] and self.ssh_sessions and not discharging:
+            reasons.append('SSH session')
+        return reasons
+
+    @property
+    def keep_unlocked(self):
+        return self.stay_awake.mode == 'unlocked'
+
+    @property
+    def keep_awake(self):
+        return self.stay_awake.mode != 'off' or bool(self.auto_reasons)
+
+    # Observation
+
+    def observe(self, state, profiles=None, *, can_edit=False, agents=(), ssh_sessions=0, locked=False):
+        """Take one hardware snapshot and apply whatever it changes."""
+        battery = state.get('battery') or {}
+        if self._config is None:
+            self._load(bool(battery.get('present')))
+        first = self.source is None
+        source = 'ac' if on_external_power(battery) else 'battery'
+        changed = not first and source != self.source
+        self._state, self.source, self.can_edit = state, source, bool(can_edit)
+        self.agents, self.ssh_sessions = list(agents), int(ssh_sessions)
+
+        if first and self._first_use and can_edit:
+            # Start from the mode already in use, then keep it with the rule.
+            active = (profiles or {}).get('active')
+            if active in PROFILE_ORDER:
+                self._config[source]['profile'] = active
+            try:
+                self._save()
+            except OSError:
+                pass
+            self._first_use = False
+        elif first or changed:
+            self._rule_pending = True
+
+        if changed:
+            self._settling = 2
+        seen = self._undimmed(state)
+        self._track_brightness((seen.get('backlight') or {}).get('percent'))
+        self._follow_saver(lambda: self.saver.observe(seen, profiles, can_edit=can_edit))
+        if can_edit and self._rule_pending and not self.saver.saver_active:
+            self._rule_pending = False
+            self._apply_rule(state, profiles or {})
+
+        self.stay_awake.evaluate(self.agents)
+        self._release_on_low_battery()
+        if locked and self.stay_awake.mode == 'unlocked':
+            self.stay_awake.reset()
+        if source == 'ac':
+            self._critical_done = False
+        self.apply_policy()
+        self.check_lid(state.get('lid') or {})
+        self._check_critical(battery)
+        self._save_session()
+
+    def _tolerance(self, light):
+        # Coarse panels round a requested percentage to their nearest level.
+        return max(1, math.ceil(100 / max(1, int(light.get('max') or 100))))
+
+    def _undimmed(self, state):
+        """Hide the seat's idle dimming, which is neither a choice nor a new baseline."""
+        light, written = state.get('backlight'), self._written or {}
+        if (light and self._baseline is not None and written.get('dim_delay')
+                and light['percent'] < self._baseline
+                and abs(light['percent'] - written['dim_percent']) <= self._tolerance(light)):
+            return dict(state, backlight=dict(light, percent=self._baseline))
+        return state
+
+    def _track_brightness(self, percent):
+        previous, settling = self._baseline, self._settling
+        if settling and percent is not None and previous is not None:
+            # Wait for the hardware to report the brightness we just requested.
+            self._settling -= 1
+            if self._settling:
+                return
+        self._baseline = percent
+        if (percent is not None and previous is not None and not settling and self.can_edit
+                and abs(percent - previous) > self._tolerance(self._state['backlight'])):
+            self._remember_brightness(percent)  # Brightness keys bypass the shell controls.
+
+    def _apply_rule(self, state, profiles):
+        rule = self.config[self.source]
+        if profiles.get('available') and rule['profile'] in profiles.get('profiles', ()):
+            self._set_profile(rule['profile'])
+        light = state.get('backlight')
+        if light and rule['brightness'] and rule['brightness'] != light.get('percent'):
+            self._send(f"brightness {rule['brightness']}".encode('ascii'))
+            self._baseline = rule['brightness']
+            self._settling = 2
+
+    def _check_critical(self, battery):
+        """Sleep once per discharge before the battery cuts power."""
+        capacity = battery.get('capacity')
+        if (not self.can_edit or self._critical_done or capacity is None
+                or capacity > CRITICAL_ACTION_PERCENT or not is_discharging(battery)):
+            return
+        self._critical_done = True
+        self._save_session()
+        self._send(self.config['critical_action'].encode('ascii'))
+
+    def check_lid(self, lid):
+        """Lock on the closing edge. The seat only holds off sleep for this rule."""
+        closed = {'Closed': True, 'Open': False}.get(lid.get('state'))
+        closing = closed and self._lid is False
+        self._lid = closed
+        if closing and self.can_edit and self.lid_action == 'lock' and callable(self._lock):
+            self._lock()
+
+    @property
+    def lid_action(self):
+        return self.config[self.source or 'ac']['lid_action']
+
+    # Policy
+
+    def policy(self):
+        """Build the document that the seat service reads."""
+        source = self.source or 'ac'
+        rule = self.config[source]
+        display_off, sleep_delay = rule['display_off'], rule['sleep_delay']
+        if self.saver.saver_active and source == 'battery':
+            display_off = min(display_off or SAVER_DISPLAY_OFF, SAVER_DISPLAY_OFF)
+            sleep_delay = min(sleep_delay or SAVER_SLEEP_DELAY, SAVER_SLEEP_DELAY)
+        dim_delay, dim, restore = 0, 100, 100
+        if display_off >= 60 and self._baseline is not None:
+            dim_delay = max(30, round(display_off * .8))
+            dim, restore = max(15, round(self._baseline * .5)), self._baseline
+        suspending = self.clock() < self._suspend_until
+        # Desktops report docked displays constantly. Only a lid needs an inhibitor.
+        has_lid = bool((self._state.get('lid') or {}).get('present')
+                       or (self._state.get('battery') or {}).get('present'))
+        docked = (rule['lid_action'] == 'docked' and source == 'ac'
+                  and bool(self._state.get('external_display')))
+        return {
+            'lock_delay': rule['lock_delay'],
+            'display_off': display_off,
+            'dim_delay': dim_delay,
+            'dim_percent': dim,
+            'restore_percent': restore,
+            'sleep_delay': sleep_delay,
+            'sleep_action': 'suspend',
+            'keep_awake': self.keep_awake and not suspending,
+            'keep_unlocked': self.keep_unlocked,
+            'lid_inhibit_sleep': has_lid and (rule['lid_action'] in ('lock', 'ignore') or docked),
+        }
+
+    def apply_policy(self):
+        """Publish a changed policy and ask the seat to reload it."""
+        if not self.can_edit or self.policy_path is None or self.source is None:
+            return False
+        policy = self.policy()
+        self._sync_idle(policy['lock_delay'])
+        if policy == self._written:
+            return False
+        try:
+            _atomic_write_json(self.policy_path, policy)
+        except OSError:
+            return False
+        self._written = policy
+        self.policy_revision += 1
+        self._send(b'idle')
+        return True
+
+    def _sync_idle(self, delay):
+        if self.idle_path is None or _read_int(self.idle_path) == delay:
+            return
+        try:
+            _atomic_write_text(self.idle_path, f'{delay}\n')
+        except OSError:
+            pass
+
+    def _send(self, command):
+        try:
+            self._send_seat(command)
+        except OSError:
+            pass
+
+    def _restore_session(self):
+        raw = _read_json(self.state_path) if self.state_path else {}
+        self.stay_awake.restore(raw.get('stay_awake'))
+        self._critical_done = raw.get('critical_done') is True
+        if raw.get('source') in LID_ACTIONS:
+            self.source = raw['source']
+        self._written = (_read_json(self.policy_path) if self.policy_path else {}) or None
+
+    def _save_session(self):
+        if self.state_path is None or not self.can_edit:
+            return
+        payload = dict(stay_awake=self.stay_awake.dump(), critical_done=self._critical_done,
+                       source=self.source)
+        if payload == self._session_saved:
+            return
+        try:
+            _atomic_write_json(self.state_path, payload)
+            self._session_saved = payload
+        except OSError:
+            pass
+
+    def snapshot(self):
+        """Describe the active rules for the panel, Settings and the console."""
+        config, policy = self.config, self.policy()
+        reasons = self.auto_reasons
+        return dict(
+            manualSaver=config['manual_saver'], autoSaver=self.saver.auto_saver,
+            autoSaverPercent=config['auto_saver_percent'],
+            stayAwakeMode=self.stay_awake.mode, stayAwakeDuration=self.stay_awake.duration,
+            stayAwakeRemaining=self.stay_awake.remaining,
+            effectiveKeepAwake=self.keep_awake, effectiveKeepUnlocked=self.keep_unlocked,
+            autoAwakeReasons=reasons, agentKeepAwake=config['agent_keep_awake'],
+            sshKeepAwakeAc=config['ssh_keep_awake_ac'], activeRuleSource=self.source or 'ac',
+            displayOffSeconds=policy['display_off'], lockDelaySeconds=policy['lock_delay'],
+            sleepDelaySeconds=policy['sleep_delay'], lidAction=self.lid_action,
+        )
+
+
+def delay_name(seconds):
+    if not seconds:
+        return 'Never'
+    unit, count = ('hour', seconds // 3600) if seconds % 3600 == 0 else ('minute', seconds // 60)
+    return f'{count} {unit}' + ('' if count == 1 else 's')
+
+
+def power_caption(state):
+    """Add the live rate to the source line of the panel and Settings."""
+    watts = state.get('powerWatts')
+    return state['source'] + (f' · {watts:.1f} W' if watts else '')
+
+
+def draw_battery_gauge(area, ctx, capacity, charging):
+    w = max(8, area.get_allocated_width())
+    h = max(6, area.get_allocated_height())
+    r = h / 2.0
+    fg = area.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+    dark = (0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue) > 0.5
+
+    def capsule(width):
+        cr = min(r, width / 2.0)
+        ctx.new_sub_path()
+        ctx.arc(width - cr, r, cr, -math.pi / 2, math.pi / 2)
+        ctx.arc(cr, r, cr, math.pi / 2, 3 * math.pi / 2)
+        ctx.close_path()
+
+    ctx.set_source_rgba(*((0.19, 0.22, 0.29, 1.0) if dark else (0.86, 0.89, 0.94, 1.0)))
+    capsule(w)
+    ctx.fill()
+    if capacity <= 0:
+        return
+    if charging:
+        fill = (0.45, 0.87, 0.68) if dark else (0.07, 0.41, 0.27)
+    elif capacity <= CRITICAL_BATTERY_PERCENT:
+        fill = (1.0, 0.61, 0.66) if dark else (0.67, 0.13, 0.22)
+    elif capacity <= LOW_BATTERY_PERCENT:
+        fill = (1.0, 0.80, 0.50) if dark else (0.85, 0.47, 0.02)
+    else:
+        fill = (0.26, 0.39, 0.92) if dark else (0.09, 0.40, 0.85)
+    ctx.set_source_rgb(*fill)
+    capsule(min(w, max(h, round(w * (capacity / 100.0)))))
+    ctx.fill()
+
+
+def stay_awake_detail(state):
+    """One caption shared by both panel renderers and Settings."""
+    mode = state.get('stayAwakeMode')
+    if mode in ('awake', 'unlocked'):
+        effect = 'Blocks idle lock & sleep' if mode == 'unlocked' else 'Blocks sleep'
+        remaining = state.get('stayAwakeRemaining')
+        if state.get('stayAwakeDuration') == 'agents':
+            limit = 'While agents run'
+        elif remaining is not None:
+            limit = f'{format_battery_duration(max(60, remaining))} left'
+        else:
+            limit = 'Until turned off'
+        return f'{limit} · {effect}'
+    reasons = state.get('autoAwakeReasons') or []
+    if not reasons:
+        return ''
+    if len(reasons) > 1:
+        return f'Awake for {reasons[0]} and {len(reasons) - 1} more'
+    named = {'SSH session': 'an SSH session is connected', 'Live Activity': 'a Live Activity runs'}
+    return 'Awake while ' + named.get(reasons[0], f'{reasons[0]} runs')
+
+
+def active_inhibitors(state):
+    """Name everything that keeps this computer awake now."""
+    chosen = {'awake': 'Keep Awake', 'unlocked': 'Keep Unlocked'}.get(state.get('stayAwakeMode'))
+    if chosen:
+        chosen += ' · ' + stay_awake_detail(state).partition(' · ')[0]
+    return ', '.join(filter(None, (chosen, *(state.get('autoAwakeReasons') or ()))))
+
+
+# Panel status colors from the dark-panel tokens.
+PANEL_WARNING = (0xFF, 0xCB, 0x80)
+PANEL_CRITICAL = (0xFF, 0x9B, 0xA9)
+PANEL_AWAKE = (0x73, 0xDE, 0xAD)
+
+
+def panel_icon(battery, *, keep_awake=False, keep_unlocked=False, size=18, scale=2):
+    """Render the Power indicator at twice its logical size, or None for the plain icon."""
+    capacity = battery.get('capacity')
+    tint = None
+    if battery.get('present') and capacity is not None and is_discharging(battery):
+        if capacity <= CRITICAL_BATTERY_PERCENT:
+            tint = PANEL_CRITICAL
+        elif capacity <= LOW_BATTERY_PERCENT:
+            tint = PANEL_WARNING
+    dot = PANEL_WARNING if keep_unlocked else PANEL_AWAKE if keep_awake else None
+    if tint is None and dot is None:
+        return None
+    pixels = size * scale
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, pixels, pixels)
+    ctx = cairo.Context(surface)
+    try:
+        info = Gtk.IconTheme.get_default().lookup_icon(
+            panel_icon_name(battery), pixels, Gtk.IconLookupFlags.FORCE_SIZE)
+        ink = Gdk.RGBA(*(channel / 255 for channel in tint or (255, 255, 255)), 1)
+        # Theme glyphs carry their own warning colors. Use one ink for all of them.
+        pixbuf, _ = info.load_symbolic(ink, ink, ink, ink)
+    except (AttributeError, GLib.Error):
+        return None
+    Gdk.cairo_set_source_pixbuf(ctx, pixbuf, 0, 0)
+    ctx.paint()
+    if dot:
+        radius = 3.5 * scale
+        center = pixels - radius
+        # Cut a ring so the dot stays separate from the glyph.
+        ctx.set_operator(cairo.OPERATOR_CLEAR)
+        ctx.arc(center, center, radius + scale, 0, math.tau)
+        ctx.fill()
+        ctx.set_operator(cairo.OPERATOR_OVER)
+        ctx.set_source_rgb(*(channel / 255 for channel in dot))
+        ctx.arc(center, center, radius, 0, math.tau)
+        ctx.fill()
+    surface.flush()
+    return Gdk.pixbuf_get_from_surface(surface, 0, 0, pixels, pixels)
+
+
+def panel_icon_name(battery):
+    if not battery.get('present'):
+        return 'ac-adapter-symbolic'
+    return battery_icon_name(battery.get('capacity'), battery.get('status'))
 
 
 class PowerPane:
@@ -1151,36 +2132,7 @@ class PowerPane:
         cap = battery.get('capacity')
         if not battery.get('present') or cap is None:
             return False
-        w = max(8, area.get_allocated_width())
-        h = max(6, area.get_allocated_height())
-        r = h / 2.0
-        fg = area.get_style_context().get_color(Gtk.StateFlags.NORMAL)
-        dark = (0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue) > 0.5
-
-        def capsule(width):
-            cr = min(r, width / 2.0)
-            ctx.new_sub_path()
-            ctx.arc(width - cr, r, cr, -math.pi / 2, math.pi / 2)
-            ctx.arc(cr, r, cr, math.pi / 2, 3 * math.pi / 2)
-            ctx.close_path()
-
-        ctx.set_source_rgba(*( (0.19, 0.22, 0.29, 1.0) if dark else (0.86, 0.89, 0.94, 1.0) ))
-        capsule(w)
-        ctx.fill()
-        if cap > 0:
-            status = battery.get('status') or ''
-            charging = status in ('Charging', 'Full')
-            if charging:
-                fill = (0.45, 0.87, 0.68) if dark else (0.07, 0.41, 0.27)
-            elif cap <= CRITICAL_BATTERY_PERCENT:
-                fill = (1.0, 0.61, 0.66) if dark else (0.67, 0.13, 0.22)
-            elif cap <= LOW_BATTERY_PERCENT:
-                fill = (1.0, 0.80, 0.50) if dark else (0.85, 0.47, 0.02)
-            else:
-                fill = (0.26, 0.39, 0.92) if dark else (0.09, 0.40, 0.85)
-            ctx.set_source_rgb(*fill)
-            capsule(min(w, max(h, round(w * (cap / 100.0)))))
-            ctx.fill()
+        draw_battery_gauge(area, ctx, cap, battery.get('status') in ('Charging', 'Full'))
         return True
 
     def _format_brightness(self, _scale, value):

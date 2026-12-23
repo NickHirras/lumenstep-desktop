@@ -7,6 +7,7 @@ import stat
 from gi.repository import GLib
 
 from appearance import VALID_MODES
+import console_services as services
 from media import audio_request
 import session_restore as restore
 
@@ -36,7 +37,7 @@ def _document_revision(value):
 
 
 def validate(scene, apps):
-    if type(scene.get('launch', False)) is not bool:
+    if type(scene.get('launch', False)) is not bool or type(scene.get('awake', False)) is not bool:
         raise ValueError
     if 'document' in scene and (EDITOR not in apps or not _document_path(scene['document'])):
         raise ValueError
@@ -83,9 +84,13 @@ def edit(scene, field, value, settings):
             scene['mode'] = value
         case 'quiet', 'on' | 'off' | 'keep':
             scene['dnd'] = {'on': True, 'off': False, 'keep': None}[value]
+        case 'awake', 'on' | 'off':
+            scene['awake'] = value == 'on'
+        case 'awake', 'keep':
+            scene.pop('awake', None)
         case _:
             raise ValueError('Use scene edit NAME with launch on|off, document PATH|off, audio current|off, '
-                             'theme light|dark|auto, quiet on|off|keep or workspace DESK.')
+                             'theme light|dark|auto, quiet on|off|keep, awake on|off|keep or workspace DESK.')
 
 
 def describe(scene):
@@ -93,8 +98,50 @@ def describe(scene):
         yield 'Open missing built-in apps'
     if 'document' in scene:
         yield f'Open in Editor when absent · {scene["document"]}'
+    if 'awake' in scene:
+        yield 'Keep Awake · ' + ('on' if scene['awake'] else 'off')
     for kind, value in scene.get('audio', {}).items():
         yield f'{ROUTES[kind]} · {value}'
+
+
+def plan_awake(settings, scene, skipped):
+    """Return prior and target choices. A running timer already keeps the computer awake."""
+    if 'awake' not in scene:
+        return None
+    try:
+        prior, _ = services.awake_state(settings)
+    except (AttributeError, ValueError):
+        skipped.append('Keep Awake · unavailable')
+        return None
+    if prior[0] == ('awake' if scene['awake'] else 'off'):
+        return None
+    return prior, ('awake', 'indefinite') if scene['awake'] else ('off', None)
+
+
+def apply_awake(settings, change, skipped):
+    """Return an undo record with the deadline of any timer this replaced."""
+    prior, target = change
+    try:
+        current, deadline = services.awake_state(settings)
+        if current != prior:
+            raise ValueError
+        services.power_request(settings, ['awake', 'on' if target[0] == 'awake' else 'off'])()
+        return prior, target, deadline
+    except (AttributeError, OSError, ValueError, GLib.Error):
+        skipped.append('Keep Awake · could not request the change')
+        return None
+
+
+def undo_awake(settings, saved, skipped):
+    prior, target, deadline = saved
+    try:
+        if services.awake_state(settings)[0] == target:
+            services.restore_awake(settings, prior, deadline)
+            return True
+        skipped.append('Kept later change to Keep Awake')
+    except (AttributeError, OSError, ValueError, GLib.Error):
+        skipped.append('Keep Awake · could not request the change')
+    return False
 
 
 def plan_routes(settings, saved, skipped):

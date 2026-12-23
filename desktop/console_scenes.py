@@ -447,15 +447,17 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, o
     if 'audio' in overrides:
         audio.pop('sink', None)
     routes, route_details = options.plan_routes(desktop.settings, audio, skipped)
+    awake = None if 'awake' in overrides else options.plan_awake(desktop.settings, scene, skipped)
     # A terminal may hold a preview open while windows close or settings change.
     # Bind the review to the exact participants without retaining window titles.
     epoch = _connection(desktop)
     review = [epoch, name, scene, targets, current, desk['id'], ws.active_id, ws.last_switch['seq'],
-              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details, launches, routes, route_details, overrides]
+              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details, launches, routes, route_details, awake,
+              overrides]
     fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
     if revision is not None and revision != fingerprint:
         raise ValueError('Scene or desktop changed. Preview the scene again.')
-    changed = bool(switch or prefs or plan or routes or launches)
+    changed = bool(switch or prefs or plan or routes or awake or launches)
     started = []
     if not preview:
         if getattr(desktop, 'widgets', None) is not None:
@@ -463,16 +465,18 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, o
     if not preview and changed:
         before = {w['id']: (ws.workspaces[w['workspace']]['id'], _layout(w), slot) for w, slot in plan}
         previous = getattr(desktop, 'console_undo', None)
-        desktop.console_undo = dict(name=name, epoch=epoch, prefs=prefs, routes=routes, before=before,
+        desktop.console_undo = dict(name=name, epoch=epoch, prefs=prefs, routes=routes, before=before, awake=None,
                                     active=ws.active_id, desk=desk['id'], opened=[],
                                     switch_seq=ws.last_switch['seq'] + int(switch))
         labels = {}
         _place(desktop, plan, desk['index'], labels)
         _preferences(desktop, prefs, skipped)
         options.apply_routes(desktop.settings, routes, skipped)
+        if awake:
+            awake = desktop.console_undo['awake'] = options.apply_awake(desktop.settings, awake, skipped)
         started = options.launch(desktop, launches, skipped)
         desktop.console_undo['opened'] = [slot['app'] for _, slot in started]
-        changed = bool(switch or prefs or plan or routes or started)
+        changed = bool(switch or prefs or plan or routes or awake or started)
         if not changed:
             desktop.console_undo = previous
     details.extend(route_details[kind] for kind in routes)
@@ -480,6 +484,8 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, o
         if preview or any(s == slot for _, s in started):
             source = f'{title} · {document}' if document else title
             details.append(f'Open {source} → {desk["name"]} · {_describe(slot)} (stays open on undo)')
+    if awake:
+        details.append('Keep Awake → ' + ('on' if scene['awake'] else 'off'))
     if 'mode' in prefs:
         details.append(f'Appearance → {scene["mode"]}')
     if 'dnd' in prefs:
@@ -528,8 +534,9 @@ def _undo(desktop, windows):
         _sent(desktop.switcher.send_command(cmd))
     _preferences(desktop, prefs, skipped)
     options.apply_routes(desktop.settings, saved['routes'], skipped, undo=True)
+    awake = bool(saved['awake']) and options.undo_awake(desktop.settings, saved['awake'], skipped)
     desktop.console_undo = None
-    count = len(prefs) + len(saved['routes'])
+    count = len(prefs) + len(saved['routes']) + int(awake)
     lines = [f'Undo {saved["name"]} · {_count(len(plan), "window")} · {_count(count, "setting")}']
     if saved['opened']:
         lines.append('Left open · ' + ', '.join(saved['opened']))
@@ -549,7 +556,7 @@ def handle(desktop, argv, windows=None):
             return _scene(desktop, args, windows)
         case ['_plan_scene', name, mask, *flags]:
             overrides = mask.split(',') if mask else []
-            if (overrides != sorted(set(overrides) & {'theme', 'quiet', 'audio'})
+            if (overrides != sorted(set(overrides) & {'theme', 'quiet', 'audio', 'awake'})
                     or not (flags == ['--dry-run'] or (len(flags) == 2 and flags[0] == '--revision'))):
                 raise ValueError('Review the scene and its plan overrides first.')
             result = _scene(desktop, ['apply', name, *flags], windows, overrides)

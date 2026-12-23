@@ -183,12 +183,25 @@ class Planning(unittest.TestCase):
         for text in ('Switch to dark mode and switch to light mode', 'Restart my desktop',
                      'If it rains, switch to light mode'):
             self.assertFalse(plans.prepare(plans.parse(text), self.rpc).ready)
-        for text in ('/dev upgrade-local', '/_plan apply TOKEN theme dark', '/trigger jobs Home'):
+        for text, error in (('Set brightness to 40% and set brightness to 60%', 'one brightness'),
+                            ('Turn on battery saver and switch to performance mode', 'one power mode'),
+                            ('Keep awake and allow sleep', 'one awake')):
+            plan = plans.prepare(plans.parse(text), self.rpc)
+            self.assertFalse(plan.ready)
+            self.assertIn(error, plan.steps[0].error)
+        for text in ('/power keep-unlocked 1h', '/dev upgrade-local', '/_plan apply TOKEN theme dark', '/trigger jobs Home'):
             self.assertFalse(plans.prepare(plans.edit(text), self.rpc).ready)
         for text in ('/?', '/ "?"', '/', '/theme "dark'):
             with self.assertRaises(ValueError):
                 plans.edit(text)
         self.assertFalse(self.changes)
+
+    def test_independent_power_steps_and_scene_override(self):
+        plan = plans.prepare(plans.parse('Set up my writing environment, keep awake for an hour, turn on battery '
+                                         'saver and set brightness to 40 percent'), self.rpc)
+        self.assertTrue(plan.ready, plan.report())
+        self.assertEqual(plan.mask, 'awake')
+        self.assertIn('Set separately · Keep Awake', plan.steps[0].lines)
 
     def test_import_only_a_complete_marked_proposal(self):
         def convert(text, **kw):

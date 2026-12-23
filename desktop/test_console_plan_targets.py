@@ -105,13 +105,18 @@ class Targets(unittest.TestCase):
     def test_only_bounded_actions_and_arguments(self):
         for row in [['theme', 'dark'], ['theme', 'light'], ['theme', 'auto'], ['quiet', 'on'], ['quiet', 'off'],
                     ['quiet', '24h'], ['quiet', '1440m'], ['audio', 'volume', '0'], ['audio', 'volume', '100'],
-                    ['audio', 'mute'], ['audio', 'unmute']]:
+                    ['audio', 'mute'], ['audio', 'unmute'], ['power', 'awake', '2h'], ['power', 'awake', 'agents'],
+                    ['power', 'profile', 'power-saver'], ['power', 'brightness', '1'], ['power', 'brightness', '100'],
+                    ['power', 'saver', 'off']]:
             self.assertEqual(resolve(row, self.fetch), [row])
         for row in [None, [], 'open Mail', [['dev']], ['quiet', 10], ['open', 'Mail', 'Editor'],
                     ['_plan', 'apply'], ['_chat', 'send'], ['dev', 'build'], ['theme', 'blue'],
                     ['audio', 'input', 'mute'], ['audio', 'volume', '101'], ['audio', 'volume', '-1'],
                     ['quiet', '25h'], ['quiet', '1441m'], ['quiet', '0m'], ['open', '--stdin'],
                     ['run', '--revision'], ['open', 'Mail\n/dev'], ['open', '   '], ['notes', '--help'],
+                    ['power', 'awake', '45m'], ['power', 'profile', 'turbo'], ['power', 'brightness', '0'],
+                    ['power', 'brightness', '101'], ['power', 'saver', 'auto'], ['power', 'open'],
+                    ['power', 'keep-unlocked', '1h'], ['power', 'keep-unlocked', 'off'],
                     ['open', 'Mail; touch anything'], ['scene', 'remove', 'Writing'], ['?', 'unknown']]:
             with self.subTest(row=row), self.assertRaises(ValueError):
                 resolve(row, self.fetch)

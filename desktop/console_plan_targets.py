@@ -94,6 +94,21 @@ def _single(argv, fetch):
             if re.fullmatch(r'100|[1-9]?[0-9]', level):
                 return argv.copy()
             raise ValueError('Choose a volume from 0 to 100.')
+        case ['power', 'awake', value]:
+            if value in ('off', 'on', '30m', '1h', '2h', 'agents'):
+                return argv.copy()
+            raise ValueError('Choose on, off, agents, 30m, 1h or 2h for Keep Awake.')
+        case ['power', 'profile', 'power-saver' | 'balanced' | 'performance'] | ['power', 'saver', 'on' | 'off']:
+            return argv.copy()
+        case ['power', 'profile', _]:
+            raise ValueError('Choose power-saver, balanced or performance.')
+        case ['power', 'brightness', level]:
+            if re.fullmatch(r'100|[1-9][0-9]?', level):
+                return argv.copy()
+            raise ValueError('Choose a brightness from 1 to 100.')
+        case ['power', 'keep-unlocked', _]:
+            # Never let a saved or generated plan weaken the screen lock.
+            raise ValueError('Keep Unlocked needs its own review. Remove this step and use /power keep-unlocked.')
         case _:
             raise ValueError('Unsupported plan step. Edit it or remove it before running.')
 

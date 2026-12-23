@@ -48,11 +48,15 @@ task_header() {
         $(gnustep-config --gui-libs)
 }
 task_media_helpers() {
-    mkdir -p /usr/lib/lumenstep
+    mkdir -p /usr/lib/lumenstep /usr/libexec
     gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/media-key desktop/lumen-media-key.c
     chmod 755 /usr/lib/lumenstep/media-key
     gcc -O2 -Wall -o /usr/lib/lumenstep/mic-peak desktop/mic-peak.c -lpulse -lm
     chmod 755 /usr/lib/lumenstep/mic-peak
+    if [[ -f login/lumen-power-helper.c ]]; then
+        gcc -O2 -Wall -Wextra -std=gnu11 -o /usr/libexec/lumen-power-helper login/lumen-power-helper.c
+        chmod 755 /usr/libexec/lumen-power-helper
+    fi
 }
 task_review() {
     bash google/build-review /opt/lumen/LumenReview

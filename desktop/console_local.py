@@ -9,6 +9,8 @@ import shutil
 import stat
 import subprocess
 
+import console_services as services
+
 COMMANDS = ('doctor', 'logs', 'recover', 'packages', 'dev')
 TOPICS = ('session', 'storage', 'packages', 'audio', 'network', 'bluetooth', 'displays',
           'graphics', 'power', 'printing', 'accounts')
@@ -245,6 +247,20 @@ def _advice(topic, data):
         return 'No enabled output reported. Check the cable and Display Settings.'
 
 
+def _power_advice(data):
+    if not data.get('available'):
+        return
+    if manual := services.AWAKE_MODES.get(data.get('stayAwakeMode')):
+        yield f'{manual} prevents automatic sleep. Use lumen power awake off.'
+    if reasons := data.get('autoAwakeReasons'):
+        yield 'Automatically kept awake by ' + ', '.join(reasons) + '. Review this in Settings → Power.'
+    if services.draining(data):
+        yield 'Performance mode uses more battery power. ' + (
+            'Use lumen power profile balanced.' if data.get('profileEditable') else 'Review it in Settings → Power.')
+    if services.charge_limited(data):
+        yield f"Limited to {data['chargeLimit']}%. Change the charge limit in Settings → Power."
+
+
 def _probe(topic, rpc):
     if topic == 'storage':
         free = shutil.disk_usage(Path.home())
@@ -302,8 +318,8 @@ def _probe(topic, rpc):
                 lines.append('No Wayland session selected in this terminal.')
             lines.append('Use lumen recover to inspect saved sessions without a running desktop.')
         return result
-    advice = _advice(topic, data)
-    return {**data, 'lines': data['lines'] + ([advice] if advice else [])}
+    advice = _power_advice(data) if topic == 'power' else filter(None, [_advice(topic, data)])
+    return {**data, 'lines': [*data['lines'], *advice]}
 
 
 def _doctor(topic, rpc):

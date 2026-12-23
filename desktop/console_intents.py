@@ -27,7 +27,53 @@ def _duration(value):
         return f'{n}{units[0]}'
 
 
+_COMPUTER = r'(?:(?:my |the |this )?(?:computer|laptop|desktop|system|machine|screen|display) )?'
+
+
+def _awake(value):
+    if value and re.fullmatch(r'indefinitely|(?:my |the |ai |coding )*agents (?:run|work|are (?:running|working))', value):
+        return 'on' if value == 'indefinitely' else 'agents'
+    duration = _duration(value)
+    # The resolver explains which lengths Keep Awake supports.
+    return {'60m': '1h', '120m': '2h'}.get(duration, duration)
+
+
+def _power(text):
+    if (re.fullmatch(rf'(?:allow|resume|enable) (?:automatic )?sleep|let {_COMPUTER}sleep|'
+                     rf'(?:turn|switch) keep awake off|keep awake off|'
+                     rf'(?:turn off|switch off|disable|stop) (?:keep awake|keeping {_COMPUTER}awake)', text)):
+        return ['power', 'awake', 'off']
+    match = re.fullmatch(rf'(?:(?:keep|stay) {_COMPUTER}awake|(?:(?:turn|switch) on|enable|start) keep awake|'
+                         r'(?:prevent|block|disable|pause) (?:automatic )?sleep)'
+                         r'(?: (?:for (?:the next )?|while )?(.+))?', text)
+    if match and (value := _awake(match[1])):
+        return ['power', 'awake', value]
+    # A bare adjective is too vague. Require a verb or name the mode.
+    verb = r'(?:(?:set|change|switch|use|apply|enable|turn on) (?:to )?(?:the |my )?)'
+    kind = r'(?:power (?:mode|profile)|(?:power )?mode|profile)'
+    names = r'(power[ -]sav(?:er|ing)|balanced|(?:high )?performance)'
+    match = (re.fullmatch(rf'{verb}(?:power (?:mode|profile) )?(?:to )?{names}(?: {kind})?', text)
+             or re.fullmatch(rf'{names} {kind}|power (?:mode|profile) (?:to )?{names}', text))
+    if match:
+        name = next(filter(None, match.groups()))
+        return ['power', 'profile', 'power-saver' if name.startswith('power') else name.split()[-1]]
+    match = (re.fullmatch(r'(?:(?:set|change|turn|lower|raise) )?(?:my |the )?(?:(?:display|screen|laptop) )?brightness '
+                          r'(?:(?:up |down )?to )?([0-9]{1,3})(?:%| percent)?', text)
+             or re.fullmatch(r'(?:dim|brighten) (?:my |the )?(?:display|screen) to ([0-9]{1,3})(?:%| percent)?', text))
+    if match and 1 <= int(match[1]) <= 100:
+        return ['power', 'brightness', str(int(match[1]))]
+    match = re.fullmatch(r'(?:turn|switch) (on|off) (?:the |my )?battery saver(?: mode)?|'
+                         r'(?:(?:turn|switch) )?(?:the |my )?battery saver(?: mode)? (on|off)', text)
+    if match:
+        return ['power', 'saver', match[1] or match[2]]
+    match = re.fullmatch(r'(enable|start|use|disable|stop) (?:the |my )?battery saver(?: mode)?', text)
+    if match:
+        return ['power', 'saver', 'off' if match[1] in ('disable', 'stop') else 'on']
+
+
 def _setting(text):
+    if power := _power(text):
+        return power
     dnd = r'(?:do not disturb|dnd|quiet mode)'
     if re.fullmatch(rf'(?:(?:turn|switch) off|disable|stop) {dnd}|(?:(?:turn|switch) )?{dnd} off|'
                     r'(?:resume|allow|unmute|enable|turn on) notifications', text):

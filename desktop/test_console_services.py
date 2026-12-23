@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -15,7 +15,7 @@ from gi.repository import GLib
 
 from activities import ActivitiesController
 from bluetooth import ADAPTER_IFACE, DEVICE_IFACE, BluetoothService
-from console_services import device_actions, device_candidates, device_review, handle
+from console_services import device_actions, device_candidates, device_review, handle, restore_awake
 from displays import DisplayOutput, DisplayMode
 from notifications import Store
 from privacy import PrivacyAccess, PrivacyTracker, CAP_MIC
@@ -333,6 +333,163 @@ class ConsoleServices(unittest.TestCase):
             self.call('power', 'profile', 'performance')
         self.call('power', 'profile', 'balanced')
         controls.change_profile.assert_called_once_with('balanced')
+
+    def power(self, **changes):
+        state = dict(present=True, hasBattery=True, source='On battery', summary='82% · 3 hr left', capacity=82,
+                     charging=False, acOnline=False, powerWatts=11.84, healthPercent=92, cycleCount=214,
+                     chargeLimitSupported=True, chargeLimit=80, saverActive=False, manualSaver=False,
+                     autoSaver=True, autoSaverPercent=20, device='panel', brightness=60, editable=True,
+                     kbdDevice='keys', kbdBrightness=40, kbdEditable=True,
+                     profiles=['power-saver', 'balanced', 'performance'], profile='balanced',
+                     profileEditable=True, tlpActive=False, stayAwakeMode='off', stayAwakeDuration='indefinite',
+                     stayAwakeRemaining=None, effectiveKeepAwake=False, effectiveKeepUnlocked=False,
+                     autoAwakeReasons=[], activeRuleSource='battery', displayOffSeconds=300,
+                     lockDelaySeconds=60, sleepDelaySeconds=0, lidAction='sleep') | changes
+        for name in ('PERSONAL', 'SEAT'):
+            self.enterContext(patch('settings.' + name, True))
+        self.settings.power_controls = Mock(state=state)
+        return self.settings.power_controls
+
+    def test_power_summary_covers_laptops_and_desktops(self):
+        self.power(stayAwakeMode='awake', stayAwakeDuration='1h', stayAwakeRemaining=2690, effectiveKeepAwake=True,
+                   autoAwakeReasons=['Assistant', 'SSH session'])
+        data = self.call('power')
+        self.assertEqual(data['lines'], [
+            '82% · 3 hr left · On battery · 11.8 W', 'Battery  92% health · 214 cycles · 80% limit',
+            'On Battery · Display off 5 min · Lock 1 min · Sleep Never', 'Power profile  balanced',
+            'Brightness  60%', 'Keyboard brightness  40%', 'Battery Saver  Off · Automatic at 20%',
+            'Stay awake  Keep Awake · 45 min left · Auto: Assistant, SSH session'])
+        self.assertTrue(data['discharging'])
+        self.power(hasBattery=False, source='AC power', summary='No battery', capacity=None, acOnline=True,
+                   powerWatts=None, healthPercent=None, cycleCount=None, chargeLimit=None, profile='', profiles=[],
+                   tlpActive=True, device='', kbdDevice='', activeRuleSource='ac',
+                   autoAwakeReasons=['Claude Code'], effectiveKeepAwake=True)
+        data = self.call('power')
+        self.assertEqual(data['lines'], ['AC Power · Desktop',
+                                         'Plugged In · Display off 5 min · Lock 1 min · Sleep Never',
+                                         'Power profile  TLP', 'Stay awake  Auto: Claude Code'])
+        self.assertIsNone(data['brightness'])
+        self.assertNotIn('/power saver on', dict(device_actions(data)))
+        with self.assertRaisesRegex(ValueError, 'battery'):
+            self.call('power', 'saver', 'on')
+        with self.assertRaisesRegex(ValueError, 'TLP'):
+            self.power(tlpActive=True, profileEditable=False)
+            self.call('power', 'profile', 'balanced')
+
+    def test_power_changes_validate_before_dispatch(self):
+        controls = self.power()
+        self.settings.show = Mock()
+        for args, expected in ((('brightness', '55'), call.change('panel', 55)),
+                               (('kbd-brightness', '0'), call.change_kbd_brightness(0)),
+                               (('profile', 'performance'), call.change_profile('performance')),
+                               (('saver', 'on'), call.set_battery_saver(True)),
+                               (('saver', 'off'), call.set_battery_saver(False)),
+                               (('awake', 'on'), call.set_stay_awake('awake', 'indefinite')),
+                               (('awake', 'agents'), call.set_stay_awake('awake', 'agents')),
+                               (('awake', '2h'), call.set_stay_awake('awake', '2h')),
+                               (('awake', 'off'), call.set_stay_awake('off'))):
+            controls.reset_mock()
+            self.assertTrue(self.call('power', *args)['requested'])
+            self.assertEqual(controls.mock_calls, [expected])
+        controls.reset_mock()
+        for args in (('brightness', '0'), ('brightness', '101'), ('kbd-brightness', '101'), ('kbd-brightness', '-1'),
+                     ('profile', 'turbo'), ('saver', 'auto'), ('awake', '3h'), ('awake',), ('keep-unlocked',),
+                     ('keep-unlocked', 'on'), ('keep-unlocked', 'off', '--dry-run'), ('open', 'now')):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.call('power', *args)
+        controls.state.update(kbdDevice='')
+        with self.assertRaises(ValueError):
+            self.call('power', 'kbd-brightness', '50')
+        del controls.state['stayAwakeMode']
+        for args in (('awake', '1h'), ('keep-unlocked', '1h')):
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                self.call('power', *args)
+        self.assertFalse(controls.mock_calls)
+        self.call('power', 'open')
+        self.settings.show.assert_called_once_with('power')
+
+    def test_keep_unlocked_review_binds_the_current_mode(self):
+        controls = self.power()
+        args = ['power', 'keep-unlocked', '1h']
+        self.assertTrue(device_review(args))
+        self.assertFalse(device_review([*args, '--dry-run']))
+        self.assertFalse(device_review(['power', 'keep-unlocked', 'off']))
+        self.assertFalse(device_review(['power', 'awake', '1h']))
+        review = self.call(*args, '--dry-run')
+        self.assertTrue(review['preview'])
+        text = ' '.join(review['lines'])
+        for part in ('for 1 hr', 'will not lock automatically', 'Super+L', 'before sleep'):
+            self.assertIn(part, text)
+        for bad in (['power', 'keep-unlocked', 'indefinite'], args):
+            controls.state['stayAwakeMode'] = 'off' if bad != args else 'awake'
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                self.call(*bad, '--revision', review['revision'])
+        self.assertFalse(controls.mock_calls)
+        controls.state['stayAwakeMode'] = 'off'
+        self.call(*args, '--revision', review['revision'])
+        controls.set_stay_awake.assert_called_once_with('unlocked', '1h')
+        controls.reset_mock()
+        controls.state['stayAwakeMode'] = 'awake'
+        self.assertFalse(self.call('power', 'keep-unlocked', 'off')['requested'])
+        self.assertFalse(controls.mock_calls)
+        controls.state['stayAwakeMode'] = 'unlocked'
+        self.assertIn('/power awake off', dict(device_actions(self.call('power'))))
+        self.assertTrue(self.call('power', 'keep-unlocked', 'off')['requested'])
+        controls.set_stay_awake.assert_called_once_with('off')
+
+    def test_restoring_an_unlocked_period_never_extends_it(self):
+        controls = self.power()
+        with patch('console_services.time.monotonic', return_value=100):
+            for prior, deadline, expected in (
+                    (('unlocked', '1h'), 3690, ('unlocked', '1h')), (('unlocked', '2h'), 3000, ('unlocked', '30m')),
+                    (('unlocked', '1h'), 900, ('off',)), (('unlocked', 'agents'), None, ('unlocked', 'agents')),
+                    (('awake', '2h'), 900, ('awake', '2h')), (('awake', '2h'), 99, ('off',)),
+                    (('off', None), None, ('off',))):
+                restore_awake(self.settings, prior, deadline)
+                self.assertEqual(controls.set_stay_awake.call_args, call(*expected), prior)
+
+    def test_power_completion(self):
+        self.power()
+        self.assertIn('keep-unlocked', self.candidates('power'))
+        self.assertEqual(self.candidates('power', 'profile'), ('power-saver', 'balanced', 'performance'))
+        self.assertIn('agents', self.candidates('power', 'awake'))
+        self.assertNotIn('on', self.candidates('power', 'keep-unlocked'))
+        self.assertEqual(self.candidates('power', 'keep-unlocked', '1h'), ('--dry-run',))
+        for words in (('power', 'keep-unlocked', 'off'), ('power', 'open'), ('power', 'awake', '1h')):
+            self.assertFalse(self.candidates(*words))
+
+    @patch.dict(os.environ, NO_COLOR='1')
+    def test_tui_power_dashboard_and_unlocked_review(self):
+        import console_cli
+        import console_tui
+
+        controls = self.power()
+
+        def rpc(argv):
+            if argv == ['status']:
+                return dict(lines=['Desk 1'], personal=True, dnd=False)
+            return self.call(*argv)
+
+        self.enterContext(patch.object(console_cli, 'rpc', rpc))
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        view = console_tui.Console(screen)
+        view.set_line('/power')
+        view.submit()
+        self.assertEqual(view.dashboard.topic, 'power')
+        view.draw()
+        view.dashboard.index = next(i for i, r in enumerate(view.dashboard.items) if r['id'] == 'unlocked')
+        view.key('\n')
+        self.assertEqual(view.line, '/power keep-unlocked 1h')
+        view.submit()
+        self.assertEqual(view.pending[0], 'Turn on Keep Unlocked')
+        view.key('\n')
+        view.key('\x1b')
+        self.assertFalse(controls.mock_calls)
+        view.set_line('/power keep-unlocked 1h')
+        view.submit()
+        view.key('y')
+        controls.set_stay_awake.assert_called_once_with('unlocked', '1h')
 
     def test_only_safe_settings_and_existing_pages(self):
         s = self.settings

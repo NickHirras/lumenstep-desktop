@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -31,7 +31,7 @@ class Diagnose(unittest.TestCase):
                           capture=NS(locked=lambda: False), file_manager=NS(_session_modal_blocking=lambda: False))
 
     def fetch(self, argv):
-        self.assertIn(argv, (['audio'], ['bluetooth'], ['network']))
+        self.assertIn(argv, (['audio'], ['bluetooth'], ['network'], ['power']))
         return console_services.handle(self.desktop, argv)
 
     def review(self, argv):
@@ -157,6 +157,62 @@ class Diagnose(unittest.TestCase):
 
         self.settings.data.update(vpns=[dict(uuid='private-uuid', name='private-vpn', active=False)])
         self.assertIn('0 of 1 saved VPNs active', ' '.join(self.ask('Why is my VPN down?')['lines']))
+
+    def power(self, **changes):
+        for name in ('PERSONAL', 'SEAT'):
+            self.enterContext(patch('settings.' + name, True))
+        self.state = self.settings.power_controls.state = dict(
+            present=True, hasBattery=True, source='On battery', summary='70%', capacity=70, charging=False,
+            acOnline=False, powerWatts=24.2, chargeLimit=80, saverActive=False, device='panel', brightness=90,
+            editable=True, profiles=['balanced', 'performance'], profile='performance', profileEditable=True,
+            stayAwakeMode='off', stayAwakeDuration='indefinite', stayAwakeRemaining=None, effectiveKeepAwake=False,
+            autoAwakeReasons=[], activeRuleSource='battery', displayOffSeconds=300, lockDelaySeconds=60,
+            sleepDelaySeconds=900) | changes
+
+    def test_battery_drain_proposes_balanced_and_verifies(self):
+        self.power()
+        for question in ('Why is my battery draining fast?', 'My laptop won’t sleep', "Why didn't my laptop sleep?",
+                         "Why isn't my battery charging?", 'Why is my computer still awake?'):
+            self.assertTrue(diagnostics.matches(question), question)
+        for request in ('keep awake for two hours', 'switch to power saver', 'allow sleep'):
+            self.assertFalse(diagnostics.matches(request), request)
+        report = self.ask('Why is my battery draining fast?', ['power', 'profile'])
+        self.assertIn('24.2 W', ' '.join(report['lines']))
+        self.assertFalse(diagnostics.verify(report, self.fetch)['verified'])
+        self.state.update(profile='balanced')
+        self.assertTrue(diagnostics.verify(report, self.fetch)['verified'])
+        self.assertIn('brightness · 90%', ' '.join(self.ask('Why is my battery draining fast?')['lines']))
+        self.state.update(profile='performance', profileEditable=False)
+        self.ask('Why is my battery draining fast?')
+        self.state.update(profileEditable=True, acOnline=True, source='Plugged in', charging=True)
+        self.ask('Why is my battery draining fast?')
+
+    def test_charge_limit_is_explained(self):
+        self.power(source='Plugged in', acOnline=True, capacity=80)
+        report = self.ask("Why isn't my battery charging past 80%?")
+        self.assertIn('Limited to 80%', ' '.join(report['lines']))
+        self.assertNotIn('cable', ' '.join(report['lines']))
+        self.state.update(capacity=50, chargeLimit=None)
+        self.assertIn('charger', ' '.join(self.ask("Why isn't my battery charging?")['lines']))
+
+    def test_sleep_blockers_name_the_cause(self):
+        question = "Why didn't my laptop sleep?"
+        self.power(stayAwakeMode='awake', stayAwakeDuration='2h', stayAwakeRemaining=600, effectiveKeepAwake=True)
+        report = self.ask(question, ['power', 'awake'])
+        self.assertIn('Keep Awake', ' '.join(report['lines']))
+        self.assertFalse(diagnostics.verify(report, self.fetch)['verified'])
+        # Turning off Keep Awake would make this complaint worse.
+        self.ask("Why won't my laptop stay awake?")
+        self.ask('Why did my laptop go to sleep?')
+        self.state.update(stayAwakeMode='unlocked')
+        self.assertIn('Keep Unlocked', ' '.join(self.ask(question, ['power', 'awake'])['lines']))
+        self.state.update(stayAwakeMode='off', autoAwakeReasons=['Claude Code', 'SSH session'])
+        self.assertIn('Still kept awake', ' '.join(diagnostics.verify(report, self.fetch)['lines']))
+        self.assertIn('Claude Code, SSH session', ' '.join(self.ask(question)['lines']))
+        self.state.update(autoAwakeReasons=[], effectiveKeepAwake=False, sleepDelaySeconds=0)
+        self.assertIn('Automatic sleep is off', ' '.join(self.ask(question)['lines']))
+        with patch('settings.PERSONAL', False):
+            self.assertIn('personal login', ' '.join(self.ask(question)['lines']))
 
     def test_service_probe_and_lost_session(self):
         def fetch(argv):

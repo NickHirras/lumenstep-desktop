@@ -68,6 +68,14 @@ class DesktopContext(unittest.TestCase):
         self.data['power'] = dict(available=True, present=True, capacity=41, profile='balanced',
                                   saverActive=True, source='private', summary='private')
         self.assertEqual(self.summary('power'), '[Power · battery 41% · battery saver on · balanced profile]')
+        self.data['power'].update(hasBattery=True, acOnline=False, powerWatts=11.6, stayAwakeMode='awake',
+                                  stayAwakeRemaining=90, autoAwakeReasons=['private'], effectiveKeepAwake=True)
+        self.assertEqual(self.summary('power'), '[Power · battery 41% · on battery · 12 W · battery saver on · '
+                                                'balanced profile · keep awake on]')
+        self.data['power'].update(hasBattery=False, acOnline=True, powerWatts='private', saverActive=False,
+                                  stayAwakeMode='unlocked')
+        self.assertEqual(self.summary('power'), '[Power · no battery detected · plugged in · balanced profile · '
+                                                'keep unlocked on]')
         self.data['power'].update(available=False)
         with self.assertRaisesRegex(ValueError, '/power'):
             self.summary('power')

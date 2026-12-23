@@ -261,6 +261,14 @@ def main():
     type_in('/audio', 'Return')
     shot('audio')
     type_in('', 'Escape')
+    # A nested desktop must never read or change the host's power settings.
+    assert not call('power')['available']
+    call('power', 'awake', '1h', ok=False)
+    call('power', 'keep-unlocked', '1h', '--dry-run', ok=False)
+    assert not call('plan', 'Keep awake for an hour', ok=False)['ready']
+    type_in('/power', 'Return')
+    shot('power')
+    type_in('', 'Escape')
     ctrl('r')
     type_in('st')
     shot('history')

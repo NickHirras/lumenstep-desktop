@@ -336,6 +336,11 @@ class SessionExit:
 
     def dispatch_power(self):
         action, revision = self.pending, self.status['revision']
+        if action == 'suspend':
+            manager = getattr(getattr(self.desktop, 'settings', None), 'power_manager', None)
+            prepare = getattr(manager, 'prepare_suspend', None)
+            if callable(prepare):
+                prepare()
         def finished(result):
             if not result or not result.get('accepted'):
                 self.error((result or {}).get('error', 'No response from the seat service. Check before retrying.'))

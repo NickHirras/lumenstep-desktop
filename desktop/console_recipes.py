@@ -18,11 +18,14 @@ _FIELDS = {
     ('open',): 'app', ('workspace', 'switch'): 'workspace', ('scene', 'apply'): 'scene',
     ('theme',): 'theme', ('quiet',): 'duration', ('audio', 'volume'): 'volume',
     ('audio', 'use'): 'output', ('bluetooth', 'connect'): 'device',
-    ('bluetooth', 'disconnect'): 'device',
+    ('bluetooth', 'disconnect'): 'device', ('power', 'awake'): 'duration',
+    ('power', 'profile'): 'profile', ('power', 'brightness'): 'brightness',
 }
+_LITERAL = (('audio', 'mute'), ('audio', 'unmute'), ('power', 'saver', 'on'), ('power', 'saver', 'off'))
 # The English parser needs concrete values for these settings. Compare two
 # parses so a literal "30m" elsewhere in the request cannot become a variable.
-_PROBES = {'{duration}': ('30m', '1h'), '{volume}': ('20', '40'), '{theme}': ('light', 'dark')}
+_PROBES = {'{duration}': ('30m', '1h'), '{volume}': ('20', '40'), '{theme}': ('light', 'dark'),
+           '{brightness}': ('20', '40'), '{profile}': ('balanced', 'performance')}
 
 
 def _english(text):
@@ -36,7 +39,7 @@ def _english(text):
         return plans.parse(request)
 
     steps, alternate = parse(0), parse(1)
-    error = 'Use {duration}, {volume} or {theme} as a complete setting value.'
+    error = 'Use {duration}, {volume}, {theme}, {brightness} or {profile} as a complete setting value.'
     if len(steps) != len(alternate):
         raise ValueError(error)
     for step, other in zip(steps, alternate):
@@ -78,19 +81,19 @@ def _validate(steps):
                 or not all(isinstance(v, str) and v.isprintable() and v == v.strip()
                            and 1 <= len(v) <= 128 and not v.startswith('-') for v in step)):
             raise ValueError(f'Step {i} needs a desktop command with short printable arguments.')
-        if tuple(step) in (('audio', 'mute'), ('audio', 'unmute')):
+        if tuple(step) in _LITERAL:
             continue
         field = _FIELDS.get(tuple(step[:-1]))
         if not field:
-            raise ValueError(f'Step {i} cannot be saved. Use apps, workspaces, scenes, theme, quiet, audio or Bluetooth.')
+            raise ValueError(f'Step {i} cannot be saved. Use apps, workspaces, scenes, theme, quiet, audio, power or Bluetooth.')
         value = step[-1]
         if value == '{' + field + '}':
             if field not in params:
                 params.append(field)
         elif '{' in value or '}' in value:
             raise ValueError(f'Step {i} needs a literal value or {{{field}}}.')
-        elif field in ('theme', 'volume', 'duration'):
-            # These three validators are pure and never look up live targets.
+        elif field in ('theme', 'volume', 'duration', 'brightness', 'profile'):
+            # These validators are pure and never look up live targets.
             plans.resolve(list(step), None)
         elif field in ('device', 'output') and value.startswith('@'):
             raise ValueError(f'Step {i} uses a device ID. Use a device name or {{{field}}}.')
@@ -105,7 +108,7 @@ def _bind(steps, params, args):
         key, sep, value = arg.partition('=')
         if not sep or key not in params or key in values or not value or '{' in value or '}' in value:
             raise ValueError('Give each recipe parameter once as name=value.')
-        if key == 'duration' and value in ('on', 'off'):
+        if key == 'duration' and value in ('on', 'off', 'agents'):
             raise ValueError('Use a duration such as 30m or 1h.')
         values[key] = value
     missing = [key + '=' for key in params if key not in values]

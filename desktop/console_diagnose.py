@@ -2,6 +2,8 @@
 """Local troubleshooting. Only the console's reviewed planner can make changes."""
 import re
 
+import console_services as services
+
 _HEADPHONES = r'\b(?:headphones?|headsets?|earphones?|earbuds?|airpods?|buds)\b'
 _SPEAKERS = r'\bspeakers?\b'
 _MIC = r'\b(?:mic|microphones?)\b'
@@ -11,9 +13,9 @@ _TOPICS = (
     ('network', r'\b(?:network|internet|wi[- ‑]?fi|ethernet|offline|online|vpn)\b'),
     ('printing', r'\b(?:print|printers?|printing|cups)\b'),
     ('accounts', r'\baccounts?\b'),
+    ('power', r'\b(?:battery|brightness|power|sleep(?:s|ing)?|asleep|awake|drain(?:s|ed|ing)?|charg(?:e|es|ed|er|ing))\b'),
     ('displays', r'\b(?:displays?|monitors?|screens?)\b'),
     ('graphics', r'\b(?:gpu|graphics)\b'),
-    ('power', r'\b(?:battery|brightness|power)\b'),
     ('storage', r'\b(?:storage|disk|space)\b'),
     ('packages', r'\b(?:packages?|updates?)\b'),
     ('session', r'\b(?:desktop|session|shell|login|lumenstep)\b'),
@@ -34,8 +36,9 @@ def matches(text):
         re.match(r"(?:why|what's wrong|what is wrong|how (?:do|can) i fix|diagnose|troubleshoot)\b", text)
         or re.match(r"(?:no (?:audio|sound|internet)|i can'?t hear)\b", text)
         or re.search(r"\b(?:isn't|aren't|doesn't|won't|can't|stopped) "
-                     r"(?:work|working|connect|connecting|connected|playing|pair|pairing)\b", text)
-        or re.search(r"\b(?:not (?:working|connecting|connected|playing|pairing)|don't work|"
+                     r"(?:work|working|connect|connecting|connected|playing|pair|pairing|sleep|sleeping|"
+                     r"charge|charging|stay awake)\b", text)
+        or re.search(r"\b(?:not (?:working|connecting|connected|playing|pairing|sleeping|charging)|don't work|"
                      r"(?:is|are) (?:silent|offline|muted|disconnected))\b", text))
 
 
@@ -167,9 +170,75 @@ def _audio(text, fetch):
     return _report(lines)
 
 
+# These questions want less sleep, so turning off Keep Awake would not help.
+_TOO_SLEEPY = (r"\b(?:won't|doesn't|didn't|isn't|can't|not)\b.*\b(?:stay|staying|remain|keep) awake\b|"
+               r"^why (?:did|does|is)\b(?!.*\b(?:not|never)\b).*\b(?:sleep(?:ing)?|asleep)\b|"
+               r"\b(?:goes|going|went|falls|falling|fell|keeps) (?:to sleep|asleep|sleeping)\b")
+
+
+def _power(text, fetch):
+    data = fetch(['power'])
+    if not data.get('available'):
+        return _report(data['lines'])
+    if re.search(r'\b(?:sleep(?:s|ing)?|asleep|awake)\b', text):
+        return _sleep(text, data)
+
+    lines = [data['lines'][0]]
+    if not data.get('hasBattery'):
+        return _report([*data['lines'], 'No battery reported. Check System Settings → Power.'])
+    if services.charge_limited(data):
+        lines.append(f"Limited to {data['chargeLimit']}%. Charging stops there to protect the battery.")
+        lines.append('Change the charge limit in System Settings → Power.')
+        return _report(lines)
+    if re.search(r'\bcharg', text) and data.get('chargeLimit') and data['chargeLimit'] < 100:
+        lines.append(f"Charging is limited to {data['chargeLimit']}%.")
+    if services.draining(data) and not re.search(r'\bbrightness\b', text):
+        watts = services.power_watts(data)
+        lines.append('Performance mode uses more power' + (f' · {watts} now.' if watts else '.'))
+        if data.get('profileEditable') and 'balanced' in (data.get('profiles') or ()):
+            lines.append('Review switching to Balanced.')
+            return _report(lines, ['power', 'profile', 'balanced'], 'power')
+        lines.append('Change the power mode in System Settings → Power.')
+    elif data.get('discharging'):
+        if data.get('brightness') is not None:
+            lines.append(f"Display brightness · {data['brightness']}%. A dimmer display uses less power.")
+        lines.append('Check busy apps in Activity Monitor or turn on Battery Saver in /power.')
+    elif data.get('acOnline') is False or not data.get('charging'):
+        lines.append('Check the power cable and charger, then the charge limit in System Settings → Power.')
+    return _report(lines)
+
+
+def _sleep(text, data):
+    rule = services.power_rule(data)
+    lines = [rule] if rule else []
+    if re.search(_TOO_SLEEPY, text):
+        lines.append('Keep Awake · ' + (services.power_awake(data) or 'Unavailable'))
+        lines.append('Use /power awake 1h, or change the idle times in System Settings → Power.')
+        return _report(lines)
+    manual = services.AWAKE_MODES.get(data.get('stayAwakeMode'))
+    reasons = data.get('autoAwakeReasons') or []
+    if manual:
+        lines.append(f'{manual} is preventing automatic sleep · {services.power_awake(data)}')
+    if reasons:
+        lines.append('Automatically kept awake by ' + ', '.join(reasons) + '.')
+        lines.append('Sleep resumes when this ends. Review automatic Keep Awake in System Settings → Power.')
+    if manual:
+        lines.append(f'Review turning off {manual}.')
+        return _report(lines, ['power', 'awake', 'off'], 'power')
+    if data.get('effectiveKeepAwake') and not reasons:
+        lines.append('Automatic Keep Awake is preventing sleep. Review it in System Settings → Power.')
+    elif not reasons:
+        if data.get('sleepDelaySeconds') == 0:
+            lines.append('Automatic sleep is off for this power source.')
+        elif 'stayAwakeMode' in data and data['stayAwakeMode'] == 'off':
+            lines.append('Keep Awake is off. Another app or a connected device may be blocking sleep.')
+        lines.append('Check sleep and lid settings in System Settings → Power.')
+    return _report(lines)
+
+
 def diagnose(text, fetch):
     """Read only relevant catalogs, keeping raw snapshots out of the report."""
-    text = text.strip().casefold()
+    text = text.strip().casefold().replace('’', "'")
     topic = _topic(text)
     if not topic:
         return _report(['Try asking about headphones, Bluetooth, Wi-Fi or a topic from /help doctor.'])
@@ -180,6 +249,8 @@ def diagnose(text, fetch):
             return _bluetooth(fetch, [])
         if topic == 'network':
             return _network(fetch(['network']), text)
+        if topic == 'power':
+            return _power(text, fetch)
         return _report(fetch(['doctor', topic])['lines'])
     except _ERRORS:
         return _report([f'{topic.capitalize()} status unavailable. Check /doctor {topic} in an unlocked session.'])
@@ -211,6 +282,17 @@ def verify(report, fetch):
                             else 'Check playback with Test speakers in Sound & Media.')
                     return dict(verified=True, lines=[f'Verified default output · {_level(row)}', hint])
             watch = 'audio'
+        elif target == 'power' and step in (['power', 'awake', 'off'], ['power', 'profile', 'balanced']):
+            data = fetch(['power'])
+            if step[1] == 'profile' and data.get('profile') == 'balanced':
+                return dict(verified=True, lines=['Verified · Balanced power mode',
+                                                 'Check /power for the new power draw.'])
+            if step[1] == 'awake' and data.get('stayAwakeMode') == 'off':
+                lines = ['Verified · Keep Awake is off']
+                if data.get('effectiveKeepAwake') or data.get('autoAwakeReasons'):
+                    lines.append('Still kept awake · ' + services.power_awake(data))
+                return dict(verified=True, lines=lines)
+            watch = 'power'
         else:
             return dict(verified=False, lines=['No matching diagnostic step to verify.'])
     except _ERRORS:

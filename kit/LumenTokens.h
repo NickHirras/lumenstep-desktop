@@ -186,6 +186,7 @@ enum {
     LMPowerLowPercent = 20,
     LMPowerRecoverPercent = 25,
     LMPowerCriticalPercent = 10,
+    LMPowerCriticalActionPercent = 5,
     LMPowerSaverBrightnessPercent = 60,
     LMPowerSaverBrightnessFloor = 15,
     LMPowerCriticalBrightnessCap = 15,

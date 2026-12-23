@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the shell boundary, command parser and real terminal input."""
+from contextlib import chdir
 import curses
 import fcntl
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import socket
 import struct
 import subprocess
 import tempfile
@@ -50,6 +52,42 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(tui.clip('abc星def', 5), 'abc星')
         review = 'Save   旅行予定.md'
         self.assertEqual(''.join(tui.wrap(review, 6, preserve=True)), review)
+
+    def test_bash_completes_power_commands(self):
+        script = ('PATH="$1:$PATH"; . "$1/lumen.bash"; COMP_WORDS=(lumen power "${@:2}"); '
+                  'COMP_CWORD=$((${#COMP_WORDS[@]}-1)); _lumen_complete; echo "${COMPREPLY[*]}"')
+        for words, expected in ((['k'], 'kbd-brightness keep-unlocked'), (['awake', 'a'], 'agents'),
+                                (['saver', ''], 'on off'), (['keep-unlocked', '1h', '--'], '--dry-run')):
+            result = subprocess.run(['bash', '-c', script, '-', CLIENT.parent, *words],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.stdout.strip(), expected)
+
+    def test_ssh_login_finds_only_an_unambiguous_desktop(self):
+        runtime = Path(self.home)
+        servers = []
+        for name in ('a', 'b', 'stale'):
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self.addCleanup(server.close)
+            server.bind(str(runtime/f'lumen-console-{name}.sock'))
+            if name != 'stale':
+                server.listen()
+            servers.append(server)
+        servers[2].close()
+        with patch.dict(os.environ, SSH_CONNECTION='192.0.2.1 1 192.0.2.2 22'):
+            self.assertEqual(cli._address(), cli.endpoint('console'))
+            del os.environ['WAYLAND_DISPLAY']
+            with self.assertRaisesRegex(RuntimeError, 'Several'):
+                cli._address()
+            servers[1].close()
+            self.assertEqual(cli._address(), runtime/'lumen-console-a.sock')
+            servers[0].close()
+            with self.assertRaisesRegex(RuntimeError, 'No LumenStep desktop'):
+                cli._address()
+        os.environ.pop('WAYLAND_DISPLAY', None)
+        with patch.dict(os.environ):
+            os.environ.pop('SSH_CONNECTION', None)
+            with self.assertRaisesRegex(ValueError, 'Wayland'):
+                cli._address()
 
     def test_agent_draft_does_not_submit(self):
         broker = Mock()
@@ -202,6 +240,8 @@ class CommandTests(unittest.TestCase):
         screen = Mock()
         screen.getmaxyx.return_value = (16, 54)
         view = tui.Console(screen)
+        # The checkout has a music folder too. Search only the disposable home.
+        self.enterContext(chdir(self.home))
         folder = Path(self.home)/"Nora's Music"
         folder.mkdir()
         (Path(self.home)/'.hidden').mkdir()

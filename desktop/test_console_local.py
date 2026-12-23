@@ -155,6 +155,19 @@ class LocalTests(unittest.TestCase):
         self.rpc.return_value = dict(lines=['Offline'], manager=False)
         self.assertIn('NetworkManager', self.call('doctor', 'network')['lines'][-1])
 
+    def test_power(self):
+        self.rpc.side_effect = None
+        data = self.rpc.return_value = dict(
+            lines=['Sample'], available=True, hasBattery=True, discharging=True, profile='performance',
+            profileEditable=True, stayAwakeMode='unlocked', autoAwakeReasons=['Assistant'])
+        text = ' '.join(self.call('doctor', 'power')['lines'])
+        for part in ('Keep Unlocked', 'lumen power awake off', 'Assistant', 'lumen power profile balanced'):
+            self.assertIn(part, text)
+        data.update(discharging=False, stayAwakeMode='off', autoAwakeReasons=[], acOnline=True, capacity=80, chargeLimit=80)
+        self.assertIn('Limited to 80%', self.call('doctor', 'power')['lines'][-1])
+        data.update(available=False)
+        self.assertEqual(self.call('doctor', 'power')['lines'], ['Sample'])
+
     @patch('console_local.subprocess.run')
     def test_dev_review_only(self, run):
         root = Path(os.environ['LUMEN_SOURCE'])

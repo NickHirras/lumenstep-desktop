@@ -12,22 +12,58 @@
 - (void)syncOutputs:(NSDictionary *)walls;
 @end
 
+// Short segment titles need their full names for tooltips and AT-SPI.
+@interface PowerSegments : LMSegments {
+    NSString *group;
+    NSArray *names;
+}
+- (id)initWithGroup:(NSString *)title labels:(NSArray *)labels names:(NSArray *)full target:(id)target action:(SEL)action;
+@end
+
+@implementation PowerSegments
+- (id)initWithGroup:(NSString *)title labels:(NSArray *)labels names:(NSArray *)full target:(id)target action:(SEL)action {
+    self = [super initWithFrame:NSMakeRect(0,0,120,LMSizeControl) labels:labels target:target action:action];
+    if (!self) return nil;
+    group = [title copy]; names = [full copy];
+    [self setSegmentFont:LMFont(LMTypeCaptionSize, NO)];
+    [self setSelectedIndex:0];
+    return self;
+}
+- (void)setSelectedIndex:(NSInteger)index {
+    [super setSelectedIndex:index];
+    for (NSUInteger i = 0; i < [names count]; i++)
+        [[self buttonAtIndex:i] setToolTip:[NSString stringWithFormat:@"%@: %@",group,[names objectAtIndex:i]]];
+}
+- (void)dealloc { [group release]; [names release]; [super dealloc]; }
+@end
+
 @interface PowerCard : NSView {
     PowerControls *owner;
     NSDictionary *state;
-    NSTextField *source, *summary, *modeLabel, *label;
-    LMSegments *modeSegments;
+    NSTextField *source, *summary, *stayLabel, *stayDetail, *modeLabel, *label;
+    PowerSegments *staySegments, *durationSegments, *modeSegments;
     NSArray *modeTitles;
     LMTransportSlider *slider;
     LMBarField *exact;
-    LMBarButton *settings;
+    LMBarButton *saver, *settings;
     NSRect card, batteryBar;
+    CGFloat ruleY;
     int batteryPercent;
     BOOL hasBatteryPercent, batteryCharging;
 }
 - (id)initWithPowerOwner:(PowerControls *)controls;
 - (void)update:(NSDictionary *)message;
+- (NSArray *)stops;
+- (id)focusedStop;
 @end
+
+static NSArray *stayAwakeModes(void) { return [NSArray arrayWithObjects:@"off",@"awake",@"unlocked",nil]; }
+static NSArray *stayAwakeNames(void) {
+    return [NSArray arrayWithObjects:@"Normal sleep and lock",@"Keep Awake",@"Keep Unlocked",nil];
+}
+static NSArray *stayAwakeDurations(void) {
+    return [NSArray arrayWithObjects:@"30m",@"1h",@"2h",@"agents",@"indefinite",nil];
+}
 
 static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCharging) {
     NSString *summary = [state objectForKey:@"summary"] ?: @"";
@@ -131,6 +167,17 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     modeLabel = [self caption:LMTypeLabelSize bold:NO];
     [modeLabel setStringValue:@"Power mode"];
     [modeLabel setHidden:YES];
+    stayLabel = [self caption:LMTypeLabelSize bold:NO];
+    stayDetail = [self caption:LMTypeCaptionSize bold:NO];
+    [[stayDetail cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+    staySegments = [[[PowerSegments alloc] initWithGroup:@"Stay awake"
+        labels:[NSArray arrayWithObjects:@"Normal",@"Awake",@"Unlocked",nil] names:stayAwakeNames()
+        target:self action:@selector(chooseStayAwake:)] autorelease];
+    durationSegments = [[[PowerSegments alloc] initWithGroup:@"Stay awake duration"
+        labels:[NSArray arrayWithObjects:@"30m",@"1h",@"2h",@"Agents",@"\u221e",nil]
+        names:[NSArray arrayWithObjects:@"30 minutes",@"1 hour",@"2 hours",@"While AI agents run",@"Until turned off",nil]
+        target:self action:@selector(chooseStayAwake:)] autorelease];
+    [self addSubview:staySegments]; [self addSubview:durationSegments];
     label = [self caption:LMTypeLabelSize bold:NO];
     slider = [[[LMTransportSlider alloc] initWithFrame:NSZeroRect] autorelease];
     [slider setMinValue:1]; [slider setMaxValue:100]; [slider setContinuous:NO];
@@ -139,12 +186,21 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     settings = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [settings configure:@"Power Settings…" label:@"Power Settings…" selected:NO palette:LMPaletteCurrent()];
     [settings setOutlined:YES];
-    for (NSControl *control in [NSArray arrayWithObjects:slider,exact,settings,nil]) {
+    saver = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [saver setOutlined:YES];
+    for (NSControl *control in [NSArray arrayWithObjects:saver,slider,exact,settings,nil]) {
         [self addSubview:control]; [control setTarget:self];
         [control setAction:@selector(activate:)];
-        if (control != settings) [control setToolTip:@"Display brightness, percent, 1 to 100"];
+        if (control == slider || control == exact) [control setToolTip:@"Display brightness, percent, 1 to 100"];
     }
     return self;
+}
+- (void)chooseStayAwake:(id)sender {
+    if (!number(state,@"sessionEditable")) return;
+    NSString *mode = [stayAwakeModes() objectAtIndex:[staySegments selectedIndex]];
+    NSString *duration = [stayAwakeDurations() objectAtIndex:[durationSegments selectedIndex]];
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"powerControls",@"kind",@"stayAwake",@"action",
+        mode,@"mode",duration,@"duration",[state objectForKey:@"serial"],@"serial",nil]);
 }
 - (void)chooseMode:(id)sender {
     if (!number(state,@"profileEditable") || !modeSegments) return;
@@ -158,6 +214,12 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
 }
 - (void)activate:(id)sender {
     if (sender == settings) { [owner close:@"settings"]; return; }
+    if (sender == saver) {
+        BOOL enabled = !(number(state,@"saverActive") || number(state,@"manualSaver"));
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"powerControls",@"kind",@"batterySaver",@"action",
+            [NSNumber numberWithBool:enabled],@"enabled",[state objectForKey:@"serial"],@"serial",nil]);
+        return;
+    }
     if (!number(state,@"editable")) return;
     int value = round([slider doubleValue]);
     if (sender == exact) {
@@ -193,19 +255,39 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     if (hasBatteryPercent) {
         top += LMTypeHeadingHeight+LMSpace2;
         batteryBar = NSMakeRect(left, top, inner, LMSpace2);
-        top += LMSpace2+LMSpace4;
+        top += LMSpace2+LMSpace3;
     } else {
         batteryBar = NSZeroRect;
-        top += LMTypeHeadingHeight+LMSpace4;
+        top += LMTypeHeadingHeight+LMSpace3;
     }
+    ruleY = top;
+    top += LMSpace3;
+    [stayLabel setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
+    top += LMTypeLabelHeight+LMSpace1;
+    for (PowerSegments *group in [NSArray arrayWithObjects:staySegments,durationSegments,nil]) {
+        if ([group isHidden]) continue;
+        [group setFrame:NSMakeRect(left-LMStrokeFocus,top,inner+2*LMStrokeFocus,LMSizeControl)];
+        top += LMSizeControl+LMSpace2;
+    }
+    if (![stayDetail isHidden]) {
+        [stayDetail setFrame:NSMakeRect(left,top,inner,LMTypeCaptionHeight)];
+        top += LMTypeCaptionHeight+LMSpace2;
+    }
+    top += LMSpace1;
     if (modeSegments && ![modeSegments isHidden]) {
         [modeLabel setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
         top += LMTypeLabelHeight+LMSpace1;
         [modeSegments setFrame:NSMakeRect(left-LMStrokeFocus,top,inner+2*LMStrokeFocus,LMSizeControl)];
         top += LMSizeControl+LMSpace3;
     }
-    [label setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
-    top += LMTypeLabelHeight+LMSpace1;
+    if (![saver isHidden]) {
+        [saver setFrame:NSMakeRect(left-LMStrokeFocus,top,inner+2*LMStrokeFocus,LMSizeRow)];
+        top += LMSizeRow+LMSpace3;
+    }
+    if (![label isHidden]) {
+        [label setFrame:NSMakeRect(left,top,inner,LMTypeLabelHeight)];
+        top += LMTypeLabelHeight+LMSpace1;
+    }
     if (number(state,@"editable")) {
         [slider setFrame:NSMakeRect(left,top,inner-LMSpace10-LMSpace2,LMSizeControl)];
         [exact setFrame:NSMakeRect(left+inner-LMSpace10,top,LMSpace10,LMSizeControl)];
@@ -215,14 +297,36 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     card = NSMakeRect(x,y,w,top+LMSizeRow+LMSpace3-y);
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)size { [self place]; }
+- (void)updateStayAwake {
+    BOOL editable = number(state,@"sessionEditable");
+    NSString *mode = [state objectForKey:@"stayAwakeMode"], *detail = [state objectForKey:@"stayAwakeDetail"];
+    NSUInteger chosen = [stayAwakeModes() indexOfObject:mode ?: @"off"];
+    if (chosen == NSNotFound) chosen = 0;
+    NSUInteger duration = [stayAwakeDurations() indexOfObject:[state objectForKey:@"stayAwakeDuration"] ?: @"1h"];
+    [staySegments setSelectedIndex:chosen];
+    if (duration != NSNotFound) [durationSegments setSelectedIndex:duration];
+    [staySegments setHidden:!editable];
+    [durationSegments setHidden:!editable || !chosen];
+    [stayLabel setTextColor:LMColorInk()];
+    [stayLabel setStringValue:editable ? @"Stay awake" :
+        [NSString stringWithFormat:@"Stay awake · %@",[stayAwakeNames() objectAtIndex:chosen]]];
+    if (![detail isKindOfClass:[NSString class]]) detail = @"";
+    [stayDetail setTextColor:LMColorMuted()];
+    [stayDetail setStringValue:detail];
+    [stayDetail setToolTip:[detail length] ? detail : nil];
+    [stayDetail setHidden:![detail length]];
+}
 - (void)update:(NSDictionary *)message {
-    BOOL editable = number(message,@"editable");
-    BOOL changed = ![[state objectForKey:@"device"] isEqual:[message objectForKey:@"device"]]
-        || editable != number(state,@"editable");
+    BOOL editable = number(message,@"editable"), hasBattery = number(message,@"hasBattery");
     [state release]; state = [message retain];
     LMPalette pal = LMPaletteCurrent();
-    hasBatteryPercent = parseBatteryGauge(state, &batteryPercent, &batteryCharging);
-    [source setStringValue:[state objectForKey:@"source"] ?: @""]; [source setTextColor:LMColorMuted()];
+    hasBatteryPercent = hasBattery && parseBatteryGauge(state, &batteryPercent, &batteryCharging);
+    NSString *caption = [state objectForKey:@"source"] ?: @"";
+    id watts = [state objectForKey:@"powerWatts"];
+    if ([watts isKindOfClass:[NSNumber class]] && [watts doubleValue] > 0)
+        caption = [caption stringByAppendingFormat:@" · %.1f W",[watts doubleValue]];
+    [source setStringValue:caption]; [source setTextColor:LMColorMuted()];
+    [self updateStayAwake];
     [summary setStringValue:[state objectForKey:@"summary"] ?: @""]; [summary setTextColor:LMColorInk()];
     [modeLabel setTextColor:LMColorInk()];
     NSArray *profiles = [state objectForKey:@"profiles"];
@@ -235,9 +339,8 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
             [modeSegments removeFromSuperview];
             [modeTitles release];
             modeTitles = [labels copy];
-            modeSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0,0,120,LMSizeControl)
-                                                       labels:labels target:self action:@selector(chooseMode:)] autorelease];
-            [modeSegments setSegmentFont:LMFont(LMTypeCaptionSize, NO)];
+            modeSegments = [[[PowerSegments alloc] initWithGroup:@"Power mode" labels:labels names:labels
+                target:self action:@selector(chooseMode:)] autorelease];
             [self addSubview:modeSegments];
             if (hadFocus) [[self window] makeFirstResponder:[modeSegments selectedButton]];
         }
@@ -251,6 +354,10 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         [modeLabel setHidden:YES];
         [modeSegments setHidden:YES];
     }
+    [saver setHidden:!hasBattery || hasModes];
+    [saver setEnabled:number(state,@"sessionEditable")];
+    [saver configure:@"Battery Saver" label:@"Battery Saver"
+        selected:number(state,@"saverActive") || number(state,@"manualSaver") palette:pal];
     [label setTextColor:LMColorInk()];
     [exact setTextColor:LMColorInk()];
     [exact setBackgroundColor:LMColorSurfaceBg()];
@@ -259,18 +366,37 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     int value = number(state,@"brightness");
     [label setStringValue:editable ? @"Display brightness (%)" : value ?
         [NSString stringWithFormat:@"Display brightness · %d%%",value] : @"Display brightness unavailable"];
+    [label setHidden:!hasBattery && !editable && !value];
     [slider setHidden:!editable]; [exact setHidden:!editable];
     [slider setEnabled:editable]; [exact setEnabled:editable];
     [slider setIntValue:value];
-    if (changed) [[self window] makeFirstResponder:editable ? (NSView *)slider : settings];
     if (![exact currentEditor]) [exact setIntValue:value];
     LMSyncTextFieldEditor(exact);
     [self place];
+    // A row that just disappeared must not keep the keyboard.
+    if ([self window] && ![[self stops] containsObject:[self focusedStop]])
+        [[self window] makeFirstResponder:[[self stops] objectAtIndex:0]];
     [self setNeedsDisplay:YES];
+}
+- (NSArray *)stops {
+    NSMutableArray *stops = [NSMutableArray array];
+    for (PowerSegments *group in [NSArray arrayWithObjects:staySegments,durationSegments,modeSegments,nil])
+        if (![group isHidden] && [group isEnabled]) [stops addObject:[group selectedButton]];
+    if (![saver isHidden] && [saver isEnabled]) [stops addObject:saver];
+    if (number(state,@"editable")) {
+        [stops addObject:slider];
+        [stops addObject:exact];
+    }
+    [stops addObject:settings];
+    return stops;
+}
+- (id)focusedStop {
+    id first = [[self window] firstResponder];
+    return [first isKindOfClass:[NSText class]] && [(NSText *)first delegate] == (id)exact ? (id)exact : first;
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
-    [[self window] setInitialFirstResponder:number(state,@"editable") ? (NSView *)slider : settings];
+    [[self window] setInitialFirstResponder:[[self stops] objectAtIndex:0]];
 }
 // Let AppKit handle control tracking and field editing on this layer.
 - (BOOL)consumeLayerEvent:(NSEvent *)event {
@@ -285,25 +411,17 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     if (![chars length]) return NO;
     unichar key = [chars characterAtIndex:0];
     if (key == 27) { [owner close:@"dismiss"]; return YES; }
-    if ([[self window] firstResponder] == settings && (key == 13 || key == NSEnterCharacter)) {
+    id focused = [self focusedStop];
+    if ((focused == settings || focused == saver) && (key == 13 || key == NSEnterCharacter)) {
         if (![event isARepeat]) {
-            [settings acknowledgePress];
-            [self activate:settings];
+            [focused acknowledgePress];
+            [self activate:focused];
         }
         return YES;
     }
     if (key == '\t' || key == NSBackTabCharacter) {
-        NSMutableArray *stops = [NSMutableArray array];
-        if (modeSegments && ![modeSegments isHidden] && [modeSegments isEnabled])
-            [stops addObject:[modeSegments selectedButton]];
-        if (number(state,@"editable")) {
-            [stops addObject:slider];
-            [stops addObject:exact];
-        }
-        [stops addObject:settings];
-        id first = [[self window] firstResponder];
-        if ([first isKindOfClass:[NSText class]] && [(NSText *)first delegate] == exact) first = exact;
-        NSUInteger cur = [stops indexOfObject:first];
+        NSArray *stops = [self stops];
+        NSUInteger cur = [stops indexOfObject:focused];
         BOOL back = ([event modifierFlags] & NSShiftKeyMask) || key == NSBackTabCharacter;
         NSUInteger nextIdx = cur == NSNotFound ? 0 : (cur + (back ? [stops count] - 1 : 1)) % [stops count];
         id target = [stops objectAtIndex:nextIdx];
@@ -350,7 +468,7 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         }
     }
     [LMColorBorder() setFill];
-    NSRectFill(NSMakeRect(NSMinX([label frame]),NSMinY([label frame])-LMSpace2,NSWidth([label frame]),LMStrokeRule));
+    NSRectFill(NSMakeRect(NSMinX([settings frame])+LMStrokeFocus,ruleY,NSWidth([settings frame])-2*LMStrokeFocus,LMStrokeRule));
 }
 - (void)dealloc { [modeTitles release]; [state release]; [super dealloc]; }
 @end

@@ -2,6 +2,8 @@
 """Supervise seat services for the installed desktop and optional preview."""
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -27,16 +29,43 @@ def start(children, *args):
     return child
 
 
-def monitor(children, lock_cmd, delay_file):
-    try:
-        delay = int(delay_file.read_text()) if delay_file else 600
-    except (OSError, ValueError):
-        delay = 600
-    if delay not in (60, 300, 600, 900, 1800, 0):
-        delay = 600
-    timeout = ['timeout', str(delay), lock_cmd] if delay else []
-    return start(children, 'swayidle', '-w', *timeout,
-                 'before-sleep', lock_cmd, 'lock', lock_cmd)
+# swayidle runs commands through a shell. Pass only a quoted path and a fixed
+# verb. A session that is closing has no listener, which is not an error.
+SEND = ('import socket,sys;s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);'
+        's.setblocking(False);s.connect_ex(sys.argv[1]) or s.send(sys.argv[2].encode())')
+
+
+def _request_command(runtime_dir, verb):
+    return shlex.join(('/usr/bin/python3', '-I', '-S', '-c', SEND,
+                       str(Path(runtime_dir) / 'seat-control'), verb))
+
+
+def build_swayidle_args(lock_cmd, policy, *, runtime_dir=None, wlopm_bin=None):
+    """Return swayidle's arguments for a policy from seat_power.load_power_policy."""
+    lock = shlex.quote(str(lock_cmd))
+    args = ['-w']
+    if not policy['keep_unlocked']:
+        if (runtime_dir and policy['dim_delay'] > 0
+                and 1 <= policy['dim_percent'] < policy['restore_percent'] <= 100):
+            args += ['timeout', str(policy['dim_delay']), _request_command(runtime_dir, 'dim-apply'),
+                     'resume', _request_command(runtime_dir, 'dim-restore')]
+        wlopm = wlopm_bin or shutil.which('wlopm')
+        if policy['display_off'] > 0 and wlopm:
+            wlopm = shlex.quote(str(wlopm))
+            args += ['timeout', str(policy['display_off']), f"{wlopm} --off '*'",
+                     'resume', f"{wlopm} --on '*'"]
+        if policy['lock_delay'] > 0:
+            args += ['timeout', str(policy['lock_delay']), lock]
+        if runtime_dir and policy['sleep_delay'] > 0 and not policy['keep_awake']:
+            verb = 'hybrid-sleep' if policy['sleep_action'] == 'hybrid-sleep' else 'suspend'
+            args += ['timeout', str(policy['sleep_delay']), _request_command(runtime_dir, verb)]
+    return [*args, 'before-sleep', lock, 'lock', lock]
+
+
+def monitor(children, lock_cmd, delay_file, runtime_dir=None):
+    policy = seat_power.load_power_policy(runtime_dir, delay_file)
+    return start(children, 'swayidle',
+                 *build_swayidle_args(lock_cmd, policy, runtime_dir=runtime_dir))
 
 
 def _cleanup(children):
@@ -65,13 +94,19 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
     lock = str(base / 'lock') if lock_cmd is None else str(lock_cmd)
     delay_file = Path.home() / '.config/lumenstep-idle' if is_installed else None
     children = []
-    start_idle = idle_monitor or (lambda: monitor(children, lock, delay_file))
+    start_idle = idle_monitor or (lambda: monitor(children, lock, delay_file, run_dir))
+    inhibitors = seat_power.InhibitorManager() if is_installed else None
+
+    def update_inhibitors():
+        if inhibitors is not None:
+            inhibitors.update(seat_power.load_power_policy(run_dir, delay_file))
 
     os.environ.pop('LD_LIBRARY_PATH', None)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
             control.bind(str(run_dir / 'seat-control'))
             control.settimeout(.4)
+            update_inhibitors()
             idle = start_idle()
             if idle is not None and idle not in children:
                 children.append(idle)
@@ -85,7 +120,7 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
                                              env=dict(os.environ, LUMEN_POWER_FD=str(fd)),
                                              pass_fds=(fd,))
                     children.append(shell)
-                threading.Thread(target=seat_power.serve, args=(server, lock), daemon=True).start()
+                threading.Thread(target=seat_power.serve, args=(server, lock, inhibitors), daemon=True).start()
             else:
                 shell = start(children, *cmd)
             while shell.poll() is None:
@@ -99,13 +134,18 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
                 if request == b'lock':
                     if subprocess.run([lock]).returncode:
                         (run_dir / 'lock-failed').touch()
-                elif is_installed and (request == b'suspend' or request.startswith((b'brightness ', b'kbd-brightness '))):
+                elif is_installed and seat_power.accepts(request):
+                    if request in (b'suspend', b'hybrid-sleep') and inhibitors is not None:
+                        inhibitors.release_sleep()
                     seat_power.handle(request, lock, run_dir)
                 elif not is_installed and request in (b'dark', b'light'):
                     from desktop.input_devices import set_dark
                     set_dark(Path(os.environ["LUMEN_CONFIG_ROOT"]), request == b'dark')
                 elif request == b'idle':
+                    update_inhibitors()
                     if idle is not None:
+                        # swayidle runs pending resume commands before it exits,
+                        # so a new policy never strands a dark or dimmed display.
                         idle.terminate()
                         idle.wait()
                         if idle in children:
@@ -117,7 +157,13 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
             rc = shell.returncode
             return 128 - rc if rc < 0 else rc
     finally:
-        _cleanup(children)
+        try:
+            _cleanup(children)
+        finally:
+            if inhibitors is not None:
+                inhibitors.close()
+                # The control socket is gone, so restore an idle dim directly.
+                seat_power.handle(b'dim-restore', lock, run_dir)
 
 
 def main():

@@ -82,6 +82,7 @@ Type a command below without arguments. The view refreshes once a second while o
 | `/audio` | Select an output or input. On the default device, ← and → change volume by five points and **m** toggles mute immediately. On another device, Return fills its selection command. |
 | `/jobs` | Live Activities and progress. Return fills a show command where available. Tab offers supported actions including cancel, which requires confirmation. |
 | `/network` | Current connection, Wi-Fi signal when reported by the driver, transfer rates and VPN status. Return fills the command for Network settings. |
+| `/power` | Battery or AC status, live Watts, health, active source rule (`On Battery` / `Plugged In`), Power mode, Stay awake / agent & SSH inhibitors, and brightness bars (`←`/`→` adjusts brightness, **a** toggles Keep Awake, **s** toggles Battery Saver). |
 
 The views hide details while screen sharing is active. Only a personal login samples system counters. Rate measurements need two samples. A dash indicates missing data. The graphs use local counters, so they generate no network traffic.
 
@@ -188,6 +189,9 @@ From a shell, `lumen recipe list`, `lumen recipe show Focus` and `lumen recipe r
 | Mute audio | `/audio mute` |
 | Set output to Desk Speakers | `/audio use "Desk Speakers"` |
 | Connect my headphones | `/bluetooth connect "Studio Headphones"` |
+| Keep awake for two hours | `/power awake 2h` |
+| Switch to power saver | `/power profile power-saver` |
+| Set brightness to 60 percent | `/power brightness 60` |
 
 Use quotes for names containing punctuation or words such as “and”. Notes must be readable, non-executable `.md` or `.txt` files without symlinks. Bare names use the document picker below. The shell checks file identity without reading the contents. A unique partial Bluetooth name works. The resolved ID is visible before approval.
 
@@ -241,6 +245,7 @@ Type `/scene edit Writing ` with a trailing space to choose a field. Edits chang
 | `/scene edit Writing launch on` | Start supported missing built-in apps that had one window when saved |
 | `/scene edit Writing document "Notes for Friday.md"` | Add one explicit file when launching a missing Editor, even if general launch is off |
 | `/scene edit Writing audio current` | Remember available default input and output devices, keeping volume and mute independent |
+| `/scene edit Writing awake on` | Assert Keep Awake when restoring this scene (also accepts `off` and `keep`) |
 
 Use `off` for launch, document or audio to clear that option. The scene file stores the chosen document’s absolute path and saved audio device IDs. Choose a readable, non-executable `.txt` or `.md` file without symlinks. Editor can also recover its own tabs. A replacement window, an ambiguous launch, or an unavailable device can prevent a restore. Read the skipped items in the result. Undo leaves newly opened apps and documents running.
 
@@ -304,7 +309,7 @@ The last command prints an initial snapshot and changed snapshots until Ctrl+C. 
 | Move a particular window | `lumen windows move @12 Research`, using the current ID from `lumen windows` |
 | Change preferences | `lumen theme dark`, `lumen settings set dock.size small`, `lumen settings open printers` |
 | Inspect devices | `lumen audio`, `lumen bluetooth`, `lumen displays`, `lumen power`, `lumen network` |
-| Use existing controls | `lumen audio volume 35`, `lumen audio input mute`, `lumen network open`, `lumen displays open` |
+| Use existing controls | `lumen audio volume 35`, `lumen audio input mute`, `lumen power awake 2h`, `lumen network open`, `lumen displays open` |
 | Check activity and privacy | `lumen jobs`, `lumen jobs show ID`, `lumen privacy`, `lumen notifications open` |
 | Capture or inspect | `lumen capture screenshot --window Editor`, `lumen capture inspect --window active` |
 | Post a silent history entry | `make build && lumen notify "Build complete"` |
@@ -317,7 +322,7 @@ For a short report to review or share, run `lumen recover report` or `lumen reco
 
 ## Control devices
 
-List devices with `/audio`, `/bluetooth` or `/network`, then press Tab to browse available actions. Volume bars show the current level. Choose a five-point change, mute or unmute, or switch the default device. For a specific level try `/audio volume 35` or `/audio input volume 80`. Output ranges from 0 to 100 and input from 0 to 150.
+List devices with `/audio`, `/bluetooth`, `/network` or `/power`, then press Tab to browse available actions. Volume and brightness bars show the current level. Choose a five-point change, mute or unmute, toggle Stay awake or Battery Saver, or switch the default device. For a specific level try `/audio volume 35`, `/audio input volume 80` or `/power brightness 60`. Output ranges from 0 to 100 and input from 0 to 150.
 
 Use `/bluetooth connect @` for a paired device, `/network vpn connect @` for a saved VPN or `/network wifi off` for the radio. Use `disconnect` to end a connection. Check the target and any disruption warning before pressing **y**. A changed target requires a fresh review. In the CLI append `--dry-run` to preview these requests. Use `/bluetooth open` to pair devices or `/network open` to join a network and enter credentials in Settings.
 

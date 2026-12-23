@@ -7,7 +7,7 @@ CHOICES = {
     '@context:audio': ('', 'Default output level and mute state'),
     '@context:jobs': ('', 'Activity counts and progress'),
     '@context:network': ('', 'Link type and connectivity'),
-    '@context:power': ('', 'Battery and power profile'),
+    '@context:power': ('', 'Battery, power profile and Keep Awake'),
 }
 
 # Window titles, app labels and arbitrary app IDs can all contain private text.
@@ -99,14 +99,26 @@ def _network(data):
 
 def _power(data):
     if data.get('available'):
-        if data.get('present') and (level := _percent(data.get('capacity'))):
+        battery = data.get('hasBattery', data.get('present'))
+        if battery and (level := _percent(data.get('capacity'))):
             yield 'battery ' + level
-        elif data.get('present') is False:
+        elif battery is False:
             yield 'no battery detected'
+        if data.get('acOnline') is True:
+            yield 'plugged in'
+        elif data.get('acOnline') is False:
+            yield 'on battery'
+        watts = data.get('powerWatts')
+        if type(watts) in (int, float) and .5 <= watts < 1000:
+            yield f'{round(watts)} W'
         if data.get('saverActive') is True:
             yield 'battery saver on'
         if data.get('profile') in ('balanced', 'power-saver', 'performance'):
             yield data['profile'] + ' profile'
+        if data.get('stayAwakeMode') == 'unlocked' or data.get('effectiveKeepUnlocked') is True:
+            yield 'keep unlocked on'
+        elif data.get('stayAwakeMode') == 'awake' or data.get('effectiveKeepAwake') is True:
+            yield 'keep awake on'
 
 
 def summary(word, fetch):

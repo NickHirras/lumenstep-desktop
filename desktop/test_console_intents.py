@@ -81,6 +81,26 @@ class Requests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(parse(phrase), [expected])
 
+    def test_power(self):
+        for phrase, expected in (
+            ('keep awake', 'awake on'), ('Keep awake for two hours', 'awake 2h'),
+            ('keep my laptop awake for 60 minutes', 'awake 1h'), ('prevent sleep for 30 minutes', 'awake 30m'),
+            ('keep awake while agents run', 'awake agents'), ('allow sleep', 'awake off'),
+            ('turn off keep awake', 'awake off'), ('switch to power saver', 'profile power-saver'),
+            ('set power mode to performance', 'profile performance'), ('balanced power mode', 'profile balanced'),
+            ('set brightness to 60 percent', 'brightness 60'), ('dim the screen to 5%', 'brightness 5'),
+            ('turn on battery saver', 'saver on'), ('turn battery saver off', 'saver off'),
+            ('disable battery saver', 'saver off'),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse(phrase), [['power', *expected.split()]])
+        for text in ('keep unlocked', 'turn on keep unlocked for an hour', 'balanced', 'set brightness to 0%',
+                     'set brightness to 101%', 'keep awake until 5', 'keep awake while I read',
+                     "don't keep awake", 'set keyboard brightness to 30'):
+            with self.subTest(text=text):
+                self.assertEqual(parse(text), [['?', text]])
+        self.assertEqual(parse('switch to Performance workspace'), [['workspace', 'switch', 'Performance']])
+
     def test_no_silent_partial_match(self):
         self.assertEqual(parse('Open Editor, delete old notes and then switch to light mode'),
                          [['open', 'Editor'], ['?', 'delete old notes'], ['theme', 'light']])

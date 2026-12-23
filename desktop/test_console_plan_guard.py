@@ -189,6 +189,72 @@ class PlanGuard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             self.apply(*args, revision=revision)
 
+    def power(self, **changes):
+        state = dict(present=True, hasBattery=True, acOnline=False, device='panel', brightness=60, editable=True,
+                     profiles=['power-saver', 'balanced', 'performance'], profile='performance', profileEditable=True,
+                     saverActive=False, stayAwakeMode='off', stayAwakeDuration='indefinite',
+                     stayAwakeRemaining=None) | changes
+        for name in ('PERSONAL', 'SEAT'):
+            self.enterContext(patch('settings.' + name, True))
+        controls = self.settings.power_controls = Mock(state=state)
+        controls.change.side_effect = lambda _, v: state.update(brightness=v)
+        controls.change_profile.side_effect = lambda v: state.update(profile=v)
+        controls.set_battery_saver.side_effect = lambda v: state.update(saverActive=v)
+        controls.set_stay_awake.side_effect = lambda mode, duration=None: state.update(
+            stayAwakeMode=mode, stayAwakeDuration=duration)
+        return controls
+
+    def test_power_steps_undo_and_keep_later_changes(self):
+        controls = self.power()
+        state = controls.state
+        for args, field, later in ((('profile', 'balanced'), 'profile', 'power-saver'),
+                                   (('brightness', '35'), 'brightness', 80),
+                                   (('saver', 'on'), 'saverActive', False),
+                                   (('awake', '2h'), 'stayAwakeMode', 'unlocked')):
+            with self.subTest(args=args):
+                before = state[field]
+                result = self.apply('power', *args)
+                self.assertTrue(result['requested'])
+                self.assertNotEqual(state[field], before)
+                self.undo(result)
+                self.assertEqual(state[field], before)
+                result = self.apply('power', *args)
+                state[field] = later
+                controls.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'later'):
+                    self.undo(result)
+                self.assertFalse(controls.mock_calls)
+                state[field] = before
+        self.assertIsNone(self.apply('power', 'profile', 'performance')['undo'])
+        self.assertIsNone(self.apply('power', 'awake', 'off')['undo'])
+        for args in (('keep-unlocked', '1h'), ('keep-unlocked', 'off'), ('awake', 'indefinite'), ('awake', '3h'),
+                     ('profile', 'turbo'), ('brightness', '0'), ('kbd-brightness', '10'), ('open',)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.preview('power', *args)
+
+    def test_power_reviews_bind_the_target_but_not_a_ticking_timer(self):
+        controls = self.power(stayAwakeMode='awake', stayAwakeDuration='1h', stayAwakeRemaining=1200)
+        state = controls.state
+        revision = self.preview('power', 'awake', 'off')
+        state['stayAwakeRemaining'] = 1100
+        result = self.apply('power', 'awake', 'off', revision=revision)
+        self.assertEqual(result['undo_label'], 'Restore Keep Awake · 1h')
+        self.undo(result)
+        controls.set_stay_awake.assert_called_with('awake', '1h')
+        revision = self.preview('power', 'awake', '2h')
+        state['stayAwakeMode'] = 'unlocked'
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.apply('power', 'awake', '2h', revision=revision)
+        # Battery Saver dims the display after its own step.
+        revision = self.preview('power', 'brightness', '40')
+        state['brightness'] = 36
+        result = self.apply('power', 'brightness', '40', revision=revision)
+        self.assertEqual(result['undo_label'], 'Restore display brightness · 36%')
+        revision = self.preview('power', 'brightness', '20')
+        state['device'] = 'external'
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.apply('power', 'brightness', '20', revision=revision)
+
     def test_disconnect_and_access_gates(self):
         result = self.apply('quiet', 'on')
         revision = self.preview('theme', 'dark')

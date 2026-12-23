@@ -24,6 +24,7 @@ static id field(NSDictionary *d, NSString *key) {
 static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValue]; }
 static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
+static NSArray *powerRules(void) { return words(@"ruleProfile|displayOff|lockDelay|sleepDelay|lidAction"); }
 static NSString *wallpaperName(NSString *value) {
     return [value hasPrefix:@"/"] ? [value lastPathComponent] : (value ?: @"");
 }
@@ -65,8 +66,8 @@ static const SettingsPage settingsPages[] = {
      @"actions services super slash providers assistant ai agent mcp lumen-mcp claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
-    {6, System, @"Power", @"Battery, power mode, display brightness and sleep",
-     @"battery suspend brightness lid sleep backlight energy saver performance balanced low"},
+    {6, System, @"Power", @"Battery, stay awake, power mode, brightness and sleep rules",
+     @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
      @"security password idle automatic delay timeout lock after now never"},
     {14, System, @"About", @"Hardware, firmware, storage and system details",
@@ -172,8 +173,18 @@ static const Destination destinations[]={
     {8,@"Packages",@"Packages",@"deb store software"},
     {8,@"defaults.filter",@"File Types",@"mime extension protocol scheme open with"},
     {6,@"powerProfile",@"Power mode",@"performance balanced power saver profile energy"},
-    {6,@"autoSaver",@"Automatic Battery Saver",@"low battery dim power saving 20"},
+    {6,@"stayAwake",@"Stay awake",@"keep awake unlocked caffeine prevent sleep presentation agent"},
+    {6,@"agentKeepAwake",@"Keep awake for AI agents",@"assistant mcp claude codex t3 live activity background"},
+    {6,@"sshKeepAwake",@"Keep awake for SSH on AC power",@"remote ssh terminal server plugged in"},
+    {6,@"chargeLimit",@"Limit battery charge to 80%",@"battery health lifespan threshold 80 optimize charging"},
+    {6,@"batterySaver",@"Battery Saver",@"low power mode energy dim"},
+    {6,@"autoSaverLevel",@"Automatic Battery Saver",@"low battery dim power saving 15 20 30"},
+    {6,@"criticalAction",@"Critical battery",@"suspend hybrid sleep hibernate 5 empty"},
     {6,@"brightness",@"Brightness",@"backlight"},
+    {6,@"kbdBrightness",@"Keyboard backlight",@"keys illumination led brightness"},
+    {6,@"displayOff",@"Turn display off after",@"screen blank dpms monitor power save"},
+    {6,@"sleepDelay",@"Put computer to sleep after",@"suspend automatic idle battery plugged in"},
+    {6,@"lidAction",@"When laptop lid closes",@"clamshell docked cover external monitor sleep"},
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
@@ -1627,6 +1638,8 @@ enum { PrinterRowCompact = 440 };
     LMScrollView *sidebar, *content, *feedback;
     LMLoadingIndicator *busyIndicator;
     int page, tab, lastPage, lastTab;
+    // The power source whose rules are shown. -1 follows the one in use.
+    int ruleSource;
     BOOL browsing, lastBrowsing, waitingForMenu;
     NSScrollView *galleryScroll;
     WallpaperGrid *grid;
@@ -1659,6 +1672,7 @@ enum { PrinterRowCompact = 440 };
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (BOOL)canReverse:(NSString *)key;
 - (void)buildPage;
+- (NSString *)ruleSourceKey;
 - (void)render;
 - (void)submitAccount;
 - (void)accountAction:(NSString *)key sender:(NSControl *)sender;
@@ -2629,6 +2643,7 @@ enum { PrinterRowCompact = 440 };
     sourceMeter=[[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [sourceMeter setToolTip:@"Microphone signal"];
     cardRows=[NSMutableArray new];
+    ruleSource=-1;
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -3383,6 +3398,12 @@ enum { PrinterRowCompact = 440 };
         [self focusControl:[controls objectForKey:@"defaults.toggleAll"]]; return;
     }
     if ([key isEqual:@"defaults.filter"]) return;
+    if ([key isEqual:@"ruleSource"]) { ruleSource=[(NSPopUpButton *)sender indexOfSelectedItem]; [self render]; return; }
+    if ([powerRules() containsObject:key]) {
+        NSInteger i=[(NSPopUpButton *)sender indexOfSelectedItem];
+        if (i>=0) [self send:key value:[NSArray arrayWithObjects:[self ruleSourceKey],[NSNumber numberWithInteger:i],nil]];
+        return;
+    }
     if ([key isEqual:@"tab"]) { tab=[(NSPopUpButton *)sender indexOfSelectedItem]; [self render]; return; }
     id value=@"";
     if ([key isEqual:@"accent"]) {
@@ -3581,6 +3602,90 @@ enum { PrinterRowCompact = 440 };
     NSTextField *exact=[self input:[NSString stringWithFormat:@"%d",value] key:[@"exact." stringByAppendingString:key]];
     [exact setToolTip:[s toolTip]];
     [form addRow:title controls:[NSArray arrayWithObjects:s,exact,nil]]->gap=LMSpace4;
+}
+- (NSString *)ruleSourceKey {
+    if (!number(state,@"batteryPresent")) return @"ac";
+    if (ruleSource<0) return text(field(state,@"power"),@"source");
+    return ruleSource ? @"ac" : @"battery";
+}
+- (void)powerRulesFor:(NSDictionary *)power live:(BOOL)live {
+    BOOL laptop=number(state,@"batteryPresent");
+    [self heading:laptop ? @"Sleep and display rules" : @"Sleep and display"];
+    NSString *source=[self ruleSourceKey];
+    if (laptop) {
+        BOOL onBattery=[text(power,@"source") isEqual:@"battery"];
+        [self choice:@"Configure rules for" key:@"ruleSource" items:[NSArray arrayWithObjects:
+            onBattery ? @"On Battery (in use)" : @"On Battery",
+            onBattery ? @"Plugged In" : @"Plugged In (in use)",nil] index:[source isEqual:@"battery"] ? 0 : 1];
+    }
+    NSDictionary *rule=field(field(power,@"sources"),source);
+    NSArray *modes=field(state,@"powerProfiles");
+    if (laptop && [modes count]>=2)
+        [[self choice:@"Default power mode" key:@"ruleProfile" items:modes index:number(rule,@"ruleProfile")] setEnabled:live];
+    [[self choice:@"Turn display off after" key:@"displayOff" items:field(power,@"displayOffChoices")
+        index:number(rule,@"displayOff")] setEnabled:live];
+    [[self choice:@"Lock screen after" key:@"lockDelay" items:field(power,@"lockDelayChoices")
+        index:number(rule,@"lockDelay")] setEnabled:live];
+    [[self choice:@"Put computer to sleep after" key:@"sleepDelay" items:field(power,@"sleepDelayChoices")
+        index:number(rule,@"sleepDelay")] setEnabled:live];
+    if (laptop && number(power,@"lidPresent"))
+        [[self choice:@"When laptop lid closes" key:@"lidAction" items:field(rule,@"lidActions")
+            index:number(rule,@"lidAction")] setEnabled:live];
+    if (laptop) [self help:@"Each power source keeps its own power mode, brightness and timers. Battery Saver can shorten them."];
+}
+- (void)powerPage:(BOOL)live {
+    NSDictionary *power=field(state,@"power");
+    BOOL laptop=number(state,@"batteryPresent");
+    if (laptop) {
+        [self row:@"Battery" detail:text(power,@"battery")];
+        if ([text(power,@"health") length]) [self row:@"Battery health" detail:text(power,@"health")];
+        if (number(power,@"chargeLimitSupported")) {
+            [[self check:@"Limit charge to 80%" key:@"chargeLimit" on:number(power,@"chargeLimited")]
+                setEnabled:live && !number(power,@"chargeLimitPending")];
+            [self help:@"Stops charging at 80% to slow battery aging. Changing this may require an administrator password."];
+        }
+    } else [self row:@"Power source" detail:@"AC power"];
+
+    [self heading:@"Stay awake and automation"];
+    BOOL awake=number(power,@"stayAwake")>0;
+    [[self choice:@"Stay awake" key:@"stayAwake"
+        items:words(@"Normal|Keep Awake (prevent sleep)|Keep Unlocked (prevent lock & sleep)")
+        index:number(power,@"stayAwake")] setEnabled:live];
+    if (awake) [[self choice:@"Stay awake duration" key:@"stayAwakeDuration" items:field(power,@"stayAwakeDurations")
+        index:number(power,@"stayAwakeDuration")] setEnabled:live];
+    if ([text(power,@"inhibitors") length]) [self row:@"Active inhibitors" detail:text(power,@"inhibitors")];
+    [[self check:@"Keep awake for AI agents & jobs" key:@"agentKeepAwake" on:number(power,@"agentKeepAwake")] setEnabled:live];
+    [self help:laptop ? @"Stay awake while Assistant, Claude Code, Codex and other agents run. The screen still locks. Sleep resumes at 10% battery."
+        : @"Stay awake while Assistant, Claude Code, Codex and other agents run. The screen still locks."];
+    [[self check:@"Keep awake for SSH on AC power" key:@"sshKeepAwake" on:number(power,@"sshKeepAwake")] setEnabled:live];
+    [self help:@"Stay awake while someone is connected to this computer over SSH."];
+
+    [self heading:@"Power mode and hardware"];
+    NSArray *modes=field(state,@"powerProfiles");
+    NSInteger mode=number(state,@"powerProfileIndex");
+    if (number(power,@"tlpActive")) [self row:@"Power mode" detail:@"Managed by TLP"];
+    else if ([modes count]>=2) {
+        if (live) [self choice:@"Power mode" key:@"powerProfile" items:modes index:(int)mode];
+        else [self row:@"Power mode" detail:text(state,@"powerProfileLabel")];
+    }
+    if (field(state,@"brightness")) {
+        if (live) [self slider:@"Brightness" key:@"brightness" min:1 max:100 value:number(state,@"brightness")];
+        else [self row:@"Brightness" detail:pct(number(state,@"brightness"))];
+    }
+    if (field(power,@"kbdBrightness")) {
+        if (live) [self slider:@"Keyboard backlight" key:@"kbdBrightness" min:0 max:100 value:number(power,@"kbdBrightness")];
+        else [self row:@"Keyboard backlight" detail:pct(number(power,@"kbdBrightness"))];
+    }
+    if (laptop) {
+        [[self check:@"Battery Saver" key:@"batterySaver" on:number(power,@"batterySaver")] setEnabled:live];
+        [self help:@"On battery, dim the display, use Power Saver when available and shorten display and sleep timers."];
+        [[self choice:@"Automatic Battery Saver" key:@"autoSaverLevel" items:field(power,@"autoSaverLevels")
+            index:number(power,@"autoSaverLevel")] setEnabled:live];
+        [[self choice:@"Critical battery (5%)" key:@"criticalAction" items:words(@"Suspend|Hybrid sleep")
+            index:number(power,@"criticalAction")] setEnabled:live];
+    }
+    [self powerRulesFor:power live:live];
+    if (live) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
 }
 - (void)users {
     NSDictionary *p=field(state,@"profile");
@@ -4677,6 +4782,9 @@ enum { PrinterRowCompact = 440 };
             [self audio:@"sink"];  [self audio:@"source"];  [self webcam]; break;
         case 2:
             if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never") index:number(state,@"idle")];
+            if (personal && seat && number(state,@"batteryPresent"))
+                [self help:[text(field(state,@"power"),@"source") isEqual:@"battery"] ?
+                    @"Applies on battery. Set the plugged-in delay in Power." : @"Applies when plugged in. Set the battery delay in Power."];
             if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"Lock manually or before sleep."];
             if (seat) { [form addRow:@"Super + L" controls:[NSArray arrayWithObject:[self button:@"Lock now" key:@"lock"]]]; }
             else [self row:@"Nested desktop" detail:@"Lock the host computer to secure this session."];
@@ -4692,26 +4800,7 @@ enum { PrinterRowCompact = 440 };
             [self slider:@"Terminal size" key:@"terminalSize" min:9 max:28 value:number(state,@"terminalSize")];
             [self sample:@"~/src  git:main  $  0O 1il  {} []" face:text(state,@"terminalFace") size:number(state,@"terminalSize")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Restore font defaults" key:@"resetFont"]]]; break;
-        case 6: {
-            [self row:@"Battery" detail:text(state,@"battery")];
-            NSArray *powerModes=field(state,@"powerProfiles");
-            NSInteger modeIdx=number(state,@"powerProfileIndex");
-            if ([powerModes count]>=2 && modeIdx>=0 && modeIdx<(NSInteger)[powerModes count]) {
-                if (seat && personal) [self choice:@"Power mode" key:@"powerProfile" items:powerModes index:(int)modeIdx];
-                else [self row:@"Power mode" detail:text(state,@"powerProfileLabel")];
-            }
-            if (number(state,@"batteryPresent")) {
-                [[self check:@"Automatic Battery Saver" key:@"autoSaver" on:number(state,@"autoSaver")]
-                    setEnabled:seat && personal];
-                [self help:@"At 20% battery, dim the display, switch to Power Saver when available and restore your settings when plugged in."];
-            }
-            if (field(state,@"brightness") && seat && personal)
-                [self slider:@"Brightness" key:@"brightness" min:1 max:100 value:number(state,@"brightness")];
-            else [self row:@"Brightness" detail:field(state,@"brightness") ? pct(number(state,@"brightness")) : @"Unavailable"];
-            [self row:@"Lid" detail:text(state,@"lid")];
-            if (seat && personal) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
-            break;
-        }
+        case 6: [self powerPage:seat && personal]; break;
         case 7:
             if (browsing) { [self backgrounds]; break; }
             [form addRow:@"Wallpaper" controls:[NSArray arrayWithObject:[self button:@"Browse…" key:@"browse"]]];

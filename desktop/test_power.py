@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Unit and GTK3 integration tests for desktop/power.py."""
+import json
 import os
 from pathlib import Path
 import socket
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -540,7 +542,7 @@ class PowerProfilesDbusTests(unittest.TestCase):
     def test_power_profiles_query_and_switch(self):
         self.assertEqual(
             power.read_power_profiles(enabled=False),
-            {'available': False, 'profiles': [], 'active': None},
+            {'available': False, 'profiles': [], 'active': None, 'tlp_active': False},
         )
         self.assertFalse(power.set_power_profile('power-saver', enabled=False))
         self.assertFalse(power.set_power_profile('turbo', enabled=True))
@@ -560,13 +562,14 @@ class PowerProfilesDbusTests(unittest.TestCase):
                 ),
             },),
         )
-        snap = power.read_power_profiles(bus=bus, enabled=True)
+        snap = power.read_power_profiles(bus=bus, enabled=True, tlp_active=True)
         self.assertEqual(
             snap,
             {
                 'available': True,
                 'profiles': ['power-saver', 'balanced', 'performance'],
                 'active': 'balanced',
+                'tlp_active': True,
             },
         )
 
@@ -752,6 +755,459 @@ class BatterySaverStateMachineTests(unittest.TestCase):
         self.assertEqual(self.brightness, 80)
         self.assertEqual(self.active_profile, 'balanced')
         self.assertEqual(power.load_power_preferences(self.pref_path), {'auto_saver': False})
+
+
+class BatteryTelemetryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sysfs = Path(tmp.name)
+        self.battery = self.sysfs / 'class/power_supply/BAT0'
+
+    def supply(self, **values):
+        values = dict(dict(type='Battery', status='Discharging', capacity=75, energy_now=54_000_000,
+                           energy_full=72_000_000, energy_full_design=80_000_000, power_now=11_400_000,
+                           cycle_count=112), **values)
+        for name, value in values.items():
+            _write(self.battery / name, f'{value}\n')
+        return power.read_battery(self.sysfs)
+
+    def test_energy_battery_reports_rate_health_cycles_and_size(self):
+        battery = self.supply()
+        self.assertEqual(battery['power_watts'], 11.4)
+        self.assertEqual(battery['health_percent'], 90)
+        self.assertEqual(battery['cycle_count'], 112)
+        self.assertEqual((battery['full_wh'], battery['design_wh']), (72.0, 80.0))
+        self.assertFalse(battery['charge_limit_supported'])
+        self.assertIsNone(battery['charge_limit'])
+
+    def test_rate_is_reported_only_while_energy_moves(self):
+        self.assertIsNone(self.supply(status='Full')['power_watts'])
+        self.assertIsNone(self.supply(power_now=0)['power_watts'])
+        self.assertEqual(self.supply(status='Charging', power_now=-20_700_000)['power_watts'], 20.7)
+
+    def test_health_is_clamped_and_missing_values_stay_unknown(self):
+        self.assertEqual(self.supply(energy_full=90_000_000)['health_percent'], 100)
+        battery = self.supply(energy_full_design=0, cycle_count=0)
+        self.assertIsNone(battery['health_percent'])
+        self.assertIsNone(battery['cycle_count'])
+
+    def test_charge_counter_battery_uses_voltage_for_watts(self):
+        for name, value in dict(type='Battery', status='Discharging', charge_now=2_000_000,
+                                charge_full=4_000_000, charge_full_design=5_000_000,
+                                current_now=1_000_000, voltage_now=12_000_000).items():
+            _write(self.battery / name, f'{value}\n')
+        battery = power.read_battery(self.sysfs)
+        self.assertEqual(battery['power_watts'], 12.0)
+        self.assertEqual(battery['health_percent'], 80)
+        self.assertIsNone(battery['full_wh'])
+
+    def test_charge_limit_threshold_is_normalized(self):
+        for raw, expected in ((80, 80), (75, 80), (85, 80), (90, 90), (95, 100), (100, 100), (0, 100)):
+            battery = self.supply(charge_control_end_threshold=raw)
+            self.assertTrue(battery['charge_limit_supported'], raw)
+            self.assertEqual(battery['charge_limit'], expected, raw)
+
+    def test_desktop_has_every_key_without_values(self):
+        battery = power.read_battery(self.sysfs)
+        self.assertFalse(battery['present'])
+        for key in ('power_watts', 'health_percent', 'cycle_count', 'full_wh', 'design_wh', 'charge_limit'):
+            self.assertIsNone(battery[key], key)
+        self.assertFalse(battery['charge_limit_supported'])
+        self.assertTrue(power.on_external_power(battery))
+
+
+class ActivityDetectionTests(unittest.TestCase):
+    UID = 4321
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.procfs = Path(tmp.name)
+
+    def process(self, pid, comm, *argv, uid=UID, state='S (sleeping)'):
+        _write(self.procfs / str(pid) / 'comm', comm + '\n')
+        _write(self.procfs / str(pid) / 'cmdline', '\0'.join(argv or (comm,)) + '\0')
+        _write(self.procfs / str(pid) / 'status', f'Name:\t{comm}\nState:\t{state}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+
+    def agents(self, desktop=None):
+        return power.detect_active_ai_agents(desktop=desktop, procfs=self.procfs, uid=self.UID)
+
+    def test_agent_commands_and_runtime_scripts(self):
+        self.process(10, 'claude')
+        self.process(11, 'node', 'node', '/usr/lib/node_modules/@openai/codex/bin/codex.js')
+        self.process(12, 'antigravity-acp')
+        self.process(13, 'bash', 'bash', '-c', 'echo claude')
+        self.process(14, 'node', 'node', '/srv/app/server.js', 'claude')
+        self.assertEqual(self.agents(), ['Claude Code', 'Codex', 'Antigravity'])
+
+    def test_other_users_zombies_and_helpers_are_ignored(self):
+        self.process(10, 'claude', uid=self.UID + 1)
+        self.process(11, 'codex', state='Z (zombie)')
+        self.process(12, 'claude', 'claude', '--chrome-native-host')
+        self.assertEqual(self.agents(), [])
+
+    def test_unreadable_or_missing_procfs_is_quiet(self):
+        (self.procfs / '99').mkdir()
+        self.assertEqual(self.agents(), [])
+        self.assertEqual(power.scan_agent_processes(self.procfs / 'missing', self.UID), [])
+
+    def test_running_assistant_thread_and_live_activity(self):
+        desktop = types.SimpleNamespace(
+            assistant=types.SimpleNamespace(threads=[{'running': False}, {'running': True}]),
+            activities=types.SimpleNamespace(items=lambda: [
+                types.SimpleNamespace(source='mpris', kind='playback', app_id='music'),
+                types.SimpleNamespace(source='app', kind='progress', app_id='org.example.Render')]))
+        self.process(10, 'codex')
+        self.assertEqual(self.agents(desktop), ['Assistant', 'Live Activity', 'Codex'])
+        desktop.assistant.threads = [{'running': False}]
+        desktop.activities.items = lambda: [types.SimpleNamespace(source='mpris', kind='', app_id='music')]
+        self.assertEqual(self.agents(desktop), ['Codex'])
+        self.assertEqual(power.desktop_agent_reasons(mock.Mock()), [])
+
+    def logind(self, sessions):
+        paths = {f'/s/{i}': props for i, (_, props) in enumerate(sessions)}
+        rows = [(str(i), uid, 'user', '', f'/s/{i}') for i, (uid, _) in enumerate(sessions)]
+        def call(service, path, interface, method, *args):
+            result = (rows,) if method == 'ListSessions' else (paths[path],)
+            return types.SimpleNamespace(unpack=lambda: result)
+        return types.SimpleNamespace(call_sync=call)
+
+    def test_ssh_sessions_from_logind(self):
+        live = dict(Remote=True, Service='sshd', State='active', Class='user')
+        count = lambda *rows: power.detect_active_ssh_sessions(bus=self.logind(rows), uid=self.UID)
+        self.assertEqual(count((self.UID, live), (self.UID, dict(live, Remote=False))), 2)
+        self.assertEqual(count((self.UID, dict(live, Service='', Remote=True))), 1)
+        self.assertEqual(count((self.UID, dict(live, Remote=False, Service='greetd')),
+                               (self.UID + 1, live), (self.UID, dict(live, State='closing')),
+                               (self.UID, dict(live, Class='manager'))), 0)
+        self.assertEqual(power.detect_active_ssh_sessions(bus=self.logind([(self.UID, live)]),
+                                                          uid=self.UID, enabled=False), 0)
+
+    def test_ssh_falls_back_to_process_titles(self):
+        bus = mock.Mock()
+        bus.call_sync.side_effect = GLib.Error('no logind')
+        self.process(20, 'sshd-session', 'sshd-session: me@pts/3')
+        self.process(21, 'sshd-session', 'sshd-session: other@pts/4', uid=self.UID + 1)
+        self.process(22, 'sshd', 'sshd: /usr/sbin/sshd -D [listener]')
+        self.assertEqual(power.detect_active_ssh_sessions(bus=bus, procfs=self.procfs, uid=self.UID), 1)
+
+
+class PowerProfileTlpTests(unittest.TestCase):
+    def test_tlp_detection_needs_runtime_state_or_an_installed_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime, config = Path(folder) / 'run', Path(folder) / 'tlp.conf'
+            detect = lambda available, found: power.tlp_is_active(
+                available, runtime=runtime, config=config, which=lambda _: found)
+            self.assertFalse(detect(False, '/usr/sbin/tlp'))
+            config.touch()
+            self.assertTrue(detect(False, '/usr/sbin/tlp'))
+            self.assertFalse(detect(True, '/usr/sbin/tlp'))
+            self.assertFalse(detect(False, None))
+            runtime.mkdir()
+            self.assertTrue(detect(True, None))
+
+
+class PowerConfigTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'power.json'
+
+    def test_defaults_for_laptops_desktops_and_an_existing_lock_timer(self):
+        laptop = power.load_power_config(self.path)
+        self.assertEqual(laptop['battery']['sleep_delay'], 900)
+        self.assertEqual(laptop['ac']['sleep_delay'], 0)
+        self.assertEqual(laptop['ac']['lid_action'], 'docked')
+        desktop = power.load_power_config(self.path, has_battery=False, legacy_idle_delay=1800)
+        self.assertEqual(desktop['ac']['display_off'], 0)
+        self.assertEqual(desktop['ac']['lock_delay'], 1800)
+
+    def test_damaged_values_fall_back_one_by_one(self):
+        self.path.write_text(json.dumps(dict(
+            auto_saver='yes', auto_saver_percent=True, critical_action='poweroff',
+            battery=dict(profile='turbo', brightness=400, sleep_delay=300, lid_action='docked'), ac=[])))
+        config = power.load_power_config(self.path)
+        self.assertIs(config['auto_saver'], True)
+        self.assertEqual(config['auto_saver_percent'], 20)
+        self.assertEqual(config['critical_action'], 'suspend')
+        self.assertEqual(config['battery']['profile'], 'balanced')
+        self.assertIsNone(config['battery']['brightness'])
+        self.assertEqual(config['battery']['sleep_delay'], 300)
+        self.assertEqual(config['battery']['lid_action'], 'suspend')
+
+    def test_saver_switch_keeps_the_other_rules(self):
+        config = power.load_power_config(self.path)
+        config['battery']['sleep_delay'] = 1800
+        power.save_power_config(config, self.path)
+        self.assertEqual(power.save_power_preferences({'auto_saver': False}, self.path), {'auto_saver': False})
+        self.assertEqual(power.load_power_preferences(self.path), {'auto_saver': False})
+        self.assertEqual(power.load_power_config(self.path)['battery']['sleep_delay'], 1800)
+
+
+class PowerManagerTests(unittest.TestCase):
+    PROFILES = {'available': True, 'profiles': list(power.PROFILE_ORDER), 'active': 'balanced'}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.now = 1000.0
+        self.sent, self.modes, self.locks = [], [], []
+        self.light = 80
+        self.manager = self.make()
+
+    def make(self, **options):
+        saver = power.BatterySaver(pref_path=self.root / 'power.json', state_path=self.root / 'saver.json',
+                                   send_seat=self.send, set_profile=self.modes.append)
+        return power.PowerManager(
+            saver, pref_path=self.root / 'power.json', runtime_dir=self.root, idle_path=self.root / 'idle',
+            send_seat=self.send, set_profile=self.modes.append, lock=lambda: self.locks.append(1),
+            clock=lambda: self.now, **options)
+
+    def send(self, command):
+        self.sent.append(command)
+        if command.startswith(b'brightness '):
+            self.light = int(command.split()[1])
+
+    def state(self, capacity=80, ac=False, *, battery=True, lid='Open', display=False):
+        supply = (dict(present=True, capacity=capacity, status='Charging' if ac else 'Discharging', ac_online=ac)
+                  if battery else dict(present=False, capacity=None, status='None', ac_online=None))
+        return dict(battery=supply, kbd_backlight=None, external_display=display,
+                    backlight=dict(device='panel', percent=self.light, max=100) if battery else None,
+                    lid=dict(present=battery, state=lid if battery else None))
+
+    def observe(self, *args, agents=(), ssh=0, locked=False, can_edit=True, **options):
+        self.manager.observe(self.state(*args, **options), self.PROFILES, can_edit=can_edit,
+                             agents=agents, ssh_sessions=ssh, locked=locked)
+
+    def policy(self):
+        return json.loads((self.root / 'power-policy.json').read_text())
+
+    def test_policy_document_has_the_seat_schema(self):
+        self.observe()
+        self.assertEqual(self.policy(), dict(
+            lock_delay=300, display_off=300, dim_delay=240, dim_percent=40, restore_percent=80,
+            sleep_delay=900, sleep_action='suspend', keep_awake=False, keep_unlocked=False,
+            lid_inhibit_sleep=False))
+        self.assertEqual((self.root / 'idle').read_text(), '300\n')
+        self.assertEqual(self.sent, [b'idle'])
+        self.observe()
+        self.assertEqual(self.sent, [b'idle'])
+
+    def test_desktop_policy_never_dims_or_blanks_by_default(self):
+        self.observe(battery=False)
+        policy = self.policy()
+        self.assertEqual((policy['display_off'], policy['dim_delay'], policy['sleep_delay']), (0, 0, 0))
+        self.assertEqual(policy['lock_delay'], 600)
+        self.assertFalse(policy['lid_inhibit_sleep'])
+        self.assertEqual(self.manager.snapshot()['activeRuleSource'], 'ac')
+
+    def test_read_only_session_writes_and_sends_nothing(self):
+        self.observe(4, can_edit=False)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['saver.json'])
+
+    def test_source_change_applies_profile_and_brightness(self):
+        self.observe()
+        self.manager.note_profile('power-saver')
+        self.manager.note_brightness(45)
+        self.light = 45
+        self.observe(ac=True)
+        self.manager.note_profile('performance')
+        self.manager.note_brightness(90)
+        self.light = 90
+        self.modes.clear(); self.sent.clear()
+        self.observe()
+        self.assertEqual(self.modes, ['power-saver'])
+        self.assertIn(b'brightness 45', self.sent)
+        self.modes.clear()
+        self.observe(ac=True)
+        self.assertEqual(self.modes, ['performance'])
+        self.assertIn(b'brightness 90', self.sent)
+        saved = power.load_power_config(self.root / 'power.json')
+        self.assertEqual((saved['battery']['brightness'], saved['ac']['brightness']), (45, 90))
+
+    def test_brightness_keys_are_remembered_but_idle_dimming_is_not(self):
+        self.observe(); self.observe()
+        self.light = 60
+        self.observe()
+        self.assertEqual(self.manager.config['battery']['brightness'], 60)
+        self.light = self.policy()['dim_percent']
+        self.observe()
+        self.assertEqual(self.manager.config['battery']['brightness'], 60)
+        self.assertEqual(self.policy()['restore_percent'], 60)
+
+    def test_battery_saver_clamps_timers_and_keeps_rules(self):
+        self.observe()
+        self.manager.set_rule('battery', 'display_off', 0)
+        self.manager.set_rule('battery', 'sleep_delay', 0)
+        self.manager.set_manual_saver(True, profiles=self.PROFILES)
+        policy = self.policy()
+        self.assertEqual((policy['display_off'], policy['sleep_delay']), (120, 300))
+        self.assertTrue(self.manager.saver.saver_active)
+        self.assertEqual(self.modes, ['power-saver'])
+        self.manager.note_brightness(30)
+        self.assertIsNone(self.manager.config['battery']['brightness'])
+        self.manager.set_manual_saver(False, profiles=self.PROFILES)
+        self.assertEqual((self.policy()['display_off'], self.policy()['sleep_delay']), (0, 0))
+        self.manager.set_rule('battery', 'display_off', 60)
+        self.manager.set_manual_saver(True, profiles=self.PROFILES)
+        self.assertEqual(self.policy()['display_off'], 60)
+
+    def test_automatic_saver_threshold(self):
+        self.observe(28)
+        self.assertFalse(self.manager.saver.saver_active)
+        self.manager.set_auto_saver_percent(30, profiles=self.PROFILES)
+        self.assertTrue(self.manager.saver.saver_active)
+        self.manager.set_manual_saver(False, profiles=self.PROFILES)
+        self.observe(27)
+        self.assertFalse(self.manager.saver.saver_active)
+        with self.assertRaises(ValueError):
+            self.manager.set_auto_saver_percent(50)
+
+    def test_critical_battery_sleeps_once_per_discharge(self):
+        self.observe(6)
+        self.manager.set_option('critical_action', 'hybrid-sleep')
+        self.manager.set_stay_awake('awake', 'indefinite')
+        self.observe(5); self.observe(4)
+        self.assertEqual(self.sent.count(b'hybrid-sleep'), 1)
+        self.assertEqual(self.manager.stay_awake.mode, 'off')
+        self.assertFalse(self.policy()['keep_awake'])
+        self.assertLess(self.sent.index(b'idle'), self.sent.index(b'hybrid-sleep'))
+        self.manager = self.make(restore=True)
+        self.observe(4)
+        self.assertEqual(self.sent.count(b'hybrid-sleep'), 1)
+        self.observe(4, ac=True)
+        self.observe(4)
+        self.assertEqual(self.sent.count(b'hybrid-sleep'), 2)
+
+    def test_low_battery_ends_keep_unlocked_and_automatic_reasons(self):
+        self.observe(11, agents=['Codex'])
+        self.assertTrue(self.manager.set_stay_awake('unlocked', 'indefinite'))
+        self.assertTrue(self.policy()['keep_unlocked'])
+        self.observe(10, agents=['Codex'])
+        self.assertFalse(self.policy()['keep_unlocked'])
+        self.assertFalse(self.policy()['keep_awake'])
+        self.assertFalse(self.manager.set_stay_awake('unlocked'))
+        self.assertTrue(self.manager.set_stay_awake('awake', '1h'))
+        self.observe(9)
+        self.assertEqual(self.manager.stay_awake.mode, 'awake')
+
+    def test_locking_ends_keep_unlocked_only(self):
+        self.observe()
+        for lock in (self.manager.note_lock, lambda: self.observe(locked=True), self.manager.prepare_suspend):
+            self.manager.set_stay_awake('unlocked', 'indefinite')
+            lock()
+            self.assertFalse(self.policy()['keep_unlocked'])
+            self.assertEqual(self.manager.stay_awake.mode, 'off')
+        self.manager.set_stay_awake('awake', 'indefinite')
+        self.manager.note_lock()
+        self.assertEqual(self.manager.stay_awake.mode, 'awake')
+
+    def test_explicit_suspend_releases_the_inhibitor_for_a_moment(self):
+        self.observe()
+        self.manager.set_stay_awake('awake', 'indefinite')
+        self.assertTrue(self.policy()['keep_awake'])
+        self.manager.prepare_suspend()
+        self.assertFalse(self.policy()['keep_awake'])
+        self.now += power.SUSPEND_RELEASE_SECONDS + 1
+        self.observe()
+        self.assertTrue(self.policy()['keep_awake'])
+
+    def test_timed_choice_expires(self):
+        self.observe()
+        self.manager.set_stay_awake('awake', '30m')
+        self.assertEqual(self.manager.snapshot()['stayAwakeRemaining'], 1800)
+        self.now += 1799
+        self.observe()
+        self.assertTrue(self.policy()['keep_awake'])
+        self.now += 1
+        self.observe()
+        self.assertFalse(self.policy()['keep_awake'])
+        self.assertIsNone(self.manager.snapshot()['stayAwakeRemaining'])
+
+    def test_agent_duration_follows_agent_work(self):
+        self.observe()
+        self.manager.set_option('agent_keep_awake', False)
+        self.manager.set_stay_awake('awake', 'agents')
+        self.now += 10
+        self.observe()
+        self.assertEqual(self.manager.stay_awake.mode, 'awake')
+        self.now += 100
+        self.observe(agents=['Claude Code'])
+        self.assertEqual(self.manager.stay_awake.mode, 'awake')
+        self.observe()
+        self.assertEqual(self.manager.stay_awake.mode, 'off')
+
+    def test_automatic_reasons_follow_their_switches(self):
+        self.observe(agents=['Claude Code'], ssh=1)
+        self.assertEqual(self.manager.auto_reasons, ['Claude Code'])
+        self.observe(ac=True, agents=['Claude Code'], ssh=1)
+        self.assertEqual(self.manager.auto_reasons, ['Claude Code', 'SSH session'])
+        self.assertFalse(self.policy()['keep_unlocked'])
+        self.manager.set_option('agent_keep_awake', False)
+        self.manager.set_option('ssh_keep_awake_ac', False)
+        self.assertFalse(self.policy()['keep_awake'])
+
+    def test_stay_awake_survives_a_shell_restart_but_not_a_new_login(self):
+        self.observe()
+        self.manager.set_stay_awake('unlocked', '1h')
+        self.now += 600
+        self.manager = self.make(restore=True)
+        self.observe()
+        self.assertEqual(self.manager.snapshot()['stayAwakeRemaining'], 3000)
+        self.assertTrue(self.policy()['keep_unlocked'])
+        self.manager = self.make()
+        self.observe()
+        self.assertFalse(self.policy()['keep_unlocked'])
+
+    def test_lid_rules(self):
+        self.observe()
+        self.manager.set_rule('battery', 'lid_action', 'lock')
+        self.assertTrue(self.policy()['lid_inhibit_sleep'])
+        self.observe(lid='Closed'); self.observe(lid='Closed')
+        self.assertEqual(len(self.locks), 1)
+        self.observe(ac=True, display=False)
+        self.assertFalse(self.policy()['lid_inhibit_sleep'])
+        self.observe(ac=True, display=True)
+        self.assertTrue(self.policy()['lid_inhibit_sleep'])
+        with self.assertRaises(ValueError):
+            self.manager.set_rule('battery', 'lid_action', 'docked')
+
+    def test_rules_edit_the_inactive_source_without_touching_the_seat(self):
+        self.observe()
+        self.sent.clear()
+        self.manager.set_rule('ac', 'lock_delay', 1800)
+        self.assertEqual(self.sent, [])
+        self.assertEqual((self.root / 'idle').read_text(), '300\n')
+        self.manager.set_rule('battery', 'lock_delay', 60)
+        self.assertEqual((self.root / 'idle').read_text(), '60\n')
+        self.assertEqual(self.sent, [b'idle'])
+        for bad in (('usb', 'lock_delay', 60), ('ac', 'lock_delay', 61), ('ac', 'lock_delay', False)):
+            with self.assertRaises(ValueError):
+                self.manager.set_rule(*bad)
+
+    def test_captions_and_panel_icon(self):
+        detail = lambda **state: power.stay_awake_detail(state)
+        self.assertEqual(detail(stayAwakeMode='unlocked', stayAwakeDuration='1h', stayAwakeRemaining=2520),
+                         '42 min left · Blocks idle lock & sleep')
+        self.assertEqual(detail(stayAwakeMode='off', autoAwakeReasons=['Claude Code']), 'Awake while Claude Code runs')
+        self.assertEqual(detail(stayAwakeMode='off', autoAwakeReasons=[]), '')
+        self.assertEqual(power.power_caption(dict(source='On battery', powerWatts=11.4)), 'On battery · 11.4 W')
+        self.assertEqual(power.power_caption(dict(source='AC power', powerWatts=None)), 'AC power')
+        self.assertEqual([power.delay_name(v) for v in (60, 300, 3600, 7200, 0)],
+                         ['1 minute', '5 minutes', '1 hour', '2 hours', 'Never'])
+        self.assertEqual(power.panel_icon_name(dict(present=False)), 'ac-adapter-symbolic')
+        full = dict(present=True, capacity=80, status='Discharging', ac_online=False)
+        self.assertIsNone(power.panel_icon(full))
+        def corner(battery, **flags):
+            image = power.panel_icon(battery, **flags)
+            offset = 28 * image.get_rowstride() + 28 * image.get_n_channels()
+            return image.get_width(), tuple(image.get_pixels()[offset:offset + 3])
+        self.assertEqual(corner(full, keep_awake=True, keep_unlocked=True), (36, (0xFF, 0xCB, 0x80)))
+        self.assertEqual(corner(dict(present=False), keep_awake=True), (36, (0x73, 0xDE, 0xAD)))
+        self.assertIsNotNone(power.panel_icon(dict(full, capacity=15)))
 
 
 if __name__ == '__main__':

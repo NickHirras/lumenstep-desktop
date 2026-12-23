@@ -31,7 +31,9 @@ def prompt(request):
             'Respond only with a single ```lumen code block, one command per line. '
             'Commands: /scene apply NAME, /run NAME, /theme dark|light|auto, /quiet on|off|30m|2h, '
             '/workspace switch NAME, /open APP, /notes NAME, /audio volume PERCENT, /audio mute, '
-            '/audio unmute, /audio use NAME, /bluetooth connect NAME, /bluetooth disconnect NAME. '
+            '/audio unmute, /audio use NAME, /bluetooth connect NAME, /bluetooth disconnect NAME, '
+            '/power awake on|off|30m|1h|2h|agents, /power profile power-saver|balanced|performance, '
+            '/power brightness PERCENT, /power saver on|off. '
             'Quote names with spaces. If any part is unsupported or ambiguous, ask for clarification instead. '
             'Request: ' + request)
 
@@ -99,10 +101,17 @@ def _preview(argv, mask, fetch):
         raise ValueError('Update the desktop to review this step.')
     lines = list(reply['lines'])
     if argv[0] == 'scene' and mask:
-        labels = {'audio': 'audio output', 'theme': 'appearance', 'quiet': 'Do Not Disturb'}
+        labels = {'audio': 'audio output', 'theme': 'appearance', 'quiet': 'Do Not Disturb', 'awake': 'Keep Awake'}
         lines.append('Set separately · ' + ', '.join(labels[k] for k in mask.split(',')))
     return Step(tuple(argv), tuple(lines), reply['revision'],
                 reply.get('reversible', bool(reply.get('changes'))))
+
+
+def _kind(argv):
+    """Name the setting a step changes. Battery Saver also selects the power mode."""
+    if argv[0] == 'power' and len(argv) == 3:
+        return {'profile': 'power mode', 'saver': 'power mode'}.get(argv[1], argv[1])
+    return argv[0]
 
 
 def prepare(commands, fetch):
@@ -133,12 +142,13 @@ def prepare(commands, fetch):
 
     # Multiple changes to one setting cannot all be approved against the same
     # baseline. An explicit action takes precedence over a scene preference.
-    counts = Counter(argv[0] for argv, error in entries if not error)
-    mask = ','.join(sorted(counts.keys() & {'theme', 'quiet', 'audio'}))
+    counts = Counter(_kind(argv) for argv, error in entries if not error)
+    mask = ','.join(sorted(counts.keys() & {'theme', 'quiet', 'audio', 'awake'}))
     steps = []
     for argv, error in entries:
-        kind = argv[0]
-        if not error and kind in ('theme', 'quiet', 'audio', 'scene', 'workspace') and counts[kind] > 1:
+        kind = _kind(argv)
+        if not error and kind in ('theme', 'quiet', 'audio', 'scene', 'workspace', 'brightness',
+                                  'power mode', 'awake') and counts[kind] > 1:
             error = f'Keep just one {kind} step.'
         if not error and kind == 'workspace' and counts['scene']:
             error = 'A scene already targets a workspace. Choose one destination.'

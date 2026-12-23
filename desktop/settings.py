@@ -67,7 +67,11 @@ def send_widget_op(payload):
 
 TERMINAL = Path.home() / '.config/lumenstep-terminal.json'
 IDLE = Path.home() / '.config/lumenstep-idle'
-DELAYS = (60, 300, 600, 900, 1800, 0)
+DELAYS = power.LOCK_DELAYS
+# Rules that Settings edits for one power source at a time, as [source, index].
+POWER_RULES = {'displayOff': 'display_off', 'lockDelay': 'lock_delay', 'sleepDelay': 'sleep_delay',
+               'lidAction': 'lid_action', 'ruleProfile': 'profile'}
+POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepAwake', 'sshKeepAwake', *POWER_RULES)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
@@ -99,7 +103,8 @@ def setting_page(key):
         return PAGES['typography']
     if prefix in ('gallery', 'startup', 'size', 'dodge', 'widgets'):
         return PAGES['desktop']
-    if key in ('brightness', 'suspend', 'powerProfile', 'autoSaver'):
+    if key in ('brightness', 'kbdBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
+               'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
         return PAGES['power']
     if key in ('idle', 'lock'):
         return PAGES['lock']
@@ -181,7 +186,24 @@ def status(selected_webcam=None):
         enabled=bool(PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
                      and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
     )
+    # A nested desktop can see its host's processes, which are not its own work.
+    seated = PERSONAL and SEAT
+    data['agents'] = power.scan_agent_processes() if seated else []
+    data['ssh_sessions'] = power.detect_active_ssh_sessions(enabled=seated)
     return data
+
+
+def request_charge_limit(exits, limit):
+    """Wait for the seat's answer on the session's private power channel."""
+    exits.serial += 1
+    serial = exits.serial
+    exits.channel.send(json.dumps(dict(action='charge-limit', limit=limit, serial=serial)).encode())
+    deadline = time.monotonic() + 150
+    while True:
+        exits.channel.settimeout(max(.01, deadline - time.monotonic()))
+        reply = json.loads(exits.channel.recv(1024))
+        if reply['serial'] == serial:
+            return reply
 
 
 def icon(name, size=Gtk.IconSize.MENU):
@@ -251,10 +273,20 @@ class Settings:
             on_hazard=self._on_battery_hazard,
             on_clear_hazard=self._on_battery_clear,
         )
+        self.power_manager = power.PowerManager(
+            self.battery_saver,
+            pref_path=power.default_power_pref_path() if PERSONAL else None,
+            runtime_dir=RUNTIME,
+            idle_path=IDLE if PERSONAL and SEAT else None,
+            send_seat=self.request,
+            set_profile=self._auto_set_power_profile,
+            lock=self.lock,
+            restore=bool(getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')),
+        )
+        self.charge_limit_pending = False
+        self._lid_timer = 0
         self.power_controls = status_controls.PowerControls(self, self.can_control_power)
         self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.power_controls.open(self.battery))
-        self.battery.set_no_show_all(True)
-        self.battery.hide()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.media_errors = {}
         self.level_writes = {}
@@ -332,7 +364,12 @@ class Settings:
             button.get_accessible().set_name(source.get_accessible().get_name())
             def sync(*_):
                 image = source.get_image()
-                button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
+                if image.get_storage_type() == Gtk.ImageType.PIXBUF:
+                    # The Power icon carries its status dot at twice the logical size.
+                    button.set_image(Gtk.Image.new_from_surface(
+                        Gdk.cairo_surface_create_from_pixbuf(image.get_pixbuf(), 2, None)))
+                else:
+                    button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
                 button.set_tooltip_text(source.get_tooltip_text())
                 button.get_accessible().set_name(source.get_accessible().get_name())
                 if ((self.popover.get_visible() and self.media_popover.anchor == button)
@@ -540,6 +577,7 @@ class Settings:
         self.stop_microphone()
         self.stop_output()
         self._stop_feedback_proc()
+        self.power_manager.note_lock()
         self.request(b'lock')
 
     def error(self, text):
@@ -1089,21 +1127,16 @@ class Settings:
                 self._on_battery_hazard(self.battery_saver.alert_stage, battery['capacity'], (), silent=True)
         was_saver = self.battery_saver.saver_active
         prev_stage = self.battery_saver.alert_stage
-        self.battery_saver.observe(state, self.power_profiles, can_edit=can_power)
+        self.power_manager.observe(
+            state, self.power_profiles, can_edit=can_power,
+            agents=self._running_agents(data), ssh_sessions=data.get('ssh_sessions', 0),
+            locked=(RUNTIME / 'locked').exists())
         if self.battery_saver.saver_active != was_saver or self.battery_saver.alert_stage != prev_stage:
             GLib.timeout_add(450, self.refresh_once)
-        self.battery.set_visible(battery['present'])
-        tip = 'Power · ' + power.format_battery(battery)
-        if self.battery_saver.saver_active and not battery.get('ac_online') and battery.get('status') not in ('Charging', 'Full'):
-            tip += ' · Battery Saver'
-        self.battery.set_tooltip_text(tip)
-        if self.power_controls.popup is not None:
-            self.power_controls.popup.anchor.set_has_tooltip(False)
+        self.sync_power_indicator(battery)
+        self._watch_lid(state['lid'])
         self.power_controls.update(state, profiles=self.power_profiles,
                                    saver_active=self.battery_saver.saver_active)
-        if battery['present']:
-            self.battery.set_image(Gtk.Image.new_from_icon_name(
-                power.battery_icon_name(battery['capacity'], battery['status']), Gtk.IconSize.MENU))
         if (RUNTIME / 'power-failed').exists():
             (RUNTIME / 'power-failed').unlink(missing_ok=True)
             self.error('Power request failed. Check your login session.')
@@ -1337,6 +1370,53 @@ class Settings:
         pool.submit(system_info.reveal_hardware_serial).add_done_callback(
             lambda task: GLib.idle_add(finish, task))
 
+    def _running_agents(self, data):
+        return list(dict.fromkeys([*power.desktop_agent_reasons(self.desktop), *data.get('agents', ())]))
+
+    def sync_power_indicator(self, battery):
+        """Update the source button that both panel renderers copy."""
+        manager = self.power_manager
+        status = power.format_battery(battery) if battery['present'] else 'AC power'
+        if self.battery_saver.saver_active and power.is_discharging(battery):
+            status += ' · Battery Saver'
+        if manager.keep_unlocked:
+            status += ' · Keep Unlocked'
+        elif manager.keep_awake:
+            status += ' · Keep Awake'
+        pixbuf = power.panel_icon(battery, keep_awake=manager.keep_awake, keep_unlocked=manager.keep_unlocked)
+        if pixbuf is not None:
+            image = Gtk.Image.new_from_pixbuf(pixbuf)
+        else:
+            image = Gtk.Image.new_from_icon_name(power.panel_icon_name(battery), Gtk.IconSize.MENU)
+        self.battery.get_accessible().set_name('Power · ' + status)
+        self.battery.set_tooltip_text('Power · ' + status)
+        self.battery.set_image(image)
+        popup = self.power_controls.popup
+        if popup is not None:
+            popup.anchor.set_has_tooltip(False)
+
+    def _watch_lid(self, lid):
+        """Poll the lid often enough to lock promptly, and only while a rule needs it."""
+        needed = bool(lid.get('present') and self.power_manager.lid_action == 'lock' and self.can_control_power())
+        if needed and not self._lid_timer:
+            self._lid_timer = GLib.timeout_add_seconds(1, self._check_lid)
+        elif not needed and self._lid_timer:
+            GLib.source_remove(self._lid_timer)
+            self._lid_timer = 0
+
+    def _check_lid(self):
+        self.power_manager.check_lid(power.read_lid())
+        return True
+
+    def power_changed(self):
+        """Show an accepted power change everywhere without waiting for the next poll."""
+        self.power_controls.refresh()
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.panel.redraw()
+        if self.can_control_power():
+            GLib.timeout_add(450, self.refresh_once)
+
     def power_profiles_snapshot(self):
         return getattr(self, 'power_profiles', {'available': False, 'profiles': [], 'active': None})
 
@@ -1353,7 +1433,7 @@ class Settings:
         profiles = self.power_profiles.get('profiles', ())
         if not (self.can_control_power() and self.power_profiles.get('available') and profile in profiles):
             raise ValueError('Power mode unavailable')
-        self.battery_saver.note_manual_profile(profile)
+        self.power_manager.note_profile(profile)
         self.power_profiles = dict(self.power_profiles, active=profile)
         state = power.read_power_state()
         self.power_controls.update(state, profiles=self.power_profiles,
@@ -1370,6 +1450,133 @@ class Settings:
 
         self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
             lambda task: GLib.idle_add(finish, task))
+
+    def _power_choices(self, key, source=None):
+        profiles = self.power_profiles_snapshot()
+        return {
+            'displayOff': power.DISPLAY_OFF_DELAYS, 'lockDelay': power.LOCK_DELAYS,
+            'sleepDelay': power.SLEEP_DELAYS, 'lidAction': power.LID_ACTIONS.get(source, ()),
+            'ruleProfile': tuple(profiles['profiles']) if profiles.get('available') else (),
+            'criticalAction': power.CRITICAL_ACTIONS, 'autoSaverLevel': (0, *power.AUTO_SAVER_PERCENTS),
+        }[key]
+
+    def _power_value(self, key, source=None):
+        """The current choice as Settings edits it: a switch or an index."""
+        config = self.power_manager.config
+        if key in POWER_RULES:
+            value = config[source][POWER_RULES[key]]
+        elif key == 'autoSaverLevel':
+            value = config['auto_saver_percent'] if self.battery_saver.auto_saver else 0
+        elif key == 'criticalAction':
+            value = config['critical_action']
+        else:
+            return int({'batterySaver': self.battery_saver.saver_active or config['manual_saver'],
+                        'agentKeepAwake': config['agent_keep_awake'],
+                        'sshKeepAwake': config['ssh_keep_awake_ac']}[key])
+        choices = self._power_choices(key, source)
+        return choices.index(value) if value in choices else -1
+
+    def _apply_power_choice(self, key, value):
+        manager, profiles = self.power_manager, self.power_profiles_snapshot()
+        source = None
+        if key in POWER_RULES:
+            source, value = value
+            if source not in power.LID_ACTIONS:
+                raise ValueError('Unknown power source')
+        if type(value) not in (int, bool) or value < 0:
+            raise ValueError('Unknown power choice')
+        if key in ('batterySaver', 'agentKeepAwake', 'sshKeepAwake'):
+            if value not in (0, 1):
+                raise ValueError('Unknown power choice')
+            if key == 'batterySaver':
+                manager.set_manual_saver(bool(value), profiles=profiles)
+            else:
+                manager.set_option({'agentKeepAwake': 'agent_keep_awake',
+                                    'sshKeepAwake': 'ssh_keep_awake_ac'}[key], bool(value))
+        else:
+            choice = self._power_choices(key, source)[value]
+            if key in POWER_RULES:
+                manager.set_rule(source, POWER_RULES[key], choice)
+            elif key == 'criticalAction':
+                manager.set_option('critical_action', choice)
+            else:
+                if choice:
+                    manager.set_auto_saver_percent(choice, profiles=profiles)
+                manager.set_auto_saver(bool(choice), profiles=profiles)
+        self.power_changed()
+
+    def _set_stay_awake(self, key, value):
+        manager = self.power_manager
+        if not self.can_control_power() or type(value) is not int or value < 0:
+            raise ValueError('Stay awake unavailable')
+        if key == 'stayAwake':
+            mode, duration = power.STAY_AWAKE_MODES[value], manager.stay_awake.duration
+        else:
+            mode, duration = manager.stay_awake.mode, power.STAY_AWAKE_DURATIONS[value]
+        if not manager.set_stay_awake(mode, duration):
+            self.note = 'The battery is too low. Connect a power source first.'
+        self.power_changed()
+
+    def _set_charge_limit(self, enabled):
+        """Ask the seat to change the firmware limit. The system may ask for a password."""
+        exits = getattr(self.desktop, 'leaving', None)
+        if self.charge_limit_pending or enabled not in (0, 1):
+            return
+        if getattr(exits, 'channel', None) is None:
+            raise ValueError('Seat service unavailable')
+        limit = 80 if enabled else 100
+        self.charge_limit_pending = True
+        self.note = 'Waiting for permission to change the charge limit…'
+
+        def finish(reply):
+            self.charge_limit_pending = False
+            self.note_page = PAGES['power']
+            if reply and reply.get('accepted'):
+                self.note = ('Charging stops at 80%.' if limit == 80 else 'Charging continues to 100%.')
+            else:
+                self.note = (reply or {}).get('error') or 'Could not change the charge limit. Try again.'
+            self.publish()
+            self.refresh_once()
+
+        exits.later(lambda: request_charge_limit(exits, limit), finish)
+
+    def power_data(self, state):
+        """The Power page, resolved to labels and indexes."""
+        manager, battery = self.power_manager, state['battery']
+        live, config = manager.snapshot(), manager.config
+        watts = battery.get('power_watts') if battery.get('status') in ('Charging', 'Discharging') else None
+        health = [f"{battery['health_percent']}% health" if battery.get('health_percent') is not None else '',
+                  f"{battery['cycle_count']} cycles" if battery.get('cycle_count') is not None else '']
+        keyboard = state.get('kbd_backlight')
+        sources = {}
+        for source in power.LID_ACTIONS:
+            sources[source] = {key: self._power_value(key, source) for key in POWER_RULES}
+            sources[source]['lidActions'] = [power.LID_ACTION_NAMES[a] for a in power.LID_ACTIONS[source]]
+        return dict(
+            editable=self.can_control_power(),
+            battery=power.format_battery(battery) + (f' · {watts:.1f} W' if watts else ''),
+            health=' · '.join(filter(None, health)),
+            chargeLimitSupported=bool(battery.get('charge_limit_supported')),
+            chargeLimited=(battery.get('charge_limit') or 100) < 100,
+            chargeLimitPending=self.charge_limit_pending,
+            stayAwake=power.STAY_AWAKE_MODES.index(live['stayAwakeMode']),
+            stayAwakeDuration=power.STAY_AWAKE_DURATIONS.index(live['stayAwakeDuration']),
+            stayAwakeDurations=list(power.STAY_AWAKE_DURATION_NAMES),
+            inhibitors=power.active_inhibitors(live),
+            agentKeepAwake=config['agent_keep_awake'], sshKeepAwake=config['ssh_keep_awake_ac'],
+            tlpActive=bool(self.power_profiles_snapshot().get('tlp_active')),
+            kbdBrightness=keyboard['percent'] if keyboard else None,
+            batterySaver=self._power_value('batterySaver'),
+            autoSaverLevel=self._power_value('autoSaverLevel'),
+            autoSaverLevels=['Off', *(f'At {percent}%' for percent in power.AUTO_SAVER_PERCENTS)],
+            criticalAction=self._power_value('criticalAction'),
+            lidPresent=bool(state['lid'].get('present')),
+            source=manager.source or ('ac' if power.on_external_power(battery) else 'battery'),
+            sources=sources,
+            displayOffChoices=[power.delay_name(value) for value in power.DISPLAY_OFF_DELAYS],
+            lockDelayChoices=[power.delay_name(value) for value in power.LOCK_DELAYS],
+            sleepDelayChoices=[power.delay_name(value) for value in power.SLEEP_DELAYS],
+        )
 
     def _on_battery_hazard(self, level, capacity, actions, *, silent=False):
         host = getattr(self.desktop, 'notifications', None)
@@ -1454,6 +1661,7 @@ class Settings:
                              and state['battery'].get('status') not in ('Charging', 'Full')
                              else power.format_battery(state['battery'])),
                     batteryPresent=bool(state['battery'].get('present')),
+                    power=self.power_data(state),
                     batterySaverActive=bool(getattr(getattr(self, 'battery_saver', None), 'saver_active', False)),
                     autoSaver=bool(getattr(getattr(self, 'battery_saver', None), 'auto_saver', True)),
                     powerProfiles=[power.PROFILE_LABELS.get(p, p)
@@ -1667,6 +1875,11 @@ class Settings:
             return {key: idle_index()}
         if key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
             return {key: int(self.battery_saver.auto_saver)}
+        if key in POWER_CHOICES and PERSONAL:
+            if key not in POWER_RULES:
+                return {key: self._power_value(key)}
+            source, _ = value
+            return {key: [source, self._power_value(key, source)]}
         if key == 'bluetooth.power' and self.bluetooth_service.state.get('present'):
             return {key: int(bool(self.bluetooth_service.state.get('powered')))}
         if key == 'continuity.enabled' and getattr(self, 'continuity_service', None) is not None:
@@ -1807,21 +2020,21 @@ class Settings:
         elif key == 'idle' and SEAT and PERSONAL:
             if type(value) is not int or not 0 <= value < len(DELAYS):
                 raise ValueError()
+            # Lock Screen edits the rule for the power source in use.
             input_devices.write(IDLE, f'{DELAYS[value]}\n'.encode())
-            self.request(b'idle')
+            manager = getattr(self, 'power_manager', None)
+            published = manager.policy_revision if manager else 0
+            if manager:
+                manager.set_rule(manager.source or 'ac', 'lock_delay', DELAYS[value])
+            if not manager or manager.policy_revision == published:
+                self.request(b'idle')
         elif key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
             if value not in (0, 1, False, True):
                 raise ValueError()
-            state = power.read_power_state()
-            can_power = self.can_control_power()
-            self.battery_saver.set_auto_saver(
-                bool(value), power_state=state,
-                profiles=self.power_profiles_snapshot(), can_edit=can_power,
-            )
-            self.power_controls.update(state, profiles=self.power_profiles_snapshot(),
-                                       saver_active=self.battery_saver.saver_active)
-            if can_power:
-                GLib.timeout_add(450, self.refresh_once)
+            self.power_manager.set_auto_saver(bool(value), profiles=self.power_profiles_snapshot())
+            self.power_changed()
+        elif key in POWER_CHOICES and PERSONAL:
+            self._apply_power_choice(key, value)
         elif key == 'bluetooth.power' and self.bluetooth_service.state.get('present'):
             if value not in (0, 1, False, True):
                 raise ValueError()
@@ -2006,11 +2219,19 @@ class Settings:
             elif key == 'lock' and SEAT:
                 self.lock()
             elif key == 'brightness' and SEAT and PERSONAL and 1 <= value <= 100:
-                if getattr(self, 'battery_saver', None) is not None:
-                    self.battery_saver.note_manual_brightness(int(value))
-                self.request(f'brightness {value}'.encode())
+                self.power_manager.note_brightness(int(value))
+                self.request(f'brightness {int(value)}'.encode())
                 GLib.timeout_add(450, self.refresh_once)
                 return
+            elif key == 'kbdBrightness' and SEAT and PERSONAL and 0 <= value <= 100:
+                self.battery_saver.note_manual_kbd_brightness(int(value))
+                self.request(f'kbd-brightness {int(value)}'.encode())
+                GLib.timeout_add(450, self.refresh_once)
+                return
+            elif key in ('stayAwake', 'stayAwakeDuration'):
+                self._set_stay_awake(key, value)
+            elif key == 'chargeLimit':
+                self._set_charge_limit(value)
             elif key == 'powerProfile' and SEAT and PERSONAL:
                 profiles = self.power_profiles_snapshot().get('profiles') or ()
                 if type(value) is not int or not 0 <= value < len(profiles):
@@ -2018,6 +2239,7 @@ class Settings:
                 self.set_power_mode(profiles[value])
                 return
             elif key == 'suspend' and SEAT and PERSONAL:
+                self.power_manager.prepare_suspend()
                 self.request(b'suspend')
             elif key == 'sink.test' and AUDIO:
                 self.test_output()

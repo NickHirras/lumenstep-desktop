@@ -77,6 +77,21 @@ class Recipes(unittest.TestCase):
                 self.run_recipe('app=' + bad, 'device=Buds', 'scene=Writing', 'output=Speaker')
         self.assertEqual(recipes.handle(['save', 'Other', '/open', 'Text Editor'])['parameters'], [])
 
+    def test_power_parameters(self):
+        self.preview('Keep awake for {duration}, set brightness to {brightness}% and switch to {profile} mode')['apply']()
+        self.assertEqual(recipes.parameters('Focus'), ['duration', 'brightness', 'profile'])
+        self.assertEqual(self.run_recipe('duration=2h', 'brightness=35', 'profile=power-saver'),
+                         [['power', 'awake', '2h'], ['power', 'brightness', '35'], ['power', 'profile', 'power-saver']])
+        for args in (('duration=3h', 'brightness=35', 'profile=balanced'),
+                     ('duration=1h', 'brightness=0', 'profile=balanced'),
+                     ('duration=1h', 'brightness=35', 'profile=turbo')):
+            with self.assertRaises(ValueError):
+                self.run_recipe(*args)
+        self.assertEqual(self.preview('/power saver on\n/power awake agents', 'Trip')['parameters'], [])
+        for text in ('/power keep-unlocked 1h', '/power keep-unlocked {duration}', '/power saver {duration}', '/power open'):
+            with self.assertRaises(ValueError, msg=text):
+                self.preview(text, 'Bad')
+
     def test_no_malformed_values_or_extra_fields(self):
         self.preview()['apply']()
         for args in ([], ['duration='], ['duration=on'], ['duration=off'], ['duration=25h'],

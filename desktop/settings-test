@@ -21,10 +21,13 @@ search_settings 'monitor' 'Displays'
 grim /out/settings-displays.png
 search_settings 'app default' 'Default Apps'
 grim /out/settings-defaults.png
+search_settings 'stay awake' 'Power'
+search_settings 'charge limit' 'Power'
+search_settings 'clamshell' 'Power'
 # Clearing the query restores the page from before the first search.
 wtype -k Escape -s 250
 grep -Fx 'Network' /out/settings-page
-wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
+wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
 sleep .5
 grep -Fx 'Desktop & Dock' /out/settings-page
 wtype -k Up
@@ -94,7 +97,7 @@ expect_active LumenActivity
 wlrctl toplevel minimize app_id:LumenActivity
 sleep .3
 click 32 18
-click 100 177  # Activity Monitor follows Clipboard History.
+click 100 207  # Activity Monitor follows Clipboard History.
 expect_active LumenActivity
 test "$(wlrctl toplevel list | grep -c '^LumenActivity:')" -eq 1
 wlrctl toplevel close app_id:LumenActivity

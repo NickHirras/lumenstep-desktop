@@ -428,13 +428,52 @@ class ScenesTest(unittest.TestCase):
         self.edit('audio', 'off')
         self.assertFalse(self.command(*args)['changes'])
 
+    def test_awake_applies_and_undo_restores_the_prior_timer(self):
+        state = dict(stayAwakeMode='off', stayAwakeDuration='indefinite', stayAwakeRemaining=None)
+        controls = self.desktop.settings.power_controls = Mock(state=state)
+        controls.set_stay_awake.side_effect = lambda mode, duration=None: state.update(
+            stayAwakeMode=mode, stayAwakeDuration=duration, stayAwakeRemaining=None)
+        self.command('scene', 'save', 'Demo')
+        args = ('scene', 'apply', 'Demo')
+        self.assertFalse(self.command(*args, '--dry-run')['changes'])
+        self.assertIn('Keep Awake · on', self.edit('awake', 'on')['lines'])
+        with patch('settings.PERSONAL', False):
+            self.assertIn('Keep Awake · unavailable', self.command(*args)['skipped'])
+        self.assertFalse(controls.mock_calls)
+        for name in ('PERSONAL', 'SEAT'):
+            self.enterContext(patch('settings.' + name, True))
+        preview = self.command(*args, '--dry-run')
+        self.assertEqual(preview['changes'], ['Keep Awake → on'])
+        self.assertFalse(controls.mock_calls)
+        state.update(stayAwakeMode='unlocked', stayAwakeDuration='30m', stayAwakeRemaining=1790)
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        self.command(*args)
+        controls.set_stay_awake.assert_called_once_with('awake', 'indefinite')
+        self.assertIn('1 setting', self.command('undo')['lines'][0])
+        controls.set_stay_awake.assert_called_with('unlocked', '30m')
+        self.command(*args)
+        state['stayAwakeMode'] = 'off'
+        controls.reset_mock()
+        self.assertIn('Kept later change to Keep Awake', self.command('undo')['skipped'])
+        # A timer already satisfies the scene. An explicit plan step also wins.
+        state.update(stayAwakeMode='awake', stayAwakeDuration='1h', stayAwakeRemaining=5)
+        self.assertFalse(self.command(*args)['changes'])
+        self.edit('awake', 'off')
+        self.assertEqual(self.command(*args, '--dry-run')['changes'], ['Keep Awake → off'])
+        self.assertFalse(self.command('_plan_scene', 'Demo', 'awake', '--dry-run')['changes'])
+        self.assertNotIn('awake', self.edit('awake', 'keep')['scene'])
+        self.assertFalse(controls.mock_calls)
+        with self.assertRaises(ValueError):
+            self.edit('awake', 'unlocked')
+
     def test_invalid_optional_actions_rejected(self):
         self.command('scene', 'save', 'Demo')
-        for field, value in [('launch', 1), ('document', 'file:///tmp/a.txt'), ('audio', {'exec': 'x'}),
+        for field, value in [('launch', 1), ('awake', 'unlocked'), ('document', 'file:///tmp/a.txt'), ('audio', {'exec': 'x'}),
                              ('audio', {'sink': 'bad\nname'}), ('audio', ['sink'])]:
             data = json.loads(self.path.read_text())
             scene = data['scenes']['Demo']
-            for key in ('launch', 'audio', 'document'):
+            for key in ('launch', 'audio', 'document', 'awake'):
                 scene.pop(key, None)
             scene[field] = value
             self.path.write_text(json.dumps(data))
