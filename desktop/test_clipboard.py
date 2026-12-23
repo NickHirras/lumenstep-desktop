@@ -151,7 +151,7 @@ class Clipboard(unittest.TestCase):
         self.assertFalse(h.profile.exists())
         self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         harness.pump(.35)
-        self.keys('-k', 'Home', '-k', 'Down', '-k', 'Down', '-k', 'Return')
+        self.keys('-k', 'Home', '-k', 'Down', '-k', 'Down', '-k', 'Down', '-k', 'Return')
         harness.wait(self.selected)
         self.keys('-k', 'Escape')
         self.copy('only primary', '--primary')
