@@ -30,6 +30,7 @@ from console_sessions import Sessions, snapshot, safe_command
 import console_plans as plans
 import console_recipes as recipes
 import console_commands
+import console_recovery
 import console_results
 import console_transcript
 from console_compare import Compare
@@ -364,6 +365,7 @@ class Console:
         else:
             self.edits = console_edit.PromptEdits()
         self.line = text
+        self.corrections = []
         self.ghost = ''
         self.search = None
         self.pos = len(text)
@@ -401,6 +403,8 @@ class Console:
         self.pos = pos
 
     def suggest(self):
+        if self.corrections:
+            return self.corrections
         if self.chat and self.chat.path_draft is not None:
             return []
         if self.search is not None:
@@ -661,7 +665,7 @@ class Console:
                 placeholder = 'Type to filter actions'
             if self.search is not None:
                 placeholder = 'Search command history'
-            elif count and self.line and not self.browsing:
+            elif count and self.line and not self.browsing and not self.corrections:
                 full = composer.completion(self.line, highlight, self.message)
                 if full.startswith(self.line):
                     self.ghost = full[len(self.line):]
@@ -708,6 +712,9 @@ class Console:
 
     def _footer(self, hint, w, count, reviewing):
         """Keep whole shortcuts visible. Reviews and file prompts own their keys."""
+        if self.corrections and count:
+            hint = ' ↑↓ choose   Enter/Tab edit   Esc dismiss'
+            return (hint if width(hint) <= w-3 else ' ↑↓ Enter/Tab edit Esc'), False
         if self.chat and self.chat.path_draft is not None:
             if w >= 80:
                 mode = 'Image' if self.chat.image_mode else 'Text'
@@ -742,7 +749,9 @@ class Console:
 
     def complete(self, index):
         word = self.options[index][0]
-        if self.search is not None:
+        if self.corrections:
+            self.set_line(console_recovery.replace_command(self.line, word), editing=True)
+        elif self.search is not None:
             self.set_line(word)
             self.dismissed = True
         elif self.browsing:
@@ -952,7 +961,13 @@ class Console:
             return
         if argv[0] in HELP or argv[0] in INTERACTIVE:
             self.output.begin('/' + argv[0])
-        result = self._submit_command(raw, argv)
+        line = self.line
+        try:
+            result = self._submit_command(raw, argv)
+        except (ValueError, RuntimeError) as exc:
+            if console_recovery.offer(self, line, argv, exc):
+                return
+            raise
         if local_recall(argv):
             self.sessions.remember_local('/' + raw.removeprefix('/'))
         return result
@@ -1529,6 +1544,7 @@ class Console:
             if self.pending:
                 self.append(['Canceled'], 'muted')
             elif self.options and key == '\x1b':
+                self.corrections = []
                 self.dismissed = True
                 self.browsing = False
                 return
@@ -1567,7 +1583,7 @@ class Console:
             if not self.line and key == '\t' and self.actions and not self.browsing:
                 self.browsing = True
                 self.selected = 0
-            elif self.options and (key == '\t' or self.navigated or ' ' not in self.line):
+            elif self.options and (self.corrections or key == '\t' or self.navigated or ' ' not in self.line):
                 self.complete(self.selected)
             elif key != '\t':
                 return self.submit()
@@ -1575,6 +1591,9 @@ class Console:
             self.edit(key)
 
     def edit(self, key):
+        if key == curses.KEY_RESIZE:
+            return
+        self.corrections = []
         prompt = self.command_prompt
         if prompt:
             change = self.edits.apply(console_edit.normalize(key), self.line, self.pos, self.history)
