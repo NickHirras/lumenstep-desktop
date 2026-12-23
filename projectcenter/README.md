@@ -59,9 +59,28 @@ Install [Interface Builder](../gorm/README.md) for visual editing. The form, rea
 
 `ProjectCenterLumen.bundle` exports `org.lumenstep.MCP` (`GetContext` and `Perform`) on the session bus under `org.lumenstep.projectcenter` while ProjectCenter is running, and `lumen-mcp` exposes `projectcenter_*` tools (`desktop/project_studio.py`) so coding agents in **Assistant** (`Super+A`) and external MCP clients can scaffold, compile, inspect and launch native Objective-C / LumenKit applications:
 
-- `projectcenter_list_templates` and `projectcenter_get_active_window` (Tier 1 · Read) list first-party starters (`form`, `reader`, `visual`, `tidewatch`) and user projects, and query live workspace paths, active tab, dirty buffers, build/run phase and parsed `LPCIssue` diagnostics (`path`, `line`, `column`, `level`, `message`).
+- `projectcenter_list_templates` and `projectcenter_get_active_window` (Tier 1 · Read) list first-party starters (`form`, `reader`, `visual`, `tidewatch`) and user projects, and query live workspace paths, `.gorm` interfaces (`gorm_files`), active tab, dirty buffers, build/run phase and parsed `LPCIssue` diagnostics (`path`, `line`, `column`, `level`, `message`).
 - `projectcenter_open_project` (Tier 2 · Draft & Window Control) opens a project in ProjectCenter at an optional file and 1-based line (`open_project` / `open_file_line`), or runs the built `.app` on native Wayland (`action: "run_app"`).
 - `projectcenter_create_project` and `projectcenter_build_project` (Tier 3 · Write, inline approval in Safe Mode) scaffold validated PascalCase `.pcproj` + `GNUmakefile` + LumenKit sources (with optional `app_controller_h` / `app_controller_m` overrides) and run `nice -n 15 make -j2` with structured GCC / linker line-and-column diagnostics, attaching **Open \<Name\> in ProjectCenter** and **Launch \<Name\>.app** outcome chips in Assistant.
+
+- `projectcenter_inspect_gorm` (Tier 1 · Read) reads a `.gorm` interface's custom classes, outlets, actions and archived strings, then compares them with the project's `.h` and `.m` files. `mismatches` names each `missing_outlet`, `missing_action` and `missing_class` before it fails at launch. LumenKit and GNUstep classes are not checked.
+- `projectcenter_verify_app` (Tier 2 · Draft & Window Control) runs a built `.app` offscreen and returns three captures, a contact sheet and any runtime errors.
+
+### Verify an app offscreen
+
+`projectcenter_verify_app` runs the app on a private `Xvfb` display, so nothing appears on the desktop or takes focus. It captures three cells in one run:
+
+| Cell | Checks |
+| --- | --- |
+| `light_default` | Light appearance at the window's own size |
+| `dark_default` | A live switch to dark. The window must get darker |
+| `light_compact` | A live switch back to light at 320 × 480, or the window's minimum size if larger |
+
+Each cell must show content. The app must keep running and log no Objective-C exceptions. `ok` is true only when everything passes. The result attaches an **Open Verification Sheet in Preview** chip, also after a failed run that captured a window. Captures are private (`0600`) in `$XDG_RUNTIME_DIR/lumen-studio-verify/` and disappear at logout.
+
+The app gets a temporary home, runtime folder, clipboard and notification server. This keeps test runs out of your session, but it is not a sandbox: the app runs with your account's permissions, as it does with **Run**. The tool never builds, because building needs its own approval. The checks do not judge layout or wording, so look at the contact sheet too.
+
+The verifier needs the `xvfb` package. From Python, `verify_lumenkit_app(path, display='wayland')` uses the current LumenStep compositor instead, and only when all its outputs are headless.
 
 ## Closing a project
 

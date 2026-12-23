@@ -15,19 +15,35 @@ Provides:
   `message`).
 - Native Wayland `.app` launcher preserving LumenStep theme, menu, and runtime
   conventions.
+- Offscreen light, dark and compact verification of a built `.app` with a contact
+  sheet (`verify_lumenkit_app`).
+- `.gorm` interface inspection that compares outlets and actions with the
+  project's Objective-C sources (`inspect_gorm_interface`).
 """
 from __future__ import annotations
 
 import base64
+from collections import deque
 from datetime import datetime, timezone
+import errno
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
+import plistlib
 import re
+import select
 import shutil
 import signal
+import socket
+import stat
 import struct
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import zlib
 
 
@@ -1743,3 +1759,1007 @@ def launch_lumenkit_app(
         'app_bundle': info['app_bundle'],
         'executable': info['executable'],
     }
+
+
+# ============================================================================
+# `.gorm` Interface Archive & Outlet/Action Inspector
+# ============================================================================
+
+_GORM_MAX_BYTES = 4 * 1024 * 1024
+_GORM_MAX_STRINGS = 400
+_SOURCE_MAX_BYTES = 1024 * 1024
+_SOURCE_MAX_FILES = 400
+_SOURCE_SKIP_DIRS = ('obj', 'derived_src')
+_SOURCE_SKIP_SUFFIXES = ('.app', '.gorm', '.pcproj', '.framework', '.bundle')
+# LumenKit and GNUstep supply these classes. Their sources live outside the project.
+_TOOLKIT_CLASS_PREFIXES = ('NS', 'GS', 'LM')
+
+
+def _read_bounded_file(path: Path, limit: int) -> bytes:
+    """Read one regular file without following a final symlink or exceeding `limit` bytes."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f'Refusing symlink: {path}') from exc
+        raise
+    with os.fdopen(fd, 'rb') as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError(f'Not a regular file: {path}')
+        payload = handle.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError(f'{path.name} exceeds the {limit // 1024} KiB inspection limit.')
+    return payload
+
+
+_PLIST_TOKEN_RE = re.compile(
+    r'\s+|//[^\n]*|/\*.*?\*/'
+    r'|(?P<punct>[{}()=;,])'
+    r'|"(?P<quoted>(?:[^"\\]|\\.)*)"'
+    r'|(?P<word>[^\s{}()=;,"]+)',
+    re.S,
+)
+_PLIST_ESCAPES = {'n': '\n', 't': '\t', 'r': '\r'}
+
+
+def parse_openstep_plist(text: str) -> dict | list | str:
+    """Parse the OpenStep property list subset GNUstep uses for `data.classes`."""
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(text):
+        match = _PLIST_TOKEN_RE.match(text, pos)
+        if match is None:
+            raise ValueError(f'Unexpected character in property list at offset {pos}.')
+        pos = match.end()
+        if match.group('punct'):
+            tokens.append(('punct', match.group('punct')))
+        elif match.group('quoted') is not None:
+            tokens.append((
+                'text',
+                re.sub(r'\\(.)', lambda m: _PLIST_ESCAPES.get(m[1], m[1]), match.group('quoted'), flags=re.S),
+            ))
+        elif match.group('word'):
+            tokens.append(('text', match.group('word')))
+
+    index = 0
+
+    def _peek() -> tuple[str, str]:
+        return tokens[index] if index < len(tokens) else ('end', '')
+
+    def _expect(char: str) -> None:
+        nonlocal index
+        if _peek() != ('punct', char):
+            raise ValueError(f'Expected "{char}" in property list.')
+        index += 1
+
+    def _value(depth: int):
+        nonlocal index
+        if depth > 16:
+            raise ValueError('Property list nesting is too deep.')
+        kind, value = _peek()
+        if kind == 'text':
+            index += 1
+            return value
+        if (kind, value) == ('punct', '{'):
+            index += 1
+            out: dict = {}
+            while _peek() != ('punct', '}'):
+                key_kind, key = _peek()
+                if key_kind != 'text':
+                    raise ValueError('Expected a dictionary key in property list.')
+                index += 1
+                _expect('=')
+                out[key] = _value(depth + 1)
+                if _peek() != ('punct', '}'):
+                    _expect(';')
+            index += 1
+            return out
+        if (kind, value) == ('punct', '('):
+            index += 1
+            items: list = []
+            while _peek() != ('punct', ')'):
+                items.append(_value(depth + 1))
+                if _peek() != ('punct', ')'):
+                    _expect(',')
+            index += 1
+            return items
+        raise ValueError('Unexpected end or symbol in property list.')
+
+    parsed = _value(0)
+    if index != len(tokens):
+        raise ValueError('Unexpected content after property list.')
+    return parsed
+
+
+def _extract_gorm_strings(payload: bytes) -> list[str]:
+    """Return class names and string values from a raw or zlib-compressed `objects.gorm`."""
+    if payload[:1] == b'\x78' or payload[:2] == b'\x1f\x8b':
+        try:
+            inflater = zlib.decompressobj(47)
+            payload = inflater.decompress(payload, _GORM_MAX_BYTES + 1)
+        except zlib.error as exc:
+            raise ValueError('objects.gorm has a damaged compressed payload.') from exc
+        if len(payload) > _GORM_MAX_BYTES:
+            raise ValueError('objects.gorm expands beyond the 4 MiB inspection limit.')
+
+    found: dict[str, None] = {}
+
+    def _keep(raw: bytes, encoding: str = 'utf-8') -> None:
+        text = raw.decode(encoding, 'replace').strip()
+        if text and len(text) <= 200 and text.isprintable() and '\ufffd' not in text:
+            found.setdefault(text)
+
+    if payload.startswith(b'GNUstep archive'):
+        # Typed Stream records carry their own lengths. Class names are
+        # `<u16 length> name <u32 version>`. Strings are `15 <u32 length>`, then
+        # `02` and 8-bit or `04` and big-endian 16-bit characters.
+        for match in re.finditer(rb'\x00([\x02-\x7f])(?=[A-Z_])', payload):
+            end = match.end() + match[1][0]
+            name = payload[match.end():end]
+            if len(name) == match[1][0] and re.fullmatch(rb'[A-Za-z_]\w*', name) and payload[end:end + 1] == b'\x00':
+                _keep(name)
+        for match in re.finditer(rb'\x15(\x00\x00[\x00-\xff]{2})([\x02\x04])', payload):
+            size = struct.unpack('>I', match[1])[0]
+            if not 0 < size <= 4096:
+                continue
+            if match[2] == b'\x02':
+                _keep(payload[match.end():match.end() + size])
+            else:
+                _keep(payload[match.end():match.end() + size * 2], 'utf-16-be')
+    if not found:
+        for match in re.finditer(rb'[\x20-\x7e]{3,}', payload):
+            _keep(match[0])
+    return list(found)[:_GORM_MAX_STRINGS]
+
+
+def find_gorm_interfaces(project_dir: str | Path) -> list[Path]:
+    """List a project's `.gorm` interfaces, `MainMenu.gorm` first."""
+    base = Path(project_dir)
+    found: list[Path] = []
+    for pattern in ('Resources/*.gorm', 'Resources/*.lproj/*.gorm', '*.lproj/*.gorm', '*.gorm'):
+        for cand in sorted(base.glob(pattern)):
+            if cand.is_dir() and not cand.is_symlink() and not cand.parent.is_symlink():
+                found.append(cand)
+    return sorted(found, key=lambda p: p.name != 'MainMenu.gorm')
+
+
+def resolve_gorm_target(path: str | Path, *, home_dir: Path | None = None) -> tuple[Path, Path]:
+    """Resolve a project folder or `.gorm` path to `(gorm_dir, project_dir)`."""
+    from lumen_mcp import is_protected_credential_path
+
+    checked = reject_symlinks_in_path(path, home_dir=home_dir)
+    if checked.parent.suffix == '.gorm':
+        checked = checked.parent
+    if is_protected_credential_path(checked, home=home_dir):
+        raise PermissionError('Access to credential directories is blocked.')
+    if checked.suffix == '.gorm':
+        if not checked.is_dir():
+            raise FileNotFoundError(f'Interface archive not found: {checked}')
+        project = checked.parent
+        for cand in list(checked.parents)[:3]:
+            if (cand / 'GNUmakefile').is_file() or any(cand.glob('*.pcproj')):
+                project = cand
+                break
+        return checked, project
+
+    project = normalize_project_dir_arg(checked, home_dir=home_dir)
+    if not project.is_dir():
+        raise FileNotFoundError(f'Project directory not found: {project}')
+    interfaces = find_gorm_interfaces(project)
+    if not interfaces:
+        raise FileNotFoundError(f'No .gorm interface found in {project / "Resources"}.')
+    return interfaces[0], project
+
+
+def _strip_objc_noise(text: str) -> str:
+    """Remove comments and string contents so declarations can be matched safely."""
+    return re.sub(
+        r'//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"',
+        lambda m: '""' if m[0].startswith('"') else ' ',
+        text,
+        flags=re.S,
+    )
+
+
+def _load_objc_sources(project_dir: Path) -> dict[str, str]:
+    """Read project headers and implementations, skipping symlinks and build products."""
+    sources: dict[str, str] = {}
+    for root, dirs, files in os.walk(project_dir, followlinks=False):
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith('.') and d not in _SOURCE_SKIP_DIRS and not d.endswith(_SOURCE_SKIP_SUFFIXES)
+        )
+        for fname in sorted(files):
+            if not fname.endswith(('.h', '.m', '.mm')):
+                continue
+            if len(sources) >= _SOURCE_MAX_FILES:
+                return sources
+            full = Path(root) / fname
+            try:
+                text = _read_bounded_file(full, _SOURCE_MAX_BYTES).decode('utf-8', 'replace')
+            except (OSError, ValueError):
+                continue
+            sources[full.relative_to(project_dir).as_posix()] = _strip_objc_noise(text)
+    return sources
+
+
+def _scan_objc_class(name: str, sources: dict[str, str]) -> dict:
+    """Collect one class's superclass, ivar/property names, setters and implemented selectors."""
+    header = implementation = superclass = ''
+    outlets: set[str] = set()
+    selectors: set[str] = set()
+
+    def _declared_names(statement: str) -> list[str]:
+        return re.findall(r'(\w+)\s*(?:\[[^\]]*\]\s*)?(?=,|$)', statement.strip())
+
+    def _selectors(body: str) -> list[str]:
+        out = []
+        for signature in re.findall(r'^[ \t]*-\s*([^{;]+)[{;]', body, re.M):
+            while (reduced := re.sub(r'\([^()]*\)', ' ', signature)) != signature:
+                signature = reduced
+            parts = re.findall(r'(\w+)\s*:', signature)
+            out.append(''.join(f'{p}:' for p in parts) if parts else signature.split()[0] if signature.split() else '')
+        return out
+
+    block_re = re.compile(
+        rf'@(interface|implementation)\s+{re.escape(name)}\b(?P<head>[^{{\n@]*)(?P<body>.*?)@end\b', re.S)
+    # `<Class>.h` and `<Class>.m` win when a class is declared more than once.
+    ordered = sorted(sources, key=lambda rel: Path(rel).stem != name)
+    for rel in ordered:
+        for match in block_re.finditer(sources[rel]):
+            body = match['body']
+            is_category = match['head'].lstrip().startswith('(')
+            ivars = re.match(r'\s*\{(.*?)\}', body, re.S)
+            if ivars:
+                plain = re.sub(r'@(?:private|protected|public|package)\b', ' ', ivars[1])
+                for statement in plain.split(';'):
+                    outlets.update(_declared_names(statement))
+                body = body[ivars.end():]
+            if match[1] == 'interface':
+                if not is_category:
+                    header = header or rel
+                    parent = re.match(r'\s*:\s*(\w+)', match['head'])
+                    superclass = superclass or (parent[1] if parent else '')
+                for prop in re.findall(r'@property\s*(?:\([^)]*\))?([^;]+);', body):
+                    outlets.update(_declared_names(prop))
+            else:
+                implementation = implementation or rel
+                selectors.update(_selectors(body))
+    return {
+        'header': header,
+        'implementation': implementation,
+        'super': superclass,
+        'outlets': outlets,
+        'selectors': selectors,
+    }
+
+
+def _plist_names(value) -> list[str]:
+    return [str(item) for item in value if isinstance(item, str) and item] if isinstance(value, list) else []
+
+
+def inspect_gorm_interface(path: str | Path, *, home_dir: Path | None = None) -> dict:
+    """Read a `.gorm` interface and compare its outlets and actions with the project's sources.
+
+    `ok` reports that the archive was readable. `mismatches` holds connections
+    that would fail when the interface loads.
+    """
+    gorm_dir, project_dir = resolve_gorm_target(path, home_dir=home_dir)
+
+    raw_classes = _read_bounded_file(gorm_dir / 'data.classes', _SOURCE_MAX_BYTES)
+    try:
+        if raw_classes.lstrip().startswith(b'<?xml'):
+            parsed = plistlib.loads(raw_classes, fmt=plistlib.FMT_XML)
+        else:
+            parsed = parse_openstep_plist(raw_classes.decode('utf-8', 'replace'))
+    except Exception as exc:
+        raise ValueError(f'{gorm_dir.name}/data.classes is not a readable property list: {exc}') from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f'{gorm_dir.name}/data.classes does not contain a class dictionary.')
+
+    strings = _extract_gorm_strings(_read_bounded_file(gorm_dir / 'objects.gorm', _GORM_MAX_BYTES))
+    archive_format = ''
+    if (gorm_dir / 'data.info').is_file():
+        info_strings = _extract_gorm_strings(_read_bounded_file(gorm_dir / 'data.info', _SOURCE_MAX_BYTES))
+        archive_format = next((s for s in info_strings if s in ('Typed Stream', 'Nib', 'XML')), '')
+
+    declared = {name: spec for name, spec in parsed.items() if isinstance(spec, dict)}
+    sources = _load_objc_sources(project_dir)
+    scans: dict[str, dict] = {}
+
+    def _scan(name: str) -> dict:
+        if name not in scans:
+            scans[name] = _scan_objc_class(name, sources)
+        return scans[name]
+
+    def _lineage(name: str) -> list[dict]:
+        """Scan `name` and its project superclasses, which may supply inherited members."""
+        chain, seen = [], set()
+        while name and name not in seen and not name.startswith(_TOOLKIT_CLASS_PREFIXES):
+            seen.add(name)
+            chain.append(_scan(name))
+            name = chain[-1]['super'] or str(declared.get(name, {}).get('Super') or '')
+        return chain
+
+    classes: list[dict] = []
+    outlets: list[dict] = []
+    actions: list[dict] = []
+    mismatches: list[dict] = []
+
+    for name, spec in sorted(declared.items()):
+        class_outlets = _plist_names(spec.get('Outlets'))
+        class_actions = _plist_names(spec.get('Actions'))
+        # FirstResponder is Gorm's proxy for the responder chain, not a class.
+        in_project = name != 'FirstResponder' and not name.startswith(_TOOLKIT_CLASS_PREFIXES)
+        scan = _scan(name) if in_project or name in {Path(rel).stem for rel in sources} else None
+        found = bool(scan and (scan['header'] or scan['implementation']))
+        classes.append({
+            'name': name,
+            'super': str(spec.get('Super') or ''),
+            'outlets': class_outlets,
+            'actions': class_actions,
+            'header': scan['header'] if scan else '',
+            'implementation': scan['implementation'] if scan else '',
+        })
+        outlets.extend({'class_name': name, 'name': symbol} for symbol in class_outlets)
+        actions.extend({'class_name': name, 'name': symbol} for symbol in class_actions)
+        if not found:
+            if in_project:
+                mismatches.append({
+                    'kind': 'missing_class',
+                    'class_name': name,
+                    'symbol': name,
+                    'message': f'{gorm_dir.name} uses {name}, but no project source declares or implements it.',
+                })
+            continue
+
+        chain = _lineage(name) or [scan]
+        have_outlets = set().union(*(c['outlets'] for c in chain))
+        have_selectors = set().union(*(c['selectors'] for c in chain))
+        for symbol in class_outlets:
+            setter = f'set{symbol[:1].upper()}{symbol[1:]}:'
+            if not ({symbol, f'_{symbol}'} & have_outlets or setter in have_selectors):
+                where = scan['header'] or f'{name}.h'
+                mismatches.append({
+                    'kind': 'missing_outlet',
+                    'class_name': name,
+                    'symbol': symbol,
+                    'message': f'Outlet {symbol} is in {gorm_dir.name}, but {where} has no matching ivar or property.',
+                })
+        for symbol in class_actions:
+            if symbol not in have_selectors:
+                where = scan['implementation'] or f'{name}.m'
+                mismatches.append({
+                    'kind': 'missing_action',
+                    'class_name': name,
+                    'symbol': symbol,
+                    'message': f'Action {symbol} is in {gorm_dir.name}, but {where} does not implement it.',
+                })
+
+    return {
+        'ok': True,
+        'gorm_path': str(gorm_dir),
+        'project_path': str(project_dir),
+        'gorm_files': [p.relative_to(project_dir).as_posix() for p in find_gorm_interfaces(project_dir)],
+        'archive_format': archive_format,
+        'classes': classes,
+        'outlets': outlets,
+        'actions': actions,
+        'strings': strings,
+        'mismatches': mismatches,
+    }
+
+
+# ============================================================================
+# Headless 3-Cell Visual & Runtime Verifier
+# ============================================================================
+
+_VERIFY_TOKEN_VAR = 'LUMEN_VERIFY_TOKEN'
+_VERIFY_COMPACT_SIZE = (320, 480)
+_VERIFY_CELLS = (
+    ('light_default', 'Light', 'light'),
+    ('dark_default', 'Dark', 'dark'),
+    ('light_compact', 'Light, compact', 'light'),
+)
+_VERIFY_LUMA_SHIFT = 16.0
+_VERIFY_POLL_SEC = 0.12
+_RUNTIME_ERROR_RE = re.compile(
+    r'\b(?:NS|GS)\w*Exception\b|uncaught exception|unrecognized selector'
+    r'|does not recognize|assertion fail(?:ed|ure)|segmentation fault',
+    re.I,
+)
+
+
+class _AppLog:
+    """Drain an app's output, keeping only runtime errors and a short tail."""
+
+    def __init__(self, stream):
+        self.errors: list[str] = []
+        self.tail: deque[str] = deque(maxlen=40)
+        self._thread = threading.Thread(target=self._drain, args=(stream,), daemon=True)
+        self._thread.start()
+
+    def _drain(self, stream) -> None:
+        with stream:
+            while raw := stream.readline(8192):
+                line = raw.decode('utf-8', 'replace').strip()[:400]
+                if not line:
+                    continue
+                self.tail.append(line)
+                if _RUNTIME_ERROR_RE.search(line) and len(self.errors) < 20 and line not in self.errors:
+                    self.errors.append(line)
+
+    def finish(self) -> list[str]:
+        self._thread.join(1.0)
+        return list(self.errors)
+
+
+def _xauthority_record(family: int, address: bytes, number: bytes, cookie: bytes) -> bytes:
+    fields = (address, number, b'MIT-MAGIC-COOKIE-1', cookie)
+    return struct.pack('>H', family) + b''.join(struct.pack('>H', len(f)) + f for f in fields)
+
+
+class _XvfbStage:
+    """A private X server. Nothing it shows can reach the user's desktop."""
+
+    backend = 'libgnustep-cairo'
+
+    def __init__(self, work: Path):
+        self.env: dict[str, str] = {}
+        self._proc: subprocess.Popen | None = None
+        if not shutil.which('Xvfb'):
+            raise FileNotFoundError('Xvfb is not installed. Install the xvfb package to verify apps offscreen.')
+        auth = work / 'xauthority'
+        cookie = os.urandom(16)
+        # The server reads the cookie only. FamilyWild lets it start before its number is known.
+        wild = _xauthority_record(0xFFFF, b'', b'', cookie)
+        _atomic_write_bytes(auth, wild, 0o600)
+        read_fd, write_fd = os.pipe()
+        try:
+            self._proc = subprocess.Popen(
+                ['nice', '-n', '15', 'Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1600x1200x24',
+                 '-auth', str(auth), '-nolisten', 'tcp', '-noreset'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                pass_fds=(write_fd,),
+                start_new_session=True,
+            )
+            os.close(write_fd)
+            write_fd = -1
+            number = b''
+            deadline = time.monotonic() + 8.0
+            while not number.endswith(b'\n'):
+                ready, _, _ = select.select([read_fd], [], [], max(0.0, deadline - time.monotonic()))
+                chunk = os.read(read_fd, 32) if ready else b''
+                if not chunk:
+                    raise RuntimeError('Xvfb did not start.')
+                number += chunk
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+        number = number.strip()
+        _atomic_write_bytes(
+            auth,
+            _xauthority_record(0x100, socket.gethostname().encode(), number, cookie) + wild,
+            0o600,
+        )
+        self.env = {'DISPLAY': f':{number.decode()}', 'XAUTHORITY': str(auth)}
+
+    def _x11(self, *args: str) -> str:
+        """Run one Xlib operation in a child, where an X error cannot end the desktop shell."""
+        proc = subprocess.run(
+            [sys.executable or 'python3', '-I', '-B', str(Path(__file__).resolve()), 'x11', *args],
+            env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LC_ALL': 'C.UTF-8', **self.env},
+            capture_output=True, text=True, timeout=6.0, check=False,
+        )
+        if proc.returncode:
+            raise RuntimeError((proc.stderr or 'X11 operation failed').strip().splitlines()[-1][:300])
+        return proc.stdout
+
+    def windows(self) -> list[dict]:
+        return json.loads(self._x11('windows'))
+
+    def resize(self, window: dict, width: int, height: int) -> None:
+        self._x11('resize', str(window['id']), str(width), str(height))
+
+    def capture(self, window: dict, target: Path) -> None:
+        self._x11('capture', str(window['id']), str(target))
+
+    def close(self) -> None:
+        if self._proc is not None:
+            _stop_process_group(self._proc)
+
+
+class _HeadlessWaylandStage:
+    """An already running LumenStep compositor whose outputs are all headless."""
+
+    backend = 'libgnustep-wayland'
+
+    def __init__(self, app_id: str):
+        display = (os.environ.get('WAYLAND_DISPLAY') or '').strip()
+        runtime = (os.environ.get('XDG_RUNTIME_DIR') or '').strip()
+        if not display or not runtime:
+            raise ValueError('Wayland verification needs an active headless session (WAYLAND_DISPLAY).')
+        listing = subprocess.run(['wlr-randr'], capture_output=True, text=True, timeout=5.0, check=False).stdout
+        outputs = re.findall(r'^(\S+)', listing, re.M)
+        if not outputs or not all(name.startswith('HEADLESS-') for name in outputs):
+            raise ValueError('Wayland verification runs only on headless outputs. Use the default Xvfb display.')
+        mode = re.search(r'(\d+x\d+) px[^\n]*current', listing)
+        self._output, self._mode = outputs[0], mode[1] if mode else ''
+        self._snapshot = Path(runtime) / 'lumen-windows'
+        self._app_id = app_id
+        self.env = {'WAYLAND_DISPLAY': str(Path(runtime) / display), 'LUMEN_NATIVE': '1'}
+        # The snapshot omits covered windows, so ask for every open one.
+        opened = subprocess.run(
+            ['wlrctl', 'toplevel', 'list'], capture_output=True, text=True, timeout=5.0, check=False).stdout
+        if any(line.startswith(f'{app_id}: ') for line in opened.splitlines()):
+            raise ValueError(f'{app_id} is already open in this session. Quit it before verifying.')
+
+    def windows(self) -> list[dict]:
+        try:
+            raw = json.loads(self._snapshot.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return []
+        return [
+            {**item, 'id': str(item.get('title') or ''), 'min_width': 0, 'min_height': 0}
+            for item in raw if isinstance(item, dict) and item.get('app_id') == self._app_id
+        ]
+
+    def resize(self, window: dict, width: int, height: int) -> None:
+        # labwc has no resize request. Shrink the private output and fill it instead.
+        for cmd in (
+            ['wlr-randr', '--output', self._output, '--custom-mode', f'{width}x{height}'],
+            ['wlrctl', 'toplevel', 'maximize', f'app_id:{self._app_id}'],
+        ):
+            subprocess.run(cmd, capture_output=True, timeout=5.0, check=True)
+
+    def capture(self, window: dict, target: Path) -> None:
+        subprocess.run(
+            ['grim', '-s', '1', '-g', '{x},{y} {width}x{height}'.format(**window), str(target)],
+            capture_output=True, timeout=6.0, check=True,
+        )
+
+    def close(self) -> None:
+        if self._mode:
+            subprocess.run(
+                ['wlr-randr', '--output', self._output, '--custom-mode', self._mode],
+                capture_output=True, timeout=5.0, check=False,
+            )
+
+
+def _stop_process_group(proc: subprocess.Popen, grace: float = 1.0) -> None:
+    for sig, wait_sec in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=wait_sec)
+        except subprocess.TimeoutExpired:
+            continue
+        if sig == signal.SIGTERM:
+            # The leader is gone. Also end children that ignored SIGTERM.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return
+
+
+def _kill_verify_strays(token: str) -> None:
+    """End helpers such as `gdnc` and `gpbs`, which start their own sessions."""
+    marker = f'{_VERIFY_TOKEN_VAR}={token}'.encode()
+    for _attempt in range(5):
+        found = False
+        for entry in Path('/proc').iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            try:
+                if marker in (entry / 'environ').read_bytes().split(b'\0'):
+                    os.kill(int(entry.name), signal.SIGKILL)
+                    found = True
+            except OSError:
+                continue
+        if not found:
+            return
+        time.sleep(0.05)
+
+
+def _measure_capture(path: Path) -> dict:
+    """Measure the window interior, leaving out its frame, title bar and menu bar."""
+    from PIL import Image, ImageStat
+
+    with Image.open(path) as opened:
+        img = opened.convert('RGB')
+    width, height = img.size
+    box = (8, 56, width - 8, height - 8)
+    interior = img.crop(box) if box[2] - box[0] >= 16 and box[3] - box[1] >= 16 else img
+    colors = interior.getcolors(maxcolors=interior.width * interior.height) or []
+    luma = ImageStat.Stat(interior.convert('L'))
+    red, green, blue = max(colors)[1] if colors else (0, 0, 0)
+    return {
+        'width': width,
+        'height': height,
+        'distinct_colors': len(colors),
+        'mean_luma': round(luma.mean[0], 2),
+        'background_luma': round(0.299 * red + 0.587 * green + 0.114 * blue, 2),
+        'blank': len(colors) < 2 or luma.stddev[0] <= 0.0,
+        'digest': hashlib.sha256(img.tobytes()).hexdigest(),
+    }
+
+
+def _darker_by(light: dict, dark: dict) -> float:
+    """Return how much darker `dark` is, by its background or its average."""
+    return max(light['background_luma'] - dark['background_luma'], light['mean_luma'] - dark['mean_luma'])
+
+
+def _render_verify_sheet(name: str, cells: list[dict], errors: list[str], target: Path) -> None:
+    """Stitch the three cells into one labeled `0600` contact sheet, led by any runtime error."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    def _font(size: int):
+        for face in ('Inter-Regular.otf', 'Inter-Regular.ttf', 'DejaVuSans.ttf'):
+            try:
+                return ImageFont.truetype(face, size)
+            except OSError:
+                continue
+        return ImageFont.load_default(size)
+
+    panel, gap = 480, 24
+    banner = 30 if errors else 0
+    header = 76 + banner
+    images = []
+    for cell in cells:
+        shot = None
+        if cell['image_path']:
+            with Image.open(cell['image_path']) as opened:
+                shot = opened.convert('RGB')
+            shot.thumbnail((panel, 640), Image.Resampling.LANCZOS)
+        images.append(shot)
+    body = max((shot.height for shot in images if shot is not None), default=240)
+    sheet = Image.new('RGB', (panel * 3 + gap * 4, header + body + gap), (226, 229, 235))
+    draw = ImageDraw.Draw(sheet)
+    title, detail = _font(17), _font(14)
+    if errors:
+        # The first line of a GNUstep log starts with a timestamp and process name.
+        first = re.sub(r'^\S+ \S+ \S+\[[\d:]+\]\s*', '', errors[0])
+        line = f'Failed at runtime: {first}'
+        while draw.textlength(line, font=title) > sheet.width - 2 * gap:
+            line = line[:-2].rstrip('…') + '…'
+        draw.text((gap, 14), line, font=title, fill=(168, 32, 32))
+    labels = {cid: label for cid, label, _mode in _VERIFY_CELLS}
+    for index, (cell, shot) in enumerate(zip(cells, images)):
+        left = gap + index * (panel + gap)
+        status = 'Pass' if cell['ok'] else 'Fail'
+        draw.text((left, banner + 16), f'{name} · {labels[cell["id"]]}', font=title, fill=(29, 33, 42))
+        size = f'{cell["width"]}×{cell["height"]}' if shot is not None else 'No capture'
+        draw.text((left, banner + 42), f'{status} · {size}', font=detail, fill=(47, 107, 58) if cell['ok'] else (168, 32, 32))
+        if shot is None:
+            draw.rectangle((left, header, left + panel - 1, header + body - 1), outline=(150, 156, 168))
+        else:
+            sheet.paste(shot, (left, header))
+    buffer = io.BytesIO()
+    sheet.save(buffer, 'PNG')
+    _atomic_write_bytes(target, buffer.getvalue(), 0o600)
+
+
+def verification_out_dir(runtime_dir: str | Path, project_path: str | Path) -> Path:
+    """Return a private, per-project folder for verification captures."""
+    root = Path(runtime_dir) / 'lumen-studio-verify'
+    project = Path(project_path)
+    label = re.sub(r'[^A-Za-z0-9_-]+', '_', project.stem)[:40] or 'app'
+    out = root / f'{label}-{hashlib.sha256(str(project).encode()).hexdigest()[:8]}'
+    for folder in (root, out):
+        if folder.is_symlink():
+            raise ValueError(f'Refusing symlink in verification output path: {folder}')
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+    return out
+
+
+def _resolve_verify_app(path: str | Path, *, home_dir: Path | None) -> dict:
+    """Resolve a project folder, `.app` bundle or its executable without choosing a sibling bundle."""
+    checked = reject_symlinks_in_path(path, home_dir=home_dir)
+    bundle = checked if checked.suffix == '.app' else checked.parent if checked.parent.suffix == '.app' else None
+    if bundle is None:
+        project = normalize_project_dir_arg(checked, home_dir=home_dir)
+        if not project.is_dir():
+            raise FileNotFoundError(f'Project directory not found: {project}')
+        return inspect_project_dir(project)
+    exe = bundle / bundle.stem
+    built = exe.is_file() and not exe.is_symlink() and os.access(exe, os.X_OK)
+    return {
+        'name': bundle.stem,
+        'path': str(bundle.parent),
+        'built': built,
+        'app_bundle': str(bundle) if bundle.is_dir() else '',
+        'executable': str(exe) if built else '',
+    }
+
+
+def verify_lumenkit_app(
+    path: str | Path,
+    *,
+    out_dir: str | Path | None = None,
+    home_dir: Path | None = None,
+    timeout_sec: float = 18.0,
+    build_if_needed: bool = False,
+    display: str = 'xvfb',
+    cancelled=None,
+) -> dict:
+    """Run a built app offscreen in light, dark and compact cells and check that it survives.
+
+    The app gets a private display, home, runtime folder, pasteboard and
+    notification server. This separates it from the live session, but it is not
+    a security sandbox: the app still runs as the current user.
+
+    `display` is `xvfb`, or `wayland` for a compositor whose outputs are all
+    headless. `cancelled` is polled so a locked session can stop the run.
+    """
+    if display not in ('xvfb', 'wayland'):
+        raise ValueError(f'Unsupported verification display: {display}')
+    info = _resolve_verify_app(path, home_dir=home_dir)
+    if not info['built'] and build_if_needed:
+        build = build_lumenkit_project(info['path'], home_dir=home_dir)
+        if not build['ok']:
+            errors = [f"{i['file']}:{i['line']}: {i['message']}" for i in build['issues'] if i['severity'] == 'error']
+            return {
+                'ok': False,
+                'project_name': info['name'],
+                'project_path': info['path'],
+                'executable': '',
+                'contact_sheet_path': '',
+                'cells': [],
+                'runtime_errors': errors or ['The project did not build.'],
+                'warnings': [],
+            }
+        info = _resolve_verify_app(path, home_dir=home_dir)
+    if not info['built']:
+        raise FileNotFoundError(
+            f"{info['name']}.app is not built yet in {info['path']}. Run projectcenter_build_project first."
+        )
+
+    name, exe = info['name'], Path(info['executable'])
+    if out_dir is None:
+        runtime = os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()
+        target_dir = verification_out_dir(runtime, info['path'])
+    else:
+        target_dir = reject_symlinks_in_path(out_dir, home_dir=home_dir)
+        target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', name)
+    sheet_path = target_dir / f'{safe_name}-verify-sheet.png'
+    cell_paths = {cid: target_dir / f'{safe_name}-{cid}.png' for cid, _label, _mode in _VERIFY_CELLS}
+    # A failed run must not leave an earlier result behind.
+    for stale in (sheet_path, *cell_paths.values()):
+        stale.unlink(missing_ok=True)
+
+    deadline = time.monotonic() + max(6.0, min(60.0, float(timeout_sec or 18.0)))
+    cells = [
+        {'id': cid, 'width': 0, 'height': 0, 'image_path': '', 'distinct_colors': 0, 'mean_luma': 0.0, 'ok': False}
+        for cid, _label, _mode in _VERIFY_CELLS
+    ]
+    runtime_errors: list[str] = []
+    warnings: list[str] = []
+    theme = _resolve_lumen_theme_path()
+    if not theme:
+        warnings.append('Lumen.theme was not found, so the app ran with the default GNUstep theme.')
+
+    token = os.urandom(16).hex()
+    work = Path(tempfile.mkdtemp(prefix='lumen-verify-'))
+    stage = None
+    proc: subprocess.Popen | None = None
+    log: _AppLog | None = None
+
+    def _pause() -> None:
+        if cancelled is not None and cancelled():
+            raise InterruptedError('Verification stopped because the session is no longer available.')
+        time.sleep(_VERIFY_POLL_SEC)
+
+    try:
+        home, run, tmp = work / 'home', work / 'run', work / 'tmp'
+        for folder in (home, run, tmp):
+            folder.mkdir(mode=0o700)
+        (home / 'GNUstep' / 'Library').mkdir(parents=True)
+
+        def _set_appearance(mode: str) -> None:
+            _atomic_write_text(run / 'lumen-appearance', f'{mode} 4263EB 0\n', 0o600)
+
+        _set_appearance('light')
+        stage = _HeadlessWaylandStage(exe.name) if display == 'wayland' else _XvfbStage(work)
+
+        installed = bool(os.environ.get('LUMEN_INSTALLED'))
+        env = {
+            'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
+            'LANG': 'C.UTF-8',
+            'HOME': str(home),
+            'GNUSTEP_USER_ROOT': str(home / 'GNUstep'),
+            'GNUSTEP_STRING_ENCODING': 'NSUTF8StringEncoding',
+            'XDG_RUNTIME_DIR': str(run),
+            'LUMEN_RUN': str(run),
+            # GNUstep keeps its pasteboard and notification ports under TEMP.
+            # A private one keeps the app away from the live clipboard.
+            'TEMP': str(tmp),
+            'TMP': str(tmp),
+            'TMPDIR': str(tmp),
+            'LUMEN_REDUCED_MOTION': 'YES',
+            'LD_LIBRARY_PATH': '/usr/lib/lumenstep/local/lib' if installed else '/usr/local/lib',
+            _VERIFY_TOKEN_VAR: token,
+            **stage.env,
+        }
+        if installed and Path('/usr/lib/lumenstep/runtime.conf').is_file():
+            env['GNUSTEP_CONFIG_FILE'] = '/usr/lib/lumenstep/runtime.conf'
+        proc = subprocess.Popen(
+            ['nice', '-n', '15', str(exe), '-GSBackend', stage.backend,
+             *(['-GSTheme', theme] if theme else []),
+             '-GSSuppressAppIcon', 'YES',
+             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+             '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
+            cwd=str(home),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        log = _AppLog(proc.stdout)
+
+        def _main_window(previous: dict | None = None) -> dict | None:
+            found = stage.windows()
+            same = [w for w in found if previous and w['id'] == previous['id']]
+            return (same or sorted(found, key=lambda w: -w['width'] * w['height']) or [None])[0]
+
+        def _settle(cell_id: str, window: dict, accept, budget: float) -> tuple[dict | None, dict]:
+            """Capture until `accept` passes and two frames match, or the budget ends."""
+            until = min(deadline, time.monotonic() + budget)
+            previous, measured = '', None
+            while proc.poll() is None:
+                window = _main_window(window) or window
+                try:
+                    stage.capture(window, cell_paths[cell_id])
+                    os.chmod(cell_paths[cell_id], 0o600)
+                    measured = _measure_capture(cell_paths[cell_id])
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    # The window can close or resize during a capture. Try again.
+                    if time.monotonic() >= until:
+                        break
+                else:
+                    if (accept(measured) and measured['digest'] == previous) or time.monotonic() >= until:
+                        break
+                    previous = measured['digest']
+                _pause()
+            return measured, window
+
+        window = None
+        map_until = min(deadline, time.monotonic() + 10.0)
+        while proc.poll() is None and window is None and time.monotonic() < map_until:
+            window = _main_window()
+            if window is None:
+                _pause()
+
+        measures: dict[str, dict] = {}
+        if window is None and proc.poll() is None:
+            runtime_errors.append('No window appeared before the time limit.')
+        for cell, (cell_id, label, mode) in zip(cells, _VERIFY_CELLS):
+            if window is None or proc.poll() is not None:
+                break
+            light, dark = measures.get('light_default'), measures.get('dark_default')
+            compact = cell_id == 'light_compact'
+            _set_appearance(mode)
+            want_width = 0
+            if compact:
+                want_width = max(_VERIFY_COMPACT_SIZE[0], window['min_width'])
+                stage.resize(window, want_width, max(_VERIFY_COMPACT_SIZE[1], window['min_height']))
+                if window['min_width'] > _VERIFY_COMPACT_SIZE[0]:
+                    warnings.append(
+                        f"The window's minimum width is {window['min_width']}. LumenStep apps should reach 320."
+                    )
+
+            def _problem(shot: dict) -> str:
+                if shot['blank']:
+                    return 'The window interior is blank.'
+                if cell_id == 'dark_default' and light and _darker_by(light, shot) < _VERIFY_LUMA_SHIFT:
+                    return 'The window did not darken when the appearance changed.'
+                if compact and dark and _darker_by(shot, dark) < _VERIFY_LUMA_SHIFT:
+                    return 'The window did not return to light appearance.'
+                if compact and abs(shot['width'] - want_width) > 2:
+                    return f"The window stayed {shot['width']} wide instead of {want_width}."
+                return ''
+
+            measured, window = _settle(cell_id, window, lambda shot: not _problem(shot), 4.0)
+            if measured is None:
+                continue
+            measures[cell_id] = measured
+            problem = _problem(measured)
+            cell.update({k: measured[k] for k in ('width', 'height', 'distinct_colors', 'mean_luma', 'background_luma')})
+            cell.update(image_path=str(cell_paths[cell_id]), ok=not problem and proc.poll() is None)
+            if problem:
+                cell['error'] = problem
+                warnings.append(f'{label}: {problem}')
+
+        status = proc.poll()
+        if status is not None:
+            how = f'signal {signal.Signals(-status).name}' if status < 0 else f'status {status}'
+            runtime_errors.append(f'The app exited early with {how}.')
+    finally:
+        if proc is not None:
+            _stop_process_group(proc)
+        _kill_verify_strays(token)
+        if stage is not None:
+            stage.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+    logged = log.finish() if log is not None else []
+    runtime_errors = logged + runtime_errors
+    if any(cell['image_path'] for cell in cells):
+        _render_verify_sheet(name, cells, runtime_errors, sheet_path)
+    result = {
+        'ok': not runtime_errors and all(cell['ok'] for cell in cells),
+        'project_name': name,
+        'project_path': info['path'],
+        'executable': str(exe),
+        'display': display,
+        'contact_sheet_path': str(sheet_path) if sheet_path.is_file() else '',
+        'cells': cells,
+        'runtime_errors': runtime_errors,
+        'warnings': warnings,
+    }
+    if runtime_errors and log is not None:
+        result['log_excerpt'] = '\n'.join(log.tail)
+    return result
+
+
+def _x11_main(args: list[str]) -> None:
+    """Child-process Xlib helper for `_XvfbStage`: `windows`, `resize` and `capture`."""
+    from Xlib import X, display as xdisplay
+    from Xlib.error import XError
+
+    server = xdisplay.Display()
+    root = server.screen().root
+    if args[0] == 'windows':
+        out = []
+        for win in root.query_tree().children:
+            try:
+                if win.get_attributes().map_state != X.IsViewable:
+                    continue
+                geo, hints = win.get_geometry(), win.get_wm_normal_hints()
+            except XError:
+                continue
+            if geo.width >= 48 and geo.height >= 48:
+                out.append({
+                    'id': win.id, 'width': geo.width, 'height': geo.height,
+                    'min_width': hints.min_width if hints else 0,
+                    'min_height': hints.min_height if hints else 0,
+                })
+        print(json.dumps(out))
+        return
+    errors: list = []
+    server.set_error_handler(lambda error, _request: errors.append(error))
+    win = server.create_resource_object('window', int(args[1]))
+    if args[0] == 'resize':
+        win.configure(width=int(args[2]), height=int(args[3]))
+        server.sync()
+    elif args[0] == 'capture':
+        from PIL import Image
+
+        geo, screen = win.get_geometry(), root.get_geometry()
+        left, top = max(0, geo.x), max(0, geo.y)
+        width = min(geo.x + geo.width, screen.width) - left
+        height = min(geo.y + geo.height, screen.height) - top
+        if width <= 0 or height <= 0:
+            raise SystemExit('The window is outside the screen.')
+        # Read the root so panels and menus above the window are part of the evidence.
+        raw = root.get_image(left, top, width, height, X.ZPixmap, 0xFFFFFFFF)
+        Image.frombytes('RGB', (width, height), raw.data, 'raw', 'BGRX').save(args[2], 'PNG')
+    else:
+        raise SystemExit(f'Unknown X11 operation: {args[0]}')
+    if errors:
+        raise SystemExit(f'X11 request failed: {errors[0]}')
+
+
+if __name__ == '__main__' and sys.argv[1:2] == ['x11'] and len(sys.argv) > 2:
+    _x11_main(sys.argv[2:])

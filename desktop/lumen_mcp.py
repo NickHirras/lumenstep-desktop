@@ -1237,6 +1237,36 @@ TOOL_DEFINITIONS: list[dict] = [
             ['path'],
         ),
     },
+    {
+        'name': 'projectcenter_verify_app',
+        'tier': TIER_DRAFT,
+        'description': (
+            'Run an already built LumenKit .app on a private offscreen display in light, dark and compact 320-unit cells, '
+            'without touching the live desktop. Returns per-cell PNG paths and measurements, a contact sheet PNG, and any '
+            'Objective-C exceptions or early exits. Look at the contact sheet before calling the app finished. '
+            'Build first with projectcenter_build_project.'
+        ),
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Path to the built project folder (or its .app) inside allowed folders.'},
+            },
+            ['path'],
+        ),
+    },
+    {
+        'name': 'projectcenter_inspect_gorm',
+        'tier': TIER_READ,
+        'description': (
+            "Inspect a .gorm interface: custom classes, outlets, actions and archived strings. 'mismatches' lists outlets "
+            'with no matching ivar or property, actions with no implementation, and classes with no source in the project.'
+        ),
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Path to a project folder (uses Resources/MainMenu.gorm first) or a .gorm folder inside allowed folders.'},
+            },
+            ['path'],
+        ),
+    },
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1353,7 +1383,8 @@ def _render_widget_outcome_preview(bundle: dict, size_name: str = 'wide') -> str
 
 def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
     """Return concrete, verified 1-click UI outcome descriptors for a completed `lumen-mcp` call."""
-    if not isinstance(result, dict) or result.get('ok') is False:
+    # A failed verification still has a contact sheet worth opening.
+    if not isinstance(result, dict) or (result.get('ok') is False and name != 'projectcenter_verify_app'):
         return []
     args = args if isinstance(args, dict) else {}
 
@@ -1545,6 +1576,23 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
                 'mode': 'create',
                 'widget_id': wid,
                 'icon': 'sliders',
+            },
+        ]
+
+    if name == 'projectcenter_verify_app':
+        sheet = str(result.get('contact_sheet_path') or '').strip()
+        proj_path = str(result.get('project_path') or '').strip()
+        if not sheet or not proj_path or Path(sheet).is_symlink() or not Path(sheet).is_file():
+            return []
+        proj_name = str(result.get('project_name') or '').strip() or Path(proj_path).name
+        return [
+            {'label': 'Open Verification Sheet in Preview', 'action': 'open_preview', 'path': sheet, 'icon': 'image'},
+            {
+                'label': f'Open {proj_name} in ProjectCenter',
+                'action': 'open_projectcenter',
+                'path': proj_path,
+                'project_name': proj_name,
+                'icon': 'document',
             },
         ]
 
@@ -5064,6 +5112,7 @@ class MCPController:
                 'active_project_name': '',
                 'active_file': '',
                 'open_files': [],
+                'gorm_files': [],
                 'dirty_files': [],
                 'phase': 'idle',
                 'building': False,
@@ -5192,6 +5241,30 @@ class MCPController:
                 out['open_beside'] = True
                 out['tiled_beside'] = self._call_on_main(lambda: self._tile_app_beside_assistant('ProjectCenter'))
             return out
+
+        if name == 'projectcenter_verify_app':
+            raw_target = project_studio.reject_symlinks_in_path(args['path'], home_dir=self.home_dir)
+            self._check_safe_path(raw_target, full_access=full_access, allowed_folders=allowed_folders)
+            raw_pdir = project_studio.normalize_project_dir_arg(raw_target, home_dir=self.home_dir)
+            safe_pdir = self._check_safe_path(raw_pdir, full_access=full_access, allowed_folders=allowed_folders)
+            # Building stays behind projectcenter_build_project and its approval.
+            try:
+                return project_studio.verify_lumenkit_app(
+                    raw_target,
+                    out_dir=project_studio.verification_out_dir(self.runtime_dir, safe_pdir),
+                    home_dir=self.home_dir,
+                    cancelled=self.is_locked,
+                )
+            except InterruptedError as exc:
+                raise PermissionError('LumenStep session is locked.') from exc
+
+        if name == 'projectcenter_inspect_gorm':
+            raw_target = project_studio.reject_symlinks_in_path(args['path'], home_dir=self.home_dir)
+            self._check_safe_path(raw_target, full_access=full_access, allowed_folders=allowed_folders)
+            # The inspector also reads the enclosing project's sources.
+            for folder in project_studio.resolve_gorm_target(raw_target, home_dir=self.home_dir):
+                self._check_safe_path(folder, full_access=full_access, allowed_folders=allowed_folders)
+            return project_studio.inspect_gorm_interface(raw_target, home_dir=self.home_dir)
 
         raise ValueError(f'Unknown ProjectCenter tool: {name}')
 

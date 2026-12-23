@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -25,9 +26,12 @@ import project_studio
 from project_studio import (
     build_lumenkit_project,
     create_lumenkit_project,
+    inspect_gorm_interface,
     list_templates_and_projects,
     parse_compiler_diagnostics,
+    parse_openstep_plist,
     validate_project_name,
+    verify_lumenkit_app,
 )
 
 
@@ -354,7 +358,7 @@ class ProjectStudioUnitTests(unittest.TestCase):
             outcome_recorder=recorded_outcomes.append,
         )
 
-        # tools/list exposes all 5 projectcenter_* tools
+        # tools/list exposes the projectcenter_* tools
         list_resp = handle_mcp_jsonrpc_message(
             {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
             session_token=tok,
@@ -367,6 +371,8 @@ class ProjectStudioUnitTests(unittest.TestCase):
             'projectcenter_create_project',
             'projectcenter_build_project',
             'projectcenter_open_project',
+            'projectcenter_verify_app',
+            'projectcenter_inspect_gorm',
         }.issubset(tool_names))
 
         # Tier 1 READ tools execute without prompting in Safe Mode
@@ -431,6 +437,8 @@ class ProjectStudioUnitTests(unittest.TestCase):
                 ('projectcenter_create_project', {'project_name': 'LockedApp'}),
                 ('projectcenter_build_project', {'path': created['project_path']}),
                 ('projectcenter_open_project', {'path': created['project_path']}),
+                ('projectcenter_verify_app', {'path': created['project_path']}),
+                ('projectcenter_inspect_gorm', {'path': created['project_path']}),
             ):
                 with self.assertRaisesRegex(PermissionError, 'locked'):
                     self.ctrl.execute_tool(tname, targs, session_token=full_tok)
@@ -527,6 +535,341 @@ class ProjectStudioUnitTests(unittest.TestCase):
         act_missing_proj = broker.activate_outcome(tid, recorded[0])
         self.assertFalse(act_missing_proj['ok'])
         self.assertIn('no longer', act_missing_proj['error'])
+
+    # --- `.gorm` inspector ---
+
+    def _visual_project(self, name: str = 'GreeterApp', template_roots=None) -> Path:
+        created = create_lumenkit_project(
+            name, template='visual', parent_dir=self.docs_projects, home_dir=self.home, template_roots=template_roots)
+        return Path(created['project_path'])
+
+    def test_inspect_gorm_matches_scaffolded_and_gorm_authored_interfaces(self):
+        for name, roots in (('GreeterApp', None), ('EmbeddedGreeter', ())):
+            pdir = self._visual_project(name, roots)
+            res = inspect_gorm_interface(pdir, home_dir=self.home)
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['mismatches'], [])
+            self.assertEqual(res['gorm_path'], str(pdir / 'Resources' / 'MainMenu.gorm'))
+            self.assertEqual(res['project_path'], str(pdir))
+            self.assertEqual(res['gorm_files'], ['Resources/MainMenu.gorm'])
+            self.assertEqual(res['archive_format'], 'Typed Stream')
+            controller = next(c for c in res['classes'] if c['name'] == 'AppController')
+            self.assertEqual(controller['outlets'], ['nameField', 'message'])
+            self.assertEqual((controller['header'], controller['implementation']), ('AppController.h', 'AppController.m'))
+            self.assertIn({'class_name': 'AppController', 'name': 'greet:'}, res['actions'])
+            for token in (name, 'LMUtilityWindow', 'AppController', 'Greet', 'greet:', 'nameField'):
+                self.assertIn(token, res['strings'])
+            # The same interface can be named directly.
+            self.assertEqual(inspect_gorm_interface(pdir / 'Resources' / 'MainMenu.gorm', home_dir=self.home), res)
+
+        # An archive saved by Interface Builder itself, with a different formatting style.
+        fieldnotes = Path(__file__).resolve().parent.parent / 'gorm' / 'sample' / 'Fieldnotes'
+        if fieldnotes.is_dir():
+            res = inspect_gorm_interface(fieldnotes, home_dir=self.home)
+            self.assertEqual(res['mismatches'], [])
+            self.assertEqual(len([o for o in res['outlets'] if o['class_name'] == 'ObservationController']), 8)
+            self.assertIn('Western Meadowlark', res['strings'])
+
+    def test_inspect_gorm_reports_missing_action_outlet_and_class(self):
+        pdir = self._visual_project()
+        header, source = pdir / 'AppController.h', pdir / 'AppController.m'
+        # A comment, a string and a prototype must not count as declarations.
+        header.write_text(
+            header.read_text().replace('    IBOutlet NSTextField *message;\n', '    // IBOutlet NSTextField *message;\n'))
+        source.write_text(
+            source.read_text().replace('- (IBAction)greet:(id)sender', '/* - (IBAction)greet:(id)sender { } */\n- (IBAction)welcome:(id)sender'))
+        res = inspect_gorm_interface(pdir, home_dir=self.home)
+        self.assertTrue(res['ok'])
+        self.assertEqual(
+            [(m['kind'], m['class_name'], m['symbol']) for m in res['mismatches']],
+            [('missing_outlet', 'AppController', 'message'), ('missing_action', 'AppController', 'greet:')],
+        )
+        self.assertIn('AppController.h', res['mismatches'][0]['message'])
+        self.assertIn('AppController.m', res['mismatches'][1]['message'])
+
+        # Properties, setters, categories and project superclasses all satisfy a connection.
+        header.write_text(
+            '@interface BaseController : NSObject {\n    NSTextField *_nameField;\n}\n@end\n'
+            '@interface AppController : BaseController\n@property (assign) IBOutlet NSTextField *message;\n@end\n')
+        source.write_text(
+            '@implementation BaseController\n@end\n@implementation AppController\n@end\n'
+            '@implementation AppController (Actions)\n- (void) greet: (id) sender\n{\n}\n@end\n')
+        self.assertEqual(inspect_gorm_interface(pdir, home_dir=self.home)['mismatches'], [])
+
+        # Without any source, report the class once instead of every member.
+        header.unlink()
+        source.unlink()
+        self.assertEqual(
+            [(m['kind'], m['symbol']) for m in inspect_gorm_interface(pdir, home_dir=self.home)['mismatches']],
+            [('missing_class', 'AppController')],
+        )
+
+    def test_inspect_gorm_bounds_and_rejects_unsafe_archives(self):
+        pdir = self._visual_project()
+        gorm = pdir / 'Resources' / 'MainMenu.gorm'
+        objects = gorm / 'objects.gorm'
+        original = objects.read_bytes()
+
+        plain = inspect_gorm_interface(pdir, home_dir=self.home)['strings']
+        objects.write_bytes(zlib.compress(original))
+        self.assertEqual(inspect_gorm_interface(pdir, home_dir=self.home)['strings'], plain)
+
+        objects.write_bytes(zlib.compress(b'A' * (5 * 1024 * 1024)))
+        with self.assertRaisesRegex(ValueError, '4 MiB'):
+            inspect_gorm_interface(pdir, home_dir=self.home)
+        objects.write_bytes(b'A' * (4 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, 'limit'):
+            inspect_gorm_interface(pdir, home_dir=self.home)
+
+        # A symlink inside the archive or among the sources never escapes the project.
+        secret = self.home / 'secret.txt'
+        secret.write_text('@implementation AppController\n- (void)greet:(id)s {}\n@end\n')
+        objects.unlink()
+        objects.symlink_to(secret)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            inspect_gorm_interface(pdir, home_dir=self.home)
+        objects.unlink()
+        objects.write_bytes(original)
+        (pdir / 'AppController.m').unlink()
+        (pdir / 'AppController.m').symlink_to(secret)
+        kinds = [m['kind'] for m in inspect_gorm_interface(pdir, home_dir=self.home)['mismatches']]
+        self.assertEqual(kinds, ['missing_action'])
+
+        link = self.docs_projects / 'Linked.gorm'
+        link.symlink_to(gorm)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            inspect_gorm_interface(link, home_dir=self.home)
+        with self.assertRaisesRegex(ValueError, 'traversal'):
+            inspect_gorm_interface(f'{pdir}/../GreeterApp', home_dir=self.home)
+        protected = self.home / '.ssh' / 'Keys.gorm'
+        protected.mkdir(parents=True)
+        with self.assertRaises(PermissionError):
+            inspect_gorm_interface(protected, home_dir=self.home)
+
+        (gorm / 'data.classes').write_text('{ AppController = { Actions = (; }; }')
+        with self.assertRaisesRegex(ValueError, 'data.classes'):
+            inspect_gorm_interface(pdir, home_dir=self.home)
+        with self.assertRaisesRegex(ValueError, 'nesting'):
+            parse_openstep_plist('(' * 40)
+
+        form = create_lumenkit_project('PlainForm', parent_dir=self.docs_projects, home_dir=self.home)
+        with self.assertRaisesRegex(FileNotFoundError, 'No .gorm'):
+            inspect_gorm_interface(form['project_path'], home_dir=self.home)
+
+    # --- Visual verifier: scope, lock and outcome chips ---
+
+    def test_verify_and_inspect_scope_tiers_and_lock(self):
+        self.ctrl.set_enabled(True)
+        approvals: list[str] = []
+        chips: list[dict] = []
+        tok = self.ctrl.register_session(
+            thread_id='verify-t1',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [self.docs_projects],
+            permission_requester=lambda **kw: approvals.append(kw['tool_name']) or False,
+            outcome_recorder=chips.append,
+        )
+        self.assertEqual(lumen_mcp.TOOL_BY_NAME['projectcenter_verify_app']['tier'], lumen_mcp.TIER_DRAFT)
+        self.assertEqual(lumen_mcp.TOOL_BY_NAME['projectcenter_inspect_gorm']['tier'], lumen_mcp.TIER_READ)
+
+        def run(tool, path):
+            return self.ctrl.execute_tool(tool, {'path': str(path)}, session_token=tok)
+
+        pdir = self._visual_project()
+        self.assertEqual(run('projectcenter_inspect_gorm', pdir)['mismatches'], [])
+
+        # An unbuilt project is not built on the user's behalf, because building needs approval.
+        with patch.object(project_studio, 'build_lumenkit_project') as build:
+            with self.assertRaisesRegex(FileNotFoundError, 'projectcenter_build_project'):
+                run('projectcenter_verify_app', pdir)
+            build.assert_not_called()
+
+        outside = create_lumenkit_project(
+            'OutsideApp', template='visual', parent_dir=self.lumen_projects, home_dir=self.home)['project_path']
+        linked = self.docs_projects / 'LinkedApp'
+        linked.symlink_to(outside)
+        for tool in ('projectcenter_verify_app', 'projectcenter_inspect_gorm'):
+            with self.assertRaisesRegex(PermissionError, 'outside'):
+                run(tool, outside)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                run(tool, linked)
+            with self.assertRaisesRegex(ValueError, 'traversal'):
+                run(tool, f'{self.docs_projects}/../Projects/GreeterApp')
+
+        # A granted Resources folder does not grant the project sources around it.
+        narrow = self.ctrl.register_session(
+            thread_id='verify-t2', mode_getter=lambda: 'safe', folders_getter=lambda: [pdir / 'Resources'])
+        with self.assertRaisesRegex(PermissionError, 'outside'):
+            self.ctrl.execute_tool(
+                'projectcenter_inspect_gorm', {'path': str(pdir / 'Resources' / 'MainMenu.gorm')}, session_token=narrow)
+
+        # Locking the session during a run ends it.
+        seen: dict = {}
+
+        def fake_verify(path, **kwargs):
+            seen.update(kwargs, path=path)
+            (self.runtime / 'locked').write_text('1')
+            self.assertTrue(kwargs['cancelled']())
+            raise InterruptedError('stopped')
+
+        try:
+            with patch.object(project_studio, 'verify_lumenkit_app', side_effect=fake_verify):
+                with self.assertRaisesRegex(PermissionError, 'locked'):
+                    run('projectcenter_verify_app', pdir)
+        finally:
+            (self.runtime / 'locked').unlink(missing_ok=True)
+        self.assertNotIn('build_if_needed', seen)
+        self.assertEqual(seen['out_dir'].parent, self.runtime / 'lumen-studio-verify')
+        self.assertEqual(stat.S_IMODE(seen['out_dir'].stat().st_mode), 0o700)
+        self.assertEqual((approvals, chips), ([], []))
+
+        self.ctrl.config.tier_draft = False
+        with self.assertRaisesRegex(PermissionError, 'disabled'):
+            run('projectcenter_verify_app', pdir)
+
+    def test_verification_sheet_chip_and_missing_sheet(self):
+        pdir = self._visual_project()
+        sheet = self.runtime / 'GreeterApp-verify-sheet.png'
+        sheet.write_bytes(b'png')
+        for ok in (True, False):
+            res = {'ok': ok, 'project_name': 'GreeterApp', 'project_path': str(pdir), 'contact_sheet_path': str(sheet)}
+            chips = outcomes_for_mcp_tool('projectcenter_verify_app', {}, res)
+            self.assertEqual(
+                [(c['label'], c['action'], c['path']) for c in chips],
+                [('Open Verification Sheet in Preview', 'open_preview', str(sheet)),
+                 ('Open GreeterApp in ProjectCenter', 'open_projectcenter', str(pdir))],
+            )
+
+        desktop = Mock()
+        desktop.mcp._dbus_app_mcp_perform.return_value = None
+        broker = AssistantBroker(
+            desktop,
+            runtime_dir=self.runtime,
+            out_dir=self.runtime,
+            home_dir=self.home,
+            pref_path=self.home / '.config' / 'assistant.json',
+            threads_path=self.home / '.local' / 'share' / 'threads.json',
+            personal=True,
+        )
+        self.addCleanup(broker.shutdown)
+        tid = broker.threads[0]['id']
+        self.assertTrue(broker.activate_outcome(tid, chips[0])['ok'])
+        desktop.open.assert_called_once_with('Preview', args=[str(sheet)])
+
+        sheet.unlink()
+        gone = broker.activate_outcome(tid, chips[0])
+        self.assertFalse(gone['ok'])
+        self.assertIn('no longer', gone['error'])
+        desktop.open.assert_called_once()
+        self.assertEqual(outcomes_for_mcp_tool('projectcenter_verify_app', {}, res), [])
+
+    @unittest.skipUnless(
+        Path('/run/.containerenv').exists() and shutil.which('gnustep-config') and shutil.which('Xvfb')
+        and project_studio._resolve_lumen_theme_path(),
+        'Launches real apps. Run inside localhost/lumen-desktop with Lumen.theme mounted.',
+    )
+    def test_real_visual_verification_and_runtime_failures(self):
+        def scaffold(name, template='form', edit=None):
+            pdir = Path(create_lumenkit_project(
+                name, template=template, parent_dir=self.docs_projects, home_dir=self.home)['project_path'])
+            if edit:
+                source = pdir / 'AppController.m'
+                text = source.read_text()
+                self.assertIn(edit[0], text)
+                source.write_text(text.replace(*edit, 1))
+            built = build_lumenkit_project(pdir, home_dir=self.home)
+            self.assertTrue(built['ok'], built)
+            return pdir
+
+        def leftovers():
+            found = []
+            for entry in Path('/proc').glob('[0-9]*/environ'):
+                try:
+                    if b'LUMEN_VERIFY_TOKEN=' in entry.read_bytes():
+                        found.append(entry)
+                except OSError:
+                    pass
+            xvfb = subprocess.run(['pgrep', '-x', 'Xvfb'], capture_output=True, text=True).stdout.split()
+            return found + xvfb + list(Path(tempfile.gettempdir()).glob('lumen-verify-*'))
+
+        from PIL import Image
+
+        keep = os.environ.get('LUMEN_OUT')
+        ready = '    [window makeKeyAndOrderFront:nil];\n'
+
+        # The real MCP path in Safe Mode, over a light, dark and compact form.
+        self.ctrl.set_enabled(True)
+        chips: list[dict] = []
+        tok = self.ctrl.register_session(
+            thread_id='verify-real', mode_getter=lambda: 'safe', folders_getter=lambda: [self.docs_projects],
+            outcome_recorder=chips.append)
+        pdir = scaffold('VerifyForm')
+        res = self.ctrl.execute_tool('projectcenter_verify_app', {'path': str(pdir)}, session_token=tok)
+        self.assertTrue(res['ok'], res)
+        self.assertEqual((res['runtime_errors'], res['warnings']), ([], []))
+        self.assertEqual([c['id'] for c in res['cells']], ['light_default', 'dark_default', 'light_compact'])
+        light, dark, compact = res['cells']
+        for cell in res['cells']:
+            self.assertTrue(cell['ok'], cell)
+            self.assertGreater(cell['distinct_colors'], 1)
+            self.assertEqual(stat.S_IMODE(os.stat(cell['image_path']).st_mode), 0o600)
+            with Image.open(cell['image_path']) as img:
+                self.assertEqual(img.size, (cell['width'], cell['height']))
+        self.assertGreater(light['mean_luma'] - dark['mean_luma'], 60)
+        self.assertGreater(compact['mean_luma'] - dark['mean_luma'], 60)
+        self.assertGreater(light['width'], 320)
+        self.assertEqual((compact['width'], compact['height']), (320, 480))
+        sheet = Path(res['contact_sheet_path'])
+        self.assertEqual(sheet.name, 'VerifyForm-verify-sheet.png')
+        self.assertEqual(stat.S_IMODE(sheet.stat().st_mode), 0o600)
+        with Image.open(sheet) as img:
+            self.assertGreaterEqual(img.width, 900)
+        self.assertEqual(chips[0]['label'], 'Open Verification Sheet in Preview')
+        self.assertEqual(leftovers(), [])
+
+        # The archive-backed starter launches from its `.app` path.
+        visual = scaffold('VerifyVisual', 'visual')
+        res_visual = verify_lumenkit_app(visual / 'VerifyVisual.app', out_dir=self.base / 'visual', home_dir=self.home)
+        self.assertTrue(res_visual['ok'], res_visual)
+
+        # An exception in the event loop is caught by AppKit, so only the log shows it.
+        raising = scaffold('VerifyRaise', edit=(ready, ready + '    [(id)self performSelector:@selector(noSuchThing) withObject:nil afterDelay:0.2];\n'))
+        res_raise = verify_lumenkit_app(raising, out_dir=self.base / 'raise', home_dir=self.home)
+        self.assertFalse(res_raise['ok'])
+        self.assertTrue(any('noSuchThing' in e for e in res_raise['runtime_errors']), res_raise)
+
+        # A crash and a silent early exit name how the process ended.
+        for name, code, expect in (('VerifyAbort', 'abort();', 'SIGABRT'), ('VerifyExit', 'exit(0);', 'status 0')):
+            ended = scaffold(name, edit=(ready, ready + f'    {code}\n'))
+            res_end = verify_lumenkit_app(ended, out_dir=self.base / name, home_dir=self.home)
+            self.assertFalse(res_end['ok'])
+            self.assertIn(expect, res_end['runtime_errors'][-1])
+
+        # A window that ignores the appearance, and one with nothing in it.
+        fixed = scaffold('VerifyBlank', edit=(
+            '    [window setContentView:form];\n    [window setInitialFirstResponder:words];\n',
+            '    [window setContentView:[[[NSView alloc] initWithFrame:frame] autorelease]];\n'))
+        res_blank = verify_lumenkit_app(fixed, out_dir=self.base / 'blank', home_dir=self.home, timeout_sec=20)
+        self.assertFalse(res_blank['ok'])
+        self.assertIn('blank', res_blank['cells'][0]['error'])
+        self.assertTrue(Path(res_blank['contact_sheet_path']).is_file())
+
+        # Cancelling mid-run stops the app and its helpers.
+        polls = iter([False, False])
+        with self.assertRaises(InterruptedError):
+            verify_lumenkit_app(pdir, out_dir=self.base / 'cancel', home_dir=self.home, cancelled=lambda: next(polls, True))
+        self.assertEqual(leftovers(), [])
+
+        # Building on request is available to callers that already hold approval.
+        subprocess.run(['make', '-C', str(pdir), 'distclean'], capture_output=True, check=False)
+        shutil.rmtree(pdir / 'VerifyForm.app', ignore_errors=True)
+        rebuilt = verify_lumenkit_app(pdir, out_dir=self.base / 'rebuilt', home_dir=self.home, build_if_needed=True)
+        self.assertTrue(rebuilt['ok'], rebuilt)
+
+        if keep:
+            for label, item in (('form', res), ('visual', res_visual), ('raise', res_raise), ('blank', res_blank)):
+                if item['contact_sheet_path']:
+                    shutil.copy(item['contact_sheet_path'], Path(keep) / f'{label}.png')
 
     @unittest.skipUnless(
         shutil.which('gnustep-config') and shutil.which('make'),
@@ -786,13 +1129,39 @@ def _run_live_wayland_studio_verification() -> None:
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline:
                 proc_wlr = subprocess.run(['wlrctl', 'toplevel', 'list'], capture_output=True, text=True, check=False)
-                if 'StudioCalc' in (proc_wlr.stdout or ''):
+                # ProjectCenter's own window title also names the project.
+                if 'StudioCalc: StudioCalc' in (proc_wlr.stdout or '').splitlines():
                     mapped = True
                     break
                 time.sleep(0.25)
             assert mapped, 'Expected StudioCalc.app window to map on native Wayland!'
 
-        # 6. Verify screen lock (`$LUMEN_RUN/locked`) blocks D-Bus `org.lumenstep.MCP` directly too
+        # 6. An open visual project lists its interfaces, and Inspect reads them.
+        visual = ctrl.execute_tool(
+            'projectcenter_create_project',
+            {'project_name': 'StudioVisual', 'template': 'visual', 'directory': str(projects_dir)},
+            session_token=tok,
+        )
+        assert ctx_after_open.get('gorm_files') == [], f'Expected no interfaces in a form project: {ctx_after_open}'
+        ctrl.execute_tool('projectcenter_open_project', {'path': visual['project_path']}, session_token=tok)
+        vctx = ctrl.execute_tool('projectcenter_get_active_window', {}, session_token=tok)
+        assert vctx.get('gorm_files') == ['Resources/MainMenu.gorm'], f'Expected gorm_files, got {vctx}'
+        summary = next(p for p in vctx['projects'] if p['name'] == 'StudioVisual')
+        assert summary['gorm_files'] == ['Resources/MainMenu.gorm'], f'Expected gorm_files, got {summary}'
+
+        # 7. The opt-in Wayland display verifies the same three cells on this headless output.
+        refused = None
+        try:
+            verify_lumenkit_app(proj_path, out_dir=out_dir / 'verify', display='wayland')
+        except ValueError as exc:
+            refused = str(exc)
+        assert refused and 'already open' in refused, f'Expected a second StudioCalc to be refused: {refused}'
+        built_visual = ctrl.execute_tool('projectcenter_build_project', {'path': visual['project_path']}, session_token=tok)
+        assert built_visual['ok'], f'build failed: {built_visual}'
+        checked = verify_lumenkit_app(visual['project_path'], out_dir=out_dir / 'verify', display='wayland')
+        assert checked['ok'] and checked['cells'][2]['width'] == 320, f'Wayland verification failed: {checked}'
+
+        # 8. Verify screen lock (`$LUMEN_RUN/locked`) blocks D-Bus `org.lumenstep.MCP` directly too
         lock_file = runtime / 'locked'
         lock_file.write_text('1', encoding='utf-8')
         try:

@@ -155,6 +155,30 @@ static NSArray *lpcDirtyFilesForProject(PCProject *proj) {
     return dirty;
 }
 
+// List the interfaces in Resources and its localized folders, relative to the project.
+static NSArray *lpcGormFilesForProject(PCProject *proj) {
+    NSString *root = [proj projectPath];
+    NSMutableArray *found = [NSMutableArray array];
+    if (![root length]) return found;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *folders = [NSMutableArray arrayWithObject:@"Resources"];
+    for (NSUInteger i = 0; i < [folders count] && [found count] < 64; i++) {
+        NSString *folder = [folders objectAtIndex:i];
+        NSArray *entries = [[fm directoryContentsAtPath:[root stringByAppendingPathComponent:folder]]
+            sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *entry in entries) {
+            NSString *relative = [folder stringByAppendingPathComponent:entry];
+            BOOL localized = i == 0 && [[entry pathExtension] isEqualToString:@"lproj"];
+            if (!localized && ![[entry pathExtension] isEqualToString:@"gorm"]) continue;
+            NSDictionary *attrs = [fm fileAttributesAtPath:[root stringByAppendingPathComponent:relative]
+                                              traverseLink:NO];
+            if (![[attrs fileType] isEqualToString:NSFileTypeDirectory]) continue;
+            [localized ? folders : found addObject:relative];
+        }
+    }
+    return found;
+}
+
 static NSArray *lpcSerializeIssues(NSArray *issues) {
     NSMutableArray *out = [NSMutableArray array];
     for (LPCIssue *iss in issues) {
@@ -235,6 +259,7 @@ NSDictionary *LPCMCPGetContext(void) {
             pp, @"path",
             (ws ? ([ws activePath] ?: @"") : @""), @"active_file",
             (ws ? ([ws files] ?: [NSArray array]) : [NSArray array]), @"open_files",
+            lpcGormFilesForProject(proj), @"gorm_files",
             pDirty, @"dirty_files",
             lpcMCPPhaseString(wsPhase), @"phase",
             wsStatus, @"status",
@@ -262,6 +287,7 @@ NSDictionary *LPCMCPGetContext(void) {
         activeFile, @"active_file",
         activeFile, @"active_tab_path",
         (activeSpace ? ([activeSpace files] ?: [NSArray array]) : [NSArray array]), @"open_files",
+        lpcGormFilesForProject(activeProj), @"gorm_files",
         allDirty, @"dirty_files",
         lpcMCPPhaseString(ph), @"phase",
         [NSNumber numberWithBool:isBuilding], @"building",
