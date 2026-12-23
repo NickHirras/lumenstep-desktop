@@ -236,6 +236,10 @@ Use the terminal’s own font and palette. Keep the prompt, active target and ke
 
 Review a saved sequence with its exact steps and effects. Revalidate live targets at confirmation. On failure identify completed steps and stop before subsequent actions. Keep sensitive arguments out of recall and restore the terminal on exit.
 
+For a desktop plan, show the source, resolved targets, effects and undo availability. Keep missing and unsupported steps visible and block execution until the user edits or removes them. Separate editing, review and confirmation. Check the entire plan before starting and bind each action to its reviewed state. Show progress, requests awaiting a service, partial results and skipped steps. Escape stops remaining work. Review undo in reverse order and preserve later changes.
+
+**Acceptance.** Plan a scene and a timed quiet period. Edit the duration and confirm that Return only opens the review. Change a later target before approval and verify that no earlier step runs. Review again, apply and undo. Verify that later changes survive. Repeat with narrow columns and no color.
+
 Incoming updates may run only the frozen steps of an explicitly armed foreground workflow. Show the condition and steps before arming. Keep the armed state and Escape shortcut visible. A first snapshot, a repeated snapshot and a redacted update do nothing. Disarm on lock, disconnect, failure or exit.
 
 **Acceptance test** — Type @, choose a target with Tab and check that it fills the prompt without dispatch. Cancel a connection review. Arm a workspace workflow, edit its recording elsewhere and switch workspaces. Verify that the original steps run. Press Escape and switch again. Verify that nothing runs.

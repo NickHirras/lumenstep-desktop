@@ -75,8 +75,8 @@ class ConsoleServer(SeatServer):
         def done(result=None, error=None):
             if peer not in self.clients:
                 return
-            if self.desktop.capture.locked():
-                error = 'Unlock the session first.'
+            if self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking():
+                error = 'Unlock the desktop or finish the session dialog first.'
             reply = {'error': error} if error else {'result': result}
             if len(json.dumps(reply).encode()) > REPLY_LIMIT:
                 reply = {'error': 'Too many results. Narrow your search or open the app.'}
@@ -93,7 +93,8 @@ class ConsoleServer(SeatServer):
                 raise ValueError('Unlock the desktop or finish the session dialog first.')
             if argv[0] == '_subscribe' and len(argv) == 2:
                 self.events.add(peer, argv[1])
-            elif argv[0] in ('windows', 'workspace', 'scene', 'undo'):
+            elif (argv[0] in ('windows', 'workspace', 'scene', 'undo', '_plan_scene') or
+                  (len(argv) == 3 and argv[:2] == ['_plan', 'undo'] and argv[2].startswith('scene-'))):
                 import console_scenes
                 self.waiters.add(peer)
                 console_scenes.dispatch(self.desktop, argv, done)
@@ -115,6 +116,9 @@ class ConsoleServer(SeatServer):
             return console_services.handle(d, argv)
         if argv[0] in ('open', 'apps'):
             return applications(d, argv)
+        if argv[0] == '_plan':
+            import console_plan_guard
+            return console_plan_guard.handle(d, self.programs, argv[1:])
         if argv[0] == '_chat':
             return d.assistant.console_request(argv[1:])
         if argv[0] in ('assistant', 'ask'):

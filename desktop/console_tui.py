@@ -13,6 +13,8 @@ from console_cli import (HELP, INTERACTIVE, CHOICES, WORKFLOW_EDITS, candidates,
                          execute, receive, rpc, stream_topic, subscribe)
 import console_automation as automation
 import console_events
+import console_plans as plans
+from console_plan_view import Planner
 import console_refs
 import console_services
 import console_workflows as workflows
@@ -73,6 +75,8 @@ def matches(options, fragment):
 
 def parse(text):
     raw = text.strip().removeprefix('/')
+    if raw.startswith('plan '):
+        return ['plan', raw[5:]]
     if raw.startswith('ask '):
         return ['ask', raw[4:]]
     return shlex.split(raw)
@@ -124,6 +128,8 @@ class Console:
         self.live = self.stream = self.trigger = None
         self.chat = None
         self.pending = None
+        self.planner = None
+        self.plan_undo = []
         self.offset = 0
         self.set_line('')
         self.palette = Palette()
@@ -213,11 +219,15 @@ class Console:
                 attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        self.compact = h < 7 or w < 24
+        self.compact = h < (12 if self.planner else 7) or w < 24
         if self.compact:
             self.focus.start = None
-            put(0, 0, 'Enlarge · Ctrl+D exits')
+            put(0, 0, 'Enlarge · Esc to back out' if self.planner else 'Enlarge · Ctrl+D exits')
             screen.refresh()
+            return
+        if self.planner:
+            self.sweep.start = self.focus.start = None
+            self.planner.draw(self, put, h, w, wrap, clip, width)
             return
         context = 'Chat   /   ' + self.chat.state['title'] if self.chat else self.context
         label = f'lumen   /   {context}'
@@ -297,7 +307,7 @@ class Console:
             if width(before) > w-7:
                 start = self.pos - len(clip(before[::-1], w-8))
             cursor += width(self.line[start:self.pos])
-            placeholder = 'Message Assistant · @ to reference' if self.chat else '/ for commands · @ for targets'
+            placeholder = 'Message Assistant · @ to reference' if self.chat else 'Describe a task · / commands · @ targets'
             put(top+1, 4, self.line[start:] or placeholder, 'text' if self.line else 'muted')
             if count:
                 first = max(0, self.selected-count+1)
@@ -397,13 +407,42 @@ class Console:
             self.steps.append(argv)
             self.append([f'✓ Recorded step {len(self.steps)}'], 'muted')
 
+    def propose(self, commands, source='On this device'):
+        if self.record:
+            raise ValueError('Finish recording before making a plan.')
+        proposal = plans.prepare(commands, rpc)
+        self.planner = Planner(rpc, proposal, source=source)
+        self.actions = []
+        self.set_line('')
+
     def submit(self):
         raw = self.line.strip()
+        # Keep slash commands explicit. In particular, a sentence beginning
+        # with "open" must not accidentally launch apps before a review.
+        first = raw.partition(' ')[0]
+        if (raw and not raw.startswith('/') and first not in INTERACTIVE and first != 'exit'
+                and (first not in HELP or first == 'open' or raw.startswith(('quiet for ', 'quiet mode'))
+                     or (first == 'run' and 'workflow' in raw.casefold().split()))):
+            self.propose(plans.parse(raw))
+            return
         argv = parse(raw)
         if not argv:
             self.set_line('/')
             return
         verb, *args = argv
+        if verb == 'plan':
+            if not args:
+                self.set_line('/plan ')
+                self.append(['Describe your desktop task. Try “Switch to dark mode and mute audio”.'], 'muted')
+            else:
+                self.propose(plans.parse(args[0]))
+            return
+        if argv == ['undo', 'plan']:
+            if self.record or not self.plan_undo:
+                raise ValueError('No plan to undo here. Finish any active recording first.')
+            self.planner = Planner(rpc, receipts=self.plan_undo)
+            self.set_line('')
+            return
         self.actions = []
         self.set_line('')
         if verb == 'chat':
@@ -524,6 +563,8 @@ class Console:
     def key(self, key):
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
+        if self.planner:
+            return self.planner.key(self, key)
         if key == curses.KEY_MOUSE:
             self.mouse()
         elif key == curses.KEY_PPAGE:
@@ -608,6 +649,13 @@ class Console:
 
     def chat_key(self, key):
         chat = self.chat
+        if key == '\x19' and not chat.review:
+            if self.line.strip():
+                chat.preview(plans.prompt(self.line.strip()))
+            else:
+                self.propose(plans.suggestion(chat.state), source='Assistant proposal · ' + chat.state['name'])
+            self.offset = 0
+            return
         if chat.control(key):
             self.offset = 0
             return
@@ -654,6 +702,8 @@ class Console:
             self.edit(key)
 
     def deadline(self):
+        if self.planner:
+            return None
         if not self.offset:
             if self.live and not self.stream:
                 return self.next_tick
@@ -664,7 +714,7 @@ class Console:
         while True:
             try:
                 self.draw()
-                delay = -1
+                delay = 50 if self.planner and self.planner.running else -1
                 due = self.deadline()
                 if due is not None:
                     delay = max(1, round(1000 * (due - time.monotonic())))
@@ -685,6 +735,9 @@ class Console:
                     continue
                 if key is not None and self.key(key):
                     return 0
+                if self.planner:
+                    self.planner.tick(self)
+                    continue
                 if self.stream and select.select([self.stream], [], [], 0)[0]:
                     self.refresh()
                 due = self.deadline()
@@ -730,6 +783,8 @@ class Console:
                     chars.append(tail[0])
                 tail = tail[1:]
         text = clean(''.join(chars) + tail[:-6])[:4096-len(self.line)]
+        if self.planner and not self.planner.editing:
+            return True
         if not self.live and not self.pending and not (self.chat and self.chat.review):
             self.set_line(self.line[:self.pos]+text+self.line[self.pos:])
         return True
@@ -740,7 +795,7 @@ def paste(enabled):
     sys.stdout.flush()
 
 
-def run(thread=None):
+def run(thread=None, *, request=None):
     def start(screen):
         curses.set_escdelay(45)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
@@ -749,6 +804,10 @@ def run(thread=None):
             view = Console(screen)
             if thread is not None:
                 view.chat = Chat(thread)
+            if request is not None:
+                view.set_line('/plan ' + request)
+                if request:
+                    view.propose(plans.parse(request))
             try:
                 return view.loop()
             finally:

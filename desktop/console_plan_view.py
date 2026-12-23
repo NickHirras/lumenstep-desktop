@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Foreground review, editing, progress and guarded reversal in Lumen."""
+from concurrent.futures import ThreadPoolExecutor
+import curses
+
+import console_plans as plans
+
+ENTER = ('\n', '\r', curses.KEY_ENTER)
+ESC = ('\x1b', '\x03')
+
+
+class Planner:
+    def __init__(self, fetch, plan=None, *, source='On this device', receipts=()):
+        self.fetch = fetch
+        self.plan = plan
+        self.source = source
+        self.phase = 'draft' if plan else 'undo'
+        self.receipts = list(receipts)
+        self.index = self.scroll = 0
+        self.follow = True
+        self.editing = None
+        self.note = ''
+        self.outcomes = {}
+        self.future = None
+        self.cancel = False
+        self.cells = {}
+
+    @property
+    def running(self):
+        return self.phase in ('checking', 'running', 'reversing')
+
+    @property
+    def reversing(self):
+        return self.phase in ('undo', 'reversing', 'undone')
+
+    @property
+    def size(self):
+        return len(self.receipts if self.reversing else self.plan.steps)
+
+    def select(self, index):
+        self.index = max(0, min(index, self.size - 1))
+        self.follow = True
+
+    def _replace(self, rows, index):
+        self.plan = plans.prepare(rows, self.fetch)
+        self.select(index)
+        self.note = ''
+
+    def key(self, view, key):
+        if self.running:
+            if key in ESC:
+                self.cancel = True
+            return
+        try:
+            self._key(view, key)
+        except plans.ERRORS as exc:
+            self.note = str(exc)
+
+    def _key(self, view, key):
+        if self.editing:
+            if key in ESC:
+                self.editing = None
+                self.note = ''
+                view.set_line('')
+            elif key in ENTER:
+                rows = [list(s.argv) for s in self.plan.steps]
+                at = self.index + int(self.editing == 'add')
+                rows[at:at + int(self.editing == 'edit')] = plans.edit(view.line)
+                self._replace(rows, at)
+                self.editing = None
+                view.set_line('')
+            else:
+                view.edit(key)
+            return
+        if key in ESC:
+            if self.phase == 'review':
+                self.phase = 'draft'
+                self.note = ''
+            elif self.phase == 'undo' and self.plan:
+                self.phase = 'done'
+                self.select(0)
+            else:
+                view.planner = None
+                view.set_line('')
+                view.offset = 0
+                view.status()
+            return
+        if key == curses.KEY_MOUSE:
+            _, _, y, _, event = curses.getmouse()
+            if event & curses.BUTTON1_CLICKED and y in self.cells:
+                self.select(self.cells[y])
+            elif event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
+                self.scroll += -3 if event & curses.BUTTON4_PRESSED else 3
+                self.follow = False
+            return
+        if key in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+            self.scroll += max(1, view.screen.getmaxyx()[0]-12) * (-1 if key == curses.KEY_PPAGE else 1)
+            self.follow = False
+            return
+        if key in (curses.KEY_UP, curses.KEY_DOWN):
+            self.select(self.index + (1 if key == curses.KEY_DOWN else -1))
+            return
+        if self.phase in ('review', 'undo') and key == 'y':
+            self._start(view)
+        elif self.phase == 'done' and key == 'u' and self.receipts:
+            self.phase = 'undo'
+            self.select(0)
+        elif self.phase == 'draft':
+            rows = [list(s.argv) for s in self.plan.steps]
+            i = self.index
+            if key in ENTER:
+                # Re-resolve in case a missing app or device has become available.
+                self._replace(rows, i)
+                if self.plan.ready:
+                    self.phase = 'review'
+                    self.select(0)
+                else:
+                    self.select(next(j for j, s in enumerate(self.plan.steps) if s.error))
+                    self.note = 'Edit or remove the highlighted step.'
+            elif key in ('e', 'a'):
+                self.note = ''
+                self.editing = 'edit' if key == 'e' else 'add'
+                view.set_line(self.plan.steps[i].label if key == 'e' else '')
+            elif key == 'd':
+                if len(rows) == 1:
+                    raise ValueError('Use Esc to discard the last step.')
+                rows.pop(i)
+                self._replace(rows, i)
+            elif key in ('[', ']'):
+                j = i + (1 if key == ']' else -1)
+                if 0 <= j < len(rows):
+                    rows.insert(j, rows.pop(i))
+                    self._replace(rows, j)
+
+    def _start(self, view):
+        self.select(0)
+        self.outcomes = {}
+        self.note = ''
+        self.cancel = False
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lumen-plan')
+        if self.phase == 'undo':
+            self.phase = 'reversing'
+            view.plan_undo = []
+            self._dispatch()
+        else:
+            self.phase = 'checking'
+            self.future = self.pool.submit(plans.validate, self.plan, self.fetch)
+
+    def _dispatch(self):
+        if self.reversing:
+            self.future = self.pool.submit(plans.undo, self.receipts[-1-self.index], self.fetch)
+        else:
+            self.future = self.pool.submit(plans.apply_step, self.plan, self.index, self.fetch)
+
+    def tick(self, view):
+        """Keep curses responsive. Never queue a later action until the current one returns."""
+        if not self.future or not self.future.done():
+            return
+        future, self.future = self.future, None
+        try:
+            data = future.result()
+            if self.phase == 'checking':
+                self.phase = 'running'
+                if not self.cancel:
+                    self._dispatch()
+                    return
+            else:
+                token = data.get('undo')
+                if token and not self.reversing:
+                    label = data.get('undo_label') or self.plan.steps[self.index].label
+                    self.receipts.append(plans.Receipt(label, token))
+                    view.plan_undo = self.receipts.copy()
+                status = 'Requested' if data.get('requested') else 'Undone' if self.reversing else 'Done'
+                if data.get('skipped'):
+                    status = 'Partial'
+                self.outcomes[self.index] = (status, data['lines'])
+                if status == 'Partial' and not self.reversing:
+                    self.cancel = True
+        except plans.ERRORS as exc:
+            if self.phase == 'checking':
+                self.pool.shutdown()
+                self.phase = 'draft'
+                self.note = str(exc)
+                return
+            uncertain = isinstance(exc, (TimeoutError, ConnectionResetError)) or str(exc).startswith('Connection lost.')
+            self.outcomes[self.index] = ('Unknown' if uncertain else 'Failed', [str(exc)])
+            if not self.reversing:
+                self.cancel = True
+        if not self.cancel and self.index + 1 < self.size:
+            self.select(self.index + 1)
+            self._dispatch()
+            return
+        self.pool.shutdown()
+        self.phase = 'undone' if self.reversing else 'done'
+        self.follow = True
+        if self.phase == 'undone' and len(self.outcomes) < self.size:
+            view.plan_undo = self.receipts[:self.size-len(self.outcomes)]
+
+    def _controls(self):
+        if self.editing:
+            return 'Return  Save step    Ctrl+U  Clear    Esc  Cancel edit'
+        if self.phase == 'draft':
+            return 'Return  Review   e  Edit   a  Add   d  Remove   [ ]  Move   ↑↓  Select   Esc  Discard'
+        if self.phase == 'review':
+            return 'y  Run plan   Esc  Edit   PgUp/PgDn  Scroll'
+        if self.phase == 'undo':
+            return 'y  Undo these changes   Esc  Cancel'
+        if self.running:
+            return 'Stopping after the current step…' if self.cancel else 'Esc  Stop remaining steps'
+        return ('u  Review undo   ' if self.phase == 'done' and self.receipts else '') + 'Esc  Back   PgUp/PgDn  Scroll'
+
+    def draw(self, view, put, h, w, wrap, clip, width):
+        title = {'draft': 'Edit plan', 'review': 'Review plan', 'checking': 'Checking targets',
+                 'running': 'Running plan', 'undo': 'Review undo', 'reversing': 'Undoing changes',
+                 'done': 'Plan results', 'undone': 'Undo results'}[self.phase]
+        put(0, 2, 'lumen   /   ' + title, 'title')
+        for i, letter in enumerate('lumen'):
+            put(0, 2+i, letter, view.palette.ink(i/4))
+        if width(title) + width(self.source) + 17 < w:
+            put(0, w-2-width(self.source), self.source, 'muted')
+        put(1, 1, '─' * (w-3), 'rule')
+        count = len(self.outcomes)
+        if self.running or self.phase in ('done', 'undone'):
+            span = max(4, min(32, w-15))
+            put(2, 3, f'{count:2}/{self.size:<2}', 'accent')
+            for i in range(span):
+                filled = i < span * count // self.size
+                put(2, 10+i, '━' if filled else '─', view.palette.ink(i/span) if filled else 'rule')
+        elif self.reversing:
+            put(2, 3, 'Keep later changes. Apps and Bluetooth connections stay as they are.', 'warning')
+        else:
+            blocked = sum(bool(s.error) for s in self.plan.steps)
+            summary = ('1 step' if self.size == 1 else f'{self.size} steps')
+            summary += f'   ·   Needs editing ({blocked})' if blocked else '   ·   No changes yet'
+            put(2, 3, summary, 'warning' if blocked else 'accent')
+
+        rows = []
+        bounds = []
+        for i in range(self.size):
+            selected = i == self.index
+            start = len(rows)
+            if self.reversing:
+                label, detail, error = self.receipts[-1-i].label, (), ''
+            else:
+                step = self.plan.steps[i]
+                label, detail, error = step.label, step.lines, step.error
+            tone, marker = 'muted', f'{i+1:02}'
+            if self.phase != 'undo' and i in self.outcomes:
+                status, detail = self.outcomes[i]
+                marker, tone = {'Failed': ('× ', 'error'), 'Partial': ('! ', 'warning'),
+                                'Unknown': ('? ', 'warning'),
+                                'Requested': ('↗ ', 'accent')}.get(status, ('✓ ', 'good'))
+                label = status + '  ' + label
+            elif self.phase in ('done', 'undone'):
+                label, detail = 'Skipped  ' + label, ()
+            elif self.running and selected:
+                marker, tone = '› ', 'accent'
+            elif error:
+                marker, tone, detail = '! ', 'warning', (error,)
+            elif not self.reversing and self.phase in ('draft', 'review'):
+                label += '   ·   ' + ('Undo available' if step.reversible else 'No undo')
+            for j, line in enumerate(wrap(label, w-11, True)):
+                rows.append((i, marker if j == 0 else '', tone, line, 'title' if selected else 'text', True))
+            for line in detail:
+                for part in wrap(line, w-11, True):
+                    rows.append((i, '', tone, part, 'warning' if error or tone == 'error' else 'muted', False))
+            bounds.append((start, len(rows)))
+            rows.append((i, '', tone, '', 'text', False))
+
+        top = h-5
+        space = max(1, top-4)
+        if self.follow:
+            start, end = bounds[self.index]
+            if start < self.scroll or end > self.scroll+space:
+                self.scroll = start if end-start > space or start < self.scroll else end-space
+        self.scroll = max(0, min(self.scroll, len(rows)-space))
+        self.cells = {}
+        for y, (i, mark, tone, text, style, header) in enumerate(rows[self.scroll:self.scroll+space], 4):
+            self.cells[y] = i
+            if i == self.index and header:
+                put(y, 1, '▌', view.palette.ink(i/self.size))
+                put(y, 2, ' ' * (w-4), view.palette.selection(0))
+                style = view.palette.selection(0)
+            put(y, 3, mark, tone if i != self.index else style)
+            put(y, 7, text, style)
+        if len(rows) > space:
+            put(2, w-6, ('↑' if self.scroll else ' ') + ('↓' if self.scroll+space < len(rows) else ' '), 'accent')
+        if self.note:
+            put(top, 2, self.note, 'warning')
+        for x in range(1, w-2):
+            put(top+1, x, '─', 'warning' if self.phase in ('review','undo') else view.palette.ink(x/(w-3)))
+        cursor = 1
+        if self.editing:
+            put(top+2, 1, '❯', 'accent')
+            before = clip(view.line[:view.pos][::-1], w-8)[::-1]
+            cursor = 4 + width(before)
+            put(top+2, 4, before + view.line[view.pos:] or 'Describe a step or type /quiet 30m', 'text')
+        else:
+            controls = self._controls()
+            if w < 89 and self.phase == 'draft':
+                controls = 'Enter Review  e Edit  a Add  d Remove  [ ] Move' if w >= 52 else 'Enter Review  e Edit'
+            put(top+2, 2, controls, 'warning' if self.phase in ('review', 'undo') else 'accent')
+        put(top+3, 1, '─' * (w-3), 'rule')
+        hint = self._controls() if self.editing else 'PgUp/PgDn  Scroll   ·   Changes require confirmation'
+        if self.phase == 'draft' and not self.editing:
+            hint = '↑↓ Select   Esc Discard   PgUp/PgDn Scroll' if w >= 52 else 'a Add  d Drop  [ ] Move  Esc Back'
+        if self.phase == 'review':
+            hint = 'PgUp/PgDn  Scroll   ·   Targets are checked again before running'
+        if self.running or self.phase in ('done', 'undone'):
+            hint = 'Requested changes may still be pending. Check the device to verify.' if any(
+                status == 'Requested' for status, _ in self.outcomes.values()) else (
+                    'Later changes are preserved.' if self.reversing else 'Completed actions stay in effect.')
+        put(top+4, 2, hint, 'muted')
+        view.screen.move(top+2, cursor)
+        view.screen.refresh()

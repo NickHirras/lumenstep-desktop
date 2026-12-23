@@ -23,6 +23,7 @@ WATCH = ('status', 'jobs', 'windows', 'workspace', 'audio', 'network', 'power',
          'bluetooth', 'displays', 'privacy', 'notifications', 'logs')
 HELP = {
     'status': COMMAND_HELP['status'],
+    'plan': ('REQUEST [--dry-run]', 'Turn a request into editable desktop steps'),
     'apps': ('[SEARCH]', 'Find applications in All Apps'),
     'open': ('APP… | --stdin --app Editor', 'Open apps or send piped text to Editor'),
     'windows': ('[list|focus TARGET|move TARGET DESK|tile TARGET POSITION]', 'Find, move and tile windows'),
@@ -213,6 +214,10 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd == 'plan':
+            lines.extend(['Try “Switch to dark mode and silence notifications for one hour”.',
+                          'Use --dry-run or --json for a local preview. A terminal opens the editor.',
+                          'In Lumen, /undo plan reviews the last reversible steps.'])
         if cmd == 'scene':
             lines.extend(f'edit NAME {field} ' + ('PATH|off' if field == 'document' else '|'.join(values) or 'DESK')
                          for field, values in SCENE_FIELDS.items())
@@ -265,6 +270,11 @@ def execute(argv, *, interactive=False):
     verb, *args = argv
     if not interactive and verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
         return execute(['scene', 'apply', args[0]], interactive=interactive)
+    if verb == 'plan':
+        import console_plans as plans
+        if args[-1:] == ['--dry-run']:
+            args = args[:-1]
+        return plans.prepare(plans.parse(' '.join(args)), rpc).report()
     if verb == 'chat':
         raise ValueError('Use lumen chat [new|ID] in an interactive terminal.')
     if verb == 'trigger':
@@ -350,6 +360,10 @@ def main(args):
             return 0
         elif args[1:] in (['--help'], ['-h']):
             args = ['help', args[0]]
+        if (args[0] == 'plan' and args[-1] != '--dry-run' and not as_json
+                and sys.stdin.isatty() and sys.stdout.isatty()):
+            from console_tui import run
+            return run(request=' '.join(args[1:]))
         if args[0] == 'chat' and not as_json and len(args) <= 2 and sys.stdin.isatty() and sys.stdout.isatty():
             from console_tui import run
             return run(args[1] if len(args) == 2 else '')
@@ -398,7 +412,7 @@ def main(args):
                 return 1
             return subprocess.call(data['exec'], cwd=data['checkout'])
         emit(data, as_json)
-        return int(bool(data.get('error')))
+        return int(bool(data.get('error')) or (args[0] == 'plan' and not data['ready']))
     except (ValueError, RuntimeError, OSError, EOFError) as exc:
         emit({'error': str(exc)}, as_json)
         return 2 if isinstance(exc, ValueError) else 1

@@ -6,6 +6,63 @@ In a 256-color terminal the wordmark and prompt light up briefly on launch. The 
 
 From a checkout, run `./lumen console`. Its local tools work on a TTY or in another desktop. Live commands need the corresponding LumenStep shell running on this Wayland display. Try `./lumen desktop` for a disposable preview, open Terminal inside it and run `lumen`.
 
+## Plan a desktop task
+
+Type a request at the Lumen prompt, or start with `/plan` to make the intent explicit. Try this on any desktop.
+
+```text
+Switch to dark mode and silence notifications for thirty minutes.
+```
+
+The local English parser builds an editable sequence. It looks up targets on this desktop. It sends nothing to an agent and leaves the request out of command recall. Use a slash for direct commands such as `/open Editor`.
+
+For a longer example, save a Writing scene, put a file called Notes.md in Documents and pair your headphones in Settings.
+
+```text
+Set up my writing environment, silence notifications for two hours, open my notes and connect my headphones.
+```
+
+Check the exact scene, file and Bluetooth device in the proposal. Missing, ambiguous or unsupported instructions block the plan. Use **↑↓** or click to select a step. Press **e** to edit it, **Ctrl+U** to clear the line, then type a replacement such as `quiet for one hour` or `/quiet 1h`. Return saves the edit. **a** adds a step below the selection, **d** removes it, and **[** or **]** moves it up or down. Use Page Up and Page Down to read longer plans.
+
+**Return** opens the final review. **Esc** goes back to editing or discards a draft. Press **y** only after checking the review. Lumen rechecks every target before starting and checks each step again before applying it. If a later step fails, remaining actions stop. During a run, Esc stops the steps that have yet to start. A **Requested** result means an app or service received the request. Check it there for completion.
+
+Press **u** at the results or use `/undo plan` in the same console to review reversal of the last reversible changes. Confirm with **y**. Undo works backwards, preserves later changes and restores only the time remaining on a previous quiet timer. Opened apps and documents stay open. Bluetooth changes stay in effect. Device and workspace requests can take time to settle. A replaced scene or a restarted desktop can make an undo unavailable.
+
+### Supported plan steps
+
+| Request | Editable command |
+| --- | --- |
+| Restore my Writing layout | `/scene apply Writing` |
+| Run my Morning workflow | `/run Morning` |
+| Switch to the Studio workspace | `/workspace switch Studio` |
+| Turn on dark mode | `/theme dark` |
+| Pause notifications for two hours | `/quiet 2h` |
+| Open Calendar | `/open Calendar` |
+| Open my notes | `/notes ~/Documents/Notes.md` |
+| Set volume to 35 percent | `/audio volume 35` |
+| Mute audio | `/audio mute` |
+| Set output to Desk Speakers | `/audio use "Desk Speakers"` |
+| Connect my headphones | `/bluetooth connect "Studio Headphones"` |
+
+Use quotes for names containing punctuation or words such as “and”. Notes must be readable, non-executable `.md` or `.txt` files without symlinks. Bare names use the document picker below. The shell checks file identity without reading the contents. A unique partial Bluetooth name works. The resolved ID is visible before approval.
+
+A plan has at most 32 steps after expanding supported workflows. When setting up a named environment Lumen looks for a scene first, then a matching workflow. A scene supplies the workspace. Explicit appearance, quiet mode and audio output steps take precedence over the corresponding scene settings. Choose one step per setting and one action per Bluetooth device. Edit conflicting steps before continuing. Shell commands, developer tools, credentials, arbitrary settings and background triggers are outside the planner.
+
+### Ask Assistant for a proposal
+
+In an idle Safe Mode chat, type a request and press **Ctrl+Y**. Review the exact message and provider before pressing **y** to send. This uses your existing Assistant conversation and its permissions. The message asks for a proposal without tool use. Like other chat messages, it goes to your selected provider.
+
+When the reply finishes, press **Ctrl+Y** with an empty composer to inspect the proposal. Lumen accepts a complete reply containing only one fenced `lumen` block with one slash command per line. It checks every step locally. A reply never starts a plan. Edit, review and approve it separately. Esc returns to the conversation.
+
+### Preview from a shell
+
+```sh
+lumen plan "Switch to dark mode and pause notifications for 30 minutes" --dry-run
+lumen plan "Open Calendar and mute audio" --json
+```
+
+Omit the flags in an interactive terminal to open the editor. Both flags and non-interactive invocations always preview. JSON includes `ready`, the resolved arguments, effects, undo availability and errors. A blocked plan returns nonzero. Shell history and process arguments can include your request, so use the Lumen prompt for private text.
+
 ## Pick a target
 
 At an empty prompt, type **@** to pick a window, app, folder, audio output, paired device or workspace. Tab fills a command and opens the matching list. You can also start with `/windows tile @`, `/open @`, `/audio input use @` or `/files @`. Type part of a label to filter. Tab or click to insert a target, then review the command before pressing Return. Window and device choices use IDs so identical names stay distinct.
@@ -146,4 +203,4 @@ Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/
 * `/dev local-packages` builds timestamped packages. `/dev local-install` prints the proposed upgrade. The separate `/dev upgrade-local` runs `./lumen local-install --apply` after confirmation and leaves APT in control of installation.
 * `lumen dev TASK --json` prints the plan without running it. For unattended builds, use the original `./lumen TASK` entry point.
 
-Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.
+Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.

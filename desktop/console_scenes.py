@@ -298,7 +298,7 @@ def _save(desktop, windows):
     return scene, targets, skipped
 
 
-def _scene(desktop, args, windows):
+def _scene(desktop, args, windows, overrides=()):
     path, library = _library()
     if args in ([], ['list']):
         scenes = sorted(library, key=str.casefold)
@@ -375,7 +375,7 @@ def _scene(desktop, args, windows):
             if slot['app'] not in portable:
                 lines.append(f'@{wid} {slot["app"]} · {_describe(slot)} · this session only')
         return dict(lines=[*lines, *skipped], scene=scene, skipped=skipped)
-    return _apply(desktop, windows, scene, name, preview, revision, targets, skipped)
+    return _apply(desktop, windows, scene, name, preview, revision, targets, skipped, overrides)
 
 
 def _preferences(desktop, changes, skipped):
@@ -392,14 +392,20 @@ def _preferences(desktop, changes, skipped):
         desktop.settings.publish()
 
 
-def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
+def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, overrides):
     ws = desktop.workspaces
     desk = _one([w for w in ws.workspaces if w['name'] == scene['desk']], 'workspace')
     current = _prefs(desktop)
+    # A separate reviewed plan step owns these settings. Avoid binding this
+    # preview to a value that an earlier step is explicitly going to change.
+    if 'quiet' in overrides:
+        current.pop('dnd')
+    if 'theme' in overrides:
+        current.pop('mode')
     prefs = {k: (v, scene[k]) for k, v in current.items()
              if v is not None and scene[k] is not None and v != scene[k]}
     plan, matched, launches = [], {}, []
-    if current['dnd'] is None:
+    if 'dnd' in current and current['dnd'] is None:
         skipped.append('Keeping timed Do Not Disturb')
     for wid, slot in targets:
         app = slot['app']
@@ -437,12 +443,15 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
     details = [f'Switch to {desk["name"]}'] if switch else []
     details.extend(f'@{w["id"]} {w["app_id"].removeprefix("Lumen")} → {desk["name"]} · {_describe(s)}'
                    for w, s in plan)
-    routes, route_details = options.plan_routes(desktop.settings, scene.get('audio', {}), skipped)
+    audio = scene.get('audio', {}).copy()
+    if 'audio' in overrides:
+        audio.pop('sink', None)
+    routes, route_details = options.plan_routes(desktop.settings, audio, skipped)
     # A terminal may hold a preview open while windows close or settings change.
     # Bind the review to the exact participants without retaining window titles.
     epoch = _connection(desktop)
     review = [epoch, name, scene, targets, current, desk['id'], ws.active_id, ws.last_switch['seq'],
-              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details, launches, routes, route_details]
+              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details, launches, routes, route_details, overrides]
     fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
     if revision is not None and revision != fingerprint:
         raise ValueError('Scene or desktop changed. Preview the scene again.')
@@ -535,6 +544,23 @@ def handle(desktop, argv, windows=None):
             return _windows(desktop, args, windows)
         case ['scene', *args]:
             return _scene(desktop, args, windows)
+        case ['_plan_scene', name, mask, *flags]:
+            overrides = mask.split(',') if mask else []
+            if (overrides != sorted(set(overrides) & {'theme', 'quiet', 'audio'})
+                    or not (flags == ['--dry-run'] or (len(flags) == 2 and flags[0] == '--revision'))):
+                raise ValueError('Review the scene and its plan overrides first.')
+            result = _scene(desktop, ['apply', name, *flags], windows, overrides)
+            if not result['preview'] and result['changes']:
+                result['undo_label'] = f'Restore layout and settings from before {name}'
+                result['undo'] = desktop.console_undo['receipt'] = 'scene-' + secrets.token_hex(16)
+            return result
+        case ['_plan', 'undo', token]:
+            # Verify after the asynchronous snapshot, not just when it was requested.
+            if (getattr(desktop, 'console_undo', None) or {}).get('receipt') != token:
+                raise ValueError('This scene was replaced or already undone.')
+            # Consume before dispatch, including a partial failure.
+            desktop.console_undo.pop('receipt')
+            return _undo(desktop, windows)
         case ['undo']:
             return _undo(desktop, windows)
     raise ValueError('Use undo without arguments.')

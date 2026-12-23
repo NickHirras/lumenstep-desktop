@@ -134,6 +134,52 @@ def main():
     wait_for(lambda: placement() == 'floating')
     type_in('/clear', 'Return')
     wait_for(lambda: call('bluetooth')['devices'])
+    # Plan from English, edit a step, check the approval boundary, then undo.
+    notes = Path.home()/'Documents'/'Notes.md'
+    notes.parent.mkdir(exist_ok=True)
+    notes.write_text('# Writing session')
+    request = ('Set up my writing environment, silence notifications for two hours, '
+               'open my notes and connect my headphones.')
+
+    def headphones():
+        return next(d['connected'] for d in call('bluetooth')['devices'] if d['name'] == 'Studio Headphones')
+
+    call('bluetooth', 'disconnect', 'Studio Headphones')
+    wait_for(lambda: not headphones())
+    before = call('theme')['value']
+    preview = call('plan', request)
+    assert preview['ready'] and [s['argv'][0] for s in preview['steps']] == ['scene','quiet','notes','bluetooth']
+    assert not headphones() and not call('quiet')['dnd']
+    type_in(request, 'Return')
+    shot('plan')
+    type_in('', 'Down')
+    type_in('e')
+    ctrl('u')
+    type_in('Silence notifications for one hour', 'Return')
+    type_in('', 'Return')
+    shot('plan-review')
+    assert placement() == 'floating' and not call('quiet')['dnd'] and not headphones()
+    type_in('y')
+    wait_for(headphones)
+    wait_for(lambda: any(notes.name in w['title'] for w in call('windows')['windows']))
+    assert 3500 < call('quiet')['remaining_seconds'] <= 3600
+    assert placement() == 'left'
+    call('windows', 'focus', '@Terminal')
+    time.sleep(.5)
+    shot('plan-result')
+    type_in('u')
+    shot('plan-undo')
+    type_in('y')
+    wait_for(lambda: placement() == 'floating')
+    assert call('theme')['value'] == before and not call('quiet')['dnd'] and headphones()
+    time.sleep(.4)
+    type_in('', 'Escape')
+    type_in('Switch to dark mode and organize all my bookmarks', 'Return')
+    type_in('', 'Return')
+    shot('plan-blocked')
+    type_in('', 'Escape')
+    assert call('theme')['value'] == before
+    type_in('/clear', 'Return')
     type_in('/bluetooth', 'Return')
     type_in('', 'Tab', 'Down')
     shot('devices')
@@ -210,6 +256,30 @@ def main():
     shot('recovery')
     assert 'report' in call('recover', 'report')
     fixture = runtime / 'lumen-assistant-test.json'
+    fixture.write_text(json.dumps({'reply': '```lumen\n/quiet off\n/theme light\n```', 'delay_ms': 10}))
+    type_in('/chat new', 'Return')
+    agent = call('assistant', 'list')['threads'][0]['id']
+    type_in('Bring notifications back and switch to light mode')
+    ctrl('y')
+    assert not call('assistant', 'read', agent)['messages']
+    type_in('y')
+    wait_for(lambda: len(call('assistant', 'read', agent)['messages']) == 2)
+    wait_for(lambda: not call('assistant', 'read', agent)['running'])
+    time.sleep(.5)
+    ctrl('y')
+    shot('plan-agent')
+    type_in('', 'Return')
+    assert call('quiet')['dnd']
+    type_in('y')
+    wait_for(lambda: not call('quiet')['dnd'])
+    time.sleep(.5)
+    type_in('u')
+    type_in('y')
+    wait_for(lambda: call('quiet')['dnd'])
+    time.sleep(.5)
+    type_in('', 'Escape')
+    type_in('', 'Escape')
+    type_in('/clear', 'Return')
     fixture.write_text(json.dumps({'reply': '## Save your writing layout\nArrange your windows, then run this in Lumen.\n```text\n/scene save Writing\n```\n- Use /scene Writing to review the changes.\n- Use /undo to reverse the restore.', 'delay_ms': 95}))
     type_in('/chat new', 'Return')
     tid = call('assistant', 'list')['threads'][0]['id']

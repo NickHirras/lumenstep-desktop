@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Local English requests become editable proposals, without looking up or executing targets."""
+import re
+
+_QUOTED = re.compile(r'''(?<![^\s,;])(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’)(?=$|[\s,;.!?])''')
+_BAD_QUOTE = re.compile(r'''["“”‘]|(?<!\w)['’]|['’](?!\w)''')
+_SEPARATOR = re.compile(r'[,;]|[.!?](?=\s|$)|(?<!\S)(?:and(?:\s+then)?|then)(?=\s|$)|$', re.I)
+_CONDITIONAL = re.compile(r'\b(?:if|unless|when|whenever|until|before|after|otherwise|except|instead|or)\b', re.I)
+_COURTESY = re.compile(r'^(?:(?:can|could|would|will) you )?(?:(?:please|kindly) )?', re.I)
+_NUMBERS = {word: i for i, word in enumerate(
+    'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
+    'sixteen seventeen eighteen nineteen twenty'.split(), 1)}
+_NUMBERS.update({'a': 1, 'an': 1, 'thirty': 30, 'forty-five': 45, 'sixty': 60, 'ninety': 90})
+
+
+def _duration(value):
+    if not value:
+        return 'on'
+    if value in ('half an hour', 'half hour'):
+        return '30m'
+    match = re.fullmatch(r'([a-z-]+|[0-9]{1,4}) *(h(?:ours?|rs?)?|m(?:inutes?|ins?)?)', value)
+    if not match:
+        return None
+    amount, units = match.groups()
+    n = int(amount) if amount.isdecimal() else _NUMBERS.get(amount, 0)
+    if 0 < n <= (24 if units.startswith('h') else 1440):
+        return f'{n}{units[0]}'
+
+
+def _setting(text):
+    dnd = r'(?:do not disturb|dnd|quiet mode)'
+    if re.fullmatch(rf'(?:(?:turn|switch) off|disable|stop) {dnd}|(?:(?:turn|switch) )?{dnd} off|'
+                    r'(?:resume|allow|unmute|enable|turn on) notifications', text):
+        return ['quiet', 'off']
+    match = re.fullmatch(rf'(?:(?:(?:turn|switch) on|enable|start) {dnd}|(?:(?:turn|switch) )?{dnd}(?: on)?|'
+                         r"(?:silence|pause|mute|quiet|disable|turn off) (?:my )?notifications|"
+                         r"quiet|(?:do not|don['’]t) disturb me)(?: for (?:the next )?(.+))?", text)
+    if match and (duration := _duration(match[1])):
+        return ['quiet', duration]
+    match = re.fullmatch(r'(?:(?:set|change|switch|use|apply|enable|turn on) (?:the |my )?'
+                         r'(?:(?:appearance|theme) )?(?:to )?)?'
+                         r'(dark|light|auto|automatic)(?: mode| theme| appearance)?', text)
+    if match:
+        return ['theme', 'auto' if match[1] == 'automatic' else match[1]]
+    match = re.fullmatch(r'(?:(?:set|change|turn|lower|raise) )?(?:my |the )?(?:output |speaker )?volume '
+                         r'(?:(?:up |down )?to )?([0-9]{1,3})(?:%| percent)?', text)
+    if match and int(match[1]) <= 100:
+        return ['audio', 'volume', str(int(match[1]))]
+    match = re.fullmatch(r'(mute|unmute)(?: (?:my |the )?(?:speakers|audio|sound|volume))?', text)
+    if match:
+        return ['audio', match[1]]
+
+
+# Keep explicit noun phrases ahead of generic ones ("start my Evening workflow").
+_NAMED = (
+    (r'(?:run|start|play) (?:my |the )?(?:workflow (?:named |called )?(.+)|(.+) workflow)', ('run',)),
+    (r'run (?:my |the )?(.+)', ('run',)),
+    (r'(?:set up|setup|apply|restore|activate|load|switch to|start) (?:my |the )?'
+     r'(?:(?:scene|layout|environment) (?:named |called )?(.+)|(.+) (?:scene|layout|environment))', ('scene', 'apply')),
+    (r'(?:restore|set up|apply) (?:my |the )?(.+)', ('scene', 'apply')),
+    (r'(?:change|switch) (?:my |the )?(?:workspace|desk|desktop)s? to (.+)', ('workspace', 'switch')),
+    (r'(?:switch to|go to|move to|activate) (?:my |the )?'
+     r'(?:(?:workspace|desk|desktop) (.+)|(.+) (?:workspace|desk|desktop))', ('workspace', 'switch')),
+    (r'(?:connect|reconnect) (?:to )?(?:my |the )?(?:bluetooth )?(.+?)(?: via bluetooth)?',
+     ('bluetooth', 'connect')),
+    (r'disconnect (?:from )?(?:my |the )?(?:bluetooth )?(.+?)(?: from bluetooth)?',
+     ('bluetooth', 'disconnect')),
+    (r'(?:(?:set|switch|change) (?:my |the )?(?:audio |sound )?output to (?:my |the )?(.+)'
+     r'|use (?:my |the )?(.+) (?:for audio|as (?:my |the )?(?:audio )?output))', ('audio', 'use')),
+    (r'(?:open|show) (?:my |the )?(?:(?:document|file) (.+)|(.+\.(?:md|txt)|notes))', ('notes',)),
+    (r'(?:open|launch|start) (?:my |the )?(?:app )?(.+)', ('open',)),
+)
+
+
+def _intent(clause, app_list):
+    text = _COURTESY.sub('', clause).strip()
+    text = re.sub(r' +please$', '', text, flags=re.I)
+    setting = _setting(' '.join(text.casefold().split()))
+    if setting:
+        return setting
+    for pattern, command in _NAMED:
+        match = re.fullmatch(pattern, text, re.I)
+        if not match:
+            continue
+        target = next(value for value in match.groups() if value).strip()
+        if _QUOTED.fullmatch(target):
+            target = target[1:-1]
+        elif _BAD_QUOTE.search(target):
+            return None
+        if not target.strip() or target.startswith('-'):
+            return None
+        if command == ('open',) and target.casefold().endswith(('.md', '.txt')):
+            return ['notes', target]
+        if command[0] == 'bluetooth' and re.search(r'\b(?:wi-?fi|vpn|network|internet)\b', target, re.I):
+            return None
+        return [*command, target]
+    # A list such as "open Mail and Calendar" may omit its repeated verb.
+    # Never infer another action from a sentence or a multiword instruction.
+    if app_list and (_QUOTED.fullmatch(text) or
+                     text[:1].isupper() and re.fullmatch(r'[\w.-]+', text)):
+        return _intent('open ' + text, False)
+
+
+def parse(text):
+    """Keep unrecognized clauses editable. Never infer a subset of a conditional request."""
+    if not isinstance(text, str) or not text.strip() or not text.isprintable() or len(text) > 4096:
+        raise ValueError('Use a single line of up to 4096 printable characters.')
+    text = text.strip()
+    # Mask quotes without moving offsets, so punctuation inside names stays literal.
+    masked = _QUOTED.sub(lambda m: '_' * len(m[0]), text)
+    if (_BAD_QUOTE.search(masked) or _CONDITIONAL.search(masked)
+            or re.search(r'\b(?:and|then)[.!?]*$', masked, re.I)
+            or re.search(r"[|$`<>\\]|&&|\b(?:never|without|avoid|skip|no)\b|"
+                         r"\b(?:not|don['’]t)\b(?! disturb\b)", masked, re.I)):
+        return [['?', text]]
+    result = []
+    start = 0
+    app_list = False
+    for sep in _SEPARATOR.finditer(masked):
+        clause = text[start:sep.start()].strip()
+        start = sep.end()
+        if clause and clause.casefold() != 'please':
+            row = _intent(clause, app_list) or ['?', clause]
+            result.append(row)
+            app_list = row[0] == 'open'
+        if sep[0].casefold() not in (',', 'and'):
+            app_list = False
+    return result or [['?', text]]

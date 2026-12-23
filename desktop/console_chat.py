@@ -264,4 +264,4 @@ class Chat:
         tools = ' Ctrl+T  Tools  ' if any(m['tools'] for m in self.state['messages']) else ''
         if self.state['running']:
             return tools + ' Ctrl+X  Stop   Ctrl+O  Assistant   Esc  Leave running'
-        return ' Return  Review  ' + tools + ' Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'
+        return ' Return  Review  ' + tools + ' Ctrl+Y  Plan   Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'
