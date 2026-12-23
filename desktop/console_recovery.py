@@ -6,10 +6,10 @@ import re
 from console_cli import CHOICES, HELP, INTERACTIVE, candidates
 
 
-def corrections(verb):
+def corrections(verb, *, public=False):
     # Only the top-level vocabulary is local. Never fetch argument completions
     # or expand a custom template to offer a spelling correction.
-    vocabulary = candidates([], interactive=True)
+    vocabulary = HELP | INTERACTIVE if public else candidates([], interactive=True)
     names = get_close_matches(verb.casefold(), vocabulary, n=3, cutoff=.56)
     return [('/' + name, vocabulary[name][1]) for name in names]
 
@@ -65,8 +65,9 @@ def offer(view, line, argv, exc):
             return False
         # Never splice through a quoted or escaped command name.
         if line.lstrip()[1:].split(maxsplit=1)[0] == verb:
-            options = corrections(verb)
-        hint = 'Unknown command. Did you mean…' if options else 'Unknown command. Use /help to browse commands.'
+            options = corrections(verb, public=view.hide_suggestions)
+        error = 'Unknown command. Did you mean…' if options else 'Unknown command. Use /help to browse commands.'
+        hint = ''
     else:
         hint = advice(argv, error)
         if not hint:
@@ -74,7 +75,8 @@ def offer(view, line, argv, exc):
     view.set_line(line)
     view.corrections = options
     view.append([error], 'error')
-    view.append([hint], 'muted')
+    if hint:
+        view.append([hint], 'muted')
     # Do not fetch completions or let ordinary completion override a correction.
     view.dismissed = True
     return True

@@ -35,6 +35,22 @@ In a chat, start an attachment with **Ctrl+V**, then use **Ctrl+O** in the path 
 
 Use **Ctrl+B** and **Ctrl+F** to move the divider in wide command, file, status and task board views. Narrowing the terminal collapses the second pane and preserves your selection.
 
+## Search the desktop
+
+Type `/find editor` to look for an open Editor window, an app or a file with “editor” in its name. Start with `/find` to browse everything available. Results are grouped by windows, files, applications, System Settings pages, conversations and workflows. Type to narrow the matches, **Ctrl+U** to clear the query and **Esc** to leave.
+
+Use **↑↓** to select a match. **Enter** focuses a window, reveals a file in Files, launches an app, opens a settings page, resumes a conversation or shows a workflow for review. **→** shows actions. **Tab** puts the command in the prompt so you can edit it. Lumen checks that the same item is still available before acting.
+
+Search runs locally and matches names, titles and IDs. It skips message bodies and file contents. It checks the first 256 entries directly inside each of your home, Documents, Downloads and current project folders (or working directory if no project is selected). Hidden files and symbolic links are skipped. The workflow scan also checks up to 256 entries. Use **Ctrl+O** to browse other folders.
+
+## Browse command output
+
+At an empty prompt, press **Ctrl+T** or run `/transcript`. The newest result comes first. Type to search command headings and output together, or start with `/transcript storage`. **Enter** expands a result. Use **Page Up** and **Page Down** to read it, **c** to copy the output and **Esc** to collapse it. **→** opens actions from the list.
+
+**Tab** brings an eligible command back to the prompt. Edit it or press **Enter** to run it again. Only commands still in history with their arguments visible in the transcript can be recalled this way. For a private path such as `/files ~/Work`, use **↑** at the prompt instead.
+
+The transcript uses the last 600 lines of prompt output in memory. **Ctrl+L**, `/clear` and changing sessions clear it. Search terms for `/find` and `/transcript` stay out of command history. Both views hide results during screen sharing or when Lumen cannot confirm desktop privacy.
+
 ## Choosing from a list
 
 Try `/apps`, type `edit` and press **Enter** to open the highlighted app. For windows, enter `/windows` and type part of the app name or title. If two names match, use the ID shown alongside the selection.
@@ -61,9 +77,19 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | **Ctrl+O** | Choose a local file or project folder at the main prompt. |
 | **↑** and **↓** | Step through previous commands. Edit the line or press **Enter** to run it again. **↓** past the newest command or **Esc** restores your draft and cursor. |
 | **Ctrl+R** | Search command history. **Return** or **Tab** recalls the selection. **Esc** restores your draft. |
+| **Ctrl+T** | Search command output from an empty prompt. |
+| **Ctrl+←** and **Ctrl+→** | Move by word. |
+| **Ctrl+W** and **Ctrl+K** | Delete the previous word or delete to the end of the line. |
+| **Ctrl+U** and **Ctrl+Y** | Clear the draft or restore the most recently deleted text from Ctrl+W, Ctrl+K or Ctrl+U. |
+| **Ctrl+_** | Undo an edit in the current draft. |
+| **Alt+.** | Insert the last argument from the most recent eligible command that has one. |
 | **Shift+Return** | Insert a line break. Use **Ctrl+N** if your terminal treats **Shift+Return** as **Return**. |
 | **Page Up** and **Page Down** | Scroll through a long result or review. |
 | **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. Type `/exit` or `/quit` at the command prompt, or press **Ctrl+D** at an empty prompt to exit Lumen. |
+
+Try `/files ~/Do` and press **Tab** to complete a folder. Keep typing after the slash to go deeper. Lumen quotes names with spaces. The menu favors frequent commands within the same match quality. **Tab** accepts the selected menu item. **→** accepts the dimmed text, which can include arguments from your most recent matching command. Neither key runs the command. When the desktop reports screen sharing, Lumen hides personal suggestions and prompt recall.
+
+If you type `/windwos` and press **Enter**, choose a correction with **↑↓**, then **Enter** or **Tab**. Your arguments stay in place for editing. Press **Esc** to dismiss corrections. For a missing argument or ambiguous device, check the guidance above the prompt.
 
 Try `/help windows`, then press **↑**. Replace `windows` with `apps` and press **Enter**. Press **↑** twice to return to `/help windows`. If a list of suggestions is open, **↑↓** move the selection. Press **Esc** to close it first. In a multiline draft, the arrows move between lines.
 

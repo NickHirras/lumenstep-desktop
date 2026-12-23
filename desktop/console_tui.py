@@ -322,6 +322,7 @@ class Console:
                   or state.get('locked') or state.get('redacted'))
         if bool(hidden) != self.hide_suggestions:
             self.cache.clear()
+            self.corrections = []
             self.options = []
             self.ghost = self.history_ghost = ''
             self.selected = 0
@@ -438,11 +439,11 @@ class Console:
             return matches(recent, self.line)
         if self.dismissed or not self.line or self.pos != len(self.line):
             return []
-        prefix, part = composer.split(self.line, self.message)
-        head = prefix.removeprefix('/').strip()
-        if not prefix:
-            part = part.removeprefix('/')
         try:
+            prefix, part = composer.split(self.line, self.message)
+            head = prefix.removeprefix('/').strip()
+            if not prefix:
+                part = part.removeprefix('/')
             if self.message:
                 if not part.startswith('@'):
                     return []
@@ -806,6 +807,7 @@ class Console:
         word = self.options[index][0]
         if self.corrections:
             self.set_line(console_recovery.replace_command(self.line, word), editing=True)
+            self.dismissed = True
         elif self.search is not None:
             self.set_line(word)
             self.dismissed = True
@@ -1656,7 +1658,7 @@ class Console:
                 if change[0] != self.line:
                     self.selected = 0
                     self.navigated = self.dismissed = False
-                    self.ghost = ''
+                    self.ghost = self.history_ghost = ''
                 self.line, self.pos = change
                 return
         if key in (curses.KEY_LEFT, '\x02'):

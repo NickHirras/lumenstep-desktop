@@ -5,6 +5,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -68,10 +69,10 @@ def _library(*, writing=False):
         os.close(directory)
 
 
-def names():
+def names(*, limit=None):
     try:
         with _library() as directory, os.scandir(directory) as entries:
-            return sorted(entry.name[:-5] for entry in entries
+            return sorted(entry.name[:-5] for entry in islice(entries, limit)
                           if entry.name.endswith('.json') and _NAME.fullmatch(entry.name[:-5])
                           and entry.is_file(follow_symlinks=False))
     except FileNotFoundError:

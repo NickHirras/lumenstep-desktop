@@ -91,6 +91,21 @@ class Recovery(unittest.TestCase):
         self.assertIsNone(v.chat)
         self.execute.assert_not_called()
 
+    def test_corrections_dismiss_on_share_and_undo_is_local(self):
+        self.enter('/windwos')
+        self.press('\n')
+        self.assertFalse(self.view.options or self.view.ghost)
+        self.press('\x1f')
+        self.assertEqual(self.view.line, '/windwos')
+        console_commands.handle(['save', 'recap', 'Summarize {topic}'])['apply']()
+        self.enter('/recpa')
+        self.assertTrue(self.view.corrections)
+        self.view.completion_privacy(dict(sharing=True))
+        self.assertFalse(self.view.corrections)
+        self.enter('/recpa')
+        self.assertNotIn('/recap', dict(self.view.options))
+        self.execute.assert_not_called()
+
     def test_no_match_or_oversize(self):
         self.assertIn('/help', self.enter('/zzzzzzzz'))
         self.assertFalse(self.view.options)

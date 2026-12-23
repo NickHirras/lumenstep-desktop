@@ -64,6 +64,19 @@ class Completion(unittest.TestCase):
         self.keys('\n')
         self.fetch.assert_any_call(['help', 'windows'], interactive=True)
 
+    def test_history_and_path_completion_are_undoable(self):
+        self.view.history.append('/help windows')
+        self.draft('/he')
+        self.keys(curses.KEY_RIGHT, '\x1f')
+        self.assertEqual(self.view.line, '/he')
+        Path('Documents').mkdir()
+        self.draft('/files ~/Do')
+        self.keys('\t', '\x1f')
+        self.assertEqual(self.view.line, '/files ~/Do')
+        self.assertIn('transcript', self.draft('/help tran'))
+        self.assertIn('/find [QUERY]', cli.execute(['help', 'find'], interactive=True)['lines'])
+        self.fetch.assert_not_called()
+
     def test_history_only_dismissal_caret_and_review(self):
         v = self.view
         v.history.append('/jobs cancel task-9')

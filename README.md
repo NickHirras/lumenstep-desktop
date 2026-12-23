@@ -201,7 +201,7 @@ From the checkout root, `./lumen console` runs the client directly. Try `/doctor
 
 SSH logins open with the Lumen artwork, machine stats and pending repairs. Install `openssh-server` to use it, or create `~/.hushlogin` to [turn it off](docs/console.md#sign-in-over-ssh).
 
-Press **Ctrl+P** to find commands or **Ctrl+O** to browse files. Open [Home](docs/console-home.md) to check agent requests and schedules. [Compare health readings](docs/console-health.md), [work in a Git checkout](docs/console-project.md) or [save an agent team and its tasks](docs/console-boards.md).
+Try [`/find editor`](docs/console.md#search-the-desktop) to see matching windows, files and apps together. Press **Ctrl+P** to find commands, **Ctrl+O** to browse files or **Ctrl+T** at an empty prompt to search previous results. Open [Home](docs/console-home.md) to check agent requests and schedules. [Compare health readings](docs/console-health.md), [work in a Git checkout](docs/console-project.md) or [save an agent team and its tasks](docs/console-boards.md).
 
 [Explore live graphs and processes](docs/console-dashboard.md) · [Assign agent tasks](docs/console-teams.md) · [Check remote computers](docs/console-remote.md) · [Edit and schedule workflows](docs/console-automation.md) · [Themes and code highlighting](docs/console-appearance.md)
 

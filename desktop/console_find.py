@@ -79,14 +79,7 @@ def _files(project):
 
 def _workflows():
     # Bound directory enumeration itself. A workflow is read only at review.
-    try:
-        with workflows._library() as fd, os.scandir(fd) as entries:
-            names = [e.name[:-5] for e in islice(entries, 256)
-                     if e.name.endswith('.json') and workflows._NAME.fullmatch(e.name[:-5])
-                     and e.is_file(follow_symlinks=False)]
-    except FileNotFoundError:
-        return
-    for name in sorted(names, key=str.casefold):
+    for name in workflows.names(limit=256):
         if _safe(name):
             yield lists.Item(('run', name), name, 'Review steps')
 

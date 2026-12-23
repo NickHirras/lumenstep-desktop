@@ -15,6 +15,12 @@ class Block:
     command: str
     lines: list
 
+    def item(self, index):
+        count = len(self.lines)
+        label = '1 line' if count == 1 else f'{count} lines'
+        return lists.Item(index, self.title, label + '   ·   ' + self.lines[0][1],
+                          search=' '.join(text for _, text in self.lines))
+
 
 class Output:
     """Keep boundaries in step with the prompt's 600 display rows."""
@@ -53,12 +59,10 @@ class Transcript:
         self.hidden = True
         self.refresh()
         self.blocks = list(view.output.blocks(view.history))
-        rows = [lists.Item(i, block.title, f'{len(block.lines)} lines   ·   ' + block.lines[0][1],
-                           search=' '.join(text for _, text in block.lines))
-                for i, block in enumerate(self.blocks)]
+        rows = [block.item(i) for i, block in enumerate(self.blocks)]
         self.browser = lists.Browser(lists.Collection('Transcript', rows, 0, self.actions), root=True)
         self.browser.filter(' '.join(args))
-        self.expanded = False
+        self.expanded = self.jump = False
         self.page = 1
         self.offset = self.last = 0
         self.note = ''
@@ -76,7 +80,7 @@ class Transcript:
         return None
 
     def close(self):
-        pass
+        self.next_tick = None
 
     def actions(self, index):
         actions = [('Expand', 'expand'), ('Copy output', 'copy')]
@@ -123,7 +127,7 @@ class Transcript:
         browser.stack.clear()
         block = self.blocks[browser.selected]
         if action == 'expand':
-            self.expanded = True
+            self.expanded = self.jump = True
             self.offset = 0
         elif action == 'edit':
             if block.command:
@@ -154,6 +158,12 @@ class Transcript:
             view.palette.rail(put, 1, w, age)
             rows = [(style, part) for style, text in block.lines for part in wrap(text, w-5, True)]
             self.page = h-5
+            if self.jump:
+                self.jump = False
+                words = self.browser.query.casefold().split()
+                # Land near the first hit even when the result spans many screens.
+                self.offset = next((max(0, i-2) for i, (_, line) in enumerate(rows)
+                                    if any(word in line.casefold() for word in words)), 0)
             self.last = max(0, len(rows)-self.page)
             self.offset = min(self.offset, self.last)
             for y, (style, text) in enumerate(rows[self.offset:self.offset+self.page], 2):

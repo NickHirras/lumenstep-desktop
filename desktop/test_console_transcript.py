@@ -96,6 +96,15 @@ class TranscriptTests(unittest.TestCase):
         self.keys('\x14')
         self.assertEqual(self.view.panel.blocks, [])
 
+    def test_search_jumps_to_matching_output_and_clear_drops_boundaries(self):
+        self.submit('/help apps')
+        self.view.append(['line'] * 50 + ['Match here'] + ['more'] * 50)
+        self.submit('/transcript match')
+        self.keys('\n')
+        self.assertGreater(self.view.panel.offset, 40)
+        self.keys('\x1b', '\x1b', '\x1b', '\x0c')
+        self.assertFalse(self.view.output.starts or self.view.rows)
+
     def test_trim_paging_and_session_switch(self):
         self.submit('/help apps')
         self.view.append(range(605))

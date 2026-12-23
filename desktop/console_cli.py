@@ -210,6 +210,8 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
             return ('--dry-run',)
         case ['trigger', topic, _] if topic in automation.TOPICS:
             return ('--dry-run',)
+    if interactive and cmd == 'help' and not args:
+        return tuple(HELP) + tuple(INTERACTIVE)
     if cmd == 'board' and (not args or args == ['show']):
         import console_board
         return (*(() if args else CHOICES[cmd]), *console_board.names())
@@ -517,6 +519,9 @@ def execute(argv, *, interactive=False):
             return dict(lines=workflows.preview(steps), steps=steps)
         return workflows.apply(steps, execute)
     if verb == 'help':
+        if interactive and len(args) == 1 and args[0] in INTERACTIVE:
+            syntax, purpose = INTERACTIVE[args[0]]
+            return dict(lines=[f'/{args[0]} {syntax}'.rstrip(), purpose])
         return usage(args)
     if verb not in HELP:
         raise ValueError('Unknown command. Use /help to browse or /ask to draft a question.')
