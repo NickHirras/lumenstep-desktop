@@ -5,7 +5,7 @@
 - **Recorder** is a new app for voice memos and meetings. It transcribes on your device, and selecting a line of the transcript plays that moment.
 - **Live Captions** (**Super+Shift+C**) show on-device captions for system audio or your microphone. They are off by default.
 - **Power** adds separate rules for battery and plugged-in use, Stay Awake, automatic Battery Saver and an 80% charge limit on supported laptops.
-- **Assistant** can ask clarifying questions, preview widgets and use your own MCP servers. With Desktop MCP turned on, agents can also work with Preview, Reader, Listen, Watch, Recorder and ProjectCenter. Selection edits in **Actions** now show the changes inline for review.
+- **Assistant** adapts starter prompts to attached context and folders, asks inline clarifying questions when blocked, attaches one-click chips to open created drafts and files, previews widgets and uses your own MCP servers. With Desktop MCP turned on, agents can also work with Preview, Reader, Listen, Watch, Recorder and ProjectCenter. Selection edits in **Actions** now show the changes inline for review.
 - **Files and printing** gain archive browsing, creation and extraction, attached drives with an eject button, and a shared Print sheet (**Ctrl+P**) with preview and Save as PDF.
 - **Everyday improvements** include Focus sessions from the clock, actions for files dropped from a paired phone, Terminal tabs and splits that survive closing the window, image paste into terminal programs and a fix for Watch hanging when you switch channels.
 
