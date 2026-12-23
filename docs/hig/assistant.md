@@ -14,6 +14,12 @@ LumenStep uses a single bring-your-own-subscription agent model rather than bund
 4. **Standalone native app (`Super+A`).** Build Assistant as a standard multi-window `LMDocumentWindow` with the 48-unit unified header, collapsible `LMTabSidebar` thread rail (`Ctrl+N` New Thread, `Ctrl+Shift+A` Search Threads, `Ctrl+W` Close Thread), `Open Beside` tiling and global menus. Avoid permanent desktop sidebars or floating chat bubbles.
 5. **Purposeful Lifetime.** Closing the Assistant window (`Ctrl+W` on the last window or clicking Close) flushes thread drafts silently and exits the UI process while active agent turns continue in `assistant_broker.py` and publish status to the top-panel **Live Update Pill** (`Working…` or `Needs approval`, with inline **Show** and **Stop** in **Super+N**). Quitting Assistant (`Ctrl+Q`) while a turn is running presents one `LMReview` confirmation before stopping active turns.
 
+## Terminal conversations
+
+[Terminal chat](../console.md#chat-in-terminal) shares thread identity, provider and Live Activities with Assistant. Show the destination, model, effort, folder scope, Desktop MCP state and exact message before sending. A new terminal thread starts in Safe Mode with its own scratch folder. Keep Desktop MCP off when disabled. Reserve permission decisions and Full Access for Assistant. Treat message text as data, exclude it from command recall and leave native drafts and attachments intact.
+
+**Acceptance.** Cancel a send and keep the prompt editable. Change a folder during a second review and verify that confirmation sends nothing. Resume by ID, follow a reply, stop only the reviewed turn and open the thread in Assistant for a permission request. Leaving the conversation keeps a running turn alive.
+
 ## Thread folder scope
 
 Every thread shows its active filesystem scope in the strip below the header.

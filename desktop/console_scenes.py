@@ -2,13 +2,14 @@
 """Desktop console window commands and named layouts of already-open apps.
 
 Use the compositor's private session snapshot for placement, never the switcher
-thumbnail or a saved window title. Only the live shell holds undo identities.
+thumbnail or a saved window title. Only the live shell holds view identities.
 """
 from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import stat
 
 from gi.repository import GLib
@@ -86,7 +87,7 @@ def _eligible(win, windows):
 
 
 def _layout(win):
-    return dict(app=win['app_id'], placement=win['placement'],
+    return dict(app=win['app_id'], placement=list(win['placement']),
                 maximized=bool(win.get('maximized')), tile=win.get('tile'))
 
 
@@ -216,11 +217,19 @@ def _library():
     raise ValueError('Cannot read the scene library. The original file is unchanged.')
 
 
+def _valid_tile(tile):
+    return tile is None or (restore.valid_tile(tile) and tile[1] < tiles.LAYOUT_FULL
+                            and tile[2] < tiles.cell_count(tile[1])
+                            and tiles.valid_cuts(tile[1], tile[3:]))
+
+
 def _validate(scene):
     # Stored data is untrusted. Never interpolate names or unchecked fields into IPC.
     try:
         if not (isinstance(scene['desk'], str) and scene['mode'] in VALID_MODES
                 and type(scene['dnd']) in (bool, type(None)) and isinstance(scene['windows'], list)):
+            raise ValueError
+        if type(scene.get('session_count', 0)) is not int or scene.get('session_count', 0) < 0:
             raise ValueError
         seen = set()
         for slot in scene['windows']:
@@ -228,10 +237,7 @@ def _validate(scene):
                     or not restore.valid_placement(slot['placement']) or type(slot['maximized']) is not bool):
                 raise ValueError
             seen.add(slot['app'])
-            tile = slot['tile']
-            if tile is not None and not (restore.valid_tile(tile) and tile[1] < tiles.LAYOUT_FULL
-                                         and tile[2] < tiles.cell_count(tile[1])
-                                         and tiles.valid_cuts(tile[1], tile[3:])):
+            if not _valid_tile(slot['tile']):
                 raise ValueError
     except (TypeError, KeyError, ValueError):
         raise ValueError('Invalid scene data. No changes made.') from None
@@ -242,27 +248,46 @@ def _prefs(desktop):
                 dnd=None if getattr(desktop.notifications, 'dnd_until', 0) else desktop.notifications.dnd)
 
 
+def _connection(desktop):
+    # labwc assigns increasing 64-bit view IDs. Never compare them across
+    # switcher reconnects, including a confirmation held over a shell restart.
+    sock = desktop.switcher.sock
+    previous, epoch = getattr(desktop, 'console_connection', (None, None))
+    if previous is not sock or not epoch:
+        epoch = secrets.token_hex(16)
+        desktop.console_connection = sock, epoch
+    return epoch
+
+
 def _save(desktop, windows):
     desks = desktop.workspaces
     desk = desks.workspaces[desks.active]['name']
     if sum(w['name'] == desk for w in desks.workspaces) != 1:
         raise ValueError('Give this workspace a unique name before saving a scene.')
-    slots, skipped, groups = [], [], {}
+    slots, skipped, groups, targets = [], [], {}, []
     counts = Counter(w['app_id'] for w in windows)
+    ids = Counter(w['id'] for w in windows)
     for w in windows:
         if w['workspace'] != desks.active:
             continue
         app = w['app_id']
-        if (not app or app.casefold() in restore.EXCLUDED or counts[app] > 1
-                or not _eligible(w, windows)):
-            skipped.append(f'{app or "Window"} · ambiguous or unavailable')
+        if (not app or app.casefold() in restore.EXCLUDED or not _eligible(w, windows)
+                or not w['id'] or ids[w['id']] != 1 or not _valid_tile(w.get('tile'))):
+            skipped.append(f'@{w["id"]} {app or "Window"} · unavailable')
             continue
         slot = _layout(w)
         if slot['tile']:
             group, *geometry = slot['tile']
             slot['tile'] = [groups.setdefault(group, len(groups) + 1), *geometry]
-        slots.append(slot)
-    return dict(desk=desk, windows=slots, **_prefs(desktop)), skipped
+        targets.append((w['id'], slot))
+        if counts[app] == 1:
+            slots.append(slot)
+    scene = dict(desk=desk, windows=slots, **_prefs(desktop))
+    if len(targets) > len(slots):
+        # The v1 file keeps only unambiguous app layouts. Never persist live
+        # IDs, even if several eligible windows share a single app ID.
+        scene['session_count'] = len(targets) - len(slots)
+    return scene, targets, skipped
 
 
 def _scene(desktop, args, windows):
@@ -276,29 +301,51 @@ def _scene(desktop, args, windows):
             len(args) != 2 and not (args[0] == 'apply' and (preview or revision is not None))):
         raise ValueError('Use scene list, save NAME, show NAME, apply NAME [--dry-run] or remove NAME.')
     action, name = args[0], _name(args[1])
+    if not hasattr(desktop, 'console_scene_bindings'):
+        desktop.console_scene_bindings = {}
+    bindings = desktop.console_scene_bindings
     if action == 'save':
         if name in library:
             raise ValueError('Scene already exists. Choose another name or remove the old scene first.')
-        library[name], skipped = _save(desktop, windows)
-        _validate(library[name])
+        scene, targets, skipped = _save(desktop, windows)
+        _validate(scene)
+        library[name] = scene
         restore.save(dict(version=1, scenes=library), path)
-        count = len(library[name]['windows'])
-        return dict(lines=[f'Saved {name} · {_count(count, "window")}', *skipped], scene=library[name], skipped=skipped)
+        bindings[name] = (_connection(desktop), scene, targets)
+        lines = [f'Saved {name} · {_count(len(targets), "window")}']
+        if count := scene.get('session_count'):
+            lines.append(f'{_count(count, "window")} · this session only (shared app IDs)')
+        return dict(lines=[*lines, *skipped], scene=scene, skipped=skipped)
     if name not in library:
         raise ValueError('No such scene. Use scene list to see saved names.')
     if action == 'remove':
         del library[name]
         restore.save(dict(version=1, scenes=library), path)
+        bindings.pop(name, None)
         return dict(lines=[f'Removed {name}'])
     scene = library[name]
     _validate(scene)
+    skipped = []
+    if name in bindings:
+        epoch, original, targets = bindings[name]
+        if epoch != _connection(desktop) or scene != original:
+            targets = []
+            skipped.append('Cannot identify the original windows · save a new scene to include them')
+    else:
+        targets = [(None, s) for s in scene['windows']]
+        if count := scene.get('session_count'):
+            skipped.append(f'{_count(count, "window")} · only available in the original session')
     if action == 'show':
         lines = [f'{name} · {scene["desk"]} · {scene["mode"]}']
         if scene['dnd'] is not None:
             lines.append(f'Do Not Disturb · {"on" if scene["dnd"] else "off"}')
         lines.extend(f'{s["app"]} · {_describe(s)}' for s in scene['windows'])
-        return dict(lines=lines, scene=scene)
-    return _apply(desktop, windows, scene, name, preview, revision)
+        portable = {s['app'] for s in scene['windows']}
+        for wid, slot in targets:
+            if slot['app'] not in portable:
+                lines.append(f'@{wid} {slot["app"]} · {_describe(slot)} · this session only')
+        return dict(lines=[*lines, *skipped], scene=scene, skipped=skipped)
+    return _apply(desktop, windows, scene, name, preview, revision, targets, skipped)
 
 
 def _preferences(desktop, changes, skipped):
@@ -315,37 +362,47 @@ def _preferences(desktop, changes, skipped):
         desktop.settings.publish()
 
 
-def _apply(desktop, windows, scene, name, preview, revision):
+def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
     ws = desktop.workspaces
     desk = _one([w for w in ws.workspaces if w['name'] == scene['desk']], 'workspace')
     current = _prefs(desktop)
     prefs = {k: (v, scene[k]) for k, v in current.items()
              if v is not None and scene[k] is not None and v != scene[k]}
-    plan, skipped, matched = [], [], {}
+    plan, matched = [], {}
     if current['dnd'] is None:
         skipped.append('Keeping timed Do Not Disturb')
-    for slot in scene['windows']:
-        matches = [w for w in windows if w['app_id'] == slot['app']]
+    for wid, slot in targets:
+        app = slot['app']
+        label = f'@{wid} {app}' if wid is not None else app
+        matches = [w for w in windows if w['app_id'] == app and (wid is None or w['id'] == wid)]
         for win in matches:
             matched[win['id']] = {key: win.get(key) for key in (
                 'app_id', 'workspace', 'placement', 'maximized', 'tile', 'minimized', 'fullscreen')}
-        if len(matches) != 1 or not _eligible(matches[0], windows):
-            skipped.append(f'{slot["app"]} · missing, ambiguous or unavailable')
+        if not matches:
+            skipped.append(f'{label} · original window closed' if wid is not None else f'{app} · not open')
+            continue
+        if len(matches) > 1:
+            skipped.append(f'{label} · multiple matching windows')
+            continue
+        if not _eligible(matches[0], windows) or not _valid_tile(matches[0].get('tile')):
+            skipped.append(f'{label} · unavailable')
             continue
         win = matches[0]
         if win['workspace'] != desk['index']:
             if win.get('tile'):
-                skipped.append(f'{slot["app"]} · tiled on another workspace')
+                skipped.append(f'{label} · tiled on another workspace')
                 continue
         elif _same_layout(win, slot):
             continue
         plan.append((win, slot))
     switch = ws.active_id != desk['id']
     details = [f'Switch to {desk["name"]}'] if switch else []
-    details.extend(f'{w["app_id"].removeprefix("Lumen")} → {desk["name"]} · {_describe(s)}' for w, s in plan)
+    details.extend(f'@{w["id"]} {w["app_id"].removeprefix("Lumen")} → {desk["name"]} · {_describe(s)}'
+                   for w, s in plan)
     # A terminal may hold a preview open while windows close or settings change.
     # Bind the review to the exact participants without retaining window titles.
-    review = [name, scene, current, desk['id'], ws.active_id, ws.last_switch['seq'],
+    epoch = _connection(desktop)
+    review = [epoch, name, scene, targets, current, desk['id'], ws.active_id, ws.last_switch['seq'],
               [w['id'] for w in ws.workspaces], matched, skipped, prefs, details]
     fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
     if revision is not None and revision != fingerprint:
@@ -353,7 +410,7 @@ def _apply(desktop, windows, scene, name, preview, revision):
     changed = bool(switch or prefs or plan)
     if not preview and changed:
         before = {w['id']: (ws.workspaces[w['workspace']]['id'], _layout(w), slot) for w, slot in plan}
-        desktop.console_undo = dict(name=name, prefs=prefs, before=before, active=ws.active_id,
+        desktop.console_undo = dict(name=name, epoch=epoch, prefs=prefs, before=before, active=ws.active_id,
                                     desk=desk['id'], switch_seq=ws.last_switch['seq'] + int(switch))
         _place(desktop, plan, desk['index'])
         _preferences(desktop, prefs, skipped)
@@ -373,7 +430,7 @@ def _apply(desktop, windows, scene, name, preview, revision):
 
 def _undo(desktop, windows):
     saved = getattr(desktop, 'console_undo', None)
-    if not saved:
+    if not saved or saved['epoch'] != _connection(desktop):
         raise ValueError('No scene to undo in this session.')
     ws = desktop.workspaces
     indexes = {w['id']: w['index'] for w in ws.workspaces}
@@ -390,7 +447,7 @@ def _undo(desktop, windows):
         if (source not in indexes or win is None or not _eligible(win, windows)
                 or win['workspace'] != indexes.get(saved['desk']) or not _same_layout(win, expected)
                 or ws.active_id != saved['desk']):
-            skipped.append(f'{old["app"]} · changed or unavailable')
+            skipped.append(f'@{wid} {old["app"]} · changed or unavailable')
             continue
         plan.append((win, old))
         if source != saved['desk']:

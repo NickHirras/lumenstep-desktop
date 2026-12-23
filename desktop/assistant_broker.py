@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -604,10 +605,16 @@ class AssistantBroker:
         title: str = 'New Thread',
         provider: str | None = None,
         attachment: dict | None = None,
+        scratch: bool = False,
     ) -> dict:
         tid = f't-{uuid.uuid4().hex[:8]}'
-        full_acc = bool(self.config.full_access_default)
-        cwd, attached = self._default_thread_cwd_and_folders(tid, full_acc)
+        full_acc = not scratch and bool(self.config.full_access_default)
+        if scratch:
+            path = self._scratch_root() / tid
+            path.mkdir(parents=True, exist_ok=True)
+            cwd, attached = str(path), []
+        else:
+            cwd, attached = self._default_thread_cwd_and_folders(tid, full_acc)
         prov = provider or self.config.default_provider or 'claude'
         mid, mlabel, eff = self._resolve_model_and_effort_locked(prov)
         t = {
@@ -631,7 +638,8 @@ class AssistantBroker:
             'updated_at': time.time(),
         }
         self.threads.insert(0, t)
-        self.active_thread_id = tid
+        if not scratch:
+            self.active_thread_id = tid
         self._save_threads_locked()
         return t
 
@@ -692,12 +700,88 @@ class AssistantBroker:
 
     # --- Agent Turn Execution & Inline Approvals ---
 
-    def send_prompt(self, thread_id: str, prompt_text: str) -> dict:
+    def _console_scope_locked(self, thread):
+        """Bind a terminal review to this exact thread, provider, context and grants."""
+        provider = thread['provider']
+        spec = self._provider_spec(provider)
+        status = self._provider_status_locked(provider)
+        model, label, effort = self._resolve_model_and_effort_locked(
+            provider, thread.get('model'), thread.get('effort'))
+        mcp = getattr(self.desktop, 'mcp', None)
+        messages = thread['messages']
+        problem = ''
+        if thread.get('mode') != 'safe':
+            problem = 'Full Access thread. Switch to Safe Mode in Assistant before sending here.'
+        elif thread.get('draft_text') or thread.get('attachments'):
+            problem = 'Finish the existing draft or attachments in Assistant first.'
+        elif (spec.get('id') != provider or status.get('id') != provider
+              or status.get('authState') != 'signed_in'):
+            problem = 'Connect this provider in System Settings → Actions & AI.'
+        scope = dict(id=thread['id'], title=thread['title'], provider=provider,
+                     name=spec['name'] if spec.get('id') == provider else provider,
+                     model=model, label=label, effort=effort, mode=thread.get('mode'),
+                     folders=self._get_thread_allowed_folders(thread['id']),
+                     mcp=bool(mcp and mcp.config.enabled), problem=problem,
+                     location='On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online',
+                     last=messages[-1]['id'] if messages else '')
+        context = [scope, spec, thread.get('remote_session_id'), thread.get('cwd'),
+                   thread.get('attached_folders'), status.get('binaryPath')]
+        scope['revision'] = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+        return scope
+
+    def console_chat(self, target):
+        """A bounded view of one conversation. Never export thinking, tool arguments or drafts."""
+        with self._lock:
+            if target == 'new':
+                thread = self._create_thread_locked(scratch=True)
+            else:
+                thread = self._find_thread_locked(target or self.active_thread_id)
+            if thread is None:
+                raise ValueError('Conversation closed. Choose a thread with /assistant list.')
+            view = self._console_scope_locked(thread)
+            rows = []
+            budget = 30000
+            for message in reversed(thread['messages'][-12:]):
+                row = {key: message.get(key, '') for key in
+                       ('role', 'provider', 'model_label', 'effort', 'text')}
+                row['failed'] = bool(message.get('error'))
+                row['tools'] = [(str(t.get('label', ''))[:80], str(t.get('state', ''))[:24])
+                                for t in message.get('tools', [])[-3:]]
+                # Bound by wire size even for JSON-escaped Unicode replies.
+                text = str(row['text'] or '')
+                if len(text) > budget or len(json.dumps(text)) > budget:
+                    text = '…' + text[-(budget // 12):]
+                row['text'] = text
+                rows.append(row)
+                budget -= len(json.dumps(row))
+                if budget < 256:
+                    break
+            view.update(messages=rows[::-1], older=len(rows) < len(thread['messages']),
+                        running=thread['running'], status=str(thread.get('status') or '')[:160],
+                        approval=bool(thread.get('pending_approval')))
+        if target == 'new':
+            self._broadcast_state()
+        return view
+
+    def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None) -> dict:
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
         with self._lock:
-            thread = self._find_thread_locked(thread_id) or (self.threads[0] if self.threads else self._create_thread_locked())
+            thread = self._find_thread_locked(thread_id)
+            if console_revision is not None:
+                if thread is None or thread['id'] != thread_id:
+                    raise ValueError('Conversation closed. Nothing sent.')
+                scope = self._console_scope_locked(thread)
+                if scope['problem']:
+                    raise ValueError(scope['problem'])
+                if scope['revision'] != console_revision:
+                    raise ValueError('Conversation or access changed. Review again before sending.')
+                # A terminal reply never opts the desktop into MCP.
+                if not scope['mcp']:
+                    mcp = None
+            elif thread is None:
+                thread = self.threads[0] if self.threads else self._create_thread_locked()
             tid = thread['id']
             if thread.get('running'):
                 raise RuntimeError('This thread is already running a turn.')
@@ -707,7 +791,7 @@ class AssistantBroker:
                 raise ValueError('Enter a prompt first.')
 
             # Ensure Desktop MCP is auto-enabled when user actively submits in LumenAssistant
-            if mcp is not None and not mcp.config.enabled:
+            if console_revision is None and mcp is not None and not mcp.config.enabled:
                 mcp.set_enabled(True)
 
             full_prompt_parts = []
@@ -889,10 +973,13 @@ class AssistantBroker:
         ev.set()
         return True
 
-    def stop_turn(self, thread_id: str) -> bool:
+    def stop_turn(self, thread_id: str, *, expected_message=None) -> bool:
         with self._lock:
             t = self._find_thread_locked(thread_id)
             if t is None:
+                return False
+            if expected_message is not None and (not t.get('running') or not t['messages']
+                                                  or t['messages'][-1]['id'] != expected_message):
                 return False
             tid = t['id']
             handle = self._turn_handles.get(tid)

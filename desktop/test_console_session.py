@@ -107,6 +107,51 @@ def main():
     type_in('', 'Tab', 'Down')
     shot('developer')
     type_in('', 'Escape')
+    type_in('/workflow rename Focus Study', 'Return')
+    assert call('workflow', 'show', 'Study')['steps'] == [['quiet', '30m']]
+    type_in('/workflow remove Study', 'Return')
+    shot('workflow-remove')
+    type_in('', 'Escape')
+    assert call('workflow')['workflows'] == ['Study']
+    type_in('/workflow remove Study', 'Return')
+    type_in('y')
+    assert not call('workflow')['workflows']
+    type_in('/clear', 'Return')
+    type_in('/recover report', 'Return')
+    shot('recovery')
+    assert 'report' in call('recover', 'report')
+    fixture = runtime / 'lumen-assistant-test.json'
+    fixture.write_text(json.dumps({'reply': 'Save your layout with /scene save Writing. To restore it, use /scene Writing and review the changes. You can reverse that restore with /undo.', 'delay_ms': 95}))
+    type_in('/chat new', 'Return')
+    tid = call('assistant', 'list')['threads'][0]['id']
+    type_in('How do I save my writing layout?', 'Return')
+    shot('chat-review')
+    type_in('', 'Escape')
+    assert not call('assistant', 'read', tid)['messages']
+    type_in('', 'Return')
+    type_in('y')
+    wait_for(lambda: len(call('assistant', 'read', tid)['messages']) == 2)
+    wait_for(lambda: not call('assistant', 'read', tid)['running'])
+    time.sleep(.35)
+    shot('chat')
+    type_in('', 'Escape')
+    type_in('/chat ' + tid, 'Return')
+    fixture.write_text(json.dumps({'request_permission': {'title': 'Run the example?', 'detail': 'Test only'}}))
+    type_in('Show a sample.', 'Return')
+    type_in('y')
+    assert call('assistant', 'read', tid)['running']
+    shot('chat-permission')
+    subprocess.run(['wtype', '-M', 'ctrl', '-k', 'o', '-m', 'ctrl'], check=True)
+    wait_for(lambda: any(w['app_id'] == 'LumenAssistant' and w['focused'] for w in call('windows')['windows']))
+    assert call('assistant', 'read', tid)['running']
+    call('windows', 'focus', '@Terminal')
+    wait_for(lambda: any(w['app_id'] == 'LumenTerminal' and w['focused'] for w in call('windows')['windows']))
+    subprocess.run(['wtype', '-M', 'ctrl', '-k', 'x', '-m', 'ctrl'], check=True)
+    time.sleep(.3)
+    type_in('y')
+    wait_for(lambda: not call('assistant', 'read', tid)['running'])
+    assert len(call('assistant', 'read', tid)['messages']) == 4
+    type_in('', 'Escape')
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())
@@ -117,6 +162,23 @@ def main():
     path = Path(call('open', '--stdin', '--app', 'Editor', text='Sample text')['path'])
     assert path.read_text() == 'Sample text' and path.stat().st_mode & 0o777 == 0o600
     wait_for(lambda: any(path.name in w['title'] for w in call('windows')['windows']))
+
+    def editor_ids():
+        return [w['id'] for w in call('windows')['windows'] if w['app_id'] == 'LumenEditor']
+
+    if len(editor_ids()) == 1:
+        call('windows', 'focus', '@Editor')
+        time.sleep(.3)
+        subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 'n', '-m', 'shift', '-m', 'ctrl'], check=True)
+    wait_for(lambda: len(editor_ids()) == 2)
+    ids = editor_ids()
+    assert call('scene', 'save', 'Editors')['scene']['session_count'] == 2
+    call('windows', 'tile', f'@{ids[0]}', 'left')
+    plan = call('scene', 'apply', 'Editors', '--dry-run')
+    assert len(plan['changes']) == 1 and f'@{ids[0]} ' in plan['changes'][0]
+    assert call('scene', 'apply', 'Editors')['skipped'] == ['Keeping timed Do Not Disturb']
+    assert call('quiet')['dnd']
+    assert not call('scene', 'apply', 'Editors', '--dry-run')['changes']
     call('ask', text='Prepare a draft for review.')
     wait_for(lambda: any(w['app_id'] == 'LumenAssistant' for w in call('windows')['windows']))
     thread = call('assistant', 'list')['threads'][0]

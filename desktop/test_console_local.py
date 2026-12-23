@@ -73,6 +73,55 @@ class LocalTests(unittest.TestCase):
             self.assertNotIn('confidential', json.dumps(info))
             self.assertEqual(layout.read_text(), data)
 
+    @patch('console_local.shutil.disk_usage')
+    @patch('console_local.subprocess.run')
+    def test_shareable_report_is_offline_and_allowlisted(self, run, disk):
+        disk.return_value.free = 1024
+        run.return_value = CompletedProcess([], 0, stdout='lumenstep-private\tversion-private\tinstalled\n'
+                                            'lumenstep-personal\tsecret\tunpacked\n')
+        layout = self.state / 'session.json'
+        saved = json.dumps(dict(version=1, checkpoint=True, windows=[dict(title='private', pid=67891)]))
+        layout.write_text(saved)
+        (self.folder / 'private-app.log').write_text('private')
+        raw = (b'lumenstep-shell-supervisor: shell exited abnormally\n' + b'x'*local.LOG_LIMIT +
+               b'\n/home/secret/file.txt private@example.com\n'
+               b'lumenstep-shell-supervisor: failed to launch shell (secret)\n'
+               b'lumenstep-shell-supervisor: shell exited abnormally (secret); crash-loop limit reached\n')
+        self.session.write_bytes(raw)
+        result = self.call('recover', 'report')
+        self.assertEqual(result['report'], dict(layout='checkpoint', window_count=1,
+                        session_log='tail', abnormal_exits=1, launch_failures=1, crash_loop=True,
+                        installed_packages=1, incomplete_packages=1, low_disk_space=True))
+        self.assertIn('last 128 KiB', ' '.join(result['lines']))
+        for private in ('private', 'secret', 'personal', '67891', str(self.tmp), self.folder.name):
+            self.assertNotIn(private, json.dumps(result))
+        self.assertEqual(layout.read_text(), saved)
+        self.assertEqual(self.session.read_bytes(), raw)
+        self.rpc.assert_not_called()
+
+    @patch('console_local.shutil.disk_usage', side_effect=OSError('/home/secret'))
+    @patch('console_local.subprocess.run', side_effect=TimeoutExpired('secret', 5))
+    def test_report_missing_or_unsafe_inputs_never_leak(self, run, disk):
+        self.assertEqual(self.call('recover', 'report')['report']['layout'], 'absent')
+        (self.state / 'session.json').write_text('secret{')
+        target = self.tmp / 'secret'
+        target.write_bytes(local.ABNORMAL_EXIT)
+        self.session.symlink_to(target)
+        result = self.call('recover', 'report')
+        self.assertNotIn('secret', json.dumps(result))
+        report = result['report']
+        self.assertEqual(report['layout'], 'unreadable')
+        self.assertEqual(report['session_log'], 'unavailable')
+        for key in ('abnormal_exits', 'crash_loop', 'installed_packages', 'low_disk_space'):
+            self.assertIsNone(report[key])
+        self.session.unlink()
+        self.session.write_text('no issues')
+        report = self.call('recover', 'report')['report']
+        self.assertEqual(report['session_log'], 'full')
+        self.assertEqual(report['abnormal_exits'], 0)
+        self.assertFalse(report['crash_loop'])
+        self.rpc.assert_not_called()
+
     @patch('console_local.subprocess.run')
     def test_offline_diagnostics(self, run):
         run.return_value = CompletedProcess([], 0, stdout='lumenstep-shell\t1.0\tinstalled\n'
@@ -132,7 +181,7 @@ class LocalTests(unittest.TestCase):
         self.rpc.assert_not_called()
 
     def test_bad_syntax(self):
-        for args in (['doctor', 'bogus'], ['recover', 'delete'], ['logs', '--lines', '-10'],
+        for args in (['doctor', 'bogus'], ['recover', 'delete'], ['recover', 'report', 'path'], ['logs', '--lines', '-10'],
                      ['logs', '--find'], ['logs', '--lines', '201'], ['packages', 'a', 'b']):
             with self.assertRaises(ValueError):
                 self.call(*args)

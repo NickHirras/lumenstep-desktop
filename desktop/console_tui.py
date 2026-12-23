@@ -10,10 +10,11 @@ import unicodedata
 
 from console_cli import HELP, INTERACTIVE, CHOICES, candidates, clean, execute, stream_topic
 import console_workflows as workflows
+from console_chat import Chat
 from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, glow
 
 ERRORS = (OSError, RuntimeError, ValueError)
-PRIVATE = ('ask', 'notify', 'logs', 'assistant', 'files')
+PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files')
 
 
 def width(text):
@@ -82,6 +83,7 @@ def actions(data):
     for key, value in data.get('settings', {}).items():
         yield '/settings set ' + key, f'Current value · {value}'
     for t in data.get('threads', ()):
+        yield '/chat ' + t['id'], t['title']
         yield '/assistant open ' + t['id'], t['title']
     for name in data.get('workflows', ()):
         yield '/run ' + shlex.quote(name), 'Review workflow'
@@ -96,6 +98,7 @@ class Console:
         self.record = ''
         self.steps = []
         self.live = None
+        self.chat = None
         self.pending = None
         self.offset = 0
         self.set_line('')
@@ -163,7 +166,8 @@ class Console:
         self.picks = {}
         self.options = []
         palette = self.palette
-        if self.pending or self.live:
+        reviewing = self.chat.review if self.chat else self.pending
+        if reviewing or self.live:
             self.sweep.start = None
         age = self.sweep.sample(time.monotonic())
 
@@ -177,7 +181,8 @@ class Console:
             put(0, 0, 'Enlarge · Ctrl+D exits')
             screen.refresh()
             return
-        label = f'lumen   /   {self.context}'
+        context = 'Chat   /   ' + self.chat.state['title'] if self.chat else self.context
+        label = f'lumen   /   {context}'
         put(0, 2, label, 'muted')
         for x, letter in enumerate('lumen'):
             put(0, x+2, letter, palette.ink(x/4))
@@ -187,7 +192,7 @@ class Console:
                 'muted' if self.session == 'Offline' else 'good')
             put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
         put(1, 1, '─' * (w-3), 'rule')
-        if not self.pending and not self.live:
+        if not self.chat and not self.pending and not self.live:
             self.options = self.actions if self.browsing else self.suggest()
         count = min(6, len(self.options), max(0, h-9))
         top = h-4-count
@@ -202,13 +207,13 @@ class Console:
             else:
                 self.focus.start = None
         focus = self.focus.sample(time.monotonic())
-        if not self.rows:
+        if not self.chat and not self.rows:
             banner = top >= 14 and w >= 58
             if banner:
                 palette.banner(put, 4, w, age, landscape=top >= 18)
             columns = w >= WIDE_COLUMNS and top >= 18
             start = 12 if columns else 10 if banner else 3
-            for i, cmd in enumerate(('windows', 'scene', 'jobs', 'doctor', 'ask', 'dev')):
+            for i, cmd in enumerate(('windows', 'scene', 'jobs', 'doctor', 'chat', 'dev')):
                 y = start + (2*(i % 3) if columns else i)
                 if y >= top:
                     break
@@ -218,7 +223,8 @@ class Console:
                 self.picks.setdefault(y, []).append((x, '/' + cmd))
         else:
             lines = []
-            for style, line in self.rows:
+            for style, line in (self.chat.rows() if self.chat else self.rows):
+                line = clean(line)
                 for part in textwrap.wrap(line, w-6, replace_whitespace=False) or ['']:
                     lines.append((style, part))
             space = top-2
@@ -233,13 +239,13 @@ class Console:
 
         for x in range(1, w-2):
             f = (x-1) / (w-4)
-            put(top, x, '─', 'warning' if self.pending else palette.ink(f, glow(age, f)))
+            put(top, x, '─', 'warning' if reviewing else palette.ink(f, glow(age, f)))
         hint = ' / commands   Tab complete   ↑ history   PgUp scroll   Ctrl+D exit'
         if not self.line and self.actions:
             hint = ' Tab actions   / commands   ↑ history   PgUp scroll   Ctrl+D exit'
         cursor = 4
-        if self.pending:
-            put(top+1, 2, ' y  ' + self.pending[0] + '     Esc  Cancel', 'warning')
+        if reviewing:
+            put(top+1, 2, ' y  ' + reviewing[0] + '     Esc  Cancel', 'warning')
             cursor = 1
             hint = ' Review the steps above. Press y to confirm.'
         elif self.live:
@@ -253,7 +259,8 @@ class Console:
             if width(before) > w-7:
                 start = self.pos - len(clip(before[::-1], w-8))
             cursor += width(self.line[start:self.pos])
-            put(top+1, 4, self.line[start:] or 'Type / to explore commands', 'text' if self.line else 'muted')
+            placeholder = 'Message Assistant' if self.chat else 'Type / to explore commands'
+            put(top+1, 4, self.line[start:] or placeholder, 'text' if self.line else 'muted')
             if count:
                 first = max(0, self.selected-count+1)
                 for i, (word, desc) in enumerate(self.options[first:first+count]):
@@ -275,10 +282,12 @@ class Console:
                 if key in HELP or key in INTERACTIVE:
                     usage, desc = (HELP | INTERACTIVE)[key]
                     hint = f' /{key} {usage}   {desc}'
+        if self.chat:
+            hint = self.chat.hint()
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
-        if hint.startswith((' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
-            for key in ('/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
+        if hint.startswith((' Return ', ' Ctrl+O ', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
+            for key in ('Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
                 x = hint.find(' ' + key + ' ')
                 if x >= 0:
                     put(h-1, x+2, key, 'accent')
@@ -355,6 +364,14 @@ class Console:
         verb, *args = argv
         self.actions = []
         self.set_line('')
+        if verb == 'chat':
+            if self.record:
+                raise ValueError('Finish recording before opening chat.')
+            if len(args) > 1:
+                raise ValueError('Use /chat [new|ID].')
+            self.chat = Chat(args[0] if args else '')
+            self.offset = 0
+            return
         if verb in ('exit', 'quit'):
             if self.record:
                 raise ValueError('Save or cancel the recording first.')
@@ -386,6 +403,11 @@ class Console:
             self.append(data['lines'])
             if data['changes']:
                 self.pending = ('Apply scene', lambda: self.perform([*argv, '--revision', data['revision']]))
+        elif verb == 'workflow' and len(args) == 2 and args[0] == 'remove':
+            data = execute([*argv, '--dry-run'])
+            self.append(data['lines'])
+            self.pending = ('Remove workflow', lambda: self.append(
+                execute([*argv, '--revision', data['revision']])['lines']))
         elif (verb == 'scene' and args[:1] == ['remove']) or (verb == 'jobs' and args[:1] == ['cancel']):
             self.pending = ('Remove scene' if verb == 'scene' else 'Cancel job', lambda: self.perform(argv))
         elif self.record and workflows.recordable(argv) and len(self.steps) >= 32:
@@ -424,6 +446,8 @@ class Console:
             self.offset += max(1, self.screen.getmaxyx()[0]-9)
         elif key == curses.KEY_NPAGE:
             self.offset -= max(1, self.screen.getmaxyx()[0]-9)
+        elif self.chat:
+            return self.chat_key(key)
         elif key in ('\x1b', '\x03'):
             if self.pending:
                 self.append(['Canceled'], 'muted')
@@ -463,7 +487,11 @@ class Console:
                 self.complete(self.selected)
             elif key != '\t':
                 return self.submit()
-        elif key in (curses.KEY_LEFT, '\x02'):
+        else:
+            self.edit(key)
+
+    def edit(self, key):
+        if key in (curses.KEY_LEFT, '\x02'):
             self.pos = max(0, self.pos-1)
         elif key in (curses.KEY_RIGHT, '\x06'):
             self.pos = min(len(self.line), self.pos+1)
@@ -474,7 +502,8 @@ class Console:
         elif key == '\x0c':
             self.actions = []
             self.browsing = False
-            self.rows.clear()
+            if not self.chat:
+                self.rows.clear()
             self.sweep.trigger()
         else:
             self.selected = 0
@@ -492,13 +521,54 @@ class Console:
                 self.line = self.line[:self.pos]+key+self.line[self.pos:]
                 self.pos += 1
 
+    def chat_key(self, key):
+        chat = self.chat
+        if key in ('\x1b', '\x03'):
+            self.offset = 0
+            if chat.review:
+                chat.review = None
+            elif self.line:
+                self.set_line('')
+            else:
+                self.chat = None
+            return
+        if chat.review:
+            if key == 'y':
+                self.offset = 0
+                if chat.confirm():
+                    self.set_line('')
+                chat.refresh()
+            return
+        if key == '\x04' and not self.line:
+            return True
+        if key == '\x0f':
+            chat.open()
+        elif key == '\x12':
+            self.offset = 0
+            chat.refresh()
+        elif key in (curses.KEY_UP, curses.KEY_DOWN):
+            self.offset += 1 if key == curses.KEY_UP else -1
+        elif key in ('\n', '\r', curses.KEY_ENTER, '\x18'):
+            self.offset = 0
+            chat.preview(self.line, stop=key == '\x18')
+        else:
+            self.edit(key)
+
+    def deadline(self):
+        if not self.offset:
+            if self.live:
+                return self.next_tick
+            if self.chat and not self.chat.review:
+                return self.chat.next_tick
+
     def loop(self):
         while True:
             try:
                 self.draw()
                 delay = -1
-                if self.live and not self.offset:
-                    delay = max(1, round(1000 * (self.next_tick - time.monotonic())))
+                due = self.deadline()
+                if due is not None:
+                    delay = max(1, round(1000 * (due - time.monotonic())))
                 if self.sweep.start is not None or self.focus.start is not None:
                     delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
                 self.screen.timeout(delay)
@@ -510,13 +580,21 @@ class Console:
                     continue
                 if key is not None and self.key(key):
                     return 0
-                if self.live and not self.offset and time.monotonic() >= self.next_tick:
-                    self.refresh()
+                due = self.deadline()
+                if due is not None and time.monotonic() >= due:
+                    if self.chat:
+                        self.chat.refresh()
+                    else:
+                        self.refresh()
             except KeyboardInterrupt:
                 self.key('\x03')
             except ERRORS as exc:
-                self.live = None
-                self.append([str(exc)], 'error')
+                if self.chat:
+                    self.chat.next_tick = None
+                    self.chat.note = str(exc)
+                else:
+                    self.live = None
+                    self.append([str(exc)], 'error')
 
     def read_paste(self):
         # Bracketed paste is data. Never submit lines or confirm a pending action.
@@ -542,7 +620,7 @@ class Console:
                     chars.append(tail[0])
                 tail = tail[1:]
         text = clean(''.join(chars) + tail[:-6])[:4096-len(self.line)]
-        if not self.live and not self.pending:
+        if not self.live and not self.pending and not (self.chat and self.chat.review):
             self.set_line(self.line[:self.pos]+text+self.line[self.pos:])
         return True
 
@@ -552,13 +630,16 @@ def paste(enabled):
     sys.stdout.flush()
 
 
-def run():
+def run(thread=None):
     def start(screen):
         curses.set_escdelay(45)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
         paste(True)
         try:
-            return Console(screen).loop()
+            view = Console(screen)
+            if thread is not None:
+                view.chat = Chat(thread)
+            return view.loop()
         finally:
             paste(False)
     try:

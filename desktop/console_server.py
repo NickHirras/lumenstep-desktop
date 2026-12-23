@@ -107,6 +107,16 @@ class ConsoleServer(SeatServer):
             return console_services.handle(d, argv)
         if argv[0] in ('open', 'apps'):
             return applications(d, argv)
+        if argv[0] == '_chat':
+            if len(argv) == 2:
+                return d.assistant.console_chat(argv[1])
+            if len(argv) == 5 and argv[1] == 'send':
+                return d.assistant.send_prompt(argv[2], argv[4], console_revision=argv[3])
+            if len(argv) == 4 and argv[1] == 'stop':
+                if not d.assistant.stop_turn(argv[2], expected_message=argv[3]):
+                    raise ValueError('That turn has already ended.')
+                return dict(ok=True)
+            raise ValueError('Invalid conversation request.')
         if argv[0] in ('assistant', 'ask'):
             return assistant(d.assistant, argv)
         if argv == ['clipboard']:

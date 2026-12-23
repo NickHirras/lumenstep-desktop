@@ -94,6 +94,87 @@ class ScenesTest(unittest.TestCase):
         self.command('scene', 'remove', 'Writing')
         self.assertEqual(self.command('scene')['scenes'], [])
 
+    def test_same_app_windows_follow_identity_and_skip_replacements(self):
+        self.wins.append(window(21, maximized=True))
+        other = self.wins[1]
+        saved = self.command('scene', 'save', 'Pair')
+        self.assertEqual(saved['skipped'], [])
+        self.assertIn('2 windows · this session only', saved['lines'][1])
+        self.assertEqual(saved['scene']['windows'], [])
+        self.assertEqual(saved['scene']['session_count'], 2)
+        self.assertNotIn('LumenEditor', self.path.read_text())
+        self.assertIn('@21 LumenEditor · maximized · this session only',
+                      self.command('scene', 'show', 'Pair')['lines'])
+        self.wins.reverse()
+        other.update(title='A different name', maximized=False)
+        self.wins[1]['maximized'] = True
+        args = ('scene', 'apply', 'Pair')
+        preview = self.command(*args, '--dry-run')
+        self.assertIn('@21 Editor → Desk 1 · maximized', preview['changes'])
+        self.assertIn('@19 Editor → Desk 1 · floating', preview['changes'])
+        self.wins[1] = window(25, maximized=True)
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        self.assertEqual(self.calls(), [])
+        result = self.command(*args)
+        self.assertIn('original window closed', result['skipped'][0])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(self.calls()[0].startswith('restore_view 21 '))
+        self.assertTrue(self.calls()[0].endswith(' 1 0'))
+        other['maximized'] = True
+        self.command('undo')
+        self.assertEqual(len(self.calls()), 2)
+        self.assertTrue(self.calls()[1].startswith('restore_view 21 '))
+        self.assertTrue(self.calls()[1].endswith(' 0 0'))
+
+    def test_single_window_stays_bound_when_another_opens(self):
+        self.command('scene', 'save', 'Single')
+        self.wins[0]['placement'][3] = 123
+        self.wins.insert(0, window(29, maximized=True))
+        result = self.command('scene', 'apply', 'Single')
+        self.assertEqual(result['skipped'], [])
+        self.assertEqual(self.calls(), ['restore_view 19 42 1200 900 90 90 630 404 0 0'])
+
+    def test_bad_session_only_targets_are_skipped(self):
+        self.wins.extend([window(20, tile=[1, 0, 4, 0, 0, 0]), window(19)])
+        saved = self.command('scene', 'save', 'Invalid')
+        self.assertEqual(len(saved['skipped']), 3)
+        self.assertEqual(self.command('scene', 'apply', 'Invalid')['changes'], [])
+        self.assertEqual(self.calls(), [])
+
+    def test_named_layout_across_shell_restart(self):
+        self.wins.extend([window(23, 'Files'), window(25, 'Files')])
+        self.command('scene', 'save', 'Pair')
+        # A new shell has only the v1 file. Never guess which Files window survived.
+        del self.desktop.console_scene_bindings
+        self.wins = [window(33, maximized=True), window(23, 'Files', maximized=True)]
+        result = self.command('scene', 'apply', 'Pair')
+        self.assertIn('original session', result['skipped'][0])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(self.calls()[0].startswith('restore_view 33 '))
+        self.wins.append(window(34, maximized=True))
+        self.assertIn('multiple matching windows',
+                      self.command('scene', 'apply', 'Pair')['skipped'][-1])
+        self.assertEqual(len(self.calls()), 1)
+        self.command('scene', 'remove', 'Pair')
+        self.wins = [window(35)]
+        self.command('scene', 'save', 'Pair')
+        self.assertNotIn('session_count', self.command('scene', 'show', 'Pair')['scene'])
+
+    def test_reconnect_expires_preview_bindings_and_undo(self):
+        self.command('scene', 'save', 'Demo')
+        self.wins[0]['maximized'] = True
+        args = ('scene', 'apply', 'Demo')
+        preview = self.command(*args, '--dry-run')
+        self.command(*args)
+        self.sw.sock = object()
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        self.assertIn('Cannot identify', self.command(*args)['skipped'][0])
+        with self.assertRaisesRegex(ValueError, 'No scene'):
+            self.command('undo')
+        self.assertEqual(len(self.calls()), 1)
+
     def test_preview_and_conditional_undo(self):
         self.command('scene', 'save', 'Work')
         self.desktop.settings.appearance.set_mode('light')
@@ -146,6 +227,9 @@ class ScenesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Preview'):
             self.command(*args, '--revision', rev)
         self.assertEqual(self.calls(), [])
+        self.assertIn('original window closed', self.command(*args)['skipped'][0])
+        self.assertEqual(self.calls(), [])
+        self.wins[0]['id'] -= 1
         rev = self.command(*args, '--dry-run')['revision']
         self.desktop.notifications.dnd = False
         with self.assertRaisesRegex(ValueError, 'Preview'):

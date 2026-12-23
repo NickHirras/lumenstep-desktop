@@ -31,13 +31,15 @@ HELP = {
     'watch': ('TOPIC', 'Follow changes until Esc or Ctrl+C'),
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),
     'assistant': ('[list|read ID|open ID]', 'Resume or inspect an Assistant conversation'),
+    'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
     'ask': ('QUESTION', 'Prepare an unsent draft in Assistant'),
     'explain': ('TOPIC', 'Explain a diagnostic result on this device'),
     'doctor': ('[TOPIC]', 'Check the session, hardware and services'),
     'packages': ('[FILTER]', 'Inspect installed LumenStep packages'),
     'logs': ('[list|NAME] [--lines N] [--find TEXT]', 'Inspect the latest session logs'),
-    'recover': ('', 'Inspect saved layouts and abnormal shell exits'),
+    'recover': ('[report]', 'Inspect the session or prepare a shareable report'),
     'dev': ('[list|TASK]', 'Run developer tools from a trusted checkout'),
+    'workflow': ('[list|show NAME|rename NAME NEW|remove NAME [--dry-run]]', 'Manage recorded workflows'),
     'run': ('[NAME [--dry-run]]', 'Run a saved workflow'),
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
@@ -48,6 +50,7 @@ INTERACTIVE = {
     'quit': ('', 'Return to your shell'),
 }
 CHOICES = {
+    'workflow': ('list', 'show', 'rename', 'remove'), 'recover': ('report',),
     'windows': ('list', 'focus', 'move', 'tile'),
     'workspace': ('list', 'switch', 'create', 'rename'),
     'scene': ('list', 'save', 'show', 'apply', 'remove'),
@@ -96,6 +99,11 @@ def candidates(words, fetch=rpc, interactive=False):
     cmd, *args = words
     if cmd == 'dev' and not args:
         return {key: ('', label) for key, label in console_local.DEV_TASKS.items()}
+    if cmd == 'chat' and not args:
+        return {'new': ('', 'New Safe Mode conversation'),
+                **{t['id']: ('', t['title']) for t in fetch(['assistant', 'list'])['threads']}}
+    if cmd == 'workflow' and len(args) == 1 and args[0] in ('show', 'rename', 'remove'):
+        return workflows.names()
     if cmd == 'run' and not args:
         return workflows.names()
     if cmd == 'open':
@@ -190,6 +198,12 @@ def execute(argv, *, interactive=False):
     verb, *args = argv
     if not interactive and verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
         return execute(['scene', 'apply', args[0]], interactive=interactive)
+    if verb == 'chat':
+        raise ValueError('Use lumen chat [new|ID] in an interactive terminal.')
+    if verb == 'workflow':
+        if interactive and args[:1] == ['remove'] and len(args) != 2 and args[2:] != ['--dry-run']:
+            raise ValueError('Use /workflow remove NAME [--dry-run].')
+        return workflows.handle(args)
     if verb == 'run':
         if not args:
             names = workflows.names()
@@ -260,6 +274,9 @@ def main(args):
             return 0
         elif args[1:] in (['--help'], ['-h']):
             args = ['help', args[0]]
+        if args[0] == 'chat' and not as_json and len(args) <= 2 and sys.stdin.isatty() and sys.stdout.isatty():
+            from console_tui import run
+            return run(args[1] if len(args) == 2 else '')
         topic = stream_topic(args)
         if topic:
             last = None

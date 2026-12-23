@@ -27,6 +27,8 @@ DEV_TASKS = {
     'local-install': 'Preview the APT command for local packages',
     'upgrade-local': 'Review and install local packages through sudo apt',
 }
+SUPERVISOR = b'lumenstep-shell-supervisor: '
+ABNORMAL_EXIT = SUPERVISOR + b'shell exited abnormally'
 LOG_LIMIT = 128 * 1024
 CHECKPOINT_LIMIT = 4 * 1024 * 1024  # session_restore.MAX_BYTES
 
@@ -89,10 +91,15 @@ def _read(path, limit, *, tail=False):
         return f.read(limit), info.st_size > limit
 
 
-def _log_files():
+def _log_folder():
     base = (_state() / 'logs').resolve()
     folder = (base / 'latest').resolve()
-    if not folder.is_dir() or folder.parent != base:
+    return folder if folder.is_dir() and folder.parent == base else None
+
+
+def _log_files():
+    folder = _log_folder()
+    if folder is None:
         return {}
     return {p.name: p for p in sorted(folder.glob('*.log'))
             if p.name.isprintable() and not p.is_symlink() and p.is_file()}
@@ -132,9 +139,8 @@ def _logs(args):
                 truncated=clipped or len(matches) > count)
 
 
-def _recover():
+def _inspect_layout():
     # session_restore.peek also discards corrupt state. Inspection must never do that.
-    lines = ['Session recovery · read only']
     try:
         raw, _ = _read(_state() / 'session.json', CHECKPOINT_LIMIT)
         state = json.loads(raw)
@@ -142,18 +148,27 @@ def _recover():
                 and isinstance(state.get('windows'), list)):
             raise ValueError
         checkpoint = 'checkpoint' if state.get('checkpoint') else 'saved session'
-        lines.append(f"Found {checkpoint} · {len(state['windows'])} window entries")
+        return checkpoint, len(state['windows'])
     except FileNotFoundError:
-        checkpoint = 'absent'
+        return 'absent', None
+    except (ValueError, RuntimeError, OSError):
+        return 'unreadable', None
+
+
+def _recover():
+    lines = ['Session recovery · read only']
+    checkpoint, windows = _inspect_layout()
+    if checkpoint == 'absent':
         lines.append('No saved layout. A previous login may already have restored it.')
-    except (ValueError, RecursionError, OSError):
-        checkpoint = 'unreadable'
+    elif checkpoint == 'unreadable':
         lines.append('Cannot read the saved layout. The file is unchanged.')
+    else:
+        lines.append(f'Found {checkpoint} · {windows} window entries')
     files = _log_files()
     events = None
     if 'session.log' in files:
         data, clipped = _read(files['session.log'], LOG_LIMIT, tail=True)
-        events = data.count(b'lumenstep-shell-supervisor: shell exited abnormally')
+        events = data.count(ABNORMAL_EXIT)
         scope = 'Last 128 KiB' if clipped else 'Latest session log'
         lines.extend([f'{scope} · {events} abnormal shell exits',
                       'Use lumen logs --find supervisor or lumen logs list to inspect the logs.'])
@@ -161,6 +176,51 @@ def _recover():
         lines.append('No session log available.')
     lines.append('Review restore options in System Settings → Desktop & Dock.')
     return dict(lines=lines, layout=checkpoint, abnormal_exits=events, logs=list(files))
+
+
+def _recovery_report():
+    # Only emit locally defined labels, booleans and counts. Private commands
+    # include filenames and exceptions, so never forward their output lines.
+    layout, windows = _inspect_layout()
+    report = dict(layout=layout, window_count=windows, session_log='unavailable',
+                  abnormal_exits=None, launch_failures=None, crash_loop=None,
+                  installed_packages=None, incomplete_packages=None, low_disk_space=None)
+    lines = ['LumenStep recovery report · read only', f'Layout · {layout}']
+    if windows is not None:
+        lines.append(f'Window entries · {windows}')
+    try:
+        folder = _log_folder()
+        if folder is None:
+            raise FileNotFoundError
+        data, clipped = _read(folder / 'session.log', LOG_LIMIT, tail=True)
+    except (ValueError, RuntimeError, OSError):
+        lines.append('Session log unavailable.')
+    else:
+        exits = data.count(ABNORMAL_EXIT)
+        failed = data.count(SUPERVISOR + b'failed to launch shell')
+        loop = any(ABNORMAL_EXIT in line and b'crash-loop limit reached' in line
+                   for line in data.splitlines())
+        report.update(session_log='tail' if clipped else 'full', abnormal_exits=exits,
+                      launch_failures=failed, crash_loop=loop)
+        lines.append('Session log · last 128 KiB' if clipped else 'Session log · full')
+        lines.append(f'Abnormal shell exits · {exits}    Launch failures · {failed}')
+        if loop:
+            lines.append('Shell restart limit reached.')
+    try:
+        packages = _packages()['packages']
+        installed = sum(p['state'] == 'installed' for p in packages)
+        incomplete = len(packages) - installed
+        report.update(installed_packages=installed, incomplete_packages=incomplete)
+        lines.append(f'LumenStep packages · {installed} installed · {incomplete} incomplete')
+    except (ValueError, OSError):
+        lines.append('Package counts unavailable.')
+    try:
+        low = shutil.disk_usage(Path.home()).free < 2**30
+        report['low_disk_space'] = low
+        lines.append('Home · less than 1 GiB free' if low else 'Home · at least 1 GiB free')
+    except (ValueError, RuntimeError, OSError):
+        lines.append('Home storage unavailable.')
+    return dict(lines=lines, report=report)
 
 
 def _advice(topic, data):
@@ -267,6 +327,8 @@ def handle(argv: list[str], rpc) -> dict:
             return _logs(argv[1:])
         if argv == ['recover']:
             return _recover()
+        if argv == ['recover', 'report']:
+            return _recovery_report()
         if len(argv) <= 2:
             arg = argv[1] if len(argv) == 2 else ''
             if argv[0] == 'doctor':
