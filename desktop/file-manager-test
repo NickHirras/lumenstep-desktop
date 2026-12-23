@@ -23,6 +23,8 @@ if [[ $UID == 0 ]]; then
     for pkg in session shell runtime theme compositor files editor mail calendar contacts store preview music tv fonts reader terminal; do
         dpkg-deb -x /packages/lumenstep-"$pkg"_*.deb /
     done
+    # dpkg-deb -x skips the icon theme trigger.
+    gtk-update-icon-cache -f /usr/share/icons/hicolor
     install -Dm755 /bin/true /usr/local/bin/fake-alacritty
     install -Dm755 /dev/stdin /usr/local/bin/btop-probe <<'PROBE'
 #!/bin/sh
@@ -232,6 +234,28 @@ for _ in {1..40}; do
     sleep 0.15
 done
 ! wlrctl toplevel find app_id:LumenTerminal
+
+# Open the packaged Lumen entry from All Apps. A direct command window
+# should exit on Ctrl+D without a shell prompt left behind.
+test -s /usr/share/icons/hicolor/scalable/apps/org.lumenstep.lumen.svg
+"$root/show-apps"
+wtype -s 700 -d 40 lumen -s 400
+grim /tmp/captures/05-lumen-search.png
+wtype -k Return
+for _ in {1..60}; do
+    if wlrctl toplevel find state:active app_id:LumenTerminal && pgrep -f '^/usr/bin/python3 .* /usr/bin/lumen$' >/dev/null; then break; fi
+    sleep 0.1
+done
+wlrctl toplevel find state:active app_id:LumenTerminal
+pgrep -f '^/usr/bin/python3 .* /usr/bin/lumen$' >/dev/null
+sleep 0.6
+grim /tmp/captures/05-lumen-console.png
+wtype -M ctrl -k d -m ctrl
+for _ in {1..40}; do
+    if ! wlrctl toplevel find app_id:LumenTerminal; then break; fi
+    sleep 0.15
+done
+if wlrctl toplevel find app_id:LumenTerminal; then exit 1; fi
 
 # 6. Open System Settings -> Default Apps via lumen-settings CLI and capture screenshots.
 lumen-settings defaults

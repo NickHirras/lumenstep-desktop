@@ -4,18 +4,20 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 
 ## Try Lumen without an account
 
+**On LumenStep**, choose **All Apps → Lumen** to open the console in your default terminal. You can also type `lumen` in Terminal and press **Return**. Press **F1** for help or [tour the console](https://lumenstep.org/apps/lumen/).
+
 **From a checkout**, run `./lumen console` in the project root. This starts the client in your current terminal without building or installing the desktop. Type `/doctor storage` and press **Return** to see how much space is free on the disk holding your home folder. Local checks also work on a text console. Use **Ctrl+D** at an empty prompt to quit.
 
-**For live commands**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, open **All Apps → Terminal** and run `lumen`. Live commands need the LumenStep shell on the same Wayland display.
+**To try a sample session**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, choose **All Apps → Lumen**. Live commands need the LumenStep shell on the same Wayland display.
 
-1. Press **F5** or enter `/status`. The demo labels its graphs as samples. Press **Esc** to return to the prompt.
+1. Press **F5** or enter `/status`. In the demo the graphs show sample readings. Press **Esc** to return to the prompt.
 2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Use **↑** and **↓** to explore, then press **Esc**.
 3. Type `Switch to dark mode and silence notifications for 30 minutes` and press **Return**. Lumen turns the request into two editable steps locally. Press **Return** again to review them.
 4. Press **Esc** to return to the steps and **Esc** again to discard the plan. Only **y** at the plan review applies it. Direct commands such as `/theme dark` take effect on **Return**.
 
-## What’s new for the next release
+## What comes with LumenStep
 
-The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debian) will install `/usr/bin/lumen`, Bash completion and an [SSH greeting](#sign-in-over-ssh). Run `lumen` to open the console or [use it in scripts](#use-your-shell) with commands like `lumen windows --json`. The `./lumen` development launcher stays in the checkout. Running [developer tasks](#developer-tools) requires a trusted source tree.
+The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debian) installs the Lumen launcher, `/usr/bin/lumen`, Bash completion and an [SSH greeting](#sign-in-over-ssh). Run `lumen` to open the console or [use it in scripts](#use-your-shell) with commands like `lumen windows --json`. The `./lumen` development launcher stays in the checkout. Running [developer tasks](#developer-tools) requires a trusted source tree.
 
 * [Live dashboards](#live-dashboards) show the desktop at a glance. [Local troubleshooting](#troubleshoot-a-problem) explains what Lumen found before suggesting a fix.
 * [Scenes](#try-a-scene) restore window layouts. [Recipes](#save-a-reusable-plan) let you reuse a plan with different values, and [named sessions](#save-and-resume-a-session) remember eligible commands and bookmarks.

@@ -1,0 +1,21 @@
+header{margin:clamp(12px,2vw,24px) auto 22px}
+header p{max-width:65ch;margin-bottom:18px}
+h1{max-width:none;font-size:clamp(2.15rem,8.6vw,4.6rem);margin-bottom:16px}
+@media screen and (forced-colors:none){
+  @supports (background-clip:text){
+    h1 span{background:linear-gradient(105deg,#007563,#195fd7 50%,#8327b6);background-clip:text;color:transparent}
+  }
+}
+code{overflow-wrap:anywhere}
+.tour{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:auto;padding:0;border:0;min-width:0;max-width:980px}
+.tour legend,.tour input{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.tour label{padding:9px 16px;border-radius:24px;font-size:1rem;font-weight:600;cursor:pointer;color:#1957bc}
+.tour label:hover{background:#e2ebfc}
+.tour input:checked+label{background:#195fd7;color:white}
+.tour input:focus-visible+label{outline:3px solid #13213e;outline-offset:2px}
+.tour figure{display:none;order:1;width:100%;margin-top:14px}
+.tour input:checked+label+figure{display:block}
+.tour img{margin:0}
+.tour figcaption{max-width:68ch;margin-inline:auto}
+@media(max-width:600px){.tour label{font-size:.9rem;padding:10px}.tour{gap:4px}}
+@media(forced-colors:active){.tour input:checked+label{text-decoration:underline}}

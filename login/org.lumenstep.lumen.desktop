@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen
+GenericName=Desktop Console
+Comment=Check system activity, troubleshoot devices and manage windows in a terminal
+Icon=org.lumenstep.lumen
+Categories=Utility;ConsoleOnly;
+Keywords=terminal;console;tui;cli;diagnostics;chat;
+TryExec=/usr/bin/lumen
+Exec=/usr/bin/lumen
+Terminal=true

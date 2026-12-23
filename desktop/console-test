@@ -34,7 +34,8 @@ if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
         bash desktop/run build
     fi
     podman run "${opts[@]}" -e HOME=/tmp -v "$PWD:/work" -w /work "$image" nice -n 15 bash terminal/build.sh
-    opts+=(-v "$PWD/build/terminal/LumenTerminal.app:/opt/LumenTerminal.app:ro"
+    opts+=(-v "$PWD/login/org.lumenstep.lumen.svg:/usr/share/icons/hicolor/scalable/apps/org.lumenstep.lumen.svg:ro"
+           -v "$PWD/build/terminal/LumenTerminal.app:/opt/LumenTerminal.app:ro"
            -v "$PWD/desktop/lumen:/usr/bin/lumen:ro"
            -v "$PWD/desktop:/usr/lib/lumenstep/desktop:ro"
            -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro")

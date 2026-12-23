@@ -86,8 +86,6 @@ def main():
             proc.terminate()
     if os.environ['LUMEN_SHELL_UI'] == 'appkit':
         call('theme', 'dark')
-    call('open', 'Terminal')
-    wait_for(lambda: any(w['app_id'] == 'LumenTerminal' for w in call('windows')['windows']))
 
     def type_in(text='', *keys):
         command = ['wtype', '-s', '160']
@@ -104,6 +102,23 @@ def main():
 
     def shot(name):
         subprocess.run(['grim', f'/out/{name}.png'], check=True)
+
+    def terminal_open():
+        return any(w['app_id'] == 'LumenTerminal' for w in call('windows')['windows'])
+
+    # Use All Apps in the offline catalog before trying the shell command.
+    subprocess.run(['/usr/lib/lumenstep/show-apps'], check=True)
+    time.sleep(.7)
+    type_in('lumen')
+    shot('lumen-search')
+    type_in('', 'Return')
+    wait_for(terminal_open)
+    time.sleep(.6)
+    shot('lumen-launch')
+    ctrl('d')
+    wait_for(lambda: not terminal_open())
+    call('open', 'Terminal')
+    wait_for(terminal_open)
 
     # Read the actual Terminal pane, including the confirmation boundaries.
     def pane():

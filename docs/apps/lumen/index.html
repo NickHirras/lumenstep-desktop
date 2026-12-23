@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumen console — LumenStep</title>
+<meta name="description" content="Explore LumenStep’s terminal user interface (TUI) and command-line tools. Check live activity, plan desktop changes, automate routines and compare AI replies.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+<link rel="stylesheet" href="tour.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../">Apps</a><a href="../terminal/">Terminal</a></nav>
+<main>
+<header>
+<h1><span>Lumen</span> in Terminal</h1>
+<p>Use Lumen’s terminal interface (TUI) to see what’s running, troubleshoot a Bluetooth connection or arrange your windows. These tools work without an AI account.</p>
+<div class="links"><a href="#try">Get started</a><a href="#assistant">Explore AI chat</a><a href="#scripts">Use the CLI</a></div>
+</header>
+
+<fieldset class="tour">
+<legend>Explore the console with sample data</legend>
+<input id="home" name="view" type="radio" checked aria-describedby="home-tip">
+<label for="home">Welcome</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen.webp"><img src="../../screenshots/tour/lumen.webp" width="1440" height="900" alt="Lumen’s pixel sunrise and two columns of shortcuts above the command prompt"></a>
+<figcaption id="home-tip">Type <kbd>/</kbd> to browse commands or <kbd>@</kbd> to pick a window. Press <kbd>Tab</kbd> to fill in a suggestion, then <kbd>Return</kbd> to run it.</figcaption>
+</figure>
+<input id="launcher" name="view" type="radio" aria-describedby="launcher-tip">
+<label for="launcher">All Apps</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-launcher.webp"><img src="../../screenshots/tour/lumen-launcher.webp" width="1440" height="900" alt="All Apps search with the Lumen sunrise icon selected as the first result"></a>
+<figcaption id="launcher-tip">Press <kbd>Super</kbd> and type <code>lumen</code>. Press <kbd>Return</kbd> to open it or <kbd>Ctrl+P</kbd> to pin it to the Dock.</figcaption>
+</figure>
+<input id="status" name="view" type="radio" aria-describedby="status-tip">
+<label for="status">Live status</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-status.webp"><img src="../../screenshots/tour/lumen-status.webp" width="1440" height="900" alt="Sample processor, memory, storage, battery and network readings in the status dashboard"></a>
+<figcaption id="status-tip">Press <kbd>F5</kbd> for <code>/status</code>. The dashboard refreshes every second. This example uses sample readings.</figcaption>
+</figure>
+<input id="diagnosis" name="view" type="radio" aria-describedby="diagnosis-tip">
+<label for="diagnosis">Troubleshooting</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-diagnosis.webp"><img src="../../screenshots/tour/lumen-diagnosis.webp" width="1440" height="900" alt="Local diagnosis finds that Studio Headphones are paired but disconnected"></a>
+<figcaption id="diagnosis-tip">Ask “Why aren't my headphones working?” Lumen checks the connection locally. Press <kbd>Return</kbd> to inspect the suggested fix.</figcaption>
+</figure>
+<input id="plan" name="view" type="radio" aria-describedby="plan-tip">
+<label for="plan">Desktop plans</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-plan.webp"><img src="../../screenshots/tour/lumen-plan.webp" width="1440" height="900" alt="A four-step plan restores a writing layout, silences notifications, opens notes and connects headphones"></a>
+<figcaption id="plan-tip">Review each step and see which changes you can undo. Press <kbd>Esc</kbd> to edit the plan or <kbd>y</kbd> to run it.</figcaption>
+</figure>
+<input id="keys" name="view" type="radio" aria-describedby="keys-tip">
+<label for="keys">Shortcuts</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-keys.webp"><img src="../../screenshots/tour/lumen-keys.webp" width="1440" height="900" alt="Keyboard help lists the current function key assignments and editing shortcuts"></a>
+<figcaption id="keys-tip">Press <kbd>F1</kbd> at the command prompt or in chat for shortcuts. <kbd>Esc</kbd> returns to your draft, with the cursor where you left it.</figcaption>
+</figure>
+</fieldset>
+
+<section id="try">
+<div><h2>Open Lumen</h2>
+<p>Choose <b>All Apps → Lumen</b> to open the console in your default terminal. If you already have a terminal open, type <code>lumen</code> and press <kbd>Return</kbd>.</p>
+<a class="cta" href="../../#install">Get LumenStep</a></div>
+<div><p>Press <kbd>/</kbd> to browse. Type <code>/wndws</code> and press <kbd>Tab</kbd> to complete <code>/windows</code>. Press <kbd>Return</kbd> to see open windows by workspace, then <kbd>Esc</kbd> to go back.</p>
+<p>Try “Switch to dark mode and silence notifications for 30 minutes.” Press <kbd>Return</kbd> to see the steps, then again to review them. Press <kbd>Esc</kbd> twice to leave everything as it was.</p>
+<p>Press <kbd>Ctrl+D</kbd> at an empty prompt to quit Lumen.</p></div>
+</section>
+
+<h2>Automate everyday tasks</h2>
+<div class="gallery">
+<article><h3>Save a window layout or record a routine</h3>
+<p>Arrange your windows and enter <code>/scene save Writing</code>. Next time, use <code>/scene apply Writing</code> to review the layout and restore it. To save a routine, start with <code>/record Morning</code>, enter the steps and finish with <code>/record stop</code>. Review it with <code>/run Morning</code>.</p></article>
+<article id="scripts"><h3>Use the same tools in scripts</h3>
+<p>Run <code>lumen windows --json</code> in a shell to list windows, or <code>lumen events jobs --json</code> to follow background work. From a trusted LumenStep checkout, run <code>./lumen console</code> and type <code>/dev</code> to browse build, test and packaging commands.</p></article>
+</div>
+
+<section id="assistant">
+<div><h2>Compare AI answers</h2>
+<p>Connect a provider in <b>System Settings → Actions &amp; AI</b> on a personal LumenStep desktop. Open <code>/chat new</code> for one conversation or use <code>/compare</code> to ask two or three models the same question.</p>
+<p>Try <code>/team How should we plan a morning hike?</code> One model suggests a route, another points out problems and a third can check the details. Press <kbd>s</kbd> to save the comparison or <kbd>m</kbd> to review a request to combine the replies.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md#connect-a-chat-provider">Connect a chat provider ↗</a></div>
+<figure><a class="shot" href="../../screenshots/tour/lumen-team.webp"><img loading="lazy" src="../../screenshots/tour/lumen-team.webp" width="1440" height="900" alt="Designer, Critic and Verifier replies about a morning hike, side by side in a saved team"></a>
+<figcaption>Simulated answers. Each model gets its own conversation. Sharing replies with the first model requires separate approval.</figcaption></figure>
+</section>
+<section>
+<div><h2>Share a screenshot or just the text</h2>
+<p>Drop a screenshot into chat. Lumen extracts the text locally by default. To share the picture with a compatible model, press <kbd>Tab</kbd> in the path field to switch to image mode.</p>
+<p>Press <kbd>i</kbd> to zoom and pan. Check the message and which model will receive it before you send. Providers may retain what you share and count requests against your quota.</p></div>
+<a class="shot" href="../../screenshots/tour/lumen-image.webp"><img loading="lazy" src="../../screenshots/tour/lumen-image.webp" width="1440" height="900" alt="A local preview of a mountain sunset at 2× zoom inside Terminal"></a>
+</section>
+</main>
+<footer><a href="../terminal/">More about Terminal</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md">Lumen command guide ↗</a></footer>
+</body>
+</html>

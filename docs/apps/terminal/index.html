@@ -14,7 +14,7 @@
 <header>
 <h1>Terminal</h1>
 <p>Leave a command running when you close Terminal. Return to the same shell, with its working directory, variables and programs intact.</p>
-<div class="links"><a href="#resume">Resume a session</a><a href="#workspace">Save a workspace</a><a href="#ssh">Connect over SSH</a></div>
+<div class="links"><a href="#resume">Resume a session</a><a href="#workspace">Save a workspace</a><a href="#ssh">Connect over SSH</a><a href="../lumen/">Lumen console</a></div>
 </header>
 <figure>
 <a class="shot" href="../../screenshots/tour/terminal.webp"><img src="../../screenshots/tour/terminal.webp" width="1360" height="920" alt="Field Notes tab split into a journal on the left, weather readings above an archive command on the right, and a second tab for live readings"></a>
@@ -38,6 +38,13 @@
 <p>Keep the journal on the left and the readings on the right. Press <kbd>Ctrl+Shift+D</kbd> to split right or <kbd>Ctrl+Shift+E</kbd> to split below. Drag a divider to resize the panes.</p>
 <p>Use <kbd>Ctrl+Shift+S</kbd> to save the windows, tabs, panes and folders as “Field Notes”. Open it with <kbd>Ctrl+Shift+O</kbd> for fresh shells in that layout, even after a restart. Opening a workspace starts remote panes locally and never replays commands.</p></div>
 <a class="shot" href="../../screenshots/tour/terminal-workspace.webp"><img loading="lazy" src="../../screenshots/tour/terminal-workspace.webp" width="620" height="310" alt="Open Workspace with Field Notes selected and a reminder that remote panes start locally"></a>
+</section>
+<section id="lumen">
+<div><h2>Lumen console</h2>
+<p>Choose <b>All Apps → Lumen</b> or run <code>lumen</code> in a Terminal tab. Type <code>/</code> to browse commands, <code>@</code> to pick a window or <code>/status</code> to follow system activity.</p>
+<p>For scripts, use <code>lumen windows --json</code> to get the open windows and their IDs from the shell.</p>
+<a href="../lumen/">Take the Lumen tour →</a></div>
+<a class="shot" href="../lumen/"><img loading="lazy" src="../../screenshots/tour/lumen-status.webp" width="1440" height="900" alt="The Lumen status dashboard showing sample system activity in Terminal"></a>
 </section>
 <h2>More ways to use Terminal</h2>
 <div class="gallery">

@@ -92,6 +92,11 @@ PROGRAMS['ProjectCenter'] = ('ProjectCenter', ['bash', 'projectcenter/start'])
 MENU_APPS.append('ProjectCenter')
 PROGRAMS['Interface Builder'] = ('InterfaceBuilder', ['bash', 'gorm/start'])
 MENU_APPS.append('Interface Builder')
+if not INSTALLED:
+    # The offline catalog only runs trusted fixture commands. Installed sessions
+    # use the Terminal=true desktop entry and the user's chosen terminal.
+    PROGRAMS['Lumen'] = ('LumenConsole', [*PROGRAMS['Terminal'][1], '-e', '/usr/bin/lumen'])
+    MENU_APPS.append('Lumen')
 if 'LUMEN_LOGIN' in os.environ:
     if INSTALLED:
         for _, command in PROGRAMS.values():

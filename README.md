@@ -185,15 +185,15 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Lumen console
 
-**Coming in the next release.** Start the disposable desktop with `./lumen desktop`. Open **All Apps → Terminal** inside it and run `lumen`. Press **F1** for keyboard shortcuts and **Esc** to return. Try these steps without an AI account.
+Choose **All Apps → Lumen** or run `lumen` in Terminal. Press **F1** for keyboard shortcuts and **Esc** to return. Try these steps without an AI account.
 
-1. Press **F5** to see sample system graphs, then **Esc** to go back.
+1. Press **F5** to see system graphs, then **Esc** to go back.
 2. Type `/wndws` and press **Tab** to fill in `/windows`. Press **Return** to see which windows are open, then **Esc**.
 3. Type `Switch to dark mode and silence notifications for 30 minutes`. Press **Return** to see the steps and **Return** again to review them. Press **Esc** twice to leave everything as it was.
 
 From the checkout root, `./lumen console` runs the client directly. Try `/doctor storage` even outside LumenStep. Press **Ctrl+D** at an empty prompt to quit.
 
-[What’s new in Lumen](docs/console.md#whats-new-for-the-next-release) · [Connect an optional chat provider](docs/console.md#connect-a-chat-provider) · [Developer tools](docs/console.md#developer-tools)
+[Tour the Lumen console](https://lumenstep.org/apps/lumen/) · [Command guide](docs/console.md) · [Connect an optional chat provider](docs/console.md#connect-a-chat-provider) · [Developer tools](docs/console.md#developer-tools)
 
 ### Developer tools
 

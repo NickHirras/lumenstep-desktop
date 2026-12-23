@@ -19,7 +19,7 @@
 <p>LumenStep brings GNUstep, GTK and Qt apps together on native Wayland. Explore the desktop in a window or try a full Debian login session.</p>
 <a class="cta" href="https://github.com/NickHirras/lumenstep-desktop#try-it-in-a-window">Try LumenStep<!--release-version--></a>
 </header>
-<div class="install">
+<div class="install" id="install">
 <h2>Install on Debian 13</h2>
 <div class="command">
 <code id="install-command">curl -fsSL https://lumenstep.org/install.sh | bash</code>
@@ -70,6 +70,12 @@ copyButton.addEventListener('click', async () => {
 </div>
 <figcaption><a href="apps/widgets/">Explore Desktop Widgets</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/widgets.md">Widget architecture &amp; HIG ↗</a></figcaption>
 </figure>
+<section id="lumen">
+<div><h2>Run your desktop from Terminal.</h2>
+<p>Open <b>Lumen</b> from All Apps or type <code>lumen</code> in Terminal. Check system activity, find out why your headphones stopped working or restore a window layout. You can also compare answers from different AI models side by side.</p>
+<a href="apps/lumen/">Explore the Lumen console →</a></div>
+<a class="shot" href="apps/lumen/"><img loading="lazy" src="screenshots/tour/lumen.webp" width="1440" height="900" alt="Lumen’s colorful sunrise and commands for windows, diagnostics, chat and developer tools"></a>
+</section>
 <section>
 <div><h2>From a quick note to a finished draft.</h2>
 <p>Start typing in Editor and the first line names your tab. Keep research beside your Markdown draft, find a phrase across the document and pick up unsaved notes when you return.</p>
@@ -92,7 +98,7 @@ copyButton.addEventListener('click', async () => {
 <section>
 <div><h2>Pick up a running command.</h2>
 <p>Leave a build running when you close Terminal. Reopen the same shell, check its output and split the tab to work alongside it.</p>
-<a href="apps/terminal/">Preview resumable sessions in Terminal →</a></div>
+<a href="apps/terminal/">Explore resumable sessions in Terminal →</a></div>
 <a class="shot" href="apps/terminal/"><img loading="lazy" src="screenshots/tour/terminal.webp" width="1360" height="920" alt="Terminal with a field journal and weather readings in side-by-side panes"></a>
 </section>
 <section>

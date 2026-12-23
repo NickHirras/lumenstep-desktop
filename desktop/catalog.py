@@ -81,6 +81,10 @@ class Catalog:
                 for field, value in [('Name', name), ('StartupWMClass', ident), ('Type', 'Application'),
                                      ('Exec', '/bin/false')]:
                     entry.set_string('Desktop Entry', field, value)
+                # Source-mounted fixture icons may be newer than the image's icon cache.
+                icon = Path('/usr/share/icons/hicolor/scalable/apps') / (key.removesuffix('.desktop') + '.svg')
+                if icon.is_file():
+                    entry.set_string('Desktop Entry', 'Icon', str(icon))
                 self.apps[key] = Gio.DesktopAppInfo.new_from_keyfile(entry)
             self.terms = {key: f'{name} {ident} {key}'.casefold() for key, (name, ident) in fixtures.items()}
             self.groups = {}
