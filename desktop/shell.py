@@ -266,7 +266,7 @@ class LogoButton(Gtk.Button):
     def _draw_star(self, area, ctx):
         w = area.get_allocated_width()
         h = area.get_allocated_height()
-        style = self.get_style_context()
+        style = self.text_label.get_style_context()
         rgba = style.get_color(style.get_state())
         progress = (self._star_spring.destination if reduced_motion()
                     else self._star_spring.value)
