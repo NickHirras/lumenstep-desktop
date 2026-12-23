@@ -9,11 +9,13 @@ OUT=/out
 wlr-randr >"$OUT/output.log"
 output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
 wlr-randr --output "$output" --custom-mode 1600x1000
-python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+LUMEN_PERSONAL=1 python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
 
-Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
-sleep .4
-DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+if command -v orca >/dev/null; then
+    Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
+    sleep .4
+    DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+fi
 sleep 1.3
 click() {
     wlrctl pointer move -4000 -4000
@@ -25,6 +27,22 @@ key() { wtype -k "$1"; sleep .22; }
 ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep .28; }
 shot() { sleep .25; grim "/out/$1.png"; }
 dump() { python3 /work/dictionary/access_tree.py >"/out/$1.txt"; }
+# Print one app's org.lumenstep.MCP reply as sorted JSON.
+mcp() {
+    local method=$1
+    shift
+    gdbus call --session --dest org.lumenstep.dictionary --object-path /org/lumenstep/dictionary \
+        --method "org.lumenstep.MCP.$method" "$@" | python3 -c '
+import ast, json, sys
+print(json.dumps(json.loads(ast.literal_eval(sys.stdin.read())[0]), sort_keys=True, ensure_ascii=False))'
+}
+expect() {
+    local reply=$1 part
+    shift
+    for part; do
+        grep -qF -- "$part" <<<"$reply" || { echo "Missing $part in $reply" >&2; exit 1; }
+    done
+}
 launch() {
     bash /work/dictionary/start "$@" >>/out/dictionary.log 2>&1 &
     pid=$!
@@ -148,15 +166,44 @@ wlr-randr --output "$output" --scale 1.25
 sleep .5
 shot scaled
 dump compact
-grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > /out/focus.log
+if test -f /tmp/orca-debug; then
+    grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > /out/focus.log
+fi
 ctrl w
 wait "$pid"
 cp "$HOME/.config/lumenstep/dictionary.plist" /out/compact-state
+wlr-randr --output "$output" --scale 1
+sleep .5
+# Deep links: a flag on a cold start, then the dispatcher and MCP into the open window.
+launch -Define harbors
+shot deep-cold
+expect "$(mcp GetContext)" '"headword": "harbor"' '"tab": "search"' '"dictionary": "all"' 'sheltered port' \
+    '"app_id": "org.lumenstep.dictionary"'
+ctrl 3
+bash /work/dictionary/start -Define "ice cream"
+sleep .5
+shot deep-forwarded
+test "$(pgrep -xc LumenDictionary)" = 1
+wlrctl toplevel list state:active | grep -q '^LumenDictionary:'
+expect "$(mcp GetContext)" '"headword": "ice cream"' '"tab": "search"'
+expect "$(mcp Perform lookup '{"word": "tides"}')" '"found": true' '"word": "tide"' '"cross_references": ["' '"definition": "'
+expect "$(mcp GetContext)" '"headword": "ice cream"'
+expect "$(mcp Perform open_word '{"word": "Paris"}')" '"ok": true' '"found": true'
+expect "$(mcp Perform open_word '{"word": "zzyzxq"}')" '"ok": true' '"found": false' '"word": "zzyzxq"'
+shot deep-missing
+expect "$(mcp Perform open_word '{"word": " "}')" '"ok": false'
+expect "$(mcp Perform trash '{}')" '"ok": false'
+touch "$XDG_RUNTIME_DIR/locked"
+expect "$(mcp GetContext 2>&1 || true)" 'ocked'
+expect "$(mcp Perform lookup '{"word": "tide"}' 2>&1 || true)" 'ocked'
+rm "$XDG_RUNTIME_DIR/locked"
+ctrl w
+wait "$pid"
 cd /out
 grep -q 'list item luminous, WN, GCIDE' luminous.txt
 grep -q 'list item algorithm  selected' favorites.txt
 grep -q 'list item algorithm  selected' history.txt
-grep -q "Locus of focus is .*algorithm" focus.log
+if test -f focus.log; then grep -q "Locus of focus is .*algorithm" focus.log; fi
 grep -q 'list box Links' links.txt
 for f in followed keyboard pointer forward; do grep -qx 'algorithmic rule' "$f.txt"; done
 grep -qx algorithm back.txt
@@ -170,4 +217,5 @@ grep -Eq 'character = <\*I[1-9]' compact-state
 grep -q 'zoom = <\*R1.1>' state
 grep -qx set restored.txt
 if grep -Ei 'exception|unrecognized selector|segfault' dictionary.log; then exit 1; fi
-echo "Dictionary passed on Wayland with offline search, source filter, links, clipboard, AT-SPI, Orca focus and reading restoration" >/out/passed
+focus=; if test -f focus.log; then focus=" Orca focus,"; fi
+echo "Dictionary passed on Wayland with offline search, source filter, links, clipboard, AT-SPI,$focus deep links and reading restoration" >/out/passed

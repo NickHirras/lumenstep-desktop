@@ -126,12 +126,15 @@ static bool perform(GDBusConnection *bus, const char *app_id, const char *path,
     return ok;
 }
 
-/* Flags that name one record: -SelectEvent <uid or words> and friends. */
-static const struct { const char *flag, *app, *operation, *key; } record_flags[] = {
-    {"-SelectArticle", "org.lumenstep.reader", "open_article", "article_id"},
-    {"-SelectEvent", "org.lumenstep.calendar", "open_event", "event_id"},
-    {"-SelectContact", "org.lumenstep.contacts", "open_contact", "contact_id"},
-    {"-SelectMessage", "org.lumenstep.mail", "open_message", "message_id"},
+/* Flags that name one record: -SelectEvent <uid or words> and friends.
+ * A searchable record may also be found by words from its title. */
+static const struct { const char *flag, *app, *operation, *key; bool searchable; } record_flags[] = {
+    {"-SelectArticle", "org.lumenstep.reader", "open_article", "article_id", true},
+    {"-SelectEvent", "org.lumenstep.calendar", "open_event", "event_id", true},
+    {"-SelectContact", "org.lumenstep.contacts", "open_contact", "contact_id", true},
+    {"-SelectMessage", "org.lumenstep.mail", "open_message", "message_id", true},
+    {"-Define", "org.lumenstep.dictionary", "open_word", "word", false},
+    {"-SelectFamily", "org.lumenstep.fonts", "open_specimen", "family", false},
 };
 
 int main(int argc, char **argv) {
@@ -146,6 +149,8 @@ int main(int argc, char **argv) {
     const char *mcp_find = NULL;
     const char *record = NULL;
     const char *record_date = NULL;
+    const char *sample_text = NULL;
+    const char *sample_size = NULL;
     size_t record_kind = 0;
     bool literal = false;
     bool no_recent = false;
@@ -183,6 +188,14 @@ int main(int argc, char **argv) {
             }
             if (!strcmp(arg, "-SelectDate") && i + 1 < argc) {
                 record_date = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-SampleText") && i + 1 < argc) {
+                sample_text = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-SpecimenSize") && i + 1 < argc) {
+                sample_size = argv[++i];
                 continue;
             }
             size_t kind = 0;
@@ -284,8 +297,12 @@ int main(int argc, char **argv) {
     if (record && *record && !strcmp(app_id, record_flags[record_kind].app)) {
         GString *json = g_string_new("{");
         json_add_string(json, record_flags[record_kind].key, record);
-        json_add_string(json, "query", record);
-        json_add_string(json, "date", record_date);
+        if (record_flags[record_kind].searchable) {
+            json_add_string(json, "query", record);
+            json_add_string(json, "date", record_date);
+        }
+        json_add_string(json, "sample_text", sample_text);
+        json_add_string(json, "size", sample_size);
         perform(bus, app_id, obj_path, record_flags[record_kind].operation, json);
     }
 

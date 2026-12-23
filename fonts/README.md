@@ -31,7 +31,9 @@ Stop cancels pending changes. Once the file has been installed or moved, stoppin
 
 ## Integration and tests
 
-The desktop builds with GNUstep, fontconfig and GIO development headers. The launcher prefers `/opt/LumenFonts.app/LumenFonts` and falls back to the checkout build. It accepts `-SelectFamily`, `-SampleText`, `-View` and `-InstallFont`. The native Wayland app ID, global menu and unified header use the existing Fonts registration.
+The desktop builds with GNUstep, fontconfig and GIO development headers. The launcher prefers `/opt/LumenFonts.app/LumenFonts` and falls back to the checkout build. It accepts `-SelectFamily`, `-SampleText`, `-SpecimenSize`, `-View` and `-InstallFont`. The native Wayland app ID, global menu and unified header use the existing Fonts registration.
+
+`-SelectFamily <family>` opens that family, ignoring case. `-SampleText` sets one printable line of up to 160 characters and `-SpecimenSize` a whole size from 12 to 68. A running window updates in place and clears its search or collection only when they hide the family. The window answers `org.lumenstep.MCP` as `org.lumenstep.fonts`. `GetContext` returns the collection, search, sample, counts and selected family. `Perform` accepts `open_specimen` with `family` and optional `sample_text` and `size`. Both stop while the session is locked.
 
 Run `bash fonts/test.sh` with the local desktop image available. The test builds in Podman, uses separate disposable homes for catalog and Wayland tests, masks XWayland and writes captures and logs under `build/fonts/test-out/`. To exercise AT-SPI actions and Orca focus events, set `LUMEN_FONTS_TEST_IMAGE` to a desktop-derived image with `orca`, `gir1.2-atspi-2.0`, `xvfb` and `x11-xkb-utils`. Only Orca uses the private Xvfb keymap. Speech and braille output are disabled.
 

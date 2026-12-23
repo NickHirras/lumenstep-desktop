@@ -55,6 +55,22 @@ check() {
         python3 /work/fonts/atspi.py "$@" >>/out/atspi.log
     fi
 }
+# Print one app's org.lumenstep.MCP reply as sorted JSON.
+mcp() {
+    local method=$1
+    shift
+    gdbus call --session --dest org.lumenstep.fonts --object-path /org/lumenstep/fonts \
+        --method "org.lumenstep.MCP.$method" "$@" | python3 -c '
+import ast, json, sys
+print(json.dumps(json.loads(ast.literal_eval(sys.stdin.read())[0]), sort_keys=True, ensure_ascii=False))'
+}
+expect() {
+    local reply=$1 part
+    shift
+    for part; do
+        grep -qF -- "$part" <<<"$reply" || { echo "Missing $part in $reply" >&2; exit 1; }
+    done
+}
 launch fonts
 shot specimen
 check 'Inter, Sans-Serif' slider
@@ -143,6 +159,33 @@ LUMEN_DISPOSABLE_TEST=1 LUMEN_FONTS_APP=/work/build/fonts/reopen-test \
     >/out/reopen.log 2>&1
 grep -q 'Reopened during cache refresh' /out/reopen.log
 test -s "$HOME/.local/share/fonts/LumenFonts/TestUserMono-1.ttf"
+# Deep links: flags on a cold start, then the dispatcher and MCP into the open window.
+launch deep -SelectFamily "dejavu serif" -SampleText $'Cast off\n at dawn' -SpecimenSize 48
+shot deep-cold
+expect "$(mcp GetContext)" '"family": "DejaVu Serif"' '"sample_text": "Cast off at dawn"' '"size": 48' \
+    '"serif": true' '"monospace": false' '"collection": "All Fonts"' '"app_id": "org.lumenstep.fonts"'
+wtype -M ctrl -k f -m ctrl -s 250 -d 25 Inter
+sleep .4
+expect "$(mcp GetContext)" '"query": "Inter"' '"family": "Inter"'
+bash /work/fonts/start -SelectFamily "DejaVu Sans Mono" -SampleText "-> tide = 3;"
+sleep .5
+shot deep-forwarded
+test "$(pgrep -xc LumenFonts)" = 1
+wlrctl toplevel list state:active | grep -q '^LumenFonts:'
+expect "$(mcp GetContext)" '"family": "DejaVu Sans Mono"' '"sample_text": "-> tide = 3;"' '"monospace": true' '"query": ""'
+expect "$(mcp Perform open_specimen '{"family": "Nothing Sans"}')" '"ok": false' '"not_found": true'
+expect "$(mcp Perform open_specimen '{"family": "Inter", "size": 500}')" '"ok": false'
+expect "$(mcp Perform trash '{}')" '"ok": false'
+touch "$XDG_RUNTIME_DIR/locked"
+expect "$(mcp GetContext 2>&1 || true)" 'ocked'
+expect "$(mcp Perform open_specimen '{"family": "Inter"}' 2>&1 || true)" 'ocked'
+rm "$XDG_RUNTIME_DIR/locked"
+expect "$(mcp GetContext)" '"family": "DejaVu Sans Mono"'
+close_app
+launch absent -SelectFamily "Nothing Sans"
+shot deep-missing
+check 'isn’t installed'
+close_app
 for factor in 1.25 1.5; do
     wlr-randr --output HEADLESS-1 --scale "$factor"
     sleep .6
@@ -166,5 +209,5 @@ if test -f /tmp/orca-debug; then
     grep -q 'U+2260' /out/focus.log
     grep -q 'Find fonts' /out/focus.log
 fi
-if grep -Ei 'exception|unrecognized selector' /out/{fonts,compact,invalid,installed}.log; then exit 1; fi
+if grep -Ei 'exception|unrecognized selector' /out/{fonts,compact,invalid,installed,deep,absent}.log; then exit 1; fi
 echo "Verified Fonts in a private native Wayland session" >/out/passed

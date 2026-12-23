@@ -142,6 +142,12 @@
     [controller showWindow];
 }
 
+// LumenMenus looks for these on the app delegate.
+- (NSDictionary *)lumenMCPContext { return [controller lumenMCPContext]; }
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args {
+    return [controller lumenMCPPerform:operation arguments:args];
+}
+
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     return [controller prepareToQuit] ? NSTerminateNow : NSTerminateCancel;
 }

@@ -38,7 +38,7 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
     LMPane page;
     CGFloat scale, target;
     BOOL rtl, compact, quitting, failed, progressVisible;
-    NSString *preferredFamily, *preferredPath, *retryDirectory, *pendingFile, *activeTask;
+    NSString *preferredFamily, *preferredPath, *retryDirectory, *pendingFile, *activeTask, *requestedFamily;
     NSInteger preferredIndex;
     LMValueMotion stageArrival;
     LMActivity *job;

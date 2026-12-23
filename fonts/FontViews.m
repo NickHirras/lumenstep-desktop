@@ -13,6 +13,7 @@
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenClipboard.h"
 #import <GNUstepGUI/GSTheme.h>
+#include <unistd.h>
 
 static NSString *const collections[] = {@"All Fonts", @"Favorites", @"User Installed",
     @"Sans-Serif", @"Serif", @"Monospace", @"Display"};
@@ -74,6 +75,7 @@ static void lfDrawStar(NSRect slot, BOOL filled, LMPalette palette, unsigned sur
 - (void)segmentModeChanged:(LMSegments *)sender;
 - (void)switchToMode:(LFPreviewMode)nextMode animated:(BOOL)animated focusSegments:(BOOL)focusSeg;
 - (void)updateStage;
+- (NSString *)showFamily:(NSString *)name;
 - (void)syncStageMotion;
 @end
 
@@ -546,6 +548,49 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     return entry;
 }
 
+static BOOL sessionLocked(void) {
+    const char *runtime = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) return NO;
+    return !access([[[NSString stringWithUTF8String:runtime] stringByAppendingPathComponent:@"locked"]
+        fileSystemRepresentation],F_OK);
+}
+
+static NSDictionary *refusal(NSString *reason) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",reason,@"error",nil];
+}
+
+// Read the launch flag itself. User defaults parse values and may hold a saved one.
+static NSString *launchArgument(NSString *flag) {
+    NSArray *arguments = [[NSProcessInfo processInfo] arguments];
+    NSUInteger i = [arguments indexOfObject:flag];
+    return i!=NSNotFound && i+1<[arguments count] ? [arguments objectAtIndex:i+1] : nil;
+}
+
+// One printable line of at most limit characters, or nil when nothing is left.
+static NSString *cleanLine(id value, NSUInteger limit) {
+    if (![value isKindOfClass:[NSString class]]) return nil;
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *part in [value componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
+        part = [[part componentsSeparatedByCharactersInSet:[NSCharacterSet controlCharacterSet]] componentsJoinedByString:@""];
+        if ([part length]) [parts addObject:part];
+    }
+    NSString *line = [parts componentsJoinedByString:@" "];
+    if ([line length]>limit)
+        line = [line substringToIndex:[line rangeOfComposedCharacterSequenceAtIndex:limit].location];
+    return [line length] ? line : nil;
+}
+
+// A whole size the slider accepts, or 0. Launch flags and the dispatcher send text.
+static int specimenSize(id value) {
+    int points = 0;
+    if ([value isKindOfClass:[NSNumber class]]) points = [value intValue];
+    else if ([value isKindOfClass:[NSString class]]) {
+        NSScanner *scanner = [NSScanner scannerWithString:value];
+        if (![scanner scanInt:&points] || ![scanner isAtEnd]) return 0;
+    }
+    return points>=12 && points<=68 ? points : 0;
+}
+
 @implementation LFFontsController
 - (void)dealloc {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
@@ -554,6 +599,7 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     [metadata cancelAllOperations]; [metadata release]; [pendingInfo release];
     [window release]; [catalog release]; [results release]; [faces release]; [lines release];
     [focusOrder release]; [preferredFamily release]; [preferredPath release]; [retryDirectory release];
+    [requestedFamily release];
     [super dealloc];
 }
 - (void)menus {
@@ -684,12 +730,13 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     preset = [self button:@"Presets" in:stage action:@selector(popup:)];
     [preset setOutlined:YES];
     sample = [self field:@"Specimen text" in:stage];
-    [sample setStringValue:[ud stringForKey:@"SampleText"] ?: samples[0]];
+    [sample setStringValue:cleanLine(launchArgument(@"-SampleText"),160) ?: samples[0]];
     slider = [[[LMValueSlider alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
-    [slider setMinValue:12]; [slider setMaxValue:68]; [slider setIntValue:32]; [slider setContinuous:YES];
+    [slider setMinValue:12]; [slider setMaxValue:68]; [slider setContinuous:YES];
+    [slider setIntValue:specimenSize(launchArgument(@"-SpecimenSize")) ?: 32];
     [slider setTarget:self]; [slider setAction:@selector(sizeChanged:)];
     [slider setToolTip:@"Specimen size in points"]; [stage addSubview:slider];
-    size = [self field:@"Size in points, 12 to 68" in:stage]; [size setStringValue:@"32"];
+    size = [self field:@"Size in points, 12 to 68" in:stage]; [size setIntValue:[slider intValue]];
     [size setTarget:self]; [size setAction:@selector(sizeChanged:)];
     unit = caption(stage); [unit setStringValue:@"pt"];
     inspect = caption(stage); glyph = caption(stage);
@@ -698,8 +745,9 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     if ([initial isEqual:@"repertoire"] || [initial isEqual:@"glyphs"]) mode = LFViewRepertoire;
     if ([initial isEqual:@"metadata"] || [initial isEqual:@"info"]) mode = LFViewMetadata;
     [modeSegments setSelectedIndex:mode];
-    preferredFamily = [([ud stringForKey:@"SelectFamily"] ?: @"Inter") copy];
-    page = initial || [ud stringForKey:@"SelectFamily"] ? LMDetail : LMList;
+    preferredFamily = [@"Inter" copy];
+    requestedFamily = [cleanLine(launchArgument(@"-SelectFamily"),200) copy];
+    page = initial || requestedFamily ? LMDetail : LMList;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appearance:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearance:) name:GSThemeDidActivateNotification object:nil];
@@ -867,6 +915,11 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
         [reply objectForKey:@"removed"] ? @"Moved to Trash. Restore in Files." :
         [NSString stringWithFormat:@"%lu faces",(unsigned long)[catalog totalFaceCount]];
     if (path && ![[face filePath] isEqual:path] && !problem) problem = @"Installed. Refresh to see the new face.";
+    if (requestedFamily && catalog && !path) {
+        NSString *wanted = [requestedFamily autorelease];
+        requestedFamily = nil;
+        if (![self showFamily:wanted] && !problem) problem = [NSString stringWithFormat:@"“%@” isn’t installed.",wanted];
+    }
     [self message:problem ?: result error:problem!=nil];
     if (path) [stage scrollPoint:NSZeroPoint];
     if (initial && ([window firstResponder]==window || [window firstResponder]==collection))
@@ -957,6 +1010,72 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
         [window makeFirstResponder:mode==LFViewRepertoire ? (id)grid : (id)style];
         if (mode==LFViewRepertoire) [grid scrollRectToVisible:[grid rectForRow:[grid lumenAccessibilityFocusIndex]]];
     }
+}
+// Families named by a launch flag or org.lumenstep.MCP. Returns the family shown, or nil.
+- (NSString *)showFamily:(NSString *)name {
+    LFTypefaceFamily *match = nil;
+    for (LFTypefaceFamily *item in [catalog allFamilies])
+        if ([[item name] caseInsensitiveCompare:name]==NSOrderedSame) { match=item; break; }
+    if (!match) return nil;
+    if (![[catalog familiesInCollection:scope matchingQuery:[search stringValue]] containsObject:match]) {
+        scope = LFCollectionAll;
+        [search setStringValue:@""];
+        [[search currentEditor] setString:@""];
+    }
+    [self filter];
+    [self chooseFamily:[results indexOfObject:match] open:YES];
+    return [match name];
+}
+
+// org.lumenstep.MCP. LumenMenus exports these on the session bus.
+- (NSDictionary *)lumenMCPContext {
+    if (sessionLocked()) return refusal(@"Session is locked.");
+    NSMutableDictionary *context = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES],@"running",[NSNumber numberWithBool:!catalog],@"loading",
+        collections[scope],@"collection",[search stringValue],@"query",[views[mode] lowercaseString],@"view",
+        [sample stringValue],@"sample_text",[NSNumber numberWithInt:[slider intValue]],@"size",
+        [NSNumber numberWithUnsignedInteger:[results count]],@"family_count",
+        [NSNumber numberWithUnsignedInteger:[catalog totalFaceCount]],@"font_count",nil];
+    if (!family || !face) return context;
+    NSMutableOrderedSet *styles = [NSMutableOrderedSet orderedSet], *weights = [NSMutableOrderedSet orderedSet];
+    for (LFTypefaceFace *f in [family faces]) {
+        if ([f style]) [styles addObject:[f style]];
+        if ([f weightLabel]) [weights addObject:[f weightLabel]];
+    }
+    [context setObject:[NSDictionary dictionaryWithObjectsAndKeys:[family name],@"family",
+        [face style] ?: @"",@"style",[styles array],@"styles",[weights array],@"weights",
+        [family classificationLabel],@"category",
+        [NSNumber numberWithBool:[family classification]==LFCollectionMonospace],@"monospace",
+        [NSNumber numberWithBool:[family classification]==LFCollectionSerif],@"serif",
+        [NSNumber numberWithInteger:[face glyphCount]],@"glyph_count",nil] forKey:@"selected_family"];
+    return context;
+}
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args {
+    if (sessionLocked()) return refusal(@"Session is locked.");
+    if (![operation isEqual:@"open_specimen"]) return refusal(@"Unknown Fonts operation.");
+    NSString *name = cleanLine([args objectForKey:@"family"],200), *text = cleanLine([args objectForKey:@"sample_text"],160);
+    int points = specimenSize([args objectForKey:@"size"]);
+    if (!name) return refusal(@"Give a font family.");
+    if ([args objectForKey:@"size"] && !points) return refusal(@"Give a whole size from 12 to 68 points.");
+    if ([LMPrintSheet activeIn:window] || [NSApp modalWindow]) return refusal(@"Finish the open dialog in Fonts first.");
+    if (catalog && !(name = [self showFamily:name])) {
+        NSMutableDictionary *missing = [NSMutableDictionary dictionaryWithDictionary:
+            refusal([NSString stringWithFormat:@"“%@” isn’t installed.",cleanLine([args objectForKey:@"family"],200)])];
+        [missing setObject:[NSNumber numberWithBool:YES] forKey:@"not_found"];
+        return missing;
+    }
+    if (!catalog) { [requestedFamily release]; requestedFamily = [name copy]; page = LMDetail; }
+    if (text) {
+        [sample setStringValue:text];
+        [[sample currentEditor] setString:text];
+    }
+    if (points) { [slider setIntValue:points]; [size setIntValue:points]; }
+    if (catalog) [self switchToMode:LFViewSpecimen animated:NO focusSegments:NO];
+    [self updateStage];
+    [self showWindow:nil];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",name,@"family",
+        [sample stringValue],@"sample_text",[NSNumber numberWithInt:[slider intValue]],@"size",
+        [NSNumber numberWithBool:!catalog],@"opening",nil];
 }
 - (void)scope:(id)sender {
     scope = [sender tag]; page = LMList; [self filter]; [window makeFirstResponder:rows];

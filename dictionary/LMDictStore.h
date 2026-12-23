@@ -91,6 +91,8 @@
 - (NSArray *)unavailable;
 
 - (NSArray *)lookupWord:(NSString *)word filterDictId:(NSString *)dictId;
+// The headword to show for a word: as written, or the base form of a plural or verb form.
+- (NSString *)bestHeadwordFor:(NSString *)word filterDictId:(NSString *)dictId;
 - (NSArray *)searchQuery:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit;
 - (NSString *)randomWordFromDictId:(NSString *)dictId;
 - (NSArray *)featuredWords;

@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import sys
@@ -29,6 +30,7 @@ from actions_broker import (
     sanitize_provider_output,
 )
 import assistant_drivers
+import reference_mcp
 from assistant_broker import AssistantBroker
 
 try:
@@ -529,6 +531,105 @@ class ActionsBrokerUnitTests(unittest.TestCase):
             self.assertEqual(asst_zero['highlighted_id'], 'assistant:ask_query')
 
 
+class ReferenceRowTests(unittest.TestCase):
+    """Words from a selection or a `define` query become one reference row."""
+
+    WORD = {'op': 'selection_meta', 'types': ['word', 'text'], 'count': 1, 'editable': True, 'revision': 1}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.run_dir = Path(folder.name)
+        body = 'harbor\n    n 1: a sheltered port\n'
+        (self.run_dir / 'wn.index').write_text('harbor\tA\th\n')
+        self.assertEqual(len(body), 33)  # “h” in the index
+        (self.run_dir / 'wn.dict').write_text(body)
+        self.sent, self.opened, self.performed, self.reply = [], [], [], None
+        for patcher in (
+            patch('actions_broker.GLib', None),
+            patch.dict(os.environ, LUMEN_RUN=folder.name),
+            patch.object(reference_mcp, '_source_folders', lambda: [self.run_dir]),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.broker = self.new_broker(personal=False)
+
+    def new_broker(self, personal):
+        def perform(*request):
+            self.performed.append(request)
+            return self.reply
+
+        def launch(app, args=None):
+            self.opened.append((app, args))
+            return False  # As Desktop.open does, even when the app starts.
+
+        desktop = SimpleNamespace(open=launch, mcp=SimpleNamespace(_dbus_app_mcp_perform=perform))
+        broker = ActionsBroker(desktop, Path('/'), self.run_dir, '', personal)
+        broker._send = lambda payload: self.sent.append(payload) or True
+        self.addCleanup(broker.shutdown)
+        return broker
+
+    def lookup_row(self, **fields):
+        self.sent.clear()
+        self.broker._handle_message({**self.WORD, **fields})
+        return next((row for row in self.sent[-1]['selection_actions']
+                     if row['id'] == 'org.lumenstep.dictionary:lookup'), None)
+
+    def test_selected_word_shows_its_definition(self):
+        row = self.lookup_row(word='harbors')
+        self.assertEqual((row['label'], row['provider'], row['group']),
+                         ('Look Up “harbor”', 'noun · A sheltered port · Dictionary', 'Selection'))
+        self.assertNotIn('word', self.broker.selection_meta)
+        # The next word starts from the plain declaration.
+        for word in ('zzyzx', 'harbor2', 'https://harbor', 'harbor\nharbor', None, 5):
+            self.assertEqual(self.lookup_row(word=word)['label'], 'Look Up in Dictionary', word)
+        self.assertEqual(self.lookup_row()['label'], 'Look Up in Dictionary')
+
+    def test_protected_and_disabled_offer_nothing(self):
+        self.assertIsNone(self.lookup_row(word='harbor', protected=True))
+        self.broker.registry.set_enabled('org.lumenstep.dictionary:lookup', False)
+        self.assertIsNone(self.lookup_row(word='harbor'))
+
+    def test_selected_word_opens_dictionary(self):
+        self.lookup_row(word='harbor')
+        self.broker._handle_message({'op': 'invoke_selection', 'action_id': 'org.lumenstep.dictionary:lookup',
+                                     'text': 'harbors', 'revision': 1})
+        self.assertIn({'op': 'done', 'ok': True}, self.sent)
+        self.assertEqual(self.opened, [('Dictionary', ['-Define', 'harbor'])])
+        self.assertTrue(self.broker._open_dictionary('harbor')['ok'])
+        self.reply = {'ok': True, 'word': 'harbor', 'found': True}
+        self.assertTrue(self.broker._open_dictionary('harbor')['ok'])
+        self.assertEqual(self.performed[-1], ('org.lumenstep.dictionary', 'open_word', {'word': 'harbor'}))
+        self.assertEqual(self.opened[-1], ('Dictionary', []))
+
+    def test_define_query(self):
+        row, = self.broker.recall_actions(' Define harbor')
+        self.assertEqual((row['group'], row['label'], row['provider']),
+                         ('Recall', 'Look Up “harbor”', 'noun · A sheltered port · Dictionary'))
+        self.broker._handle_message({'op': 'invoke_command', 'id': row['id'], 'group': 'Recall'})
+        self.assertEqual(self.opened, [('Dictionary', ['-Define', 'harbor'])])
+        for query in ('define', 'define ', 'define zzyzx', 'define /etc/passwd', 'undefine harbor', 'harbor'):
+            self.assertEqual(self.broker.recall_actions(query), [], query)
+
+    def test_define_leaves_room_for_recall(self):
+        broker = self.new_broker(personal=True)
+        broker._recall_index = SimpleNamespace(search=lambda _q, limit: [
+            {'kind': 'note', 'path': f'/{n}', 'item_id': '', 'title': str(n), 'page': 0, 'snippet': '', 'subtitle': 'Editor'}
+            for n in range(9)][:limit], close=lambda: None)
+        self.assertEqual([row['label'] for row in broker.recall_actions('define harbor')],
+                         ['Look Up “harbor”', 'Open “0”', 'Open “1”'])
+
+    def test_locked_or_protected_define(self):
+        self.broker.selection_meta = {'protected': True}
+        self.assertEqual(self.broker.recall_actions('define harbor'), [])
+        self.broker.selection_meta = {}
+        row, = self.broker.recall_actions('define harbor')
+        (self.run_dir / 'locked').touch()
+        self.assertEqual(self.broker.recall_actions('define harbor'), [])
+        self.broker._open_recall({'kind': 'definition', 'word': 'harbor'})
+        self.assertEqual(self.opened, [])
+
+
 @unittest.skipUnless(os.getenv('LUMEN_ACTIONS_TEST'), 'requires private headless seat')
 class ActionsSessionTests(unittest.TestCase):
     keys = harness.Session.keys
@@ -860,7 +961,11 @@ sys.exit(1)
         self.select_all_editor()
         self.open_actions()
         wd_names = ' | '.join(self.find_atspi_names('LumenActions'))
-        self.assertIn('Look Up in Dictionary', wd_names)
+        # The row carries the definition once the source offers the word itself.
+        self.assertTrue('Look Up in Dictionary' in wd_names or 'Look Up “lumen”' in wd_names, wd_names)
+        self.keys('define harbor')
+        harness.wait(lambda: 'Look Up “harbor”' in ' | '.join(self.find_atspi_names('LumenActions')), timeout=8)
+        self.shot('actions-define')
         self.keys('-k', 'Escape')
         self.wait_editor()
 

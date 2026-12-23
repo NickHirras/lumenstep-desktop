@@ -1,6 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.dictionary}"
+if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"

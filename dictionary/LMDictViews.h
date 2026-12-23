@@ -27,7 +27,7 @@ typedef enum { Search, History, Favorites, Links } LMDictTab;
     NSOperationQueue *worker;
     NSDictionary *request;
     NSArray *hits, *links, *definitions;
-    NSString *word, *source, *query, *message;
+    NSString *word, *source, *query, *message, *pendingWord;
     CGFloat scale, zoom, scroll[4];
     LMTextAnchor anchor;
     LMDictTab tab, previousTab;
@@ -35,6 +35,8 @@ typedef enum { Search, History, Favorites, Links } LMDictTab;
     BOOL submitted, closing, compact, discard, editingQuery;
     BOOL animatingTab, progressVisible, progressScheduled, resizingSurface;
 }
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args;
 - (void)showWindow;
 - (void)finish;
 - (BOOL)prepareToQuit;

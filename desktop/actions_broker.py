@@ -25,6 +25,7 @@ import uuid
 
 import assistant_drivers
 import recall
+import reference_mcp
 
 try:
     import gi
@@ -53,6 +54,7 @@ MAX_MENU_ITEMS = 512
 MIN_RECALL_CHARS = 3
 MAX_RECALL_ITEMS = 3
 RECALL_PREFIX = 'org.lumenstep.recall:'
+DICTIONARY_LOOKUP = 'org.lumenstep.dictionary:lookup'
 
 CONFIG_FILE_NAME = 'lumenstep-actions.json'
 PROVIDERS_DIR_NAME = 'lumenstep-actions/providers'
@@ -576,6 +578,16 @@ def explain_error_locally(excerpt: str) -> str:
     )
 
 
+def definition_row(term) -> dict | None:
+    """The label, subtitle and headword for a word the offline dictionaries know."""
+    word = reference_mcp.lexical_term(term)
+    found = reference_mcp.lookup_offline_dictionary(word, max_definitions=1) if word else None
+    if not found or not found['found'] or not found['summary_one_line']:
+        return None
+    return {'headword': found['headword'], 'label': f"Look Up “{found['headword']}”",
+            'provider': f"{found['summary_one_line']} · Dictionary"}
+
+
 def _strip_controls(value: str) -> str:
     cleaned = ''.join(ch for ch in value if ch in ('\n', '\t') or ord(ch) >= 32)
     raw = cleaned.encode('utf-8', errors='replace')
@@ -717,7 +729,7 @@ def _builtin_providers() -> list[dict]:
             'default_enabled': True,
         },
         {
-            'id': 'org.lumenstep.dictionary:lookup',
+            'id': DICTIONARY_LOOKUP,
             'label': 'Look Up in Dictionary',
             'provider': 'Dictionary',
             'types': ['word'],
@@ -1769,25 +1781,46 @@ class ActionsBroker:
 
     # Local recall
 
-    def _recall_allowed(self, query: str) -> bool:
+    def _search_allowed(self, query: str) -> bool:
         return bool(
-            self.personal
-            and not self.lock_path.exists()
+            not self.lock_path.exists()
             and not self.selection_meta.get('protected')
             and len(''.join(query.split())) >= MIN_RECALL_CHARS
         )
 
-    def _find_recall(self, query: str) -> tuple[list[dict], dict[str, dict]]:
-        """Search the on-device index. A failure means no Recall rows, never a failed search."""
-        if not self._recall_allowed(query):
+    def _find_definition(self, query: str) -> tuple[list[dict], dict[str, dict]]:
+        """Answer `define <word>` from the offline dictionaries, in Preview too."""
+        asked = re.fullmatch(r'\s*define\s+(.+)', query, re.I)
+        found = definition_row(asked[1]) if asked and self._search_allowed(query) else None
+        if not found:
             return [], {}
+        rid = f"{RECALL_PREFIX}define"
+        row = {
+            'id': rid,
+            'group': 'Recall',
+            'label': found['label'],
+            'provider': found['provider'],
+            'shortcut': '',
+            'enabled': True,
+            'disabled_reason': '',
+            'checked': False,
+            'destructive': False,
+            'effect': 'read',
+            'location': 'local',
+        }
+        return [row], {rid: {'kind': 'definition', 'word': found['headword']}}
+
+    def _find_recall(self, query: str) -> tuple[list[dict], dict[str, dict]]:
+        """Search on this device. A failure means no Recall rows, never a failed search."""
+        rows, targets = self._find_definition(query)
+        if not self.personal or not self._search_allowed(query):
+            return rows, targets
         try:
             if self._recall_index is None:
                 self._recall_index = recall.RecallIndex(runtime_dir=self.runtime, personal=True)
-            hits = self._recall_index.search(query, limit=MAX_RECALL_ITEMS)
+            hits = self._recall_index.search(query, limit=MAX_RECALL_ITEMS - len(rows))
         except (OSError, sqlite3.Error):
-            return [], {}
-        rows, targets = [], {}
+            return rows, targets
         for hit in hits:
             identity = '\0'.join(str(hit[key]) for key in ('kind', 'path', 'item_id', 'title', 'page'))
             rid = RECALL_PREFIX + hashlib.sha256(identity.encode('utf-8', 'replace')).hexdigest()[:16]
@@ -1838,7 +1871,7 @@ class ActionsBroker:
 
     def _deliver_recall(self, query, seq, epoch, rows, targets) -> bool:
         if epoch == self._recall_epoch and self.channel is not None:
-            if not self._recall_allowed(query):
+            if not self._search_allowed(query):
                 rows, targets = [], {}
             self.recall_targets = targets
             self._send({'op': 'recall_results', 'seq': seq, 'items': rows})
@@ -1846,6 +1879,9 @@ class ActionsBroker:
 
     def _open_recall(self, hit: dict) -> None:
         if self.lock_path.exists() or self.desktop is None:
+            return
+        if hit['kind'] == 'definition':
+            self._open_dictionary(hit['word'])
             return
         outcome = recall.outcome_for_hit(hit)
         if outcome['action'] in recall.DEEP_LINKS:
@@ -1938,6 +1974,8 @@ class ActionsBroker:
         self.dismiss()
         if not self.binary.is_file():
             return
+        # Read the word index while the panel opens so the first definition is instant.
+        threading.Thread(target=reference_mcp.warm_offline_dictionary, name='lumen-dictionary', daemon=True).start()
 
         def opened(windows):
             if self.lock_path.exists():
@@ -1964,7 +2002,7 @@ class ActionsBroker:
                 'width': int(width or 0),
                 'height': int(height or 0),
                 'assistant_available': self._assistant_available(),
-                'recall_available': self.personal,
+                'recall_available': True,
                 'app_commands': app_cmds,
                 'desktop_commands': self._desktop_commands(self.target is not None),
             }
@@ -2297,6 +2335,12 @@ class ActionsBroker:
                 self.selection_meta,
                 ai_provider=self._active_ai_provider_info(),
             )
+            # The source sends the text of a short word only. Use it for this one lookup and
+            # keep it out of selection_meta, which providers receive.
+            lookup = next((row for row in self.current_selection_actions if row['id'] == DICTIONARY_LOOKUP), None)
+            found = definition_row(msg.get('word')) if lookup else None
+            if found:
+                lookup.update(label=found['label'], provider=found['provider'])
             self._send({'op': 'init_actions', 'selection_actions': self.current_selection_actions})
             return
 
@@ -2497,11 +2541,14 @@ class ActionsBroker:
             self.dismiss()
             return
 
-        if action_id == 'org.lumenstep.dictionary:lookup':
+        if action_id == DICTIONARY_LOOKUP:
             term = text.strip()[:80]
-            self._open_dictionary(term)
             self._send({'op': 'done', 'ok': True})
             self.dismiss()
+            if GLib is not None:
+                GLib.idle_add(lambda: (self._open_dictionary(term), False)[1])
+            else:
+                self._open_dictionary(term)
             return
 
         if action_id == 'org.lumenstep.editor:new-note':
@@ -2594,28 +2641,20 @@ class ActionsBroker:
                 'body': 'The provider failed to complete. Your selection was preserved.',
             })
 
-    def _open_dictionary(self, term: str):
-        binary = self.root / 'opt/LumenDictionary.app/LumenDictionary'
-        if not binary.is_file():
-            binary = Path('/opt/LumenDictionary.app/LumenDictionary')
-        if not binary.is_file() or not term:
-            return
-        try:
-            import plistlib
-            state = {'reading': {'word': term, 'query': term, 'source': 'all', 'tab': 0}}
-            lookup_path = self.runtime / 'lumen-dict-lookup.plist'
-            fd = os.open(lookup_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'wb') as out:
-                plistlib.dump(state, out, fmt=plistlib.FMT_XML)
-            env = dict(self.env, LUMEN_DICT_STATE=str(lookup_path))
-            subprocess.Popen(
-                [str(binary), '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
-                 '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
-                 '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
-                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except OSError:
-            pass
+    def _open_dictionary(self, term: str) -> dict:
+        """Show a word in Dictionary. A running window changes entry in place."""
+        if not term or self.desktop is None:
+            return {'ok': False}
+
+        def launch(app: str, argv: list[str]) -> None:
+            self.desktop.open(app, args=argv)
+
+        return reference_mcp.activate_reference_outcome(
+            reference_mcp.dictionary_outcome(term),
+            perform=getattr(getattr(self.desktop, 'mcp', None), '_dbus_app_mcp_perform', lambda *_args: None),
+            launch=launch,
+            is_locked=self.lock_path.exists,
+        )
 
     def _open_note(self, text: str):
         try:

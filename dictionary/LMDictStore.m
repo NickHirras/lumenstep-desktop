@@ -514,6 +514,10 @@ static uint16_t readLE16(const uint8_t *p) {
                                                encoding:NSUTF8StringEncoding] autorelease];
         NSString *body = [self readSliceAtOffset:arr[idx].dataOff length:arr[idx].dataLen];
         if (hw && body) {
+            // The WordNet index is all lower case. The entry itself starts with “Paris”.
+            NSString *title = [[[body componentsSeparatedByString:@"\n"] firstObject]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if ([title caseInsensitiveCompare:hw] == NSOrderedSame) hw = title;
             [results addObject:[LMDictDefinition definitionWithHeadword:hw
                                                                  dictId:dictId
                                                                dictName:displayName
@@ -726,6 +730,45 @@ static uint16_t readLE16(const uint8_t *p) {
         [all addObjectsFromArray:[db lookupExact:trimmed]];
     }
     return all;
+}
+
+static void addStem(NSMutableArray *found, NSString *word, NSUInteger drop, NSString *ending, NSUInteger start) {
+    NSUInteger kept = [word length]-drop;
+    if (kept-start+[ending length] > 1)
+        [found addObject:[[word substringToIndex:kept] stringByAppendingString:ending]];
+}
+
+// Base forms of the last word, best guess first. Keep in step with _stems in desktop/reference_mcp.py.
+static NSArray *stemsOf(NSString *word) {
+    NSRange space = [word rangeOfString:@" " options:NSBackwardsSearch];
+    NSUInteger start = space.length ? NSMaxRange(space) : 0;
+    NSString *low = [[word substringFromIndex:start] lowercaseString];
+    NSMutableArray *found = [NSMutableArray array];
+    if ([low hasSuffix:@"'s"]) addStem(found,word,2,@"",start);
+    else if ([low hasSuffix:@"s'"]) { addStem(found,word,1,@"",start); addStem(found,word,2,@"",start); }
+    else if ([low hasSuffix:@"ies"]) { addStem(found,word,3,@"y",start); addStem(found,word,1,@"",start); }
+    else if ([low hasSuffix:@"s"] && ![low hasSuffix:@"ss"]) {
+        addStem(found,word,1,@"",start);
+        if ([low hasSuffix:@"es"]) addStem(found,word,2,@"",start);
+    }
+    else if ([low hasSuffix:@"ied"]) addStem(found,word,3,@"y",start);
+    else if ([low hasSuffix:@"ed"] || [low hasSuffix:@"ing"]) {
+        NSUInteger drop = [low hasSuffix:@"ed"] ? 2 : 3, left = [low length]-drop;
+        addStem(found,word,drop,@"e",start);
+        addStem(found,word,drop,@"",start);
+        if (left > 2 && [low characterAtIndex:left-1] == [low characterAtIndex:left-2]) addStem(found,word,drop+1,@"",start);
+    }
+    return found;
+}
+
+- (NSString *)bestHeadwordFor:(NSString *)word filterDictId:(NSString *)dictId {
+    NSString *plain = [word stringByReplacingOccurrencesOfString:@"\u2019" withString:@"'"];
+    if ([plain hasPrefix:@"00-"]) return nil;
+    for (NSString *candidate in [[NSArray arrayWithObject:plain] arrayByAddingObjectsFromArray:stemsOf(plain)]) {
+        LMDictDefinition *found = [[self lookupWord:candidate filterDictId:dictId] firstObject];
+        if (found) return [found headword];
+    }
+    return nil;
 }
 
 - (NSArray *)searchQuery:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit {

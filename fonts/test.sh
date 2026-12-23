@@ -10,6 +10,8 @@ test -s build/Lumen.theme/Lumen || ./lumen build
 podman run --rm --network=none -v "$PWD/fonts:/work/fonts:ro" -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/build/fonts:/work/build/fonts" "$image" bash -ec '
     bash fonts/build.sh --tests
+    gcc -Wall -Wextra -o build/fonts/lumen-open-dispatch desktop/lumen-open-dispatch.c \
+        $(pkg-config --cflags --libs gio-2.0)
     OUT=/work/build/fonts bash desktop/build-accessibility'
 podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/home/lumen -e LUMEN_DISPOSABLE_TEST=1 -v "$PWD/build/fonts:/test:ro" "$image" bash -ec '
@@ -25,6 +27,7 @@ podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$PWD/build/fonts/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
     -v "$PWD/build/fonts/LumenFonts.app:/opt/LumenFonts.app:ro" \
+    -v "$PWD/build/fonts/lumen-open-dispatch:/opt/lumen/lumen-open-dispatch:ro" \
     -v "$PWD/build/fonts:/work/build/fonts:ro" -v "$PWD/fonts:/work/fonts:ro" \
     -v "$out:/out" "$image" bash -ec '
     unset DISPLAY

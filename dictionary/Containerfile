@@ -3,7 +3,7 @@ FROM localhost/lumen-desktop:latest
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends dict-wn dict-gcide python3-pyatspi orca xvfb wlrctl && \
+    apt-get install -y --no-install-recommends dict-wn dict-gcide gir1.2-atspi-2.0 orca xvfb wlrctl && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /work

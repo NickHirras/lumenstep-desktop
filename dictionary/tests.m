@@ -124,6 +124,17 @@ int main(void) {
     NSArray *algoWN = [store lookupWord:@"ALGORITHM" filterDictId:@"wn"];
     check([algoWN count] == 1 && [[[algoWN objectAtIndex:0] dictId] isEqualToString:@"wn"],
           "Filtered case-insensitive lookup 'ALGORITHM' in wn");
+    for (NSArray *pair in [NSArray arrayWithObjects:
+        [NSArray arrayWithObjects:@"harbors",@"harbor",nil],[NSArray arrayWithObjects:@"berries",@"berry",nil],
+        [NSArray arrayWithObjects:@"jogged",@"jog",nil],[NSArray arrayWithObjects:@"ice creams",@"ice cream",nil],
+        [NSArray arrayWithObjects:@"glasses",@"glasses",nil],nil]) {
+        NSString *best = [store bestHeadwordFor:[pair objectAtIndex:0] filterDictId:@"wn"];
+        check([best caseInsensitiveCompare:[pair objectAtIndex:1]] == NSOrderedSame,
+            [[NSString stringWithFormat:@"best headword for %@ gave %@",[pair objectAtIndex:0],best] UTF8String]);
+    }
+    check([[store bestHeadwordFor:@"PARIS" filterDictId:@"all"] isEqual:@"Paris"], "headword keeps the entry's casing");
+    for (NSString *none in [NSArray arrayWithObjects:@"zzyzxq",@"'s",@"ings",@"00-database-info",@"",nil])
+        check(![store bestHeadwordFor:none filterDictId:@"wn"], "no headword for an unknown word");
     NSArray *serend = [store lookupWord:@"serendipity" filterDictId:@"all"];
     check([serend count] >= 1, "Lookup 'serendipity' succeeds offline");
 

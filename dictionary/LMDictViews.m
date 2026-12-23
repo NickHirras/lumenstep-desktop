@@ -12,12 +12,63 @@
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenClipboard.h"
 #import <GNUstepGUI/GSTheme.h>
+#include <unistd.h>
 
 static NSString *const titles[] = {@"Search", @"History", @"Favorites", @"Links"};
 
 static void place(NSView *view, NSRect frame) {
     [view setHidden:NSIsEmptyRect(frame)];
     if (!NSIsEmptyRect(frame)) [view setFrame:frame];
+}
+
+static BOOL sessionLocked(void) {
+    const char *runtime = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) return NO;
+    return !access([[[NSString stringWithUTF8String:runtime] stringByAppendingPathComponent:@"locked"]
+        fileSystemRepresentation],F_OK);
+}
+
+static NSDictionary *refusal(NSString *reason) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",reason,@"error",nil];
+}
+
+// Read the launch flag itself. User defaults parse values and may hold a saved one.
+static NSString *launchArgument(NSString *flag) {
+    NSArray *arguments = [[NSProcessInfo processInfo] arguments];
+    NSUInteger i = [arguments indexOfObject:flag];
+    return i != NSNotFound && i+1 < [arguments count] ? [arguments objectAtIndex:i+1] : nil;
+}
+
+// One line of at most 100 characters without control characters, or nil.
+static NSString *cleanWord(id value) {
+    if (![value isKindOfClass:[NSString class]]) return nil;
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *part in [value componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
+        part = [[part componentsSeparatedByCharactersInSet:[NSCharacterSet controlCharacterSet]] componentsJoinedByString:@""];
+        if ([part length]) [parts addObject:part];
+    }
+    NSString *line = [parts componentsJoinedByString:@" "];
+    return [line length] && [line length] <= 100 ? line : nil;
+}
+
+static NSString *excerpt(NSString *value, NSUInteger bytes) {
+    NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if ([data length] <= bytes) return value;
+    const unsigned char *raw = [data bytes];
+    while (bytes && (raw[bytes] & 0xc0) == 0x80) bytes--;
+    return [[[NSString alloc] initWithBytes:raw length:bytes encoding:NSUTF8StringEncoding] autorelease];
+}
+
+static NSArray *crossReferences(NSAttributedString *body) {
+    NSString *prefix = @"lumen-dict://";
+    NSMutableOrderedSet *targets = [NSMutableOrderedSet orderedSet];
+    for (NSUInteger i=0; i<[body length];) {
+        NSRange range;
+        NSString *link = [body attribute:NSLinkAttributeName atIndex:i effectiveRange:&range];
+        if ([link hasPrefix:prefix]) [targets addObject:[link substringFromIndex:[prefix length]]];
+        i = NSMaxRange(range);
+    }
+    return [targets array];
 }
 
 static NSString *headword(id item) {
@@ -40,6 +91,7 @@ static NSString *headword(id item) {
 - (void)zoomTo:(CGFloat)value at:(NSPoint)point;
 - (BOOL)handleKey:(NSEvent *)event;
 - (void)update;
+- (NSString *)showRequestedWord:(NSString *)target;
 - (void)syncLoadingProgress:(BOOL)immediate;
 - (void)revealProgress;
 @end
@@ -304,7 +356,7 @@ static NSString *headword(id item) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [window release]; [worker release]; [request release]; [store release]; [history release];
     [word release]; [query release]; [source release]; [hits release]; [links release];
-    [definitions release]; [message release];
+    [definitions release]; [message release]; [pendingWord release];
     [super dealloc];
 }
 
@@ -412,6 +464,7 @@ static NSString *headword(id item) {
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:field];
     [self syncLoadingProgress:NO];
+    pendingWord = [cleanWord(launchArgument(@"-Define")) copy];
     worker = [NSOperationQueue new];
     [worker setMaxConcurrentOperationCount:1];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(load:) object:nil] autorelease]];
@@ -662,14 +715,7 @@ static NSString *headword(id item) {
     [[text textStorage] setAttributedString:body];
     [text setToolTip:word];
     if (NSMaxRange(selected) <= [body length]) [text setSelectedRange:selected];
-    NSMutableOrderedSet *targets = [NSMutableOrderedSet orderedSet];
-    for (NSUInteger i=0; i<[body length];) {
-        NSRange range;
-        NSString *link = [body attribute:NSLinkAttributeName atIndex:i effectiveRange:&range];
-        if ([link hasPrefix:@"lumen-dict://"]) [targets addObject:[link substringFromIndex:[@"lumen-dict://" length]]];
-        i = NSMaxRange(range);
-    }
-    [links release]; links = [[targets array] copy];
+    [links release]; links = [crossReferences(body) copy];
     [text sizeToFit];
     LMTextRestore(text,&anchor);
 }
@@ -922,7 +968,11 @@ static NSString *headword(id item) {
     }
     [[NSApp delegate] performSelector:@selector(installMainMenu)];
     NSDictionary *saved = [history resume];
-    if (![query length] && [saved isKindOfClass:[NSDictionary class]] &&
+    if (pendingWord) {
+        NSString *target = [pendingWord autorelease];
+        pendingWord = nil;
+        [self showRequestedWord:target];
+    } else if (![query length] && [saved isKindOfClass:[NSDictionary class]] &&
         [[saved objectForKey:@"word"] isKindOfClass:[NSString class]] &&
         [[saved objectForKey:@"source"] isKindOfClass:[NSString class]] &&
         [[scope menu] indexOfItemWithRepresentedObject:[saved objectForKey:@"source"]] >= 0 &&
@@ -939,6 +989,83 @@ static NSString *headword(id item) {
     NSLog(@"LumenDictionary ready (%lu dicts, %lu entries)",(unsigned long)[[store databases] count],
           (unsigned long)[store totalEntryCount]);
 }
+// Words named by a launch flag, a search row or Assistant. Returns the headword shown, or nil.
+- (NSString *)showRequestedWord:(NSString *)target {
+    NSString *best = [store bestHeadwordFor:target filterDictId:source];
+    if (!best && ![source isEqual:@"all"] && (best = [store bestHeadwordFor:target filterDictId:@"all"])) {
+        [self remember];
+        [self setSource:@"all"];
+    }
+    if (best) {
+        [self open:best];
+        [self setQuery:best];
+        previousTab = Search;
+        [self selectTab:Search];
+        page = LMDetail;
+        if (compact) [self layout];
+        [window makeFirstResponder:text];
+        return best;
+    }
+    // Keep the current page and list the closest spellings beside it.
+    [self remember];
+    submitted = NO;
+    [self setQuery:target];
+    editingQuery = YES;
+    [self selectTab:Search];
+    [message release];
+    message = [[NSString alloc] initWithFormat:@"“%@” isn’t in the offline dictionaries.",target];
+    [self update];
+    return nil;
+}
+
+// org.lumenstep.MCP. LumenMenus exports these on the session bus.
+- (NSDictionary *)lumenMCPContext {
+    if (sessionLocked()) return refusal(@"Session is locked.");
+    NSString *plain = [definitions count] ? [LMDictFormatter plainTextForDefinitions:definitions word:nil] : @"";
+    NSString *shown = excerpt(plain,4096);
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"running",
+        [NSNumber numberWithBool:store == nil],@"loading",
+        [titles[tab] lowercaseString],@"tab",source,@"dictionary",[scope title] ?: @"",@"dictionary_name",
+        query,@"query",[NSNumber numberWithUnsignedInteger:[hits count]],@"match_count",
+        word ?: @"",@"headword",shown,@"definition",
+        [NSNumber numberWithBool:[shown length] < [plain length]],@"truncated",nil];
+}
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args {
+    if (sessionLocked()) return refusal(@"Session is locked.");
+    BOOL show = [operation isEqual:@"open_word"];
+    if (!show && ![operation isEqual:@"lookup"]) return refusal(@"Unknown Dictionary operation.");
+    NSString *target = cleanWord([args objectForKey:@"word"]);
+    if (!target) return refusal(@"Give a word to look up.");
+    if (show) {
+        if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window] || [NSApp modalWindow])
+            return refusal(@"Finish the open dialog in Dictionary first.");
+        if ([window isMiniaturized]) [window deminiaturize:nil];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        if (!store) {
+            [pendingWord release]; pendingWord = [target copy];
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",target,@"word",
+                [NSNumber numberWithBool:YES],@"opening",nil];
+        }
+        NSString *best = [self showRequestedWord:target];
+        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",best ?: target,@"word",
+            [NSNumber numberWithBool:best != nil],@"found",nil];
+    }
+    if (!store) return refusal(@"Dictionary is still opening. Try again.");
+    NSString *best = [store bestHeadwordFor:target filterDictId:@"all"];
+    NSArray *entries = best ? [store lookupWord:best filterDictId:@"all"] : [NSArray array];
+    if ([entries count] > 5) entries = [entries subarrayWithRange:NSMakeRange(0,5)];
+    NSMutableArray *found = [NSMutableArray array];
+    for (LMDictDefinition *entry in entries)
+        [found addObject:[NSDictionary dictionaryWithObjectsAndKeys:[entry dictName],@"dictionary",[entry headword],@"headword",
+            excerpt([LMDictFormatter plainTextForDefinitions:[NSArray arrayWithObject:entry] word:nil],4096),@"definition",nil]];
+    NSArray *related = crossReferences([LMDictFormatter formatDefinitions:entries forWord:best
+        baseFontSize:LMTypeBodySize usingFallbackOnly:NO]);
+    if ([related count] > 50) related = [related subarrayWithRange:NSMakeRange(0,50)];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",best ?: target,@"word",
+        [NSNumber numberWithBool:best != nil],@"found",found,@"definitions",related,@"cross_references",nil];
+}
+
 - (void)setFilter:(NSString *)identifier {
     if (!store || [source isEqual:identifier]) return;
     submitted = NO;

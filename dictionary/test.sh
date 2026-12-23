@@ -21,8 +21,11 @@ podman run --rm --network=none \
     -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/dictionary:/work/dictionary:ro" \
     -v "$PWD/build/dictionary:/work/build/dictionary" \
+    -v "$PWD/desktop:/work/desktop:ro" \
     "$image" bash -ec '
         bash /work/dictionary/build.sh
+        gcc -Wall -Wextra -o /work/build/dictionary/lumen-open-dispatch /work/desktop/lumen-open-dispatch.c \
+            $(pkg-config --cflags --libs gio-2.0)
         gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -I/work/dictionary \
             -o /tmp/dict-unit-tests \
             /work/dictionary/tests.m \
@@ -52,6 +55,7 @@ session() {
         -v "$PWD/desktop:/desktop:ro" \
         -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
         -v "$PWD/dictionary:/work/dictionary:ro" \
+        -v "$PWD/build/dictionary/lumen-open-dispatch:/opt/lumen/lumen-open-dispatch:ro" \
         -v "$PWD/build/dictionary:/out" \
         "$image" bash -ec '
             set -euo pipefail
