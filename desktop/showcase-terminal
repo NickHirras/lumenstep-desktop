@@ -51,11 +51,7 @@ wtype -k Escape
 sleep .5
 wtype -M ctrl -k Tab -m ctrl
 sleep .5
-defaults write LumenTerminal LTKeepOnClose -bool NO
 terminal_key w
-capture terminal-keep "370,262 620x342"
-wtype -k Return
-defaults delete LumenTerminal LTKeepOnClose 2>/dev/null || true
 sleep .7
 echo '07:15,SW,7.8,10.0' >>readings/shore.csv
 sleep 1.2  # let tail read the new line before opening its preview
@@ -63,4 +59,23 @@ terminal_key m
 sleep .6
 capture terminal-sessions "270,108 820x650"
 wlrctl toplevel close 'title:Running Sessions'
+sleep .5
+terminal_key r
+sleep .6
+# Close and reopen the Terminal window to verify open tabs return automatically
+# while loading the opt-out close prompt for the optional review capture.
+defaults write NSGlobalDomain LTKeepOnClose -bool NO
+wlrctl toplevel close app_id:LumenTerminal
+for _ in {1..40}; do
+    if ! pgrep -x LumenTerminal >/dev/null; then break; fi
+    sleep .1
+done
+echo Terminal >/out/.launch
+mv /out/.launch /out/launch
+expect_active LumenTerminal
+sleep 1
+terminal_key w
+capture terminal-keep "370,136 620x342"
+wtype -k Return
+defaults delete NSGlobalDomain LTKeepOnClose 2>/dev/null || true
 sleep .5

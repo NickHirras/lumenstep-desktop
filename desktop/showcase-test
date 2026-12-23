@@ -11,6 +11,7 @@ capture() {
     grim ${2:+-g "$2"} "/out/showcase/$1.png"
 }
 while read -r title; do
+    if [[ -n ${LUMEN_SHOWCASE_ONLY:-} && $title != "$LUMEN_SHOWCASE_ONLY" ]]; then continue; fi
     id=Lumen${title%% *}
     echo "$title" >/out/.launch
     mv /out/.launch /out/launch

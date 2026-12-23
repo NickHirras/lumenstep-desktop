@@ -54,7 +54,7 @@ if [[ $mode == native-switcher-test ]]; then opts+=(-e LUMEN_SWITCHER_TEST=1); f
 if [[ $mode == native-unresponsive-test ]]; then opts+=(-e LUMEN_UNRESPONSIVE_TEST=1 -e LUMEN_PING_TIMEOUT_MS=700); fi
 if [[ $mode == native-media-keys-test ]]; then opts+=(-e LUMEN_MEDIA_KEYS_TEST=1 -e LUMEN_MEDIA_KEYS_POWER=1 -e LUMEN_POWER_SYSFS=/tmp/fake-sysfs -e LUMEN_MEDIA_KEYS_STATE=/out/media-keys-state.json); fi
 if [[ $mode == native-gorm-test || $mode == native-interface-builder-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_GORM_TEST=1); fi
-if [[ $mode == native-showcase-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_SHOWCASE=1); fi
+if [[ $mode == native-showcase-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_SHOWCASE=1 -e LUMEN_SHOWCASE_ONLY); fi
 if [[ $mode == native-apps-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1); fi
 if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
 if [[ $mode == native-video-test ]]; then

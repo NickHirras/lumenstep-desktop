@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Terminal — LumenStep</title>
-<meta name="description" content="Keep a command running after you close a tab. Resume local and SSH sessions, work in split panes and save a project layout in LumenStep Terminal.">
+<meta name="description" content="Close Terminal and return to your open tabs, split panes and running commands automatically. Resume retired tabs, connect over SSH and save project layouts in LumenStep Terminal.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,7 +13,7 @@
 <main>
 <header>
 <h1>Terminal</h1>
-<p>Leave a command running when you close Terminal. Return to the same shell, with its working directory, variables and programs intact.</p>
+<p>Leave a command running when you close Terminal. Reopen Terminal and your open tabs and split panes come right back, with each shell’s working directory, variables and programs intact.</p>
 <div class="links"><a href="#resume">Resume a session</a><a href="#workspace">Save a workspace</a><a href="#ssh">Connect over SSH</a><a href="../lumen/">Lumen console</a></div>
 </header>
 <figure>
@@ -22,9 +22,9 @@
 </figure>
 <section id="resume">
 <div><h2>Keep a command running.</h2>
-<p>The Live readings tab uses <code>tail -f</code> to follow weather readings from the shore of Lake Superior. Close the tab and choose <b>Keep Running</b>. The next reading still comes through.</p>
-<p>Even after you quit and reopen Terminal, <kbd>Ctrl+Shift+R</kbd> brings back the last local session you left running. Check the box in the dialog to skip the prompt next time.</p></div>
-<a class="shot" href="../../screenshots/tour/terminal-keep.webp"><img loading="lazy" src="../../screenshots/tour/terminal-keep.webp" width="620" height="342" alt="Close Tab offers End Session, Cancel and Keep Running, with an option to remember the choice"></a>
+<p>The Live readings tab uses <code>tail -f</code> to follow weather readings from the shore of Lake Superior. Close the Terminal window—or quit Terminal—and reopen it later: your open tabs, split panes and zoom level reattach automatically while the readings keep coming through.</p>
+<p>Closing an individual tab (<kbd>Ctrl+Shift+W</kbd>) puts just that shell aside in the background so <kbd>Ctrl+Shift+R</kbd> can bring it back. Uncheck <b>Always keep sessions running when closing</b> in Running Sessions if you prefer a <b>Keep Running</b> prompt before closing a live shell.</p></div>
+<a class="shot" href="../../screenshots/tour/terminal-keep.webp"><img loading="lazy" src="../../screenshots/tour/terminal-keep.webp" width="620" height="342" alt="Optional close confirmation sheet below the Terminal tab bar offering End Session, Keep Running and Cancel"></a>
 </section>
 <section>
 <div><h2>See what changed.</h2>
@@ -50,8 +50,8 @@
 <div class="gallery">
 <article id="ssh"><h3>On another computer</h3>
 <p>Enter an SSH alias or <code>user@host</code> in Running Sessions and choose <b>Connect</b>. Start a <b>New SSH Session</b> there, then disconnect. From another computer, connect to the same account and select the session. The host must stay online and have tmux installed. Set up SSH on each computer first so it recognizes the host and can sign in without a prompt.</p></article>
-<article><h3>After an app crash</h3>
-<p>Reopen Terminal to recover surviving local shells and their split panes. A private tmux server keeps the processes alive. You use Terminal’s menus and shortcuts, and your personal tmux configuration stays separate.</p></article>
+<article><h3>Across closes and crashes</h3>
+<p>Closing the window, quitting or recovering from an app crash reconnects surviving local shells and their split panes automatically. A private tmux server keeps the processes alive. You use Terminal’s menus and shortcuts, and your personal tmux configuration stays separate.</p></article>
 <article><h3>After logout</h3>
 <p>On an installed desktop, <b>Sessions → Keep Sessions After Logout</b> enables systemd lingering for your whole account. Other user services can also continue after logout. End existing sessions first so the next shell starts with this setting. Restarting the computer ends running commands.</p></article>
 <article><h3>Search, select and open links</h3>
