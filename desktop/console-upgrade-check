@@ -39,7 +39,7 @@ image=docker.io/library/debian:trixie-slim
     done'
 "${run[@]}" --network=none -i -v "$PWD/desktop:/source:ro" "$image" nice -n 15 bash -seuo pipefail <<'CONTAINER'
 install -d /tmp/check
-install -m644 /source/{test_console_cli,check_installed_console}.py /tmp/check/
+install -m644 /source/{testenv,test_console_cli,check_installed_console}.py /tmp/check/
 ln -s /usr/bin/lumen /tmp/check/lumen
 install -d -m700 -o 1000 -g 1000 /tmp/console-home
 cd /tmp/console-home
