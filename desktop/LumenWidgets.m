@@ -94,6 +94,30 @@ static NSColor *wToneColor(NSString *tone, LMPalette pal) {
     return LMRawColor(pal.ink);
 }
 
+// Tabular text centered on midY and fitted to maxWidth. align: 0 left, 0.5 center, 1 right of x.
+static void wDrawTabular(NSString *text, CGFloat x, CGFloat midY, CGFloat maxWidth, CGFloat align,
+                         CGFloat fontSize, int weight, NSColor *color) {
+    if (![text length] || maxWidth <= 0) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(fontSize, weight), NSFontAttributeName, color, NSForegroundColorAttributeName, nil];
+    text = LMFitTabular(text, maxWidth, attrs);
+    NSSize size = LMMeasureTabularString(text, attrs);
+    LMDrawTabularString(text, NSMakePoint(x - align * size.width, midY - size.height / 2), attrs);
+}
+
+// Degrees run clockwise from 3 o'clock in a flipped view, as in the solver and in Cairo.
+static void wStrokeBand(NSPoint center, CGFloat radius, CGFloat start, CGFloat sweep, CGFloat width, NSColor *color) {
+    NSBezierPath *band = sweep >= 360.0
+        ? [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(center.x - radius, center.y - radius, radius * 2, radius * 2)]
+        : [NSBezierPath bezierPath];
+    if (sweep < 360.0)
+        [band appendBezierPathWithArcWithCenter:center radius:radius startAngle:start endAngle:start + sweep clockwise:NO];
+    [band setLineWidth:width];
+    [band setLineCapStyle:NSRoundLineCapStyle];
+    [color setStroke];
+    [band stroke];
+}
+
 static LMIcon wSymbolToIcon(NSString *sym) {
     if ([sym isEqualToString:@"folder"]) return LMIconFolder;
     if ([sym isEqualToString:@"plus"]) return LMIconPlus;
@@ -623,6 +647,23 @@ static NSImage *wCachedImage(NSString *path) {
         NSString *txt = wStr(node, @"fullText");
         if (![txt length]) txt = wStr(node, @"text");
         if ([txt length]) [parts addObject:txt];
+    } else if ([t isEqualToString:@"gauge"]) {
+        // "<label>: <value> <unit> (<sublabel>)"
+        NSString *label = wStr(node, @"fullLabel"), *unit = wStr(node, @"fullUnit"), *sub = wStr(node, @"fullSublabel");
+        NSMutableString *line = [NSMutableString string];
+        if ([label length]) [line appendFormat:@"%@: ", label];
+        NSString *value = wStr(node, @"fullValue");
+        [line appendString:[value isEqualToString:@"—"] ? @"No reading" : value];
+        if ([unit length]) [line appendFormat:@" %@", unit];
+        if ([sub length]) [line appendFormat:@" (%@)", sub];
+        [parts addObject:line];
+    } else if ([t isEqualToString:@"sparkline"]) {
+        // "<label>: <current> (<delta>)"
+        NSString *label = wStr(node, @"fullLabel"), *cur = wStr(node, @"fullCurrent"), *delta = wStr(node, @"fullDelta");
+        NSMutableString *line = [NSMutableString stringWithString:label];
+        if ([cur length]) [line appendFormat:@"%@%@", [line length] ? @": " : @"", cur];
+        if ([delta length]) [line appendFormat:@"%@(%@)", [line length] ? @" " : @"", delta];
+        if ([line length]) [parts addObject:line];
     }
     for (NSDictionary *c in wArr(node, @"children")) {
         [self collectAccessibleTextFromNode:c into:parts];
@@ -1102,35 +1143,36 @@ static NSImage *wCachedImage(NSString *path) {
     return YES;
 }
 
+- (NSColor *)cardFillForPalette:(LMPalette)pal {
+    if (isQuickPeek || draggingCard) return [LMRawColor(pal.controlBg) colorWithAlphaComponent:0.98];
+    // Variant B — Milled Wallpaper Aperture (Z - 1): 4.5% cooler matte substrate
+    // blended subtly with pal.windowBg so user surface tints carry into the well.
+    BOOL dark = (((pal.windowBg >> 16) & 0xff) + ((pal.windowBg >> 8) & 0xff) + (pal.windowBg & 0xff)) < 384;
+    NSColor *winCol = [LMRawColor(pal.windowBg) colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    NSColor *wellBase = dark
+        ? [NSColor colorWithCalibratedRed:0.086 green:0.110 blue:0.161 alpha:1.0]  // #161C29
+        : [NSColor colorWithCalibratedRed:0.918 green:0.933 blue:0.965 alpha:1.0]; // #EAEEF6
+    return winCol ? ([wellBase blendedColorWithFraction:0.16 ofColor:winCol] ?: wellBase) : wellBase;
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     LMPalette pal = LMPaletteCurrent();
     NSRect bounds = [self bounds];
     BOOL recessed = !isQuickPeek && !draggingCard;
-    BOOL dark = (((pal.windowBg >> 16) & 0xff) + ((pal.windowBg >> 8) & 0xff) + (pal.windowBg & 0xff)) < 384;
     NSRect card = recessed
         ? NSMakeRect(0.75, 0.75, NSWidth(bounds) - 1.5, NSHeight(bounds) - 2.0)
         : NSInsetRect(bounds, 0.5, 0.5);
     NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
 
     if (recessed) {
-        // Variant B — Milled Wallpaper Aperture (Z - 1): 4.5% cooler matte substrate
-        // blended subtly with pal.windowBg so user surface tints carry into the well.
         // Use [plate fill] directly (never NSGradient drawInRect:, which ignores Bezier
         // corner clipping in GNUstep and leaks square corners outside the rounded aperture).
-        NSColor *winCol = [LMRawColor(pal.windowBg) colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
-        NSColor *wellBase = dark
-            ? [NSColor colorWithCalibratedRed:0.086 green:0.110 blue:0.161 alpha:1.0]  // #161C29
-            : [NSColor colorWithCalibratedRed:0.918 green:0.933 blue:0.965 alpha:1.0]; // #EAEEF6
-        if (winCol) {
-            wellBase = [wellBase blendedColorWithFraction:0.16 ofColor:winCol] ?: wellBase;
-        }
-        [wellBase setFill];
+        [[self cardFillForPalette:pal] setFill];
         [plate fill];
     } else {
         // Lifted state (Super+W Quick Peek or actively dragged card -> Z + 1 raised surface)
-        NSColor *surfColor = [LMRawColor(pal.controlBg) colorWithAlphaComponent:0.98];
-        [surfColor setFill];
+        [[self cardFillForPalette:pal] setFill];
         [plate fill];
         if (dragHovering || (isQuickPeek && [[self window] firstResponder] == self)) {
             [LMRawColor(pal.accentFocus) setStroke];
@@ -1318,36 +1360,69 @@ static NSImage *wCachedImage(NSString *path) {
         return;
     }
 
+    if ([ntype isEqualToString:@"gauge"]) {
+        // The solver supplies all geometry, so this matches _paint_gauge_cairo in widgets.py.
+        NSDictionary *dial = wSub(node, @"dial");
+        NSPoint c = NSMakePoint(wDouble(dial, @"cx"), wDouble(dial, @"cy"));
+        CGFloat rad = wDouble(dial, @"radius"), stroke = wDouble(dial, @"stroke");
+        CGFloat start = wDouble(dial, @"start"), active = wDouble(dial, @"active");
+        [NSGraphicsContext saveGraphicsState];
+        wStrokeBand(c, rad, start, wDouble(dial, @"sweep"), stroke, LMRawColor(pal.track));
+        if (active > 0) wStrokeBand(c, rad, start, active, stroke, fg);
+        if ([dial objectForKey:@"targetAngle"]) {
+            double angle = wDouble(dial, @"targetAngle") * M_PI / 180.0;
+            CGFloat inner = rad - stroke / 2 - 1.5, outer = rad + stroke / 2 + 1.5;
+            NSBezierPath *tick = [NSBezierPath bezierPath];
+            [tick moveToPoint:NSMakePoint(c.x + inner * cos(angle), c.y + inner * sin(angle))];
+            [tick lineToPoint:NSMakePoint(c.x + outer * cos(angle), c.y + outer * sin(angle))];
+            // A card-colored gap keeps the ink tick crisp over both the track and the active band.
+            [[self cardFillForPalette:pal] setStroke];
+            [tick setLineWidth:6.0];
+            [tick stroke];
+            [LMRawColor(pal.ink) setStroke];
+            [tick setLineWidth:2.0];
+            [tick stroke];
+        }
+        [NSGraphicsContext restoreGraphicsState];
+        NSColor *muted = LMRawColor(pal.muted);
+        CGFloat valueW = wDouble(node, @"valueW");
+        wDrawTabular(wStr(node, @"value"), c.x, wDouble(node, @"valueY"), valueW, 0.5,
+                     wDouble(node, @"valueFontSize"), 600, wBool(node, @"hasData") ? LMRawColor(pal.ink) : muted);
+        wDrawTabular(wStr(node, @"unit"), c.x, wDouble(node, @"unitY"), valueW, 0.5, 11, 400, muted);
+        wDrawTabular(wStr(node, @"label"), c.x, wDouble(node, @"labelY"), fr.size.width, 0.5, 11.5, 400, muted);
+        wDrawTabular(wStr(node, @"sublabel"), c.x, wDouble(node, @"sublabelY"), fr.size.width, 0.5, 11.5, 400, muted);
+        return;
+    }
+
     if ([ntype isEqualToString:@"sparkline"]) {
-        NSDictionary *la = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFontWeight(11.5, 400), NSFontAttributeName,
-            LMRawColor(pal.muted), NSForegroundColorAttributeName, nil];
-        [wStr(node, @"label") drawInRect:NSMakeRect(fr.origin.x, fr.origin.y, fr.size.width * 0.62, 15) withAttributes:la];
-        NSString *cur = wStr(node, @"current");
-        if ([cur length]) {
-            NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFontWeight(12, 600), NSFontAttributeName,
-                LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
-            LMDrawTabularString(cur, NSMakePoint(NSMaxX(fr) - MIN(64, fr.size.width * 0.38), fr.origin.y), ca);
+        NSDictionary *lb = wSub(node, @"labelBox"), *db = wSub(node, @"deltaBox"), *cb = wSub(node, @"currentBox");
+        CGFloat mid = fr.origin.y + 7.5;
+        wDrawTabular(wStr(node, @"label"), wDouble(lb, @"x"), mid, wDouble(lb, @"w"), 0, 11.5, 400, LMRawColor(pal.muted));
+        wDrawTabular(wStr(node, @"delta"), wDouble(db, @"x") + wDouble(db, @"w"), mid, wDouble(db, @"w"), 1, 11.5, 500,
+                     wToneColor(wStr(node, @"deltaTone"), pal));
+        wDrawTabular(wStr(node, @"current"), wDouble(cb, @"x") + wDouble(cb, @"w"), mid, wDouble(cb, @"w"), 1, 12, 600,
+                     LMRawColor(pal.ink));
+
+        NSString *style = wStr(node, @"style");
+        if ([style isEqualToString:@"bars"]) {
+            for (NSDictionary *bar in wArr(node, @"bars")) {
+                NSRect br = NSMakeRect(wDouble(bar, @"x"), wDouble(bar, @"y"), wDouble(bar, @"w"), wDouble(bar, @"h"));
+                CGFloat radius = MIN(2.5, MIN(NSWidth(br), NSHeight(br)) / 2);
+                [(wBool(bar, @"latest") ? fg : [fg colorWithAlphaComponent:0.48]) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:br xRadius:radius yRadius:radius] fill];
+            }
+            return;
         }
         NSArray *rawVals = wArr(node, @"values");
-        NSUInteger n = [rawVals count];
-        if (n >= 1) {
-            double vals[32];
-            NSUInteger count = MIN(n, 32);
-            double maxV = 1.0;
-            for (NSUInteger i = 0; i < count; i++) {
-                id item = [rawVals objectAtIndex:i];
-                if (!item || item == [NSNull null]) {
-                    vals[i] = NAN;
-                } else {
-                    vals[i] = [item doubleValue];
-                    if (vals[i] > maxV) maxV = vals[i];
-                }
-            }
-            NSRect plot = NSMakeRect(fr.origin.x + 2, fr.origin.y + 18, MAX(12, fr.size.width - 4), MAX(14, fr.size.height - 20));
-            LMChartDraw(plot, vals, count, count, maxV * 1.08, fg, YES);
+        double vals[32], low = wDouble(node, @"low"), high = wDouble(node, @"high");
+        NSUInteger count = MIN([rawVals count], 32);
+        for (NSUInteger i = 0; i < count; i++) {
+            id item = [rawVals objectAtIndex:i];
+            vals[i] = item == [NSNull null] ? NAN : [item doubleValue] - low;
         }
+        NSDictionary *pr = wSub(node, @"plot");
+        NSRect plot = NSMakeRect(wDouble(pr, @"x"), wDouble(pr, @"y"), wDouble(pr, @"w"), wDouble(pr, @"h"));
+        LMChartDraw(plot, vals, count, count, high - low, fg, ![style isEqualToString:@"line"]);
         return;
     }
 
