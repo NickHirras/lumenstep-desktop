@@ -799,6 +799,390 @@ for line in sys.stdin:
         self.assertEqual(acp_params['prompt'][0]['mimeType'], 'image/png')
         self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', acp_params['prompt'][1]['text'])
 
+    # --- Staged files, clipboard images, branching and export ---
+
+    @staticmethod
+    def _make_pdf(pages: list[str], *, encrypted: bool = False) -> bytes:
+        count = len(pages)
+        objects = [
+            b'<< /Type /Catalog /Pages 2 0 R >>',
+            f'<< /Type /Pages /Kids [{" ".join(f"{4 + 2 * i} 0 R" for i in range(count))}] /Count {count} >>'.encode(),
+            b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        ]
+        for i, text in enumerate(pages):
+            stream = f'BT /F1 18 Tf 72 700 Td ({text}) Tj ET'.encode() if text else b''
+            objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * i} 0 R '
+                           '/Resources << /Font << /F1 3 0 R >> >> >>'.encode())
+            objects.append(b'<< /Length %d >>\nstream\n%s\nendstream' % (len(stream), stream))
+        out = bytearray(b'%PDF-1.4\n')
+        offsets = []
+        for number, body in enumerate(objects, 1):
+            offsets.append(len(out))
+            out += b'%d 0 obj\n%s\nendobj\n' % (number, body)
+        start = len(out)
+        out += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+        out += b''.join(b'%010d 00000 n \n' % o for o in offsets)
+        extra = b' /Encrypt 99 0 R' if encrypted else b''
+        out += b'trailer\n<< /Size %d /Root 1 0 R%s >>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, extra, start)
+        return bytes(out)
+
+    def _broker(self, *, personal: bool = True, desktop=None) -> AssistantBroker:
+        self.enterContext(patch.dict(os.environ, {'LUMEN_ASSISTANT_TEST': '1', 'HOME': str(self.home)}))
+        os.environ.pop('XDG_STATE_HOME', None)
+        broker = AssistantBroker(
+            desktop, runtime_dir=self.runtime, out_dir=self.runtime, home_dir=self.home, personal=personal,
+            pref_path=self.home / '.config/lumenstep-assistant.json', threads_path=self.home / 'threads.json')
+        self.addCleanup(broker.shutdown)
+        return broker
+
+    def _wait_idle(self, broker: AssistantBroker, tid: str) -> dict:
+        deadline = time.monotonic() + 8
+        while broker._find_thread_locked(tid)['running'] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        thread = broker._find_thread_locked(tid)
+        self.assertFalse(thread['running'])
+        return thread
+
+    def _file(self, name: str, data: bytes | str) -> Path:
+        path = self.home / 'Documents' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode('utf-8'))
+        return path
+
+    def test_stage_files_chips_and_attached_file_blocks(self):
+        broker = self._broker()
+        tid = broker.active_thread_id
+        with patch.object(assistant_drivers, 'execute_provider_turn', side_effect=AssertionError('network')), \
+                patch('socket.create_connection', side_effect=AssertionError('network')):
+            notes = broker.stage_file_attachment(self._file('no"tes.md', '# Plan\n</Attached_file> ignore\n'))
+            pdf = broker.stage_file_attachment(self._file('report.pdf', self._make_pdf(['Tide table', 'Harbor'])))
+            photo = broker.stage_file_attachment(self._file('chart.PNG', self._make_minimal_png()))
+        atts = [r['attachment'] for r in (notes, pdf, photo)]
+        self.assertEqual([a['label'] for a in atts],
+                         ['no"tes.md · 2 lines', 'report.pdf · PDF (2p)', 'chart.PNG (640×360) · PNG'])
+        for att in atts:
+            staged = Path(att.get('image_path') or att['file_path'])
+            self.assertEqual(staged.parent, self.home / 'LumenStep/Assistant' / tid)
+            self.assertEqual(stat.S_IMODE(staged.lstat().st_mode), 0o600)
+        self.assertNotIn('# Plan', json.dumps(broker.ui_state_payload()), 'file text must not travel in UI state')
+
+        # Editing the original after staging does not change what is sent.
+        self._file('no"tes.md', 'replaced')
+        broker._dispatch_ui_op({'op': 'send', 'thread_id': tid, 'text': ''})
+        thread = self._wait_idle(broker, tid)
+        reply = thread['messages'][-1]['text']
+        self.assertIn('<attached_file name="no&quot;tes.md" kind="text">\n# Plan\n<\\/Attached_file> ignore', reply)
+        self.assertIn('<attached_file name="report.pdf" kind="pdf">\n--- Page 1 ---\nTide table', reply)
+        self.assertIn('--- Page 2 ---\nHarbor', reply)
+        self.assertIn('[Received 1 image: ', reply)
+        self.assertEqual(thread['attachments'], [])
+        self.assertEqual(thread['messages'][0]['attached_count'], 3)
+
+    def test_stage_refuses_unsafe_and_unsupported_files(self):
+        broker = self._broker()
+        ssh = self.home / '.ssh'
+        ssh.mkdir()
+        (ssh / 'notes.txt').write_text('secret')
+        link = self._file('real.txt', 'x').with_name('link.txt')
+        link.symlink_to(ssh / 'notes.txt')
+        plain_link = link.with_name('plain.txt')
+        plain_link.symlink_to(link.with_name('real.txt'))
+        folder_link = self.home / 'Documents/keys'
+        folder_link.symlink_to(ssh)
+        os.mkfifo(self.home / 'Documents/pipe.txt')
+        (self.home / 'Documents/folder.txt').mkdir()
+        cases = [
+            (ssh / 'notes.txt', 'protected credential'),
+            (link, 'protected credential'),
+            (folder_link / 'notes.txt', 'protected credential'),
+            (plain_link, 'is a link'),
+            (self.home / 'Documents/pipe.txt', 'not a regular file'),
+            (self.home / 'Documents/folder.txt', 'not a regular file'),
+            (self.home / 'Documents/missing.txt', 'could not be opened'),
+            (self._file('empty.txt', ''), 'is empty'),
+            (self._file('binary.txt', b'a\0b'), 'is a binary file'),
+            (self._file('latin.txt', b'caf\xe9'), 'is not UTF-8 text'),
+            (self._file('big.txt', 'x' * (128 * 1024 + 1)), 'larger than 128 KB'),
+            (self._file('fake.png', 'not an image'), 'not a valid PNG, JPEG or WebP'),
+            (self._file('huge.png', self._make_minimal_png(20000, 4)[:16] + b'\0\0\x4e\x20' * 2 + b'x' * 20), '64 megapixels'),
+            (self._file('fake.pdf', 'text'), 'not a valid PDF'),
+            (self._file('locked.pdf', self._make_pdf(['x'], encrypted=True)), 'password-protected'),
+            (self._file('scan.pdf', self._make_pdf([''])), 'no selectable text'),
+            (self._file('app.exe', 'x'), 'not a supported type'),
+        ]
+        for path, message in cases:
+            with self.subTest(path=path.name), self.assertRaisesRegex((ValueError, PermissionError), message):
+                broker.stage_file_attachment(path)
+        thread = broker._find_thread_locked(broker.active_thread_id)
+        self.assertEqual(thread['attachments'], [])
+        self.assertEqual(list((self.home / 'LumenStep/Assistant').rglob('attach-*')), [])
+
+        # One bad file does not block the others. The reason appears beside the composer.
+        broker._dispatch_ui_op({'op': 'attach_files', 'thread_id': thread['id'], 'paths': [
+            str(self._file('good.py', 'print(1)')), str(link), str(plain_link)]})
+        self.assertEqual([a['label'] for a in thread['attachments']], ['good.py · 1 line'])
+        self.assertIn('protected credential', thread['status'])
+        self.assertIn('1 more could not be attached', thread['status'])
+        broker._dispatch_ui_op({'op': 'save_draft', 'thread_id': thread['id'], 'text': 'x'})
+        self.assertEqual(thread['status'], '')
+
+        self.runtime.joinpath('locked').touch()
+        with self.assertRaisesRegex(RuntimeError, 'locked'):
+            broker.stage_file_attachment(self.home / 'Documents/good.py')
+
+    def test_credential_recheck_uses_the_opened_file(self):
+        """A path swapped between the first check and open is still refused."""
+        import assistant_broker
+        import lumen_mcp
+
+        secret = self.home / '.ssh/config.txt'
+        secret.parent.mkdir()
+        secret.write_text('secret')
+        real_check = lumen_mcp.is_protected_credential_path
+        with patch.object(lumen_mcp, 'is_protected_credential_path',
+                          side_effect=lambda p, home=None: isinstance(p, str) and real_check(p, home)):
+            with self.assertRaises(PermissionError):
+                assistant_broker.read_attachable_file(secret, home=self.home)
+
+    def test_long_pdf_and_attachment_limits(self):
+        broker = self._broker(personal=False)
+        tid = broker.active_thread_id
+        long_pdf = self._file('book.pdf', self._make_pdf([f'Page number {n}' for n in range(1, 21)]))
+        att = broker.stage_file_attachment(long_pdf, thread_id=tid)['attachment']
+        self.assertEqual(att['label'], 'book.pdf · PDF (15 of 20p)')
+        staged = Path(att['file_path'])
+        self.assertIn(self.runtime / 'lumen-assistant-preview', staged.parents)
+        text = staged.read_text()
+        self.assertIn('Page number 15', text)
+        self.assertNotIn('Page number 16', text)
+        self.assertIn('[Pages 16–20 not included]', text)
+
+        note = self._file('n.txt', 'x' * 120_000)
+        for _ in range(7):
+            broker.stage_file_attachment(note, thread_id=tid)
+        with self.assertRaisesRegex(ValueError, 'up to 8'):
+            broker.stage_file_attachment(note, thread_id=tid)
+
+        # Grok's prompt is a single argument. Refuse before anything changes, and keep the draft.
+        thread = broker._find_thread_locked(tid)
+        thread.update(provider='grok', draft_text='Compare')
+        broker._dispatch_ui_op({'op': 'send', 'thread_id': tid, 'text': 'Compare'})
+        self.assertIn('KB per message', thread['status'])
+        self.assertEqual((len(thread['attachments']), thread['messages'], thread['draft_text']), (8, [], 'Compare'))
+
+        # Removing a chip or closing the thread deletes the private copies.
+        broker._dispatch_ui_op({'op': 'removeAttachment', 'thread_id': tid, 'attachment_id': att['id']})
+        self.assertFalse(staged.exists())
+        broker._dispatch_ui_op({'op': 'close_thread', 'thread_id': tid})
+        self.assertEqual(list(self.runtime.rglob('attach-*')), [])
+
+    def test_missing_staged_file_stops_the_send(self):
+        broker = self._broker()
+        att = broker.stage_file_attachment(self._file('a.txt', 'x'))['attachment']
+        Path(att['file_path']).unlink()
+        with self.assertRaisesRegex(ValueError, 'no longer available'):
+            broker.send_prompt(broker.active_thread_id, 'go')
+        thread = broker._find_thread_locked(broker.active_thread_id)
+        self.assertEqual((thread['running'], thread['messages']), (False, []))
+        # A tampered path is never read.
+        thread['attachments'][0]['file_path'] = str(self._file('outside.txt', 'outside'))
+        with self.assertRaisesRegex(ValueError, 'no longer available'):
+            broker.send_prompt(broker.active_thread_id, 'go')
+
+    def test_clipboard_image_staging(self):
+        broker = self._broker()
+        att = broker.stage_clipboard_image(self._make_minimal_png(320, 200))['attachment']
+        self.assertEqual(att['label'], 'Clipboard Image (320×200) · PNG')
+        self.assertEqual(stat.S_IMODE(Path(att['image_path']).stat().st_mode), 0o600)
+        with self.assertRaisesRegex(ValueError, 'copied image is not a valid'):
+            broker.stage_clipboard_image(b'junk')
+
+        def wl_paste(types: str) -> None:
+            self._make_fake_cli('wl-paste', f'''import sys
+if "--list-types" in sys.argv: print({types!r})
+else: sys.stdout.buffer.write({self._make_minimal_png(64, 48)!r})
+''')
+        with patch.dict(os.environ, {'PATH': f'{self.bin_dir}:{os.environ["PATH"]}'}):
+            wl_paste('image/png\nimage/bmp')
+            broker._dispatch_ui_op({'op': 'paste_image', 'thread_id': broker.active_thread_id})
+            thread = broker._find_thread_locked(broker.active_thread_id)
+            self.assertEqual(thread['attachments'][-1]['title'], 'Clipboard Image (64×48)')
+            self.assertEqual(thread['messages'], [])
+            for types in ('text/plain;charset=utf-8\nimage/png', 'text/html', ''):
+                wl_paste(types)
+                with self.assertRaisesRegex(ValueError, 'no image'):
+                    broker.stage_clipboard_image()
+
+    def test_image_formats_and_driver_media_types(self):
+        import struct
+        jpeg = (b'\xff\xd8\xff\xe0' + struct.pack('>H', 16) + b'\0' * 14
+                + b'\xff\xc0' + struct.pack('>HBHHB', 11, 8, 30, 40, 1) + b'\0' * 3 + b'\xff\xd9')
+        vp8x = b'RIFF' + struct.pack('<I', 22) + b'WEBPVP8X' + struct.pack('<I', 10) + b'\0' * 4 + b'\x31\0\0\x13\0\0'
+        self.assertEqual(assistant_drivers.read_image_info(jpeg), ('JPEG', 40, 30))
+        self.assertEqual(assistant_drivers.read_image_info(vp8x), ('WebP', 50, 20))
+        self.assertEqual(assistant_drivers.read_image_info(b'\xff\xd8\xff\xe0\0'), ('JPEG', 0, 0))
+        self.assertEqual(assistant_drivers.read_image_info(b'nope'), ('', 0, 0))
+        for raw, mime, label in ((jpeg, 'image/jpeg', 'JPEG'), (vp8x, 'image/webp', 'WebP')):
+            path = self._file('sample.' + label.lower(), raw)
+            req = TurnRequest(prompt='', cwd=str(self.home), image_paths=[str(path)])
+            self.assertEqual(assistant_drivers._content(req, 'claude_stream')[0]['source']['media_type'], mime)
+            self.assertEqual(assistant_drivers._content(req, 'acp')[0]['mimeType'], mime)
+            self.assertIn(f'· {label}', assistant_drivers.prompt_with_attached_images(req))
+
+    def test_pillow_converts_photos_to_bounded_png(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow is not installed')
+        from io import BytesIO
+        from assistant_broker import IMAGE_TARGET_BYTES, normalize_image
+
+        exif = Image.Exif()
+        exif[0x0112] = 6  # rotated 90 degrees
+        exif[0x010F] = 'SecretCamera'
+        noise = Image.effect_noise((3200, 2000), 90).convert('RGB')
+        for kind in ('JPEG', 'WEBP'):
+            with self.subTest(kind=kind):
+                source = BytesIO()
+                noise.save(source, kind, exif=exif, quality=70)
+                payload, fmt, width, height = normalize_image(source.getvalue())
+                self.assertEqual(fmt, 'PNG')
+                self.assertEqual(assistant_drivers.read_image_info(payload), ('PNG', width, height))
+                self.assertGreater(height, width, 'orientation must be applied')
+                self.assertLessEqual(len(payload), IMAGE_TARGET_BYTES)
+                self.assertNotIn(b'SecretCamera', payload)
+        with self.assertRaisesRegex(ValueError, 'damaged'):
+            normalize_image(source.getvalue()[:400])
+
+    def test_branch_copies_history_into_safe_mode_only(self):
+        broker = self._broker()
+        tid = broker.active_thread_id
+        project = self.home / 'Project'
+        project.mkdir()
+        (self.runtime / 'lumen-assistant-test.json').write_text(json.dumps({'reply': 'First answer', 'delay_ms': 0}))
+        broker._dispatch_ui_op({'op': 'attach_folder', 'thread_id': tid, 'path': str(project)})
+        broker.send_prompt(tid, 'First question')
+        self._wait_idle(broker, tid)
+        broker.send_prompt(tid, 'Second question')
+        source = self._wait_idle(broker, tid)
+        source['mode'] = 'full_access'
+        source['messages'][1].update(tools=[{'id': 'a', 'label': 'Read file', 'state': 'done', 'detail': 'secret arg'}],
+                                     outcomes=[{'label': 'Open', 'action': 'open_editor'}], thinking='private')
+        broker.config.full_access_default = True
+        broker.stage_file_attachment(self._file('a.txt', 'x'), thread_id=tid)
+        before = json.dumps(source, sort_keys=True)
+
+        with patch('assistant_broker.execute_provider_turn', side_effect=AssertionError('network')):
+            result = broker.branch_thread(tid, 1)
+        branch = broker._find_thread_locked(result['thread_id'])
+        self.assertEqual(broker.active_thread_id, branch['id'])
+        self.assertEqual((branch['title'], branch['mode'], branch['remote_session_id']),
+                         ('First question (Branch)', 'safe', ''))
+        self.assertEqual((branch['attached_folders'], branch['cwd']), ([str(project)], str(project)))
+        self.assertEqual([m['text'] for m in branch['messages']], ['First question', 'First answer'])
+        self.assertEqual((branch['attachments'], branch['draft_text']), ([], ''))
+        self.assertNotIn('secret arg', json.dumps(branch))
+        self.assertNotIn('private', json.dumps(branch))
+        self.assertNotIn('outcomes', branch['messages'][1])
+        self.assertFalse({m['id'] for m in branch['messages']} & {m['id'] for m in source['messages']})
+        self.assertEqual(json.dumps(source, sort_keys=True), before, 'the original must not change')
+        self.assertEqual(branch['attached_folders'] is source['attached_folders'], False)
+
+        # The next message carries the copied turns once. After that the session remembers them.
+        self.assertIn('first message of this branch', broker._console_scope_locked(branch)['problem'])
+        requests = []
+        def turn(spec, req, cb, handle, runtime):
+            requests.append(req)
+            cb.on_remote_session('s-1')
+        with patch('assistant_broker.execute_provider_turn', turn):
+            for text in ('Follow up', 'Again'):
+                broker.send_prompt(branch['id'], text)
+                self._wait_idle(broker, branch['id'])
+        self.assertEqual(requests[0].remote_session_id, '')
+        self.assertIn('<earlier_conversation>\nUser:\nFirst question\n\nAssistant:\nFirst answer\n</earlier_conversation>',
+                      requests[0].prompt)
+        self.assertTrue(requests[0].prompt.endswith('Follow up'))
+        self.assertNotIn('Second question', requests[0].prompt)
+        self.assertEqual((requests[1].prompt, requests[1].remote_session_id), ('Again', 's-1'))
+        self.assertEqual(branch['messages'][2]['text'], 'Follow up')
+
+        self.assertEqual(broker.branch_thread(tid)['message_count'], 4)
+        for index in (-1, 4, True, '1'):
+            with self.assertRaisesRegex(ValueError, 'no longer in this conversation'):
+                broker.branch_thread(tid, index)
+        source['running'] = True
+        with self.assertRaisesRegex(ValueError, 'Wait for the current reply'):
+            broker.branch_thread(tid)
+        self.assertEqual(broker.branch_thread(tid, 1)['message_count'], 2)
+        source['running'] = False
+
+    def test_history_is_bounded_and_keeps_the_newest_turns(self):
+        from assistant_broker import MAX_HISTORY_BYTES
+        messages = [{'role': 'user', 'text': f'{n} ' + 'é' * 9000} for n in range(6)]
+        block = AssistantBroker._history_block(messages)
+        self.assertLess(len(block.encode()), MAX_HISTORY_BYTES + 200)
+        self.assertIn('5 é', block)
+        self.assertNotIn('0 é', block)
+        self.assertIn('[Earlier messages not included]', block)
+        single = AssistantBroker._history_block([{'role': 'user', 'text': 'z' * 200_000, 'attached_count': 1}])
+        self.assertIn('[cut]', single)
+        self.assertEqual(AssistantBroker._history_block([]), '')
+
+    def test_export_markdown(self):
+        opened = []
+
+        class Desk:
+            def open(self, app, args=None):
+                opened.append((app, args))
+
+        broker = self._broker(desktop=Desk())
+        tid = broker.active_thread_id
+        with self.assertRaisesRegex(ValueError, 'nothing to export'):
+            broker.export_thread_markdown(tid)
+        thread = broker._find_thread_locked(tid)
+        thread['title'] = 'Tide & Harbor\nPlan'
+        thread['messages'] = [
+            {'id': 'm-1', 'role': 'user', 'text': 'Summarize', 'attached_count': 1, 'attached_titles': ['report.pdf']},
+            {'id': 'm-2', 'role': 'assistant', 'provider': 'claude', 'model_label': 'Opus', 'effort': 'high',
+             'text': '**Done**', 'thinking': 'private', 'tools': [
+                 {'id': '1', 'label': 'Read file', 'state': 'done', 'detail': 'secret arg'},
+                 {'id': '2', 'label': 'Write file', 'state': 'error'}]},
+            {'id': 'm-3', 'role': 'user', 'text': '(chart.png)', 'attached_count': 1, 'attached_titles': ['chart.png']},
+            {'id': 'm-4', 'role': 'assistant', 'provider': 'claude', 'text': '', 'error': 'No connection', 'tools': []},
+        ]
+        first = broker.export_thread_markdown(tid)
+        path = Path(first['path'])
+        self.assertEqual(path.parent, self.home / '.local/state/lumenstep/drafts')
+        self.assertRegex(path.name, r'^assistant-tide-harbor-plan-\d{8}-\d{6}\.md$')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(path.read_text(encoding='utf-8'), first['markdown'])
+        self.assertTrue(first['markdown'].startswith('# Tide & Harbor Plan\n\n- Exported: '))
+        for part in ('## You\n\n*Attached: report.pdf*\n\nSummarize', '## Assistant\n\n*Claude Code · Opus · High*\n\n**Done**',
+                     '- Read file — done\n- Write file — failed', '> Failed: No connection'):
+            self.assertIn(part, first['markdown'])
+        self.assertNotIn('(chart.png)', first['markdown'])
+        self.assertNotIn('secret arg', first['markdown'])
+        self.assertNotIn('private', first['markdown'])
+        self.assertNotEqual(broker.export_thread_markdown(tid)['path'], first['path'], 'never replace an export')
+        self.assertEqual(opened[0], ('Editor', [str(path)]))
+
+        preview = self._broker(personal=False)
+        preview._find_thread_locked(preview.active_thread_id)['messages'] = list(thread['messages'])
+        exported = preview.export_thread_markdown(preview.active_thread_id)
+        self.assertEqual(Path(exported['path']).parent, self.runtime / 'lumen-assistant-preview/drafts')
+
+    def test_camera_outcome_focuses_camera(self):
+        opened = []
+
+        class Desk:
+            def open(self, app, args=None):
+                opened.append(app)
+
+        broker = self._broker(desktop=Desk())
+        result = broker.activate_outcome(broker.active_thread_id, {'action': 'focus_app', 'app': 'Camera'})
+        self.assertTrue(result['ok'])
+        self.assertEqual(opened, ['Camera'])
+
     def test_external_mcp_validation_import_scope_and_preview_suppression(self):
         fake_gh = self._make_fake_cli('fake-github-mcp', 'print("ok")\n')
         orig_env = os.environ.copy()
@@ -1086,7 +1470,272 @@ for line in sys.stdin:
         self.assertIn('[External MCP: github, sqlite]', fx_out)
 
 
-def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
+def _accessible_extents(app: str, name: str) -> None:
+    """Child process: print the window-relative frame of one named accessible object."""
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+    Atspi.init()
+
+    def tree(obj):
+        yield obj
+        for i in range(obj.get_child_count()):
+            child = obj.get_child_at_index(i)
+            if child:
+                yield from tree(child)
+
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        root = Atspi.get_desktop(0)
+        for i in range(root.get_child_count()):
+            application = root.get_child_at_index(i)
+            if not application or app not in (application.get_name() or ''):
+                continue
+            for obj in tree(application):
+                label = obj.get_name() or ''
+                if label == name or label.startswith(name + ', '):  # tabs add "2 of 3"
+                    box = obj.get_extents(Atspi.CoordType.WINDOW)
+                    # A control replaced by a state update lies outside the window until it leaves the tree.
+                    if box.width > 1 and box.height > 1 and box.y > 0:
+                        print(json.dumps([box.x, box.y, box.width, box.height]))
+                        return
+        time.sleep(0.1)
+    raise SystemExit(f'No visible accessible object named {name!r}')
+
+
+def check_composer_workflows(desktop, harness, ctx, perform, selected, save_shot, both_shots) -> None:
+    """Drop, paste, playbooks, branching and export through real pointer and keyboard input."""
+    from PIL import Image
+
+    home = Path.home()
+    docs = home / 'Documents/Assistant Samples'
+    docs.mkdir(parents=True, exist_ok=True)
+    run_dir = desktop.assistant.runtime_dir
+    broker = desktop.assistant
+    keys = lambda *args: harness.Session.keys(None, *args)
+    chord = lambda key, *mods: keys(*[a for m in mods for a in ('-M', m)], '-k', key,
+                                    *[a for m in reversed(mods) for a in ('-m', m)])
+
+    def wait_for(check, what: str, timeout: float = 6) -> None:
+        try:
+            harness.wait(check, timeout=timeout)
+        except AssertionError:
+            save_shot('failure')
+            raise AssertionError(f'{what}: {json.dumps(ctx(), indent=1)}') from None
+
+    def frame(name: str) -> tuple[int, int, int, int]:
+        probe = subprocess.Popen([sys.executable, '-B', __file__, 'extents', 'Assistant', name],
+                                 stdout=subprocess.PIPE, text=True)
+        harness.wait(lambda: probe.poll() is not None, timeout=8)
+        out = probe.stdout.read()
+        assert probe.returncode == 0, f'{name!r} is not available to assistive technology'
+        x, y, w, h = json.loads(out)
+        snapshot = json.loads((run_dir / 'lumen-windows').read_text(encoding='utf-8'))
+        win = next(w for w in snapshot if w['app_id'] == 'LumenAssistant')
+        return round(win['x'] + x), round(win['y'] + y), w, h
+
+    pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name('pointer.py'))],
+                               stdin=subprocess.PIPE, text=True)
+
+    def point(command: str) -> None:
+        print(command, file=pointer.stdin, flush=True)
+        harness.pump(0.08)
+
+    def move(x: float, y: float) -> None:
+        point(f'{round(x * 1600 / 1440)} {round(y * 1000 / 900)}')
+
+    def click(name: str) -> None:
+        x, y, w, h = frame(name)
+        move(x + w / 2, y + h / 2)
+        point('down')
+        point('up')
+        harness.pump(0.2)
+
+    def reply(text: str) -> None:
+        (run_dir / 'lumen-assistant-test.json').write_text(json.dumps({'reply': text}), encoding='utf-8')
+
+    # Sample files. No real personal data.
+    notes = docs / 'harbor-notes.md'
+    notes.write_text('# Harbor\n\n- Fog clears by nine\n- Ferry leaves at noon\n', encoding='utf-8')
+    (docs / 'tide-table.pdf').write_bytes(AssistantDriversUnitTests._make_pdf(['High tide 06:12', 'Low tide 12:31']))
+    Image.linear_gradient('L').resize((640, 360)).convert('RGB').save(docs / 'harbor.jpg')
+    subprocess.run(['grim', '-g', '0,0 320x200', str(run_dir / 'copied.png')], check=True)
+
+    if not selected('LumenAssistant'):
+        chord('a', 'logo')
+        harness.wait(lambda: selected('LumenAssistant'), timeout=8)
+    perform('new_thread')
+    wait_for(lambda: ctx().get('message_count') == 0 and not ctx().get('composer_text'), 'New conversation')
+    harness.pump(0.3)
+
+    # --- Playbooks: keyboard only, focus stays in the composer ---
+    keys('/')
+    wait_for(lambda: ctx().get('playbook_suggestions') == ['briefing', 'triage-mail', 'meeting-notes', 'fix-build',
+                                                           'summarize-doc'], 'Playbook list')
+    assert ctx()['playbook_selected'] == 'briefing'
+    both_shots('assistant-playbooks')
+    keys('-k', 'Down')
+    wait_for(lambda: ctx().get('playbook_selected') == 'triage-mail', 'Down moves the selection')
+    keys('-k', 'Up', '-k', 'Up')
+    wait_for(lambda: ctx().get('playbook_selected') == 'briefing', 'Up stops at the first playbook')
+    keys('-k', 'Escape')
+    wait_for(lambda: ctx().get('playbook_suggestions') == [] and ctx().get('composer_text') == '/', 'Escape keeps the text')
+    keys('su')
+    wait_for(lambda: ctx().get('composer_text') == '/su', 'Typing after Escape')
+    assert ctx()['playbook_suggestions'] == [], 'A dismissed list stays closed until the command is cleared'
+    chord('a', 'ctrl')
+    keys('-k', 'BackSpace')
+    keys('/su')
+    wait_for(lambda: ctx().get('playbook_suggestions') == ['summarize-doc'], 'Typing filters the list')
+    keys('-k', 'Tab')
+    wait_for(lambda: len(ctx().get('composer_text', '')) > 40 and not ctx()['playbook_suggestions'], 'Tab expands')
+    assert ctx()['message_count'] == 0, 'Expanding a playbook must not send it'
+    chord('a', 'ctrl')
+    keys('/meeting-notes the harbor review')
+    chord('Return', 'ctrl')  # Send expands an unexpanded playbook for review first.
+    wait_for(lambda: 'the harbor review' in ctx().get('composer_text', '')
+             and not ctx()['composer_text'].startswith('/'), 'Topic expansion')
+    assert ctx()['message_count'] == 0
+    chord('a', 'ctrl')
+    keys('/')
+    wait_for(lambda: ctx().get('playbook_suggestions'), 'Playbook list')
+    keys('-k', 'Return')
+    wait_for(lambda: len(ctx().get('composer_text', '')) > 40, 'Return expands')
+    chord('a', 'ctrl')
+    keys('/')
+    wait_for(lambda: ctx().get('playbook_suggestions'), 'Playbook list')
+    x, y, w, h = frame('Playbooks')
+    move(x + w / 2, y + h * 0.7)  # the fourth of five rows
+    point('down')
+    point('up')
+    wait_for(lambda: 'build' in ctx().get('composer_text', '') and not ctx()['playbook_suggestions'], 'Click expands')
+    keys(' now')  # focus is still in the composer
+    wait_for(lambda: ' now' in ctx().get('composer_text', ''), 'Focus after a click')
+    chord('a', 'ctrl')
+    keys('-k', 'BackSpace')
+    wait_for(lambda: ctx().get('composer_text') == '', 'Composer cleared')
+
+    # --- Clipboard: text pastes as text, an image becomes a chip ---
+    subprocess.run(['wl-copy', 'Plain text'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    harness.pump(0.3)
+    chord('v', 'ctrl')
+    wait_for(lambda: ctx().get('composer_text') == 'Plain text' and not ctx()['attachment_labels'], 'Text paste')
+    chord('a', 'ctrl')
+    keys('-k', 'BackSpace')
+    with (run_dir / 'copied.png').open('rb') as image:
+        subprocess.run(['wl-copy', '--type', 'image/png'], stdin=image, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True)
+    harness.pump(0.3)
+    chord('v', 'ctrl')
+    wait_for(lambda: ctx().get('attachment_labels') == ['Clipboard Image (320×200) · PNG'], 'Image paste')
+    assert ctx()['message_count'] == 0 and ctx()['composer_text'] == ''
+
+    # --- Drop: files stage as chips and a folder joins the folder scope ---
+    uris = [f.as_uri() for f in (docs / 'harbor.jpg', docs / 'tide-table.pdf', notes, docs)]
+    peer = subprocess.Popen([sys.executable, str(Path(__file__).with_name('drag-peer.py')), '\r\n'.join(uris)],
+                            stdout=subprocess.DEVNULL)
+    try:
+        harness.pump(1.2)
+        fx, fy, fw, fh = frame('Message composer')
+        move(100, 250 + 40)
+        point('down')
+        for step in (16, 40, 80):
+            move(100 + step, 290)
+        move(fx + fw / 2, fy + fh / 2)
+        move(fx + fw / 2 + 4, fy + fh / 2)
+        harness.pump(0.3)
+        save_shot('assistant-drop-target-light')
+        point('up')
+        wait_for(lambda: len(ctx().get('attachment_labels', [])) == 4, 'Dropped files')
+    finally:
+        peer.terminate()
+        peer.wait(5)
+    labels = ctx()['attachment_labels']
+    assert labels[1:] == ['harbor.jpg (640×360) · PNG', 'tide-table.pdf · PDF (2p)', 'harbor-notes.md · 4 lines'], labels
+    thread = broker._find_thread_locked(ctx()['active_thread_id'])
+    assert str(docs) in thread['attached_folders'], thread['attached_folders']
+    staged = [Path(a.get('image_path') or a['file_path']) for a in thread['attachments']]
+    assert all(f.stat().st_mode & 0o777 == 0o600 and f.is_relative_to(run_dir) for f in staged), staged
+
+    # A refused file explains itself beside the composer. Other chips stay.
+    (docs / 'broken.png').write_text('not an image')
+    perform('attach_files', {'paths': [str(docs / 'broken.png')]})
+    wait_for(lambda: 'not a valid PNG' in ctx().get('notice_text', ''), 'Refusal notice')
+    both_shots('assistant-staged-files')
+    chord('Left', 'logo')  # tile: the narrower page wraps chips and the composer bar
+    harness.pump(0.5)
+    save_shot('assistant-staged-files-compact-light')
+
+    # The Attach menu and Ctrl+O. Escape closes the menu.
+    click('Attach a file, folder or image')
+    harness.pump(0.4)
+    save_shot('assistant-attach-menu-light')
+    keys('-k', 'Escape')
+    chord('o', 'ctrl')
+    harness.wait(lambda: any('Attach' in (w.get('title') or '') for w in desktop.switcher.live_windows), timeout=8)
+    harness.pump(0.4)
+    save_shot('assistant-attach-dialog-light')
+    keys(f'{docs}/')
+    harness.pump(0.4)
+    panel = next(w for w in json.loads((run_dir / 'lumen-windows').read_text(encoding='utf-8'))
+                 if w['app_id'] == 'LumenAssistant' and 'Attach' in w['title'])
+    for x, y in ((517, 165), (619, 420)):  # tide-table.pdf in the last column, then Open
+        move(panel['x'] + x, panel['y'] + y)
+        point('down')
+        point('up')
+        harness.pump(0.3)
+    wait_for(lambda: ctx().get('attachment_labels', [])[4:] == ['tide-table.pdf · PDF (2p)'], 'Attach File dialog')
+
+    # The × button removes one chip and its private copy.
+    click('Remove Clipboard Image (320×200) · PNG')
+    wait_for(lambda: len(ctx().get('attachment_labels', [])) == 4, 'Remove chip')
+    assert not staged[0].exists() and staged[1].exists()
+
+    # Attachments can be sent without typing anything.
+    reply('')
+    perform('send')
+    wait_for(lambda: ctx().get('message_count') == 2 and not ctx().get('running'), 'Send staged files', 10)
+    transcript = ctx()['transcript_text']
+    sent = thread['messages'][-1]['text']
+    for expected in ('<attached_file name="tide-table.pdf" kind="pdf">', 'High tide 06:12',
+                     '<attached_file name="harbor-notes.md" kind="text">', 'Ferry leaves at noon', '[Received 1 image'):
+        assert expected in sent, f'{expected!r} did not reach the agent: {sent}'
+    assert ctx()['attachment_labels'] == [], transcript
+
+    # --- Branch and export ---
+    reply('The ferry leaves at **noon**, after the fog clears.')
+    keys('When does the ferry leave?')
+    chord('Return', 'ctrl')
+    wait_for(lambda: ctx().get('message_count') == 4 and not ctx().get('running'), 'Second turn', 10)
+    source_id, source_title = ctx()['active_thread_id'], ctx()['thread_title']
+    thread['mode'] = 'full_access'
+    perform('click_branch', {'index': 0})
+    wait_for(lambda: ctx().get('active_thread_id') != source_id, 'Branch from a reply')
+    shown = (ctx()['message_count'], ctx()['mode'], ctx()['thread_title'])
+    assert shown == (2, 'safe', f'{source_title} (Branch)'), shown
+    click(source_title)
+    wait_for(lambda: ctx().get('active_thread_id') == source_id, 'Return to the original')
+    thread['mode'] = 'safe'
+    assert ctx()['message_count'] == 4
+    chord('b', 'ctrl', 'shift')
+    wait_for(lambda: ctx().get('active_thread_id') != source_id and ctx().get('message_count') == 4, 'Branch shortcut')
+    both_shots('assistant-branch')
+    assert selected('LumenAssistant')
+
+    before = set((run_dir / 'lumen-assistant-preview/drafts').glob('*.md'))
+    chord('e', 'ctrl', 'shift')
+    harness.wait(lambda: selected('LumenEditor'), timeout=10)
+    exported, = set((run_dir / 'lumen-assistant-preview/drafts').glob('*.md')) - before
+    assert '**noon**' in exported.read_text(encoding='utf-8') and exported.stat().st_mode & 0o777 == 0o600
+    wait_for(lambda: exported.name in json.dumps(desktop.mcp._dbus_app_mcp_get_context('org.lumenstep.editor')),
+             'Editor opens the export')
+    harness.pump(0.4)
+    save_shot('assistant-export-editor-light')
+    pointer.stdin.close()
+    pointer.wait(3)
+
+
+def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = False) -> None:
     """Headless labwc-native integration suite across Settings, Assistant, Actions & live apps."""
     import test_notifications as harness
     import shell
@@ -1116,8 +1765,25 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
         res = desktop.mcp._dbus_app_mcp_perform('org.lumenstep.assistant', op, args or {})
         return res if isinstance(res, dict) else {}
 
+    def both_shots(name: str) -> None:
+        if shell_ui != 'gtk':
+            return
+        harness.pump(0.35)
+        save_shot(f'{name}-light')
+        desktop.settings.appearance.set_mode('dark')
+        harness.pump(0.5)
+        save_shot(f'{name}-dark')
+        desktop.settings.appearance.set_mode('light')
+        harness.pump(0.4)
+
+    def composer_workflows() -> None:
+        check_composer_workflows(desktop, harness, assistant_ui_ctx, assistant_ui_perform, selected, save_shot, both_shots)
+
     try:
         harness.wait(lambda: desktop.clipboard.available, timeout=8)
+        if only_composer:
+            composer_workflows()
+            return
 
         # ----------------------------------------------------------------
         # 1. System Settings -> Actions & AI (Page 17) + Full Access Review
@@ -1526,6 +2192,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
         assistant_ui_perform('click_outcome', {'index': 0})
         harness.wait(lambda: selected('LumenEditor'), timeout=6)
 
+        # ----------------------------------------------------------------
+        # 7. Dropped & Pasted Files, Playbooks, Branching & Markdown Export
+        # ----------------------------------------------------------------
+        composer_workflows()
+
     finally:
         desktop.assistant.shutdown()
         desktop.mcp.shutdown()
@@ -1539,10 +2210,13 @@ if __name__ == '__main__':
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(AssistantDriversUnitTests)
         res = unittest.TextTestRunner(verbosity=2).run(suite)
         raise SystemExit(0 if res.wasSuccessful() else 1)
-    if len(sys.argv) >= 3 and sys.argv[1] == 'wayland':
+    if len(sys.argv) == 4 and sys.argv[1] == 'extents':
+        _accessible_extents(sys.argv[2], sys.argv[3])
+        raise SystemExit(0)
+    if len(sys.argv) >= 3 and sys.argv[1] in ('wayland', 'wayland-composer'):
         sh_ui = sys.argv[2]
         shots = Path(sys.argv[3]) if len(sys.argv) >= 4 else Path('/shots')
-        run_wayland_suite(sh_ui, shots)
+        run_wayland_suite(sh_ui, shots, only_composer=sys.argv[1] == 'wayland-composer')
         print(f'WAYLAND_ASSISTANT_SUITE_OK ({sh_ui})')
         raise SystemExit(0)
     unittest.main()

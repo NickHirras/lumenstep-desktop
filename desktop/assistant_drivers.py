@@ -1000,6 +1000,56 @@ def read_png_dimensions(source: bytes | Path | str) -> tuple[int, int]:
     return (0, 0)
 
 
+def _jpeg_dimensions(data: bytes) -> tuple[int, int]:
+    pos = 2
+    while pos + 9 <= len(data):
+        if data[pos] != 0xFF:
+            return (0, 0)
+        marker = data[pos + 1]
+        if marker == 0xFF:  # fill byte
+            pos += 1
+        elif marker == 0x01 or 0xD0 <= marker <= 0xD8:  # no payload
+            pos += 2
+        elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack('>HH', data[pos + 5:pos + 9])
+            return (width, height)
+        else:
+            pos += 2 + struct.unpack('>H', data[pos + 2:pos + 4])[0]
+    return (0, 0)
+
+
+def _webp_dimensions(data: bytes) -> tuple[int, int]:
+    kind = data[12:16]
+    if kind == b'VP8X' and len(data) >= 30:
+        return (int.from_bytes(data[24:27], 'little') + 1, int.from_bytes(data[27:30], 'little') + 1)
+    if kind == b'VP8L' and len(data) >= 25 and data[20] == 0x2F:
+        bits = int.from_bytes(data[21:25], 'little')
+        return ((bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1)
+    if kind == b'VP8 ' and len(data) >= 30 and data[23:26] == b'\x9d\x01\x2a':
+        width, height = struct.unpack('<HH', data[26:30])
+        return (width & 0x3FFF, height & 0x3FFF)
+    return (0, 0)
+
+
+def read_image_info(source: bytes | Path | str) -> tuple[str, int, int]:
+    """Return `(format, width, height)` for PNG, JPEG or WebP bytes, or `('', 0, 0)`."""
+    if isinstance(source, (bytes, bytearray)):
+        data = bytes(source)
+    else:
+        try:
+            with open(source, 'rb') as handle:  # a JPEG size can follow a large EXIF block
+                data = handle.read(1024 * 1024)
+        except OSError:
+            data = b''
+    if data[:8] == b'\x89PNG\r\n\x1a\n':
+        return ('PNG', *read_png_dimensions(data))
+    if data[:3] == b'\xff\xd8\xff':
+        return ('JPEG', *_jpeg_dimensions(data))
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return ('WebP', *_webp_dimensions(data))
+    return ('', 0, 0)
+
+
 def prompt_with_attached_images(req: TurnRequest) -> str:
     """Ensure every image in `req.image_paths` is described via `<attached_image ...>` in the prompt."""
     base = req.prompt or ''
@@ -1012,9 +1062,9 @@ def prompt_with_attached_images(req: TurnRequest) -> str:
             continue
         if f'<attached_image path="{p_str}"' in base:
             continue
-        w, h = read_png_dimensions(p_str)
+        kind, w, h = read_image_info(p_str)
         name = Path(p_str).name or 'inspect.png'
-        meta = f'{name} ({w}×{h}) · PNG' if (w > 0 and h > 0) else f'{name} · PNG'
+        meta = f'{name} ({w}×{h}) · {kind or "PNG"}' if (w > 0 and h > 0) else f'{name} · {kind or "PNG"}'
         prefix_blocks.append(f'<attached_image path="{p_str}" width="{w}" height="{h}">\n{meta}\n</attached_image>')
     parts = [*prefix_blocks]
     if base.strip():
@@ -1051,7 +1101,7 @@ def _content(req: TurnRequest, protocol: str, *, supports_acp_image: bool = True
                     try:
                         raw_b = p_obj.read_bytes()
                         if 0 < len(raw_b) <= 8 * 1024 * 1024:
-                            mime = 'image/png' if raw_b[:8] == b'\x89PNG\r\n\x1a\n' else 'image/jpeg'
+                            mime = 'image/' + (read_image_info(raw_b)[0] or 'jpeg').lower()
                             if protocol == 'claude_stream':
                                 img_blocks.append({
                                     'type': 'image',
@@ -1158,6 +1208,14 @@ def build_codex_command(binary: str, req: TurnRequest) -> list[str]:
             '-c', f'mcp_servers.{sid}.args={json.dumps(list(srv["args"]))}',
         ])
     return cmd
+
+
+def prompt_byte_limit(protocol: str) -> int:
+    """Largest prompt a transport can carry, or 0 when it has no practical limit.
+
+    Grok takes the prompt as one argument, and Linux caps each argument at 128 KiB.
+    """
+    return 128 * 1024 - 1024 if protocol == 'grok_stream' else 0
 
 
 def build_grok_command(binary: str, req: TurnRequest) -> list[str]:
@@ -1874,7 +1932,7 @@ def run_fixture_turn(
         img_labels = []
         for raw_p in req.image_paths:
             p_obj = Path(raw_p)
-            w, h = read_png_dimensions(p_obj)
+            _, w, h = read_image_info(p_obj)
             if w > 0 and h > 0:
                 img_labels.append(f'{p_obj.name} ({w}×{h})')
             else:

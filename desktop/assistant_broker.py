@@ -18,6 +18,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import hashlib
+import html
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -48,9 +50,12 @@ from assistant_drivers import (
     execute_provider_turn,
     format_effort_label,
     probe_provider_status,
+    prompt_byte_limit,
+    read_image_info,
     read_png_dimensions,
     resolve_lumen_mcp_command,
 )
+from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
 
 CONFIG_FILENAME = 'lumenstep-assistant.json'
@@ -68,6 +73,24 @@ FOLDER_MODE_LABELS: tuple[str, ...] = (
 MAX_EXTERNAL_MCP_SERVERS = 16
 EXTERNAL_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
 RESERVED_EXTERNAL_MCP_IDS = frozenset({'lumenstep'})
+
+IMAGE_EXTENSIONS = frozenset({'png', 'jpg', 'jpeg', 'webp'})
+TEXT_EXTENSIONS = frozenset({
+    'md', 'txt', 'py', 'm', 'h', 'c', 'cpp', 'js', 'ts', 'json', 'yaml', 'yml',
+    'toml', 'sh', 'csv', 'html', 'css', 'rs', 'go',
+})
+ATTACHMENT_EXTENSIONS = (*sorted(IMAGE_EXTENSIONS), 'pdf', *sorted(TEXT_EXTENSIONS))
+MAX_ATTACHMENTS = 8
+MAX_IMAGE_BYTES = 16 * 1024 * 1024
+MAX_IMAGE_PIXELS = 64_000_000
+# Base64 grows a file by a third. Keep each image under the 5 MB providers accept.
+IMAGE_TARGET_BYTES = 3_750_000
+IMAGE_EDGES = (2560, 2048, 1568, 1024)
+MAX_PDF_BYTES = 64 * 1024 * 1024
+MAX_PDF_PAGES = 15
+MAX_PDF_TEXT_BYTES = 64 * 1024
+MAX_TEXT_BYTES = 128 * 1024
+MAX_HISTORY_BYTES = 48 * 1024
 
 
 def _has_control_chars(text: str) -> bool:
@@ -223,6 +246,131 @@ def parse_external_mcp_json_entries(raw_json: str) -> tuple[list[dict], bool]:
     return validated, skipped_lumenstep
 
 
+def _file_label(name: str, limit: int = 60) -> str:
+    """A one-line file name that keeps its extension when shortened."""
+    clean = ''.join(ch if ch.isprintable() else ' ' for ch in name).strip() or 'File'
+    if len(clean) <= limit:
+        return clean
+    tail = Path(clean).suffix[:12]
+    return clean[:limit - len(tail) - 1].rstrip() + '…' + tail
+
+
+def _tagged(tag: str, body: str, **attrs: str) -> str:
+    """Wrap untrusted text for the prompt. The text cannot close its own block."""
+    body = re.sub(rf'</(?={tag})', r'<\\/', body, flags=re.IGNORECASE)
+    head = ''.join(f' {key}="{html.escape(value)}"' for key, value in attrs.items())
+    return f'<{tag}{head}>\n{body}\n</{tag}>'
+
+
+def _clip_utf8(text: str, limit: int) -> str:
+    return text.encode('utf-8')[:limit].decode('utf-8', errors='ignore')
+
+
+def read_attachable_file(path: str | Path, *, home: Path) -> tuple[str, bytes]:
+    """Read one regular file the user picked. Return its extension and bytes.
+
+    Links are refused. Credential paths are checked again on the open descriptor,
+    so replacing the file after the first check gains nothing.
+    """
+    from lumen_mcp import is_protected_credential_path
+
+    source = Path(path).expanduser()
+    label = f'“{_file_label(source.name)}”'
+    ext = source.suffix.lower().lstrip('.')
+    if is_protected_credential_path(source, home=home):
+        raise PermissionError(f'{label} is in a protected credential location and cannot be attached.')
+    if ext in IMAGE_EXTENSIONS:
+        limit, size = MAX_IMAGE_BYTES, '16 MB'
+    elif ext == 'pdf':
+        limit, size = MAX_PDF_BYTES, '64 MB'
+    elif ext in TEXT_EXTENSIONS:
+        limit, size = MAX_TEXT_BYTES, '128 KB'
+    else:
+        raise ValueError(f'{label} is not a supported type. Attach an image, PDF, text or code file.')
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        reason = 'is a link. Attach the original file.' if source.is_symlink() else 'could not be opened.'
+        raise ValueError(f'{label} {reason}') from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f'{label} is not a regular file.')
+        if is_protected_credential_path(os.readlink(f'/proc/self/fd/{fd}'), home=home):
+            raise PermissionError(f'{label} is in a protected credential location and cannot be attached.')
+        with os.fdopen(fd, 'rb', closefd=False) as handle:
+            raw = handle.read(limit + 1) if info.st_size <= limit else b''
+    finally:
+        os.close(fd)
+    if info.st_size > limit or len(raw) > limit:
+        raise ValueError(f'{label} is larger than {size}.')
+    if not raw:
+        raise ValueError(f'{label} is empty.')
+    return ext, raw
+
+
+def normalize_image(raw: bytes) -> tuple[bytes, str, int, int]:
+    """Return `(bytes, format, width, height)`, as PNG whenever Pillow is available.
+
+    A PNG that already fits is kept byte for byte. Other images are re-encoded,
+    which also drops camera and location metadata.
+    """
+    kind, width, height = read_image_info(raw)
+    if not kind or width <= 0 or height <= 0:
+        raise ValueError('is not a valid PNG, JPEG or WebP image.')
+    if width * height > MAX_IMAGE_PIXELS:
+        raise ValueError('is larger than 64 megapixels.')
+    if kind == 'PNG' and len(raw) <= IMAGE_TARGET_BYTES:
+        return raw, kind, width, height
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return raw, kind, width, height
+    try:
+        with Image.open(BytesIO(raw), formats=[kind.upper()]) as opened:
+            image = ImageOps.exif_transpose(opened)
+            alpha = 'A' in image.getbands() or 'transparency' in image.info
+            image = image.convert('RGBA' if alpha else 'RGB')
+        image.info.clear()
+        out = BytesIO()
+        for edge in IMAGE_EDGES:
+            image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            image.save(out, 'PNG')
+            if out.tell() <= IMAGE_TARGET_BYTES:
+                break
+        return out.getvalue(), 'PNG', image.width, image.height
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError('is damaged or not a supported image.') from exc
+
+
+def _run_clipboard(args: list[str], limit: int) -> bytes:
+    """Read `wl-paste` output, bounded in size and time."""
+    proc = subprocess.Popen(['wl-paste', *args], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(3.0, proc.kill)
+    timer.start()
+    try:
+        return proc.stdout.read(limit + 1)
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+
+
+def read_clipboard_image() -> bytes:
+    """Return clipboard image bytes, or `b''` when the clipboard has text or no image."""
+    try:
+        types = _run_clipboard(['--list-types'], 65536).decode('utf-8', errors='replace').split('\n')
+        if any(t.startswith('text/plain') or t in ('UTF8_STRING', 'STRING', 'TEXT') for t in types):
+            return b''
+        mime = next((m for m in ('image/png', 'image/jpeg', 'image/webp') if m in types), '')
+        return _run_clipboard(['--no-newline', '--type', mime], MAX_IMAGE_BYTES) if mime else b''
+    except OSError:
+        return b''
+
+
 def default_pref_path() -> Path:
     cfg = os.environ.get('XDG_CONFIG_HOME')
     base = Path(cfg) if cfg else (Path.home() / '.config')
@@ -260,6 +408,24 @@ def starter_prompts_for_thread(
                 'Explain the root cause and suggest a safe fix',
                 'Find where this error originates in the attached folder' if folders else 'Show step-by-step troubleshooting commands',
                 'Draft a concise bug note in Editor',
+            ]
+        if kind == 'file' and first.get('file_kind') == 'pdf':
+            return [
+                'Summarize this document with page references',
+                'List the key dates, figures and action items',
+                'Draft a one-page brief in a new Editor note',
+            ]
+        if kind == 'file':
+            return [
+                'Explain what this file does or says',
+                'Review this file and point out problems',
+                'Draft a short summary in a new Editor note',
+            ]
+        if kind == 'image' and not str(first.get('title') or '').startswith('Screen Inspect'):
+            return [
+                'Describe what is shown in this image',
+                'Turn this chart or diagram into a Markdown table',
+                'Extract the text from this image into a new Editor note',
             ]
         if kind == 'image':
             if str(first.get('text') or '').strip():
@@ -605,6 +771,7 @@ class AssistantBroker:
         self.on_change = on_change
 
         self.config = AssistantConfig.load(self.pref_path, personal=self.personal)
+        self.playbooks = PlaybookCatalog(default_playbooks_dir(self.home_dir), personal=self.personal)
         self.socket_path = self.runtime_dir / SOCKET_FILENAME
         self.trigger_path = self.out_dir / TRIGGER_FILENAME
         self.lock_path = self.runtime_dir / 'locked'
@@ -916,6 +1083,7 @@ class AssistantBroker:
             'externalMcpServers': ext_snap,
             'activeExternalMcpCount': len(active_ext),
             'activeExternalMcpNames': [s['name'] for s in active_ext],
+            'playbooks': self.playbooks.all(),
             'note': self._last_note,
             'error': self._last_error,
         }
@@ -1065,32 +1233,170 @@ class AssistantBroker:
     def _unlink_staged_attachment_locked(self, att: dict) -> bool:
         if not isinstance(att, dict):
             return False
-        raw_path = str(att.get('image_path') or '').strip()
+        resolved = self._staged_path(att)
+        try:
+            if resolved is not None and resolved.is_file():
+                resolved.unlink()
+                return True
+        except OSError:
+            pass
+        return False
+
+    def _staged_path(self, att: dict) -> Path | None:
+        """Resolve an attachment's private copy, or None for anything we did not stage."""
+        raw_path = str(att.get('image_path') or att.get('file_path') or '').strip()
         if not raw_path:
-            return False
+            return None
         try:
             candidate = Path(raw_path)
             if candidate.is_symlink():
-                return False
+                return None
             resolved = candidate.resolve()
+            allowed_roots = [
+                (self.home_dir / 'LumenStep/Assistant').resolve(),
+                (self.runtime_dir / 'lumen-assistant-preview').resolve(),
+            ]
         except OSError:
-            return False
-        allowed_roots = [
-            (self.home_dir / 'LumenStep/Assistant').resolve(),
-            (self.runtime_dir / 'lumen-assistant-preview').resolve(),
-        ]
-        if (
-            resolved.name.startswith('inspect-')
-            and resolved.suffix.lower() == '.png'
-            and any(root in resolved.parents for root in allowed_roots)
-        ):
+            return None
+        ours = resolved.name.startswith(('inspect-', 'attach-')) and any(r in resolved.parents for r in allowed_roots)
+        return resolved if ours else None
+
+    def _read_staged_text(self, att: dict) -> str:
+        path = self._staged_path(att)
+        try:
+            if path is None:
+                raise FileNotFoundError
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), 'rb') as handle:
+                return handle.read(MAX_TEXT_BYTES + 1024).decode('utf-8')
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f'“{att.get("title") or "File"}” is no longer available. Remove it and attach it again.') from exc
+
+    def _extract_pdf(self, raw: bytes) -> tuple[str, int, int]:
+        """Return page-marked text, the pages read and the page total. Works offline."""
+        from lumen_mcp import extract_pdf_pages_text
+
+        locked = 'is password-protected. Export an unlocked copy, then attach that.'
+        if not raw[:1024].lstrip().startswith(b'%PDF-'):
+            raise ValueError('is not a valid PDF.')
+        if re.search(rb'/Encrypt\s*(?:\d+\s+\d+\s+R|<<)', raw):
+            raise ValueError(locked)
+        try:
+            # Read a pinned private copy. The original can change underneath us.
+            with tempfile.NamedTemporaryFile(prefix='lumen-attach-', suffix='.pdf', dir=self.runtime_dir) as copy:
+                copy.write(raw)
+                copy.flush()
+                total, pages = extract_pdf_pages_text(Path(copy.name), start_page=1, end_page=MAX_PDF_PAGES)
+        except PermissionError as exc:
+            raise ValueError(locked) from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError('could not be read.') from exc
+        if not any(text for _, text in pages):
+            raise ValueError('has no selectable text. Use Screen Inspect to read a scanned page.')
+        text = '\n\n'.join(f'--- Page {number} ---\n{body}' for number, body in pages).replace('\0', '')
+        clipped = _clip_utf8(text, MAX_PDF_TEXT_BYTES)
+        if clipped != text:
+            clipped += '\n[Text cut at 64 KB]'
+        if total > len(pages):
+            clipped += f'\n[Pages {len(pages) + 1}–{total} not included]'
+        return clipped, len(pages), total
+
+    def _stage_locked(self, thread_id: str | None, att: dict, payload: bytes, suffix: str) -> dict:
+        """Write one private 0600 copy and add its chip to the composer."""
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        thread = self._find_thread_locked(thread_id or self.active_thread_id)
+        if thread is None:
+            raise ValueError('Conversation closed.')
+        attachments = thread.setdefault('attachments', [])
+        if len(attachments) >= MAX_ATTACHMENTS:
+            raise ValueError(f'A message can carry up to {MAX_ATTACHMENTS} attachments.')
+        path = self._inspect_stage_dir_locked(thread['id']) / f'attach-{uuid.uuid4().hex[:12]}.{suffix}'
+        _atomic_write_private(path, payload, 0o600)
+        att = {'id': f'att-{uuid.uuid4().hex[:8]}', **att, 'size_bytes': len(payload),
+               'image_path' if att['kind'] == 'image' else 'file_path': str(path)}
+        attachments.append(att)
+        if not thread.get('running'):
+            thread['status'] = ''
+        self._save_threads_locked()
+        return {'ok': True, 'thread_id': thread['id'], 'attachment': dict(att)}
+
+    def _stage_image(self, raw: bytes, name: str, thread_id: str | None) -> dict:
+        payload, kind, width, height = normalize_image(raw)
+        title = f'{name} ({width}×{height})'
+        att = {'kind': 'image', 'title': title, 'label': f'{title} · {kind}', 'format': kind,
+               'width': width, 'height': height, 'text': ''}
+        with self._lock:
+            return self._stage_locked(thread_id, att, payload, kind.lower())
+
+    def stage_file_attachment(self, path: str | Path, *, thread_id: str | None = None, open_ui: bool = False) -> dict:
+        """Stage a private copy of an image, PDF or text file. Nothing leaves the device before Send."""
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        ext, raw = read_attachable_file(path, home=self.home_dir)
+        name = _file_label(Path(path).name)
+        try:
+            if ext in IMAGE_EXTENSIONS:
+                result = self._stage_image(raw, name, thread_id)
+            else:
+                if ext == 'pdf':
+                    text, read, total = self._extract_pdf(raw)
+                    pages = f'{total}p' if read == total else f'{read} of {total}p'
+                    att = {'file_kind': 'pdf', 'pages': total, 'label': f'{name} · PDF ({pages})'}
+                else:
+                    text = raw.decode('utf-8-sig')
+                    if '\0' in text:
+                        raise ValueError('is a binary file.')
+                    count = len(text.splitlines())
+                    att = {'file_kind': 'text', 'lines': count,
+                           'label': f'{name} · {count} line{"" if count == 1 else "s"}'}
+                with self._lock:
+                    result = self._stage_locked(
+                        thread_id, {'kind': 'file', 'title': name, **att}, text.encode('utf-8'), 'txt')
+        except UnicodeDecodeError as exc:
+            raise ValueError(f'“{name}” is not UTF-8 text.') from exc
+        except ValueError as exc:
+            message = str(exc)
+            # Reasons from the readers above start in lower case and need the file name.
+            raise ValueError(f'“{name}” {message}' if message[:1].islower() else message) from exc
+        return self._finish_staging(result, open_ui)
+
+    def stage_clipboard_image(self, png_bytes: bytes | None = None, *, thread_id: str | None = None,
+                              open_ui: bool = False) -> dict:
+        """Stage a copied image. Without `png_bytes`, read it from the Wayland clipboard."""
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        raw = bytes(png_bytes) if png_bytes is not None else read_clipboard_image()
+        if not raw:
+            raise ValueError('The clipboard has no image to paste.')
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise ValueError('The copied image is larger than 16 MB.')
+        try:
+            result = self._stage_image(raw, 'Clipboard Image', thread_id)
+        except ValueError as exc:
+            message = str(exc)
+            raise ValueError(f'The copied image {message}' if message[:1].islower() else message) from exc
+        return self._finish_staging(result, open_ui)
+
+    def _finish_staging(self, result: dict, open_ui: bool) -> dict:
+        if open_ui:
+            self.show(thread_id=result['thread_id'])
+        else:
+            self._broadcast_state()
+        return result
+
+    def stage_files(self, paths: list[str], *, thread_id: str) -> None:
+        """Stage each dropped or chosen file, then name any that could not be attached."""
+        errors = []
+        for path in paths:
             try:
-                if resolved.is_file():
-                    resolved.unlink()
-                    return True
-            except OSError:
-                return False
-        return False
+                self.stage_file_attachment(path, thread_id=thread_id)
+            except (OSError, RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
+                if len(errors) == MAX_ATTACHMENTS:
+                    break
+        if errors:
+            more = f' {len(errors) - 1} more could not be attached.' if len(errors) > 1 else ''
+            raise ValueError(errors[0] + more)
 
     def stage_inspect_attachment(
         self,
@@ -1334,6 +1640,155 @@ class AssistantBroker:
         with self._lock:
             return sum(1 for t in self.threads if t.get('running'))
 
+    # --- Branching & Export ---
+
+    @staticmethod
+    def _history_block(messages: list[dict]) -> str:
+        """Quote the copied conversation for an agent session that has not seen it. Newest turns win."""
+        parts: list[str] = []
+        budget = MAX_HISTORY_BYTES
+        for message in reversed(messages):
+            text = str(message.get('text') or '').strip()
+            if message.get('attached_count'):
+                text += f'\n[{message["attached_count"]} attachment(s) not included]'
+            if not text:
+                continue
+            entry = f'{"User" if message.get("role") == "user" else "Assistant"}:\n{text}'
+            size = len(entry.encode('utf-8'))
+            if size > budget:
+                if not parts:
+                    parts.append(_clip_utf8(entry, budget) + ' … [cut]')
+                parts.append('[Earlier messages not included]')
+                break
+            parts.append(entry)
+            budget -= size
+        return _tagged('earlier_conversation', '\n\n'.join(reversed(parts))) if parts else ''
+
+    def branch_thread(self, thread_id: str, message_index: int | None = None) -> dict:
+        """Copy a conversation through `message_index` into a new Safe Mode thread and select it.
+
+        Tool results, outcome actions, permission grants, attachments, drafts and the
+        provider session stay behind. No request is made until the user sends.
+        """
+        with self._lock:
+            if self.lock_path.exists():
+                raise RuntimeError('Session is locked.')
+            source = self._find_thread_locked(thread_id)
+            if source is None:
+                raise ValueError('Conversation closed.')
+            messages = source['messages']
+            end = len(messages) - 1 if message_index is None else message_index
+            if not messages:
+                raise ValueError('Send a message before branching this conversation.')
+            if isinstance(end, bool) or not isinstance(end, int) or not 0 <= end < len(messages):
+                raise ValueError('That message is no longer in this conversation.')
+            if source.get('running') and end >= len(messages) - 2:
+                raise ValueError('Wait for the current reply before branching.')
+            # Only the 40 newest threads are saved. Never evict another one silently.
+            if self.personal and len(self.threads) >= 40:
+                raise ValueError('Close an unused conversation before branching.')
+            copied = []
+            for message in messages[:end + 1]:
+                item = {k: message[k] for k in (
+                    'role', 'text', 'provider', 'model', 'model_label', 'effort', 'effort_label', 'error',
+                    'stopped', 'attached_count', 'attached_image', 'attached_titles') if k in message}
+                item['id'] = f'm-{uuid.uuid4().hex[:8]}'
+                item['tools'] = [{'id': f'tc-{n}', 'label': t.get('label', ''), 'state': t.get('state', '')}
+                                 for n, t in enumerate(message.get('tools') or ())]
+                if item.get('role') == 'assistant':
+                    item['copied'] = True
+                copied.append(item)
+            branch = self._create_thread_locked(
+                title=f'{source["title"]} (Branch)', provider=source['provider'], scratch=True,
+                initial={k: source[k] for k in ('model', 'model_label', 'effort') if k in source}
+                | {'messages': copied, 'branch_parent': source['id']})
+            folders = list(source.get('attached_folders') or ())
+            if folders:
+                branch['attached_folders'] = folders
+                branch['cwd'] = source['cwd'] if source.get('cwd') in folders else folders[0]
+            branch['carry_history'] = True
+            branch['status'] = 'New branch in Safe Mode. Your next message includes this conversation.'
+            self.active_thread_id = branch['id']
+            self._save_threads_locked()
+        self._broadcast_state(raise_window=True)
+        return {'ok': True, 'thread_id': branch['id'], 'title': branch['title'], 'message_count': len(copied)}
+
+    def _thread_markdown(self, thread: dict) -> str:
+        def one_line(text) -> str:
+            return ' '.join(str(text or '').split())
+
+        def agent(entry: dict) -> str:
+            name = self._provider_spec(str(entry.get('provider') or thread['provider'])).get('name', 'Assistant')
+            effort = format_effort_label(str(entry.get('effort') or ''))
+            return ' · '.join(p for p in (name, one_line(entry.get('model_label')), effort) if p)
+
+        out = [
+            f'# {one_line(thread["title"])}',
+            '\n'.join((
+                f'- Exported: {time.strftime("%Y-%m-%d %H:%M")}',
+                f'- Agent: {agent(thread)}',
+                f'- Access: {"Full Access" if thread.get("mode") == "full_access" else "Safe Mode"}',
+                f'- Messages: {len(thread["messages"])}',
+            )),
+        ]
+        for number, message in enumerate(thread['messages'], 1):
+            text = str(message.get('text') or '').strip()
+            if message.get('role') == 'user':
+                out.append('## You')
+                names = message.get('attached_titles') or ()
+                if names:
+                    out.append(f'*Attached: {", ".join(one_line(n) for n in names)}*')
+                    if text == f'({str(names[0]).strip()})':
+                        text = ''  # stands in for an empty message
+                elif message.get('attached_count'):
+                    out.append(f'*Attached items: {message["attached_count"]}*')
+            else:
+                out += ['## Assistant', f'*{agent(message)}*']
+            if text:
+                out.append(text)
+            words = {'done': 'done', 'error': 'failed', 'cancelled': 'stopped'}
+            tools = [f'- {one_line(t.get("label")) or "Tool"} — {words.get(t.get("state"), "running")}'
+                     for t in message.get('tools') or ()]
+            if tools:
+                out.append('**Tools**\n\n' + '\n'.join(tools))
+            if message.get('error'):
+                out.append(f'> Failed: {one_line(message["error"])}')
+            elif message.get('stopped') and text != 'Stopped.':
+                out.append('> Stopped before the reply finished.')
+            elif thread.get('running') and number == len(thread['messages']):
+                out.append('> Still responding when exported.')
+        return '\n\n'.join(out) + '\n'
+
+    def _drafts_dir(self) -> Path:
+        if not self.personal:
+            return self.runtime_dir / 'lumen-assistant-preview/drafts'
+        state = os.environ.get('XDG_STATE_HOME') or ''
+        return (Path(state) if state.startswith('/') else self.home_dir / '.local/state') / 'lumenstep/drafts'
+
+    def export_thread_markdown(self, thread_id: str) -> dict:
+        """Save the visible conversation as a private Markdown draft and open it in Editor."""
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        with self._lock:
+            thread = self._find_thread_locked(thread_id)
+            if thread is None:
+                raise ValueError('Conversation closed.')
+            if not thread['messages']:
+                raise ValueError('There is nothing to export yet.')
+            markdown = self._thread_markdown(thread)
+            slug = re.sub(r'[^a-z0-9]+', '-', thread['title'].lower()).strip('-')[:40].strip('-') or 'thread'
+        folder = self._drafts_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+        stem = f'assistant-{slug}-{time.strftime("%Y%m%d-%H%M%S")}'
+        path, suffix = folder / f'{stem}.md', 2
+        while os.path.lexists(path):
+            path, suffix = folder / f'{stem}-{suffix}.md', suffix + 1
+        _atomic_write_private(path, markdown.encode('utf-8'), 0o600)
+        self._run_on_desktop_main(
+            lambda: hasattr(self.desktop, 'open') and self.desktop.open('Editor', args=[str(path)]))
+        return {'ok': True, 'path': str(path), 'markdown': markdown}
+
     # --- Agent Turn Execution & Inline Approvals ---
 
     def _console_scope_locked(self, thread):
@@ -1350,6 +1805,9 @@ class AssistantBroker:
             problem = 'Full Access thread. Switch to Safe Mode in Assistant before sending here.'
         elif thread.get('draft_text') or thread.get('attachments'):
             problem = 'Finish the existing draft or attachments in Assistant first.'
+        elif thread.get('carry_history') and not thread.get('remote_session_id'):
+            # The first message carries the copied conversation, which this review cannot show.
+            problem = 'Send the first message of this branch in Assistant.'
         elif (spec.get('id') != provider or status.get('id') != provider
               or status.get('authState') != 'signed_in'):
             problem = 'Connect this provider in System Settings → Actions & AI.'
@@ -1641,11 +2099,11 @@ class AssistantBroker:
             if not clean_prompt and not attachments:
                 raise ValueError('Enter a prompt first.')
 
-            # Ensure Desktop MCP is auto-enabled when user actively submits in LumenAssistant
-            if console_revision is None and mcp is not None and not mcp.config.enabled:
-                mcp.set_enabled(True)
-
             full_prompt_parts = []
+            if thread.get('carry_history') and not thread.get('remote_session_id'):
+                history = self._history_block(thread['messages'])
+                if history:
+                    full_prompt_parts.append(history)
             image_paths: list[str] = []
             for att in attachments:
                 if not isinstance(att, dict):
@@ -1660,7 +2118,7 @@ class AssistantBroker:
                         w, h = read_png_dimensions(img_path)
                     sz = int(att.get('size_bytes') or 0)
                     label = str(att.get('title') or (f'Screen Inspect ({w}×{h})' if (w and h) else 'Screen Inspect'))
-                    meta_bits = [f'{label} · PNG']
+                    meta_bits = [f'{label} · {att.get("format") or "PNG"}']
                     if sz > 0:
                         meta_bits.append(f'({sz} bytes)')
                     body_lines = [' '.join(meta_bits)]
@@ -1672,6 +2130,10 @@ class AssistantBroker:
                         + '\n'.join(body_lines)
                         + '\n</attached_image>'
                     )
+                elif att_kind == 'file':
+                    full_prompt_parts.append(_tagged(
+                        'attached_file', self._read_staged_text(att),
+                        name=str(att.get('title') or 'File'), kind=str(att.get('file_kind') or 'text')))
                 elif att.get('text'):
                     label = str(att.get('title') or att.get('kind') or 'Context')
                     full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
@@ -1679,7 +2141,19 @@ class AssistantBroker:
                 full_prompt_parts.append(clean_prompt)
             elif image_paths:
                 full_prompt_parts.append('Inspect the attached image and help with what is shown.')
+            elif any(isinstance(a, dict) and a.get('kind') == 'file' for a in attachments):
+                full_prompt_parts.append('Review the attached file and help with what it contains.')
             full_prompt = '\n\n'.join(full_prompt_parts)
+            prov_spec = self._provider_spec(thread['provider'])
+            prov_name = prov_spec.get('name', 'Assistant')
+            limit = prompt_byte_limit(str(prov_spec.get('protocol') or ''))
+            if limit and len(full_prompt.encode('utf-8')) > limit:
+                raise ValueError(f'{prov_name} accepts up to {limit // 1024} KB per message. '
+                                 'Remove an attachment or choose another agent.')
+
+            # Ensure Desktop MCP is auto-enabled when user actively submits in LumenAssistant
+            if console_revision is None and mcp is not None and not mcp.config.enabled:
+                mcp.set_enabled(True)
 
             if thread['title'] == 'New Thread':
                 if clean_prompt:
@@ -1704,6 +2178,7 @@ class AssistantBroker:
                     'text': clean_prompt or fallback_user_label,
                     'attached_count': len(attachments) + int(bool(console_image)),
                     'attached_image': bool(console_image or image_paths),
+                    'attached_titles': [str(a.get('title') or 'Context') for a in attachments if isinstance(a, dict)],
                     'tools': [],
                 }
             )
@@ -1737,8 +2212,6 @@ class AssistantBroker:
             handle = BaseTurnHandle()
             self._turn_handles[tid] = handle
 
-            prov_spec = self._provider_spec(thread['provider'])
-            prov_name = prov_spec.get('name', 'Assistant')
             thread_title = thread['title']
 
             mcp_token = ''
@@ -2221,6 +2694,7 @@ class AssistantBroker:
                 'Watch': ('LumenWatch', 'org.lumenstep.tv'),
                 'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
                 'ProjectCenter': ('ProjectCenter', 'org.lumenstep.projectcenter'),
+                'Camera': ('LumenCamera', 'org.lumenstep.camera'),
             }
             if app_name not in allowed_apps:
                 return {'ok': False, 'error': f'Unsupported app target: {app_name}'}
@@ -2751,6 +3225,8 @@ class AssistantBroker:
             'mcp_enabled': bool(mcp_snap.get('enabled')),
             'external_mcp_count': len(active_ext),
             'external_mcp_names': ext_names,
+            'playbooks': self.playbooks.all(),
+            'attachment_types': list(ATTACHMENT_EXTENSIONS),
         }
 
     def _broadcast_state(self, *, raise_window: bool = False) -> None:
@@ -2864,6 +3340,17 @@ class AssistantBroker:
             except OSError:
                 pass
 
+    def _report_failure(self, thread_id: str, action) -> None:
+        """Run one user command and show why it failed beside the composer."""
+        try:
+            action()
+        except Exception as exc:
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if t is not None:
+                    t['status'] = str(exc)
+            self._broadcast_state()
+
     def _dispatch_ui_op(self, msg: dict) -> None:
         op = str(msg.get('op') or '')
         tid = str(msg.get('thread_id') or self.active_thread_id)
@@ -2884,10 +3371,10 @@ class AssistantBroker:
             with self._lock:
                 closing = [t for t in self.threads if t['id'] == tid or str(t.get('numeric_id')) == tid]
                 for ct in closing:
-                    if not ct.get('messages'):
-                        for att in ct.get('attachments') or ():
-                            if isinstance(att, dict):
-                                self._unlink_staged_attachment_locked(att)
+                    # Sending clears this list, so anything left was never sent.
+                    for att in ct.get('attachments') or ():
+                        if isinstance(att, dict):
+                            self._unlink_staged_attachment_locked(att)
                 self.threads = [t for t in self.threads if t['id'] != tid and str(t.get('numeric_id')) != tid]
                 if not self.threads:
                     self._create_thread_locked()
@@ -2983,16 +3470,31 @@ class AssistantBroker:
                 t = self._find_thread_locked(tid)
                 if t is not None:
                     t['draft_text'] = str(msg.get('text') or '')
+                    if not t.get('running'):
+                        t['status'] = ''  # the composer hides its notice on the next edit
                     self._save_threads_locked()
+        elif op == 'attach_files':
+            raw_paths = msg.get('paths')
+            paths = [p for p in raw_paths if isinstance(p, str) and p] if isinstance(raw_paths, list) else []
+            self._report_failure(tid, lambda: self.stage_files(paths, thread_id=tid))
+        elif op == 'paste_image':
+            self._report_failure(tid, lambda: self.stage_clipboard_image(thread_id=tid))
+        elif op == 'expand_playbook':
+            expanded = self.playbooks.expand(str(msg.get('text') or ''))
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None and expanded:
+                    t['draft_text'] = expanded
+                    # Tells the composer to replace its text, which it otherwise owns.
+                    t['draft_revision'] = int(t.get('draft_revision') or 0) + 1
+                    self._save_threads_locked()
+            self._broadcast_state()
+        elif op == 'branch_thread':
+            self._report_failure(tid, lambda: self.branch_thread(tid, msg.get('message_index')))
+        elif op == 'export_thread':
+            self._report_failure(tid, lambda: self.export_thread_markdown(tid))
         elif op == 'send':
-            try:
-                self.send_prompt(tid, str(msg.get('text') or ''))
-            except Exception as exc:
-                with self._lock:
-                    t = self._find_thread_locked(tid)
-                    if t is not None:
-                        t['status'] = str(exc)
-                self._broadcast_state()
+            self._report_failure(tid, lambda: self.send_prompt(tid, str(msg.get('text') or '')))
         elif op == 'stop':
             self.stop_turn(tid)
         elif op == 'stop_all_and_quit':
@@ -3020,14 +3522,7 @@ class AssistantBroker:
         elif op == 'open_outcome':
             oc = msg.get('outcome')
             if isinstance(oc, dict):
-                try:
-                    self.activate_outcome(tid, oc)
-                except Exception as exc:
-                    with self._lock:
-                        t = self._find_thread_locked(tid)
-                        if t is not None:
-                            t['status'] = str(exc)
-                    self._broadcast_state()
+                self._report_failure(tid, lambda: self.activate_outcome(tid, oc))
         elif op == 'login_provider':
             self.launch_provider_login(str(msg.get('provider') or 'claude'))
         elif op == 'refresh_providers':

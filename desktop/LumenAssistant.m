@@ -10,6 +10,8 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenMarkdown.inc"
+#import "../kit/LumenSelection.inc"
+#import "../kit/LumenRowList.inc"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -235,8 +237,31 @@ static NSString *displayFolderLabel(NSString *path) {
 @end
 
 @protocol AssistantDropTarget <NSObject>
-- (BOOL)acceptDroppedFolders:(NSArray *)paths;
+- (BOOL)acceptDroppedPaths:(NSArray *)paths;
 @end
+
+// Files the broker can stage. It checks the contents again before attaching one.
+static NSArray *assistantAttachmentTypes(void) {
+    return dictArr([AssistantBrokerClient shared]->state, @"attachment_types");
+}
+
+static BOOL assistantIsDirectory(NSString *path) {
+    BOOL isDir = NO;
+    return [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && isDir;
+}
+
+// Folders and supported files on a pasteboard, or nil when it offers neither.
+static NSArray *assistantAttachablePaths(NSPasteboard *board) {
+    if (![[board types] containsObject:NSFilenamesPboardType]) return nil;
+    id raw = [board propertyListForType:NSFilenamesPboardType];
+    if (![raw isKindOfClass:[NSArray class]]) return nil;
+    for (id item in raw) {
+        if ([item isKindOfClass:[NSString class]] &&
+            (assistantIsDirectory(item) ||
+             [assistantAttachmentTypes() containsObject:[[item pathExtension] lowercaseString]])) return raw;
+    }
+    return nil;
+}
 
 @interface AssistantRootView : AssistantFlippedView {
 @public
@@ -248,27 +273,12 @@ static NSString *displayFolderLabel(NSString *path) {
     [LMColorWindowBg() setFill];
     NSRectFill(dirty);
 }
-- (NSArray *)extractDirectoryPaths:(id<NSDraggingInfo>)sender {
-    id raw = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
-    if (![raw isKindOfClass:[NSArray class]]) return nil;
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray *dirs = [NSMutableArray array];
-    for (id item in raw) {
-        if (![item isKindOfClass:[NSString class]]) continue;
-        BOOL isDir = NO;
-        if ([fm fileExistsAtPath:item isDirectory:&isDir] && isDir) {
-            [dirs addObject:item];
-        }
-    }
-    return [dirs count] ? dirs : nil;
-}
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    return [[self extractDirectoryPaths:sender] count] ? NSDragOperationCopy : NSDragOperationNone;
+    return assistantAttachablePaths([sender draggingPasteboard]) ? NSDragOperationCopy : NSDragOperationNone;
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSArray *dirs = [self extractDirectoryPaths:sender];
-    if (![dirs count] || !dropOwner) return NO;
-    return [dropOwner acceptDroppedFolders:dirs];
+    NSArray *paths = assistantAttachablePaths([sender draggingPasteboard]);
+    return paths ? [dropOwner acceptDroppedPaths:paths] : NO;
 }
 @end
 
@@ -290,9 +300,11 @@ static NSString *displayFolderLabel(NSString *path) {
 }
 @end
 
-@protocol AssistantComposerDelegate <NSObject>
+@protocol AssistantComposerDelegate <NSObject, AssistantDropTarget>
 - (void)composerDidRequestSend;
 - (void)composerTextDidChange:(NSString *)text;
+- (BOOL)composerHandlesKey:(unichar)key; // an open playbook list takes its keys first
+- (void)composerPasteImage;
 @end
 
 @interface AssistantComposerTextView : NSTextView {
@@ -300,8 +312,10 @@ static NSString *displayFolderLabel(NSString *path) {
     id<AssistantComposerDelegate> composerDelegate;
     NSString *placeholder;
 }
+- (BOOL)pasteAttachment;
 @end
 @implementation AssistantComposerTextView
+- (NSString *)accessibilityLabel { return @"Message composer"; }
 - (void)dealloc {
     [placeholder release];
     [super dealloc];
@@ -309,12 +323,54 @@ static NSString *displayFolderLabel(NSString *path) {
 - (void)keyDown:(NSEvent *)event {
     NSString *chars = [event charactersIgnoringModifiers];
     unichar ch = [chars length] ? [chars characterAtIndex:0] : 0;
-    NSUInteger mods = [event modifierFlags];
+    NSUInteger mods = [event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask);
     if ((ch == '\r' || ch == '\n') && (mods & (NSControlKeyMask | NSCommandKeyMask))) {
         [composerDelegate composerDidRequestSend];
         return;
     }
+    if (!mods && ![self hasMarkedText] && [composerDelegate composerHandlesKey:ch]) return;
     [super keyDown:event];
+}
+// Text pastes take the standard path untouched. Copied files and images become attachments.
+- (void)paste:(id)sender {
+    if (![self pasteAttachment]) [super paste:sender];
+}
+- (BOOL)pasteAttachment {
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    if (![self isEditable] || [[board types] containsObject:NSStringPboardType]) return NO;
+    NSArray *paths = assistantAttachablePaths(board);
+    if (paths) [composerDelegate acceptDroppedPaths:paths];
+    else [composerDelegate composerPasteImage];
+    return YES;
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    // NSTextView disables Paste, and with it Ctrl+V, unless the clipboard has text.
+    if ([item action] == @selector(paste:)) return [self isEditable];
+    return [super validateMenuItem:item];
+}
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    if ([item action] == @selector(paste:)) return [self isEditable];
+    return [super validateUserInterfaceItem:item];
+}
+// Without these a file dropped on the composer would insert its path as text.
+- (NSArray *)acceptableDragTypes {
+    return [[super acceptableDragTypes] arrayByAddingObject:NSFilenamesPboardType];
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return assistantAttachablePaths([sender draggingPasteboard]) ? NSDragOperationCopy : [super draggingEntered:sender];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    return assistantAttachablePaths([sender draggingPasteboard]) ? NSDragOperationCopy : [super draggingUpdated:sender];
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    return assistantAttachablePaths([sender draggingPasteboard]) ? YES : [super prepareForDragOperation:sender];
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray *paths = assistantAttachablePaths([sender draggingPasteboard]);
+    return paths ? [composerDelegate acceptDroppedPaths:paths] : [super performDragOperation:sender];
+}
+- (void)concludeDragOperation:(id<NSDraggingInfo>)sender {
+    if (!assistantAttachablePaths([sender draggingPasteboard])) [super concludeDragOperation:sender];
 }
 - (void)didChangeText {
     [super didChangeText];
@@ -331,6 +387,135 @@ static NSString *displayFolderLabel(NSString *path) {
         NSPoint origin = [self textContainerOrigin];
         [placeholder drawAtPoint:NSMakePoint(origin.x + 5.0, origin.y + 1.0) withAttributes:attrs];
     }
+}
+@end
+
+// The theme handles editing shortcuts before key equivalents, and ignores Ctrl+V
+// unless the clipboard has text. Offer copied files and images to the composer first.
+@interface AssistantApplication : NSApplication
+@end
+@implementation AssistantApplication
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown) {
+        NSUInteger mods = [event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask);
+        id focus = [[event window] firstResponder];
+        if ((mods == NSControlKeyMask || mods == NSCommandKeyMask) &&
+            [[[event charactersIgnoringModifiers] lowercaseString] isEqualToString:@"v"] &&
+            [focus isKindOfClass:[AssistantComposerTextView class]] && [focus pasteAttachment]) return;
+    }
+    [super sendEvent:event];
+}
+@end
+
+@protocol AssistantPlaybookOwner <NSObject>
+- (void)pickPlaybook:(NSString *)slug;
+@end
+
+// Playbook suggestions above the composer. Keyboard focus never leaves the composer.
+@interface AssistantPlaybookList : LMRowList {
+@public
+    id<AssistantPlaybookOwner> owner;
+    NSArray *items;
+    NSString *selectedSlug;
+}
+- (void)showItems:(NSArray *)matches;
+- (void)moveBy:(NSInteger)delta;
+@end
+@implementation AssistantPlaybookList
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        items = [NSArray new];
+        [self setTracksHoveredRow:YES];
+    }
+    return self;
+}
+- (void)dealloc {
+    [items release];
+    [selectedSlug release];
+    [super dealloc];
+}
+- (BOOL)acceptsFirstResponder { return NO; }
+- (NSString *)accessibilityLabel { return @"Playbooks"; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [items count]) return nil;
+    NSDictionary *it = [items objectAtIndex:i];
+    return [NSString stringWithFormat:@"/%@, %@, %@", dictStr(it, @"slug"), dictStr(it, @"title"), dictStr(it, @"description")];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i { return [self selectRow:i]; }
+- (NSRect)rectForRow:(NSUInteger)i {
+    return i < [items count] ? NSMakeRect(0, i * (CGFloat)LMSizeRow, NSWidth([self bounds]), LMSizeRow) : NSZeroRect;
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i >= [items count]) return NO;
+    [selectedSlug release];
+    selectedSlug = [dictStr([items objectAtIndex:i], @"slug") copy];
+    [self publishRows:[items valueForKey:@"slug"] selected:selectedSlug];
+    [self scrollRectToVisible:[self rectForRow:i]];
+    return YES;
+}
+- (BOOL)activateRow:(NSUInteger)i {
+    if (![self selectRow:i]) return NO;
+    [owner pickPlaybook:selectedSlug];
+    return YES;
+}
+- (void)showItems:(NSArray *)matches {
+    [items release];
+    items = [matches copy];
+    if (![items count]) {
+        [selectedSlug release];
+        selectedSlug = nil;
+        [self publishRows:items selected:nil];
+        return;
+    }
+    NSUInteger i = selectedSlug ? [[items valueForKey:@"slug"] indexOfObject:selectedSlug] : NSNotFound;
+    [self selectRow:i == NSNotFound ? 0 : i];
+}
+- (void)moveBy:(NSInteger)delta {
+    NSInteger count = (NSInteger)[items count];
+    NSInteger i = (NSInteger)[[items valueForKey:@"slug"] indexOfObject:selectedSlug];
+    if (count) [self selectRow:(NSUInteger)MIN(count - 1, MAX(0, i + delta))];
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        if (NSPointInRect(p, [self rectForRow:i])) { [self activateRow:i]; return; }
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSDictionary *slugA = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeLabelSize, YES), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    CGFloat slugW = 0;
+    for (NSDictionary *it in items)
+        slugW = MAX(slugW, ceil([[@"/" stringByAppendingString:dictStr(it, @"slug")] sizeWithAttributes:slugA].width));
+    slugW = MIN(slugW, floor(NSWidth([self bounds]) * 0.45));
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        NSRect row = [self rectForRow:i];
+        if (!NSIntersectsRect(row, dirty)) continue;
+        NSDictionary *it = [items objectAtIndex:i];
+        [self drawSelectionForRow:i inRect:NSInsetRect(row, LMSpace1, 2)];
+        CGFloat y = NSMinY(row) + 9.0, x = LMSpace4;
+        LMDrawLabel([@"/" stringByAppendingString:dictStr(it, @"slug")], NSMakeRect(x, y, slugW + 2, 18),
+                    LMFont(LMTypeLabelSize, YES), LMRawColor(p.ink));
+        x += slugW + LMSpace3;
+        LMDrawLabel(dictStr(it, @"description"), NSMakeRect(x, y, NSWidth(row) - x - LMSpace3, 18),
+                    LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
+    }
+}
+@end
+
+@interface AssistantOverlayView : AssistantFlippedView
+@end
+@implementation AssistantOverlayView
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 0.5, 0.5)
+                                                        xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [LMRawColor(p.controlBg) setFill];
+    [box fill];
+    [LMRawColor(p.border) setStroke];
+    [box setLineWidth:LMStrokeRule];
+    [box stroke];
 }
 @end
 
@@ -482,6 +667,7 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     NSRange transcriptRange;
     CGFloat bodyTopCodePad;
     CGFloat bodyBottomCodePad;
+    CGFloat headerReserve; // width of the Branch and Copy buttons beside the title
     NSString *title;
     NSString *body;
     NSString *errorText;
@@ -1154,7 +1340,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             CGFloat y = NSMinY(c->frame);
             CGFloat w = NSWidth(c->frame);
             if ([c->title length]) {
-                CGFloat maxHeadW = MAX(60.0, w - 76.0);
+                CGFloat maxHeadW = MAX(60.0, w - c->headerReserve - 8.0);
                 CGFloat tW = MIN(maxHeadW, ceil([c->title sizeWithAttributes:titleAttrs].width));
                 [c->title drawInRect:NSMakeRect(x, y + 4.0, tW + 4.0, 18.0) withAttributes:titleAttrs];
                 if ([c->badge length] && (tW + 16.0 < maxHeadW)) {
@@ -1206,7 +1392,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 @interface AssistantWindow : LMDocumentWindow
 @end
 
-@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, AssistantComposerDelegate, AssistantDropTarget> {
+@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, AssistantComposerDelegate, AssistantPlaybookOwner> {
 @public
     AssistantWindow *window;
     AssistantRootView *root;
@@ -1224,7 +1410,11 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     LMChoice *providerChoice;
     LMChoice *modelChoice;
     LMChoice *effortChoice;
-    LMBarButton *addFolderBtn;
+    LMBarButton *attachBtn;
+    NSTextField *noticeLabel;
+    AssistantOverlayView *playbookBox;
+    LMScrollView *playbookScroll;
+    AssistantPlaybookList *playbookList;
     LMBarButton *sendStopBtn;
     LMBarButton *mcpStatusBtn;
     LMBarButton *modeBtn;
@@ -1234,6 +1424,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSMutableArray *starterButtons;
     NSMutableArray *questionButtons;
     NSMutableArray *outcomeButtons;
+    NSMutableArray *branchButtons;
     NSMutableArray *previewViews;
     LMBarButton *questionSkipBtn;
     NSArray *providerIDs;
@@ -1241,9 +1432,11 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSArray *effortIDs;
     NSString *selectedThreadID;
     NSString *lastSyncedDraftThreadID;
-    NSUInteger lastMessageSignature;
+    NSString *noticeText;
+    NSInteger lastDraftRevision;
     BOOL stickToBottom;
     BOOL syncingUI;
+    BOOL playbooksDismissed;
 }
 - (id)initWithThreadID:(NSString *)tid;
 - (CGFloat)headerInset;
@@ -1257,6 +1450,14 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (void)requestEnableFullAccess:(id)sender;
 - (void)toggleSafetyMode:(id)sender;
 - (void)attachFolderDialog:(id)sender;
+- (void)attachFileDialog:(id)sender;
+- (BOOL)acceptDroppedFolders:(NSArray *)paths;
+- (void)branchConversation:(id)sender;
+- (void)exportMarkdown:(id)sender;
+- (BOOL)dismissPlaybooks;
+- (void)updatePlaybooks;
+- (void)layoutPlaybooks;
+- (void)setNotice:(NSString *)text;
 - (void)sendOrStop:(id)sender;
 - (void)openBeside:(id)sender;
 @end
@@ -1274,8 +1475,12 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     if (!ctrl) return nil;
     NSMenu *m = [[[NSMenu alloc] initWithTitle:@"Thread"] autorelease];
     [[m addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@""] setTarget:ctrl];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Branch Conversation" action:@selector(branchConversation:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Export Markdown…" action:@selector(exportMarkdown:) keyEquivalent:@""] setTarget:ctrl];
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Actions & AI Settings…" action:@selector(openSettingsActions:) keyEquivalent:@""]
         setTarget:[NSApp delegate]];
@@ -1300,6 +1505,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [ctrl->sidebar endSearch];
             return YES;
         }
+        if ([ctrl dismissPlaybooks]) return YES;
         NSDictionary *t = [ctrl currentThread];
         NSDictionary *pendingQ = dictSub(t, @"pending_question");
         if (pendingQ) {
@@ -1324,8 +1530,17 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             else [ctrl newTab:nil];
             return YES;
         }
-        if ([s isEqual:@"o"] && !shift) {
-            [ctrl attachFolderDialog:nil];
+        if ([s isEqual:@"o"]) {
+            if (shift) [ctrl attachFolderDialog:nil];
+            else [ctrl attachFileDialog:nil];
+            return YES;
+        }
+        if ([s isEqual:@"b"] && shift) {
+            [ctrl branchConversation:nil];
+            return YES;
+        }
+        if ([s isEqual:@"e"] && shift) {
+            [ctrl exportMarkdown:nil];
             return YES;
         }
         if ([s isEqual:@"a"] && shift) {
@@ -1382,6 +1597,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         starterButtons = [NSMutableArray new];
         questionButtons = [NSMutableArray new];
         outcomeButtons = [NSMutableArray new];
+        branchButtons = [NSMutableArray new];
         previewViews = [NSMutableArray new];
         stickToBottom = YES;
 
@@ -1473,7 +1689,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [composerScroll setAutohidesScrollers:YES];
         composerText = [[[AssistantComposerTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 56)] autorelease];
         composerText->composerDelegate = self;
-        composerText->placeholder = [@"Ask your agent or invoke Desktop MCP tools… (Ctrl+Enter to send)" copy];
+        composerText->placeholder = [@"Ask your agent, or type / for playbooks… (Ctrl+Enter to send)" copy];
         [composerText setRichText:NO];
         [composerText setFont:LMFont(LMTypeLabelSize, NO)];
         [composerText setVerticallyResizable:YES];
@@ -1507,18 +1723,41 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [effortChoice setAction:@selector(effortSelectionChanged:)];
         [composerArea addSubview:effortChoice];
 
-        addFolderBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [addFolderBtn setIcon:LMIconFolder];
-        [addFolderBtn setOutlined:YES];
-        [addFolderBtn setTarget:self];
-        [addFolderBtn setAction:@selector(attachFolderDialog:)];
-        [composerArea addSubview:addFolderBtn];
+        attachBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [attachBtn setIcon:LMIconPlus];
+        [attachBtn setOutlined:YES];
+        [attachBtn setTarget:self];
+        [attachBtn setAction:@selector(showAttachMenu:)];
+        [composerArea addSubview:attachBtn];
+
+        noticeLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [noticeLabel setEditable:NO];
+        [noticeLabel setBezeled:NO];
+        [noticeLabel setDrawsBackground:NO];
+        [noticeLabel setFont:LMFont(LMTypeCaptionSize, NO)];
+        [[noticeLabel cell] setWraps:YES];
+        [noticeLabel setHidden:YES];
+        [composerArea addSubview:noticeLabel];
 
         sendStopBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [sendStopBtn setPrimary:YES];
         [sendStopBtn setTarget:self];
         [sendStopBtn setAction:@selector(sendOrStop:)];
         [composerArea addSubview:sendStopBtn];
+
+        // Last, so the list draws over the conversation without moving it.
+        playbookBox = [[[AssistantOverlayView alloc] initWithFrame:NSZeroRect] autorelease];
+        [playbookBox setHidden:YES];
+        [pageView addSubview:playbookBox];
+        playbookScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        [playbookScroll setBorderType:NSNoBorder];
+        [playbookScroll setDrawsBackground:NO];
+        [playbookScroll setHasVerticalScroller:YES];
+        [playbookScroll setAutohidesScrollers:YES];
+        playbookList = [[[AssistantPlaybookList alloc] initWithFrame:NSZeroRect] autorelease];
+        playbookList->owner = self;
+        [playbookScroll setDocumentView:playbookList];
+        [playbookBox addSubview:playbookScroll];
 
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(appearanceDidChange:)
@@ -1542,7 +1781,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [starterButtons release];
     [questionButtons release];
     [outcomeButtons release];
+    [branchButtons release];
     [previewViews release];
+    [noticeText release];
     [providerIDs release];
     [modelIDs release];
     [effortIDs release];
@@ -1669,7 +1910,61 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     return @"";
 }
 
-// --- Folder Drag & Dialog ---
+// --- Attachments ---
+
+- (void)sendThreadOp:(NSString *)op value:(id)value forKey:(NSString *)key {
+    NSString *tid = dictStr([self currentThread], @"id");
+    if (![tid length]) return;
+    NSMutableDictionary *msg = [NSMutableDictionary dictionaryWithObjectsAndKeys:op, @"op", tid, @"thread_id", nil];
+    if (value) [msg setObject:value forKey:key];
+    [[AssistantBrokerClient shared] sendOp:msg];
+}
+
+// Folders widen the thread's scope. Files are copied privately and wait for Send.
+- (BOOL)acceptDroppedPaths:(NSArray *)paths {
+    if ([LMReview activeIn:window]) return NO;
+    NSMutableArray *folders = [NSMutableArray array], *files = [NSMutableArray array];
+    for (id path in paths) {
+        if ([path isKindOfClass:[NSString class]]) [(assistantIsDirectory(path) ? folders : files) addObject:path];
+    }
+    if ([folders count]) [self acceptDroppedFolders:folders];
+    if ([files count]) [self sendThreadOp:@"attach_files" value:files forKey:@"paths"];
+    return [folders count] || [files count];
+}
+
+- (void)composerPasteImage {
+    if (![LMReview activeIn:window]) [self sendThreadOp:@"paste_image" value:nil forKey:nil];
+}
+
+- (void)pasteImage:(id)sender {
+    [window makeFirstResponder:composerText];
+    [self composerPasteImage];
+}
+
+- (void)showAttachMenu:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Attach"] autorelease];
+    [[menu addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@"o"] setTarget:self];
+    [[menu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"] setTarget:self];
+    [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
+    [attachBtn showMenu:menu];
+}
+
+- (void)attachFileDialog:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setTitle:@"Attach Files to Message"];
+    [panel setPrompt:@"Attach"];
+    [panel setDirectory:NSHomeDirectory()];
+    [panel setCanChooseDirectories:NO];
+    [panel setCanChooseFiles:YES];
+    [panel setAllowsMultipleSelection:YES];
+    [panel setAllowedFileTypes:assistantAttachmentTypes()];
+    if ([panel runModal] == NSOKButton) {
+        [self acceptDroppedPaths:[[panel URLs] valueForKey:@"path"]];
+        [window makeFirstResponder:composerText];
+    }
+}
 
 - (BOOL)acceptDroppedFolders:(NSArray *)paths {
     NSDictionary *t = [self currentThread];
@@ -1689,6 +1984,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setTitle:@"Attach Folder to Assistant Thread"];
     [panel setPrompt:@"Attach Folder"];
+    [panel setDirectory:NSHomeDirectory()];
+    [panel setAllowedFileTypes:nil]; // the panel is shared with Attach File
     [panel setCanChooseDirectories:YES];
     [panel setCanChooseFiles:NO];
     [panel setAllowsMultipleSelection:YES];
@@ -1825,6 +2122,123 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         dictStr(t, @"id"), @"thread_id",
         text ?: @"", @"text", nil]];
     [self updateSendButtonForThread:t];
+    if ([noticeText length]) {
+        [self setNotice:nil];
+        [self layoutInterface];
+    }
+    [self updatePlaybooks];
+}
+
+- (void)setNotice:(NSString *)text {
+    if ([text length] ? [text isEqualToString:noticeText ?: @""] : ![noticeText length]) return;
+    [noticeText release];
+    noticeText = [text copy];
+    [noticeLabel setStringValue:text ?: @""];
+    if ([text length])
+        NSAccessibilityPostNotificationWithUserInfo(noticeLabel, NSAccessibilityAnnouncementRequestedNotification,
+            [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
+}
+
+// --- Playbooks ---
+
+// `/slug` or `/slug topic`. Paths such as /home/me never match, because a slug has no slash.
+- (NSString *)playbookQueryHasTopic:(BOOL *)hasTopic {
+    NSString *text = [composerText string];
+    if (![text hasPrefix:@"/"]) return nil;
+    NSRange space = [text rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    *hasTopic = space.location != NSNotFound;
+    return *hasTopic ? [text substringWithRange:NSMakeRange(1, space.location - 1)] : [text substringFromIndex:1];
+}
+
+- (NSArray *)matchingPlaybooks {
+    BOOL hasTopic = NO;
+    NSString *query = [self playbookQueryHasTopic:&hasTopic];
+    NSMutableArray *leading = [NSMutableArray array], *inner = [NSMutableArray array];
+    if (!query) return leading;
+    NSString *part = [@"-" stringByAppendingString:query];
+    for (NSDictionary *pb in dictArr([AssistantBrokerClient shared]->state, @"playbooks")) {
+        NSString *slug = dictStr(pb, @"slug");
+        if (hasTopic ? [slug isEqualToString:query] : (![query length] || [slug hasPrefix:query])) [leading addObject:pb];
+        else if (!hasTopic && [slug rangeOfString:part].location != NSNotFound) [inner addObject:pb];
+    }
+    [leading addObjectsFromArray:inner];
+    return leading;
+}
+
+- (void)updatePlaybooks {
+    if (![[composerText string] hasPrefix:@"/"]) playbooksDismissed = NO;
+    NSArray *matches = playbooksDismissed ? [NSArray array] : [self matchingPlaybooks];
+    if (![matches count] && [playbookBox isHidden]) return;
+    [playbookList showItems:matches];
+    [self layoutPlaybooks];
+}
+
+- (void)layoutPlaybooks {
+    if (!playbookList) return;  // The header lays the page out before the composer exists.
+    NSUInteger count = [playbookList->items count];
+    [playbookBox setHidden:!count];
+    if (!count) return;
+    NSRect feed = [feedScroll frame];
+    CGFloat w = MIN(560.0, NSWidth(feed) - 24.0);
+    NSUInteger fits = (NSUInteger)MAX(1.0, floor((NSHeight(feed) - 24.0) / LMSizeRow));
+    CGFloat h = MIN(MIN(count, 6u), fits) * (CGFloat)LMSizeRow;
+    [playbookBox setFrame:NSMakeRect(12.0, NSMaxY(feed) - h - 14.0, w, h + 8.0)];
+    [playbookScroll setFrame:NSMakeRect(1.0, 4.0, w - 2.0, h)];
+    [playbookList setFrame:NSMakeRect(0, 0, [playbookScroll contentSize].width, count * (CGFloat)LMSizeRow)];
+    [pageView setNeedsDisplay:YES];
+}
+
+- (BOOL)dismissPlaybooks {
+    if ([playbookBox isHidden]) return NO;
+    playbooksDismissed = YES;
+    [self updatePlaybooks];
+    [pageView setNeedsDisplay:YES];
+    return YES;
+}
+
+- (BOOL)composerHandlesKey:(unichar)key {
+    if ([playbookBox isHidden]) return NO;
+    switch (key) {
+        case NSUpArrowFunctionKey: [playbookList moveBy:-1]; return YES;
+        case NSDownArrowFunctionKey: [playbookList moveBy:1]; return YES;
+        case '\r': case '\n': case NSEnterCharacter: case '\t':
+            [self pickPlaybook:playbookList->selectedSlug];
+            return YES;
+        default: return NO;
+    }
+}
+
+// The broker expands the template and returns it as the draft. Nothing is sent.
+- (void)pickPlaybook:(NSString *)slug {
+    NSString *text = [composerText string];
+    NSRange space = [text rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *topic = space.location == NSNotFound ? @"" : [text substringFromIndex:space.location];
+    [self sendThreadOp:@"expand_playbook" value:[NSString stringWithFormat:@"/%@%@", slug, topic] forKey:@"text"];
+    [self dismissPlaybooks];
+    [window makeFirstResponder:composerText];
+}
+
+// --- Branch & Export ---
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    NSDictionary *t = [self currentThread];
+    if ([item action] == @selector(branchConversation:))
+        return [dictArr(t, @"messages") count] > 0 && !dictBool(t, @"running");
+    if ([item action] == @selector(exportMarkdown:)) return [dictArr(t, @"messages") count] > 0;
+    return YES;
+}
+
+- (void)branchConversation:(id)sender {
+    if (![LMReview activeIn:window]) [self sendThreadOp:@"branch_thread" value:nil forKey:nil];
+}
+
+- (void)branchFromReply:(LMBarButton *)sender {
+    if ([LMReview activeIn:window]) return;
+    [self sendThreadOp:@"branch_thread" value:[NSNumber numberWithInteger:[sender tag]] forKey:@"message_index"];
+}
+
+- (void)exportMarkdown:(id)sender {
+    if (![LMReview activeIn:window]) [self sendThreadOp:@"export_thread" value:nil forKey:nil];
 }
 
 - (BOOL)canSubmitCustomQuestionAnswer:(NSDictionary *)t {
@@ -1883,6 +2297,13 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray *atts = dictArr(t, @"attachments");
     if (![prompt length] && ![atts count]) return;
+    // A bare /playbook expands for review first. Provider CLIs would read it as their own command.
+    BOOL hasTopic = NO;
+    NSString *slug = [self playbookQueryHasTopic:&hasTopic];
+    if ([slug length] && [[[self matchingPlaybooks] valueForKey:@"slug"] containsObject:slug]) {
+        [self pickPlaybook:slug];
+        return;
+    }
     stickToBottom = YES;
     syncingUI = YES;
     [composerText setString:@""];
@@ -2005,6 +2426,24 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [feedScroll reflectScrolledClipView:[feedScroll contentView]];
 }
 
+// Wrap chips below one another. Several long names share a row by shortening.
+- (CGFloat)layoutAttachmentChips:(CGFloat)width {
+    CGFloat lane = MAX(120.0, width - 24.0);
+    CGFloat half = floor((lane - 6.0) / 2.0);
+    CGFloat widest = [attachmentButtons count] > 4 ? half : lane;  // at most four rows
+    CGFloat x = 0.0, y = 8.0;
+    for (LMBarButton *ab in attachmentButtons) {
+        CGFloat w = MIN([ab fittingSize].width, widest);
+        if (x > 0.0 && x + w > lane) {
+            x = 0.0;
+            y += 34.0;
+        }
+        [ab setFrame:NSMakeRect(12.0 + x, y, w, 28.0)];
+        x += w + 6.0;
+    }
+    return y + 26.0;
+}
+
 - (void)layoutInterface {
     NSRect bounds = [root bounds];
     CGFloat headerH = [self headerInset];
@@ -2019,10 +2458,16 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     NSDictionary *t = [self currentThread];
     NSArray *atts = dictArr(t, @"attachments");
-    CGFloat attH = [atts count] ? 34.0 : 0.0;
+    CGFloat attH = [atts count] ? [self layoutAttachmentChips:pw] : 0.0;
     BOOL twoRowBar = (pw < 590.0);
-    CGFloat compH = (twoRowBar ? 150.0 : 114.0) + attH;
-    CGFloat feedH = MAX(80.0, ph - scopeH - compH);
+    CGFloat noticeH = 0.0;
+    if ([noticeText length]) {
+        NSRect fit = [[noticeLabel attributedStringValue]
+            boundingRectWithSize:NSMakeSize(MAX(100.0, pw - 32.0), 1e4) options:NSStringDrawingUsesLineFragmentOrigin];
+        noticeH = MIN(3.0, MAX(1.0, ceil(NSHeight(fit) / 16.0))) * 16.0 + 6.0;
+    }
+    CGFloat compH = (twoRowBar ? 150.0 : 114.0) + attH + noticeH;
+    CGFloat feedH = MAX(40.0, ph - scopeH - compH);
 
     [feedScroll setFrame:NSMakeRect(0, scopeH, pw, feedH)];
     [composerArea setFrame:NSMakeRect(0, scopeH + feedH, pw, compH)];
@@ -2056,21 +2501,12 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     // Composer area controls
     CGFloat cy = 8.0;
-    if (attH > 0.0) {
-        CGFloat ax = 12.0;
-        CGFloat maxChipW = MAX(220.0, pw - 24.0);
-        for (LMBarButton *ab in attachmentButtons) {
-            CGFloat remW = pw - 12.0 - ax;
-            if (remW < 64.0) {
-                [ab setHidden:YES];
-                continue;
-            }
-            [ab setHidden:NO];
-            CGFloat aw = MIN(MIN(maxChipW, remW), [ab fittingSize].width);
-            [ab setFrame:NSMakeRect(ax, cy, aw, 28.0)];
-            ax += aw + 6.0;
-        }
-        cy += attH;
+    cy += attH;
+    [noticeLabel setHidden:noticeH <= 0.0];
+    if (noticeH > 0.0) {
+        [noticeLabel setTextColor:LMRawColor(p.mutedStrong)];
+        [noticeLabel setFrame:NSMakeRect(12.0, cy, MAX(100.0, pw - 24.0), noticeH)];
+        cy += noticeH;
     }
 
     [composerScroll setFrame:NSMakeRect(12.0, cy, MAX(120.0, pw - 24.0), 58.0)];
@@ -2110,14 +2546,14 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, MIN(240.0, avail), 30.0)];
         }
         CGFloat barY2 = barY + 36.0;
-        [addFolderBtn configure:@"Attach Folder" label:@"Folder" selected:NO palette:p];
-        CGFloat addW = MAX(88.0, [addFolderBtn fittingSize].width);
-        [addFolderBtn setFrame:NSMakeRect(12.0, barY2, addW, 32.0)];
+        [attachBtn configure:@"Attach a file, folder or image" label:@"Attach" selected:NO palette:p];
+        CGFloat addW = MAX(88.0, [attachBtn fittingSize].width);
+        [attachBtn setFrame:NSMakeRect(12.0, barY2, addW, 32.0)];
         [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY2, sendW, 32.0)];
     } else {
         [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY, sendW, 32.0)];
-        [addFolderBtn configure:@"Attach Folder" label:@"Folder" selected:NO palette:p];
-        CGFloat addW = MAX(86.0, [addFolderBtn fittingSize].width);
+        [attachBtn configure:@"Attach a file, folder or image" label:@"Attach" selected:NO palette:p];
+        CGFloat addW = MAX(86.0, [attachBtn fittingSize].width);
         CGFloat leftAvail = MAX(220.0, pw - 24.0 - sendW - addW - 16.0);
         CGFloat cx = 12.0;
         CGFloat provW = MIN(164.0, floor(leftAvail * (hasModels ? 0.38 : 0.75)));
@@ -2133,8 +2569,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [effortChoice setFrame:NSMakeRect(cx, barY + 1.0, effW, 30.0)];
             cx += effW + 8.0;
         }
-        [addFolderBtn setFrame:NSMakeRect(cx, barY, addW, 32.0)];
+        [attachBtn setFrame:NSMakeRect(cx, barY, addW, 32.0)];
     }
+    if (![playbookBox isHidden]) [self layoutPlaybooks];
 }
 
 - (void)updateSendButtonForThread:(NSDictionary *)t {
@@ -2143,7 +2580,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSDictionary *pendingQ = dictSub(t, @"pending_question");
     NSString *wantPlaceholder = (running && pendingQ && dictBool(pendingQ, @"allow_custom"))
         ? @"Select an option above, or type a custom answer… (Ctrl+Enter to answer)"
-        : @"Ask your agent or invoke Desktop MCP tools… (Ctrl+Enter to send)";
+        : @"Ask your agent, or type / for playbooks… (Ctrl+Enter to send)";
     if (![wantPlaceholder isEqualToString:(composerText->placeholder ?: @"")]) {
         [composerText->placeholder release];
         composerText->placeholder = [wantPlaceholder copy];
@@ -2189,6 +2626,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [starterButtons removeAllObjects];
     [questionButtons removeAllObjects];
     [outcomeButtons removeAllObjects];
+    [branchButtons removeAllObjects];
     questionSkipBtn = nil;
     [feedDoc->cards removeAllObjects];
     [feedDoc->emptyHeading release]; feedDoc->emptyHeading = nil;
@@ -2218,7 +2656,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             } else if ([attKind isEqualToString:@"image"]) {
                 NSString *lbl = [attTitle length] ? attTitle : @"Screen Inspect";
                 feedDoc->emptyHeading = [[NSString stringWithFormat:@"Inspect %@ with your agent", lbl] copy];
-                feedDoc->emptySubtitle = [@"The cropped image stays private on this device (0600) until you click Send." copy];
+                feedDoc->emptySubtitle = [@"The image stays private on this device until you click Send." copy];
+            } else if ([attKind isEqualToString:@"file"]) {
+                feedDoc->emptyHeading = [[NSString stringWithFormat:@"Ask about %@", attTitle] copy];
+                feedDoc->emptySubtitle = [@"The file's text stays private on this device until you click Send." copy];
             } else if ([attKind isEqualToString:@"ocr"]) {
                 feedDoc->emptyHeading = [@"Inspect screen capture with your agent" copy];
                 feedDoc->emptySubtitle = [@"The extracted screen text stays local on this device until you click Send." copy];
@@ -2310,7 +2751,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             y += 38.0;
         }
     } else {
-        for (NSDictionary *m in messages) {
+        for (NSUInteger mi = 0; mi < [messages count]; mi++) {
+            NSDictionary *m = [messages objectAtIndex:mi];
             NSString *role = dictStr(m, @"role");
             NSString *txt = dictStr(m, @"text");
             if ([role isEqualToString:@"user"]) {
@@ -2387,6 +2829,20 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                     [copyBtn setFrame:NSMakeRect(laneX + laneW - cw, cardTop, cw, 24.0)];
                     [feedDoc addSubview:copyBtn];
                     [feedButtons addObject:copyBtn];
+                    card->headerReserve = cw;
+                    if (mi + 1 < [messages count] || !dictBool(t, @"running")) {
+                        LMBarButton *branchBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+                        [branchBtn setTag:(NSInteger)mi];
+                        [branchBtn setTarget:self];
+                        [branchBtn setAction:@selector(branchFromReply:)];
+                        [branchBtn configure:@"Branch conversation from this reply" label:@"Branch" selected:NO palette:p];
+                        CGFloat brW = [branchBtn fittingSize].width;
+                        [branchBtn setFrame:NSMakeRect(laneX + laneW - cw - 4.0 - brW, cardTop, brW, 24.0)];
+                        [feedDoc addSubview:branchBtn];
+                        [feedButtons addObject:branchBtn];
+                        [branchButtons addObject:branchBtn];
+                        card->headerReserve += 4.0 + brW;
+                    }
                 }
                 y += MAX(30.0, innerH);
 
@@ -2577,6 +3033,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     CGFloat minH = MAX(y + 12.0, [feedScroll contentSize].height);
     [feedDoc setFrame:NSMakeRect(0, 0, viewW, minH)];
+    // Fitting content can hide the scroller, which leaves more room than was measured above.
+    NSSize room = [feedScroll contentSize];
+    if (room.width > viewW || room.height > minH)
+        [feedDoc setFrameSize:NSMakeSize(MAX(viewW, room.width), MAX(minH, room.height))];
     [feedDoc rebuildTranscriptAndRestoreThread:curThreadID previousRange:prevSelection];
     [feedDoc setNeedsDisplay:YES];
     if (stickToBottom && !feedDoc->trackingSelection && feedDoc->selRange.length == 0) {
@@ -2790,8 +3250,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         if (![aTitle length]) {
             aTitle = [aKind isEqualToString:@"image"] ? @"Screen Inspect" : @"Attached Context";
         }
-        NSString *chipLabel = aTitle;
-        if ([aKind isEqualToString:@"image"] && ![aTitle hasSuffix:@"PNG"]) {
+        NSString *chipLabel = [dictStr(att, @"label") length] ? dictStr(att, @"label") : aTitle;
+        if (![dictStr(att, @"label") length] && [aKind isEqualToString:@"image"] && ![aTitle hasSuffix:@"PNG"]) {
             chipLabel = [NSString stringWithFormat:@"%@ · PNG", aTitle];
         }
         AssistantPayloadButton *ab = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2812,17 +3272,30 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     // Sync Draft Text when switching threads or when broker injects a Super+/ prompt
     NSString *brokerDraft = dictStr(cur, @"draft_text");
     BOOL switchedThread = ![curID isEqualToString:(lastSyncedDraftThreadID ?: @"")];
-    if (switchedThread || ([brokerDraft length] && ![[composerText string] length])) {
+    NSInteger draftRevision = dictInt(cur, @"draft_revision");
+    BOOL expanded = !switchedThread && draftRevision != lastDraftRevision;
+    lastDraftRevision = draftRevision;
+    if (switchedThread || expanded || ([brokerDraft length] && ![[composerText string] length])) {
         [composerText setString:brokerDraft];
         [lastSyncedDraftThreadID release];
         lastSyncedDraftThreadID = [curID copy];
+        NSRange topic = expanded ? [brokerDraft rangeOfString:@"[topic]"] : NSMakeRange(NSNotFound, 0);
+        if (topic.location == NSNotFound) topic = NSMakeRange([brokerDraft length], 0);
+        [composerText setSelectedRange:topic];
+        [composerText scrollRangeToVisible:topic];
+        [composerText setNeedsDisplay:YES];
+        [self updatePlaybooks];
     }
+    // While a turn runs, its status appears in the conversation instead.
+    [self setNotice:dictBool(cur, @"running") ? nil : dictStr(cur, @"status")];
 
     [self updateSendButtonForThread:cur];
     syncingUI = NO;
 
     [self layoutInterface];
     [self rebuildFeedFromThread:cur];
+    // State arrives between input events. Tell assistive technology that the controls changed.
+    [window update];
 }
 @end
 
@@ -2858,7 +3331,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     NSMenu *fileMenu = LMSubmenu(bar, @"File");
     [fileMenu addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@"n"];
-    [fileMenu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"o"];
+    [fileMenu addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@"o"];
+    [fileMenu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    [fileMenu addItemWithTitle:@"Export Markdown…" action:@selector(exportMarkdown:) keyEquivalent:@"E"];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [fileMenu addItemWithTitle:@"Close Thread" action:@selector(closeActiveThreadMenu:) keyEquivalent:@"w"];
 
@@ -2875,6 +3351,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     NSMenu *threadMenu = LMSubmenu(bar, @"Thread");
     [threadMenu addItemWithTitle:@"Send / Stop" action:@selector(sendOrStop:) keyEquivalent:@""];
+    [threadMenu addItemWithTitle:@"Branch Conversation" action:@selector(branchConversation:) keyEquivalent:@"B"];
     [threadMenu addItemWithTitle:@"Toggle Full Access…" action:@selector(toggleSafetyMode:) keyEquivalent:@""];
 
     NSMenu *winMenu = LMSubmenu(bar, @"Window");
@@ -2993,16 +3470,12 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [self lumenActivateWithOptions:opts];
     AssistantWindowController *c = [self primaryController];
     if (!c) return;
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray *dirs = [NSMutableArray array];
+    NSMutableArray *paths = [NSMutableArray array];
     for (id item in urls) {
-        NSString *p = [item isKindOfClass:[NSURL class]] ? [(NSURL *)item path] : ([item isKindOfClass:[NSString class]] ? item : nil);
-        BOOL isDir = NO;
-        if ([p length] && [fm fileExistsAtPath:p isDirectory:&isDir] && isDir) {
-            [dirs addObject:p];
-        }
+        NSString *path = [item isKindOfClass:[NSURL class]] ? [(NSURL *)item path] : item;
+        if ([path isKindOfClass:[NSString class]] && [path length]) [paths addObject:path];
     }
-    if ([dirs count]) [c acceptDroppedFolders:dirs];
+    [c acceptDroppedPaths:paths];
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
@@ -3081,6 +3554,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [NSNumber numberWithUnsignedInteger:[msgs count]], @"message_count",
         [NSNumber numberWithUnsignedInteger:[dictArr(t, @"attachments") count]], @"attachment_count",
         attachmentLabels, @"attachment_labels",
+        (c && ![c->playbookBox isHidden] ? [c->playbookList->items valueForKey:@"slug"] : [NSArray array]), @"playbook_suggestions",
+        (c && ![c->playbookBox isHidden] ? c->playbookList->selectedSlug : @""), @"playbook_selected",
+        (c && c->noticeText ? c->noticeText : @""), @"notice_text",
         [NSNumber numberWithBool:(dictSub(t, @"pending_approval") != nil)], @"has_pending_approval",
         [NSNumber numberWithBool:(pendingQ != nil)], @"has_pending_question",
         dictStr(pendingQ, @"question"), @"pending_question_text",
@@ -3172,6 +3648,16 @@ static NSButton *findConfirmButtonInView(NSView *v) {
         BOOL ok = [p length] ? [c acceptDroppedFolders:[NSArray arrayWithObject:p]] : NO;
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
     }
+    if ([action isEqualToString:@"attach_files"]) {
+        BOOL ok = [c acceptDroppedPaths:dictArr(args, @"paths")];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"click_branch"]) {
+        NSInteger idx = dictInt(args, @"index");
+        BOOL ok = idx >= 0 && (NSUInteger)idx < [c->branchButtons count];
+        if (ok) [[c->branchButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
+    }
     if ([action isEqualToString:@"remove_attachment"]) {
         NSInteger idx = dictInt(args, @"index");
         if (idx >= 0 && (NSUInteger)idx < [c->attachmentButtons count]) {
@@ -3260,7 +3746,7 @@ static NSButton *findConfirmButtonInView(NSView *v) {
 int main(int argc, const char **argv) {
     signal(SIGPIPE, SIG_IGN);
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    [NSApplication sharedApplication];
+    [AssistantApplication sharedApplication];
     AssistantAppDelegate *del = [AssistantAppDelegate new];
     [NSApp setDelegate:del];
     [NSApp run];
