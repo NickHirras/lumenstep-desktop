@@ -70,7 +70,7 @@
  	struct cursor_context ctx = get_cursor_context(server);
  	struct wlr_surface *pressed_surface = seat->pressed.surface;
 +
-+	if (tile_pointer(server, NULL, false, -(int)button)) return false;
++	if (tile_pointer(server, ctx.view, ctx.type == LAB_SSD_BUTTON_MAXIMIZE, -(int)button)) return false;
  
  	/* Always notify button release event when it's not bound */
  	const bool notify = !lab_set_contains(&seat->bound_buttons, button);
@@ -342,7 +342,7 @@
 +	}
 +	if (sscanf(line, "tile_choose %u %d", &serial, &index) == 2) {
 +		if (generation == serial && !server->session_lock_manager->locked
-+				&& (ui.mode == OFFER || ui.mode == PALETTE || ui.mode == HOVER))
++				&& (ui.mode == OFFER || ui.mode == PALETTE))
 +			select_choice(server, index);
 +		return;
 +	}

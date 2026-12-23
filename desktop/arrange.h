@@ -311,7 +311,7 @@ tile_beside(struct view *a, struct view *b, int split, bool rtl)
 	return true;
 }
 
-enum tile_mode { OFF, PALETTE, HOVER, DRAG, OFFER, DIVIDER, POINTER_RESIZE };
+enum tile_mode { OFF, PALETTE, DRAG, OFFER, DIVIDER, POINTER_RESIZE };
 struct choice {
 	struct tile tile;
 	struct wlr_box hit, frame;
@@ -328,7 +328,7 @@ static struct arrangement {
 	struct wlr_box panel;
 } ui;
 static struct wl_event_source *delay;
-static uint64_t hover_id, suppressed;
+static uint64_t hold_id;
 static int anchor_x, anchor_y;
 static unsigned generation;
 static int edge_target;
@@ -348,7 +348,7 @@ close_overlay(bool committed)
 		lumen_switcher_send_raw(msg, strlen(msg));
 	}
 	ui = (struct arrangement){.index = -1};
-	hover_id = 0;
+	hold_id = 0;
 }
 
 static void
@@ -376,7 +376,7 @@ tile_focus_changed(struct view *v)
 void
 tile_destroy(struct view *v)
 {
-	if (ui.owner == v->lumen_id || moving.id == v->lumen_id || hover_id == v->lumen_id)
+	if (ui.owner == v->lumen_id || moving.id == v->lumen_id || hold_id == v->lumen_id)
 		tile_reset();
 	for (int i = 0; i < ui.count; ++i)
 		if (ui.choices[i].candidate == v->lumen_id) dismiss();
@@ -526,8 +526,8 @@ palette(struct view *v, struct output *out, enum tile_mode mode)
 		}
 	}
 	int h = y + (ui.count ? height : 0) + pad + LMSizeTarget;
-	int left = mode == HOVER ? anchor_x - 2 * pad : area.x + (area.width - width) / 2;
-	int top = mode == HOVER ? anchor_y + LMSizeTarget : area.y + pad;
+	int left = hold_id ? anchor_x - 2 * pad : area.x + (area.width - width) / 2;
+	int top = hold_id ? anchor_y + LMSizeTarget : area.y + pad;
 	ui.panel = (struct wlr_box){MAX(area.x, MIN(left, area.x + area.width - width)),
 		MAX(area.y, MIN(top, area.y + area.height - h)), width, h};
 	for (int i = 0; i < ui.count; ++i) {
@@ -820,11 +820,10 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 		return true;
 	}
 	if (ui.mode == POINTER_RESIZE && sym != XKB_KEY_Escape) return false;
-	if (!ui.mode && !hover_id) return false;
+	if (!ui.mode && !hold_id) return false;
 	struct view *owner = tile_view(s, ui.owner);
 	if (sym == XKB_KEY_Escape) {
 		if (ui.mode == DIVIDER || ui.mode == POINTER_RESIZE) finish_resize(s, true);
-		suppressed = hover_id;
 		dismiss();
 		return true;
 	}
@@ -882,11 +881,12 @@ delayed(void *data)
 	struct server *s = data;
 	wl_event_source_remove(delay);
 	delay = NULL;
-	if (s->session_lock_manager->locked) return 0;
-	if (hover_id && s->input_mode == LAB_INPUT_STATE_PASSTHROUGH) {
-		struct view *v = tile_view(s,hover_id);
-		if (v) palette(v,v->output,HOVER);
-	} else if (moving.id && s->input_mode == LAB_INPUT_STATE_MOVE) {
+	if (hold_id) {
+		struct view *v = tile_view(s,hold_id);
+		if (!s->session_lock_manager->locked && s->input_mode == LAB_INPUT_STATE_PASSTHROUGH
+				&& eligible(v)) palette(v,v->output,PALETTE);
+		hold_id = 0;
+	} else if (!s->session_lock_manager->locked && moving.id && s->input_mode == LAB_INPUT_STATE_MOVE) {
 		struct view *v = s->grabbed_view;
 		struct output *out = output_nearest_to_cursor(s);
 		if (v && output_is_usable(out) && session_output_id(out) == (unsigned)edge_output) {
@@ -1005,15 +1005,26 @@ tile_pointer(struct server *s, struct view *v, bool maximize, int button)
 		}
 		return true;
 	}
-	if (button < 0) return false;
 	if (v && view_get_ssd_mode(v) == LAB_SSD_MODE_BORDER) {
-		int trail = tile_rtl ? x-v->current.x : v->current.x + v->current.width - x;
+		int trail = tile_rtl ? x-v->current.x : v->current.x + v->current.width - 1 - x;
 		maximize = trail >= LMSizeHeaderInset+LMSizeTarget+LMSpace3
 			&& trail < LMSizeHeaderInset+2*LMSizeTarget+LMSpace3
 			&& y >= v->current.y + (v->maximized == VIEW_AXIS_BOTH ? 0 : (LMSizeHeader-LMSizeTarget)/2)
 			&& y < v->current.y + (LMSizeHeader+LMSizeTarget)/2;
 	}
-	if (!maximize || !v || suppressed != v->lumen_id) suppressed = 0;
+	/* The compositor owns the press. Only a short release over the same
+	 * control toggles the window. Expiry and cancellation disarm the click. */
+	if (hold_id) {
+		bool same = maximize && v && v->lumen_id == hold_id;
+		if (!same || button) {
+			dismiss();
+			if (button == -BTN_LEFT) {
+				if (same) view_toggle_maximize(v, VIEW_AXIS_BOTH);
+				return true;
+			}
+		}
+	}
+	if (button < 0) return false;
 	if (ui.mode) {
 		int i = hit_at(s);
 		bool inside = wlr_box_contains_point(&ui.panel,x,y);
@@ -1023,10 +1034,6 @@ tile_pointer(struct server *s, struct view *v, bool maximize, int button)
 				return true;
 			}
 			if (ui.mode == DIVIDER) finish_resize(s,false);
-			suppressed = hover_id;
-			dismiss();
-		} else if (ui.mode == HOVER && !inside && !(maximize && v && hover_id == v->lumen_id)
-				&& !(abs(x-anchor_x) < LMSizeTarget && abs(y-anchor_y) <= LMSizeTarget)) {
 			dismiss();
 		} else {
 			if (inside && ui.mode != DIVIDER && i != ui.index) {
@@ -1036,24 +1043,20 @@ tile_pointer(struct server *s, struct view *v, bool maximize, int button)
 			return inside;
 		}
 	}
-	if (hover_id && (!maximize || !v || v->lumen_id != hover_id || button)) dismiss();
 	if (s->seat.pressed.surface || s->seat.pressed.view) return false;
-	/* Secondary press pins the chooser. It must survive leaving the button
-	 * and must not leak a release to a client or open the window menu. */
-	if (button == BTN_RIGHT && maximize && v && lumen_switcher.client_fd >= 0
-			&& output_is_usable(v->output)) {
+	if ((button == BTN_RIGHT || button == BTN_LEFT) && maximize && v
+			&& lumen_switcher.client_fd >= 0 && output_is_usable(v->output)) {
+		if (button == BTN_LEFT && !eligible(v)) return false;
 		desktop_focus_view(v, true);
-		anchor_x = x;
-		anchor_y = y;
-		palette(v, v->output, PALETTE);
-		suppressed = v->lumen_id;
+		if (button == BTN_RIGHT) {
+			palette(v, v->output, PALETTE);
+		} else {
+			anchor_x = x;
+			anchor_y = y;
+			hold_id = v->lumen_id;
+			schedule(s,LMTimeTileHold);
+		}
 		return true;
-	}
-	if (!button && maximize && v && !suppressed && !hover_id && lumen_switcher.client_fd >= 0) {
-		anchor_x = x;
-		anchor_y = y;
-		hover_id = v->lumen_id;
-		schedule(s,LMTimeTileHover);
 	}
 	if (visible_tile(v) && output_is_usable(v->output)) {
 		int axes = shared_axes(v,true);

@@ -17,12 +17,12 @@ The compositor owns the work area, hit testing during a window move, constraints
 | Drag to a corner | The 32 × 32 corner takes priority over either edge. Preview the corresponding quarter. |
 | Hold at the top during a move | After 180 ms reveal the palette below the panel. Keep maximize armed until the pointer enters the palette. Drag into a cell and release to place. |
 | Secondary-click a LumenStep Maximize or Restore control | Open the palette immediately for that window. Consume the click without resizing. Escape cancels. |
-| Hover over a LumenStep Maximize or Restore control | After 350 ms reveal the palette next to the button. Keep the button clickable throughout. Clicking still toggles maximize. |
+| Press and hold a LumenStep Maximize or Restore control | After 500 ms open the palette next to the button. Releasing leaves it open without resizing. A shorter click toggles maximize. |
 | Super+Z or Alt+Space → Arrange Windows… | Open the palette for the focused window. Super+Z again cancels. Provide both routes even for client-decorated windows. |
 
 Use output edges for activation and the usable area for placement. At a shared monitor edge require 250 ms on the same side before arming a snap. Crossing cancels the old preview immediately and starts tracking the new output. Timers run concurrently. A top palette on a seam waits for both thresholds. A free drag away from a target clears it. Releasing away from all targets ends the ordinary move. Releasing over a disabled cell or palette gap cancels placement and restores the starting frame.
 
-Hover never changes focus or raises a window. Keep a continuous pointer path from button to palette. Dismiss passive hover on exit from both and their connecting path. Suppress reopening until the pointer leaves the button. Escape before placement cancels the entire move, restoring the original output, frame, group and focus. An outside click dismisses an explicitly opened palette. Drop stale requests on owner destruction, lock or workspace change. Never replay a pending release into another app.
+Hover alone never opens the palette, changes focus or raises a window. Moving off the control before the hold completes cancels both the click and the hold, even if the pointer returns. Escape before placement cancels the entire move, restoring the original output, frame, group and focus. An outside click dismisses an explicitly opened palette. Drop stale requests on owner destruction, lock or workspace change. Never replay a pending release into another app.
 
 ## One palette
 
@@ -66,11 +66,11 @@ Two or more windows occupying complementary cells in one layout form a group. St
 
 ## Motion and feedback
 
-Give feedback on the next frame. Use the [shared tokens](tokens.json). Activation distances are `size.tileEdge` and `size.tileCorner`. Delays are `time.tileHover`, `time.tileTop` and `time.tileSeam`.
+Give feedback on the next frame. Use the [shared tokens](tokens.json). Activation distances are `size.tileEdge` and `size.tileCorner`. Delays are `time.tileHold`, `time.tileTop` and `time.tileSeam`.
 
 1. Reveal the palette from its entry edge with `motion.popover` (140 ms). Draw the target with the accent selection wash (14% light, 22% dark) and a 2-unit accent outline. Include a distinct focus ring and a non-color position cue in the miniature.
 2. Retarget the preview edges with the [critically damped spring](README.md#motion-has-a-destination) at 38 s⁻¹, settling by 180 ms. Continue from visible position and velocity. The logical target changes immediately. The grabbed window and live divider track input directly.
-3. On release, settle the frame outline into place with `motion.reorder` (180 ms). Commit geometry immediately and reveal correctly sized content as it arrives. Dismiss the preview with `motion.dismiss` (120 ms). Never scale text, queue old animations or delay input for an effect. Reduced motion switches directly between static outlines and final frames. Keep intentional hover delays.
+3. On release, settle the frame outline into place with `motion.reorder` (180 ms). Commit geometry immediately and reveal correctly sized content as it arrives. Dismiss the preview with `motion.dismiss` (120 ms). Never scale text, queue old animations or delay input for an effect. Reduced motion switches directly between static outlines and final frames. Keep gesture delays.
 
 ## Displays and recovery
 

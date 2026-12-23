@@ -68,11 +68,30 @@ echo rup >&3
 shot immediate
 wtype -k Escape
 sleep .3
-# The hover surface must not steal Maximize or Restore.
+# Hover and a cancelled press leave the frame and content alone.
 point 1287 207
+sleep .3
 shot hover-start
+echo down >&3
+point 1200 207
+sleep .6
+point 1287 207
+echo up >&3
+shot cancelled
+echo down >&3
+sleep .65
+echo up >&3
+shot held
+wtype -k Escape
+shot dismissed
 click 1287 207
 shot maximize
+point 1532 62
+echo down >&3
+sleep .65
+echo up >&3
+shot held-restore
+wtype -k Escape
 click 1532 60
 shot restore
 native_launch LumenEditor
@@ -97,9 +116,6 @@ shot divider
 wtype -k Return
 window_menu 7
 shot undo
-point 1532 62
-shot hover
-wtype -k Escape
 point 670 62
 echo down >&3; sleep .08; point 682 62; point 700 180; point 720 2
 shot top
@@ -150,7 +166,7 @@ fi
 python3 - <<'PY'
 import json, os
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageChops
 def windows(name):
     return {w['app_id']:w for w in json.loads(Path('/out',name+'.json').read_text())}
 def split(name):
@@ -164,6 +180,18 @@ assert split('resize') > 800
 assert split('divider') == split('resize')-8
 assert split('undo') == split('cancel') == split('resize')
 assert windows('pair')['LumenFiles']['active'] and not windows('pair')['LumenEditor']['active']
+# Compare the palette area with the same window after Escape, excluding
+# the title bar, pointer and clock. Both renderers draw over this region.
+def palette_changes(name, baseline, top):
+    def region(shot):
+        return Image.open('/out/'+shot+'.png').convert('RGB').crop((500,top,1550,top+100))
+    diff = ImageChops.difference(region(name), region(baseline)).convert('L')
+    return sum(diff.histogram()[10:])
+for name in ('hover-start', 'cancelled', 'held'):
+    assert windows(name)['LumenFiles'] == windows('dismissed')['LumenFiles'], name
+    assert (palette_changes(name, 'dismissed', 260) > 10000) == (name == 'held'), name
+assert palette_changes('held-restore', 'maximize', 110) > 10000
+assert windows('held-restore')['LumenFiles'] == windows('maximize')['LumenFiles']
 assert windows('maximize')['LumenFiles']['width'] == 1600
 assert windows('restore')['LumenFiles']['width'] == windows('start')['LumenFiles']['width']
 if not os.getenv('LUMEN_SHELL_UI'):
