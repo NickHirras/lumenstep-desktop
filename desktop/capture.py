@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections import Counter
 import colorsys
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import ctypes
-from datetime import datetime
+from datetime import datetime, timedelta
 import errno
 from io import BytesIO
 import json
@@ -24,7 +25,8 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
+import uuid
 
 import media
 from capture_cli import CaptureServer
@@ -767,6 +769,483 @@ def extract_barcodes(image_path: Path, *, timeout: float = 8.0) -> list[dict]:
         padded_path.unlink(missing_ok=True)
 
 
+def default_drafts_dir(env=None) -> Path:
+    """Return private `$XDG_STATE_HOME/lumenstep/drafts` directory for local scratch drafts."""
+    env = os.environ if env is None else env
+    explicit = (env.get('XDG_STATE_HOME') or '').strip()
+    if explicit and explicit.startswith('/'):
+        base = Path(explicit)
+    else:
+        home = Path(env.get('HOME') or str(Path.home()))
+        base = home / '.local/state'
+    return base / 'lumenstep/drafts'
+
+
+_SMART_MONTHS: dict[str, int] = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3,
+    'apr': 4, 'april': 4, 'may': 5, 'jun': 6, 'june': 6, 'jul': 7, 'july': 7,
+    'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+}
+_SMART_WEEKDAYS: dict[str, int] = {
+    'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3,
+    'friday': 4, 'saturday': 5, 'sunday': 6,
+}
+_SMART_NON_EMAIL_EXTS: frozenset[str] = frozenset({
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'avif', 'bmp', 'tiff',
+    'pdf', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'pyc', 'm', 'mm',
+    'c', 'cc', 'cpp', 'h', 'hpp', 'rs', 'go', 'java', 'json', 'xml', 'yaml',
+    'yml', 'toml', 'ini', 'cfg', 'lock', 'so', 'dylib', 'dll', 'exe', 'o', 'a',
+})
+_SMART_URL_RE = re.compile(r'https?://[^\s<>"\'\x00-\x1f\x7f]{3,2048}', re.IGNORECASE)
+_SMART_EMAIL_RE = re.compile(
+    r'(?<![A-Za-z0-9._%+\-/])([A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24})(?![A-Za-z0-9._%+\-:])'
+)
+_SMART_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r'Traceback \(most recent call last\):', re.IGNORECASE),
+    re.compile(r'File "[^"\n]{1,240}", line \d+'),
+    re.compile(r'\bSegmentation fault\b', re.IGNORECASE),
+    re.compile(r'\b(?:SIGSEGV|SIGABRT)\b'),
+    re.compile(r'\bPANIC\b'),
+    re.compile(r'\b(?:panic:\s*\S|kernel panic\b|panicked at\b)', re.IGNORECASE),
+    re.compile(r'(?:^|\n|\s)(?:fatal\s+)?error(?:\[[A-Z0-9]+\])?:\s*\S', re.IGNORECASE),
+    re.compile(r'\bundefined reference to\b', re.IGNORECASE),
+    re.compile(
+        r'(?:[A-Z][A-Za-z0-9_.]*(?:Error|Exception)\b(?:\s*:|\s+at\b|\s+in\b)|\bException\s*:\s*\S|(?i:\bUnhandled\s+exception\b))'
+    ),
+)
+_SMART_ISO_DATE_RE = re.compile(r'(?<!\d)((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?!\d)')
+_SMART_SLASH_DATE_RE = re.compile(r'(?<![\d/])(0?[1-9]|1[0-2])/(0?[1-9]|[12]\d|3[01])/((?:19|20)\d{2})(?![\d/])')
+_SMART_MONTH_NAMES_PAT = (
+    r'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|'
+    r'Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
+)
+_SMART_MONTH_FIRST_RE = re.compile(
+    rf'\b({_SMART_MONTH_NAMES_PAT})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*((?:19|20)\d{{2}}))?\b',
+    re.IGNORECASE,
+)
+_SMART_DAY_FIRST_RE = re.compile(
+    rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_SMART_MONTH_NAMES_PAT})\.?(?:,?\s*((?:19|20)\d{{2}}))?\b',
+    re.IGNORECASE,
+)
+_SMART_REL_DAY_RE = re.compile(
+    r'\b(Today|Tomorrow|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b',
+    re.IGNORECASE,
+)
+_SMART_TIME_AFTER_RE = re.compile(
+    r'^(?:\s*[,—–\-]?\s*(?:T|\bat\b)?\s*)(?:(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?\b|(?:at\s+)?(\d{1,2})\s*(am|pm)\b)',
+    re.IGNORECASE,
+)
+_SMART_MD_SEP_CELL_RE = re.compile(r'^:?-{2,}:?$')
+
+
+def _clean_url_candidate(raw_url: str) -> str:
+    cand = raw_url.strip()
+    while cand and cand[-1] in '.,;:!?\'">]}':
+        cand = cand[:-1]
+    while cand.endswith(')') and cand.count(')') > cand.count('('):
+        cand = cand[:-1]
+    if not is_safe_http_url(cand):
+        return ''
+    try:
+        host = (urlsplit(cand).hostname or '').lower()
+    except ValueError:
+        return ''
+    if not host:
+        return ''
+    if host == 'localhost':
+        return cand
+    parts = host.split('.')
+    if len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        return cand
+    if (
+        len(parts) >= 2
+        and all(p and not p.startswith('-') and not p.endswith('-') for p in parts)
+        and len(parts[-1]) >= 2
+        and parts[-1].isalpha()
+    ):
+        return cand
+    return ''
+
+
+def _is_valid_inspect_email(addr: str) -> bool:
+    if not isinstance(addr, str) or not addr or len(addr) > 254:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 0x7f for ch in addr):
+        return False
+    if '..' in addr or addr.count('@') != 1:
+        return False
+    local, domain = addr.split('@', 1)
+    if not local or not domain or local.startswith('.') or local.endswith('.'):
+        return False
+    if re.search(r'@\d+x$', '@' + local.rsplit('@', 1)[-1], re.IGNORECASE) or re.search(r'^\d+x$', domain.split('.')[0], re.IGNORECASE):
+        return False
+    labels = domain.split('.')
+    if len(labels) < 2:
+        return False
+    if not all(lbl and not lbl.startswith('-') and not lbl.endswith('-') for lbl in labels):
+        return False
+    tld = labels[-1].lower()
+    if len(tld) < 2 or not tld.isalpha() or tld in _SMART_NON_EMAIL_EXTS:
+        return False
+    if local.lower() == 'git' and domain.lower() in ('github.com', 'gitlab.com', 'bitbucket.org'):
+        return False
+    return bool(re.fullmatch(r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}', addr))
+
+
+def _extract_time_after_match(tail: str) -> int | None:
+    m = _SMART_TIME_AFTER_RE.match(tail or '')
+    if not m:
+        return None
+    if m.group(1) is not None:
+        hour = int(m.group(1))
+        minute = int(m.group(2))
+        mer = (m.group(3) or '').lower()
+    else:
+        hour = int(m.group(4))
+        minute = 0
+        mer = (m.group(5) or '').lower()
+    if not 0 <= minute < 60:
+        return None
+    if mer:
+        if not 1 <= hour <= 12:
+            return None
+        if mer == 'pm' and hour != 12:
+            hour += 12
+        elif mer == 'am' and hour == 12:
+            hour = 0
+    elif not 0 <= hour < 24:
+        return None
+    return hour * 60 + minute
+
+
+def _detect_calendar_draft(masked_text: str, ref: datetime) -> dict | None:
+    for raw_line in masked_text.splitlines()[:120]:
+        line = raw_line.strip()[:240]
+        if not line:
+            continue
+
+        m = _SMART_ISO_DATE_RE.search(line)
+        if m:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            try:
+                dt = datetime(y, mo, d)
+            except ValueError:
+                dt = None
+            if dt is not None:
+                minute = _extract_time_after_match(line[m.end():])
+                return _build_calendar_action(dt.strftime('%Y-%m-%d'), minute)
+
+        m = _SMART_SLASH_DATE_RE.search(line)
+        if m:
+            mo, d, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            try:
+                dt = datetime(y, mo, d)
+            except ValueError:
+                dt = None
+            if dt is not None:
+                minute = _extract_time_after_match(line[m.end():])
+                return _build_calendar_action(dt.strftime('%Y-%m-%d'), minute)
+
+        m = _SMART_MONTH_FIRST_RE.search(line)
+        if m:
+            mo = _SMART_MONTHS.get(m.group(1).lower().rstrip('.'))
+            d = int(m.group(2))
+            has_year = bool(m.group(3))
+            y = int(m.group(3)) if has_year else ref.year
+            if mo:
+                try:
+                    dt = datetime(y, mo, d)
+                except ValueError:
+                    dt = None
+                if dt is not None:
+                    if not has_year and dt.date() < ref.date():
+                        try:
+                            dt = datetime(y + 1, mo, d)
+                        except ValueError:
+                            pass
+                    minute = _extract_time_after_match(line[m.end():])
+                    return _build_calendar_action(dt.strftime('%Y-%m-%d'), minute)
+
+        m = _SMART_DAY_FIRST_RE.search(line)
+        if m:
+            d = int(m.group(1))
+            mo = _SMART_MONTHS.get(m.group(2).lower().rstrip('.'))
+            has_year = bool(m.group(3))
+            y = int(m.group(3)) if has_year else ref.year
+            if mo:
+                try:
+                    dt = datetime(y, mo, d)
+                except ValueError:
+                    dt = None
+                if dt is not None:
+                    if not has_year and dt.date() < ref.date():
+                        try:
+                            dt = datetime(y + 1, mo, d)
+                        except ValueError:
+                            pass
+                    minute = _extract_time_after_match(line[m.end():])
+                    return _build_calendar_action(dt.strftime('%Y-%m-%d'), minute)
+
+        for rm in _SMART_REL_DAY_RE.finditer(line):
+            minute = _extract_time_after_match(line[rm.end():])
+            if minute is None:
+                continue
+            word = rm.group(1).lower()
+            if word == 'today':
+                target_date = ref.date()
+            elif word == 'tomorrow':
+                target_date = ref.date() + timedelta(days=1)
+            else:
+                delta = (_SMART_WEEKDAYS[word] - ref.weekday()) % 7
+                if delta == 0:
+                    delta = 7
+                target_date = ref.date() + timedelta(days=delta)
+            return _build_calendar_action(target_date.strftime('%Y-%m-%d'), minute)
+
+    return None
+
+
+def _build_calendar_action(date_iso: str, minute: int | None) -> dict:
+    time_str = f'{minute // 60:02d}:{minute % 60:02d}' if minute is not None else ''
+    acc = f'New Event… ({date_iso} {time_str})' if time_str else f'New Event… ({date_iso})'
+    return {
+        'kind': 'calendar_draft',
+        'label': 'New Event…',
+        'date': date_iso,
+        'time': time_str,
+        'minute': minute,
+        'accessibility_label': acc,
+    }
+
+
+def _extract_table_rows(sample: str) -> list[list[str]] | None:
+    lines = [ln.strip() for ln in sample.splitlines()[:250]]
+
+    # 1. Pipe-delimited tables (`|`)
+    pipe_run: list[list[str]] = []
+    best_pipe: list[list[str]] = []
+    for ln in lines:
+        if '|' in ln:
+            inner = ln.strip('|').strip()
+            cells = [c.strip() for c in (ln[1:-1] if (ln.startswith('|') and ln.endswith('|')) else ln).split('|')]
+            if inner and all(_SMART_MD_SEP_CELL_RE.match(c) for c in cells if c):
+                continue
+            if 2 <= len(cells) <= 24 and any(cells):
+                pipe_run.append(cells)
+                continue
+        if len(pipe_run) >= 2 and len(pipe_run) > len(best_pipe):
+            best_pipe = list(pipe_run)
+        pipe_run.clear()
+    if len(pipe_run) >= 2 and len(pipe_run) > len(best_pipe):
+        best_pipe = list(pipe_run)
+    if len(best_pipe) >= 2:
+        col_counts = Counter(len(r) for r in best_pipe)
+        mode_cols, freq = col_counts.most_common(1)[0]
+        if mode_cols >= 2 and (freq >= 2 or all(abs(len(r) - mode_cols) <= 1 for r in best_pipe)):
+            return best_pipe
+
+    # 2. Tab-delimited tables (`\t`)
+    raw_lines = [ln.strip('\r ') for ln in sample.splitlines()[:250]]
+    tab_run: list[list[str]] = []
+    best_tab: list[list[str]] = []
+    for ln in raw_lines:
+        if '\t' in ln:
+            cells = [c.strip() for c in re.split(r'\t+', ln.strip()) if c.strip() != '' or ln.count('\t') >= 1]
+            cells = [c.strip() for c in re.split(r'\t+', ln.strip())]
+            if 2 <= len(cells) <= 24 and sum(1 for c in cells if c) >= 2:
+                tab_run.append(cells)
+                continue
+        if len(tab_run) >= 2 and len(tab_run) > len(best_tab):
+            best_tab = list(tab_run)
+        tab_run.clear()
+    if len(tab_run) >= 2 and len(tab_run) > len(best_tab):
+        best_tab = list(tab_run)
+    if len(best_tab) >= 2:
+        return best_tab
+
+    # 3. Multi-space aligned columns (`2+ spaces`)
+    space_run: list[list[str]] = []
+    best_space: list[list[str]] = []
+    code_prefixes = ('traceback', 'file "', '//', '/*', '#include', '#import', 'def ', 'class ', 'return ')
+    for ln in lines:
+        low = ln.lower()
+        if (
+            ln
+            and '  ' in ln
+            and not low.startswith(code_prefixes)
+            and not ln.endswith((';', '{', '}'))
+            and '{' not in ln
+            and '}' not in ln
+        ):
+            cells = [c.strip() for c in re.split(r' {2,}', ln) if c.strip()]
+            if (
+                2 <= len(cells) <= 16
+                and all(len(c) <= 52 for c in cells)
+                and sum(len(c.split()) for c in cells) <= len(cells) * 4
+                and not any(c.endswith(('.', '!', '?')) and len(c.split()) >= 4 for c in cells)
+            ):
+                space_run.append(cells)
+                continue
+        if len(space_run) >= 2 and len(space_run) > len(best_space):
+            best_space = list(space_run)
+        space_run.clear()
+    if len(space_run) >= 2 and len(space_run) > len(best_space):
+        best_space = list(space_run)
+    if len(best_space) >= 2:
+        col_counts = Counter(len(r) for r in best_space)
+        mode_cols, freq = col_counts.most_common(1)[0]
+        if mode_cols >= 2 and freq >= 2 and all(2 <= len(r) <= mode_cols + 1 for r in best_space):
+            return best_space
+
+    # 4. Comma-separated CSV rows (`,`)
+    csv_run: list[list[str]] = []
+    best_csv: list[list[str]] = []
+    for ln in lines:
+        if (
+            ln
+            and ',' in ln
+            and not ln.endswith((',', ';', '{', '}', ':', '.', '!', '?'))
+            and not any(tok in ln for tok in ('{', '}', 'def ', 'function ', '=>', '=='))
+        ):
+            try:
+                parsed = next(csv.reader([ln]))
+            except (csv.Error, StopIteration):
+                parsed = []
+            cells = [c.strip() for c in parsed]
+            if (
+                2 <= len(cells) <= 20
+                and all(0 < len(c) <= 40 and len(c.split()) <= 4 for c in cells)
+                and (not csv_run or len(cells) == len(csv_run[0]))
+            ):
+                csv_run.append(cells)
+                continue
+        if len(csv_run) >= 2 and len(csv_run) > len(best_csv):
+            best_csv = list(csv_run)
+        csv_run.clear()
+    if len(csv_run) >= 2 and len(csv_run) > len(best_csv):
+        best_csv = list(csv_run)
+    if len(best_csv) >= 2:
+        return best_csv
+
+    return None
+
+
+def _format_table_action(rows: list[list[str]]) -> dict:
+    num_cols = max(len(r) for r in rows)
+    norm_rows: list[list[str]] = []
+    for r in rows[:200]:
+        padded = [r[i].replace('\n', ' ').strip() if i < len(r) else '' for i in range(num_cols)]
+        norm_rows.append(padded)
+    esc = [[c.replace('|', '\\|') for c in r] for r in norm_rows]
+    md_lines = [
+        '| ' + ' | '.join(c if c else ' ' for c in esc[0]) + ' |',
+        '| ' + ' | '.join('---' for _ in range(num_cols)) + ' |',
+    ]
+    for r in esc[1:]:
+        md_lines.append('| ' + ' | '.join(r) + ' |')
+    markdown_str = '\n'.join(md_lines) + '\n'
+    tsv_str = '\n'.join('\t'.join(r) for r in norm_rows) + '\n'
+    return {
+        'kind': 'table_editor',
+        'label': 'Open Table in Editor',
+        'rows': len(norm_rows),
+        'columns': num_cols,
+        'markdown': markdown_str,
+        'tsv': tsv_str,
+        'accessibility_label': f'Open Table in Editor ({len(norm_rows)} rows, {num_cols} columns)',
+    }
+
+
+def classify_inspect_actions(
+    ocr_text: str,
+    codes: list[dict] | None = None,
+    *,
+    now: datetime | None = None,
+) -> list[dict]:
+    """Classify up to 3 deterministic offline smart actions from OCR text in 0 ms."""
+    if not isinstance(ocr_text, str) or not ocr_text.strip():
+        return []
+    raw_window = ocr_text[:32768].replace('\r\n', '\n').replace('\r', '\n')
+    sample = ''.join(ch for ch in raw_window if ch in ('\n', '\t') or ord(ch) >= 32)
+    if not sample.strip():
+        return []
+
+    qr_urls: set[str] = set()
+    if isinstance(codes, (list, tuple)):
+        for c in codes:
+            if isinstance(c, dict):
+                d = str(c.get('data') or '').strip()
+                if d:
+                    qr_urls.add(d)
+                    qr_urls.add(d.rstrip('/'))
+
+    first_url = ''
+    url_spans: list[tuple[int, int]] = []
+    for m in _SMART_URL_RE.finditer(sample):
+        url_spans.append(m.span())
+        if not first_url:
+            cleaned = _clean_url_candidate(m.group(0))
+            if cleaned and cleaned not in qr_urls and cleaned.rstrip('/') not in qr_urls:
+                first_url = cleaned
+
+    if url_spans:
+        chars = list(sample)
+        for s_idx, e_idx in url_spans:
+            for k in range(s_idx, e_idx):
+                if chars[k] != '\n':
+                    chars[k] = ' '
+        masked = ''.join(chars)
+    else:
+        masked = sample
+
+    actions: list[dict] = []
+
+    # 1. Stack traces, compiler diagnostics, crashes & panics -> Explain Error…
+    if any(pat.search(sample) for pat in _SMART_ERROR_PATTERNS):
+        actions.append({
+            'kind': 'explain_error',
+            'label': 'Explain Error…',
+            'error_text': sample.strip()[:4000],
+            'accessibility_label': 'Explain Error… in Assistant',
+        })
+
+    # 2. Explicit dates & times -> New Event… (Calendar local draft)
+    ref_dt = now or datetime.now().astimezone()
+    cal_action = _detect_calendar_draft(masked, ref_dt)
+    if cal_action is not None:
+        actions.append(cal_action)
+
+    # 3. Email address -> Compose Mail… (unsent Mail draft)
+    for em in _SMART_EMAIL_RE.finditer(masked):
+        addr = em.group(1)
+        if _is_valid_inspect_email(addr):
+            actions.append({
+                'kind': 'mail_draft',
+                'label': 'Compose Mail…',
+                'email': addr,
+                'accessibility_label': f'Compose Mail… ({addr})',
+            })
+            break
+
+    # 4. Multi-column tabular rows -> Open Table in Editor
+    if len(actions) < 3:
+        table_rows = _extract_table_rows(sample)
+        if table_rows is not None:
+            actions.append(_format_table_action(table_rows))
+
+    # 5. HTTP(S) URL in OCR text (not already surfaced via ZBar QR) -> Open Link…
+    if len(actions) < 3 and first_url:
+        actions.append({
+            'kind': 'open_url',
+            'label': 'Open Link…',
+            'url': first_url,
+            'accessibility_label': f'Open Link… ({first_url})',
+        })
+
+    return actions[:3]
+
+
 def inspect_summary_announcement(result: dict) -> str:
     """Build a concise screen-reader and status summary for an Inspect result."""
     text_val = str(result.get('text') or '')
@@ -798,9 +1277,11 @@ def inspect_image(image_path: Path, *, ocr_timeout: float = 12.0, qr_timeout: fl
     colors = extract_image_colors(image_path)
     text = extract_ocr_text(image_path, timeout=ocr_timeout)
     codes = extract_barcodes(image_path, timeout=qr_timeout)
+    smart_actions = classify_inspect_actions(text, codes)
     result = {
         'text': text,
         'codes': codes,
+        'smart_actions': smart_actions,
         'dominant_hex': colors['dominant_hex'],
         'center_hex': colors['center_hex'],
         'width': colors['width'],
@@ -4445,6 +4926,13 @@ class Capture:
             raw = value if isinstance(value, str) and value else (self.last_inspect or {}).get('text', '')
             self._open_inspect_in_assistant(raw)
             return
+        elif key == 'inspectSmartAction':
+            if type(value) is int:
+                self._execute_inspect_smart_action(value)
+            return
+        elif key in ('inspectSmart0', 'inspectSmart1', 'inspectSmart2'):
+            self._execute_inspect_smart_action(int(key[-1]))
+            return
         elif key == 'inspectSamplePixel':
             self._sample_inspect_pixel()
             return
@@ -5217,19 +5705,182 @@ class Capture:
     def _open_inspect_in_assistant(self, raw_text: str):
         if self.locked():
             return
-        source = (raw_text or (self.last_inspect or {}).get('text') or '').strip()
-        if not source:
-            self.status_note = 'No recognized text to attach.'
+        inspect_info = self.last_inspect or {}
+        source = (
+            raw_text
+            if isinstance(raw_text, str) and raw_text.strip()
+            else (inspect_info.get('text') or '')
+        ).strip()
+        png_bytes = self.last_inspect_png
+        if not source and not png_bytes:
+            self.status_note = 'Inspect a screen area first.'
             self.publish()
             return
         assistant = getattr(self.desktop, 'assistant', None)
-        if assistant is None or not hasattr(assistant, 'show'):
+        if assistant is None or not (hasattr(assistant, 'stage_inspect_attachment') or hasattr(assistant, 'show')):
             self.error = True
             self.status_note = 'Assistant is unavailable in this session.'
             self.publish()
             return
+        width = int(inspect_info.get('width') or 0)
+        height = int(inspect_info.get('height') or 0)
+        region_label = f'{width}×{height}' if (width > 0 and height > 0) else ''
         self.close_dialog()
-        assistant.show(attachment={'kind': 'ocr', 'title': 'Screen Inspect OCR', 'text': source})
+        if hasattr(assistant, 'stage_inspect_attachment'):
+            assistant.stage_inspect_attachment(
+                png_bytes=png_bytes,
+                ocr_text=source,
+                width=width,
+                height=height,
+                region_label=region_label,
+            )
+        else:
+            title = f'Screen Inspect ({region_label})' if region_label else 'Screen Inspect OCR'
+            assistant.show(attachment={'kind': 'image' if png_bytes else 'ocr', 'title': title, 'text': source})
+
+    def _launch_desktop_app(self, app_name: str, binary_rel: str, args: list[str], fail_note: str) -> bool:
+        if hasattr(self.desktop, 'open'):
+            try:
+                self.desktop.open(app_name, args=args)
+                self.close_dialog()
+                return True
+            except Exception:
+                pass
+        binary = self.root / binary_rel
+        if not binary.is_file():
+            binary = Path('/') / binary_rel
+        if not binary.is_file():
+            self.error = True
+            self.status_note = fail_note
+            self.publish()
+            return False
+        env = dict(os.environ)
+        if self.installed:
+            env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+        try:
+            subprocess.Popen(
+                [str(binary), *args, '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
+                 '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+                 '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.close_dialog()
+            return True
+        except OSError:
+            self.error = True
+            self.status_note = fail_note
+            self.publish()
+            return False
+
+    def _execute_inspect_smart_action(self, index: int):
+        if self.locked():
+            return
+        actions = (self.last_inspect or {}).get('smart_actions') or []
+        if type(index) is not int or not 0 <= index < len(actions):
+            return
+        action = actions[index]
+        if not isinstance(action, dict):
+            return
+        kind = str(action.get('kind') or '')
+
+        if kind == 'calendar_draft':
+            date_val = str(action.get('date') or '').strip()
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date_val):
+                self.error = True
+                self.status_note = 'Could not resolve date for Calendar draft.'
+                self.publish()
+                return
+            uri = f'lumen-calendar-draft:new?date={quote(date_val)}'
+            minute = action.get('minute')
+            if type(minute) is int and 0 <= minute < 1440:
+                uri += f'&minute={minute}'
+            self._launch_desktop_app(
+                'Calendar',
+                'opt/LumenCalendar.app/LumenCalendar',
+                [uri],
+                'Calendar is not installed.',
+            )
+            return
+
+        if kind == 'mail_draft':
+            addr = str(action.get('email') or '').strip()
+            if not _is_valid_inspect_email(addr):
+                self.error = True
+                self.status_note = 'Invalid email address for Mail draft.'
+                self.publish()
+                return
+            uri = f'mailto:{quote(addr)}'
+            self._launch_desktop_app(
+                'Mail',
+                'opt/LumenMail.app/LumenMail',
+                [uri],
+                'Mail is not installed.',
+            )
+            return
+
+        if kind == 'table_editor':
+            md_text = str(action.get('markdown') or '')
+            if not md_text.strip():
+                self.status_note = 'No table found to open.'
+                self.publish()
+                return
+            try:
+                drafts_dir = default_drafts_dir()
+                drafts_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.chmod(drafts_dir, 0o700)
+                except OSError:
+                    pass
+                stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+                target = drafts_dir / f'inspect-table-{stamp}-{os.urandom(4).hex()}.md'
+                fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                    out.write(md_text)
+                os.chmod(target, 0o600)
+            except OSError:
+                self.error = True
+                self.status_note = 'Could not write table draft file.'
+                self.publish()
+                return
+            self._launch_desktop_app(
+                'Editor',
+                'opt/LumenEditor.app/LumenEditor',
+                [str(target)],
+                'Editor is not installed.',
+            )
+            return
+
+        if kind == 'open_url':
+            self._open_inspect_link(str(action.get('url') or ''))
+            return
+
+        if kind == 'explain_error':
+            err_text = str(action.get('error_text') or (self.last_inspect or {}).get('text') or '').strip()
+            if not err_text:
+                self.status_note = 'No error excerpt to attach.'
+                self.publish()
+                return
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is None or not hasattr(assistant, 'show'):
+                self.error = True
+                self.status_note = 'Assistant is unavailable in this session.'
+                self.publish()
+                return
+            self.close_dialog()
+            assistant.show(
+                prompt='Explain this error and how to fix it:',
+                attachment={
+                    'id': f'att-{uuid.uuid4().hex[:8]}',
+                    'kind': 'terminal_error',
+                    'title': 'Inspected Error',
+                    'text': err_text,
+                },
+                auto_send=False,
+            )
+            return
 
     def _sample_inspect_pixel(self):
         if self.locked() or not self.outputs:
@@ -5255,6 +5906,7 @@ class Capture:
                             self.last_inspect = {
                                 'text': '',
                                 'codes': [],
+                                'smart_actions': [],
                                 'dominant_hex': hex_val,
                                 'center_hex': hex_val,
                                 'width': 1,
@@ -5420,6 +6072,7 @@ class Capture:
                 reply = {
                     'text': result['text'],
                     'codes': result['codes'],
+                    'smart_actions': result.get('smart_actions', []),
                     'dominant_hex': result['dominant_hex'],
                     'width': result['width'],
                     'height': result['height'],

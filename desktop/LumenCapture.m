@@ -766,6 +766,14 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     inspectTextEmpty = [self label:@"No text recognized." in:inspectPane];
     [inspectTextEmpty setFont:LMFont(LMTypeCaptionSize, NO)];
 
+    for (int i = 0; i < 3; i++) {
+        NSString *sKey = [NSString stringWithFormat:@"inspectSmart%d", i];
+        LMBarButton *sb = (LMBarButton *)[self button:sKey title:@"" in:inspectPane check:NO];
+        [sb setTonal:YES];
+        [sb setOutlined:YES];
+        [sb setHidden:YES];
+    }
+
     [self button:@"inspectCopyText" title:@"Copy Text" in:inspectPane check:NO];
     [self button:@"inspectLookup" title:@"Look Up" in:inspectPane check:NO];
     [self button:@"inspectOpenEditor" title:@"Open in Editor" in:inspectPane check:NO];
@@ -888,9 +896,42 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     ax += editorW + LMSpace2;
     [[controls objectForKey:@"inspectAssistant"] setFrame:LMLogicalRect(full, NSMakeRect(ax, actY, asstW, LMSizeControl), rtl)];
 
+    // Dynamic offline smart-action buttons (0..3) directly above the text action row
+    NSArray *smartActions = [inspect isKindOfClass:[NSDictionary class]] ? field(inspect, @"smart_actions") : nil;
+    NSUInteger smartCount = (inspectPane->showTextBox && [smartActions isKindOfClass:[NSArray class]])
+        ? MIN((NSUInteger)3, [smartActions count]) : 0;
+    CGFloat smartH = 30;
+    CGFloat smartY = actY - smartH - 4;
+    if (smartCount > 0) {
+        CGFloat widths[3] = {0, 0, 0};
+        CGFloat totalW = 0;
+        for (NSUInteger i = 0; i < smartCount; i++) {
+            NSString *sKey = [NSString stringWithFormat:@"inspectSmart%lu", (unsigned long)i];
+            LMBarButton *sb = [controls objectForKey:sKey];
+            CGFloat fw = MIN(rowW, MAX(84, ceil([sb fittingSize].width)));
+            widths[i] = fw;
+            totalW += fw;
+        }
+        CGFloat gaps = (smartCount > 1) ? ((CGFloat)(smartCount - 1) * g) : 0;
+        if (totalW + gaps > rowW && totalW > 0) {
+            CGFloat scale = MAX(0.25, (rowW - gaps) / totalW);
+            for (NSUInteger i = 0; i < smartCount; i++) {
+                widths[i] = floor(widths[i] * scale);
+            }
+        }
+        CGFloat sx = pad;
+        for (NSUInteger i = 0; i < smartCount; i++) {
+            NSString *sKey = [NSString stringWithFormat:@"inspectSmart%lu", (unsigned long)i];
+            LMBarButton *sb = [controls objectForKey:sKey];
+            [sb setFrame:LMLogicalRect(full, NSMakeRect(sx, smartY, widths[i], smartH), rtl)];
+            sx += widths[i] + g;
+        }
+    }
+
     // Recognized text scroll view fills remaining space
     CGFloat textY = hasCodes ? (codeY + codeH + 4) : (rowY + LMSizeControl + 4);
-    CGFloat textH = MAX(64, actY - 4 - textY);
+    CGFloat textBottom = (smartCount > 0) ? (smartY - 4) : (actY - 4);
+    CGFloat textH = MAX(44, textBottom - textY);
     NSRect textBox = NSMakeRect(pad, textY, rowW, textH);
     inspectPane->textBoxRect = textBox;
     [inspectTextScroll setFrame:NSInsetRect(textBox, 1, 1)];
@@ -1069,6 +1110,11 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     }
     if ([key isEqualToString:@"inspectAssistant"]) {
         [self send:@"inspectAssistant" value:[inspectText string] ?: @""];
+        return;
+    }
+    if ([key isEqualToString:@"inspectSmart0"] || [key isEqualToString:@"inspectSmart1"] || [key isEqualToString:@"inspectSmart2"]) {
+        NSInteger sIdx = [[key substringFromIndex:12] integerValue];
+        [self send:@"inspectSmartAction" value:[NSNumber numberWithInteger:sIdx]];
         return;
     }
     if ([key isEqualToString:@"inspectCopyImage"]) {
@@ -1263,6 +1309,27 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [inspectTextEmpty setHidden:!(showResult && !hasText)];
     [inspectTextEmpty setTextColor:LMRawColor(p.mutedStrong)];
 
+    NSArray *smartActions = hasInspect ? field(inspect, @"smart_actions") : nil;
+    NSUInteger smartCount = (showResult && [smartActions isKindOfClass:[NSArray class]])
+        ? MIN((NSUInteger)3, [smartActions count]) : 0;
+    for (NSUInteger i = 0; i < 3; i++) {
+        NSString *sKey = [NSString stringWithFormat:@"inspectSmart%lu", (unsigned long)i];
+        LMBarButton *sb = [controls objectForKey:sKey];
+        if (i < smartCount && [[smartActions objectAtIndex:i] isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *act = [smartActions objectAtIndex:i];
+            NSString *lbl = text(act, @"label");
+            if (![lbl length]) lbl = @"Action";
+            NSString *acc = text(act, @"accessibility_label");
+            if (![acc length]) acc = lbl;
+            [sb configure:acc label:lbl selected:NO palette:p];
+            [sb setHidden:NO];
+            [sb setEnabled:YES];
+        } else {
+            [sb setHidden:YES];
+            [sb setEnabled:NO];
+        }
+    }
+
     for (NSString *k in [NSArray arrayWithObjects:@"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", nil]) {
         [[controls objectForKey:k] setHidden:!showResult];
     }
@@ -1270,7 +1337,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     LMBarButton *asstBtn = [controls objectForKey:@"inspectAssistant"];
     [asstBtn configure:@"Ask Assistant…" label:@"Ask Assistant…" selected:NO palette:p];
     [asstBtn setHidden:!showAssistant];
-    [asstBtn setEnabled:showAssistant && hasText];
+    [asstBtn setEnabled:showAssistant && (hasText || hasImage)];
     [[controls objectForKey:@"inspectCopyText"] setEnabled:showResult && clipAvail && hasText];
     [[controls objectForKey:@"inspectLookup"] setEnabled:showResult && hasText];
     [[controls objectForKey:@"inspectOpenEditor"] setEnabled:showResult && hasText];
@@ -1424,7 +1491,8 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
                 @"inspectAutoCopy", @"inspectSamplePixel", @"inspectCopyHex",
                 @"inspectCopyImage", @"inspectSaveImage", @"inspectClear",
                 @"inspectCycleCode", @"inspectCopyCode", @"inspectOpenLink",
-                @"inspectText", @"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", @"inspectAssistant", nil]) {
+                @"inspectText", @"inspectSmart0", @"inspectSmart1", @"inspectSmart2",
+                @"inspectCopyText", @"inspectLookup", @"inspectOpenEditor", @"inspectAssistant", nil]) {
             if ([key isEqual:@"inspectText"]) {
                 if (![inspectTextScroll isHidden]) [order addObject:inspectText];
             } else {

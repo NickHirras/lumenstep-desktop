@@ -30,6 +30,8 @@ from assistant_drivers import (
     probe_provider_status,
     run_acp_turn,
     run_claude_turn,
+    run_codex_turn,
+    run_fixture_turn,
 )
 from assistant_broker import AssistantBroker, starter_prompts_for_thread
 from lumen_mcp import MCPController
@@ -536,6 +538,231 @@ for line in sys.stdin:
         finally:
             os.environ.clear()
             os.environ.update(orig_env)
+
+    @staticmethod
+    def _make_minimal_png(width: int = 640, height: int = 360) -> bytes:
+        import struct
+        import zlib
+
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+            return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', crc)
+
+        ihdr = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+        raw_row = b'\x00' + (b'\x42\x63\xeb' * width)
+        idat = zlib.compress(raw_row * min(height, 4))
+        return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
+
+    def test_stage_inspect_image_permissions_removal_and_empty_prompt_send(self):
+        png_bytes = self._make_minimal_png(640, 360)
+        orig_env = os.environ.copy()
+        os.environ['HOME'] = str(self.home)
+        os.environ['LUMEN_RUN'] = str(self.runtime)
+        os.environ['XDG_RUNTIME_DIR'] = str(self.runtime)
+        os.environ['LUMEN_ASSISTANT_TEST'] = '1'
+        try:
+            class DummyDesktop:
+                pass
+
+            # 1. Non-personal Preview mode stages under $XDG_RUNTIME_DIR/lumen-assistant-preview/ with 0600
+            preview_broker = AssistantBroker(
+                DummyDesktop(),
+                runtime_dir=self.runtime,
+                out_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-assistant.json',
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home,
+                personal=False,
+            )
+            try:
+                p_staged = preview_broker.stage_inspect_attachment(
+                    png_bytes=png_bytes,
+                    ocr_text='',
+                    open_ui=False,
+                )
+                p_att = p_staged['attachment']
+                p_img = Path(p_att['image_path'])
+                self.assertTrue(p_img.is_file())
+                self.assertIn(self.runtime / 'lumen-assistant-preview', p_img.parents)
+                self.assertEqual(stat.S_IMODE(p_img.lstat().st_mode), 0o600)
+                self.assertEqual(preview_broker.active_turn_count(), 0)
+                # Removing via UI op `removeAttachment` unlinks the scratch PNG
+                preview_broker._dispatch_ui_op({
+                    'op': 'removeAttachment',
+                    'thread_id': p_staged['thread_id'],
+                    'attachment_id': p_att['id'],
+                })
+                self.assertFalse(p_img.exists())
+            finally:
+                preview_broker.shutdown()
+
+            # 2. Personal mode stages under ~/LumenStep/Assistant/<tid>/inspect-<tok>.png with 0600
+            desk = DummyDesktop()
+            desk.mcp = MCPController(
+                desk,
+                runtime_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-mcp.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            broker = AssistantBroker(
+                desk,
+                runtime_dir=self.runtime,
+                out_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-assistant.json',
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            desk.assistant = broker
+            try:
+                # Stage #1 and verify removal + unlink cleanup (and safety guard for non-scratch files)
+                res1 = broker.stage_inspect_attachment(png_bytes=png_bytes, ocr_text='', open_ui=False)
+                tid = res1['thread_id']
+                att1 = res1['attachment']
+                img1 = Path(att1['image_path'])
+                self.assertEqual(att1['kind'], 'image')
+                self.assertEqual(att1['title'], 'Screen Inspect (640×360)')
+                self.assertEqual((att1['width'], att1['height']), (640, 360))
+                self.assertEqual(att1['size_bytes'], len(png_bytes))
+                self.assertEqual(img1.parent, self.home / 'LumenStep/Assistant' / tid)
+                self.assertEqual(stat.S_IMODE(img1.lstat().st_mode), 0o600)
+
+                # Image-only empty-thread starters adapt deterministically
+                starters = starter_prompts_for_thread(broker._find_thread_locked(tid), home_dir=self.home)
+                self.assertTrue(any('Markdown table' in s for s in starters), starters)
+
+                self.assertTrue(broker.removeAttachment(tid, attachment_id=att1['id']))
+                self.assertFalse(img1.exists())
+                self.assertEqual(broker._find_thread_locked(tid)['attachments'], [])
+
+                # Guard: tampered attachment pointing outside scratch is never unlinked
+                outside = self.home / 'outside-photo.png'
+                outside.write_bytes(png_bytes)
+                broker._find_thread_locked(tid)['attachments'] = [
+                    {'id': 'att-ext', 'kind': 'image', 'image_path': str(outside)}
+                ]
+                self.assertTrue(broker.remove_attachment(tid, attachment_id='att-ext'))
+                self.assertTrue(outside.is_file())
+
+                # Stage #2 and submit with an EMPTY prompt text box (image-only vision submission!)
+                res2 = broker.stage_inspect_attachment(png_bytes=png_bytes, ocr_text='', open_ui=False)
+                img2 = Path(res2['attachment']['image_path'])
+                (self.runtime / 'lumen-assistant-test.json').unlink(missing_ok=True)
+                broker.send_prompt(tid, '')
+
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline:
+                    t = broker._find_thread_locked(tid)
+                    if t and not t.get('running'):
+                        break
+                    time.sleep(0.03)
+
+                t_done = broker._find_thread_locked(tid)
+                self.assertFalse(t_done['running'])
+                self.assertTrue(img2.is_file(), 'Submitted scratch image must remain readable for the turn')
+                self.assertEqual(t_done['title'], 'Screen Inspect (640×360)')
+                reply_txt = t_done['messages'][-1]['text']
+                self.assertIn(f'[Received 1 image: {img2.name} (640×360)]', reply_txt)
+                self.assertIn(f'<attached_image path="{img2}" width="640" height="360">', reply_txt)
+            finally:
+                broker.shutdown()
+                desk.mcp.shutdown()
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
+
+    def test_turn_request_image_paths_across_cli_drivers(self):
+        img_path = self.home / 'inspect-sample.png'
+        img_path.write_bytes(self._make_minimal_png(640, 360))
+        req = TurnRequest(
+            prompt='Turn this chart into a Markdown table',
+            cwd=str(self.home),
+            mcp_command='/usr/bin/lumen-mcp',
+            image_paths=[str(img_path)],
+        )
+
+        # 1. Grok command builder embeds <attached_image ...>
+        grok_cmd = build_grok_command('/bin/grok', req)
+        grok_prompt = grok_cmd[grok_cmd.index('-p') + 1]
+        self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', grok_prompt)
+        self.assertIn('Turn this chart into a Markdown table', grok_prompt)
+
+        # 2. FixtureAgentDriver deterministically reports [Received 1 image: ...]
+        fx_out = run_fixture_turn(req, TurnCallbacks(), BaseTurnHandle(), self.runtime)
+        self.assertIn('[Received 1 image: inspect-sample.png (640×360)]', fx_out)
+
+        # 3. Codex app-server receives both <attached_image> in text AND native localImage input item
+        codex_capture = self.base / 'codex-turn.json'
+        fake_codex = self._make_fake_cli(
+            'mock-codex',
+            f'''import json, pathlib, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": "cx-1"}}}}}}), flush=True)
+    elif method == "turn/start":
+        pathlib.Path({str(codex_capture)!r}).write_text(json.dumps(msg.get("params", {{}})), encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": "Codex saw chart"}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{}}}}), flush=True)
+        break
+''',
+        )
+        cx_out = run_codex_turn(str(fake_codex), req, TurnCallbacks(), BaseTurnHandle())
+        self.assertEqual(cx_out, 'Codex saw chart')
+        cx_params = json.loads(codex_capture.read_text(encoding='utf-8'))
+        self.assertEqual(cx_params['input'][1], {'type': 'localImage', 'path': str(img_path)})
+        self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', cx_params['input'][0]['text'])
+
+        # 4. Claude stream-json receives native base64 image block + <attached_image> text block
+        claude_capture = self.base / 'claude-turn.json'
+        fake_claude = self._make_fake_cli(
+            'mock-claude-img',
+            f'''import json, pathlib, sys
+raw = sys.stdin.readline()
+pathlib.Path({str(claude_capture)!r}).write_text(raw, encoding="utf-8")
+print(json.dumps({{"type": "result", "result": "Claude saw chart"}}), flush=True)
+''',
+        )
+        cl_out = run_claude_turn(str(fake_claude), req, TurnCallbacks(), BaseTurnHandle(), self.runtime)
+        self.assertEqual(cl_out, 'Claude saw chart')
+        cl_msg = json.loads(claude_capture.read_text(encoding='utf-8'))
+        cl_blocks = cl_msg['message']['content']
+        self.assertEqual(cl_blocks[0]['type'], 'image')
+        self.assertEqual(cl_blocks[0]['source']['media_type'], 'image/png')
+        self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', cl_blocks[1]['text'])
+
+        # 5. ACP session/prompt receives <attached_image> (and native image block when advertised)
+        acp_capture = self.base / 'acp-turn.json'
+        fake_acp = self._make_fake_cli(
+            'mock-acp-img',
+            f'''import json, pathlib, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": 1, "agentCapabilities": {{"promptCapabilities": {{"image": True}}}}}}}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": "acp-img-1"}}}}), flush=True)
+    elif method == "session/prompt":
+        pathlib.Path({str(acp_capture)!r}).write_text(json.dumps(msg.get("params", {{}})), encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{"update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "ACP saw chart"}}}}}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}}), flush=True)
+        break
+''',
+        )
+        acp_out = run_acp_turn(str(fake_acp), req, TurnCallbacks(), BaseTurnHandle(), is_agy=False)
+        self.assertEqual(acp_out, 'ACP saw chart')
+        acp_params = json.loads(acp_capture.read_text(encoding='utf-8'))
+        self.assertEqual(acp_params['prompt'][0]['type'], 'image')
+        self.assertEqual(acp_params['prompt'][0]['mimeType'], 'image/png')
+        self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', acp_params['prompt'][1]['text'])
 
 
 def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:

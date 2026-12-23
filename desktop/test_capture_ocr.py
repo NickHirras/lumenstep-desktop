@@ -2,21 +2,37 @@
 """Unit and headless Wayland integration tests for LumenCapture offline Inspect mode."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import capture
 import capture_cli
+
+_HAS_PIL = importlib.util.find_spec('PIL') is not None
+
+
+def _make_minimal_png(width: int = 640, height: int = 360) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', crc)
+
+    ihdr = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+    raw_row = b'\x00' + (b'\x42\x63\xeb' * width)
+    idat = zlib.compress(raw_row * min(height, 4))
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
 
 
 # ---- Minimal ISO/IEC 18004 QR Code encoder (Version 2-L, 25x25, up to 32 bytes) ----
@@ -272,6 +288,7 @@ class CaptureInspectUnitTests(unittest.TestCase):
             finally:
                 p.unlink(missing_ok=True)
 
+    @unittest.skipUnless(_HAS_PIL, 'Pillow required')
     def test_extract_image_colors(self):
         from PIL import Image
 
@@ -345,7 +362,211 @@ class CaptureInspectUnitTests(unittest.TestCase):
             'No text or codes detected. Dominant color #4263EB',
         )
 
-    @unittest.skipUnless(shutil.which('tesseract') and shutil.which('zbarimg'), 'tesseract/zbarimg required')
+    def test_classify_inspect_actions_dates_emails_tables_urls_and_errors(self):
+        from datetime import datetime
+
+        fixed_now = datetime(2026, 12, 23, 9, 30)
+
+        # 1. Dates & times -> calendar_draft (New Event…)
+        iso_acts = capture.classify_inspect_actions('Architecture review on 2026-12-28', [], now=fixed_now)
+        self.assertEqual(len(iso_acts), 1)
+        self.assertEqual(iso_acts[0]['kind'], 'calendar_draft')
+        self.assertEqual(iso_acts[0]['label'], 'New Event…')
+        self.assertEqual(iso_acts[0]['date'], '2026-12-28')
+        self.assertIsNone(iso_acts[0]['minute'])
+
+        jan_acts = capture.classify_inspect_actions('Design sync Jan 15 at 2:30 PM in Room B', [], now=fixed_now)
+        self.assertEqual(jan_acts[0]['kind'], 'calendar_draft')
+        self.assertEqual(jan_acts[0]['date'], '2027-01-15')
+        self.assertEqual(jan_acts[0]['time'], '14:30')
+        self.assertEqual(jan_acts[0]['minute'], 14 * 60 + 30)
+
+        rel_acts = capture.classify_inspect_actions('Standup Tomorrow 14:00', [], now=fixed_now)
+        self.assertEqual(rel_acts[0]['kind'], 'calendar_draft')
+        self.assertEqual(rel_acts[0]['date'], '2026-12-24')
+        self.assertEqual(rel_acts[0]['minute'], 840)
+
+        # 2. Emails -> mail_draft (Compose Mail…), rejecting @2x assets & git@ remotes
+        mail_acts = capture.classify_inspect_actions('Reach release-team@lumenstep.org for feedback', [], now=fixed_now)
+        self.assertEqual(len(mail_acts), 1)
+        self.assertEqual(mail_acts[0]['kind'], 'mail_draft')
+        self.assertEqual(mail_acts[0]['label'], 'Compose Mail…')
+        self.assertEqual(mail_acts[0]['email'], 'release-team@lumenstep.org')
+        self.assertEqual(capture.classify_inspect_actions('Asset banner@2x.png git@github.com:org/repo', [], now=fixed_now), [])
+
+        # 3. Tables (pipe, tab, 2+ spaces, CSV) -> table_editor (Open Table in Editor)
+        for sample, exp_rows, exp_cols in (
+            ('| Host | CPU | RAM |\n| --- | --- | --- |\n| z16 | 11% | 4.2 GB |', 2, 3),
+            ('Quarter\tRevenue\tMargin\nQ3\t$120k\t32%\nQ4\t$148k\t36%', 3, 3),
+            ('PID   COMMAND    MEM\n1024  labwc      48M\n1088  python3    29M', 3, 3),
+            ('Service,Port,Status\ncupsd,631,active\nsshd,22,active', 3, 3),
+        ):
+            t_acts = capture.classify_inspect_actions(sample, [], now=fixed_now)
+            t_hit = next((a for a in t_acts if a['kind'] == 'table_editor'), None)
+            self.assertIsNotNone(t_hit, f'Expected table_editor for {sample!r}, got {t_acts}')
+            self.assertEqual(t_hit['label'], 'Open Table in Editor')
+            self.assertEqual((t_hit['rows'], t_hit['columns']), (exp_rows, exp_cols))
+            self.assertIn('| --- |', t_hit['markdown'])
+
+        # 4. HTTP(S) URLs -> open_url only when not already decoded via ZBar QR code
+        url_text = 'Read the guide at https://lumenstep.org/docs/hig.'
+        u_acts = capture.classify_inspect_actions(url_text, [], now=fixed_now)
+        self.assertEqual(len(u_acts), 1)
+        self.assertEqual(u_acts[0]['kind'], 'open_url')
+        self.assertEqual(u_acts[0]['label'], 'Open Link…')
+        self.assertEqual(u_acts[0]['url'], 'https://lumenstep.org/docs/hig')
+        qr_dup = [{'type': 'QR-Code', 'data': 'https://lumenstep.org/docs/hig', 'is_url': True}]
+        self.assertEqual(capture.classify_inspect_actions(url_text, qr_dup, now=fixed_now), [])
+
+        # 5. Stack traces, compiler diagnostics, crashes & panics -> explain_error
+        for err_sample in (
+            'Traceback (most recent call last):\n  File "shell.py", line 88\nKeyError: "output"',
+            'desktop/LumenCapture.m:412:9: error: use of undeclared identifier',
+            'Segmentation fault (core dumped)',
+            'java.lang.NullPointerException: target is null',
+            'PANIC: unrecoverable compositor frame state',
+        ):
+            e_acts = capture.classify_inspect_actions(err_sample, [], now=fixed_now)
+            self.assertEqual(e_acts[0]['kind'], 'explain_error', f'Failed on {err_sample!r}')
+            self.assertEqual(e_acts[0]['label'], 'Explain Error…')
+
+        # Cap at 3 actions when all 5 categories appear in one region
+        combo = (
+            'Traceback (most recent call last):\n'
+            'ValueError: failed on 2026-12-28 14:00\n'
+            'Owner: ops@lumenstep.org\n'
+            '| ColA | ColB |\n| 1 | 2 |\n'
+            'See https://lumenstep.org/status'
+        )
+        capped = capture.classify_inspect_actions(combo, [], now=fixed_now)
+        self.assertEqual(len(capped), 3)
+        self.assertEqual([a['kind'] for a in capped], ['explain_error', 'calendar_draft', 'mail_draft'])
+
+    def test_classify_inspect_actions_adversarial_and_malformed(self):
+        self.assertEqual(capture.classify_inspect_actions('', []), [])
+        self.assertEqual(capture.classify_inspect_actions(None, None), [])  # type: ignore[arg-type]
+        self.assertEqual(capture.classify_inspect_actions('   \n\x00\x07\x1b  ', [None, 42, {}]), [])  # type: ignore[list-item]
+
+        # Reject unsafe schemes, invalid dates, and ordinary prose
+        adversarial = (
+            'Today we discussed trial and error with no exceptions, comma after comma, without panic.\n'
+            'Bad links: javascript:alert(1) file:///etc/passwd data:text/html,<script>\n'
+            'Invalid dates: 2026-02-30 and 99/99/2026'
+        )
+        self.assertEqual(capture.classify_inspect_actions(adversarial, []), [])
+
+        # Bounded runtime (< 50 ms) on 200 KB pathological string
+        huge = ('A  B  ' * 5000 + '\n') * 7
+        t0 = time.monotonic()
+        res = capture.classify_inspect_actions(huge, [])
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 50.0)
+        self.assertLessEqual(len(res), 3)
+
+    def test_smart_action_execution_and_image_only_assistant_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state_home = base / 'state'
+            run_dir = base / 'run'
+            run_dir.mkdir(parents=True, exist_ok=True)
+
+            chart_png = _make_minimal_png(640, 360)
+
+            class StubAssistant:
+                def __init__(self):
+                    self.staged = []
+                    self.shown = []
+
+                def stage_inspect_attachment(self, **kwargs):
+                    self.staged.append(kwargs)
+                    return {'ok': True}
+
+                def show(self, **kwargs):
+                    self.shown.append(kwargs)
+                    return True
+
+            class StubDesktop:
+                def __init__(self):
+                    self.opened = []
+                    self.assistant = StubAssistant()
+
+                def open(self, app_name, args=None):
+                    self.opened.append((app_name, list(args or ())))
+
+            ctrl = capture.Capture.__new__(capture.Capture)
+            ctrl.desktop = StubDesktop()
+            ctrl.root = base
+            ctrl.theme = ''
+            ctrl.installed = False
+            ctrl.personal = True
+            ctrl.runtime = run_dir
+            ctrl.channel = None
+            ctrl.process = None
+            ctrl.error = False
+            ctrl.status_note = ''
+            ctrl.locked = lambda: False
+            ctrl.publish = lambda: None
+            ctrl.close_dialog = lambda: None
+
+            # 1. Image-only Inspect handoff (0 OCR characters, valid cropped PNG)
+            ctrl.last_inspect = {
+                'text': '',
+                'codes': [],
+                'smart_actions': [],
+                'dominant_hex': '#4263EB',
+                'center_hex': '#4263EB',
+                'width': 640,
+                'height': 360,
+                'summary': 'No text or codes detected. Dominant color #4263EB',
+            }
+            ctrl.last_inspect_png = chart_png
+            ctrl._open_inspect_in_assistant('')
+            self.assertEqual(len(ctrl.desktop.assistant.staged), 1)
+            staged_call = ctrl.desktop.assistant.staged[0]
+            self.assertEqual(staged_call['png_bytes'], chart_png)
+            self.assertEqual(staged_call['ocr_text'], '')
+            self.assertEqual((staged_call['width'], staged_call['height']), (640, 360))
+            self.assertEqual(staged_call['region_label'], '640×360')
+
+            # 2. Smart actions dispatch locally without leaking unrelated text or auto-sending
+            smart = capture.classify_inspect_actions(
+                'Traceback (most recent call last):\nValueError: bad on 2026-12-28 at 14:30\nContact dev@lumenstep.org',
+                [],
+            )
+            table_act = capture.classify_inspect_actions('| Metric | Value |\n| FPS | 60 |', [])[0]
+            ctrl.last_inspect['smart_actions'] = [*smart, table_act]
+
+            with patch.dict(os.environ, {'XDG_STATE_HOME': str(state_home)}):
+                # index 0: explain_error -> opens Assistant draft without auto-sending
+                ctrl._execute_inspect_smart_action(0)
+                self.assertEqual(len(ctrl.desktop.assistant.shown), 1)
+                err_call = ctrl.desktop.assistant.shown[0]
+                self.assertEqual(err_call['prompt'], 'Explain this error and how to fix it:')
+                self.assertFalse(err_call['auto_send'])
+                self.assertEqual(err_call['attachment']['kind'], 'terminal_error')
+
+                # index 1: calendar_draft -> local Calendar draft URI with date+minute only
+                ctrl._execute_inspect_smart_action(1)
+                self.assertEqual(
+                    ctrl.desktop.opened[-1],
+                    ('Calendar', ['lumen-calendar-draft:new?date=2026-12-28&minute=870']),
+                )
+
+                # index 2: mail_draft -> unsent Mail draft
+                ctrl._execute_inspect_smart_action(2)
+                self.assertEqual(ctrl.desktop.opened[-1], ('Mail', ['mailto:dev%40lumenstep.org']))
+
+                # index 3: table_editor -> 0600 Markdown file in $XDG_STATE_HOME/lumenstep/drafts/
+                ctrl._execute_inspect_smart_action(3)
+                app_name, ed_args = ctrl.desktop.opened[-1]
+                self.assertEqual(app_name, 'Editor')
+                draft_file = Path(ed_args[0])
+                self.assertTrue(draft_file.is_file())
+                self.assertEqual(draft_file.parent, state_home / 'lumenstep/drafts')
+                self.assertEqual(stat.S_IMODE(draft_file.lstat().st_mode), 0o600)
+                self.assertIn('| Metric | Value |', draft_file.read_text(encoding='utf-8'))
+
+    @unittest.skipUnless(_HAS_PIL and shutil.which('tesseract') and shutil.which('zbarimg'), 'Pillow/tesseract/zbarimg required')
     def test_offline_inspect_image_ocr_qr_and_color(self):
         with tempfile.TemporaryDirectory() as tmp:
             card = Path(tmp) / 'inspect-card.png'
@@ -358,6 +579,7 @@ class CaptureInspectUnitTests(unittest.TestCase):
             self.assertIn('uploads', text_low, result)
             self.assertEqual(result['dominant_hex'], '#4263EB', result)
             self.assertEqual((result['width'], result['height']), (720, 380))
+            self.assertIsInstance(result['smart_actions'], list)
             urls = [c['data'] for c in result['codes'] if c.get('is_url')]
             self.assertIn('https://lumenstep.org/docs', urls, result)
             self.assertIn('QR code', result['summary'])
@@ -549,6 +771,7 @@ def _run_session():
         assert 'private' in data['text'].lower(), data
         assert 'uploads' in data['text'].lower(), data
         assert any(c['data'] == 'https://lumenstep.org/docs' and c['is_url'] for c in data['codes']), data
+        assert 'smart_actions' in data and isinstance(data['smart_actions'], list), data
         assert data['dominant_hex'] == '#4263EB', data
         assert data['width'] >= 680 and data['height'] >= 360, data
         assert not list(pics.iterdir()), f'CLI inspect must not save to Pictures: {list(pics.iterdir())}'

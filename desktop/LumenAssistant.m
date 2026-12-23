@@ -1600,10 +1600,15 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (void)removeContextAttachment:(LMBarButton *)sender {
     NSDictionary *t = [self currentThread];
     if (!t) return;
-    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"clear_attachment", @"op",
+    NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"removeAttachment", @"op",
         dictStr(t, @"id"), @"thread_id",
-        [NSNumber numberWithInteger:[sender tag]], @"index", nil]];
+        [NSNumber numberWithInteger:[sender tag]], @"index", nil];
+    if ([sender isKindOfClass:[AssistantPayloadButton class]]) {
+        NSString *aid = dictStr(((AssistantPayloadButton *)sender)->payload, @"attachment_id");
+        if ([aid length]) [op setObject:aid forKey:@"attachment_id"];
+    }
+    [[AssistantBrokerClient shared] sendOp:op];
 }
 
 // --- Full Access ("YOLO") Safety Review & Mode Toggle ---
@@ -1921,8 +1926,15 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     CGFloat cy = 8.0;
     if (attH > 0.0) {
         CGFloat ax = 12.0;
+        CGFloat maxChipW = MAX(220.0, pw - 24.0);
         for (LMBarButton *ab in attachmentButtons) {
-            CGFloat aw = MIN(220.0, [ab fittingSize].width);
+            CGFloat remW = pw - 12.0 - ax;
+            if (remW < 64.0) {
+                [ab setHidden:YES];
+                continue;
+            }
+            [ab setHidden:NO];
+            CGFloat aw = MIN(MIN(maxChipW, remW), [ab fittingSize].width);
             [ab setFrame:NSMakeRect(ax, cy, aw, 28.0)];
             ax += aw + 6.0;
         }
@@ -2069,6 +2081,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             if ([attKind isEqualToString:@"terminal_error"]) {
                 feedDoc->emptyHeading = [@"Explain or fix the attached error" copy];
                 feedDoc->emptySubtitle = [@"Pick a starter below to pre-fill the composer, or describe what happened before the error." copy];
+            } else if ([attKind isEqualToString:@"image"]) {
+                NSString *lbl = [attTitle length] ? attTitle : @"Screen Inspect";
+                feedDoc->emptyHeading = [[NSString stringWithFormat:@"Inspect %@ with your agent", lbl] copy];
+                feedDoc->emptySubtitle = [@"The cropped image stays private on this device (0600) until you click Send." copy];
             } else if ([attKind isEqualToString:@"ocr"]) {
                 feedDoc->emptyHeading = [@"Inspect screen capture with your agent" copy];
                 feedDoc->emptySubtitle = [@"The extracted screen text stays local on this device until you click Send." copy];
@@ -2604,16 +2620,26 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSArray *atts = dictArr(cur, @"attachments");
     for (NSUInteger i = 0; i < [atts count]; i++) {
         NSDictionary *att = [atts objectAtIndex:i];
+        NSString *aKind = dictStr(att, @"kind");
         NSString *aTitle = dictStr(att, @"title");
-        if (![aTitle length]) aTitle = @"Attached Context";
-        LMBarButton *ab = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        if (![aTitle length]) {
+            aTitle = [aKind isEqualToString:@"image"] ? @"Screen Inspect" : @"Attached Context";
+        }
+        NSString *chipLabel = aTitle;
+        if ([aKind isEqualToString:@"image"] && ![aTitle hasSuffix:@"PNG"]) {
+            chipLabel = [NSString stringWithFormat:@"%@ · PNG", aTitle];
+        }
+        AssistantPayloadButton *ab = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+        ab->payload = [[NSDictionary dictionaryWithObjectsAndKeys:
+            dictStr(att, @"id"), @"attachment_id",
+            [NSNumber numberWithUnsignedInteger:i], @"index", nil] retain];
         [ab setTag:(NSInteger)i];
         [ab setIcon:LMIconClose];
         [ab setTonal:YES];
         [ab setOutlined:YES];
         [ab setTarget:self];
         [ab setAction:@selector(removeContextAttachment:)];
-        [ab configure:[@"Remove " stringByAppendingString:aTitle] label:aTitle selected:NO palette:p];
+        [ab configure:[@"Remove " stringByAppendingString:chipLabel] label:chipLabel selected:NO palette:p];
         [composerArea addSubview:ab];
         [attachmentButtons addObject:ab];
     }
@@ -2867,6 +2893,13 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             if ([ol length]) [outcomeLabels addObject:ol];
         }
     }
+    NSMutableArray *attachmentLabels = [NSMutableArray array];
+    if (c) {
+        for (NSButton *ab in c->attachmentButtons) {
+            NSString *al = [ab title];
+            if ([al length]) [attachmentLabels addObject:al];
+        }
+    }
     return [NSDictionary dictionaryWithObjectsAndKeys:
         @"LumenAssistant", @"app",
         [NSNumber numberWithUnsignedInteger:[controllers count]], @"window_count",
@@ -2881,6 +2914,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         dictStr(t, @"status"), @"status_text",
         [NSNumber numberWithBool:dictBool(t, @"running")], @"running",
         [NSNumber numberWithUnsignedInteger:[msgs count]], @"message_count",
+        [NSNumber numberWithUnsignedInteger:[dictArr(t, @"attachments") count]], @"attachment_count",
+        attachmentLabels, @"attachment_labels",
         [NSNumber numberWithBool:(dictSub(t, @"pending_approval") != nil)], @"has_pending_approval",
         [NSNumber numberWithBool:(pendingQ != nil)], @"has_pending_question",
         dictStr(pendingQ, @"question"), @"pending_question_text",
@@ -2971,6 +3006,14 @@ static NSButton *findConfirmButtonInView(NSView *v) {
         NSString *p = dictStr(args, @"path");
         BOOL ok = [p length] ? [c acceptDroppedFolders:[NSArray arrayWithObject:p]] : NO;
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"remove_attachment"]) {
+        NSInteger idx = dictInt(args, @"index");
+        if (idx >= 0 && (NSUInteger)idx < [c->attachmentButtons count]) {
+            [[c->attachmentButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
     }
     if ([action isEqualToString:@"click_starter"]) {
         NSInteger idx = dictInt(args, @"index");

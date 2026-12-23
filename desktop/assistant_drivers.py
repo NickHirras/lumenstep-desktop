@@ -12,6 +12,7 @@ Supported protocols:
 """
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
 import base64
 import json
@@ -19,6 +20,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -860,10 +862,54 @@ class TurnRequest:
     model: str = ''
     effort: str = ''
     image: bytes = field(default=b'', repr=False)
+    image_paths: list[str] = field(default_factory=list)
 
 
-def _content(req, protocol):
-    blocks = [{'type': 'text', 'text': req.prompt}]
+def read_png_dimensions(source: bytes | Path | str) -> tuple[int, int]:
+    """Read `(width, height)` from a PNG IHDR header without external dependencies."""
+    hdr = b''
+    if isinstance(source, (bytes, bytearray)):
+        hdr = bytes(source[:24])
+    elif isinstance(source, (Path, str)) and str(source):
+        try:
+            with open(source, 'rb') as handle:
+                hdr = handle.read(24)
+        except OSError:
+            return (0, 0)
+    if len(hdr) >= 24 and hdr[:8] == b'\x89PNG\r\n\x1a\n' and hdr[12:16] == b'IHDR':
+        w, h = struct.unpack('>II', hdr[16:24])
+        if w > 0 and h > 0:
+            return (int(w), int(h))
+    return (0, 0)
+
+
+def prompt_with_attached_images(req: TurnRequest) -> str:
+    """Ensure every image in `req.image_paths` is described via `<attached_image ...>` in the prompt."""
+    base = req.prompt or ''
+    if not req.image_paths:
+        return base
+    prefix_blocks: list[str] = []
+    for raw_p in req.image_paths:
+        p_str = str(raw_p or '').strip()
+        if not p_str:
+            continue
+        if f'<attached_image path="{p_str}"' in base:
+            continue
+        w, h = read_png_dimensions(p_str)
+        name = Path(p_str).name or 'inspect.png'
+        meta = f'{name} ({w}×{h}) · PNG' if (w > 0 and h > 0) else f'{name} · PNG'
+        prefix_blocks.append(f'<attached_image path="{p_str}" width="{w}" height="{h}">\n{meta}\n</attached_image>')
+    parts = [*prefix_blocks]
+    if base.strip():
+        parts.append(base)
+    elif parts:
+        parts.append('Inspect the attached image and help with what is shown.')
+    return '\n\n'.join(parts)
+
+
+def _content(req: TurnRequest, protocol: str, *, supports_acp_image: bool = True) -> list[dict]:
+    full_prompt = prompt_with_attached_images(req)
+    blocks: list[dict] = [{'type': 'text', 'text': full_prompt}]
     if req.image:
         data = base64.b64encode(req.image).decode('ascii')
         if protocol == 'claude_stream':
@@ -875,6 +921,39 @@ def _content(req, protocol):
         else:
             raise ValueError('This provider cannot accept images.')
         blocks.insert(0, image)
+    if req.image_paths:
+        if protocol == 'codex_app_server':
+            for raw_p in req.image_paths:
+                if raw_p:
+                    blocks.append({'type': 'localImage', 'path': str(raw_p)})
+        elif protocol == 'claude_stream' or (protocol == 'acp' and supports_acp_image):
+            img_blocks: list[dict] = []
+            for raw_p in req.image_paths:
+                p_obj = Path(raw_p) if raw_p else None
+                if p_obj is not None and p_obj.is_file():
+                    try:
+                        raw_b = p_obj.read_bytes()
+                        if 0 < len(raw_b) <= 8 * 1024 * 1024:
+                            mime = 'image/png' if raw_b[:8] == b'\x89PNG\r\n\x1a\n' else 'image/jpeg'
+                            if protocol == 'claude_stream':
+                                img_blocks.append({
+                                    'type': 'image',
+                                    'source': {
+                                        'type': 'base64',
+                                        'media_type': mime,
+                                        'data': base64.b64encode(raw_b).decode('ascii'),
+                                    },
+                                })
+                            else:
+                                img_blocks.append({
+                                    'type': 'image',
+                                    'mimeType': mime,
+                                    'data': base64.b64encode(raw_b).decode('ascii'),
+                                })
+                    except OSError:
+                        pass
+            if img_blocks:
+                blocks = [*img_blocks, *blocks]
     return blocks
 
 
@@ -959,7 +1038,7 @@ def build_grok_command(binary: str, req: TurnRequest) -> list[str]:
     cmd = [
         binary,
         '-p',
-        req.prompt,
+        prompt_with_attached_images(req),
         '--output-format', 'stream-json',
         '--include-partial-messages',
         '--cwd', req.cwd,
@@ -982,6 +1061,17 @@ def build_grok_command(binary: str, req: TurnRequest) -> list[str]:
 # ============================================================================
 # Active Turn Runners
 # ============================================================================
+
+def _close_proc_pipes(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
 
 class BaseTurnHandle:
     def __init__(self):
@@ -1289,7 +1379,8 @@ def run_acp_turn(
             },
             timeout=20.0,
         )
-        if req.image and not hello.get('agentCapabilities', {}).get('promptCapabilities', {}).get('image'):
+        supports_acp_image = bool(hello.get('agentCapabilities', {}).get('promptCapabilities', {}).get('image'))
+        if req.image and not supports_acp_image:
             raise RuntimeError('The connected ACP agent does not accept images.')
         mcp_env = []
         if req.mcp_session_token:
@@ -1323,7 +1414,7 @@ def run_acp_turn(
                 _rpc('session/set_model', {'sessionId': session_id, 'modelId': target_mid}, timeout=10.0)
         result = _rpc(
             'session/prompt',
-            {'sessionId': session_id, 'prompt': _content(req, 'acp')},
+            {'sessionId': session_id, 'prompt': _content(req, 'acp', supports_acp_image=supports_acp_image)},
             timeout=600.0,
         )
         if result.get('stopReason') in ('cancelled', 'max_tokens', 'max_turn_requests', 'refusal'):
@@ -1624,6 +1715,7 @@ def run_fixture_turn(
                 mcp_proc.wait(timeout=2.0)
             except Exception:
                 pass
+            _close_proc_pipes(mcp_proc)
 
     hold_ms = int(spec.get('hold_ms') or 0)
     if hold_ms > 0:
@@ -1633,7 +1725,19 @@ def run_fixture_turn(
                 return 'Stopped.'
             time.sleep(0.05)
 
-    reply_text = str(spec.get('model_replies', {}).get(req.model) or spec.get('reply') or f'Completed: {req.prompt}')
+    full_prompt = prompt_with_attached_images(req)
+    reply_text = str(spec.get('model_replies', {}).get(req.model) or spec.get('reply') or f'Completed: {full_prompt}')
+    if req.image_paths:
+        img_labels = []
+        for raw_p in req.image_paths:
+            p_obj = Path(raw_p)
+            w, h = read_png_dimensions(p_obj)
+            if w > 0 and h > 0:
+                img_labels.append(f'{p_obj.name} ({w}×{h})')
+            else:
+                img_labels.append(p_obj.name)
+        noun = 'image' if len(req.image_paths) == 1 else 'images'
+        reply_text = f"[Received {len(req.image_paths)} {noun}: {', '.join(img_labels)}]\n{reply_text}"
     if tool_outputs and spec.get('append_tool_output'):
         reply_text += '\n' + '\n'.join(tool_outputs)
 

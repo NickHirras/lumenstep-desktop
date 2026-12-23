@@ -46,6 +46,7 @@ from assistant_drivers import (
     execute_provider_turn,
     format_effort_label,
     probe_provider_status,
+    read_png_dimensions,
     resolve_lumen_mcp_command,
 )
 
@@ -100,6 +101,18 @@ def starter_prompts_for_thread(
                 'Explain the root cause and suggest a safe fix',
                 'Find where this error originates in the attached folder' if folders else 'Show step-by-step troubleshooting commands',
                 'Draft a concise bug note in Editor',
+            ]
+        if kind == 'image':
+            if str(first.get('text') or '').strip():
+                return [
+                    'Summarize this screen capture and extract key details',
+                    'Turn any table or chart in this capture into Markdown',
+                    'Explain any errors, UI controls, or code in this image',
+                ]
+            return [
+                'Describe what is shown in this screen capture',
+                'Turn this chart or diagram into a Markdown table',
+                'Explain the UI, equation, or visual details in this image',
             ]
         if kind == 'ocr':
             return [
@@ -665,6 +678,172 @@ class AssistantBroker:
         base.mkdir(parents=True, exist_ok=True)
         return base
 
+    def _inspect_stage_dir_locked(self, thread_id: str) -> Path:
+        if self.personal:
+            stage_dir = self._scratch_root() / thread_id
+        else:
+            preview_root = self.runtime_dir / 'lumen-assistant-preview'
+            preview_root.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(preview_root, 0o700)
+            except OSError:
+                pass
+            stage_dir = preview_root / thread_id
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(stage_dir, 0o700)
+        except OSError:
+            pass
+        return stage_dir
+
+    def _unlink_staged_attachment_locked(self, att: dict) -> bool:
+        if not isinstance(att, dict):
+            return False
+        raw_path = str(att.get('image_path') or '').strip()
+        if not raw_path:
+            return False
+        try:
+            candidate = Path(raw_path)
+            if candidate.is_symlink():
+                return False
+            resolved = candidate.resolve()
+        except OSError:
+            return False
+        allowed_roots = [
+            (self.home_dir / 'LumenStep/Assistant').resolve(),
+            (self.runtime_dir / 'lumen-assistant-preview').resolve(),
+        ]
+        if (
+            resolved.name.startswith('inspect-')
+            and resolved.suffix.lower() == '.png'
+            and any(root in resolved.parents for root in allowed_roots)
+        ):
+            try:
+                if resolved.is_file():
+                    resolved.unlink()
+                    return True
+            except OSError:
+                return False
+        return False
+
+    def stage_inspect_attachment(
+        self,
+        *,
+        png_bytes: bytes | None = None,
+        ocr_text: str = '',
+        width: int = 0,
+        height: int = 0,
+        region_label: str = '',
+        prompt: str | None = None,
+        thread_id: str | None = None,
+        new_thread: bool = False,
+        open_ui: bool = True,
+    ) -> dict:
+        """Stage a private 0600 cropped Screen Inspect PNG + OCR text locally without network activity."""
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        clean_ocr = (ocr_text or '').strip()
+        has_png = isinstance(png_bytes, (bytes, bytearray)) and len(png_bytes) > 0
+        if not has_png and not clean_ocr:
+            raise ValueError('Nothing to attach from Screen Inspect.')
+        if has_png and len(png_bytes) > 16 * 1024 * 1024:
+            raise ValueError('Inspected image exceeds maximum size.')
+
+        w, h = int(width or 0), int(height or 0)
+        if has_png and (w <= 0 or h <= 0):
+            w, h = read_png_dimensions(png_bytes)
+
+        with self._lock:
+            target_t = None
+            if thread_id:
+                target_t = self._find_thread_locked(thread_id)
+            if target_t is None:
+                if new_thread or (self.threads and (self.threads[0]['messages'] or self.threads[0].get('running'))):
+                    target_t = self._create_thread_locked()
+                else:
+                    if not self.threads:
+                        self._create_thread_locked()
+                    target_t = self._find_thread_locked(self.active_thread_id) or self.threads[0]
+            tid = target_t['id']
+            self.active_thread_id = tid
+            att_id = f'att-{uuid.uuid4().hex[:8]}'
+
+            if has_png:
+                stage_dir = self._inspect_stage_dir_locked(tid)
+                token = uuid.uuid4().hex[:12]
+                img_path = stage_dir / f'inspect-{token}.png'
+                _atomic_write_private(img_path, bytes(png_bytes), 0o600)
+                os.chmod(img_path, 0o600)
+                dim_label = (region_label or '').strip() or (f'{w}×{h}' if (w > 0 and h > 0) else '')
+                title = f'Screen Inspect ({dim_label})' if dim_label else 'Screen Inspect'
+                att = {
+                    'id': att_id,
+                    'kind': 'image',
+                    'title': title,
+                    'image_path': str(img_path),
+                    'width': w,
+                    'height': h,
+                    'size_bytes': len(png_bytes),
+                    'text': clean_ocr,
+                }
+            else:
+                att = {
+                    'id': att_id,
+                    'kind': 'ocr',
+                    'title': 'Screen Inspect OCR',
+                    'text': clean_ocr,
+                }
+
+            target_t.setdefault('attachments', []).append(att)
+            if prompt:
+                target_t['draft_text'] = prompt
+            self._save_threads_locked()
+
+        if open_ui:
+            self.show(thread_id=tid)
+        else:
+            self._broadcast_state()
+        return {'ok': True, 'thread_id': tid, 'attachment': dict(att)}
+
+    def remove_attachment(
+        self,
+        thread_id: str,
+        attachment_id: str = '',
+        index: int = -1,
+    ) -> bool:
+        """Remove a staged attachment from `thread_id`, unlinking any staged scratch PNG."""
+        removed_any = False
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is None:
+                return False
+            atts = list(t.get('attachments') or ())
+            if not atts:
+                return False
+            to_remove: list[dict] = []
+            clean_aid = str(attachment_id or '').strip()
+            if clean_aid:
+                hit_idx = next((i for i, a in enumerate(atts) if isinstance(a, dict) and a.get('id') == clean_aid), -1)
+                if hit_idx >= 0:
+                    to_remove.append(atts.pop(hit_idx))
+            elif 0 <= int(index) < len(atts):
+                to_remove.append(atts.pop(int(index)))
+            else:
+                to_remove.extend(a for a in atts if isinstance(a, dict))
+                atts = []
+            if not to_remove:
+                return False
+            for item in to_remove:
+                self._unlink_staged_attachment_locked(item)
+            t['attachments'] = atts
+            removed_any = True
+            self._save_threads_locked()
+        if removed_any:
+            self._broadcast_state()
+        return removed_any
+
+    removeAttachment = remove_attachment
+
     def _default_thread_cwd_and_folders(self, thread_id: str, full_access: bool) -> tuple[str, list[str]]:
         scratch = self._scratch_root() / thread_id
         scratch.mkdir(parents=True, exist_ok=True)
@@ -1094,17 +1273,54 @@ class AssistantBroker:
                 mcp.set_enabled(True)
 
             full_prompt_parts = []
+            image_paths: list[str] = []
             for att in attachments:
-                if isinstance(att, dict) and att.get('text'):
+                if not isinstance(att, dict):
+                    continue
+                att_kind = str(att.get('kind') or '').strip().lower()
+                img_path = str(att.get('image_path') or '').strip()
+                if att_kind == 'image' and img_path:
+                    image_paths.append(img_path)
+                    w = int(att.get('width') or 0)
+                    h = int(att.get('height') or 0)
+                    if w <= 0 or h <= 0:
+                        w, h = read_png_dimensions(img_path)
+                    sz = int(att.get('size_bytes') or 0)
+                    label = str(att.get('title') or (f'Screen Inspect ({w}×{h})' if (w and h) else 'Screen Inspect'))
+                    meta_bits = [f'{label} · PNG']
+                    if sz > 0:
+                        meta_bits.append(f'({sz} bytes)')
+                    body_lines = [' '.join(meta_bits)]
+                    ocr_txt = str(att.get('text') or '').strip()
+                    if ocr_txt:
+                        body_lines.append(f'Recognized OCR text:\n{ocr_txt}')
+                    full_prompt_parts.append(
+                        f'<attached_image path="{img_path}" width="{w}" height="{h}">\n'
+                        + '\n'.join(body_lines)
+                        + '\n</attached_image>'
+                    )
+                elif att.get('text'):
                     label = str(att.get('title') or att.get('kind') or 'Context')
                     full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
             if clean_prompt:
                 full_prompt_parts.append(clean_prompt)
+            elif image_paths:
+                full_prompt_parts.append('Inspect the attached image and help with what is shown.')
             full_prompt = '\n\n'.join(full_prompt_parts)
 
-            if thread['title'] == 'New Thread' and clean_prompt:
-                first_line = clean_prompt.splitlines()[0].strip()
-                thread['title'] = (first_line[:38] + '…') if len(first_line) > 39 else first_line
+            if thread['title'] == 'New Thread':
+                if clean_prompt:
+                    first_line = clean_prompt.splitlines()[0].strip()
+                    thread['title'] = (first_line[:38] + '…') if len(first_line) > 39 else first_line
+                elif attachments and isinstance(attachments[0], dict) and attachments[0].get('title'):
+                    att_t = str(attachments[0]['title']).strip()
+                    thread['title'] = (att_t[:38] + '…') if len(att_t) > 39 else att_t
+
+            fallback_user_label = '(Attached context)'
+            if not clean_prompt and attachments and isinstance(attachments[0], dict):
+                first_title = str(attachments[0].get('title') or '').strip()
+                if first_title:
+                    fallback_user_label = f'({first_title})'
 
             thread['attachments'] = []
             thread['draft_text'] = ''
@@ -1112,9 +1328,9 @@ class AssistantBroker:
                 {
                     'id': f'm-{uuid.uuid4().hex[:8]}',
                     'role': 'user',
-                    'text': clean_prompt or '(Attached context)',
+                    'text': clean_prompt or fallback_user_label,
                     'attached_count': len(attachments) + int(bool(console_image)),
-                    'attached_image': bool(console_image),
+                    'attached_image': bool(console_image or image_paths),
                     'tools': [],
                 }
             )
@@ -1177,6 +1393,13 @@ class AssistantBroker:
             attached_dirs = list(thread.get('attached_folders') or ())
             if full_acc and str(self.home_dir) not in attached_dirs:
                 attached_dirs = [str(self.home_dir), *attached_dirs]
+            for img_p in image_paths:
+                img_dir = str(Path(img_p).parent)
+                if img_dir and img_dir != cwd and img_dir not in attached_dirs:
+                    attached_dirs.append(img_dir)
+                staged_dirs = thread.setdefault('_staged_image_dirs', [])
+                if img_dir and img_dir not in staged_dirs:
+                    staged_dirs.append(img_dir)
 
             turn_req = TurnRequest(
                 prompt=full_prompt,
@@ -1190,6 +1413,7 @@ class AssistantBroker:
                 remote_session_id=str(thread.get('remote_session_id') or ''),
                 model=mid,
                 effort=eff,
+                image_paths=image_paths,
             )
             self._save_threads_locked()
 
@@ -1214,6 +1438,9 @@ class AssistantBroker:
                 if cwd:
                     roots.append(cwd)
                 for f in t.get('attached_folders') or ():
+                    if isinstance(f, str) and f.strip() and f not in roots:
+                        roots.append(f)
+                for f in t.get('_staged_image_dirs') or ():
                     if isinstance(f, str) and f.strip() and f not in roots:
                         roots.append(f)
                 return roots
@@ -2047,6 +2274,12 @@ class AssistantBroker:
         elif op == 'close_thread':
             self.stop_turn(tid)
             with self._lock:
+                closing = [t for t in self.threads if t['id'] == tid or str(t.get('numeric_id')) == tid]
+                for ct in closing:
+                    if not ct.get('messages'):
+                        for att in ct.get('attachments') or ():
+                            if isinstance(att, dict):
+                                self._unlink_staged_attachment_locked(att)
                 self.threads = [t for t in self.threads if t['id'] != tid and str(t.get('numeric_id')) != tid]
                 if not self.threads:
                     self._create_thread_locked()
@@ -2129,18 +2362,14 @@ class AssistantBroker:
                         t['cwd'] = str(self._scratch_root() / t['id'])
                     self._save_threads_locked()
             self._broadcast_state()
-        elif op == 'clear_attachment':
-            idx = int(msg.get('index', -1))
-            with self._lock:
-                t = self._find_thread_locked(tid)
-                if t is not None:
-                    atts = t.get('attachments') or []
-                    if 0 <= idx < len(atts):
-                        atts.pop(idx)
-                    else:
-                        t['attachments'] = []
-                    self._save_threads_locked()
-            self._broadcast_state()
+        elif op in ('removeAttachment', 'remove_attachment', 'clear_attachment'):
+            raw_idx = msg.get('index', -1)
+            idx = int(raw_idx) if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else -1
+            self.remove_attachment(
+                tid,
+                attachment_id=str(msg.get('attachment_id') or ''),
+                index=idx,
+            )
         elif op == 'save_draft':
             with self._lock:
                 t = self._find_thread_locked(tid)
