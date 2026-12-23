@@ -2005,6 +2005,27 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     [self showToast:[NSString stringWithFormat:@"Opened %@ in Editor", [draftPath lastPathComponent]]];
 }
 
+// Keeps the selected recording, or a Quick Voice Memo card when there is none.
+- (void)keepOnDesktop:(id)sender {
+    (void)sender;
+    LRRecording *sel = [self selectedRecording];
+    NSMutableString *spoken = [NSMutableString string];
+    for (LRTranscriptSegment *segment in [sel segments]) {
+        if ([spoken length] >= 280) break;
+        for (NSString *word in [[segment text] componentsSeparatedByCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]])
+            if ([word length]) [spoken appendFormat:[spoken length] ? @" %@" : @"%@", word];
+    }
+    NSString *excerpt = [spoken length] > 280
+        ? [spoken substringToIndex:[spoken rangeOfComposedCharacterSequenceAtIndex:280].location] : spoken;
+    int result = LMWidgetPinObject(@"recording", [NSDictionary dictionaryWithObjectsAndKeys:
+        sel ? [sel title] ?: @"" : @"Quick Voice Memo", @"title",
+        [sel recordingId] ?: @"", @"recording_id",
+        (sel ? [store audioPathForRecording:sel] : nil) ?: @"", @"path",
+        [sel formattedDuration] ?: @"", @"duration", excerpt, @"excerpt", nil]);
+    [self showToast:LMWidgetSendMessage(result)];
+}
+
 - (void)exportMarkdown:(id)sender {
     (void)sender;
     LRRecording *sel = [self selectedRecording];

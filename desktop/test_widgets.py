@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import socket
 import subprocess
@@ -20,6 +21,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lumen_mcp
+import widget_producers
 import widgets
 
 
@@ -899,6 +901,213 @@ def load(ctx):
         prior.assert_called_once_with()
         broker.shutdown()
         self.assertIs(svc.on_change, prior)
+
+    def _producer_broker(self) -> tuple[widgets.WidgetBroker, Path, Mock]:
+        for name in ('LUMEN_READER_DATA_DIR', 'LUMEN_RECORDER_DATA_DIR', 'LUMEN_MAIL_DATA_DIR', 'XDG_STATE_HOME'):
+            patcher = patch.dict(os.environ)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            os.environ.pop(name, None)
+        opened = Mock()
+        broker, root = self._widget_broker(SimpleNamespace(open=opened))
+        return broker, root, opened
+
+    def _pin(self, broker: widgets.WidgetBroker, **msg) -> tuple[str, widgets.PlacedWidget]:
+        result = broker._handle_client_op({'op': 'pin_object', **msg})
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['validation']['cell_count'], 12)
+        self.assertEqual(result['size'], 'wide')
+        return result['widget_id'], broker._placed[result['widget_id']]
+
+    def test_18_producer_bundles_validate_and_need_an_explicit_grant(self) -> None:
+        for kind, source in widget_producers.KIND_SOURCES.items():
+            with self.subTest(kind=kind):
+                bundle = widget_producers.build_bundle(kind)
+                result = widgets.validate_widget_bundle(bundle)
+                self.assertTrue(result['valid'], result['errors'])
+                self.assertEqual(result['cell_count'], 12)
+                self.assertTrue(all(cell['passed'] for cell in result['cells']))
+                self.assertLess(result['elapsed_ms'], 100)
+                self.assertIn(source, widgets.PRIVATE_LOCAL_SOURCES)
+
+                networked = {**bundle, 'grants': {**bundle['grants'], 'hosts': ['example.org']}}
+                self.assertIn('Taint-isolation', str(widgets.validate_widget_bundle(networked)['errors']))
+                ungranted = {**bundle, 'grants': {}}
+                self.assertIn('explicit local source grant', str(widgets.validate_widget_bundle(ungranted)['errors']))
+
+    def test_19_reader_feed_follows_the_library_without_its_address(self) -> None:
+        broker, root, opened = self._producer_broker()
+        library = root / 'reader' / 'Library.plist'
+        library.parent.mkdir()
+
+        def save(*articles):
+            library.write_bytes(plistlib.dumps({'schemaVersion': 1, 'feeds': [
+                {'feedId': 'other', 'title': 'Other', 'articles': []},
+                {'feedId': 'f1', 'title': 'Field Notes', 'feedURL': 'https://example.org/rss?token=SECRET',
+                 'articles': list(articles)},
+            ]}))
+
+        save({'articleId': 'a1', 'title': 'First <b>light</b>\u202e', 'publishedAt': 1000.0, 'read': True},
+             {'articleId': 'a2', 'title': 'Second', 'publishedAt': 2000.0, 'read': False})
+        wid, card = self._pin(broker, kind='feed', title='Field Notes', feed_id='f1',
+                              feed_url='https://example.org/rss?token=SECRET', store_path=str(library),
+                              unread_count=9, latest_title='Pinned headline')
+        self.assertEqual(card.last_good_data['status'], '1 unread')
+        self.assertEqual([row['title'] for row in card.last_good_data['headlines']], ['Second', 'First light'])
+        self.assertNotIn('SECRET', json.dumps(broker.snapshot_for_ui()))
+        self.assertTrue(broker.perform_widget_action(wid, 'reader.open')['ok'])
+        opened.assert_called_once_with('Reader', args=['-SelectArticle', 'a2'])
+
+        save({'articleId': 'a3', 'title': 'Third', 'publishedAt': 3000.0, 'read': True})
+        broker._on_source_data_event(wid)
+        self.assertEqual(card.last_good_data['status'], 'All read')
+        self.assertEqual(card.last_good_data['headlines'][0]['title'], 'Third')
+
+        # A damaged or missing library keeps the pinned fields.
+        library.write_bytes(b'<plist><dict>')
+        broker._on_source_data_event(wid)
+        self.assertEqual(card.last_good_data['headlines'][0]['title'], 'Pinned headline')
+        self.assertEqual(card.last_good_data['unread'], 9)
+        self.assertEqual(card.last_error, '')
+
+        broker.is_locked = lambda: True
+        locked = broker.snapshot_for_ui()['widgets']
+        self.assertFalse(any(item['visible'] for item in locked))
+        self.assertFalse(broker.perform_widget_action(wid, 'reader.open')['ok'])
+
+    def test_20_recorder_memo_and_quick_capture(self) -> None:
+        broker, root, opened = self._producer_broker()
+        requests = []
+        broker._request_app = lambda *request: requests.append(request)
+        quick, quick_card = self._pin(broker, kind='recording', title='Quick Voice Memo', recording_id='', path='',
+                                      duration='', excerpt='')
+        self.assertEqual(quick_card.last_good_data['title'], 'Quick Voice Memo')
+        self.assertEqual(quick_card.last_good_data['detail'], 'Ready to record')
+        broker.perform_widget_action(quick, 'recorder.open')
+        opened.assert_called_once_with('Recorder', args=None)
+        self.assertEqual(requests, [])
+        broker.perform_widget_action(quick, 'recorder.new_memo')
+        self.assertEqual(requests.pop(), ('Recorder', 'start_recording', {'source': 'microphone'},
+                                          ['-CaptureSource', 'microphone', '-StartRecordingOnLaunch']))
+
+        store = root / 'Elsewhere/LumenRecorder'
+        store.mkdir(parents=True)
+        (store / 'index.json').write_text(json.dumps({'version': 1, 'recordings': [
+            {'recording_id': 'r1', 'title': 'Trail plan', 'created_at': 1000, 'formatted_duration': '01:24',
+             'segments': [{'text': 'Meet at the  gate.'}, {'text': 'Bring water.'}]},
+            {'recording_id': 'r2', 'title': 'Groceries', 'created_at': 2000, 'formatted_duration': '00:09',
+             'segments': []},
+        ]}), encoding='utf-8')
+        pinned, card = self._pin(broker, kind='recording', title='Trail plan', recording_id='r1',
+                                 path=str(store / 'recordings/r1.wav'), duration='01:24', excerpt='Meet')
+        self.assertEqual(card.settings['store_path'], str(store / 'index.json'))
+        self.assertEqual(card.last_good_data['excerpt'], 'Meet at the gate. Bring water.')
+        self.assertTrue(card.last_good_data['detail'].startswith('01:24'))
+        broker.perform_widget_action(pinned, 'recorder.open')
+        self.assertEqual(requests.pop(), ('Recorder', 'open_recording', {'recording_id': 'r1'},
+                                          ['-SelectRecording', 'r1']))
+        with patch.dict(os.environ, {'LUMEN_RECORDER_DATA_DIR': str(store)}):
+            broker._on_source_data_event(quick)
+        self.assertEqual(quick_card.last_good_data['label'], 'Latest memo')
+        self.assertEqual(quick_card.last_good_data['title'], 'Groceries')
+
+        (store / 'index.json').write_text('{"recordings": []}', encoding='utf-8')
+        broker._on_source_data_event(pinned)
+        self.assertEqual(card.last_good_data['detail'], 'No longer in Recorder')
+        # Another card cannot borrow the button that turns on the microphone.
+        clock = self._install_template(broker, 'daily-question')
+        broker.perform_widget_action(clock, 'recorder.new_memo')
+        self.assertEqual(requests, [])
+
+    def test_21_running_app_is_asked_before_it_is_opened(self) -> None:
+        broker, _root, opened = self._producer_broker()
+        for reply, expected in (('{"ok": true}', None), ('{"ok": false}', ['-New']), ('broken', ['-New'])):
+            with self.subTest(reply=reply):
+                opened.reset_mock()
+                bus = Mock()
+                bus.call_finish.return_value.unpack.return_value = (reply,)
+                bus.call.side_effect = lambda *args: args[-1](bus, None)
+                with patch.object(widgets.Gio, 'bus_get_sync', return_value=bus):
+                    broker._request_app('Recorder', 'start_recording', {}, ['-New'])
+                self.assertEqual(bus.call.call_args.args[:4], (
+                    'org.lumenstep.recorder', '/org/lumenstep/recorder', 'org.lumenstep.MCP', 'Perform'))
+                opened.assert_called_once_with('Recorder', args=expected)
+
+    def test_22_mail_thread_watches_local_mail_and_drafts_replies(self) -> None:
+        broker, root, opened = self._producer_broker()
+        mailbox = root / 'Mailboxes' / 'Inbox'
+        mailbox.parent.mkdir()
+
+        def message(ident, sender, subject, date, body, headers=''):
+            return (f'From x@example.org Mon Dec 21 10:00:00 2026\nFrom: {sender}\nSubject: {subject}\n'
+                    f'Message-ID: {ident}\nDate: {date}\n{headers}\n{body}\n\n')
+
+        first = message('<one@example.org>', 'Alex Morgan <alex@example.org>', 'Cabin',
+                        'Mon, 21 Dec 2026 10:00:00 +0000', 'The cabin is ours.')
+        noise = message('<two@example.org>', 'Sam <sam@example.org>', 'Quote',
+                        'Wed, 23 Dec 2026 10:00:00 +0000', 'I saw <one@example.org> mentioned.')
+        mailbox.write_text(first + noise, encoding='utf-8')
+        pin = {'kind': 'mail_thread', 'subject': 'Cabin', 'sender': 'Alex Morgan', 'sender_email': 'alex@example.org',
+               'thread_id': '<one@example.org>', 'mailbox_path': str(mailbox),
+               'snippet': '<p>Pinned <script>steal()</script>text</p>'}
+        wid, card = self._pin(broker, **pin)
+        self.assertEqual(card.settings['snippet'], 'Pinned text')
+        self.assertEqual(card.last_good_data['snippet'], 'The cabin is ours.')
+
+        reply = message('<three@example.org>', '=?utf-8?q?Zo=C3=AB?= <zoe@example.org>', 'Re: Cabin',
+                        'Tue, 22 Dec 2026 10:00:00 +0000', 'I can drive.',
+                        'In-Reply-To: <one@example.org>\nReferences: <one@example.org>\n')
+        mailbox.write_text(first + noise + reply, encoding='utf-8')
+        broker._on_source_data_event(wid)
+        self.assertEqual(card.last_good_data, {'subject': 'Re: Cabin', 'sender': 'Zoë', 'snippet': 'I can drive.'})
+
+        # The reply still goes to the person whose message was pinned.
+        result = broker.perform_widget_action(wid, 'mail.compose_draft', dropped_text='See you & bye')
+        self.assertTrue(result['draft']['unsent'])
+        opened.assert_called_once_with('Mail', args=['mailto:alex@example.org?subject=Re%3A%20Cabin'
+                                                     '&body=See%20you%20%26%20bye'])
+
+        # Dropped files become copies in Mail's own unsent draft store.
+        opened.reset_mock()
+        note = root / 'Map.txt'
+        note.write_text('North', encoding='utf-8')
+        for action in ('mail.compose_draft', 'files.drop_copy'):
+            result = broker.perform_widget_action(wid, action, dropped_paths=[str(note)])
+            self.assertEqual(result['draft']['attachments'], ['Map.txt'])
+        url = opened.call_args.kwargs['args'][0]
+        drafts = root / '.local/state/lumenstep/mail/drafts'
+        self.assertEqual(len(list(drafts.iterdir())), 2)
+        path = drafts / f"draft-{url.removeprefix('lumen-draft:')}.json"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        draft = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(draft['files'], [{'name': 'Map.txt', 'data': 'Tm9ydGg=', 'size': 5}])
+        self.assertEqual((draft['to'], draft['delivery']), ('alex@example.org', ''))
+
+        # Credentials, links and folders never reach a draft.
+        opened.reset_mock()
+        (root / '.ssh').mkdir()
+        key = root / '.ssh/id_test'
+        key.write_text('private', encoding='utf-8')
+        link = root / 'Harmless.txt'
+        link.symlink_to(key)
+        for denied in (key, link, root / 'Mailboxes', root / 'missing'):
+            with self.subTest(denied=denied.name):
+                self.assertFalse(broker.perform_widget_action(
+                    wid, 'mail.compose_draft', dropped_paths=[str(note), str(denied)])['ok'])
+        self.assertEqual(len(list(drafts.iterdir())), 2)
+        opened.assert_not_called()
+
+        _, shielded = self._pin(broker, **{**pin, 'mailbox_path': str(key), 'sender_email': 'x@example.org?bcc=y@z.org'})
+        self.assertEqual(shielded.settings['mailbox_path'], '')
+        self.assertEqual(shielded.settings['sender_email'], '')
+        self.assertEqual(shielded.last_good_data['snippet'], 'Pinned text')
+
+        # An exported card carries none of the pinned message.
+        archive = root / 'thread.lumenwidget'
+        self.assertTrue(broker.export_widget_bundle(wid, archive)['ok'])
+        for private in ('alex@example.org', 'one@example.org', 'Cabin', str(root)):
+            self.assertNotIn(private, archive.read_text(encoding='utf-8'))
+        self.assertTrue(broker.import_widget_preview(archive, raise_studio=False)['ok'])
 
 
 def _wait_until(predicate, timeout: float = 12.0, step: float = 0.1):

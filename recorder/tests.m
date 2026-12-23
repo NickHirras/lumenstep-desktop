@@ -308,6 +308,47 @@ int main(int argc, const char *argv[]) {
         }
     }
 
+    // Keep on Desktop pins the selected recording, or Quick Voice Memo without one.
+    {
+        setenv("LUMEN_WIDGETS_LAUNCHER", "/nonexistent", 1);
+        NSString *queue = [runDir stringByAppendingPathComponent:@"lumen-widgets-pending.jsonl"];
+        LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"pin"]] autorelease];
+        [store seedDemoRecordingsIfNeeded:YES];
+        LRRecorderController *ctrl = [[[LRRecorderController alloc] initWithStore:store headless:YES] autorelease];
+        LRRecording *memo = [store recordingForId:@"demo-memo-release-notes"];
+        [ctrl selectRecording:memo moveToDetail:NO];
+        [ctrl keepOnDesktop:nil];
+        NSData *line = [NSData dataWithContentsOfFile:queue];
+        NSDictionary *pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
+        CHECK([[pin objectForKey:@"kind"] isEqual:@"recording"] &&
+              [[pin objectForKey:@"recording_id"] isEqual:@"demo-memo-release-notes"] &&
+              [[pin objectForKey:@"title"] isEqual:[memo title]] &&
+              [[pin objectForKey:@"duration"] isEqual:[memo formattedDuration]],
+              "Keep on Desktop pins the selected recording");
+        NSString *excerpt = [pin objectForKey:@"excerpt"];
+        CHECK([excerpt length] > 0 && [excerpt length] <= 280 && [excerpt rangeOfString:@"\n"].location == NSNotFound,
+              "Pinned excerpt is one bounded line");
+        unlink([queue fileSystemRepresentation]);
+
+        // The session harness asks for sample recordings, which would fill this library.
+        unsetenv("LUMEN_RECORDER_DEMO");
+        LRStore *emptyStore = [[[LRStore alloc]
+            initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"empty"]] autorelease];
+        LRRecorderController *quick = [[[LRRecorderController alloc] initWithStore:emptyStore headless:YES] autorelease];
+        NSMenuItem *keep = [[[NSMenuItem alloc] initWithTitle:@"Keep on Desktop"
+            action:@selector(keepOnDesktop:) keyEquivalent:@""] autorelease];
+        CHECK([quick selectedRecording] == nil && [quick validateMenuItem:keep],
+              "Keep on Desktop stays available with an empty library");
+        [quick keepOnDesktop:nil];
+        line = [NSData dataWithContentsOfFile:queue];
+        pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
+        CHECK([[pin objectForKey:@"title"] isEqual:@"Quick Voice Memo"] &&
+              [[pin objectForKey:@"recording_id"] isEqual:@""] && [[pin objectForKey:@"path"] isEqual:@""],
+              "An empty library pins the Quick Voice Memo card");
+        unlink([queue fileSystemRepresentation]);
+        unsetenv("LUMEN_WIDGETS_LAUNCHER");
+    }
+
     // Clean up temporary directory
     [[NSFileManager defaultManager] removeItemAtPath:baseDir error:NULL];
 

@@ -361,6 +361,21 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
     if (ps) [ps setTextScale:scale touch:touch rightToLeft:rtl];
 }
 
+// The selected subscription, or the one the selected article came from.
+- (LRFeed *)desktopFeed {
+    return [store feedWithId:selectedFeedId ?: [[self selectedArticle] feedId]];
+}
+- (void)keepOnDesktop:(id)sender {
+    (void)sender;
+    LRFeed *feed = [self desktopFeed];
+    if (!feed) return;
+    int result = LMWidgetPinObject(@"feed", [NSDictionary dictionaryWithObjectsAndKeys:
+        [feed title] ?: @"", @"title", [feed feedId] ?: @"", @"feed_id",
+        [feed feedURL] ?: @"", @"feed_url", [store storagePath] ?: @"", @"store_path",
+        [NSNumber numberWithUnsignedInteger:[feed unreadCount]], @"unread_count",
+        [[[feed articles] firstObject] title] ?: @"", @"latest_title", nil]);
+    [self setBanner:LMWidgetSendMessage(result) isError:result == LMWidgetSendFailed];
+}
 - (BOOL)available:(SEL)action {
     if (form || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if ([store libraryUnreadable] && (sel_isEqual(action,@selector(showSubscribePanel:)) ||
@@ -390,6 +405,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
     if (sel_isEqual(action,@selector(unsubscribeSelectedFeed:)) ||
         sel_isEqual(action,@selector(showFeedSettingsPanel:)))
         return selectedFeedId != nil && ![store libraryUnreadable];
+    if (sel_isEqual(action,@selector(keepOnDesktop:))) return [self desktopFeed] != nil;
     if (sel_isEqual(action,@selector(restoreSubscription:))) return [[store removedFeeds] count]>0;
     if (sel_isEqual(action,@selector(undo:))) return ![searchField currentEditor] && [history canUndo];
     if (sel_isEqual(action,@selector(redo:))) return ![searchField currentEditor] && [history canRedo];

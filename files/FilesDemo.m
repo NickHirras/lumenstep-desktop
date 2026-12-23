@@ -3844,8 +3844,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
     if (sender != nil && [ext isEqual:@"lumenwidget"]) {
-        int result = lumenSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
-            @"widget_import_preview", @"op", path, @"path", nil]);
+        int result = LMWidgetImportBundlePreview(path);
         if (!result) [self showStatus:@"Could not reach Widgets"];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesWidgetPreview: result=%d path=%@", result, path);
         return;
@@ -6809,9 +6808,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (void)applyKeepOnDesktopForPath:(NSString *)path
 {
     if (!path) return;
-    int result = lumenSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
-        @"drop_bind", @"op", [NSArray arrayWithObject:path], @"paths",
-        [NSNumber numberWithBool:YES], @"place", nil]);
+    int result = LMWidgetBindPath(path);
     NSString *name = [self favoriteName:path];
     [self showStatus:result == 1 ? [NSString stringWithFormat:@"Sent %@ to the Desktop", name]
         : result == 2 ? [NSString stringWithFormat:@"%@ will appear when Widgets is running", name]

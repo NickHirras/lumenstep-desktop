@@ -163,77 +163,6 @@ static NSString *occurrenceUID(id event, NSCalendarDate *day) {
 
 // ---- Unified calendar entries and events ----
 
-// Hands one Keep on Desktop request to the Widgets broker. Returns 1 when sent,
-// 2 when left for Widgets to pick up, and 0 on failure.
-static int lumenSendWidgetBrokerOp(NSDictionary *payload) {
-    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
-    const char *run = getenv("LUMEN_RUN");
-    if (!run || !run[0]) run = getenv("XDG_RUNTIME_DIR");
-    if (!json || !run || !run[0]) return 0;
-    NSMutableData *line = [NSMutableData dataWithData:json];
-    [line appendBytes:"\n" length:1];
-
-    struct sockaddr_un address;
-    memset(&address, 0, sizeof address);
-    address.sun_family = AF_UNIX;
-    int length = snprintf(address.sun_path, sizeof address.sun_path, "%s/lumen-widgets.sock", run);
-    int fd = length > 0 && (size_t)length < sizeof address.sun_path
-        ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
-    if (fd >= 0) {
-        fcntl(fd, F_SETFD, FD_CLOEXEC);
-        struct timeval wait = { 1, 500000 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-        BOOL sent = NO;
-        if (connect(fd, (struct sockaddr *)&address, sizeof address) == 0) {
-            // Drain the state snapshot the broker greets each client with.
-            char reply[4096];
-            ssize_t got;
-            size_t total = 0;
-            while ((got = recv(fd, reply, sizeof reply, 0)) > 0 && total < 8 * 1024 * 1024) {
-                total += (size_t)got;
-                if (memchr(reply, '\n', (size_t)got)) break;
-            }
-            const char *bytes = [line bytes];
-            size_t left = [line length];
-            while (left > 0 && (got = send(fd, bytes, left, MSG_NOSIGNAL)) > 0) {
-                bytes += got;
-                left -= (size_t)got;
-            }
-            sent = left == 0;
-            if (sent) {
-                wait.tv_sec = 0;
-                wait.tv_usec = 400000;
-                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-                got = recv(fd, reply, sizeof reply, 0);
-            }
-        }
-        close(fd);
-        if (sent) return 1;
-    }
-
-    NSString *launcher = @"/usr/lib/lumenstep/show-notifications";
-    BOOL canLaunch = [[NSFileManager defaultManager] isExecutableFileAtPath:launcher];
-    NSArray *arguments = nil;
-    int file = open([[[NSString stringWithUTF8String:run]
-        stringByAppendingPathComponent:@"lumen-widgets-pending.jsonl"] fileSystemRepresentation],
-        O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (file < 0) return 0;
-    BOOL queued = fchmod(file, 0600) == 0 &&
-        write(file, [line bytes], [line length]) == (ssize_t)[line length];
-    close(file);
-    if (!queued) return 0;
-    arguments = [NSArray arrayWithObjects:@"widgets", @"--background-drain", nil];
-    if (canLaunch) {
-        @try {
-            [NSTask launchedTaskWithLaunchPath:launcher arguments:arguments];
-        } @catch (NSException *exception) {
-            NSLog(@"Keep on Desktop: %@", [exception reason]);
-        }
-    }
-    return 2;
-}
-
 @interface AgendaCalendar : NSObject {
 @public
     NSString *key, *name, *account, *status, *kind, *error;
@@ -4539,11 +4468,10 @@ static NSString *agendaPercentDecode(NSString *raw) {
     NSString *stamp=[start descriptionWithCalendarFormat:@"%Y-%m-%dT%H:%M:%S%z"];
     if ([stamp length]==24)
         stamp=[NSString stringWithFormat:@"%@:%@",[stamp substringToIndex:22],[stamp substringFromIndex:22]];
-    int result=lumenSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
-        @"pin_object",@"op", @"event",@"kind", [selectedEvent summary]?:@"",@"title",
+    int result=LMWidgetPinObject(@"event",[NSDictionary dictionaryWithObjectsAndKeys:
+        [selectedEvent summary]?:@"",@"title",
         stamp?:@"",@"start_iso", [selectedEvent location]?:@"",@"location", nil]);
-    [self showToast:result==1?@"Sent to the Desktop"
-        :result==2?@"It will appear when Widgets is running":@"Could not reach Widgets" error:result==0];
+    [self showToast:LMWidgetSendMessage(result) error:result==0];
     CalendarLog(@"Calendar keep on desktop: result %d",result);
 }
 

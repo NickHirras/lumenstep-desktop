@@ -14,6 +14,8 @@ At the default text size Mail shows three panes from 872 units, two from 680 and
 
 Choose an attachment to save it to Downloads, or use **Message → Save Attachments**. Duplicate names get a number. An active save finishes even if you close the last window. Press **Ctrl+P** (**File → Print…** or **Message → Print Message…**) to print the selected message—with paginated **Formatted HTML** or **Plain Text** layout and envelope headers—or the active composer draft. Mail’s status area shows the current account, sync information and results without moving the message.
 
+**File → Keep on Desktop** places a [desktop widget](../docs/hig/widgets.md) with the selected message's sender, subject and a plain-text excerpt. It is unavailable for drafts and restricted messages. In Local Mail the widget follows replies in the same mailbox. A message from an online account keeps the text it had when pinned. **Reply Draft** opens an unsent message. Drop files on the widget to copy them into a new entry in **Unsent Drafts**, with the same limits as **Attach**. Nothing is sent from the desktop.
+
 ## New mail
 
 In a personal login, press **Super+N** or click the bell beside the clock. New replies with the same conversation reference share one row per inbox. Choose a row and press Right to see the participants, Left to collapse, Return to open the newest message or Delete to dismiss the newest notification. None of these actions marks messages read or deletes them. **Show new activity** refreshes the open list. **Do Not Disturb** silences the panel cue while keeping history.
