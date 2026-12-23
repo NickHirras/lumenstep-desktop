@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import io
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,8 @@ import socket
 import struct
 import subprocess
 import time
+
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 home = Path.home()
 path = str(home / 'peer')
@@ -32,6 +35,19 @@ def reply(kind, **args):
     time.sleep(.15)
     conn.sendall(header[2:] + data)
 
+
+# Before any client paints, the compositor must cover both outputs with
+# the same centered, cropped landscape, including after a scale change.
+assert 'LUMEN_GREETER_BACKGROUND' not in os.environ
+dusk = Image.open(program.parent / 'Resources/Dusk.png').convert('RGB')
+for scale in ('2', '1'):
+    subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--scale', scale], check=True)
+    for output in ('HEADLESS-1', 'HEADLESS-2'):
+        data = subprocess.check_output(['grim', '-o', output, '-s', '1', '-t', 'ppm', '-'])
+        actual = Image.open(io.BytesIO(data))
+        expected = ImageOps.fit(dusk, actual.size)
+        diff = ImageStat.Stat(ImageChops.difference(actual, expected))
+        assert max(diff.mean) < 3, (output, scale, diff.mean)
 
 subprocess.Popen(['/opt/lumen/gpbs', '--no-fork'])
 with socket.socket(socket.AF_UNIX) as server:

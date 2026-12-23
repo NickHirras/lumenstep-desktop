@@ -1,0 +1,76 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -268,4 +268,5 @@
+ 	struct seat seat;
+ 	struct wlr_scene *scene;
++	struct wlr_buffer *greeter_image;
+ 	struct wlr_scene_output_layout *scene_layout;
+ 	bool direct_scanout_enabled;
+@@ -414,4 +415,5 @@
+ 	struct wlr_scene_tree *session_lock_tree;
+ 	struct wlr_scene_buffer *workspace_osd;
++	struct wlr_scene_buffer *greeter_bg;
+ 	/* In output-relative scene coordinates */
+ 	struct wlr_box usable_area;
+--- a/src/server.c
++++ b/src/server.c
+@@ -31,4 +31,6 @@
+ 
+ #include "drm-lease-v1-protocol.h"
++#include "buffer.h"
++#include "img/img-png.h"
+ #include "common/macros.h"
+ #include "common/scaled-scene-buffer.h"
+@@ -728,4 +730,13 @@
+ 	}
+ 
++	const char *background = getenv("LUMEN_GREETER_BACKGROUND");
++	if (background) {
++		struct lab_data_buffer *image = img_png_load(background);
++		if (image) {
++			server->greeter_image = &image->base;
++			unsetenv("LUMEN_GREETER_BACKGROUND");
++		}
++	}
++
+ 	/*
+ 	 * Start the backend. This will enumerate outputs and inputs, become
+@@ -770,4 +781,7 @@
+ 	workspaces_destroy(server);
+ 	wlr_scene_node_destroy(&server->scene->tree.node);
++	if (server->greeter_image) {
++		wlr_buffer_drop(server->greeter_image);
++	}
+ 	wl_display_destroy(server->wl_display);
+ 	free(server->ssd_hover_state);
+--- a/src/output.c
++++ b/src/output.c
+@@ -34,4 +34,5 @@
+ #include "workspaces.h"
+ #include "xwayland.h"
++#include "greeter-background.h"
+ 
+ bool
+@@ -189,4 +190,7 @@
+ 	wlr_scene_node_destroy(&output->osd_tree->node);
+ 	wlr_scene_node_destroy(&output->session_lock_tree->node);
++	if (output->greeter_bg) {
++		wlr_scene_node_destroy(&output->greeter_bg->node);
++	}
+ 	if (output->workspace_osd) {
+ 		wlr_scene_node_destroy(&output->workspace_osd->node);
+@@ -404,5 +408,7 @@
+ 	}
+ 
+-	output_state_commit(output);
++	if (!greeter_first_frame(output)) {
++		output_state_commit(output);
++	}
+ 
+ 	wlr_output_effective_resolution(wlr_output,
+@@ -1006,4 +1012,5 @@
+ {
+ 	struct wlr_box old = output->usable_area;
++	greeter_layout(output);
+ 	layers_arrange(output);
+ 

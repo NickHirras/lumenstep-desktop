@@ -33,6 +33,61 @@ test -s /usr/share/plymouth/themes/lumenstep/lumenstep.script
 for asset in dusk.png name.png star.png; do
     test -s "/usr/share/plymouth/themes/lumenstep/$asset"
 done
+# Build the initramfs entry points in a disposable tree and simulate an
+# EFI framebuffer. Do not contact a running Plymouth daemon.
+hook=/usr/share/initramfs-tools/hooks/lumenstep
+scripts=/usr/share/initramfs-tools/scripts
+image=$(mktemp -d)
+cp -r "$scripts" "$image/"
+DESTDIR="$image" "$hook"
+test ! -e "$image/scripts/init-top/lumenstep"
+cmp "$scripts/init-premount/plymouth" "$image/scripts/init-premount/plymouth"
+mkdir -p "$image/usr/share/plymouth/themes"
+cp -r /usr/share/plymouth/themes/lumenstep "$image/usr/share/plymouth/themes/"
+cp "$scripts/init-top/lumenstep" "$image/scripts/init-top/"
+DESTDIR="$image" "$hook"
+cmp "$scripts/init-premount/plymouth" "$image/scripts/lumenstep-plymouth"
+(
+    cd "$image"
+    for entry in init-top/lumenstep init-premount/plymouth; do
+        sed -i -e 's|/scripts/|./scripts/|g' -e 's|/dev/fb0|/dev/null|g' \
+            -e 's|/sys/class/graphics/fb0/name|driver|g' -e 's|/proc/cmdline|cmdline|g' \
+            -e 's|/run/plymouth|./runtime|g' -e 's|/usr/sbin/plymouthd|./daemon|g' \
+            -e 's|/usr/bin/plymouth|./client|g' "scripts/$entry"
+    done
+    early=scripts/init-top/lumenstep
+    later=scripts/init-premount/plymouth
+    test "$("$later" prereqs)" = udev
+    printf '#!/bin/sh\necho retried >>calls\n' >scripts/lumenstep-plymouth
+    printf '#!/bin/sh\ngrep -qx DeviceTimeout=1 runtime/plymouthd.defaults || exit 1\necho 123 >runtime/pid\n' >daemon
+    printf '#!/bin/sh\necho "$1" >>calls\ntest ! -e failed\n' >client
+    chmod +x daemon client
+    echo 'EFI VGA' >driver
+    for args in quiet splash 'quiet splash nosplash' 'quiet splash plymouth.enable=0' \
+        'quiet splash lumenstep.early-splash=0' 'quiet splash console=ttyS0' 'quiet splash plymouth.splash=details'; do
+        echo "$args" >cmdline
+        "$early"
+    done
+    echo 'quiet splash' >cmdline
+    echo virtio_gpudrmfb >driver
+    "$early"
+    echo 'EFI VGA' >driver
+    "$early" prereqs
+    test ! -e calls
+    mkdir -p runtime
+    echo custom >runtime/plymouthd.defaults
+    "$early"
+    test "$(cat runtime/plymouthd.defaults)" = custom
+    test ! -e calls
+    rm runtime/plymouthd.defaults
+    "$early"
+    test ! -e runtime/plymouthd.defaults
+    "$later"
+    test "$(cat calls)" = $'--show-splash\n--ping\n--show-splash\nreload'
+    touch failed
+    "$later"
+    test "$(tail -1 calls)" = retried
+)
 dropin=/etc/default/grub.d/60_lumenstep.cfg
 # Supply a sample framebuffer for auto mode. The test must be independent
 # of the display, if any, on the machine running this container.

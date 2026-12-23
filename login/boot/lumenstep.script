@@ -12,7 +12,11 @@ fun label(sprite, text, y) {
         sprite.SetOpacity(0);
         return;
     }
-    image = Image.Text(text, 1, 1, 1, 1, "Sans 14", "center");
+    # Plymouth reports logical sizes. EFI framebuffers can lack DPI
+    # information, so match GRUB when the canvas is still very large.
+    font = "Sans 14";
+    if (width >= 2400 && height >= 1350) font = "Sans 28";
+    image = Image.Text(text, 1, 1, 1, 1, font, "center");
     scale = Math.Min(1, Math.Min((width - 32) / image.GetWidth(), (height / 8) / image.GetHeight()));
     if (scale < 1)
         image = image.Scale(image.GetWidth() * scale, image.GetHeight() * scale);

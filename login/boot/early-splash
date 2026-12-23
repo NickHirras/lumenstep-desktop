@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run before init-top/udev waits for every device to settle. The hook
+# leaves the normal init-premount entry point available as a fallback.
+[ "${1-}" != prereqs ] || exit 0
+[ -x /scripts/lumenstep-plymouth ] || exit 0
+[ -f /usr/share/plymouth/themes/lumenstep/lumenstep.plymouth ] || exit 0
+[ -c /dev/fb0 ] && [ -r /sys/class/graphics/fb0/name ] || exit 0
+read -r driver </sys/class/graphics/fb0/name || exit 0
+[ "$driver" = "EFI VGA" ] || exit 0
+
+read -r args </proc/cmdline || exit 0
+case " $args " in
+    *" nosplash "*|*" plymouth.enable=0 "*|*" lumenstep.early-splash=0 "*|*" console="*|*" plymouth.splash="*) exit 0 ;;
+esac
+case " $args " in *" quiet "*) ;; *) exit 0 ;; esac
+case " $args " in *" splash "*) ;; *) exit 0 ;; esac
+
+# A DRM device wins as soon as it appears. On slow GPUs let Plymouth
+# use the EFI framebuffer after one second and follow udev to native DRM.
+# Administrator settings take precedence over these runtime defaults.
+defaults=/run/plymouth/plymouthd.defaults
+mkdir -p /run/plymouth || exit 0
+[ ! -e /run/plymouth/pid ] && [ ! -e "$defaults" ] || exit 0
+printf '[Daemon]\nShowDelay=0\nDeviceTimeout=1\n' >"$defaults" || exit 0
+/usr/sbin/plymouthd --mode=boot --attach-to-session --pid-file=/run/plymouth/pid &&
+    /usr/bin/plymouth --show-splash
+if [ -x /bin/nuke ]; then /bin/nuke "$defaults"; else rm -f "$defaults"; fi
+exit 0

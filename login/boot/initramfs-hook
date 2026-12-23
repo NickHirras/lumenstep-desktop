@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only adjust the generated image for the LumenStep theme. Leave an
+# administrator's replacement init-premount script alone.
+set -eu
+if [ "${1-}" = prereqs ]; then echo plymouth; exit 0; fi
+early="$DESTDIR/scripts/init-top/lumenstep"
+premount="$DESTDIR/scripts/init-premount/plymouth"
+if [ ! -f "$DESTDIR/usr/share/plymouth/themes/lumenstep/lumenstep.plymouth" ] ||
+   ! cmp -s /usr/share/initramfs-tools/scripts/init-premount/plymouth "$premount"; then
+    rm -f "$early"
+    exit 0
+fi
+
+# Debian's script unconditionally creates /run/plymouth and starts the
+# daemon. Retry at the normal point only if the early daemon isn't alive.
+# Keep the original script and its prerequisites in the image.
+mv "$premount" "$DESTDIR/scripts/lumenstep-plymouth"
+cat >"$premount" <<'SCRIPT'
+#!/bin/sh
+if [ "${1-}" != prereqs ] && [ -s /run/plymouth/pid ] && /usr/bin/plymouth --ping; then
+    # Debian 13 Plymouth can lose the new display if Escape toggled
+    # details before the GPU appeared. Reattach without changing views.
+    /usr/bin/plymouth --show-splash
+    /usr/bin/plymouth reload
+    exit 0
+fi
+exec /scripts/lumenstep-plymouth "$@"
+SCRIPT
+chmod 755 "$premount"

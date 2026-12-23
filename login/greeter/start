@@ -8,8 +8,11 @@ root=/usr/lib/lumenstep
 [[ -n ${XDG_RUNTIME_DIR:-} && -O $XDG_RUNTIME_DIR ]]
 if [[ ${1:-} == --app ]]; then
     unset LD_LIBRARY_PATH
-    # Paint Dusk while output discovery runs. Set the scale before AppKit opens.
-    swaybg -i "$root/opt/LumenGreeter.app/Resources/Dusk.png" -m fill &
+    # Labwc consumes the variable when it has loaded the image. Older
+    # compositors leave it for the wallpaper client.
+    if [[ -n ${LUMEN_GREETER_BACKGROUND:-} ]]; then
+        swaybg -i "$LUMEN_GREETER_BACKGROUND" -m fill &
+    fi
     /usr/bin/python3 -IB "$root/greeter/outputs.py" || :
     export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
     "$root/opt/lumen/gpbs" --no-fork &
@@ -34,5 +37,6 @@ export XKB_DEFAULT_LAYOUT="${layout:-us}"
 variant=$(sed -nE 's/^XKBVARIANT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
 export XKB_DEFAULT_VARIANT="$variant" LUMEN_SYSTEM_VARIANT="$variant"
 printf 'XKB_DEFAULT_LAYOUT=%s\n' "$XKB_DEFAULT_LAYOUT" >"$runtime/environment"
+export LUMEN_GREETER_BACKGROUND="$root/opt/LumenGreeter.app/Resources/Dusk.png"
 LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
     -C "$runtime" -S "$root/greeter/start --app"

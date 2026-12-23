@@ -1,4 +1,5 @@
 <labwc_config>
+  <core><reuseOutputMode>yes</reuseOutputMode></core>
   <!-- Nonempty lists suppress labwc's built-in application shortcuts and menus. -->
   <keyboard>
     <keybind key="W-Return"><action name="None"/></keybind>
