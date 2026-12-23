@@ -270,6 +270,20 @@
     return YES;
 }
 
+- (NSDictionary *)lumenMCPContext {
+    return controller ? [controller lumenMCPContext] : nil;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    if (!controller) {
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"ok",
+            @"Watch controller is not initialized.", @"error",
+            nil];
+    }
+    return [controller lumenMCPPerform:op arguments:args];
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
     (void)app;
     return NO;
@@ -288,7 +302,13 @@
 
 - (void)applicationWillTerminate:(NSNotification *)note {
     (void)note;
-    [controller flushCheckpointSilently];
+    [controller shutdownForTermination];
+    // Give healthy background GStreamer teardowns a brief 50 ms window to finish;
+    // if a wedged stream lock is stuck in the background, exit immediately via _exit(0)
+    // so shared-library atexit destructors never block on the wedged GStreamer thread.
+    if (![LWStreamEngine waitForPendingTeardownsWithTimeout:0.05]) {
+        _exit(0);
+    }
 }
 
 @end

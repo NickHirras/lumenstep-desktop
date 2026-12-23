@@ -90,21 +90,45 @@ gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
     --method org.freedesktop.DBus.Properties.Get \
     org.mpris.MediaPlayer2 Identity | tee "$OUT/mpris-identity.log" | grep -q "'Watch'"
 
-# Trigger Live playback and verify MPRIS2 Play/Next methods + Closed Captions
+# Trigger Live playback and verify MPRIS2 Play/Next/Previous/Stop bursts + Closed Captions
 key Return
 sleep 0.9
 gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
     --object-path /org/mpris/MediaPlayer2 \
     --method org.mpris.MediaPlayer2.Player.Play >/dev/null
 sleep .25
+
+# Rapid MPRIS Next/Previous burst (verifies coalescing & zero main-thread freeze)
+for _ in 1 2 3 4 5; do
+    gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+        --object-path /org/mpris/MediaPlayer2 \
+        --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+    sleep .04
+done
+for _ in 1 2 3; do
+    gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+        --object-path /org/mpris/MediaPlayer2 \
+        --method org.mpris.MediaPlayer2.Player.Previous >/dev/null
+    sleep .04
+done
 gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
     --object-path /org/mpris/MediaPlayer2 \
-    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
-sleep .35
-# Advance to Aurora Science (ch3: dual audio + embedded SRT subtitles) and toggle CC on
-gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
-    --object-path /org/mpris/MediaPlayer2 \
-    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+    --method org.mpris.MediaPlayer2.Player.Stop >/dev/null
+sleep .2
+
+# Verify live Desktop MCP (`org.lumenstep.MCP`) export on org.lumenstep.tv
+gdbus call --session --dest org.lumenstep.tv \
+    --object-path /org/lumenstep/tv \
+    --method org.lumenstep.MCP.GetContext | tee "$OUT/mcp-context.log" | grep -q '"channel_count"'
+gdbus call --session --dest org.lumenstep.tv \
+    --object-path /org/lumenstep/tv \
+    --method org.lumenstep.MCP.Perform \
+    'search_channels' '{"query":"Aurora"}' | tee "$OUT/mcp-search.log" | grep -q 'Aurora Science'
+# Tune directly to Aurora Science (ch3: dual audio + embedded SRT subtitles) via org.lumenstep.MCP and toggle CC on
+gdbus call --session --dest org.lumenstep.tv \
+    --object-path /org/lumenstep/tv \
+    --method org.lumenstep.MCP.Perform \
+    'play_channel' '{"query":"Aurora Science"}' | grep -Eq '"ok":[[:space:]]*true'
 sleep .8
 ctrl b
 key c
@@ -226,11 +250,24 @@ gdbus call --session --dest "$sni_bus" \
     --method org.freedesktop.DBus.Properties.Get \
     org.kde.StatusNotifierItem Status | grep -q "'Passive'"
 
-# Trigger live DVR Recording and verify Recordings view
+# Trigger live DVR Recording, switch channels while recording, and verify Recordings view + MCP list_recordings
 ctrl 1
 sleep .4
+# Tune to live HLS endpoint (/chaos/valid/index.m3u8 or ch1) and start recording
 ctrl d
-sleep 1.5
+sleep .3
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+sleep .25
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 \
+    --method org.mpris.MediaPlayer2.Player.Previous >/dev/null
+sleep .9
+gdbus call --session --dest org.lumenstep.tv \
+    --object-path /org/lumenstep/tv \
+    --method org.lumenstep.MCP.Perform \
+    'list_recordings' '{}' | tee "$OUT/mcp-recordings.log" | grep -q '"recording_id"'
 compgen -G '/tmp/lumen-tv-recordings/*.ts' >/dev/null
 ctrl 3
 sleep .4

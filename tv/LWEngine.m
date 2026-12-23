@@ -152,6 +152,11 @@ static NSString *lwRedactURLQueryParams(NSString *input)
     return out;
 }
 
+NSString *LWRedactStreamURL(NSString *input)
+{
+    return lwRedactURLQueryParams(input);
+}
+
 // ---- LWTrackInfo ----
 
 @implementation LWTrackInfo
@@ -259,62 +264,105 @@ static BOOL lwHasPulseSocket(void)
     return NO;
 }
 
-static GstElement *lwProbeAudioSinkElement(const char *factoryName)
+static pthread_mutex_t gLWAudioFactoryLock = PTHREAD_MUTEX_INITIALIZER;
+static char gLWCachedAudioFactory[64] = "";
+static char gLWCachedForcedAudioEnv[64] = "\x01";
+static BOOL gLWCachedPulsePresent = NO;
+
+static BOOL lwProbeAudioFactoryOnce(const char *factoryName)
 {
     GstElement *el = gst_element_factory_make(factoryName, NULL);
-    if (!el) return NULL;
+    if (!el) return NO;
     GstStateChangeReturn ret = gst_element_set_state(el, GST_STATE_READY);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        gst_element_set_state(el, GST_STATE_NULL);
-        gst_object_unref(el);
-        return NULL;
-    }
     gst_element_set_state(el, GST_STATE_NULL);
-    return el;
+    gst_object_unref(el);
+    return (ret != GST_STATE_CHANGE_FAILURE) ? YES : NO;
 }
 
-static GstElement *lwCreateAudioBin(void)
+static const char *lwResolveAudioSinkFactory(BOOL *outSyncFake)
 {
-    GstElement *sink = NULL;
+    if (outSyncFake) *outSyncFake = NO;
     const char *forced = getenv("LUMEN_TV_AUDIO_SINK");
+    const char *forcedSafe = forced ? forced : "";
+    BOOL hasPulse = lwHasPulseSocket();
+
     if (forced && (strcmp(forced, "null") == 0 || strcmp(forced, "fakesink") == 0)) {
+        if (outSyncFake) *outSyncFake = YES;
+        return "fakesink";
+    }
+    if (!forcedSafe[0] && (getenv("LUMEN_TV_TEST") || getenv("LUMEN_SESSION_TEST")) && !hasPulse) {
+        if (outSyncFake) *outSyncFake = YES;
+        return "fakesink";
+    }
+
+    pthread_mutex_lock(&gLWAudioFactoryLock);
+    if (!gLWCachedAudioFactory[0] ||
+        strcmp(gLWCachedForcedAudioEnv, forcedSafe) != 0 ||
+        gLWCachedPulsePresent != hasPulse) {
+        snprintf(gLWCachedForcedAudioEnv, sizeof(gLWCachedForcedAudioEnv), "%s", forcedSafe);
+        gLWCachedPulsePresent = hasPulse;
+        const char *chosen = "fakesink";
+        if (forcedSafe[0]) {
+            if (lwProbeAudioFactoryOnce(forcedSafe)) {
+                chosen = forcedSafe;
+            }
+        } else {
+            if (hasPulse && lwProbeAudioFactoryOnce("pulsesink")) {
+                chosen = "pulsesink";
+            } else if (lwProbeAudioFactoryOnce("alsasink")) {
+                chosen = "alsasink";
+            }
+        }
+        snprintf(gLWCachedAudioFactory, sizeof(gLWCachedAudioFactory), "%s", chosen);
+    }
+    const char *res = gLWCachedAudioFactory;
+    pthread_mutex_unlock(&gLWAudioFactoryLock);
+
+    if (strcmp(res, "fakesink") == 0 && outSyncFake) {
+        *outSyncFake = YES;
+    }
+    return res;
+}
+
+static GstElement *lwCreateAudioBin(GstElement **outAudioGate, GstElement **outAudioSink)
+{
+    if (outAudioGate) *outAudioGate = NULL;
+    if (outAudioSink) *outAudioSink = NULL;
+
+    BOOL syncFake = NO;
+    const char *factoryName = lwResolveAudioSinkFactory(&syncFake);
+    GstElement *sink = gst_element_factory_make(factoryName, "lw-audio-sink");
+    if (!sink && strcmp(factoryName, "fakesink") != 0) {
         sink = gst_element_factory_make("fakesink", "lw-audio-sink");
-        if (sink) g_object_set(sink, "sync", TRUE, NULL);
-    } else if (forced && forced[0]) {
-        sink = lwProbeAudioSinkElement(forced);
-        if (!sink) {
-            sink = gst_element_factory_make("fakesink", "lw-audio-sink");
-            if (sink) g_object_set(sink, "sync", TRUE, NULL);
-        }
-    } else if ((getenv("LUMEN_TV_TEST") || getenv("LUMEN_SESSION_TEST")) && !lwHasPulseSocket()) {
-        sink = gst_element_factory_make("fakesink", "lw-audio-sink");
-        if (sink) g_object_set(sink, "sync", TRUE, NULL);
-    } else {
-        if (lwHasPulseSocket()) {
-            sink = lwProbeAudioSinkElement("pulsesink");
-        }
-        if (!sink) {
-            sink = lwProbeAudioSinkElement("alsasink");
-        }
-        if (!sink) {
-            sink = gst_element_factory_make("fakesink", "lw-audio-sink");
-            if (sink) g_object_set(sink, "sync", TRUE, NULL);
-        }
+        syncFake = YES;
     }
     if (!sink) return NULL;
+    if (syncFake) {
+        g_object_set(sink, "sync", TRUE, NULL);
+    }
 
     GstElement *bin = gst_bin_new("lw-audio-bin");
     GstElement *conv = gst_element_factory_make("audioconvert", NULL);
     GstElement *resamp = gst_element_factory_make("audioresample", NULL);
+    GstElement *gate = gst_element_factory_make("volume", "lw-audio-gate");
     if (!bin || !conv || !resamp) {
         if (bin) gst_object_unref(bin);
         if (conv) gst_object_unref(conv);
         if (resamp) gst_object_unref(resamp);
+        if (gate) gst_object_unref(gate);
+        if (outAudioSink) *outAudioSink = GST_ELEMENT(gst_object_ref(sink));
         return sink;
     }
 
-    gst_bin_add_many(GST_BIN(bin), conv, resamp, sink, NULL);
-    if (!gst_element_link_many(conv, resamp, sink, NULL)) {
+    BOOL linked = NO;
+    if (gate) {
+        gst_bin_add_many(GST_BIN(bin), conv, resamp, gate, sink, NULL);
+        linked = gst_element_link_many(conv, resamp, gate, sink, NULL) ? YES : NO;
+    } else {
+        gst_bin_add_many(GST_BIN(bin), conv, resamp, sink, NULL);
+        linked = gst_element_link_many(conv, resamp, sink, NULL) ? YES : NO;
+    }
+    if (!linked) {
         gst_object_unref(bin);
         return NULL;
     }
@@ -322,6 +370,13 @@ static GstElement *lwCreateAudioBin(void)
     GstPad *pad = gst_element_get_static_pad(conv, "sink");
     gst_element_add_pad(bin, gst_ghost_pad_new("sink", pad));
     gst_object_unref(pad);
+
+    if (outAudioGate && gate) {
+        *outAudioGate = GST_ELEMENT(gst_object_ref(gate));
+    }
+    if (outAudioSink) {
+        *outAudioSink = GST_ELEMENT(gst_object_ref(sink));
+    }
     return bin;
 }
 
@@ -357,14 +412,23 @@ typedef struct {
 } LWTextBuffer;
 
 typedef struct {
+    volatile gint refCount;
+    volatile gint detached;
     GstElement *playbin;
+    GstElement *topSource;
+    pthread_mutex_t sourceLock;
+    GstElement *audioGate;
+    GstElement *audioSink;
     GstBus *bus;
     GstAppSink *videoAppSink;
     GstAppSink *textAppSink;
+    GstPad *videoScaleSinkPad;
+    gulong videoScaleProbeId;
     LWFrameBuffer frameBuf;
     LWTextBuffer textBuf;
     char *userAgentCStr;
     char *referrerCStr;
+    char *redactedURICStr;
     BOOL targetPlaying;
     BOOL bufferingPaused;
     BOOL ended;
@@ -376,12 +440,87 @@ typedef struct {
     double lastTrackCheckTs;
 } LWEngineInternalState;
 
+static LWEngineInternalState *lwEngineStateRef(LWEngineInternalState *st)
+{
+    if (st) {
+        g_atomic_int_inc(&st->refCount);
+    }
+    return st;
+}
+
+static void lwEngineStateUnref(LWEngineInternalState *st)
+{
+    if (!st) return;
+    if (!g_atomic_int_dec_and_test(&st->refCount)) return;
+
+    if (st->bus) {
+        gst_object_unref(st->bus);
+        st->bus = NULL;
+    }
+    if (st->videoScaleSinkPad) {
+        gst_object_unref(st->videoScaleSinkPad);
+        st->videoScaleSinkPad = NULL;
+    }
+    if (st->videoAppSink) {
+        gst_object_unref(st->videoAppSink);
+        st->videoAppSink = NULL;
+    }
+    if (st->textAppSink) {
+        gst_object_unref(st->textAppSink);
+        st->textAppSink = NULL;
+    }
+    if (st->audioGate) {
+        gst_object_unref(st->audioGate);
+        st->audioGate = NULL;
+    }
+    if (st->audioSink) {
+        gst_object_unref(st->audioSink);
+        st->audioSink = NULL;
+    }
+    if (st->topSource) {
+        gst_object_unref(st->topSource);
+        st->topSource = NULL;
+    }
+    if (st->playbin) {
+        gst_object_unref(st->playbin);
+        st->playbin = NULL;
+    }
+
+    pthread_mutex_destroy(&st->sourceLock);
+
+    free(st->frameBuf.rgb);
+    st->frameBuf.rgb = NULL;
+    pthread_mutex_destroy(&st->frameBuf.lock);
+
+    free(st->textBuf.text);
+    st->textBuf.text = NULL;
+    pthread_mutex_destroy(&st->textBuf.lock);
+
+    free(st->userAgentCStr);
+    free(st->referrerCStr);
+    free(st->redactedURICStr);
+    free(st);
+}
+
+static void lwEngineStateDestroyNotify(gpointer data)
+{
+    lwEngineStateUnref((LWEngineInternalState *)data);
+}
+
+static void lwEngineStateClosureNotify(gpointer data, GClosure *closure)
+{
+    (void)closure;
+    lwEngineStateUnref((LWEngineInternalState *)data);
+}
+
 static GstPadProbeReturn lwVideoScaleCapsProbe(GstPad *pad, GstPadProbeInfo *info, gpointer userData)
 {
     (void)pad;
-    LWFrameBuffer *fb = (LWFrameBuffer *)userData;
+    LWEngineInternalState *st = (LWEngineInternalState *)userData;
+    if (!st || g_atomic_int_get(&st->detached)) return GST_PAD_PROBE_OK;
+    LWFrameBuffer *fb = &st->frameBuf;
     GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
-    if (!fb || !ev || GST_EVENT_TYPE(ev) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+    if (!ev || GST_EVENT_TYPE(ev) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
 
     GstCaps *caps = NULL;
     gst_event_parse_caps(ev, &caps);
@@ -397,7 +536,7 @@ static GstPadProbeReturn lwVideoScaleCapsProbe(GstPad *pad, GstPadProbeInfo *inf
     BOOL shouldConfigure = NO;
     GstElement *capsf = NULL;
     pthread_mutex_lock(&fb->lock);
-    if (fb->active) {
+    if (fb->active && !g_atomic_int_get(&st->detached)) {
         fb->nativeWidth = w;
         fb->nativeHeight = h;
         if ((w != fb->lastProbeW || h != fb->lastProbeH) && fb->scaleCapsFilter) {
@@ -412,25 +551,27 @@ static GstPadProbeReturn lwVideoScaleCapsProbe(GstPad *pad, GstPadProbeInfo *inf
     pthread_mutex_unlock(&fb->lock);
 
     if (shouldConfigure && capsf) {
-        GstCaps *target = NULL;
-        if (maxW > 0 && maxH > 0 && (w > maxW || h > maxH)) {
-            double s = fmin((double)maxW / (double)w, (double)maxH / (double)h);
-            int tw = (int)lrint((double)w * s);
-            int th = (int)lrint((double)h * s);
-            if (tw > maxW) tw = maxW;
-            if (th > maxH) th = maxH;
-            tw = (tw >= 2) ? (tw & ~1) : 2;
-            th = (th >= 2) ? (th & ~1) : 2;
-            target = gst_caps_new_simple("video/x-raw",
-                                         "width", G_TYPE_INT, tw,
-                                         "height", G_TYPE_INT, th,
-                                         NULL);
-        } else {
-            target = gst_caps_from_string("video/x-raw");
-        }
-        if (target) {
-            g_object_set(capsf, "caps", target, NULL);
-            gst_caps_unref(target);
+        if (!g_atomic_int_get(&st->detached)) {
+            GstCaps *target = NULL;
+            if (maxW > 0 && maxH > 0 && (w > maxW || h > maxH)) {
+                double s = fmin((double)maxW / (double)w, (double)maxH / (double)h);
+                int tw = (int)lrint((double)w * s);
+                int th = (int)lrint((double)h * s);
+                if (tw > maxW) tw = maxW;
+                if (th > maxH) th = maxH;
+                tw = (tw >= 2) ? (tw & ~1) : 2;
+                th = (th >= 2) ? (th & ~1) : 2;
+                target = gst_caps_new_simple("video/x-raw",
+                                             "width", G_TYPE_INT, tw,
+                                             "height", G_TYPE_INT, th,
+                                             NULL);
+            } else {
+                target = gst_caps_from_string("video/x-raw");
+            }
+            if (target) {
+                g_object_set(capsf, "caps", target, NULL);
+                gst_caps_unref(target);
+            }
         }
         gst_object_unref(capsf);
     }
@@ -488,27 +629,36 @@ static void lwFrameBufferCaptureSample(LWFrameBuffer *fb, GstSample *sample)
 
 static GstFlowReturn lwVideoSinkNewPreroll(GstAppSink *sink, gpointer userData)
 {
+    LWEngineInternalState *st = (LWEngineInternalState *)userData;
+    if (!st || g_atomic_int_get(&st->detached)) return GST_FLOW_FLUSHING;
     GstSample *sample = gst_app_sink_try_pull_preroll(sink, 0);
     if (sample) {
-        lwFrameBufferCaptureSample((LWFrameBuffer *)userData, sample);
+        if (!g_atomic_int_get(&st->detached)) {
+            lwFrameBufferCaptureSample(&st->frameBuf, sample);
+        }
         gst_sample_unref(sample);
     }
-    return GST_FLOW_OK;
+    return g_atomic_int_get(&st->detached) ? GST_FLOW_FLUSHING : GST_FLOW_OK;
 }
 
 static GstFlowReturn lwVideoSinkNewSample(GstAppSink *sink, gpointer userData)
 {
+    LWEngineInternalState *st = (LWEngineInternalState *)userData;
+    if (!st || g_atomic_int_get(&st->detached)) return GST_FLOW_FLUSHING;
     GstSample *sample = gst_app_sink_try_pull_sample(sink, 0);
     if (sample) {
-        lwFrameBufferCaptureSample((LWFrameBuffer *)userData, sample);
+        if (!g_atomic_int_get(&st->detached)) {
+            lwFrameBufferCaptureSample(&st->frameBuf, sample);
+        }
         gst_sample_unref(sample);
     }
-    return GST_FLOW_OK;
+    return g_atomic_int_get(&st->detached) ? GST_FLOW_FLUSHING : GST_FLOW_OK;
 }
 
-static GstElement *lwCreateVideoBin(LWFrameBuffer *fb, int maxW, int maxH, GstAppSink **outAppSink)
+static GstElement *lwCreateVideoBin(LWEngineInternalState *st, int maxW, int maxH, GstAppSink **outAppSink)
 {
     if (outAppSink) *outAppSink = NULL;
+    LWFrameBuffer *fb = st ? &st->frameBuf : NULL;
     GstElement *bin = gst_bin_new("lw-video-bin");
     GstElement *scale = gst_element_factory_make("videoscale", NULL);
     GstElement *scaleCapsf = gst_element_factory_make("capsfilter", NULL);
@@ -528,6 +678,11 @@ static GstElement *lwCreateVideoBin(LWFrameBuffer *fb, int maxW, int maxH, GstAp
     GstCaps *rawCaps = gst_caps_from_string("video/x-raw");
     g_object_set(scaleCapsf, "caps", rawCaps, NULL);
     gst_caps_unref(rawCaps);
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(scaleCapsf), "caps-change-mode")) {
+        // Delayed caps-change-mode (1) avoids mid-buffer GST_FLOW_NOT_NEGOTIATED
+        // or upstream reconfigure contention during adaptive HLS resolution switches.
+        g_object_set(scaleCapsf, "caps-change-mode", (gint)1, NULL);
+    }
 
     GstCaps *rgbCaps = gst_caps_from_string("video/x-raw,format=RGB");
     g_object_set(rgbCapsf, "caps", rgbCaps, NULL);
@@ -554,7 +709,7 @@ static GstElement *lwCreateVideoBin(LWFrameBuffer *fb, int maxW, int maxH, GstAp
     memset(&cbs, 0, sizeof(cbs));
     cbs.new_preroll = lwVideoSinkNewPreroll;
     cbs.new_sample = lwVideoSinkNewSample;
-    gst_app_sink_set_callbacks(GST_APP_SINK(appsink), &cbs, fb, NULL);
+    gst_app_sink_set_callbacks(GST_APP_SINK(appsink), &cbs, lwEngineStateRef(st), lwEngineStateDestroyNotify);
 
     gst_bin_add_many(GST_BIN(bin), scale, scaleCapsf, conv, rgbCapsf, appsink, NULL);
     if (!gst_element_link_many(scale, scaleCapsf, conv, rgbCapsf, appsink, NULL)) {
@@ -568,7 +723,14 @@ static GstElement *lwCreateVideoBin(LWFrameBuffer *fb, int maxW, int maxH, GstAp
     }
 
     GstPad *pad = gst_element_get_static_pad(scale, "sink");
-    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, lwVideoScaleCapsProbe, fb, NULL);
+    if (st) {
+        st->videoScaleSinkPad = GST_PAD(gst_object_ref(pad));
+        st->videoScaleProbeId = gst_pad_add_probe(pad,
+                                                  GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                                                  lwVideoScaleCapsProbe,
+                                                  lwEngineStateRef(st),
+                                                  lwEngineStateDestroyNotify);
+    }
     gst_element_add_pad(bin, gst_ghost_pad_new("sink", pad));
     gst_object_unref(pad);
 
@@ -733,25 +895,33 @@ static void lwTextBufferCaptureSample(LWTextBuffer *tb, GstSample *sample)
 
 static GstFlowReturn lwTextSinkNewPreroll(GstAppSink *sink, gpointer userData)
 {
+    LWEngineInternalState *st = (LWEngineInternalState *)userData;
+    if (!st || g_atomic_int_get(&st->detached)) return GST_FLOW_FLUSHING;
     GstSample *sample = gst_app_sink_try_pull_preroll(sink, 0);
     if (sample) {
-        lwTextBufferCaptureSample((LWTextBuffer *)userData, sample);
+        if (!g_atomic_int_get(&st->detached)) {
+            lwTextBufferCaptureSample(&st->textBuf, sample);
+        }
         gst_sample_unref(sample);
     }
-    return GST_FLOW_OK;
+    return g_atomic_int_get(&st->detached) ? GST_FLOW_FLUSHING : GST_FLOW_OK;
 }
 
 static GstFlowReturn lwTextSinkNewSample(GstAppSink *sink, gpointer userData)
 {
+    LWEngineInternalState *st = (LWEngineInternalState *)userData;
+    if (!st || g_atomic_int_get(&st->detached)) return GST_FLOW_FLUSHING;
     GstSample *sample = gst_app_sink_try_pull_sample(sink, 0);
     if (sample) {
-        lwTextBufferCaptureSample((LWTextBuffer *)userData, sample);
+        if (!g_atomic_int_get(&st->detached)) {
+            lwTextBufferCaptureSample(&st->textBuf, sample);
+        }
         gst_sample_unref(sample);
     }
-    return GST_FLOW_OK;
+    return g_atomic_int_get(&st->detached) ? GST_FLOW_FLUSHING : GST_FLOW_OK;
 }
 
-static GstAppSink *lwCreateTextAppSink(LWTextBuffer *tb)
+static GstAppSink *lwCreateTextAppSink(LWEngineInternalState *st)
 {
     GstElement *appsink = gst_element_factory_make("appsink", "lw-text-appsink");
     if (!appsink) return NULL;
@@ -773,7 +943,7 @@ static GstAppSink *lwCreateTextAppSink(LWTextBuffer *tb)
     memset(&cbs, 0, sizeof(cbs));
     cbs.new_preroll = lwTextSinkNewPreroll;
     cbs.new_sample = lwTextSinkNewSample;
-    gst_app_sink_set_callbacks(GST_APP_SINK(appsink), &cbs, tb, NULL);
+    gst_app_sink_set_callbacks(GST_APP_SINK(appsink), &cbs, lwEngineStateRef(st), lwEngineStateDestroyNotify);
     return GST_APP_SINK(appsink);
 }
 
@@ -813,20 +983,36 @@ static NSBitmapImageRep *lwBitmapRepFromRGBCopy(const unsigned char *rgb, int wi
     return rep;
 }
 
-static void lwPlaybinSourceSetup(GstElement *playbin, GstElement *source, gpointer userData)
+static void lwConfigureAddedElement(LWEngineInternalState *st, GstElement *element, BOOL forceNetworkSource)
 {
-    (void)playbin;
-    LWEngineInternalState *st = (LWEngineInternalState *)userData;
-    if (!source || !st) return;
+    if (!element || !st || g_atomic_int_get(&st->detached)) return;
 
-    GObjectClass *klass = G_OBJECT_GET_CLASS(source);
+    GObjectClass *klass = G_OBJECT_GET_CLASS(element);
     if (!klass) return;
+
+    GstElementFactory *factory = gst_element_get_factory(element);
+    const gchar *klassMeta = factory
+        ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS)
+        : NULL;
+    BOOL isNetSource = forceNetworkSource || (klassMeta != NULL && strstr(klassMeta, "Source/Network") != NULL);
+    BOOL isVideoDecoder = (klassMeta != NULL && strstr(klassMeta, "Decoder/Video") != NULL);
+
+    if (isVideoDecoder) {
+        GParamSpec *threadsSpec = g_object_class_find_property(klass, "max-threads");
+        if (threadsSpec && (threadsSpec->flags & G_PARAM_WRITABLE) &&
+            G_PARAM_SPEC_VALUE_TYPE(threadsSpec) == G_TYPE_INT) {
+            g_object_set(element, "max-threads", (gint)4, NULL);
+        }
+        return;
+    }
+
+    if (!isNetSource) return;
 
     if (st->userAgentCStr && st->userAgentCStr[0]) {
         GParamSpec *uaSpec = g_object_class_find_property(klass, "user-agent");
         if (uaSpec && (uaSpec->flags & G_PARAM_WRITABLE) &&
             G_PARAM_SPEC_VALUE_TYPE(uaSpec) == G_TYPE_STRING) {
-            g_object_set(source, "user-agent", st->userAgentCStr, NULL);
+            g_object_set(element, "user-agent", st->userAgentCStr, NULL);
         }
     }
 
@@ -838,21 +1024,618 @@ static void lwPlaybinSourceSetup(GstElement *playbin, GstElement *source, gpoint
                                                    "Referer", G_TYPE_STRING, st->referrerCStr,
                                                    NULL);
             if (hdrs) {
-                g_object_set(source, "extra-headers", hdrs, NULL);
+                g_object_set(element, "extra-headers", hdrs, NULL);
                 gst_structure_free(hdrs);
             }
         }
     }
 
+    // Apply bounded network timeouts and retries across all HTTP/RTSP source elements
+    // (including hlsdemux / dashdemux internal segment fetchers and curlhttpsrc whose
+    // default timeout=0 and retries=-1 would otherwise block indefinitely).
     GParamSpec *timeoutSpec = g_object_class_find_property(klass, "timeout");
     if (timeoutSpec && (timeoutSpec->flags & G_PARAM_WRITABLE)) {
         GType t = G_PARAM_SPEC_VALUE_TYPE(timeoutSpec);
         if (t == G_TYPE_UINT) {
-            g_object_set(source, "timeout", (guint)15, NULL);
+            g_object_set(element, "timeout", (guint)8, NULL);
         } else if (t == G_TYPE_INT) {
-            g_object_set(source, "timeout", (gint)15, NULL);
+            g_object_set(element, "timeout", (gint)8, NULL);
         }
     }
+
+    GParamSpec *retriesSpec = g_object_class_find_property(klass, "retries");
+    if (retriesSpec && (retriesSpec->flags & G_PARAM_WRITABLE) &&
+        G_PARAM_SPEC_VALUE_TYPE(retriesSpec) == G_TYPE_INT) {
+        g_object_set(element, "retries", (gint)1, NULL);
+    }
+
+    GParamSpec *maxConnTimeSpec = g_object_class_find_property(klass, "max-connection-time");
+    if (maxConnTimeSpec && (maxConnTimeSpec->flags & G_PARAM_WRITABLE) &&
+        G_PARAM_SPEC_VALUE_TYPE(maxConnTimeSpec) == G_TYPE_UINT) {
+        g_object_set(element, "max-connection-time", (guint)10, NULL);
+    }
+
+    GParamSpec *tcpTimeoutSpec = g_object_class_find_property(klass, "tcp-timeout");
+    if (tcpTimeoutSpec && (tcpTimeoutSpec->flags & G_PARAM_WRITABLE) &&
+        G_PARAM_SPEC_VALUE_TYPE(tcpTimeoutSpec) == G_TYPE_UINT64) {
+        g_object_set(element, "tcp-timeout", (guint64)8000000ULL, NULL);
+    }
+
+    GParamSpec *rtspRetrySpec = g_object_class_find_property(klass, "retry");
+    if (rtspRetrySpec && (rtspRetrySpec->flags & G_PARAM_WRITABLE) &&
+        G_PARAM_SPEC_VALUE_TYPE(rtspRetrySpec) == G_TYPE_UINT) {
+        g_object_set(element, "retry", (guint)2, NULL);
+    }
+}
+
+static void lwPlaybinSourceSetup(GstElement *playbin, GstElement *source, gpointer userData)
+{
+    (void)playbin;
+    LWEngineInternalState *st = (LWEngineInternalState *)userData;
+    if (st && source) {
+        BOOL alreadyDetached = (g_atomic_int_get(&st->detached) != 0);
+        pthread_mutex_lock(&st->sourceLock);
+        if (st->topSource) {
+            gst_object_unref(st->topSource);
+        }
+        st->topSource = GST_ELEMENT(gst_object_ref(source));
+        pthread_mutex_unlock(&st->sourceLock);
+        if (alreadyDetached) {
+            gst_element_set_locked_state(source, TRUE);
+            return;
+        }
+    }
+    lwConfigureAddedElement(st, source, YES);
+}
+
+static void lwPlaybinDeepElementAdded(GstBin *playbin, GstBin *subBin, GstElement *element, gpointer userData)
+{
+    (void)playbin;
+    (void)subBin;
+    lwConfigureAddedElement((LWEngineInternalState *)userData, element, NO);
+}
+
+// ---- Bounded Background Pipeline Teardown Pool & Watchdog ----
+
+#define LW_BASE_TEARDOWN_WORKERS       1
+#define LW_SLOW_TEARDOWN_WORKERS       4
+#define LW_MAX_TOTAL_TEARDOWN_THREADS  8
+#define LW_MAX_QUEUED_TEARDOWNS        8
+#define LW_SLOW_WORKER_SPAWN_SEC       0.05
+#define LW_WORKER_IDLE_EXIT_SEC        1.0
+#define LW_DEFAULT_STALL_WARN_SEC      3.0
+
+typedef struct LWTeardownNode {
+    LWEngineInternalState *st;
+    struct LWTeardownNode *next;
+} LWTeardownNode;
+
+typedef struct {
+    BOOL inUse;
+    BOOL markedStuck;
+    double startedMonotonic;
+    LWEngineInternalState *current;
+} LWTeardownSlot;
+
+static pthread_mutex_t gLWTeardownMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gLWTeardownCond;
+static pthread_cond_t gLWTeardownDoneCond;
+static pthread_once_t gLWTeardownCondOnce = PTHREAD_ONCE_INIT;
+
+static LWTeardownNode *gLWTeardownHead = NULL;
+static LWTeardownNode *gLWTeardownTail = NULL;
+static int gLWQueuedTeardowns = 0;
+static int gLWActiveWorkers = 0;
+static int gLWBusyWorkers = 0;
+static int gLWStuckWorkers = 0;
+static BOOL gLWMonitorActive = NO;
+static LWTeardownSlot gLWTeardownSlots[LW_MAX_TOTAL_TEARDOWN_THREADS];
+static char *gLWLastStalledWarningCStr = NULL;
+
+static void lwInitTeardownCondsOnce(void)
+{
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&gLWTeardownCond, &attr);
+    pthread_cond_init(&gLWTeardownDoneCond, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+static void lwMonotonicDeadline(double deltaSec, struct timespec *outTs)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (deltaSec < 0.0) deltaSec = 0.0;
+    time_t whole = (time_t)floor(deltaSec);
+    long nsec = (long)((deltaSec - (double)whole) * 1e9);
+    outTs->tv_sec = now.tv_sec + whole;
+    outTs->tv_nsec = now.tv_nsec + nsec;
+    if (outTs->tv_nsec >= 1000000000L) {
+        outTs->tv_sec += 1;
+        outTs->tv_nsec -= 1000000000L;
+    }
+}
+
+static double lwTeardownStallThresholdSeconds(void)
+{
+    const char *env = getenv("LUMEN_TV_TEARDOWN_STALL_SEC");
+    if (env && env[0]) {
+        double v = strtod(env, NULL);
+        if (isfinite(v) && v >= 0.05 && v <= 60.0) {
+            return v;
+        }
+    }
+    return LW_DEFAULT_STALL_WARN_SEC;
+}
+
+static void lwSpawnDetachedPthread(void *(*entry)(void *), void *arg, BOOL *spawnedOut)
+{
+    if (spawnedOut) *spawnedOut = NO;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 1024 * 1024);
+    pthread_t tid;
+    int rc = pthread_create(&tid, &attr, entry, arg);
+    pthread_attr_destroy(&attr);
+    if (rc == 0 && spawnedOut) {
+        *spawnedOut = YES;
+    }
+}
+
+static void *lwTeardownWorkerMain(void *arg);
+static void *lwTeardownMonitorMain(void *arg);
+
+static void lwMaybeSpawnWorkerLocked(void)
+{
+    int healthyWorkers = gLWActiveWorkers - gLWStuckWorkers;
+    int idleHealthy = healthyWorkers - (gLWBusyWorkers - gLWStuckWorkers);
+    if (gLWQueuedTeardowns <= 0) return;
+    if (idleHealthy > 0) return;
+    if (gLWActiveWorkers >= LW_MAX_TOTAL_TEARDOWN_THREADS) return;
+
+    int targetHealthy = LW_BASE_TEARDOWN_WORKERS;
+    if (healthyWorkers >= LW_BASE_TEARDOWN_WORKERS) {
+        double now = lwMonotonicSeconds();
+        BOOL allSlow = YES;
+        for (int i = 0; i < LW_MAX_TOTAL_TEARDOWN_THREADS; i++) {
+            LWTeardownSlot *slot = &gLWTeardownSlots[i];
+            if (!slot->inUse || slot->markedStuck) continue;
+            if (!slot->current || (now - slot->startedMonotonic) < LW_SLOW_WORKER_SPAWN_SEC) {
+                allSlow = NO;
+                break;
+            }
+        }
+        if (allSlow) {
+            targetHealthy = LW_SLOW_TEARDOWN_WORKERS;
+        }
+    }
+    if (healthyWorkers >= targetHealthy) return;
+
+    int slotIdx = -1;
+    for (int i = 0; i < LW_MAX_TOTAL_TEARDOWN_THREADS; i++) {
+        if (!gLWTeardownSlots[i].inUse) {
+            slotIdx = i;
+            break;
+        }
+    }
+    if (slotIdx < 0) return;
+
+    gLWTeardownSlots[slotIdx].inUse = YES;
+    gLWTeardownSlots[slotIdx].markedStuck = NO;
+    gLWTeardownSlots[slotIdx].startedMonotonic = 0.0;
+    gLWTeardownSlots[slotIdx].current = NULL;
+    gLWActiveWorkers++;
+
+    BOOL ok = NO;
+    lwSpawnDetachedPthread(lwTeardownWorkerMain, (void *)(intptr_t)slotIdx, &ok);
+    if (!ok) {
+        gLWTeardownSlots[slotIdx].inUse = NO;
+        gLWActiveWorkers--;
+    }
+}
+
+static void lwMaybeStartMonitorLocked(void)
+{
+    if (gLWMonitorActive) return;
+    if (gLWBusyWorkers <= 0 && gLWQueuedTeardowns <= 0) return;
+    gLWMonitorActive = YES;
+    BOOL ok = NO;
+    lwSpawnDetachedPthread(lwTeardownMonitorMain, NULL, &ok);
+    if (!ok) {
+        gLWMonitorActive = NO;
+    }
+}
+
+static void lwInspectStalledTeardownsLocked(double now)
+{
+    double thresh = lwTeardownStallThresholdSeconds();
+    BOOL newlyStuck = NO;
+
+    for (int i = 0; i < LW_MAX_TOTAL_TEARDOWN_THREADS; i++) {
+        LWTeardownSlot *slot = &gLWTeardownSlots[i];
+        if (!slot->inUse || !slot->current || slot->markedStuck) continue;
+        double elapsed = now - slot->startedMonotonic;
+        if (elapsed >= thresh) {
+            slot->markedStuck = YES;
+            gLWStuckWorkers++;
+            newlyStuck = YES;
+
+            const char *uri = (slot->current->redactedURICStr && slot->current->redactedURICStr[0])
+                ? slot->current->redactedURICStr
+                : "<stream>";
+            char msg[1024];
+            snprintf(msg, sizeof(msg),
+                     "LWStreamEngine: background pipeline teardown stalled after %.1fs for %s (stuck=%d, queued=%d)",
+                     elapsed, uri, gLWStuckWorkers, gLWQueuedTeardowns);
+            free(gLWLastStalledWarningCStr);
+            gLWLastStalledWarningCStr = strdup(msg);
+            fprintf(stderr, "%s\n", msg);
+        }
+    }
+
+    if (gLWQueuedTeardowns > 0) {
+        lwMaybeSpawnWorkerLocked();
+        if (newlyStuck) {
+            pthread_cond_broadcast(&gLWTeardownCond);
+        } else {
+            pthread_cond_signal(&gLWTeardownCond);
+        }
+    }
+}
+
+static void lwMuteElementIfSupported(GstElement *el)
+{
+    if (!el) return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(el);
+    if (!klass) return;
+    GParamSpec *muteSpec = g_object_class_find_property(klass, "mute");
+    if (muteSpec && (muteSpec->flags & G_PARAM_WRITABLE) &&
+        G_PARAM_SPEC_VALUE_TYPE(muteSpec) == G_TYPE_BOOLEAN) {
+        g_object_set(el, "mute", TRUE, NULL);
+    }
+    GParamSpec *volSpec = g_object_class_find_property(klass, "volume");
+    if (volSpec && (volSpec->flags & G_PARAM_WRITABLE) &&
+        G_PARAM_SPEC_VALUE_TYPE(volSpec) == G_TYPE_DOUBLE) {
+        g_object_set(el, "volume", (gdouble)0.0, NULL);
+    }
+}
+
+static void lwDeactivateAdaptiveDemuxSinks(GstBin *bin)
+{
+    if (!bin) return;
+    GstIterator *it = gst_bin_iterate_recurse(bin);
+    if (!it) return;
+    GPtrArray *demuxers = g_ptr_array_new_with_free_func((GDestroyNotify)gst_object_unref);
+    GValue item = G_VALUE_INIT;
+    BOOL done = NO;
+    while (!done) {
+        switch (gst_iterator_next(it, &item)) {
+            case GST_ITERATOR_OK: {
+                GstElement *child = GST_ELEMENT(g_value_get_object(&item));
+                if (child) {
+                    GstElementFactory *factory = gst_element_get_factory(child);
+                    const gchar *klassMeta = factory
+                        ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS)
+                        : NULL;
+                    if (klassMeta && strstr(klassMeta, "Demuxer/Adaptive") != NULL) {
+                        g_ptr_array_add(demuxers, gst_object_ref(child));
+                    }
+                }
+                g_value_reset(&item);
+                break;
+            }
+            case GST_ITERATOR_RESYNC:
+                gst_iterator_resync(it);
+                break;
+            case GST_ITERATOR_ERROR:
+            case GST_ITERATOR_DONE:
+            default:
+                done = YES;
+                break;
+        }
+    }
+    g_value_unset(&item);
+    gst_iterator_free(it);
+
+    // GStreamer 1.26 GstAdaptiveDemux (hlsdemux) calls gst_adaptive_demux_reset()
+    // before parent_class->change_state(PAUSED_TO_READY) deactivates its sink pad,
+    // allowing an in-flight manifest EOS event to restart updates_task after reset.
+    // Deactivating the sink pad first synchronizes with GST_PAD_STREAM_LOCK and
+    // prevents any late EOS from entering hlsdemux during teardown.
+    for (guint i = 0; i < demuxers->len; i++) {
+        GstElement *demux = (GstElement *)g_ptr_array_index(demuxers, i);
+        GstPad *sinkPad = gst_element_get_static_pad(demux, "sink");
+        if (sinkPad) {
+            gst_pad_set_active(sinkPad, FALSE);
+            gst_object_unref(sinkPad);
+        }
+    }
+    g_ptr_array_free(demuxers, TRUE);
+}
+
+static void lwEnsureAllChildrenNull(GstBin *bin)
+{
+    if (!bin) return;
+    for (int pass = 0; pass < 2; pass++) {
+        GstIterator *it = gst_bin_iterate_recurse(bin);
+        if (!it) break;
+        GPtrArray *stragglers = g_ptr_array_new_with_free_func((GDestroyNotify)gst_object_unref);
+        GValue item = G_VALUE_INIT;
+        BOOL done = NO;
+        while (!done) {
+            switch (gst_iterator_next(it, &item)) {
+                case GST_ITERATOR_OK: {
+                    GstElement *child = GST_ELEMENT(g_value_get_object(&item));
+                    if (child && (GST_STATE(child) != GST_STATE_NULL ||
+                                  GST_STATE_PENDING(child) != GST_STATE_VOID_PENDING)) {
+                        g_ptr_array_add(stragglers, gst_object_ref(child));
+                    }
+                    g_value_reset(&item);
+                    break;
+                }
+                case GST_ITERATOR_RESYNC:
+                    gst_iterator_resync(it);
+                    break;
+                case GST_ITERATOR_ERROR:
+                case GST_ITERATOR_DONE:
+                default:
+                    done = YES;
+                    break;
+            }
+        }
+        g_value_unset(&item);
+        gst_iterator_free(it);
+
+        if (stragglers->len == 0) {
+            g_ptr_array_free(stragglers, TRUE);
+            break;
+        }
+        for (guint i = 0; i < stragglers->len; i++) {
+            GstElement *el = (GstElement *)g_ptr_array_index(stragglers, i);
+            gst_element_set_state(el, GST_STATE_NULL);
+        }
+        g_ptr_array_free(stragglers, TRUE);
+        gst_element_set_state(GST_ELEMENT(bin), GST_STATE_NULL);
+    }
+}
+
+static void lwPerformBlockingTeardown(LWEngineInternalState *st)
+{
+    if (!st) return;
+
+    if (st->audioSink) {
+        lwMuteElementIfSupported(st->audioSink);
+    }
+    if (st->playbin) {
+        lwMuteElementIfSupported(st->playbin);
+    }
+
+    if (st->videoScaleSinkPad && st->videoScaleProbeId != 0) {
+        gulong pid = st->videoScaleProbeId;
+        st->videoScaleProbeId = 0;
+        gst_pad_remove_probe(st->videoScaleSinkPad, pid);
+    }
+    if (st->videoAppSink) {
+        GstAppSinkCallbacks empty;
+        memset(&empty, 0, sizeof(empty));
+        gst_app_sink_set_callbacks(st->videoAppSink, &empty, NULL, NULL);
+    }
+    if (st->textAppSink) {
+        GstAppSinkCallbacks empty;
+        memset(&empty, 0, sizeof(empty));
+        gst_app_sink_set_callbacks(st->textAppSink, &empty, NULL, NULL);
+    }
+    if (st->playbin) {
+        g_signal_handlers_disconnect_by_data(st->playbin, st);
+
+        // Stop the upstream URI source first so souphttpsrc/filesrc halts its
+        // streaming task before decodebin tears down dynamic adaptive demuxers
+        // (preventing GStreamer 1.26 GstAdaptiveDemux / hlsdemux from plugging
+        // and starting updates_task mid-PAUSED_TO_READY teardown).
+        GstElement *src = NULL;
+        pthread_mutex_lock(&st->sourceLock);
+        src = st->topSource;
+        st->topSource = NULL;
+        pthread_mutex_unlock(&st->sourceLock);
+        if (src) {
+            gst_element_set_locked_state(src, TRUE);
+            gst_element_set_state(src, GST_STATE_NULL);
+            gst_element_set_locked_state(src, FALSE);
+            gst_object_unref(src);
+        }
+
+        lwDeactivateAdaptiveDemuxSinks(GST_BIN(st->playbin));
+        gst_element_set_state(st->playbin, GST_STATE_NULL);
+        lwEnsureAllChildrenNull(GST_BIN(st->playbin));
+    }
+
+    if (st->bus) {
+        gst_bus_set_flushing(st->bus, TRUE);
+        GstMessage *msg = NULL;
+        while ((msg = gst_bus_pop(st->bus)) != NULL) {
+            gst_message_unref(msg);
+        }
+        gst_object_unref(st->bus);
+        st->bus = NULL;
+    }
+    if (st->videoScaleSinkPad) {
+        gst_object_unref(st->videoScaleSinkPad);
+        st->videoScaleSinkPad = NULL;
+    }
+    if (st->videoAppSink) {
+        gst_object_unref(st->videoAppSink);
+        st->videoAppSink = NULL;
+    }
+    if (st->textAppSink) {
+        gst_object_unref(st->textAppSink);
+        st->textAppSink = NULL;
+    }
+    if (st->audioGate) {
+        gst_object_unref(st->audioGate);
+        st->audioGate = NULL;
+    }
+    if (st->audioSink) {
+        gst_object_unref(st->audioSink);
+        st->audioSink = NULL;
+    }
+    if (st->playbin) {
+        gst_object_unref(st->playbin);
+        st->playbin = NULL;
+    }
+
+    lwEngineStateUnref(st);
+}
+
+static void *lwTeardownWorkerMain(void *arg)
+{
+    int slotIdx = (int)(intptr_t)arg;
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+
+    pthread_mutex_lock(&gLWTeardownMutex);
+    for (;;) {
+        if (!gLWTeardownHead) {
+            struct timespec ts;
+            lwMonotonicDeadline(LW_WORKER_IDLE_EXIT_SEC, &ts);
+            int rc = pthread_cond_timedwait(&gLWTeardownCond, &gLWTeardownMutex, &ts);
+            if (!gLWTeardownHead && rc == ETIMEDOUT) {
+                break;
+            }
+            continue;
+        }
+
+        LWTeardownNode *node = gLWTeardownHead;
+        gLWTeardownHead = node->next;
+        if (!gLWTeardownHead) {
+            gLWTeardownTail = NULL;
+        }
+        gLWQueuedTeardowns--;
+
+        LWEngineInternalState *st = node->st;
+        free(node);
+
+        gLWBusyWorkers++;
+        gLWTeardownSlots[slotIdx].current = st;
+        gLWTeardownSlots[slotIdx].startedMonotonic = lwMonotonicSeconds();
+        gLWTeardownSlots[slotIdx].markedStuck = NO;
+        lwMaybeStartMonitorLocked();
+        pthread_mutex_unlock(&gLWTeardownMutex);
+
+        lwPerformBlockingTeardown(st);
+
+        pthread_mutex_lock(&gLWTeardownMutex);
+        if (gLWTeardownSlots[slotIdx].markedStuck) {
+            gLWTeardownSlots[slotIdx].markedStuck = NO;
+            if (gLWStuckWorkers > 0) gLWStuckWorkers--;
+        }
+        gLWTeardownSlots[slotIdx].current = NULL;
+        gLWTeardownSlots[slotIdx].startedMonotonic = 0.0;
+        if (gLWBusyWorkers > 0) gLWBusyWorkers--;
+        pthread_cond_broadcast(&gLWTeardownDoneCond);
+    }
+
+    gLWTeardownSlots[slotIdx].inUse = NO;
+    gLWTeardownSlots[slotIdx].current = NULL;
+    gLWTeardownSlots[slotIdx].markedStuck = NO;
+    if (gLWActiveWorkers > 0) gLWActiveWorkers--;
+    pthread_cond_broadcast(&gLWTeardownDoneCond);
+    pthread_mutex_unlock(&gLWTeardownMutex);
+    return NULL;
+}
+
+static void *lwTeardownMonitorMain(void *arg)
+{
+    (void)arg;
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+
+    pthread_mutex_lock(&gLWTeardownMutex);
+    while (gLWBusyWorkers > 0 || gLWQueuedTeardowns > 0) {
+        struct timespec ts;
+        lwMonotonicDeadline(0.10, &ts);
+        pthread_cond_timedwait(&gLWTeardownDoneCond, &gLWTeardownMutex, &ts);
+        lwInspectStalledTeardownsLocked(lwMonotonicSeconds());
+    }
+    gLWMonitorActive = NO;
+    pthread_mutex_unlock(&gLWTeardownMutex);
+    return NULL;
+}
+
+static void lwEnqueueBackgroundTeardown(LWEngineInternalState *st)
+{
+    if (!st) return;
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+
+    LWTeardownNode *node = (LWTeardownNode *)calloc(1, sizeof(LWTeardownNode));
+    if (!node) {
+        // Fallback only on OOM
+        lwPerformBlockingTeardown(st);
+        return;
+    }
+    node->st = st;
+
+    pthread_mutex_lock(&gLWTeardownMutex);
+    lwInspectStalledTeardownsLocked(lwMonotonicSeconds());
+    if (gLWTeardownTail) {
+        gLWTeardownTail->next = node;
+    } else {
+        gLWTeardownHead = node;
+    }
+    gLWTeardownTail = node;
+    gLWQueuedTeardowns++;
+
+    lwMaybeSpawnWorkerLocked();
+    lwMaybeStartMonitorLocked();
+    pthread_cond_signal(&gLWTeardownCond);
+    pthread_mutex_unlock(&gLWTeardownMutex);
+}
+
+static void lwQueryTeardownStats(int *outQueued, int *outBusy, int *outStuck, int *outActive)
+{
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+    pthread_mutex_lock(&gLWTeardownMutex);
+    lwInspectStalledTeardownsLocked(lwMonotonicSeconds());
+    if (outQueued) *outQueued = gLWQueuedTeardowns;
+    if (outBusy) *outBusy = gLWBusyWorkers;
+    if (outStuck) *outStuck = gLWStuckWorkers;
+    if (outActive) *outActive = gLWActiveWorkers;
+    pthread_mutex_unlock(&gLWTeardownMutex);
+}
+
+// ---- Test Hook for Deterministic Wedged Stream-Lock Reproduction ----
+
+static pthread_mutex_t gLWTestWedgeMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gLWTestWedgeCond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t gLWTestWedgeReadyCond = PTHREAD_COND_INITIALIZER;
+static BOOL gLWTestWedgeReleaseFlag = NO;
+static int gLWTestWedgeActiveHolders = 0;
+
+typedef struct {
+    GstPad *pad;
+    BOOL locked;
+} LWWedgeArg;
+
+static void *lwTestWedgeHolderMain(void *arg)
+{
+    LWWedgeArg *wa = (LWWedgeArg *)arg;
+    GstPad *pad = wa->pad;
+
+    GST_PAD_STREAM_LOCK(pad);
+
+    pthread_mutex_lock(&gLWTestWedgeMutex);
+    wa->locked = YES;
+    gLWTestWedgeActiveHolders++;
+    pthread_cond_broadcast(&gLWTestWedgeReadyCond);
+    while (!gLWTestWedgeReleaseFlag) {
+        pthread_cond_wait(&gLWTestWedgeCond, &gLWTestWedgeMutex);
+    }
+    gLWTestWedgeActiveHolders--;
+    pthread_cond_broadcast(&gLWTestWedgeReadyCond);
+    pthread_mutex_unlock(&gLWTestWedgeMutex);
+
+    GST_PAD_STREAM_UNLOCK(pad);
+    gst_object_unref(pad);
+    return NULL;
 }
 
 static NSString *lwTagString(const GstTagList *tags, const gchar *tagName)
@@ -891,6 +1674,107 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     return lwEnsureGStreamer();
 }
 
++ (NSUInteger)pendingTeardownCount
+{
+    int queued = 0, busy = 0;
+    lwQueryTeardownStats(&queued, &busy, NULL, NULL);
+    int total = queued + busy;
+    return (total > 0) ? (NSUInteger)total : 0;
+}
+
++ (NSUInteger)stuckTeardownCount
+{
+    int stuck = 0;
+    lwQueryTeardownStats(NULL, NULL, &stuck, NULL);
+    return (stuck > 0) ? (NSUInteger)stuck : 0;
+}
+
++ (NSUInteger)activeTeardownWorkerCount
+{
+    int active = 0;
+    lwQueryTeardownStats(NULL, NULL, NULL, &active);
+    return (active > 0) ? (NSUInteger)active : 0;
+}
+
++ (NSString *)lastStalledTeardownWarning
+{
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+    NSString *res = nil;
+    pthread_mutex_lock(&gLWTeardownMutex);
+    lwInspectStalledTeardownsLocked(lwMonotonicSeconds());
+    if (gLWLastStalledWarningCStr && gLWLastStalledWarningCStr[0]) {
+        res = [NSString stringWithUTF8String:gLWLastStalledWarningCStr];
+    }
+    pthread_mutex_unlock(&gLWTeardownMutex);
+    return res;
+}
+
++ (void)clearLastStalledTeardownWarning
+{
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+    pthread_mutex_lock(&gLWTeardownMutex);
+    free(gLWLastStalledWarningCStr);
+    gLWLastStalledWarningCStr = NULL;
+    pthread_mutex_unlock(&gLWTeardownMutex);
+}
+
++ (BOOL)waitForPendingTeardownsWithTimeout:(double)timeoutSeconds
+{
+    pthread_once(&gLWTeardownCondOnce, lwInitTeardownCondsOnce);
+    struct timespec deadline;
+    lwMonotonicDeadline(timeoutSeconds, &deadline);
+
+    pthread_mutex_lock(&gLWTeardownMutex);
+    while (gLWQueuedTeardowns > 0 || gLWBusyWorkers > 0) {
+        int rc = pthread_cond_timedwait(&gLWTeardownDoneCond, &gLWTeardownMutex, &deadline);
+        if (rc == ETIMEDOUT) {
+            break;
+        }
+    }
+    BOOL allDone = (gLWQueuedTeardowns == 0 && gLWBusyWorkers == 0);
+    pthread_mutex_unlock(&gLWTeardownMutex);
+    return allDone;
+}
+
+- (BOOL)simulateWedgedPipelineTeardownForTesting
+{
+    LWEngineInternalState *st = (LWEngineInternalState *)internalState;
+    if (!st || !st->videoScaleSinkPad) return NO;
+
+    LWWedgeArg wa;
+    wa.pad = GST_PAD(gst_object_ref(st->videoScaleSinkPad));
+    wa.locked = NO;
+
+    pthread_mutex_lock(&gLWTestWedgeMutex);
+    gLWTestWedgeReleaseFlag = NO;
+    pthread_mutex_unlock(&gLWTestWedgeMutex);
+
+    BOOL spawned = NO;
+    lwSpawnDetachedPthread(lwTestWedgeHolderMain, &wa, &spawned);
+    if (!spawned) {
+        gst_object_unref(wa.pad);
+        return NO;
+    }
+
+    pthread_mutex_lock(&gLWTestWedgeMutex);
+    while (!wa.locked) {
+        pthread_cond_wait(&gLWTestWedgeReadyCond, &gLWTestWedgeMutex);
+    }
+    pthread_mutex_unlock(&gLWTestWedgeMutex);
+    return YES;
+}
+
++ (void)releaseSimulatedWedgedTeardownsForTesting
+{
+    pthread_mutex_lock(&gLWTestWedgeMutex);
+    gLWTestWedgeReleaseFlag = YES;
+    pthread_cond_broadcast(&gLWTestWedgeCond);
+    while (gLWTestWedgeActiveHolders > 0) {
+        pthread_cond_wait(&gLWTestWedgeReadyCond, &gLWTestWedgeMutex);
+    }
+    pthread_mutex_unlock(&gLWTestWedgeMutex);
+}
+
 - (id)init
 {
     self = [super init];
@@ -905,69 +1789,61 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     return self;
 }
 
+- (void)cancelDeferredOpen
+{
+    hasDeferredOpen = NO;
+    if (deferredOpenTimer) {
+        [deferredOpenTimer invalidate];
+        [deferredOpenTimer release];
+        deferredOpenTimer = nil;
+    }
+    [deferredURI release];
+    deferredURI = nil;
+    [deferredUserAgent release];
+    deferredUserAgent = nil;
+    [deferredReferrer release];
+    deferredReferrer = nil;
+}
+
 - (void)teardownPipeline
 {
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st) return;
     internalState = NULL;
 
+    // 1. Mark detached atomically so streaming-thread probes/callbacks abort immediately.
+    g_atomic_int_set(&st->detached, 1);
+
+    // 2. Silence audio output immediately using our leaf volume gate (zero playsink/IPC locks)
+    //    and drop any unread bus messages on this pipeline.
+    if (st->audioGate) {
+        g_object_set(st->audioGate, "mute", TRUE, "volume", (gdouble)0.0, NULL);
+    }
+    if (st->bus) {
+        gst_bus_set_flushing(st->bus, TRUE);
+    }
+
+    // 3. Deactivate and release RGB/subtitle buffers immediately under leaf mutexes
+    //    so even a stalled teardown holds zero megabytes of video frames.
     pthread_mutex_lock(&st->frameBuf.lock);
     st->frameBuf.active = NO;
+    st->frameBuf.dirty = NO;
     st->frameBuf.scaleCapsFilter = NULL;
+    free(st->frameBuf.rgb);
+    st->frameBuf.rgb = NULL;
+    st->frameBuf.capacity = 0;
     pthread_mutex_unlock(&st->frameBuf.lock);
 
     pthread_mutex_lock(&st->textBuf.lock);
     st->textBuf.active = NO;
-    pthread_mutex_unlock(&st->textBuf.lock);
-
-    if (st->videoAppSink) {
-        GstAppSinkCallbacks empty;
-        memset(&empty, 0, sizeof(empty));
-        gst_app_sink_set_callbacks(st->videoAppSink, &empty, NULL, NULL);
-    }
-    if (st->textAppSink) {
-        GstAppSinkCallbacks empty;
-        memset(&empty, 0, sizeof(empty));
-        gst_app_sink_set_callbacks(st->textAppSink, &empty, NULL, NULL);
-    }
-
-    if (st->playbin) {
-        g_signal_handlers_disconnect_by_data(st->playbin, st);
-        gst_element_set_state(st->playbin, GST_STATE_NULL);
-    }
-
-    if (st->bus) {
-        GstMessage *msg = NULL;
-        while ((msg = gst_bus_pop(st->bus)) != NULL) {
-            gst_message_unref(msg);
-        }
-        gst_object_unref(st->bus);
-        st->bus = NULL;
-    }
-    if (st->videoAppSink) {
-        gst_object_unref(st->videoAppSink);
-        st->videoAppSink = NULL;
-    }
-    if (st->textAppSink) {
-        gst_object_unref(st->textAppSink);
-        st->textAppSink = NULL;
-    }
-    if (st->playbin) {
-        gst_object_unref(st->playbin);
-        st->playbin = NULL;
-    }
-
-    free(st->frameBuf.rgb);
-    st->frameBuf.rgb = NULL;
-    pthread_mutex_destroy(&st->frameBuf.lock);
-
+    st->textBuf.dirty = NO;
+    st->textBuf.hasCue = NO;
     free(st->textBuf.text);
     st->textBuf.text = NULL;
-    pthread_mutex_destroy(&st->textBuf.lock);
+    pthread_mutex_unlock(&st->textBuf.lock);
 
-    free(st->userAgentCStr);
-    free(st->referrerCStr);
-    free(st);
+    // 4. Transfer `internalState`'s +1 strong ref to the bounded background teardown pool.
+    lwEnqueueBackgroundTeardown(st);
 }
 
 - (void)resetMediaState
@@ -1118,12 +1994,161 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     return changed;
 }
 
+- (BOOL)startPipelineWithNormalizedURI:(NSString *)normalizedURI
+                              autoPlay:(BOOL)autoPlay
+{
+    GstElement *playbin = gst_element_factory_make("playbin", "lw-tv-playbin");
+    if (!playbin) {
+        state = LWPlayerError;
+        [errorMessage release];
+        errorMessage = [@"Install gstreamer1.0-plugins-base to play streams." copy];
+        return NO;
+    }
+
+    LWEngineInternalState *st = (LWEngineInternalState *)calloc(1, sizeof(LWEngineInternalState));
+    if (!st) {
+        gst_object_unref(playbin);
+        state = LWPlayerError;
+        [errorMessage release];
+        errorMessage = [@"Out of memory initializing stream engine." copy];
+        return NO;
+    }
+
+    st->refCount = 1;
+    st->detached = 0;
+    pthread_mutex_init(&st->sourceLock, NULL);
+    pthread_mutex_init(&st->frameBuf.lock, NULL);
+    st->frameBuf.active = YES;
+    pthread_mutex_init(&st->textBuf.lock, NULL);
+    st->textBuf.active = YES;
+    st->textBuf.ptsSeconds = -1.0;
+
+    st->playbin = playbin;
+    st->targetPlaying = autoPlay;
+    st->durationDirty = YES;
+    st->seekingDirty = YES;
+    st->tracksDirty = YES;
+    st->lastPollMonotonic = lwMonotonicSeconds();
+    if (userAgent) st->userAgentCStr = strdup([userAgent UTF8String]);
+    if (httpReferrer) st->referrerCStr = strdup([httpReferrer UTF8String]);
+    NSString *redacted = lwRedactURLQueryParams(normalizedURI);
+    if (redacted) st->redactedURICStr = strdup([redacted UTF8String]);
+
+    GstElement *vbin = lwCreateVideoBin(st, LW_VIDEO_MAX_WIDTH, LW_VIDEO_MAX_HEIGHT, &st->videoAppSink);
+    if (!vbin) {
+        internalState = st;
+        [self teardownPipeline];
+        state = LWPlayerError;
+        [errorMessage release];
+        errorMessage = [@"Could not initialize video decoder sink." copy];
+        return NO;
+    }
+    g_object_set(playbin, "video-sink", vbin, NULL);
+
+    GstElement *abin = lwCreateAudioBin(&st->audioGate, &st->audioSink);
+    if (abin) {
+        g_object_set(playbin, "audio-sink", abin, NULL);
+    }
+
+    GstAppSink *tsink = lwCreateTextAppSink(st);
+    if (tsink) {
+        g_object_set(playbin, "text-sink", tsink, NULL);
+        st->textAppSink = GST_APP_SINK(gst_object_ref(tsink));
+    }
+
+    [self applyPlaybinFlags:playbin];
+    g_object_set(playbin,
+                 "uri", [normalizedURI UTF8String],
+                 "volume", volume,
+                 "mute", muted ? TRUE : FALSE,
+                 NULL);
+
+    g_signal_connect_data(playbin, "source-setup",
+                          G_CALLBACK(lwPlaybinSourceSetup),
+                          lwEngineStateRef(st), lwEngineStateClosureNotify, 0);
+    g_signal_connect_data(playbin, "deep-element-added",
+                          G_CALLBACK(lwPlaybinDeepElementAdded),
+                          lwEngineStateRef(st), lwEngineStateClosureNotify, 0);
+
+    st->bus = gst_element_get_bus(playbin);
+    internalState = st;
+    state = autoPlay ? LWPlayerConnecting : LWPlayerPaused;
+
+    GstState targetState = autoPlay ? GST_STATE_PLAYING : GST_STATE_PAUSED;
+    GstStateChangeReturn ret = gst_element_set_state(playbin, targetState);
+    if (ret == GST_STATE_CHANGE_FAILURE) {
+        NSString *busErrMsg = nil;
+        if (st->bus) {
+            GstMessage *msg = NULL;
+            while ((msg = gst_bus_pop_filtered(st->bus, GST_MESSAGE_ERROR)) != NULL) {
+                GError *err = NULL;
+                gchar *dbg = NULL;
+                gst_message_parse_error(msg, &err, &dbg);
+                if (!busErrMsg && err && err->message) {
+                    busErrMsg = lwRedactURLQueryParams([NSString stringWithUTF8String:err->message]);
+                }
+                if (err) g_error_free(err);
+                g_free(dbg);
+                gst_message_unref(msg);
+            }
+        }
+        [self teardownPipeline];
+        state = LWPlayerError;
+        [errorMessage release];
+        errorMessage = [(busErrMsg ? busErrMsg : @"Unable to open stream or media file.") copy];
+        return NO;
+    }
+
+    return YES;
+}
+
+- (void)tryMaterializeDeferredOpen
+{
+    if (!hasDeferredOpen || !deferredURI) return;
+
+    int queued = 0, busy = 0, stuck = 0, active = 0;
+    lwQueryTeardownStats(&queued, &busy, &stuck, &active);
+
+    if (stuck >= LW_MAX_TOTAL_TEARDOWN_THREADS && queued >= LW_MAX_QUEUED_TEARDOWNS) {
+        NSString *redacted = lwRedactURLQueryParams(deferredURI);
+        NSLog(@"LWStreamEngine: dropping deferred open for %@ because all %d teardown workers are wedged",
+              redacted ?: @"<stream>", stuck);
+        [self cancelDeferredOpen];
+        state = LWPlayerError;
+        [errorMessage release];
+        errorMessage = [@"Stream engine teardown pool is saturated by unresponsive streams." copy];
+        return;
+    }
+
+    if (queued >= LW_MAX_QUEUED_TEARDOWNS) {
+        return;
+    }
+
+    NSString *normURI = [deferredURI retain];
+    BOOL autoPlay = deferredAutoPlay;
+    [self cancelDeferredOpen];
+    [self startPipelineWithNormalizedURI:normURI autoPlay:autoPlay];
+    [normURI release];
+}
+
+- (void)deferredOpenTimerFired:(NSTimer *)timer
+{
+    (void)timer;
+    [self tryMaterializeDeferredOpen];
+    if (!hasDeferredOpen && deferredOpenTimer) {
+        [deferredOpenTimer invalidate];
+        [deferredOpenTimer release];
+        deferredOpenTimer = nil;
+    }
+}
+
 - (BOOL)openURI:(NSString *)uriOrPath
       userAgent:(NSString *)ua
        referrer:(NSString *)ref
          isLive:(BOOL)isLive
        autoPlay:(BOOL)autoPlay
 {
+    [self cancelDeferredOpen];
     [self teardownPipeline];
     [self resetMediaState];
 
@@ -1149,99 +2174,51 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         return NO;
     }
 
-    GstElement *playbin = gst_element_factory_make("playbin", "lw-tv-playbin");
-    if (!playbin) {
+    int queued = 0, busy = 0, stuck = 0, active = 0;
+    lwQueryTeardownStats(&queued, &busy, &stuck, &active);
+
+    if (stuck >= LW_MAX_TOTAL_TEARDOWN_THREADS) {
+        NSString *redacted = lwRedactURLQueryParams(normalizedURI);
+        NSLog(@"LWStreamEngine: refusing open for %@ because all %d teardown workers are wedged",
+              redacted ?: @"<stream>", stuck);
         state = LWPlayerError;
-        errorMessage = [@"Install gstreamer1.0-plugins-base to play streams." copy];
+        errorMessage = [@"Stream engine teardown pool is saturated by unresponsive streams." copy];
         return NO;
     }
 
-    LWEngineInternalState *st = (LWEngineInternalState *)calloc(1, sizeof(LWEngineInternalState));
-    if (!st) {
-        gst_object_unref(playbin);
-        state = LWPlayerError;
-        errorMessage = [@"Out of memory initializing stream engine." copy];
-        return NO;
+    // Bound pending teardowns: if the background queue is temporarily full during an
+    // uncoalesced rapid switch burst, record only the latest URI and materialize it
+    // as soon as a slot frees without piling up intermediate pipelines.
+    if (queued >= LW_MAX_QUEUED_TEARDOWNS) {
+        deferredURI = [normalizedURI copy];
+        deferredUserAgent = [userAgent copy];
+        deferredReferrer = [httpReferrer copy];
+        deferredIsLive = isLive;
+        deferredAutoPlay = autoPlay;
+        hasDeferredOpen = YES;
+        state = autoPlay ? LWPlayerConnecting : LWPlayerPaused;
+        deferredOpenTimer = [[NSTimer timerWithTimeInterval:0.012
+                                                     target:self
+                                                   selector:@selector(deferredOpenTimerFired:)
+                                                   userInfo:nil
+                                                    repeats:YES] retain];
+        [[NSRunLoop currentRunLoop] addTimer:deferredOpenTimer forMode:NSDefaultRunLoopMode];
+        [[NSRunLoop currentRunLoop] addTimer:deferredOpenTimer forMode:NSRunLoopCommonModes];
+        return YES;
     }
 
-    pthread_mutex_init(&st->frameBuf.lock, NULL);
-    st->frameBuf.active = YES;
-    pthread_mutex_init(&st->textBuf.lock, NULL);
-    st->textBuf.active = YES;
-    st->textBuf.ptsSeconds = -1.0;
-
-    st->playbin = playbin;
-    st->targetPlaying = autoPlay;
-    st->durationDirty = YES;
-    st->seekingDirty = YES;
-    st->tracksDirty = YES;
-    st->lastPollMonotonic = lwMonotonicSeconds();
-    if (userAgent) st->userAgentCStr = strdup([userAgent UTF8String]);
-    if (httpReferrer) st->referrerCStr = strdup([httpReferrer UTF8String]);
-
-    GstElement *vbin = lwCreateVideoBin(&st->frameBuf, LW_VIDEO_MAX_WIDTH, LW_VIDEO_MAX_HEIGHT, &st->videoAppSink);
-    if (!vbin) {
-        internalState = st;
-        [self teardownPipeline];
-        state = LWPlayerError;
-        errorMessage = [@"Could not initialize video decoder sink." copy];
-        return NO;
-    }
-    g_object_set(playbin, "video-sink", vbin, NULL);
-
-    GstElement *abin = lwCreateAudioBin();
-    if (abin) {
-        g_object_set(playbin, "audio-sink", abin, NULL);
-    }
-
-    GstAppSink *tsink = lwCreateTextAppSink(&st->textBuf);
-    if (tsink) {
-        st->textAppSink = GST_APP_SINK(gst_object_ref(tsink));
-        g_object_set(playbin, "text-sink", tsink, NULL);
-    }
-
-    [self applyPlaybinFlags:playbin];
-    g_object_set(playbin,
-                 "uri", [normalizedURI UTF8String],
-                 "volume", volume,
-                 "mute", muted ? TRUE : FALSE,
-                 NULL);
-
-    g_signal_connect(playbin, "source-setup", G_CALLBACK(lwPlaybinSourceSetup), st);
-
-    st->bus = gst_element_get_bus(playbin);
-    internalState = st;
-    state = LWPlayerConnecting;
-
-    GstState targetState = autoPlay ? GST_STATE_PLAYING : GST_STATE_PAUSED;
-    GstStateChangeReturn ret = gst_element_set_state(playbin, targetState);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        NSString *busErrMsg = nil;
-        if (st->bus) {
-            GstMessage *msg = NULL;
-            while ((msg = gst_bus_pop_filtered(st->bus, GST_MESSAGE_ERROR)) != NULL) {
-                GError *err = NULL;
-                gchar *dbg = NULL;
-                gst_message_parse_error(msg, &err, &dbg);
-                if (!busErrMsg && err && err->message) {
-                    busErrMsg = lwRedactURLQueryParams([NSString stringWithUTF8String:err->message]);
-                }
-                if (err) g_error_free(err);
-                g_free(dbg);
-                gst_message_unref(msg);
-            }
-        }
-        [self teardownPipeline];
-        state = LWPlayerError;
-        errorMessage = [(busErrMsg ? busErrMsg : @"Unable to open stream or media file.") copy];
-        return NO;
-    }
-
-    return YES;
+    return [self startPipelineWithNormalizedURI:normalizedURI autoPlay:autoPlay];
 }
 
 - (void)play
 {
+    if (hasDeferredOpen) {
+        deferredAutoPlay = YES;
+        state = LWPlayerConnecting;
+        [self tryMaterializeDeferredOpen];
+        return;
+    }
+
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || state == LWPlayerError) return;
 
@@ -1267,6 +2244,12 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 
 - (void)pause
 {
+    if (hasDeferredOpen) {
+        deferredAutoPlay = NO;
+        state = LWPlayerPaused;
+        return;
+    }
+
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || state == LWPlayerError) return;
 
@@ -1279,7 +2262,8 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 - (void)togglePlayPause
 {
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
-    if (state == LWPlayerPlaying || (state == LWPlayerConnecting && st && st->targetPlaying)) {
+    if (state == LWPlayerPlaying ||
+        (state == LWPlayerConnecting && ((st && st->targetPlaying) || (hasDeferredOpen && deferredAutoPlay)))) {
         [self pause];
     } else {
         [self play];
@@ -1288,6 +2272,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 
 - (void)stop
 {
+    [self cancelDeferredOpen];
     [self teardownPipeline];
     [self resetMediaState];
     state = LWPlayerStopped;
@@ -1430,6 +2415,9 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 
 - (LWEnginePollFlags)pollEvents
 {
+    if (hasDeferredOpen) {
+        [self tryMaterializeDeferredOpen];
+    }
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || !st->bus) return LWEnginePollNone;
 

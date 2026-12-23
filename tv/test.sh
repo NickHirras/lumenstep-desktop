@@ -17,8 +17,8 @@ mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$OUT" /tmp/lumen-tv-
 # 1. Seed fixture library
 python3 /work/tv/seed_fixtures.py /tmp/lumen-tv-demo
 
-# 2. Start local loopback HTTP server for M3U, XMLTV (.xml.gz), and HLS stream tests
-python3 -m http.server 18923 --bind 127.0.0.1 --directory /tmp/lumen-tv-demo \
+# 2. Start local loopback HTTP fixture & chaos stream server (M3U, .xml.gz, valid/mid-stall/hang/404 HLS)
+python3 /work/tv/fixture_server.py /tmp/lumen-tv-demo 18923 127.0.0.1 \
     >"$OUT/http-server.log" 2>&1 &
 http_pid=$!
 trap 'kill "$http_pid" 2>/dev/null || true' EXIT

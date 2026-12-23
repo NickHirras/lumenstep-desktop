@@ -43,11 +43,20 @@ typedef enum {
 - (NSString *)displayLabel;
 @end
 
+NSString *LWRedactStreamURL(NSString *input);
+
 @interface LWStreamEngine : NSObject {
     void *internalState;
     NSString *currentURI;
     NSString *userAgent;
     NSString *httpReferrer;
+    NSString *deferredURI;
+    NSString *deferredUserAgent;
+    NSString *deferredReferrer;
+    BOOL deferredIsLive;
+    BOOL deferredAutoPlay;
+    BOOL hasDeferredOpen;
+    NSTimer *deferredOpenTimer;
     LWPlayerState state;
     BOOL liveStream;
     BOOL seekable;
@@ -69,6 +78,12 @@ typedef enum {
     NSInteger currentSubtitleTrack; // -1 means subtitles Off
 }
 + (BOOL)isGStreamerAvailable;
++ (NSUInteger)pendingTeardownCount;
++ (NSUInteger)stuckTeardownCount;
++ (NSUInteger)activeTeardownWorkerCount;
++ (NSString *)lastStalledTeardownWarning;
++ (void)clearLastStalledTeardownWarning;
++ (BOOL)waitForPendingTeardownsWithTimeout:(double)timeoutSeconds;
 
 - (BOOL)openURI:(NSString *)uriOrPath
       userAgent:(NSString *)ua
@@ -81,6 +96,8 @@ typedef enum {
 - (void)stop;
 - (BOOL)seekToSeconds:(double)seconds;
 - (BOOL)seekByDelta:(double)deltaSeconds;
+- (BOOL)simulateWedgedPipelineTeardownForTesting;
++ (void)releaseSimulatedWedgedTeardownsForTesting;
 
 - (void)setVolume:(double)vol; // 0.0 .. 1.0
 - (double)volume;

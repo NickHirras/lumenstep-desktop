@@ -74,6 +74,10 @@ typedef enum {
     NSString *cachedFilterQuery;
     NSTimeInterval cachedFilterAt;
 
+    NSTimer *channelOpenTimer;
+    NSString *pendingOpenChannelId;
+    NSUInteger savedChannelsPersistRevision;
+
     NSTimer *pollTimer;
     BOOL checkpointPending;
     NSTimeInterval lastInteractionTime;
@@ -158,14 +162,20 @@ typedef enum {
 - (void)showActivityWindow:(id)sender;
 - (void)raisePlayer:(id)sender;
 
-// Playback helpers used by UI and MPRIS
+// Playback helpers used by UI, MPRIS and Desktop MCP
 - (LWChannel *)playingChannel;
 - (LWChannel *)selectedChannel;
 - (LWRecording *)playingRecording;
+- (BOOL)isPlaybackConnecting;
+- (BOOL)hasPendingChannelOpen;
 - (BOOL)playChannel:(LWChannel *)channel;
+- (BOOL)playChannelImmediate:(LWChannel *)channel;
 - (BOOL)playRecording:(LWRecording *)recording;
 - (BOOL)canGoNextChannel;
 - (BOOL)canGoPreviousChannel;
 - (void)pollTick:(NSTimer *)timer;
 - (void)flushCheckpointSilently;
+- (void)shutdownForTermination;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args;
 @end

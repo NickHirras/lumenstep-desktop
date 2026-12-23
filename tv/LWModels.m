@@ -2595,6 +2595,8 @@ typedef enum {
     programsByTvgId = [[NSMutableDictionary alloc] init];
     normalizedNameToTvgId = [[NSMutableDictionary alloc] init];
     revision = 1;
+    catalogRevision = 1;
+    channelsPersistRevision = 1;
     epgGeneration = 1;
     return self;
 }
@@ -2610,6 +2612,8 @@ typedef enum {
     [redoStack release];
     [programsByTvgId release];
     [normalizedNameToTvgId release];
+    [cachedGroupTitles release];
+    [cachedGroupCounts release];
     [super dealloc];
 }
 
@@ -2624,6 +2628,8 @@ typedef enum {
 // --- Sources ---
 
 - (NSUInteger)revision { return revision; }
+- (NSUInteger)catalogRevision { return catalogRevision; }
+- (NSUInteger)channelsPersistRevision { return channelsPersistRevision; }
 - (NSUInteger)filterEvaluationCount { return filterEvaluationCount; }
 - (void)resetFilterEvaluationCount { filterEvaluationCount = 0; }
 
@@ -2642,6 +2648,7 @@ typedef enum {
 - (void)addOrUpdateSource:(LWSource *)source {
     if (!source || ![[source sourceId] length]) return;
     revision++;
+    catalogRevision++;
     for (NSUInteger i = 0; i < [sources count]; i++) {
         if ([[[sources objectAtIndex:i] sourceId] isEqualToString:[source sourceId]]) {
             [sources replaceObjectAtIndex:i withObject:source];
@@ -2663,6 +2670,7 @@ typedef enum {
     }
     if (removed) {
         revision++;
+        catalogRevision++;
         [self replaceChannels:[NSArray array] forSourceId:sourceId];
     }
     return removed;
@@ -2672,6 +2680,8 @@ typedef enum {
 
 - (void)replaceChannels:(NSArray *)newChannels forSourceId:(NSString *)sourceId {
     revision++;
+    catalogRevision++;
+    channelsPersistRevision++;
     NSString *sid = sourceId ?: @"";
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[channels count]];
     for (LWChannel *ch in channels) {
@@ -2703,6 +2713,7 @@ typedef enum {
 - (void)mergeEPGResult:(LWXMLTVParseResult *)epg forSourceId:(NSString *)sourceId {
     if (!epg) return;
     revision++;
+    catalogRevision++;
     epgGeneration++;
     if (epgGeneration == 0) epgGeneration = 1;
     NSDictionary *progMap = [epg programsByChannelId];
@@ -2740,17 +2751,38 @@ typedef enum {
     return [channelById objectForKey:channelId];
 }
 
-- (NSArray *)groupTitles {
+- (void)ensureGroupCache {
+    if (cachedGroupTitles && cachedGroupCounts && cachedGroupRevision == channelsPersistRevision) {
+        return;
+    }
     NSMutableArray *groups = [NSMutableArray array];
-    NSMutableSet *seen = [NSMutableSet set];
+    NSMutableDictionary *counts = [NSMutableDictionary dictionary];
     for (LWChannel *ch in channels) {
         NSString *g = LWTrimString([ch groupTitle]);
-        if ([g length] && ![seen containsObject:g]) {
-            [seen addObject:g];
+        if (![g length]) continue;
+        NSNumber *prev = [counts objectForKey:g];
+        if (!prev) {
             [groups addObject:g];
+            [counts setObject:[NSNumber numberWithUnsignedInteger:1] forKey:g];
+        } else {
+            [counts setObject:[NSNumber numberWithUnsignedInteger:([prev unsignedIntegerValue] + 1)] forKey:g];
         }
     }
-    return groups;
+    [cachedGroupTitles release];
+    cachedGroupTitles = [groups copy];
+    [cachedGroupCounts release];
+    cachedGroupCounts = [counts copy];
+    cachedGroupRevision = channelsPersistRevision;
+}
+
+- (NSArray *)groupTitles {
+    [self ensureGroupCache];
+    return [[cachedGroupTitles retain] autorelease];
+}
+
+- (NSDictionary *)groupCounts {
+    [self ensureGroupCache];
+    return [[cachedGroupCounts retain] autorelease];
 }
 
 - (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query {
@@ -2833,6 +2865,7 @@ typedef enum {
         [favoriteIds removeObject:channelId];
     }
     revision++;
+    catalogRevision++;
     NSArray *after = [[favoriteIds copy] autorelease];
 
     LWLibraryUndoAction *act = [[[LWLibraryUndoAction alloc] init] autorelease];
@@ -2860,6 +2893,7 @@ typedef enum {
     [favoriteIds insertObject:held atIndex:(NSUInteger)target];
     [held release];
     revision++;
+    catalogRevision++;
     NSArray *after = [[favoriteIds copy] autorelease];
 
     LWLibraryUndoAction *act = [[[LWLibraryUndoAction alloc] init] autorelease];
@@ -2887,6 +2921,7 @@ typedef enum {
     NSArray *before = [[favoriteIds copy] autorelease];
     [favoriteIds setArray:defaults];
     revision++;
+    catalogRevision++;
     NSArray *after = [[favoriteIds copy] autorelease];
 
     LWLibraryUndoAction *act = [[[LWLibraryUndoAction alloc] init] autorelease];
@@ -3214,6 +3249,7 @@ static NSUInteger LWProgramLowerBoundStart(NSArray *progs, NSTimeInterval ts) {
 
     if (ok) {
         revision++;
+        catalogRevision++;
         [redoStack addObject:act];
     } else {
         [undoStack addObject:act];
@@ -3244,6 +3280,7 @@ static NSUInteger LWProgramLowerBoundStart(NSArray *progs, NSTimeInterval ts) {
 
     if (ok) {
         revision++;
+        catalogRevision++;
         [undoStack addObject:act];
     } else {
         [redoStack addObject:act];
@@ -3253,6 +3290,67 @@ static NSUInteger LWProgramLowerBoundStart(NSArray *progs, NSTimeInterval ts) {
 }
 
 // --- Checkpoints ---
+
+- (NSDictionary *)metadataCheckpointDictionary {
+    NSMutableArray *srcList = [NSMutableArray arrayWithCapacity:[sources count]];
+    for (LWSource *s in sources) {
+        [srcList addObject:[s propertyList]];
+    }
+
+    NSMutableArray *recList = [NSMutableArray arrayWithCapacity:[recordings count]];
+    for (LWRecording *r in recordings) {
+        [recList addObject:[r propertyList]];
+    }
+
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInteger:2], @"version",
+        srcList, @"sources",
+        [[favoriteIds copy] autorelease], @"favoriteIds",
+        [[recentIds copy] autorelease], @"recentIds",
+        recList, @"recordings",
+        nil];
+}
+
+- (NSData *)channelsCacheJSONData {
+    NSUInteger chCount = [channels count];
+    NSMutableArray *chList = [NSMutableArray arrayWithCapacity:chCount];
+    for (NSUInteger i = 0; i < chCount; i++) {
+        [chList addObject:[[channels objectAtIndex:i] propertyList]];
+    }
+    NSDictionary *root = [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInteger:1], @"version",
+        chList, @"channels",
+        nil];
+    return [NSJSONSerialization dataWithJSONObject:root options:0 error:NULL];
+}
+
+- (BOOL)restoreChannelsFromJSONData:(NSData *)jsonData {
+    if (![jsonData length]) return NO;
+    id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:NULL];
+    NSArray *chArr = nil;
+    if ([parsed isKindOfClass:[NSDictionary class]]) {
+        id cand = [(NSDictionary *)parsed objectForKey:@"channels"];
+        if ([cand isKindOfClass:[NSArray class]]) chArr = cand;
+    } else if ([parsed isKindOfClass:[NSArray class]]) {
+        chArr = parsed;
+    }
+    if (!chArr) return NO;
+
+    revision++;
+    catalogRevision++;
+    channelsPersistRevision++;
+    [channels removeAllObjects];
+    [channelById removeAllObjects];
+    for (id item in chArr) {
+        LWChannel *ch = [LWChannel fromPropertyList:item];
+        if (ch && [[ch channelId] length]) {
+            (void)[ch searchFold];
+            [channels addObject:ch];
+            [channelById setObject:ch forKey:[ch channelId]];
+        }
+    }
+    return YES;
+}
 
 - (NSDictionary *)checkpointDictionary {
     NSMutableArray *srcList = [NSMutableArray arrayWithCapacity:[sources count]];
@@ -3283,6 +3381,8 @@ static NSUInteger LWProgramLowerBoundStart(NSArray *progs, NSTimeInterval ts) {
 
 - (void)restoreFromCheckpointDictionary:(NSDictionary *)dict {
     revision++;
+    catalogRevision++;
+    channelsPersistRevision++;
     epgGeneration++;
     if (epgGeneration == 0) epgGeneration = 1;
     [sources removeAllObjects];

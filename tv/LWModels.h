@@ -330,11 +330,18 @@ typedef enum {
     NSMutableArray *redoStack;
     NSMutableDictionary *programsByTvgId;
     NSMutableDictionary *normalizedNameToTvgId;
+    NSArray *cachedGroupTitles;
+    NSDictionary *cachedGroupCounts;
+    NSUInteger cachedGroupRevision;
     NSUInteger revision;
+    NSUInteger catalogRevision;
+    NSUInteger channelsPersistRevision;
     NSUInteger epgGeneration;
     NSUInteger filterEvaluationCount;
 }
 - (NSUInteger)revision;
+- (NSUInteger)catalogRevision;
+- (NSUInteger)channelsPersistRevision;
 - (NSUInteger)filterEvaluationCount;
 - (void)resetFilterEvaluationCount;
 - (NSArray *)sources;
@@ -348,6 +355,7 @@ typedef enum {
 - (NSArray *)allChannels;
 - (LWChannel *)channelForId:(NSString *)channelId;
 - (NSArray *)groupTitles;
+- (NSDictionary *)groupCounts;
 - (NSArray *)channelsMatchingScope:(NSString *)scopeKey query:(NSString *)query;
 
 - (NSArray *)favoriteIds;
@@ -380,6 +388,9 @@ typedef enum {
 - (BOOL)performRedo;
 
 - (NSDictionary *)checkpointDictionary;
+- (NSDictionary *)metadataCheckpointDictionary;
+- (NSData *)channelsCacheJSONData;
+- (BOOL)restoreChannelsFromJSONData:(NSData *)jsonData;
 - (void)restoreFromCheckpointDictionary:(NSDictionary *)dict;
 @end
 

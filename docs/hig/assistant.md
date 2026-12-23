@@ -34,9 +34,9 @@ Every thread shows its active filesystem scope in the strip below the header.
 
 | Tier | Scope | Default in Safe Mode | Examples |
 | --- | --- | --- | --- |
-| **1 · Read & Inspect** | Non-mutating context & attached folders | Allowed when MCP is enabled | Window/workspace lists, open `Editor`/`Files`/`Calendar`/`Contacts`/`Mail` context via `org.lumenstep.MCP` (excluding `NSSecureTextField` and `-lumenPrivate` windows), offline store readers and Screen Inspect OCR |
-| **2 · Pre-filled Drafts & Window Control** | Reversible UI & unsent drafts | Allowed when MCP is enabled | Focus/tile/arrange windows, switch workspaces, 1-step `Ctrl+Z` undoable edits in open `Editor` tabs, and pre-filled `Calendar`, `Contacts` and `Mail` compose windows |
-| **3 · Save Records, Settings & Trash** | Persistent mutations | **Always Ask Inline** (`Allow Once` / `Allow in Thread` / `Deny`) | Saving `.ics` events or contacts directly, writing files in attached folders, moving items to Trash and changing theme or volume |
+| **1 · Read & Inspect** | Non-mutating context & attached folders | Allowed when MCP is enabled | Window/workspace lists, open `Editor`/`Files`/`Calendar`/`Contacts`/`Mail`/`Watch` context via `org.lumenstep.MCP` (excluding `NSSecureTextField`, `-lumenPrivate` windows and stream credentials), offline store readers and Screen Inspect OCR |
+| **2 · Pre-filled Drafts & Window Control** | Reversible UI & unsent drafts | Allowed when MCP is enabled | Focus/tile/arrange windows, switch workspaces, 1-step `Ctrl+Z` undoable edits in open `Editor` tabs, direct `Watch` channel tuning/track/PiP playback controls, and pre-filled `Calendar`, `Contacts` and `Mail` compose windows |
+| **3 · Save Records, Settings & Trash** | Persistent mutations | **Always Ask Inline** (`Allow Once` / `Allow in Thread` / `Deny`) | Saving `.ics` events or contacts directly, starting/stopping `Watch` DVR recordings, writing files in attached folders, moving items to Trash and changing theme or volume |
 | **App-owned irreversible actions** | External delivery & permanent loss | **Blocked in Safe Mode** | Sending email (`mail_send_message`) and permanent deletion require the user's own click in the owning app unless **Full Access** is armed |
 
 * **Hardware Privacy Pill.** Every `screen_inspect_ocr` or `screen_capture_image` call acquires a screen-capture lease on `$LUMEN_RUN/sharing`, lighting the green top-panel **Privacy Pill** with the standard 5-second **Recently used** linger.

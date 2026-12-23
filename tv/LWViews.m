@@ -165,6 +165,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSUInteger firstGroupIndex;
 }
 - (void)rebuildRows;
+- (void)updateRecentCount:(NSUInteger)count;
 @end
 
 // ---- Channel List ----
@@ -175,6 +176,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSArray *channels;
 }
 - (void)reloadChannels:(NSArray *)list selectedId:(NSString *)selId;
+- (void)updateSelectedChannelId:(NSString *)selId;
 @end
 
 // ---- Video Stage ----
@@ -698,12 +700,13 @@ static void LWMarkOverlaysForDirtyDescendants(NSView *view, LWRootView *root, NS
     }
 
     NSArray *groups = [lib groupTitles];
+    NSDictionary *gCounts = [lib groupCounts];
     firstGroupIndex = [groups count] ? [keys count] : NSNotFound;
     for (NSString *grp in groups) {
         [keys addObject:[NSString stringWithFormat:@"group:%@", grp]];
         [rowTitles addObject:grp];
-        NSArray *matches = [lib channelsMatchingScope:[NSString stringWithFormat:@"group:%@", grp] query:nil];
-        [rowCounts addObject:[NSNumber numberWithUnsignedInteger:[matches count]]];
+        NSNumber *cnt = [gCounts objectForKey:grp];
+        [rowCounts addObject:(cnt ?: [NSNumber numberWithUnsignedInteger:0])];
     }
 
     NSString *selKey = nil;
@@ -726,6 +729,17 @@ static void LWMarkOverlaysForDirtyDescendants(NSView *view, LWRootView *root, NS
     NSSize parentSz = [[self superview] bounds].size;
     [self setFrameSize:NSMakeSize(MAX(100.0, parentSz.width), MAX(parentSz.height, totalH))];
     [self publishRows:keys selected:selKey];
+}
+
+- (void)updateRecentCount:(NSUInteger)count {
+    NSArray *keys = [rowSelection keys];
+    if ([keys count] > 2 && [[keys objectAtIndex:2] isEqualToString:@"scope:recent"] && [rowCounts count] > 2) {
+        NSNumber *cur = [rowCounts objectAtIndex:2];
+        if ([cur unsignedIntegerValue] != count) {
+            [rowCounts replaceObjectAtIndex:2 withObject:[NSNumber numberWithUnsignedInteger:count]];
+            [self setNeedsDisplay:YES];
+        }
+    }
 }
 
 - (NSRect)rectForRow:(NSUInteger)i {
@@ -967,6 +981,24 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [self publishRows:keys selected:selId];
 }
 
+- (void)updateSelectedChannelId:(NSString *)selId {
+    NSArray *keys = [rowSelection keys];
+    NSUInteger i = (selId && [keys count]) ? [keys indexOfObject:selId] : NSNotFound;
+    if ([[rowSelection indexes] firstIndex] != i) {
+        [rowSelection setIndexes:(i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i])];
+        if (i != NSNotFound) {
+            [rowSelection focusIndex:i];
+            if (![self isHiddenOrHasHiddenAncestor]) {
+                [self scrollRectToVisible:[self rectForRow:i]];
+            }
+        } else {
+            markReady = NO;
+        }
+        LMAccessibilityCollectionDidChange(self);
+    }
+    [self setNeedsDisplay:YES];
+}
+
 - (NSRect)rectForRow:(NSUInteger)i {
     if (i >= [channels count]) return NSZeroRect;
     return NSMakeRect(LMSpace2, LMSpace2 + i * kLWChannelRowHeight,
@@ -1053,7 +1085,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     }
     LWChannel *playingCh = [controller playingChannel];
     BOOL isPlaying = playingCh && [[playingCh channelId] isEqualToString:[ch channelId]] &&
-                     ([controller->engine isPlaying] || [controller->engine isConnecting] || [controller->engine isPaused]);
+                     ([controller->engine isPlaying] || [controller isPlaybackConnecting] || [controller->engine isPaused]);
     BOOL selected = [[rowSelection indexes] containsIndex:i];
     if (!isPlaying && (selected || i == lmHoverRow) && NSPointInRect(p, [self tuneRectForRowRect:r])) {
         [self lumenAccessibilityFocusAtIndex:i];
@@ -1116,7 +1148,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     LWChannel *playingCh = [controller playingChannel];
-    BOOL engineActive = ([controller->engine isPlaying] || [controller->engine isConnecting] || [controller->engine isPaused]);
+    BOOL engineActive = ([controller->engine isPlaying] || [controller isPlaybackConnecting] || [controller->engine isPaused]);
     BOOL rtl = LMViewIsRTL(self);
 
     NSInteger firstRow = MAX(0, (NSInteger)floor((NSMinY(dirty) - LMSpace2) / kLWChannelRowHeight));
@@ -1248,7 +1280,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LMPalette p = LMPaletteCurrent();
     NSRect card = [self stageCardRect];
 
-    BOOL connecting = [engine isConnecting];
+    BOOL connecting = [controller isPlaybackConnecting];
     [connectingSpinner setFrame:NSMakeRect(round(NSMidX([self bounds]) - LMSizeLoadingContainer * 0.5),
                                            round(NSMidY([self bounds]) - LMSizeLoadingContainer * 0.5 - 14.0),
                                            LMSizeLoadingContainer, LMSizeLoadingContainer)];
@@ -1261,7 +1293,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     BOOL differentSelected = (selCh != nil && playingCh != nil &&
                               ![[selCh channelId] isEqualToString:[playingCh channelId]]);
 
-    BOOL showRetry = (st == LWPlayerError);
+    BOOL showRetry = (st == LWPlayerError && !connecting);
     [retryBtn setHidden:!showRetry];
     if (showRetry) {
         [retryBtn setPrimary:!differentSelected];
@@ -1275,7 +1307,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     }
 
     BOOL showIdleCard = (st == LWPlayerStopped && !connecting && (selCh != nil || playingRec == nil));
-    BOOL showWatchOnError = (st == LWPlayerError && differentSelected);
+    BOOL showWatchOnError = (showRetry && differentSelected);
     [watchLiveBtn setHidden:!((showIdleCard && selCh != nil) || showWatchOnError)];
     if (showWatchOnError) {
         [watchLiveBtn configure:@"Watch selected channel" label:@"Watch Selected" selected:NO palette:p];
@@ -1299,7 +1331,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [controller toggleTheatreMode:self];
         return;
     }
-    if ([controller->engine state] == LWPlayerStopped && ![controller->engine isConnecting]) {
+    if ([controller->engine state] == LWPlayerStopped && ![controller isPlaybackConnecting]) {
         LWChannel *sel = [controller selectedChannel];
         if (sel) [controller playChannel:sel];
     }
@@ -1721,7 +1753,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LMPalette p = LMPaletteCurrent();
     LWStreamEngine *engine = controller->engine;
     BOOL playing = [engine isPlaying];
-    BOOL connecting = [engine isConnecting];
+    BOOL connecting = [controller isPlaybackConnecting];
 
     [prevBtn setEnabled:[controller canGoPreviousChannel]];
     [nextBtn setEnabled:[controller canGoNextChannel]];
@@ -2016,7 +2048,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     if (!controller) return;
     LMPalette p = LMPaletteCurrent();
     LWStreamEngine *engine = controller->engine;
-    BOOL playing = ([engine isPlaying] || [engine isConnecting]);
+    BOOL playing = ([engine isPlaying] || [controller isPlaybackConnecting]);
     [playBtn setSymbol:playing ? LMTransportPause : LMTransportPlay
                   name:playing ? @"Pause" : @"Play"];
     [playBtn setEnabled:([controller playingChannel] != nil || [controller playingRecording] != nil || [controller selectedChannel] != nil)];
@@ -3331,7 +3363,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (!controller) return;
     LMPalette p = LMPaletteCurrent();
     BOOL rec = [controller->recorder isRecording];
-    BOOL play = [controller->engine isPlaying];
+    BOOL play = ([controller->engine isPlaying] || [controller isPlaybackConnecting]);
     LWChannel *ch = [controller playingChannel];
     LWRecording *activeRec = [controller->recorder activeRecording];
 
@@ -3400,7 +3432,48 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     return self;
 }
 
+- (void)cancelPendingChannelOpen {
+    if (channelOpenTimer) {
+        [channelOpenTimer invalidate];
+        [channelOpenTimer release];
+        channelOpenTimer = nil;
+    }
+    [pendingOpenChannelId release];
+    pendingOpenChannelId = nil;
+}
+
+- (void)shutdownForTermination {
+    [self cancelPendingChannelOpen];
+    [self flushCheckpointSilently];
+    [pollTimer invalidate];
+    [pollTimer release];
+    pollTimer = nil;
+    [fetcher setDelegate:nil];
+    [fetcher cancelAll];
+    if ([recorder isRecording]) {
+        LWRecording *fin = [recorder stopRecordingCanceled:NO];
+        if (fin) {
+            [library addOrUpdateRecording:fin];
+            [self flushCheckpointSilently];
+        }
+    }
+    [engine stop];
+    if (playActivity) {
+        [playActivity finish];
+        [playActivity release];
+        playActivity = nil;
+    }
+    if (recordActivity) {
+        [recordActivity finish];
+        [recordActivity release];
+        recordActivity = nil;
+    }
+    LWEndMediaSession((LWMediaSession *)mprisSession);
+    mprisSession = NULL;
+}
+
 - (void)dealloc {
+    [self cancelPendingChannelOpen];
     [self flushCheckpointSilently];
     [pollTimer invalidate];
     [pollTimer release];
@@ -3472,9 +3545,26 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (LWStreamEngine *)engine { return engine; }
 - (LWStreamRecorder *)recorder { return recorder; }
 
+- (NSString *)channelsCacheFilePath {
+    return [stateDirectory length]
+        ? [stateDirectory stringByAppendingPathComponent:@"channels-cache.json"]
+        : nil;
+}
+
+- (void)writeChannelsCacheIfNeeded {
+    NSUInteger curRev = [library channelsPersistRevision];
+    if (curRev == savedChannelsPersistRevision) return;
+    NSString *cachePath = [self channelsCacheFilePath];
+    if (![cachePath length]) return;
+    NSData *jsonData = [library channelsCacheJSONData];
+    if ([jsonData length] && LMWriteCheckpoint(jsonData, cachePath)) {
+        savedChannelsPersistRevision = curRev;
+    }
+}
+
 - (NSDictionary *)snapshotDictionary {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    NSDictionary *libDict = [library checkpointDictionary];
+    NSDictionary *libDict = [library metadataCheckpointDictionary];
     if (libDict) [d setObject:libDict forKey:@"library"];
     if (selectedScope) [d setObject:selectedScope forKey:@"selectedScope"];
     if (selectedChannelId) [d setObject:selectedChannelId forKey:@"selectedChannelId"];
@@ -3498,6 +3588,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     id libDict = [saved objectForKey:@"library"];
     if ([libDict isKindOfClass:[NSDictionary class]]) {
         [library restoreFromCheckpointDictionary:libDict];
+        if (![(NSDictionary *)libDict objectForKey:@"channels"]) {
+            NSString *cachePath = [self channelsCacheFilePath];
+            NSData *jsonData = [cachePath length] ? [NSData dataWithContentsOfFile:cachePath] : nil;
+            if ([jsonData length]) {
+                [library restoreChannelsFromJSONData:jsonData];
+            }
+        }
+        savedChannelsPersistRevision = [library channelsPersistRevision];
     }
     id scope = [saved objectForKey:@"selectedScope"];
     if ([scope isKindOfClass:[NSString class]] && [scope length]) {
@@ -3550,12 +3648,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (void)writePendingCheckpoint {
     checkpointPending = NO;
+    [self writeChannelsCacheIfNeeded];
     [checkpoint enqueue:[self snapshotDictionary]];
 }
 
 - (void)flushCheckpointSilently {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(writePendingCheckpoint) object:nil];
     checkpointPending = NO;
+    [self writeChannelsCacheIfNeeded];
     [checkpoint flush:[self snapshotDictionary]];
 }
 
@@ -3979,9 +4079,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         BOOL showStarter = ([[library sources] count] == 0 &&
                             [self playingRecording] == nil &&
                             [engine state] == LWPlayerStopped &&
-                            ![engine isConnecting]);
+                            ![self isPlaybackConnecting]);
         BOOL showMini = (detailVisible && workingMode == LWModeRecordings &&
-                         ([engine isPlaying] || [engine isPaused] || [engine isConnecting] || [recorder isRecording]));
+                         ([engine isPlaying] || [engine isPaused] || [self isPlaybackConnecting] || [recorder isRecording]));
         [root->miniTransportBar setHidden:!showMini];
 
         if (!detailVisible) {
@@ -4097,8 +4197,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 // ---- Data Reload & Selection ----
 
 - (NSArray *)currentFilteredChannels {
-    NSUInteger libRev = [library revision];
     NSString *scope = selectedScope ?: @"all";
+    NSUInteger libRev = [scope isEqualToString:@"recent"] ? [library revision] : [library catalogRevision];
     NSString *query = searchQuery ?: @"";
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
 
@@ -4261,8 +4361,78 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 // ---- Playback & Recording ----
 
-- (BOOL)playChannel:(LWChannel *)channel {
+static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
+
+- (BOOL)hasPendingChannelOpen {
+    return (pendingOpenChannelId != nil && [pendingOpenChannelId length] > 0);
+}
+
+- (BOOL)isPlaybackConnecting {
+    return ([engine isConnecting] || [self hasPendingChannelOpen]);
+}
+
+- (void)syncAfterChannelSwitch:(BOOL)switchedFromRecordings {
+    LWRootView *root = [self rootView];
+    if (!root) return;
+
+    BOOL recentScope = [selectedScope isEqualToString:@"recent"];
+    if (switchedFromRecordings || recentScope) {
+        [self reloadAllData];
+        return;
+    }
+
+    [root->navList updateRecentCount:[[library recentIds] count]];
+    [root->channelList updateSelectedChannelId:selectedChannelId];
+    if (workingMode == LWModeGuide) {
+        [root->guideView reloadData];
+    }
+    [self updateHeaderTitle];
+    [self updateTransportAndEPG];
+    if (compactPane != LMDetail) {
+        compactPane = LMDetail;
+        [self layoutViews];
+    }
+}
+
+- (void)commitPendingChannelOpenTimer:(NSTimer *)timer {
+    (void)timer;
+    if (channelOpenTimer) {
+        [channelOpenTimer invalidate];
+        [channelOpenTimer release];
+        channelOpenTimer = nil;
+    }
+    if (!pendingOpenChannelId) return;
+    NSString *cid = [pendingOpenChannelId retain];
+    [pendingOpenChannelId release];
+    pendingOpenChannelId = nil;
+
+    LWChannel *ch = [library channelForId:cid];
+    [cid release];
+    if (!ch || ![[ch streamURI] length]) {
+        [self updateTransportAndEPG];
+        [self updateLifetimeActivities];
+        LWPublishMediaSession((LWMediaSession *)mprisSession, self);
+        return;
+    }
+
+    [engine openURI:[ch streamURI]
+          userAgent:[ch userAgent]
+           referrer:[ch httpReferrer]
+             isLive:YES
+           autoPlay:YES];
+    [self updateHeaderTitle];
+    [self updateTransportAndEPG];
+    [self updateLifetimeActivities];
+    LWPublishMediaSession((LWMediaSession *)mprisSession, self);
+}
+
+- (BOOL)playChannelWithCoalescing:(LWChannel *)channel coalesce:(BOOL)coalesce {
     if (!channel || ![[channel streamURI] length]) return NO;
+
+    [self cancelPendingChannelOpen];
+    // Silence and detach any prior stream immediately (< 0.2 ms non-blocking).
+    [engine stop];
+
     loadGeneration++;
     [playingRecordingId release];
     playingRecordingId = nil;
@@ -4272,22 +4442,45 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     selectedChannelId = [[channel channelId] copy];
 
     [library recordRecentChannelId:[channel channelId]];
-    BOOL ok = [engine openURI:[channel streamURI]
-                    userAgent:[channel userAgent]
-                     referrer:[channel httpReferrer]
-                       isLive:YES
-                     autoPlay:YES];
-    if (workingMode == LWModeRecordings) {
+
+    BOOL switchedFromRecordings = (workingMode == LWModeRecordings);
+    if (switchedFromRecordings) {
         workingMode = LWModeLive;
         [[self rootView]->modeSegments setSelectedIndex:LWModeLive];
+        compactPane = LMDetail;
     }
-    compactPane = LMDetail;
-    [self reloadAllData];
-    [self layoutViews];
+
+    BOOL ok = YES;
+    if (coalesce) {
+        pendingOpenChannelId = [[channel channelId] copy];
+        channelOpenTimer = [[NSTimer timerWithTimeInterval:kLWChannelSwitchSettleSeconds
+                                                    target:self
+                                                  selector:@selector(commitPendingChannelOpenTimer:)
+                                                  userInfo:nil
+                                                   repeats:NO] retain];
+        [[NSRunLoop currentRunLoop] addTimer:channelOpenTimer forMode:NSDefaultRunLoopMode];
+        [[NSRunLoop currentRunLoop] addTimer:channelOpenTimer forMode:NSRunLoopCommonModes];
+    } else {
+        ok = [engine openURI:[channel streamURI]
+                   userAgent:[channel userAgent]
+                    referrer:[channel httpReferrer]
+                      isLive:YES
+                    autoPlay:YES];
+    }
+
+    [self syncAfterChannelSwitch:switchedFromRecordings];
     [self updateLifetimeActivities];
     LWPublishMediaSession((LWMediaSession *)mprisSession, self);
     [self checkpointSoon];
     return ok;
+}
+
+- (BOOL)playChannel:(LWChannel *)channel {
+    return [self playChannelWithCoalescing:channel coalesce:YES];
+}
+
+- (BOOL)playChannelImmediate:(LWChannel *)channel {
+    return [self playChannelWithCoalescing:channel coalesce:NO];
 }
 
 - (BOOL)playRecording:(LWRecording *)recording {
@@ -4296,6 +4489,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [self showToast:@"Recording file is no longer on disk"];
         return NO;
     }
+    [self cancelPendingChannelOpen];
     loadGeneration++;
     [playingChannelId release];
     playingChannelId = nil;
@@ -4320,22 +4514,37 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)startSelectedAction:(id)sender {
     (void)sender;
     LWChannel *ch = [self selectedChannel];
-    if (ch) [self playChannel:ch];
+    if (ch) [self playChannelImmediate:ch];
 }
 
 - (void)retryCurrentStream:(id)sender {
     (void)sender;
     LWChannel *ch = [self playingChannel] ?: [self selectedChannel];
-    if (ch) { [self playChannel:ch]; return; }
+    if (ch) { [self playChannelImmediate:ch]; return; }
     LWRecording *rec = [self playingRecording];
     if (rec) [self playRecording:rec];
 }
 
 - (void)togglePlayPause:(id)sender {
     (void)sender;
+    if ([self hasPendingChannelOpen]) {
+        LWChannel *ch = [library channelForId:pendingOpenChannelId];
+        [self cancelPendingChannelOpen];
+        if (ch && [[ch streamURI] length]) {
+            [engine openURI:[ch streamURI]
+                  userAgent:[ch userAgent]
+                   referrer:[ch httpReferrer]
+                     isLive:YES
+                   autoPlay:NO];
+        }
+        [self updateTransportAndEPG];
+        [self updateLifetimeActivities];
+        LWPublishMediaSession((LWMediaSession *)mprisSession, self);
+        return;
+    }
     if ([engine state] == LWPlayerStopped && ![engine isConnecting]) {
         LWChannel *ch = [self playingChannel] ?: [self selectedChannel];
-        if (ch) { [self playChannel:ch]; return; }
+        if (ch) { [self playChannelImmediate:ch]; return; }
         LWRecording *rec = [self playingRecording];
         if (rec) { [self playRecording:rec]; return; }
         return;
@@ -4348,6 +4557,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (void)stopPlayback:(id)sender {
     (void)sender;
+    [self cancelPendingChannelOpen];
     [engine stop];
     [playingChannelId release];
     playingChannelId = nil;
@@ -4648,7 +4858,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             BOOL showStarter = ([[library sources] count] == 0 &&
                                 [self playingRecording] == nil &&
                                 [engine state] == LWPlayerStopped &&
-                                ![engine isConnecting]);
+                                ![self isPlaybackConnecting]);
             if ([root->starterView isHidden] == showStarter) {
                 [self layoutViews];
             }
@@ -4689,7 +4899,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 }
 
 - (void)updateLifetimeActivities {
-    BOOL playing = ([engine isPlaying] || [engine isConnecting] || [engine isPaused]);
+    BOOL playing = ([engine isPlaying] || [self isPlaybackConnecting] || [engine isPaused]);
     BOOL recording = [recorder isRecording];
 
     if (playing && !playActivity) {
@@ -4716,7 +4926,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
 
-    if (!playing && !recording && ![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
+    if (mainWindow != nil && !playing && !recording && ![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
         if (activityWindow && [activityWindow isVisible]) {
             [activityWindow close];
             [[LMLifetime shared] retireWindow:activityWindow];
@@ -4729,7 +4939,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
     LWPumpMediaSession((LWMediaSession *)mprisSession);
     if (![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible]) &&
-        ([recorder isRecording] || [engine isPlaying] || [engine isConnecting]) &&
+        ([recorder isRecording] || [engine isPlaying] || [self isPlaybackConnecting]) &&
         !LWTrayHasHost((LWMediaSession *)mprisSession)) {
         // Fallback only on non-LumenStep desktops with no StatusNotifierWatcher tray host.
         [self showActivityWindow:nil];
@@ -4777,11 +4987,11 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)stopBackgroundWork:(id)sender {
     (void)sender;
     if ([recorder isRecording]) [self stopActiveRecording:nil];
-    if ([engine isPlaying] || [engine isConnecting] || [engine isPaused]) [self stopPlayback:nil];
+    if ([engine isPlaying] || [self isPlaybackConnecting] || [engine isPaused]) [self stopPlayback:nil];
     LWActivityView *av = [self activityContentView];
     if (av) [av refresh];
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
-    if (![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
+    if (mainWindow != nil && ![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
         if (activityWindow && [activityWindow isVisible]) {
             [activityWindow close];
             [[LMLifetime shared] retireWindow:activityWindow];
@@ -4799,7 +5009,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (BOOL)windowShouldClose:(id)sender {
     if (sender == pipWindow) {
-        BOOL hasActive = ([engine isPlaying] || [engine isConnecting] || [engine isPaused]);
+        BOOL hasActive = ([engine isPlaying] || [self isPlaybackConnecting] || [engine isPaused]);
         BOOL shouldStop = NO;
         [pipSession closePipWithActivePlayback:hasActive shouldStopPlayback:&shouldStop];
         pipMode = NO;
@@ -4822,7 +5032,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             return NO;
         }
         [self flushCheckpointSilently];
-        if ([recorder isRecording] || [engine isPlaying] || [engine isConnecting]) {
+        if ([recorder isRecording] || [engine isPlaying] || [self isPlaybackConnecting]) {
             [self performSelector:@selector(syncBackgroundTrayAfterClose) withObject:nil afterDelay:0.03];
         }
         return YES;
@@ -4830,7 +5040,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (sender == activityWindow) {
         if (![mainWindow isVisible] && !LWTrayHasHost((LWMediaSession *)mprisSession)) {
             if ([recorder isRecording]) [self stopActiveRecording:nil];
-            if ([engine isPlaying] || [engine isConnecting]) [self stopPlayback:nil];
+            if ([engine isPlaying] || [self isPlaybackConnecting]) [self stopPlayback:nil];
         }
         return YES;
     }
@@ -4986,7 +5196,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [pipWindow makeKeyAndOrderFront:nil];
         return;
     }
-    if ([engine state] == LWPlayerStopped && ![engine isConnecting]) {
+    if ([engine state] == LWPlayerStopped && ![self isPlaybackConnecting]) {
         LWChannel *sel = [self selectedChannel];
         if (sel) [self playChannel:sel];
     }
@@ -5580,7 +5790,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         return ([self playingChannel] != nil || [self playingRecording] != nil || [self selectedChannel] != nil);
     }
     if (sel_isEqual(a, @selector(stopPlayback:))) {
-        return ([engine state] != LWPlayerStopped || [engine isConnecting]);
+        return ([engine state] != LWPlayerStopped || [self isPlaybackConnecting]);
     }
     if (sel_isEqual(a, @selector(nextChannel:))) {
         return [self canGoNextChannel];
@@ -5721,6 +5931,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             }
         } else {
             // Direct stream URL or recording file
+            [self cancelPendingChannelOpen];
             loadGeneration++;
             [playingChannelId release];
             playingChannelId = nil;
@@ -5738,6 +5949,487 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)lumenActivateWithOptions:(NSDictionary *)options {
     (void)options;
     [self raisePlayer:nil];
+}
+
+// ---- Desktop MCP (`org.lumenstep.MCP`) Live App Bridge ----
+
+- (NSDictionary *)mcpProgramDictionary:(LWProgram *)prog at:(NSTimeInterval)now {
+    if (!prog) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        ([prog programId] ?: @""), @"program_id",
+        ([prog title] ?: @""), @"title",
+        ([prog subtitle] ?: @""), @"subtitle",
+        ([prog category] ?: @""), @"category",
+        ([prog synopsis] ?: @""), @"synopsis",
+        ([prog episodeNumber] ?: @""), @"episode",
+        ([prog formattedTimeRange] ?: @""), @"time_range",
+        [NSNumber numberWithDouble:[prog startTimestamp]], @"start_timestamp",
+        [NSNumber numberWithDouble:[prog stopTimestamp]], @"stop_timestamp",
+        [NSNumber numberWithDouble:[prog progressAt:now]], @"progress",
+        nil];
+}
+
+- (NSDictionary *)mcpChannelDictionary:(LWChannel *)ch at:(NSTimeInterval)now {
+    if (!ch) return nil;
+    LWSource *src = [[ch sourceId] length] ? [library sourceForId:[ch sourceId]] : nil;
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        ([ch channelId] ?: @""), @"channel_id",
+        ([ch name] ?: @""), @"name",
+        ([ch channelNumber] ?: @""), @"number",
+        ([ch groupTitle] ?: @""), @"group",
+        ([ch sourceId] ?: @""), @"source_id",
+        ([src name] ?: @""), @"source_name",
+        ([ch tvgId] ?: @""), @"tvg_id",
+        [NSNumber numberWithBool:[library isFavoriteChannelId:[ch channelId]]], @"favorite",
+        [NSNumber numberWithBool:[ch isRadio]], @"radio",
+        nil];
+    LWProgram *cur = [library currentProgramForChannel:ch at:now];
+    if (cur) {
+        [d setObject:[self mcpProgramDictionary:cur at:now] forKey:@"current_program"];
+    }
+    LWProgram *nxt = [library nextProgramForChannel:ch at:now];
+    if (nxt) {
+        [d setObject:[self mcpProgramDictionary:nxt at:now] forKey:@"next_program"];
+    }
+    return d;
+}
+
+- (NSDictionary *)mcpRecordingDictionary:(LWRecording *)rec {
+    if (!rec) return nil;
+    const char *statusStr = "completed";
+    switch ([rec status]) {
+        case LWRecordingActive: statusStr = "active"; break;
+        case LWRecordingCompleted: statusStr = "completed"; break;
+        case LWRecordingFailed: statusStr = "failed"; break;
+        case LWRecordingCanceled: statusStr = "canceled"; break;
+    }
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        ([rec recordingId] ?: @""), @"recording_id",
+        ([rec channelId] ?: @""), @"channel_id",
+        ([rec channelName] ?: @""), @"channel_name",
+        ([rec programTitle] ?: @""), @"program_title",
+        ([rec filePath] ?: @""), @"file_path",
+        [NSString stringWithUTF8String:statusStr], @"status",
+        [NSNumber numberWithDouble:[rec startedAt]], @"started_at",
+        [NSNumber numberWithDouble:[rec durationSeconds]], @"duration_seconds",
+        ([rec formattedDuration] ?: @"0:00"), @"formatted_duration",
+        [NSNumber numberWithUnsignedLongLong:[rec byteSize]], @"byte_size",
+        ([rec formattedByteSize] ?: @"0 B"), @"formatted_size",
+        nil];
+    if ([[rec errorMessage] length]) {
+        [d setObject:(LWRedactStreamURL([rec errorMessage]) ?: @"") forKey:@"error_message"];
+    }
+    return d;
+}
+
+- (NSString *)mcpPlayerStateString {
+    if ([self isPlaybackConnecting]) return @"connecting";
+    switch ([engine state]) {
+        case LWPlayerPlaying: return @"playing";
+        case LWPlayerConnecting: return @"connecting";
+        case LWPlayerPaused: return @"paused";
+        case LWPlayerError: return @"error";
+        case LWPlayerStopped:
+        default: return @"stopped";
+    }
+}
+
+- (LWChannel *)mcpResolveChannelFromArguments:(NSDictionary *)args {
+    NSString *cid = [[args objectForKey:@"channel_id"] isKindOfClass:[NSString class]]
+        ? [[args objectForKey:@"channel_id"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if ([cid length]) {
+        LWChannel *exact = [library channelForId:cid];
+        if (exact) return exact;
+    }
+
+    id rawNum = [args objectForKey:@"channel_number"];
+    NSString *cnum = nil;
+    if ([rawNum isKindOfClass:[NSString class]]) {
+        cnum = [rawNum stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    } else if ([rawNum respondsToSelector:@selector(stringValue)]) {
+        cnum = [rawNum stringValue];
+    }
+    if ([cnum length]) {
+        for (LWChannel *ch in [library allChannels]) {
+            if ([[ch channelNumber] isEqualToString:cnum]) return ch;
+        }
+    }
+
+    NSString *q = [[args objectForKey:@"query"] isKindOfClass:[NSString class]]
+        ? [[args objectForKey:@"query"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if ([q length]) {
+        NSString *qLow = [q lowercaseString];
+        LWChannel *prefixHit = nil;
+        for (LWChannel *ch in [library allChannels]) {
+            NSString *nm = [[ch name] lowercaseString] ?: @"";
+            if ([nm isEqualToString:qLow] || [[[ch tvgId] lowercaseString] isEqualToString:qLow]) {
+                return ch;
+            }
+            if (!prefixHit && [nm hasPrefix:qLow]) {
+                prefixHit = ch;
+            }
+        }
+        if (prefixHit) return prefixHit;
+        NSArray *matches = [library channelsMatchingScope:@"all" query:q];
+        if ([matches count]) return [matches objectAtIndex:0];
+    }
+    return nil;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *modeStr = (workingMode == LWModeGuide) ? @"guide"
+        : (workingMode == LWModeRecordings ? @"recordings" : @"live");
+
+    NSMutableArray *aTracks = [NSMutableArray array];
+    for (LWTrackInfo *t in [engine audioTracks]) {
+        [aTracks addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithInteger:[t index]], @"index",
+            ([t displayLabel] ?: @""), @"label",
+            ([t language] ?: @""), @"language",
+            ([t codec] ?: @""), @"codec",
+            nil]];
+    }
+    NSMutableArray *sTracks = [NSMutableArray array];
+    for (LWTrackInfo *t in [engine subtitleTracks]) {
+        [sTracks addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithInteger:[t index]], @"index",
+            ([t displayLabel] ?: @""), @"label",
+            ([t language] ?: @""), @"language",
+            ([t codec] ?: @""), @"codec",
+            nil]];
+    }
+
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"running",
+        modeStr, @"view_mode",
+        [NSNumber numberWithBool:[self isInPictureInPicture]], @"pip_active",
+        [NSNumber numberWithBool:(mainWindow != nil && [mainWindow isVisible])], @"window_visible",
+        (selectedScope ?: @"all"), @"selected_scope",
+        (searchQuery ?: @""), @"search_query",
+        [self mcpPlayerStateString], @"player_state",
+        [NSNumber numberWithBool:[self hasPendingChannelOpen]], @"pending_switch",
+        (LWRedactStreamURL([engine errorMessage]) ?: @""), @"error_message",
+        [NSNumber numberWithInteger:(NSInteger)llround([engine volume] * 100.0)], @"volume",
+        [NSNumber numberWithBool:[engine isMuted]], @"muted",
+        [NSNumber numberWithBool:[engine isSeekable]], @"seekable",
+        [NSNumber numberWithDouble:[engine positionSeconds]], @"position_seconds",
+        [NSNumber numberWithDouble:[engine durationSeconds]], @"duration_seconds",
+        [NSNumber numberWithInt:[engine videoWidth]], @"video_width",
+        [NSNumber numberWithInt:[engine videoHeight]], @"video_height",
+        ([engine videoCodec] ?: @""), @"video_codec",
+        ([engine audioCodec] ?: @""), @"audio_codec",
+        [NSNumber numberWithUnsignedLongLong:[engine framesRendered]], @"frames_rendered",
+        [NSNumber numberWithInteger:[engine currentAudioTrack]], @"current_audio_track",
+        aTracks, @"audio_tracks",
+        [NSNumber numberWithInteger:[engine currentSubtitleTrack]], @"current_subtitle_track",
+        sTracks, @"subtitle_tracks",
+        ([engine currentSubtitleText] ?: @""), @"current_subtitle_text",
+        [NSNumber numberWithUnsignedInteger:[[library sources] count]], @"source_count",
+        [NSNumber numberWithUnsignedInteger:[[library allChannels] count]], @"channel_count",
+        [NSNumber numberWithUnsignedInteger:[[library favoriteIds] count]], @"favorite_count",
+        [NSNumber numberWithUnsignedInteger:[[library recordings] count]], @"recording_count",
+        ([library groupTitles] ?: [NSArray array]), @"groups",
+        nil];
+
+    LWChannel *pCh = [self playingChannel];
+    if (pCh) [ctx setObject:[self mcpChannelDictionary:pCh at:now] forKey:@"playing_channel"];
+    LWChannel *sCh = [self selectedChannel];
+    if (sCh) [ctx setObject:[self mcpChannelDictionary:sCh at:now] forKey:@"selected_channel"];
+    LWRecording *pRec = [self playingRecording];
+    if (pRec) [ctx setObject:[self mcpRecordingDictionary:pRec] forKey:@"playing_recording"];
+    LWRecording *aRec = [recorder isRecording] ? [recorder activeRecording] : nil;
+    if (aRec) [ctx setObject:[self mcpRecordingDictionary:aRec] forKey:@"active_recording"];
+
+    return ctx;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSDictionary *safeArgs = [args isKindOfClass:[NSDictionary class]] ? args : [NSDictionary dictionary];
+
+    if ([op isEqualToString:@"search_channels"]) {
+        NSString *scope = [[safeArgs objectForKey:@"scope"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"scope"] : @"all";
+        NSString *groupFilter = [[safeArgs objectForKey:@"group"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"group"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : nil;
+        BOOL favOnly = [[safeArgs objectForKey:@"favorites_only"] respondsToSelector:@selector(boolValue)]
+            && [[safeArgs objectForKey:@"favorites_only"] boolValue];
+        if (favOnly && (![scope length] || [scope isEqualToString:@"all"])) {
+            scope = @"favorites";
+        }
+        NSString *query = [[safeArgs objectForKey:@"query"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"query"] : nil;
+        NSInteger maxRes = [[safeArgs objectForKey:@"max_results"] respondsToSelector:@selector(integerValue)]
+            ? [[safeArgs objectForKey:@"max_results"] integerValue] : 30;
+        if (maxRes < 1) maxRes = 1;
+        if (maxRes > 100) maxRes = 100;
+
+        NSArray *matched = [library channelsMatchingScope:scope query:query];
+        NSString *grpLow = [groupFilter length] ? [groupFilter lowercaseString] : nil;
+        NSMutableArray *items = [NSMutableArray array];
+        NSUInteger totalMatched = 0;
+        for (LWChannel *ch in matched) {
+            if (favOnly && ![library isFavoriteChannelId:[ch channelId]]) continue;
+            if (grpLow) {
+                NSString *cg = [[ch groupTitle] lowercaseString] ?: @"";
+                if ([cg rangeOfString:grpLow].location == NSNotFound) continue;
+            }
+            totalMatched++;
+            if ((NSInteger)[items count] < maxRes) {
+                [items addObject:[self mcpChannelDictionary:ch at:now]];
+            }
+        }
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            [NSNumber numberWithUnsignedInteger:totalMatched], @"total_matches",
+            items, @"channels",
+            nil];
+    }
+
+    if ([op isEqualToString:@"get_schedule"]) {
+        LWChannel *ch = [self mcpResolveChannelFromArguments:safeArgs];
+        if (!ch) ch = [self playingChannel] ?: [self selectedChannel];
+        if (!ch) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No matching channel found for schedule lookup.", @"error",
+                nil];
+        }
+        double hours = [[safeArgs objectForKey:@"hours"] respondsToSelector:@selector(doubleValue)]
+            ? [[safeArgs objectForKey:@"hours"] doubleValue] : 6.0;
+        if (hours < 0.5) hours = 0.5;
+        if (hours > 24.0) hours = 24.0;
+
+        NSArray *progs = [library programsForChannel:ch from:(now - 1800.0) to:(now + hours * 3600.0)];
+        NSMutableArray *outProgs = [NSMutableArray arrayWithCapacity:[progs count]];
+        for (LWProgram *p in progs) {
+            [outProgs addObject:[self mcpProgramDictionary:p at:now]];
+        }
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            [self mcpChannelDictionary:ch at:now], @"channel",
+            outProgs, @"programs",
+            nil];
+    }
+
+    if ([op isEqualToString:@"list_recordings"]) {
+        [recorder poll];
+        LWRecording *act = [recorder activeRecording];
+        if (act) [library addOrUpdateRecording:act];
+        NSArray *recs = [library recordings];
+        NSMutableArray *items = [NSMutableArray arrayWithCapacity:[recs count]];
+        for (LWRecording *r in recs) {
+            [items addObject:[self mcpRecordingDictionary:r]];
+        }
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            items, @"recordings",
+            nil];
+    }
+
+    if ([op isEqualToString:@"play_channel"]) {
+        NSString *recId = [[safeArgs objectForKey:@"recording_id"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"recording_id"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : nil;
+        if ([recId length]) {
+            LWRecording *rec = [library recordingForId:recId];
+            if (!rec) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    [NSString stringWithFormat:@"Recording not found: %@", recId], @"error",
+                    nil];
+            }
+            BOOL ok = [self playRecording:rec];
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:ok], @"ok",
+                [self mcpPlayerStateString], @"player_state",
+                [self mcpRecordingDictionary:rec], @"playing_recording",
+                nil];
+        }
+
+        LWChannel *ch = [self mcpResolveChannelFromArguments:safeArgs];
+        if (!ch) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No matching channel found in Watch.", @"error",
+                nil];
+        }
+        BOOL ok = [self playChannelImmediate:ch];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:ok], @"ok",
+            [self mcpPlayerStateString], @"player_state",
+            (LWRedactStreamURL([engine errorMessage]) ?: @""), @"error_message",
+            [self mcpChannelDictionary:ch at:now], @"channel",
+            nil];
+    }
+
+    if ([op isEqualToString:@"control_playback"]) {
+        NSString *act = [[safeArgs objectForKey:@"action"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"action"] lowercaseString] : @"";
+        if ([act isEqualToString:@"play"]) {
+            if (![engine isPlaying] && ![self isPlaybackConnecting]) [self togglePlayPause:nil];
+        } else if ([act isEqualToString:@"pause"]) {
+            if ([engine isPlaying] || [self isPlaybackConnecting]) [self togglePlayPause:nil];
+        } else if ([act isEqualToString:@"toggle_play_pause"]) {
+            [self togglePlayPause:nil];
+        } else if ([act isEqualToString:@"stop"]) {
+            [self stopPlayback:nil];
+        } else if ([act isEqualToString:@"next_channel"]) {
+            NSArray *list = [self currentFilteredChannels];
+            if ([list count]) {
+                LWChannel *cur = [self playingChannel] ?: [self selectedChannel];
+                NSUInteger idx = cur ? [list indexOfObject:cur] : NSNotFound;
+                NSUInteger nextIdx = (idx == NSNotFound) ? 0 : (idx + 1 < [list count] ? idx + 1 : 0);
+                [self playChannelImmediate:[list objectAtIndex:nextIdx]];
+            }
+        } else if ([act isEqualToString:@"previous_channel"]) {
+            NSArray *list = [self currentFilteredChannels];
+            if ([list count]) {
+                LWChannel *cur = [self playingChannel] ?: [self selectedChannel];
+                NSUInteger idx = cur ? [list indexOfObject:cur] : NSNotFound;
+                NSUInteger prevIdx = (idx == NSNotFound || idx == 0) ? ([list count] - 1) : (idx - 1);
+                [self playChannelImmediate:[list objectAtIndex:prevIdx]];
+            }
+        } else if ([act isEqualToString:@"mute"]) {
+            [engine setMuted:YES];
+            [self updateTransportAndEPG];
+            [self checkpointSoon];
+        } else if ([act isEqualToString:@"unmute"]) {
+            [engine setMuted:NO];
+            [self updateTransportAndEPG];
+            [self checkpointSoon];
+        } else if ([act isEqualToString:@"toggle_mute"]) {
+            [self toggleMute:nil];
+        } else if ([act isEqualToString:@"set_volume"]) {
+            if (![[safeArgs objectForKey:@"volume"] respondsToSelector:@selector(doubleValue)]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"volume (0..100) is required for set_volume.", @"error", nil];
+            }
+            double v = [[safeArgs objectForKey:@"volume"] doubleValue] / 100.0;
+            if (v < 0.0) v = 0.0;
+            if (v > 1.0) v = 1.0;
+            [engine setVolume:v];
+            if (v > 0.0 && [engine isMuted]) [engine setMuted:NO];
+            [self updateTransportAndEPG];
+            [self checkpointSoon];
+        } else if ([act isEqualToString:@"seek"]) {
+            if (![engine isSeekable] || ![[safeArgs objectForKey:@"position_seconds"] respondsToSelector:@selector(doubleValue)]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"Current stream is not seekable or position_seconds is missing.", @"error", nil];
+            }
+            [engine seekToSeconds:[[safeArgs objectForKey:@"position_seconds"] doubleValue]];
+            [self updateTransportAndEPG];
+        } else if ([act isEqualToString:@"select_audio_track"]) {
+            if (![[safeArgs objectForKey:@"track_index"] respondsToSelector:@selector(integerValue)]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"track_index is required for select_audio_track.", @"error", nil];
+            }
+            [engine selectAudioTrack:[[safeArgs objectForKey:@"track_index"] integerValue]];
+            [self updateTransportAndEPG];
+        } else if ([act isEqualToString:@"select_subtitle_track"]) {
+            if (![[safeArgs objectForKey:@"track_index"] respondsToSelector:@selector(integerValue)]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"track_index (-1 for Off) is required for select_subtitle_track.", @"error", nil];
+            }
+            [engine selectSubtitleTrack:[[safeArgs objectForKey:@"track_index"] integerValue]];
+            [self updateTransportAndEPG];
+        } else if ([act isEqualToString:@"set_view_mode"]) {
+            NSString *vm = [[safeArgs objectForKey:@"view_mode"] isKindOfClass:[NSString class]]
+                ? [[safeArgs objectForKey:@"view_mode"] lowercaseString] : @"";
+            if ([vm isEqualToString:@"guide"]) [self switchToGuideMode:nil];
+            else if ([vm isEqualToString:@"recordings"]) [self switchToRecordingsMode:nil];
+            else [self switchToLiveMode:nil];
+        } else if ([act isEqualToString:@"enter_pip"]) {
+            [self enterPictureInPicture:nil];
+        } else if ([act isEqualToString:@"exit_pip"]) {
+            [self exitPictureInPicture:nil];
+        } else if ([act isEqualToString:@"raise"]) {
+            [self raisePlayer:nil];
+        } else if ([act isEqualToString:@"toggle_favorite"]) {
+            LWChannel *ch = [self mcpResolveChannelFromArguments:safeArgs];
+            if (!ch) ch = [self playingChannel] ?: [self selectedChannel];
+            if (!ch) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"No channel selected to toggle favorite.", @"error", nil];
+            }
+            [library toggleFavoriteForChannelId:[ch channelId]];
+            [self reloadAllData];
+            [self checkpointSoon];
+        } else {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                [NSString stringWithFormat:@"Unknown Watch playback action: %@", act], @"error",
+                nil];
+        }
+        return [self lumenMCPContext];
+    }
+
+    if ([op isEqualToString:@"record_stream"]) {
+        NSString *act = [[safeArgs objectForKey:@"action"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"action"] lowercaseString] : @"start";
+        if ([act isEqualToString:@"stop"]) {
+            if (![recorder isRecording]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"No active DVR recording to stop.", @"error",
+                    nil];
+            }
+            LWRecording *finished = [recorder stopRecordingCanceled:NO];
+            if (finished) [library addOrUpdateRecording:finished];
+            [self reloadAllData];
+            [self updateTransportAndEPG];
+            [self layoutViews];
+            [self updateLifetimeActivities];
+            [self checkpointSoon];
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:YES], @"ok",
+                (finished ? [self mcpRecordingDictionary:finished] : [NSDictionary dictionary]), @"recording",
+                nil];
+        }
+
+        if ([recorder isRecording]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"A DVR recording is already active in Watch.", @"error",
+                [self mcpRecordingDictionary:[recorder activeRecording]], @"active_recording",
+                nil];
+        }
+        LWChannel *ch = [self mcpResolveChannelFromArguments:safeArgs];
+        if (!ch) ch = [self playingChannel] ?: [self selectedChannel];
+        if (!ch) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No live channel selected to record.", @"error",
+                nil];
+        }
+        NSString *progTitle = [[safeArgs objectForKey:@"program_title"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"program_title"] : nil;
+        [self startRecordingChannel:ch programTitle:progTitle];
+        BOOL started = [recorder isRecording];
+        NSMutableDictionary *res = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:started], @"ok",
+            nil];
+        if (started && [recorder activeRecording]) {
+            [res setObject:[self mcpRecordingDictionary:[recorder activeRecording]] forKey:@"recording"];
+        } else {
+            [res setObject:@"Could not start ffmpeg DVR recording." forKey:@"error"];
+        }
+        return res;
+    }
+
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"ok",
+        [NSString stringWithFormat:@"Unknown Watch MCP operation: %@", op ?: @""], @"error",
+        nil];
 }
 
 @end

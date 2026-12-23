@@ -37,7 +37,7 @@ chmod 755 "$app/LumenWatch"
 
 if [[ "${1:-}" == "--with-tests" ]]; then
     gcc $flags -o build/tv/lumen-tv-tests \
-        tv/tests_tv.m tv/LWModels.m tv/LWEngine.m \
+        tv/tests_tv.m tv/LWModels.m tv/LWEngine.m tv/LWViews.m \
         $libs
     rm -f build/tv/lumen-tv-tests.d
     chmod 755 build/tv/lumen-tv-tests

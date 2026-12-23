@@ -277,6 +277,131 @@ class LumenMCPUnitTests(unittest.TestCase):
         mail_body = self.ctrl.execute_tool('mail_read_message', {'message_id': msgs[0]['id']}, session_token=tok)
         self.assertIn('A-0 linker passed', mail_body.get('body', ''))
 
+    def test_watch_tools_offline_redaction_and_tier_gates(self):
+        watch_dir = self.home / '.local/share/lumen-tv'
+        watch_dir.mkdir(parents=True, exist_ok=True)
+        os.environ['LUMEN_TV_STATE_DIR'] = str(watch_dir)
+
+        rec_file = self.home / 'Videos/Watch/nasa-clip.ts'
+        rec_file.parent.mkdir(parents=True, exist_ok=True)
+        rec_file.write_bytes(b'\x47' * 1880)
+
+        plist_payload = {
+            'workingMode': 0,
+            'selectedScope': 'all',
+            'selectedChannelId': 'ch-nasa',
+            'volume': 0.75,
+            'muted': False,
+            'library': {
+                'version': 2,
+                'sources': [
+                    {'sourceId': 'src-sci', 'name': 'Science & Space'},
+                ],
+                'favoriteIds': ['ch-nasa'],
+                'recentIds': ['ch-nasa', 'ch-news'],
+                'recordings': [
+                    {
+                        'recordingId': 'rec-1',
+                        'channelId': 'ch-nasa',
+                        'channelName': 'NASA Public',
+                        'programTitle': 'ISS Live',
+                        'filePath': str(rec_file),
+                        'startedAt': 1766000000.0,
+                        'durationSeconds': 125.0,
+                        'byteSize': 1880,
+                        'status': 1,
+                    },
+                    {
+                        'recordingId': 'rec-err',
+                        'channelId': 'ch-news',
+                        'channelName': 'Private Feed',
+                        'programTitle': 'Late News',
+                        'filePath': '',
+                        'startedAt': 1766000100.0,
+                        'durationSeconds': 0.0,
+                        'byteSize': 0,
+                        'status': 2,
+                        'errorMessage': 'Failed opening http://alice:topsecretpw@tv.invalid:8080/live.m3u8?token=privtok99',
+                    },
+                ],
+            },
+        }
+        (watch_dir / 'watch.plist').write_bytes(plistlib.dumps(plist_payload, fmt=plistlib.FMT_BINARY))
+
+        cache_payload = {
+            'version': 1,
+            'channels': [
+                {
+                    'channelId': 'ch-nasa',
+                    'sourceId': 'src-sci',
+                    'name': 'NASA Public',
+                    'tvgId': 'nasa.us',
+                    'channelNumber': '101',
+                    'groupTitle': 'Science',
+                    'streamURI': 'http://alice:topsecretpw@tv.invalid:8080/nasa.m3u8?token=privtok99',
+                    'radio': False,
+                },
+                {
+                    'channelId': 'ch-news',
+                    'sourceId': 'src-sci',
+                    'name': 'World News Desk',
+                    'tvgId': 'news.world',
+                    'channelNumber': '102',
+                    'groupTitle': 'News',
+                    'streamURI': 'http://127.0.0.1:18923/streams/public/index.m3u8',
+                    'radio': False,
+                },
+            ],
+        }
+        (watch_dir / 'channels-cache.json').write_text(json.dumps(cache_payload), encoding='utf-8')
+
+        self.ctrl.set_enabled(True)
+        approvals = []
+        tok_allow = self.ctrl.register_session(
+            thread_id='t-watch',
+            mode_getter=lambda: 'safe',
+            permission_requester=lambda title, detail='', tool_name='': (approvals.append(tool_name) or True),
+        )
+
+        status = self.ctrl.execute_tool('watch_get_status', {}, session_token=tok_allow)
+        self.assertFalse(status['running'])
+        self.assertEqual(status['channel_count'], 2)
+        self.assertEqual(status['favorite_count'], 1)
+        self.assertEqual(status['volume'], 75)
+        self.assertEqual(status['selected_channel']['name'], 'NASA Public')
+
+        found = self.ctrl.execute_tool(
+            'watch_search_channels',
+            {'query': 'nasa', 'favorites_only': True},
+            session_token=tok_allow,
+        )
+        self.assertEqual(found['total_matches'], 1)
+        self.assertEqual(found['channels'][0]['channel_id'], 'ch-nasa')
+
+        by_group = self.ctrl.execute_tool(
+            'watch_search_channels',
+            {'group': 'News'},
+            session_token=tok_allow,
+        )
+        self.assertEqual(by_group['total_matches'], 1)
+        self.assertEqual(by_group['channels'][0]['channel_id'], 'ch-news')
+
+        recs = self.ctrl.execute_tool('watch_list_recordings', {}, session_token=tok_allow)
+        self.assertEqual(len(recs['recordings']), 2)
+        serialized = json.dumps({'status': status, 'found': found, 'recs': recs})
+        self.assertNotIn('topsecretpw', serialized)
+        self.assertNotIn('privtok99', serialized)
+        self.assertIn('[redacted]', serialized)
+
+        # Tier-3 gate on watch_record_stream in Safe Mode: denial prevents execution
+        tok_deny = self.ctrl.register_session(
+            thread_id='t-watch-deny',
+            mode_getter=lambda: 'safe',
+            permission_requester=lambda *_a, **_kw: False,
+        )
+        with self.assertRaisesRegex(PermissionError, 'declined|denied'):
+            self.ctrl.execute_tool('watch_record_stream', {'action': 'start'}, session_token=tok_deny)
+
     def test_privacy_pill_screen_lease(self):
         sharing = self.runtime / 'sharing'
         self.assertFalse(sharing.exists())

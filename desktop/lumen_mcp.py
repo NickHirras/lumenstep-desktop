@@ -704,6 +704,113 @@ TOOL_DEFINITIONS: list[dict] = [
             ['to', 'subject', 'body'],
         ),
     },
+    # --- Watch (IPTV, XMLTV Guide & DVR) ---
+    {
+        'name': 'watch_get_status',
+        'tier': TIER_READ,
+        'description': 'Inspect Lumen Watch state: view mode, Picture-in-Picture, playback state (playing/connecting/paused/stopped/error), current channel and airing XMLTV program, audio/subtitle tracks, volume/mute, active DVR recording, and channel/group counts (works even when Watch is closed).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'watch_search_channels',
+        'tier': TIER_READ,
+        'description': 'Search and filter IPTV channels and airing XMLTV programs in Lumen Watch by keyword, channel number, group/category, scope, or favorites without interrupting playback (works even when Watch is closed).',
+        'inputSchema': _schema(
+            {
+                'query': {'type': 'string', 'description': 'Case-insensitive channel name, number, group, or airing program keyword.'},
+                'group': {'type': 'string', 'description': 'Optional channel group/category filter (e.g. News, Science, Sports).'},
+                'scope': {'type': 'string', 'description': 'Optional Watch scope (all, favorites, recent, or source:<id>; default all).'},
+                'favorites_only': {'type': 'boolean', 'description': 'Only return favorite channels (default false).'},
+                'max_results': {'type': 'integer', 'description': 'Maximum channels to return (1..100, default 30).'},
+            }
+        ),
+    },
+    {
+        'name': 'watch_get_schedule',
+        'tier': TIER_READ,
+        'description': 'Read upcoming XMLTV program guide listings for a channel in Lumen Watch by channel_id, channel_number, or name query (defaults to the currently playing or selected channel).',
+        'inputSchema': _schema(
+            {
+                'channel_id': {'type': 'string', 'description': 'Channel ID from watch_search_channels or watch_get_status.'},
+                'channel_number': {'type': 'string', 'description': 'Optional channel number.'},
+                'query': {'type': 'string', 'description': 'Optional channel name query if channel_id is omitted.'},
+                'hours': {'type': 'number', 'description': 'Lookahead window in hours (0.5..24, default 6).'},
+            }
+        ),
+    },
+    {
+        'name': 'watch_list_recordings',
+        'tier': TIER_READ,
+        'description': 'List active and completed DVR recordings in Lumen Watch with status, duration, file size, and path (works even when Watch is closed).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'watch_play_channel',
+        'tier': TIER_DRAFT,
+        'description': 'Tune Lumen Watch directly to a channel (by channel_id, channel_number, or name query) or play a saved DVR recording (by recording_id), launching Watch automatically if closed. Optionally set wait_ms to confirm whether a live stream connected or failed.',
+        'inputSchema': _schema(
+            {
+                'channel_id': {'type': 'string', 'description': 'Exact channel_id from watch_search_channels.'},
+                'channel_number': {'type': 'string', 'description': 'Channel number to tune.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive channel name match if channel_id is omitted.'},
+                'recording_id': {'type': 'string', 'description': 'Optional DVR recording_id from watch_list_recordings to play.'},
+                'wait_ms': {'type': 'integer', 'description': 'Optional milliseconds (0..5000, default 0) to wait for stream connection status (playing or error).'},
+            }
+        ),
+    },
+    {
+        'name': 'watch_control_playback',
+        'tier': TIER_DRAFT,
+        'description': 'Control playback, audio/subtitle tracks, volume/mute, view mode (live/guide/recordings), Picture-in-Picture, or favorites in Lumen Watch.',
+        'inputSchema': _schema(
+            {
+                'action': {
+                    'type': 'string',
+                    'enum': [
+                        'play',
+                        'pause',
+                        'toggle_play_pause',
+                        'stop',
+                        'next_channel',
+                        'previous_channel',
+                        'mute',
+                        'unmute',
+                        'toggle_mute',
+                        'set_volume',
+                        'seek',
+                        'select_audio_track',
+                        'select_subtitle_track',
+                        'set_view_mode',
+                        'enter_pip',
+                        'exit_pip',
+                        'raise',
+                        'toggle_favorite',
+                    ],
+                    'description': 'Playback or UI control action.',
+                },
+                'volume': {'type': 'number', 'description': 'Volume percentage 0..100 (for set_volume).'},
+                'position_seconds': {'type': 'number', 'description': 'Seek target in seconds (for seek on VOD/recordings).'},
+                'track_index': {'type': 'integer', 'description': 'Track index (for select_audio_track or select_subtitle_track; -1 turns subtitles off).'},
+                'view_mode': {'type': 'string', 'enum': ['live', 'guide', 'recordings'], 'description': 'Target Watch mode (for set_view_mode).'},
+                'channel_id': {'type': 'string', 'description': 'Optional channel_id (for toggle_favorite).'},
+            },
+            ['action'],
+        ),
+    },
+    {
+        'name': 'watch_record_stream',
+        'tier': TIER_WRITE,
+        'description': 'Start or stop lossless MPEG-TS DVR stream recording in Lumen Watch.',
+        'inputSchema': _schema(
+            {
+                'action': {'type': 'string', 'enum': ['start', 'stop'], 'description': 'Start or stop DVR recording.'},
+                'channel_id': {'type': 'string', 'description': 'Optional channel_id to record (defaults to playing or selected channel).'},
+                'query': {'type': 'string', 'description': 'Optional channel name query if channel_id is omitted.'},
+                'program_title': {'type': 'string', 'description': 'Optional custom recording title.'},
+            },
+            ['action'],
+        ),
+    },
     # --- System Settings & Notifications ---
     {
         'name': 'settings_get_status',
@@ -1292,6 +1399,283 @@ def read_mail_message_by_id(home: Path, message_id: str) -> dict | None:
                 except Exception:
                     return None
     return None
+
+
+_WATCH_URL_RE = re.compile(r'(?i)\b((?:https?|rtsps?|rtp|udp)://)([^\s"\'<>()\[\]{}]+)')
+
+
+def redact_stream_url(text: str) -> str:
+    """Redact user:pass@ credentials and ?query parameters from stream URLs."""
+    if not text:
+        return ''
+
+    def _sub(match: re.Match) -> str:
+        scheme = match.group(1)
+        rest = match.group(2)
+        slash = rest.find('/')
+        auth_part = rest[:slash] if slash != -1 else rest
+        if '@' in auth_part:
+            after_at = auth_part.split('@', 1)[1]
+            rest = '[redacted]@' + after_at + (rest[slash:] if slash != -1 else '')
+        q_idx = rest.find('?')
+        if q_idx != -1:
+            rest = rest[:q_idx] + '?[redacted]'
+        return scheme + rest
+
+    return _WATCH_URL_RE.sub(_sub, str(text))
+
+
+def _watch_state_dir(home: Path) -> Path:
+    env_dir = (os.environ.get('LUMEN_TV_STATE_DIR') or '').strip()
+    if env_dir:
+        return Path(env_dir)
+    return home / '.local/share/lumen-tv'
+
+
+def _format_watch_duration(seconds: float) -> str:
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        seconds = 0.0
+    total = int(seconds + 0.5)
+    hours = total // 3600
+    mins = (total % 3600) // 60
+    rem = total % 60
+    if hours > 0:
+        return f'{hours}:{mins:02d}:{rem:02d}'
+    return f'{mins}:{rem:02d}'
+
+
+def _format_watch_bytes(byte_size: int) -> str:
+    val = max(0, int(byte_size or 0))
+    if val >= 1024 ** 3:
+        return f'{val / (1024 ** 3):.2f} GiB'
+    if val >= 1024 ** 2:
+        return f'{val / (1024 ** 2):.1f} MiB'
+    if val >= 1024:
+        return f'{val / 1024:.0f} KiB'
+    return f'{val} B'
+
+
+def _load_offline_watch_state(home: Path) -> dict:
+    sdir = _watch_state_dir(home)
+    plist_path = sdir / 'watch.plist'
+    cache_path = sdir / 'channels-cache.json'
+    saved: dict = {}
+    if plist_path.is_file():
+        try:
+            raw = plistlib.loads(plist_path.read_bytes())
+            if isinstance(raw, dict):
+                saved = raw
+        except Exception:
+            saved = {}
+
+    lib = saved.get('library') if isinstance(saved.get('library'), dict) else {}
+    sources_raw = lib.get('sources') if isinstance(lib.get('sources'), list) else []
+    source_names: dict[str, str] = {}
+    for item in sources_raw:
+        if isinstance(item, dict):
+            sid = str(item.get('sourceId') or '').strip()
+            if sid:
+                source_names[sid] = str(item.get('name') or '').strip()
+
+    fav_ids = [
+        str(x).strip()
+        for x in (lib.get('favoriteIds') if isinstance(lib.get('favoriteIds'), list) else ())
+        if isinstance(x, str) and x.strip()
+    ]
+    fav_set = set(fav_ids)
+    recent_ids = [
+        str(x).strip()
+        for x in (lib.get('recentIds') if isinstance(lib.get('recentIds'), list) else ())
+        if isinstance(x, str) and x.strip()
+    ]
+
+    ch_raw = lib.get('channels') if isinstance(lib.get('channels'), list) else None
+    if ch_raw is None and cache_path.is_file():
+        try:
+            parsed_cache = json.loads(cache_path.read_text(encoding='utf-8'))
+            if isinstance(parsed_cache, dict) and isinstance(parsed_cache.get('channels'), list):
+                ch_raw = parsed_cache['channels']
+            elif isinstance(parsed_cache, list):
+                ch_raw = parsed_cache
+        except Exception:
+            ch_raw = []
+    if ch_raw is None:
+        ch_raw = []
+
+    channels: list[dict] = []
+    channel_by_id: dict[str, dict] = {}
+    groups_set: set[str] = set()
+    for item in ch_raw:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get('channelId') or '').strip()
+        if not cid:
+            continue
+        sid = str(item.get('sourceId') or '').strip()
+        grp = str(item.get('groupTitle') or '').strip()
+        if grp:
+            groups_set.add(grp)
+        ch_dict = {
+            'channel_id': cid,
+            'name': str(item.get('name') or '').strip(),
+            'number': str(item.get('channelNumber') or '').strip(),
+            'group': grp,
+            'source_id': sid,
+            'source_name': source_names.get(sid, ''),
+            'tvg_id': str(item.get('tvgId') or '').strip(),
+            'favorite': cid in fav_set,
+            'radio': bool(item.get('radio')),
+        }
+        channels.append(ch_dict)
+        channel_by_id[cid] = ch_dict
+
+    recs_raw = lib.get('recordings') if isinstance(lib.get('recordings'), list) else []
+    status_names = {0: 'active', 1: 'completed', 2: 'failed', 3: 'canceled'}
+    recordings: list[dict] = []
+    for item in recs_raw:
+        if not isinstance(item, dict):
+            continue
+        rid = str(item.get('recordingId') or '').strip()
+        if not rid:
+            continue
+        st_code = item.get('status')
+        st_str = status_names.get(int(st_code), 'completed') if isinstance(st_code, (int, float)) else 'completed'
+        fp = str(item.get('filePath') or '').strip()
+        bsize = int(item.get('byteSize') or 0)
+        if st_str == 'active':
+            if fp and os.path.isfile(fp) and os.path.getsize(fp) > 0:
+                st_str = 'completed'
+                bsize = os.path.getsize(fp)
+            else:
+                st_str = 'failed'
+        dur = float(item.get('durationSeconds') or 0.0)
+        rec_dict = {
+            'recording_id': rid,
+            'channel_id': str(item.get('channelId') or '').strip(),
+            'channel_name': str(item.get('channelName') or '').strip(),
+            'program_title': str(item.get('programTitle') or '').strip(),
+            'file_path': fp,
+            'status': st_str,
+            'started_at': float(item.get('startedAt') or 0.0),
+            'duration_seconds': dur,
+            'formatted_duration': _format_watch_duration(dur),
+            'byte_size': bsize,
+            'formatted_size': _format_watch_bytes(bsize),
+        }
+        err_msg = str(item.get('errorMessage') or '').strip()
+        if err_msg:
+            rec_dict['error_message'] = redact_stream_url(err_msg)
+        recordings.append(rec_dict)
+
+    wmode_raw = saved.get('workingMode')
+    view_mode = {1: 'guide', 2: 'recordings'}.get(int(wmode_raw), 'live') if isinstance(wmode_raw, (int, float)) else 'live'
+    vol_raw = saved.get('volume')
+    vol_pct = int(round(float(vol_raw) * 100.0)) if isinstance(vol_raw, (int, float)) else 100
+    sel_id = str(saved.get('selectedChannelId') or '').strip()
+
+    return {
+        'view_mode': view_mode,
+        'selected_scope': str(saved.get('selectedScope') or 'all'),
+        'selected_channel_id': sel_id,
+        'volume': max(0, min(100, vol_pct)),
+        'muted': bool(saved.get('muted', False)),
+        'source_count': len(source_names),
+        'favorite_ids': fav_ids,
+        'recent_ids': recent_ids,
+        'channels': channels,
+        'channel_by_id': channel_by_id,
+        'groups': sorted(groups_set, key=str.casefold),
+        'recordings': recordings,
+    }
+
+
+def read_offline_watch_status(home: Path) -> dict:
+    st = _load_offline_watch_state(home)
+    out = {
+        'running': False,
+        'view_mode': st['view_mode'],
+        'pip_active': False,
+        'window_visible': False,
+        'selected_scope': st['selected_scope'],
+        'search_query': '',
+        'player_state': 'stopped',
+        'pending_switch': False,
+        'error_message': '',
+        'volume': st['volume'],
+        'muted': st['muted'],
+        'source_count': st['source_count'],
+        'channel_count': len(st['channels']),
+        'favorite_count': len(st['favorite_ids']),
+        'recording_count': len(st['recordings']),
+        'groups': st['groups'],
+    }
+    sel = st['channel_by_id'].get(st['selected_channel_id'])
+    if sel is not None:
+        out['selected_channel'] = sel
+    return out
+
+
+def search_offline_watch_channels(
+    home: Path,
+    *,
+    query: str = '',
+    scope: str = 'all',
+    group: str = '',
+    favorites_only: bool = False,
+    max_results: int = 30,
+) -> dict:
+    st = _load_offline_watch_state(home)
+    q_low = (query or '').strip().casefold()
+    grp_low = (group or '').strip().casefold()
+    sc = (scope or 'all').strip()
+    limit = max(1, min(100, int(max_results or 30)))
+
+    if favorites_only and sc in ('', 'all'):
+        sc = 'favorites'
+
+    if sc == 'favorites':
+        pool = [st['channel_by_id'][cid] for cid in st['favorite_ids'] if cid in st['channel_by_id']]
+    elif sc == 'recent':
+        pool = [st['channel_by_id'][cid] for cid in st['recent_ids'] if cid in st['channel_by_id']]
+    elif sc.startswith('source:'):
+        want_src = sc.split(':', 1)[1]
+        pool = [c for c in st['channels'] if c['source_id'] == want_src]
+    elif sc.startswith('group:'):
+        want_grp = sc.split(':', 1)[1].casefold()
+        pool = [c for c in st['channels'] if c['group'].casefold() == want_grp]
+    else:
+        pool = st['channels']
+
+    matched = []
+    total = 0
+    for ch in pool:
+        if favorites_only and not ch['favorite']:
+            continue
+        if grp_low and grp_low not in ch['group'].casefold():
+            continue
+        if q_low:
+            hay = ' '.join((ch['name'], ch['number'], ch['group'], ch['tvg_id'], ch['source_name'])).casefold()
+            if q_low not in hay:
+                continue
+        total += 1
+        if len(matched) < limit:
+            matched.append(ch)
+
+    return {
+        'ok': True,
+        'running': False,
+        'total_matches': total,
+        'channels': matched,
+    }
+
+
+def list_offline_watch_recordings(home: Path) -> dict:
+    st = _load_offline_watch_state(home)
+    return {
+        'ok': True,
+        'running': False,
+        'recordings': st['recordings'],
+    }
 
 
 # ============================================================================
@@ -2064,6 +2448,88 @@ class MCPController:
                 raise RuntimeError('Open LumenMail with a configured sending account before sending.')
             return res
 
+        # --- Watch (IPTV, XMLTV Guide & DVR) ---
+        if name == 'watch_get_status':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.tv')
+            return ctx or read_offline_watch_status(self.home_dir)
+        if name == 'watch_search_channels':
+            res = self._dbus_app_mcp_perform('org.lumenstep.tv', 'search_channels', args)
+            if res is not None:
+                return res
+            return search_offline_watch_channels(
+                self.home_dir,
+                query=str(args.get('query') or ''),
+                scope=str(args.get('scope') or 'all'),
+                group=str(args.get('group') or ''),
+                favorites_only=bool(args.get('favorites_only', False)),
+                max_results=int(args.get('max_results') or 30),
+            )
+        if name == 'watch_get_schedule':
+            res = self._dbus_app_mcp_perform('org.lumenstep.tv', 'get_schedule', args)
+            if res is not None:
+                return res
+            return {
+                'ok': False,
+                'running': False,
+                'error': 'Open Lumen Watch to query live XMLTV program guide schedules.',
+            }
+        if name == 'watch_list_recordings':
+            res = self._dbus_app_mcp_perform('org.lumenstep.tv', 'list_recordings', {})
+            if res is not None:
+                return res
+            return list_offline_watch_recordings(self.home_dir)
+        if name == 'watch_play_channel':
+            if not any(args.get(k) for k in ('channel_id', 'channel_number', 'query', 'recording_id')):
+                raise ValueError('Provide channel_id, channel_number, query, or recording_id to watch_play_channel.')
+            self._ensure_watch_running()
+            res = self._dbus_app_mcp_perform('org.lumenstep.tv', 'play_channel', args)
+            if res is None:
+                raise RuntimeError('Lumen Watch is not responding on the session D-Bus.')
+            wait_ms = max(0, min(5000, int(args.get('wait_ms') or 0)))
+            if res.get('ok') and wait_ms > 0:
+                deadline = time.monotonic() + (wait_ms / 1000.0)
+                while time.monotonic() < deadline:
+                    time.sleep(0.10)
+                    ctx = self._dbus_app_mcp_get_context('org.lumenstep.tv')
+                    if not isinstance(ctx, dict):
+                        break
+                    pstate = str(ctx.get('player_state') or '')
+                    frames = int(ctx.get('frames_rendered') or 0)
+                    if pstate in ('error', 'stopped', 'paused') or (pstate == 'playing' and frames > 0):
+                        for k in (
+                            'player_state',
+                            'error_message',
+                            'frames_rendered',
+                            'video_width',
+                            'video_height',
+                            'audio_tracks',
+                            'subtitle_tracks',
+                        ):
+                            if k in ctx:
+                                res[k] = ctx[k]
+                        break
+                    if pstate != 'connecting':
+                        res['player_state'] = pstate
+                        res['error_message'] = str(ctx.get('error_message') or '')
+                        break
+            return res
+        if name == 'watch_control_playback':
+            act = str(args.get('action') or '').strip().lower()
+            if act in ('play', 'raise', 'set_view_mode'):
+                self._ensure_watch_running()
+            res = self._dbus_app_mcp_perform('org.lumenstep.tv', 'control_playback', args)
+            if res is None:
+                raise RuntimeError('Lumen Watch is not currently open.')
+            return res
+        if name == 'watch_record_stream':
+            act = str(args.get('action') or 'start').strip().lower()
+            if act == 'start':
+                self._ensure_watch_running()
+            res = self._dbus_app_mcp_perform('org.lumenstep.tv', 'record_stream', args)
+            if res is None:
+                raise RuntimeError('Lumen Watch is not currently open.')
+            return res
+
         # --- Settings & Notifications ---
         if name == 'settings_get_status':
             return self._call_on_main(self._tool_settings_status)
@@ -2084,6 +2550,20 @@ class MCPController:
             return self._tool_notifications_post(str(args['title']), str(args.get('body') or ''))
 
         raise ValueError(f'Unhandled tool: {name}')
+
+    def _ensure_watch_running(self, timeout: float = 4.0) -> dict | None:
+        ctx = self._dbus_app_mcp_get_context('org.lumenstep.tv')
+        if ctx is not None:
+            return ctx
+        if self.desktop is not None:
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Watch'))
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                time.sleep(0.12)
+                ctx = self._dbus_app_mcp_get_context('org.lumenstep.tv')
+                if ctx is not None:
+                    return ctx
+        return None
 
     # --- Shell Helper Implementations ---
 

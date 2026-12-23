@@ -165,9 +165,9 @@ static void LWSessionMethod(GDBusConnection *bus, const gchar *sender, const gch
     } else if (!strcmp(name, "Stop")) {
         [c stopPlayback:nil];
     } else if (!strcmp(name, "Pause")) {
-        if ([c->engine isPlaying]) [c togglePlayPause:nil];
+        if ([c->engine isPlaying] || [c isPlaybackConnecting]) [c togglePlayPause:nil];
     } else if (!strcmp(name, "Play")) {
-        if (![c->engine isPlaying]) [c togglePlayPause:nil];
+        if (![c->engine isPlaying] && ![c isPlaybackConnecting]) [c togglePlayPause:nil];
     } else if (!strcmp(name, "PlayPause")) {
         [c togglePlayPause:nil];
     }
@@ -213,7 +213,7 @@ static BOOL LWTrayShouldBeActive(LWWatchController *c) {
     BOOL pipVisible = (c->pipWindow != nil && [c->pipWindow isVisible]);
     if (mainVisible || pipVisible) return NO;
     return ([c->engine isPlaying] || [c->engine isPaused] ||
-            [c->engine isConnecting] || [c->recorder isRecording]);
+            [c isPlaybackConnecting] || [c->recorder isRecording]);
 }
 
 static NSString *LWTrayStatusHeadline(LWWatchController *c) {
@@ -229,7 +229,7 @@ static NSString *LWTrayStatusHeadline(LWWatchController *c) {
     if ([c->engine isPlaying]) {
         return [NSString stringWithFormat:@"Playing: %@", subject];
     }
-    if ([c->engine isConnecting]) {
+    if ([c isPlaybackConnecting]) {
         return [NSString stringWithFormat:@"Connecting: %@", subject];
     }
     if ([c->engine isPaused]) {
@@ -385,7 +385,7 @@ static GVariant *LWBuildTrayMenuProps(LWWatchController *c, gint itemId) {
             g_variant_builder_add(&d, "{sv}", "visible", g_variant_new_boolean(TRUE));
             break;
         case 3: {
-            BOOL playingOrConn = ([c->engine isPlaying] || [c->engine isConnecting]);
+            BOOL playingOrConn = ([c->engine isPlaying] || [c isPlaybackConnecting]);
             g_variant_builder_add(&d, "{sv}", "label", g_variant_new_string(playingOrConn ? "Pause Stream" : "Resume Stream"));
             g_variant_builder_add(&d, "{sv}", "enabled", g_variant_new_boolean([c playingChannel] != nil || [c playingRecording] != nil));
             g_variant_builder_add(&d, "{sv}", "visible", g_variant_new_boolean(TRUE));

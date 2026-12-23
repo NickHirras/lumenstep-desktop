@@ -3,11 +3,53 @@
 #import <AppKit/AppKit.h>
 #import "LWModels.h"
 #import "LWEngine.h"
+#import "LWViews.h"
+#include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+@interface LWWatchController (LWTestPrivate)
+- (void)flushCheckpointSilently;
+- (BOOL)windowShouldClose:(id)sender;
+- (void)startRecordingChannel:(LWChannel *)channel programTitle:(NSString *)progTitle;
+- (NSArray *)currentFilteredChannels;
+@end
+
+static long lwCurrentProcField(const char *prefix) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char line[256];
+    size_t plen = strlen(prefix);
+    long val = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, prefix, plen) == 0) {
+            sscanf(line + plen, "%ld", &val);
+            break;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
+static long lwCurrentRSSKB(void) {
+    return lwCurrentProcField("VmRSS:");
+}
+
+static long lwCurrentThreadCount(void) {
+    return lwCurrentProcField("Threads:");
+}
+
+static volatile sig_atomic_t gChildGotSigterm = 0;
+static void lwChildSigtermHandler(int sig) {
+    (void)sig;
+    gChildGotSigterm = 1;
+}
 
 static double lwTestMonotonicMs(void) {
     struct timespec ts;
@@ -110,6 +152,71 @@ int main(int argc, const char *argv[]) {
     if (argc < 2) {
         fprintf(stderr, "Usage: lumen-tv-tests <fixture-dir> [http-base-url]\n");
         return 2;
+    }
+
+    // Subprocess helper mode: verify SIGTERM / Quit exits cleanly and rapidly
+    // even while a background GStreamer pipeline teardown is permanently wedged
+    // on GST_PAD_STREAM_LOCK (reproducing the production eu-stack deadlock).
+    if (argc >= 3 && strcmp(argv[1], "--quit-under-wedged-teardown") == 0) {
+        setenv("LUMEN_TV_AUDIO_SINK", "null", 1);
+        setenv("LUMEN_TV_ALLOW_LOCALHOST", "1", 1);
+        setenv("LUMEN_TV_TEARDOWN_STALL_SEC", "0.15", 1);
+
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = lwChildSigtermHandler;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGTERM, &sa, NULL);
+
+        NSString *base = [NSString stringWithUTF8String:argv[2]];
+        NSString *validURI = [base stringByAppendingString:@"/chaos/valid/index.m3u8"];
+        LWWatchController *ctrl = [[LWWatchController alloc]
+            initWithStateDirectory:@"/tmp/lumen-tv-quit-child-state"
+               recordingsDirectory:@"/tmp/lumen-tv-quit-child-rec"];
+        LWChannel *ch = [[[LWChannel alloc] init] autorelease];
+        [ch setChannelId:@"ch-wedged"];
+        [ch setSourceId:@"src-wedged"];
+        [ch setName:@"Wedged Stream"];
+        [ch setStreamURI:validURI];
+        [[ctrl library] replaceChannels:[NSArray arrayWithObject:ch] forSourceId:@"src-wedged"];
+
+        if (![ctrl playChannelImmediate:ch]) {
+            fprintf(stderr, "child: playChannelImmediate failed\n");
+            return 3;
+        }
+        if (!pumpEngineUntil([ctrl engine], 8.0, predFrames3, NULL)) {
+            fprintf(stderr, "child: stream did not render frames\n");
+            return 4;
+        }
+        if (![[ctrl engine] simulateWedgedPipelineTeardownForTesting]) {
+            fprintf(stderr, "child: simulateWedgedPipelineTeardownForTesting failed\n");
+            return 5;
+        }
+        // Trigger teardown onto the background worker while GST_PAD_STREAM_LOCK is held.
+        [ctrl stopPlayback:nil];
+        usleep(40000);
+
+        printf("READY\n");
+        fflush(stdout);
+
+        double deadline = lwTestMonotonicMs() + 5000.0;
+        while (!gChildGotSigterm && lwTestMonotonicMs() < deadline) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            usleep(10000);
+        }
+        if (!gChildGotSigterm) {
+            fprintf(stderr, "child: timed out waiting for SIGTERM\n");
+            return 6;
+        }
+
+        // Execute the exact LWAppDelegate -applicationWillTerminate: shutdown path.
+        [ctrl shutdownForTermination];
+        if (![LWStreamEngine waitForPendingTeardownsWithTimeout:0.05]) {
+            _exit(0);
+        }
+        [ctrl release];
+        [pool drain];
+        return 0;
     }
 
     setenv("LUMEN_TV_AUDIO_SINK", "null", 1);
@@ -747,6 +854,390 @@ int main(int argc, const char *argv[]) {
         if (shouldStop) [eng stop];
         EXPECT(shouldStop && ![pip isActive] && [eng state] == LWPlayerStopped,
                "Closing PiP stops active playback cleanly per Purposeful Lifetime");
+    }
+
+    // ------------------------------------------------------------------------
+    // 10. 220-Switch Local Chaos Regression (mid-stall, hang, 404, valid HLS)
+    // ------------------------------------------------------------------------
+    // Main-thread budget justification:
+    //   16.67 ms is one 60 Hz display frame and 50 ms is the HIG perceptual
+    //   immediate-feedback ceiling. Because pipeline teardown runs off the main
+    //   thread and audio sink probing is cached, every openURI: and stop call on
+    //   the main thread should finish well within 25.0 ms (~1.5 frames at 60 Hz)
+    //   even under containerized 4-core CPU limits.
+    if (httpBase) {
+        NSAutoreleasePool *chaosPool = [[NSAutoreleasePool alloc] init];
+        const double kMaxMainThreadCallMs = 25.0;
+
+        NSString *chaosHangURI = [httpBase stringByAppendingString:@"/chaos/hang/index.m3u8"];
+        NSString *chaosMidStallURI = [httpBase stringByAppendingString:@"/chaos/midstall/index.m3u8"];
+        NSString *chaos404URI = [httpBase stringByAppendingString:@"/chaos/notfound/index.m3u8"];
+        NSString *chaosValidURI = [httpBase stringByAppendingString:@"/chaos/valid/index.m3u8"];
+        NSArray *chaosURIs = [NSArray arrayWithObjects:
+            chaosHangURI, chaosMidStallURI, chaos404URI, chaosValidURI, nil];
+
+        // Warm up the bounded 4-worker teardown pool & glibc thread arenas first
+        // so post-warmup RSS delta measures real pipeline/frame retention.
+        for (int w = 0; w < 24; w++) {
+            NSAutoreleasePool *wp = [[NSAutoreleasePool alloc] init];
+            NSString *u = [chaosURIs objectAtIndex:(NSUInteger)(w % 4)];
+            [eng openURI:u userAgent:@"LumenChaosTest/1.0" referrer:@"http://127.0.0.1:18923/" isLive:YES autoPlay:YES];
+            (void)[eng pollEvents];
+            usleep(4000);
+            [wp drain];
+        }
+        [eng stop];
+        BOOL warmDrained = [LWStreamEngine waitForPendingTeardownsWithTimeout:10.0];
+        EXPECT(warmDrained, "Warm-up chaos teardowns drained cleanly");
+        // Allow idle teardown workers (1.0s idle timeout) to exit before taking thread baseline
+        NSTimeInterval idleWaitDeadline = [[NSDate date] timeIntervalSince1970] + 2.5;
+        while ([LWStreamEngine activeTeardownWorkerCount] > 0 &&
+               [[NSDate date] timeIntervalSince1970] < idleWaitDeadline) {
+            usleep(50000);
+        }
+        long baselineThreads = lwCurrentThreadCount();
+        long baselineRSSKB = lwCurrentRSSKB();
+
+        const int kTotalSwitches = 220; // >= 200 rapid switches across all 4 endpoints
+        double maxOpenMs = 0.0, sumOpenMs = 0.0;
+        double maxStopMs = 0.0, sumStopMs = 0.0;
+        int stopCount = 0;
+        NSUInteger peakPendingTeardowns = 0;
+
+        for (int i = 0; i < kTotalSwitches; i++) {
+            NSAutoreleasePool *iterPool = [[NSAutoreleasePool alloc] init];
+            // Ensure the final switch (#219) lands on the valid live HLS stream.
+            NSString *targetURI = (i == kTotalSwitches - 1)
+                ? chaosValidURI
+                : [chaosURIs objectAtIndex:(NSUInteger)((i * 3 + 1) % 4)];
+
+            double tOpen0 = lwTestMonotonicMs();
+            [eng openURI:targetURI
+               userAgent:@"LumenChaosTest/1.0"
+                referrer:@"http://127.0.0.1:18923/guide"
+                  isLive:YES
+                autoPlay:YES];
+            double openDt = lwTestMonotonicMs() - tOpen0;
+            sumOpenMs += openDt;
+            if (openDt > maxOpenMs) maxOpenMs = openDt;
+
+            NSUInteger pend = [LWStreamEngine pendingTeardownCount];
+            if (pend > peakPendingTeardowns) peakPendingTeardowns = pend;
+
+            // Let streaming threads enter network/demux/decode work and pump runloop/events.
+            if (i % 5 == 0) {
+                usleep(3500);
+                (void)[eng pollEvents];
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
+            }
+
+            // Interleave explicit stop calls every 17 switches (except the final switch).
+            if (i < kTotalSwitches - 1 && (i % 17 == 16)) {
+                double tStop0 = lwTestMonotonicMs();
+                [eng stop];
+                double stopDt = lwTestMonotonicMs() - tStop0;
+                sumStopMs += stopDt;
+                if (stopDt > maxStopMs) maxStopMs = stopDt;
+                stopCount++;
+            }
+            [iterPool drain];
+        }
+
+        EXPECT(maxOpenMs <= kMaxMainThreadCallMs,
+               "220 rapid chaos openURI: calls stayed non-blocking (mean=%.2f ms, max=%.2f ms <= %.1f ms)",
+               sumOpenMs / (double)kTotalSwitches, maxOpenMs, kMaxMainThreadCallMs);
+        EXPECT(stopCount > 0 && maxStopMs <= kMaxMainThreadCallMs,
+               "%d interleaved stop calls stayed non-blocking (mean=%.2f ms, max=%.2f ms <= %.1f ms)",
+               stopCount, sumStopMs / (double)stopCount, maxStopMs, kMaxMainThreadCallMs);
+        EXPECT(peakPendingTeardowns <= 16,
+               "Pending background teardowns stayed bounded during 220-switch burst (peak=%lu <= 16)",
+               (unsigned long)peakPendingTeardowns);
+
+        // Without issuing any additional openURI:, verify the 220th requested channel is the one playing.
+        BOOL finalMatches = [[eng currentURI] isEqualToString:chaosValidURI];
+        BOOL finalPlayed = pumpEngineUntil(eng, 10.0, predFrames3, NULL);
+        EXPECT(finalMatches && finalPlayed && [eng isPlaying],
+               "Final (220th) requested channel '%s' is actively playing (%llu frames, %dx%d, state=%d)",
+               [[eng currentURI] UTF8String], [eng framesRendered],
+               [eng videoWidth], [eng videoHeight], (int)[eng state]);
+
+        double tFinalStop = lwTestMonotonicMs();
+        [eng stop];
+        double finalStopMs = lwTestMonotonicMs() - tFinalStop;
+        EXPECT(finalStopMs <= kMaxMainThreadCallMs,
+               "Final stop after live playback completed in %.2f ms (<= %.1f ms)",
+               finalStopMs, kMaxMainThreadCallMs);
+
+        BOOL allDrained = [LWStreamEngine waitForPendingTeardownsWithTimeout:12.0];
+        EXPECT(allDrained && [LWStreamEngine pendingTeardownCount] == 0,
+               "All background chaos teardowns drained to 0 (pending=%lu)",
+               (unsigned long)[LWStreamEngine pendingTeardownCount]);
+
+        NSTimeInterval workerExitDeadline = [[NSDate date] timeIntervalSince1970] + 2.5;
+        while ([LWStreamEngine activeTeardownWorkerCount] > 0 &&
+               [[NSDate date] timeIntervalSince1970] < workerExitDeadline) {
+            usleep(50000);
+        }
+        long settledThreads = lwCurrentThreadCount();
+        long settledRSSKB = lwCurrentRSSKB();
+        double rssDeltaMB = (baselineRSSKB > 0 && settledRSSKB > 0)
+            ? ((double)(settledRSSKB - baselineRSSKB) / 1024.0)
+            : 0.0;
+        EXPECT([LWStreamEngine activeTeardownWorkerCount] == 0 &&
+               (baselineThreads < 0 || settledThreads <= baselineThreads + 4),
+               "Teardown worker threads settled after burst (workers=%lu, threads=%ld -> %ld)",
+               (unsigned long)[LWStreamEngine activeTeardownWorkerCount], baselineThreads, settledThreads);
+        EXPECT(rssDeltaMB < 48.0,
+               "RSS memory settled after 220 chaos switches (%.1f MB -> %.1f MB, delta=%+.1f MB < 48.0 MB)",
+               baselineRSSKB / 1024.0, settledRSSKB / 1024.0, rssDeltaMB);
+
+        // --------------------------------------------------------------------
+        // 11. Coalesced LWWatchController Switching (4,000 ch), DVR Recording
+        //     While Switching, and Live MCP Bridge
+        // --------------------------------------------------------------------
+        NSString *ctrlStateDir = [tmpRoot stringByAppendingPathComponent:@"ctrl-state"];
+        NSString *ctrlRecDir = [tmpRoot stringByAppendingPathComponent:@"ctrl-rec"];
+        [fm createDirectoryAtPath:ctrlStateDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        [fm createDirectoryAtPath:ctrlRecDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+        LWWatchController *ctrl = [[[LWWatchController alloc]
+            initWithStateDirectory:ctrlStateDir
+               recordingsDirectory:ctrlRecDir] autorelease];
+        LWLibrary *clib = [ctrl library];
+
+        for (int s = 0; s < 10; s++) {
+            NSString *sid = [NSString stringWithFormat:@"csrc-%d", s];
+            [clib addOrUpdateSource:[LWSource sourceWithId:sid
+                                                      name:[NSString stringWithFormat:@"Source %d", s]
+                                               m3uLocation:@"http://127.0.0.1:18923/channels.m3u"
+                                               epgLocation:nil]];
+        }
+        const int kCtrlChannels = 4000;
+        NSMutableDictionary *bySrc = [NSMutableDictionary dictionary];
+        for (int i = 0; i < kCtrlChannels; i++) {
+            NSString *sid = [NSString stringWithFormat:@"csrc-%d", i % 10];
+            NSMutableArray *arr = [bySrc objectForKey:sid];
+            if (!arr) {
+                arr = [NSMutableArray array];
+                [bySrc setObject:arr forKey:sid];
+            }
+            LWChannel *c = [[[LWChannel alloc] init] autorelease];
+            [c setChannelId:[NSString stringWithFormat:@"c4k:%04d", i]];
+            [c setSourceId:sid];
+            [c setName:[NSString stringWithFormat:@"Watch Channel %04d", i]];
+            [c setChannelNumber:[NSString stringWithFormat:@"%d", i + 1]];
+            [c setGroupTitle:[NSString stringWithFormat:@"Group %02d", i % 60]];
+            // Channel 3960 (reached after 40 rapid Previous steps from index 0) is valid HLS;
+            // intermediate channels point to hang/midstall/404 chaos endpoints.
+            NSString *u = (i == 3960 || i == 0)
+                ? chaosValidURI
+                : [chaosURIs objectAtIndex:(NSUInteger)(i % 3)];
+            [c setStreamURI:u];
+            [arr addObject:c];
+        }
+        for (int s = 0; s < 10; s++) {
+            NSString *sid = [NSString stringWithFormat:@"csrc-%d", s];
+            [clib replaceChannels:[bySrc objectForKey:sid] forSourceId:sid];
+        }
+
+        NSArray *ordered4k = [ctrl currentFilteredChannels];
+        LWChannel *startCh = [ordered4k objectAtIndex:0];
+        LWChannel *settledTargetCh = [ordered4k objectAtIndex:([ordered4k count] - 40)];
+        [startCh setStreamURI:chaosValidURI];
+        [settledTargetCh setStreamURI:chaosValidURI];
+        NSString *settledTargetId = [settledTargetCh channelId];
+
+        // Start playing channel 0, then step backward 40 times rapidly (simulating MPRIS Previous burst).
+        [ctrl playChannelImmediate:startCh];
+        (void)pumpEngineUntil([ctrl engine], 8.0, predFrames3, NULL);
+
+        double maxStepMs = 0.0;
+        for (int step = 0; step < 40; step++) {
+            double t0 = lwTestMonotonicMs();
+            [ctrl previousChannel:nil];
+            double dt = lwTestMonotonicMs() - t0;
+            if (dt > maxStepMs) maxStepMs = dt;
+        }
+        // Only the initial channel 0 pipeline should have been torn down — the 39 intermediate
+        // dead channels were coalesced without spawning 39 GStreamer pipelines!
+        NSUInteger teardownsDuringBurst = [LWStreamEngine pendingTeardownCount];
+        EXPECT([[[ctrl selectedChannel] channelId] isEqualToString:settledTargetId] &&
+               [[[ctrl playingChannel] channelId] isEqualToString:settledTargetId] &&
+               maxStepMs <= 15.0 && teardownsDuringBurst <= 1,
+               "40 rapid Previous switches across 4,000 channels updated selection immediately to %s and coalesced pipelines (max=%.2f ms, teardowns=%lu)",
+               [settledTargetId UTF8String], maxStepMs, (unsigned long)teardownsDuringBurst);
+
+        // Let the 100 ms coalesce settle timer fire and verify settledTargetCh connects & renders frames.
+        NSTimeInterval coalesceDeadline = [[NSDate date] timeIntervalSince1970] + 0.45;
+        while ([[[ctrl engine] currentURI] length] == 0 &&
+               [[NSDate date] timeIntervalSince1970] < coalesceDeadline) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            usleep(15000);
+        }
+        BOOL coalescedPlayed = pumpEngineUntil([ctrl engine], 8.0, predFrames3, NULL);
+        EXPECT(coalescedPlayed && [[[ctrl engine] currentURI] isEqualToString:chaosValidURI],
+               "Coalesced rapid switch opened only settled channel %s and rendered %llu frames",
+               [settledTargetId UTF8String], [[ctrl engine] framesRendered]);
+
+        // Verify initial 4,000-channel cache write + subsequent switch checkpoint flush stay fast.
+        [ctrl flushCheckpointSilently]; // writes channels-cache.json once
+        double tFlush0 = lwTestMonotonicMs();
+        [ctrl flushCheckpointSilently]; // subsequent switch/close flush writes only metadata watch.plist
+        double switchFlushMs = lwTestMonotonicMs() - tFlush0;
+        EXPECT(switchFlushMs <= 25.0,
+               "4,000-channel switch/close flushCheckpointSilently took %.2f ms (<= 25.0 ms)",
+               switchFlushMs);
+
+        // DVR Recording while switching rapidly across dead/stalled/404/valid channels
+        [ctrl startRecordingChannel:startCh programTitle:@"Record While Switching Test"];
+        EXPECT([[ctrl recorder] isRecording], "Started DVR recording on channel c4k:0000 before rapid switching");
+        for (int sw = 0; sw < 20; sw++) {
+            LWChannel *nextCh = [clib channelForId:[NSString stringWithFormat:@"c4k:%04d", (sw == 19) ? 3960 : (sw + 1)]];
+            [ctrl playChannelImmediate:nextCh];
+            [[ctrl recorder] poll];
+            (void)[[ctrl engine] pollEvents];
+            usleep(45000);
+        }
+        NSTimeInterval dvrWait = [[NSDate date] timeIntervalSince1970] + 6.0;
+        while ([[ctrl recorder] isRecording] &&
+               [[[ctrl recorder] activeRecording] byteSize] < 4096 &&
+               [[NSDate date] timeIntervalSince1970] < dvrWait) {
+            [[ctrl recorder] poll];
+            usleep(40000);
+        }
+        BOOL stillRecordingAfterSwitches = [[ctrl recorder] isRecording];
+        unsigned long long dvrBytes = [[[ctrl recorder] activeRecording] byteSize];
+        [ctrl stopActiveRecording:nil];
+        EXPECT(stillRecordingAfterSwitches && dvrBytes >= 4096 && ![[ctrl recorder] isRecording],
+               "DVR recording continued uninterrupted across 20 live channel switches (%llu bytes captured)",
+               dvrBytes);
+
+        // Exercise live MCP bridge methods on LWWatchController
+        NSDictionary *mcpSearch = [ctrl lumenMCPPerform:@"search_channels"
+                                              arguments:[NSDictionary dictionaryWithObjectsAndKeys:
+                                                  @"3960", @"query", nil]];
+        NSDictionary *mcpPlay = [ctrl lumenMCPPerform:@"play_channel"
+                                            arguments:[NSDictionary dictionaryWithObjectsAndKeys:
+                                                @"c4k:0000", @"channel_id", nil]];
+        NSDictionary *mcpCtx = [ctrl lumenMCPContext];
+        EXPECT([[mcpSearch objectForKey:@"total_matches"] unsignedIntegerValue] >= 1 &&
+               [[mcpPlay objectForKey:@"ok"] boolValue] &&
+               [[mcpCtx objectForKey:@"channel_count"] unsignedIntegerValue] == (NSUInteger)kCtrlChannels,
+               "LWWatchController org.lumenstep.MCP search_channels, play_channel, and GetContext succeeded at 4,000 channels");
+        [ctrl stopPlayback:nil];
+        [LWStreamEngine waitForPendingTeardownsWithTimeout:8.0];
+
+        // --------------------------------------------------------------------
+        // 12. Stuck Teardown Resilience: URL Redaction, Continued Playback,
+        //     PiP, Window Close, and Clean SIGTERM Quit
+        // --------------------------------------------------------------------
+        setenv("LUMEN_TV_TEARDOWN_STALL_SEC", "0.20", 1);
+        [LWStreamEngine clearLastStalledTeardownWarning];
+
+        NSString *secretURI = nil;
+        if ([httpBase hasPrefix:@"http://"]) {
+            secretURI = [NSString stringWithFormat:@"http://alice:supersecretpw@%@/chaos/valid/index.m3u8?token=topsecrettok77",
+                [httpBase substringFromIndex:7]];
+        } else {
+            secretURI = [chaosValidURI stringByAppendingString:@"?token=topsecrettok77"];
+        }
+        EXPECT([eng openURI:secretURI userAgent:nil referrer:nil isLive:YES autoPlay:YES] &&
+               pumpEngineUntil(eng, 8.0, predFrames3, NULL),
+               "Opened credentialed local HLS stream before wedging pad stream lock");
+        EXPECT([eng simulateWedgedPipelineTeardownForTesting],
+               "Wedged videoscale sink pad GST_PAD_STREAM_LOCK to simulate deadlocked streaming thread");
+
+        double tStuckSwitch = lwTestMonotonicMs();
+        BOOL openedDuringStuck = [eng openURI:chaosValidURI userAgent:nil referrer:nil isLive:YES autoPlay:YES];
+        double stuckSwitchMs = lwTestMonotonicMs() - tStuckSwitch;
+        EXPECT(openedDuringStuck && stuckSwitchMs <= kMaxMainThreadCallMs,
+               "Switching away from wedged pipeline did not block main thread (%.2f ms <= %.1f ms)",
+               stuckSwitchMs, kMaxMainThreadCallMs);
+
+        BOOL playedWhileStuck = pumpEngineUntil(eng, 8.0, predFrames3, NULL);
+        // Wait briefly past the 0.20s stall threshold so the teardown monitor logs & classifies it
+        NSTimeInterval stallWait = [[NSDate date] timeIntervalSince1970] + 1.2;
+        while ([LWStreamEngine stuckTeardownCount] == 0 &&
+               [[NSDate date] timeIntervalSince1970] < stallWait) {
+            usleep(40000);
+        }
+        NSString *stallWarn = [LWStreamEngine lastStalledTeardownWarning] ?: @"";
+        EXPECT([LWStreamEngine stuckTeardownCount] == 1 && playedWhileStuck,
+               "New stream rendered %llu frames while 1 background teardown remained stuck",
+               [eng framesRendered]);
+        EXPECT([stallWarn length] > 0 &&
+               [stallWarn rangeOfString:@"[redacted]"].location != NSNotFound &&
+               [stallWarn rangeOfString:@"supersecretpw"].location == NSNotFound &&
+               [stallWarn rangeOfString:@"topsecrettok77"].location == NSNotFound,
+               "Stalled teardown warning logged with credentials & query token redacted ('%s')",
+               [stallWarn UTF8String]);
+
+        // Exercise PiP and windowShouldClose: while the stuck teardown is still wedged
+        LWPipSession *stuckPip = [[[LWPipSession alloc] init] autorelease];
+        [stuckPip enterPip];
+        unsigned long long fBefore = [eng framesRendered];
+        usleep(180000);
+        [eng poll];
+        BOOL pipOkWhileStuck = [stuckPip isActive] && [eng isPlaying] && ([eng framesRendered] >= fBefore);
+        [stuckPip returnToFullWindow];
+
+        double tClose0 = lwTestMonotonicMs();
+        BOOL shouldCloseOk = [ctrl windowShouldClose:[ctrl mainWindow]];
+        double closeMs = lwTestMonotonicMs() - tClose0;
+        EXPECT(pipOkWhileStuck && shouldCloseOk && closeMs <= kMaxMainThreadCallMs,
+               "PiP playback and windowShouldClose: succeeded without blocking during stuck teardown (close=%.2f ms)",
+               closeMs);
+
+        [eng stop];
+
+        // Spawn child process with its own wedged GST_PAD_STREAM_LOCK teardown,
+        // send SIGTERM, and verify clean exit code 0 in < 1.5s (no SIGKILL needed).
+        int readyPipe[2] = { -1, -1 };
+        if (pipe(readyPipe) == 0) {
+            pid_t child = fork();
+            if (child == 0) {
+                close(readyPipe[0]);
+                dup2(readyPipe[1], STDOUT_FILENO);
+                close(readyPipe[1]);
+                execl(argv[0], argv[0], "--quit-under-wedged-teardown", [httpBase UTF8String], (char *)NULL);
+                _exit(127);
+            }
+            close(readyPipe[1]);
+            char rbuf[64];
+            memset(rbuf, 0, sizeof(rbuf));
+            ssize_t rn = read(readyPipe[0], rbuf, sizeof(rbuf) - 1);
+            close(readyPipe[0]);
+
+            BOOL childReady = (rn > 0 && strstr(rbuf, "READY") != NULL);
+            double tKill0 = lwTestMonotonicMs();
+            if (child > 0) {
+                kill(child, SIGTERM);
+            }
+            int wstatus = 0;
+            pid_t reaped = 0;
+            while (child > 0 && (lwTestMonotonicMs() - tKill0) < 2000.0) {
+                reaped = waitpid(child, &wstatus, WNOHANG);
+                if (reaped == child) break;
+                usleep(15000);
+            }
+            double termElapsedMs = lwTestMonotonicMs() - tKill0;
+            if (child > 0 && reaped != child) {
+                kill(child, SIGKILL);
+                waitpid(child, &wstatus, 0);
+            }
+            EXPECT(childReady && reaped == child && WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0 && termElapsedMs < 1500.0,
+                   "Child process with wedged pipeline teardown exited cleanly on SIGTERM in %.1f ms (< 1500 ms, status=%d)",
+                   termElapsedMs, WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1);
+        }
+
+        // Release parent's simulated wedged pad lock and confirm worker drains cleanly.
+        [LWStreamEngine releaseSimulatedWedgedTeardownsForTesting];
+        BOOL recoveredDrain = [LWStreamEngine waitForPendingTeardownsWithTimeout:5.0];
+        EXPECT(recoveredDrain && [LWStreamEngine stuckTeardownCount] == 0 && [LWStreamEngine pendingTeardownCount] == 0,
+               "Releasing wedged stream lock drained stuck worker cleanly back to 0");
+        unsetenv("LUMEN_TV_TEARDOWN_STALL_SEC");
+
+        [chaosPool drain];
     }
 
     [pool drain];
