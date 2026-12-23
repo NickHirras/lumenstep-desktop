@@ -19,16 +19,20 @@ Provides:
   sheet (`verify_lumenkit_app`).
 - `.gorm` interface inspection that compares outlets and actions with the
   project's Objective-C sources (`inspect_gorm_interface`).
+- `.gorm` synthesis from a validated description (`compose_gorm_interface`), and
+  the MCP tools that write interfaces and open them in Interface Builder.
 """
 from __future__ import annotations
 
 import base64
 from collections import deque
+import ctypes
 from datetime import datetime, timezone
 import errno
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -2370,6 +2374,34 @@ def _kill_verify_strays(token: str) -> None:
         time.sleep(0.05)
 
 
+def _private_app_env(work: Path, token: str) -> dict[str, str]:
+    """Create an empty home and runtime directory in `work` and return an environment that uses them."""
+    home, run, tmp = work / 'home', work / 'run', work / 'tmp'
+    for folder in (home, run, tmp):
+        folder.mkdir(mode=0o700)
+    (home / 'GNUstep' / 'Library').mkdir(parents=True)
+    installed = bool(os.environ.get('LUMEN_INSTALLED'))
+    env = {
+        'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
+        'LANG': 'C.UTF-8',
+        'HOME': str(home),
+        'GNUSTEP_USER_ROOT': str(home / 'GNUstep'),
+        'GNUSTEP_STRING_ENCODING': 'NSUTF8StringEncoding',
+        'XDG_RUNTIME_DIR': str(run),
+        'LUMEN_RUN': str(run),
+        # GNUstep keeps its pasteboard and notification ports under TEMP.
+        # A private one keeps the app away from the live clipboard.
+        'TEMP': str(tmp),
+        'TMP': str(tmp),
+        'TMPDIR': str(tmp),
+        'LD_LIBRARY_PATH': '/usr/lib/lumenstep/local/lib' if installed else '/usr/local/lib',
+        _VERIFY_TOKEN_VAR: token,
+    }
+    if installed and Path('/usr/lib/lumenstep/runtime.conf').is_file():
+        env['GNUSTEP_CONFIG_FILE'] = '/usr/lib/lumenstep/runtime.conf'
+    return env
+
+
 def _measure_capture(path: Path) -> dict:
     """Measure the window interior, leaving out its frame, title bar and menu bar."""
     from PIL import Image, ImageStat
@@ -2561,38 +2593,16 @@ def verify_lumenkit_app(
         time.sleep(_VERIFY_POLL_SEC)
 
     try:
-        home, run, tmp = work / 'home', work / 'run', work / 'tmp'
-        for folder in (home, run, tmp):
-            folder.mkdir(mode=0o700)
-        (home / 'GNUstep' / 'Library').mkdir(parents=True)
+        home, run = work / 'home', work / 'run'
 
         def _set_appearance(mode: str) -> None:
             _atomic_write_text(run / 'lumen-appearance', f'{mode} 4263EB 0\n', 0o600)
 
+        env = _private_app_env(work, token)
         _set_appearance('light')
         stage = _HeadlessWaylandStage(exe.name) if display == 'wayland' else _XvfbStage(work)
 
-        installed = bool(os.environ.get('LUMEN_INSTALLED'))
-        env = {
-            'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
-            'LANG': 'C.UTF-8',
-            'HOME': str(home),
-            'GNUSTEP_USER_ROOT': str(home / 'GNUstep'),
-            'GNUSTEP_STRING_ENCODING': 'NSUTF8StringEncoding',
-            'XDG_RUNTIME_DIR': str(run),
-            'LUMEN_RUN': str(run),
-            # GNUstep keeps its pasteboard and notification ports under TEMP.
-            # A private one keeps the app away from the live clipboard.
-            'TEMP': str(tmp),
-            'TMP': str(tmp),
-            'TMPDIR': str(tmp),
-            'LUMEN_REDUCED_MOTION': 'YES',
-            'LD_LIBRARY_PATH': '/usr/lib/lumenstep/local/lib' if installed else '/usr/local/lib',
-            _VERIFY_TOKEN_VAR: token,
-            **stage.env,
-        }
-        if installed and Path('/usr/lib/lumenstep/runtime.conf').is_file():
-            env['GNUSTEP_CONFIG_FILE'] = '/usr/lib/lumenstep/runtime.conf'
+        env.update(stage.env, LUMEN_REDUCED_MOTION='YES')
         proc = subprocess.Popen(
             ['nice', '-n', '15', str(exe), '-GSBackend', stage.backend,
              *(['-GSTheme', theme] if theme else []),
@@ -2711,6 +2721,848 @@ def verify_lumenkit_app(
     if runtime_errors and log is not None:
         result['log_excerpt'] = '\n'.join(log.tail)
     return result
+
+
+# ============================================================================
+# Interface Synthesis (`lumen-gorm-compose`)
+# ============================================================================
+
+GORM_NAME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_-]{0,47}\.gorm$')
+_GORM_ID_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,47}$')
+_GORM_SYMBOL_RE = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*:?$')
+_GORM_MAX_CONTROLS = 120
+_GORM_MAX_WINDOWS = 8
+_GORM_MAX_MENU_ITEMS = 200
+_GORM_MAX_NESTING = 4
+_GORM_COMPOSE_TIMEOUT = 20.0
+_GORM_MENUS = ('app', 'file', 'edit', 'window', 'help')
+_GORM_AUTORESIZING = ('min_x', 'width', 'max_x', 'min_y', 'height', 'max_y')
+_GORM_ALIGNMENTS = ('left', 'center', 'right', 'justified', 'natural')
+_GORM_WEIGHTS = ('regular', 'medium', 'semibold', 'bold')
+_GORM_WINDOW_CLASSES = ('NSWindow', 'LMUtilityWindow')
+# AppKit answers these through the responder chain, so a menu item needs no target for them.
+_GORM_RESPONDER_ACTIONS = frozenset({
+    'copy:', 'cut:', 'paste:', 'delete:', 'undo:', 'redo:', 'selectAll:', 'terminate:', 'hide:',
+    'hideOtherApplications:', 'performClose:', 'performMiniaturize:', 'performZoom:', 'print:', 'showHelp:',
+    'newDocument:', 'openDocument:', 'saveDocument:', 'saveDocumentAs:', 'revertDocumentToSaved:',
+    'orderFrontStandardAboutPanel:', 'performFindPanelAction:',
+})
+
+# Each key of an interface description, with the check that its value must pass.
+_GORM_VIEW_KEYS = {
+    'id': 'id', 'type': 'type', 'frame': 'frame', 'autoresizing': 'autoresizing', 'accessibility_label': 'text',
+    'tool_tip': 'text', 'outlet': 'outlet', 'outlet_source': 'source',
+}
+_GORM_FONT_KEYS = {'font_size': 'font_size', 'weight': 'weight'}
+_GORM_CONTROL_KEYS = {
+    **_GORM_VIEW_KEYS, **_GORM_FONT_KEYS, 'tag': 'integer', 'enabled': 'flag', 'alignment': 'alignment',
+    'action': 'action', 'target': 'target',
+}
+_GORM_FIELD_KEYS = {
+    **_GORM_CONTROL_KEYS, 'string_value': 'text', 'placeholder': 'text', 'editable': 'flag', 'delegate': 'reference',
+}
+_GORM_RANGE_KEYS = {'min_value': 'number', 'max_value': 'number', 'double_value': 'number'}
+_GORM_KINDS: dict[str, dict[str, str]] = {
+    'label': {k: v for k, v in {**_GORM_CONTROL_KEYS, 'title': 'text', 'string_value': 'text'}.items()
+              if k not in ('action', 'target')},
+    'text_field': {**_GORM_FIELD_KEYS, 'labeled_by': 'label'},
+    'secure_text_field': _GORM_FIELD_KEYS,
+    'search_field': _GORM_FIELD_KEYS,
+    'button': {**_GORM_CONTROL_KEYS, 'title': 'text', 'key_equivalent': 'key'},
+    'checkbox': {**_GORM_CONTROL_KEYS, 'title': 'text', 'state': 'flag'},
+    'popup_button': {**_GORM_CONTROL_KEYS, 'items': 'titles', 'selected_index': 'integer'},
+    'slider': {**_GORM_CONTROL_KEYS, **_GORM_RANGE_KEYS, 'continuous': 'flag'},
+    'progress_indicator': {**_GORM_VIEW_KEYS, **_GORM_RANGE_KEYS, 'indeterminate': 'flag'},
+    'box': {**_GORM_VIEW_KEYS, **_GORM_FONT_KEYS, 'title': 'text', 'controls': 'controls'},
+    'scroll_text_view': {**_GORM_VIEW_KEYS, **_GORM_FONT_KEYS, 'string_value': 'long_text', 'editable': 'flag',
+                         'delegate': 'reference'},
+    'table_view': {**_GORM_CONTROL_KEYS, 'columns': 'columns', 'row_height': 'size', 'delegate': 'reference',
+                   'data_source': 'reference', 'allows_multiple_selection': 'flag'},
+}
+_GORM_COLUMN_KEYS = {'identifier': 'id', 'title': 'text', 'width': 'size', 'editable': 'flag'}
+_GORM_MENU_KEYS = {
+    'id': 'id', 'title': 'text', 'separator': 'flag', 'key_equivalent': 'key', 'action': 'action', 'target': 'target',
+    'tag': 'integer', 'enabled': 'flag', 'outlet': 'outlet', 'outlet_source': 'source', 'items': 'menu_items',
+}
+_GORM_WINDOW_KEYS = {
+    'id': 'id', 'title': 'text', 'class': 'window_class', 'width': 'size', 'height': 'size', 'min_width': 'size',
+    'min_height': 'size', 'visible_at_launch': 'flag', 'resizable': 'flag', 'outlet': 'outlet',
+    'outlet_source': 'source', 'delegate': 'reference', 'initial_first_responder': 'focus', 'controls': 'controls',
+}
+_GORM_CONTROLLER_KEYS = {
+    'class': 'class', 'superclass': 'class', 'outlets': 'outlets', 'actions': 'actions', 'app_delegate': 'flag',
+}
+_GORM_SPEC_KEYS = {
+    'app_name': 'text', 'owner_class': 'class', 'controller': 'controller', 'menu': 'menu', 'windows': 'windows',
+}
+
+
+class _GormSpecReader:
+    """Check an interface description and return the complete form that `lumen-gorm-compose` reads.
+
+    The tool wires objects by name, so names, targets and outlets are all
+    resolved here, where an error can still say which entry is wrong.
+    """
+
+    def __init__(self) -> None:
+        self.ids: dict[str, str] = {}
+        self.outlets: dict[str, set[str]] = {'controller': set(), 'owner': set()}
+        self.has_controller = False
+        self.control_count = self.menu_count = 0
+        self._taken: set[str] = set()
+        self._references: list[tuple[str, str, tuple[str, ...]]] = []
+
+    def read(self, spec) -> dict:
+        if not isinstance(spec, dict):
+            raise ValueError('The interface description must be an object with a windows list.')
+        self.has_controller = spec.get('controller') is not None
+        self._collect_ids(spec)
+        out = self._fields(spec, _GORM_SPEC_KEYS, 'interface')
+        if not out.get('windows'):
+            raise ValueError('The interface needs at least one window.')
+        out.setdefault('menu', ['app', 'edit', 'window'])
+        for where, name, kinds in self._references:
+            if not kinds and name in ('controller', 'owner', 'first_responder'):
+                continue
+            if name not in self.ids:
+                raise ValueError(f'{where} refers to {name}, which is not in the interface.')
+            if kinds and self.ids[name] not in kinds:
+                raise ValueError(f'{where} cannot be {name}. Use the id of a {" or ".join(kinds)}.')
+        return out
+
+    def _collect_ids(self, value) -> None:
+        """Note the ids in use first, so generated ones cannot take a later entry's name."""
+        if isinstance(value, dict):
+            if isinstance(value.get('id'), str):
+                self._taken.add(value['id'])
+            value = list(value.values())
+        if isinstance(value, list):
+            for item in value:
+                self._collect_ids(item)
+
+    def _fields(self, raw, keys: dict[str, str], where: str) -> dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f'{where} must be an object.')
+        unknown = sorted(str(k) for k in raw if k not in keys)
+        if unknown:
+            raise ValueError(f'{where} has unknown keys: {", ".join(unknown)}. Use: {", ".join(keys)}.')
+        # A missing value and null mean the same thing.
+        return {key: getattr(self, f'_{keys[key]}')(value, f'{where} {key}')
+                for key, value in raw.items() if value is not None}
+
+    # --- Values ---
+
+    def _number(self, value, where: str, low: float = -1e9, high: float = 1e9) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f'{where} must be a finite number.')
+        if not low <= value <= high:
+            raise ValueError(f'{where} must be between {low:g} and {high:g}.')
+        return value
+
+    def _integer(self, value, where: str) -> int:
+        if self._number(value, where, -2**31, 2**31 - 1) != int(value):
+            raise ValueError(f'{where} must be a whole number.')
+        return int(value)
+
+    def _size(self, value, where: str) -> float:
+        return self._number(value, where, 1, 10000)
+
+    def _font_size(self, value, where: str) -> float:
+        return self._number(value, where, 6, 144)
+
+    def _flag(self, value, where: str) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError(f'{where} must be true or false.')
+        return value
+
+    def _text(self, value, where: str, limit: int = 1000) -> str:
+        if not isinstance(value, str):
+            raise ValueError(f'{where} must be text.')
+        if len(value) > limit:
+            raise ValueError(f'{where} is longer than {limit} characters.')
+        if any((ord(ch) < 32 and ch not in '\n\t') or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+            raise ValueError(f'{where} contains control characters.')
+        return value
+
+    def _long_text(self, value, where: str) -> str:
+        return self._text(value, where, 20000)
+
+    def _choice(self, value, where: str, choices: tuple[str, ...]) -> str:
+        if not isinstance(value, str) or value not in choices:
+            raise ValueError(f'{where} must be one of: {", ".join(choices)}.')
+        return value
+
+    def _alignment(self, value, where: str) -> str:
+        return self._choice(value, where, _GORM_ALIGNMENTS)
+
+    def _weight(self, value, where: str) -> str:
+        return self._choice(value, where, _GORM_WEIGHTS)
+
+    def _window_class(self, value, where: str) -> str:
+        return self._choice(value, where, _GORM_WINDOW_CLASSES)
+
+    def _type(self, value, where: str) -> str:
+        return self._choice(value, where, tuple(_GORM_KINDS))
+
+    def _key(self, value, where: str) -> str:
+        if not isinstance(value, str) or (len(value) > 1 and value not in ('return', 'escape')):
+            raise ValueError(f'{where} must be one character, "return" or "escape".')
+        return self._text(value, where)
+
+    def _list(self, value, where: str, limit: int) -> list:
+        if not isinstance(value, list):
+            raise ValueError(f'{where} must be a list.')
+        if len(value) > limit:
+            raise ValueError(f'{where} has more than {limit} entries.')
+        return value
+
+    def _titles(self, value, where: str) -> list[str]:
+        titles = [self._text(item, where) for item in self._list(value, where, 100)]
+        # NSPopUpButton keeps only one item for each title.
+        if len(set(titles)) != len(titles):
+            raise ValueError(f'{where} has the same title twice.')
+        return titles
+
+    def _autoresizing(self, value, where: str) -> list[str]:
+        return [self._choice(item, where, _GORM_AUTORESIZING) for item in self._list(value, where, 6)]
+
+    def _frame(self, value, where: str) -> list[float]:
+        if len(self._list(value, where, 4)) != 4:
+            raise ValueError(f'{where} must be [x, y, width, height].')
+        x, y, width, height = value
+        return [self._number(x, f'{where} x', 0, 10000), self._number(y, f'{where} y', 0, 10000),
+                self._size(width, f'{where} width'), self._size(height, f'{where} height')]
+
+    # --- Names and connections ---
+
+    def _id(self, value, where: str) -> str:
+        if not isinstance(value, str) or not _GORM_ID_RE.fullmatch(value):
+            raise ValueError(f'{where} must start with a letter and use only letters, digits and _ (48 at most).')
+        return value
+
+    def _symbol(self, value, where: str) -> str:
+        if not isinstance(value, str) or len(value) > 100 or not _GORM_SYMBOL_RE.fullmatch(value):
+            raise ValueError(f'{where} is not a valid Objective-C name: {str(value)[:60]!r}.')
+        return value
+
+    def _class(self, value, where: str) -> str:
+        name = self._symbol(value, where)
+        if name.endswith(':'):
+            raise ValueError(f'{where} is not a valid class name: {name!r}.')
+        return name
+
+    def _outlet(self, value, where: str) -> str:
+        name = self._symbol(value, where)
+        if name.endswith(':'):
+            raise ValueError(f'{where} is an outlet, so it cannot end with a colon.')
+        return name
+
+    def _action(self, value, where: str) -> str:
+        name = self._symbol(value, where)
+        return name if name.endswith(':') else f'{name}:'
+
+    def _outlets(self, value, where: str) -> list[str]:
+        return list(dict.fromkeys(self._outlet(item, where) for item in self._list(value, where, 200)))
+
+    def _actions(self, value, where: str) -> list[str]:
+        return list(dict.fromkeys(self._action(item, where) for item in self._list(value, where, 200)))
+
+    def _source(self, value, where: str) -> str:
+        return self._target(self._choice(value, where, ('controller', 'owner', 'NSOwner')), where)
+
+    def _target(self, value, where: str, kinds: tuple[str, ...] = ()) -> str:
+        if not isinstance(value, str):
+            raise ValueError(f'{where} must be a name.')
+        name = {'NSOwner': 'owner', 'NSFirst': 'first_responder'}.get(value, value)
+        if name == 'controller' and not self.has_controller:
+            raise ValueError(f'{where} is the controller, but the interface has no controller.')
+        self._references.append((where, name, kinds))
+        return name
+
+    def _reference(self, value, where: str) -> str | bool:
+        if value is False:
+            return False
+        return self._target('controller' if value is True else value, where)
+
+    def _label(self, value, where: str) -> str:
+        return self._target(value, where, ('label',))
+
+    def _focus(self, value, where: str) -> str:
+        return self._target(value, where, tuple(k for k in _GORM_KINDS if k not in ('label', 'box', 'progress_indicator')))
+
+    def _register(self, item: dict, kind: str, where: str, stem: str) -> None:
+        if 'id' not in item:
+            number, item['id'] = 1, stem
+            while item['id'] in self.ids or item['id'] in self._taken:
+                number += 1
+                item['id'] = f'{stem}{number}'
+        name = item['id']
+        if name in self.ids:
+            raise ValueError(f'{where} reuses the id {name}.')
+        if name.startswith('NS') or name in ('controller', 'owner', 'first_responder'):
+            raise ValueError(f'{where} cannot use the reserved id {name}.')
+        self.ids[name] = kind
+
+    def _wire(self, item: dict, where: str) -> None:
+        if 'outlet' in item:
+            source = item.setdefault('outlet_source', 'controller' if self.has_controller else 'owner')
+            if item['outlet'] in self.outlets[source]:
+                raise ValueError(f'{where} reuses the outlet {item["outlet"]}.')
+            self.outlets[source].add(item['outlet'])
+        if 'action' in item and 'target' not in item:
+            responder = not self.has_controller or (
+                self.ids[item['id']] == 'menu item' and item['action'] in _GORM_RESPONDER_ACTIONS)
+            item['target'] = 'first_responder' if responder else 'controller'
+
+    # --- Objects ---
+
+    def _controller(self, value, where: str) -> dict:
+        out = self._fields(value, _GORM_CONTROLLER_KEYS, where)
+        out.setdefault('class', 'AppController')
+        out.setdefault('superclass', 'NSObject')
+        if out['class'].startswith(_TOOLKIT_CLASS_PREFIXES):
+            raise ValueError(f'{where} class {out["class"]} belongs to the toolkit. Name a class in your project.')
+        return out
+
+    def _menu(self, value, where: str) -> list:
+        entries = ['app', 'edit', 'window'] if value == 'standard' else self._list(value, where, 20)
+        out: list = []
+        for index, entry in enumerate(entries):
+            if isinstance(entry, str):
+                out.append(self._choice(entry, f'{where} {index + 1}', _GORM_MENUS))
+            else:
+                out.append(self._menu_item(entry, f'{where} {index + 1}', 1))
+        if len({entry for entry in out if isinstance(entry, str)}) != sum(isinstance(entry, str) for entry in out):
+            raise ValueError(f'{where} lists the same standard menu twice.')
+        return out
+
+    def _menu_item(self, value, where: str, depth: int) -> dict:
+        self.menu_count += 1
+        if self.menu_count > _GORM_MAX_MENU_ITEMS:
+            raise ValueError(f'The menu has more than {_GORM_MAX_MENU_ITEMS} items.')
+        if depth > _GORM_MAX_NESTING:
+            raise ValueError(f'{where} is nested too deeply.')
+        children = value.get('items') if isinstance(value, dict) else None
+        out = self._fields({k: v for k, v in value.items() if k != 'items'} if children is not None else value,
+                           _GORM_MENU_KEYS, where)
+        self._register(out, 'menu item', where, 'menuItem')
+        if out.get('separator'):
+            return {'id': out['id'], 'separator': True}
+        if not out.get('title'):
+            raise ValueError(f'{where} needs a title.')
+        if children is not None:
+            if 'action' in out:
+                raise ValueError(f'{where} has items, so it cannot also have an action.')
+            out['items'] = [self._menu_item(child, f'{where} item {i + 1}', depth + 1)
+                            for i, child in enumerate(self._list(children, f'{where} items', 100))]
+        self._wire(out, where)
+        return out
+
+    def _windows(self, value, where: str) -> list[dict]:
+        out = []
+        for index, raw in enumerate(self._list(value, where, _GORM_MAX_WINDOWS)):
+            label = f'window {index + 1}'
+            window = self._fields(raw, _GORM_WINDOW_KEYS, label)
+            self._register(window, 'window', label, 'MainWindow' if index == 0 else 'Window')
+            window.setdefault('title', window['id'])
+            window.setdefault('width', 480)
+            window.setdefault('height', 360)
+            for axis in ('width', 'height'):
+                if window.get(f'min_{axis}', 0) > window[axis]:
+                    raise ValueError(f'{label} min_{axis} is larger than its {axis}.')
+            self._wire(window, label)
+            out.append(window)
+        return out
+
+    def _controls(self, value, where: str, depth: int = 1) -> list[dict]:
+        if depth > _GORM_MAX_NESTING:
+            raise ValueError(f'{where} is nested too deeply.')
+        out = []
+        for index, raw in enumerate(self._list(value, where, _GORM_MAX_CONTROLS)):
+            self.control_count += 1
+            if self.control_count > _GORM_MAX_CONTROLS:
+                raise ValueError(f'The interface has more than {_GORM_MAX_CONTROLS} controls.')
+            label = f'{where} {index + 1}'
+            if not isinstance(raw, dict):
+                raise ValueError(f'{label} must be an object.')
+            if isinstance(raw.get('id'), str):
+                label = f'control {raw["id"][:48]}'
+            kind = self._type(raw.get('type'), f'{label} type')
+            children = raw.get('controls') if kind == 'box' else None
+            fields = {k: v for k, v in raw.items() if k != 'controls'} if kind == 'box' else raw
+            control = self._fields(fields, _GORM_KINDS[kind], label)
+            if 'frame' not in control:
+                raise ValueError(f'{label} needs a frame of [x, y, width, height].')
+            self._register(control, kind, label, kind)
+            self._wire(control, label)
+            if children is not None:
+                control['controls'] = self._controls(children, f'{label} control', depth + 1)
+            low, high = control.get('min_value', 0), control.get('max_value', 100)
+            if 'min_value' in _GORM_KINDS[kind] and low >= high:
+                raise ValueError(f'{label} min_value must be less than its max_value.')
+            if kind == 'popup_button' and not 0 <= control.get('selected_index', 0) < max(1, len(control.get('items', ()))):
+                raise ValueError(f'{label} selected_index is not one of its items.')
+            if kind == 'table_view' and not control.get('columns'):
+                raise ValueError(f'{label} needs at least one column.')
+            out.append(control)
+        return out
+
+    def _columns(self, value, where: str) -> list[dict]:
+        out = [self._fields(raw, _GORM_COLUMN_KEYS, f'{where} {i + 1}')
+               for i, raw in enumerate(self._list(value, where, 20))]
+        names = [column.get('identifier') for column in out]
+        if None in names or len(set(names)) != len(names):
+            raise ValueError(f'{where} need different identifiers.')
+        return out
+
+
+def _gorm_composer_source() -> Path | None:
+    for root in (_repo_root(), Path('/usr/lib/lumenstep/work')):
+        if (root / 'projectcenter' / 'gorm_compose.m').is_file():
+            return root / 'projectcenter' / 'gorm_compose.m'
+    return None
+
+
+def _runnable(path: Path) -> bool:
+    """A program that nobody else could have put there."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.getuid())
+            and not info.st_mode & 0o002 and os.access(path, os.X_OK))
+
+
+def resolve_gorm_composer(*, home_dir: Path | None = None) -> Path:
+    """Find `lumen-gorm-compose`, or compile it once into a private cache."""
+    packaged = Path('/usr/lib/lumenstep/lumen-gorm-compose')
+    source = _gorm_composer_source()
+    if _runnable(packaged) and (source is None or os.environ.get('LUMEN_INSTALLED')):
+        return packaged
+    if source is None:
+        raise FileNotFoundError('lumen-gorm-compose is not installed. Reinstall the ProjectCenter package.')
+    built = _repo_root() / 'build' / 'projectcenter' / 'lumen-gorm-compose'
+    script = source.with_name('build-gorm-compose')
+    kit = source.parent.parent / 'kit'
+    inputs = [p for p in (source, script, kit / 'LumenKit.h', kit / 'LumenTokens.h') if p.is_file()]
+    if _runnable(built) and built.stat().st_mtime >= max(p.stat().st_mtime for p in inputs):
+        return built
+
+    digest = hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest()[:16]
+    home = Path(home_dir) if home_dir is not None else Path.home()
+    cache = reject_symlinks_in_path(home.resolve() / '.cache' / 'lumenstep' / 'gorm-compose')
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if cache.stat().st_uid != os.getuid():
+        raise PermissionError(f'{cache} belongs to another user.')
+    cache.chmod(0o700)
+    target = cache / f'lumen-gorm-compose-{digest}'
+    if _runnable(target):
+        return target
+    code, log, _timed_out = _run_bounded_command(
+        ['nice', '-n', '15', 'bash', str(script), str(target)],
+        cwd=cache, env=_sanitized_build_env(), timeout=45.0)
+    if code or not _runnable(target):
+        raise RuntimeError(f'lumen-gorm-compose did not compile: {log.strip()[-600:]}')
+    for old in cache.glob('lumen-gorm-compose-*'):
+        if old != target:
+            old.unlink(missing_ok=True)
+    return target
+
+
+def _run_gorm_composer(composer: Path, spec: dict, work: Path) -> tuple[dict, Path]:
+    """Write `spec` as an interface inside `work`, in a private headless AppKit process."""
+    token = os.urandom(16).hex()
+    output = work / 'out.gorm'
+    _atomic_write_text(work / 'spec.json', json.dumps(spec), 0o600)
+    env = _private_app_env(work, token)
+    stage = _XvfbStage(work)
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            # The archive must not depend on a theme, so the tool runs with the plain one.
+            ['nice', '-n', '15', str(composer), str(work / 'spec.json'), str(output),
+             '-GSBackend', stage.backend, '-GSTheme', 'GNUstep'],
+            cwd=str(work), env={**env, **stage.env}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=_GORM_COMPOSE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f'The interface took longer than {_GORM_COMPOSE_TIMEOUT:.0f} seconds to write.') from None
+    finally:
+        if proc is not None:
+            _stop_process_group(proc)
+            proc.stdout.close()
+            proc.stderr.close()
+        _kill_verify_strays(token)
+        stage.close()
+    try:
+        result = json.loads(out.decode('utf-8', 'replace').strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        detail = err.decode('utf-8', 'replace').strip().splitlines()[-1:] or ['no message']
+        raise RuntimeError(f'lumen-gorm-compose ended with status {proc.returncode}: {detail[0][:300]}') from None
+    if not result.get('ok'):
+        raise ValueError(f"The interface could not be written: {result.get('error') or 'unknown error'}")
+    return result, output
+
+
+def _exchange_paths(first: Path, second: Path) -> bool:
+    """Swap two paths in one step. Returns False when the filesystem cannot."""
+    try:
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except (AttributeError, OSError):
+        return False
+    at_fdcwd, exchange = -100, 2
+    return renameat2(at_fdcwd, os.fsencode(first), at_fdcwd, os.fsencode(second), exchange) == 0
+
+
+def _install_gorm(output: Path, target: Path) -> str:
+    """Put a finished interface at `target`. Returns where the previous one was kept."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=f'.{target.name}.', dir=target.parent))
+    try:
+        staged.chmod(0o755)
+        for name in ('objects.gorm', 'data.classes', 'data.info'):
+            _atomic_write_bytes(staged / name, _read_bounded_file(output / name, _GORM_MAX_BYTES))
+        if not target.exists():
+            staged.rename(target)
+            return ''
+        backup = target.with_name(f'{target.name}~')
+        if backup.is_symlink() or backup.is_file():
+            backup.unlink()
+        elif backup.exists():
+            shutil.rmtree(backup)
+        if _exchange_paths(staged, target):
+            staged.rename(backup)
+        else:
+            target.rename(backup)
+            try:
+                staged.rename(target)
+            except OSError:
+                backup.rename(target)
+                raise
+        return str(backup)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+def _kit_import_mismatches(spec: dict, sources: dict[str, str], gorm_name: str) -> list[dict]:
+    """LumenKit classes compile into the app, so an interface that uses one needs its import."""
+    def _walk(controls):
+        for control in controls:
+            yield control
+            yield from _walk(control.get('controls', ()))
+
+    needed = {}
+    if any(w.get('class') == 'LMUtilityWindow' for w in spec['windows']):
+        needed['LMUtilityWindow'] = 'LumenUtility.inc'
+    if any('labeled_by' in c for w in spec['windows'] for c in _walk(w.get('controls', ()))):
+        needed['LMLabeledField'] = 'LumenField.inc'
+    return [
+        {'kind': 'missing_class', 'class_name': name, 'symbol': name,
+         'message': f'{gorm_name} uses {name}. Add #import <LumenStep/{include}> to one .m file.'}
+        for name, include in needed.items()
+        if not any(f'<LumenStep/{include}>' in text for text in sources.values())
+    ]
+
+
+def compose_gorm_interface(
+    project_dir: str | Path,
+    spec: dict,
+    *,
+    gorm_name: str = 'MainMenu.gorm',
+    home_dir: Path | None = None,
+) -> dict:
+    """Write `Resources/<gorm_name>` from a description and check it against the project's sources.
+
+    The result is an ordinary interface: apps load it with NSBundle and Interface
+    Builder edits it. An existing interface stays beside it as `<gorm_name>~`.
+    """
+    from lumen_mcp import is_protected_credential_path
+
+    if not isinstance(gorm_name, str) or not GORM_NAME_RE.fullmatch(gorm_name):
+        raise ValueError('gorm_name must look like MainMenu.gorm: letters, digits, _ and -, starting with a letter.')
+    project = normalize_project_dir_arg(project_dir, home_dir=home_dir)
+    if is_protected_credential_path(project, home=home_dir):
+        raise PermissionError('Access to credential directories is blocked.')
+    if not project.is_dir():
+        raise FileNotFoundError(f'Project directory not found: {project}')
+    target = reject_symlinks_in_path(project / 'Resources' / gorm_name, home_dir=home_dir)
+    if target.exists() and not target.is_dir():
+        raise ValueError(f'{target} is not an interface folder.')
+    reader = _GormSpecReader()
+    clean = reader.read(spec)
+    clean.setdefault('app_name', inspect_project_dir(project)['name'])
+
+    composer = resolve_gorm_composer(home_dir=home_dir)
+    work = Path(tempfile.mkdtemp(prefix='lumen-gorm-'))
+    try:
+        written, output = _run_gorm_composer(composer, clean, work)
+        backup = _install_gorm(output, target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    report = inspect_gorm_interface(target, home_dir=home_dir)
+    sources = _load_objc_sources(project)
+    controller = clean.get('controller') or {}
+    expected = list(controller.get('outlets', ()))
+    if controller:
+        members = _scan_objc_class(controller['class'], sources)['outlets']
+        for statement in re.findall(r'\bIBOutlet\b([^;]+);', '\n'.join(sources.values())):
+            expected += [name for name in re.findall(r'(\w+)\s*(?=,|$)', statement.strip()) if name in members]
+
+    warnings = []
+    makefile = project / 'GNUmakefile'
+    if makefile.is_file() and gorm_name not in _read_bounded_file(makefile, _SOURCE_MAX_BYTES).decode('utf-8', 'replace'):
+        warnings.append(f'GNUmakefile does not list Resources/{gorm_name}, so the app is built without it.')
+    return {
+        'ok': True,
+        'gorm_name': gorm_name,
+        'gorm_path': str(target),
+        'project_path': str(project),
+        'replaced': bool(backup),
+        'backup_path': backup,
+        'object_count': written['object_count'],
+        'outlet_connections': written['outlet_connections'],
+        'action_connections': written['action_connections'],
+        'classes': report['classes'],
+        'outlets': report['outlets'],
+        'actions': report['actions'],
+        'missing_in_source': report['mismatches'] + _kit_import_mismatches(clean, sources, gorm_name),
+        'unconnected_outlets': [n for n in dict.fromkeys(expected) if n not in reader.outlets['controller']],
+        'layout_warnings': written['layout_warnings'],
+        'warnings': warnings,
+    }
+
+
+# ============================================================================
+# Interface Builder MCP Bridge
+# ============================================================================
+
+GORM_BUS = 'org.lumenstep.gorm'
+TIER_READ, TIER_DRAFT, TIER_WRITE = 'read', 'draft', 'write'
+
+_GORM_CONTROL_SCHEMA = {
+    'type': 'object',
+    'required': ['type', 'frame'],
+    'properties': {
+        'id': {'type': 'string', 'description': 'Unique name, used by labeled_by, target and initial_first_responder.'},
+        'type': {'type': 'string', 'enum': list(_GORM_KINDS)},
+        'frame': {'type': 'array', 'items': {'type': 'number', 'minimum': 0}, 'minItems': 4, 'maxItems': 4,
+                  'description': '[x, y, width, height] in points. y is measured up from the BOTTOM of the window '
+                                 'content, or of the box that holds the control.'},
+        'title': {'type': 'string', 'description': 'label, button, checkbox and box.'},
+        'string_value': {'type': 'string', 'description': 'Initial text of a field, label or scroll_text_view.'},
+        'placeholder': {'type': 'string', 'description': 'Text fields only.'},
+        'labeled_by': {'type': 'string', 'description': 'text_field only: id of its label. The field becomes an '
+                                                        'LMLabeledField, which needs LumenField.inc.'},
+        'accessibility_label': {'type': 'string', 'description': 'Spoken name of a control that shows no title. '
+                                                                 'It is also the tool tip unless tool_tip is set.'},
+        'tool_tip': {'type': 'string'},
+        'tag': {'type': 'integer'},
+        'enabled': {'type': 'boolean'},
+        'editable': {'type': 'boolean'},
+        'state': {'type': 'boolean', 'description': 'checkbox only.'},
+        'alignment': {'type': 'string', 'enum': list(_GORM_ALIGNMENTS)},
+        'font_size': {'type': 'number'},
+        'weight': {'type': 'string', 'enum': list(_GORM_WEIGHTS)},
+        'autoresizing': {'type': 'array', 'items': {'type': 'string', 'enum': list(_GORM_AUTORESIZING)},
+                         'description': 'Parts that change with the window. By default a control stays at the top left '
+                                        'and widens when it spans the window between equal margins.'},
+        'key_equivalent': {'type': 'string', 'description': 'button only: one character, return or escape.'},
+        'items': {'type': 'array', 'items': {'type': 'string'}, 'description': 'popup_button titles.'},
+        'selected_index': {'type': 'integer'},
+        'min_value': {'type': 'number'}, 'max_value': {'type': 'number'}, 'double_value': {'type': 'number'},
+        'continuous': {'type': 'boolean'}, 'indeterminate': {'type': 'boolean'},
+        'columns': {'type': 'array', 'description': 'table_view only.', 'items': {
+            'type': 'object', 'required': ['identifier'], 'additionalProperties': False,
+            'properties': {'identifier': {'type': 'string'}, 'title': {'type': 'string'},
+                           'width': {'type': 'number'}, 'editable': {'type': 'boolean'}}}},
+        'row_height': {'type': 'number'},
+        'allows_multiple_selection': {'type': 'boolean'},
+        'controls': {'type': 'array', 'items': {'type': 'object'}, 'description': 'box only: controls inside it.'},
+        'outlet': {'type': 'string', 'description': 'Outlet of the controller that points to this control.'},
+        'outlet_source': {'type': 'string', 'enum': ['controller', 'owner']},
+        'action': {'type': 'string', 'description': 'Message sent when the control is used, such as convert:.'},
+        'target': {'type': 'string', 'description': 'controller (default), first_responder, owner or another id.'},
+        'delegate': {'type': ['boolean', 'string'], 'description': 'true for the controller.'},
+        'data_source': {'type': ['boolean', 'string'], 'description': 'table_view only. true for the controller.'},
+    },
+    'additionalProperties': False,
+}
+
+_GORM_SPEC_SCHEMA = {
+    'type': 'object',
+    'required': ['windows'],
+    'properties': {
+        'app_name': {'type': 'string', 'description': 'Title of the application menu. Defaults to the project name.'},
+        'owner_class': {'type': 'string', 'description': "Class of File's Owner. Defaults to NSApplication."},
+        'controller': {
+            'type': 'object',
+            'description': 'The object that receives actions. Its outlets and actions also include every name used below.',
+            'properties': {
+                'class': {'type': 'string', 'description': 'Defaults to AppController.'},
+                'superclass': {'type': 'string', 'description': 'Defaults to NSObject.'},
+                'outlets': {'type': 'array', 'items': {'type': 'string'}},
+                'actions': {'type': 'array', 'items': {'type': 'string'}},
+                'app_delegate': {'type': 'boolean', 'description': "Connect it as File's Owner's delegate."},
+            },
+            'additionalProperties': False,
+        },
+        'menu': {
+            'description': '"standard" (app, edit, window) or an ordered list. Each entry is app, file, edit, window, '
+                           'help, or {title, items: [{title, action, target, key_equivalent} or {separator: true}]}.',
+            'anyOf': [{'type': 'string', 'enum': ['standard']},
+                      {'type': 'array', 'items': {'anyOf': [{'type': 'string', 'enum': list(_GORM_MENUS)},
+                                                            {'type': 'object'}]}}],
+        },
+        'windows': {'type': 'array', 'minItems': 1, 'maxItems': _GORM_MAX_WINDOWS, 'items': {
+            'type': 'object',
+            'properties': {
+                'id': {'type': 'string'},
+                'title': {'type': 'string'},
+                'class': {'type': 'string', 'enum': list(_GORM_WINDOW_CLASSES),
+                          'description': 'LMUtilityWindow quits a single-window app when it closes. It needs LumenUtility.inc.'},
+                'width': {'type': 'number', 'description': 'Content width in points.'},
+                'height': {'type': 'number', 'description': 'Content height in points.'},
+                'min_width': {'type': 'number', 'description': 'Defaults to 320, the narrowest LumenStep layout.'},
+                'min_height': {'type': 'number', 'description': 'Defaults to height.'},
+                'resizable': {'type': 'boolean'},
+                'visible_at_launch': {'type': 'boolean'},
+                'outlet': {'type': 'string'},
+                'outlet_source': {'type': 'string', 'enum': ['controller', 'owner']},
+                'delegate': {'type': ['boolean', 'string'], 'description': 'true for the controller.'},
+                'initial_first_responder': {'type': 'string', 'description': 'Id of the control that has focus first.'},
+                'controls': {'type': 'array', 'maxItems': _GORM_MAX_CONTROLS, 'items': _GORM_CONTROL_SCHEMA},
+            },
+            'additionalProperties': False,
+        }},
+    },
+    'additionalProperties': False,
+}
+
+
+def _tool_schema(properties: dict | None = None, required: list[str] | None = None) -> dict:
+    return {'type': 'object', 'properties': properties or {}, 'required': required or [], 'additionalProperties': False}
+
+
+GORM_STUDIO_MCP_TOOLS: list[dict] = [
+    {
+        'name': 'projectcenter_compose_gorm',
+        'tier': TIER_WRITE,
+        'description': (
+            'Write a .gorm interface for a LumenKit project from a description of its windows, menu, controls, outlets and '
+            'actions. The app loads it and Interface Builder can edit it. Leave 24 points at the window edges and 8 between '
+            "controls. Fix 'layout_warnings' by composing again. 'missing_in_source' lists outlets, actions and classes to "
+            "add to the project's code. A previous interface is kept as <name>.gorm~."
+        ),
+        'inputSchema': _tool_schema(
+            {
+                'path': {'type': 'string', 'description': 'Project folder inside allowed folders.'},
+                'spec': _GORM_SPEC_SCHEMA,
+                'gorm_name': {'type': 'string', 'description': 'File name in Resources. Defaults to MainMenu.gorm.'},
+            },
+            ['path', 'spec'],
+        ),
+    },
+    {
+        'name': 'gorm_get_active_window',
+        'tier': TIER_READ,
+        'description': (
+            'Inspect Interface Builder: open interfaces, unsaved changes, the visible page (design, classes, images, sounds '
+            'or file), and the top-level objects, custom classes and connections of the active interface.'
+        ),
+        'inputSchema': _tool_schema(),
+    },
+    {
+        'name': 'gorm_open_interface',
+        'tier': TIER_DRAFT,
+        'description': 'Open a .gorm interface in Interface Builder.',
+        'inputSchema': _tool_schema(
+            {'path': {'type': 'string', 'description': 'A .gorm folder, or a project folder to open its main interface.'}},
+            ['path'],
+        ),
+    },
+]
+
+
+def _show_in_interface_builder(path: Path, *, get_context, perform, launch) -> dict:
+    shown = {'ok': True, 'gorm_name': path.name, 'gorm_path': str(path)}
+    context = get_context(GORM_BUS)
+    if context is not None:
+        if context.get('ok') is False:
+            return {'ok': False, 'error': str(context.get('error') or 'Interface Builder did not respond. Try again.')}
+        result = perform(GORM_BUS, 'open_gorm', {'path': str(path)})
+        if not isinstance(result, dict):
+            return {'ok': False, 'error': 'Interface Builder did not respond. Try again.'}
+        if result.get('ok'):
+            return {**result, **shown}
+        # A version without `open_gorm` opens the file in a window of its own.
+        if result.get('error') != 'Operation unsupported by this application.':
+            return {'ok': False, 'error': str(result.get('error') or 'Interface Builder could not open the file.')}
+    if launch([str(path)]) is False:
+        return {'ok': False, 'error': 'Interface Builder is not installed.'}
+    return {**shown, 'launched': True}
+
+
+def dispatch_gorm_studio_tool(name: str, args: dict | None, *, home_dir: Path, check_path, get_context, perform, launch,
+                              is_locked=lambda: False) -> dict:
+    """Run one interface tool.
+
+    `check_path(path)` applies the caller's Safe Mode rules and returns a `Path`.
+    `get_context(bus)` and `perform(bus, operation, args)` reach the live app and
+    return None when it is not running. `launch(argv)` starts Interface Builder.
+    """
+    if is_locked():
+        raise PermissionError('Session is locked.')
+    args = dict(args or {})
+    if name == 'gorm_get_active_window':
+        return get_context(GORM_BUS) or {'running': False}
+    if name == 'gorm_open_interface':
+        # Both checks see the path as given, so a symlink is refused before it is followed.
+        gorm, _project = resolve_gorm_target(args.get('path') or '', home_dir=home_dir)
+        return _show_in_interface_builder(Path(check_path(str(gorm))), get_context=get_context, perform=perform,
+                                          launch=launch)
+    if name == 'projectcenter_compose_gorm':
+        project = Path(check_path(str(normalize_project_dir_arg(args.get('path') or '', home_dir=home_dir))))
+        gorm_name = args.get('gorm_name') or 'MainMenu.gorm'
+        target = str(project / 'Resources' / str(gorm_name))
+        for document in (get_context(GORM_BUS) or {}).get('documents') or ():
+            if document.get('path') == target and document.get('edited'):
+                return {'ok': False, 'gorm_path': target,
+                        'error': f'{gorm_name} has unsaved changes in Interface Builder. Save or close it, then try again.'}
+        return compose_gorm_interface(project, args.get('spec'), gorm_name=gorm_name, home_dir=home_dir)
+    raise ValueError(f'Unknown interface tool: {name}')
+
+
+def outcomes_for_gorm_studio_tool(name: str, args: dict | None, result: dict) -> list[dict]:
+    """One-click follow-ups for a finished call."""
+    if name not in ('projectcenter_compose_gorm', 'gorm_open_interface'):
+        return []
+    if not isinstance(result, dict) or not result.get('ok') or not result.get('gorm_path'):
+        return []
+    gorm_path = Path(result['gorm_path'])
+    return [{'label': f'Open {gorm_path.name} in Interface Builder', 'action': 'open_gorm', 'path': str(gorm_path),
+             'icon': 'sliders'}]
+
+
+def activate_gorm_outcome(outcome: dict, *, get_context, perform, launch, home_dir: Path | None = None,
+                          is_locked=lambda: False) -> dict:
+    """Open the interface behind an `open_gorm` chip that the person clicked."""
+    if is_locked():
+        raise RuntimeError('Session is locked.')
+    if not isinstance(outcome, dict) or outcome.get('action') != 'open_gorm':
+        return {'ok': False, 'error': 'Invalid outcome action.'}
+    raw = str(outcome.get('path') or '')
+    if not raw.startswith('/') or not raw.endswith('.gorm'):
+        return {'ok': False, 'error': 'The interface path is not valid.'}
+    try:
+        path, _project = resolve_gorm_target(raw, home_dir=home_dir)
+    except FileNotFoundError:
+        return {'ok': False, 'error': f'{Path(raw).name} is no longer at that location.'}
+    except (PermissionError, ValueError) as error:
+        return {'ok': False, 'error': str(error)}
+    result = _show_in_interface_builder(path, get_context=get_context, perform=perform, launch=launch)
+    return {**result, 'action': 'open_gorm'}
 
 
 def _x11_main(args: list[str]) -> None:

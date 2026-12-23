@@ -66,6 +66,45 @@ Install [Interface Builder](../gorm/README.md) for visual editing. The form, rea
 - `projectcenter_inspect_gorm` (Tier 1 · Read) reads a `.gorm` interface's custom classes, outlets, actions and archived strings, then compares them with the project's `.h` and `.m` files. `mismatches` names each `missing_outlet`, `missing_action` and `missing_class` before it fails at launch. LumenKit and GNUstep classes are not checked.
 - `projectcenter_verify_app` (Tier 2 · Draft & Window Control) runs a built `.app` offscreen and returns three captures, a contact sheet and any runtime errors.
 
+- `projectcenter_compose_gorm` (Tier 3 · Write) writes a `.gorm` interface from a description. See below.
+- `gorm_open_interface` (Tier 2 · Draft & Window Control) and `gorm_get_active_window` (Tier 1 · Read) open an interface in [Interface Builder](../gorm/README.md#desktop-bridge) and report what it shows.
+
+### Compose an interface
+
+`projectcenter_compose_gorm` turns a JSON description into `Resources/MainMenu.gorm`. The result is an ordinary archive: the app loads it with `NSBundle`, and Interface Builder can open, edit and save it.
+
+```json
+{
+  "controller": {"class": "AppController"},
+  "menu": ["app", "edit", {"title": "Convert", "items": [
+    {"title": "Convert Now", "action": "convert:", "key_equivalent": "k"}]}, "window"],
+  "windows": [{
+    "title": "TempConverter", "width": 480, "height": 180, "min_width": 320, "outlet": "window",
+    "controls": [
+      {"id": "celsiusLabel", "type": "label", "title": "Celsius", "frame": [24, 136, 432, 20]},
+      {"type": "text_field", "frame": [24, 100, 432, 32], "labeled_by": "celsiusLabel", "outlet": "celsiusField"},
+      {"type": "label", "title": "No result yet", "frame": [24, 68, 432, 20], "outlet": "resultField"},
+      {"type": "button", "title": "Convert", "frame": [24, 24, 120, 32], "key_equivalent": "return", "action": "convert:"}
+    ]
+  }]
+}
+```
+
+- Frames are `[x, y, width, height]` in points. As everywhere in AppKit, `y` is measured up from the bottom of the window content, or of the box that holds the control.
+- Control types are `label`, `text_field`, `secure_text_field`, `search_field`, `button`, `checkbox`, `popup_button`, `slider`, `progress_indicator`, `box`, `scroll_text_view` and `table_view`.
+- `outlet` connects the controller to a control or window. `action` connects a control or menu item to `target`: the controller unless you name `first_responder`, `owner` or another `id`.
+- `menu` lists standard menus (`app`, `file`, `edit`, `window`, `help`) and your own, in order. The default is `app`, `edit`, `window`.
+- Tab moves through the controls in reading order. A control stays at the top left of its window, and widens with it when it spans the window between equal margins. `autoresizing` changes that.
+- `labeled_by` makes a text field an `LMLabeledField` that takes its accessible name from the label. Import `LumenField.inc` in one `.m` file. The window class `LMUtilityWindow` needs `LumenUtility.inc`.
+
+The interface is written even when the layout needs work, and `layout_warnings` says where: `overlap`, `out_of_bounds`, `margin` (24 points), `spacing` (8 points, or 4 below a label), `clipped` text, `compact` problems at the minimum window size, and inputs without an `accessibility` name. `missing_in_source` lists the outlets, actions and classes to add to the project's code. `unconnected_outlets` lists those that nothing in the interface fills. The previous interface stays beside the new one as `MainMenu.gorm~`. An interface with unsaved changes in Interface Builder is not replaced.
+
+The writer is a small AppKit program, `lumen-gorm-compose`, built by `projectcenter/build-gorm-compose`. The tool uses an installed copy, or compiles one into `~/.cache/lumenstep/gorm-compose`. It runs on a private `Xvfb` display with a temporary home.
+
+GNUstep archives have no place for a field's placeholder, a slider's value or a text view's text. The writer stores each as a string connected to the control, which is set when the app loads the interface. Interface Builder keeps these connections and lists them in the Connections inspector, but its canvas shows the control without them.
+
+Table columns without a `width` share the table equally at every window size. After you save the file in Interface Builder, they do so only from the second time the window changes width.
+
 ### Verify an app offscreen
 
 `projectcenter_verify_app` runs the app on a private `Xvfb` display, so nothing appears on the desktop or takes focus. It captures three cells in one run:
@@ -160,6 +199,7 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 | `src/Workspace.m`, `Navigator.m`, `Editor.m`, `Panel.m` | The project window |
 | `src/Welcome.m`, `NewFile.m`, `Commands.m`, `Menu.m` | Other windows, main menu, menu drawing |
 | `src/Core.m`, `Core.h` | Icons, compiler message and symbol parsing, colors |
+| `gorm_compose.m`, `build-gorm-compose` | Writes a `.gorm` interface from a JSON description |
 | `src/MCP.m` | Session D-Bus `org.lumenstep.MCP` (`org.lumenstep.projectcenter`) live workspace and build bridge |
 | `sample/`, `template/`, `src/Visual.m` | Tidewatch, starter sources and the Gorm archive writer |
 | `run`, `session`, `test.sh`, `window_rules.py` | Container scripts |

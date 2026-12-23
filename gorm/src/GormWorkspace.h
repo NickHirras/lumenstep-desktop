@@ -4,6 +4,8 @@
 #pragma once
 #import "GormPrivate.h"
 
+#import "GormAbstractDelegate.h"
+
 @class GormCanvas, GormNavigator, GormLibrary, GormMenuPane, GormOverlay, GormSegments, GormPill;
 
 // This header is also read by the patched upstream files, so it stays free of LumenKit.
@@ -44,6 +46,7 @@
     NSInteger page;
     BOOL pending, edited;
     CGFloat preferencesHeight;
+    NSDate *fileDate; // When the file on disk was last read or written here.
 }
 + (BOOL)isEnabled;
 + (NSColor *)accentColor;
@@ -76,4 +79,10 @@
 - (void)showMenu:(NSMenu *)menu;
 - (id)contentEditor;
 - (void)addMainMenu;
+@end
+
+// LumenMenus exports these on the session bus as org.lumenstep.MCP for org.lumenstep.gorm.
+@interface GormAbstractDelegate (LumenWorkspace)
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)arguments;
 @end

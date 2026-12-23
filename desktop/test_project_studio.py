@@ -2,8 +2,10 @@
 """Unit, security tier, diagnostic parser, outcome chip, and real GNUstep build tests for `project_studio.py`."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -35,6 +37,242 @@ from project_studio import (
     validate_project_name,
     verify_lumenkit_app,
 )
+
+
+# An app that `compose_gorm_interface` writes, with every control type between its two windows.
+TEMP_CONVERTER_SPEC = {
+    'controller': {'class': 'AppController', 'app_delegate': True},
+    'menu': [
+        'app', 'file', 'edit',
+        {'title': 'Convert', 'items': [
+            {'title': 'Convert Now', 'action': 'convert:', 'key_equivalent': 'k'},
+            {'title': 'Clear History', 'action': 'clearHistory:'},
+            {'separator': True},
+            {'title': 'Flag Reading', 'action': 'flagReading:', 'target': 'first_responder'},
+            {'title': 'Show Details', 'action': 'showDetails:', 'key_equivalent': 'd'},
+        ]},
+        'window', 'help',
+    ],
+    'windows': [
+        {
+            'id': 'MainWindow', 'title': 'TempConverter', 'class': 'LMUtilityWindow', 'width': 480, 'height': 420,
+            'min_width': 320, 'min_height': 420, 'outlet': 'window', 'delegate': True,
+            'initial_first_responder': 'celsius',
+            'controls': [
+                {'id': 'celsiusLabel', 'type': 'label', 'title': 'Celsius', 'frame': [24, 376, 432, 20]},
+                {'id': 'celsius', 'type': 'text_field', 'placeholder': 'For example, 20', 'frame': [24, 340, 432, 32],
+                 'labeled_by': 'celsiusLabel', 'outlet': 'celsiusField', 'action': 'convert:', 'tag': 11},
+                {'id': 'scaleLabel', 'type': 'label', 'title': 'Convert to', 'frame': [24, 308, 160, 20]},
+                {'id': 'scale', 'type': 'popup_button', 'items': ['Fahrenheit', 'Kelvin'], 'frame': [24, 272, 160, 32],
+                 'outlet': 'scalePopup', 'accessibility_label': 'Convert to'},
+                {'id': 'round', 'type': 'checkbox', 'title': 'Round', 'frame': [200, 272, 96, 32], 'outlet': 'roundBox'},
+                {'id': 'result', 'type': 'label', 'title': 'No result yet', 'frame': [24, 224, 432, 32],
+                 'font_size': 22, 'weight': 'semibold', 'outlet': 'resultField'},
+                {'id': 'history', 'type': 'table_view', 'frame': [24, 72, 432, 136], 'accessibility_label': 'History',
+                 'columns': [{'identifier': 'celsius', 'title': 'Celsius'}, {'identifier': 'result', 'title': 'Result'}],
+                 'outlet': 'historyTable', 'data_source': True},
+                {'id': 'convert', 'type': 'button', 'title': 'Convert', 'frame': [24, 24, 120, 32],
+                 'key_equivalent': 'return', 'action': 'convert:', 'tag': 7},
+                {'id': 'clear', 'type': 'button', 'title': 'Clear History', 'frame': [152, 24, 144, 32],
+                 'action': 'clearHistory:'},
+            ],
+        },
+        {
+            'id': 'Details', 'title': 'Details', 'width': 480, 'height': 360, 'resizable': False,
+            'visible_at_launch': False, 'outlet': 'details',
+            'controls': [
+                {'id': 'fields', 'type': 'box', 'title': 'Text Fields', 'frame': [24, 216, 432, 120], 'controls': [
+                    {'id': 'find', 'type': 'search_field', 'placeholder': 'Search', 'frame': [16, 48, 180, 32]},
+                    {'id': 'code', 'type': 'secure_text_field', 'string_value': 'x1', 'accessibility_label': 'Code',
+                     'frame': [208, 48, 180, 32]},
+                    {'id': 'fixed', 'type': 'text_field', 'string_value': 'Fixed', 'editable': False, 'enabled': False,
+                     'alignment': 'right', 'accessibility_label': 'Fixed', 'frame': [16, 8, 180, 32]},
+                ]},
+                {'id': 'level', 'type': 'slider', 'min_value': -40, 'max_value': 40, 'double_value': 10,
+                 'accessibility_label': 'Level', 'frame': [24, 168, 200, 32], 'autoresizing': ['width', 'min_y']},
+                {'id': 'progress', 'type': 'progress_indicator', 'double_value': 25, 'accessibility_label': 'Progress',
+                 'frame': [240, 176, 216, 16]},
+                {'id': 'notes', 'type': 'scroll_text_view', 'string_value': 'Boiling is 100 °C.\nSearch',
+                 'accessibility_label': 'Notes', 'frame': [24, 24, 432, 128]},
+            ],
+        },
+    ],
+}
+TEMP_CONVERTER_H = """\
+#import <LumenStep/LumenKit.h>
+#import <LumenStep/LumenUtility.h>
+
+@interface AppController : NSObject {
+    IBOutlet NSWindow *window, *details;
+    IBOutlet NSTextField *celsiusField;
+    IBOutlet NSPopUpButton *scalePopup;
+    IBOutlet NSButton *roundBox;
+    IBOutlet NSTextField *resultField;
+    IBOutlet NSTableView *historyTable;
+    NSMutableArray *history;
+}
+- (IBAction)convert:(id)sender;
+- (IBAction)clearHistory:(id)sender;
+- (IBAction)showDetails:(id)sender;
+@end
+"""
+TEMP_CONVERTER_M = """\
+#import "AppController.h"
+#import <LumenStep/LumenUtility.inc>
+#import <LumenStep/LumenField.inc>
+
+@implementation AppController
+- (id)init {
+    if ((self = [super init])) history = [NSMutableArray new];
+    return self;
+}
+- (IBAction)convert:(id)sender {
+    double celsius = [[(LMLabeledField *)celsiusField currentValue] doubleValue];
+    BOOL kelvin = [scalePopup indexOfSelectedItem] == 1;
+    double value = kelvin ? celsius + 273.15 : celsius * 9 / 5 + 32;
+    NSString *result = [NSString stringWithFormat:[roundBox state] == NSOnState ? @"%.0f %@" : @"%.1f %@",
+        value, kelvin ? @"K" : @"°F"];
+    [resultField setStringValue:result];
+    [history insertObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSString stringWithFormat:@"%g", celsius], @"celsius", result, @"result", nil] atIndex:0];
+    [historyTable reloadData];
+}
+- (IBAction)clearHistory:(id)sender {
+    [history removeAllObjects];
+    [historyTable reloadData];
+}
+- (IBAction)showDetails:(id)sender { [details makeKeyAndOrderFront:sender]; }
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return [history count]; }
+- (id)tableView:(NSTableView *)table objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    return [[history objectAtIndex:row] objectForKey:[column identifier]];
+}
+@end
+"""
+INTERFACE_PROBE_M = """\
+#import "AppController.h"
+#import <GNUstepGUI/GSNibLoading.h>
+@interface NSView (Probe)
+- (NSString *)accessibilityLabel;
+@end
+
+static id find(NSView *view, NSString *type, NSString *title) {
+    if ([view isKindOfClass:NSClassFromString(type)] &&
+        (!title || ([view respondsToSelector:@selector(title)] && [[(id)view title] isEqual:title]))) return view;
+    for (NSView *sub in [view subviews]) { id hit = find(sub, type, title); if (hit) return hit; }
+    return nil;
+}
+static NSString *tabOrder(NSWindow *window) {
+    NSMutableArray *names = [NSMutableArray array];
+    NSView *first = (id)[window initialFirstResponder], *view = first;
+    for (int i = 0; view && i < 20; i++) {
+        [names addObject:NSStringFromClass([view class])];
+        if ((view = [view nextKeyView]) == first) return [names componentsJoinedByString:@" "];
+    }
+    return @"does not return to the start";
+}
+int main(int argc, const char **argv) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+#define PUT(key, value) [out setObject:(value) ?: (id)[NSNull null] forKey:key]
+#define NUM(key, value) [out setObject:[NSNumber numberWithDouble:(value)] forKey:key]
+    @try {
+        [NSApplication sharedApplication];
+        NSMutableArray *top = [NSMutableArray array];
+        NSString *path = [NSString stringWithUTF8String:argv[1]];
+        if (![NSBundle loadNibFile:path externalNameTable:[NSDictionary dictionaryWithObjectsAndKeys:
+                NSApp, NSNibOwner, top, NSNibTopLevelObjects, nil] withZone:NULL]) return 3;
+        AppController *app = (id)[NSApp delegate];
+        PUT(@"delegate", NSStringFromClass([app class]));
+        NSWindow *window = [app valueForKey:@"window"], *details = [app valueForKey:@"details"];
+        NSView *page = [window contentView], *more = [details contentView];
+        PUT(@"window", NSStringFromClass([window class]));
+        PUT(@"title", [window title]);
+        NUM(@"window delegate", [window delegate] == (id)app);
+        NUM(@"visible", [window isVisible]);
+        NUM(@"details visible", [details isVisible]);
+        NUM(@"min width", [window contentMinSize].width);
+        NUM(@"details resizable", ([details styleMask] & NSResizableWindowMask) != 0);
+
+        NSTextField *celsius = [app valueForKey:@"celsiusField"];
+        PUT(@"placeholder", [[celsius cell] placeholderString]);
+        PUT(@"field class", NSStringFromClass([celsius class]));
+        PUT(@"field name", [celsius accessibilityLabel]);
+        NUM(@"field tag", [celsius tag]);
+        NUM(@"field focus", (id)[window initialFirstResponder] == celsius);
+        PUT(@"main tab order", tabOrder(window));
+        PUT(@"details tab order", tabOrder(details));
+        PUT(@"popup name", [[app valueForKey:@"scalePopup"] toolTip]);
+        PUT(@"columns", [[[[app valueForKey:@"historyTable"] tableColumns] valueForKey:@"identifier"] componentsJoinedByString:@" "]);
+        NSTableView *history = [app valueForKey:@"historyTable"];
+        [window setContentSize:NSMakeSize(320, 420)];
+        NUM(@"columns fit the compact window", NSMaxX([history rectOfColumn:1]) <= NSWidth([[history superview] bounds]) + 1);
+        [window setContentSize:NSMakeSize(480, 420)];
+        NUM(@"result size", [[[app valueForKey:@"resultField"] font] pointSize]);
+
+        // Real clicks, then the results that only live outlets and actions can give.
+        NSButton *convert = find(page, @"NSButton", @"Convert");
+        PUT(@"default key", [[convert keyEquivalent] isEqual:@"\\r"] ? @"return" : [convert keyEquivalent]);
+        NUM(@"button tag", [convert tag]);
+        [celsius setStringValue:@"100"];
+        [convert performClick:nil];
+        PUT(@"converted", [[app valueForKey:@"resultField"] stringValue]);
+        NSPopUpButton *scale = [app valueForKey:@"scalePopup"];
+        [[scale menu] performActionForItemAtIndex:1];
+        [[app valueForKey:@"roundBox"] performClick:nil];
+        [convert performClick:nil];
+        PUT(@"rounded kelvin", [[app valueForKey:@"resultField"] stringValue]);
+        NUM(@"rows", [[app valueForKey:@"historyTable"] numberOfRows]);
+
+        // The menu reaches the same controller.
+        NSMenu *menu = [NSApp mainMenu];
+        PUT(@"menus", [[[menu itemArray] valueForKey:@"title"] componentsJoinedByString:@" "]);
+        NSMenu *domain = [[menu itemWithTitle:@"Convert"] submenu];
+        PUT(@"menu key", [[domain itemAtIndex:0] keyEquivalent]);
+        [domain performActionForItemAtIndex:1];
+        NUM(@"rows after clear", [[app valueForKey:@"historyTable"] numberOfRows]);
+        NUM(@"copy goes to the responder", [[[[menu itemWithTitle:@"Edit"] submenu] itemWithTitle:@"Copy"] target] == nil);
+        [domain performActionForItemAtIndex:4];
+        NUM(@"details shown", [details isVisible]);
+
+        NSSearchField *search = find(more, @"NSSearchField", nil);
+        PUT(@"search placeholder", [[search cell] placeholderString]);
+        PUT(@"secure", [(NSTextField *)find(more, @"NSSecureTextField", nil) stringValue]);
+        PUT(@"box", [(NSBox *)find(more, @"NSBox", nil) title]);
+        PUT(@"notes", [(NSTextView *)[(NSScrollView *)find(more, @"NSScrollView", nil) documentView] string]);
+        NSSlider *level = find(more, @"NSSlider", nil);
+        NUM(@"slider", [level doubleValue]);
+        NUM(@"slider minimum", [level minValue]);
+        NUM(@"slider mask", [level autoresizingMask]);
+        NUM(@"progress", [(NSProgressIndicator *)find(more, @"NSProgressIndicator", nil) doubleValue]);
+        for (NSTextField *field in [[find(more, @"NSBox", nil) contentView] subviews])
+            if ([[field stringValue] isEqual:@"Fixed"]) {
+                NUM(@"fixed editable", [field isEditable]);
+                NUM(@"fixed enabled", [field isEnabled]);
+                NUM(@"fixed alignment", [field alignment] == NSRightTextAlignment);
+            }
+    } @catch (NSException *error) {
+        fprintf(stderr, "%s\\n", [[error description] UTF8String]);
+        return 4;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:out options:0 error:NULL];
+    printf("\\n%.*s\\n", (int)[json length], (const char *)[json bytes]);
+    [pool release];
+    return 0;
+}
+"""
+EXPECTED_PROBE = {
+    'delegate': 'AppController', 'window': 'LMUtilityWindow', 'title': 'TempConverter', 'window delegate': 1, 'visible': 1,
+    'details visible': 0, 'min width': 320, 'details resizable': 0, 'placeholder': 'For example, 20',
+    'field class': 'LMLabeledField', 'field name': 'Celsius', 'field tag': 11, 'field focus': 1,
+    'main tab order': 'LMLabeledField NSPopUpButton NSButton NSTableView NSButton NSButton',
+    'details tab order': 'NSSearchField NSSecureTextField NSTextField NSSlider NSTextView',
+    'popup name': 'Convert to', 'columns': 'celsius result', 'columns fit the compact window': 1, 'result size': 22, 'default key': 'return', 'button tag': 7,
+    'converted': '212.0 °F', 'rounded kelvin': '373 K', 'rows': 2,
+    'menus': 'TempConverter File Edit Convert Window Help', 'menu key': 'k', 'rows after clear': 0,
+    'copy goes to the responder': 1, 'details shown': 1, 'search placeholder': 'Search', 'secure': 'x1',
+    'box': 'Text Fields', 'notes': 'Boiling is 100 °C.\nSearch', 'slider': 10, 'slider minimum': -40, 'slider mask': 10,
+    'progress': 25, 'fixed editable': 0, 'fixed enabled': 0, 'fixed alignment': 1,
+}
 
 
 class ProjectStudioUnitTests(unittest.TestCase):
@@ -872,6 +1110,339 @@ class ProjectStudioUnitTests(unittest.TestCase):
             for label, item in (('form', res), ('visual', res_visual), ('raise', res_raise), ('blank', res_blank)):
                 if item['contact_sheet_path']:
                     shutil.copy(item['contact_sheet_path'], Path(keep) / f'{label}.png')
+
+    # --- Interface synthesis ---
+
+    def _compose_project(self, name='TempConverter', **sources):
+        return Path(create_lumenkit_project(
+            name, template='visual', parent_dir=self.docs_projects, home_dir=self.home, **sources)['project_path'])
+
+    def _fake_composer(self, **result):
+        """Stand in for `lumen-gorm-compose` where GNUstep is missing. The files are a real archive."""
+        def run(_composer, spec, work):
+            self.composed = spec
+            template = Path(create_lumenkit_project(
+                'Stand', template='visual', parent_dir=work, home_dir=work)['project_path']) / 'Resources' / 'MainMenu.gorm'
+            controller = spec.get('controller') or {}
+            (template / 'data.classes').write_text('{ %s = { Super = NSObject; Outlets = (%s); Actions = (%s); }; }' % (
+                controller.get('class', 'AppController'), ', '.join(controller.get('outlets', ())),
+                ', '.join(f'"{a}"' for a in controller.get('actions', ()))))
+            return {'ok': True, 'object_count': 1, 'outlet_connections': 0, 'action_connections': 0,
+                    'layout_warnings': [], **result}, template
+        self.enterContext(patch.object(project_studio, 'resolve_gorm_composer', return_value=Path('/unused')))
+        return self.enterContext(patch.object(project_studio, '_run_gorm_composer', side_effect=run))
+
+    def test_compose_gorm_rejects_unsafe_and_malformed_requests(self):
+        pdir = self._compose_project()
+        run = self._fake_composer()
+        before = (pdir / 'Resources' / 'MainMenu.gorm' / 'objects.gorm').read_bytes()
+        label = {'type': 'label', 'title': 'A', 'frame': [24, 24, 80, 20]}
+
+        def window(*controls, **extra):
+            return {'controller': {}, 'windows': [{'controls': list(controls), **extra}]}
+
+        cases = [
+            ([], 'must be an object'),
+            ({'windows': []}, 'at least one window'),
+            ({'windows': [{}], 'script': 'x'}, 'unknown keys: script'),
+            (window({**label, 'colour': 'red'}), 'unknown keys: colour'),
+            (window({**label, 'type': 'web_view'}), 'must be one of'),
+            (window({'type': 'label'}), 'needs a frame'),
+            (window({**label, 'frame': [0, 0, 10]}), r'\[x, y, width, height\]'),
+            (window({**label, 'frame': [-1, 0, 10, 10]}), 'between 0'),
+            (window({**label, 'frame': [0, 0, float('nan'), 10]}), 'finite'),
+            (window({**label, 'frame': [0, 0, float('inf'), 10]}), 'finite'),
+            (window({**label, 'frame': [0, 0, True, 10]}), 'finite'),
+            (window({**label, 'title': 'a\x00b'}), 'control characters'),
+            (window({**label, 'id': 'a b'}), 'must start with a letter'),
+            (window({**label, 'id': 'NSOwner'}), 'reserved'),
+            (window({**label, 'id': 'a'}, {**label, 'id': 'a'}), 'reuses the id a'),
+            (window({**label, 'outlet': 'x; system()'}), 'not a valid Objective-C name'),
+            (window({**label, 'outlet': 'x\n'}), 'not a valid Objective-C name'),
+            (window({**label, 'outlet': 'x:'}), 'cannot end with a colon'),
+            (window({**label, 'outlet': 'x'}, {**label, 'outlet': 'x'}), 'reuses the outlet x'),
+            (window({**label, 'action': 'go:'}), 'unknown keys: action'),
+            (window({'type': 'button', 'title': 'Go', 'frame': [0, 0, 80, 32], 'action': '1go:'}), 'not a valid Objective-C'),
+            (window({'type': 'button', 'title': 'Go', 'frame': [0, 0, 80, 32], 'action': 'go:', 'target': 'nobody'}), 'nobody, which is not'),
+            (window({'type': 'text_field', 'frame': [0, 0, 80, 32], 'labeled_by': 'nobody'}), 'nobody, which is not'),
+            (window({**label, 'id': 'a'}, initial_first_responder='a'), 'cannot be a'),
+            (window({'type': 'slider', 'frame': [0, 0, 80, 32], 'min_value': 5, 'max_value': 5}), 'less than'),
+            (window({'type': 'popup_button', 'frame': [0, 0, 80, 32], 'items': ['A', 'A']}), 'same title twice'),
+            (window({'type': 'popup_button', 'frame': [0, 0, 80, 32], 'items': ['A'], 'selected_index': 1}), 'selected_index'),
+            (window({'type': 'table_view', 'frame': [0, 0, 80, 80]}), 'at least one column'),
+            (window(*[label] * 121), 'more than 120'),
+            (window({'type': 'box', 'frame': [0, 0, 80, 80], 'controls': [label] * 70},
+                    {'type': 'box', 'frame': [0, 0, 80, 80], 'controls': [label] * 70}), 'more than 120'),
+            (window(width=300, min_width=400), 'larger than its width'),
+            ({'windows': [{'controls': [{**label, 'outlet': 'a', 'outlet_source': 'controller'}]}]}, 'no controller'),
+            ({'controller': {'class': 'NSObject'}, 'windows': [{}]}, 'belongs to the toolkit'),
+            ({'menu': ['app', 'app'], 'windows': [{}]}, 'twice'),
+            ({'menu': [{'title': 'A', 'action': 'a:', 'items': []}], 'windows': [{}]}, 'cannot also have an action'),
+        ]
+        for spec, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                project_studio.compose_gorm_interface(pdir, spec, home_dir=self.home)
+
+        good = window(label)
+        for name in ('Main.nib', '../Main.gorm', 'a/b.gorm', '.gorm', '1.gorm', 'Main.gorm\n', 'x' * 60 + '.gorm', None):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                project_studio.compose_gorm_interface(pdir, good, gorm_name=name, home_dir=self.home)
+        ssh = self.home / '.ssh' / 'App'
+        ssh.mkdir(parents=True)
+        with self.assertRaises(PermissionError):
+            project_studio.compose_gorm_interface(ssh, good, home_dir=self.home)
+        with self.assertRaises(FileNotFoundError):
+            project_studio.compose_gorm_interface(self.docs_projects / 'Nope', good, home_dir=self.home)
+        with self.assertRaisesRegex(ValueError, 'traversal'):
+            project_studio.compose_gorm_interface(f'{pdir}/../{pdir.name}', good, home_dir=self.home)
+        link = self.docs_projects / 'Link'
+        link.symlink_to(pdir)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            project_studio.compose_gorm_interface(link, good, home_dir=self.home)
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (pdir / 'Resources' / 'Other.gorm').symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            project_studio.compose_gorm_interface(pdir, good, gorm_name='Other.gorm', home_dir=self.home)
+        run.assert_not_called()
+        self.assertEqual((pdir / 'Resources' / 'MainMenu.gorm' / 'objects.gorm').read_bytes(), before)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_compose_gorm_normalizes_replaces_and_reports_source_gaps(self):
+        pdir = self._compose_project()
+        self._fake_composer()
+        spec = {
+            'controller': {'outlets': ['spare'], 'actions': ['greet', 'greet:', 'reset']},
+            'menu': ['app', {'title': 'Tools', 'items': [
+                {'title': 'Copy', 'action': 'copy:'}, {'separator': True}, {'title': 'Reset', 'action': 'reset'}]}],
+            'windows': [{'class': 'LMUtilityWindow', 'delegate': True, 'controls': [
+                {'id': 'button', 'type': 'label', 'title': 'Name', 'frame': [24, 100, 80, 20]},
+                {'type': 'text_field', 'frame': [24, 60, 80, 32], 'labeled_by': 'button', 'outlet': 'nameField'},
+                {'type': 'button', 'title': 'Greet', 'frame': [24, 24, 80, 32], 'action': 'greet'},
+                {'type': 'button', 'title': 'Copy', 'frame': [112, 24, 80, 32], 'action': 'copy:', 'target': 'NSFirst'},
+            ]}],
+        }
+        original = pdir / 'Resources' / 'MainMenu.gorm'
+        old = (original / 'data.classes').read_bytes()
+        res = project_studio.compose_gorm_interface(pdir, spec, home_dir=self.home)
+
+        clean = self.composed
+        self.assertEqual(clean['app_name'], 'TempConverter')
+        self.assertEqual(clean['controller']['actions'], ['greet:', 'reset:'])
+        copy, _rule, reset = clean['menu'][1]['items']
+        self.assertEqual((copy['target'], reset['target'], reset['action']), ('first_responder', 'controller', 'reset:'))
+        controls = clean['windows'][0]['controls']
+        # A generated id never takes one that the description uses.
+        self.assertEqual([c['id'] for c in controls], ['button', 'text_field', 'button2', 'button3'])
+        self.assertEqual([c.get('target') for c in controls], [None, None, 'controller', 'first_responder'])
+        self.assertEqual(clean['windows'][0]['delegate'], 'controller')
+
+        self.assertTrue(res['replaced'])
+        backup = Path(res['backup_path'])
+        self.assertEqual((backup.name, (backup / 'data.classes').read_bytes()), ('MainMenu.gorm~', old))
+        self.assertEqual(sorted(p.name for p in original.iterdir()), ['data.classes', 'data.info', 'objects.gorm'])
+        self.assertEqual({(m['kind'], m['symbol']) for m in res['missing_in_source']},
+                         {('missing_outlet', 'spare'), ('missing_action', 'reset:')})
+        # `spare` has no control and the template's `message` outlet is not in the new interface.
+        self.assertEqual(res['unconnected_outlets'], ['spare', 'message'])
+        self.assertEqual(res['warnings'], [])
+
+        # LumenKit classes need their implementation imported.
+        source = pdir / 'AppController.m'
+        source.write_text(re.sub(r'#import <LumenStep/\w+\.inc>\n', '', source.read_text()))
+        again = project_studio.compose_gorm_interface(pdir, spec, gorm_name='Tools.gorm', home_dir=self.home)
+        self.assertFalse(again['replaced'])
+        self.assertIn('GNUmakefile does not list', again['warnings'][0])
+        self.assertEqual({m['symbol'] for m in again['missing_in_source'] if m['kind'] == 'missing_class'},
+                         {'LMUtilityWindow', 'LMLabeledField'})
+
+        # A second replacement keeps one backup, with or without an atomic exchange.
+        for swap in (project_studio._exchange_paths, lambda *_: False):
+            with patch.object(project_studio, '_exchange_paths', swap):
+                self.assertTrue(project_studio.compose_gorm_interface(pdir, spec, home_dir=self.home)['replaced'])
+            self.assertEqual(sorted(p.name for p in (pdir / 'Resources').iterdir()),
+                             ['MainMenu.gorm', 'MainMenu.gorm~', 'Tools.gorm'])
+
+    def test_gorm_studio_tools_dispatch_and_open(self):
+        tools = {tool['name']: tool for tool in project_studio.GORM_STUDIO_MCP_TOOLS}
+        self.assertEqual({name: tool['tier'] for name, tool in tools.items()}, {
+            'projectcenter_compose_gorm': 'write', 'gorm_get_active_window': 'read', 'gorm_open_interface': 'draft'})
+        for tool in tools.values():
+            self.assertFalse(tool['inputSchema']['additionalProperties'])
+        # The schema and the reader accept the same keys.
+        schema = project_studio._GORM_SPEC_SCHEMA['properties']
+        self.assertEqual(set(schema), set(project_studio._GORM_SPEC_KEYS))
+        self.assertEqual(set(schema['controller']['properties']), set(project_studio._GORM_CONTROLLER_KEYS))
+        self.assertEqual(set(schema['windows']['items']['properties']), set(project_studio._GORM_WINDOW_KEYS))
+        self.assertEqual(set(project_studio._GORM_CONTROL_SCHEMA['properties']),
+                         set().union(*project_studio._GORM_KINDS.values()))
+
+        pdir = self._compose_project()
+        self._fake_composer()
+        gorm = pdir / 'Resources' / 'MainMenu.gorm'
+        app = {'get_context': Mock(return_value=None), 'perform': Mock(), 'launch': Mock(return_value=True)}
+
+        def call(name, args=None, **extra):
+            return project_studio.dispatch_gorm_studio_tool(
+                name, args, home_dir=self.home, check_path=extra.pop('check_path', Path), **app, **extra)
+
+        self.assertEqual(call('gorm_get_active_window'), {'running': False})
+        with self.assertRaises(PermissionError):
+            call('gorm_get_active_window', is_locked=lambda: True)
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            call('gorm_delete')
+        spec = {'windows': [{}]}
+        with self.assertRaises(PermissionError):
+            call('projectcenter_compose_gorm', {'path': str(pdir), 'spec': spec},
+                 check_path=Mock(side_effect=PermissionError('outside')))
+        composed = call('projectcenter_compose_gorm', {'path': str(pdir), 'spec': spec})
+        self.assertTrue(composed['ok'])
+
+        # Unsaved work in Interface Builder is never replaced.
+        app['get_context'].return_value = {'ok': True, 'documents': [{'path': str(gorm), 'edited': True}]}
+        refused = call('projectcenter_compose_gorm', {'path': str(pdir), 'spec': spec})
+        self.assertFalse(refused['ok'])
+        self.assertIn('unsaved changes', refused['error'])
+        self.assertEqual(project_studio.outcomes_for_gorm_studio_tool('projectcenter_compose_gorm', {}, refused), [])
+
+        chip, = project_studio.outcomes_for_gorm_studio_tool('projectcenter_compose_gorm', {}, composed)
+        self.assertEqual(chip, {'label': 'Open MainMenu.gorm in Interface Builder', 'action': 'open_gorm',
+                                'path': str(gorm), 'icon': 'sliders'})
+        self.assertEqual(project_studio.outcomes_for_gorm_studio_tool('gorm_get_active_window', {}, {'ok': True}), [])
+
+        def activate(outcome=chip, **extra):
+            for mock in ('perform', 'launch'):
+                app[mock].reset_mock()
+            return project_studio.activate_gorm_outcome(outcome, home_dir=self.home, **app, **extra)
+
+        # Not running: start it with the file.
+        app['get_context'].return_value = None
+        self.assertTrue(activate()['launched'])
+        app['launch'].assert_called_once_with([str(gorm)])
+        app['launch'].return_value = False
+        self.assertFalse(activate()['ok'])
+        # Running: the bridge opens it.
+        app['get_context'].return_value = {'ok': True}
+        app['perform'].return_value = {'ok': True, 'reloaded': True}
+        res = activate()
+        self.assertEqual((res['ok'], res['reloaded'], res['action']), (True, True, 'open_gorm'))
+        app['perform'].assert_called_once_with('org.lumenstep.gorm', 'open_gorm', {'path': str(gorm)})
+        app['launch'].assert_not_called()
+        # Running an earlier version: start another with the file.
+        app['perform'].return_value = {'ok': False, 'error': 'Operation unsupported by this application.'}
+        app['launch'].return_value = True
+        self.assertTrue(activate()['launched'])
+        app['launch'].assert_called_once_with([str(gorm)])
+        # Any other refusal is final.
+        for reply in ({'ok': False, 'error': 'Session is locked.'}, None):
+            app['perform'].return_value = reply
+            self.assertFalse(activate()['ok'])
+            app['launch'].assert_not_called()
+        with self.assertRaises(RuntimeError):
+            activate(is_locked=lambda: True)
+        for bad in ({}, {**chip, 'action': 'open_url'}, {**chip, 'path': 'x.gorm'}, {**chip, 'path': str(pdir)},
+                    {**chip, 'path': str(pdir / 'Resources' / 'Gone.gorm')}):
+            self.assertFalse(activate(bad)['ok'])
+            app['perform'].assert_not_called()
+
+        self.assertFalse(call('gorm_open_interface', {'path': str(pdir)})['ok'])
+        app['perform'].return_value = {'ok': True}
+        self.assertEqual(call('gorm_open_interface', {'path': str(pdir)})['gorm_path'], str(gorm))
+
+    @unittest.skipUnless(
+        Path('/run/.containerenv').exists() and shutil.which('gnustep-config') and shutil.which('Xvfb')
+        and project_studio._resolve_lumen_theme_path(),
+        'Composes and launches real apps. Run inside localhost/lumen-desktop with Lumen.theme mounted.',
+    )
+    def test_real_compose_build_click_and_verify(self):
+        keep = os.environ.get('LUMEN_OUT')
+        pdir = self._compose_project(app_controller_h=TEMP_CONVERTER_H, app_controller_m=TEMP_CONVERTER_M)
+        res = project_studio.compose_gorm_interface(pdir, TEMP_CONVERTER_SPEC, home_dir=self.home)
+        self.assertEqual((res['layout_warnings'], res['missing_in_source'], res['unconnected_outlets'], res['warnings']),
+                         ([], [], [], []))
+        self.assertEqual({o['name'] for o in res['outlets'] if o['class_name'] == 'AppController'},
+                         {'window', 'details', 'celsiusField', 'scalePopup', 'roundBox', 'resultField', 'historyTable'})
+        self.assertEqual({a['name'] for a in res['actions'] if a['class_name'] == 'AppController'},
+                         {'convert:', 'clearHistory:', 'showDetails:'})
+        # Commands that AppKit does not know are listed for First Responder.
+        self.assertEqual([a['name'] for a in res['actions'] if a['class_name'] == 'FirstResponder'], ['flagReading:'])
+
+        gorm = Path(res['gorm_path'])
+        inspected = inspect_gorm_interface(gorm, home_dir=self.home)
+        self.assertEqual(inspected['archive_format'], 'Typed Stream')
+        self.assertIn('Text Fields', inspected['strings'])
+
+        built = build_lumenkit_project(pdir, home_dir=self.home)
+        self.assertTrue(built['ok'], built)
+        self.assertEqual(built['error_count'], 0)
+        app_copy = Path(built['app_bundle']) / 'Resources' / 'MainMenu.gorm' / 'objects.gorm'
+        self.assertEqual(app_copy.read_bytes(), (gorm / 'objects.gorm').read_bytes())
+
+        # Load the interface with the app's own controller, use it and read back what happened.
+        probe = self._run_interface_probe(pdir, gorm)
+        self.assertEqual({key: value for key, value in probe.items() if value != EXPECTED_PROBE.get(key)}, {})
+        self.assertEqual(set(probe), set(EXPECTED_PROBE))
+
+        sheet = verify_lumenkit_app(pdir, out_dir=self.base / 'sheet', home_dir=self.home)
+        self.assertEqual((sheet['ok'], sheet['runtime_errors'], sheet['warnings']), (True, [], []), sheet)
+        self.assertEqual([c['id'] for c in sheet['cells']], ['light_default', 'dark_default', 'light_compact'])
+        self.assertEqual((sheet['cells'][2]['width'], sheet['cells'][2]['height']), (320, 480))
+        if keep:
+            shutil.copy(sheet['contact_sheet_path'], Path(keep) / 'gorm-tempconverter-sheet.png')
+            shutil.copytree(pdir, Path(keep) / 'TempConverter', dirs_exist_ok=True)
+
+        # Layout advice does not stop the interface from being written.
+        crowded = project_studio.compose_gorm_interface(pdir, {'windows': [{'id': 'Crowded', 'width': 400, 'height': 200, 'controls': [
+            {'id': 'a', 'type': 'button', 'title': 'First', 'frame': [24, 24, 120, 32]},
+            {'id': 'b', 'type': 'button', 'title': 'Second', 'frame': [100, 40, 120, 32]},
+            {'id': 'near', 'type': 'button', 'title': 'Near', 'frame': [224, 40, 80, 32]},
+            {'id': 'edge', 'type': 'button', 'title': 'Edge', 'frame': [4, 100, 80, 32]},
+            {'id': 'out', 'type': 'button', 'title': 'Outside', 'frame': [380, 100, 80, 32]},
+            {'id': 'tiny', 'type': 'button', 'title': 'A long title that cannot fit', 'frame': [120, 144, 60, 32]},
+            {'id': 'wide', 'type': 'slider', 'frame': [200, 144, 176, 32]},
+        ]}]}, gorm_name='Crowded.gorm', home_dir=self.home)
+        advice = {(w['kind'], *w['controls']) for w in crowded['layout_warnings']}
+        self.assertTrue(crowded['ok'])
+        self.assertTrue({('overlap', 'a', 'b'), ('spacing', 'b', 'near'), ('margin', 'edge'), ('out_of_bounds', 'out'),
+                         ('clipped', 'tiny'), ('accessibility', 'wide'), ('compact', 'wide')} <= advice, advice)
+        self.assertNotIn(('overlap', 'a', 'near'), advice)
+        self.assertEqual(crowded['layout_warnings'][0]['window'], 'Crowded')
+
+        # A failure in the tool leaves the interface alone.
+        saved = (gorm / 'objects.gorm').read_bytes()
+        with patch.object(project_studio, '_GORM_COMPOSE_TIMEOUT', 0.001), self.assertRaisesRegex(RuntimeError, 'longer than'):
+            project_studio.compose_gorm_interface(pdir, TEMP_CONVERTER_SPEC, home_dir=self.home)
+        self.assertEqual((gorm / 'objects.gorm').read_bytes(), saved)
+        self.assertEqual(list(Path(tempfile.gettempdir()).glob('lumen-gorm-*')), [])
+        self.assertEqual(subprocess.run(['pgrep', '-x', 'gdnc|lumen-gorm-comp'], capture_output=True).stdout, b'')
+
+    def _run_interface_probe(self, pdir, gorm):
+        """Load `gorm` in a plain AppKit process that links the project's controller."""
+        work = self.base / 'probe'
+        work.mkdir()
+        (work / 'probe.m').write_text(INTERFACE_PROBE_M, encoding='utf-8')
+        (work / 'LumenStep').symlink_to(Path(__file__).resolve().parent.parent / 'kit')
+        flags = {
+            name: subprocess.run(['gnustep-config', f'--{name}'], capture_output=True, text=True, check=True).stdout.split()
+            for name in ('objc-flags', 'gui-libs')}
+        compiled = subprocess.run(
+            ['gcc', *flags['objc-flags'], '-std=gnu11', '-I', str(work), '-I', str(pdir), '-o', str(work / 'probe'),
+             str(work / 'probe.m'), str(pdir / 'AppController.m'), *flags['gui-libs']],
+            cwd=work, check=False, capture_output=True, text=True, timeout=60)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        stage = project_studio._XvfbStage(work)
+        token = 'probe'
+        try:
+            env = {**project_studio._private_app_env(work, token), **stage.env}
+            proc = subprocess.run(
+                [str(work / 'probe'), str(gorm), '-GSBackend', stage.backend,
+                 '-GSTheme', project_studio._resolve_lumen_theme_path(), '-GSSuppressAppIcon', 'YES'],
+                env=env, capture_output=True, text=True, timeout=30, check=False)
+        finally:
+            project_studio._kill_verify_strays(token)
+            stage.close()
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        return json.loads(proc.stdout.strip().splitlines()[-1])
 
     @unittest.skipUnless(
         shutil.which('gnustep-config') and shutil.which('make'),

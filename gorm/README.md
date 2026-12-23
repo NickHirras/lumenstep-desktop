@@ -63,6 +63,15 @@ and arrow keys can refine placement. The guides apply to new controls in a
 free-form view. Existing controls keep their sizes and Gorm's own move and
 resize behavior. These are ordinary AppKit frames in the archive.
 
+## Desktop bridge
+
+Interface Builder answers `org.lumenstep.MCP` on the session bus as `org.lumenstep.gorm`. The assistant tools `gorm_get_active_window` and `gorm_open_interface` use it, as does the **Open … in Interface Builder** button after an assistant writes an interface.
+
+- `GetContext` returns the open files and whether they have unsaved changes. For the active one it adds the page (`design`, `classes`, `images`, `sounds` or `file`), top-level objects, selection, custom classes and connections.
+- `Perform("open_gorm", {"path": "/full/path/MainMenu.gorm"})` opens a file. If it is already open and has changed on disk, the new version replaces it. A file with unsaved changes is never replaced, and the reply says why.
+
+ProjectCenter's [`projectcenter_compose_gorm`](../projectcenter/README.md#compose-an-interface) writes interfaces from a description. They open here like any other.
+
 ## ProjectCenter projects
 
 Choose **New visual app…** in [ProjectCenter](../projectcenter/README.md#create-an-app) to start with an editable window and a working Greet button. The controller owns the greeting. The archived LMLabeledField connects to its visible label through the fieldLabel outlet. Double-click Name and change it to Guest to update the accessible name. Edit the field, save in Interface Builder and press **Ctrl+R** in ProjectCenter. **Ctrl+Shift+D** returns to the designer. The [LumenKit guide](../kit/README.md) describes how to combine archived views and code.
@@ -91,7 +100,7 @@ Look in `build/gorm/test/shots/` for the preview, saved design and running app.
 | `gorm.patch` | Changes to upstream files |
 | `src/` | Workspace, canvas, navigator, library and in-app dragging |
 | `compile` | Uses the [generated HIG header](../kit/LumenTokens.h) at build time and stages `InterfaceBuilder.app` inside the toolchain image |
-| `tests/edit` | Drives the editor with a pointer and keyboard |
+| `tests/edit` | Drives the editor with a pointer, a keyboard and the desktop bridge |
 | `tests/check.m` | Loads the saved file in a program without Interface Builder and clicks its buttons |
 
 The patch also fixes upstream problems:
@@ -107,7 +116,7 @@ The patch also fixes upstream problems:
 - Interface Builder has no undo. Saving keeps no backup of the previous version.
 - If you click the main window while an alert is open, the alert can end up behind it.
 - A control cannot be dropped on top of a scroll view.
-- Text typed into a text view is not stored in a `.gorm` file. Set it in code.
+- Text typed into a text view is not stored in a `.gorm` file. Set it in code. The canvas also does not show placeholders and text that a composed interface sets when it loads.
 - The Images and Sounds pages use upstream's layout. Adding files there by
   dragging from the file manager is untested.
 - The window under test and its Stop Testing panel open in the same place.

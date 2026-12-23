@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Usage: start [Interface.gorm]. Opens the interface, or a new application document.
 set -euo pipefail
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.gorm}"
 export LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 args=(-GSTheme "${LUMEN_THEME:-/work/build/Lumen.theme}" -GSSuppressAppIcon YES
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle)

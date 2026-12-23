@@ -33,6 +33,10 @@ start() {
     sleep 2
 }
 stop() { kill "$gorm" 2>/dev/null; wait "$gorm" 2>/dev/null; sleep .5; }
+bridge() { # method, arguments...
+    gdbus call --session --dest org.lumenstep.gorm --object-path /org/lumenstep/gorm --method "org.lumenstep.MCP.$1" "${@:2}"
+}
+answers() { local want=$1; shift; bridge "$@" | grep -qF "$want"; }
 finish() {
     [[ -z $failed ]] && echo "Interface Builder edits, saves, reopens and runs interfaces" >/out/passed
     kill "$PPID"
@@ -113,6 +117,16 @@ double 165 646
 key f; sleep .3; wtype "Button"; sleep .3; wtype -k Down; shot search
 wtype -k Up; sleep .3; wtype -k Return; shot keyboard
 key s; sleep 1
+
+# The desktop bridge reports the open file and follows a change made outside.
+check "the bridge lists the open interface" answers "\"path\": \"$file\"" GetContext
+check "the bridge lists connections" answers '"label": "clearForm:"' GetContext
+check "an unchanged file stays open" answers '"reloaded": false' Perform open_gorm "{\"path\": \"$file\"}"
+touch -d '+1 minute' "$file/objects.gorm"
+check "a changed file is read again" answers '"reloaded": true' Perform open_gorm "{\"path\": \"$file\"}"
+check "a missing file is refused" answers '"ok": false' Perform open_gorm '{"path": "/out/None.gorm"}'
+sleep 1
+check "the file is still open" titled 'MainMenu.gorm — Interface Builder'
 stop
 timeout 40 /out/check "$file" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -CheckInsertion YES >/out/insert.log 2>&1 || failed=1
 grep -E '^(ok|FAIL)' /out/insert.log >>/out/result || failed=1

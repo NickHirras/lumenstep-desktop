@@ -4,7 +4,7 @@
 #import "GormViewEditor.h"
 #import "LumenTokens.h"
 #import "GormViewWindow.h"
-#import "GormAbstractDelegate.h"
+#import "GormDocumentController.h"
 #import "GormViewWithSubviewsEditor.h"
 #import <GNUstepGUI/GSTheme.h>
 
@@ -58,6 +58,8 @@ static NSScrollView *scroller(NSView *content, NSRect frame, int hex, unsigned m
 - (void)showInspector:(GormInspectorsManager *)manager;
 - (void)layoutMenus;
 - (BOOL)holds:(NSWindow *)window;
+- (NSDate *)dateOnDisk;
+- (void)noteFileDate;
 @end
 
 @interface GormColumn : NSView
@@ -309,6 +311,18 @@ static void restyle(NSView *view) {
     [self appearanceChanged:nil];
     [library reload];
     [self reloadSoon];
+    [self performSelector:@selector(didOpen) withObject:nil afterDelay:0];
+}
+- (void)didOpen {
+    [self noteFileDate];
+    // Begin with a window that the app shows at launch, not one that it keeps for later.
+    if (canvas->edited && [document objectIsVisibleAtLaunch:canvas->edited]) return;
+    for (id object in [document topLevelObjects])
+        if ([object isKindOfClass:[NSWindow class]] && [document objectIsVisibleAtLaunch:object]) {
+            [canvas showWindow:object];
+            [self reloadSoon];
+            return;
+        }
 }
 - (void)layoutHeaderControls {
     CGFloat w=NSWidth([self bounds]);
@@ -350,6 +364,7 @@ static void restyle(NSView *view) {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [panes release];
     [buttons release];
+    [fileDate release];
     [super dealloc];
 }
 - (void)closed:(NSNotification *)note {
@@ -408,7 +423,14 @@ static void restyle(NSView *view) {
     LMLabel(detail,w-Right+63,Header+33,Right-76,11,NO,GormMuted);
 }
 
+- (NSDate *)dateOnDisk {
+    NSString *file=[[document documentPath] stringByAppendingPathComponent:@"objects.gorm"];
+    return [[[NSFileManager defaultManager] attributesOfItemAtPath:file error:NULL] fileModificationDate];
+}
+- (void)noteFileDate { ASSIGN(fileDate,[self dateOnDisk]); }
 - (void)setEdited:(BOOL)flag {
+    // Gorm clears the flag just before it writes the file.
+    if (edited && !flag) [self performSelector:@selector(noteFileDate) withObject:nil afterDelay:0];
     edited=flag;
     [self setNeedsDisplayInRect:NSMakeRect(0,0,NSWidth([self bounds]),Header)];
 }
@@ -670,6 +692,131 @@ static void restyle(NSView *view) {
     [panel orderFront:self];
 }
 - (void)stopTest:(id)sender { [(id)[NSApp delegate] deferredEndTesting:sender]; }
+@end
+
+// MARK: Desktop bridge
+
+static NSDictionary *bridgeError(NSString *reason) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", reason, @"error", nil];
+}
+static NSString *bridgeName(GormDocument *document, id object) {
+    if (object==[document filesOwner]) return @"NSOwner";
+    if (!object || object==[document firstResponder]) return @"NSFirst";
+    if ([object isKindOfClass:[NSString class]]) return object;
+    return [document nameForObject:object] ?: [object className];
+}
+static NSDictionary *bridgeObject(GormDocument *document, id object) {
+    NSString *name=bridgeName(document,object);
+    NSMutableDictionary *entry=[NSMutableDictionary dictionaryWithObjectsAndKeys:name, @"name",
+        [[document classManager] customClassForName:name] ?: [object className], @"class", nil];
+    if ([object respondsToSelector:@selector(title)] && [[object title] length]) [entry setObject:[object title] forKey:@"title"];
+    return entry;
+}
+
+static NSArray *without(NSArray *names, NSArray *inherited) {
+    NSMutableArray *own=[NSMutableArray arrayWithArray:names];
+    [own removeObjectsInArray:inherited];
+    return own;
+}
+
+@implementation GormAbstractDelegate (LumenWorkspace)
+- (NSDictionary *)lumenMCPContext {
+    static const NSUInteger limit=500;
+    NSArray *pageNames=[NSArray arrayWithObjects:@"design",@"classes",@"images",@"sounds",@"file",nil];
+    GormWorkspace *active=[GormWorkspace activeWorkspace] ?: [workspaces lastObject];
+    NSMutableDictionary *context=[NSMutableDictionary dictionary];
+    NSMutableArray *documents=[NSMutableArray array];
+    for (GormWorkspace *w in workspaces)
+        [documents addObject:[NSDictionary dictionaryWithObjectsAndKeys:[w->document documentPath] ?: @"", @"path",
+            [w->document displayName] ?: @"", @"name", [NSNumber numberWithBool:[w->document isDocumentEdited]], @"edited",
+            [NSNumber numberWithBool:w==active], @"active", nil]];
+    [context setObject:documents forKey:@"documents"];
+    [context setObject:[NSNumber numberWithBool:[self isTestingInterface]] forKey:@"testing"];
+    if (!active) return context;
+
+    GormDocument *document=active->document;
+    GormClassManager *manager=[document classManager];
+    [context setObject:[pageNames objectAtIndex:active->page] forKey:@"page"];
+    NSMutableArray *objects=[NSMutableArray array], *selected=[NSMutableArray array];
+    [objects addObject:bridgeObject(document,[document filesOwner])];
+    // The document keeps a set, so sort for a stable answer.
+    for (id object in [document topLevelObjects])
+        if (![object isKindOfClass:[NSString class]]) [objects addObject:bridgeObject(document,object)];
+    [objects sortUsingDescriptors:[NSArray arrayWithObject:[[[NSSortDescriptor alloc] initWithKey:@"name" ascending:YES] autorelease]]];
+    [context setObject:objects forKey:@"objects"];
+    if (active->page==0) for (id object in [[self selectionOwner] selection])
+        if ([document nameForObject:object]) [selected addObject:bridgeObject(document,object)];
+    [context setObject:selected forKey:@"selection"];
+
+    NSMutableArray *classes=[NSMutableArray array];
+    for (NSString *name in [[manager allCustomClassNames] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *parent=[manager superClassNameForClassNamed:name] ?: @"";
+        [classes addObject:[NSDictionary dictionaryWithObjectsAndKeys:name, @"name", parent, @"super",
+            without([manager allOutletsForClassNamed:name],[manager allOutletsForClassNamed:parent]), @"outlets",
+            without([manager allActionsForClassNamed:name],[manager allActionsForClassNamed:parent]), @"actions", nil]];
+    }
+    [context setObject:classes forKey:@"custom_classes"];
+
+    // Links that Gorm keeps for its own structure are not connections a person made.
+    NSArray *internal=[NSArray arrayWithObjects:@"submenuAction:",@"_popUpItemAction:",nil];
+    NSMutableArray *connections=[NSMutableArray array];
+    BOOL truncated=NO;
+    for (NSNibConnector *link in [document connections]) {
+        BOOL outlet=[link isKindOfClass:[NSNibOutletConnector class]];
+        if ((!outlet && ![link isKindOfClass:[NSNibControlConnector class]]) || [internal containsObject:[link label]]) continue;
+        if ([connections count]==limit) { truncated=YES; break; }
+        [connections addObject:[NSDictionary dictionaryWithObjectsAndKeys:outlet ? @"outlet" : @"action", @"kind",
+            bridgeName(document,[link source]), @"source", bridgeName(document,[link destination]), @"destination",
+            [link label] ?: @"", @"label", nil]];
+    }
+    [context setObject:connections forKey:@"connections"];
+    if (truncated) [context setObject:[NSNumber numberWithBool:YES] forKey:@"truncated"];
+    return context;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)arguments {
+    if (![operation isEqual:@"open_gorm"]) return bridgeError(@"Interface Builder does not support this operation.");
+    NSString *path=[arguments objectForKey:@"path"];
+    BOOL folder=NO;
+    if (![path isKindOfClass:[NSString class]] || ![path isAbsolutePath] || ![[path pathExtension] isEqual:@"gorm"])
+        return bridgeError(@"Give the full path of a .gorm interface.");
+    path=[path stringByStandardizingPath];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&folder] || !folder)
+        return bridgeError([NSString stringWithFormat:@"%@ is no longer at that location.",[path lastPathComponent]]);
+    // Gorm reports a damaged file in an alert, which would hold up the caller.
+    NSFileHandle *archive=[NSFileHandle fileHandleForReadingAtPath:[path stringByAppendingPathComponent:@"objects.gorm"]];
+    if (![[archive readDataOfLength:15] isEqual:[@"GNUstep archive" dataUsingEncoding:NSASCIIStringEncoding]])
+        return bridgeError([NSString stringWithFormat:@"%@ is not a complete interface.",[path lastPathComponent]]);
+    if ([self isTestingInterface]) return bridgeError(@"Stop testing the interface, then open another.");
+
+    GormDocumentController *controller=[GormDocumentController sharedDocumentController];
+    GormDocument *old=nil, *document=nil;
+    GormWorkspace *workspace=nil;
+    for (GormWorkspace *w in workspaces) if ([[[w->document documentPath] stringByStandardizingPath] isEqual:path]) workspace=w;
+    BOOL changed=workspace && workspace->fileDate && ![workspace->fileDate isEqual:[workspace dateOnDisk]];
+    NSString *problem=nil;
+    @try {
+        if (changed && ![workspace->document isDocumentEdited]) {
+            // Open the new version first: Interface Builder quits when its last window closes.
+            old=[[workspace->document retain] autorelease];
+            document=[controller makeDocumentWithContentsOfFile:path ofType:[controller typeFromFileExtension:@"gorm"]];
+            if (document) {
+                [controller addDocument:document];
+                [document makeWindowControllers];
+                [document showWindows];
+                [old close];
+            }
+        } else document=[controller openDocumentWithContentsOfFile:path display:YES];
+    } @catch (NSException *error) { problem=[error reason]; }
+    if (!document || problem)
+        return bridgeError([NSString stringWithFormat:@"%@ could not be opened. %@",[path lastPathComponent],problem ?: @""]);
+    [NSApp activateIgnoringOtherApps:YES];
+    [[[GormWorkspace workspaceForDocument:document] window] makeKeyAndOrderFront:self];
+    if (changed && !old) return bridgeError([NSString stringWithFormat:
+        @"%@ changed on disk, but it has unsaved changes in Interface Builder. Save or close it first.",[path lastPathComponent]]);
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", path, @"path",
+        [NSNumber numberWithBool:old!=nil], @"reloaded", nil];
+}
 @end
 
 // The stock highlight is the solid accent under dark text, which is hard to read.

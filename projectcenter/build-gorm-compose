@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Compile the .gorm writer. Usage: build-gorm-compose [OUT_PATH]
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-$here/../build/projectcenter/lumen-gorm-compose}
+mkdir -p "$(dirname "$out")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# A source checkout uses its own LumenKit headers. An installed copy uses the public ones.
+if [[ -f $here/../kit/LumenKit.h ]]; then ln -s "$(cd "$here/../kit" && pwd)" "$work/LumenStep"; fi
+# shellcheck disable=SC2046
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -I "$work" \
+    -o "$work/lumen-gorm-compose" "$here/gorm_compose.m" $(gnustep-config --gui-libs)
+install -m755 "$work/lumen-gorm-compose" "$out.$$"
+mv -f "$out.$$" "$out"
