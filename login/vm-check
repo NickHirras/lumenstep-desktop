@@ -35,7 +35,7 @@ wait_login() {
 }
 logout() {
     # Use the menu to log out, exercising the complete desktop lifecycle.
-    if [[ -e /mnt/appkit ]]; then pgrep -ax -u tester LumenShell; fi
+    if [[ ! -e /mnt/gtk ]]; then pgrep -ax -u tester LumenShell; fi
     guest wtype -M logo -k F10 -m logo -s 500 -k l -s 250 -k Return
     sleep .7
     guest wtype -k Tab -s 200 -k Return || true
@@ -230,7 +230,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wlrctl toplevel close app_id:LumenSettings
     sleep .6
     test -S "$runtime/library.sock"
-    if [[ -e /mnt/appkit ]]; then
+    if [[ ! -e /mnt/gtk ]]; then
         pgrep -ax -u tester LumenShell
         # Drag Files one slot right and back using the real compositor.
         for x in 604 660; do

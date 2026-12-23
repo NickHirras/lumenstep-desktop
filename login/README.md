@@ -47,17 +47,17 @@ The marker `~/.lumenstep-imported-v1` prevents future logins from restoring dele
 
 ## Choosing the shell
 
-GTK is the default. To try the packaged GNUstep AppKit shell on the next **LumenStep** login, run the following as your own user and log out and back in.
+GNUstep AppKit is the default for **LumenStep** and Preview. The former `appkit-shell` file is ignored. To select GTK for your account, run the following as your own user and log out and back in.
 
 ```sh
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep"
-touch "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/appkit-shell"
+touch "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/gtk-shell"
 ```
 
-To return to GTK, remove the opt-in file and log in again.
+To return to AppKit, remove the override and log in again.
 
 ```sh
-rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/appkit-shell"
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/gtk-shell"
 ```
 
 Both shells use the same settings, app catalog and dock pins. The login environment can override the file with `LUMEN_SHELL_UI=gtk` or `LUMEN_SHELL_UI=appkit`. Preview ignores the account file. Its private session can receive the environment switch. If the native helper fails, the running service brings back the GTK surfaces and leaves apps open. The [migration notes](../DESKTOP.md#appkit-shell-migration) describe the architecture and remaining hardware and accessibility checks.
@@ -176,7 +176,7 @@ Run these from the checkout on an amd64 or arm64 Linux machine with rootless Pod
 
 The first command writes local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The guests use a restricted QEMU network for DHCP and a virtual audio sink. They cannot reach the public internet and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
 
-Prefix the VM commands with `LUMEN_SHELL_UI=appkit` to exercise the packaged native shell, including drag reordering and recovery. For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
+The VM checks the default AppKit shell, including drag reordering and recovery. Prefix the commands with `LUMEN_SHELL_UI=gtk` to test GTK. For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
 
 The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins using the active test account on the system bus, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
 

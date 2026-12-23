@@ -9,7 +9,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository]
 - **Lumen** is a GNUstep theme. It changes how standard controls draw.
 - **LumenKit** currently supplies shared AppKit drawing functions in [kit/LumenKit.h](kit/LumenKit.h). It has no X11 dependencies of its own. The GNUstep backend handles communication with the display server.
 - **First-party applications** (`LumenFiles`, `LumenCalendar`, `LumenContacts`, `LumenMail`, `LumenEditor`, `LumenTerminal`, `LumenStore`, and the utility suite) build directly on GNUstep AppKit and LumenKit without depending on legacy Debian GNUstep `.app` packages. The standalone demos use disposable fixtures. In the personal session, Files opens home/Documents, Contacts and Calendar use local or connected stores, and Mail connects to Online Accounts or opens local mboxes.
-- **The nested shell** runs under labwc with either GTK 3 or the opt-in AppKit shell. It launches apps and uses the foreign toplevel protocol through wlrctl to focus and manage windows. The personal desktop has network access. The demo stays offline. Use `./lumen desktop` for a temporary demo or `./lumen personal` for the [persistent profile](login/README.md).
+- **The nested shell** runs under labwc with AppKit by default and GTK 3 as a fallback. It launches apps and uses the foreign toplevel protocol through wlrctl to focus and manage windows. The personal desktop has network access. The demo stays offline. Use `./lumen desktop` for a temporary demo or `./lumen personal` for the [persistent profile](login/README.md).
 - **System Settings** runs as a [GNUstep application](desktop/LumenSettings.m). The [shell service](desktop/settings.py) passes JSON state and accepts a fixed set of commands over an inherited Unix socket pair. The application owns navigation, search and editing. The shell owns live appearance, display rollback, audio, networking and the connection to the login seat.
 - **Unified headers** combine window controls and app tools across built-in LumenStep apps. The [AppKit header](desktop/LumenHeader.m) loads inside LumenStep and uses xdg-shell for interactive moves, maximize, minimize and the window menu. The [window rules](desktop/config/rc.xml) match initial titles so secondary windows keep their own title bars. Run `bash desktop/header-test` after building the desktop image to check LTR and RTL header geometry, disabled controls, document state, close vetoes and GTK assets.
 - **Header layout** follows the [HIG window controls](docs/hig/README.md#2-window-controls). Reserve the full top `LMSizeHeader` (48 units) of a surface already attached to a window and call `[LMHeaderClass() attachTo:surface title:name]`. The title uses a represented file’s basename when available. The caption forwards drags and double-clicks to the header. Use the [LumenKit strip API](kit/README.md#window-headers) to replace it with tabs. Secondary-click the background for window commands. Window and the Dock list sibling windows.
@@ -23,7 +23,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository]
 
 ## AppKit shell migration
 
-Try the native shell in the disposable desktop with `LUMEN_SHELL_UI=appkit ./lumen desktop`. The [installed session](login/README.md#choosing-the-shell) also has an opt-in switch. GTK remains the default and the recovery path. You can change shells without converting your saved settings or pins.
+AppKit is the default in the [installed session](login/README.md#choosing-the-shell), Preview and the disposable desktop. Run `LUMEN_SHELL_UI=gtk ./lumen desktop` to exercise the GTK recovery path. You can change shells without converting your saved settings or pins.
 
 ### Who owns each surface
 
@@ -50,13 +50,13 @@ bash desktop/restore-test
 LUMEN_TEST_FRESH=1 ./lumen session-test
 ```
 
-The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks and clipboard transfers. Display tests cover hotplug, rotation, mixed scales, exclusive zones, drag cancellation, search, pinning and the fallback. The VM checks cover a packaged shell on the login seat. Unset `LUMEN_SHELL_UI` to run the GTK path.
+The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks and clipboard transfers. Display tests cover hotplug, rotation, mixed scales, exclusive zones, drag cancellation, search, pinning and the fallback. The VM checks cover a packaged shell on the login seat. Set `LUMEN_SHELL_UI=gtk` to run the GTK path.
 
-### Before changing the default
+### Hardware and accessibility checks
 
 The [layer backend](wayland/DesktopLayers.inc) uses each output’s integer buffer scale and lets the compositor downsample for fractional scales. It caps extra pixels on large outputs. The AppKit shell uses unrounded font metrics to keep adjacent runs aligned.
 
-* **Screen readers.** Run `bash desktop/accessibility-test` with the current Wayland image. The test activates Sound through AT-SPI, moves focus in All Apps, enters an accented query and activates the matching result. Verify speech, focus order and dismissal on the other layer surfaces with Orca before changing the default.
+* **Screen readers.** Run `bash desktop/accessibility-test` with the current Wayland image. The test activates Sound through AT-SPI, moves focus in All Apps, enters an accented query and activates the matching result. Verify speech, focus order and dismissal on the other layer surfaces with Orca.
 * **Text input.** The [Wayland backend](wayland/README.md) supports XKB Compose and dead keys. All Apps and Spatial Overview also accept Wayland text-input-v3. With a compatible input method, check that provisional text is underlined and only the commit changes the results. Cancel a composition, close the overlay and reopen it. Check candidate placement with a long query at each display scale. For Simplified Chinese, search can also use Debian’s `fonts-droid-fallback`. Install fonts for the scripts in use, for example `fonts-noto-cjk` for Chinese, Japanese and Korean.
 * **Displays.** Run `bash desktop/displays-test`. On physical displays with different scales, open search on each, move keyboard focus, change one scale and disconnect the display with the overlay open. Check for legible text, correct pointer targets, dismissal and continued operation on the surviving display.
 * **Seats.** AppKit selects one Wayland seat per process. On a compositor with multiple seats, start the session with `LUMEN_WAYLAND_SEAT` set to a compositor seat name. Check input, clipboard and drag on the selected seat, then repeat with the other seat. Simultaneous independent focus in one shell and live replacement of the selected seat remain unsupported.

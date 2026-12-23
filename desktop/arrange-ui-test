@@ -9,7 +9,11 @@ if [[ ${1:-} != session ]]; then
         mkdir -p "$out"
         rm -f "$out/passed"
         opts=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
-        if [[ $mode == appkit ]]; then opts+=(-e LUMEN_SHELL_UI=appkit -e LUMEN_REDUCED_MOTION=1); fi
+        if [[ $mode == appkit ]]; then
+            opts+=(-e LUMEN_REDUCED_MOTION=1)
+        else
+            opts+=(-e LUMEN_SHELL_UI=gtk)
+        fi
         podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
             -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
             -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1 -e LUMEN_FAMILY_TEST=1 -e LUMEN_ARRANGE_TEST=1 -e LUMEN_SESSION=1 "${opts[@]}" \
@@ -41,7 +45,7 @@ window_menu() {
     sleep .2
 }
 
-if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ -z ${LUMEN_SHELL_UI:-} ]]; then
+if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ ${LUMEN_SHELL_UI:-} == gtk ]]; then
     Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
     sleep .3
     DISPLAY=:72 orca --debug-file=/out/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
@@ -147,7 +151,7 @@ shot calendar-shrink
 wlr-randr --output HEADLESS-1 --scale 1
 sleep .6
 shot calendar-restore
-if [[ -z ${LUMEN_SHELL_UI:-} ]]; then
+if [[ ${LUMEN_SHELL_UI:-} == gtk ]]; then
     wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
     grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
     # Free both halves before placing Qt. The previous pair owns them.
@@ -194,7 +198,7 @@ assert palette_changes('held-restore', 'maximize', 110) > 10000
 assert windows('held-restore')['LumenFiles'] == windows('maximize')['LumenFiles']
 assert windows('maximize')['LumenFiles']['width'] == 1600
 assert windows('restore')['LumenFiles']['width'] == windows('start')['LumenFiles']['width']
-if not os.getenv('LUMEN_SHELL_UI'):
+if os.getenv('LUMEN_SHELL_UI') == 'gtk':
     assert windows('qt')['featherpad']['width'] == 800
 pixels = Image.open('/out/pair.png').convert('RGB')
 def underline(left):

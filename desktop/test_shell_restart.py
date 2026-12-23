@@ -22,6 +22,21 @@ import tray
 
 
 class ShellRestartFlagTests(unittest.TestCase):
+    def test_renderer_selection(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(XDG_CONFIG_HOME=root, LUMEN_INSTALLED='1')
+            folder = Path(root) / 'lumenstep'
+            folder.mkdir()
+            self.assertEqual(shell.shell_renderer(env), 'appkit')
+            (folder / 'appkit-shell').touch()
+            self.assertEqual(shell.shell_renderer(env), 'appkit')
+            (folder / 'gtk-shell').touch()
+            self.assertEqual(shell.shell_renderer(env), 'gtk')
+            self.assertEqual(shell.shell_renderer(dict(env, LUMEN_SHELL_UI='appkit')), 'appkit')
+            del env['LUMEN_INSTALLED']
+            self.assertEqual(shell.shell_renderer(dict(env, LUMEN_SHELL_UI='')), 'appkit')
+            self.assertEqual(shell.shell_renderer(dict(env, LUMEN_SHELL_UI='gtk')), 'gtk')
+
     def test_is_restart(self) -> None:
         self.assertFalse(shell.is_restart({}))
         self.assertFalse(shell.is_restart({'LUMEN_SHELL_RESTART': ''}))

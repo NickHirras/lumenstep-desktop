@@ -1047,7 +1047,20 @@ class Desktop:
         return False
 
 
+def shell_renderer(env):
+    override = env.get('LUMEN_SHELL_UI')
+    if override in ('gtk', 'appkit'):
+        return override
+    if 'LUMEN_INSTALLED' in env:
+        config = Path(env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+        if (config / 'lumenstep' / 'gtk-shell').is_file():
+            return 'gtk'
+    return 'appkit'
+
+
 def main():
+    # Pass the effective renderer to the desktop walkthroughs too.
+    os.environ['LUMEN_SHELL_UI'] = shell_renderer(os.environ)
     desktop = Desktop()
     try:
         Gtk.main()

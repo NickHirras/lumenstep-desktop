@@ -7,8 +7,8 @@ if [[ -e /run/lumen-relogin ]]; then
     sed -i 's|/run/lumen-first|/run/lumen-second|' /etc/greetd/config.toml
     if grep -q lumen.profile=fresh /proc/cmdline; then
         sed -i 's|/usr/bin/lumenstep-session >|/usr/bin/lumenstep-session --preview >|' /etc/greetd/config.toml
-        if [[ -e /mnt/appkit ]]; then
-            sed -i 's|env LUMEN_FIXTURE_LOG|env LUMEN_SHELL_UI=appkit LUMEN_FIXTURE_LOG|' /etc/greetd/config.toml
+        if [[ -e /mnt/gtk ]]; then
+            sed -i 's|env LUMEN_FIXTURE_LOG|env LUMEN_SHELL_UI=gtk LUMEN_FIXTURE_LOG|' /etc/greetd/config.toml
         fi
     fi
     exit 0
@@ -77,9 +77,9 @@ fi
 cat /tmp/installed >/dev/ttyS0
 useradd -m -u 1000 -s /bin/bash tester
 runuser -u tester -- mkdir -p /home/tester/.config/gtk-3.0
-if [[ -e /mnt/appkit ]]; then
+if [[ -e /mnt/gtk ]]; then
     runuser -u tester -- mkdir -p /home/tester/.config/lumenstep
-    runuser -u tester -- touch /home/tester/.config/lumenstep/appkit-shell
+    runuser -u tester -- touch /home/tester/.config/lumenstep/gtk-shell
 fi
 echo untouched >/home/tester/.config/gtk-3.0/settings.ini
 if ! grep -q lumen.profile=fresh /proc/cmdline; then
