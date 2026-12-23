@@ -10,6 +10,8 @@ desktop=pipewire-audio | pulseaudio, rtkit, alsa-utils, pavucontrol
 desktop=upower, power-profiles-daemon | tlp | laptop-mode-tools
 desktop=bluez, iw
 desktop=cups, ipp-usb, python3-cups, cups-pk-helper, avahi-daemon, libnss-mdns
+# A Print to PDF queue, and drivers for printers that predate driverless printing
+desktop=printer-driver-cups-pdf, printer-driver-all
 desktop=udisks2, udiskie, gvfs, gvfs-backends, gvfs-fuse
 desktop=desktop-base, fonts-noto-core, fonts-noto-color-emoji
 files=gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa

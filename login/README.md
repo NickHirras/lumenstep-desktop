@@ -150,7 +150,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | --- | --- |
 | Network, web and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and Firefox ESR (unless Chromium or another web browser is already installed) |
 | Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
-| Printing and discovery | CUPS, IPP over USB, the CUPS bindings and polkit helper behind **System Settings → Printers**, Avahi and mDNS |
+| Printing and discovery | CUPS, IPP over USB, the CUPS bindings and polkit helper behind **System Settings → Printers**, a **PDF** printer that saves to `~/PDF`, Debian’s printer drivers for older models, Avahi and mDNS |
 | Storage | UDisks, udiskie, GVfs backends and FUSE |
 | Laptop power | UPower and power profiles, with alternatives for existing TLP or laptop-mode-tools setups |
 | Appearance and media | Debian desktop artwork, Noto fonts, color emoji, GStreamer base, good, bad and ugly plug-ins, PulseAudio output and libav |
