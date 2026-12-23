@@ -842,6 +842,7 @@ class _ConnectivityPopoverBase:
         self._pop_timer = 0
         self._spin_timer = 0
         self._spin_phase = 0.0
+        self._spinner_areas = []
         self._top_row = None
         self.native_output = None
         self.native_anchor = 0
@@ -1111,6 +1112,20 @@ class _ConnectivityPopoverBase:
     def _on_open(self):
         pass
 
+    def _tick_spinner(self):
+        if self.window is None or not self._spinner_areas:
+            self._spin_timer = 0
+            return False
+        if self._is_reduced():
+            for area in self._spinner_areas:
+                area.queue_draw()
+            self._spin_timer = 0
+            return False
+        self._spin_phase = (self._spin_phase + 0.18) % math.tau
+        for area in self._spinner_areas:
+            area.queue_draw()
+        return True
+
 
 class BluetoothControls(_ConnectivityPopoverBase):
     """Shared controller and GTK Temporary-plane popover for BlueZ devices."""
@@ -1119,7 +1134,6 @@ class BluetoothControls(_ConnectivityPopoverBase):
     def __init__(self, settings):
         super().__init__(settings)
         self._syncing_switch = False
-        self._spinner_areas = []
 
     def _native_kind(self):
         return 'bluetoothControls'
@@ -1201,20 +1215,6 @@ class BluetoothControls(_ConnectivityPopoverBase):
             self.disconnect_device(message.get('path'))
         elif action == 'openSettings':
             self.open_settings()
-
-    def _tick_spinner(self):
-        if self.window is None or not self._spinner_areas:
-            self._spin_timer = 0
-            return False
-        if self._is_reduced():
-            for area in self._spinner_areas:
-                area.queue_draw()
-            self._spin_timer = 0
-            return False
-        self._spin_phase = (self._spin_phase + 0.18) % math.tau
-        for area in self._spinner_areas:
-            area.queue_draw()
-        return True
 
     def _build_device_row(self, device, *, connected, pal):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1339,12 +1339,16 @@ class BluetoothControls(_ConnectivityPopoverBase):
             if not connected and not paired:
                 empty = Gtk.Label(label='No paired devices. Open Settings to pair a device.', xalign=0)
                 empty.set_line_wrap(True)
+                empty.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                empty.set_max_width_chars(36)
                 empty.get_style_context().add_class('conn-meta')
                 self.content.pack_start(empty, False, False, 2)
 
         if st['error']:
             err_lbl = Gtk.Label(label=st['error'], xalign=0)
             err_lbl.set_line_wrap(True)
+            err_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            err_lbl.set_max_width_chars(36)
             err_lbl.get_style_context().add_class('conn-error')
             self.content.pack_start(err_lbl, False, False, 0)
 
@@ -1385,7 +1389,6 @@ class NetworkControls(_ConnectivityPopoverBase):
         self._error = ''
         self._prompt_entry = None
         self._password_widget = None
-        self._spinner_areas = []
         self._refresh_gen = 0
 
     def _native_kind(self):
@@ -1600,19 +1603,23 @@ class NetworkControls(_ConnectivityPopoverBase):
     def connect_wifi(self, entry, password=None):
         if not isinstance(entry, dict):
             return
+        if self._busy and self._connecting_ssid:
+            return
         ssid = str(entry.get('ssid') or '')
         mode = entry.get('joinMode') or wifi.join_mode(entry.get('security', ''), bool(entry.get('connected')))
         if mode == 'editor':
             self.open_settings()
             return
         self._error = ''
+        if mode == 'password' and not entry.get('saved'):
+            if not isinstance(password, str) or not password or any(c in password for c in '\r\n\0'):
+                self._error = 'Enter a valid Wi-Fi password.'
+                self._push_update()
+                if self._password_widget is not None:
+                    self._password_widget.grab_focus()
+                return
         fix = load_network_fixture()
         if fix is not None:
-            if mode == 'password' and not entry.get('saved'):
-                if not isinstance(password, str) or not password or any(c in password for c in '\r\n\0'):
-                    self._error = 'Enter a valid Wi-Fi password.'
-                    self._push_update()
-                    return
             for n in fix.get('networks') or ():
                 is_target = n.get('ssid') == ssid
                 n['connected'] = is_target
@@ -1633,6 +1640,8 @@ class NetworkControls(_ConnectivityPopoverBase):
             self.settings.refresh_once()
             return
 
+        retry_prompt = dict(entry) if (mode == 'password' and not entry.get('saved')) else None
+        self._clear_prompt()
         self._busy = True
         self._connecting_ssid = ssid
         self._push_update()
@@ -1645,10 +1654,14 @@ class NetworkControls(_ConnectivityPopoverBase):
             self._connecting_ssid = ''
             if task.exception():
                 self._error = wifi.redact_error(task.exception(), secret=password)
+                if retry_prompt is not None and self._prompt_entry is None and self.is_open():
+                    self._prompt_entry = retry_prompt
             else:
                 self._clear_prompt()
             self.settings.refresh_once()
             self.refresh_popover()
+            if self._error and self._password_widget is not None:
+                self._password_widget.grab_focus()
             return False
 
         self.settings.pool.submit(run).add_done_callback(lambda task: GLib.idle_add(finish, task))
@@ -1745,7 +1758,7 @@ class NetworkControls(_ConnectivityPopoverBase):
         return False
 
     def _on_network_clicked(self, entry):
-        if entry.get('connected'):
+        if entry.get('connected') or (self._busy and self._connecting_ssid):
             return
         mode = entry.get('joinMode') or wifi.join_mode(entry.get('security', ''), False)
         if entry.get('saved') or mode == 'open':
@@ -1792,7 +1805,11 @@ class NetworkControls(_ConnectivityPopoverBase):
         name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         name_lbl.get_style_context().add_class('conn-name')
         info.pack_start(name_lbl, False, False, 0)
-        sub_txt = 'Connected' if connected else ('Saved' if entry.get('saved') else str(entry.get('security') or 'Open'))
+        is_connecting = not connected and bool(ssid) and self._connecting_ssid == ssid
+        sub_txt = (
+            'Connected' if connected else
+            ('Connecting…' if is_connecting else ('Saved' if entry.get('saved') else str(entry.get('security') or 'Open')))
+        )
         sub_lbl = Gtk.Label(label=sub_txt, xalign=0)
         sub_lbl.get_style_context().add_class('conn-meta')
         info.pack_start(sub_lbl, False, False, 0)
@@ -1802,9 +1819,10 @@ class NetworkControls(_ConnectivityPopoverBase):
             badge = Gtk.Label(label='✓')
             badge.get_style_context().add_class('conn-chip')
             row.pack_end(badge, False, False, 0)
-        elif self._connecting_ssid == ssid:
+        elif is_connecting:
             spin = Gtk.DrawingArea()
             spin.set_size_request(18, 18)
+            spin.set_valign(Gtk.Align.CENTER)
             s_fg = _rgb01(pal['accent_outline'], 1.0)
             spin.connect('draw', lambda _a, ctx, _fg=s_fg: (
                 _draw_clover_spinner(ctx, 9.0, 9.0, 14.0, self._spin_phase, self._is_reduced(), _fg), True)[1])
@@ -2024,6 +2042,8 @@ class NetworkControls(_ConnectivityPopoverBase):
         if st['error']:
             err_lbl = Gtk.Label(label=st['error'], xalign=0)
             err_lbl.set_line_wrap(True)
+            err_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            err_lbl.set_max_width_chars(36)
             err_lbl.get_style_context().add_class('conn-error')
             self.content.pack_start(err_lbl, False, False, 0)
 

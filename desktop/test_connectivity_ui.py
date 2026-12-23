@@ -541,6 +541,136 @@ class ConnectivityUnitTests(unittest.TestCase):
         self.assertNotIn(secret, wifi.redact_error(RuntimeError(f'failed: {secret}'), secret=secret))
         self.assertNotIn(secret, wifi.redact_error(ValueError(f'bad {secret}'), secret=secret))
 
+    def test_network_controls_gtk_connecting_spinner_and_retry(self):
+        from concurrent.futures import Future
+        import status_controls as sc
+
+        fake_settings = Mock()
+        fake_settings.desktop = None
+        fake_settings.popover = None
+        fake_settings.power_controls = None
+        fake_settings.bluetooth_controls = None
+        fake_settings.continuity_service = None
+        fake_settings.appearance = None
+        fake_settings.data = {
+            'manager': True,
+            'device': 'wlan0',
+            'deviceType': 'wifi',
+            'connection': 'Studio Wi-Fi',
+            'ip': '192.168.1.42',
+            'internet': 'Full',
+            'wifiHardware': True,
+            'wireless': True,
+            'wifiAllowed': True,
+            'vpns': [],
+        }
+
+        submitted = []
+
+        def fake_submit(fn):
+            fut = Future()
+            submitted.append((fn, fut))
+            return fut
+
+        fake_settings.pool.submit.side_effect = fake_submit
+        net = sc.NetworkControls(fake_settings)
+        self.addCleanup(net.hide)
+        net._networks = [
+            {
+                'ssid': 'Studio Wi-Fi', 'bssid': '00:11:22:33:44:01', 'signal': 90,
+                'bars': 4, 'security': 'WPA2', 'secured': True, 'connected': True,
+                'saved': True, 'uuid': 'uuid-studio', 'joinMode': 'connected',
+            },
+            {
+                'ssid': 'Neighbor Net', 'bssid': '00:11:22:33:44:04', 'signal': 64,
+                'bars': 3, 'security': 'WPA2', 'secured': True, 'connected': False,
+                'saved': False, 'uuid': '', 'joinMode': 'password',
+            },
+        ]
+
+        # Build GTK container directly without requiring a live layer-shell compositor
+        win = net.window = Gtk.OffscreenWindow()
+        net.card = Gtk.EventBox()
+        net.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        net.card.add(net.content)
+        win.add(net.card)
+        win.show_all()
+
+        with patch.object(sc, 'load_network_fixture', return_value=None), \
+             patch.object(sc, 'reduced_motion', return_value=False):
+            # 1. Click unsaved WPA2 network -> opens password prompt
+            target = net._networks[1]
+            net._on_network_clicked(target)
+            self.assertIsNotNone(net._password_widget)
+            self.assertEqual(net._prompt_entry['ssid'], 'Neighbor Net')
+
+            # 2. Empty submit validates synchronously without spawning worker
+            net._password_widget.set_text('')
+            net._submit_prompt()
+            self.assertEqual(len(submitted), 0)
+            self.assertEqual(net._error, 'Enter a valid Wi-Fi password.')
+            self.assertIsNotNone(net._password_widget)
+
+            # 3. Valid password submit arms spinner timer without AttributeError,
+            #    hides prompt while connecting, exposes "Connecting…" in AT-SPI,
+            #    and blocks duplicate submissions.
+            net._password_widget.set_text('CorrectHorseBatteryStaple')
+            net._submit_prompt()
+            self.assertEqual(len(submitted), 1)
+            self.assertEqual(net._connecting_ssid, 'Neighbor Net')
+            self.assertIsNone(net._prompt_entry)
+            self.assertEqual(len(net._spinner_areas), 1)
+            self.assertNotEqual(net._spin_timer, 0)
+            self.assertTrue(net.content.get_visible())
+            acc_names = [w.get_accessible().get_name() for w in net._focusables]
+            self.assertIn('Neighbor Net, Connecting…', acc_names)
+
+            # Advance spinner tick and trigger status update mid-connect
+            phase0 = net._spin_phase
+            self.assertTrue(net._tick_spinner())
+            self.assertNotEqual(net._spin_phase, phase0)
+            net.on_status_updated()
+            self.assertEqual(len(net._spinner_areas), 1)
+            self.assertNotEqual(net._spin_timer, 0)
+
+            # Duplicate connect call while busy is ignored
+            net.connect_wifi(target, password='SecondAttemptIgnored')
+            self.assertEqual(len(submitted), 1)
+
+            # 4. Simulate failed join -> restores password prompt for immediate retry
+            _fn, join_fut = submitted.pop(0)
+            join_fut.set_exception(RuntimeError('Secrets were required'))
+            _pump_until(lambda: not net._connecting_ssid)
+            # Complete the follow-up refresh_popover probe future if queued
+            while submitted:
+                _pfn, pfut = submitted.pop(0)
+                pfut.set_result((net._networks, []))
+            _pump_until(lambda: not net._busy)
+            self.assertEqual(net._spin_timer, 0)
+            self.assertEqual(len(net._spinner_areas), 0)
+            self.assertIsNotNone(net._prompt_entry)
+            self.assertEqual(net._prompt_entry['ssid'], 'Neighbor Net')
+            self.assertIsNotNone(net._password_widget)
+            self.assertIn('NetworkManager could not complete', net._error)
+
+        # 5. Reduce Motion keeps spinner stationary (no 40ms timer)
+        with patch.object(sc, 'load_network_fixture', return_value=None), \
+             patch.object(sc, 'reduced_motion', return_value=True):
+            net._password_widget.set_text('CorrectHorseBatteryStaple')
+            net._submit_prompt()
+            self.assertEqual(net._connecting_ssid, 'Neighbor Net')
+            self.assertEqual(len(net._spinner_areas), 1)
+            self.assertEqual(net._spin_timer, 0)
+            _fn, join_fut = submitted.pop(0)
+            join_fut.set_result('ok')
+            _pump_until(lambda: not net._connecting_ssid)
+            while submitted:
+                _pfn, pfut = submitted.pop(0)
+                pfut.set_result((net._networks, []))
+            _pump_until(lambda: not net._busy)
+            self.assertIsNone(net._prompt_entry)
+            self.assertEqual(net._error, '')
+
 
 def _sample_bt_settings_state(**overrides):
     bt = {
