@@ -486,7 +486,11 @@ The quoted excerpt also appears as an editable draft for the new provider sessio
 
 The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available.
 
-The prompt keeps the last 100 eligible commands in memory. **↑**, **Ctrl+R** and `/history TEXT` use the same list. Commands such as `/open Editor`, `/help windows` and `/audio volume 35` stay in memory only, even in a named session. Switching sessions or closing Lumen drops those entries. Named sessions restore only the commands [saved with the session](#save-and-resume-a-session). Recall excludes prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and file paths apart from widget validation. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
+The prompt keeps the last 100 eligible commands in memory. **↑**, **Ctrl+R** and `/history TEXT` use the same list. Try `/files`, then `/files ~/Work`. Press **↑** to recall `/files ~/Work` and **↑** again to recall `/files`.
+
+Lumen keeps `/files` commands with their original paths and quoting in memory only, even in a named session. The same applies to `/open Editor`, `/help windows` and `/audio volume 35`. Switching sessions or closing Lumen drops those entries. Named sessions restore only the commands [saved with the session](#save-and-resume-a-session).
+
+Recall excludes prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and paths outside `/files` and widget validation. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
 
 ## Developer tools
 

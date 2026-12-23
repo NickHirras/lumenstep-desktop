@@ -62,8 +62,10 @@ def parse(text):
 
 def local_recall(argv):
     """Additional desktop commands for this prompt only. Never save their arguments."""
-    # Keep messages, paths, device identifiers and connection details out of
-    # recall. The narrower named-session rules live in console_sessions.
+    # Keep the original /files command editable, including path quoting.
+    # It stays private for transcript echo and named-session storage.
+    if argv[:1] == ['files']:
+        return len(argv) <= 2
     if any('/' in word for word in argv[1:]):
         return False
     match argv:

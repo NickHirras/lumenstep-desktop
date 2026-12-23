@@ -136,8 +136,39 @@ class Composer(unittest.TestCase):
         self.keys('y')
         self.fetch.assert_any_call(['jobs', 'cancel', 'task-1'], interactive=True)
 
+    def test_files_history_recalls_each_command_without_saving_paths(self):
+        v = self.view
+        self.submit('/session Studio')
+        self.submit('/help')
+        commands = ['/files', '/files ~/Work', '/files "~/Work/Demo Project/README.md"']
+        for line in commands:
+            self.submit(line)
+        self.fetch.reset_mock()
+        for line in reversed(commands):
+            self.keys(curses.KEY_UP)
+            self.assertEqual(v.line, line)
+        self.keys(curses.KEY_UP)
+        self.assertEqual(v.line, '/help')
+        self.keys(curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_DOWN)
+        self.assertEqual(v.line, commands[-1])
+        self.fetch.assert_not_called()
+        self.keys('\n')
+        self.fetch.assert_any_call(['files', '~/Work/Demo Project/README.md'], interactive=True)
+        self.keys('\x12', *'README', '\n')
+        self.assertEqual(v.line, commands[-1])
+        self.submit('/history Work')
+        self.assertEqual([line for _, line in v.rows[-2:]], commands[1:])
+        self.submit('/theme dark')
+        saved = next(Path(self.home).rglob('Studio.json')).read_text()
+        self.assertNotIn('/files', saved)
+        self.assertNotIn('Work', saved)
+        self.submit('/session off')
+        self.assertFalse(v.history)
+        self.submit('/session Studio')
+        self.assertEqual(v.history, ['/help', '/theme dark'])
+
     def test_private_arguments_do_not_enter_prompt_recall(self):
-        for line in ('/ask private', '/notify private', '/logs --find private', '/files /private',
+        for line in ('/ask private', '/notify private', '/logs --find private', '/files /one /two',
                      '/apps /private', '/assistant search private', '/agents private',
                      '/network vpn connect private', '/bluetooth connect private',
                      '/scene edit Test document private', '/widgets create private',
