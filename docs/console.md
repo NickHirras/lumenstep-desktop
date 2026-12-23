@@ -105,7 +105,7 @@ Every launch starts in private mode. To save a workspace for later, try these co
 
 Use `/session list` to choose a name. `/pin list` and `/bookmark list` number your saved items. Review a removal with `/pin remove 1`, `/bookmark remove 1` or `/session forget Studio`. Forgetting a console session leaves workflows and Assistant conversations intact.
 
-A named session stores up to 100 eligible commands, 16 pins, 16 bookmarks and one Assistant thread ID. Bookmarks save aggregate counts when available. The console stores no transcript, message bodies, window titles or device identifiers in these files. A workflow pin includes its name. Files live under `$XDG_STATE_HOME/lumenstep/console-sessions` (normally `~/.local/state/lumenstep/console-sessions`) with owner-only access. Up to 32 names are available.
+A named session stores up to 100 eligible commands, 16 pins, 16 bookmarks and one Assistant thread ID. Bookmarks save aggregate counts when available. The console stores no transcript, message bodies, window titles or device identifiers in these files. A workflow pin includes its name. Recalled `/widgets show` and `/widgets validate` commands include the widget ID or path you typed. Use private mode to keep a path out of the file. Files live under `$XDG_STATE_HOME/lumenstep/console-sessions` (normally `~/.local/state/lumenstep/console-sessions`) with owner-only access. Up to 32 names are available.
 
 ## Make a custom slash command
 
@@ -192,6 +192,10 @@ From a shell, `lumen recipe list`, `lumen recipe show Focus` and `lumen recipe r
 | Keep awake for two hours | `/power awake 2h` |
 | Switch to power saver | `/power profile power-saver` |
 | Set brightness to 60 percent | `/power brightness 60` |
+| Hide or show desktop widgets | `/widgets disable` or `/widgets enable` |
+| Toggle Quick Peek | `/widgets peek` |
+
+Type the widget steps as commands. The English parser does not recognize them.
 
 Use quotes for names containing punctuation or words such as “and”. Notes must be readable, non-executable `.md` or `.txt` files without symlinks. Bare names use the document picker below. The shell checks file identity without reading the contents. A unique partial Bluetooth name works. The resolved ID is visible before approval.
 
@@ -249,6 +253,35 @@ Type `/scene edit Writing ` with a trailing space to choose a field. Edits chang
 
 Use `off` for launch, document or audio to clear that option. The scene file stores the chosen document’s absolute path and saved audio device IDs. Choose a readable, non-executable `.txt` or `.md` file without symlinks. Editor can also recover its own tabs. A replacement window, an ambiguous launch, or an unavailable device can prevent a restore. Read the skipped items in the result. Undo leaves newly opened apps and documents running.
 
+## Manage desktop widgets
+
+Type `/widgets` to see each placed widget with its ID, size, position, scene and state. Press **Tab** for actions on those widgets. A **covered** widget is behind a window, a **parked** one is waiting for its scene, workspace or moment, and a **hidden** one is off with the rest. [Desktop Widgets](hig/widgets.md) explains how widgets behave.
+
+| Command | What happens |
+| --- | --- |
+| `/widgets show ID` | Show the settings, what the widget reads and contacts, when it wakes and when it last updated |
+| `/widgets disable` and `/widgets enable` | Hide or show every widget. The layout and settings stay. `off` and `on` also work |
+| `/widgets peek` | Toggle Quick Peek |
+| `/widgets browse` | Open Browse Widgets |
+| `/widgets create Countdown to Mom's birthday` | Draft a widget and open it in Studio for review. Leave out the description to start in Studio |
+| `/widgets validate PATH` | Check a widget’s fields, contrast and all 12 layout cells |
+| `/widgets import PATH` | Preview a `.lumenwidget` bundle or widget folder in Studio. Nothing is placed or granted until you add it |
+| `/widgets scene ID Writing` | Show a widget only while the Writing scene is active. Use `all` for every scene |
+| `/widgets remove ID` and `/widgets undo` | Remove a widget at once, or restore the last one removed |
+
+Pin a widget to a saved scene, then use `/scene show Writing` to see its name with the layout. If a widget’s own design names a scene, change it in Studio.
+
+### Check a widget before sharing it
+
+`lumen widgets validate` runs on this device without a desktop, network or account, so it also works over SSH and in build scripts. Give it a folder containing `widget.json` and an optional `source.py`, a JSON manifest, or a `.lumenwidget` bundle.
+
+```sh
+lumen widgets validate ./Clock
+lumen widgets validate Clock.lumenwidget --json
+```
+
+It checks the syntax of `source.py` without running it. A valid widget returns zero. An invalid one returns 1 and lists each problem as `path: error — fix`. JSON includes `valid`, `elapsed_ms`, `cells_passed`, `cell_count`, `contrast`, `errors` and `cells`. A missing file or wrong usage returns 2 with an `error`. Approval to combine private data with network access belongs to one desktop, so validation ignores it, as import does.
+
 ## Reuse a sequence
 
 ```text
@@ -260,7 +293,7 @@ Use `off` for launch, document or audio to clear that option. The scene file sto
 /run Morning
 ```
 
-Actions happen as you record them. Look for a recorded step number. Lumen keeps up to 32 successful app launches, named workspace switches, output audio, quiet, theme and settings actions. Recording excludes typing, passwords, prompts, file contents, capture, developer commands and transient window IDs. Use `/record cancel` to discard the recording. Completed actions remain in effect. Review the steps before replaying. A failure stops the sequence and reports how far it got. Workflows are JSON lists of arguments in `$XDG_CONFIG_HOME/lumenstep/workflows/`. Use `/workflow list`, `/workflow show Morning` or `/workflow rename Morning Weekday` to manage recordings. Renaming preserves the steps and refuses to replace an existing name. `/workflow remove Weekday` shows the steps before removing the file. Escape keeps the recording. An edited or replaced recording needs a fresh review. From the shell use `lumen workflow remove Weekday --dry-run` first. Omitting `--dry-run` removes it immediately.
+Actions happen as you record them. Look for a recorded step number. Lumen keeps up to 32 successful app launches, named workspace switches, output audio, quiet, theme, settings and widget visibility actions. Recording excludes typing, passwords, prompts, file contents, capture, developer commands and transient window IDs. Use `/record cancel` to discard the recording. Completed actions remain in effect. Review the steps before replaying. A failure stops the sequence and reports how far it got. Workflows are JSON lists of arguments in `$XDG_CONFIG_HOME/lumenstep/workflows/`. Use `/workflow list`, `/workflow show Morning` or `/workflow rename Morning Weekday` to manage recordings. Renaming preserves the steps and refuses to replace an existing name. `/workflow remove Weekday` shows the steps before removing the file. Escape keeps the recording. An edited or replaced recording needs a fresh review. From the shell use `lumen workflow remove Weekday --dry-run` first. Omitting `--dry-run` removes it immediately.
 
 ### Change a step
 
@@ -312,6 +345,7 @@ The last command prints an initial snapshot and changed snapshots until Ctrl+C. 
 | Use existing controls | `lumen audio volume 35`, `lumen audio input mute`, `lumen power awake 2h`, `lumen network open`, `lumen displays open` |
 | Check activity and privacy | `lumen jobs`, `lumen jobs show ID`, `lumen privacy`, `lumen notifications open` |
 | Capture or inspect | `lumen capture screenshot --window Editor`, `lumen capture inspect --window active` |
+| Manage [desktop widgets](#manage-desktop-widgets) | `lumen widgets --json`, `lumen widgets disable`, `lumen widgets import Clock.lumenwidget`, `lumen widgets scene ID Writing` |
 | Post a silent history entry | `make build && lumen notify "Build complete"` |
 | Open a private text file in Editor | `git diff \| lumen open --stdin --app Editor` |
 | Investigate a failed login | `lumen doctor session`, `lumen recover`, `lumen logs --find supervisor`, `lumen packages` |

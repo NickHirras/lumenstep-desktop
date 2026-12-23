@@ -49,14 +49,16 @@ def parse(text):
         return ['plan', raw[5:]]
     if raw.startswith('ask '):
         return ['ask', raw[4:]]
+    if raw.startswith('widgets create '):
+        # An apostrophe is part of the description, not an open quote.
+        return ['widgets', 'create', raw[15:].strip()]
     return shlex.split(raw)
 
 
 def actions(data):
     """Offer commands for the exact returned IDs. Completion never submits them."""
     yield from console_services.device_actions(data)
-    if 'comparisons' in data:
-        yield from data['actions']
+    yield from data.get('actions', ())
     for w in data.get('windows', ()):
         target = f"@{w['id']}"
         yield f'/windows focus {target}', w['title']

@@ -8,6 +8,7 @@ import shlex
 
 import console_plans as plans
 import console_storage as storage
+import console_widgets
 import console_workflows as workflows
 
 _LIMIT = 64
@@ -21,7 +22,8 @@ _FIELDS = {
     ('bluetooth', 'disconnect'): 'device', ('power', 'awake'): 'duration',
     ('power', 'profile'): 'profile', ('power', 'brightness'): 'brightness',
 }
-_LITERAL = (('audio', 'mute'), ('audio', 'unmute'), ('power', 'saver', 'on'), ('power', 'saver', 'off'))
+_LITERAL = (('audio', 'mute'), ('audio', 'unmute'), ('power', 'saver', 'on'), ('power', 'saver', 'off'),
+            *(('widgets', word) for word in (*console_widgets.VISIBILITY, 'peek')))
 # The English parser needs concrete values for these settings. Compare two
 # parses so a literal "30m" elsewhere in the request cannot become a variable.
 _PROBES = {'{duration}': ('30m', '1h'), '{volume}': ('20', '40'), '{theme}': ('light', 'dark'),
@@ -85,7 +87,7 @@ def _validate(steps):
             continue
         field = _FIELDS.get(tuple(step[:-1]))
         if not field:
-            raise ValueError(f'Step {i} cannot be saved. Use apps, workspaces, scenes, theme, quiet, audio, power or Bluetooth.')
+            raise ValueError(f'Step {i} cannot be saved. Use apps, workspaces, scenes, theme, quiet, audio, power, widgets or Bluetooth.')
         value = step[-1]
         if value == '{' + field + '}':
             if field not in params:

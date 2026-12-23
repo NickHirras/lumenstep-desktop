@@ -17,6 +17,7 @@ import console_events
 import console_local
 import console_refs
 import console_services
+import console_widgets
 import console_workflows as workflows
 from console_services import COMMAND_HELP, KEYS
 
@@ -41,7 +42,8 @@ HELP = {
     'watch': ('TOPIC', 'Follow changes until Esc or Ctrl+C'),
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),
     'assistant': ('[list|search TEXT|read ID|open ID]', 'Find or resume an Assistant conversation'),
-    'widgets': ('[list|browse|create [PROMPT]|peek|remove ID]', 'Browse, create and manage Desktop Widgets'),
+    'widgets': ('[list|show ID|enable|disable|peek|browse|create [PROMPT]|validate PATH|import PATH|scene ID SCENE|remove ID|undo]',
+                'Inspect, create and arrange Desktop Widgets'),
     'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
     'chats': ('[SEARCH]', 'Search and organize conversations'),
     'agents': ('[SEARCH]', 'Monitor background conversations'),
@@ -83,7 +85,7 @@ CHOICES = {
     'settings': ('get', 'set', 'open'), **console_services.DEVICE_CHOICES,
     'displays': ('open',),
     'jobs': ('show', 'cancel'), 'assistant': ('list', 'search', 'read', 'open'),
-    'widgets': ('list', 'browse', 'create', 'peek', 'remove'),
+    'widgets': console_widgets.SUBCOMMANDS,
     'theme': ('light', 'dark', 'auto'), 'watch': WATCH, 'events': WATCH,
     'notifications': ('open',), 'help': tuple(HELP), 'logs': ('list',),
     'quiet': ('on', 'off', '30m', '1h', '2h'),
@@ -238,12 +240,13 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
                 rows[str(len(steps)+1)] = ('', 'Append')
             return rows
         if args[0] == 'insert':
-            allowed = ('open', 'workspace', 'theme', 'quiet', 'settings', 'audio')
+            allowed = ('open', 'workspace', 'theme', 'quiet', 'settings', 'audio', 'widgets')
             if len(args) == 3:
                 return allowed
-            if len(args) == 4 and args[3] in ('workspace', 'settings', 'audio'):
+            if len(args) == 4 and args[3] in ('workspace', 'settings', 'audio', 'widgets'):
                 return {'workspace': ('switch',), 'settings': ('open', 'set'),
-                        'audio': ('volume', 'mute', 'unmute', 'use')}[args[3]]
+                        'audio': ('volume', 'mute', 'unmute', 'use'),
+                        'widgets': ('enable', 'disable', 'peek')}[args[3]]
             if args[3] in allowed:
                 return candidates(args[3:], fetch, reference=reference)
     if cmd == 'run' and not args:
@@ -260,6 +263,14 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
                 'dock.size': ('small', 'medium', 'large'), 'dock.dodge': ('on', 'off')}.get(args[1], ())
     if not args:
         return CHOICES.get(cmd, ())
+    if cmd == 'widgets':
+        if args in (['show'], ['remove'], ['scene']):
+            return {w['id']: ('', w['name']) for w in fetch(['widgets', 'list'])['widgets']}
+        if len(args) == 2 and args[0] == 'scene':
+            return ['all', *fetch(['scene'])['scenes']]
+        if args in (['validate'], ['import']):
+            return console_widgets.paths(archives=args == ['import'])
+        return ()
     if len(args) == 1:
         if cmd == 'windows' and args[0] in ('tile', 'focus', 'move'):
             return {f"@{w['id']}": ('', w['title'] or w['app_id']) for w in fetch(['windows'])['windows']}
@@ -321,6 +332,12 @@ def usage(args):
             lines.extend(['TIME · 30m, 1h or 2h. Keep Awake prevents automatic sleep and still locks the screen.',
                           'Keep Unlocked also pauses the idle lock. Use --dry-run to review it first.',
                           'In Lumen, /power opens a live view. Use /undo plan to reverse planned changes.'])
+        if cmd == 'widgets':
+            lines.extend(['Use validate PATH anywhere, even without a desktop. PATH is a widget folder, a JSON manifest',
+                          'or a .lumenwidget bundle. An invalid widget returns 1. Add --json for scripts.',
+                          'import PATH opens a preview in Studio. Nothing is added or granted until you approve it.',
+                          'disable hides every widget and keeps the layout. on and off also work.',
+                          'scene ID all shows a widget in every scene again.'])
         if cmd == 'capture':
             lines.append('See lumen-capture COMMAND --help for capture options.')
     else:
@@ -428,6 +445,8 @@ def execute(argv, *, interactive=False):
         if interactive or args not in (['--stdin'], ['--stdin', '--app', 'Editor']):
             raise ValueError('From your shell, pipe text to lumen open --stdin --app Editor.')
         return piped_text()
+    if verb == 'widgets':
+        return console_widgets.run(args, rpc)
     if verb == 'files':
         if len(args) > 1:
             raise ValueError('Choose one file or folder.')
@@ -532,7 +551,8 @@ def main(args):
                 return 1
             return subprocess.call(data['exec'], cwd=data['checkout'])
         emit(data, as_json)
-        return int(bool(data.get('error')) or (args[0] in ('plan', 'recipe') and data.get('ready') is False))
+        return int(bool(data.get('error')) or (args[0] in ('plan', 'recipe') and data.get('ready') is False)
+                   or (args[0] == 'widgets' and data.get('valid') is False))
     except (ValueError, RuntimeError, OSError, EOFError) as exc:
         emit({'error': str(exc)}, as_json)
         return 2 if isinstance(exc, ValueError) else 1

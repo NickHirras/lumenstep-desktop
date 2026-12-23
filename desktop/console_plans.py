@@ -111,6 +111,8 @@ def _kind(argv):
     """Name the setting a step changes. Battery Saver also selects the power mode."""
     if argv[0] == 'power' and len(argv) == 3:
         return {'profile': 'power mode', 'saver': 'power mode'}.get(argv[1], argv[1])
+    if argv[0] == 'widgets':
+        return 'Quick Peek' if argv[1:] == ['peek'] else 'widgets'
     return argv[0]
 
 
@@ -148,7 +150,7 @@ def prepare(commands, fetch):
     for argv, error in entries:
         kind = _kind(argv)
         if not error and kind in ('theme', 'quiet', 'audio', 'scene', 'workspace', 'brightness',
-                                  'power mode', 'awake') and counts[kind] > 1:
+                                  'power mode', 'awake', 'widgets', 'Quick Peek') and counts[kind] > 1:
             error = f'Keep just one {kind} step.'
         if not error and kind == 'workspace' and counts['scene']:
             error = 'A scene already targets a workspace. Choose one destination.'

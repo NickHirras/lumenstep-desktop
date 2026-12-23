@@ -8,6 +8,8 @@ import socket
 import subprocess
 import time
 
+TEMPLATE = 'up-next-calendar'
+
 
 def call(*args, ok=True, text=None):
     proc = subprocess.run(['lumen', *args, '--json'], input=text, text=True,
@@ -36,6 +38,42 @@ def event(proc, topic):
 
 def stream(topic):
     return subprocess.Popen(['lumen', 'events', topic, '--json'], stdout=subprocess.PIPE, bufsize=0)
+
+
+def place_widget(runtime):
+    # The console drafts and previews. Placing a widget is a choice made in Studio.
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.connect(str(runtime/'lumen-widgets.sock'))
+        peer.sendall(json.dumps(dict(op='place_template', template_id=TEMPLATE)).encode() + b'\n')
+        wait_for(lambda: call('widgets')['widgets'])
+
+
+def check_widgets():
+    widget, = call('widgets')['widgets']
+    wid = widget['id']
+    assert call('widgets', 'show', wid)['widget']['name'] == widget['name']
+    assert not call('widgets', 'disable')['enabled']
+    assert call('widgets')['widgets'][0]['state'] == 'hidden'
+    assert call('widgets', 'enable')['enabled']
+    assert call('widgets', 'peek')['quick_peek']
+    assert not call('widgets', 'peek')['quick_peek']
+    call('widgets', 'scene', wid, 'Writing')
+    assert call('scene', 'show', 'Writing')['widgets'] == [dict(id=wid, name=widget['name'])]
+    call('widgets', 'scene', wid, 'Missing', ok=False)
+    call('widgets', 'remove', wid)
+    assert not call('widgets')['widgets']
+    assert call('widgets', 'undo')['restored'] == wid
+    assert call('widgets')['widgets'][0]['scene'] == 'Writing'
+    draft = call('widgets', 'create', 'A countdown to the field trip')
+    assert draft['validation']['valid'] and draft['validation']['cells_passed'] == 12
+    wait_for(lambda: any(w['app_id'] == 'LumenWidgets' for w in call('windows')['windows']))
+    path = Path('/tmp/Shared.lumenwidget')
+    path.write_text(json.dumps(dict(format='lumenwidget/1', bundle=draft['draft'], source_py=None)))
+    assert call('widgets', 'validate', str(path))['valid']
+    assert call('widgets', 'import', str(path))['name'] == draft['draft']['name']
+    path.write_text(json.dumps(dict(format='lumenwidget/1', bundle=dict(draft['draft'], empty=''))))
+    assert not call('widgets', 'validate', str(path), ok=False)['valid']
+    assert len(call('widgets')['widgets']) == 1
 
 
 def main():
@@ -690,6 +728,10 @@ def main():
     expect('Remove bookmark')
     type_in('y')
     assert not call('comparisons')['comparisons']
+    place_widget(runtime)
+    type_in('/widgets', 'Return')
+    expect('Desktop widgets on')
+    shot('widgets')
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())
@@ -717,7 +759,9 @@ def main():
     wait_for(lambda: any(w['app_id'] == 'LumenAssistant' for w in call('windows')['windows']))
     thread = call('assistant', 'list')['threads'][0]
     assert not thread['running'] and not call('assistant', 'read', thread['id'])['messages']
-
+    check_widgets()
+    time.sleep(.6)
+    shot('widgets-import')
 
 
 if __name__ == '__main__':
