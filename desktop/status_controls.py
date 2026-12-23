@@ -311,6 +311,10 @@ class PowerControls:
         self.popup = PowerPopover(self, button)
         self.popup.show()
 
+    def sync_appearance(self):
+        if self.popup is not None:
+            self.popup.sync_appearance()
+
     def native(self, layers, message):
         if message['kind'] == 'powerControls':
             if (not self.output or self.output not in layers.sizes or self.layers is not layers
@@ -525,7 +529,11 @@ class PowerPopover:
         self.detail.set_tooltip_text(', '.join(state['autoAwakeReasons']) or None)
         self.detail.set_visible(bool(state['stayAwakeDetail']))
 
+    def sync_appearance(self):
+        self.css.load_from_data(_choice_css(_conn_palette(self.owner.settings)))
+
     def update(self, state):
+        self.sync_appearance()
         self.summary.set_markup('<b>' + GLib.markup_escape_text(state['summary']) + '</b>')
         self.source.set_text(power.power_caption(state))
         self.gauge.set_visible(state['hasBattery'] and state['capacity'] is not None)

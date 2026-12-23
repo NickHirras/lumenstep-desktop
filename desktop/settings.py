@@ -1622,6 +1622,9 @@ class Settings:
         net = getattr(self, 'network_controls', None)
         if net is not None:
             net.sync_appearance()
+        pwr = getattr(self, 'power_controls', None)
+        if pwr is not None:
+            pwr.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences

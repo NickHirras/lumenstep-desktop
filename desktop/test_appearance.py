@@ -299,6 +299,37 @@ class AppearancePaneGtkTests(unittest.TestCase):
             popup.destroy()
             Gtk.StyleContext.remove_provider_for_screen(screen, provider)
 
+    def test_popover_spinbutton_and_entry_follow_light_and_dark_palette(self):
+        provider = Gtk.CssProvider()
+        screen = Gdk.Screen.get_default()
+        Gtk.StyleContext.add_provider_for_screen(screen, provider, 950)
+        try:
+            for scheme in ('light', 'dark'):
+                provider.load_from_data(appearance.build_shell_css(scheme).encode())
+                pal = appearance.compute_palette(scheme)
+                window = Gtk.Window()
+                self._windows.append(window)
+                anchor = Gtk.Button(label='Power')
+                window.add(anchor)
+                window.show_all()
+                popup = appearance.panel_popover(anchor)
+                card = Gtk.Box()
+                spin = Gtk.SpinButton.new_with_range(1, 100, 1)
+                entry = Gtk.Entry()
+                card.add(spin)
+                card.add(entry)
+                popup.add(card)
+                popup.show_all()
+                popup.popup()
+                _pump_gtk(0.1)
+                for widget in (spin, entry):
+                    self.assertEqual(_rgba_to_rgb255(_bg_rgba(widget)), pal['input_bg'])
+                    self.assertEqual(_rgba_to_rgb255(_fg_rgba(widget)), pal['fg_primary'])
+                popup.popdown()
+                popup.destroy()
+        finally:
+            Gtk.StyleContext.remove_provider_for_screen(screen, provider)
+
     def test_css_parses_cleanly_across_all_combinations(self):
         screen = Gdk.Screen.get_default()
         self.assertIsNotNone(screen)

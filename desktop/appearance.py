@@ -961,10 +961,12 @@ popover.panel-popup > box {{
     border-radius: 14px;
     padding: 12px;
 }}
-popover label {{
+popover label,
+#bar popover label {{
     color: {c['fg']};
 }}
-popover .note {{
+popover .note,
+#bar popover .note {{
     color: {c['fg_note']};
     font-size: {note_size}px;
 }}
@@ -972,7 +974,8 @@ popover separator {{
     background: {c['card_border']};
     min-height: 1px;
 }}
-popover button {{
+popover button,
+#bar popover button {{
     background: {c['btn_bg']};
     color: {c['btn_fg']};
     border: 1px solid transparent;
@@ -981,6 +984,14 @@ popover button {{
     text-shadow: none;
     transition: background-color 80ms ease-out, border-radius 80ms ease-out;
     padding: 6px 12px;
+}}
+popover button label,
+popover button > label,
+popover button image,
+#bar popover button label,
+#bar popover button > label,
+#bar popover button image {{
+    color: {c['btn_fg']};
 }}
 popover button:hover {{
     background: {c['btn_hover']};
@@ -1200,6 +1211,76 @@ popover switch slider {{
 }}
 popover switch image {{
     color: transparent;
+}}
+popover entry,
+popover spinbutton,
+popover spinbutton entry,
+popover spinbutton text {{
+    background: {c['input_bg']};
+    color: {c['fg']};
+    border-color: {c['input_border']};
+    caret-color: {c['accent_text']};
+    box-shadow: none;
+    text-shadow: none;
+    transition: none;
+    font-family: {css_family};
+    font-size: {size}px;
+}}
+popover entry {{
+    border: 1px solid {c['input_border']};
+    border-radius: 8px;
+    padding: 4px 10px;
+}}
+popover spinbutton {{
+    border: 1px solid {c['input_border']};
+    border-radius: 8px;
+    padding: 0;
+}}
+popover spinbutton entry {{
+    background: transparent;
+    border: none;
+    border-radius: 7px 0 0 7px;
+    padding: 0 6px;
+    min-height: 0;
+}}
+popover entry:focus,
+popover spinbutton:focus,
+popover spinbutton entry:focus {{
+    border-color: {c['accent_outline']};
+}}
+popover spinbutton button,
+#bar popover spinbutton button {{
+    background: transparent;
+    color: {c['fg_note']};
+    border: none;
+    border-left: 1px solid {c['input_border']};
+    border-radius: 0;
+    padding: 2px 7px;
+    min-width: 24px;
+}}
+popover spinbutton button image,
+#bar popover spinbutton button image {{
+    color: {c['fg_note']};
+}}
+popover spinbutton button.up,
+#bar popover spinbutton button.up {{
+    border-radius: 0 7px 7px 0;
+}}
+popover spinbutton button:hover,
+#bar popover spinbutton button:hover {{
+    background: {c['btn_hover']};
+    color: {c['btn_fg']};
+}}
+popover spinbutton button:hover image,
+#bar popover spinbutton button:hover image {{
+    color: {c['btn_fg']};
+}}
+popover spinbutton button:disabled,
+popover spinbutton:disabled,
+popover spinbutton entry:disabled,
+popover entry:disabled {{
+    background: {c['disabled_bg']};
+    color: {c['disabled_fg']};
 }}
 
 /* System Settings window & shared controls */
