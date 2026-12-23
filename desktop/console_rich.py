@@ -7,6 +7,12 @@ import unicodedata
 from console_cli import clean
 
 
+def resize_split(offset, key):
+    """Move the divider by four columns. None leaves unrelated keys unhandled."""
+    if key in ('\x02', '\x06'):
+        return max(-20, min(20, offset + (4 if key == '\x06' else -4)))
+
+
 def width(text):
     if text.isascii():
         return len(text)

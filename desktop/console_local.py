@@ -35,9 +35,9 @@ LOG_LIMIT = 128 * 1024
 CHECKPOINT_LIMIT = 4 * 1024 * 1024  # session_restore.MAX_BYTES
 
 
-def _developer(task):
+def _developer(task, root=None):
     # Never run Git, project Python or the launcher while listing tasks.
-    root = Path(os.getenv('LUMEN_SOURCE') or '.').expanduser().resolve()
+    root = Path(root or os.getenv('LUMEN_SOURCE') or '.').expanduser().resolve()
     launcher = root / 'lumen'
     ready = (str(root).isprintable() and not launcher.is_symlink() and launcher.is_file()
              and os.access(launcher, os.X_OK) and (root / 'desktop/shell.py').is_file()

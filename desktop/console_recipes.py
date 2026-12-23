@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Parameterized desktop plans. Only a reviewed Planner may run their steps."""
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shlex
 import stat
 
@@ -246,24 +244,8 @@ def _path(value):
     return path
 
 
-@contextmanager
-def _parent(path):
-    fd = os.open('/', os.O_DIRECTORY | os.O_PATH)
-    try:
-        for part in path.parts[1:-1]:
-            child = os.open(part, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        info = os.fstat(fd)
-        yield fd, (info.st_dev, info.st_ino)
-    except OSError:
-        raise ValueError('Check the local recipe path and permissions. Links are unsupported.') from None
-    finally:
-        os.close(fd)
-
-
 def _read_file(path):
-    with _parent(path) as (fd, _):
+    with storage.file_parent(path) as (fd, _):
         source = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
         try:
             info = os.fstat(source)
@@ -319,31 +301,13 @@ def _export(name, value):
                      ensure_ascii=False, indent=2).encode() + b'\n'
     if len(raw) > _BYTES:
         raise ValueError('Recipe file exceeds 64 KiB.')
-    with _parent(path) as (fd, parent):
-        try:
-            os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise ValueError('File already exists. Choose a new filename.')
+    publish = storage.prepare_export(path, raw)
 
     def write():
         with _directory() as fd:
             if _load(fd, name)[2] != original:
                 raise ValueError(_CHANGED)
-        with _parent(path) as (fd, current):
-            if current != parent:
-                raise ValueError('The destination folder changed. Review it again.')
-            temp = '.' + secrets.token_hex(16)
-            out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
-            try:
-                with os.fdopen(out, 'wb') as stream:
-                    stream.write(raw)
-                os.link(temp, path.name, src_dir_fd=fd, dst_dir_fd=fd)
-            except FileExistsError:
-                raise ValueError('File already exists. Choose a new filename.') from None
-            finally:
-                os.unlink(temp, dir_fd=fd)
+        publish()
         return dict(lines=[f'Exported recipe to {path}.'], actions=[])
 
     review = _preview(name, steps, params)

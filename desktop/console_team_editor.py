@@ -19,6 +19,7 @@ def validate(role, task):
 class Draft:
     def __init__(self, destination, assignment=None):
         self.destination = destination
+        self.compact_title = 'Ask each separately'
         self.context = None
         self.fields = list(assignment) if assignment else ['']
         self.labels = ('Role', 'Task') if assignment else ('Question',)
@@ -91,7 +92,7 @@ class Draft:
             view.screen.refresh()
             return
         cells = w-7
-        title = self.destination if len(self.fields) == 2 or w >= 55 else 'Ask each separately'
+        title = self.destination if len(self.fields) == 2 or w >= 55 else self.compact_title
         put(2, 2, clip(title, w-5), 'muted')
         rows = []
         for i, value in enumerate(self.fields):

@@ -23,6 +23,18 @@ The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debia
 * [Scenes](#try-a-scene) restore window layouts. [Recipes](#save-a-reusable-plan) let you reuse a plan with different values, and [named sessions](#save-and-resume-a-session) remember eligible commands and bookmarks.
 * [Terminal chat](#chat-in-terminal) shares conversations with Assistant. You can [review a screenshot](#attach-a-document-or-screenshot), [compare replies](#compare-replies-from-several-models) or [give models different roles](#ask-a-team).
 
+## Pick up where you left off
+
+The landscape on the welcome screen sits above a summary of your desktop. Enter [**/home**](console-home.md) to browse recent chats, requests from agents, scheduled workflows, pins and SSH favorites. Press **c** to choose and reorder sections. The live view refreshes every two seconds. The welcome screen takes a snapshot and stays idle.
+
+Press **Ctrl+P** at the main prompt to find a command. Type `hlth` for `/health` or search for a word in the description. On a wide screen, the right pane shows syntax and examples. Use the arrows or click to select a row. **Return**, **Tab** or a double-click fills the prompt. You can edit the command before running it. **Esc** returns to your original draft.
+
+Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
+
+In a chat, start an attachment with **Ctrl+V**, then use **Ctrl+O** in the path field. Selecting a file only fills the path. Reading it and sending it are separate steps. Outside that field **Ctrl+O** opens Assistant. **Ctrl+P** in chat still opens a pending question or permission request.
+
+Use **Ctrl+B** and **Ctrl+F** to move the divider in wide command, file, status and task board views. Narrowing the terminal collapses the second pane and preserves your selection.
+
 ## Keyboard basics
 
 Press **F1** at the command prompt or while drafting a chat message to see the shortcuts for that view. **Esc** returns to your draft.
@@ -31,6 +43,8 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | --- | --- |
 | **/** or **@** | Browse commands or choose a live target. Type to filter, move with **↑** and **↓**, then press **Tab** to fill the prompt. |
 | **→** or **Return** | **→** accepts a dimmed suggestion at the end of the line. **Return** submits the text in the prompt. |
+| **Ctrl+P** | Search command names and descriptions at the main prompt. |
+| **Ctrl+O** | Choose a local file or project folder at the main prompt. |
 | **Ctrl+R** | Search command history. **Return** or **Tab** recalls the selection. **Esc** restores your draft. |
 | **Shift+Return** | Insert a line break. Use **Ctrl+N** if your terminal treats **Shift+Return** as **Return**. |
 | **Page Up** and **Page Down** | Scroll through a long result or review. |
@@ -91,6 +105,8 @@ Type a command below without arguments. The view refreshes once a second while o
 The views hide details while screen sharing is active. Only a personal login samples system counters. Rate measurements need two samples. A dash indicates missing data. The graphs use local counters, so they generate no network traffic.
 
 ## Troubleshoot a problem
+
+Try “Why is my laptop running hot today?” or open [**/health**](console-health.md). Save a reading with `/health save Idle`, then run `/health compare Idle` while the laptop is busy. You can review a power mode change if one is available, export a report or put the readings into an unsent chat draft.
 
 Try **Why aren't my headphones working?** at the main prompt. Or type `/diagnose Why is Wi-Fi offline?`. Lumen checks the relevant local services and explains the evidence. For example, it can distinguish a muted output from a disconnected pair of headphones. Device names help it match headphones. If several match, choose the intended device yourself. Other topics include printing, storage, power and the desktop session.
 
@@ -384,6 +400,8 @@ Wide terminals show replies side by side. In a narrow window, use the arrows to 
 
 ### Ask a team
 
+To keep working with the same team, open [**/board Trails**](console-boards.md). Save roles and assignments, give the team instructions and add tasks. A handoff can include all answers from an earlier task. Each send needs a fresh review.
+
 Try `/team How should we plan a morning hike?` from the main prompt. Mark two or three distinct models with Space. The first model takes the **Designer** role and proposes a solution. The second is the **Critic** and challenges it. An optional third model acts as **Verifier** and suggests checks. Press **e** on a marked model to change its role and task. Use **Ctrl+K** in the task editor to insert a desktop summary for that model. [Try a battery investigation with individual assignments](console-teams.md).
 
 Press Return and review the exact instructions for each role. **y** starts an independent Safe Mode chat for each model. The instructions ask for advice only. The normal Desktop MCP and permission rules still apply. Each model gets the original question and its own assignment. Press Return on a result to continue with one member. Press **f** in the team view to review a new round for everyone. Each member receives its own prior answer. Use **[** and **]** to switch rounds.
@@ -449,6 +467,8 @@ The quoted excerpt also appears as an editable draft for the new provider sessio
 The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available. By default the console keeps up to 100 eligible commands in memory. Recall accepts a fixed set of command forms and omits prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and file paths. `/history TEXT` filters that list. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
 
 ## Developer tools
+
+Use [**/project PATH**](console-project.md) to choose a checkout. Browse local branches and patches with `/git`, prepare a code review with `/review` or check for uncommitted changes and CI results with `/release`. In a trusted LumenStep checkout, `/build` and `/test` show the exact command before starting and keep a scrollable log. The selected project lasts until you quit. It does not change the folder used by `/dev`.
 
 Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/checkout lumen` with an installed client. Type `/dev` followed by a space to browse tasks. Lumen shows the checkout and exact command before running its code in the foreground. Only use a checkout you trust.
 

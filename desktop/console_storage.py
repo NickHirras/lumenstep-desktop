@@ -77,17 +77,63 @@ def read(fd, name, kind, limit):
 
 
 def publish(fd, name, raw, *, replace=False):
-    """Publish only a complete file. A new recipe cannot replace another writer's file."""
+    """Store a JSON record in a private console library."""
+    _publish_file(fd, name + '.json', raw, replace=replace)
+
+
+def _publish_file(fd, filename, raw, *, replace=False):
+    """Publish only a complete file. Never replace another writer's file on creation."""
     tmp = '.' + secrets.token_hex(16)
     out = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600, dir_fd=fd)
     try:
         with os.fdopen(out, 'wb') as stream:
             stream.write(raw)
         if replace:
-            os.replace(tmp, name + '.json', src_dir_fd=fd, dst_dir_fd=fd)
+            os.replace(tmp, filename, src_dir_fd=fd, dst_dir_fd=fd)
             tmp = None
         else:
-            os.link(tmp, name + '.json', src_dir_fd=fd, dst_dir_fd=fd)
+            os.link(tmp, filename, src_dir_fd=fd, dst_dir_fd=fd)
     finally:
         if tmp is not None:
             os.unlink(tmp, dir_fd=fd)
+
+
+@contextmanager
+def file_parent(path):
+    """Traverse an absolute path without following links and pin its parent."""
+    if not path.is_absolute() or '..' in path.parts or not path.name:
+        raise ValueError('Choose a local file without parent traversal.')
+    fd = os.open('/', os.O_DIRECTORY | os.O_PATH)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.fstat(fd)
+        yield fd, (info.st_dev, info.st_ino)
+    except OSError:
+        raise ValueError('Check the local path and permissions. Links are unsupported.') from None
+    finally:
+        os.close(fd)
+
+
+def prepare_export(path, raw):
+    """Freeze the bytes and parent identity, then publish only on explicit approval."""
+    with file_parent(path) as (fd, parent):
+        try:
+            os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('File already exists. Choose a new filename.')
+
+    def write():
+        with file_parent(path) as (fd, current):
+            if current != parent:
+                raise ValueError('The destination folder changed. Review it again.')
+            try:
+                _publish_file(fd, path.name, raw)
+            except FileExistsError:
+                raise ValueError('File already exists. Choose a new filename.') from None
+
+    return write

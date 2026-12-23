@@ -2438,7 +2438,9 @@ class AssistantBroker:
                 if t is not None:
                     t['remote_session_id'] = sid
 
+        usage = {}
         cb = TurnCallbacks(
+            on_usage=usage.update,
             on_text_delta=on_text,
             on_thinking_delta=on_think,
             on_tool_event=on_tool,
@@ -2475,6 +2477,8 @@ class AssistantBroker:
                                 m['stopped'] = True
                                 if not m['text']:
                                     m['text'] = 'Stopped.'
+                            elif usage:
+                                m['usage'] = usage
                             for tl in m.get('tools') or ():
                                 if tl.get('state') == 'running':
                                     tl['state'] = 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done'

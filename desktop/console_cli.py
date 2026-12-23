@@ -23,6 +23,14 @@ from console_services import COMMAND_HELP, KEYS
 
 WATCH = ('status', 'jobs', 'windows', 'workspace', 'audio', 'network', 'power',
          'bluetooth', 'displays', 'privacy', 'notifications', 'logs')
+PROJECT_COMMANDS = {
+    'project': ('[PATH]', 'Choose a project folder'),
+    'git': ('[status|branches|diff FILE]', 'Inspect local Git changes'),
+    'build': ('[build|packages|local-packages]', 'Review a LumenStep build'),
+    'test': ('[TASK]', 'Review a LumenStep test run'),
+    'review': ('[FILE]', 'Prepare a code review from local changes'),
+    'release': ('', 'Check release readiness'),
+}
 HELP = {
     'status': COMMAND_HELP['status'],
     'remote': ('[list|status NAME|doctor NAME [TOPIC]]', 'Check a saved LumenStep machine over SSH'),
@@ -60,9 +68,13 @@ HELP = {
     'workflow': ('[list|show NAME|rename NAME NEW|insert NAME INDEX ACTION…|delete NAME INDEX|move NAME FROM TO|remove NAME] [--dry-run]', 'Manage recorded workflows'),
     'trigger': ('TOPIC NAME [--dry-run]', 'Review and arm a workflow until Esc or Ctrl+C'),
     'run': ('[NAME [--dry-run]]', 'Run a saved workflow'),
+    **PROJECT_COMMANDS,
+    'health': ('[list|save NAME|compare NAME [NEW]|remove NAME|export FILE]', 'Investigate heat and system load'),
+    'board': ('[list|show NAME|NAME]', 'Organize tasks and agent teams'),
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'home': ('[customize]', 'View activity and personalize your home'),
     'edit': ('NAME', 'Create or edit a workflow without running it'),
     'team': ('QUESTION', 'Assign roles and combine replies'),
     'compare': ('QUESTION', 'Compare replies from two or three models'),
@@ -77,6 +89,10 @@ INTERACTIVE = {
     'quit': ('', 'Return to your shell'),
 }
 CHOICES = {
+    'home': ('customize',), 'git': ('status', 'branches', 'diff'),
+    'build': ('build', 'packages', 'local-packages'),
+    'test': tuple(k for k in console_local.DEV_TASKS if k == 'test' or k.endswith('-test')),
+    'health': ('list', 'save', 'compare', 'remove', 'export'), 'board': ('list', 'show'),
     'recipe': ('list', 'show', 'run', 'import', 'export'),
     'schedule': ('list', 'show', 'daily', 'on', 'stop'),
     'remote': ('list', 'status', 'doctor'),
@@ -185,6 +201,12 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if custom is not None:
         return custom
     cmd, *args = words
+    if cmd == 'board' and (not args or args == ['show']):
+        import console_board
+        return (*(() if args else CHOICES[cmd]), *console_board.names())
+    if cmd == 'health' and args and (args == ['remove'] or args[0] == 'compare' and len(args) <= 2):
+        import console_health
+        return console_health.names()
     if cmd == 'remote':
         import console_remote
         if not args:
@@ -322,6 +344,12 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd in PROJECT_COMMANDS:
+            lines.append('Open /project PATH inside Lumen for interactive tools. Shell output is read-only.')
+        if cmd == 'board':
+            lines.append('Open /board NAME inside Lumen to set up a team and assign tasks.')
+        if cmd == 'health':
+            lines.append('Use /health inside Lumen to review changes. Shell previews leave files untouched.')
         if cmd == 'remote':
             lines.extend(['In Lumen use /remote add NAME [USER@]HOST or /remote remove NAME.',
                           'Open /remote to switch machines or /remote connect NAME to review an SSH session.',
@@ -407,6 +435,15 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb in PROJECT_COMMANDS:
+        import console_project
+        return console_project.handle(verb, args)
+    if verb == 'health':
+        import console_health
+        return console_health.handle(args)
+    if verb == 'board':
+        import console_board
+        return console_board.handle(args)
     if verb == 'remote':
         import console_remote
         return console_remote.handle(args)

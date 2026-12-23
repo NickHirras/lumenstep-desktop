@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lumen console — LumenStep</title>
-<meta name="description" content="Explore LumenStep’s terminal user interface (TUI) and command-line tools. Check live activity, plan desktop changes, automate routines and compare AI replies.">
+<meta name="description" content="Explore LumenStep’s terminal user interface (TUI) and command-line tools. Compare system readings, review Git changes, schedule routines and give an AI team a project.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 <link rel="stylesheet" href="../../tour.css">
@@ -23,8 +23,8 @@
 <input id="home" name="view" type="radio" checked aria-describedby="home-tip">
 <label for="home">Welcome</label>
 <figure>
-<a class="shot" href="../../screenshots/tour/lumen.webp"><img src="../../screenshots/tour/lumen.webp" width="1440" height="900" alt="Lumen’s pixel sunrise and two columns of shortcuts above the command prompt"></a>
-<figcaption id="home-tip">Type <kbd>/</kbd> to browse commands or <kbd>@</kbd> to pick a window. Press <kbd>Tab</kbd> to fill in a suggestion, then <kbd>Return</kbd> to run it.</figcaption>
+<a class="shot" href="../../screenshots/tour/lumen.webp"><img src="../../screenshots/tour/lumen.webp" width="1440" height="900" alt="Lumen’s pixel sunrise above desktop activity, schedules and chat counts"></a>
+<figcaption id="home-tip">Enter <code>/home</code> to see recent chats, agent requests, schedules and favorite SSH machines. Press <kbd>c</kbd> to choose which sections appear here.</figcaption>
 </figure>
 <input id="launcher" name="view" type="radio" aria-describedby="launcher-tip">
 <label for="launcher">All Apps</label>
@@ -32,11 +32,23 @@
 <a class="shot" href="../../screenshots/tour/lumen-launcher.webp"><img src="../../screenshots/tour/lumen-launcher.webp" width="1440" height="900" alt="All Apps search with the Lumen sunrise icon selected as the first result"></a>
 <figcaption id="launcher-tip">Press <kbd>Super</kbd> and type <code>lumen</code>. Press <kbd>Return</kbd> to open it or <kbd>Ctrl+P</kbd> to pin it to the Dock.</figcaption>
 </figure>
+<input id="palette" name="view" type="radio" aria-describedby="palette-tip">
+<label for="palette">Find a command</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-palette.webp"><img loading="lazy" src="../../screenshots/tour/lumen-palette.webp" width="1440" height="900" alt="The command palette matches hlth to /health and shows an example"></a>
+<figcaption id="palette-tip">Press <kbd>Ctrl+P</kbd> at the prompt. Type <code>hlth</code> to find <code>/health</code>. Press <kbd>Return</kbd> to fill the prompt and again to open the health report.</figcaption>
+</figure>
 <input id="status" name="view" type="radio" aria-describedby="status-tip">
 <label for="status">Live status</label>
 <figure>
 <a class="shot" href="../../screenshots/tour/lumen-status.webp"><img src="../../screenshots/tour/lumen-status.webp" width="1440" height="900" alt="Sample processor, memory, storage, battery and network readings in the status dashboard"></a>
 <figcaption id="status-tip">Press <kbd>F5</kbd> for <code>/status</code>. The dashboard refreshes every second. This example uses sample readings.</figcaption>
+</figure>
+<input id="health" name="view" type="radio" aria-describedby="health-tip">
+<label for="health">System health</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-health.webp"><img loading="lazy" src="../../screenshots/tour/lumen-health.webp" width="1440" height="900" alt="Sample CPU temperature, memory use and busiest processes on the same screen"></a>
+<figcaption id="health-tip">Laptop running hot? Try <code>/health save Idle</code> before you start work. Once the fan speeds up, enter <code>/health compare Idle</code> to see what changed.</figcaption>
 </figure>
 <input id="power" name="view" type="radio" aria-describedby="power-tip">
 <label for="power">Power</label>
@@ -55,6 +67,24 @@
 <figure>
 <a class="shot" href="../../screenshots/tour/lumen-plan.webp"><img src="../../screenshots/tour/lumen-plan.webp" width="1440" height="900" alt="A four-step plan restores a writing layout, silences notifications, opens notes and connects headphones"></a>
 <figcaption id="plan-tip">Review each step and see which changes you can undo. Press <kbd>Esc</kbd> to edit the plan or <kbd>y</kbd> to run it.</figcaption>
+</figure>
+<input id="project" name="view" type="radio" aria-describedby="project-tip">
+<label for="project">Projects</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-project.webp"><img loading="lazy" src="../../screenshots/tour/lumen-project.webp" width="1440" height="900" alt="Changes, Build, Test and Release checks in a sample Git checkout"></a>
+<figcaption id="project-tip">Press <kbd>Ctrl+O</kbd> to browse folders. Inside a checkout press <kbd>Ctrl+O</kbd> again to fill <code>/project</code>. Review a LumenStep build with <kbd>b</kbd> or a test with <kbd>t</kbd>.</figcaption>
+</figure>
+<input id="board" name="view" type="radio" aria-describedby="board-tip">
+<label for="board">Agent boards</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-board.webp"><img loading="lazy" src="../../screenshots/tour/lumen-board.webp" width="1440" height="900" alt="A two-model team has finished choosing a trail. A supply list depends on that choice."></a>
+<figcaption id="board-tip">Start with <code>/board Trails</code>. Press <kbd>t</kbd> to choose a team and <kbd>a</kbd> to add a task. Press <kbd>h</kbd> to plan a follow-up that shares the earlier answers. You review each request before it goes out.</figcaption>
+</figure>
+<input id="remote" name="view" type="radio" aria-describedby="remote-tip">
+<label for="remote">SSH</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/lumen-remote.webp"><img loading="lazy" src="../../screenshots/tour/lumen-remote.webp" width="1440" height="900" alt="The SSH machine picker with storage, power, network and package checks"></a>
+<figcaption id="remote-tip">Save a trusted SSH destination with <code>/remote add studio alex@studio.local</code>. Open <code>/remote</code> and press <kbd>1</kbd> to check disk space, or <kbd>c</kbd> to review a connection.</figcaption>
 </figure>
 <input id="keys" name="view" type="radio" aria-describedby="keys-tip">
 <label for="keys">Shortcuts</label>
@@ -76,24 +106,34 @@
 <h2>Automate everyday tasks</h2>
 <div class="gallery">
 <article><h3>Save a window layout or record a routine</h3>
-<p>Arrange your windows and enter <code>/scene save Writing</code>. Next time, use <code>/scene apply Writing</code> to review the layout and restore it. To save a routine, start with <code>/record Morning</code>, enter the steps and finish with <code>/record stop</code>. Review it with <code>/run Morning</code>.</p></article>
+<p>Arrange your windows and enter <code>/scene save Writing</code>. Next time, use <code>/scene apply Writing</code> to review the layout and restore it. To save a routine, start with <code>/record Morning</code>, enter the steps and finish with <code>/record stop</code>. Review it with <code>/run Morning</code>. Use <code>/edit Focus</code> to make a routine for appearance and Do Not Disturb. Schedule it with <code>/schedule daily 09:00 Focus</code>.</p></article>
 <article id="scripts"><h3>Use the same tools in scripts</h3>
 <p>Run <code>lumen windows --json</code> in a shell to list windows, <code>lumen power awake 2h</code> over SSH to keep a laptop from sleeping, or <code>lumen events jobs --json</code> to follow background work. From a trusted LumenStep checkout, run <code>./lumen console</code> and type <code>/dev</code> to browse build, test and packaging commands.</p></article>
-<article><h3>See machine stats when you sign in</h3>
-<p>SSH logins to a LumenStep computer open with its load, memory, disk space and battery, plus anything that needs attention. <a href="../terminal/#greeting">See the SSH greeting →</a></p></article>
+<article><h3>Check another computer</h3>
+<p>Use <code>/remote</code> to check a saved machine or open Lumen there. When you sign in over SSH, the greeting shows load, memory, disk space and battery. <a href="../terminal/#greeting">See the SSH greeting →</a></p></article>
 </div>
+
+<section id="projects">
+<div><h2>Review a change before you build</h2>
+<p>Open a checkout with <code>/project</code> and its path. In <code>/git</code>, select a changed file and press <kbd>Return</kbd> to see the diff. Press <kbd>r</kbd> to prepare a chat draft or <kbd>m</kbd> for a team review. Check the patch for anything private before you send it.</p>
+<p>In a trusted LumenStep checkout, try <code>/test kit-test</code>. Review the command, start the job and jump between errors with <kbd>n</kbd> and <kbd>p</kbd>. Use <code>/release</code> to check the branch and look up GitHub Actions for that commit.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console-project.md">Explore project commands ↗</a></div>
+<figure><a class="shot" href="../../screenshots/tour/lumen-diff.webp"><img loading="lazy" src="../../screenshots/tour/lumen-diff.webp" width="1440" height="900" alt="A Git diff adds a check for an empty battery capacity before dividing by it"></a>
+<figcaption>The red line shows the previous calculation. The green lines add a check for missing battery capacity.</figcaption></figure>
+</section>
 
 <section id="assistant">
 <div><h2>Compare AI answers</h2>
 <p>Connect a provider in <b>System Settings → Actions &amp; AI</b> on a personal LumenStep desktop. Any custom <code>stdio</code> tools enabled under <b>External MCP Servers</b> attach automatically in <code>/chat</code> alongside Desktop MCP. Open <code>/chat new</code> for one conversation or use <code>/compare</code> to ask two or three models the same question.</p>
 <p>Try <code>/team How should we plan a morning hike?</code> One model suggests a route, another points out problems and a third can check the details. Press <kbd>s</kbd> to save the comparison or <kbd>m</kbd> to review a request to combine the replies.</p>
+<p>To reuse the team, start an <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console-boards.md">agent board</a>. Save instructions for the trip, assign tasks and come back to the answers later. Press <kbd>v</kbd> to inspect code, tables and any usage figures the provider returned.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md#connect-a-chat-provider">Connect a chat provider ↗</a></div>
 <figure><a class="shot" href="../../screenshots/tour/lumen-team.webp"><img loading="lazy" src="../../screenshots/tour/lumen-team.webp" width="1440" height="900" alt="Designer, Critic and Verifier replies about a morning hike, side by side in a saved team"></a>
 <figcaption>Simulated answers. Each model gets its own conversation. Sharing replies with the first model requires separate approval.</figcaption></figure>
 </section>
 <section>
 <div><h2>Share a screenshot or just the text</h2>
-<p>Drop a screenshot into chat. Lumen extracts the text locally by default. To share the picture with a compatible model, press <kbd>Tab</kbd> in the path field to switch to image mode.</p>
+<p>Drop a screenshot into chat or press <kbd>Ctrl+V</kbd> and then <kbd>Ctrl+O</kbd> to choose one. Lumen extracts the text locally by default. To share the picture with a compatible model, press <kbd>Tab</kbd> in the path field to switch to image mode.</p>
 <p>Press <kbd>i</kbd> to zoom and pan. Check the message and which model will receive it before you send. Providers may retain what you share and count requests against your quota.</p></div>
 <a class="shot" href="../../screenshots/tour/lumen-image.webp"><img loading="lazy" src="../../screenshots/tour/lumen-image.webp" width="1440" height="900" alt="A local preview of a mountain sunset at 2× zoom inside Terminal"></a>
 </section>

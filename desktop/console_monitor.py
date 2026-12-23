@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import time
 
-from console_rich import clip, width
+from console_rich import clip, resize_split, width
 import console_storage as storage
 
 
@@ -162,6 +162,7 @@ class Monitor:
         self.selected = self.visible[0]
         self.mode = 'overview'
         self.paused = False
+        self.split_offset = 0
         self.cells = {}
         self.note = ''
         self.by_cpu = True
@@ -267,6 +268,9 @@ class Monitor:
             self.back()
 
     def key(self, key):
+        if self.mode == 'overview' and (offset := resize_split(self.split_offset, key)) is not None:
+            self.split_offset = offset
+            return
         if key == curses.KEY_MOUSE:
             _, x, y, _, event = curses.getmouse()
             if event & curses.BUTTON1_CLICKED:
@@ -342,7 +346,7 @@ class Monitor:
             chart(put, palette, samples, self.selected, 2, 3, w-4, h-6)
             return
         split = w >= 82 and h >= 15
-        cols = min(80, w//2-4) if split else w-4
+        cols = max(26, min(80, w-36, w//2-4+self.split_offset)) if split else w-4
         span = min(60, max(0, cols-22))
         if cols > 22:
             put(2, cols-1, f'{span}s', 'muted')
@@ -472,6 +476,8 @@ class Monitor:
                     '↵ Zoom p Procs d Disk' if small else
                     '↑↓ Select   Enter Expand   p Processes   d Disk   c Panels')
             extra = 'c Edit  Esc Back' if small else 'Tab Actions   Esc Back'
+            if w >= 82 and h >= 15:
+                extra = 'Ctrl+B/F Resize   ' + extra
         put(2, 2, clip(prefix + title, w-4), 'accent')
         if self.mode != 'edit' and not self.searching:
             space = 'Space Resume' if self.paused else 'Space Pause'

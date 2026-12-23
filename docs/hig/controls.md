@@ -292,6 +292,18 @@ For **/trigger**, incoming updates may run only the frozen steps of an explicitl
 
 **Acceptance.** Edit a role, include a summary in one task and verify its absence from the other prompts. Return to a prior round, cancel synthesis and check that no new conversation starts.
 
+**Command and file pickers.** Give the current prompt ownership of shortcuts. Keep command search separate from permission review in chat. Show the selected result at compact sizes. Preserve the original prompt, caret and selection on cancel. Choosing an item fills the prompt. Browsing must never execute a command, grant folder access or attach a file. Collapse the detail pane before truncating navigation.
+
+**Acceptance.** Search from a partial command, move the divider and resize to 24 columns. Cancel and verify the original caret. Choose a name containing spaces. Paste a command ending in Return and check that nothing runs. Pick an attachment, cancel the path field and verify the message survives.
+
+**Home and health.** The idle prompt may show counts and generic shortcuts. Keep names in an explicitly opened view that rechecks the active session. Never mix example measurements and personal snapshots. Review the destination and aggregate values before exporting. Keep process names and raw logs out of saved reports.
+
+**Acceptance.** Start screen sharing during a live view and verify details disappear. Switch a selected item during refresh and verify the replacement stays untouched. Compare two samples, cancel an export and check that no file was written.
+
+**Projects and team boards.** Keep the selected project local to the console. Review a launcher and its working directory before running it. Recheck the launcher or selected patch on approval. A board may store tasks and links to conversations. Reopening a task never submits it again. Identify every recipient of a handoff and show the earlier answers before sending. A lost acknowledgement requires checking existing work before retrying.
+
+**Acceptance.** Replace the launcher during review. Stop a test job and inspect partial output. Reopen a submitted task, prepare a dependent task and change an earlier reply. Verify that approval of the outdated handoff sends nothing.
+
 Keep terminal effects inside fixed character cells. Respect the available palette and `NO_COLOR`. Show the selected row immediately with a visible mark. Stop requesting frames when feedback settles or Reduce Motion is on. Redrawing must leave the cursor, completion targets and live query schedule alone.
 
 **Acceptance.** Navigate during the opening effect and check that Tab completes the current selection. Repeat with Reduce Motion and in monochrome. Verify the idle prompt waits for input without periodic redraws. Use [Lumen](../console.md) in a compact terminal and in both shell renderers. Complete an app name with spaces, paste two lines, cancel a scene preview and change a target during a second preview. Verify that the paste stays in the prompt and neither preview moves the changed window. Review and apply a fresh preview, then undo it after a manual change. Check that exiting restores normal input and the previous screen.

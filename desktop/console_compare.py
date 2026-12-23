@@ -181,6 +181,7 @@ class Compare:
         self.rpc = rpc
         self.kind = kind
         self.catalog = restored or rpc(['_chat', kind, 'choices'])
+        self.disclosure = ''
         self.bookmark = ''
         self.synthesis = None
         self.combined = None
@@ -507,6 +508,8 @@ class Compare:
         prompts = self.followup['prompts'] if self.followup else self.prompts
         if self.followup:
             yield 'accent', 'Each member gets only their own previous reply.'
+        elif self.disclosure:
+            yield 'warning', self.disclosure
         for slot, index in enumerate(self.picks):
             o = catalog['options'][slot if self.followup else index]
             yield 'title', _label(o)

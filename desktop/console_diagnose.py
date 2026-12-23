@@ -8,6 +8,7 @@ _HEADPHONES = r'\b(?:headphones?|headsets?|earphones?|earbuds?|airpods?|buds)\b'
 _SPEAKERS = r'\bspeakers?\b'
 _MIC = r'\b(?:mic|microphones?)\b'
 _TOPICS = (
+    ('health', r'\b(?:hot|heating up|overheat(?:s|ing|ed)?|thermal|temperatures?|cpu usage|running slowly)\b'),
     ('audio', rf'{_HEADPHONES}|{_MIC}|{_SPEAKERS}|\b(?:sound|audio|volume|hear|playback)\b'),
     ('bluetooth', r'\bbluetooth\b'),
     ('network', r'\b(?:network|internet|wi[- ‑]?fi|ethernet|offline|online|vpn)\b'),
@@ -34,6 +35,7 @@ def matches(text):
         return False
     return bool(
         re.match(r"(?:why|what's wrong|what is wrong|how (?:do|can) i fix|diagnose|troubleshoot)\b", text)
+        or re.search(r"\b(?:is (?:running )?(?:too )?hot|is overheating|keeps overheating)\b", text)
         or re.match(r"(?:no (?:audio|sound|internet)|i can'?t hear)\b", text)
         or re.search(r"\b(?:isn't|aren't|doesn't|won't|can't|stopped) "
                      r"(?:work|working|connect|connecting|connected|playing|pair|pairing|sleep|sleeping|"
@@ -243,6 +245,9 @@ def diagnose(text, fetch):
     if not topic:
         return _report(['Try asking about headphones, Bluetooth, Wi-Fi or a topic from /help doctor.'])
     try:
+        if topic == 'health':
+            import console_health
+            return console_health.diagnose(fetch)
         if topic == 'audio':
             return _audio(text, fetch)
         if topic == 'bluetooth':

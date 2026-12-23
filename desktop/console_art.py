@@ -279,6 +279,13 @@ class Palette:
                 else:
                     ch = '▀'
                 put(top+row//2, left+x, ch, self.pair(fg, bg))
+        if wide:
+            # A few far pines and reflected glints on the near shore.
+            for x, row, glyph in ((2, 4, '▲'), (3, 4, '▴'), (17, 4, '▴'), (48, 4, '▲'),
+                                  (49, 4, '▴'), (6, 7, '╴'), (10, 7, '─'), (15, 7, '╶'),
+                                  (25, 6, '╴'), (43, 7, '╶'), (46, 6, '─')):
+                tone = .82 if row == 4 else .45
+                put(top+row, left+x, glyph, self.ink(tone, glow(age, .58+.42*x/size)))
         stars = ((1, 2), (6, 1), (16, 0), (21, 2), (25, 1), (41, 2), (45, 0), (51, 1))
         for x, row in (stars if wide else ((1, 0), (7, 1), (16, 0))):
             f = x/size

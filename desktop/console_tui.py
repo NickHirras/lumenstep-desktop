@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from console_cli import (HELP, INTERACTIVE, CHOICES, WORKFLOW_EDITS, candidates, clean,
+from console_cli import (HELP, INTERACTIVE, PROJECT_COMMANDS, CHOICES, WORKFLOW_EDITS, candidates, clean,
                          execute, receive, rpc, stream_topic, subscribe)
 import console_automation as automation
 import console_attachments
@@ -21,6 +21,8 @@ from console_composer import matches
 from console_dashboard import Dashboard
 import console_diagnose
 import console_events
+import console_home
+from console_picker import Picker
 from console_rich import width, clip, wrap
 from console_sessions import Sessions, snapshot, safe_command
 import console_plans as plans
@@ -118,6 +120,8 @@ class Shortcuts:
             yield '', 'Command prompt'
             yield '/', 'Browse commands'
             yield '@', 'Pick a target'
+            yield 'Ctrl+P', 'Search commands and examples'
+            yield 'Ctrl+O', 'Choose a file or project folder'
             yield 'Ctrl+R', 'Search command history'
             yield 'Ctrl+L', 'Clear the screen'
             yield 'Ctrl+D', 'Exit from an empty prompt'
@@ -189,6 +193,7 @@ class Console:
         self.rows = []
         self.sessions = Sessions()
         self.last = self.last_result = None
+        self.panel = self.picker = self.project_root = None
         self.remotes = None
         self.dashboard = self.search = self.diagnosis = None
         self.ghost = ''
@@ -234,6 +239,10 @@ class Console:
             self.context = 'Local tools · /doctor'
             self.session = 'Offline'
             state = {}
+        if not self.rows and not self.dashboard:
+            self.home_summary = []
+            if state.get('sharing') is False:
+                console_home.cache_summary(self, state)
         # Apply local choices even when the desktop is unavailable.
         enabled = (self.palette.rich and not state.get('reduced_motion', False)
                    and self.prefs['motion'] == 'system')
@@ -367,7 +376,7 @@ class Console:
                     attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        overlay = self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
+        overlay = self.picker or (self.panel if not self.chat else None) or self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
         panel = overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
@@ -447,6 +456,9 @@ class Console:
             start = 12 if columns else 10 if banner else 3
             shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
                          'compare', 'team', 'preferences', 'diagnose')
+            if (not self.record and not self.pending and self.session != 'Offline'
+                    and console_home.draw_summary(self, put, start, top-start-2, w)):
+                shortcuts = ()
             for i, cmd in enumerate(shortcuts):
                 y = start + (i - i%2 if columns else i)
                 if y >= top:
@@ -512,7 +524,7 @@ class Console:
                     put(i+2, 4, line, style)
 
         palette.rail(put, top, w, age, reviewing)
-        hint = ' / commands   Ctrl+R history   Shift+Return new line   PgUp scroll   Ctrl+D exit'
+        hint = ' / commands   Ctrl+P palette   Ctrl+O files   Ctrl+R history   Shift+Return new line   Ctrl+D exit'
         if not self.line and self.actions:
             hint = f' Tab actions   {self.actions[0][0]}   ·   Ctrl+R history   Ctrl+D exit'
         if self.diagnosis and not self.line:
@@ -588,6 +600,10 @@ class Console:
     def _footer(self, hint, w, count, reviewing):
         """Keep whole shortcuts visible. Reviews and file prompts own their keys."""
         if self.chat and self.chat.path_draft is not None:
+            if w >= 80:
+                mode = 'Image' if self.chat.image_mode else 'Text'
+                switch = '   Tab Switch' if self.chat.state.get('vision') else ''
+                return f' {mode} mode   Ctrl+O Browse{switch}   Return Read locally   Esc Back', False
             mode = 'Image' if self.chat.image_mode else 'Text'
             if self.chat.state.get('vision'):
                 return (f' {mode} mode   Tab Switch   Return Read locally   Esc Back' if w >= 58
@@ -801,6 +817,24 @@ class Console:
             self.set_line('/')
             return
         verb, *args = argv
+        if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board'):
+            if self.record:
+                raise ValueError('Finish recording before opening this view.')
+            if verb == 'home':
+                self.panel = console_home.Home(self, args)
+            elif verb == 'health':
+                from console_health import Health
+                self.panel = Health(self, args)
+            elif verb == 'board':
+                from console_board import Board
+                self.panel = Board(self, args)
+            else:
+                from console_project import Project
+                self.panel = Project(self, verb, args)
+            self.last = self.last_result = None
+            self.set_line('')
+            self.sweep.trigger()
+            return
         if verb in ('edit', 'schedule', 'remote'):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
@@ -912,6 +946,7 @@ class Console:
             return True
         if verb == 'clear':
             self.rows.clear()
+            self.status()
             self.sweep.trigger()
             return
         if verb in SESSION_COMMANDS:
@@ -1003,6 +1038,10 @@ class Console:
         self.refresh()
 
     def stop(self):
+        self.picker = None
+        if self.panel:
+            self.panel.close()
+            self.panel = None
         if self.remotes:
             self.remotes.close()
             self.remotes = None
@@ -1051,9 +1090,43 @@ class Console:
                         self.set_line(command + ' ')
                         break
 
+    def panel_key(self, key):
+        panel = self.picker or self.panel
+        if self.picker:
+            before = panel.index, panel.folder, panel.query
+        result = panel.key(self, key)
+        if self.picker and before != (panel.index, panel.folder, panel.query):
+            self.sweep.trigger()
+        if not result:
+            return
+        if result != 'back':
+            action, value = result
+            if action == 'open_chat':
+                self.open_chat(value)
+                return
+            if action == 'chat':
+                self.open_chat('new')
+                self.set_line(value)
+            elif action == 'draft':
+                self.set_line(value)
+            elif action == 'team':
+                self.compare = Compare(value, rpc, kind='team')
+            elif action == 'plan':
+                self.propose(plans.parse(value))
+            else:
+                raise ValueError('Unknown panel action.')
+        panel.close()
+        if self.picker:
+            self.picker = None
+        else:
+            self.panel = None
+        self.sweep.trigger()
+
     def key(self, key):
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
+        if self.picker or (self.panel and not self.chat):
+            return self.panel_key(key)
         if self.shortcuts:
             if self.shortcuts.key(key) == 'back':
                 self.shortcuts = None
@@ -1118,6 +1191,11 @@ class Console:
             elif target:
                 self.open_chat(target)
             return
+        if key in ('\x10', '\x0f') and not (self.live or self.pending or self.search is not None or self.browsing):
+            if not self.chat or (key == '\x0f' and self.chat.path_draft is not None):
+                self.picker = Picker(self, files=key == '\x0f')
+                self.sweep.trigger()
+                return
         if key == curses.KEY_F1:
             if not (self.live or self.pending or self.chat and (self.chat.review or self.chat.path_draft is not None)):
                 self.shortcuts = Shortcuts(self)
@@ -1297,7 +1375,9 @@ class Console:
                 chat.attachment = None
             else:
                 self.chat = None
-                if self.compare:
+                if self.panel:
+                    self.panel.refresh()
+                elif self.compare:
                     self.compare.refresh()
                 elif self.library:
                     self.library.refresh()
@@ -1331,6 +1411,10 @@ class Console:
             self.edit(key)
 
     def deadline(self):
+        if self.picker:
+            return None
+        if self.panel and not self.chat:
+            return self.panel.next_tick
         if self.remotes:
             return self.remotes.next_tick
         if self.planner or self.preferences or self.results or self.image_view or self.shortcuts:
@@ -1382,7 +1466,9 @@ class Console:
                     self.refresh()
                 due = self.deadline()
                 if due is not None and time.monotonic() >= due:
-                    if self.remotes:
+                    if self.panel and not self.chat:
+                        self.panel.refresh()
+                    elif self.remotes:
                         self.remotes.refresh()
                     elif self.dashboard:
                         self.refresh_dashboard()
@@ -1442,6 +1528,11 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
+        if self.picker or (self.panel and not self.chat):
+            panel = self.picker or self.panel
+            if hasattr(panel, 'paste'):
+                panel.paste(text)
+            return True
         if self.image_view or self.shortcuts or self.remotes:
             return True
         if self.results:

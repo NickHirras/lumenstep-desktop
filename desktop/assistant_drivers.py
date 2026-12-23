@@ -847,6 +847,23 @@ class TurnCallbacks:
     on_tool_event: object = None
     on_permission_request: object = None
     on_remote_session: object = None
+    on_usage: object = None
+
+
+def _report_usage(cb, counts, cost=None):
+    """Retain only provider-supplied numbers, never arbitrary payload fields."""
+    if not callable(cb.on_usage):
+        return
+    usage = {}
+    if isinstance(counts, dict):
+        for key, camel in (('input_tokens', 'inputTokens'), ('output_tokens', 'outputTokens')):
+            value = counts.get(key, counts.get(camel))
+            if type(value) is int and 0 <= value < 10**15:
+                usage[key] = value
+    if type(cost) in (float, int) and 0 <= cost < 10**9:
+        usage['cost_usd'] = cost
+    if usage:
+        cb.on_usage(usage)
 
 
 @dataclass
@@ -1321,6 +1338,8 @@ def run_claude_turn(
                     if ev.get('api_error') == 'no_credential':
                         raise RuntimeError('Sign in to Claude Code in Actions & AI.')
                     raise RuntimeError('Claude Code could not complete the request.')
+                if not req.remote_session_id:
+                    _report_usage(cb, ev.get('usage'), ev.get('total_cost_usd'))
                 res_txt = ev.get('result')
                 if isinstance(res_txt, str) and res_txt and not collected:
                     collected.append(res_txt)
@@ -1543,6 +1562,8 @@ def run_codex_turn(
     pending: dict[int, tuple[threading.Event, dict]] = {}
     turn_done = threading.Event()
     completed = False
+    tid = ''
+    turn_usage = None
     collected: list[str] = []
 
     def _send(obj: dict) -> None:
@@ -1568,7 +1589,8 @@ def run_codex_turn(
         return box.get('result') if isinstance(box.get('result'), dict) else {}
 
     def _reader() -> None:
-        nonlocal completed
+        nonlocal completed, turn_usage
+        totals = None
         for line in proc.stdout:
             raw = line.strip()
             if not raw:
@@ -1615,10 +1637,19 @@ def run_codex_turn(
                     detail = str(params.get('command') or params.get('reason') or json.dumps(params)[:280])
                     approved = bool(cb.on_permission_request('Allow Codex action?', detail, method))
                 _send({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'decision': 'accept' if approved else 'decline'}})
+            elif method == 'thread/tokenUsage/updated':
+                # Totals cover all model calls in a new thread. Never assign
+                # cumulative figures from earlier turns to a resumed request.
+                usage = params.get('tokenUsage')
+                if (not req.remote_session_id and tid and params.get('threadId') == tid
+                        and params.get('turnId') and isinstance(usage, dict)):
+                    totals = (params['turnId'], usage.get('total'))
             elif method == 'turn/completed':
                 turn = params.get('turn', {})
                 completed = (isinstance(turn, dict) and turn.get('status', 'completed') == 'completed'
                              and not turn.get('error'))
+                if completed and totals and totals[0] == turn.get('id'):
+                    turn_usage = totals[1]
                 turn_done.set()
 
         turn_done.set()
@@ -1664,6 +1695,8 @@ def run_codex_turn(
                 break
         if not completed and not handle._cancel_event.is_set():
             raise RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
+        if turn_usage is not None:
+            _report_usage(cb, turn_usage)
         return ''.join(collected)
     finally:
         _finish_driver(proc, reader_thread)
