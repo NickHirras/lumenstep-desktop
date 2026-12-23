@@ -459,6 +459,32 @@ int main(void) {
               "Expected Shift+Insert + Enter to update title to 'ShiftInsOK', got '%s'",
               [[view terminalTitle] UTF8String]);
 
+    // An image reaches a running program as one Ctrl+V. An idle shell gets an
+    // explanation instead, because Ctrl+V would change its next key.
+    [pb declareTypes:[NSArray arrayWithObject:@"image/png"] owner:nil];
+    [pb setData:[@"png" dataUsingEncoding:NSUTF8StringEncoding] forType:@"image/png"];
+    sendSyntheticText(view, win,
+        @"python3 -c 'import os,select,tty; tty.setraw(0); print(\"\\033]0;ImageReady\\007\",end=\"\",flush=True); "
+         "select.select([0],[],[],4); print(\"\\033]0;Image_\"+os.read(0,64).hex()+\"\\007\",end=\"\",flush=True)'; stty sane\r");
+    LT_ASSERT(waitForTitle(view, @"ImageReady", 4000), "Image reader started");
+    [view paste:nil];
+    LT_ASSERT(waitForTitle(view, @"Image_16", 4000) && ![LMReview activeIn:win],
+              "Expected an image paste to send only Ctrl+V, got '%s'", [[view terminalTitle] UTF8String]);
+    pumpRunLoopMs(300);
+    [view paste:nil];
+    LT_ASSERT([LMReview activeIn:win] != nil, "An image paste at a shell prompt explains itself");
+    [[LMReview activeIn:win] cancel:nil];
+    sendSyntheticText(view, win, @"printf '\\033]0;PromptIntact\\007'\r");
+    LT_ASSERT(waitForTitle(view, @"PromptIntact", 4000), "An image paste leaves the shell prompt untouched");
+
+    // Text wins when a source offers both.
+    [pb declareTypes:[NSArray arrayWithObjects:@"image/png", NSStringPboardType, nil] owner:nil];
+    [pb setString:@"printf '\\033]0;TextWins\\007'" forType:NSStringPboardType];
+    [view paste:nil];
+    pumpRunLoopMs(120);
+    sendSyntheticText(view, win, @"\r");
+    LT_ASSERT(waitForTitle(view, @"TextWins", 4000), "Text is preferred over an image");
+
     // 7d. Test right-click in-window context menu -> Paste
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:@"printf '\\033]0;ContextPasteOK\\007'" forType:NSStringPboardType];

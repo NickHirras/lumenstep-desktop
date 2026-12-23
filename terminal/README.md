@@ -62,6 +62,8 @@ Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+cl
 
 **Ctrl+Shift+V** sends pasted text—including tabs and multiple lines—directly to the running program with bracketed paste, never adding Return, while rejecting embedded escape and other unsafe control bytes. Enable **Edit → Confirm Multiline Paste** (also available in the **⋯** actions menu) if you want a review sheet before pasting line breaks. In that sheet, **Paste** (**Return**) sends the frozen text to the original live pane, **Always Paste** turns the prompt back off, and **Cancel** (**Escape**) aborts; split tabs keep the destination pane highlighted while sibling panes dim. Pasted line breaks can run commands immediately in programs that do not enable bracketed paste.
 
+To paste a copied image into Claude Code, Antigravity or another program that reads images from the clipboard, use the same **Paste** command. A terminal can only carry text, so Terminal sends the program **Ctrl+V** and the program reads the image itself. Pressing **Ctrl+V** directly does the same. Text takes priority when the clipboard holds both. At a shell prompt, and in a remote session that cannot reach this clipboard, Terminal explains why nothing was pasted.
+
 ## Shortcuts
 
 | Shortcut | Action |

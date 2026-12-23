@@ -756,11 +756,14 @@ static BOOL persistentSessions;
     return session ? [session isElevated] : NO;
 }
 
-- (void)showProblem:(NSString *)message {
+- (void)showProblem:(NSString *)message title:(NSString *)title {
     NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
         [NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
-    [LMReview presentIn:[self window] header:LMSizeHeader title:@"Clipboard unavailable"
+    [LMReview presentIn:[self window] header:LMSizeHeader title:title
         explanation:message confirm:@"OK" target:self action:@selector(dismissProblem:)];
+}
+- (void)showProblem:(NSString *)message {
+    [self showProblem:message title:@"Clipboard unavailable"];
 }
 - (void)dismissProblem:(id)sender { (void)sender; }
 - (NSString *)accessibilityLabel { return [self terminalTitle]; }
@@ -825,6 +828,28 @@ static BOOL persistentSessions;
     }
 }
 
+// A PTY carries no image data. Programs that accept images, including Claude
+// Code and Antigravity, read the clipboard themselves when they get Ctrl+V.
+- (void)pasteImage {
+    if ([sessionHost length]) {
+        [self showProblem:@"Images can’t be pasted into a remote session. Copy the file to that computer, then enter its path."
+                   title:@"Can’t paste image"];
+        return;
+    }
+    // Shells treat Ctrl+V as a prefix that changes the next key.
+    pid_t shell = panePid ?: [session childPid];
+    pid_t group = panePid ? pasteGroup : tcgetpgrp([session masterFd]);
+    if (group <= 0 || group == shell) {
+        [self showProblem:@"The clipboard contains an image. Start a program that accepts images, then paste again."
+                   title:@"Can’t paste image"];
+        return;
+    }
+    scrollOffset = 0;
+    [self _dismissSelection];
+    [session sendUnichar:'v' modifiers:VTERM_MOD_CTRL];
+    [self setNeedsDisplay:YES];
+}
+
 - (void)paste:(id)sender {
     (void)sender;
     [LTContextMenuView dismissInWindow:[self window]];
@@ -838,8 +863,19 @@ static BOOL persistentSessions;
     NSString *text = nil;
     @try { text = [[[pb stringForType:NSStringPboardType] copy] autorelease]; }
     @catch (NSException *exception) { text = nil; }
-    if (![text length] || [pb changeCount] != change || pasteRevision != inputRevision ||
+    if ([pb changeCount] != change || pasteRevision != inputRevision ||
         [[self window] firstResponder] != self) return;
+    if (![text length]) {
+        // The list can be a proxy into the pasteboard server, which does not
+        // support fast enumeration.
+        NSArray *types = [pb types];
+        for (NSUInteger i = 0; i < [types count]; i++) {
+            if (![[types objectAtIndex:i] hasPrefix:@"image/"]) continue;
+            [self pasteImage];
+            return;
+        }
+        return;
+    }
     NSUInteger breaks = 0;
     for (NSUInteger i = 0; i < [text length]; i++) {
         unichar c = [text characterAtIndex:i];

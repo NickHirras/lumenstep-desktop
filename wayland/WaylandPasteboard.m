@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GNUstep gpbs owner for the session's selected Wayland seat.
-// Import text and local file lists on the general pasteboard. Request payloads lazily.
+// Import text, images and local file lists on the general pasteboard. Request payloads lazily.
 #import <Foundation/Foundation.h>
 #import <AppKit/NSPasteboard.h>
 #include <errno.h>
@@ -22,6 +22,7 @@
 #define TEXT_X11 "TEXT"
 #define STRING_X11 "STRING"
 #define FILES "text/uri-list"
+#define PNG "image/png"
 #define SENSITIVE "application/x-lumen-sensitive"
 #define LOCAL "application/x-lumen-gnustep-owner"
 
@@ -36,7 +37,7 @@ static struct zwlr_data_control_manager_v1 *manager;
 static struct zwlr_data_control_device_v1 *device;
 static struct zwlr_data_control_offer_v1 *selection;
 static struct zwlr_data_control_source_v1 *current;
-static char *incoming, *mime;
+static char *incoming, *mime, *incomingImage, *imageMime;
 static int incomingRank;
 static BOOL importing, incomingFiles, hasFiles;
 
@@ -83,6 +84,11 @@ static const struct wl_registry_listener registryEvents = {global, removed};
 static void offered(void *ctx, struct zwlr_data_control_offer_v1 *offer, const char *type)
 {
     if (type && !strcmp(type, FILES)) incomingFiles = YES;
+    // Prefer PNG, otherwise keep the source's first image format.
+    if (type && !strncmp(type, "image/", 6) && (!incomingImage || !strcmp(type, PNG))) {
+        free(incomingImage);
+        incomingImage = strdup(type);
+    }
     int rank = rankMime(type);
     if (rank > incomingRank) {
         free(incoming);
@@ -98,6 +104,8 @@ static void offerCreated(void *ctx, struct zwlr_data_control_device_v1 *dev,
 {
     free(incoming);
     incoming = NULL;
+    free(incomingImage);
+    incomingImage = NULL;
     incomingRank = 0;
     incomingFiles = NO;
     zwlr_data_control_offer_v1_add_listener(offer, &offerEvents, NULL);
@@ -109,9 +117,11 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
     if (selection) zwlr_data_control_offer_v1_destroy(selection);
     selection = offer;
     free(mime);
+    free(imageMime);
     hasFiles = offer && incomingFiles;
     mime = offer ? incoming : NULL;
-    incoming = NULL;
+    imageMime = offer ? incomingImage : NULL;
+    incoming = incomingImage = NULL;
     incomingRank = 0;
     if (mime && !strcmp(mime, LOCAL)) {
         free(mime);
@@ -121,6 +131,8 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
     NSMutableArray *types = [NSMutableArray array];
     if (hasFiles) [types addObject:NSFilenamesPboardType];
     if (mime) [types addObject:NSStringPboardType];
+    // Images keep their MIME name, so the bytes are never relabelled as TIFF.
+    if (imageMime) [types addObject:[NSString stringWithUTF8String:imageMime]];
     importing = YES;
     [board declareTypes:types owner:owner];
     importing = NO;
@@ -228,17 +240,19 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
 {
     BOOL files = [type isEqual:NSFilenamesPboardType];
     if (!device || !selection) return;
-    if (files ? !hasFiles : (!mime || ![type isEqual:NSStringPboardType])) return;
+    BOOL image = imageMime && [type isEqual:[NSString stringWithUTF8String:imageMime]];
+    if (!image && (files ? !hasFiles : (!mime || ![type isEqual:NSStringPboardType]))) return;
     int fds[2];
     if (pipe(fds)) return;
-    zwlr_data_control_offer_v1_receive(selection, files ? FILES : mime, fds[1]);
+    zwlr_data_control_offer_v1_receive(selection, image ? imageMime : files ? FILES : mime, fds[1]);
     close(fds[1]);
     wl_display_flush(display);
     struct pollfd input = {fds[0], POLLIN, 0};
     NSMutableData *payload = [NSMutableData data];
     // A stalled provider must not hang every GNUstep application.
     NSTimeInterval limit = [NSDate timeIntervalSinceReferenceDate] + 1.5;
-    while ([payload length] <= 8*1024*1024) {
+    NSUInteger most = (image ? 64 : 8) * 1024 * 1024;
+    while ([payload length] <= most) {
         int ms = (limit - [NSDate timeIntervalSinceReferenceDate]) * 1000;
         if (ms <= 0) break;
         int ready = poll(&input, 1, ms);
@@ -254,6 +268,10 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
             break;
         }
         if (!n) {
+            if (image) {
+                if ([payload length]) [pb setData:payload forType:type];
+                break;
+            }
             NSString *text = [[[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding] autorelease];
             if (files) {
                 NSArray *paths = text ? pathsFromList(text) : nil;

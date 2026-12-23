@@ -14,6 +14,13 @@ int main(void)
               sensitiveTypes([NSArray arrayWithObject:@"org.nspasteboard.ConcealedType"]) &&
               sensitiveTypes([NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil]) &&
               !sensitiveTypes([NSArray arrayWithObject:NSStringPboardType]), @"clipboard hints");
+    // Browsers offer several image formats and no text. Take PNG when present.
+    offered(NULL, NULL, "text/html");
+    offered(NULL, NULL, "image/webp");
+    NSCAssert(!incoming && !strcmp(incomingImage, "image/webp"), @"lost image format");
+    offered(NULL, NULL, "image/png");
+    offered(NULL, NULL, "image/jpeg");
+    NSCAssert(!strcmp(incomingImage, "image/png"), @"PNG preference");
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 1;
     display = wl_display_connect_to_fd(pair[0]);

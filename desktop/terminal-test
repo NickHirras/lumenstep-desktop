@@ -140,6 +140,37 @@ sleep .3
 wtype -M ctrl -M shift -k v -m shift -m ctrl -s 300 -k Return
 sleep .4
 grep -qx docs /tmp/selected
+# Copy an image the way a browser does, without any text format. The running
+# program must receive Ctrl+V and be able to read the same bytes itself.
+python3 -c 'from PIL import Image; Image.effect_noise((900, 600), 90).save("/tmp/copied.png")'
+wl-copy --type image/png </tmp/copied.png
+cat >/tmp/read-image.py <<'PY'
+import os, select, subprocess, termios, tty
+old = termios.tcgetattr(0)
+tty.setraw(0)
+try:
+    key = os.read(0, 64) if select.select([0], [], [], 5)[0] else b''
+finally:
+    termios.tcsetattr(0, termios.TCSADRAIN, old)
+data = subprocess.run(['wl-paste', '--type', 'image/png'], capture_output=True).stdout
+same = data == open('/tmp/copied.png', 'rb').read()
+open('/out/image-paste', 'w').write(f'{key.hex()} {same}\n')
+PY
+wtype -d 15 'clear; python3 /tmp/read-image.py' -k Return
+sleep .6
+wtype -M ctrl -M shift -k v -m shift -m ctrl
+sleep 1
+cat /out/image-paste
+grep -qx '16 True' /out/image-paste
+# At a shell prompt the image is explained. Escape returns to an intact prompt.
+wtype -M ctrl -M shift -k v -m shift -m ctrl
+sleep .8
+grim /out/terminal-image-prompt.png
+wtype -k Escape
+sleep .5
+wtype -d 15 'echo intact >/tmp/image-prompt' -k Return
+sleep .4
+grep -qx intact /tmp/image-prompt
 # Each pane owns an independent shell. Sample files live in the disposable
 # container, and a non-exported variable proves we resume the actual shell.
 terminal_shortcut() {
@@ -229,4 +260,4 @@ terminal_command 'pwd >/tmp/new-folder; echo "${book-unset}" >/tmp/new-book'
 grep -qx /tmp/FieldNotes/drafts /tmp/new-folder
 grep -qx unset /tmp/new-book
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, key repeat, rounded floating corners and square maximized corners, nested panes, crash recovery, live tab resume and fresh workspaces' >/out/passed
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, image paste, key repeat, rounded floating corners and square maximized corners, nested panes, crash recovery, live tab resume and fresh workspaces' >/out/passed
