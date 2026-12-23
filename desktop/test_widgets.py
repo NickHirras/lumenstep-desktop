@@ -1060,7 +1060,11 @@ def load(ctx):
             for scheme in ('light', 'dark'):
                 pixel, pal = self._paint(node, scheme)
                 self.assertEqual(pixel(*self._dial_point(node, 0.25)), pal['success'])
-                self.assertEqual(pixel(*self._dial_point(node, 0.9)), pal['rule'])
+                self.assertEqual(pixel(*self._dial_point(node, 0.9)), pal['track'])
+                # The empty groove stays visible on the recessed card, and the reading stands out from it.
+                self.assertGreaterEqual(widgets.wcag_contrast_ratio(pal['track'], pal['surface']), 1.5)
+                for tone in ('accent', 'success', 'warning', 'danger'):
+                    self.assertGreaterEqual(widgets.wcag_contrast_ratio(pal[tone], pal['track']), 3.0)
                 self.assertEqual(pixel(*self._dial_point(node, 0.75)), pal['ink'])
                 bottom = (node['dial']['cx'], node['dial']['cy'] + node['dial']['radius'])
                 self.assertEqual(pixel(*bottom) == pal['surface'], style == 'arc')
@@ -1204,8 +1208,12 @@ def load(ctx):
             for prompt, kind, style, source in (
                 ('Show free storage as a gauge', 'gauge', 'arc', 'system.disk'),
                 ('Disk space ring', 'gauge', 'ring', 'system.disk'),
-                ('CPU usage dial', 'gauge', 'arc', 'none'),
-                ('Laptop battery ring', 'gauge', 'ring', 'none'),
+                ('CPU usage dial', 'gauge', 'arc', 'system.telemetry'),
+                ('RAM gauge', 'gauge', 'ring', 'system.telemetry'),
+                ('Laptop battery ring', 'gauge', 'ring', 'system.telemetry'),
+                ('CPU and memory gauges', 'gauge', 'ring', 'system.telemetry'),
+                ('System monitor', 'gauge', 'ring', 'system.telemetry'),
+                ('Headphone battery gauge', 'gauge', 'ring', 'none'),
                 ('Phone battery gauge', 'gauge', 'ring', 'continuity.peer'),
                 ('Data quota: 42 of 100 GB', 'gauge', 'ring', 'none'),
                 ('Track water with a ring', 'gauge', 'ring', 'habit.checkin'),
@@ -1228,14 +1236,196 @@ def load(ctx):
             bundle, _, _ = widgets.synthesize_widget_locally(prompt)
             tree = widgets.solve_widget_layout(bundle, 'small', bundle['sample'], settings=settings)['tree']
             return tree['children'][1]
-        self.assertEqual(reading('CPU gauge')['value'], '—')
-        self.assertEqual(reading('CPU gauge', reading='91')['tone'], 'danger')
-        self.assertEqual(reading('Battery gauge', reading='95')['tone'], 'success')
+        self.assertEqual(reading('Server CPU gauge')['value'], '—')
+        self.assertEqual(reading('Server CPU gauge', reading='91')['tone'], 'danger')
+        self.assertEqual(reading('Mouse battery gauge', reading='95')['tone'], 'success')
         quota = reading('Data quota: 42 of 60 GB')
         self.assertEqual((quota['fraction'], quota['value'], quota['sublabel']), (0.7, '42', 'of 60 GB'))
         # Prompts that merely contain these words keep their own widgets.
         self.assertEqual(widgets.synthesize_widget_locally('Countdown to ring fitting')[0]['source']['type'], 'clock')
         self.assertEqual(widgets.synthesize_widget_locally('Weather in Chicago')[0]['name'], 'Chicago Sky')
+
+    # ---- system telemetry --------------------------------------------------
+
+    @staticmethod
+    def _telemetry_fixture(root: Path) -> tuple[widgets.SystemTelemetry, list[float]]:
+        proc, power, clock = root / 'proc', root / 'power', [100.0]
+        proc.mkdir()
+        power.mkdir()
+        (proc / 'stat').write_text('cpu  400 0 100 1400 100 0 0 0 50 0\ncpu0 1\ncpu1 1\ncpu2 1\ncpu3 1\nintr 5\n')
+        (proc / 'loadavg').write_text('1.00 0.50 0.25 1/200 4242\n')
+        (proc / 'meminfo').write_text('MemTotal:       16777216 kB\nMemFree: 1 kB\nMemAvailable:    4194304 kB\n')
+        return widgets.SystemTelemetry(proc, power, lambda: clock[0]), clock
+
+    @staticmethod
+    def _battery(root: Path, name: str, capacity: str, status: str) -> None:
+        pack = root / 'power' / name
+        pack.mkdir(exist_ok=True)
+        (pack / 'capacity').write_text(capacity + '\n')
+        (pack / 'status').write_text(status + '\n')
+
+    def test_25_telemetry_reads_cpu_memory_and_battery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, clock = self._telemetry_fixture(root)
+            with patch.object(subprocess, 'Popen', side_effect=AssertionError('started a process')):
+                first = source.read()
+            # One-minute load on four threads stands in until there are two samples.
+            self.assertEqual((first['cpu_pct'], first['cpu_detail']), (25, '4 threads'))
+            self.assertEqual((first['memory_pct'], first['memory_detail']), (75, '12.0 of 16.0 GiB'))
+            self.assertEqual((first['battery_pct'], first['battery_line']), (None, 'AC power'))
+
+            # 80 of the next 100 ticks are busy. A second widget in the same tick shares that reading.
+            (root / 'proc/stat').write_text('cpu  460 0 120 1410 110 0 0 0 90 0\ncpu0 1\n')
+            clock[0] += 60
+            self.assertEqual(source.read()['cpu_pct'], 80)
+            clock[0] += 0.2
+            self.assertEqual(source.read()['cpu_pct'], 80)
+            # After an hour behind a window, the average since the last sample would mislead.
+            (root / 'proc/stat').write_text('cpu  460 0 120 9999 110 0 0 0\ncpu0 1\ncpu1 1\n')
+            clock[0] += 3600
+            self.assertEqual(source.read()['cpu_pct'], 50)
+
+            for packs, level, detail in (
+                ((('BAT0', '84', 'Discharging'),), 84, 'On battery'),
+                ((('BAT0', '84', 'Not charging'), ('BAT1', '40', 'Charging')), 62, 'Charging'),
+                ((('BAT0', '100', 'Full'), ('BAT1', 'broken', 'Unknown')), 100, 'Fully charged'),
+            ):
+                for pack in packs:
+                    self._battery(root, *pack)
+                clock[0] += 60
+                data = source.read()
+                self.assertEqual((data['battery_pct'], data['battery_detail']), (level, detail))
+
+            for name in ('stat', 'loadavg', 'meminfo'):
+                (root / 'proc' / name).write_text('nonsense\n')
+            clock[0] += 60
+            damaged = source.read()
+            self.assertEqual((damaged['cpu_pct'], damaged['memory_pct'], damaged['battery_pct']), (None, None, 100))
+            self.assertIsNone(widgets.SystemTelemetry(root / 'none', root / 'none').read())
+
+    def test_26_telemetry_gauges_are_live_and_sleep_when_hidden(self) -> None:
+        broker = self._bay_broker()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            broker.telemetry, clock = self._telemetry_fixture(root)
+            self._battery(root, 'BAT0', '91', 'Discharging')
+
+            def gauges(row):
+                pending, found = [row['tree']], []
+                while pending:
+                    node = pending.pop(0)
+                    pending += node.get('children', [])
+                    found += [node] if node['type'] == 'gauge' else []
+                return [(g['fullValue'], g['tone']) for g in found]
+
+            for prompt, expected in (('CPU gauge', [('25%', 'accent')]), ('Memory usage gauge', [('75%', 'warning')]),
+                                     ('Laptop battery', [('91%', 'success')]),
+                                     ('System telemetry', [('25%', 'accent'), ('75%', 'warning')])):
+                draft = broker.generate_studio_draft(prompt)
+                wid = broker.install_widget(draft['bundle'], output='DP-1')['widget_id']
+                row = next(r for r in broker.snapshot_for_ui()['widgets'] if r['widget_id'] == wid)
+                self.assertEqual(gauges(row), expected, prompt)
+                self.assertEqual(row['provenance']['network'], 'Contacts nobody (offline).')
+                self.assertIn('Zero-Process', row['provenance']['chips'])
+                self.assertFalse(broker._is_private_widget(broker._placed[wid]))
+            placed = list(broker._placed.values())
+
+            def ticked():
+                before = [w.wakeup_count for w in placed]
+                clock[0] += 60
+                broker._on_minute_tick()
+                return [w.wakeup_count - n for w, n in zip(placed, before)]
+
+            self.assertEqual(ticked(), [1] * 4)
+            broker.set_mock_outputs([self.LAPTOP])
+            self.assertEqual(ticked(), [0] * 4)
+            broker.set_mock_outputs([self.LAPTOP, self.DESK])
+            broker.runtime_dir.mkdir(parents=True, exist_ok=True)
+            (broker.runtime_dir / 'locked').touch()
+            self.assertEqual(ticked(), [0] * 4)
+            (broker.runtime_dir / 'locked').unlink()
+            with patch.object(broker, 'compute_occlusion', return_value=False):
+                for w in placed:
+                    w.occluded = True
+                self.assertEqual(ticked(), [0] * 4)
+
+    def test_27_undo_restores_history_scope_and_display(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            options = {'widgets_dir': root / 'widgets', 'runtime_dir': root / 'run', 'out_dir': root / 'out'}
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            broker.set_mock_outputs([self.LAPTOP, self.DESK])
+            habit = next(c['bundle'] for c in widgets.builtin_catalog() if c['template_id'] == 'daily-question')
+            bookmark = next(c['bundle'] for c in widgets.builtin_catalog() if c['template_id'] == 'work-bookmark')
+            wid = broker.install_widget({**habit, 'scene': 'Design'}, output='DP-1', x=312, y=60)['widget_id']
+            saved = broker.install_widget(bookmark, output='eDP-1')['widget_id']
+            broker._handle_client_op({'op': 'widget_scope', 'widget_id': wid, 'scene': 'Writing',
+                                      'moment': 'external_display'})
+            today = datetime.now().date()
+            history = {'by_day': {(today - timedelta(days=n)).isoformat(): n + 1 for n in range(3)}}
+            broker._placed[wid].state = history
+            snapshot = {'windows': [{'app_id': 'LumenEditor'}], 'workspace_name': 'Desk 2', 'saved_label': 'Saved 09:12'}
+            broker._placed[saved].state = {'snapshot': snapshot}
+            before = broker._placed[wid].to_record()
+            for target in (wid, saved):
+                self.assertTrue(broker.remove_widget(target)['ok'])
+
+            (root / 'run').mkdir(exist_ok=True)
+            (root / 'run/locked').touch()
+            self.assertFalse(broker.undo_remove_widget()['ok'])
+            (root / 'run/locked').unlink()     # A refused undo stays available.
+            self.assertEqual(broker.undo_remove_widget()['widget_id'], saved)
+            self.assertEqual(broker._placed[saved].state['snapshot'], snapshot)
+            self.assertIn('Desk 2', broker._placed[saved].last_good_data['summary'])
+            self.assertEqual(broker.undo_remove_widget()['widget_id'], wid)
+            self.assertEqual(broker._placed[wid].to_record(), before)
+            self.assertEqual(broker._placed[wid].last_good_data['streak'], '3-day streak')
+            self.assertEqual(broker.undo_remove_widget()['error'], 'Nothing to undo.')
+
+            broker.shutdown()
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            self.assertEqual({key: broker._placed[wid].to_record()[key] for key in ('scene', 'moment', 'state', 'display_id')},
+                             {key: before[key] for key in ('scene', 'moment', 'state', 'display_id')})
+
+    def test_28_clearing_a_scope_forgets_the_designs_own_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            options = {'widgets_dir': root / 'widgets', 'runtime_dir': root / 'run', 'out_dir': root / 'out'}
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            design = {**widgets.builtin_catalog()[0]['bundle'], 'scene': 'Writing', 'moment': 'continuity_paired'}
+            wid = broker.install_widget(design)['widget_id']
+            self.assertEqual(broker.snapshot_for_ui()['widgets'][0]['scene'], 'Writing')
+            broker._handle_client_op({'op': 'widget_scope', 'widget_id': wid, 'scene': '', 'moment': 'always'})
+
+            def scope():
+                row = broker.snapshot_for_ui()['widgets'][0]
+                return row['scene'], row['moment'], row['visible']
+            self.assertEqual(scope(), ('', 'always', True))
+            self.assertTrue(broker.reload_widget_from_disk(wid)['ok'])
+            self.assertEqual(scope(), ('', 'always', True))
+            self.assertTrue(broker.install_widget(broker._placed[wid].bundle, widget_id=wid)['ok'])
+            self.assertEqual(scope(), ('', 'always', True))
+            broker.shutdown()
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            self.assertEqual(scope(), ('', 'always', True))
+            self.assertEqual(design['scene'], 'Writing')
+
+    def test_29_projectcenter_checker_knows_every_primitive(self) -> None:
+        import runpy
+        checker = Path(__file__).resolve().parents[1] / 'projectcenter/template/Widget/widget_check.py'
+        if not checker.is_file():
+            self.skipTest('ProjectCenter sources are not mounted')
+        fallback = runpy.run_path(str(checker))
+        self.assertEqual(set(fallback['TYPES']), widgets.PRIMITIVE_TYPES)
+        for item in widgets.builtin_catalog():
+            self.assertEqual(fallback['basic_errors'](item['bundle']), [], item['template_id'])
+
+    # ---- display bays ------------------------------------------------------
 
     LAPTOP = {'name': 'eDP-1', 'display_id': 'edid-laptop', 'label': 'Built-in Display',
               'width': 1440, 'height': 900, 'primary': True}
@@ -1254,7 +1444,7 @@ def load(ctx):
         self.assertTrue(result['ok'], result)
         return broker._placed[result['widget_id']]
 
-    def test_18_displays_have_independent_grids(self) -> None:
+    def test_30_displays_have_independent_grids(self) -> None:
         broker = self._bay_broker()
         self.assertEqual([(o['name'], o['primary']) for o in broker.list_active_outputs()],
                          [('eDP-1', True), ('DP-1', False)])
@@ -1275,7 +1465,7 @@ def load(ctx):
         # A disconnected drop target falls back to the primary display.
         self.assertEqual(self._place(broker, 'HDMI-A-9').output, 'eDP-1')
 
-    def test_19_undocked_bay_parks_and_follows_its_monitor(self) -> None:
+    def test_31_undocked_bay_parks_and_follows_its_monitor(self) -> None:
         broker = self._bay_broker()
         laptop, desk = self._place(broker, 'eDP-1', 24, 60), self._place(broker, 'DP-1', 2040, 1020)
         broker.set_mock_outputs([self.LAPTOP])
@@ -1319,7 +1509,7 @@ def load(ctx):
         broker.refresh_outputs()
         self.assertFalse(laptop.parked_display)
 
-    def test_20_only_parked_widgets_release_the_host_and_undo_keeps_the_bay(self) -> None:
+    def test_32_only_parked_widgets_release_the_host_and_undo_keeps_the_bay(self) -> None:
         broker = self._bay_broker()
         desk = self._place(broker, 'DP-1', 2040, 1020)
         self.assertTrue(broker._should_keep_host_alive())
@@ -1334,7 +1524,7 @@ def load(ctx):
         broker.set_mock_outputs([self.LAPTOP, self.DESK])
         self.assertEqual((desk.parked_display, desk.x, desk.y), (False, 2040, 1020))
 
-    def test_21_identical_monitors_keep_separate_bays(self) -> None:
+    def test_33_identical_monitors_keep_separate_bays(self) -> None:
         left = {**self.DESK, 'display_id': 'edid-twin'}
         right = {**left, 'name': 'DP-2'}
         broker = self._bay_broker(self.LAPTOP, left, right)
@@ -1346,7 +1536,7 @@ def load(ctx):
         broker.set_mock_outputs([self.LAPTOP, {**left, 'name': 'DP-10'}, {**right, 'name': 'DP-9'}])
         self.assertEqual((a.output, b.output), ('DP-9', 'DP-10'))
 
-    def test_22_occlusion_is_per_display(self) -> None:
+    def test_34_occlusion_is_per_display(self) -> None:
         window = {'id': 1, 'app_id': 'LumenEditor', 'output': 'eDP-1', 'maximized': True}
         desktop = SimpleNamespace(switcher=SimpleNamespace(live_windows=[window]))
         broker = self._bay_broker(desktop=desktop)
@@ -1358,7 +1548,7 @@ def load(ctx):
         broker.compute_occlusion()
         self.assertEqual((laptop.occluded, desk.occluded), (False, True))
 
-    def test_23_move_to_display_and_drop_on_display(self) -> None:
+    def test_35_move_to_display_and_drop_on_display(self) -> None:
         broker = self._bay_broker()
         w = self._place(broker, 'eDP-1', 24, 60)
         taken = self._place(broker, 'DP-1')
@@ -1387,7 +1577,7 @@ def load(ctx):
         self.assertEqual(pinned['output'], 'DP-1')
         self.assertNotEqual((dropped['x'], dropped['y']), (pinned['x'], pinned['y']))
 
-    def test_24_registry_upgrade_and_headless_fallback(self) -> None:
+    def test_36_registry_upgrade_and_headless_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             options = {'widgets_dir': root / 'widgets', 'runtime_dir': root / 'run', 'out_dir': root / 'out'}
@@ -1426,7 +1616,7 @@ def load(ctx):
             self.assertEqual((desk.parked_display, desk.display_id), (False, 'edid-desk'))
 
     @unittest.skipIf(widgets.GLib is None, 'GLib is required')
-    def test_25_live_inventory_comes_from_wlr_randr_and_is_cached(self) -> None:
+    def test_37_live_inventory_comes_from_wlr_randr_and_is_cached(self) -> None:
         import displays
         mode = displays.DisplayMode(3840, 2160, 60, current=True)
         heads = [
@@ -1471,7 +1661,7 @@ def load(ctx):
         self.assertEqual(result['size'], 'wide')
         return result['widget_id'], broker._placed[result['widget_id']]
 
-    def test_18_producer_bundles_validate_and_need_an_explicit_grant(self) -> None:
+    def test_38_producer_bundles_validate_and_need_an_explicit_grant(self) -> None:
         for kind, source in widget_producers.KIND_SOURCES.items():
             with self.subTest(kind=kind):
                 bundle = widget_producers.build_bundle(kind)
@@ -1487,7 +1677,7 @@ def load(ctx):
                 ungranted = {**bundle, 'grants': {}}
                 self.assertIn('explicit local source grant', str(widgets.validate_widget_bundle(ungranted)['errors']))
 
-    def test_19_reader_feed_follows_the_library_without_its_address(self) -> None:
+    def test_39_reader_feed_follows_the_library_without_its_address(self) -> None:
         broker, root, opened = self._producer_broker()
         library = root / 'reader' / 'Library.plist'
         library.parent.mkdir()
@@ -1527,7 +1717,7 @@ def load(ctx):
         self.assertFalse(any(item['visible'] for item in locked))
         self.assertFalse(broker.perform_widget_action(wid, 'reader.open')['ok'])
 
-    def test_20_recorder_memo_and_quick_capture(self) -> None:
+    def test_40_recorder_memo_and_quick_capture(self) -> None:
         broker, root, opened = self._producer_broker()
         requests = []
         broker._request_app = lambda *request: requests.append(request)
@@ -1571,7 +1761,7 @@ def load(ctx):
         broker.perform_widget_action(clock, 'recorder.new_memo')
         self.assertEqual(requests, [])
 
-    def test_21_running_app_is_asked_before_it_is_opened(self) -> None:
+    def test_41_running_app_is_asked_before_it_is_opened(self) -> None:
         broker, _root, opened = self._producer_broker()
         for reply, expected in (('{"ok": true}', None), ('{"ok": false}', ['-New']), ('broken', ['-New'])):
             with self.subTest(reply=reply):
@@ -1585,7 +1775,7 @@ def load(ctx):
                     'org.lumenstep.recorder', '/org/lumenstep/recorder', 'org.lumenstep.MCP', 'Perform'))
                 opened.assert_called_once_with('Recorder', args=expected)
 
-    def test_22_mail_thread_watches_local_mail_and_drafts_replies(self) -> None:
+    def test_42_mail_thread_watches_local_mail_and_drafts_replies(self) -> None:
         broker, root, opened = self._producer_broker()
         mailbox = root / 'Mailboxes' / 'Inbox'
         mailbox.parent.mkdir()
@@ -1660,6 +1850,211 @@ def load(ctx):
         for private in ('alex@example.org', 'one@example.org', 'Cabin', str(root)):
             self.assertNotIn(private, archive.read_text(encoding='utf-8'))
         self.assertTrue(broker.import_widget_preview(archive, raise_studio=False)['ok'])
+
+    def test_43_button_labels_fit_the_width_the_host_paints(self) -> None:
+        bundles = [item['bundle'] for item in widgets.builtin_catalog()]
+        bundles += [widget_producers.build_bundle(kind) for kind in ('feed', 'recording', 'mail_thread')]
+        for bundle in bundles:
+            settings = {key: field.get('default') for key, field in (bundle.get('settings') or {}).items()}
+            for size in bundle['sizes']:
+                solved = widgets.solve_widget_layout(bundle, size, bundle['sample'], settings=settings)
+                for button in _buttons(solved['tree']):
+                    with self.subTest(widget=bundle['name'], size=size, label=button['fullLabel']):
+                        self.assertEqual(button['label'], button['fullLabel'])
+                        self.assertGreaterEqual(button['frame']['w'] - 4,
+                                                widgets._button_label_width(button['label']))
+        # Wide letters count as wide, so a short unit is not cut off beside its reading.
+        chart = {'widget': 1, 'name': 'Climb', 'sizes': ['wide'], 'view': {'type': 'column', 'children': [
+            {'type': 'sparkline', 'values': [1, 2], 'label': 'Climb', 'current': '1,240', 'unit': 'm'}]}}
+        spark = widgets.solve_widget_layout(chart, 'wide', {})['tree']['children'][0]
+        self.assertEqual(spark['current'], spark['fullCurrent'])
+        self.assertGreaterEqual(spark['currentBox']['w'], 50)
+        # A decorative symbol gives way before the words do.
+        row = {'widget': 1, 'name': 'Row', 'sizes': ['small'], 'view': {'type': 'row', 'children': [
+            {'type': 'button', 'label': 'Resume', 'icon': 'play', 'action': 'bookmark.restore'},
+            {'type': 'button', 'label': 'Capture', 'action': 'bookmark.capture'}]}}
+        self.assertEqual([(b['label'], b['icon']) for b in _buttons(widgets.solve_widget_layout(row, 'small', {})['tree'])],
+                         [('Resume', None), ('Capture', None)])
+
+    def _online_calendar(self, broker, rows, answering=lambda source: True):
+        """Serve `library.sock` as Online Accounts does: one JSON line in, one out."""
+        broker.runtime_dir.mkdir(parents=True, exist_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(str(broker.runtime_dir / 'library.sock'))
+        server.listen(8)
+
+        def serve():
+            while True:
+                try:
+                    client, _ = server.accept()
+                except OSError:
+                    return
+                with client, client.makefile('rw', encoding='utf-8') as stream:
+                    request = json.loads(stream.readline())
+                    if request['op'] == 'sources':
+                        reply = {'sources': [{'source': key, 'name': key} for key in rows]}
+                    elif answering(request['source']):
+                        reply = {'rows': rows[request['source']]}
+                    else:
+                        reply = {'error': 'Busy'}
+                    stream.write(json.dumps(reply) + '\n')
+                    stream.flush()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    @staticmethod
+    def _online_event(title, start, *, days=0, location=''):
+        if days:
+            first, last = start.date(), start.date() + timedelta(days=days)
+            values = [title, first.isoformat(), last.isoformat(), location]
+            start = datetime.combine(first, datetime.min.time())
+            end = start + timedelta(days=days)
+        else:
+            end = start + timedelta(minutes=30)
+            values = [title, start.isoformat(), end.isoformat(), location]
+        return {'title': title, 'start': start.timestamp(), 'end': end.timestamp(), 'allDay': bool(days), 'values': values}
+
+    def test_44_up_next_reads_online_accounts_and_counts_to_appointments(self) -> None:
+        broker, root = self._widget_broker()
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        tomorrow = today + timedelta(days=1)
+        rows = {
+            'work': [self._online_event('Christmas Eve', tomorrow, days=1)],
+            'home': [self._online_event('Vet Appointment', tomorrow.replace(hour=8), location='Clinic')],
+        }
+        answers = {'work': True, 'home': True}
+        self._online_calendar(broker, rows, answers.get)
+        wid = self._install_template(broker, 'up-next-calendar', size='wide')
+        card = broker._placed[wid]
+        data = card.last_good_data
+        self.assertEqual(data['title'], 'Vet Appointment')
+        self.assertEqual(datetime.fromisoformat(data['start_iso']).replace(tzinfo=None), tomorrow.replace(hour=8))
+        self.assertEqual(data['when_label'], 'Tomorrow · 08:00 · Clinic')
+        self.assertEqual(data['upcoming'], [{'title': 'Vet Appointment', 'detail': '08:00'},
+                                            {'title': 'Christmas Eve', 'detail': 'All day'}])
+
+        # Local events join them, and an all-day event on an earlier day still comes first.
+        store = root / 'GNUstep/Library/LumenCalendar/Stores'
+        store.mkdir(parents=True)
+        (store / 'Local.ics').write_text(
+            'BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nSUMMARY:Studio Week\n'
+            f'DTSTART;VALUE=DATE:{today - timedelta(days=2):%Y%m%d}\nDTEND;VALUE=DATE:{today + timedelta(days=1):%Y%m%d}\n'
+            'END:VEVENT\nEND:VCALENDAR\n', encoding='utf-8')
+        broker._on_source_data_event(wid)
+        data = card.last_good_data
+        self.assertEqual((data['title'], data['when_label'], data['start_iso']), ('Studio Week', 'Today · All day', ''))
+        self.assertEqual(len(data['upcoming']), 3)
+        tree = json.dumps(broker.snapshot_for_ui()['widgets'][0]['tree'], ensure_ascii=False)
+        self.assertIn('"text": "Today", "label": "All day"', tree)
+        self.assertNotIn('Done', tree)
+        (store / 'Local.ics').unlink()
+
+        # A calendar that does not answer keeps its events; one that answers with none loses them.
+        answers['home'] = False
+        rows['work'].clear()
+        broker._on_source_data_event(wid)
+        self.assertEqual([row['title'] for row in card.last_good_data['upcoming']], ['Vet Appointment'])
+        answers['home'] = True
+        rows['home'].clear()
+        broker._on_source_data_event(wid)
+        self.assertIsNone(card.last_good_data)
+
+    def test_45_shell_reads_online_calendars_off_its_main_thread(self) -> None:
+        broker, _root = self._widget_broker()
+        wid = self._install_template(broker, 'up-next-calendar')
+        broker.desktop = SimpleNamespace(settings=None)
+        start = datetime.now() + timedelta(days=1)
+        release, threads, idle = threading.Event(), [], []
+
+        def fetch(*_args, **_kwargs):
+            threads.append(threading.current_thread())
+            release.wait(5)
+            return [{'title': 'Planning', 'start': start, 'allDay': False, 'source': 'work'}]
+
+        with (patch.object(widgets.clock_calendar, 'fetch_online_events_in_range', fetch),
+              patch.object(widgets.GLib, 'idle_add', lambda call, *args: idle.append(call))):
+            began = time.monotonic()
+            for _ in range(3):
+                broker._on_source_data_event(wid)
+            self.assertLess(time.monotonic() - began, 1.0)
+            release.set()
+            _wait_until(lambda: idle, timeout=5, step=0.01)
+        self.assertEqual(len(threads), 2, 'requests made during a read share one follow-up')
+        self.assertNotIn(threading.main_thread(), threads)
+        self.assertIsNone(broker._placed[wid].last_good_data)
+        idle[0]()
+        self.assertEqual(broker._placed[wid].last_good_data['title'], 'Planning')
+        broker.desktop = None
+
+    def test_46_online_calendar_revisions_are_watched(self) -> None:
+        broker, _root = self._widget_broker()
+        broker.runtime_dir.mkdir(parents=True, exist_ok=True)
+        wid = self._install_template(broker, 'up-next-calendar')
+        broker._bundle_dir(wid).mkdir(parents=True, exist_ok=True)
+        broker._watch_bundle_dir(wid, broker._bundle_dir(wid))
+        context = widgets.GLib.MainContext.default()
+        for name in ('library.changed', 'accounts.updated'):
+            with self.subTest(name=name), patch.object(broker, '_on_source_data_event') as event:
+                self.assertIn(f'{name}:{wid}', broker._file_monitors)
+                staged = broker.runtime_dir / '.staged'
+                staged.write_text('new', encoding='utf-8')
+                staged.replace(broker.runtime_dir / name)
+                _wait_until(lambda: context.iteration(False) or event.called, timeout=5, step=0.01)
+                _wait_until(lambda: not context.pending() and event.called, timeout=5, step=0.01)
+                event.assert_called_with(wid)
+        broker.remove_widget(wid)
+        self.assertFalse([key for key in broker._file_monitors if key.endswith(wid)])
+
+    def test_47_placed_live_widgets_never_show_sample_data(self) -> None:
+        broker, root = self._widget_broker()
+        folder = root / 'Empty'
+        folder.mkdir()
+        cases = (
+            ('up-next-calendar', {}, 'No upcoming appointments'),
+            ('folder-watch', {'folder': str(folder)}, 'Folder is empty'),
+            ('live-job-watcher', {}, 'All background jobs complete'),
+        )
+        for template_id, settings, empty in cases:
+            bundle = next(c['bundle'] for c in widgets.builtin_catalog() if c['template_id'] == template_id)
+            for size in bundle['sizes']:
+                with self.subTest(template=template_id, size=size):
+                    result = broker.install_widget(bundle, size=size, settings=settings)
+                    self.assertTrue(result['ok'], result)
+                    self.assertGreater(broker._placed[result['widget_id']].last_updated_ts, 0)
+                    placed = next(w for w in broker.snapshot_for_ui()['widgets'] if w['widget_id'] == result['widget_id'])
+                    tree = json.dumps(placed['tree'], ensure_ascii=False)
+                    self.assertIn(empty, tree)
+                    for fake in ('Design Review', 'FieldNotes', 'Roadmap', 'Building packages'):
+                        self.assertNotIn(fake, tree)
+
+        # Live Jobs finishes only after a job has run, and new work reopens it.
+        jobs = broker._placed[result['widget_id']]
+        self.assertFalse(jobs.completed)
+        for rows, completed in (([{'title': 'Render', 'completed': 1, 'total': 2}], False), ([], True),
+                                ([{'title': 'Render', 'completed': 1, 'total': 2}], False)):
+            broker.desktop = SimpleNamespace(settings=None, activities=SimpleNamespace(snapshot_rows=lambda rows=rows: rows))
+            broker._refresh_widget(jobs, reason='action')
+            self.assertEqual(jobs.completed, completed)
+        broker.desktop = None
+
+        # A source that fails outright has nothing to show either.
+        bundle = next(c['bundle'] for c in widgets.builtin_catalog() if c['template_id'] == 'folder-watch')
+        wid = broker.install_widget(bundle, settings={'folder': str(folder)})['widget_id']
+        card = broker._placed[wid]
+        card.last_updated_ts = 0.0
+        with patch.object(broker, '_resolve_files_folder', side_effect=PermissionError('denied')):
+            broker._refresh_widget(card, reason='retry')
+        self.assertEqual(card.last_error, 'denied')
+        placed = next(w for w in broker.snapshot_for_ui()['widgets'] if w['widget_id'] == wid)
+        self.assertNotIn('Roadmap', json.dumps(placed['tree']))
+
+
+def _buttons(node):
+    if node.get('type') == 'button':
+        yield node
+    for child in node.get('children') or []:
+        yield from _buttons(child)
 
 
 def _wait_until(predicate, timeout: float = 12.0, step: float = 0.1):
@@ -1834,6 +2229,29 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         if shell_ui == 'appkit':
             _grim(shots_dir / 'widgets-desktop-dark-flipped.png')
         _widget_rpc(sock_path, {'op': 'widget_flip', 'widget_id': habit_id})
+
+        # 4b. Secondary click opens a card's menu over its buttons, and moves straight from one card's
+        #     menu to another's. Remove works there without opening the studio.
+        habit = _wait_until(lambda: next((w for w in _widget_rpc(sock_path)['widgets']
+                                          if w['widget_id'] == habit_id and not w['flipped']), None), timeout=4.0)
+        plus = next(_buttons(habit['tree']))['frame']
+        up_next = _widget_rpc(sock_path)['widgets'][2]
+        for x, y in ((up_next['x'] + 60, up_next['y'] + 120),
+                     (habit['x'] + plus['x'] + plus['w'] / 2, habit['y'] + plus['y'] + plus['h'] / 2)):
+            subprocess.run(['wlrctl', 'pointer', 'move', '-10000', '-10000'], check=True)
+            subprocess.run(['wlrctl', 'pointer', 'move', str(int(x)), str(int(y))], check=True)
+            subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=True)
+            time.sleep(0.7)
+        if shell_ui == 'appkit':
+            _grim(shots_dir / 'widgets-card-menu.png')
+        # The headless seat has no keyboard until wtype attaches one, so let it settle first.
+        subprocess.run(['wtype', '-s', '300', 'rem', '-s', '150', '-k', 'Return', '-s', '100'], check=True)
+        left = _wait_until(lambda: (lambda ids: ids if habit_id not in ids else None)(
+            [w['widget_id'] for w in _widget_rpc(sock_path)['widgets']]), timeout=5.0)
+        assert len(left) == 2, f'Remove from the card menu took the wrong card: {left}'
+        assert _widget_rpc(sock_path)['studio_open'] is False
+        _widget_rpc(sock_path, {'op': 'undo_remove'})
+        _wait_until(lambda: len(_widget_rpc(sock_path)['widgets']) == 3, timeout=4.0)
 
         # 5. Crash / SIGKILL Isolation: kill -9 LumenWidgets -> shell stays healthy!
         pids = _pgrep_widgets()

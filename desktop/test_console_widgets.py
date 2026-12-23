@@ -236,11 +236,38 @@ class Live(Fixture):
         with self.assertRaisesRegex(ValueError, 'Nothing to undo'):
             self.call('undo')
 
-    def test_a_scene_in_the_design_is_reported_not_hidden(self):
+    def test_a_scene_in_the_design_can_be_cleared(self):
         self.bundle['scene'] = 'Writing'
         wid = self.place()
-        with self.assertRaisesRegex(ValueError, 'design'):
-            self.call('scene', wid, 'all')
+        self.assertEqual(self.call('scene', wid, 'all')['scene'], 'all')
+        self.broker.reload_widget_from_disk(wid)
+        self.assertEqual(self.call()['widgets'][0]['scene'], 'all')
+
+    def test_display_bays_are_named_and_parked(self):
+        laptop = dict(name='eDP-1', display_id='edid-laptop', label='Built-in Display', width=1440, height=900, primary=True)
+        desk = dict(name='DP-1', display_id='edid-desk', label='U2723QE', width=2560, height=1440)
+        self.broker.set_mock_outputs([laptop, desk])
+        wid = self.place(output='DP-1')
+        data = self.call()
+        row, = data['widgets']
+        self.assertEqual((row['output'], row['display'], row['parked'], row['state']), ('DP-1', 'U2723QE', False, 'visible'))
+        self.assertIn('U2723QE [DP-1] (', data['lines'][1])
+        self.assertIn('Display · U2723QE [DP-1]', self.call('show', wid)['lines'])
+
+        self.broker.set_mock_outputs([laptop])
+        data = self.call()
+        row, = data['widgets']
+        self.assertEqual((row['output'], row['display'], row['parked'], row['state']), ('DP-1', '', True, 'parked'))
+        self.assertIn('DP-1 disconnected', data['lines'][1])
+        shown = self.call('show', wid)
+        self.assertTrue(shown['widget']['parked'])
+        self.assertIn('Display · DP-1 disconnected · returns when you reconnect it', shown['lines'])
+
+        # Identical monitors already have the connector in their label.
+        twins = [dict(desk, name=name, display_id='twin') for name in ('DP-1', 'DP-2')]
+        self.broker.set_mock_outputs(twins)
+        self.place(output='DP-2')
+        self.assertIn('U2723QE (DP-2) (', '\n'.join(self.call()['lines']))
 
     def test_missing_service(self):
         self.desktop.widgets = None

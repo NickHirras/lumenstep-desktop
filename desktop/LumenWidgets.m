@@ -106,6 +106,12 @@ static void wDrawTabular(NSString *text, CGFloat x, CGFloat midY, CGFloat maxWid
     LMDrawTabularString(text, NSMakePoint(x - align * size.width, midY - size.height / 2), attrs);
 }
 
+// The shared track is lighter than the recessed light card and disappears on it. Blend toward
+// the outline instead. Matches 'track' in _palette_colors in widgets.py.
+static NSColor *wTrackColor(LMPalette pal) {
+    return pal.dark ? LMRawColor(pal.border) : [LMRawColor(pal.outline) colorWithAlphaComponent:0.40];
+}
+
 // Degrees run clockwise from 3 o'clock in a flipped view, as in the solver and in Cairo.
 static void wStrokeBand(NSPoint center, CGFloat radius, CGFloat start, CGFloat sweep, CGFloat width, NSColor *color) {
     NSBezierPath *band = sweep >= 360.0
@@ -248,6 +254,20 @@ static NSDictionary *wDisplayNamed(NSDictionary *state, NSString *name) {
     return nil;
 }
 
+// A card's display, or a usable size when the broker and the compositor name connectors differently.
+static NSDictionary *wMenuDisplay(NSDictionary *state, NSString *name) {
+    NSDictionary *display = wDisplayNamed(state, name);
+    if (!display) {
+        NSArray *displays = wArr(state, @"outputs");
+        display = [displays count] ? [displays objectAtIndex:0] : nil;
+    }
+    if (wDouble(display, @"width") > 0 && wDouble(display, @"height") > 0) return display;
+    NSSize size = [[NSScreen mainScreen] frame].size;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithDouble:size.width > 0 ? size.width : 1440], @"width",
+        [NSNumber numberWithDouble:size.height > 0 ? size.height : 900], @"height", nil];
+}
+
 // Connectors that can hold a layer surface right now. Empty while every display is off.
 static NSArray *wLiveOutputs(void) {
     GSDisplayServer *server = GSCurrentServer();
@@ -297,6 +317,7 @@ static NSString *wSafeFileStem(NSString *name) {
     BOOL quitDeferred;
 }
 - (void)applyBrokerState:(NSDictionary *)state;
+- (void)openCardMenuAt:(NSPoint)point output:(NSString *)output;
 - (void)quitForIdle;
 - (void)openStudioInMode:(NSString *)mode widgetID:(NSString *)wid;
 - (void)updateSnapGhostOutput:(NSString *)output size:(NSSize)size x:(int)x y:(int)y;
@@ -461,6 +482,13 @@ static NSImage *wCachedImage(NSString *path) {
 }
 @end
 
+// Its "+ Create" title is read out as "plus create". Announce where it leads instead.
+@interface CreateWidgetButton : LMBarButton
+@end
+@implementation CreateWidgetButton
+- (NSString *)accessibilityLabel { return @"Create My Widget"; }
+@end
+
 @interface WidgetSettingField : NSTextField {
 @public
     NSString *widgetID;
@@ -544,7 +572,10 @@ static NSImage *wCachedImage(NSString *path) {
 // Menus are drawn inside a window by the theme, and a card is smaller than its own menu.
 // This transparent OVERLAY surface spans the card's display while the menu is open, so the
 // menu has room and a click anywhere else dismisses it.
-@interface WidgetMenuWindow : WidgetSurfaceWindow
+@interface WidgetMenuWindow : WidgetSurfaceWindow {
+@public
+    NSString *outputName;
+}
 + (void)openMenu:(NSMenu *)menu forCard:(NSView *)card display:(NSDictionary *)display output:(NSString *)output
               at:(NSPoint)point fromKeyboard:(BOOL)keyboard;
 @end
@@ -575,6 +606,18 @@ static NSImage *wCachedImage(NSString *path) {
 
 @implementation WidgetMenuWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
+- (void)dealloc { [outputName release]; [super dealloc]; }
+// The theme has already closed the menu by now. Pass the click on, so a secondary click
+// on another card opens that card's menu instead of only closing this one.
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSRightMouseDown) {
+        NSPoint p = [event locationInWindow];
+        [(WidgetAppController *)[NSApp delegate] openCardMenuAt:NSMakePoint(p.x, NSHeight([self frame]) - p.y)
+                                                         output:outputName];
+        return;
+    }
+    [super sendEvent:event];
+}
 + (void)openMenu:(NSMenu *)menu forCard:(NSView *)card display:(NSDictionary *)display output:(NSString *)output
               at:(NSPoint)point fromKeyboard:(BOOL)keyboard {
     GSTheme *theme = [GSTheme theme];
@@ -582,6 +625,7 @@ static NSImage *wCachedImage(NSString *path) {
     NSRect rect = NSMakeRect(0, 0, wDouble(display, @"width"), wDouble(display, @"height"));
     WidgetMenuWindow *window = [[self alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
                                                          backing:NSBackingStoreBuffered defer:NO];
+    window->outputName = [output copy];
     [window setReleasedWhenClosed:YES];
     [window setOpaque:NO];
     [window setBackgroundColor:[NSColor clearColor]];
@@ -780,7 +824,7 @@ static NSImage *wCachedImage(NSString *path) {
         CGFloat w = NSWidth([self bounds]);
         CGFloat h = NSHeight([self bounds]);
         LMBarButton *doneBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(w - 66, 10, 54, 28)] autorelease];
-        [doneBtn configure:@"flip_done" label:@"Done" selected:NO palette:pal];
+        [doneBtn configure:@"Show Widget Front" label:@"Done" selected:NO palette:pal];
         [doneBtn setTonal:YES];
         [doneBtn setTarget:self];
         [doneBtn setAction:@selector(flipCard:)];
@@ -821,7 +865,7 @@ static NSImage *wCachedImage(NSString *path) {
 
         if (!draft && h >= 168) {
             LMBarButton *editBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(14, h - 38, MIN(148, w - 28), 28)] autorelease];
-            [editBtn configure:@"edit_studio" label:@"Edit in Studio…" selected:NO palette:pal];
+            [editBtn configure:@"Edit in Create My Widget" label:@"Edit in Studio…" selected:NO palette:pal];
             [editBtn setOutlined:YES];
             [editBtn setTarget:self];
             [editBtn setAction:@selector(openInStudio:)];
@@ -834,7 +878,7 @@ static NSImage *wCachedImage(NSString *path) {
         if (!draft && wBool(model, @"completed")) {
             CGFloat w = NSWidth([self bounds]);
             LMBarButton *retireBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(w - 76, 10, 64, 28)] autorelease];
-            [retireBtn configure:@"retire" label:@"Retire" selected:NO palette:pal];
+            [retireBtn configure:@"Remove Finished Widget" label:@"Retire" selected:NO palette:pal];
             [retireBtn setPrimary:YES];
             [retireBtn setTarget:self];
             [retireBtn setAction:@selector(retireCompletedWidget:)];
@@ -1051,7 +1095,7 @@ static NSImage *wCachedImage(NSString *path) {
     [flipItem setTarget:self];
     [menu addItem:flipItem];
 
-    NSMenuItem *editItem = [[[NSMenuItem alloc] initWithTitle:@"Edit in Create My Widget…"
+    NSMenuItem *editItem = [[[NSMenuItem alloc] initWithTitle:@"Edit Widget…"
                                                        action:@selector(openInStudio:)
                                                 keyEquivalent:@"e"] autorelease];
     [editItem setTarget:self];
@@ -1107,7 +1151,7 @@ static NSImage *wCachedImage(NSString *path) {
     [curSc setTarget:self];
     [menu addItem:curSc];
 
-    NSMenuItem *extMon = [[[NSMenuItem alloc] initWithTitle:@"Only When External Display Connected"
+    NSMenuItem *extMon = [[[NSMenuItem alloc] initWithTitle:@"Only on External Display"
                                                      action:@selector(setMomentFromMenu:)
                                               keyEquivalent:@""] autorelease];
     [extMon setTarget:self];
@@ -1145,7 +1189,7 @@ static NSImage *wCachedImage(NSString *path) {
     WidgetLayerWindow *lw = (WidgetLayerWindow *)[self window];
     WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
     [WidgetMenuWindow openMenu:[self buildContextMenu] forCard:self
-                       display:wDisplayNamed(app->latestState, lw->outputName) output:lw->outputName
+                       display:wMenuDisplay(app->latestState, lw->outputName) output:lw->outputName
                             at:NSMakePoint(lw->posX + point.x, lw->posY + point.y) fromKeyboard:keyboard];
 }
 
@@ -1330,7 +1374,10 @@ static NSImage *wCachedImage(NSString *path) {
         NSDictionary *badgeAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(11, 600), NSFontAttributeName,
             LMRawColor(pal.success), NSForegroundColorAttributeName, nil];
-        [@"✓ Completed" drawAtPoint:NSMakePoint(14, 10) withAttributes:badgeAttrs];
+        // The badge and Retire take the place of the card's first line.
+        [[self cardFillForPalette:pal] setFill];
+        NSRectFill(NSMakeRect(8, 8, NSWidth(bounds) - 16, 26));
+        [@"✓ Completed" drawAtPoint:NSMakePoint(14, 16) withAttributes:badgeAttrs];
     }
 }
 
@@ -1456,7 +1503,7 @@ static NSImage *wCachedImage(NSString *path) {
             CGFloat rad = MIN(fr.size.width, fr.size.height) * 0.38;
             NSPoint c = NSMakePoint(NSMidX(fr), NSMidY(fr));
             NSBezierPath *bg = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - rad, c.y - rad, rad * 2, rad * 2)];
-            [LMRawColor(pal.track) setStroke];
+            [wTrackColor(pal) setStroke];
             [bg setLineWidth:3.5];
             [bg stroke];
             if (frac > 0.005) {
@@ -1479,7 +1526,7 @@ static NSImage *wCachedImage(NSString *path) {
             }
             NSRect tr = NSMakeRect(fr.origin.x, ty, fr.size.width, 6.0);
             [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] setClip];
-            [LMRawColor(pal.track) setFill];
+            [wTrackColor(pal) setFill];
             [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] fill];
             if (frac > 0.0) {
                 NSRect fillR = NSMakeRect(fr.origin.x, ty, MAX(6.0, fr.size.width * frac), 6.0);
@@ -1498,7 +1545,7 @@ static NSImage *wCachedImage(NSString *path) {
         CGFloat rad = wDouble(dial, @"radius"), stroke = wDouble(dial, @"stroke");
         CGFloat start = wDouble(dial, @"start"), active = wDouble(dial, @"active");
         [NSGraphicsContext saveGraphicsState];
-        wStrokeBand(c, rad, start, wDouble(dial, @"sweep"), stroke, LMRawColor(pal.track));
+        wStrokeBand(c, rad, start, wDouble(dial, @"sweep"), stroke, wTrackColor(pal));
         if (active > 0) wStrokeBand(c, rad, start, active, stroke, fg);
         if ([dial objectForKey:@"targetAngle"]) {
             double angle = wDouble(dial, @"targetAngle") * M_PI / 180.0;
@@ -1673,6 +1720,15 @@ static NSImage *wCachedImage(NSString *path) {
     posY = y;
     keyboardEnabled = kb;
     [GSCurrentServer() desktopKeyboard:(kb ? 2 : 0) forWindow:[self windowNumber] top:posY left:posX];
+}
+
+// Secondary click means the card everywhere on it, including over its buttons and fields.
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSRightMouseDown) {
+        [(WidgetCardView *)[self contentView] rightMouseDown:event];
+        return;
+    }
+    [super sendEvent:event];
 }
 
 - (void)layerClosed {
@@ -1889,8 +1945,8 @@ static NSImage *wCachedImage(NSString *path) {
                                                   action:@selector(modeChanged:)];
         [self addSubview:modeSegments];
 
-        headerCreateBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(NSWidth(frame) - 136, LMSizeHeader + 10, 112, 32)];
-        [headerCreateBtn configure:@"create_header" label:@"+ Create" selected:NO palette:LMPaletteCurrent()];
+        headerCreateBtn = [[CreateWidgetButton alloc] initWithFrame:NSMakeRect(NSWidth(frame) - 136, LMSizeHeader + 10, 112, 32)];
+        [headerCreateBtn configure:@"Create My Widget" label:@"+ Create" selected:NO palette:LMPaletteCurrent()];
         [headerCreateBtn setPrimary:YES];
         [headerCreateBtn setTarget:self];
         [headerCreateBtn setAction:@selector(jumpToCreate:)];
@@ -2112,6 +2168,7 @@ static NSImage *wCachedImage(NSString *path) {
             BOOL active = [cid isEqualToString:selCat];
             LMBarButton *cb = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, cy, catW - 18, 32)] autorelease];
             [cb configure:cid label:wStr(cat, @"label") selected:active palette:pal];
+            [cb setToolTip:wStr(cat, @"label")];
             [cb setTonal:active];
             [cb setTarget:self];
             [cb setAction:@selector(selectCategoryButton:)];
@@ -2182,7 +2239,7 @@ static NSImage *wCachedImage(NSString *path) {
             CatalogCardButton *custBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(rw - 236, 14, 96, 32)] autorelease];
             custBtn->templateID = [tid copy];
             custBtn->customizeMode = YES;
-            [custBtn configure:tid label:@"Customize…" selected:NO palette:pal];
+            [custBtn configure:[@"Customize " stringByAppendingString:wStr(item, @"name")] label:@"Customize…" selected:NO palette:pal];
             [custBtn setOutlined:YES];
             [custBtn setTarget:self];
             [custBtn setAction:@selector(placeOrCustomizeTemplate:)];
@@ -2191,7 +2248,7 @@ static NSImage *wCachedImage(NSString *path) {
             CatalogCardButton *addBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(rw - 132, 14, 98, 32)] autorelease];
             addBtn->templateID = [tid copy];
             addBtn->customizeMode = NO;
-            [addBtn configure:tid label:@"Add" selected:NO palette:pal];
+            [addBtn configure:[@"Add " stringByAppendingString:wStr(item, @"name")] label:@"Add" selected:NO palette:pal];
             [addBtn setPrimary:YES];
             [addBtn setTarget:self];
             [addBtn setAction:@selector(placeOrCustomizeTemplate:)];
@@ -2271,14 +2328,14 @@ static NSImage *wCachedImage(NSString *path) {
 
         [generateBtn release];
         generateBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(0, compY + 42, 118, 32)];
-        [generateBtn configure:@"gen" label:([msgs count] ? @"Refine Widget" : @"Create Preview") selected:NO palette:pal];
+        [generateBtn configure:@"Create or refine this draft" label:([msgs count] ? @"Refine Widget" : @"Create Preview") selected:NO palette:pal];
         [generateBtn setPrimary:YES];
         [generateBtn setTarget:self];
         [generateBtn setAction:@selector(submitCreatePrompt:)];
         [rightStage addSubview:generateBtn];
 
         LMBarButton *newBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(126, compY + 42, 92, 32)] autorelease];
-        [newBtn configure:@"new_gen" label:@"New Draft" selected:NO palette:pal];
+        [newBtn configure:@"Start a new draft" label:@"New Draft" selected:NO palette:pal];
         [newBtn setOutlined:YES];
         [newBtn setTarget:self];
         [newBtn setAction:@selector(submitFreshPrompt:)];
@@ -2286,7 +2343,7 @@ static NSImage *wCachedImage(NSString *path) {
 
         [undoBtn release];
         undoBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(leftW - 116, compY + 42, 54, 32)];
-        [undoBtn configure:@"undo" label:@"Undo" selected:NO palette:pal];
+        [undoBtn configure:@"Undo draft change" label:@"Undo" selected:NO palette:pal];
         [undoBtn setOutlined:YES];
         [undoBtn setEnabled:wBool(draft, @"can_undo")];
         [undoBtn setTarget:self];
@@ -2295,7 +2352,7 @@ static NSImage *wCachedImage(NSString *path) {
 
         [redoBtn release];
         redoBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(leftW - 56, compY + 42, 56, 32)];
-        [redoBtn configure:@"redo" label:@"Redo" selected:NO palette:pal];
+        [redoBtn configure:@"Redo draft change" label:@"Redo" selected:NO palette:pal];
         [redoBtn setOutlined:YES];
         [redoBtn setEnabled:wBool(draft, @"can_redo")];
         [redoBtn setTarget:self];
@@ -2321,7 +2378,7 @@ static NSImage *wCachedImage(NSString *path) {
 
         [flipDraftBtn release];
         flipDraftBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(stageW - 146, 14, 130, 32)];
-        [flipDraftBtn configure:@"flip" label:(wBool(draft, @"flipped") ? @"Show Front" : @"Flip · Info & Form") selected:wBool(draft, @"flipped") palette:pal];
+        [flipDraftBtn configure:@"Flip the preview" label:(wBool(draft, @"flipped") ? @"Show Front" : @"Flip · Info & Form") selected:wBool(draft, @"flipped") palette:pal];
         [flipDraftBtn setTonal:YES];
         [flipDraftBtn setTarget:self];
         [flipDraftBtn setAction:@selector(flipDraft:)];
@@ -2350,7 +2407,7 @@ static NSImage *wCachedImage(NSString *path) {
         NSString *editID = wStr(draft, @"editing_id");
         [commitDraftBtn release];
         commitDraftBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(stageW - 178, bodyH - 52, 162, 34)];
-        [commitDraftBtn configure:@"commit" label:([editID length] ? @"Update Widget" : @"Add to Desktop") selected:NO palette:pal];
+        [commitDraftBtn configure:@"Save to your desktop" label:([editID length] ? @"Update Widget" : @"Add to Desktop") selected:NO palette:pal];
         [commitDraftBtn setPrimary:YES];
         [commitDraftBtn setEnabled:vOK];
         [commitDraftBtn setTarget:self];
@@ -2368,7 +2425,7 @@ static NSImage *wCachedImage(NSString *path) {
         NSArray *placed = wArr(state, @"widgets");
         if (wBool(state, @"can_undo_remove")) {
             LMBarButton *undoRem = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 148, 0, 148, 32)] autorelease];
-            [undoRem configure:@"undo_rem" label:@"Undo Remove" selected:NO palette:pal];
+            [undoRem configure:@"Restore the last removed widget" label:@"Undo Remove" selected:NO palette:pal];
             [undoRem setTonal:YES];
             [undoRem setTarget:self];
             [undoRem setAction:@selector(undoRemovePlaced:)];
@@ -2759,21 +2816,21 @@ static NSImage *wCachedImage(NSString *path) {
     LMPalette pal = LMPaletteCurrent();
 
     LMBarButton *browseBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(150, 5, 118, 32)] autorelease];
-    [browseBtn configure:@"peek_browse" label:@"Browse Widgets" selected:NO palette:pal];
+    [browseBtn configure:@"Browse Widgets" label:@"Browse Widgets" selected:NO palette:pal];
     [browseBtn setOutlined:YES];
     [browseBtn setTarget:self];
     [browseBtn setAction:@selector(peekBrowseAction:)];
     [bv addSubview:browseBtn];
 
-    LMBarButton *createBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(274, 5, 92, 32)] autorelease];
-    [createBtn configure:@"peek_create" label:@"+ Create" selected:NO palette:pal];
+    LMBarButton *createBtn = [[[CreateWidgetButton alloc] initWithFrame:NSMakeRect(274, 5, 92, 32)] autorelease];
+    [createBtn configure:@"Create My Widget" label:@"+ Create" selected:NO palette:pal];
     [createBtn setPrimary:YES];
     [createBtn setTarget:self];
     [createBtn setAction:@selector(peekCreateAction:)];
     [bv addSubview:createBtn];
 
     LMBarButton *doneBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(372, 5, 64, 32)] autorelease];
-    [doneBtn configure:@"peek_done" label:@"Done" selected:NO palette:pal];
+    [doneBtn configure:@"Close Quick Peek" label:@"Done" selected:NO palette:pal];
     [doneBtn setOutlined:YES];
     [doneBtn setTarget:self];
     [doneBtn setAction:@selector(closePeekAction:)];
@@ -2795,6 +2852,17 @@ static NSImage *wCachedImage(NSString *path) {
     } else {
         [bar close];
         [bar release];
+    }
+}
+
+- (void)openCardMenuAt:(NSPoint)point output:(NSString *)output {
+    for (WidgetLayerWindow *window in [surfaceWindows allValues]) {
+        NSRect card = NSMakeRect(window->posX, window->posY, NSWidth([window frame]), NSHeight([window frame]));
+        if ([window->outputName isEqualToString:output] && NSPointInRect(point, card)) {
+            [(WidgetCardView *)[window contentView]
+                openContextMenuAt:NSMakePoint(point.x - window->posX, point.y - window->posY) fromKeyboard:NO];
+            return;
+        }
     }
 }
 

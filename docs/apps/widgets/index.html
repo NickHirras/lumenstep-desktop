@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Desktop Widgets — LumenStep</title>
-<meta name="description" content="Native Wayland desktop widgets recessed into milled wallpaper apertures—with zero WebViews and zero compile steps. Describe custom widgets in Create My Widget, pin live files and appointments, or share grant-stripped .lumenwidget bundles.">
+<meta name="description" content="Native Wayland desktop widgets recessed into milled wallpaper apertures—with zero WebViews and zero compile steps. Describe custom widgets in Create My Widget, pin objects from seven native apps, watch live gauges, or share grant-stripped .lumenwidget bundles.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -14,7 +14,7 @@
 <header>
 <h1>Desktop Widgets</h1>
 <p>Native LumenKit cards recessed into milled wallpaper apertures on per-widget Wayland surfaces—with zero WebViews, zero JavaScript engines and zero compile steps.</p>
-<div class="links"><a href="#aperture">Milled apertures</a><a href="#create">Create My Widget</a><a href="#pin">Keep on Desktop</a><a href="#provenance">Provenance &amp; sandbox</a></div>
+<div class="links"><a href="#aperture">Milled apertures</a><a href="#create">Create My Widget</a><a href="#pin">Keep on Desktop</a><a href="#displays">Displays</a><a href="#provenance">Provenance &amp; sandbox</a></div>
 </header>
 
 <fieldset class="tour">
@@ -69,7 +69,7 @@
 
 <section id="pin">
 <div><h2>Pin real objects, media and devices.</h2>
-<p>Drag a folder, Markdown note, calendar event, vCard or <code>.lumenwidget</code> bundle straight from <strong>Files</strong> onto the transient <strong>Drop to Keep on Desktop</strong> target—or choose <strong>File → Keep on Desktop</strong> in <strong>Files</strong>, <strong>Calendar</strong>, <strong>Contacts</strong> and <strong>Editor</strong>. Bound widgets keep updating through filesystem notifications even after the app closes, and accept file drops right on the card with safe <strong>Keep Both</strong> filing or unsent <strong>Mail</strong> drafts.</p>
+<p>Drag a folder, Markdown note, calendar event, vCard or <code>.lumenwidget</code> bundle straight from <strong>Files</strong> onto the transient <strong>Drop to Keep on Desktop</strong> target—or choose <strong>File → Keep on Desktop</strong> in <strong>Files</strong>, <strong>Calendar</strong>, <strong>Contacts</strong>, <strong>Editor</strong>, <strong>Reader</strong>, <strong>Recorder</strong> and <strong>Mail</strong>. Pin a feed’s headlines, a voice memo or a message. Bound widgets keep updating through filesystem notifications even after the app closes, and accept file drops right on the card with safe <strong>Keep Both</strong> filing or unsent <strong>Mail</strong> drafts.</p>
 <p>Control active playback and cover art with <strong>Now Playing</strong>, or check battery, toggle Hotspot in one click and drop photos to send with <strong>Paired Phone</strong>.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-media-phone.webp"><img loading="lazy" src="../../screenshots/tour/widgets-media-phone.webp" width="1440" height="900" alt="Drop to Keep on Desktop target beside Now Playing and Paired Phone Pixel 9 continuity widgets"></a>
 </section>
@@ -83,6 +83,12 @@
 
 <h2>Built for everyday desks, scenes and developers.</h2>
 <div class="gallery">
+<article id="displays"><h3>A widget bay for every monitor</h3>
+<p>Each widget belongs to the monitor you put it on. Undock and its widgets park quietly. Reconnect, even on another port, and each returns to its place. While you drag from Files, <strong>Drop to Keep on Desktop</strong> appears on every display.</p></article>
+<article><h3>Live gauges and sparklines</h3>
+<p>Show a reading as a <code>ring</code> or <code>arc</code> gauge, or a trend as an <code>area</code>, <code>line</code> or <code>bars</code> sparkline. <strong>System Telemetry</strong> reads CPU, memory and battery through <code>system.telemetry</code> without starting a process.</p></article>
+<article><h3>Widgets from the terminal</h3>
+<p>Type <code>/widgets</code> in the <a href="../lumen/">Lumen console</a>, or run <code>lumen widgets</code>, to list, hide, peek, draft, validate and import widgets, pin one to a scene, or undo a removal.</p></article>
 <article><h3>Work Bookmarks &amp; Scenes</h3>
 <p>Save a one-line context note alongside your live window arrangement to restore both in one click, or pin specific widgets to named <code>lumen</code> Scenes and external-monitor moments.</p></article>
 <article><h3>Widgets that finish</h3>

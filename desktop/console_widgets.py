@@ -180,6 +180,8 @@ def _ok(result, fallback):
 
 
 def _state(row, snap):
+    if row['parked']:
+        return 'parked'
     if not row['visible']:
         shown = snap['desktop_enabled'] or snap['quick_peek']
         return 'parked' if shown else 'hidden'
@@ -189,14 +191,25 @@ def _state(row, snap):
 def _row(row, snap):
     provenance = row['provenance']
     return dict(id=row['widget_id'], name=row['name'], size=row['size'], output=row['output'],
+                display=row['display_label'], parked=row['parked'],
                 x=row['x'], y=row['y'], scene=row['scene'] or 'all', moment=row['moment'],
                 occluded=row['occluded'], state=_state(row, snap),
                 provenance={key: provenance[key] for key in ('reads', 'network', 'wakes', 'updated')},
                 error=provenance.get('error') or '')
 
 
+def _display(row):
+    """Name the bay's display. Identical monitors already carry the connector in their label."""
+    name, label = row['output'], row['display']
+    if row['parked']:
+        return f'{name or "Display"} disconnected'
+    if name and label and name not in label:
+        return f'{label} [{name}]'
+    return label or name
+
+
 def _position(row):
-    return f'{row["output"]} ({row["x"]}, {row["y"]})'.strip()
+    return f'{_display(row)} ({row["x"]}, {row["y"]})'.strip()
 
 
 def _find(broker, wid):
@@ -239,7 +252,8 @@ def _show(broker, wid):
     origin = row['provenance']
     lines = [f'{row["name"]} · {row["id"]}',
              f'Size · {row["size"]} · {raw["width"]} × {raw["height"]}',
-             f'Position · {_position(row)}',
+             f'Display · {_display(row)}' + (' · returns when you reconnect it' if row['parked'] else ''),
+             f'Position · {row["x"]}, {row["y"]}',
              f'Scene · {row["scene"]}',
              f'Moment · {MOMENTS.get(row["moment"], row["moment"])}',
              f'State · {row["state"]}',
@@ -309,11 +323,7 @@ def _bind_scene(broker, wid, target):
         if target not in console_scenes._library()[1]:
             raise ValueError('No such scene. Use scene list to see saved names.')
     broker._handle_client_op({'op': 'widget_scope', 'widget_id': wid, 'scene': '' if everywhere else target})
-    # A design can name its own scene, which applies again once this one is cleared.
-    actual = _find(broker, wid)[0]['scene']
-    if actual != ('' if everywhere else target):
-        raise ValueError(f'The design of {row["name"]} limits it to the scene {actual}. Edit it in Studio to change that.')
-    scene = actual or 'all'
+    scene = _find(broker, wid)[0]['scene'] or 'all'
     line = f'{row["name"]} → every scene' if everywhere else f'{row["name"]} → only while {target} is active'
     return dict(id=wid, scene=scene, lines=[line],
                 actions=[('/widgets show ' + shlex.quote(wid), 'Inspect ' + row['name'])])
@@ -326,13 +336,7 @@ def _remove(broker, wid):
 
 
 def _undo(broker):
-    # Reinstalling a widget starts it in every scene, so put its own limits back.
-    removed = getattr(broker, '_removed_undo', None)
-    record = removed[-1][1] if removed else {}
     wid = _ok(broker.undo_remove_widget(), 'Nothing to undo.')['widget_id']
-    if record.get('scene') or record.get('moment', 'always') != 'always':
-        broker._handle_client_op({'op': 'widget_scope', 'widget_id': wid,
-                                  'scene': record['scene'], 'moment': record['moment']})
     name = _find(broker, wid)[0]['name']
     return dict(restored=wid, name=name, lines=[f'Restored {name} · {wid}'],
                 actions=[('/widgets show ' + shlex.quote(wid), 'Inspect ' + name)])

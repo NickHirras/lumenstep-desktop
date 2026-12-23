@@ -259,11 +259,11 @@ Use `off` for launch, document or audio to clear that option. The scene file sto
 
 ## Manage desktop widgets
 
-Type `/widgets` to see each placed widget with its ID, size, position, scene and state. Press **Tab** for actions on those widgets. A **covered** widget is behind a window, a **parked** one is waiting for its scene, workspace or moment, and a **hidden** one is off with the rest. [Desktop Widgets](hig/widgets.md) explains how widgets behave.
+Type `/widgets` to see each placed widget with its ID, size, display, position, scene and state. Press **Tab** for actions on those widgets. A **covered** widget is behind a window, a **parked** one is waiting for its display, scene, workspace or moment, and a **hidden** one is off with the rest. [Desktop Widgets](hig/widgets.md) explains how widgets behave.
 
 | Command | What happens |
 | --- | --- |
-| `/widgets show ID` | Show the settings, what the widget reads and contacts, when it wakes and when it last updated |
+| `/widgets show ID` | Show the settings, display, what the widget reads and contacts, when it wakes and when it last updated |
 | `/widgets disable` and `/widgets enable` | Hide or show every widget. The layout and settings stay. `off` and `on` also work |
 | `/widgets peek` | Toggle Quick Peek |
 | `/widgets browse` | Open Browse Widgets |
@@ -271,9 +271,9 @@ Type `/widgets` to see each placed widget with its ID, size, position, scene and
 | `/widgets validate PATH` | Check a widget’s fields, contrast and all 12 layout cells |
 | `/widgets import PATH` | Preview a `.lumenwidget` bundle or widget folder in Studio. Nothing is placed or granted until you add it |
 | `/widgets scene ID Writing` | Show a widget only while the Writing scene is active. Use `all` for every scene |
-| `/widgets remove ID` and `/widgets undo` | Remove a widget at once, or restore the last one removed |
+| `/widgets remove ID` and `/widgets undo` | Remove a widget at once, or restore the last one removed with its display, scene and state |
 
-Pin a widget to a saved scene, then use `/scene show Writing` to see its name with the layout. If a widget’s own design names a scene, change it in Studio.
+Pin a widget to a saved scene, then use `/scene show Writing` to see its name with the layout.
 
 ### Check a widget before sharing it
 

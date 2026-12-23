@@ -7,9 +7,10 @@ Core architecture invariants:
   Zero WebViews, zero JS engines, zero compile step.
 - Zero-process declarative sources: built-in bindings (`clock`, `world_clock`,
   `calendar.next`, `files.folder`, `contact.card`, `activities.live`,
-  `bookmark.work`, `habit.checkin`, `system.disk`, `continuity.peer`, and the
-  Reader, Recorder and Mail sources in `widget_producers`) resolve in the
-  broker on real events or shared minute boundaries with 0 subprocesses.
+  `bookmark.work`, `habit.checkin`, `system.disk`, `system.telemetry`,
+  `continuity.peer`, and the Reader, Recorder and Mail sources in
+  `widget_producers`) resolve in the broker on real events or shared minute
+  boundaries with 0 subprocesses.
 - Hermetic one-shot Python 3 sandbox: optional `source.py` scripts execute inside
   ephemeral Bubblewrap (`bwrap --unshare-all`) workers with no `$HOME`, no raw
   network, no Wayland socket, no session bus, no `lumen-mcp.sock`, bounded CPU &
@@ -102,7 +103,13 @@ DEFAULT_OUTPUT_SIZE = (1440, 900)
 PRIMARY_DISPLAY_ID = 'primary'
 CONNECTOR_ID_PREFIX = 'connector:'
 OUTPUT_SETTLE_MS = 300
+ONLINE_CALENDAR_REVISIONS = ('library.changed', 'accounts.updated')
 MIN_TARGET = 32
+# `LMBarButton` metrics (LMTypeActionSize, 2 x LMSpace3, LMSizeIcon + LMSpace2).
+BUTTON_FONT_SIZE = 14
+BUTTON_WEIGHT = 1.08  # semibold runs wider than the regular estimate
+BUTTON_PADDING = 24
+BUTTON_ICON_SLOT = 28
 GAUGE_DIAL_HEIGHT = 84.0      # resting dial height; a column may stretch or squeeze it
 GAUGE_DIAL_MIN = 44.0
 GAUGE_DIAL_MAX = 200.0
@@ -167,6 +174,7 @@ BUILTIN_SOURCES = frozenset({
     'bookmark.work',
     'habit.checkin',
     'system.disk',
+    'system.telemetry',
     'media.mpris',
     'continuity.peer',
     'python',
@@ -408,6 +416,77 @@ def compute_solar_sky(city_query: str, now_utc: datetime | None = None) -> dict[
     }
 
 
+class SystemTelemetry:
+    """CPU, memory and battery levels read straight from the kernel, without starting a process."""
+
+    SHARED_FOR = 1.0     # widgets refreshed together share one reading instead of a near-zero CPU delta
+    STALE_AFTER = 150.0  # an older CPU sample would average over the time the widget was covered
+
+    def __init__(self, proc: Path = Path('/proc'), power: Path = Path('/sys/class/power_supply'),
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.proc, self.power, self._clock = proc, power, clock
+        self._ticks: tuple[float, int, int] | None = None
+        self._reading: tuple[float, dict[str, Any]] | None = None
+
+    def read(self) -> dict[str, Any] | None:
+        now = self._clock()
+        if self._reading is None or now - self._reading[0] >= self.SHARED_FOR:
+            self._reading = now, {**self._read_cpu(now), **self._read_memory(), **self._read_battery()}
+        data = dict(self._reading[1])
+        return data if any(data[key] is not None for key in ('cpu_pct', 'memory_pct', 'battery_pct')) else None
+
+    def _read_cpu(self, now: float) -> dict[str, Any]:
+        try:
+            lines = (self.proc / 'stat').read_text(encoding='ascii').splitlines()
+            # user nice system idle iowait irq softirq steal. Guest time is already part of user time.
+            ticks = [int(part) for part in lines[0].split()[1:9]]
+            total, busy = sum(ticks), sum(ticks) - sum(ticks[3:5])
+            if total <= 0:
+                raise ValueError
+        except (OSError, ValueError, IndexError):
+            return {'cpu_pct': None, 'cpu_detail': 'CPU unavailable'}
+        threads = sum(re.match(r'cpu\d', line) is not None for line in lines) or 1
+        previous, self._ticks = self._ticks, (now, busy, total)
+        if previous and now - previous[0] <= self.STALE_AFTER and total > previous[2]:
+            share = (busy - previous[1]) / (total - previous[2])
+        else:
+            # The first reading has nothing to compare with. One-minute load covers the same
+            # span as later readings, while time since boot can hide a busy machine.
+            try:
+                share = float((self.proc / 'loadavg').read_text(encoding='ascii').split()[0]) / threads
+            except (OSError, ValueError, IndexError):
+                share = busy / total
+        return {'cpu_pct': int(round(_percent(share * 100))),
+                'cpu_detail': f'{threads} thread' + ('' if threads == 1 else 's')}
+
+    def _read_memory(self) -> dict[str, Any]:
+        try:
+            fields = dict(line.split(':', 1) for line in
+                          (self.proc / 'meminfo').read_text(encoding='ascii').splitlines() if ':' in line)
+            total, free = (int(fields[key].split()[0]) for key in ('MemTotal', 'MemAvailable'))
+            used = max(0, total - free)
+            return {'memory_pct': int(round(_percent(used / total * 100))),
+                    'memory_used': f'{used / 1024 ** 2:.1f} GiB',
+                    'memory_detail': f'{used / 1024 ** 2:.1f} of {total / 1024 ** 2:.1f} GiB'}
+        except (OSError, ValueError, IndexError, KeyError, ZeroDivisionError):
+            return {'memory_pct': None, 'memory_used': '', 'memory_detail': 'Memory unavailable'}
+
+    def _read_battery(self) -> dict[str, Any]:
+        levels, states = [], set()
+        for pack in sorted(self.power.glob('BAT*')):
+            try:
+                levels.append(_percent(int((pack / 'capacity').read_text(encoding='ascii'))))
+                states.add((pack / 'status').read_text(encoding='ascii').strip())
+            except (OSError, ValueError):
+                continue
+        if not levels:
+            return {'battery_pct': None, 'battery_detail': 'No battery', 'battery_line': 'AC power'}
+        level = int(round(sum(levels) / len(levels)))
+        detail = ('Charging' if 'Charging' in states else 'On battery' if 'Discharging' in states
+                  else 'Fully charged' if 'Full' in states else 'Plugged in')
+        return {'battery_pct': level, 'battery_detail': detail, 'battery_line': f'{level}% · {detail}'}
+
+
 def _resolve_path_value(expr: Any, context: dict[str, Any]) -> Any:
     """Safely resolve `$path.to.field` placeholders with zero expression eval."""
     if not isinstance(expr, str):
@@ -513,7 +592,7 @@ def _estimate_text_width(text: str, font_size: int, tabular: bool = False) -> fl
             total += digit_adv
         elif ch in ' il.,:;|!':
             total += font_size * 0.28
-        elif ch in 'MW@%':
+        elif ch in 'MWmw@%':
             total += font_size * 0.82
         elif ord(ch) > 0x2000:
             total += font_size * 0.90
@@ -602,6 +681,8 @@ def _palette_colors(scheme: str, accent_seed: str = '#4263EB', tint: bool = Fals
         'surface': surf,
         'window': base['window'],
         'rule': base['rule'],
+        # Empty gauge and progress grooves. wTrackColor in LumenWidgets.m uses the same blend.
+        'track': base['rule'] if dark else _mix_srgb_hex(surf, base['outline'], 0.40),
         'outline': _ensure_contrast_hex(base['outline'], surf, 3.0, dark),
         'ink': _ensure_contrast_hex(base['ink'], surf, 4.5, dark),
         'secondary': _ensure_contrast_hex(base['secondary'], surf, 4.5, dark),
@@ -783,6 +864,11 @@ def _check_action_string(action: Any, path: str, errors: list[dict[str, str]]) -
         })
 
 
+def _button_label_width(label: str) -> float:
+    """Width of a label as `LMBarButton` paints it: the action size, semibold when primary."""
+    return math.ceil(_estimate_text_width(label, BUTTON_FONT_SIZE) * BUTTON_WEIGHT)
+
+
 def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
                       context: dict[str, Any]) -> list[float]:
     n = max(1, len(children))
@@ -791,6 +877,15 @@ def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
     # Allocate natural widths for fixed controls/symbols, share remainder across text/flex items.
     widths: list[float] = []
     flex_slots: list[int] = []
+    # A row of only buttons can use the whole width; beside other content each keeps to its share.
+    only_buttons = all(c.get('type') == 'button' for c in children)
+    button_labels = [str(_resolve_path_value(c.get('label', ''), context) or '') if c.get('type') == 'button' else ''
+                     for c in children]
+    icon_slots = [BUTTON_ICON_SLOT if lbl and c.get('icon') and not lbl.startswith('+') else 0
+                  for c, lbl in zip(children, button_labels)]
+    if only_buttons and sum(_button_label_width(lbl) + BUTTON_PADDING + slot
+                            for lbl, slot in zip(button_labels, icon_slots)) > avail:
+        icon_slots = [0] * len(children)  # words outrank decorative symbols
     for idx, c in enumerate(children):
         ct = c.get('type')
         if ct == 'symbol':
@@ -798,10 +893,8 @@ def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
         elif ct == 'image':
             widths.append(float(min(c.get('width', c.get('size', 48)), avail)))
         elif ct == 'button':
-            lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
-            has_icon = bool(c.get('icon')) and not lbl.startswith('+')
-            bw = max(float(MIN_TARGET), _estimate_text_width(lbl, 13) + (34 if has_icon else 12))
-            widths.append(min(bw, max(float(MIN_TARGET), avail / n + 24)))
+            bw = max(float(MIN_TARGET), _button_label_width(button_labels[idx]) + BUTTON_PADDING + icon_slots[idx])
+            widths.append(min(bw, avail if only_buttons else max(float(MIN_TARGET), avail / n + 24)))
         elif ct == 'switch':
             lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
             sw = 38.0 + (_estimate_text_width(lbl, 14) + 8 if lbl else 0.0)
@@ -1441,6 +1534,9 @@ def _layout_node(
         fmt = node.get('format', 'auto')
         val_s, finished = format_countdown_value(target_val, fmt=fmt, now_ts=now_ts)
         lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        if lbl and target_val == '':
+            # Nothing to count down to, such as "Today · All day": the label's lead is the reading.
+            val_s, _, lbl = lbl.partition(' · ')
         return {
             'type': 'countdown',
             'frame': frame,
@@ -1531,6 +1627,12 @@ def _layout_node(
     if ntype == 'button':
         lbl = str(_resolve_path_value(node.get('label', 'Action'), context) or 'Action')
         icon = node.get('icon')
+        label_w = w - 4.0  # the host keeps this much clear of the label
+        if icon and not lbl.startswith('+'):
+            if _button_label_width(lbl) <= label_w - BUTTON_ICON_SLOT:
+                label_w -= BUTTON_ICON_SLOT
+            else:
+                icon = None  # words outrank a decorative symbol
         raw_args = node.get('args')
         resolved_args = {}
         if isinstance(raw_args, dict):
@@ -1539,7 +1641,7 @@ def _layout_node(
             'type': 'button',
             'frame': frame,
             'id': str(node.get('id') or lbl.lower().replace(' ', '_')),
-            'label': _truncate_text_to_width(lbl, max(16.0, w - (34.0 if icon else 12.0)), 13),
+            'label': _truncate_text_to_width(lbl, max(16.0, label_w / BUTTON_WEIGHT), BUTTON_FONT_SIZE),
             'fullLabel': lbl,
             'icon': icon,
             'style': node.get('style', 'tonal'),
@@ -1899,7 +2001,7 @@ def _paint_gauge_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal
 
     ctx.save()
     ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    band(pal['rule'], dial['sweep'])
+    band(pal['track'], dial['sweep'])
     if dial['active'] > 0:
         band(pal.get(node['tone'], pal['accent']), dial['active'])
     if 'targetAngle' in dial:
@@ -2122,7 +2224,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
             cx, cy = x + w * 0.5, y + h * 0.5
             rad = min(w, h) * 0.38
             ctx.set_line_width(3.5)
-            ctx.set_source_rgb(*_hex_to_rgb(pal['rule']))
+            ctx.set_source_rgb(*_hex_to_rgb(pal['track']))
             ctx.arc(cx, cy, rad, 0, 2 * math.pi)
             ctx.stroke()
             ctx.set_source_rgb(*fg)
@@ -2137,7 +2239,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
                 ctx.move_to(x, y + 11)
                 ctx.show_text(f"{node['label']} · {node.get('percentText', '')}")
             _cairo_rounded_rect(ctx, x, ty, w, 6, 3)
-            ctx.set_source_rgb(*_hex_to_rgb(pal['rule']))
+            ctx.set_source_rgb(*_hex_to_rgb(pal['track']))
             ctx.fill()
             if frac > 0:
                 _cairo_rounded_rect(ctx, x, ty, max(6.0, w * frac), 6, 3)
@@ -2184,8 +2286,9 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
             ctx.set_line_width(1.0)
             ctx.stroke()
             txt_rgb = _hex_to_rgb(pal['ink'])
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        ctx.set_font_size(12.5)
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL,
+                             cairo.FONT_WEIGHT_BOLD if bstyle == 'primary' else cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(BUTTON_FONT_SIZE)
         ctx.set_source_rgb(*txt_rgb)
         label = str(node.get('label') or '')
         ext = ctx.text_extents(label)
@@ -2548,6 +2651,13 @@ def run_python_provider(
 # Curated Templates & "Create My Widget" Prompt Cards (8 Categories)
 # ============================================================================
 
+TELEMETRY_SAMPLE = {
+    'cpu_pct': 23, 'cpu_detail': '16 threads', 'memory_pct': 47, 'memory_used': '7.3 GiB',
+    'memory_detail': '7.3 of 15.5 GiB', 'battery_pct': 84, 'battery_detail': 'On battery', 'battery_line': '84% · On battery',
+}
+TELEMETRY_THRESHOLDS = {'warning': 0.75, 'danger': 0.90}
+
+
 def builtin_catalog() -> list[dict[str, Any]]:
     """Curated zero-code templates & Create My Widget prompt starters."""
     tomorrow_10 = (datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
@@ -2881,6 +2991,34 @@ def builtin_catalog() -> list[dict[str, Any]]:
             },
         },
         {
+            'template_id': 'system-telemetry',
+            'category': 'tools',
+            'prompt_card': 'Watch CPU load, memory in use and battery charge',
+            'bundle': {
+                'widget': 1,
+                'name': 'System Telemetry',
+                'description': 'Live CPU, memory and battery levels, read once a minute while visible.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'system.telemetry'},
+                'grants': {},
+                'sample': dict(TELEMETRY_SAMPLE),
+                'empty': 'System readings unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 4,
+                    'children': [
+                        {'type': 'text', 'text': '$battery_line', 'role': 'caption', 'tone': 'secondary', 'icon': 'bolt', 'keep': 1},
+                        {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
+                            {'type': 'gauge', 'style': 'ring', 'label': 'CPU', 'current': '$cpu_pct',
+                             'sublabel': '$cpu_detail', 'thresholds': dict(TELEMETRY_THRESHOLDS), 'keep': 1},
+                            {'type': 'gauge', 'style': 'ring', 'label': 'Memory', 'current': '$memory_pct',
+                             'sublabel': '$memory_used', 'thresholds': dict(TELEMETRY_THRESHOLDS), 'keep': 1},
+                        ]},
+                    ],
+                },
+            },
+        },
+        {
             'template_id': 'now-playing',
             'category': 'tools',
             'prompt_card': 'Show what is playing and control playback from the desktop',
@@ -3004,6 +3142,14 @@ def builtin_catalog() -> list[dict[str, Any]]:
 
 _GAUGE_WORDS = re.compile(
     r'\b(?:gauges?|rings?|dials?|meters?|speedometer|quotas?|battery|cpu|processor|ram|memory (?:usage|use|pressure))\b')
+_TELEMETRY_TOPICS = (  # prompt words, title, symbol, `system.telemetry` key
+    (re.compile(r'\b(?:cpu|processor)\b'), 'CPU', 'bolt', 'cpu'),
+    (re.compile(r'\b(?:ram|memory)\b'), 'Memory', 'chart', 'memory'),
+    (re.compile(r'\bbattery\b'), 'Battery', 'bolt', 'battery'),
+)
+_SYSTEM_WORDS = re.compile(r'\bsystem (?:telemetry|monitor|stats|load|usage|health)\b')
+_OTHER_DEVICE = re.compile(
+    r'\b(?:headphones?|headsets?|earbuds?|airpods|mouse|keyboard|controller|watch|tablet|ipad|car|bike|server|nas|router)\b')
 _STORAGE_WORDS = re.compile(r'\b(?:disks?|storage|space|podman|worktrees?|drives?|ssd|volume)\b')
 _TREND_WORDS = re.compile(
     r'\b(?:bar (?:chart|graph)s?|bars|histogram|(?:line|area) (?:chart|graph)s?|charts?|graphs?|sparklines?|trends?|trending|'
@@ -3041,7 +3187,7 @@ def _style_views(node: dict[str, Any], low: str) -> list[str]:
 
 
 def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
-    """A phone battery gauge with live data, or a gauge for a reading that the user enters."""
+    """A live gauge for this computer or a paired phone, or a gauge for a reading that the user enters."""
     if 'battery' in low and re.search(r'\b(?:phone|android|pixel|iphone|mobile)\b', low):
         return {
             'widget': 1,
@@ -3058,12 +3204,32 @@ def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
             ]},
         }, 'Created a battery gauge for your paired phone.'
 
-    title, icon = 'Usage Gauge', 'chart'
-    for words, name, symbol in ((r'cpu|processor', 'CPU', 'bolt'), (r'ram|memory', 'Memory', 'chart'),
-                                (r'battery', 'Battery', 'bolt'), (r'quotas?', 'Quota', 'chart')):
-        if re.search(rf'\b(?:{words})\b', low):
-            title, icon = name, symbol
-            break
+    topics = [(name, symbol, key) for words, name, symbol, key in _TELEMETRY_TOPICS if words.search(low)]
+    if not _OTHER_DEVICE.search(low):
+        if len(topics) > 1 or _SYSTEM_WORDS.search(low):
+            bundle = next(item['bundle'] for item in builtin_catalog() if item['template_id'] == 'system-telemetry')
+            return bundle, 'Created live CPU and memory gauges with your battery level.'
+        if topics:
+            name, symbol, key = topics[0]
+            # A high charge is good, so a battery never escalates.
+            look = {'tone': 'success'} if key == 'battery' else {'thresholds': dict(TELEMETRY_THRESHOLDS)}
+            return {
+                'widget': 1,
+                'name': name,
+                'description': text[:120],
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'system.telemetry'},
+                'grants': {},
+                'sample': dict(TELEMETRY_SAMPLE),
+                'empty': 'System readings unavailable',
+                'view': {'type': 'column', 'gap': 6, 'children': [
+                    {'type': 'text', 'text': name, 'role': 'caption', 'tone': 'secondary', 'icon': symbol, 'keep': 1},
+                    {'type': 'gauge', 'style': 'ring', 'current': f'${key}_pct', 'sublabel': f'${key}_detail',
+                     'keep': 1, **look},
+                ]},
+            }, f'Created a live {name} gauge for this computer. It updates once a minute while visible.'
+
+    title, icon = topics[0][:2] if topics else ('Quota' if re.search(r'\bquotas?\b', low) else 'Usage Gauge', 'chart')
     # "42 of 100", "42/100" or "68%" in the prompt becomes the first reading.
     number = r'(\d+(?:\.\d+)?)'
     pair = re.search(rf'{number}\s*(?:[kmgt]b)?\s*(?:/|of|out of)\s*{number}\s*([kmgt]b)?', low)
@@ -3145,7 +3311,7 @@ def synthesize_widget_locally(
 
     # 0. Named gauges win over the loose topic words below. Storage and habits have live sources of their own.
     habit = re.search(r'\b(?:water|hydrat\w*|coffee|espresso|habits?|sleep|workouts?|exercise|pomodoro|check-in)\b', low)
-    wants_gauge = _GAUGE_WORDS.search(low) is not None and 'countdown' not in low
+    wants_gauge = (_GAUGE_WORDS.search(low) or _SYSTEM_WORDS.search(low)) is not None and 'countdown' not in low
     if wants_gauge and not (wants_python or habit or _STORAGE_WORDS.search(low)):
         bnd, summary = _synthesize_gauge(text, low)
         _style_views(bnd['view'], low)
@@ -3567,6 +3733,7 @@ class WidgetBroker:
         self.theme = theme
         self.personal = personal
         self.home_dir = Path.home()
+        self.telemetry = SystemTelemetry()
         self.widgets_dir = widgets_dir or default_widgets_dir()
         self.runtime_dir = runtime_dir or default_runtime_dir()
         xdg_runtime = os.environ.get('XDG_RUNTIME_DIR')
@@ -3577,7 +3744,7 @@ class WidgetBroker:
 
         self._lock = threading.RLock()
         self._placed: dict[str, PlacedWidget] = {}
-        self._removed_undo: list[tuple[PlacedWidget, dict[str, Any]]] = []
+        self._removed_undo: list[PlacedWidget] = []
         self._active_scene: str = ''
         self._quick_peek: bool = False
         self._desktop_enabled: bool = True
@@ -3608,6 +3775,9 @@ class WidgetBroker:
         self._draft_redo: list[tuple[dict[str, Any], str | None, str, str]] = []
 
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='lumen-widget')
+        self._online_events: list[dict[str, Any]] = []
+        self._online_reading = False
+        self._online_read_again = False
         self._server_sock: socket.socket | None = None
         self._clients: list[socket.socket] = []
         self._host_proc: subprocess.Popen[bytes] | None = None
@@ -4177,7 +4347,7 @@ class WidgetBroker:
             # Also watch folder source if `files.folder` is bound!
             w = self._placed.get(widget_id)
             if w and str((w.bundle.get('source') or {}).get('type') or '') == 'calendar.next':
-                cdir = Path.home() / 'GNUstep' / 'Library' / 'LumenCalendar' / 'Stores'
+                cdir = self.home_dir / 'GNUstep' / 'Library' / 'LumenCalendar' / 'Stores'
                 ckey = f'cal:{widget_id}'
                 if cdir.is_dir() and ckey not in self._file_monitors:
                     try:
@@ -4185,6 +4355,18 @@ class WidgetBroker:
                         cmon.connect('changed', lambda *_a, wid=widget_id: self._on_source_data_event(wid))
                         self._file_monitors[ckey] = cmon
                     except Exception:
+                        pass
+                # Online Accounts replaces these files when a sync or an account change lands.
+                for name in ONLINE_CALENDAR_REVISIONS:
+                    rkey = f'{name}:{widget_id}'
+                    if rkey in self._file_monitors:
+                        continue
+                    try:
+                        rmon = Gio.File.new_for_path(str(self.runtime_dir / name)).monitor_file(
+                            Gio.FileMonitorFlags.WATCH_MOVES, None)
+                        rmon.connect('changed', lambda *_a, wid=widget_id: self._on_source_data_event(wid))
+                        self._file_monitors[rkey] = rmon
+                    except GLib.Error:
                         pass
             if w and str((w.bundle.get('source') or {}).get('type') or '') == 'files.folder':
                 eff_s = _effective_settings(w.bundle, w.settings)
@@ -4344,7 +4526,7 @@ class WidgetBroker:
 
     def _widget_uses_clock(self, w: PlacedWidget) -> bool:
         src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
-        if src_t in ('clock', 'world_clock', 'calendar.next', 'sky.daylight'):
+        if src_t in ('clock', 'world_clock', 'calendar.next', 'sky.daylight', 'system.telemetry'):
             return True
         return '"countdown"' in json.dumps(w.bundle.get('view') or {})
 
@@ -4542,7 +4724,11 @@ class WidgetBroker:
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'calendar.next':
-                w.last_good_data = self._resolve_calendar_next(eff_settings)
+                background = self.desktop is not None and GLib is not None
+                w.last_good_data = self._resolve_calendar_next(
+                    eff_settings, online=self._online_events if background else None)
+                if background:
+                    self._request_online_calendar()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'files.folder':
@@ -4571,6 +4757,10 @@ class WidgetBroker:
                 w.last_good_data = self._resolve_system_disk()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
+            elif src_type == 'system.telemetry':
+                w.last_good_data = self.telemetry.read()
+                w.last_updated_ts = time.time()
+                w.last_error = ''
             elif src_type == 'continuity.peer':
                 w.last_good_data = self._resolve_continuity_peer()
                 w.last_updated_ts = time.time()
@@ -4593,8 +4783,6 @@ class WidgetBroker:
                     return
         except Exception as exc:
             w.last_error = str(exc)[:200]
-            if w.last_good_data is None:
-                w.last_good_data = dict(w.bundle.get('sample') or {})
 
         self._evaluate_until_predicate(w)
 
@@ -4698,7 +4886,11 @@ class WidgetBroker:
             tval = eff_s.get(tkey) or (w.last_good_data or {}).get('target_iso')
             _, done = format_countdown_value(tval)
         elif utype == 'activities_idle':
-            done = w.last_good_data is None
+            # Only a job that ran can finish, and new work reopens the card.
+            if w.last_good_data is not None:
+                w.state['saw_activity'] = True
+                w.completed = False
+            done = w.last_good_data is None and bool(w.state.get('saw_activity'))
         elif utype == 'field_equals':
             fld = str(until.get('field') or '')
             expected = until.get('value')
@@ -4715,14 +4907,18 @@ class WidgetBroker:
     # Built-in Zero-Process Desktop Object Resolvers
     # ------------------------------------------------------------------
 
-    def _resolve_calendar_next(self, settings: dict[str, Any]) -> dict[str, Any] | None:
+    def _resolve_calendar_next(
+        self, settings: dict[str, Any], *, online: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        """The next event from local and online calendars. `online` avoids a read that can block."""
         if clock_calendar is None:
             return None
         today_d = date.today()
-        events = clock_calendar.read_local_events_in_range(today_d, today_d + timedelta(days=30), home=Path.home())
+        events = clock_calendar.read_local_events_in_range(today_d, today_d + timedelta(days=30), home=self.home_dir)
+        events += self._read_online_calendar() if online is None else online
         filt = str(settings.get('calendar_filter') or '').strip().lower()
         now_dt = datetime.now().astimezone()
-        upcoming: list[tuple[datetime, str, str, bool]] = []
+        upcoming: list[tuple[date, bool, datetime, str, str]] = []
         for ev in events:
             title = str(ev.get('title') or '').strip()
             occ = ev.get('start')
@@ -4733,28 +4929,97 @@ class WidgetBroker:
             occ_aware = occ if occ.tzinfo is not None else occ.astimezone()
             all_day = bool(ev.get('allDay'))
             if all_day:
-                if occ_aware.date() < today_d:
+                last = ev.get('lastDate')
+                if (last if isinstance(last, date) else occ_aware.date()) < today_d:
                     continue
             elif occ_aware < now_dt - timedelta(minutes=15):
                 continue
-            upcoming.append((occ_aware, title, str(ev.get('location') or ''), all_day))
-        upcoming.sort(key=lambda t: t[0])
+            # An event already under way counts for today.
+            upcoming.append((max(occ_aware.date(), today_d), all_day, occ_aware, title, str(ev.get('location') or '')))
         if not upcoming:
             return None
-        first_dt, first_title, first_loc, first_all_day = upcoming[0]
-        short_when = first_dt.strftime('%b %-d · All day' if first_all_day else '%b %-d · %H:%M')
-        if first_loc:
-            short_when = f'{short_when} · {first_loc}'
+        # Within a day, an appointment with a time leads an all-day banner, whose midnight start sorts first.
+        upcoming.sort(key=lambda t: t[:3])
+        day, all_day, first_dt, title, location = upcoming[0]
+        day_name = {0: 'Today', 1: 'Tomorrow'}.get((day - today_d).days) or f'{day:%b} {day.day}'
+        start_iso = first_dt.isoformat()
+        if all_day:
+            when = f'{day_name} · All day'
+            if day == today_d:
+                start_iso = ''  # its midnight has passed, so there is nothing to count down to
+        elif first_dt <= now_dt:
+            when = f'Now · {first_dt:%H:%M}'
+            start_iso = ''
+        else:
+            when = f'{day_name} · {first_dt:%H:%M}'
         return {
-            'title': first_title,
-            'start_iso': first_dt.isoformat(),
-            'when_label': short_when,
-            'location': first_loc,
+            'title': title,
+            'start_iso': start_iso,
+            'when_label': f'{when} · {location}' if location else when,
+            'location': location,
             'upcoming': [
-                {'title': t, 'detail': 'All day' if ad else dt.strftime('%H:%M')}
-                for dt, t, _, ad in upcoming[:3]
+                {'title': t, 'detail': 'All day' if ad else f'{dt:%H:%M}'}
+                for _, ad, dt, t, _ in upcoming[:3]
             ],
         }
+
+    def _read_online_calendar(self) -> list[dict[str, Any]]:
+        """Online Accounts events from `library.sock`. Can block, so the shell reads them off its main thread.
+
+        A calendar that does not answer keeps the events it last returned.
+        """
+        today_d = date.today()
+        failed: list[str] = []
+        events = clock_calendar.fetch_online_events_in_range(
+            today_d, today_d + timedelta(days=30), runtime_dir=self.runtime_dir, home=self.home_dir, failed=failed)
+        with self._lock:
+            events += [ev for ev in self._online_events if '*' in failed or ev.get('source') in failed]
+            self._online_events = events
+            return list(events)
+
+    def _request_online_calendar(self) -> None:
+        """Start one background read. Requests made meanwhile share a single follow-up."""
+        with self._lock:
+            if self._online_reading:
+                self._online_read_again = True
+                return
+            self._online_reading = True
+        try:
+            self._executor.submit(self._run_online_calendar)
+        except RuntimeError:  # shutting down
+            self._online_reading = False
+
+    def _run_online_calendar(self) -> None:
+        while True:
+            try:
+                self._read_online_calendar()
+            except Exception as exc:
+                print(f'Desktop widgets could not read online calendars: {exc}', file=sys.stderr)
+            with self._lock:
+                again = self._online_read_again and not self._stopping
+                self._online_read_again = False
+                if not again:
+                    self._online_reading = False
+                    break
+        if not self._stopping:
+            GLib.idle_add(self._apply_online_calendar)
+
+    def _apply_online_calendar(self) -> bool:
+        changed = False
+        with self._lock:
+            if self._stopping or self.is_locked():
+                return False
+            for w in self._placed.values():
+                if (w.bundle.get('source') or {}).get('type') != 'calendar.next' or w.retired or w.occluded:
+                    continue
+                data = self._resolve_calendar_next(_effective_settings(w.bundle, w.settings), online=self._online_events)
+                if data != w.last_good_data:
+                    w.last_good_data = data
+                    w.last_updated_ts = time.time()
+                    changed = True
+        if changed:
+            self.publish_state()
+        return False
 
     def _resolve_files_folder(self, settings: dict[str, Any], bundle: dict[str, Any]) -> dict[str, Any] | None:
         raw_p = str(settings.get('folder') or '').strip()
@@ -5179,9 +5444,11 @@ class WidgetBroker:
         output: str = '',
         display_id: str = '',
         settings: dict[str, Any] | None = None,
+        restored: PlacedWidget | None = None,
     ) -> dict[str, Any]:
         """Place or update a widget. An unknown `output` falls back to the primary display, but a
-        `display_id` whose monitor is disconnected keeps the widget parked in that bay.
+        `display_id` whose monitor is disconnected keeps the widget parked in that bay. `restored` is a
+        removed widget whose saved state, scene and moment win over the defaults in its bundle.
         """
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
@@ -5194,7 +5461,7 @@ class WidgetBroker:
             allowed_sizes = bundle.get('sizes') or ['small']
             pref = size or bundle.get('preferred_size') or allowed_sizes[0]
             chosen_size = pref if pref in allowed_sizes else allowed_sizes[0]
-            existing = self._placed.get(wid)
+            existing = restored or self._placed.get(wid)
             saved_bay = bool(display_id)
             if existing is not None and not output and not display_id:
                 output, display_id, saved_bay = existing.output, existing.display_id, True
@@ -5216,8 +5483,9 @@ class WidgetBroker:
                 display_id=display_id,
                 x=gx if existing is None or x is not None else existing.x,
                 y=gy if existing is None or y is not None else existing.y,
-                scene=str(bundle.get('scene') or (existing.scene if existing else '')),
-                moment=str(bundle.get('moment') or (existing.moment if existing else 'always')),
+                scene=restored.scene if restored else str(bundle.get('scene') or (existing.scene if existing else '')),
+                moment=restored.moment if restored else str(
+                    bundle.get('moment') or (existing.moment if existing else 'always')),
                 settings=dict(settings if settings is not None else (existing.settings if existing else {})),
                 state=dict(existing.state if existing else {}),
                 source_py=source_py,
@@ -5249,8 +5517,8 @@ class WidgetBroker:
             pw = self._placed.pop(widget_id, None)
             if pw is None:
                 return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
-            self._removed_undo.append((pw, pw.to_record()))
-            for prefix in ('', 'cal:', 'folder:', 'store:'):
+            self._removed_undo.append(pw)
+            for prefix in ('', 'cal:', 'folder:', 'store:', *(f'{name}:' for name in ONLINE_CALENDAR_REVISIONS)):
                 mon = self._file_monitors.pop(prefix + widget_id, None)
                 if mon is not None and hasattr(mon, 'cancel'):
                     mon.cancel()
@@ -5267,9 +5535,8 @@ class WidgetBroker:
         with self._lock:
             if not self._removed_undo:
                 return {'ok': False, 'error': 'Nothing to undo.'}
-            pw, _ = self._removed_undo.pop()
-            pw.retired = False
-            return self.install_widget(
+            pw = self._removed_undo[-1]
+            result = self.install_widget(
                 pw.bundle,
                 source_py=pw.source_py,
                 widget_id=pw.widget_id,
@@ -5279,7 +5546,11 @@ class WidgetBroker:
                 output=pw.output,
                 display_id=pw.display_id,
                 settings=pw.settings,
+                restored=pw,
             )
+            if result['ok']:
+                self._removed_undo.pop()
+            return result
 
     def bind_dropped_object(self, raw_path: str, *, place_immediately: bool = True, output: str = '') -> dict[str, Any]:
         """Tear-Off / Drop-to-Bind: turn a folder, .ics, .vcf, or note into a live widget."""
@@ -6183,7 +6454,7 @@ class WidgetBroker:
             'none': 'Reads local widget state only.',
             'clock': 'Reads system clock.',
             'world_clock': 'Computes solar daylight locally from city timezone.',
-            'calendar.next': 'Reads your upcoming Calendar events.',
+            'calendar.next': 'Reads your upcoming Calendar events, including online accounts.',
             'files.folder': f"Reads folder {paths[0] if paths else 'in your account'}.",
             'contact.card': 'Reads selected Contact card.',
             'sky.daylight': 'Reads pinned contact details and estimates daylight for the selected city.',
@@ -6191,6 +6462,7 @@ class WidgetBroker:
             'bookmark.work': 'Reads saved window layout snapshot.',
             'habit.checkin': 'Stores daily check-ins privately on this device.',
             'system.disk': 'Reads local volume free space.',
+            'system.telemetry': 'Reads CPU, memory and battery levels on this computer.',
             'media.mpris': 'Reads playback state and local album artwork.',
             'continuity.peer': 'Reads your paired phone status and recent received files.',
             'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
@@ -6208,6 +6480,7 @@ class WidgetBroker:
             'bookmark.work': 'Wakes only on Capture or Resume.',
             'habit.checkin': 'Wakes only when you tap.',
             'system.disk': 'Wakes when revealed.',
+            'system.telemetry': 'Wakes once per minute while visible.',
             'media.mpris': 'Wakes when the player, track or playback state changes.',
             'continuity.peer': 'Wakes on paired device updates.',
             'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
@@ -6245,6 +6518,13 @@ class WidgetBroker:
             'error': w.last_error if w is not None else '',
         }
 
+    @staticmethod
+    def _shows_sample(w: PlacedWidget, src_type: Any, locked: bool) -> bool:
+        """Sample data belongs to previews. Once a live source has answered or failed, no data means empty."""
+        if src_type in ('media.mpris', 'continuity.peer'):
+            return False
+        return src_type == 'none' or not (w.last_updated_ts or w.last_error or locked)
+
     def snapshot_for_ui(self, *, raise_studio: bool = False) -> dict[str, Any]:
         with self._lock:
             locked = self.is_locked()
@@ -6269,7 +6549,7 @@ class WidgetBroker:
                 data_for_render = w.last_good_data
                 if locked and src_type == 'continuity.peer':
                     data_for_render = None
-                elif data_for_render is None and src_type not in ('media.mpris', 'continuity.peer'):
+                elif data_for_render is None and self._shows_sample(w, src_type, locked):
                     data_for_render = w.bundle.get('sample')
                 solved = solve_widget_layout(
                     w.bundle,
@@ -6608,8 +6888,12 @@ class WidgetBroker:
                 if w is not None:
                     if 'scene' in msg:
                         w.scene = str(msg.get('scene') or '')
+                        if not w.scene:
+                            w.bundle.pop('scene', None)  # Its design would bring the old scene back.
                     if 'moment' in msg and str(msg.get('moment')) in MOMENT_CONDITIONS:
                         w.moment = str(msg['moment'])
+                        if w.moment == 'always':
+                            w.bundle.pop('moment', None)
                     self._save_persisted()
             self.compute_occlusion()
             self._schedule_next_minute_tick()

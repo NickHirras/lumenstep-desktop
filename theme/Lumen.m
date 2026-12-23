@@ -1061,7 +1061,7 @@ static BOOL textShortcut(NSWindow *window, NSEvent *event) {
 
 // Keep context menus in the editor's Wayland surface. Each column retains its
 // own scroll position, highlight and original AppKit targets for validation.
-enum { LMMenuRow = LMSizeTarget, LMMenuRule = 2*LMSpace1 + LMStrokeRule, LMMenuPad = LMSpace1 + LMStrokeRule };
+enum { LMMenuCheck = 26, LMMenuRow = LMSizeTarget, LMMenuRule = 2*LMSpace1 + LMStrokeRule, LMMenuPad = LMSpace1 + LMStrokeRule };
 static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
     LMMenuGrace = LMTimeSubmenuGrace/1000.0, LMMenuPrefix = LMTimeMenuPrefix/1000.0;
 
@@ -1144,6 +1144,28 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
         }
     }
 }
+- (NSString *)shortcutFor:(NSMenuItem *)item {
+    if (sel_isEqual([item action], @selector(lumenPasteFromHistory:))) return @"Super+V";
+    NSString *key = [item keyEquivalent];
+    if (![key length]) return nil;
+    BOOL shift = ![key isEqual:[key lowercaseString]];
+    return [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
+}
+- (CGFloat)trailingFor:(NSMenuItem *)item {
+    if ([item submenu]) return 26;
+    NSString *shortcut = [self shortcutFor:item];
+    if (!shortcut) return 26;
+    if ([shortcut isEqual:@"Super+V"]) return 72;
+    return [shortcut hasPrefix:@"Ctrl+Shift+"] ? 98 : 64;
+}
+// The width that shows every title in full, in the heavier weight of a highlighted row.
+- (CGFloat)fittingWidth {
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFontWeight(14, LMTypeMediumWeight) forKey:NSFontAttributeName];
+    CGFloat width = 0;
+    for (NSMenuItem *item in commands)
+        width = MAX(width, ceil([[item title] sizeWithAttributes:attrs].width) + LMMenuCheck + [self trailingFor:item] + LMSpace1);
+    return width;
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     NSRect b = [self bounds];
@@ -1163,16 +1185,11 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
         if (selected) pillOpt(R(LMMenuPad,y,w-2*LMMenuPad,LMMenuRow),
                               LMRadiusSelection, p.accentSoft, 0);
         unsigned int color = [item isEnabled] ? p.ink : p.disabledText;
-        CGFloat left = menu ? 26 : 15, right = 26;
+        CGFloat left = menu ? LMMenuCheck : 15, right = [self trailingFor:item];
         if ([item state] == NSOnState) LMLabel(@"✓", 8, y+7, 17, 13, NO, color);
-        NSString *key = [item keyEquivalent];
-        BOOL history = sel_isEqual([item action], @selector(lumenPasteFromHistory:));
+        NSString *shortcut = [self shortcutFor:item];
         if ([item submenu]) LMLabel(opensLeft ? @"‹" : @"›", w-22, y+4, 17, 17, NO, color);
-        else if (history || [key length]) {
-            BOOL shift = !history && ![key isEqual:[key lowercaseString]];
-            NSString *shortcut = history ? @"Super+V" :
-                [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
-            right = history ? 72 : (shift ? 98 : 64);
+        else if (shortcut) {
             unsigned int scColor = selected ? p.ink : [item isEnabled] ? p.muted : p.disabledText;
             LMDrawLabel(shortcut, R(w-right, y+8, right-6, LMTypeCaptionSize+6),
                         LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight), rgb(scColor));
@@ -1251,7 +1268,9 @@ static LMTextMenu *activeTextMenu;
     NSRect b = NSInsetRect([self bounds], 8, 8);
     BOOL cascade = [[self subviews] count] > 0;
     for (NSMenuItem *item in [menu itemArray]) if ([item submenu]) cascade = YES;
-    CGFloat w = menu ? MIN(LMSizeSubmenuColumn, cascade ? floor(NSWidth(b)/2) : NSWidth(b)) :
+    // A flat menu widens for long titles. Cascading columns share one width so that a child fits beside its parent.
+    CGFloat column = cascade ? LMSizeSubmenuColumn : MAX(LMSizeSubmenuColumn, MIN([pane fittingWidth], LMSizeMenuMax));
+    CGFloat w = menu ? MIN(column, cascade ? floor(NSWidth(b)/2) : NSWidth(b)) :
         MIN([commands count] > 2 ? LMSizeSubmenuColumn + LMSpace4 : LMSizeTextMenu, NSWidth(b));
     CGFloat h = MIN(pane->height, NSHeight(b));
     CGFloat x = MAX(NSMinX(b), MIN(point.x, NSMaxX(b)-w));

@@ -21,7 +21,7 @@ OUT = ROOT / 'build'
 MANIFEST = 'Resources/widget.json'
 SOURCE = 'Resources/source.py'
 TYPES = ('column', 'row', 'grid', 'stack', 'spacer', 'text', 'number', 'countdown',
-         'symbol', 'progress', 'sparkline', 'list', 'button', 'switch', 'dropTarget')
+         'symbol', 'image', 'progress', 'gauge', 'sparkline', 'list', 'button', 'switch', 'dropTarget')
 
 
 def say(message):

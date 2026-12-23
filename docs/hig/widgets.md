@@ -20,7 +20,7 @@ Widgets compose a small set of semantic primitives—never pixel coordinates, ra
 | Category | Primitives | Behavior |
 | --- | --- | --- |
 | Layout | `column`, `row`, `grid`, `stack`, `spacer` | Adaptive token spacing and priority-ordered `keep` collapse (`keep: 1` dropped last) |
-| Readouts | `text`, `number`, `countdown`, `symbol`, `progress`, `gauge`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials and `LMChart` traces |
+| Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials and `LMChart` traces |
 | Controls | `button`, `switch`, `dropTarget` | `32 × 32` minimum targets, `spatialFast` press feedback, typed action IDs and reversible file/text drop intents |
 
 ### `gauge`
@@ -39,6 +39,7 @@ A dial for one bounded reading. The solver computes the fraction, tone and all g
 
 * Out-of-range readings clamp to the ends of the dial. A missing or unusable reading shows `—` on an empty track, never `0%`, and is announced as **No reading**.
 * Use `thresholds` only where a high reading is bad. For a battery or a goal, set `tone` instead.
+* The empty part of a dial or progress bar stays visible in both appearances: the `rule` color in Dark and a `40%` `outline` blend in Light. Never draw a track in the card's own color.
 * The center text shrinks to fit. A dial under `44` units, such as one in a four-column grid, hides a value that cannot fit; assistive technology still announces it.
 * In a column, dials grow into the free height of a larger card and shrink to `44` units before the layout overflows. Beside other content in a row, a gauge takes at most `96` units.
 
@@ -63,6 +64,15 @@ A trace of the latest `32` samples under one header row.
 {"type": "sparkline", "style": "bars", "values": "$week", "label": "Spending", "current": "$total", "delta": "-8%"}
 ```
 
+### `system.telemetry`
+
+A live source for this device's processor, memory and battery. It reads `/proc` and `/sys/class/power_supply` directly, so it starts no process, needs no grant and contacts no host.
+
+* Bind `$cpu_pct`, `$memory_pct` and `$battery_pct` to a `gauge`, and `$cpu_detail`, `$memory_used`, `$memory_detail`, `$battery_detail` or `$battery_line` to text.
+* It refreshes on the shared minute tick while its card is visible, and never while covered, parked or locked. Processor load is the average since the last reading. The first reading uses the one-minute load average.
+* A device without a battery shows **No battery** and **AC power**. A reading the system does not provide shows `—`.
+* **Browse Widgets → System, Tools & Tips → System Telemetry** places the ready-made card. **Create My Widget** uses this source for prompts about processor, memory or battery levels on this device.
+
 **12-cell matrix gate (`< 100 ms`).** Before a widget from **Create My Widget**, `lumen-mcp` or a hot-reloaded bundle is accepted, the validator checks every size (`small`, `wide`, `large`) across Light and Dark palettes, `1×` and `2×` scale, long-string stress (`3×` text expansion and wide tabular numbers) and the `empty` state. Any proposal with `> 0.0 px` overlap, out-of-bounds clipping, `< 4.5:1` text contrast or `< 3.0:1` outline contrast fails with machine-readable JSON-path remedies and a rendered 12-cell contact sheet.
 
 ## 3. Zero-wakeup idle, occlusion and lock behavior
@@ -72,14 +82,16 @@ Widgets exist for the moments the desktop is visible and go completely quiet whi
 * **Event-driven first.** Clocks share one minute-boundary timer (showing seconds only in the final minute of an active countdown). Folder, Calendar, Contacts, Continuity and Live Activity widgets wake on filesystem or service events rather than polling loops.
 * **Occlusion freeze.** When a widget is covered by a maximized, fullscreen or overlapping window on the same display and the active workspace—or sits on an inactive workspace, an inactive [Scene](../console.md#try-a-scene), an unsatisfied moment condition (`external_display`, `continuity_paired`), or under `$LUMEN_RUN/locked`—the broker suspends its visual timers and discretionary refreshes (**`0.0` wakeups/sec** and **`0` surface commits**). Revealing the desktop or pressing `Super+W` refreshes stale sources once.
 * **Screen lock.** Whenever `$LUMEN_RUN/locked` exists, private widgets hide immediately, scripted providers freeze and every widget MCP or studio mutation request is rejected.
+* **Sample data stays in previews.** A placed widget shows its bundle's `sample` only until its source first answers. After that, a source with nothing to show renders the `empty` message, never the sample.
+* **Up Next.** `calendar.next` merges calendars on this computer with Online Accounts and refreshes when either changes. Within a day, an appointment with a time leads an all-day event. An all-day event under way reads **Today · All day**, with no countdown.
 
 ## 4. Browse Widgets & Create My Widget Studio
 
 Open **Widgets** from the desktop background menu (**Browse Widgets…**), **`✦ → Widgets…`**, **All Apps → Widgets**, **`Super+/` Actions**, or **`Super+W`**. Build the studio as a standard `LMDocumentWindow` (`920 × 640` initial, `48`-unit unified header) with three modes:
 
-1. **Browse Widgets.** Searchable catalog of ready-to-place widgets and **Create My Widget** prompt cards across **Productivity & Focus**, **Daily Habits**, **Important Dates & Travel**, **World Clock & Sky**, **Weather & Sports**, **Finance**, and **Tools & System**, with a prominent **`+ Create`** action in the header.
+1. **Browse Widgets.** Searchable catalog of ready-to-place widgets and **Create My Widget** prompt cards across **Productivity & Focus**, **Daily Habits**, **Important Dates & Travel**, **World Clock & Sky**, **Weather & Sports**, **Finance**, and **System, Tools & Tips**, with a prominent **`+ Create`** action in the header.
 2. **Create My Widget.** Combines curated starter prompt cards, a live interactive native widget preview stage (switchable across **Small**, **Wide** and **Large**, **Front** vs **Back / Settings**, and the **12-cell verification badge**), conversational follow-up history with `Ctrl+Z` / `Ctrl+Shift+Z` revision undo/redo, and a bottom **Describe your widget…** prompt field. Uses the user's signed-in subscription CLI in [Assistant](assistant.md) when connected (stamping `Agent · Model`) and falls back seamlessly to local deterministic synthesis offline or in Preview—with zero API keys required.
-3. **On My Desktop.** Lists placed widgets with size, display, scene/moment visibility, capability grants, **Edit**, **Flip** and **Remove**.
+3. **On My Desktop.** Lists placed widgets with size, display, scene/moment visibility, capability grants, **Edit**, **Flip** and **Remove**. Undo after **Remove** restores the widget's state, display, position, scene and moment.
 
 ### Every widget has a back
 
@@ -120,6 +132,8 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 * **Now Playing** and **Paired Phone.** First-party cards that use the `image` primitive for album art and recent phone photo thumbnails. They stay legible with no player or no paired phone.
 * **Desktop Widget starter.** **ProjectCenter** offers a **Desktop Widget** template as the starting point for a custom widget project; the result passes the same validation and grant review as any other widget.
 
+* **Lumen console.** `/widgets`, or `lumen widgets` in a terminal, lists each widget with its display and state, and can hide, peek, draft, validate, import, pin to a scene, remove and undo. It uses the same broker and grant review as the desktop. See [Manage desktop widgets](../console.md#manage-desktop-widgets).
+
 ## 9. Multi-Monitor Widget Bays
 
 Each connected display is its own widget bay. A widget belongs to the monitor the user put it on, not to a port or to whichever display is primary.
@@ -129,7 +143,7 @@ Each connected display is its own widget bay. A widget belongs to the monitor th
 * **Park, never migrate.** When a display disconnects, its widgets are parked: no surface, no timers, no refreshes and no change to their saved position. They never move onto another display by themselves. Reconnecting restores each one to its exact cell, clamped into bounds only if the display came back smaller. Turning every display off parks nothing. With only parked widgets left, `LumenWidgets` exits until a display returns (see [Purposeful Lifetime](README.md#purposeful-lifetime)).
 * **Bring Here.** **On My Desktop** names each widget's display. A parked widget reads **Parked · Display disconnected** and offers **Bring Here**, which places it on the display showing the studio. That is a deliberate move, so the widget stays there when its old display returns.
 * **Move to Display.** With two or more displays, a card's context menu lists each one: the current display is checked as **Display: *name***, the others read **Move to *name***. Moving takes the next free cell on that display. Displays that share a label add their connector name.
-* **Card context menu.** Secondary click on a card, or `Menu` / `Shift+F10` on a focused card in Quick Peek, opens the menu on a transparent `OVERLAY` surface covering that display, so it is never clipped to the card. It follows the shared menu keyboard behavior. `Escape` or a click elsewhere closes only the menu and leaves Quick Peek open.
+* **Card context menu.** Secondary click anywhere on a card, including over its buttons, or `Menu` / `Shift+F10` on a focused card in Quick Peek, opens the menu, with **Edit Widget…** and **Remove from Desktop**, on a transparent `OVERLAY` surface covering that display, so it is never clipped to the card. It widens to fit its longest command, up to `menuMax`, and follows the shared menu keyboard behavior. `Escape` or a click elsewhere closes only the menu and leaves Quick Peek open. A secondary click on another card opens that card's menu instead.
 * **Event-driven inventory.** The broker caches the display list. It refreshes at startup, on display topology events, and on an explicit `outputs_changed` or `hello`, never on a timer.
 
 ## Acceptance
@@ -139,6 +153,9 @@ Each connected display is its own widget bay. A widget belongs to the monitor th
 | Right-click empty wallpaper with placed widgets active | Compositor desktop menu opens with **Browse Widgets…** first; widget surfaces do not intercept empty wallpaper clicks |
 | Open **Browse Widgets → Create**, generate a custom widget from a plain-English prompt, refine it conversationally, undo/redo, resize **Small → Wide → Large**, and **Add to Desktop** | Passes 12-cell layout/contrast validation in `< 100 ms` (`0.0 px` overlap/clipping, `≥ 4.5:1` text contrast), hot-reloads file edits in `< 100 ms`, flips to show provenance + `LMForm` settings |
 | Place a `gauge` in `ring` and `arc` styles and a `sparkline` in `area`, `line` and `bars` styles at every size, in Light and Dark, with sample, stress, gap and missing data | Dials, captions and header text stay inside their frames without overlap; crossing a threshold changes the tone; gaps stay open; a missing reading shows `—`; the desktop and the contact sheet match; the card's accessible name includes the label, reading and delta |
+| Place **System Telemetry**, watch it for two minutes, cover it, then lock the screen; repeat on a device without a battery | Readings match the device and change on the minute tick with `0` provider processes; a covered or locked card records `0` wakeups; the header reads **AC power** without a battery |
+| Place **Up Next** with an all-day event and an online appointment on the same day, then with no events; place **Folder Watch** on an empty folder and **Live Jobs** with no jobs | The countdown targets the appointment and the list shows both; with nothing to show, each card reads its `empty` message and no sample text appears |
+| Secondary-click a button on a card, then choose **Edit Widget…**; repeat and choose **Remove from Desktop** | The card's menu opens without pressing the button; both commands work without opening the Widgets app first |
 | Bind a folder and calendar widget, quit **Files** and **Calendar**, add a file externally, and drop a PDF onto a Contact widget | Folder widget updates via filesystem events with `0` provider subprocesses; Contact drop prepares one unsent draft without sending |
 | Choose **Keep on Desktop** in **Reader**, **Recorder** (with and without a recording) and **Mail**, then refresh the feed, record a memo, receive a local reply, and drop a file and a protected file onto the Mail card | Each card passes 12-cell validation in `< 100 ms` and follows its store; the empty Recorder selection places **Quick Voice Memo**; the file lands in one unsent draft, the protected file is refused, and nothing is sent |
 | Save a **Work Bookmark** and an `until`-predicate widget, rearrange windows, click the bookmark, and satisfy `until` | Bookmark restores the saved layout; finished widget transitions to completed state and retires cleanly |
@@ -154,4 +171,5 @@ Each connected display is its own widget bay. A widget belongs to the monitor th
 | While a display is disconnected, open **On My Desktop** and press **Bring Here** on a parked widget, then reconnect the display | The row reads **Parked · Display disconnected**; the widget lands in a free cell on the studio's display and stays there after the reconnect |
 | Secondary-click a card near the display edge, choose **Move to *name*** with the pointer, then again by typing its first letters and pressing `Return`; open the menu with `Shift+F10` in Quick Peek and press `Escape` | The full menu is visible; the widget moves to a free cell on the named display both ways; `Escape` closes the menu and Quick Peek stays open |
 | Maximize a window on one display | Only that display's widgets freeze |
+| Pin a widget to a display, scene and moment, remove it and undo, from the desktop and with `/widgets undo` | It returns to the same cell and display with its state, scene and moment |
 | Drag a folder from **Files** to the drop target on the second display | A target appears on every display; the widget is placed on the display that received the drop |
